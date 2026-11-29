@@ -74,7 +74,10 @@ async function chatFor(user, source) {
     const mark = `${source.kind}:${source.id}`;
     const room = await db.get('SELECT * FROM rooms WHERE owner_id = ? AND assistant = 1 AND assistant_source = ? AND archived_at IS NULL', [user.id, mark]);
     if (room) return room;
-    const made = await vibe.createRoom(user, source.kind === 'agent' ? (source.name || 'Your agent') : `Voice on ${source.name || 'your computer'}`);
+    const title = source.kind === 'agent' ? (source.name || 'Your agent')
+        : source.kind === 'dm' ? `Vibe in your chat with ${source.name || 'someone'}`   // dm-vibe.js: @vibe in a DM
+            : `Voice on ${source.name || 'your computer'}`;
+    const made = await vibe.createRoom(user, title.slice(0, 80));
     await db.run('UPDATE rooms SET assistant_source = ? WHERE id = ?', [mark, made.id]);
     return { ...made, assistant_source: mark };
 }
@@ -196,3 +199,4 @@ router.post('/vibe/ask', serviceAuth.guard('chat.vibe.ask'), async (req, res) =>
 
 module.exports = router;
 module.exports.spoken = spoken;
+module.exports.chatFor = chatFor;   // dm-vibe.js: "Vibe in your chat with …"

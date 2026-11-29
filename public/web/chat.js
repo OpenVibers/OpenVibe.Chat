@@ -738,7 +738,25 @@
   }
 
   // ── A conversation ──
+  // 11-29: a message sent or arriving here is drawn as the page drew the rest: bubbles when the page shows bubbles (it was
+  // a "time name text" line until a reload, the owner's screenshot), and Vibe's answer (ai_name) under Vibe's name.
+  function dmBubble(m) {
+    var ai = m.ai_name ? String(m.ai_name) : '';
+    var mine = !ai && Number(m.sender_id) === Number(cfg.me);
+    var li = el('li', 'oc-bubble-row' + (mine ? ' oc-bubble-mine' : '') + (ai ? ' oc-bubble-ai' : '')); li.dataset.id = m.id || '';
+    if (ai) li.dataset.ai = '1'; else li.dataset.user = m.sender_id || '';
+    if (!mine) { var who = el('span', 'oc-bubble-author', ai || m.display_name || m.username); if (ai) { who.appendChild(document.createTextNode(' ')); who.appendChild(el('span', 'oc-ai-tag', 'AI')); } li.appendChild(who); }
+    var b = el('div', 'oc-bubble'); textWithLinks(b, m.message); li.appendChild(b);
+    if (!ai) { var files = mediaAttachments(m.attachments); if (files) li.appendChild(files); addCard(li, m); }
+    var tm = clock(m.created_at); tm.className = 'oc-bubble-time'; li.appendChild(tm);
+    if (m.edited_at && window.OVMessages) window.OVMessages.edited(b, m.edited_at);
+    if (!ai) offerActions(li, { id: m.id, user_id: m.sender_id, message: m.message, edited_at: m.edited_at }, mine);
+    return li;
+  }
   function dmItem(m) {
+    var feedEl = document.getElementById('oc-feed');
+    if (feedEl && feedEl.classList.contains('oc-bubbles')) return dmBubble(m);
+    if (m.ai_name) { var row = el('li', 'oc-msg oc-ai'); row.dataset.id = m.id || ''; row.dataset.ai = '1'; row.appendChild(clock(m.created_at)); row.appendChild(document.createTextNode(' ')); var n = el('span', 'oc-name', String(m.ai_name)); n.appendChild(document.createTextNode(' ')); n.appendChild(el('span', 'oc-ai-tag', 'AI')); row.appendChild(n); row.appendChild(document.createTextNode(' ')); var tx = el('span', 'oc-text'); textWithLinks(tx, m.message); row.appendChild(tx); return row; }
     var li = el('li', 'oc-msg' + (m.sender_id === cfg.me ? ' oc-mine' : '')); li.dataset.id = m.id || ''; li.dataset.user = m.sender_id || '';
     li.appendChild(clock(m.created_at)); li.appendChild(document.createTextNode(' '));
     li.appendChild(el('span', 'oc-name', m.display_name || m.username));

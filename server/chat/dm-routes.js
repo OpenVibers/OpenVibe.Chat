@@ -321,6 +321,10 @@ router.post('/conversations/:id/messages', sendLimit, async (req, res) => {
         } catch { /* non-critical */ }
 
         res.json({ message: msg });
+        // @vibe in the message: Vibe answers in the conversation, after the person's message is back (dm-vibe.js).
+        if (require('./dm-vibe').mentions(words)) {
+            setImmediate(() => require('./dm-vibe').answer(conv || { id: convId }, sent, req.user).catch((err) => console.warn('[DM Vibe]', err && err.message)));
+        }
     } catch (err) {
         console.error('[DM] Send message error:', err.message);
         res.status(500).json({ error: 'Failed to send message' });
