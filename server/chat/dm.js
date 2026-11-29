@@ -273,6 +273,23 @@ async function sendMessage(conversationId, senderId, text, { reply_to_id = null,
     return row;
 }
 
+/**
+ * Vibe's answer in a conversation (dm-vibe.js, 2026-11-29): a row named by ai_name, sent on behalf of the participant who
+ * asked (sender_id: the row needs one). No outbox event and no push: the asker is there, and the others see it with the
+ * conversation.
+ */
+async function sendAiMessage(conversationId, askerId, text, { name = 'Vibe' } = {}) {
+    const words = String(text || '').trim().slice(0, 4000);
+    if (!words) return null;
+    const subject = await db.subjectFor(askerId);
+    return await db.tx(async () => {
+        const result = await db.run(`INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id, ai_name) VALUES (?, ?, ?, ?, ?)`,
+            [conversationId, askerId, words, subject, String(name || 'Vibe').slice(0, 40)]);
+        await db.run(`UPDATE dm_conversations SET updated_at = ov_now() WHERE id = ?`, [conversationId]);
+        return await db.get(`SELECT * FROM dm_messages WHERE id = ?`, [result.lastInsertRowid]);
+    });
+}
+
 async function editMessage(conversationId, messageId, senderId, text, { now = Date.now() } = {}) {
     if (!await isParticipant(conversationId, senderId)) return null;
     const msg = await db.get('SELECT * FROM dm_messages WHERE id = ? AND conversation_id = ?', [messageId, conversationId]);
@@ -567,6 +584,7 @@ async function isAccountTooNew(userId, minMinutes = 5) {
 
 module.exports = {
     ensureTables,
+    sendAiMessage,
     findDirectConversation,
     createConversation,
     getOrCreateDirect,

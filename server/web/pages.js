@@ -131,7 +131,11 @@ function globalMessage(m) {
 }
 function dmMessage(m, me, view = 'room') {
     const t = hhmm(m.created_at);
-    const mine = me && m.sender_id === me.id;
+    // Vibe's answer (dm_messages.ai_name, dm-vibe.js): its own name, never "mine" though the asker sent it.
+    const ai = m.ai_name ? String(m.ai_name) : null;
+    const mine = !ai && me && m.sender_id === me.id;
+    if (ai && view === 'bubbles') return `<li class="oc-bubble-row oc-bubble-ai" data-id="${Number(m.id) || 0}" data-ai="1"><span class="oc-bubble-author">${esc(ai)} <span class="oc-ai-tag">AI</span></span><div class="oc-bubble">${linkify(m.message)}</div><time class="oc-bubble-time" datetime="${t.iso}">${t.text}</time></li>`;
+    if (ai) return `<li class="oc-msg oc-ai" data-id="${Number(m.id) || 0}" data-ai="1"><time class="oc-time" datetime="${t.iso}">${t.text}</time> <span class="oc-name">${esc(ai)} <span class="oc-ai-tag">AI</span></span> <span class="oc-text">${linkify(m.message)}</span></li>`;
     if (view === 'bubbles') return `<li class="oc-bubble-row${mine ? ' oc-bubble-mine' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.sender_id) || 0}">${!mine ? `<span class="oc-bubble-author">${esc(m.display_name || m.username)}</span>` : ''}<div class="oc-bubble">${linkify(m.message)}</div>${ui.messageAttachments({ media_attachments: m.attachments })}${ui.messageCards(m)}<time class="oc-bubble-time" datetime="${t.iso}">${t.text}${m.edited_at ? ` <span class="oc-edited" data-edited-at="${esc(m.edited_at)}">· edited ${esc(hhmm(m.edited_at).text)}</span>` : ''}</time></li>`;
     return `<li class="oc-msg${mine ? ' oc-mine' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.sender_id) || 0}"><time class="oc-time" datetime="${t.iso}">${t.text}</time> <span class="oc-name">${esc(m.display_name || m.username)}</span> <span class="oc-text">${linkify(m.message)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments({ media_attachments: m.attachments })}${ui.messageCards(m)}</li>`;
 }

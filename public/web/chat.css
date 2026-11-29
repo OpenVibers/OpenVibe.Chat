@@ -123,6 +123,9 @@ h2 { font-size: 1.15rem; margin: 1.4em 0 .5em; }
 .oc-bubble-row { list-style:none; display:flex; flex-direction:column; align-items:flex-start; max-width:min(78%,680px); margin:5px 0; }
 .oc-bubble-row.oc-bubble-mine { align-self:flex-end; align-items:flex-end; }
 .oc-bubble-author { color:var(--oc-muted); font-size:.78rem; font-weight:650; margin:0 0 3px 10px; }
+/* Vibe's answer in a conversation (dm-vibe.js, 11-29): its name with an AI tag, its bubble edged in the accent. */
+.oc-ai-tag { display:inline-block; padding:0 6px; border-radius:999px; background:color-mix(in srgb, var(--oc-accent, #3b82f6) 18%, transparent); color:var(--oc-accent, #3b82f6); font-size:.75rem; font-weight:800; letter-spacing:.04em; vertical-align:1px; }
+.oc-bubble-ai .oc-bubble { border:1px solid color-mix(in srgb, var(--oc-accent, #3b82f6) 45%, transparent); white-space:pre-wrap; }
 .oc-bubble { background:var(--oc-panel-raised,var(--oc-panel)); border-radius:17px 17px 17px 5px; padding:9px 12px; overflow-wrap:anywhere; white-space:pre-wrap; }
 .oc-bubble-mine .oc-bubble { background:var(--accent,#5879f6); color:#fff; border-radius:17px 17px 5px 17px; }
 .oc-bubble-time { font-size:.75rem; opacity:.65; margin:3px 4px 0; }
