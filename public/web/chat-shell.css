@@ -114,7 +114,7 @@
 /* One icon button size: 40 px on a computer, 44 px on a phone. */
 .oc-icon-btn { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: transparent; color: var(--oc-muted); text-decoration: none; cursor: pointer; border: 0; }
 .oc-icon-btn:hover { background: var(--oc-panel-2); color: var(--oc-text); }
-.oc-icon-btn .oc-i { width: 20px; height: 20px; }
+.oc-icon-btn .oc-i { width: 60%; height: 60%; }
 
 /* A page in the middle column (Explore, the Messages list): it scrolls on its own, inside the page gutter. */
 .oc-page { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 24px 28px; }

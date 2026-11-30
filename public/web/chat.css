@@ -53,7 +53,7 @@ h1 { font-size: 1.6rem; line-height: 1.25; margin: .3em 0 .2em; }
 .oc-anon { color: var(--oc-muted); font-weight: 600; }
 .oc-where { color: var(--oc-muted); font-size: .8em; text-decoration: none; margin-left: 4px; }
 .oc-text { white-space: pre-wrap; }
-.oc-badge { display: inline-block; font-size: .7em; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; padding: 0 6px; margin-left: 6px; border-radius: 999px; border: 1px solid var(--oc-line); color: var(--oc-muted); vertical-align: 1px; }
+.oc-badge { display: inline-block; font-size: max(12px, .7em); font-weight: 700; text-transform: uppercase; letter-spacing: .04em; padding: 0 6px; margin-left: 6px; border-radius: 999px; border: 1px solid var(--oc-line); color: var(--oc-muted); vertical-align: 1px; }
 .oc-badge-staff { color: var(--warning-text, #fbbf24); border-color: rgba(251, 191, 36, .45); }
 .oc-badge-mod { color: var(--oc-ok); border-color: rgba(52, 211, 153, .45); }
 .oc-nobadges .oc-badge-staff, .oc-nobadges .oc-badge-mod { display: none; }
@@ -476,6 +476,8 @@ h2 { font-size: 1.15rem; margin: 1.4em 0 .5em; }
 .oc-icon-btn { display: inline-grid; place-items: center; width: 40px; height: 40px; padding: 0; border-radius: 12px; border: 1px solid transparent; background: transparent; color: var(--oc-muted); cursor: pointer; text-decoration: none; }
 .oc-icon-btn:hover { color: var(--oc-text); background: var(--oc-panel-2); border-color: var(--oc-line); }
 .oc-icon-btn[hidden] { display: none; }
+/* An icon button's glyph fills its place (11-30 audit: 1.15em, 18 px in a 40 px button, drew 34 %). */
+.oc-icon-btn > .oc-i { width: 60%; height: 60%; }
 .oc-icon-btn.is-done { color: var(--oc-ok); }
 .oc-pill { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--oc-line); background: var(--oc-panel); color: var(--oc-text); font: inherit; font-size: .92rem; font-weight: 600; text-decoration: none; cursor: pointer; }
 .oc-pill:hover { border-color: var(--oc-accent); }
