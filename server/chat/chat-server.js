@@ -2353,9 +2353,20 @@ class ChatServer {
 
     // TTS audio delivery: to the stream room while live, to the CHANNEL room for
     // offline channel chat (streamId null).
+    /**
+     * A line's audio goes where the line went (broadcastToChannelRoom: the stream's room and the streamer's whole
+     * channel room). 12-01, the owner: "i cant hear anon tts from robotstreamer being read out": with two streams live
+     * (the robot, and one carrying the RobotStreamer chat bridge), the bridge's lines showed in the robot stream's chat
+     * through the channel room, but their audio went only to the other stream's room.
+     */
     async _broadcastTtsPayload(streamId, channelUserId, payload) {
-        if (streamId) await this.broadcastToStream(streamId, payload);
-        else if (channelUserId) await this.broadcastToChannelRoom(channelUserId, null, payload);
+        if (streamId) {
+            let owner = channelUserId || null;
+            if (!owner) { try { owner = (await ctx.getStreamById(streamId))?.user_id || null; } catch { owner = null; } }
+            return await this.broadcastToChannelRoom(owner, streamId, payload);
+        }
+        if (channelUserId) await this.broadcastToChannelRoom(channelUserId, null, payload);
+        return undefined;
     }
 
     // streamId may be null for OFFLINE channel chat — pass channelUserId instead and
