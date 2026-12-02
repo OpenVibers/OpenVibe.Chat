@@ -167,14 +167,19 @@ function fire(name, body) { effect(name, body).catch((err) => console.warn(`[Liv
 // it plays to the room goes to Live, which sends it to the robot the channel is bound to (Live's
 // /internal/chat-effects/robot-speech, Bot's POST /robots/:id/speech). A channel whose answer was no (no robot, no
 // speaker, not the owner's robot) is not asked again for two minutes, an offline robot for twenty seconds, so most
-// channels send nothing. Never throws, never awaited by the room.
+// channels send nothing. Never throws, never awaited by the room. `{ skip: true }` (a Mod's /skiptts or /cleartts)
+// stops the clip on the robot as well.
 const ROBOT_SPEECH_MAX_B64 = 700 * 1024;
 const robotSpeechQuiet = new Map();   // channel owner id → until when its clips stay here
 function robotSpeech(channelUserId, frame) {
     const owner = Number(channelUserId);
-    if (!owner || !frame || typeof frame.audio !== 'string' || !frame.audio || frame.audio.length > ROBOT_SPEECH_MAX_B64) return Promise.resolve(null);
     const until = robotSpeechQuiet.get(owner);
-    if (until && until > Date.now()) return Promise.resolve(null);
+    if (!owner || !frame || (until && until > Date.now())) return Promise.resolve(null);
+    if (frame.skip === true) {
+        return effect('robot-speech', { streamer_user_id: owner, skip: true })
+            .catch((err) => { console.warn(`[LiveContext] robot-speech skip: ${err.message}`); return null; });
+    }
+    if (typeof frame.audio !== 'string' || !frame.audio || frame.audio.length > ROBOT_SPEECH_MAX_B64) return Promise.resolve(null);
     return effect('robot-speech', {
         streamer_user_id: owner, audio: frame.audio, mime: frame.mimeType || 'audio/mpeg', text: String(frame.message || '').slice(0, 200),
         username: frame.username || null, tts_key: frame.ttsKey || null,
