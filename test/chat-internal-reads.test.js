@@ -263,8 +263,16 @@ t('N4 moderation queues: pending IP messages, hidden relay users, TTS overrides'
 
     await run(`INSERT INTO tts_voice_overrides (identity_key, voice, pitch, speed, gap, set_by) VALUES ('user:42', 'brian', 2, -1, 3, ?)`, [streamer.id]);
     const override = (await q('tts-override?identity_key=%20USER:42%20')).tts_override;
-    assert.deepStrictEqual({ ...override, updated_at: null }, { identity_key: 'user:42', voice: 'brian', pitch: 2, speed: -1, gap: 3, set_by: streamer.id, updated_at: null });
+    assert.deepStrictEqual({ ...override, updated_at: null }, { identity_key: 'user:42', voice: 'brian', pitch: 2, speed: -1, gap: 3, voice_id: null, rate: 1, semitones: 0, set_by: streamer.id, updated_at: null });
     assert.deepStrictEqual(await q('tts-override?identity_key=user:43'), { ok: true, tts_override: null });
+    // The admin voice editor's data (12-02): the voice now, every catalog voice and the bounds.
+    const raw = await h.http('GET', '/internal/chat/moderation/tts-voice?identity_key=user:43', { token: token('chat.moderation.queue.read') });
+    assert.strictEqual(raw.status, 200, raw.text);
+    const editor = raw.body;
+    assert.strictEqual(editor.is_override, false);
+    assert.ok(editor.catalog.length > 20 && editor.catalog.every((v) => v.id && v.name && v.engine), 'every catalog voice');
+    assert.deepStrictEqual(editor.bounds.rate, [0.5, 2]);
+    assert.strictEqual(editor.params.rate, 1);
 
     for (const path of ['pending-ip', 'pending-ip?channel_id=x', 'relay-users', 'relay-users/abc', 'relay-users/0', 'tts-override', 'tts-override?identity_key=%20', `pending-ip?channel_id=${channelId}&status=denied`])
         check('chat.moderation-queue-result@1', await q(path, 400));
