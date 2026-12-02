@@ -2362,8 +2362,10 @@ class ChatServer {
     async _broadcastTtsPayload(streamId, channelUserId, payload) {
         let owner = channelUserId || null;
         if (streamId && !owner) { try { owner = (await ctx.getStreamById(streamId))?.user_id || null; } catch { owner = null; } }
-        // The same clip, in the voice the person equipped, on the speaker of the robot the channel is bound to (12-02).
+        // The same clip, in the voice the person equipped, on the speaker of the robot the channel is bound to (12-02),
+        // and a Mod's skip of a TTS clip, or a clear, stops it there too.
         if (owner && payload && payload.type === 'tts-audio') ctx.effects.robotSpeech(owner, payload);
+        else if (owner && payload && ((payload.type === 'audio-skip' && payload.kind === 'tts') || payload.type === 'audio-clear')) ctx.effects.robotSpeech(owner, { skip: true });
         if (streamId) return await this.broadcastToChannelRoom(owner, streamId, payload);
         if (channelUserId) await this.broadcastToChannelRoom(channelUserId, null, payload);
         return undefined;

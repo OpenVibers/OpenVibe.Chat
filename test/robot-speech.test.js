@@ -43,6 +43,24 @@ t('a TTS clip goes to the channel\'s robot as it plays, in the voice it was made
     assert.strictEqual(sent.body.audio, heard.audio, 'the same clip the room hears');
 });
 
+t('a Mod\'s skip of the clip playing stops it on the robot too', async () => {
+    const aq = require('../server/chat/audio-queue');
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const slow = async (text) => { if (text === 'long line') await gate; return { audio: clip, mimeType: 'audio/mpeg', engine: 'test', voiceName: 'test', voiceId: 'test', text }; };
+    tts.synthesize = slow;
+    tts.synthesizeUserVoice = slow;
+    const n = speeches().length;
+    const queued = h.chatServer.synthesizeAndBroadcastTTS(streamId, 'maticus', 'long line', null, null, 'user:maticus', null, 'm-skip');
+    release();
+    await queued;
+    await listener.next((m) => m.type === 'tts-audio' && m.message === 'long line');
+    const skipped = await aq.skip(aq.roomKey({ streamId, channelUserId: null }), { actor: 'user:streamer' });
+    assert.ok(skipped, 'the clip playing was skipped');
+    const stop = await until(() => speeches().slice(n).find((e) => e.body.skip === true));
+    assert.deepStrictEqual(stop.body, { streamer_user_id: streamer.id, skip: true });
+});
+
 t('a channel Live says no for (no robot, no speaker) is not asked again for a while', async () => {
     h.live.robotSpeech = () => ({ ok: false, reason: 'no_robot' });
     const n = speeches().length;
