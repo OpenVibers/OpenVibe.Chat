@@ -162,6 +162,32 @@ const effect = async (name, body) => { stats.effects++; return await call('POST'
 /** Fire-and-forget effect: logged, never thrown. */
 function fire(name, body) { effect(name, body).catch((err) => console.warn(`[LiveContext] ${name}: ${err.message}`)); }
 
+// The channel's chat TTS on its robot's speaker (12-02, the owner: "i also plugged in a usb speaker. make it so tts gets
+// read outloud off that … the speech should come from openvibe.live site since users equip their voices"): each clip as
+// it plays to the room goes to Live, which sends it to the robot the channel is bound to (Live's
+// /internal/chat-effects/robot-speech, Bot's POST /robots/:id/speech). A channel whose answer was no (no robot, no
+// speaker, not the owner's robot) is not asked again for two minutes, an offline robot for twenty seconds, so most
+// channels send nothing. Never throws, never awaited by the room.
+const ROBOT_SPEECH_MAX_B64 = 700 * 1024;
+const robotSpeechQuiet = new Map();   // channel owner id → until when its clips stay here
+function robotSpeech(channelUserId, frame) {
+    const owner = Number(channelUserId);
+    if (!owner || !frame || typeof frame.audio !== 'string' || !frame.audio || frame.audio.length > ROBOT_SPEECH_MAX_B64) return Promise.resolve(null);
+    const until = robotSpeechQuiet.get(owner);
+    if (until && until > Date.now()) return Promise.resolve(null);
+    return effect('robot-speech', {
+        streamer_user_id: owner, audio: frame.audio, mime: frame.mimeType || 'audio/mpeg', text: String(frame.message || '').slice(0, 200),
+        username: frame.username || null, tts_key: frame.ttsKey || null,
+    }).then((r) => {
+        if (r && r.ok === false) {
+            const brief = r.reason === 'robot_unavailable' || r.reason === 'bot.device_offline';
+            robotSpeechQuiet.set(owner, Date.now() + (brief ? 20 * 1000 : 2 * 60 * 1000));
+            if (robotSpeechQuiet.size > 5000) robotSpeechQuiet.delete(robotSpeechQuiet.keys().next().value);
+        } else robotSpeechQuiet.delete(owner);
+        return r;
+    }).catch((err) => { console.warn(`[LiveContext] robot-speech: ${err.message}`); return null; });
+}
+
 // ── TTL cache with stale-while-revalidate ─────────────────────────────────────────────────────
 
 class Swr {
@@ -944,6 +970,8 @@ const effects = {
     hardwareCommand: async (streamerUserId, command, fromUser, { subject = null, userId = null } = {}) => await effect('hardware', {
         streamer_user_id: streamerUserId, command, from_user: fromUser, ...(subject ? { from_subject: subject } : {}), ...(userId ? { from_user_id: userId } : {}),
     }),
+    // A TTS clip for the channel's robot speaker, as it plays (robotSpeech above).
+    robotSpeech,
     benchVote: (streamId, userId, choice) => effect('bench-vote', { stream_id: streamId, viewer_user_id: userId, choice }),
     createPaste: (body) => effect('paste', body).then((r) => r.paste),
     translate: (text, channelUserId) => effect('translate', { text, channel_user_id: channelUserId }).then((r) => r.translation || null),

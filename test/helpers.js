@@ -360,6 +360,8 @@ async function boot({ env = {} } = {}) {
                             : { ok: false, reason: 'login_required', message: 'Sign in to take a turn driving the robot.' });
                     }
                     return send(200, { ok: false, reason: 'no_robot', message: `No robot here (asked as ${body.from_subject || 'nobody'}, user ${body.from_user_id || '-'}).` });
+                // A TTS clip for the channel's robot speaker (12-02): a test says what Live answers; no robot by default.
+                case 'robot-speech': return send(200, live.robotSpeech ? live.robotSpeech(body) : { ok: false, reason: 'no_robot' });
                 case 'bench-vote': return send(200, { ok: true, message: 'Your Bench vote is counted.' });
                 case 'ensure-channel': {
                     let ch = [...live.channels.values()].find((c) => c.user_id === body.user_id);

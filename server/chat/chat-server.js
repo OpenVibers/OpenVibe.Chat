@@ -2360,11 +2360,11 @@ class ChatServer {
      * through the channel room, but their audio went only to the other stream's room.
      */
     async _broadcastTtsPayload(streamId, channelUserId, payload) {
-        if (streamId) {
-            let owner = channelUserId || null;
-            if (!owner) { try { owner = (await ctx.getStreamById(streamId))?.user_id || null; } catch { owner = null; } }
-            return await this.broadcastToChannelRoom(owner, streamId, payload);
-        }
+        let owner = channelUserId || null;
+        if (streamId && !owner) { try { owner = (await ctx.getStreamById(streamId))?.user_id || null; } catch { owner = null; } }
+        // The same clip, in the voice the person equipped, on the speaker of the robot the channel is bound to (12-02).
+        if (owner && payload && payload.type === 'tts-audio') ctx.effects.robotSpeech(owner, payload);
+        if (streamId) return await this.broadcastToChannelRoom(owner, streamId, payload);
         if (channelUserId) await this.broadcastToChannelRoom(channelUserId, null, payload);
         return undefined;
     }
