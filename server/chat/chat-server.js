@@ -2443,7 +2443,11 @@ class ChatServer {
         try { ttsMaxOverride = Number((await this._getChannelChatSettings(p.streamId)).tts_max_length) || undefined; } catch { /* use engine default */ }
 
         let result;
-        if (!voiceId && settings.perUserVoices) {
+        // An admin-set voice wins over everything (12-02: it applied only to chatters with no equipped voice while
+        // per-user voices were on, so an admin's change to someone with a voice of their own did nothing).
+        const override = await ttsEngine.overrideFor(p.identityKey || p.username);
+        if (override) result = await ttsEngine.synthesizeWithOverride(p.text, override, p.username, ttsMaxOverride);
+        else if (!voiceId && settings.perUserVoices) {
             // No equipped cosmetic voice → give this chatter a stable per-username voice.
             const idKey = p.identityKey || p.username || 'anon';
             result = await ttsEngine.synthesizeUserVoice(p.text, idKey, p.username, ttsMaxOverride);

@@ -320,9 +320,37 @@ async function ttsOverride(req) {
     return {
         tts_override: r ? {
             identity_key: String(r.identity_key), voice: text(r.voice), pitch: num(r.pitch), speed: num(r.speed),
-            gap: num(r.gap) || 0, set_by: num(r.set_by), updated_at: text(r.updated_at),
+            gap: num(r.gap) || 0, voice_id: r.voice_id ? text(r.voice_id) : null, rate: r.rate == null ? 1 : Number(r.rate),
+            semitones: r.semitones == null ? 0 : Number(r.semitones), set_by: num(r.set_by), updated_at: text(r.updated_at),
         } : null,
     };
+}
+
+/**
+ * The admin voice editor's data (12-02): the person's voice now (the admin's, or the one assigned to them), every
+ * catalog voice, the plain voices and the bounds, so Live's editor offers all of it and Chat clamps what is saved.
+ */
+async function ttsVoiceEditor(req) {
+    const q = query(req, { identity_key: 120 });
+    const key = String(q.identity_key || '').trim().toLowerCase();
+    if (!key) bad('identity_key is required');
+    const tts = require('./tts-engine');
+    const override = await tts.overrideFor(key);
+    const auto = tts.autoUserVoiceParams(key);
+    const strip = (p) => { const { _voiceInList, ...rest } = p; return rest; };
+    return {
+        identity_key: key, is_override: !!override,
+        params: strip(override || tts.clampVoiceParams(auto)), auto: strip(tts.clampVoiceParams(auto)),
+        voices: tts.PER_USER_BASE_VOICES, catalog: tts.voiceCatalogList(), bounds: tts.VOICE_BOUNDS,
+    };
+}
+/** A preview clip of a voice as the editor has it set, nothing saved: { audio, mimeType }. */
+async function ttsPreview(req) {
+    const b = req.body || {};
+    const text = String(b.text || 'Hey there, this is how I sound on the site!').slice(0, 160);
+    const r = await require('./tts-engine').synthesizeWithParams(text, b.params || {});
+    if (!r || !r.audio) bad('That voice could not speak right now');
+    return { audio: r.audio, mimeType: r.mimeType || 'audio/mpeg' };
 }
 
 /** S7: how many listed watch parties a public agent stream has. A count only: no host, member or name. */
@@ -408,6 +436,8 @@ router.get('/moderation/pending-ip', queue, route('pending-ip', pendingIp));
 router.get('/moderation/relay-users', queue, route('relay-users', relayUsers));
 router.get('/moderation/relay-users/:id', queue, route('relay-user', relayUser));
 router.get('/moderation/tts-override', queue, route('tts-override', ttsOverride));
+router.get('/moderation/tts-voice', queue, route('tts-voice', ttsVoiceEditor));
+router.post('/moderation/tts-preview', queue, express.json({ limit: '8kb' }), route('tts-preview', ttsPreview));
 router.get('/parties/count', serviceAuth.guard('chat.messages.read'), route('party-count', partyCount));
 router.get('/sounds', serviceAuth.guard('chat.sounds.read'), route('sounds', sounds));
 router.get('/sounds/count', serviceAuth.guard('chat.sounds.read'), route('sound-count', soundCount));

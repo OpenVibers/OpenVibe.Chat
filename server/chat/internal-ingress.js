@@ -321,7 +321,9 @@ function validateModeration(b) {
     if (b.action.startsWith('relay-') && b.action !== 'relay-unhide' && (!str(b.platform, 80) || !str(b.external_username || b.username, 120))) bad('Invalid relay identity');
     if (b.action === 'relay-hide' && b.mode != null && !['hide', 'ban'].includes(b.mode)) bad('Invalid relay action');
     if (b.action === 'relay-unhide' && !int(b.id) && (!str(b.platform, 80) || !str(b.external_username, 120))) bad('Invalid relay identity');
-    if (b.action === 'tts-voice-override' && (!str(b.identity_key, 120) || (b.params != null && (!obj(b.params) || Object.keys(b.params).some((k) => !['voice', 'pitch', 'speed', 'gap'].includes(k)) || !str(b.params.voice, 80) || ['pitch', 'speed', 'gap'].some((k) => b.params[k] != null && (!Number.isFinite(b.params[k]) || b.params[k] < 0 || b.params[k] > 10)))))) bad('Invalid TTS override');
+    // The voice's numbers are clamped by tts-engine (pitch 0-99, speed 80-450 wpm, gap 0-20, rate 0.5-2, semitones -12 to
+    // 12); here only their shape (12-02: this refused every pitch and speed above 10, so no admin's voice was ever saved).
+    if (b.action === 'tts-voice-override' && (!str(b.identity_key, 120) || (b.params != null && (!obj(b.params) || Object.keys(b.params).some((k) => !['voice', 'pitch', 'speed', 'gap', 'voice_id', 'rate', 'semitones', '_voiceInList'].includes(k)) || !str(b.params.voice, 80) || (b.params.voice_id != null && !str(b.params.voice_id, 80)) || ['pitch', 'speed', 'gap', 'rate', 'semitones'].some((k) => b.params[k] != null && !Number.isFinite(b.params[k])))))) bad('Invalid TTS override');
     if (b.action === 'disconnect' && ((!int(b.user_id) && !isIP(b.ip)) || (b.ip != null && !isIP(b.ip)))) bad('Invalid disconnect target');
     if (b.action === 'log' && (!str(b.action_type, 120) || (b.scope_type != null && !['site', 'channel', 'stream', 'room'].includes(b.scope_type)) || (b.scope_id != null && !(b.scope_type === 'room' ? str(b.scope_id, 120) : int(b.scope_id))) || (b.details != null && (!obj(b.details) || JSON.stringify(b.details).length > 8192)))) bad('Invalid moderation log');
 }
@@ -352,7 +354,7 @@ async function writeModeration(b) {
     else if (b.action === 'relay-hide') result = await db.hideRelayUser({ channelId: b.channel_id, platform: b.platform, externalUsername: b.external_username, action: b.mode || 'hide', reason: b.reason, createdBy: b.created_by });
     else if (b.action === 'relay-unhide') result = b.id ? await db.unhideRelayUser(b.id) : await db.unhideRelayUserByIdentity(b.channel_id, b.platform, b.external_username);
     else if (b.action === 'relay-record') result = await db.recordRelayUser(b.platform, b.username);
-    else if (b.action === 'tts-voice-override') result = b.params ? await db.setTtsVoiceOverride(b.identity_key, b.params, b.set_by) : await db.deleteTtsVoiceOverride(b.identity_key);
+    else if (b.action === 'tts-voice-override') result = b.params ? await db.setTtsVoiceOverride(b.identity_key, require('./tts-engine').clampVoiceParams(b.params), b.set_by) : await db.deleteTtsVoiceOverride(b.identity_key);
     else if (b.action === 'log') result = await db.logModerationAction(b);
     return { changes: result?.changes || 0, id: result?.lastInsertRowid ? Number(result.lastInsertRowid) : null };
 }

@@ -195,19 +195,88 @@ const PER_USER_BASE_VOICES = [
  * @param {string} identityKey
  * @returns {{ voice: string, pitch: number, speed: number, gap: number }}
  */
-// Espeak-safe bounds for admin-tunable voice params.
-const VOICE_BOUNDS = { pitch: [0, 99], speed: [80, 450], gap: [0, 20] };
+// Espeak-safe bounds for admin-tunable voice params; rate and semitones shape any voice after it speaks (12-02).
+const VOICE_BOUNDS = { pitch: [0, 99], speed: [80, 450], gap: [0, 20], rate: [0.5, 2], semitones: [-12, 12] };
 function _clampVoiceParams(p) {
+    p = p || {};
     const voices = new Set(PER_USER_BASE_VOICES);
     const voice = (typeof p.voice === 'string' && /^[a-z0-9+._-]{1,24}$/i.test(p.voice)) ? p.voice : 'en';
     const clamp = (v, [lo, hi], d) => { v = Math.round(Number(v)); return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d; };
+    const clampF = (v, [lo, hi], d, step) => { v = Number(v); return Number.isFinite(v) ? Math.round(Math.max(lo, Math.min(hi, v)) / step) * step : d; };
+    // A catalog voice (VOICE_CATALOG: Google, Polly, the character voices) instead of a plain espeak voice.
+    const voiceId = typeof p.voice_id === 'string' && Object.prototype.hasOwnProperty.call(VOICE_CATALOG, p.voice_id) ? p.voice_id : null;
     return {
         voice: voice, // allow any valid-looking espeak voice string (incl. catalog voices like en+f3)
         pitch: clamp(p.pitch, VOICE_BOUNDS.pitch, 50),
         speed: clamp(p.speed, VOICE_BOUNDS.speed, 165),
         gap: clamp(p.gap, VOICE_BOUNDS.gap, 0),
+        voice_id: voiceId,
+        rate: Math.round(clampF(p.rate, VOICE_BOUNDS.rate, 1, 0.05) * 100) / 100,
+        semitones: clampF(p.semitones, VOICE_BOUNDS.semitones, 0, 1),
         _voiceInList: voices.has(voice),
     };
+}
+
+/**
+ * Tempo and pitch on any clip (12-02, Maticus "was trying to change his voice and slow it down"): ffmpeg's rubberband,
+ * or atempo and asetrate where it has no rubberband. A clip with rate 1 and 0 semitones is returned as it is.
+ */
+let _rubberband = null;
+function _hasRubberband() {
+    if (_rubberband !== null) return _rubberband;
+    try { _rubberband = /\brubberband\b/.test(require('child_process').execFileSync('ffmpeg', ['-hide_banner', '-filters'], { encoding: 'utf8', timeout: 5000 })); } catch { _rubberband = false; }
+    return _rubberband;
+}
+function adjustAudio(result, { rate = 1, semitones = 0 } = {}) {
+    if (!result || !result.audio || (Math.abs(rate - 1) < 0.01 && Math.abs(semitones) < 0.01)) return Promise.resolve(result);
+    const factor = Math.pow(2, semitones / 12);
+    const filter = _hasRubberband()
+        ? `rubberband=tempo=${rate.toFixed(3)}:pitch=${factor.toFixed(4)}`
+        : `asetrate=48000*${factor.toFixed(4)},aresample=48000,atempo=${Math.max(0.5, Math.min(2, rate / factor)).toFixed(3)}`;
+    return new Promise((resolve) => {
+        const ff = require('child_process').spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-af', filter, '-f', 'mp3', '-b:a', '96k', 'pipe:1']);
+        const out = [];
+        const timer = setTimeout(() => { try { ff.kill('SIGKILL'); } catch { /* gone */ } }, 20000);
+        ff.stdout.on('data', (c) => out.push(c));
+        ff.on('error', () => { clearTimeout(timer); resolve(result); });
+        ff.on('close', (code) => {
+            clearTimeout(timer);
+            const buf = Buffer.concat(out);
+            if (code !== 0 || !buf.length) return resolve(result);   // the clip as made, never silence
+            resolve({ ...result, audio: buf.toString('base64'), mimeType: 'audio/mpeg' });
+        });
+        ff.stdin.on('error', () => { /* ffmpeg gave up early */ });
+        ff.stdin.end(Buffer.from(result.audio, 'base64'));
+    });
+}
+
+/** The admin-set voice for an identity, clamped, or null. */
+async function overrideFor(identityKey) {
+    const key = String(identityKey || '').trim().toLowerCase();
+    if (!key) return null;
+    try { const ov = await db.getTtsVoiceOverride(key); return ov && (ov.voice || ov.voice_id) ? _clampVoiceParams(ov) : null; } catch { return null; }
+}
+/**
+ * Speak with an admin-set voice: a catalog voice (as equipped) or an espeak voice with its pitch and speed, then the
+ * rate and semitones on top. It wins over an equipped voice and the per-user voice (chat-server _makeTtsAudio).
+ */
+async function synthesizeWithOverride(text, ov, username, maxLengthOverride) {
+    const settings = getTTSSettings();
+    if (!settings.enabled) return null;
+    const p = _clampVoiceParams(ov);
+    let result;
+    if (p.voice_id) result = await synthesize(text, p.voice_id, username, maxLengthOverride);
+    else {
+        const effMax = Math.min(1200, Math.max(1, Number(maxLengthOverride) || settings.maxLength));
+        const cleanText = sanitize(text, effMax, username);
+        if (!cleanText) return null;
+        result = await _synthesizeWithDef(cleanText, { engine: 'espeak-ng', params: p, name: `Voice-${p.voice}` }, `override:${p.voice}`);
+    }
+    return await adjustAudio(result, p);
+}
+/** Every catalog voice the editor offers: id, name, mark, engine and rarity (no credentials, no provider ids). */
+function voiceCatalogList() {
+    return Object.entries(VOICE_CATALOG).map(([id, v]) => ({ id, name: v.name, emoji: v.emoji || '', engine: v.engine, rarity: v.rarity || null }));
 }
 // The pure hash-derived (auto-assigned) voice — no override lookup.
 function autoUserVoiceParams(identityKey) {
@@ -549,8 +618,33 @@ function speakableEmotes(text) {
     return out.join(' ');
 }
 
+/**
+ * Markdown read as words, not symbols (12-02, the owner: TTS "reads out the asterisks … it should … filter those from
+ * tts so it doesnt read out a bunch of dumbass asterisks. same with other markdown like italic"): **bold**, *italic*,
+ * __bold__, _italic_, ~~struck~~, `code`, a heading's # and a quote's > lose their marks and keep their words. A lone
+ * asterisk or underscore inside a word (snake_case, 5*3) stays.
+ */
+function stripMarkdown(text) {
+    // Nested marks (*a *b* c*) come off from the inside out: a pass more while anything changed.
+    let s = String(text || '');
+    for (let i = 0; i < 3; i++) { const next = stripMarkdownOnce(s); if (next === s) break; s = next; }
+    return s;
+}
+function stripMarkdownOnce(text) {
+    return String(text || '')
+        .replace(/```([\s\S]*?)```/g, '$1')
+        .replace(/`([^`\n]+)`/g, '$1')
+        .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, '$2')
+        .replace(/(^|[^\w*])\*(?=\S)([^*\n]*?\S)\*(?!\w)/g, '$1$2')
+        .replace(/(^|[^\w_])_(?=\S)([^_\n]*?\S)_(?!\w)/g, '$1$2')
+        .replace(/~~(?=\S)([\s\S]*?\S)~~/g, '$1')
+        .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+        .replace(/^\s{0,3}>\s?/gm, '')
+        .replace(/\*{2,}|_{3,}|~{2,}/g, '');
+}
+
 function sanitize(text, maxLen, username) {
-    let clean = speakableEmotes(text).replace(/[<>]/g, '').replace(/[\x00-\x1f]/g, ' ').trim();
+    let clean = speakableEmotes(stripMarkdown(text)).replace(/[<>]/g, '').replace(/[\x00-\x1f]/g, ' ').trim();
     clean = replaceUrlsForTTS(clean, username);
     if (maxLen && clean.length > maxLen) clean = clean.slice(0, maxLen);
     return clean;
@@ -748,9 +842,8 @@ async function testSynthesize(provider, creds = {}) {
 // ── Exports ───────────────────────────────────────────────────
 // Synthesize an arbitrary espeak param set (admin voice preview).
 async function synthesizeWithParams(text, params) {
-    const p = _clampVoiceParams(params || {});
-    const voiceDef = { engine: 'espeak-ng', params: p, name: `Voice-${p.voice}` };
-    return await _synthesizeWithDef(sanitize(text, getTTSSettings().maxLength, null), voiceDef, `preview:${p.voice}`);
+    // The editor's preview: exactly what a message would sound like with these settings.
+    return await synthesizeWithOverride(text, params || {}, null);
 }
 
 module.exports = {
@@ -759,6 +852,10 @@ module.exports = {
     synthesize,
     synthesizeUserVoice,
     synthesizeWithParams,
+    synthesizeWithOverride,
+    overrideFor,
+    adjustAudio,
+    voiceCatalogList,
     testSynthesize,
     deriveUserVoiceParams,
     autoUserVoiceParams,
@@ -766,6 +863,7 @@ module.exports = {
     PER_USER_BASE_VOICES,
     VOICE_BOUNDS,
     sanitize,
+    stripMarkdown,
     speakableEmotes,
     getTTSSettings,
     invalidateSettingsCache,

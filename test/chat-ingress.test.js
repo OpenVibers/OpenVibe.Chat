@@ -283,9 +283,16 @@ t('moderation handles bulk deletes, pending IP decisions, relay identities and v
     assert.strictEqual((await h.db.get('SELECT COUNT(*) AS n FROM hidden_relay_users WHERE external_username = ?', ['outside'])).n, 1);
     assert.strictEqual((await post('moderation', { key: 'ingress:relay:unhide', action: 'relay-unhide', id: hide.body.id })).status, 200);
     assert.strictEqual((await h.db.get('SELECT COUNT(*) AS n FROM hidden_relay_users WHERE external_username = ?', ['outside'])).n, 0);
-    const voice = await post('moderation', { key: 'ingress:voice:set', action: 'tts-voice-override', identity_key: 'viewer', params: { voice: 'en-US', pitch: 1, speed: 1, gap: 0 }, set_by: streamer.id });
+    // Real numbers (12-02: pitch and speed above 10 were refused, so no admin's voice was ever saved), and any catalog
+    // voice slowed down and lowered.
+    const voice = await post('moderation', { key: 'ingress:voice:set', action: 'tts-voice-override', identity_key: 'viewer', params: { voice: 'en-US', pitch: 99, speed: 120, gap: 0, voice_id: 'gc_wave_daddy', rate: 0.75, semitones: -3 }, set_by: streamer.id });
     assert.strictEqual(voice.status, 200, voice.text);
-    assert.strictEqual((await h.db.getTtsVoiceOverride('viewer')).voice, 'en-US');
+    const saved = await h.db.getTtsVoiceOverride('viewer');
+    assert.deepStrictEqual([saved.voice, saved.pitch, saved.speed, saved.voice_id, saved.rate, saved.semitones], ['en-US', 99, 120, 'gc_wave_daddy', 0.75, -3]);
+    const clamped = await post('moderation', { key: 'ingress:voice:clamp', action: 'tts-voice-override', identity_key: 'viewer', params: { voice: 'en', pitch: 500, speed: 5, voice_id: 'no-such-voice', rate: 9, semitones: -40 }, set_by: streamer.id });
+    assert.strictEqual(clamped.status, 200, clamped.text);
+    const c = await h.db.getTtsVoiceOverride('viewer');
+    assert.deepStrictEqual([c.pitch, c.speed, c.voice_id, c.rate, c.semitones], [99, 80, null, 2, -12], 'clamped to what a voice can do');
     assert.strictEqual((await post('moderation', { key: 'ingress:voice:clear', action: 'tts-voice-override', identity_key: 'viewer' })).status, 200);
     assert.strictEqual(await h.db.getTtsVoiceOverride('viewer'), null);
 });

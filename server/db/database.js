@@ -754,19 +754,22 @@ async function getTtsVoiceOverride(identityKey) {
     try {
         const k = String(identityKey || '').trim().toLowerCase();
         if (!k) return null;
-        const r = await get('SELECT voice, pitch, speed, gap FROM tts_voice_overrides WHERE identity_key = ?', [k]);
+        const r = await get('SELECT voice, pitch, speed, gap, voice_id, rate, semitones FROM tts_voice_overrides WHERE identity_key = ?', [k]);
         if (!r) return null;
-        return { voice: r.voice, pitch: r.pitch, speed: r.speed, gap: r.gap || 0 };
+        return { voice: r.voice, pitch: r.pitch, speed: r.speed, gap: r.gap || 0, voice_id: r.voice_id || null,
+            rate: r.rate == null ? 1 : Number(r.rate), semitones: r.semitones == null ? 0 : Number(r.semitones) };
     } catch { return null; }
 }
 async function setTtsVoiceOverride(identityKey, params, setBy) {
     const k = String(identityKey || '').trim().toLowerCase();
     if (!k) return false;
-    await run(`INSERT INTO tts_voice_overrides (identity_key, voice, pitch, speed, gap, set_by, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ov_now())
+    await run(`INSERT INTO tts_voice_overrides (identity_key, voice, pitch, speed, gap, voice_id, rate, semitones, set_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ov_now())
          ON CONFLICT(identity_key) DO UPDATE SET voice=excluded.voice, pitch=excluded.pitch,
-             speed=excluded.speed, gap=excluded.gap, set_by=excluded.set_by, updated_at=ov_now()`,
-        [k, params.voice, params.pitch, params.speed, params.gap || 0, setBy || null]);
+             speed=excluded.speed, gap=excluded.gap, voice_id=excluded.voice_id, rate=excluded.rate,
+             semitones=excluded.semitones, set_by=excluded.set_by, updated_at=ov_now()`,
+        [k, params.voice, params.pitch, params.speed, params.gap || 0, params.voice_id || null,
+            params.rate == null ? 1 : params.rate, params.semitones == null ? 0 : params.semitones, setBy || null]);
     return true;
 }
 async function deleteTtsVoiceOverride(identityKey) {
