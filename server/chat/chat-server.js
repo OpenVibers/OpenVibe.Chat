@@ -2363,9 +2363,11 @@ class ChatServer {
         let owner = channelUserId || null;
         if (streamId && !owner) { try { owner = (await ctx.getStreamById(streamId))?.user_id || null; } catch { owner = null; } }
         // The same clip, in the voice the person equipped, on the speaker of the robot the channel is bound to (12-02),
-        // and a Mod's skip of a TTS clip, or a clear, stops it there too.
+        // a channel's !sound and a soundboard clip as well (12-03, the owner: "I don't think sound commands work on the
+        // robot"), and a Mod's skip of the clip playing, or a clear, stops it there too.
         if (owner && payload && payload.type === 'tts-audio') ctx.effects.robotSpeech(owner, payload);
-        else if (owner && payload && ((payload.type === 'audio-skip' && payload.kind === 'tts') || payload.type === 'audio-clear')) ctx.effects.robotSpeech(owner, { skip: true });
+        else if (owner && payload && payload.type === 'soundboard-audio') this._robotSound(owner, payload);
+        else if (owner && payload && (payload.type === 'audio-skip' || payload.type === 'audio-clear')) ctx.effects.robotSpeech(owner, { skip: true });
         if (streamId) return await this.broadcastToChannelRoom(owner, streamId, payload);
         if (channelUserId) await this.broadcastToChannelRoom(channelUserId, null, payload);
         return undefined;
@@ -2479,6 +2481,25 @@ class ChatServer {
                 timestamp: new Date().toISOString(),
             },
         };
+    }
+
+    /**
+     * A sound clip for the channel's robot, as the room hears it: the speed is tempo (the pitch kept) and pitchShift is in
+     * the room's units (100 = an octave up), both applied here with ffmpeg (tts-engine adjustAudio), since the robot
+     * plays a clip as it is sent. Its text is the command ("!airhorn"), which Bot's live activity shows as a sound.
+     * Never awaited by the room and never throws.
+     */
+    async _robotSound(owner, payload) {
+        try {
+            const speed = Math.max(0.25, Math.min(4, Number(payload.speed) || 1));
+            const semitones = Math.max(-24, Math.min(24, (Number(payload.pitchShift) || 0) * 12 / 100));
+            const made = await ttsEngine.adjustAudio({ audio: payload.audio, mimeType: payload.mimeType || 'audio/mpeg' }, { rate: speed, semitones });
+            const title = String(payload.title || '').trim();
+            const text = /^![\w-]{1,40}$/.test(title) ? title : `!${String(payload.soundId || 'sound').replace(/[^\w-]/g, '').slice(0, 39) || 'sound'}`;
+            await ctx.effects.robotSpeech(owner, { audio: made.audio, mimeType: made.mimeType || 'audio/mpeg', message: text, username: payload.username || null });
+        } catch (err) {
+            console.warn('[ChannelSound] robot:', err.message);
+        }
     }
 
     /** The queue's channel !sound performer: read the clip now, return the soundboard-audio frame. */

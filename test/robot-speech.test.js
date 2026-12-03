@@ -3,7 +3,8 @@
  * The channel's chat TTS on its robot's speaker (12-02, the owner: "i also plugged in a usb speaker. make it so tts gets
  * read outloud off that … the speech should come from openvibe.live site since users equip their voices"): each TTS
  * clip, as it plays to the room, also goes to Live (/internal/chat-effects/robot-speech), which sends it to the robot
- * the channel is bound to. A channel Live says no for is not asked again for a while; sound clips are not speech.
+ * the channel is bound to. A channel Live says no for is not asked again for a while. A channel's !sound plays there as
+ * well, with its speed and pitch (12-03, the owner: "I don't think sound commands work on the robot").
  */
 const assert = require('assert');
 const { boot, suite } = require('./helpers');
@@ -57,6 +58,31 @@ t('a Mod\'s skip of the clip playing stops it on the robot too', async () => {
     await listener.next((m) => m.type === 'tts-audio' && m.message === 'long line');
     const skipped = await aq.skip(aq.roomKey({ streamId, channelUserId: null }), { actor: 'user:streamer' });
     assert.ok(skipped, 'the clip playing was skipped');
+    const stop = await until(() => speeches().slice(n).find((e) => e.body.skip === true));
+    assert.deepStrictEqual(stop.body, { streamer_user_id: streamer.id, skip: true });
+});
+
+t('a channel\'s !sound plays on the robot too, as the room hears it, named by its command', async () => {
+    h.live.robotSpeech = () => ({ ok: true, result: 'sent' });
+    const n = speeches().length;
+    await h.chatServer._broadcastTtsPayload(streamId, null, { type: 'soundboard-audio', username: 'maticus', title: '!airhorn', audio: clip, mimeType: 'audio/mpeg', speed: 1, pitchShift: 0, source: 'channel-sound' });
+    const sent = await until(() => speeches().slice(n)[0]);
+    assert.deepStrictEqual(sent.body, { streamer_user_id: streamer.id, audio: clip, mime: 'audio/mpeg', text: '!airhorn', username: 'maticus', tts_key: null });
+    // Its speed and pitch (pitchShift 100 = an octave up) are made into the clip the robot gets.
+    const asked = [];
+    const real = tts.adjustAudio;
+    tts.adjustAudio = async (r, opts) => { asked.push(opts); return { ...r, audio: 'c2xvd2Vy' }; };
+    try {
+        await h.chatServer._broadcastTtsPayload(streamId, null, { type: 'soundboard-audio', username: 'bob', title: '!airhorn', audio: clip, mimeType: 'audio/mpeg', speed: 0.5, pitchShift: 100, source: 'channel-sound' });
+        const slowed = await until(() => speeches().slice(n + 1)[0]);
+        assert.deepStrictEqual(asked, [{ rate: 0.5, semitones: 12 }]);
+        assert.strictEqual(slowed.body.audio, 'c2xvd2Vy');
+    } finally { tts.adjustAudio = real; }
+});
+
+t('a Mod\'s skip of a sound stops it on the robot too', async () => {
+    const n = speeches().length;
+    await h.chatServer._broadcastTtsPayload(streamId, null, { type: 'audio-skip', kind: 'channel-sound' });
     const stop = await until(() => speeches().slice(n).find((e) => e.body.skip === true));
     assert.deepStrictEqual(stop.body, { streamer_user_id: streamer.id, skip: true });
 });
