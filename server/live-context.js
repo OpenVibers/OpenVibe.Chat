@@ -92,7 +92,7 @@ function defaultModerationSettings(channelId) {
         caps_percentage_limit: 0,
         aggressive_filter: 0,
         max_message_length: 500,
-        tts_max_length: 200,
+        tts_max_length: 1000,   // a whole message is read aloud (2026-12-03; migration 0088)
         slur_filter_enabled: 0,
         slur_filter_use_builtin: 1,
         slur_filter_terms: '',

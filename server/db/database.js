@@ -1133,7 +1133,7 @@ async function upsertChannelModerationSettings(channelId, fields) {
         }
         // tts_max_length and sub_only, as Live: after the UPDATE or the fresh INSERT.
         if (fields.tts_max_length !== undefined) {
-            await run('UPDATE channel_moderation_settings SET tts_max_length = ? WHERE channel_id = ?', [Math.min(1000, Math.max(10, Number(fields.tts_max_length) || 200)), channelId]);
+            await run('UPDATE channel_moderation_settings SET tts_max_length = ? WHERE channel_id = ?', [Math.min(1000, Math.max(10, Number(fields.tts_max_length) || 1000)), channelId]);
         }
         if (fields.sub_only !== undefined) await run('UPDATE channel_moderation_settings SET sub_only = ? WHERE channel_id = ?', [fields.sub_only ? 1 : 0, channelId]);
         const row = await get('SELECT * FROM channel_moderation_settings WHERE channel_id = ?', [channelId]);

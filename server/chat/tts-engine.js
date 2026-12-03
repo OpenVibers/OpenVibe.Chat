@@ -155,6 +155,10 @@ let _settingsCache = null;
 let _settingsCacheTime = 0;
 const SETTINGS_CACHE_TTL = 30_000; // 30s
 
+/** How much of a message TTS reads when nothing chose another length: all of it (the owner, 2026-12-03: "it doesnt
+ *  read out their full tts message when its long it gets cut off"). */
+const DEFAULT_TTS_MAX_LENGTH = 1000;
+
 function getTTSSettings() {
     const now = Date.now();
     if (_settingsCache && (now - _settingsCacheTime) < SETTINGS_CACHE_TTL) return _settingsCache;
@@ -169,7 +173,9 @@ function getTTSSettings() {
         awsAccessKeyId:        owner.value('amazon_polly_access_key_id', 'CHAT_POLLY_ACCESS_KEY_ID', ctx.getSetting('tts_aws_access_key_id') || ''),
         awsSecretAccessKey:    owner.value('amazon_polly_secret_access_key', 'CHAT_POLLY_SECRET_ACCESS_KEY', ctx.getSetting('tts_aws_secret_access_key') || ''),
         awsRegion:             owner.value('amazon_polly_region', 'CHAT_POLLY_REGION', ctx.getSetting('tts_aws_region') || 'us-east-1'),
-        maxLength:             ctx.getSetting('tts_max_length') || 200,
+        // A whole message is read: 1000 characters, the most a channel's setting takes, is longer than a chat message by
+        // default (500).
+        maxLength:             ctx.getSetting('tts_max_length') || DEFAULT_TTS_MAX_LENGTH,
         maxQueuePerUser:       ctx.getSetting('tts_max_queue_per_user') || 3,
         maxQueueGlobal:        ctx.getSetting('tts_max_queue_global') || 20,
         defaultVoice:          ctx.getSetting('tts_default_voice') || 'gary',
@@ -646,8 +652,19 @@ function stripMarkdownOnce(text) {
 function sanitize(text, maxLen, username) {
     let clean = speakableEmotes(stripMarkdown(text)).replace(/[<>]/g, '').replace(/[\x00-\x1f]/g, ' ').trim();
     clean = replaceUrlsForTTS(clean, username);
-    if (maxLen && clean.length > maxLen) clean = clean.slice(0, maxLen);
+    if (maxLen && clean.length > maxLen) clean = cutAtWord(clean, maxLen);
     return clean;
+}
+
+/** The first maxLen characters, ending at the last whole word when one ends in the last 40 % (a line cut short is never
+ *  read to the middle of a word). */
+function cutAtWord(text, maxLen) {
+    let cut = text.slice(0, maxLen);
+    if (/\S/.test(text[maxLen] || '')) {
+        const space = cut.search(/\s\S*$/);
+        if (space >= maxLen * 0.6) cut = cut.slice(0, space);
+    }
+    return cut.trim();
 }
 
 // ── Exchange TTS (behind tts_exchange, off) ───────────────────
