@@ -109,6 +109,84 @@ h2 { font-size: 1.15rem; margin: 1.4em 0 .5em; }
 .oc-call { margin: 12px 0; padding: 10px 14px; background: var(--oc-panel); border: 1px solid var(--oc-line); border-radius: 12px; }
 .oc-call h2 { margin: 0 0 4px; font-size: 1.05rem; }
 .oc-call-people { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; }
+/* The call stage (public/web/call.js, 2026-12-02): a tile per person, one control bar, the devices sheet, full screen. */
+.oc-stage {
+  --oc-i-mic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='3' width='6' height='11' rx='3'/%3E%3Cpath d='M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8'/%3E%3C/svg%3E");
+  --oc-i-mic-off: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='3' width='6' height='11' rx='3'/%3E%3Cpath d='M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8M3 3l18 18'/%3E%3C/svg%3E");
+  --oc-i-cam: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='6' width='12' height='12' rx='2'/%3E%3Cpath d='M15 10l6-3v10l-6-3'/%3E%3C/svg%3E");
+  --oc-i-cam-off: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='6' width='12' height='12' rx='2'/%3E%3Cpath d='M15 10l6-3v10l-6-3M2 2l20 20'/%3E%3C/svg%3E");
+  --oc-i-gear: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3Cpath d='M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z'/%3E%3C/svg%3E");
+  --oc-i-full: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5'/%3E%3C/svg%3E");
+  --oc-i-shrink: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5'/%3E%3C/svg%3E");
+  --oc-i-hangup: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg transform='rotate(135 12 12)'%3E%3Cpath d='M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2'/%3E%3C/g%3E%3C/svg%3E");
+  --oc-i-headphones: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 16v-4a8 8 0 0 1 16 0v4'/%3E%3Crect x='3' y='15' width='4' height='6' rx='1.5'/%3E%3Crect x='17' y='15' width='4' height='6' rx='1.5'/%3E%3C/svg%3E");
+}
+.oc-stage.is-joined .oc-call-controls, .oc-stage.is-joined .oc-call-join-note { display: none; }
+.oc-call-people.oc-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 10px; margin: 10px 0; }
+.oc-tiles[data-count="1"] { grid-template-columns: minmax(0, 1fr); max-width: 720px; }
+.oc-tiles[data-count="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.oc-tiles > .oc-muted { grid-column: 1 / -1; }
+.oc-tile { position: relative; min-width: 0; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 14px; background: var(--oc-panel-2); border: 1px solid var(--oc-line); outline: 3px solid transparent; outline-offset: -3px; transition: outline-color .15s ease; animation: oc-tile-in .22s ease-out; }
+.oc-tile.is-speaking { outline-color: var(--oc-ok-fill); }
+.oc-tile-media { position: absolute; inset: 0; display: grid; place-items: center; }
+.oc-tile-face { display: grid; place-items: center; width: clamp(48px, 26%, 104px); aspect-ratio: 1; overflow: hidden; border-radius: 50%; background: var(--oc-face, var(--oc-accent)); color: var(--oc-on-accent); font-weight: 800; font-size: clamp(1rem, 2.6vw, 1.7rem); transition: box-shadow .18s ease, transform .18s ease; }
+.oc-tile-face img { width: 100%; height: 100%; object-fit: cover; }
+.oc-tile.is-speaking .oc-tile-face { box-shadow: 0 0 0 4px var(--oc-panel-2), 0 0 0 7px var(--oc-ok-fill); transform: scale(1.03); }
+.oc-tile-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: var(--oc-bg); }
+.oc-tile-video.is-mirror { transform: scaleX(-1); }
+.oc-tile.has-video .oc-tile-face { visibility: hidden; }
+.oc-tile-label { position: absolute; left: 8px; bottom: 8px; display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: calc(100% - 16px); padding: 4px 10px; border-radius: 999px; background: color-mix(in srgb, var(--oc-bg) 74%, transparent); color: var(--oc-text); font-size: .85rem; font-weight: 600; }
+.oc-tile-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-tile-state { display: none; font-size: 0; }
+.oc-tile-state.is-muted, .oc-tile-state.is-listening { display: inline-block; flex: none; width: 16px; height: 16px; background: var(--oc-red); -webkit-mask: var(--oc-i-mic-off) center / contain no-repeat; mask: var(--oc-i-mic-off) center / contain no-repeat; }
+.oc-tile-state.is-listening { background: var(--oc-muted); -webkit-mask-image: var(--oc-i-headphones); mask-image: var(--oc-i-headphones); }
+.oc-call-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; padding: 8px 0 4px; }
+.oc-call-bar[hidden], .oc-call-bar [hidden] { display: none !important; }
+.oc-call-bar .oc-cb { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 48px; height: 48px; padding: 0; border-radius: 50%; border: 1px solid var(--oc-line); background: var(--oc-panel-2); color: var(--oc-text); font-size: 0; transition: background-color .15s ease, color .15s ease, transform .12s ease; }
+.oc-call-bar .oc-cb::before { content: ''; flex: none; width: 22px; height: 22px; background: currentColor; -webkit-mask: var(--oc-i) center / contain no-repeat; mask: var(--oc-i) center / contain no-repeat; }
+.oc-call-bar .oc-cb:hover { background: color-mix(in srgb, var(--oc-panel-2) 82%, var(--oc-text)); }
+.oc-call-bar .oc-cb:active { transform: scale(.93); }
+.oc-call-bar .oc-cb:focus-visible, .oc-call-bar .oc-cb-leave:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
+.oc-cb-mic { --oc-i: var(--oc-i-mic); }
+.oc-call-bar .oc-cb-mic[aria-pressed="true"] { --oc-i: var(--oc-i-mic-off); background: var(--oc-red-fill); color: var(--oc-on-accent); border-color: transparent; }
+.oc-cb-cam { --oc-i: var(--oc-i-cam-off); }
+.oc-call-bar .oc-cb-cam[aria-pressed="true"] { --oc-i: var(--oc-i-cam); background: var(--oc-accent); color: var(--oc-on-accent); border-color: transparent; }
+.oc-cb-devices { --oc-i: var(--oc-i-gear); }
+.oc-call-bar .oc-cb-devices[aria-expanded="true"] { background: var(--oc-accent); color: var(--oc-on-accent); border-color: transparent; }
+.oc-cb-full { --oc-i: var(--oc-i-full); }
+.oc-cb-full[aria-pressed="true"] { --oc-i: var(--oc-i-shrink); }
+.oc-call-bar .oc-cb-leave { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 48px; padding: 0 18px; border-radius: 999px; background: var(--oc-red-fill); color: var(--oc-on-accent); transition: transform .12s ease; }
+.oc-call-bar .oc-cb-leave:active { transform: scale(.95); }
+.oc-call-bar .oc-cb-leave::before { content: ''; flex: none; width: 22px; height: 22px; background: currentColor; -webkit-mask: var(--oc-i-hangup) center / contain no-repeat; mask: var(--oc-i-hangup) center / contain no-repeat; }
+.oc-call-sheet { max-width: 440px; margin: 8px auto 0; padding: 14px; background: var(--oc-panel); border: 1px solid var(--oc-line); border-radius: 16px; animation: oc-sheet-in .18s ease-out; }
+.oc-call-sheet[hidden] { display: none; }
+.oc-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+.oc-sheet-head strong { font-size: 1rem; }
+.oc-sheet-close { min-height: 36px; padding: 6px 14px; border-radius: 999px; background: var(--oc-panel-2); color: var(--oc-text); border: 1px solid var(--oc-line); }
+.oc-dev-group { margin-top: 10px; }
+.oc-dev-title { margin: 0 0 4px; color: var(--oc-muted); font-size: .75rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.oc-dev-list { display: grid; gap: 2px; }
+.oc-dev { position: relative; display: block; width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px 10px 40px; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--oc-text); font-weight: 500; }
+.oc-dev::before { content: ''; position: absolute; left: 12px; top: 50%; width: 16px; height: 16px; margin-top: -8px; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--oc-muted); transition: border-color .15s ease, box-shadow .15s ease; }
+.oc-dev:hover { background: var(--oc-panel-2); }
+.oc-dev.is-on { border-color: var(--oc-line); background: var(--oc-panel-2); font-weight: 700; }
+.oc-dev.is-on::before { border-color: var(--oc-accent); box-shadow: inset 0 0 0 3px var(--oc-panel-2), inset 0 0 0 8px var(--oc-accent); }
+.oc-level { height: 8px; margin: 10px 2px 4px; overflow: hidden; border-radius: 999px; background: var(--oc-panel-2); }
+.oc-level > span { display: block; height: 100%; background: var(--oc-ok-fill); transform: scaleX(0); transform-origin: left center; transition: transform .1s linear; }
+.oc-level-note { margin: 2px; font-size: .8rem; }
+.oc-stage:fullscreen, .oc-stage.is-full { display: flex; flex-direction: column; margin: 0; padding: 16px max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); overflow: auto; border-radius: 0; border: 0; background: var(--oc-bg); }
+.oc-stage.is-full:not(:fullscreen) { position: fixed; inset: 0; z-index: 10000; }
+.oc-stage:fullscreen .oc-tiles, .oc-stage.is-full .oc-tiles { flex: 1 1 auto; align-content: center; width: 100%; max-width: none; }
+.oc-stage:fullscreen .oc-tiles[data-count="1"], .oc-stage.is-full .oc-tiles[data-count="1"] { max-width: min(100%, calc((100vh - 170px) * 16 / 9)); margin-inline: auto; }
+@keyframes oc-tile-in { from { opacity: 0; transform: scale(.96); } }
+@keyframes oc-sheet-in { from { opacity: 0; transform: translateY(calc(8px * var(--ov-move, 1))); } }
+@keyframes oc-sheet-up { from { transform: translateY(100%); } }
+@media (max-width: 640px) {
+  .oc-tiles[data-count="2"] { grid-template-columns: minmax(0, 1fr); }
+  .oc-call-sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10001; max-width: none; max-height: 78vh; margin: 0; overflow: auto; padding: 16px max(16px, env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); border-radius: 18px 18px 0 0; box-shadow: 0 -12px 40px color-mix(in srgb, var(--oc-bg) 60%, transparent); animation-name: oc-sheet-up; }
+  .oc-call-bar .oc-cb-leave { width: 56px; padding: 0; font-size: 0; }
+}
+html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet { animation: none; }
 .oc-call-controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; }
 .oc-call-controls button[hidden] { display: none; }
 .oc-call-status:empty { display: none; }

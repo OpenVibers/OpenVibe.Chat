@@ -1,12 +1,23 @@
-/* openvibe.chat call rooms: the room's voice call in the page. Audio only, peer to peer (a full mesh, as
-   Live's call client), signalled over /ws/call?channelId=room-<slug> with the protocol of
-   server/calls/call-server.js: the newcomer offers to everyone already in, the others answer. The room's
-   roles decide who talks (the server force-mutes listeners; this client never sends a microphone it may
-   not use). Names are set with textContent. The room's chat works without this file.
-   A 1:1 call's page (/call/<channel>) joins only when the person presses "Turn on microphone":
-   opening or refreshing the page asks for nothing. While its caller waits (cfg.call.ring) it says
-   ringing and listens on a /ws/chat socket for the callee's vc-call-response: accepted (they are on their way),
-   declined, busy or no-answer (then the call is left). */
+/* openvibe.chat calls: the call stage. One call in the page, peer to peer (a full mesh, as Live's call client),
+   signalled over /ws/call?channelId=<channel> with the protocol of server/calls/call-server.js: the newcomer offers to
+   everyone already in, the others answer. The room's roles decide who talks (the server force-mutes listeners; this
+   client never sends a microphone or a camera it may not use). Names are set with textContent. The room's chat works
+   without this file.
+
+   The stage (2026-12-02, the owner: the call should open "like the openvibe.chat discord clone … the base modular
+   system for everything like this", with "a settings button that brings you to mic settings"): a tile per person
+   (their picture, their name, a ring while they talk, muted or listening), their camera in the tile when it is on,
+   and one control bar: microphone, camera, devices, full screen, leave. Devices: the microphone with a level meter,
+   the speaker (where the browser can pick one) and the camera, remembered in this browser.
+
+   The camera needs no renegotiation: in a call whose mode has a camera, every connection carries a video transceiver
+   from the start (the offerer adds one, the answerer turns the offered one to sendrecv), and turning the camera on or
+   off, or switching it, is replaceTrack. A re-offer (another client adding a track later) is answered as usual.
+
+   A 1:1 call's page (/call/<channel>) joins only when the person presses "Turn on microphone": opening or refreshing
+   the page asks for nothing. While its caller waits (cfg.call.ring) it says ringing and listens on a /ws/chat socket
+   for the callee's vc-call-response: accepted (they are on their way), declined, busy or no-answer (then the call is
+   left). */
 (function () {
   'use strict';
   var cfg = (window.__OV_PAGE && window.__OV_PAGE.chat) || null;
@@ -14,16 +25,23 @@
   var $ = function (id) { return document.getElementById(id); };
   var joinBtn = $('oc-call-join'), muteBtn = $('oc-call-mute'), leaveBtn = $('oc-call-leave');
   var statusEl = $('oc-call-status'), peopleEl = $('oc-call-people'), countEl = $('oc-call-count'), howEl = $('oc-call-how');
+  var section = $('oc-call');
   if (!joinBtn) return;
 
   var canTalk = !!cfg.call.talk;
   var ws = null, myPeerId = null, localStream = null, muted = false, forceMuted = !canTalk, joined = false, connecting = false;
+  var callMode = '';             // the channel's mode from the welcome: 'mic', 'mic+cam' or 'cam+mic'
+  var camTrack = null, camStream = null, forceCamOff = !canTalk, camStarting = false;
   var attempt = 0;   // each join; a teardown makes an attempt still starting stale
   var iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
   var ringing = cfg.call.ring && cfg.call.ring.id ? cfg.call.ring : null;   // the callee the caller waits for
   var ringSock = null;
-  var peers = new Map();      // peerId → { pc, audio, pending: [candidates] }
+  var peers = new Map();      // peerId → { pc, audio, videoTx, videoStream, pending: [candidates] }
   var people = new Map();     // peerId → participant info from the server
+  var tiles = new Map();      // peerId → { li, media, face, name, state, video }
+  var stageDrawn = false;     // the people list is tiles (the server's plain list is replaced on the first welcome)
+  var meter = null;           // the microphone's level: { ctx, an, data, level, speaking, loudAt, timer }
+  var prefs = loadPrefs();    // { mic, speaker, cam }: device ids picked in this browser
 
   function status(text) { if (statusEl) statusEl.textContent = text || ''; }
   function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
@@ -33,34 +51,388 @@
     return m ? decodeURIComponent(m[1]) : null;
   }
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function setClass(n, c, on) {
+    if (!n) return;
+    var list = String(n.className || '').split(/\s+/).filter(function (x) { return x && x !== c; });
+    if (on) list.push(c);
+    n.className = list.join(' ');
+  }
+  function tracksOf(s, kind) {
+    if (!s) return [];
+    if (kind === 'audio' && s.getAudioTracks) return s.getAudioTracks();
+    if (kind === 'video' && s.getVideoTracks) return s.getVideoTracks();
+    return [];
+  }
+  function loadPrefs() {
+    try { var p = JSON.parse(window.localStorage.getItem('oc-call-devices') || '{}'); return p && typeof p === 'object' ? p : {}; } catch (e) { return {}; }
+  }
+  function savePrefs() { try { window.localStorage.setItem('oc-call-devices', JSON.stringify(prefs)); } catch (e) { /* private window */ } }
+  function media() { return navigator.mediaDevices && navigator.mediaDevices.getUserMedia ? navigator.mediaDevices : null; }
+  function micConstraints(id, exact) {
+    var c = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    if (id) c.deviceId = exact ? { exact: id } : { ideal: id };
+    return c;
+  }
+  function camConstraints(id) {
+    var c = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24, max: 30 } };
+    if (id) c.deviceId = { exact: id };
+    return c;
+  }
+  function modeHasCamera() { return /cam/.test(callMode || ''); }
+  function camAllowed() { return canTalk && !forceCamOff && modeHasCamera() && !!media(); }
 
+  // ---- The stage: the control bar under the tiles, the devices sheet, full screen ----------------------------------
+  var bar = null, camBtn = null, devBtn = null, fullBtn = null, sheet = null, levelEl = null;
+  function barButton(id, cls, label) {
+    var b = el('button', 'oc-cb ' + cls, label);
+    b.type = 'button'; b.id = id; b.title = label; b.setAttribute('aria-label', label);
+    return b;
+  }
+  function buildStage() {
+    if (!section) return;
+    setClass(section, 'oc-stage', true);
+    bar = el('div', 'oc-call-bar');
+    bar.setAttribute('role', 'toolbar'); bar.setAttribute('aria-label', 'Call controls');
+    bar.hidden = true;
+    camBtn = barButton('oc-call-cam', 'oc-cb-cam', 'Turn camera on'); camBtn.hidden = true;
+    camBtn.setAttribute('aria-pressed', 'false');
+    devBtn = barButton('oc-call-devices-btn', 'oc-cb-devices', 'Microphone, speaker and camera');
+    devBtn.setAttribute('aria-expanded', 'false'); devBtn.setAttribute('aria-controls', 'oc-call-devices');
+    fullBtn = barButton('oc-call-full', 'oc-cb-full', 'Full screen');
+    fullBtn.setAttribute('aria-pressed', 'false');
+    setClass(muteBtn, 'oc-cb', true); setClass(muteBtn, 'oc-cb-mic', true);
+    setClass(leaveBtn, 'oc-cb-leave', true);
+    [muteBtn, camBtn, devBtn, fullBtn, leaveBtn].forEach(function (b) { if (b) bar.appendChild(b); });
+    var controls = joinBtn.parentNode;
+    if (controls && controls.parentNode === section && section.insertBefore) section.insertBefore(bar, controls.nextSibling);
+    else section.appendChild(bar);
+    camBtn.addEventListener('click', function () { setCamera(!camTrack); });
+    devBtn.addEventListener('click', toggleDevices);
+    fullBtn.addEventListener('click', toggleFull);
+    document.addEventListener('fullscreenchange', function () { paintFull(document.fullscreenElement === section); });
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      if (sheet && !sheet.hidden) { closeDevices(); return; }
+      if (/\bis-full\b/.test(section.className || '') && !document.fullscreenElement) paintFull(false);
+    });
+  }
+
+  function paintFull(on) {
+    setClass(section, 'is-full', on);
+    if (!fullBtn) return;
+    fullBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    var label = on ? 'Leave full screen' : 'Full screen';
+    fullBtn.textContent = label; fullBtn.title = label; fullBtn.setAttribute('aria-label', label);
+  }
+  // The element's real full screen where the browser has it; otherwise (an iPhone) the stage fills the window.
+  function toggleFull() {
+    if (document.fullscreenElement) { if (document.exitFullscreen) document.exitFullscreen(); return; }
+    if (/\bis-full\b/.test(section.className || '')) { paintFull(false); return; }
+    if (section.requestFullscreen) {
+      var r = section.requestFullscreen();
+      if (r && r.catch) r.catch(function () { paintFull(true); });
+    } else paintFull(true);
+  }
+
+  // ---- Tiles ----------------------------------------------------------------------------------------------------------
+  function nameOf(p, id) { return (p.displayName || p.username || p.anonId || 'Guest') + (id === myPeerId ? ' (you)' : ''); }
+  function initials(name) {
+    var parts = String(name || '?').replace(/\(you\)$/, '').trim().split(/\s+/);
+    return ((parts[0] || '?').charAt(0) + (parts.length > 1 ? parts[parts.length - 1].charAt(0) : '')).toUpperCase();
+  }
+  function tileFor(id) {
+    var t = tiles.get(id);
+    if (t) return t;
+    var li = el('li', 'oc-tile');
+    var box = el('div', 'oc-tile-media');
+    var face = el('span', 'oc-tile-face');
+    face.setAttribute('aria-hidden', 'true');
+    box.appendChild(face);
+    var label = el('span', 'oc-tile-label');
+    var state = el('span', 'oc-tile-state');
+    var name = el('span', 'oc-tile-name');
+    label.appendChild(state); label.appendChild(name);
+    li.appendChild(box); li.appendChild(label);
+    t = { li: li, media: box, face: face, name: name, state: state, video: null, picture: null };
+    tiles.set(id, t);
+    peopleEl.appendChild(li);
+    return t;
+  }
+  function paintFace(t, p) {
+    var url = typeof p.avatarUrl === 'string' && /^https:\/\//.test(p.avatarUrl) ? p.avatarUrl : '';
+    if (t.picture !== url) {
+      t.picture = url;
+      t.face.textContent = '';
+      if (url) { var img = el('img'); img.alt = ''; img.src = url; img.loading = 'lazy'; img.decoding = 'async'; t.face.appendChild(img); }
+    }
+    if (!url) t.face.textContent = initials(p.displayName || p.username || p.anonId);
+    var colour = typeof p.profileColor === 'string' && /^#[0-9a-f]{3,8}$/i.test(p.profileColor) ? p.profileColor : '';
+    if (t.face.style && t.face.style.setProperty) {
+      if (colour) t.face.style.setProperty('--oc-face', colour); else t.face.style.removeProperty('--oc-face');
+    }
+  }
+  function showVideo(t, stream, mirror) {
+    if (stream) {
+      if (!t.video) {
+        t.video = el('video', 'oc-tile-video');
+        t.video.autoplay = true; t.video.muted = true; t.video.playsInline = true;
+        t.video.setAttribute('playsinline', ''); t.video.setAttribute('aria-hidden', 'true');
+        t.media.appendChild(t.video);
+      }
+      if (t.video.srcObject !== stream) t.video.srcObject = stream;
+      setClass(t.video, 'is-mirror', !!mirror);
+      setClass(t.li, 'has-video', true);
+    } else if (t.video) {
+      t.video.srcObject = null; t.video.remove(); t.video = null;
+      setClass(t.li, 'has-video', false);
+    }
+  }
+  function paintTile(id) {
+    var p = people.get(id);
+    if (!p || !peopleEl || !stageDrawn) return;
+    var t = tileFor(id), me = id === myPeerId;
+    t.name.textContent = nameOf(p, id);
+    paintFace(t, p);
+    var listening = me ? !canTalk : (p.canTalk === false || !!p.forceMuted);
+    var isMuted = me ? (muted || forceMuted || !localStream) : !!p.muted;
+    var state = listening ? 'listening' : isMuted ? 'muted' : '';
+    t.state.textContent = state ? '(' + state + ')' : '';
+    t.state.className = 'oc-tile-state' + (state ? ' is-' + state : '');
+    var speaking = !listening && !isMuted && (me ? !!(meter && meter.speaking) : !!p.speaking);
+    setClass(t.li, 'is-speaking', speaking);
+    setClass(t.li, 'is-me', me);
+    if (me) showVideo(t, camTrack ? camStream : null, true);
+    else { var peer = peers.get(id); showVideo(t, !p.cameraOff && peer && peer.videoStream ? peer.videoStream : null, false); }
+  }
   function render() {
     if (!peopleEl) return;
-    peopleEl.textContent = '';
-    if (!people.size) { peopleEl.appendChild(el('li', 'oc-muted', 'Nobody is in the call yet.')); }
-    people.forEach(function (p, id) {
-      var li = el('li', null, (p.displayName || p.username || p.anonId || 'Guest') + (id === myPeerId ? ' (you)' : ''));
-      var state = p.canTalk === false || p.forceMuted ? 'listening' : p.muted ? 'muted' : '';
-      if (state) { li.appendChild(document.createTextNode(' ')); li.appendChild(el('span', 'oc-muted', '(' + state + ')')); }
-      peopleEl.appendChild(li);
-    });
-    if (countEl) countEl.textContent = people.size ? '· ' + people.size + ' in' : '';
+    if (!people.size) {
+      tiles.clear(); stageDrawn = false;
+      setClass(peopleEl, 'oc-tiles', false);
+      peopleEl.textContent = '';
+      peopleEl.appendChild(el('li', 'oc-muted', 'Nobody is in the call yet.'));
+      peopleEl.setAttribute('data-count', '0');
+      if (countEl) countEl.textContent = '';
+      return;
+    }
+    if (!stageDrawn) { peopleEl.textContent = ''; tiles.clear(); stageDrawn = true; setClass(peopleEl, 'oc-tiles', true); }
+    tiles.forEach(function (t, id) { if (!people.has(id)) { t.li.remove(); tiles.delete(id); } });
+    people.forEach(function (p, id) { paintTile(id); });
+    peopleEl.setAttribute('data-count', String(Math.min(people.size, 9)));
+    if (countEl) countEl.textContent = '· ' + people.size + ' in';
   }
   function setButtons() {
     joinBtn.hidden = joined;
     joinBtn.disabled = connecting;
     leaveBtn.hidden = !joined;
     leaveBtn.textContent = ringing ? 'Cancel' : 'Leave the call';
+    leaveBtn.title = leaveBtn.textContent;
     muteBtn.hidden = !joined || !localStream;
     muteBtn.disabled = forceMuted;
     muteBtn.textContent = muted || forceMuted ? 'Unmute' : 'Mute';
+    muteBtn.title = muted || forceMuted ? 'Unmute your microphone' : 'Mute your microphone';
     muteBtn.setAttribute('aria-pressed', muted || forceMuted ? 'true' : 'false');
+    if (bar) bar.hidden = !joined;
+    setClass(section, 'is-joined', joined);
+    if (camBtn) {
+      camBtn.hidden = !joined || !canTalk || !modeHasCamera() || !media();
+      camBtn.disabled = forceCamOff || camStarting;
+      var camLabel = camTrack ? 'Turn camera off' : 'Turn camera on';
+      camBtn.textContent = camLabel; camBtn.title = camLabel; camBtn.setAttribute('aria-label', camLabel);
+      camBtn.setAttribute('aria-pressed', camTrack ? 'true' : 'false');
+    }
+    if (!joined && sheet && !sheet.hidden) closeDevices();
   }
   function applyMute() {
-    if (localStream) localStream.getAudioTracks().forEach(function (t) { t.enabled = !(muted || forceMuted); });
+    tracksOf(localStream, 'audio').forEach(function (t) { t.enabled = !(muted || forceMuted); });
     setButtons();
+    if (myPeerId) paintTile(myPeerId);
   }
 
+  // ---- The microphone's level: the meter in the devices sheet and the ring on your own tile -------------------------
+  function stopMeter() {
+    if (!meter) return;
+    clearInterval(meter.timer);
+    try { meter.ctx.close(); } catch (e) { /* */ }
+    meter = null;
+  }
+  function startMeter() {
+    stopMeter();
+    var AC = window.AudioContext || window.webkitAudioContext;
+    var track = tracksOf(localStream, 'audio')[0];
+    if (!AC || !track || !window.MediaStream) return;
+    try {
+      var ctx = new AC();
+      var src = ctx.createMediaStreamSource(new MediaStream([track]));
+      var an = ctx.createAnalyser(); an.fftSize = 512;
+      src.connect(an);
+      if (ctx.resume) ctx.resume().catch(function () {});
+      meter = { ctx: ctx, an: an, data: new Uint8Array(an.fftSize), level: 0, speaking: false, loudAt: 0, timer: 0 };
+      meter.timer = setInterval(sampleMeter, 100);
+    } catch (e) { meter = null; }
+  }
+  function sampleMeter() {
+    if (!meter) return;
+    meter.an.getByteTimeDomainData(meter.data);
+    var sum = 0;
+    for (var i = 0; i < meter.data.length; i++) { var v = (meter.data[i] - 128) / 128; sum += v * v; }
+    var rms = Math.sqrt(sum / meter.data.length);
+    meter.level = Math.min(1, rms * 5);
+    if (levelEl && levelEl.style) levelEl.style.transform = 'scaleX(' + meter.level.toFixed(3) + ')';
+    var now = Date.now();
+    if (rms > 0.025 && !(muted || forceMuted)) meter.loudAt = now;
+    var speaking = now - meter.loudAt < 350;
+    if (speaking !== meter.speaking) {
+      meter.speaking = speaking;
+      send({ type: 'speaking', speaking: speaking });
+      if (myPeerId) paintTile(myPeerId);
+    }
+  }
+
+  // ---- Devices --------------------------------------------------------------------------------------------------------
+  function canPickSpeaker() { return !!(window.HTMLMediaElement && window.HTMLMediaElement.prototype && 'setSinkId' in window.HTMLMediaElement.prototype); }
+  function routeAudio(a) { if (a && prefs.speaker && a.setSinkId) a.setSinkId(prefs.speaker).catch(function () {}); }
+  function closeDevices() {
+    if (!sheet) return;
+    sheet.hidden = true;
+    levelEl = null;
+    if (devBtn) { devBtn.setAttribute('aria-expanded', 'false'); if (devBtn.focus) devBtn.focus(); }
+  }
+  function toggleDevices() {
+    if (!sheet) {
+      sheet = el('div', 'oc-call-sheet');
+      sheet.id = 'oc-call-devices';
+      sheet.setAttribute('role', 'dialog'); sheet.setAttribute('aria-label', 'Microphone, speaker and camera');
+      sheet.hidden = true;
+      if (bar && bar.parentNode === section && section.insertBefore) section.insertBefore(sheet, bar.nextSibling);
+      else section.appendChild(sheet);
+    }
+    if (!sheet.hidden) { closeDevices(); return; }
+    sheet.hidden = false;
+    devBtn.setAttribute('aria-expanded', 'true');
+    fillDevices();
+  }
+  function currentId(track) {
+    var s = track && track.getSettings ? track.getSettings() : null;
+    return s && s.deviceId ? s.deviceId : '';
+  }
+  function deviceGroup(title, list, kind, chosen, pick, extra) {
+    var box = el('section', 'oc-dev-group');
+    var h = el('h3', 'oc-dev-title', title);
+    box.appendChild(h);
+    var rows = el('div', 'oc-dev-list');
+    rows.setAttribute('role', 'radiogroup'); rows.setAttribute('aria-label', title);
+    var found = list.filter(function (d) { return d.kind === kind; });
+    if (!found.length) rows.appendChild(el('p', 'oc-muted', 'None found.'));
+    found.forEach(function (d, i) {
+      var on = chosen ? d.deviceId === chosen : (d.deviceId === 'default' || i === 0);
+      var b = el('button', 'oc-dev' + (on ? ' is-on' : ''), d.label || (title + ' ' + (i + 1)));
+      b.type = 'button';
+      b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', on ? 'true' : 'false');
+      b.addEventListener('click', function () {
+        Promise.resolve(pick(d.deviceId)).then(fillDevices);
+      });
+      rows.appendChild(b);
+    });
+    box.appendChild(rows);
+    if (extra) box.appendChild(extra);
+    return box;
+  }
+  function fillDevices() {
+    if (!sheet || sheet.hidden) return;
+    var md = navigator.mediaDevices;
+    if (!md || !md.enumerateDevices) { sheet.textContent = ''; sheet.appendChild(el('p', 'oc-muted', 'This browser does not list its microphones and cameras.')); return; }
+    md.enumerateDevices().then(function (list) {
+      sheet.textContent = '';
+      var head = el('div', 'oc-sheet-head');
+      head.appendChild(el('strong', null, 'Devices'));
+      var x = el('button', 'oc-sheet-close', 'Done');
+      x.type = 'button';
+      x.addEventListener('click', closeDevices);
+      head.appendChild(x);
+      sheet.appendChild(head);
+      var meterBox = null;
+      if (localStream) {
+        meterBox = el('div', 'oc-level');
+        meterBox.setAttribute('aria-hidden', 'true');
+        levelEl = el('span');
+        meterBox.appendChild(levelEl);
+        var note = el('p', 'oc-muted oc-level-note', muted || forceMuted ? 'You are muted: the bar still moves so you can test it.' : 'Talk: the bar moves when the microphone hears you.');
+        var wrap = el('div'); wrap.appendChild(meterBox); wrap.appendChild(note);
+        meterBox = wrap;
+      } else {
+        meterBox = el('p', 'oc-muted', canTalk ? 'Join the call to test your microphone.' : 'You are listening: your microphone stays off.');
+      }
+      sheet.appendChild(deviceGroup('Microphone', list, 'audioinput', prefs.mic || currentId(tracksOf(localStream, 'audio')[0]), switchMic, meterBox));
+      if (canPickSpeaker()) sheet.appendChild(deviceGroup('Speaker', list, 'audiooutput', prefs.speaker || 'default', switchSpeaker));
+      if (canTalk && modeHasCamera()) sheet.appendChild(deviceGroup('Camera', list, 'videoinput', prefs.cam || currentId(camTrack), switchCam));
+    }, function () { sheet.textContent = ''; sheet.appendChild(el('p', 'oc-muted', 'The devices could not be listed.')); });
+  }
+  function switchMic(id) {
+    prefs.mic = id; savePrefs();
+    var md = media();
+    if (!localStream || !md) return null;
+    return md.getUserMedia({ audio: micConstraints(id, true), video: false }).then(function (s) {
+      var track = tracksOf(s, 'audio')[0];
+      if (!track || !localStream) { s.getTracks().forEach(function (t) { t.stop(); }); return; }
+      var old = tracksOf(localStream, 'audio')[0];
+      peers.forEach(function (p) {
+        (p.pc.getSenders ? p.pc.getSenders() : []).forEach(function (snd) {
+          if (snd.track && snd.track.kind === 'audio') snd.replaceTrack(track).catch(function () {});
+        });
+      });
+      if (old) { localStream.removeTrack(old); old.stop(); }
+      localStream.addTrack(track);
+      applyMute();
+      startMeter();
+    }, function () { status('That microphone could not be opened. Pick another one.'); });
+  }
+  function switchSpeaker(id) {
+    prefs.speaker = id; savePrefs();
+    peers.forEach(function (p) { routeAudio(p.audio); });
+  }
+  function switchCam(id) {
+    prefs.cam = id; savePrefs();
+    if (camTrack) return setCamera(true);
+    return null;
+  }
+
+  // ---- The camera -------------------------------------------------------------------------------------------------------
+  function eachVideoSender(track) {
+    peers.forEach(function (p) { if (p.videoTx && p.videoTx.sender) p.videoTx.sender.replaceTrack(track).catch(function () {}); });
+  }
+  function stopCamera(tell) {
+    var had = !!camTrack;
+    if (camTrack) { camTrack.onended = null; camTrack.stop(); }
+    camTrack = null; camStream = null;
+    eachVideoSender(null);
+    if (had && tell) send({ type: 'camera-off', cameraOff: true });
+  }
+  function setCamera(on) {
+    if (!on) { stopCamera(true); setButtons(); if (myPeerId) paintTile(myPeerId); return null; }
+    var md = media();
+    if (!camAllowed() || !md || camStarting) return null;
+    camStarting = true; setButtons();
+    var mine = attempt;
+    return md.getUserMedia({ video: camConstraints(prefs.cam), audio: false }).then(function (s) {
+      camStarting = false;
+      var track = tracksOf(s, 'video')[0];
+      if (!track || mine !== attempt || !joined || !camAllowed()) { s.getTracks().forEach(function (t) { t.stop(); }); setButtons(); return; }
+      var was = !!camTrack;
+      if (camTrack) { camTrack.onended = null; camTrack.stop(); }
+      camTrack = track; camStream = s;
+      track.onended = function () { if (camTrack === track) setCamera(false); };
+      eachVideoSender(track);
+      if (!was) send({ type: 'camera-off', cameraOff: false });
+      setButtons();
+      if (myPeerId) paintTile(myPeerId);
+    }, function () {
+      camStarting = false; setButtons();
+      status('The camera could not be opened. Check that the browser may use it.');
+    });
+  }
+
+  // ---- Connections ------------------------------------------------------------------------------------------------------
   function closePeer(id) {
     var p = peers.get(id);
     if (!p) return;
@@ -68,16 +440,39 @@
     if (p.audio) { p.audio.srcObject = null; p.audio.remove(); }
     peers.delete(id);
   }
+  // The answerer's side of the camera: the offer's video transceiver, turned to send when this person may.
+  function adoptVideo(p) {
+    if (p.videoTx || !p.pc.getTransceivers) return;
+    var list = p.pc.getTransceivers();
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i];
+      if (t.receiver && t.receiver.track && t.receiver.track.kind === 'video' && !t.stopped) {
+        p.videoTx = t;
+        if (camAllowed()) { try { t.direction = 'sendrecv'; } catch (e) { /* */ } }
+        if (camTrack && t.sender) t.sender.replaceTrack(camTrack).catch(function () {});
+        return;
+      }
+    }
+  }
   function createPeer(id, initiator) {
     closePeer(id);
     var pc = new RTCPeerConnection({ iceServers: iceServers });
-    var p = { pc: pc, audio: null, pending: [] };
+    var p = { pc: pc, audio: null, videoTx: null, videoStream: null, pending: [] };
     peers.set(id, p);
-    if (localStream) localStream.getTracks().forEach(function (t) { pc.addTrack(t, localStream); });
-    else if (initiator) pc.addTransceiver('audio', { direction: 'recvonly' });
+    if (localStream) tracksOf(localStream, 'audio').forEach(function (t) { pc.addTrack(t, localStream); });
+    else if (initiator && pc.addTransceiver) pc.addTransceiver('audio', { direction: 'recvonly' });
+    if (initiator && modeHasCamera() && pc.addTransceiver) {
+      p.videoTx = pc.addTransceiver('video', { direction: camAllowed() ? 'sendrecv' : 'recvonly' });
+      if (camTrack && p.videoTx.sender) p.videoTx.sender.replaceTrack(camTrack).catch(function () {});
+    }
     pc.onicecandidate = function (e) { if (e.candidate) send({ type: 'ice-candidate', targetPeerId: id, candidate: e.candidate.toJSON ? e.candidate.toJSON() : e.candidate }); };
     pc.ontrack = function (e) {
-      if (!p.audio) { p.audio = document.createElement('audio'); p.audio.autoplay = true; p.audio.hidden = true; document.body.appendChild(p.audio); }
+      if (e.track && e.track.kind === 'video') {
+        p.videoStream = (e.streams && e.streams[0]) || new MediaStream([e.track]);
+        paintTile(id);
+        return;
+      }
+      if (!p.audio) { p.audio = document.createElement('audio'); p.audio.autoplay = true; p.audio.hidden = true; document.body.appendChild(p.audio); routeAudio(p.audio); }
       p.audio.srcObject = (e.streams && e.streams[0]) || new MediaStream([e.track]);
     };
     pc.onconnectionstatechange = function () { if (pc.connectionState === 'failed') status('The connection to someone in the call failed. Leave and join again to retry.'); };
@@ -94,6 +489,7 @@
     switch (m.type) {
       case 'welcome':
         myPeerId = m.peerId; joined = true; connecting = false;
+        if (typeof m.callMode === 'string') callMode = m.callMode;
         people.clear();
         (m.participants || []).forEach(function (p) { people.set(p.peerId, p); });
         if (typeof m.canTalk === 'boolean' && m.canTalk !== canTalk) { rejoin(m.canTalk); return; }
@@ -111,15 +507,20 @@
       case 'peer-updated':
         people.set(m.peerId, Object.assign(people.get(m.peerId) || {}, m)); render();
         break;
-      case 'peer-muted': case 'peer-force-muted': {
+      case 'peer-muted': case 'peer-force-muted': case 'peer-camera': case 'peer-speaking': {
         var who = people.get(m.peerId);
-        if (who) { if (m.type === 'peer-muted') who.muted = !!m.muted; else who.forceMuted = !!m.forceMuted; render(); }
+        if (!who) break;
+        if (m.type === 'peer-muted') who.muted = !!m.muted;
+        else if (m.type === 'peer-force-muted') who.forceMuted = !!m.forceMuted;
+        else if (m.type === 'peer-camera') who.cameraOff = !!m.cameraOff;
+        else who.speaking = !!m.speaking;
+        paintTile(m.peerId);
         break;
       }
       case 'offer': {
         var p = peers.get(m.fromPeerId) || createPeer(m.fromPeerId, false);
         p.pc.setRemoteDescription(m.sdp)
-          .then(function () { flush(p); return p.pc.createAnswer(); })
+          .then(function () { adoptVideo(p); flush(p); return p.pc.createAnswer(); })
           .then(function (a) { return p.pc.setLocalDescription(a); })
           .then(function () { send({ type: 'answer', targetPeerId: m.fromPeerId, sdp: { type: p.pc.localDescription.type, sdp: p.pc.localDescription.sdp } }); })
           .catch(function () { status('Could not connect to someone in the call.'); });
@@ -139,6 +540,11 @@
       }
       case 'force-muted':
         forceMuted = !!m.forceMuted; applyMute();
+        break;
+      case 'force-camera-off':
+        forceCamOff = !!m.forceCameraOff;
+        if (forceCamOff) stopCamera(false);
+        setButtons(); if (myPeerId) paintTile(myPeerId);
         break;
       case 'room-role':
         // A moderator changed your role: a new speaker needs the microphone, a new listener gives it up.
@@ -178,16 +584,19 @@
     attempt++;
     stopRinging();
     connecting = false;
+    stopCamera(false);
+    stopMeter();
     peers.forEach(function (p, id) { closePeer(id); });
     people.clear();
     if (ws) { try { ws.close(); } catch (e) { /* */ } ws = null; }
     if (localStream) { localStream.getTracks().forEach(function (t) { t.stop(); }); localStream = null; }
     joined = false; myPeerId = null;
     render(); setButtons();
+    if (section && /\bis-full\b/.test(section.className || '') && !document.fullscreenElement) paintFull(false);
     if (text != null) status(text);
   }
   function rejoin(talk) {
-    canTalk = talk; forceMuted = !talk;
+    canTalk = talk; forceMuted = !talk; forceCamOff = !talk;
     if (howEl) howEl.textContent = talk ? 'You can talk in this call.' : 'You are listening. The owner or a moderator can make you a speaker.';
     teardown(talk ? 'You can talk now. Joining with your microphone…' : 'You are a listener now. Rejoining…');
     join();
@@ -201,9 +610,10 @@
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) { if (d && Array.isArray(d.iceServers) && d.iceServers.length) iceServers = d.iceServers; })
       .catch(function () { /* STUN only */ });
-    var mic = canTalk && navigator.mediaDevices && navigator.mediaDevices.getUserMedia
-      ? navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false })
-        .then(function (s) { if (mine === attempt) localStream = s; else s.getTracks().forEach(function (t) { t.stop(); }); }, function () { status('No microphone: you will listen until you allow it and join again.'); })
+    var md = media();
+    var mic = canTalk && md
+      ? md.getUserMedia({ audio: micConstraints(prefs.mic, false), video: false })
+        .then(function (s) { if (mine === attempt) { localStream = s; startMeter(); } else s.getTracks().forEach(function (t) { t.stop(); }); }, function () { status('No microphone: you will listen until you allow it and join again.'); })
       : Promise.resolve();
     Promise.all([ice, mic]).then(function () {
       if (mine !== attempt) return;
@@ -215,6 +625,7 @@
     });
   }
 
+  buildStage();
   joinBtn.hidden = false;
   joinBtn.addEventListener('click', join);
   leaveBtn.addEventListener('click', function () { teardown(ringing ? 'Call canceled.' : 'You left the call.'); });
@@ -222,6 +633,7 @@
     if (forceMuted) return;
     muted = !muted; applyMute();
     send({ type: 'mute', muted: muted });
+    if (muted && meter && meter.speaking) { meter.speaking = false; meter.loudAt = 0; send({ type: 'speaking', speaking: false }); }
   });
   window.addEventListener('pagehide', function () { stopRinging(); if (joined) teardown(null); });
   if (ringing) listenForAnswer();
