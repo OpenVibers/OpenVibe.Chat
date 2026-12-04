@@ -1840,6 +1840,8 @@ class ChatServer {
      * The robot's line (11-23): !drive, !join, !line, !turn get the viewer in the line of a robot that takes turns and
      * !leave takes them out (Live answers in words: "You are #3 in line …"). Those answers are said to the viewer, a
      * signed-out viewer hears to sign in, and a channel with no robot stays quiet.
+     * The robot's stage (12-03): Live asks it first; !1 .. !6 or an answer's word votes in its poll and a stage button's
+     * chat word presses it, and Live's answer (result: 'stage') is said to the viewer too.
      */
     _robotButton(stream, word, client, ws = null) {
         const line = ROBOT_LINE_WORDS.has(word);
@@ -1848,7 +1850,9 @@ class ChatServer {
         (client.user ? this._subjectOfUser(client.user) : Promise.resolve(null))
             .then((subject) => ctx.effects.hardwareCommand(stream.user_id, `button:${word}`, client.user ? (client.user.display_name || client.user.username || '') : `anon${client.anonId || ''}`,
                 { subject, userId: client.user ? client.user.id || null : null }))
-            .then((r) => { if (line && ws && r && r.message && r.reason !== 'no_robot') this.sendTo(ws, { type: 'system', message: r.message }); })
+            // The line's words, and the robot's stage (12-03: "!2" votes in its poll, "!feed" presses a stage button):
+            // their answers are said to the viewer; a plain button stays quiet.
+            .then((r) => { if ((line || (r && r.result === 'stage')) && ws && r && r.message && r.reason !== 'no_robot') this.sendTo(ws, { type: 'system', message: r.message }); })
             .catch(() => { /* quiet by design */ });
     }
 
