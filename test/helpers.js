@@ -359,6 +359,8 @@ async function boot({ env = {} } = {}) {
                         return send(200, body.from_subject ? { ok: true, result: 'join', message: 'You are #2 in line for the robot.' }
                             : { ok: false, reason: 'login_required', message: 'Sign in to take a turn driving the robot.' });
                     }
+                    // The robot's stage (12-03): a poll's answer word is the stage's, said in words.
+                    if (body.command === 'button:algae') return send(200, { ok: true, result: 'stage', message: 'You voted Algae wafer.' });
                     return send(200, { ok: false, reason: 'no_robot', message: `No robot here (asked as ${body.from_subject || 'nobody'}, user ${body.from_user_id || '-'}).` });
                 // A TTS clip for the channel's robot speaker (12-02): a test says what Live answers; no robot by default.
                 case 'robot-speech': return send(200, live.robotSpeech ? live.robotSpeech(body) : { ok: false, reason: 'no_robot' });

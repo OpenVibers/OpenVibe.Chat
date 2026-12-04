@@ -394,6 +394,15 @@ t('!drive gets in the robot\'s line and Live\'s answer is said to the viewer; a 
     } finally { anon.close(); }
 });
 
+t('a !word the robot\'s stage takes (a poll\'s vote) is answered to the viewer, in Live\'s words', async () => {
+    await h.sleep(1100);
+    const before = h.live.effects.length;
+    aliceWs.sendJson({ type: 'chat', message: '!algae' });
+    await aliceWs.next((x) => x.type === 'system' && x.message === 'You voted Algae wafer.');
+    const sent = h.live.effects.slice(before).filter((e) => e.name === 'hardware');
+    assert.deepStrictEqual(sent.map((e) => [e.body.command, e.body.from_subject]), [['button:algae', 'usr_01J9AAAAAAAAAAAAAAAAAAAAAA']]);
+});
+
 t('a !word that is not a channel sound is pressed as the robot button of that name, quietly', async () => {
     await h.sleep(1100);
     const before = h.live.effects.length;
