@@ -92,6 +92,15 @@ t('an OpenVibe site outside the credentialed list reads DMs with its Bearer, and
     assert.strictEqual(live.headers.get('access-control-allow-credentials'), 'true', 'the credentialed list keeps its grant');
 });
 
+t('GIF search answers every OpenVibe site, without credentials (the composer on openvibe.video, 12-05)', async () => {
+    const origin = 'https://openvibe.video';
+    const r = await h.http('GET', '/api/chat/gif/providers', { headers: { origin } });
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.headers.get('access-control-allow-origin'), origin);
+    assert.strictEqual(r.headers.get('access-control-allow-credentials'), null, 'never a credentialed grant');
+    assert.strictEqual((await h.http('GET', '/api/chat/gif/providers', { headers: { origin: 'https://evil.example' } })).status, 403, 'a foreign web origin is still refused');
+});
+
 t('the menu\'s Global and Servers answer every OpenVibe site with its Bearer, never with credentials', async () => {
     // The owner's phone, 11-15: on openvibe.actor the menu's Global "did not load" and Servers showed none (403 for the origin).
     const origin = 'https://openvibe.actor';
