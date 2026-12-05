@@ -12,6 +12,10 @@
  *       slash commands and the Request URL are set in the app's dashboard, so this only checks
  *       the token and prints what to paste there.
  *
+ * The values come from where the server reads them: the admin panel's Chat apps settings (chat.apps) first, the
+ * environment second. Without a database (or when the settings cannot be read) the environment alone is used, and
+ * the script says so.
+ *
  * No value of a token or a secret is ever printed. The URLs are read from CHAT_WEB_URL (Chat's
  * own origin), so a staging run registers a staging URL.
  */
@@ -77,9 +81,9 @@ async function register(app) {
         return;
     }
     if (app === 'discord') {
-        if (!c.applicationId) throw new Error('discord: set CHAT_DISCORD_APPLICATION_ID first');
+        if (!c.applicationId) throw new Error('discord: save the Discord application ID first (admin panel, Chat apps)');
         await api('discord', `applications/${encodeURIComponent(c.applicationId)}/commands`, COMMANDS.discord, 'PUT');
-        console.log(`discord: ${COMMANDS.discord.length} global commands registered; the interactions endpoint is ${url('discord')} (set it in the app's General Information page, with the public key already in CHAT_DISCORD_PUBLIC_KEY)`);
+        console.log(`discord: ${COMMANDS.discord.length} global commands registered; the interactions endpoint is ${url('discord')} (set it in the app's General Information page, with the public key already saved)`);
         console.log('discord: enable the Message Content intent (Bot page) so a message in a group reaches the agent outside a slash command');
         return;
     }
@@ -88,7 +92,27 @@ async function register(app) {
     console.log('slack: subscribe to app_mention and message.im; enable Interactivity (same Request URL); the bot needs chat:write, users:read, team:read and commands');
 }
 
+/** Read the panel's chat.apps values the way server/index.js does; returns a close() for the database. */
+async function usePanelSettings() {
+    if (!config.db.url) { console.log('settings: no DATABASE_URL, using the environment only'); return async () => {}; }
+    const { createDb } = require('openvibe-sdk/db');
+    const quiet = { log() {}, info() {}, warn: (...a) => console.warn(...a), error: (...a) => console.error(...a) };
+    const db = createDb({ url: config.db.url, service: 'chat-apps-script', max: 1, log: quiet });
+    try {
+        const settings = await require('../server/chat-apps/owner-settings').createChatAppSettings({ db, log: quiet });
+        settings.install(config);
+    } catch (err) {
+        console.log(`settings: the panel's values could not be read (${err.message}), using the environment only`);
+    }
+    return () => db.close();
+}
+
 (async () => {
+    const close = await usePanelSettings();
+    try { await main(); } finally { await close(); }
+})().catch((err) => { console.error(err.message); process.exitCode = 1; });
+
+async function main() {
     const { providers } = createProviders({ config });
     if (process.argv.includes('--register')) {
         for (const app of ['telegram', 'discord', 'slack']) {
@@ -99,4 +123,4 @@ async function register(app) {
     }
     await check(providers);
     console.log(`\nEndpoints: telegram ${url('telegram')} · discord ${url('discord')} · slack ${url('slack')}`);
-})().catch((err) => { console.error(err.message); process.exitCode = 1; });
+}
