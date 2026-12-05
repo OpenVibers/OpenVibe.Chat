@@ -24,6 +24,7 @@ const SECRETS = new Set(['amazon_polly_access_key_id', 'amazon_polly_secret_acce
 
 const REGIONS = {
     'us-east-1': { label: 'US East (N. Virginia)', description: 'The default AWS region: lowest latency for most of the network.' },
+    'us-east-2': { label: 'US East (Ohio)', description: 'The AWS region in Ohio. A new AWS account starts here and may only use this region until its owner opens more.' },
     'us-west-2': { label: 'US West (Oregon)', description: 'The AWS region on the west coast of the United States.' },
     'eu-west-1': { label: 'Europe (Ireland)', description: 'The AWS region in Ireland, for European voices and people.' },
     'eu-central-1': { label: 'Europe (Frankfurt)', description: 'The AWS region in Frankfurt, Germany.' },
