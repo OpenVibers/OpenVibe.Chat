@@ -139,6 +139,9 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // and Servers said "No servers yet": both were refused for the origin): Global's history and a message to it, the
     // servers list, starting one and joining one, and the older contacts list.
     const bearerDockChatPath = (p) => p === '/api/chat/global/history' || p === '/api/chat/global/read' || p === '/api/chat/send' || p === '/api/chat/servers' || /^\/api\/chat\/servers\/[a-z0-9][a-z0-9-]{0,63}\/join$/i.test(p) || p === '/api/dm/contacts';
+    // GIF search (KLIPY, 12-05): public results, nothing of the person, so every OpenVibe site's composer may call it
+    // (the owner: "you can't even put GIFs" on openvibe.video, which this list refused).
+    const gifPath = (p) => p === '/api/chat/gif/providers' || p === '/api/chat/gif/trending' || p === '/api/chat/gif/search';
     const bearerDockVibePath = (p) => p.startsWith('/api/vibe/') || p.startsWith('/api/chat/vibe/') || p === '/api/chat/vibe/picture' || /^\/api\/chat\/rooms\/[^/]+\/pictures$/.test(p);
 
     // ── Internal (loopback; never routed by nginx) ─────────────
@@ -290,7 +293,7 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
         // echoed with no Allow-Credentials, so the Bearer is the whole key, a browser refuses a credentialed read or
         // preflight, and a foreign web origin is still refused.
         const origin = req.headers.origin;
-        if (origin && (bearerDmPath(req.path) || bearerDockVibePath(req.path) || bearerDockChatPath(req.path)) && !isAllowedOrigin(origin) && FIRST_PARTY.has(origin)) return openCors(req, res, next);
+        if (origin && (bearerDmPath(req.path) || bearerDockVibePath(req.path) || bearerDockChatPath(req.path) || gifPath(req.path)) && !isAllowedOrigin(origin) && FIRST_PARTY.has(origin)) return openCors(req, res, next);
         return allowlistedCors(req, res, next);
     });
     // A workspace room's incoming hooks check a signature over the raw body, so they read it before the JSON parser does.

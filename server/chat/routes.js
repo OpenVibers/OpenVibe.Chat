@@ -116,9 +116,19 @@ function enrichMessagesWithCosmetics(messages) {
 
 const MIN_SELF_DELETE_MINUTES = 3;
 const MAX_SELF_DELETE_MINUTES = 10080;
-const GIF_ALLOWED_PROVIDERS = new Set(['tenor', 'giphy']);
+// KLIPY (12-05): Tenor's API closed on 2026-06-30 and stopped new keys in January, so GIF search answered 503 on every
+// site. KLIPY's key comes from the environment (CHAT_KLIPY_API_KEY) or the setting; it is the default when present.
+const GIF_ALLOWED_PROVIDERS = new Set(['klipy', 'tenor', 'giphy']);
+const klipyKey = () => String(process.env.CHAT_KLIPY_API_KEY || ctx.getSetting('gif_klipy_api_key') || '').trim();
+const defaultGifProvider = () => (klipyKey() ? 'klipy' : ctx.getSetting('gif_tenor_api_key') ? 'tenor' : (ctx.getSetting('gif_giphy_api_key') ? 'giphy' : null));
+/** KLIPY asks for a stable, anonymous id per person (its per-user ranking and limits): a hash, never the id itself. */
+const klipyCustomer = (req) => require('crypto').createHash('sha256').update(`ov-gif:${(req.user && (req.user.id || req.user.sub)) || req.ip || 'guest'}`).digest('hex').slice(0, 32);
 
 function getGifProviderConfig(provider) {
+    if (provider === 'klipy') {
+        const key = klipyKey();
+        return { key, trendingUrl: `https://api.klipy.com/api/v1/${encodeURIComponent(key)}/gifs/trending`, searchUrl: `https://api.klipy.com/api/v1/${encodeURIComponent(key)}/gifs/search` };
+    }
     if (provider === 'giphy') {
         return {
             key: ctx.getSetting('gif_giphy_api_key') || '',
@@ -134,11 +144,29 @@ function getGifProviderConfig(provider) {
 }
 
 function normalizeGifProvider(provider) {
-    const normalized = String(provider || 'tenor').trim().toLowerCase();
-    return GIF_ALLOWED_PROVIDERS.has(normalized) ? normalized : 'tenor';
+    const normalized = String(provider || defaultGifProvider() || 'klipy').trim().toLowerCase();
+    return GIF_ALLOWED_PROVIDERS.has(normalized) ? normalized : (defaultGifProvider() || 'klipy');
 }
 
 function mapGifResults(provider, payload) {
+    if (provider === 'klipy') {
+        const items = Array.isArray(payload?.data?.data) ? payload.data.data : [];
+        return items.map((item) => {
+            const f = item?.file || {};
+            const tiny = f.sm?.gif?.url || f.xs?.gif?.url || f.md?.gif?.url || '';
+            const full = f.md?.gif?.url || f.hd?.gif?.url || tiny;
+            return {
+                id: item?.id != null ? String(item.id) : null,
+                preview_url: tiny,
+                full_url: full,
+                width: f.md?.gif?.width || f.sm?.gif?.width || null,
+                height: f.md?.gif?.height || f.sm?.gif?.height || null,
+                title: item?.title || item?.slug || 'GIF',
+                provider: 'klipy',
+                source_url: item?.slug ? `https://klipy.com/gifs/${item.slug}` : full,
+            };
+        }).filter((item) => item.preview_url && item.full_url);
+    }
     if (provider === 'giphy') {
         const items = Array.isArray(payload?.data) ? payload.data : [];
         return items.map((item) => {
@@ -180,10 +208,11 @@ router.get('/gif/providers', optionalAuth, async (req, res) => {
     await ctx.ensureSettings();
     res.json({
         providers: {
+            klipy: !!klipyKey(),
             tenor: !!ctx.getSetting('gif_tenor_api_key'),
             giphy: !!ctx.getSetting('gif_giphy_api_key'),
         },
-        defaultProvider: ctx.getSetting('gif_tenor_api_key') ? 'tenor' : (ctx.getSetting('gif_giphy_api_key') ? 'giphy' : null),
+        defaultProvider: defaultGifProvider(),
     });
 });
 
@@ -195,7 +224,11 @@ router.get('/gif/trending', optionalAuth, gifLimit, async (req, res) => {
         if (!config.key) return res.status(503).json({ error: `${provider} API key not configured` });
 
         const url = new URL(config.trendingUrl);
-        if (provider === 'giphy') {
+        if (provider === 'klipy') {
+            url.searchParams.set('per_page', '30');
+            url.searchParams.set('customer_id', klipyCustomer(req));
+            url.searchParams.set('content_filter', 'medium');
+        } else if (provider === 'giphy') {
             url.searchParams.set('api_key', config.key);
             url.searchParams.set('limit', '30');
             url.searchParams.set('rating', 'pg-13');
@@ -225,7 +258,12 @@ router.get('/gif/search', optionalAuth, gifLimit, async (req, res) => {
         if (!config.key) return res.status(503).json({ error: `${provider} API key not configured` });
 
         const url = new URL(config.searchUrl);
-        if (provider === 'giphy') {
+        if (provider === 'klipy') {
+            url.searchParams.set('q', query);
+            url.searchParams.set('per_page', '30');
+            url.searchParams.set('customer_id', klipyCustomer(req));
+            url.searchParams.set('content_filter', 'medium');
+        } else if (provider === 'giphy') {
             url.searchParams.set('api_key', config.key);
             url.searchParams.set('q', query);
             url.searchParams.set('limit', '30');

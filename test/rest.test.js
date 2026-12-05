@@ -232,7 +232,7 @@ t('profile card and anon info come from Live', async () => {
 
 t('settings-driven routes: GIF providers, TTS settings, friendly filters, unknown paths', async () => {
     const g = await h.http('GET', '/api/chat/gif/providers');
-    assert.deepStrictEqual(g.body, { providers: { tenor: true, giphy: false }, defaultProvider: 'tenor' });
+    assert.deepStrictEqual(g.body, { providers: { klipy: false, tenor: true, giphy: false }, defaultProvider: 'tenor' }, 'KLIPY is listed; Tenor stays the default while it is the only key (12-05)');
     const tts = await h.http('GET', '/api/tts/settings');
     assert.strictEqual(tts.body.enabled, true);
     assert.ok(!('googleApiKey' in tts.body), 'no credentials to the browser');
