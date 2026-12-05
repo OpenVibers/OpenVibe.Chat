@@ -24,6 +24,8 @@ const t = suite('security: secrets');
 const ENV = {
     OV_OAUTH_CLIENT_SECRET: 'sentinel-not-a-secret-chat-oauth-client',
     CHAT_EVENTS_SECRET: 'sentinel-not-a-secret-chat-events-subscription',
+    // KLIPY's key is in the request path (api.klipy.com/api/v1/<key>/…): never in an answer, a log or an error (12-05).
+    CHAT_KLIPY_API_KEY: 'sentinel-not-a-secret-klipy',
 };
 const SETTINGS = {
     gif_tenor_api_key: 'sentinel-not-a-secret-tenor',
@@ -66,7 +68,7 @@ t('every GET route, page and probe, as six people: no environment secret to anyo
         const values = () => [people.stream, people.streamer.id, 'streamer', 1, ...nonsense];
         const paths = getPaths(h.server, values, {
             query: 'q=x&provider=tenor&limit=-1&before=%27',
-            extra: ['/health', '/ready', '/api/nope', '/nope/nope', '/.env', '/api/%', '/api/chat/gif/trending?provider=tenor', '/api/chat/gif/search?provider=giphy&q=cats',
+            extra: ['/health', '/ready', '/api/nope', '/nope/nope', '/.env', '/api/%', '/api/chat/gif/trending?provider=tenor', '/api/chat/gif/search?provider=giphy&q=cats', '/api/chat/gif/search?provider=klipy&q=cats', '/api/chat/gif/trending', '/api/chat/gif/providers',
                 '/api/tts/settings', '/api/tts/voices', '/sitemap.xml', '/robots.txt'],
         });
         const all = { ...ENV, ...SETTINGS };
