@@ -86,6 +86,8 @@ async function structured(workflow, input, opts = {}) {
                 wait: BACKGROUND.has(workflow) ? 20000 : config.ai.waitMs,
                 ...(opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {}),
                 ...(opts.attribution !== undefined ? { attribution: opts.attribution } : {}),
+                // 'private': no offer that trains on or keeps a prompt may answer; none left is a refusal (OpenVibe.AI data_policy).
+                ...(opts.dataPolicy ? { options: { data_policy: opts.dataPolicy } } : {}),
             });
         let run = body && (body.run || body);
         if (run && run.id && (run.status === 'queued' || run.status === 'running') && BACKGROUND.has(workflow) && typeof runs.waitFor === 'function') {

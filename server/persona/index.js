@@ -21,6 +21,10 @@
  *   - The models are the owner's: '' = Auto = the cheapest chat (or image) model in Exchange's catalogue, read
  *     through Chat's own OpenVibe.AI grant (`chat.member.turn`'s ai.complete passthrough is not used; Chat runs
  *     `ai.complete` with an explicit catalogue model). Text runs are billed to Chat, not the person.
+ *   - It reads a private chat, so every call says data_policy 'private' (an offer that trains on or keeps a prompt is refused by
+ *     OpenVibe.AI, whatever model is set), and Auto chooses among private offers only: on 2026-12-06 the two cheapest chat offers
+ *     in the catalogue were free ones that train on what they are sent. With no private offer there is no persona (the admin page
+ *     says so), unless the owner chooses a model by name.
  *   - A monthly cap in US dollars is checked before every call and read from the runs' own usage. At the cap
  *     Chat stops making and checking personas; existing ones stay.
  *   - Images are off by default. When on, a small avatar is made by the cheapest image model through the
@@ -58,8 +62,6 @@ const GLYPH_CHOICES = Object.freeze([
     'video', 'wallet', 'wave', 'weight', 'wifi', 'wind', 'wizard', 'wrench', 'zap',
 ].filter((name) => GLYPH_SET.has(name)));
 
-const FALLBACK_TEXT_MODEL = 'shared/gpt-5-nano';
-const FALLBACK_IMAGE_MODEL = 'openrouter/google/gemini-3.1-flash-lite-image';
 const MAX_NAME = 32;
 const MAX_TOPIC = 120;
 const HISTORY_FOR_FIRST = 4;
@@ -148,11 +150,12 @@ const clampInt = (v, min, max, fallback) => {
 
 // ── models and spend ────────────────────────────────────────────────────────
 
-function offerPrice(model) {
+/** The best price of a model, or of its private offers only (they keep nothing and train on nothing; unknown is not private). */
+function offerPrice(model, { privateOnly = false } = {}) {
     let best = null;
     for (const offer of (model && Array.isArray(model.offers) ? model.offers : [])) {
         const p = offer && offer.price;
-        if (!p) continue;
+        if (!p || (privateOnly && !(offer.privacy && offer.privacy.label === 'private'))) continue;
         const input = Number(p.in != null ? p.in : p.input_per_million);
         const output = Number(p.out != null ? p.out : p.output_per_million);
         if (!Number.isFinite(input) || !Number.isFinite(output)) continue;
@@ -173,6 +176,7 @@ async function models() {
     return catalogCache.value;
 }
 
+/** Auto: the cheapest model with a private offer, or null. Null means no persona: a private chat is sent to nobody who may keep it. */
 async function cheapestModel(kind) {
     let catalog = [];
     try { catalog = await models(); } catch { catalog = []; }
@@ -182,14 +186,13 @@ async function cheapestModel(kind) {
         if (modelKind !== kind) continue;
         const id = modelIdOf(model);
         if (!id) continue;
-        const price = offerPrice(model);
+        const price = offerPrice(model, { privateOnly: true });
         if (!price) continue;
         if (!best || price.score < best.score || (price.score === best.score && String(model.name || '').localeCompare(String(best.name || '')) < 0)) {
             best = { id, score: price.score, name: model.name || id };
         }
     }
-    if (best) return best.id;
-    return kind === 'image' ? FALLBACK_IMAGE_MODEL : FALLBACK_TEXT_MODEL;
+    return best ? best.id : null;
 }
 
 async function modelFor(kind) {
@@ -260,12 +263,14 @@ function checkUser(rows, persona) {
 }
 
 async function callModel({ roomId, kind, model, messages, maxTokens, temperature, key, timeoutMs }) {
+    if (!model) { lastProblem.set(roomId, 'no private model'); return null; }
     let output = null;
     try {
         output = await aiClient.structured('ai.complete', {
             model, messages, max_tokens: maxTokens, temperature,
         }, {
             force: true,
+            dataPolicy: 'private',
             idempotencyKey: key,
             onRun: (run) => recordSpend(roomId, kind, model, run),
         });
@@ -341,21 +346,21 @@ async function avatarFor(room, persona, key) {
     if (await capReached()) return null;
     const configured = clean(settings.value('image_model'), 200);
     const model = configured || await modelFor('image');
+    if (!model) return null;
     const prompt = `A small square avatar picture for a chat called "${persona.name}" about "${persona.topic}". One clear subject, flat vector style, bold simple shapes, centred, no text, no letters, no logos, readable at 48 pixels.`;
     const call = (withModel, suffix) => aiClient.structured('chat.persona.image', {
         ...(withModel ? { model } : {}),
         prompt, size: '256x256', n: 1,
     }, {
         force: true,
+        dataPolicy: 'private',   // the prompt says what the chat is about
         idempotencyKey: `${key}-image${suffix}`,
         onRun: (run) => recordSpend(room.id, 'image', model, run),
     });
     let out = null;
     try {
+        // The model that was chosen, or no picture: the image route's own default may be one that keeps prompts.
         out = await call(true, '');
-        // Auto names the cheapest image model; an Exchange without that exact model falls back to the
-        // image route's own configured model instead of losing the avatar. A model the owner chose is theirs.
-        if (!out && !configured) out = await call(false, '-default');
     } catch (err) {
         console.warn('[Vibe persona] image:', err && err.message);
         return null;
@@ -647,6 +652,7 @@ async function state(ownerId = 0) {
             reached: !(cap > 0) || spent >= cap,
         },
         models: { text: modelOptionsOf(catalog, 'chat'), image: modelOptionsOf(catalog, 'image') },
+        auto: { text: await cheapestModel('chat'), image: await cheapestModel('image') },   // null: no private offer, so Auto makes nothing
         conversations: await conversations({ limit: 60, ownerId }),
         last_problem: Object.fromEntries(lastProblem),
     };

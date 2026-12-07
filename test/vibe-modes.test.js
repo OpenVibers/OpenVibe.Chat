@@ -22,6 +22,7 @@ const realFetch = globalThis.fetch;
 
 t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: SITE } });
+    require('../server/persona').afterAnswer = () => null;   // these count the answers' model calls; naming the chat is vibe-persona.test.js
     config = require('../server/config');
     config.ai.vibeDoIt = false;
     workspace = require('../server/rooms/workspace');

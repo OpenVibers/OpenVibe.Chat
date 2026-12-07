@@ -66,12 +66,15 @@ t('boot', async () => {
     uploads = [];
     resetAnswers();
     aiClient._setCatalog(async () => ({ models: [
-        { slug: 'cheap/text', name: 'Cheap Text', kind: 'chat', offers: [{ price: { in: 0.01, out: 0.02 } }] },
-        { slug: 'pricey/text', name: 'Pricey Text', kind: 'chat', offers: [{ price: { in: 10, out: 20 } }] },
-        { slug: 'cheap/image', name: 'Cheap Image', kind: 'image', offers: [{ price: { in: 0.1, out: 0.2 } }] },
+        { slug: 'cheap/text', name: 'Cheap Text', kind: 'chat', offers: [{ price: { in: 0.01, out: 0.02 }, privacy: { label: 'private' } }] },
+        { slug: 'pricey/text', name: 'Pricey Text', kind: 'chat', offers: [{ price: { in: 10, out: 20 }, privacy: { label: 'private' } }] },
+        // Cheaper, but they may train on or keep what they are sent, or never said: Auto leaves them alone.
+        { slug: 'free/trains', name: 'Free, trains', kind: 'chat', offers: [{ price: { in: 0, out: 0 }, privacy: { label: 'anonymized', training: true } }] },
+        { slug: 'free/unsaid', name: 'Free, says nothing', kind: 'chat', offers: [{ price: { in: 0, out: 0 } }] },
+        { slug: 'cheap/image', name: 'Cheap Image', kind: 'image', offers: [{ price: { in: 0.1, out: 0.2 }, privacy: { label: 'private' } }] },
     ] }));
-    aiClient._setClient({ runs: { create: async (workflow, input) => {
-        aiCalls.push({ workflow, input });
+    aiClient._setClient({ runs: { create: async (workflow, input, options) => {
+        aiCalls.push({ workflow, input, options });
         if (workflow === 'chat.persona.image') {
             return { run: { id: `img_${aiCalls.length}`, status: 'succeeded', output: { images: [{ b64: FIX.image.b64, url: null }], count: 1 }, usage: { cost_usd: 0.02 } } };
         }
@@ -226,6 +229,32 @@ t('only the owner reads or changes the panel; it lists and remakes only their ow
     const chat = await chatOf(slug, owner);
     assert.strictEqual(chat.chat.name, 'My Own Desk Chat', 'a person\'s rename is never overwritten by a persona');
     assert.strictEqual(chat.chat.persona.name, 'Desk Mechanic');
+});
+
+t('a private chat goes only where nothing is kept or trained on: every call for a persona says so', async () => {
+    const calls = [...personaCalls(), ...checkCalls(), ...aiCalls.filter((c) => c.workflow === 'chat.persona.image')];
+    assert.ok(personaCalls().length && checkCalls().length && calls.some((c) => c.workflow === 'chat.persona.image'), 'a name, a topic check and a picture were asked for');
+    for (const c of calls) assert.strictEqual(c.options && c.options.options && c.options.options.data_policy, 'private', c.workflow);
+    assert.ok(!calls.some((c) => /^free\//.test(String(c.input.model))), 'never the free offers that train or say nothing');
+});
+
+t('with no private offer Auto asks nobody, and the admin page says why; a model the owner names is used', async () => {
+    await clearSpend();
+    persona._reset();
+    aiClient._setCatalog(async () => ({ models: [{ slug: 'free/trains', name: 'Free, trains', kind: 'chat', offers: [{ price: { in: 0, out: 0 }, privacy: { label: 'anonymized', training: true } }] }] }));
+    assert.strictEqual((await save({ enabled: true, text_model: '', images: false, check_every: 100, monthly_cap_usd: 5 })).status, 200);
+    const before = personaCalls().length;
+    const slug = await ask('Which tomatoes grow well on a shady balcony?');
+    await waitAnswer(slug);
+    await sleep(250);
+    assert.strictEqual((await chatOf(slug)).chat.persona, null);
+    assert.strictEqual(personaCalls().length, before, 'the private chat was sent to nobody');
+    const page = await (await fetch(`${h.base}/admin/persona`, { headers: { cookie: `ov_token=${owner.token}` } })).text();
+    assert.match(page, /No personas are made right now/);
+    assert.strictEqual((await save({ text_model: 'free/trains' })).status, 200);
+    resetAnswers({ personas: [FIX.persona.first] });
+    const chosen = await ask('And which basil goes with them?');
+    assert.strictEqual((await waitPersona(chosen)).name, 'Keyboard Scout', 'the owner chose that model by name');
 });
 
 t.run();
