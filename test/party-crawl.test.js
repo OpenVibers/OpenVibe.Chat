@@ -40,6 +40,15 @@ t('the sitemap lists the home', async () => {
     assert.match(r.text, /<urlset[\s\S]*<loc>[^<]*\/<\/loc>/);
 });
 
+t('llms.txt says what the site is and how a party starts, and names no party', async () => {
+    const r = await raw('/llms.txt');
+    assert.strictEqual(r.status, 200);
+    assert.match(r.headers['content-type'], /text\/plain/);
+    assert.match(r.text, /^# OpenVibe\.Party/);
+    assert.match(r.text, /\/new\?media=/);
+    assert.doesNotMatch(r.text, /\/p\//, 'a party is private');
+});
+
 t('/updates goes to Chat\'s updates', async () => {
     const r = await raw('/updates');
     assert.strictEqual(r.status, 301);
@@ -47,3 +56,4 @@ t('/updates goes to Chat\'s updates', async () => {
 });
 
 t('done', async () => { await h.close(); });
+t.run();

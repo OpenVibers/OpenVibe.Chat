@@ -562,7 +562,12 @@ async function boot({ env = {} } = {}) {
 function suite(name) {
     const steps = [];
     const t = (label, fn) => steps.push({ label, fn });
+    let started = false;
+    // A file that never calls t.run() is run anyway: seven did not (presence, activity, sign-in pages …) and counted as passed without
+    // checking anything until 2026-12-06.
+    process.once('beforeExit', () => { if (!started && steps.length) t.run(); });
     t.run = async (cleanup) => {
+        started = true;
         let failed = 0;
         for (const s of steps) {
             try { await s.fn(); process.stdout.write(`  ✓ ${s.label}\n`); } catch (err) { failed++; process.stdout.write(`  ✗ ${s.label}\n${err && err.stack || err}\n`); break; }

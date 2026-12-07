@@ -447,6 +447,25 @@ ${holdRows}
         res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 }))
             .send(seo.sitemapXml([{ loc: `${partySite}/`, changefreq: 'weekly', priority: 1 }]));
     });
+    // llms.txt (llmstxt.org): what the site is for, and how an agent starts a party with a person. Starting one is the person's: /new asks
+    // first and needs their sign-in, and a party's own page opens only with its invite link.
+    router.get('/llms.txt', (req, res) => {
+        res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(seo.llmsTxt({
+            name: SITE.name, summary: DESCRIPTION,
+            details: 'Everyone in a party sees and hears the same video or the same shared computer, with one remote and a chat. A party is private: only its invite link lets someone in.',
+            sections: [
+                { title: 'Start here', links: [
+                    { title: 'Watch together', url: `${partySite}/`, html: true, note: 'start a shared computer, pick a video, or listen to OpenVibe Radio' },
+                    { title: 'Start with a video', url: `${partySite}/new?media=`, html: true, note: 'give a person this address with a video page from openvibe.video, URL-encoded, after media= (and title= if you like); it asks them to sign in and to confirm, and starts nothing on its own' },
+                ] },
+                { title: 'Where the videos are', links: [{ title: 'OpenVibe.Video', url: 'https://openvibe.video/llms.txt', note: 'every watch page has a Watch together button' }] },
+            ],
+            optional: [
+                { title: 'OpenVibe.Chat', url: 'https://openvibe.chat/llms.txt', note: 'the service behind a party: its chat, its API and its developer page' },
+                { title: 'Sitemap', url: `${partySite}/sitemap.xml` },
+            ],
+        }));
+    });
     // What shipped is Chat's (openvibe.party is served by OpenVibe.Chat): the footer's Updates goes there.
     router.get('/updates', (req, res) => res.redirect(301, 'https://openvibe.chat/updates'));
 

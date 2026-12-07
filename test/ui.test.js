@@ -83,3 +83,5 @@ t('a page header takes the avatar beside its title', () => {
     assert.ok(html.indexOf('id="oc-dm-avatar"') < html.indexOf('class="oc-page-id"'), 'the picture comes before the title');
     assert.match(html, /<p class="oc-page-sub"><span id="oc-dm-status">Online<\/span><\/p>/);
 });
+
+t.run();

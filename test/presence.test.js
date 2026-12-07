@@ -67,14 +67,16 @@ t('DND mutes the DM ping and the Network push, and only DND does', async () => {
         assert.strictEqual(sent.length, 1);
         assert.strictEqual(sent[0].id, bob.id);
         assert.strictEqual(sent[0].payload.silent, true, 'Bob is in DND');
-        assert.ok(!h.live.effects.some((e) => e.name === 'notify/dm'), 'no Network push for the DND recipient');
 
         h.netPresence.rows.set(BOB, view(BOB, 'online'));
         require('../server/presence').clearCache();
         r = await h.http('POST', `/api/dm/conversations/${conv}/messages`, { token: ann.token, body: { message: 'lunch?' } });
         assert.strictEqual(r.status, 200, r.text);
         assert.strictEqual(sent[1].payload.silent, undefined, 'online gets the normal ping');
-        assert.ok(h.live.effects.some((e) => e.name === 'notify/dm'), 'and the Network push');
+        // The push leaves after the answer: wait for it. It is the only one, so the message sent into DND pushed nothing.
+        const pushes = () => h.live.effects.filter((e) => e.name === 'notify/dm');
+        for (let i = 0; i < 100 && !pushes().length; i += 1) await new Promise((done) => setTimeout(done, 20));
+        assert.deepStrictEqual(pushes().map((e) => e.body.recipient_ids), [[bob.id]], 'one Network push: the online message, not the one in DND');
     } finally { h.chatServer.sendDm = orig; }
 });
 
@@ -117,3 +119,5 @@ t('the DM peer read answers shared conversations only, with subjects only', asyn
     r = await h.http('POST', '/internal/chat/dm/peers', { token, body: { subject: ANN, candidates: [BOB], extra: 1 } });
     assert.strictEqual(r.status, 400);
 });
+
+t.run();
