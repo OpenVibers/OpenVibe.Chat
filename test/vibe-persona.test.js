@@ -37,8 +37,8 @@ const waitAnswer = async (slug, n = 1) => until(async () => {
     const r = await h.http('GET', `/api/chat/rooms/${slug}/messages`, { token: ann.token });
     return (r.body.messages || []).filter((m) => m.ai_member_id).length >= n;
 }, `an answer in ${slug}`);
-const waitPersona = async (slug, pred = (p) => !!p) => until(async () => {
-    const chat = await chatOf(slug);
+const waitPersona = async (slug, pred = (p) => !!p, u = ann) => until(async () => {
+    const chat = await chatOf(slug, u);
     return chat.chat && pred(chat.chat.persona) ? chat.chat.persona : null;
 }, `a persona in ${slug}`);
 const ask = async (message, slug = null, u = ann) => {
@@ -158,12 +158,15 @@ t('the monthly cap stops new personas: a run that reached it makes no call', asy
     const spent = (await h.http('GET', '/api/admin/persona', { token: owner.token })).body.spend;
     assert.ok(spent.usd >= 0.01, `the run's own cost is recorded (${spent.usd})`);
     assert.strictEqual(spent.reached, true);
-    const callsBefore = aiCalls.length;
+    // Vibe's own answer is a model call too; what the cap stops is every call for a persona: its name, its topic check, its picture.
+    const paid = () => personaCalls().length + checkCalls().length + aiCalls.filter((c) => c.workflow === 'chat.persona.image').length;
+    const callsBefore = paid();
+    assert.ok(callsBefore > 0, 'the first chat was paid for');
     const second = await ask('What about a keyboard for a small desk?');
     await waitAnswer(second);
     await sleep(250);
     assert.strictEqual((await chatOf(second)).chat.persona, null, 'a chat past the cap gets no persona');
-    assert.strictEqual(aiCalls.length, callsBefore, 'and no model call is made for it');
+    assert.strictEqual(paid(), callsBefore, 'and no model call is made for it');
 });
 
 t('images on makes an avatar through the image model and stores it in Media', async () => {
@@ -192,10 +195,12 @@ t('only the owner reads or changes the panel; it lists and remakes only their ow
     assert.ok(state.body.models.text.some((m) => m.id === 'cheap/text'));
     assert.ok(state.body.models.image.some((m) => m.id === 'cheap/image'));
 
-    const ownerPage = await h.http('GET', '/admin/persona', { token: owner.token });
+    // A page knows a person by the session cookie, the API by the token.
+    const pageAs = async (u) => { const r = await fetch(`${h.base}/admin/persona`, { headers: { cookie: `ov_token=${u.token}` } }); return { status: r.status, text: await r.text() }; };
+    const ownerPage = await pageAs(owner);
     assert.strictEqual(ownerPage.status, 200);
     assert.match(ownerPage.text, /Vibe personas/);
-    const annPage = await h.http('GET', '/admin/persona', { token: ann.token });
+    const annPage = await pageAs(ann);
     assert.strictEqual(annPage.status, 403);
     assert.match(annPage.text, /Only the owner/);
 
@@ -209,7 +214,7 @@ t('only the owner reads or changes the panel; it lists and remakes only their ow
     assert.strictEqual(refused.status, 404, 'and it cannot be remade from there');
 
     const slug = await ask('I need to fix a squeaky desk; what tools should I get?', null, owner);
-    await waitPersona(slug, (p) => !!p);
+    await waitPersona(slug, (p) => !!p, owner);
     assert.ok((await h.http('GET', '/api/admin/persona', { token: owner.token })).body.conversations.some((c) => c.slug === slug), 'the owner\'s own chat is listed');
     const renamed = await h.http('PATCH', `/api/chat/vibe/${slug}`, { token: owner.token, body: { name: 'My Own Desk Chat' } });
     assert.strictEqual(renamed.status, 200, renamed.text);
@@ -222,3 +227,5 @@ t('only the owner reads or changes the panel; it lists and remakes only their ow
     assert.strictEqual(chat.chat.name, 'My Own Desk Chat', 'a person\'s rename is never overwritten by a persona');
     assert.strictEqual(chat.chat.persona.name, 'Desk Mechanic');
 });
+
+t.run();

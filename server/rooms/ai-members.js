@@ -529,7 +529,9 @@ async function afterPost(room, message, user, deps = {}) {
         if (vibe && own && steps && member.engine_label) steps.steps.unshift(`Answered with ${String(member.engine_label).slice(0, 160)}`);
         const posted = await say(text, steps && steps.steps.length ? steps : null);
         // The persona is due-based and never blocks the answer: afterPost schedules it and returns.
-        if (vibe) { try { require('./persona').afterAnswer(room); } catch { /* a persona never breaks an answer */ } }
+        // A persona never breaks an answer, but a failure is said: this asked for ./persona, which is not there, and no persona was ever made
+        // from 2026-11-12 to 2026-12-06 (test/lost-requires.test.js).
+        if (vibe) { try { require('../persona').afterAnswer(room); } catch (err) { console.warn('[Persona] after an answer:', err.message); } }
         return posted;
     } catch (err) {
         console.warn(`[Chat AI members] room ${room.id}: ${(err && err.message) || err}`);
