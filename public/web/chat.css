@@ -227,6 +227,9 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 @media (max-width:560px) {
   .oc-page-tools #oc-view-toggle, .oc-page-tools .oc-dm-call .oc-icon-btn, .oc-new-picker > summary { width:44px; min-width:44px; height:44px; padding:0; }
   .oc-view-label, .oc-call-label, .oc-new-picker > summary span { display:none; }
+  .oc-page-head:has(> .oc-page-tools > .oc-new-picker) { position:relative; }
+  .oc-new-picker { position:static; }   /* the picker is as wide as the page's head, not 360px hanging over the rail */
+  .oc-new-pop { left:0; right:0; top:52px; width:auto; }
 }
 /* A call coming in (public/web/ring.js): above everything, bottom right; full width on phones. */
 .oc-ring { position: fixed; right: 16px; bottom: 16px; z-index: 50; max-width: min(360px, calc(100vw - 32px)); margin: 0; padding: 14px 16px; background: var(--oc-panel); border: 1px solid var(--oc-accent); border-radius: 14px; box-shadow: 0 12px 32px rgba(0, 0, 0, .45); }
