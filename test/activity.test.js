@@ -193,7 +193,7 @@ t('a deleted message leaves the feed, and the page section renders who, what, wh
     await room('POST', `/${roomSlug}/messages`, bob, { message: 'render me @ann' });
     const html = await require('../server/web/activity').whatHappened(ann);
     assert.match(html, /What happened/);
-    assert.match(html, /bob/);
+    assert.match(html, /<strong>Bob<\/strong>/);
     assert.match(html, /mentioned you/);
     assert.match(html, /#Activity Lab/);
     assert.match(html, /<time datetime=/);
@@ -216,3 +216,5 @@ t('a deleted message leaves the feed, and the page section renders who, what, wh
     assert.match(out.text, /Sign in/);
     assert.ok(!/What happened/.test(out.text), 'and nothing of anyone');
 });
+
+t.run();

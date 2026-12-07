@@ -36,3 +36,5 @@ t('a page with no line of its own keeps its 401', async () => {
 t('done', async () => {
     await h.close();
 });
+
+t.run();

@@ -10,9 +10,9 @@
  * spend on personas is auditable and can be rolled back like the voice keys.
  *
  *   enabled            personas are made at all (default on)
- *   text_model         the catalogue model for names and topic checks; '' = Auto, the cheapest chat model
+ *   text_model         the catalogue model for names and topic checks; '' = Auto, the cheapest with a private offer
  *   images             make an avatar picture as well (default off)
- *   image_model        the catalogue model for the avatar; '' = Auto, the cheapest image model
+ *   image_model        the catalogue model for the avatar; '' = Auto, the cheapest with a private offer
  *   check_every        messages between topic checks (2–100, default 8)
  *   monthly_cap_usd    most Chat may spend on personas in a UTC month; 0 stops persona spending (default 5)
  */
@@ -43,7 +43,7 @@ const SCHEMA = Object.freeze({
         },
         text_model: {
             type: 'string', title: 'Text model', default: '', maxLength: 200,
-            description: 'The Exchange model that names a chat and decides whether its topic changed. Empty means Auto: the cheapest chat model in the catalogue, which is the default and what Chat picks when it is blank.',
+            description: 'The Exchange model that names a chat and decides whether its topic changed. Empty means Auto: the cheapest chat model in the catalogue that keeps nothing and trains on nothing, which is the default and what Chat picks when it is blank.',
         },
         images: {
             type: 'boolean', title: 'Avatar pictures', default: false,
@@ -51,7 +51,7 @@ const SCHEMA = Object.freeze({
         },
         image_model: {
             type: 'string', title: 'Image model', default: '', maxLength: 200,
-            description: 'The Exchange model that draws the avatar. Empty means Auto: the cheapest image model in the catalogue.',
+            description: 'The Exchange model that draws the avatar. Empty means Auto: the cheapest image model in the catalogue that keeps nothing and trains on nothing.',
         },
         check_every: {
             type: 'integer', title: 'Messages between topic checks', default: 8, minimum: 2, maximum: 100,

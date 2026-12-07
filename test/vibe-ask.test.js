@@ -19,6 +19,7 @@ const calls = [];
 
 t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: 'https://openvibe.chat' } });
+    require('../server/persona').afterAnswer = () => null;   // these count the answers' model calls; naming the chat is vibe-persona.test.js
     config = require('../server/config');
     vibe = require('../server/rooms/vibe');
     ann = h.addUser('ann', { subject: ids.newId('user') });

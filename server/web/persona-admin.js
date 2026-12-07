@@ -25,12 +25,13 @@ const usd = (n) => {
 const priceLabel = (p) => (p ? `$${Number(p.in).toFixed(2)} in / $${Number(p.out).toFixed(2)} out per M` : 'price unknown');
 const glyph = (p) => (p ? `${esc(p.glyph)} · hue ${Number(p.hue)}` : 'not made yet');
 
+const AUTO = 'Auto: only what keeps nothing and trains on nothing';
 function modelSelect(name, current, options, autoLabel) {
     const known = options.slice();
     if (current && !known.some((m) => m.id === current)) known.unshift({ id: current, name: current, price: null });
     return `<label class="oc-set-row"><span class="oc-set-text">${name}<small>${esc(autoLabel)}</small></span>
 <select name="${name === 'Text model' ? 'text_model' : 'image_model'}">
-<option value=""${current ? '' : ' selected'}>Auto — the cheapest in the catalogue</option>
+<option value=""${current ? '' : ' selected'}>${AUTO}</option>
 ${known.map((m) => `<option value="${esc(m.id)}"${m.id === current ? ' selected' : ''}>${esc(m.name)} · ${esc(priceLabel(m.price))}</option>`).join('')}
 </select></label>`;
 }
@@ -50,15 +51,20 @@ function pageBody(state, message) {
     const capLine = spend.reached
         ? `<p class="oc-notice oc-error" role="status">The monthly cap is reached (${usd(spend.usd)} of ${usd(spend.cap_usd)}). Existing personas stay; new ones wait for next month or a higher cap.</p>`
         : `<p class="oc-muted">Spent <strong>${usd(spend.usd)}</strong> of <strong>${usd(spend.cap_usd)}</strong> this month (${esc(spend.month)} UTC), ${usd(spend.remaining_usd)} left. A persona is named by the cheapest chat model and the cap is read from each run's own usage.</p>`;
+    // A private chat goes only where nothing is kept. The page says who reads it now.
+    const own = state.auto && state.auto.text === 'openvibe/private';
+    const reader = !s.enabled ? '' : s.text_model
+        ? `<p class="oc-notice" role="status"><strong>${esc(s.text_model)}</strong> reads messages of people's private Vibe chats to name them. You chose it; check what it keeps.</p>`
+        : `<p class="oc-muted">Auto now: <strong>${own ? 'OpenVibe\'s own machines' : esc(state.auto && state.auto.text)}</strong>. ${own ? 'Nothing leaves OpenVibe and nothing is charged.' : 'It keeps nothing and trains on nothing.'}</p>`;
     const revision = state.revision ? ` · revision ${Number(state.revision)}` : '';
     return `${message}${ui.head({ title: 'Vibe personas', sub: 'Names and faces for Vibe chats, made from what each chat is about' })}
-<section class="oc-set" aria-labelledby="persona-spend"><h2 id="persona-spend">This month</h2>${capLine}${revision ? `<p class="oc-muted">Owner settings${esc(revision)}.</p>` : ''}</section>
+<section class="oc-set" aria-labelledby="persona-spend"><h2 id="persona-spend">This month</h2>${reader}${capLine}${revision ? `<p class="oc-muted">Owner settings${esc(revision)}.</p>` : ''}</section>
 <section class="oc-set" aria-labelledby="persona-settings"><h2 id="persona-settings">Settings</h2>
 <form class="oc-form" method="post" action="/admin/persona">
 <label class="oc-set-row"><span class="oc-set-text">Names and faces for Vibe chats<small>Off: no model is called and no persona is made or checked.</small></span><input type="checkbox" class="oc-switch" name="enabled" value="1"${s.enabled ? ' checked' : ''}></label>
-${modelSelect('Text model', s.text_model, state.models.text, 'The cheapest chat model is used automatically when this is Auto.')}
+${modelSelect('Text model', s.text_model, state.models.text, 'It reads messages of private Vibe chats. Auto is the cheapest service that keeps nothing, or OpenVibe\'s own machines.')}
 <label class="oc-set-row"><span class="oc-set-text">Avatar pictures<small>Off by default: an image costs more than the name. Pictures go to OpenVibe.Media.</small></span><input type="checkbox" class="oc-switch" name="images" value="1"${s.images ? ' checked' : ''}></label>
-${modelSelect('Image model', s.image_model, state.models.image, 'The cheapest image model is used automatically when this is Auto and pictures are on.')}
+${modelSelect('Image model', s.image_model, state.models.image, 'It is told what the chat is about. Auto is the cheapest service that keeps nothing; without one there are no pictures.')}
 <label>Messages between topic checks <input type="number" name="check_every" min="2" max="100" step="1" value="${esc(s.check_every)}" required></label>
 <label>Monthly spend cap (USD) <input type="number" name="monthly_cap_usd" min="0" max="1000" step="0.01" value="${esc(s.monthly_cap_usd)}" required></label>
 <p class="oc-muted">The name is also the conversation's title until the person renames it. A chat is checked after its first answer and then every ${esc(s.check_every)} messages; a changed topic makes a new name and face.</p>

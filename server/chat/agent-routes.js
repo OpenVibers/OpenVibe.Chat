@@ -156,9 +156,11 @@ router.post('/:roomId/poll', room.guard('chat.agent_poll.write'), async (req, re
             res.set('Retry-After', '300');
             return res.status(429).json({ error: 'A poll was asked for a moment ago', code: 'agent_poll.too_soon' });
         }
-        const pollId = ids.newId('pol');
+        // pol_<ULID>, as chat.agent-poll@1 names it. newId takes a kind, not a prefix ('policy' is the kind with this one): newId('pol') threw,
+        // and no poll could be started until 2026-12-06.
+        const pollId = ids.newId('policy');
         await db.run(
-            `INSERT INTO agent_room_polls (id, room_id, question, options, opened_at, closes_at, state, asked_by) VALUES (?, ?, ?, ?, now(), now() + (? * 1000), 'open', ?)`,
+            `INSERT INTO agent_room_polls (id, room_id, question, options, opened_at, closes_at, state, asked_by) VALUES (?, ?, ?, ?, now(), now() + (? * interval '1 second'), 'open', ?)`,
             [pollId, row.id, question, JSON.stringify(options), seconds, String(req.principal.sub || '')]
         );
         await announce(row, { type: 'poll', poll_id: pollId, question, options, closes_at: new Date(now + seconds * 1000).toISOString() });

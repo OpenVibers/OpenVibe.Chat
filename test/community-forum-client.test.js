@@ -23,3 +23,5 @@ t('validates forum connections with the signed-in person token and supports acti
         assert.match(seen[1].url, /category=updates/);
     } finally { global.fetch = oldFetch; }
 });
+
+t.run();

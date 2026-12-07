@@ -122,3 +122,5 @@ t('withdrawn consent erases a newly built memory', async () => {
 });
 
 t('close', async () => { memory.stop(); await h.close(); });
+
+t.run();

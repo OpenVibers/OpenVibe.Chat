@@ -792,7 +792,8 @@ ${box('dm_link_previews', 'Link previews in direct messages', dmPreviews, 'Only 
 ${box('show_in_user_list', 'My name in chat user lists', pres.show_in_user_list !== false, 'Off: you are counted, not named')}
 </section>
 <section class="oc-set" aria-labelledby="oc-set-agents"><h2 id="oc-set-agents">AI agents</h2>
-${box('agents_read_messages', "Agents don't read my messages", p.agents_read_messages !== false, 'Co-pilot rooms leave you out of what the agent reads')}
+${box('agents_skip_me', "Agents don't read my messages", p.agents_read_messages === false, 'On: co-pilot rooms leave you out of what the agent reads')}
+<input type="hidden" name="agents_form" value="2">
 </section>
 <section class="oc-set" aria-labelledby="oc-set-sound"><h2 id="oc-set-sound">Speech and sounds</h2>
 ${box('tts_send', 'Read my messages aloud', tts.send !== false, 'Where the streamer has text-to-speech on')}
@@ -876,7 +877,10 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
             compact: b.compact === '1' ? true : null,
             show_badges: b.show_badges === '1' ? null : false,
             hide_emotes: b.hide_emotes === '1' ? true : null,
-            agents_read_messages: b.agents_read_messages === '1' ? null : false,
+            // The switch says "Agents don't read my messages": on is false. It was the other way round from 2026-11-06 to 2026-12-06 (on by
+            // default, and turning it off was what kept agents out). Only the corrected form (agents_form 2) changes it: an unticked box sends nothing,
+            // so a page opened before the fix would otherwise let agents read someone who had kept them out.
+            ...(b.agents_form === '2' ? { agents_read_messages: b.agents_skip_me === '1' ? false : null } : {}),
             font_scale: Object.prototype.hasOwnProperty.call(FONT_SCALES, b.font_size) ? FONT_SCALES[b.font_size] : null,
         };
         const on = (k) => b[k] === '1';

@@ -51,7 +51,8 @@ router.delete('/:username/memory', requireAuth, async (req, res) => {
     } catch (err) { return res.status(500).json({ error: 'Could not delete memory' }); }
 });
 
-router.put('/:username/memory/preferences', requireAuth, async (req, res) => {
+// Its own JSON parser: this router is mounted before the app's, so req.body was always undefined and nobody could opt back in (2026-12-06).
+router.put('/:username/memory/preferences', express.json({ limit: '4kb' }), requireAuth, async (req, res) => {
     try {
         const user = await person(req, res); if (!user) return;
         if (Number(req.user.id) !== Number(user.id)) return res.status(403).json({ error: 'Only this person can change memory preferences' });

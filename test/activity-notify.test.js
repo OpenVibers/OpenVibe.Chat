@@ -62,7 +62,7 @@ t('a mention pushes one Network notification', async () => {
     assert.strictEqual(n.title, 'Bob mentioned you in #Activity Lab');
     assert.strictEqual(n.url, `${config.web.baseUrl}/r/${roomSlug}`, 'the place, on openvibe.chat');
     assert.strictEqual(n.message, 'morning @ann, are you around?', 'the excerpt the activity row shows');
-    assert.strictEqual(n.subjectId, ann.subject);
+    assert.strictEqual(n.subjectId, ann.subject_id);
     assert.strictEqual(n.rich_content.dedupe_key, `chat.activity.${n.rich_content.activity_id}`);
 });
 
@@ -86,7 +86,7 @@ t('a reaction is a notification without an excerpt', async () => {
 });
 
 t('a person who switched Chat notifications off gets none', async () => {
-    switchedOff.add(ann.subject);
+    switchedOff.add(ann.subject_id);
     const before = pushed.length;
     await room('POST', `/${roomSlug}/messages`, bob, { message: 'and one more @ann' });
     await notify.settled();
@@ -95,7 +95,7 @@ t('a person who switched Chat notifications off gets none', async () => {
     assert.strictEqual(n.category, 'chat', 'the switch that governs it is the Chat one');
     const row = await h.db.get('SELECT status FROM chat_activity_notifications WHERE activity_id = ?', [n.rich_content.activity_id]);
     assert.strictEqual(row.status, 'skipped', 'the Network made no notification for them');
-    switchedOff.delete(ann.subject);
+    switchedOff.delete(ann.subject_id);
 });
 
 t('reading the activity on /activity clears its notification on the Network', async () => {
@@ -133,3 +133,5 @@ t('the Activity dot counts what the menu counts', async () => {
     h.setNetUnread(null);
     notify._reset();
 });
+
+t.run();

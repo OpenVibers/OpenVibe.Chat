@@ -14,7 +14,7 @@ const { ids, serviceAuth } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
 
 const t = suite('agent-copilot');
-let h, db, ann, young, banned, quiet, muted, room;
+let h, db, ann, young, banned, quiet, muted, room, agentId;
 
 const bearer = (caps, person) => serviceAuth.signServiceToken({
     iss: h.ISS, sub: 'svc:codes', actor_type: 'service', aud: ['openvibe.chat'], cap: caps,
@@ -34,7 +34,7 @@ async function message(user, text, { upvotes = 0, at = Date.now() } = {}) {
 
 t('boot and the room', async () => {
     h = await boot();
-    db = h.db.getDb();
+    db = h.db;
     ann = h.addUser('ann', { subject: ids.newId('user') });
     young = h.addUser('newbie', { subject: ids.newId('user'), created_at: new Date().toISOString() });
     banned = h.addUser('troll', { subject: ids.newId('user') });
@@ -43,10 +43,12 @@ t('boot and the room', async () => {
     for (const u of [ann, young, banned, quiet, muted]) await h.ctx.upsertUser(h.live.users.get(u.id));
     await db.run('UPDATE ctx_users SET is_banned = 1 WHERE id = ?', [banned.id]);
     // "Agents don't read my messages": the person's own chat.preferences (v2).
+    h.netModules.subjects.add(quiet.subject_id);
     h.netModules.set('chat.preferences', quiet.subject_id, { agents_read_messages: false });
     // A timeout in this room leaves the person out too.
     const agentRoom = require('../server/chat/agent-room');
-    room = await agentRoom.ensureRoom('agent:' + ids.newId('ags'), { name: 'Co-pilot', subject: ann.subject_id });
+    agentId = 'agent:' + ids.newId('agent_stream');
+    room = await agentRoom.ensureRoom(agentId, { name: 'Co-pilot', subject: ann.subject_id });
     assert.strictEqual(room.kind, 'agent_stream');
     assert.strictEqual(room.owner_subject, ann.subject_id);
     assert.strictEqual(room.topic, agentRoom.BANNER, 'the banner is there before anyone types');
@@ -55,9 +57,9 @@ t('boot and the room', async () => {
 
 t('an unlisted room follows its link, and a public room opens without one', async () => {
     const agentRoom = require('../server/chat/agent-room');
-    const id = ids.newId('ags');
+    const id = ids.newId('agent_stream');
     const first = 'abcdefghijklmnopqrstuv';
-    const second = 'zyxwvutsrqponmlkjihgfed';
+    const second = 'zyxwvutsrqponmlkjihgfe';   // a link secret is 22 characters
     const hash = (s) => crypto.createHash('sha256').update(s).digest('hex');
     const view = require('../server/chat/agent-room-view');
     let liveVisibility = 'unlisted', liveSecret = first;
@@ -120,7 +122,7 @@ t('the digest caps hold at ten items and 1,500 characters', async () => {
 
 t('polls: one vote each, one at a time, the gap, close and veto', async () => {
     const token = bearer(['chat.agent_poll.write', 'chat.agent_digest.read'], ann.subject_id);
-    const roomPath = `/api/v1/rooms/${room.slug}`;
+    const roomPath = `/api/v1/rooms/${agentId}`;
     let r = await h.http('POST', `${roomPath}/poll`, { token, body: { question: 'Only one?', options: ['parseRows'] } });
     assert.strictEqual(r.status, 422, 'a poll has two to four options');
     r = await h.http('POST', `${roomPath}/poll`, { token, body: { question: 'Which name?', options: ['parseRows', 'readTable'], duration_seconds: 30 } });
@@ -132,8 +134,11 @@ t('polls: one vote each, one at a time, the gap, close and veto', async () => {
     assert.strictEqual(r.status, 409, 'one poll at a time');
 
     const vote = (u, option) => h.http('POST', `/api/chat/rooms/${room.slug}/poll/vote`, { token: u.token, body: { poll_id: first, option } });
-    assert.strictEqual((await vote(ann, '1')).status, 200);
-    assert.strictEqual((await vote(ann, '2')).status, 200, 'pressing again changes the vote');
+    assert.strictEqual((await vote(ann, '2')).status, 200);
+    assert.strictEqual((await vote(ann, '1')).status, 200, 'pressing again changes the vote');
+    // A member votes; someone outside the room does not (the stored room is private, whatever the stream's visibility).
+    assert.strictEqual((await vote(quiet, '1')).status, 403);
+    await db.run("INSERT INTO room_members (room_id, user_id, role) VALUES (?, ?, 'member')", [room.id, quiet.id]);
     assert.strictEqual((await vote(quiet, '1')).status, 200);
     assert.strictEqual((await vote(quiet, '9')).status, 409, 'only the options the agent wrote');
     r = await h.http('GET', `${roomPath}/poll?poll_id=${first}`, { token });
@@ -157,22 +162,22 @@ t('polls: one vote each, one at a time, the gap, close and veto', async () => {
 
 t('the digest needs a service token that names the owner', async () => {
     const agentRoom = require('../server/chat/agent-room');
-    assert.strictEqual((await h.http('GET', `/api/v1/rooms/${room.slug}/digest`)).status, 401);
+    assert.strictEqual((await h.http('GET', `/api/v1/rooms/${agentId}/digest`)).status, 401);
     const wrong = bearer(['chat.agent_digest.read'], ids.newId('user'));
-    assert.strictEqual((await h.http('GET', `/api/v1/rooms/${room.slug}/digest`, { token: wrong })).status, 403);
+    assert.strictEqual((await h.http('GET', `/api/v1/rooms/${agentId}/digest`, { token: wrong })).status, 403);
     const ok = bearer(['chat.agent_digest.read'], ann.subject_id);
-    const r = await h.http('GET', `/api/v1/rooms/${room.slug}/digest`, { token: ok });
+    const r = await h.http('GET', `/api/v1/rooms/${agentId}/digest`, { token: ok });
     assert.strictEqual(r.status, 200, r.text);
     assert.ok(Array.isArray(r.body.items));
     const through = Number(r.headers.get('openvibe-read-through'));
     assert.ok(Number.isSafeInteger(through) && through >= 0, 'digest carries a cursor to acknowledge after the agent turn');
-    const ack = await h.http('POST', `/api/v1/rooms/${room.slug}/digest/ack`, { token: ok, body: { through } });
+    const ack = await h.http('POST', `/api/v1/rooms/${agentId}/digest/ack`, { token: ok, body: { through } });
     assert.strictEqual(ack.status, 200, ack.text);
     assert.strictEqual(Number(ack.body.read_through), through);
-    const cursor = await db.get('SELECT last_message_id, last_read_at FROM agent_room_reads WHERE room_id = ? AND reader = ?', [room.id, ann.subject_id]);
+    const cursor = await db.get('SELECT last_message_id, last_read_at FROM agent_room_reads WHERE room_id = ? AND reader = ?', [room.id, 'svc:codes']);   // the service that read, not the person it reads for
     assert.strictEqual(Number(cursor.last_message_id), through, 'only the explicit end-of-turn acknowledgement advances the cursor');
     assert.ok(cursor.last_read_at);
-    assert.strictEqual((await h.http('POST', `/api/v1/rooms/${room.slug}/digest/ack`, { token: ok, body: { through: through + 10_000_000 } })).status, 422);
+    assert.strictEqual((await h.http('POST', `/api/v1/rooms/${agentId}/digest/ack`, { token: ok, body: { through: through + 10_000_000 } })).status, 422);
     assert.ok(agentRoom.READ_INTERVAL_MS > 0);
 });
 
@@ -180,3 +185,5 @@ t('done', async () => {
     await h.shutdown();
     console.log('agent copilot: the banner, the digest filters and caps, and polls');
 });
+
+t.run();
