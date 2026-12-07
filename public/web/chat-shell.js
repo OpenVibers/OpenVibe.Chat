@@ -22,14 +22,37 @@
     if (first) first.focus({ preventScroll: true });
     return true;
   }
-  if (location.hash === '#oc-new-server') openSheet();
-  window.addEventListener('hashchange', function () { if (location.hash === '#oc-new-server') openSheet(); });
+  // "Find or start a conversation" (the side column, and the only way on a phone): the people picker on Messages, open, with the cursor in it.
+  // The link pointed at a form that became this picker, and did nothing (2026-12-07).
+  function openPicker() {
+    var picker = document.getElementById('oc-new');
+    if (!picker) return false;
+    panel('main');   // a phone shows the list first; the picker is in the page beside it
+    picker.open = true;
+    var search = picker.querySelector('input[type=search]');
+    if (search) search.focus({ preventScroll: true });
+    return true;
+  }
+  var OPEN = { '#oc-new-server': openSheet, '#oc-new': openPicker };
+  function openHash() { var f = OPEN[location.hash]; return f ? f() : false; }
+  window.addEventListener('hashchange', openHash);
   document.addEventListener('click', function (e) {
-    var a = e.target && e.target.closest && e.target.closest('a[href$="#oc-new-server"]');
-    if (!a || !document.getElementById('oc-new-server')) return;
+    var a = e.target && e.target.closest && e.target.closest('a[href*="#oc-new"]');
+    var hash = a ? a.getAttribute('href').replace(/^[^#]*/, '') : '';
+    if (!OPEN[hash] || !document.getElementById(hash.slice(1))) return;
     e.preventDefault();
-    if (location.hash !== '#oc-new-server') history.replaceState(null, '', '#oc-new-server');
-    openSheet();
+    if (location.hash !== hash) history.replaceState(null, '', hash);
+    OPEN[hash]();
+  });
+  document.addEventListener('pointerdown', function (e) {
+    var picker = document.getElementById('oc-new');
+    if (picker && picker.open && !picker.contains(e.target)) picker.open = false;
+  });
+  document.addEventListener('keydown', function (e) {
+    var picker = document.getElementById('oc-new');
+    if (e.key !== 'Escape' || !picker || !picker.open) return;
+    picker.open = false;
+    picker.querySelector('summary').focus();
   });
 
   // ── The panels: the side column on the left, the people on the right, the conversation between them ──
@@ -126,6 +149,7 @@
   });
   // A page with a list beside it and no conversation of its own (your conversations) opens on the list.
   if (phone() && sideCol && !talk && app.querySelector('.oc-rail-home.is-active') && !/[?&]panel=main\b/.test(location.search)) panel('side');
+  openHash();   // after the line above: a link to the picker from another page wins over the list
   // A page head with no way back of its own gets the way to the list.
   var pageHead = app.querySelector(':scope > .oc-col-main > .oc-page-head, :scope > .oc-col-main > .oc-page > .oc-page-head');
   if (pageHead && sideCol && !pageHead.querySelector('.oc-back, .oc-tolist')) {
