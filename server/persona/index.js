@@ -23,8 +23,8 @@
  *     `ai.complete` with an explicit catalogue model). Text runs are billed to Chat, not the person.
  *   - It reads a private chat, so every call says data_policy 'private' (an offer that trains on or keeps a prompt is refused by
  *     OpenVibe.AI, whatever model is set), and Auto chooses among private offers only: on 2026-12-06 the two cheapest chat offers
- *     in the catalogue were free ones that train on what they are sent. With no private offer there is no persona (the admin page
- *     says so), unless the owner chooses a model by name.
+ *     in the catalogue were free ones that train on what they are sent. With no private offer Auto asks OpenVibe's own machines
+ *     (openvibe/private), and nobody when those are off.
  *   - A monthly cap in US dollars is checked before every call and read from the runs' own usage. At the cap
  *     Chat stops making and checking personas; existing ones stay.
  *   - Images are off by default. When on, a small avatar is made by the cheapest image model through the
@@ -176,7 +176,10 @@ async function models() {
     return catalogCache.value;
 }
 
-/** Auto: the cheapest model with a private offer, or null. Null means no persona: a private chat is sent to nobody who may keep it. */
+/** OpenVibe's own machines, by OpenVibe.AI's name for them: nothing leaves, nothing is charged, and when they are off it refuses. */
+const OWN_MACHINES = 'openvibe/private';
+
+/** Auto: the cheapest model with a private offer, or null. */
 async function cheapestModel(kind) {
     let catalog = [];
     try { catalog = await models(); } catch { catalog = []; }
@@ -198,7 +201,8 @@ async function cheapestModel(kind) {
 async function modelFor(kind) {
     const configured = clean(settings.value(kind === 'image' ? 'image_model' : 'text_model'), 200);
     if (configured) return configured;
-    return await cheapestModel(kind);
+    // No outside service that keeps nothing: the name and the topic check are small enough for our own machines. They draw no pictures.
+    return await cheapestModel(kind) || (kind === 'chat' ? OWN_MACHINES : null);
 }
 
 async function spendThisMonth() {
@@ -652,7 +656,7 @@ async function state(ownerId = 0) {
             reached: !(cap > 0) || spent >= cap,
         },
         models: { text: modelOptionsOf(catalog, 'chat'), image: modelOptionsOf(catalog, 'image') },
-        auto: { text: await cheapestModel('chat'), image: await cheapestModel('image') },   // null: no private offer, so Auto makes nothing
+        auto: { text: await cheapestModel('chat') || OWN_MACHINES, image: await cheapestModel('image') },   // what Auto is now; no image model: no pictures
         conversations: await conversations({ limit: 60, ownerId }),
         last_problem: Object.fromEntries(lastProblem),
     };

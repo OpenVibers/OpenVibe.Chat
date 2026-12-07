@@ -238,23 +238,28 @@ t('a private chat goes only where nothing is kept or trained on: every call for 
     assert.ok(!calls.some((c) => /^free\//.test(String(c.input.model))), 'never the free offers that train or say nothing');
 });
 
-t('with no private offer Auto asks nobody, and the admin page says why; a model the owner names is used', async () => {
+t('with no private offer Auto asks OpenVibe\u2019s own machines and nobody else; a model the owner names is used, and the page says who reads', async () => {
     await clearSpend();
     persona._reset();
     aiClient._setCatalog(async () => ({ models: [{ slug: 'free/trains', name: 'Free, trains', kind: 'chat', offers: [{ price: { in: 0, out: 0 }, privacy: { label: 'anonymized', training: true } }] }] }));
-    assert.strictEqual((await save({ enabled: true, text_model: '', images: false, check_every: 100, monthly_cap_usd: 5 })).status, 200);
-    const before = personaCalls().length;
+    const page = async () => (await fetch(`${h.base}/admin/persona`, { headers: { cookie: `ov_token=${owner.token}` } })).text();
+    assert.strictEqual((await save({ enabled: true, text_model: '', images: true, image_model: '', check_every: 100, monthly_cap_usd: 5 })).status, 200);
+    const pictures = () => aiCalls.filter((c) => c.workflow === 'chat.persona.image').length;
+    const before = { calls: personaCalls().length, pictures: pictures() };
+    resetAnswers({ personas: [FIX.persona.first] });
     const slug = await ask('Which tomatoes grow well on a shady balcony?');
-    await waitAnswer(slug);
-    await sleep(250);
-    assert.strictEqual((await chatOf(slug)).chat.persona, null);
-    assert.strictEqual(personaCalls().length, before, 'the private chat was sent to nobody');
-    const page = await (await fetch(`${h.base}/admin/persona`, { headers: { cookie: `ov_token=${owner.token}` } })).text();
-    assert.match(page, /No personas are made right now/);
-    assert.strictEqual((await save({ text_model: 'free/trains' })).status, 200);
+    assert.strictEqual((await waitPersona(slug)).name, 'Keyboard Scout');
+    assert.deepStrictEqual([...new Set(personaCalls().slice(before.calls).map((c) => c.input.model))], ['openvibe/private']);
+    await sleep(150);
+    assert.strictEqual(pictures(), before.pictures, 'no private image model: no picture is asked for');
+    assert.match(await page(), /own machines<\/strong>\. Nothing leaves OpenVibe/);
+
+    assert.strictEqual((await save({ text_model: 'free/trains', images: false })).status, 200);
     resetAnswers({ personas: [FIX.persona.first] });
     const chosen = await ask('And which basil goes with them?');
-    assert.strictEqual((await waitPersona(chosen)).name, 'Keyboard Scout', 'the owner chose that model by name');
+    await waitPersona(chosen);
+    assert.strictEqual(personaCalls().at(-1).input.model, 'free/trains', 'the owner chose that model by name');
+    assert.match(await page(), /free\/trains<\/strong> reads messages of people's private Vibe chats/);
 });
 
 t.run();
