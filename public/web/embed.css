@@ -103,3 +103,23 @@ dialog.em-upload::backdrop { background: rgba(0, 0, 0, .5); }
 .em-upload-head button:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
 .em-upload-body { padding: 14px 16px calc(16px + env(safe-area-inset-bottom, 0px)); overflow-y: auto; }
 [data-em-progress] { margin-top: 8px; }
+
+/* The agent's poll in a Co-pilot room (plan 7.10): a card above the messages; each option a bar of its share. */
+.re-poll { margin: 10px 12px 0; padding: 10px 12px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); }
+.re-poll-head { margin: 0 0 8px; display: grid; gap: 2px; }
+.re-poll-head b { font-size: .95rem; line-height: 1.3; }
+.re-poll-tag { font-size: .72rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+.re-poll-options { display: grid; gap: 6px; }
+.re-poll-option { all: unset; box-sizing: border-box; position: relative; overflow: hidden; display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); cursor: pointer; font-size: .88rem; }
+.re-poll-option::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--pct, 0%); background: color-mix(in srgb, var(--accent) 16%, transparent); transition: width .3s ease; }
+.re-poll-option > * { position: relative; }
+.re-poll-option:hover:not(:disabled) { border-color: var(--accent); }
+.re-poll-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.re-poll-option:disabled { cursor: default; }
+.re-poll-option.is-mine, .re-poll-option.is-winner { border-color: var(--accent); }
+.re-poll-option.is-mine .re-poll-key, .re-poll-option.is-winner .re-poll-key { background: var(--accent); color: var(--on-accent, #fff); }
+.re-poll-key { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: .75rem; font-weight: 800; background: var(--line); }
+.re-poll-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.re-poll-count { flex: none; font-variant-numeric: tabular-nums; color: var(--muted); font-size: .8rem; }
+.re-poll-foot { margin: 8px 0 0; font-size: .75rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .re-poll-option::before { transition: none; } }

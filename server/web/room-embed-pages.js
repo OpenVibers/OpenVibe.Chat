@@ -59,6 +59,7 @@ function embedHtml(room, members, msgs, { bubble, agentId = null, secret = '' })
 <header class="em-head"><span class="em-mark" aria-hidden="true">#</span>
 <div><b>${esc(room.name)}</b><span>${members} ${members === 1 ? 'member' : 'members'}${room.topic ? ` · ${esc(room.topic)}` : ''}</span></div>
 ${agentId ? '' : `<a class="em-x" href="https://openvibe.chat/r/${esc(room.slug)}" target="_blank" rel="noopener" aria-label="Open the room on OpenVibe" title="Open on OpenVibe">&#8599;</a>`}${bubble ? '<button class="em-x" type="button" data-close aria-label="Close the chat">&times;</button>' : ''}</header>
+${agentId ? '<section class="re-poll" id="re-poll" aria-live="polite" aria-label="The agent\'s poll" hidden></section>' : ''}
 <ol class="em-thread re-thread" id="re-thread" aria-live="polite" aria-label="Messages">${msgs.map(messageHtml).join('') || '<li class="em-system" id="re-empty">No messages yet. Say hello.</li>'}</ol>
 <p class="em-error" role="alert" hidden></p>
 <form class="em-composer" id="re-form" hidden><label class="em-sr" for="re-input" hidden>Your message</label>
