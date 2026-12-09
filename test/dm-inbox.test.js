@@ -54,6 +54,10 @@ t('the inbox: your conversations only, unread counts in the list and the navigat
     const carolInbox = await req('GET', '/messages', { headers: cookie(carol) });
     assert.ok(!carolInbox.text.includes(`/messages/${conv}`), 'not in anyone else\'s inbox');
     assert.strictEqual(navLabel(carolInbox.text, '/messages'), 'Messages');
+    // UI note #168 (12-08): an empty inbox offers New message (it opens the header's picker), not "a username above".
+    assert.ok(carolInbox.text.includes('<li class="oc-row-empty"><span class="oc-muted">No conversations yet.</span> <button type="button" class="oc-button" data-oc-open-new>New message</button></li>'), 'a New message button');
+    assert.ok(!carolInbox.text.includes('Write a username above'));
+    assert.ok(require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', 'chat.js'), 'utf8').includes("closest('[data-oc-open-new]')"), 'the page opens the picker for it');
     assert.ok(!(await dmApi('GET', '/conversations', carol)).body.conversations.some((c) => c.id === conv));
 
     // Opening it reads it.
