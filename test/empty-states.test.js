@@ -11,6 +11,9 @@ has(home, 'No friends yet');
 has(home, 'No requests');
 has(home, 'No conversations yet');
 has(home, 'class="oc-side-empty"');
+// UI note #168 (Codex 12-09 at 390): the empty list offers a labelled New message that opens the people picker.
+has(home, 'href="/messages#oc-new"');
+has(home, 'New message');
 
 const inbox = shell.sideInbox({ inboxes: [] });
 has(inbox, 'class="ovk-empty"');
