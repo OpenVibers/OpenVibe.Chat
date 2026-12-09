@@ -154,6 +154,10 @@ t('the app page: signed out it invites a sign-in, signed in it lists the chats a
     // has the person's token; signed out and on one chat's own page it does not come.
     assert.ok(/<script src="\/[^"]*vibe-messenger\.js[^"]*" defer><\/script>/.test(signed.text), 'the messenger comes on /vibe signed in');
     assert.ok(!out.text.includes('vibe-messenger.js'), 'not signed out');
+    // 12-08 walk: a compare link signed in kept no models (the messenger has no compare): it stays on this page.
+    const compare = await web('GET', '/vibe?models=a-model,b-model', ann);
+    assert.ok(!compare.text.includes('vibe-messenger.js'), 'a compare link keeps the page with its models');
+    assert.ok(compare.text.includes('id="vb-model-compare"'), 'and its compare switch');
     assert.strictEqual((signed.text.match(/<h1[\s>]/g) || []).length, 1, 'one h1 on a new chat: the greeting (the header names it in a <p>)');
     assert.ok(signed.text.includes('class="ovk-sidebar-item" href="/vibe/v-'), 'the rail lists their chats (the network\'s one sidebar, kit.sidebar)');
     // The rail leads to the rest of the person's agent: their tasks, their computers and robots, team workspaces.
