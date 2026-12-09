@@ -9,6 +9,19 @@
   var app = document.querySelector('[data-oc-app]');
   if (!app) return;
 
+  // Settings: Save stays at the end of the form until something is changed, then it holds the bottom of the screen so
+  // it is in reach (UI note #167, 12-09: at 320 px the always-sticky Save covered the badges switch and the next row).
+  // Back to unchanged after a submit, and on a page restored from the back-forward cache. Here, before the people and
+  // messages part below returns on a page with neither (the settings page is one).
+  var settingsForm = document.querySelector('form.oc-settings');
+  if (settingsForm) {
+    var mark = function () { settingsForm.classList.add('is-changed'); };
+    settingsForm.addEventListener('input', mark);
+    settingsForm.addEventListener('change', mark);
+    settingsForm.addEventListener('submit', function () { settingsForm.classList.remove('is-changed'); });
+    window.addEventListener('pageshow', function (e) { if (e.persisted) settingsForm.classList.remove('is-changed'); });
+  }
+
   // ── The Start sheet opens from any link to it (the rail's +, the side column, the Start card), so it needs no bar
   // of its own while closed (chat-shell.css hides that bar once this runs; without this file the bar stays) ──
   document.documentElement.classList.add('oc-js');
