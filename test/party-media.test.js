@@ -248,6 +248,9 @@ t('openvibe.party: the start form, sign-in, and /new', async () => {
     const data = dataOf(shell.text);
     assert.strictEqual(data.party.id, slug);
     assert.strictEqual(data.party.title, 'Movie night');
+    // The viewer comes with the page (12-08: without it the host's End party never appeared).
+    assert.ok(data.self && data.self.subject, 'the signed-in viewer is in the page data');
+    assert.strictEqual(data.self.subject, data.party.host, 'and here it is the host');
     assert.deepStrictEqual(data.party.clock.media, MEDIA_URL);
     assert.strictEqual(data.party.clock.paused, true);
     assert.strictEqual(data.party.lease.holder.subject, ann.subject_id);

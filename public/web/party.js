@@ -19,10 +19,13 @@
   if (!root || !dataEl) return;
   var data;
   try { data = JSON.parse(dataEl.textContent || '{}'); } catch (e) { return; }
-  // The shell (server/web/party-pages.js) sends { party: view }: the slug is its id, the host its subject.
+  // The shell (server/web/party-pages.js) sends { party: view, self }: the slug is its id, the host its subject, self
+  // the signed-in viewer (12-08: without it the host's End party never appeared until the socket said who joined).
   if (data && data.party) {
     var v = data.party;
+    var shellSelf = data.self || null;
     data = {
+      self: shellSelf,
       slug: v.id, title: v.title, kind: v.kind, radio: v.radio || null, music: v.music || null, desktop: v.desktop || null, ended_at: v.ended_at || null, media: v.media, source_url: v.source_url, member: v.member,
       server_time_ms: data.server_time_ms,
       host: { subject: v.host, name: v.host_name || null },
