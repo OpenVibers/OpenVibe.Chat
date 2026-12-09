@@ -301,7 +301,9 @@ ${MARK}
             // plan §AB.47): your agents and conversations beside the open one, the same as the menu's Vibe on every site.
             // public/web/vibe-messenger.js swaps it in once it loads with the person's token; until then, and without
             // JavaScript, this page works as it is. /vibe/:slug keeps its tools (models side by side, the canvas).
-            scripts: !room && user ? ['vibe-messenger.js'] : [],
+            // A compare link (?models=a,b,c, from Exchange's model pages and "Compare" buttons) keeps this page and its
+            // models side by side; the messenger has no compare, and swapping it in dropped the models (12-08 walk).
+            scripts: !room && user && !(req.query && req.query.models) ? ['vibe-messenger.js'] : [],
             // 2026-11-15 (the owner: "use the actor … instead of vibe character"): this page talks to your Actor.
             title: room ? `${room.name} · Actor` : 'Actor, your agent',
             fullTitle: room ? undefined : 'Vibe: chat with OpenVibe\'s assistant · OpenVibe.Chat',
