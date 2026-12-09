@@ -802,7 +802,9 @@ div.oc-set-row { cursor: default; }
 .oc-chip span { display: inline-block; padding: 5px 11px; border-radius: 999px; border: 1px solid var(--oc-line); font-size: .84rem; font-weight: 600; color: var(--oc-muted); cursor: pointer; }
 .oc-chip input:checked + span { border-color: color-mix(in srgb, var(--oc-accent) 55%, transparent); background: color-mix(in srgb, var(--oc-accent) 14%, transparent); color: var(--oc-text); }
 .oc-chip input:focus-visible + span { outline: 2px solid var(--oc-accent); outline-offset: 1px; }
-.oc-set-save { position: sticky; bottom: 0; z-index: 2; margin: 0; padding: 10px 0 calc(10px + env(safe-area-inset-bottom, 0px)); background: linear-gradient(transparent, var(--oc-bg) 35%); }
+/* Save sits at the end of the form; once something is changed (chat-shell.js) it holds the bottom of the screen (UI note #167). */
+.oc-set-save { position: static; margin: 0; padding: 10px 0 calc(10px + env(safe-area-inset-bottom, 0px)); }
+.oc-settings.is-changed .oc-set-save { position: sticky; bottom: 0; z-index: 2; background: linear-gradient(transparent, var(--oc-bg) 35%); }
 .oc-set-save button { width: 100%; min-height: 46px; border-radius: 12px; }
 @media (max-width: 719px) { .oc-set-save { padding-top: 6px; } .oc-set-save button { min-height: 44px; } }
 .oc-aikey .oc-ai-form { max-width: none; }
