@@ -66,5 +66,10 @@
     Array.prototype.forEach.call(document.querySelectorAll('[data-picture-upload]'), load);
   }
   wire();
+  // The page lists this script before openvibe-shared's ov-upload.js, and deferred scripts run in page order, so at
+  // first window.OVUpload is not there yet and load() waits: DOMContentLoaded comes after every deferred script
+  // (12-08, the config agent's walk: "Add a picture" showed no file chooser, on every room and channel).
+  document.addEventListener('DOMContentLoaded', wire);
+  window.addEventListener('load', wire);
   document.addEventListener('ov:boost:load', wire);
 })();
