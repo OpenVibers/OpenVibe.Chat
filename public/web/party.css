@@ -244,3 +244,8 @@ html[data-ov-motion=reduced] .pt-float { animation: pt-fade 1.6s ease forwards; 
 @media (max-width: 900px) {
   .pt-music { margin: 0 12px; order: 3; }
 }
+
+/* Leave, and End for the host (12-08). */
+.pt-exit { display: flex; gap: 8px; align-items: center; margin-left: auto; }
+.pt-exit a, .pt-exit button { min-height: 44px; padding: 0 14px; border-radius: 12px; display: inline-flex; align-items: center; font: inherit; font-size: .9rem; border: 1px solid var(--ovk-line, var(--border)); background: transparent; color: var(--text-secondary, inherit); text-decoration: none; cursor: pointer; }
+.pt-exit .pt-end { color: var(--danger-text, var(--danger, #e5484d)); }
