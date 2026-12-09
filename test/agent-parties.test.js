@@ -99,6 +99,21 @@ t('the stream page gets a count, never a name, and it drops when the party ends'
     assert.ok(ended.status === 404 || ended.status === 405, 'the count is a read');
 });
 
+t('a host with no key in this browser makes a new invite link; the old key stops working, members stay (UI note #249)', async () => {
+    const made = await api('POST', '/parties', ann, { agent_stream_id: 'ags_01JAB2C3D4E5F6G7H8J9K0MNPY', vod_id: '7', title: 'Invite again' });
+    assert.strictEqual(made.status, 201, made.text);
+    const { party, join_secret: oldKey } = made.body;
+    assert.strictEqual((await api('POST', `/${party.id}/party/join`, bob, { k: oldKey })).status, 200, 'bob joins with the first link');
+    assert.strictEqual((await api('POST', `/${party.id}/party/invite`, bob)).status, 403, 'only the host makes a new link');
+    const fresh = await api('POST', `/${party.id}/party/invite`, ann);
+    assert.strictEqual(fresh.status, 200, fresh.text);
+    const newKey = new URL(fresh.body.join_url).searchParams.get('k');
+    assert.ok(newKey && newKey !== oldKey, 'a new key in the link');
+    assert.strictEqual((await api('GET', `/${party.id}/party?k=${encodeURIComponent(newKey)}`, null)).status, 200, 'the new link opens it');
+    assert.strictEqual((await api('GET', `/${party.id}/party?k=${encodeURIComponent(oldKey)}`, null)).status, 404, 'the old one no longer does');
+    assert.strictEqual((await api('GET', `/${party.id}/party`, bob)).status, 200, 'bob is still in');
+});
+
 t('the host ends a party and the count drops', async () => {
     const made = await api('POST', '/parties', ann, { agent_stream_id: 'ags_01JAB2C3D4E5F6G7H8J9K0MNPX', vod_id: '9', title: 'Ending soon', listed: true });
     const { party, join_secret: key } = made.body;

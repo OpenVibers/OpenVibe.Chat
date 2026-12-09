@@ -175,6 +175,16 @@ router.put('/:slug/party', requireAuth, manageLimit, async (req, res) => {
     } catch (err) { send(res, err); }
 });
 
+// The host's new invite link (parties.newInvite): the key is shown once, here, as it is when the party is made.
+router.post('/:slug/party/invite', requireAuth, manageLimit, async (req, res) => {
+    try {
+        const row = await parties.bySlug(req.params.slug);
+        const party = parties.partyOf(row);
+        if (!row || !party) return res.status(404).json({ error: 'No such room', code: 'rooms.not_found' });
+        res.set('Cache-Control', 'no-store').json(await parties.newInvite(row, party, req.user));
+    } catch (err) { send(res, err); }
+});
+
 router.post('/:slug/party/end', requireAuth, manageLimit, async (req, res) => {
     try {
         const row = await parties.bySlug(req.params.slug);

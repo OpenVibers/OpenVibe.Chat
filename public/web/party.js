@@ -904,6 +904,22 @@
     ib.type = 'button';
     ib.addEventListener('click', function () {
       var url = inviteUrl();
+      // UI note #249: a host in a browser that never saw the key gets a new invite link (the old link stops working;
+      // everyone already in stays), never the bare address a new guest cannot open.
+      if (!/[?&]k=/.test(url) && self && self.subject === owner) {
+        ib.disabled = true;
+        var headers = { 'Content-Type': 'application/json' }, t = token();
+        if (t) headers.Authorization = 'Bearer ' + t;
+        return fetch('/api/chat/rooms/' + encodeURIComponent(slug) + '/party/invite', { method: 'POST', headers: headers, credentials: 'same-origin', body: '{}' })
+          .then(function (r) { if (!r.ok) throw new Error('no invite'); return r.json(); }).then(function (out) {
+          ib.disabled = false;
+          var fresh = out && out.join_url;
+          if (!fresh) { flash('A new invite link could not be made. Try again.'); return; }
+          try { var k = new URL(fresh).searchParams.get('k'); if (k) localStorage.setItem('ov-party-key:' + slug, k); } catch (e) { /* storage blocked */ }
+          data.invite_url = fresh;
+          ib.click();
+        }, function () { ib.disabled = false; flash('A new invite link could not be made. Try again.'); });
+      }
       var open = function () { window.OVShare.open({ url: url, title: data.title || 'Watch with me', kind: 'party', id: slug }); };
       if (window.OVShare) return open();
       var s = document.createElement('script');
