@@ -48,6 +48,12 @@
 .pty-confirm-thumb { width: 100%; max-width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 14px; border: 1px solid var(--oc-line); background: var(--oc-panel-2); }
 .pty-confirm form { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-top: 4px; }
 .pty-confirm form .oc-button { min-height: 48px; padding: 0 22px; border-radius: 12px; }
+/* On a phone the confirmation's one action stays in sight above the app bar (Codex's UI notes #103 and #104, 12-08: the
+   network bar covered Start the party and Not now in the first view). Sticky in the page's flow: nothing is covered
+   further down, and on a desktop the row stays where it is. */
+@media (max-width: 760px) {
+  .pty-confirm form { position: sticky; bottom: var(--ovnav-appbar-h, 0px); z-index: 5; margin-inline: -16px; padding: 12px 16px; background: linear-gradient(to top, var(--oc-bg, var(--bg-primary, #0a0f1c)) 75%, transparent); }
+}
 
 /* Your parties: the ones you are in, back in one tap (a member needs no link). */
 .pty-mine-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
