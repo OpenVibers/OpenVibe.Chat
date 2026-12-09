@@ -427,7 +427,7 @@ ${holdRows}
 <div class="oc-party-remote" data-party-remote aria-label="The remote"></div>
 <div class="oc-party-invite" data-party-invite aria-label="Invite"></div>
 </article>
-<script type="application/json" id="party-data">${escJson({ party: out, server_time_ms: Date.now() })}</script>`,
+<script type="application/json" id="party-data">${escJson({ party: out, server_time_ms: Date.now(), self: user && user.subject_id ? { subject: user.subject_id, name: user.display_name || user.username || null } : null })}</script>`,
             });
         } catch (err) { next(err); }
     });

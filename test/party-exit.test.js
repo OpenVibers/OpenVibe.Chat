@@ -21,4 +21,6 @@ assert.ok(block.includes("'/api/chat/rooms/' + encodeURIComponent(slug) + '/part
 assert.ok(!/confirm\(/.test(block), 'never window.confirm');
 const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'party.css'), 'utf8');
 assert.ok(/\.pt-exit a, \.pt-exit button \{[^}]*min-height: 44px/.test(css), 'targets a thumb can hit');
+// The script keeps the shell's viewer when it rebuilds the data (12-08: data.self was dropped, so End never showed).
+assert.ok(/var shellSelf = data\.self \|\| null;[\s\S]{0,40}data = \{\s*self: shellSelf,/.test(src), 'the viewer survives the rebuild');
 console.log('party exit: all checks passed');
