@@ -276,6 +276,12 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // refuses the others itself (server/inbox/routes.js).
     const openCors = cors({ origin: true, credentials: false, allowedHeaders: ['Content-Type', 'X-Visitor-Token', 'Authorization'] });
     const openPath = (p) => p.startsWith('/api/chat/widget/') || p === '/api/chat/feeds' || p.startsWith('/api/chat/feeds/');
+    // The emote set is public and every OpenVibe site reads it without cookies (Shared ov-emotes.js): its reads answer
+    // any site (Codex 12-09: openvibe.community got 403 'Origin not allowed', so no site outside the credentialed list
+    // had emotes). Writes (/api/emotes POST/PATCH/DELETE, /mine) keep the credentialed list.
+    const publicEmoteRead = (req) => (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS')
+        && (req.path === '/api/emotes/global' || req.path === '/api/emotes/defaults' || req.path.startsWith('/api/emotes/ov/')
+            || req.path.startsWith('/api/emotes/file/') || req.path.startsWith('/api/emotes/channel/'));
     // Extension pages get no CORS grant (no echoed Origin, no credentials) and are not refused for the
     // origin alone. Only a Bearer may act there; auth/auth.js refuses the cookie separately.
     const extensionCors = (req, res, next) => {
@@ -289,6 +295,7 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     app.use((req, res, next) => {
         if (isExtensionOrigin(req.headers.origin)) return extensionCors(req, res, next);
         if (openPath(req.path)) return openCors(req, res, next);
+        if (req.headers.origin && !isAllowedOrigin(req.headers.origin) && publicEmoteRead(req)) return openCors(req, res, next);
         // An OpenVibe site outside the credentialed list gets the non-credentialed grant on the DM paths: the origin is
         // echoed with no Allow-Credentials, so the Bearer is the whole key, a browser refuses a credentialed read or
         // preflight, and a foreign web origin is still refused.
