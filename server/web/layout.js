@@ -73,7 +73,40 @@ function navConfig(o, config, site = {}, siteLinks = null) {
         loginUrl: `/auth/login?next=${encodeURIComponent(o.path || '/')}`,
         logoutUrl: '/auth/logout?next={path}',
         notificationsRealtime: true,   // the bell hears new notifications over OpenVibe.Events (Shared 1.22.0)
+        // A page under the hash policy (no nonce) gets its prefetch rules from the Speculation-Rules header instead
+        // (/speculation-rules.json): Chrome ignores 'inline-speculation-rules' beside hashes (plan 7.2, 12-09).
+        ...(o.nonce ? {} : { speculate: false }),
     };
+}
+
+/**
+ * The shared navbar's prefetch rules (openvibe-shared navbar.js hookMoves, the same three rules), served as a file
+ * the Speculation-Rules header names on pages under the hash policy. Same-site pages are prefetched and prerendered
+ * when the pointer settles; another OpenVibe site's links ([data-ov-net-link]) are prefetched.
+ */
+const SPECULATION_SAME_SITE = { and: [{ href_matches: '/*' }, { not: { href_matches: ['/auth/*', '/api/*', '/logout*', '/*logout*', '/signout*', '/internal/*', '/*.zip', '/*.pdf'] } }, { not: { selector_matches: '[data-no-prefetch], [download], [rel~=nofollow]' } }] };
+const SPECULATION_RULES = Object.freeze({
+    prefetch: [{ source: 'document', where: SPECULATION_SAME_SITE, eagerness: 'moderate' }, { source: 'document', where: { selector_matches: '[data-ov-net-link]' }, eagerness: 'moderate' }],
+    prerender: [{ source: 'document', where: SPECULATION_SAME_SITE, eagerness: 'moderate' }],
+});
+
+/**
+ * The policy's inline scripts by their content (plan 7.2): one sha256 source per inline <script> of the page, so the
+ * same page gives the same policy and body (its ETag holds across visits), where a nonce changed both every time.
+ * An inline script is one with no src; JSON-LD and other data blocks never run and need none.
+ */
+function inlineScriptHashes(html) {
+    const out = new Set();
+    const re = /<script(\s[^>]*)?>([\s\S]*?)<\/script>/gi;
+    let m;
+    while ((m = re.exec(html))) {
+        const attrs = m[1] || '';
+        if (/\ssrc\s*=/i.test(attrs)) continue;
+        const type = /\stype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs);
+        if (type && !/^(text|application)\/(javascript|ecmascript)$|^module$/i.test(type[1])) continue;
+        out.add(`'sha256-${require('crypto').createHash('sha256').update(m[2], 'utf8').digest('base64')}'`);
+    }
+    return [...out];
 }
 
 /**
@@ -83,11 +116,13 @@ function navConfig(o, config, site = {}, siteLinks = null) {
  * pictures, avatars), and connections go to this site, Network (sign-in, the Frame) and Events (release and
  * notification streams). Checked on production pages with the policy attached before shipping (2026-10-17).
  */
-function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyProviders = false) {
+function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyProviders = false, hashes = null) {
+    // hashes (plan 7.2): the page's inline scripts by content, and no nonce; its prefetch rules come from the
+    // Speculation-Rules header. Otherwise the nonce, and 'inline-speculation-rules' for the navbar's rules (Shared 4.70).
+    const inline = Array.isArray(hashes) ? hashes.join(' ') : `'nonce-${nonce}' 'inline-speculation-rules'`;
     return [
         "default-src 'self'",
-        // 'inline-speculation-rules': the shared navbar's prefetch rules (Shared 4.70) run under the nonce policy too.
-        `script-src 'self' 'nonce-${nonce}' 'inline-speculation-rules' https://static.cloudflareinsights.com${partyProviders ? ' https://www.youtube.com https://embed.twitch.tv' : ''}`,
+        `script-src 'self'${inline ? ` ${inline}` : ''} https://static.cloudflareinsights.com${partyProviders ? ' https://www.youtube.com https://embed.twitch.tv' : ''}`,
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob: https:",
         "media-src 'self' blob: https:",
@@ -215,4 +250,4 @@ document.addEventListener('DOMContentLoaded', function () {
     return o.nonce ? html.replace(/<script>/g, `<script nonce="${o.nonce}">`) : html;
 }
 
-module.exports = { renderPage, contentSecurityPolicy, asset, assetVersion, esc, SITE_NAME, DEFAULT_DESCRIPTION, NETWORK_URL };
+module.exports = { renderPage, contentSecurityPolicy, inlineScriptHashes, SPECULATION_RULES, asset, assetVersion, esc, SITE_NAME, DEFAULT_DESCRIPTION, NETWORK_URL };

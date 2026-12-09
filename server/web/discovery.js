@@ -107,6 +107,12 @@ function createDiscoveryRoutes({ config }) {
     const site = String(config.web.baseUrl).replace(/\/+$/, '');
     const abs = (p) => `${site}${p}`;
 
+    // The prefetch rules the Speculation-Rules header names on Chat's pages (server/web/layout.js, plan 7.2).
+    router.get('/speculation-rules.json', (req, res) => {
+        res.set('Cache-Control', 'public, max-age=3600').type('application/speculationrules+json')
+            .send(JSON.stringify(require('./layout').SPECULATION_RULES));
+    });
+
     router.get('/robots.txt', (req, res) => {
         // The same rules as before, plus the search and AI crawlers the shared kit names by name and
         // the sitemap. Every previous Disallow is kept.
