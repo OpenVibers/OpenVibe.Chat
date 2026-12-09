@@ -19,6 +19,8 @@ const inbox = shell.sideInbox({ inboxes: [] });
 has(inbox, 'class="ovk-empty"');
 has(inbox, 'No inboxes yet');
 has(inbox, 'Make an inbox');
-has(inbox, 'ovk-btn');
+// UI note #102 (12-08): one way to make an inbox: the sidebar's own link at its top, not a second button in its empty state.
+assert.strictEqual(inbox.split('Make an inbox').length - 1, 1, 'Make an inbox once in the sidebar');
+assert.ok(!inbox.includes('ovk-btn'), 'no second button in the empty state');
 
 console.log('ok - Chat sidebars draw the kit empty state');
