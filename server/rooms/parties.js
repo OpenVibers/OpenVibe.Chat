@@ -354,6 +354,20 @@ async function end(row, party, user) {
     return view(fresh, partyOf(fresh), { where: await pool.where(party.room_id) });
 }
 
+/**
+ * A new invite link for the host (UI note #249, 12-08): the party keeps only its key's hash, so a host on another browser
+ * had no key to copy and Invite handed out the bare address, which a new guest cannot open. A new key replaces the old
+ * one: people already in the party stay in it; a link with the old key no longer opens it. → { join_url }
+ */
+async function newInvite(row, party, user) {
+    if (!row || !party || party.ended_at) fail(404, 'rooms.not_found', 'No such room');
+    if (!user || Number(user.id) !== Number(party.host_user_id)) fail(403, 'party.not_host', 'Only the host makes a new invite link');
+    const raw = secret();
+    await db.run('UPDATE room_parties SET join_secret_hash = ? WHERE room_id = ? AND ended_at IS NULL', [sha256(raw), party.room_id]);
+    const fresh = await bySlug(row.slug);
+    return { join_url: joinUrl(fresh, kindOfParty(partyOf(fresh)), raw) };
+}
+
 async function setDesktopLayout(row, party, user, layout) {
     if (!row || !party || party.party_kind !== 'desktop' || party.ended_at) fail(404, 'rooms.not_found', 'No such room');
     if (!user || user.subject_id !== party.host_subject) fail(403, 'party.not_host', 'Only the host changes the party layout');
@@ -365,5 +379,5 @@ async function setDesktopLayout(row, party, user, layout) {
 
 module.exports = {
     AGENT_STREAM_RE, MAX_TITLE, PartyError,
-    create, createMedia, createDesktop, createAgentStream, bySlug, partyOf, view, detail, syncOf, mayView, joinWithLink, setSync, setDesktopLayout, count, end, keyMatches, mine,
+    create, createMedia, createDesktop, createAgentStream, bySlug, partyOf, view, detail, syncOf, mayView, joinWithLink, setSync, setDesktopLayout, count, end, newInvite, keyMatches, mine,
 };
