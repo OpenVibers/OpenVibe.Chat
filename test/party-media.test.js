@@ -282,6 +282,14 @@ t('openvibe.party: the start form, sign-in, and /new', async () => {
     assert.ok(!invited.text.includes(madeKey));
     const bobNow = await api('GET', `/parties/${slug}`, bob);
     assert.strictEqual(bobNow.body.party.member, true, 'opening the link makes the person a member');
+
+    // 12-08 recheck: an ended party's address still showed it as if live. Its page says it ended (the chat stays).
+    assert.ok(!(await raw('GET', `/p/${slug}`, { cookie: cookieOf(ann) })).text.includes('This party has ended'), 'not before it ends');
+    const end = await api('POST', `/rooms/${slug}/party/end`, ann, {});
+    assert.strictEqual(end.status, 200, end.text);
+    const after = await raw('GET', `/p/${slug}`, { cookie: cookieOf(cat) });
+    assert.strictEqual(after.status, 200, 'the page and its chat stay');
+    assert.match(after.text, /<p class="oc-party-ended" role="status">This party has ended\./);
 });
 
 t('the home offers OpenVibe.Video\'s latest, and a pasted watch page plays its file', async () => {

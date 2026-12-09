@@ -420,7 +420,7 @@ ${holdRows}
                 description: 'Watch together on OpenVibe.',
                 mainAttrs: `data-party="${esc(out.id)}"`, party: true, wide: true,
                 body: `<article class="oc-party${out.kind === 'radio' ? ' is-radio' : ''}">
-<header class="oc-party-head"><h1>${esc(out.title)}</h1><p class="oc-muted">Started by ${esc(out.host_name || 'someone')}</p>${out.kind === 'desktop' && out.desktop && out.desktop.where ? `<p class="oc-party-where" data-party-where>${esc(out.desktop.where.line)}</p>` : ''}</header>
+<header class="oc-party-head"><h1>${esc(out.title)}</h1><p class="oc-muted">Started by ${esc(out.host_name || 'someone')}</p>${out.ended_at ? `<p class="oc-party-ended" role="status">This party has ended. Its chat stays here to read. <a href="/">Start a party</a></p>` : ''}${out.kind === 'desktop' && out.desktop && out.desktop.where ? `<p class="oc-party-where" data-party-where>${esc(out.desktop.where.line)}</p>` : ''}</header>
 <div class="oc-party-stage" data-party-stage aria-label="${out.kind === 'radio' ? 'The music stage' : 'The video'}">${out.kind === 'radio' ? '' : '<div class="oc-party-music" data-party-music aria-label="Music"></div>'}</div>
 <div class="oc-party-people" data-party-people aria-label="People here"></div>
 <div class="oc-party-chat" data-party-chat aria-label="Chat"></div>
