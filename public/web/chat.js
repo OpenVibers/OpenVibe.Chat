@@ -223,6 +223,17 @@
     s.classList.add('revealed'); s.removeAttribute('role'); s.removeAttribute('aria-label');
   }
   document.addEventListener('click', reveal, true);
+  // An empty inbox's New message (UI note #168, 12-08: it said "Write a username above" with no field there) opens the
+  // header's picker and puts the cursor in its search.
+  document.addEventListener('click', function (e) {
+    var t = e.target && e.target.closest && e.target.closest('[data-oc-open-new]');
+    if (!t) return;
+    var picker = document.getElementById('oc-new');
+    if (!picker) return;
+    picker.open = true;
+    var find = document.getElementById('oc-people-search');
+    if (find) find.focus();
+  });
   document.addEventListener('keydown', reveal, true);
   function linksIn(parent, text) {
     var re = /https?:\/\/[^\s<>"']+/g, last = 0, m;
@@ -1141,7 +1152,13 @@
           var unread = 0;
           list.textContent = '';
           d.conversations.forEach(function (c) { unread += Number(c.unread_count) || 0; list.appendChild(convItem(c, me)); });
-          if (!d.conversations.length) list.appendChild(el('li', 'oc-row-empty oc-muted', 'No conversations yet. Write a username above to start one.'));
+          if (!d.conversations.length) {
+            var none = el('li', 'oc-row-empty');
+            none.appendChild(el('span', 'oc-muted', 'No conversations yet. '));
+            var start = el('button', 'oc-button', 'New message'); start.type = 'button'; start.setAttribute('data-oc-open-new', '');
+            none.appendChild(start);
+            list.appendChild(none);
+          }
           if (status) status.textContent = unread ? unread + ' unread' : 'All caught up';
         }).catch(function () {});
     }
