@@ -53,6 +53,24 @@ t('a guest is answered in the thread; the limit says to sign in', async () => {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
     await page.close();
 });
+t('a guest who picked three models is told Auto answered, and the sign-in carries the picks (12-08)', async () => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    await page.route('**/shared/ov-guest-ask.js', (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: STUB }));
+    await page.route('**/api/vibe/models', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ models: [] }) }));
+    await page.goto(h.base + '/vibe?models=a-model,b-model,c-model', { waitUntil: 'load' });
+    assert.match(await page.locator('#vb-model-chip').innerText(), /^3 models/);
+    await page.locator('#vb-model-chip').click();
+    assert.match(await page.locator('.vb-model-guest').innerText(), /As a guest, Vibe answers with Auto\. Sign in \(free\) to ask the models you pick here/);
+    await page.locator('#vb-model-close').click();
+    const box = page.locator('#vb-composer [data-ovt-text]');
+    await box.fill('Which is fastest?');
+    await page.evaluate(() => document.getElementById('vb-composer').requestSubmit(document.querySelector('#vb-composer [data-ovt-send]')));
+    await page.locator('.vb-guest-note').waitFor({ timeout: 5000 });
+    assert.match(await page.locator('.vb-guest-note').innerText(), /^Answered by Auto as a guest, not the 3 models you picked\. 2 more today as a guest\. Sign in \(free\) to ask them side by side$/);
+    assert.equal(await page.locator('.vb-guest-signin').getAttribute('href'), '/auth/login?next=' + encodeURIComponent('/vibe?models=a-model,b-model,c-model'));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    await page.close();
+});
 t('no guest core (an older openvibe-shared): sign in as before', async () => {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await page.route('**/shared/ov-guest-ask.js', (route) => route.fulfill({ status: 404, body: '' }));
