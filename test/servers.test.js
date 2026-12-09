@@ -196,6 +196,16 @@ t('the site: directory, a server page, settings by rank, an invite page, /r/<cha
     assert.strictEqual(r.status, 200);
     assert.match(r.text, /Saturday Raiders/);
     assert.doesNotMatch(r.text, /Ann and Bob/, 'private servers are not listed');
+    // 12-08 walk: a guest on a member's private server got "No such server" and no way in. The words cover both cases
+    // (never confirming a private server exists) and a guest is offered the sign-in.
+    const hidden = await page('/s/ann-and-bob', null);
+    const missing = await page('/s/no-server-here', null);
+    assert.strictEqual(hidden.status, 404);
+    assert.match(hidden.text, /It is private, or it does not exist\. <a href="\/auth\/login\?next=%2Fs%2Fann-and-bob">Sign in<\/a> if you are a member\./);
+    const said = (r) => (/<h1>Server not found<\/h1>[\s\S]*?All servers<\/a><\/p>/.exec(r.text) || [''])[0];
+    assert.ok(said(hidden));
+    assert.strictEqual(said(hidden).replace(/ann-and-bob/g, 'X'), said(missing).replace(/no-server-here/g, 'X'), 'private and missing read the same');
+    assert.doesNotMatch((await page('/s/ann-and-bob', dee)).text, /Sign in/, 'a signed-in outsider is not offered a sign-in');
     r = await page('/s/saturday-raiders', dee);
     assert.strictEqual(r.status, 200);
     assert.match(r.text, /class="oc-app"/, 'the app shell');
