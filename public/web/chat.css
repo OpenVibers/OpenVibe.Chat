@@ -679,7 +679,8 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-page-head > .oc-back { margin-left: -8px; }
 .oc-page-id { flex: 1; min-width: 0; }
 .oc-page-id h1 { margin: 0; font-size: clamp(1.15rem, 4vw, 1.45rem); line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.oc-page-sub { margin: 2px 0 0; color: var(--oc-muted); font-size: .86rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A page's line under its title wraps, never cut (design rule never-hide-content; Settings read "here, in Live…", 12-09). */
+.oc-page-sub { margin: 2px 0 0; color: var(--oc-muted); font-size: .86rem; overflow-wrap: anywhere; }
 .oc-page-tools { display: flex; gap: 2px; margin-right: -8px; }
 .oc-page-tools form { margin: 0; }
 .oc-list { list-style: none; margin: 0 0 14px; padding: 0; border: 1px solid var(--oc-line); border-radius: 14px; background: var(--oc-panel); overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr); }
@@ -1040,3 +1041,9 @@ html[data-ov-motion=off] .oc-create:target, html[data-ov-motion=off] .oc-create-
 @keyframes oc-new-line { from { transform: scaleX(0); opacity: 0; } }
 html[data-ov-motion="off"] .oc-new-line::before, html[data-ov-motion="off"] .oc-new-line::after { animation: none; }
 html[data-ov-motion="off"] .oc-msg.oc-was-new { transition: none; }
+
+/* A settings row's choices shrink to the row: three equal parts that fit, never one cut at the edge (12-09, Codex's
+   recheck of UI note #269: Large was still cut at 390 px; the options were each at least 96 px wide (chat-shell.css)
+   and could not shrink). Last, so it wins over both .oc-seg rules above. */
+.oc-set-row .oc-seg { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: visible; grid-auto-columns: minmax(0, 1fr); }
+.oc-set-row .oc-seg span { min-width: 0; padding-inline: 8px; overflow-wrap: anywhere; } /* chat-shell.css gives every option 96 px */
