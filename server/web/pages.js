@@ -39,7 +39,7 @@ const rateLimit = require('express-rate-limit');
 const ovServe = require('openvibe-shared/serve');
 const frame = require('openvibe-shared/frame');
 const cache = require('openvibe-shared/cache-policy');
-const { renderPage, contentSecurityPolicy, assetVersion, esc, SITE_NAME } = require('./layout');
+const { renderPage, contentSecurityPolicy, inlineScriptHashes, assetVersion, esc, SITE_NAME } = require('./layout');
 const { insightBlock } = require('./insight-block');
 const { createSessionRoutes } = require('./session');
 const { createDiscoveryRoutes, homeJsonLd } = require('./discovery');
@@ -217,15 +217,19 @@ function createWebRoutes({ config }) {
         ],
     });
 
+    // Plan 7.2 (12-09): the policy names the page's inline scripts by hash, not a fresh nonce, so a page that has not
+    // changed is the same bytes and its ETag answers 304; the navbar's prefetch rules come from the Speculation-Rules
+    // header (a crawler gets none, as the navbar gives it none).
     const page = async (req, res, status, o) => {
         const actor = o.actor || await viewerOf(req);
-        const nonce = require('crypto').randomBytes(16).toString('base64');
         if (/^index/.test(o.robots || '')) {
             const twin = require('openvibe-shared/agent-layer').linkHeaderTags(`${config.web.baseUrl}${o.path || '/'}`, `${config.web.baseUrl}/llms.txt`);
             res.set('Link', twin.header);
         }
-        res.status(status).set('Cache-Control', o.cache || cache.htmlHeaders({ private: true })).set('Content-Security-Policy', contentSecurityPolicy(nonce)).type('html')
-            .send(renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...o }));
+        const html = renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce: null, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...o });
+        if (!sharedSeo.isCrawler(req.get('user-agent') || '')) res.set('Speculation-Rules', '"/speculation-rules.json"');
+        res.status(status).set('Cache-Control', o.cache || cache.htmlHeaders({ private: true })).set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html))).type('html')
+            .send(html);
     };
     // `about`: one line on what the page does, for a signed-out visitor and a crawler (the owner, 11-21: a sign-in
     // page answers with a real page, not a 401); a page that has one answers 200.

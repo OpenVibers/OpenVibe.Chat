@@ -42,14 +42,26 @@ t('global chat reads without JavaScript; signing in shows the composer', async (
     const serverNav = /<div id="navbar-mount"><nav class="openvibe-navbar"[^>]*data-ov-server-nav="true"[\s\S]*?<\/nav><\/div>/.exec(r.text);
     assert.ok(serverNav, 'the first HTML has the server navigation');
     assert.match(serverNav[0], /href="\/rooms"[^>]*>Rooms</, 'and its places');
-    // A Content-Security-Policy with a per-response nonce, carried by every inline script and only by them.
+    // A Content-Security-Policy naming every inline script by its hash (plan 7.2, 12-09: a nonce made every response
+    // new, so the page's ETag never held), and the navbar's prefetch rules from the Speculation-Rules header.
     const csp = r.headers.get('content-security-policy') || '';
-    const nonce = (/'nonce-([^']+)'/.exec(csp) || [])[1];
-    assert.ok(nonce && /script-src 'self' 'nonce-/.test(csp) && !/script-src[^;]*'unsafe-inline'/.test(csp), csp);
+    const scriptSrc = csp.split(';').find((d) => /script-src/.test(d)) || '';
+    assert.ok(/script-src 'self' 'sha256-/.test(scriptSrc) && !/'nonce-|'unsafe-inline'|'inline-speculation-rules'/.test(scriptSrc), csp);
     assert.ok(/object-src 'none'/.test(csp) && /frame-ancestors 'self'/.test(csp) && /base-uri 'self'/.test(csp));
-    assert.ok(!/<script>/.test(r.text), 'no inline script without the nonce');
-    assert.ok(r.text.includes(`<script nonce="${nonce}">`), 'inline scripts carry this response\'s nonce');
-    assert.notStrictEqual((/'nonce-([^']+)'/.exec((await req('GET', '/')).headers.get('content-security-policy')) || [])[1], nonce, 'a new nonce per response');
+    const inline = [...r.text.matchAll(/<script(\s[^>]*)?>([\s\S]*?)<\/script>/gi)].filter((m) => !/\ssrc=/.test(m[1] || '') && !/type="application\/ld\+json"/.test(m[1] || ''));
+    assert.ok(inline.length >= 1, 'the page has inline scripts to name');
+    const named = inline.map((m) => `'sha256-${require('crypto').createHash('sha256').update(m[2], 'utf8').digest('base64')}'`);
+    assert.deepStrictEqual(named.filter((h) => !scriptSrc.includes(h)), [], 'the policy names every inline script');
+    assert.ok(!/ nonce="/.test(r.text), 'no nonce left in the page');
+    const again = await req('GET', '/');
+    assert.strictEqual(again.headers.get('content-security-policy'), csp, 'the same page, the same policy');
+    assert.strictEqual(r.headers.get('speculation-rules'), '"/speculation-rules.json"', 'the prefetch rules by header');
+    assert.match(r.text, /"speculate":false/, 'and the navbar adds none inline');
+    const rules = await req('GET', '/speculation-rules.json');
+    assert.strictEqual(rules.status, 200);
+    assert.match(rules.headers.get('content-type') || '', /^application\/speculationrules\+json/);
+    const ruleSet = JSON.parse(rules.text);
+    assert.ok(ruleSet.prefetch.length === 2 && ruleSet.prerender.length === 1 && ruleSet.prefetch.every((x) => x.source === 'document'), rules.text);
     const card = /<meta property="og:image" content="([^"]+)">/.exec(r.text);
     assert.ok(card && /\/shared\/social\/chat\.jpg\?v=/.test(card[1]), 'global chat shares the site card');
     const img = await req('GET', new URL(card[1]).pathname + new URL(card[1]).search);
