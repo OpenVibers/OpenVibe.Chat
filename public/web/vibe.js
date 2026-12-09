@@ -818,7 +818,9 @@
     return guestLoading;
   }
   function signInLink(label) {
-    var a = el('a', 'vb-guest-signin', label); a.href = '/auth/login?next=' + encodeURIComponent(location.pathname);
+    // The models a guest picked come with them through the sign-in (12-08: a guest's picks were dropped).
+    var next = location.pathname + (chosenModels.length ? '?models=' + chosenModels.join(',') : '');
+    var a = el('a', 'vb-guest-signin', label); a.href = '/auth/login?next=' + encodeURIComponent(next);
     return a;
   }
   function guestAsk(text) {
@@ -836,8 +838,12 @@
         var ans = el('div', 'ovt-answer');
         if (MD) ans.innerHTML = MD.render(String(d.answer || '')); else ans.textContent = String(d.answer || '');
         reply.appendChild(ans);
-        var note = el('p', 'vb-guest-note', d.left == null ? 'Answered as a guest. ' : d.left > 0 ? d.left + ' more today as a guest. ' : 'Your last guest question today. ');
-        note.appendChild(signInLink('Sign in (free) for 100 a day'));
+        // A guest is answered by Auto whatever they picked (12-08, the config agent's walk: three models picked, one answer,
+        // and nothing said so). Say it, and let the sign-in ask the ones they picked.
+        var picked = chosenModels.length > 1 ? 'the ' + chosenModels.length + ' models you picked' : chosenModels.length ? modelLabel(chosenModels[0]) : '';
+        var left = d.left == null ? 'Answered as a guest. ' : d.left > 0 ? d.left + ' more today as a guest. ' : 'Your last guest question today. ';
+        var note = el('p', 'vb-guest-note', picked ? 'Answered by Auto as a guest, not ' + picked + '. ' + left : left);
+        note.appendChild(signInLink(picked ? 'Sign in (free) to ask ' + (chosenModels.length > 1 ? 'them side by side' : 'it') : 'Sign in (free) for 100 a day'));
         reply.appendChild(note);
       }, function (err) {
         work.remove();

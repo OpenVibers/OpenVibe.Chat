@@ -106,6 +106,7 @@
 .vb-model-sheet-head button { border: 0; background: transparent; color: inherit; width: 44px; }
 .vb-model-compare { display: flex; align-items: center; gap: 10px; min-height: 44px; }
 .vb-model-compare input { width: 20px; height: 20px; }
+.vb-model-guest { margin: 0 0 8px; font-size: .86rem; color: var(--ovk-muted, var(--text-muted)); }
 #vb-model-list h3 { margin: 12px 0 4px; font-size: .78rem; color: var(--oc-muted); }
 .vb-model-row { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px; width: 100%; padding: 5px 0; border: 0; border-bottom: 1px solid var(--oc-line); background: transparent; color: inherit; text-align: left; }
 .vb-model-choice { flex: 1 1 100%; border: 0; background: transparent; color: inherit; text-align: left; padding: 0; }
