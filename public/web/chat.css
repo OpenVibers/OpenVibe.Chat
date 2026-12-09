@@ -77,7 +77,11 @@ button[disabled] { opacity: .6; cursor: default; }
 .oc-fieldset { border: 1px solid var(--oc-line); border-radius: 12px; padding: 8px 12px; display: grid; gap: 6px; }
 .oc-form h2 { font-size: 1rem; margin: 18px 0 4px; }
 .oc-form select { margin-left: 8px; max-width: calc(100% - 8px); }   /* its margin counts too: a full-width select stuck 8 px out on phones */
-.oc-form input[type=url], .oc-form textarea { display: block; width: 100%; margin-top: 4px; }   /* an address or a paragraph needs the width to be read */
+.oc-form input[type=url], .oc-form textarea { display: block; width: 100%; margin-top: 4px; }
+/* A form whose fields all start on one edge (UI note #102, 12-08: Inbox's Name and Greeting started at different x, each
+   input inline after its words): the label above, the field below it, full width. */
+.oc-form--stack label { display: grid; gap: 4px; }
+.oc-form--stack label > :is(input, textarea) { display: block; width: 100%; box-sizing: border-box; margin: 0; }   /* an address or a paragraph needs the width to be read */
 /* "Your AI key": only the fields the chosen provider takes (a model on your own computer has no endpoint, key or budget;
    only OpenAI-compatible providers take an endpoint). Without :has() every field shows, as before. */
 .oc-ai-form:has(select[name="provider"] option[value="node"]:checked) .oc-not-node,

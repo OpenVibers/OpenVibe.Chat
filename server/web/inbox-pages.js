@@ -103,7 +103,7 @@ function mountInboxPages(router, { page, viewerOf, needUser, sameSite, formLimit
         const list = mine.length
             ? `<ul class="ib-list">${mine.map((i) => `<li><a href="/inbox/${esc(i.id)}"><span class="ib-dot" style="background:${esc(i.color)}"></span><b>${esc(i.name)}</b>
 <span class="oc-muted">${i.waiting ? `${i.waiting} waiting · ` : ''}${i.open} open · ${i.role === 'owner' ? 'owner' : 'agent'}</span></a></li>`).join('')}</ul>`
-            : kit.empty({ icon: 'mail', title: 'No inboxes yet', text: 'Make one below, paste its snippet into your site, and visitors can write to you: Vibe answers first, you take over when it matters.', action: { href: '#oc-new-inbox', label: 'Make an inbox', icon: 'plus' } });
+            : kit.empty({ icon: 'mail', title: 'No inboxes yet', text: 'Make one below, paste its snippet into your site, and visitors can write to you: Vibe answers first, you take over when it matters.' });
         const mineServers = (await require('../rooms/servers').list(actor.user)).mine;
         const dmUnread = await require('../chat/dm').getTotalUnread(actor.user.id);
         await page(req, res, 200, {
@@ -117,7 +117,7 @@ function mountInboxPages(router, { page, viewerOf, needUser, sameSite, formLimit
 ${req.query.error ? notice('error', String(req.query.error).slice(0, 200)) : ''}
 ${list}
 <h2 id="oc-new-inbox">Make an inbox</h2>
-<form class="oc-form" method="post" action="/inbox">
+<form class="oc-form oc-form--stack" method="post" action="/inbox">
 <label>Name <input name="name" required minlength="2" maxlength="60" placeholder="Acme support"></label>
 <label>Greeting <input name="greeting" maxlength="300" placeholder="Hi! Ask us anything."></label>
 <label>What Vibe should know <textarea name="ai_instructions" rows="4" maxlength="4000" placeholder="We ship worldwide in 3-5 days. Refunds within 30 days. Hours: 9-5 PT."></textarea></label>
