@@ -969,7 +969,7 @@ div.oc-set-row { cursor: default; }
 .oc-card-hidden-note { display: inline-flex; align-items: center; gap: 6px; margin: 4px 0 0; color: var(--oc-muted); font-size: .86em; }
 .oc-card-show { margin: 0; display: inline-flex; }
 /* Design rule 201: the intro is one line on a computer, at most two on a phone. */
-@media (max-width: 640px) { .oc-lede, .oc-lead { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; } }
+/* Intros are never clamped on a phone: they wrap (design rule never-hide-content; UI notes 274 and 153, 12-09). */
 /* Design rule 201 (the owner, 11-14): a page starts within 12 px of the bar, 8 px on a phone. */
 @media (max-width: 640px) { .oc-main { padding-top: 8px; } }
 /* 2026-11-15 (the owner's phone shot: the room's AI overview ran off the left of the screen): on a phone the overview
