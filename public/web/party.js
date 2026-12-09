@@ -198,6 +198,35 @@
   paintDesktopLayout();
   if (providerInfo) stage.appendChild(refusal);
   if (!guest) stage.appendChild(bar);
+  // Leave, and End for the host (12-08, the config agent's walk: "Let go" only released the remote, and there was no
+  // way to leave or end the party). End asks once more on the button itself, then ends it for everyone.
+  if (!guest) {
+    var exit = el('div', 'pt-exit');
+    var leave = el('a', 'pt-leave', 'Leave');
+    leave.href = '/';
+    exit.appendChild(leave);
+    if (self && self.subject === owner) {
+      var endBtn = el('button', 'pt-end', 'End party');
+      endBtn.type = 'button';
+      var armed = 0;
+      endBtn.addEventListener('click', function () {
+        if (!armed) {
+          endBtn.textContent = 'End it for everyone?';
+          armed = setTimeout(function () { armed = 0; endBtn.textContent = 'End party'; }, 4000);
+          return;
+        }
+        clearTimeout(armed); armed = 0;
+        endBtn.disabled = true;
+        var headers = { 'Content-Type': 'application/json' }, t = token();
+        if (t) headers.Authorization = 'Bearer ' + t;
+        fetch('/api/chat/rooms/' + encodeURIComponent(slug) + '/party/end', { method: 'POST', headers: headers, credentials: 'same-origin', body: '{}' })
+          .then(function (r) { if (!r.ok) throw new Error('not ended'); location.href = '/'; })
+          .catch(function () { endBtn.disabled = false; endBtn.textContent = 'Could not end it. Try again'; });
+      });
+      exit.appendChild(endBtn);
+    }
+    head.appendChild(exit);
+  }
   if (musicBox) stage.appendChild(musicBox);   // under the room's controls, not above its title
   if (isRadio) {
     var radioBox = el('section', 'pt-radio');
