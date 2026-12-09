@@ -190,7 +190,11 @@
 @media (max-width: 520px) {
   .vb-suggest { display: flex; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scrollbar-width: none; padding-bottom: 2px; }
   .vb-suggest::-webkit-scrollbar { display: none; }
-  .vb-suggest li { flex: 0 0 min(78%, 280px); scroll-snap-align: start; }
+  /* Each idea as wide as its words (UI note #270, 12-08: one chip took 78 % and the second was cut mid-word): two whole
+     ideas and the edge of the next show at 390 px, which says the row moves on. */
+  .vb-suggest li { flex: 0 0 auto; max-width: 78%; scroll-snap-align: start; }
+  .vb-suggest .vb-chip { white-space: nowrap; }
+  .vb-suggest .vb-chip b { overflow: hidden; text-overflow: ellipsis; }
   .vb-hello { justify-content: flex-end; padding-bottom: 4px; }
   .vb-sub { font-size: .92rem; margin-bottom: 16px; }
 }
