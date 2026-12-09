@@ -34,6 +34,7 @@ const media = require('../media/client');
 const { requireAuth, optionalAuth } = require('../auth/auth');
 const permissions = require('../auth/permissions');
 const { positiveInt } = require('./route-params');
+const ovEmotes = require('./ov-emotes');
 
 const router = express.Router();
 
@@ -191,9 +192,25 @@ const DEFAULT_EMOTES = [
 //  ROUTES
 // ══════════════════════════════════════════════════════════════
 
+// OpenVibe's own set (plan 6.1): SVG, drawn in server/chat/ov-emotes.js. A versioned address is kept a year.
+router.get('/ov/:file', (req, res) => {
+    const m = /^(ov[A-Za-z0-9]{1,30})\.svg$/.exec(String(req.params.file || ''));
+    const svg = m ? ovEmotes.svgFor(m[1]) : null;
+    if (!svg) return res.status(404).json({ error: 'No such OpenVibe emote' });
+    const fresh = ovEmotes.emotes().find((e) => e.code === m[1]);
+    const versioned = fresh && req.query.v && fresh.url.endsWith(`?v=${req.query.v}`);
+    res.set({
+        'Content-Type': 'image/svg+xml; charset=utf-8',
+        'Cache-Control': versioned ? 'public, max-age=31536000, immutable' : 'public, max-age=3600',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
+        'X-Content-Type-Options': 'nosniff',
+    });
+    res.send(svg);
+});
+
 router.get('/global', async (req, res) => {
     try {
-        const emotes = (await db.getGlobalEmotes()).map((e) => ({
+        const emotes = ovEmotes.emotes().concat((await db.getGlobalEmotes()).map((e) => ({
             id: `custom-${e.id}`,
             code: e.code,
             url: fileUrl(e),
@@ -202,7 +219,7 @@ router.get('/global', async (req, res) => {
             height: e.height,
             source: 'custom',
             owner: e.username,
-        }));
+        })));
         res.json({ emotes });
     } catch (err) {
         res.status(500).json({ error: 'Failed to load global emotes' });
@@ -593,7 +610,7 @@ router.get('/all/:streamId', optionalAuth, async (req, res) => {
         let globalCustom = [];
         let channelEmotes = [];
         if (sources.custom !== false) {
-            globalCustom = (await db.getGlobalEmotes()).map((e) => ({
+            globalCustom = ovEmotes.emotes().concat((await db.getGlobalEmotes()).map((e) => ({
                 id: `custom-${e.id}`,
                 code: e.code,
                 url: fileUrl(e),
@@ -603,7 +620,7 @@ router.get('/all/:streamId', optionalAuth, async (req, res) => {
                 size: e.size || 100,
                 source: 'custom',
                 owner: e.username,
-            }));
+            })));
 
             if (streamUserId) {
                 channelEmotes = (await db.getChannelEmotes(streamUserId)).filter((e) => !e.is_global).map((e) => ({
