@@ -184,7 +184,8 @@ ${sheet}`,
         if (!server || !can.read) {
             // The same answer whether the server is private or missing, so a private server's name is never confirmed; a
             // guest is offered the sign-in that would let a member in (12-08 walk: "No such server" for a member's room).
-            const signIn = me ? '' : ` <a href="/auth/login?next=${encodeURIComponent(req.originalUrl || req.path)}">Sign in</a> if you are a member.`;
+            // Only the path comes back, never the query: a 404 echoes nothing a visitor sent (security-private).
+            const signIn = me ? '' : ` <a href="/auth/login?next=${encodeURIComponent(req.path)}">Sign in</a> if you are a member.`;
             await page(req, res, 404, { actor, title: 'Server not found', path: req.path, robots: 'noindex', body: `<h1>Server not found</h1><p>It is private, or it does not exist.${signIn}</p><p><a href="/servers">All servers</a></p>` });
             return null;
         }

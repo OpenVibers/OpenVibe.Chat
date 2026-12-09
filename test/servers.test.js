@@ -206,6 +206,7 @@ t('the site: directory, a server page, settings by rank, an invite page, /r/<cha
     assert.ok(said(hidden));
     assert.strictEqual(said(hidden).replace(/ann-and-bob/g, 'X'), said(missing).replace(/no-server-here/g, 'X'), 'private and missing read the same');
     assert.doesNotMatch((await page('/s/ann-and-bob', dee)).text, /Sign in/, 'a signed-in outsider is not offered a sign-in');
+    assert.doesNotMatch((await page('/s/ann-and-bob?q=echo-me-not', null)).text, /echo-me-not/, 'the query never comes back in the page');
     r = await page('/s/saturday-raiders', dee);
     assert.strictEqual(r.status, 200);
     assert.match(r.text, /class="oc-app"/, 'the app shell');
