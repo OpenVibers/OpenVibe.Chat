@@ -154,6 +154,8 @@ function createPartyRoutes({ config }) {
 <h2 id="pty-mine-h">Your parties</h2>
 <ul class="pty-mine-list">${mine.map((x) => `<li><a href="/p/${encodeURIComponent(x.id)}"><strong>${esc(x.title)}</strong><span>${x.hosting ? 'You started it' : 'You joined'} · ${esc(since(x.started_at))}</span></a></li>`).join('')}</ul>
 </section>` : '';
+        // An action, not a page: /new starts a party (a guest is sent to sign in), so crawlers are told not to follow it
+        // (plan-crawl-1206 e: Search Console counted 221 redirects from these links).
         const startHref = (x) => `/new?media=${encodeURIComponent(x.page_url)}&title=${encodeURIComponent(x.title)}`;
         // Two plain choices, not a dropdown (Opus's design pass): where the shared computer runs. The OpenVibe
         // choice is live only while the owner's pool has a machine; the line below it says the plain truth.
@@ -182,7 +184,7 @@ function createPartyRoutes({ config }) {
             : '';
         const grid = picks.length ? `<section class="pty-pick" aria-labelledby="pty-pick-h">
 <h2 id="pty-pick-h">Pick something to watch</h2>
-<ul class="pty-grid">${picks.map((x) => `<li class="pty-card"><a href="${esc(startHref(x))}">
+<ul class="pty-grid">${picks.map((x) => `<li class="pty-card"><a href="${esc(startHref(x))}" rel="nofollow">
 <span class="pty-thumb">${sized(x.thumbnail_url, 480) ? `<img src="${esc(sized(x.thumbnail_url, 480))}" alt="" loading="lazy" decoding="async">` : '<span class="pty-thumb-none" aria-hidden="true"></span>'}${duration(x.duration_s) ? `<span class="pty-dur">${esc(duration(x.duration_s))}</span>` : ''}<span class="pty-go" aria-hidden="true">Watch together</span></span>
 <span class="pty-title">${esc(x.title)}</span>
 ${x.channel ? `<span class="pty-by">@${esc(String(x.channel).slice(0, 40))}</span>` : ''}
