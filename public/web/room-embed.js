@@ -19,6 +19,7 @@
   var signinBtn = document.getElementById('re-signin');
   var whoEl = document.getElementById('re-who');
   var errEl = root.querySelector('.em-error');
+  var pollEl = document.getElementById('re-poll');
   var token = store(function (s) { return s.getItem(KEY); }) || null;
   var ws = null, delay = 1000, latest = 0, can = {}, role = null, polling = null;
 
@@ -91,7 +92,54 @@
     ws.onclose = function () { setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); };
   }
   function reconnect() { if (ws) { ws.onclose = null; try { ws.close(); } catch (e) { /* closed */ } } if (agentId) loadAgent(); else connect(); }
+  // The agent's poll (plan 7.10, 12-09): its question and options with the counts so far, or the last result for a few
+  // minutes; a signed-in viewer presses an option to vote, and pressing another changes the vote. Read on load, every
+  // 15 seconds, and after a vote. Every word the agent wrote is set with textContent.
+  var pollTimer = null;
+  function drawPoll(d) {
+    if (!pollEl) return;
+    var p = d && d.poll;
+    if (!p || !p.options || !p.options.length) { pollEl.hidden = true; pollEl.textContent = ''; return; }
+    var open = p.state === 'open';
+    var total = p.options.reduce(function (n, o) { return n + (Number(o.votes) || 0); }, 0);
+    pollEl.textContent = '';
+    var head = el('p', 're-poll-head');
+    head.appendChild(el('span', 're-poll-tag', open ? 'Poll' : 'Poll result'));
+    head.appendChild(el('b', null, p.question));
+    pollEl.appendChild(head);
+    var list = el('div', 're-poll-options');
+    p.options.forEach(function (o, i) {
+      var n = Number(o.votes) || 0, pct = total ? Math.round(n * 100 / total) : 0;
+      var b = el('button', 're-poll-option' + (d.mine === o.id ? ' is-mine' : '') + (!open && p.result && p.result.winner === o.id ? ' is-winner' : ''));
+      b.type = 'button';
+      b.disabled = !open;
+      b.style.setProperty('--pct', pct + '%');
+      b.setAttribute('aria-pressed', d.mine === o.id ? 'true' : 'false');
+      b.appendChild(el('span', 're-poll-key', String(i + 1)));
+      b.appendChild(el('span', 're-poll-label', o.label));
+      b.appendChild(el('span', 're-poll-count', total ? pct + '%' : ''));
+      b.addEventListener('click', function () { vote(o.id); });
+      list.appendChild(b);
+    });
+    pollEl.appendChild(list);
+    pollEl.appendChild(el('p', 're-poll-foot', (total === 1 ? '1 vote' : total + ' votes') + (open ? (token ? ' · press to vote, again to change it' : ' · sign in to vote') : '')));
+    pollEl.hidden = false;
+  }
+  function loadPoll() {
+    if (!agentId || !pollEl) return;
+    fetch(agentBase.replace('?k=', '/poll?k='), { credentials: 'omit', headers: token ? { Authorization: 'Bearer ' + token } : {} })
+      .then(function (r) { return r.ok ? r.json() : null; }).then(drawPoll).catch(function () {});
+  }
+  function vote(option) {
+    if (!token) { error('Sign in to vote.'); return; }
+    fetch(agentBase.replace('?k=', '/poll/vote?k='), { method: 'POST', credentials: 'omit', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ option: option }) })
+      .then(function (r) { if (r.status === 401) { signOut(); return null; } return r.json().then(function (d) { if (!r.ok) { error((d && d.error) || 'That vote did not count.'); loadPoll(); return null; } return d; }); })
+      .then(function (d) { if (d) { error(''); drawPoll(d); } })
+      .catch(function () { error('You seem to be offline.'); });
+  }
   function loadAgent() {
+    loadPoll();
+    if (!pollTimer && pollEl) pollTimer = setInterval(loadPoll, 15000);
     fetch(agentBase, { credentials: 'omit', headers: token ? { Authorization: 'Bearer ' + token } : {} })
       .then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
         can = d && d.can || {}; role = d && d.role || (token && can.post ? 'member' : null); dockState();
