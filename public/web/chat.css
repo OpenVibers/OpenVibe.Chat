@@ -772,7 +772,11 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 8px 14px; border-top: 1px solid var(--oc-line); cursor: pointer; }
 .oc-set > h2 + .oc-set-row { border-top: 0; }
 div.oc-set-row { cursor: default; }
-.oc-set-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.oc-set-text { flex: 1 1 140px; min-width: 0; display: grid; gap: 2px; }
+/* A row's control goes under its words when both do not fit, never squeezing the words to a letter (12-09, UI note
+   #269: Text size was one letter wide and Large was clipped at 390 px). A row scrolls clear of the sticky Save. */
+.oc-set-row { flex-wrap: wrap; scroll-margin-bottom: 80px; }
+.oc-seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .oc-set-text small { color: var(--oc-muted); font-size: .8rem; }
 .oc-set-row select { flex: none; max-width: 50%; margin: 0; }
 .oc-set-range input[type=range] { flex: 0 1 45%; min-width: 120px; accent-color: var(--accent-strong, var(--oc-accent)); padding: 0; border: 0; background: transparent; }
@@ -795,6 +799,7 @@ div.oc-set-row { cursor: default; }
 .oc-chip input:focus-visible + span { outline: 2px solid var(--oc-accent); outline-offset: 1px; }
 .oc-set-save { position: sticky; bottom: 0; z-index: 2; margin: 0; padding: 10px 0 calc(10px + env(safe-area-inset-bottom, 0px)); background: linear-gradient(transparent, var(--oc-bg) 35%); }
 .oc-set-save button { width: 100%; min-height: 46px; border-radius: 12px; }
+@media (max-width: 719px) { .oc-set-save { padding-top: 6px; } .oc-set-save button { min-height: 44px; } }
 .oc-aikey .oc-ai-form { max-width: none; }
 @media (min-width: 720px) { .oc-set-save button { width: auto; min-width: 200px; } }
 /* Room settings: the room's form, its members (a row each, the role a small select that saves), and folded extras. */
