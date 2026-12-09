@@ -55,6 +55,17 @@ t('global chat reads without JavaScript; signing in shows the composer', async (
     assert.ok(!/ nonce="/.test(r.text), 'no nonce left in the page');
     const again = await req('GET', '/');
     assert.strictEqual(again.headers.get('content-security-policy'), csp, 'the same page, the same policy');
+    // 12-09 (Codex's recheck): the browser keeps the page (private: never Cloudflare) and asks again every time, so an
+    // unchanged page is a 304; a signed-in person's own pages are never kept.
+    assert.strictEqual(r.headers.get('cache-control'), 'private, no-cache', 'a guest\'s page revalidates');
+    const etag = r.headers.get('etag');
+    assert.ok(etag && etag === again.headers.get('etag'), 'the same page, the same ETag');
+    // As a browser revalidates (max-age=0); fetch() would otherwise add its own Cache-Control: no-cache, which asks for
+    // the whole page.
+    assert.strictEqual((await req('GET', '/', { headers: { 'if-none-match': etag, 'cache-control': 'max-age=0' } })).status, 304, 'an unchanged page is a 304');
+    assert.strictEqual((await req('GET', '/', { headers: cookie(alice) })).headers.get('cache-control'), 'private, no-cache', 'the global room, signed in');
+    assert.strictEqual((await req('GET', '/settings', { headers: cookie(alice) })).headers.get('cache-control'), 'private, no-store', 'your own settings are never kept');
+    assert.strictEqual((await req('GET', '/messages', { headers: cookie(alice) })).headers.get('cache-control'), 'private, no-store', 'nor your messages');
     assert.strictEqual(r.headers.get('speculation-rules'), '"/speculation-rules.json"', 'the prefetch rules by header');
     assert.match(r.text, /"speculate":false/, 'and the navbar adds none inline');
     const rules = await req('GET', '/speculation-rules.json');

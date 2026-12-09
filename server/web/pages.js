@@ -220,6 +220,13 @@ function createWebRoutes({ config }) {
     // Plan 7.2 (12-09): the policy names the page's inline scripts by hash, not a fresh nonce, so a page that has not
     // changed is the same bytes and its ETag answers 304; the navbar's prefetch rules come from the Speculation-Rules
     // header (a crawler gets none, as the navbar gives it none).
+    // 12-09 (Codex's recheck of 7.2): `private, no-store` kept the browser from keeping a page at all, so it never asked
+    // with If-None-Match and the stable ETag above never answered 304. A guest's page and the public pages (rooms,
+    // servers, feeds, the docs) now say `private, no-cache`: kept in this browser only (never at Cloudflare), and asked
+    // again every time, which a page that has not changed answers with 304. A signed-in person's own pages (inbox,
+    // messages, settings, activity, work, calls) stay no-store.
+    const REVALIDATE = /^\/(?:$|r\/|s\/|servers|rooms|feeds|updates|support|developers|vibe|join|embed|widget)/;
+    const pageCache = (req, actor) => (actor.kind !== 'user' || REVALIDATE.test(req.path) ? 'private, no-cache' : cache.htmlHeaders({ private: true }));
     const page = async (req, res, status, o) => {
         const actor = o.actor || await viewerOf(req);
         if (/^index/.test(o.robots || '')) {
@@ -228,7 +235,7 @@ function createWebRoutes({ config }) {
         }
         const html = renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce: null, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...o });
         if (!sharedSeo.isCrawler(req.get('user-agent') || '')) res.set('Speculation-Rules', '"/speculation-rules.json"');
-        res.status(status).set('Cache-Control', o.cache || cache.htmlHeaders({ private: true })).set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html))).type('html')
+        res.status(status).set('Cache-Control', o.cache || pageCache(req, actor)).set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html))).type('html')
             .send(html);
     };
     // `about`: one line on what the page does, for a signed-out visitor and a crawler (the owner, 11-21: a sign-in
