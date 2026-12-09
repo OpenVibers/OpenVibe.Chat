@@ -208,7 +208,7 @@
     var leave = el('a', 'pt-leave', 'Leave');
     leave.href = '/';
     exit.appendChild(leave);
-    if (self && self.subject === owner) {
+    if (self && self.subject === owner && !data.ended_at) {
       var endBtn = el('button', 'pt-end', 'End party');
       endBtn.type = 'button';
       var armed = 0;

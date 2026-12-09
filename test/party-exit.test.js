@@ -15,7 +15,7 @@ const at = src.indexOf("var exit = el('div', 'pt-exit');");
 assert.ok(at > 0, 'the exit row');
 const block = src.slice(src.lastIndexOf('if (!guest) {', at), src.indexOf('head.appendChild(exit);', at) + 30);
 assert.ok(block.includes("el('a', 'pt-leave', 'Leave')"), 'Leave for every signed-in member');
-assert.ok(/if \(self && self\.subject === owner\) \{[\s\S]*'End party'/.test(block), 'End for the host only');
+assert.ok(/if \(self && self\.subject === owner && !data\.ended_at\) \{[\s\S]*'End party'/.test(block), 'End for the host only, and not once it has ended');
 assert.ok(block.includes("'End it for everyone?'"), 'it asks once more on the button (no browser dialog)');
 assert.ok(block.includes("'/api/chat/rooms/' + encodeURIComponent(slug) + '/party/end'"), 'the host-only route');
 assert.ok(!/confirm\(/.test(block), 'never window.confirm');
