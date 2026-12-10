@@ -95,6 +95,29 @@ const SCHEMA = Object.freeze({
             'x-required-for': 'Amazon Polly voices',
             'x-enum-labels': REGIONS,
         },
+        google_tts_monthly_chars: {
+            type: 'integer', title: 'Google voices: characters a month', 'x-group': GROUP, minimum: 0, maximum: 100000000,
+            default: 1000000,
+            description: 'The most characters Chat sends to Google Cloud Text-to-Speech in a calendar month (UTC). Past it, Google voices speak with the free local voice until the month turns, so the bill cannot pass this. 1,000,000 is Google\'s free monthly allowance for WaveNet and Neural2 voices; after it they cost about $16 a million, so 1,600,000 keeps a month near $10. 0 stops Google voices.',
+            'x-owner-input': {
+                group: 'voices',
+                unlocks: 'A hard monthly limit on what the Google Cloud voices can cost.',
+                get_it_at: 'https://cloud.google.com/text-to-speech/pricing',
+                get_it_how: 'Pick the most characters a month you will pay for; Google\'s pricing page lists the free allowance and the price per million.',
+            },
+            'x-required-for': 'Google Cloud voices',
+        },
+        tts_through_exchange: {
+            type: 'boolean', title: 'Speak cloud voices through OpenVibe.AI', 'x-group': GROUP, default: false,
+            description: 'Google and Polly voices are made by OpenVibe.AI instead of calling the providers from Chat, so AI\'s per-provider spend caps and usage cover them. If AI cannot answer, the line is read by the free local voice. Turn it on after a Test voice works.',
+            'x-owner-input': {
+                group: 'voices',
+                unlocks: 'Chat voices count against the AI provider caps you set in the AI console.',
+                get_it_at: 'https://openvibe.exchange/console/providers',
+                get_it_how: 'Set the Google and Polly provider caps in the AI console first, then turn this on and test a voice in chat.',
+            },
+            'x-required-for': 'Chat voices under AI spend caps',
+        },
         google_cloud_service_account_json: {
             type: 'string', title: 'Google Cloud service account key', 'x-group': GROUP,
             description: 'The JSON key of a Google Cloud service account with the text-to-speech permission. Entered here it is locked; it turns on the Google Cloud voices (Standard, WaveNet, Neural2, Studio and Journey).',

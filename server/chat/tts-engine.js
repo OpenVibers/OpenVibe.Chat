@@ -166,7 +166,10 @@ function getTTSSettings() {
         enabled:               ctx.getSetting('tts_enabled') !== false,
         // Exchange TTS (off): cloud voices synthesize through AI's POST /v1/audio/speech instead of
         // the providers directly, so no provider host is called with the setting on.
-        exchange:              (() => { const v = ctx.getSetting('tts_exchange'); return v === true || v === 'true' || v === 1 || v === '1'; })(),
+        // The owner's switch (chat.voices tts_through_exchange) wins; Live's old tts_exchange site setting is the fallback.
+        exchange:              (() => { const v = owner.value('tts_through_exchange', 'CHAT_TTS_EXCHANGE', ctx.getSetting('tts_exchange')); return v === true || v === 'true' || v === 1 || v === '1'; })(),
+        // Characters a month Chat may send to Google itself (12-10, the owner's $10 Google Cloud cap; tts-meter.js).
+        googleMonthlyChars:    (() => { const n = Number(owner.value('google_tts_monthly_chars', 'CHAT_GOOGLE_TTS_MONTHLY_CHARS', 1000000)); return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 1000000; })(),
         provider:              ctx.getSetting('tts_provider') || 'espeak-ng',
         googleApiKey:          ctx.getSetting('tts_google_api_key') || '',
         googleServiceAccount:  owner.value('google_cloud_service_account_json', 'CHAT_GOOGLE_SERVICE_ACCOUNT_JSON', ctx.getSetting('tts_google_service_account') || ''),
@@ -404,6 +407,12 @@ function synthesizeGoogleCloud(text, voiceDef, override) {
         const sa = _getGoogleServiceAccount(settings);
         const apiKey = settings.googleApiKey;
         if (!sa && !apiKey) return reject(new Error('Google Cloud TTS not configured'));
+        // Every direct Google call (a Google voice, a Polly voice's Google stand-in, an admin test) reserves its
+        // characters first; past the month's cap it is refused and the caller speaks with the free local voice.
+        const cap = settings.googleMonthlyChars != null ? settings.googleMonthlyChars : 1000000;
+        if (!(await require('./tts-meter').take('google-cloud', String(text || '').length, cap))) {
+            return reject(new Error('the monthly Google voice allowance is used up'));
+        }
 
         const cv = voiceDef.cloudVoice;
         const requestBody = JSON.stringify({
