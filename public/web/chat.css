@@ -17,6 +17,9 @@
   --oc-ok-fill: var(--success, #34d399);
   --oc-scale: 1;
 }
+/* Placeholders in the page's muted text, never the browser's grey (12-09, UI note #441, Codex's light-theme walk: the
+   default #757575 read 4.21:1 on the guest's Ask Actor field; --oc-muted is 7.2:1 there under Cloud). */
+input::placeholder, textarea::placeholder { color: var(--oc-muted); opacity: 1; }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--oc-bg); color: var(--oc-text); font: calc(16px * var(--oc-scale))/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
