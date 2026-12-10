@@ -163,6 +163,10 @@
      the app bar (12-09, UI note #386: on /r/food the shell clipped it, Sign in with OpenVibe lost 21 px of 43 under
      the bar and Join this room 9 px, with no page scroll to reach them). */
   .oc-app > .oc-col-main > .oc-ws { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  /* Its call to action stays in sight: Sign in, Join or the box sticks to the column's bottom edge as in every other
+     room, and the messages scroll under it (12-09, UI note #432, Codex's recheck: on entry Sign in with OpenVibe showed
+     19 px of 43 and Join this room 30 px, the rest under the column's edge until a swipe). */
+  .oc-app > .oc-col-main > .oc-ws > .oc-ws-main > :is(.oc-signin, .oc-compose, form) { position: sticky; bottom: 0; z-index: 2; margin: 0; padding: 10px 12px; border-top: 1px solid var(--oc-line); background: color-mix(in srgb, var(--oc-panel-2) 60%, var(--oc-panel)); }
   .oc-app > .oc-col-main > .oc-dock { padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
   /* Its head: the way back, the name over one line about it, the tools. One row. */
   .oc-col-main > .oc-chan-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto auto; align-items: center; gap: 0 4px; min-height: 52px; padding: 4px 6px 4px 2px; }
