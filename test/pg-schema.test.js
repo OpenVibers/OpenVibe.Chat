@@ -46,6 +46,7 @@ const TABLES = [
     'room_message_attachments',              // 0081: the files a room message carries (Media's composer attachments)
     'dm_message_attachments',                // 0083: the files a direct message carries (any kind Media keeps)
     'chat_activity_notifications',            // 0082: the activity rows Chat told the Network about
+    'tts_provider_usage',                     // 0089: paid voices' characters per provider and month (the Google cap)
 ];
 const INDEXES = [
     'idx_chat_ts_deleted', 'idx_chat_page_live', 'idx_chat_channel_user_ts', 'idx_chat_stream_ts', 'idx_emotes_channel_code', 'idx_chat_tl_dedup',
