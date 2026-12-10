@@ -50,6 +50,8 @@
 .oc-side-find:hover { background: var(--oc-panel); }
 .oc-side-top .oc-side-find + .oc-side-find { margin-top: 6px; }
 .oc-side-find .oc-i { width: 18px; height: 18px; color: var(--oc-muted); }
+/* A finger's target (12-09, UI note #388: Find or start a conversation measured 276 x 40). */
+@media (pointer: coarse) { .oc-side-find { min-height: 44px; } }
 .oc-side-sec { margin-bottom: 12px; }
 .oc-side-group { display: flex; align-items: center; gap: 6px; margin: 0; padding: 8px 8px 4px; font-size: .75rem; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; color: var(--oc-muted); }
 .oc-side-group > summary { cursor: pointer; list-style: none; }
@@ -108,6 +110,10 @@
 .oc-col-main > .oc-compose, .oc-col-main > .oc-signin, .oc-col-main > form, .oc-col-main > .oc-dock { margin: 0; padding: 12px 18px 16px; border-top: 1px solid var(--oc-line); }
 /* A conversation's head (a DM) sits like a channel's: inside the gutter, a line under it. */
 .oc-col-main > .oc-page-head { margin: 0; padding: 10px 18px; border-bottom: 1px solid var(--oc-line); }
+/* A room's head keeps its buttons inside the column: their -8 px margins (an icon lined up with padded text) need the
+   head's own 8 px (12-09, UI note #387, Codex's 360 px walk: AI overview of this room ran 8 px past the screen's edge,
+   36 of its 44 px reachable; on a computer the same 8 px went off the window). */
+.oc-col-main > .oc-room-head { padding-inline: 8px; }
 .oc-side-join { margin: 0 0 8px; }
 .oc-side-join button, .oc-side-join .oc-button { width: 100%; text-align: center; }
 
