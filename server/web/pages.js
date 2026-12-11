@@ -373,8 +373,7 @@ ${composer}`,
             // In another OpenVibe site's frame (app-embed-pages.js), signed out: the room alone. The host is the site the
             // person came for; Chat's own welcome, its questions and its links repeated under it (12-11, Live's /chat).
             body: signedIn ? shellBody : embeddedHere ? `<section class="oc-room oc-room--fill" aria-labelledby="oc-h">
-<h2 id="oc-h">Global chat</h2>
-${insightHtml}
+<div class="oc-room-title"><h2 id="oc-h">Global chat</h2>${insightHtml}</div>
 ${error}
 ${feedList}
 ${composer}
@@ -385,9 +384,8 @@ ${composer}
 ${parts.stats}</header>
 ${parts.vibe}
 <section class="oc-room" aria-labelledby="oc-h">
-<h2 id="oc-h">Global chat</h2>
+<div class="oc-room-title"><h2 id="oc-h">Global chat</h2>${insightHtml}</div>
 <p class="oc-muted">One room for everyone on OpenVibe: streamers, viewers and players, from every site. <span class="oc-live" id="oc-live" hidden>● live</span></p>
-${insightHtml}
 ${error}
 ${feedList}
 ${composer}
