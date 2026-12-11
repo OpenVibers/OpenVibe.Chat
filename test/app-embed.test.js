@@ -28,6 +28,8 @@ t('boot', async () => {
 });
 
 t('the bootstrap: only OpenVibe sites may frame it, and it asks the host for the token', async () => {
+    const fromCodes = await get('/embed/app?path=/', { referer: 'https://openvibe.codes/' });
+    assert.match(fromCodes.headers.get('content-security-policy'), /frame-ancestors https:\/\/openvibe\.codes;/, 'a known site: itself alone');
     const r = await get('/embed/app?path=/');
     assert.strictEqual(r.status, 200);
     const csp = r.headers.get('content-security-policy');
@@ -43,24 +45,33 @@ t('the bootstrap: only OpenVibe sites may frame it, and it asks the host for the
 });
 
 t('the session: same origin only, a verified token, Partitioned cookies', async () => {
-    assert.strictEqual((await session({ token: ann.token }, { 'sec-fetch-site': 'cross-site' })).status, 403, 'another site cannot sign the frame in');
-    assert.strictEqual((await session({ token: 'not.a.token' }, { 'sec-fetch-site': 'same-origin' })).status, 401, 'a bad token is refused');
-    assert.strictEqual((await session({ token: '<script>' }, { 'sec-fetch-site': 'same-origin' })).status, 400, 'not a token at all');
-    const ok = await session({ token: ann.token }, { 'sec-fetch-site': 'same-origin' });
+    const LIVE = 'https://openvibe.live';
+    assert.strictEqual((await session({ token: ann.token, origin: LIVE }, { 'sec-fetch-site': 'cross-site' })).status, 403, 'another site cannot sign the frame in');
+    assert.strictEqual((await session({ token: 'not.a.token', origin: LIVE }, { 'sec-fetch-site': 'same-origin' })).status, 401, 'a bad token is refused');
+    assert.strictEqual((await session({ token: '<script>', origin: LIVE }, { 'sec-fetch-site': 'same-origin' })).status, 400, 'not a token at all');
+    assert.strictEqual((await session({ token: ann.token, origin: 'https://evil.example' }, { 'sec-fetch-site': 'same-origin' })).status, 400, 'for a site that is not OpenVibe: no');
+    const ok = await session({ token: ann.token, origin: LIVE }, { 'sec-fetch-site': 'same-origin' });
     assert.strictEqual(ok.status, 204);
     const tokenCookie = ok.cookies.find((c) => c.startsWith('ov_token='));
     const embedCookie = ok.cookies.find((c) => c.startsWith('ov_embed='));
     assert.ok(tokenCookie && /HttpOnly/.test(tokenCookie) && /Secure/.test(tokenCookie) && /SameSite=None/.test(tokenCookie) && /Partitioned/.test(tokenCookie), tokenCookie);
-    assert.ok(embedCookie && /Partitioned/.test(embedCookie) && /ov_embed=1/.test(embedCookie), embedCookie);
-    const out = await session({ token: null }, { 'sec-fetch-site': 'same-origin' });
+    assert.ok(embedCookie && /Partitioned/.test(embedCookie) && embedCookie.startsWith(`ov_embed=${encodeURIComponent(LIVE)};`), embedCookie);
+    const code = await session({ token: ann.token, origin: 'https://openvibe.codes' }, { 'sec-fetch-site': 'same-origin' });
+    assert.strictEqual(code.status, 204, 'every OpenVibe site in the service manifests, not just the first few');
+    const out = await session({ token: null, origin: LIVE }, { 'sec-fetch-site': 'same-origin' });
     assert.strictEqual(out.status, 204, 'no token: signed out');
     assert.ok(out.cookies.some((c) => /^ov_token=;/.test(c) && /Max-Age=0/.test(c)), 'and any old token goes');
 });
 
-t('an embedded page: framed by OpenVibe sites, no bar of its own; a normal page unchanged', async () => {
-    const embedded = await get('/', { cookie: `ov_embed=1; ov_token=${ann.token}` });
+t('an embedded page: framed by the site that signed it in, no bar of its own; a normal page unchanged', async () => {
+    const embedded = await get('/', { cookie: `ov_embed=${encodeURIComponent('https://openvibe.codes')}; ov_token=${ann.token}` });
     assert.strictEqual(embedded.status, 200);
-    assert.match(embedded.headers.get('content-security-policy'), /frame-ancestors [^;]*https:\/\/openvibe\.live/);
+    assert.match(embedded.headers.get('content-security-policy'), /frame-ancestors https:\/\/openvibe\.codes(;|$)/, 'that site alone');
+    assert.match(embedded.text, /data-embed-origins="https:\/\/openvibe\.codes"/);
+    const forged = await get('/', { cookie: `ov_embed=${encodeURIComponent('https://evil.example')}; ov_token=${ann.token}` });
+    assert.match(forged.headers.get('content-security-policy'), /frame-ancestors 'self'/, 'a cookie naming another site is not embedded');
+    const legacy = await get('/', { cookie: `ov_embed=1; ov_token=${ann.token}` });
+    assert.match(legacy.headers.get('content-security-policy'), /frame-ancestors [^;]*https:\/\/openvibe\.live/, 'a frame signed in before keeps working');
     assert.match(embedded.text, /class="[^"]*oc-embedded/);
     assert.match(embedded.text, /embed-app\.js/);
     assert.ok(!/\/navbar\.js/.test(embedded.text), 'no OpenVibe bar of its own (the host has one)');

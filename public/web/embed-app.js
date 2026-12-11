@@ -20,7 +20,7 @@
   function signIn(token, origin, source) {
     return fetch('/embed/session', {
       method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: typeof token === 'string' && token ? token : null }),
+      body: JSON.stringify({ token: typeof token === 'string' && token ? token : null, origin: origin }),
     }).then(function (r) {
       if (!r.ok) throw new Error('refused');
       return fetch('/embed/whoami', { credentials: 'same-origin', cache: 'no-store' });
