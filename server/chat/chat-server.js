@@ -1032,6 +1032,13 @@ class ChatServer {
             return;
         }
 
+        // ── One GIF link plays as the GIF (server/chat/gif-links.js, 12-11): a Tenor or Giphy page, or a GIF file on
+        // Tenor, Giphy or KLIPY (the shared composer sends a picked GIF as its bare address), becomes the [gif:] tag
+        // every chat draws. The channel's rules below check it like a picked GIF.
+        if (/^https:\/\/\S+$/i.test(text)) {
+            try { text = await require('./gif-links').asGifTag(text); } catch { /* the link stays a link */ }
+        }
+
         // ── IP Approval Mode (Anti-VPN) ─────────────────────
         // modStreamId, not client.streamId: a viewer who joins the channel room without the
         // stream id still posts into the live room (broadcastToChannelRoom).
@@ -1435,11 +1442,11 @@ class ChatServer {
         // Validate [gif:url] — only allow trusted domains
         const gifTagMatch = text.match(/\[gif:(https?:\/\/[^\]]+)\]/i);
         if (gifTagMatch) {
-            const ALLOWED_GIF_DOMAINS = ['tenor.com', 'media.tenor.com', 'media1.tenor.com', 'c.tenor.com', 'giphy.com', 'media.giphy.com', 'media0.giphy.com', 'media1.giphy.com', 'media2.giphy.com', 'media3.giphy.com', 'media4.giphy.com', 'i.giphy.com'];
+            const ALLOWED_GIF_DOMAINS = ['tenor.com', 'giphy.com', ...require('./gif-links').GIF_HOSTS];
             try {
                 const gifUrl = new URL(gifTagMatch[1]);
                 if (!ALLOWED_GIF_DOMAINS.includes(gifUrl.hostname)) {
-                    this.sendTo(ws, { type: 'system', message: 'Only Tenor and Giphy GIFs are allowed.' });
+                    this.sendTo(ws, { type: 'system', message: 'Only GIFs from Tenor, Giphy and KLIPY are allowed.' });
                     return true;
                 }
             } catch {
