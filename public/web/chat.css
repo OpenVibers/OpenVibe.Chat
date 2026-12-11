@@ -428,6 +428,10 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-stats dt { margin: 0; font-size: .8rem; color: var(--oc-muted); }
 .oc-stats dd { margin: 0; font-size: 1.3rem; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.2; }
 .oc-room > h2 { margin: 1.4rem 0 .2rem; font-size: 1.3rem; }
+/* The room's title with its AI overview at the end of the same line (12-11: on a phone the sparkle sat alone on a row). */
+.oc-room-title { display: flex; align-items: center; gap: 8px; margin: 1.4rem 0 .2rem; }
+.oc-room-title > h2 { margin: 0; font-size: 1.3rem; flex: 1 1 auto; min-width: 0; }
+.oc-room-title > .oc-insight { flex: none; }
 .oc-home-sec { margin-top: 56px; }
 .oc-home-sec h2 { margin: 0 0 .5rem; font-size: 1.3rem; }
 /* The front page's own headings take the network's heading face and sizes (openvibe-shared/showcase.css), like the
@@ -1065,6 +1069,7 @@ html[data-ov-motion="off"] .oc-msg.oc-was-new { transition: none; }
 /* In a frame, signed out (12-11): the room fills the frame and its lines scroll inside it; the host has the big title. */
 .oc-embedded .oc-main { padding-top: 6px; padding-bottom: 6px; }
 .oc-embedded .oc-room--fill { display: flex; flex-direction: column; height: calc(100vh - 12px); height: calc(100dvh - 12px); }
-.oc-embedded .oc-room--fill > h2 { margin: 4px 0 0; font-size: 1.05rem; }
+.oc-embedded .oc-room--fill > .oc-room-title { margin: 4px 0 0; }
+.oc-embedded .oc-room--fill > .oc-room-title > h2 { font-size: 1.05rem; }
 .oc-embedded .oc-room--fill .oc-feed { flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; }
 .oc-embedded .oc-room--fill .oc-signin { margin: 8px 0 0; }
