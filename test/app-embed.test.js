@@ -75,6 +75,10 @@ t('an embedded page: framed by the site that signed it in, no bar of its own; a 
     assert.match(embedded.text, /class="[^"]*oc-embedded/);
     assert.match(embedded.text, /embed-app\.js/);
     assert.ok(!/\/navbar\.js/.test(embedded.text), 'no OpenVibe bar of its own (the host has one)');
+    const anon = await get('/', { cookie: `ov_embed=${encodeURIComponent('https://openvibe.live')}` });
+    assert.match(anon.text, /<h2 id="oc-h">Global chat<\/h2>/, 'signed out in a frame: the room');
+    assert.ok(!/class="oc-hero"/.test(anon.text), "and not Chat's own welcome over it");
+    assert.match((await get('/')).text, /class="oc-hero"/, 'on openvibe.chat itself the welcome stays');
     const who = await get('/embed/whoami', { cookie: `ov_embed=1; ov_token=${ann.token}` });
     assert.deepStrictEqual(JSON.parse(who.text), { signed_in: true });
     const normal = await get('/', { cookie: `ov_token=${ann.token}` });

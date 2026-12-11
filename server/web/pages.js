@@ -284,6 +284,7 @@ ${about ? `<p>${esc(about)}</p>
     // ── Global chat ──
     router.get('/', async (req, res) => {
         const actor = await viewerOf(req);
+        const embeddedHere = !!require('./app-embed-pages').frameAncestorsFor(req, config);
         const { messages, latest_id, more: historyMore } = await historyStore.page('global', { limit: 50 });
         // Not the lines of people this reader blocked on the network (chat/network-blocks.js).
         const hidden = actor.kind === 'user' ? await require('../chat/network-blocks').blockedUserIds(actor.user) : new Set();
@@ -369,7 +370,15 @@ ${composer}`,
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
             page: { view: 'global', latest: latest_id, historyMore, signedIn, me: signedIn ? actor.user.username : null },
             shell: signedIn, footer: signedIn ? 'none' : 'full',
-            body: signedIn ? shellBody : `<header class="oc-hero">
+            // In another OpenVibe site's frame (app-embed-pages.js), signed out: the room alone. The host is the site the
+            // person came for; Chat's own welcome, its questions and its links repeated under it (12-11, Live's /chat).
+            body: signedIn ? shellBody : embeddedHere ? `<section class="oc-room" aria-labelledby="oc-h">
+<h2 id="oc-h">Global chat</h2>
+${insightHtml}
+${error}
+${feedList}
+${composer}
+</section>` : `<header class="oc-hero">
 <h1>Chat with everyone on OpenVibe, or start your own server</h1>
 <p class="oc-lede">The chat on every stream, servers with voice channels, messages and calls, and Vibe, your assistant. One free account, everywhere.</p>
 <p class="oc-hero-actions"><a class="oc-button" href="/vibe">Chat with Vibe</a> <a class="oc-button oc-button--quiet" href="${signedIn ? '/servers#oc-new-server' : '/auth/login?next=%2Fservers'}">Start a server</a></p>
