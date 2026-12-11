@@ -6,6 +6,7 @@ const config = require('../config');
 class ForumError extends Error {
     constructor(status, message, code = 'forum.unavailable') { super(message); this.status = status; this.code = code; }
 }
+const THREADED = new Set(['forum', 'feed']);
 const slugOf = (v) => {
     const s = String(v || '').trim().toLowerCase();
     return /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(s) ? s : null;
@@ -33,7 +34,9 @@ async function verifyManage(space, token) {
     if (!slug) throw new ForumError(422, 'Choose a valid Community forum address', 'forum.space_invalid');
     if (!token) throw new ForumError(401, 'Sign in again before connecting a forum', 'forum.sign_in');
     const out = await call('GET', `/${encodeURIComponent(slug)}/threads?limit=1`, { token });
-    if (!out || !out.space || out.space.style !== 'forum') throw new ForumError(422, 'That Community space is not a forum', 'forum.not_a_forum');
+    // A forum or a feed (12-11: the official server's Roadmap and Showcase are feed-style spaces; both list threads the
+    // same way, and a forum channel is a view of those threads).
+    if (!out || !out.space || !THREADED.has(out.space.style)) throw new ForumError(422, 'That Community space has no topics to show here', 'forum.not_a_forum');
     if (!out.viewer || !out.viewer.can_moderate) throw new ForumError(403, 'You must moderate that Community forum to connect it', 'forum.not_a_moderator');
     return { slug, space: out.space };
 }
