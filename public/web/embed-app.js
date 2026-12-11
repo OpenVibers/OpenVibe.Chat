@@ -37,6 +37,16 @@
     if (t != null && (typeof t !== 'string' || t.length > 8192)) return;
     signIn(t, e.origin, e.source);
   });
+  // Signing in happens on the host, never inside the frame (12-11): a sign-in link asks the host, which signs the person
+  // in on its own site and hands the frame the new token.
+  document.addEventListener('click', function (e) {
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    var href = a.getAttribute('href') || '';
+    if (!/^\/auth\/login(?:[?#]|$)/.test(href)) return;
+    e.preventDefault();
+    allowed.forEach(function (o) { try { window.parent.postMessage({ type: 'ov-chat-signin' }, o); } catch (err) { /* not this one */ } });
+  }, true);
   // Say hello to the host: only the site that is really the parent receives it.
   allowed.forEach(function (o) { try { window.parent.postMessage({ type: 'ov-chat-hello', path: location.pathname }, o); } catch (e) { /* not this one */ } });
   if (boot) setTimeout(function () { if (!document.hidden && boot.isConnected) fallback(); }, 8000);

@@ -372,7 +372,7 @@ ${composer}`,
             shell: signedIn, footer: signedIn ? 'none' : 'full',
             // In another OpenVibe site's frame (app-embed-pages.js), signed out: the room alone. The host is the site the
             // person came for; Chat's own welcome, its questions and its links repeated under it (12-11, Live's /chat).
-            body: signedIn ? shellBody : embeddedHere ? `<section class="oc-room" aria-labelledby="oc-h">
+            body: signedIn ? shellBody : embeddedHere ? `<section class="oc-room oc-room--fill" aria-labelledby="oc-h">
 <h2 id="oc-h">Global chat</h2>
 ${insightHtml}
 ${error}
