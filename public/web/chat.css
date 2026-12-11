@@ -91,7 +91,8 @@ button[disabled] { opacity: .6; cursor: default; }
 .oc-ai-form:not(:has(select[name="provider"] option[value="node"]:checked)) .oc-if-node,
 .oc-ai-form:not(:has(select[name="provider"] option[value="openai"]:checked)) .oc-if-openai { display: none; }
 @media (max-width: 560px) {
-  .oc-main { padding: 12px 12px 0; }
+  /* 16 px at the sides on a phone (the house gutter; 12-11 audit: the home's text sat 12 px from the edge). */
+  .oc-main { padding: 12px max(16px, env(safe-area-inset-right, 0px)) 0 max(16px, env(safe-area-inset-left, 0px)); }
   .oc-feed { max-height: 60vh; }
   .oc-account { margin-left: 0; }
 }
