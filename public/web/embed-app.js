@@ -1,0 +1,43 @@
+/* OpenVibe.Chat in another OpenVibe site's frame (server/web/app-embed-pages.js). On the bootstrap page it asks the host
+   for the person's Network token, signs the frame in (POST /embed/session), checks the cookie stuck (GET /embed/whoami)
+   and opens the asked path; a browser that keeps no partitioned cookie gets a link to open Chat on its own. On every
+   embedded page it takes a fresh token whenever the host sends one, so the sign-in never runs out. Messages are accepted
+   only from the sites the server lists (data-embed-origins), and answered only to the one that sent them. */
+(function () {
+  'use strict';
+  var html = document.documentElement;
+  var allowed = String(html.getAttribute('data-embed-origins') || '').split(' ').filter(Boolean);
+  var boot = document.getElementById('oc-embed-boot');
+  if (!allowed.length || window.parent === window) {
+    if (boot) location.replace(boot.getAttribute('data-path') || '/');
+    return;
+  }
+  function fallback() {
+    if (!boot) return;
+    var wait = boot.querySelector('.oc-embed-wait'); if (wait) wait.hidden = true;
+    var fb = boot.querySelector('.oc-embed-fallback'); if (fb) fb.hidden = false;
+  }
+  function signIn(token, origin, source) {
+    return fetch('/embed/session', {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: typeof token === 'string' && token ? token : null }),
+    }).then(function (r) {
+      if (!r.ok) throw new Error('refused');
+      return fetch('/embed/whoami', { credentials: 'same-origin', cache: 'no-store' });
+    }).then(function (r) { return r.json(); }).then(function (who) {
+      try { source.postMessage({ type: 'ov-chat-ready', signed_in: !!(who && who.signed_in) }, origin); } catch (e) { /* the host left */ }
+      if (!boot) return;
+      if (token && !(who && who.signed_in)) { fallback(); return; }
+      location.replace(boot.getAttribute('data-path') || '/');
+    }).catch(function () { fallback(); });
+  }
+  window.addEventListener('message', function (e) {
+    if (allowed.indexOf(e.origin) < 0 || !e.data || e.data.type !== 'ov-chat-token') return;
+    var t = e.data.token;
+    if (t != null && (typeof t !== 'string' || t.length > 8192)) return;
+    signIn(t, e.origin, e.source);
+  });
+  // Say hello to the host: only the site that is really the parent receives it.
+  allowed.forEach(function (o) { try { window.parent.postMessage({ type: 'ov-chat-hello', path: location.pathname }, o); } catch (e) { /* not this one */ } });
+  if (boot) setTimeout(function () { if (!document.hidden && boot.isConnected) fallback(); }, 8000);
+})();

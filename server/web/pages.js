@@ -233,9 +233,13 @@ function createWebRoutes({ config }) {
             const twin = require('openvibe-shared/agent-layer').linkHeaderTags(`${config.web.baseUrl}${o.path || '/'}`, `${config.web.baseUrl}/llms.txt`);
             res.set('Link', twin.header);
         }
-        const html = renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce: null, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...o });
+        // In another OpenVibe site's frame (12-11, app-embed-pages.js): no bar or footer of Chat's own, those sites may frame it.
+        const embed = require('./app-embed-pages');
+        const embedded = embed.isEmbedded(req);
+        const origins = embedded ? embed.embedOrigins(config) : null;
+        const html = renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce: null, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...o, ...(embedded ? { embedded: true, embedOrigins: origins } : {}) });
         if (!sharedSeo.isCrawler(req.get('user-agent') || '')) res.set('Speculation-Rules', '"/speculation-rules.json"');
-        res.status(status).set('Cache-Control', o.cache || pageCache(req, actor)).set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html))).type('html')
+        res.status(status).set('Cache-Control', o.cache || pageCache(req, actor)).set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), embedded ? origins.join(' ') : "'self'")).type('html')
             .send(html);
     };
     // `about`: one line on what the page does, for a signed-out visitor and a crawler (the owner, 11-21: a sign-in
@@ -1638,6 +1642,7 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
     require('./persona-admin').mountPersonaAdmin(router, { page, needUser, sameSite, formLimit, notice });
     require('./inbox-pages').mountInboxPages(router, { page, viewerOf, needUser, sameSite, formLimit, notice, config });
     require('./room-embed-pages').mountRoomEmbedPages(router, { viewerOf, sameSite, config });
+    require('./app-embed-pages').mountAppEmbedPages(router, { viewerOf, config });
     require('./developer-pages').mountDeveloperPages(router, { page, config });
     require('./feed-pages').mountFeedPages(router, { page, needUser, sameSite, formLimit, notice, config });
     require('./server-pages').mountServerPages(router, { page, needUser, viewerOf, sameSite, formLimit, notice, roomMessage, callPanel, applyRoomChange, pictureComposer, config });
