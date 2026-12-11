@@ -41,7 +41,9 @@ function mountServerPages(router, h) {
     const serverRoutes = () => require('../rooms/server-routes');
     const orError = (fn) => async (req, res, next) => {
         try { return await fn(req, res, next); } catch (err) {
-            if (err instanceof rooms.RoomError) return res.redirect(303, `${req.back || '/servers'}?error=${encodeURIComponent(err.message)}`);
+            // A Community forum refusing (not a forum, not a moderator, Community down) is the person's to fix like a room's:
+            // back to the form with the reason (12-11: it was a 500 'Internal server error').
+            if (err instanceof rooms.RoomError || err instanceof require('../rooms/community-forum').ForumError) return res.redirect(303, `${req.back || '/servers'}?error=${encodeURIComponent(err.message)}`);
             return next(err);
         }
     };

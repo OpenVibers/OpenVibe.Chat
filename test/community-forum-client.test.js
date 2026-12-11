@@ -24,4 +24,15 @@ t('validates forum connections with the signed-in person token and supports acti
     } finally { global.fetch = oldFetch; }
 });
 
+t('a feed-style space connects too; a space with no topics is refused in words (12-11: Roadmap and Showcase were a 500)', async () => {
+    const oldFetch = global.fetch;
+    let style = 'feed';
+    global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ space: { slug: 'roadmap', style }, viewer: { can_moderate: true }, threads: [] }) });
+    try {
+        assert.strictEqual((await forum.verifyManage('roadmap', 'user-token')).slug, 'roadmap');
+        style = 'gallery';
+        await assert.rejects(forum.verifyManage('roadmap', 'user-token'), (err) => err instanceof forum.ForumError && err.status === 422 && err.code === 'forum.not_a_forum');
+    } finally { global.fetch = oldFetch; }
+});
+
 t.run();
