@@ -52,7 +52,8 @@
    network bar covered Start the party and Not now in the first view). Sticky in the page's flow: nothing is covered
    further down, and on a desktop the row stays where it is. */
 @media (max-width: 760px) {
-  .pty-confirm form { position: sticky; bottom: var(--ovnav-appbar-h, 0px); z-index: 5; margin-inline: -16px; padding: 12px 16px; background: linear-gradient(to top, var(--oc-bg, var(--bg-primary, #0a0f1c)) 75%, transparent); }
+  /* The backdrop bleeds into the page's 12 px gutter, never past it (UI note #480: -16 px scrolled the page 4 px). */
+  .pty-confirm form { position: sticky; bottom: var(--ovnav-appbar-h, 0px); z-index: 5; margin-inline: -12px; padding: 12px; background: linear-gradient(to top, var(--oc-bg, var(--bg-primary, #0a0f1c)) 75%, transparent); }
 }
 
 /* Your parties: the ones you are in, back in one tap (a member needs no link). */
