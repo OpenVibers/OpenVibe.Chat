@@ -185,14 +185,12 @@
   /* The link from "How Vibe did this" to the answer's chips is a tap target on a phone. */
   .vb-how-sources a { display: inline-flex; align-items: center; min-height: 44px; }
 }
-/* On a phone the four ideas are a row you swipe, every one there: a page is never shortened by hiding what it holds
-   (the owner, 2026-10-31). Two of them used to be hidden, three on a short phone. */
+/* On a phone every idea shows whole: a page is never shortened by hiding what it holds (the owner, 2026-10-31). The
+   ideas wrap onto a second line, centred, each as wide as its words (UI note #475, 12-11: as a row you swipe, the third
+   was cut at the screen's edge with nothing saying the row moves on; #270 before it, one chip took 78 %). */
 @media (max-width: 520px) {
-  .vb-suggest { display: flex; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scrollbar-width: none; padding-bottom: 2px; }
-  .vb-suggest::-webkit-scrollbar { display: none; }
-  /* Each idea as wide as its words (UI note #270, 12-08: one chip took 78 % and the second was cut mid-word): two whole
-     ideas and the edge of the next show at 390 px, which says the row moves on. */
-  .vb-suggest li { flex: 0 0 auto; max-width: 78%; scroll-snap-align: start; }
+  .vb-suggest { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+  .vb-suggest li { flex: 0 1 auto; max-width: 100%; min-width: 0; }
   .vb-suggest .vb-chip { white-space: nowrap; }
   .vb-suggest .vb-chip b { overflow: hidden; text-overflow: ellipsis; }
   .vb-hello { justify-content: flex-end; padding-bottom: 4px; }
