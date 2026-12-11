@@ -235,8 +235,8 @@ function createWebRoutes({ config }) {
         }
         // In another OpenVibe site's frame (12-11, app-embed-pages.js): no bar or footer of Chat's own, those sites may frame it.
         const embed = require('./app-embed-pages');
-        const embedded = embed.isEmbedded(req);
-        const origins = embedded ? embed.embedOrigins(config) : null;
+        const origins = embed.frameAncestorsFor(req, config);
+        const embedded = !!origins;
         const html = renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce: null, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...o, ...(embedded ? { embedded: true, embedOrigins: origins } : {}) });
         if (!sharedSeo.isCrawler(req.get('user-agent') || '')) res.set('Speculation-Rules', '"/speculation-rules.json"');
         res.status(status).set('Cache-Control', o.cache || pageCache(req, actor)).set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), embedded ? origins.join(' ') : "'self'")).type('html')
