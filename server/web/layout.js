@@ -116,7 +116,7 @@ function inlineScriptHashes(html) {
  * pictures, avatars), and connections go to this site, Network (sign-in, the Frame) and Events (release and
  * notification streams). Checked on production pages with the policy attached before shipping (2026-10-17).
  */
-function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyProviders = false, hashes = null) {
+function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyProviders = false, hashes = null, frameAncestors = "'self'") {
     // hashes (plan 7.2): the page's inline scripts by content, and no nonce; its prefetch rules come from the
     // Speculation-Rules header. Otherwise the nonce, and 'inline-speculation-rules' for the navbar's rules (Shared 4.70).
     const inline = Array.isArray(hashes) ? hashes.join(' ') : `'nonce-${nonce}' 'inline-speculation-rules'`;
@@ -134,7 +134,8 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
         `connect-src 'self' ${wsOrigin} https://openvibe.chat https://openvibe.actor https://openvibe.network https://openvibe.quest wss://openvibe.network https://openvibe.events wss://openvibe.events https://cloudflareinsights.com`,
         // A workspace room's shared screen: a screen share page from OpenVibe.Bot (rooms.screen_url).
         `frame-src 'self' https://openvibe.bot https://*.openvibe.link https://openvibe.network${partyProviders ? ' https://www.youtube-nocookie.com https://player.twitch.tv https://embed.twitch.tv' : ''}`,
-        "frame-ancestors 'self'",
+        // In another OpenVibe site's frame (app-embed-pages.js): those sites; otherwise this one only.
+        `frame-ancestors ${frameAncestors}`,
         "base-uri 'self'",
         "object-src 'none'",
         "form-action 'self' https://openvibe.network",
@@ -190,7 +191,7 @@ function renderPage(o) {
     // fills the screen, and the phone's bottom bar is Shared's app bar.
     const footerVariant = o.footer === 'compact' ? 'compact' : (o.footer === 'none' ? 'none' : 'full');
     const html = `<!DOCTYPE html>
-<html lang="en">
+<html lang="en"${o.embedded ? ` data-embed-origins="${esc((o.embedOrigins || []).join(' '))}"` : ''}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -217,7 +218,7 @@ ${String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-f
 ${String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-feed') ? `<script src="${ovServe.url('user-card.js')}" defer></script>\n` : ''}${String(o.body || '').includes('id="oc-compose"') ? `<script src="${ovServe.url('ov-composer.js')}" defer></script>\n<script src="${asset('composer.js')}" defer></script>` : ''}
 ${(o.scripts || []).map((n) => `<script src="${asset(n)}" defer></script>`).join('\n')}
 <script src="${ovServe.url('theme-loader.js')}" defer></script>
-<script src="${ovServe.url('navbar.js')}" defer></script>
+${o.embedded ? `<script src="${asset('embed-app.js')}" defer></script>` : `<script src="${ovServe.url('navbar.js')}" defer></script>`}
 ${String(o.body || '').includes('data-ov-machines') ? '<script src="/shared/machines.js" defer></script>' : ''}
 <script src="${ovServe.url('footer.js')}" defer></script>
 ${o.script ? `<script src="${asset('chat-history.js')}" defer></script>
@@ -230,14 +231,14 @@ ${o.canvas ? `<script src="${ovServe.url('ov-canvas.js')}" defer></script>` : ''
 ${o.upload ? `<script src="${ovServe.url('ov-upload.js')}" defer></script>` : ''}
 ${o.app ? `<script src="${asset('vibe-md.js')}" defer></script>\n<script src="${asset(o.appScript || 'vibe.js')}" defer></script>` : ''}
 </head>
-<body class="${[cls, o.app ? 'oc-app-body' : ''].filter(Boolean).join(' ')}"${scale}>
+<body class="${[cls, o.app ? 'oc-app-body' : '', o.embedded ? 'oc-embedded' : ''].filter(Boolean).join(' ')}"${scale}>
 <a class="oc-skip" href="#main">Skip to content</a>
-${frame.serverNav({ name: siteName, service: siteService, home: '/', links: siteLinks.map(({ label, href }) => ({ label, href })) })}
+${o.embedded ? '' : frame.serverNav({ name: siteName, service: siteService, home: '/', links: siteLinks.map(({ label, href }) => ({ label, href })) })}
 <main id="main" class="${o.app ? 'vb-wrap' : `oc-main${o.shell ? ' oc-main--shell' : (o.wide ? ' oc-main--wide' : '')}`}"${o.mainAttrs ? ` ${o.mainAttrs}` : ''}>
 <noscript><p class="oc-account">${who}</p></noscript>
 ${o.body || ''}
 </main>
-${o.app || footerVariant === 'none' ? '' : frame.footer({ service: siteService, variant: footerVariant, updates: '/updates' })}
+${o.app || o.embedded || footerVariant === 'none' ? '' : frame.footer({ service: siteService, variant: footerVariant, updates: '/updates' })}
 <script>
 window.__OV_PAGE = ${JSON.stringify({ navbar: navConfig(o, config, site, siteLinks), footer: { service: siteService, variant: footerVariant, mount: '#ov-footer', brandName: siteName, updates: '/updates' }, chat: o.page || null }).replace(/</g, '\\u003c')};
 document.addEventListener('DOMContentLoaded', function () {

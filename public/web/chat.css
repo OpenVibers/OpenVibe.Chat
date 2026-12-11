@@ -1056,3 +1056,9 @@ html[data-ov-motion="off"] .oc-msg.oc-was-new { transition: none; }
    and could not shrink). Last, so it wins over both .oc-seg rules above. */
 .oc-set-row .oc-seg { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: visible; grid-auto-columns: minmax(0, 1fr); }
 .oc-set-row .oc-seg span { min-width: 0; padding-inline: 8px; overflow-wrap: anywhere; } /* chat-shell.css gives every option 96 px */
+
+/* OpenVibe.Chat in another OpenVibe site's frame (12-11, app-embed-pages.js): the host has the bar; the page fills it. */
+.oc-embedded .oc-skip { display: none; }
+.oc-embed-boot { display: grid; place-items: center; min-height: 100vh; margin: 0; }
+.oc-embed-boot main { display: grid; gap: 10px; justify-items: center; padding: 24px; text-align: center; }
+.oc-embed-wait { color: var(--text-secondary, #9aa4b2); }
