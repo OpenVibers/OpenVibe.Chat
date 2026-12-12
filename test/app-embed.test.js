@@ -81,6 +81,22 @@ t('an embedded page: framed by the site that signed it in, no bar of its own; a 
     assert.match(anon.text, /class="oc-room oc-room--fill"/, 'the room fills the frame');
     const script = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', 'embed-app.js'), 'utf8');
     assert.match(script, /ov-chat-signin/, 'Sign in asks the host');
+    {   // 12-12 (the owner: "can't attach images or files"): an embedded page has no navbar, so the composer reads the
+        // host's latest token from embed-app.js; with none it offered no Images or Files.
+        const vm = require('vm');
+        const handlers = {};
+        const win = { addEventListener: (t, f) => { handlers[t] = f; }, parent: { postMessage() {} } };
+        const ctx = { window: win, document: { documentElement: { getAttribute: () => 'https://openvibe.live' }, getElementById: () => null, addEventListener() {}, hidden: false },
+            location: { replace() {} }, fetch: async () => ({ ok: true, json: async () => ({ signed_in: true }) }), setTimeout: () => 0 };
+        win.window = win;
+        vm.runInNewContext(script, ctx);
+        assert.strictEqual(typeof win.OpenVibeNavbar.viewerToken, 'function', 'the composer can ask for the token');
+        assert.strictEqual(win.OpenVibeNavbar.viewerToken(), '', 'none before the host sends it');
+        handlers.message({ origin: 'https://openvibe.live', data: { type: 'ov-chat-token', token: 'tok-from-host' }, source: { postMessage() {} } });
+        assert.strictEqual(win.OpenVibeNavbar.viewerToken(), 'tok-from-host', 'the host\'s latest token');
+        handlers.message({ origin: 'https://evil.example', data: { type: 'ov-chat-token', token: 'stolen' }, source: { postMessage() {} } });
+        assert.strictEqual(win.OpenVibeNavbar.viewerToken(), 'tok-from-host', 'another origin never sets it');
+    }
     assert.match((await get('/')).text, /class="oc-hero"/, 'on openvibe.chat itself the welcome stays');
     const who = await get('/embed/whoami', { cookie: `ov_embed=1; ov_token=${ann.token}` });
     assert.deepStrictEqual(JSON.parse(who.text), { signed_in: true });
