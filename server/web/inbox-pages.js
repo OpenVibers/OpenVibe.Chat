@@ -136,6 +136,14 @@ ${list}
     });
 
     async function agentInbox(req, res) {
+        // A whole number is a conversation, never a support inbox (those are inb_…): the Dock's Chat on every site
+        // opened a remembered conversation at /inbox/<id> (Shared 4.405.0-4.409.0), and the owner saw "Inbox not found"
+        // (12-12). It goes to the conversation, query kept.
+        if (/^\d{1,12}$/.test(String(req.params.id || '')) && req.method === 'GET' && req.path === `/inbox/${req.params.id}`) {
+            const q = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+            res.redirect(302, `/messages/${req.params.id}${q}`);
+            return null;
+        }
         const actor = await needUser(req, res); if (!actor) return null;
         const inbox = await inboxes.get(req.params.id);
         const role = inbox ? (await inboxes.access(inbox, actor.user)).role : null;

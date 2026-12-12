@@ -261,6 +261,11 @@ t('saved replies for the team (picked with "/"), and Vibe knows the page the vis
     assert.strictEqual((await agentsApi('POST', `/${inbox.id}/replies`, bob, { shortcut: 'no spaces', body: 'x' })).status, 422);
     const outsider = h.addUser('dee', { subject: ids.newId('user') });
     assert.strictEqual((await agentsApi('GET', `/${inbox.id}/replies`, outsider)).status, 404);
+    // A whole number is a conversation, not an inbox (the Dock opened /inbox/<conversation> and said "Inbox not found").
+    const numbered = await fetch(`${h.base}/inbox/42?embed=1`, { headers: { cookie: `ov_token=${bob.token}` }, redirect: 'manual' });
+    assert.strictEqual(numbered.status, 302);
+    assert.strictEqual(numbered.headers.get('location'), '/messages/42?embed=1');
+    assert.strictEqual((await fetch(`${h.base}/inbox/42/settings`, { headers: { cookie: `ov_token=${bob.token}` }, redirect: 'manual' })).status, 404, 'only the conversation address moves');
     const app = await fetch(`${h.base}/inbox/${inbox.id}?c=${conv.id}`, { headers: { cookie: `ov_token=${bob.token}` } }).then((x) => x.text());
     assert.ok(app.includes('/ for saved replies') && app.includes('Refunds reach your card in 5 days.'), 'the reply box knows them');
     const id = r.body.replies[0].id;
