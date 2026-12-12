@@ -642,7 +642,9 @@ ${blockedList}`,
         // absence of a state: the line falls back to @username, never to "last seen". Groups keep the count.
         const otherPresence = other ? other.presence : null;
         const liveHref = otherPresence && (otherPresence.channel_url || otherPresence.url);
-        const subLine = other ? (ui.presenceLine(otherPresence, { liveHref }) || `@${esc(other.username || '')}`) : `${others.length + 1} people`;
+        // No @handle under a name that already says it (12-12, the owner's phone: FINDITFIXITLOOOOVER over @finditfixitloooover).
+        const sameName = other && String(other.display_name || '').trim().toLowerCase() === String(other.username || '').trim().toLowerCase();
+        const subLine = other ? (ui.presenceLine(otherPresence, { liveHref }) || (sameName ? '' : `@${esc(other.username || '')}`)) : `${others.length + 1} people`;
         const avatar = other ? ui.initials(other.display_name || other.username || '?', otherPresence, { large: true, id: 'oc-dm-avatar', avatarUrl: other.avatar_url }) : '';
         // 11-15 (the owner: DMs on the shared composer, "file support and images … all file types"): the box sends the
         // files it takes to Media as they are picked and puts their ids on the form, like a room's.
@@ -679,7 +681,7 @@ ${blockedList}`,
                 rail: shell.rail({ home: true, dmUnread, servers: shell.railServers(mineServers) }),
                 side: shell.sideHome({ dms, friends: contacts.friends, requests: contacts.requests, you: { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } }),
                 sideLabel: 'Home',
-                main: `${ui.head({ title: esc(title), sub: `<span id="oc-dm-status">${subLine}</span>`, avatar, back: { href: '/messages', label: 'All messages' }, actions: [callForm, tools].filter(Boolean) })}${error}
+                main: `${ui.head({ title: esc(title), sub: `<span id="oc-dm-status">${subLine}</span>`, avatar, back: { href: '/messages', label: 'All messages' }, actions: [callForm, tools].filter(Boolean), cls: 'oc-dm-head' })}${error}
 <ol class="oc-feed oc-room-feed${view === 'bubbles' ? ' oc-bubbles' : ''}" id="oc-feed" aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${msgs.map((m) => dmMessage(m, me, view)).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
 ${composer}`,
                 mainLabel: title,
