@@ -1074,3 +1074,12 @@ html[data-ov-motion="off"] .oc-msg.oc-was-new { transition: none; }
 .oc-embedded .oc-room--fill > .oc-room-title > h2 { font-size: 1.05rem; }
 .oc-embedded .oc-room--fill .oc-feed { flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; }
 .oc-embedded .oc-room--fill .oc-signin { margin: 8px 0 0; }
+
+/* A person's card (12-12): a name opens it; the kit's drop-down, fixed beside the name. */
+.oc-person { position: fixed; right: auto; z-index: 90; min-width: 200px; max-width: min(280px, calc(100vw - 16px)); }
+.oc-person-h { display: grid; gap: 1px; padding: 6px 10px 8px; border-bottom: 1px solid var(--oc-line, rgba(148,163,184,.18)); margin-bottom: 4px; }
+.oc-person-h b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-person-h small { color: var(--oc-muted, #94a3b8); font-size: .82rem; }
+.oc-person form { margin: 0; }
+.oc-person .ovk-pop-item > svg { flex: none; width: 18px; height: 18px; }
+.oc-msg .oc-name { cursor: pointer; }
