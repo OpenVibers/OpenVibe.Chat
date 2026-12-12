@@ -19,7 +19,7 @@ const { ICONS: IC } = require('./icons');
 const kit = require('openvibe-shared/kit');
 const rooms = require('../rooms/rooms');
 const shell = require('./shell');
-const { insightBlock } = require('./insight-block');
+const { insightBlock, insightTicker } = require('./insight-block');
 const servers = require('../rooms/servers');
 const ctx = require('../live-context');
 
@@ -336,7 +336,7 @@ ${sheet}`,
                     you: me ? { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } : {},
                 }),
                 sideLabel: server.name,
-                main: `${shell.channelHeader({ name: room.name, kind: isStage ? 'stage' : isVoice ? 'voice' : 'text', topic: room.topic, members: true, extra: insightHtml })}
+                main: `${shell.channelHeader({ name: room.name, kind: isStage ? 'stage' : isVoice ? 'voice' : 'text', topic: room.topic, members: true, extra: insightHtml })}${insight ? insightTicker(insight) : ''}
 ${invitePanel}
 <span class="oc-live" id="oc-live" hidden>● live</span>
 ${isStage ? `<section class="oc-stage" aria-label="Stage"><h2>${esc(room.topic || 'Stage')}</h2><p>Stage audio uses this server voice channel. Audience members join muted.</p><div id="oc-stage-speakers">Speakers and raised hands load when the stage is live.</div></section>` : ''}
