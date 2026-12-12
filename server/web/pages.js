@@ -111,7 +111,7 @@ const nameFxClass = (m) => (m && m.nameFX && NAME_FX_RE.test(String(m.nameFX.css
 const HAT_MOTION = ['float', 'pulse', 'warp'];
 function hatHtml(m) {
     // A community badge (the Workshop, m.badgeFX): its reviewed image on OpenVibe.Media, first.
-    const b = m && m.badgeFX && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(m.badgeFX.mediaId || '')) ? `<img class="ov-badge" src="https://openvibe.media/o/${m.badgeFX.mediaId}" alt="" width="16" height="16" loading="lazy" aria-hidden="true">` : '';
+    const b = m && m.badgeFX && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(m.badgeFX.mediaId || '')) ? `<img class="ov-badge" src="https://openvibe.media/o/${m.badgeFX.mediaId}?w=96" alt="" width="16" height="16" loading="lazy" aria-hidden="true">` : '';
     return b + hatOnly(m);
 }
 function hatOnly(m) {
