@@ -46,7 +46,17 @@
     if (search) search.focus({ preventScroll: true });
     return true;
   }
-  var OPEN = { '#oc-new-server': openSheet, '#oc-new': openPicker };
+  // A forum channel's New post (12-12): the card opens with the cursor in its title.
+  function openForumPost() {
+    var card = document.getElementById('oc-forum-new');
+    if (!card) return false;
+    card.open = true;
+    card.scrollIntoView({ block: 'nearest' });
+    var title = card.querySelector('input[name=title]');
+    if (title) title.focus({ preventScroll: true });
+    return true;
+  }
+  var OPEN = { '#oc-new-server': openSheet, '#oc-new': openPicker, '#oc-forum-new': openForumPost };
   function openHash() { var f = OPEN[location.hash]; return f ? f() : false; }
   window.addEventListener('hashchange', openHash);
   document.addEventListener('click', function (e) {

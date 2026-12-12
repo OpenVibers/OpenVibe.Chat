@@ -216,13 +216,36 @@ ${sheet}`,
                 const categories = data.categories || [];
                 const post = data.thread || null;
                 const itemHref = (slug) => `/s/${server.slug}/${pick.slug}?post=${encodeURIComponent(slug)}`;
-                const sortLinks = `<nav aria-label="Forum order"><a href="?sort=active">Latest activity</a> · <a href="?sort=new">Newest</a></nav>`;
-                const tags = categories.length ? `<nav aria-label="Tags"><a href="?sort=active">All tags</a>${categories.map((tag) => ` · <a href="?category=${encodeURIComponent(tag.slug)}">${esc(tag.name)}</a>`).join('')}</nav>` : '';
-                const searchHref = `${require('../config').community.publicUrl}/search?type=thread&q=${encodeURIComponent(data.space && data.space.name || '')}`;
-                const listMarkup = (data.threads || []).map((t) => `<article><h3><a href="${itemHref(t.slug)}">${esc(t.title)}</a></h3><p>${esc(t.author && (t.author.display_name || t.author.username) || 'Member')} · ${Number(t.reply_count) || 0} replies · ${esc(t.last_activity_at || t.created_at || '')}${t.pinned ? ' · Pinned' : ''}${t.locked ? ' · Locked' : ''}</p>${t.category ? `<p>Tag: ${esc(t.category.name)}</p>` : ''}</article>`).join('') || kit.empty({ icon: 'chat', title: 'No posts yet', text: 'Nothing has been posted in this channel yet.', action: me && !post ? { href: '#oc-forum-new', label: 'Start a post', icon: 'plus' } : null });
-                const postMarkup = post ? `<article><h2>${esc(post.title)}</h2><p>${esc(post.author && (post.author.display_name || post.author.username) || 'Member')} · ${esc(post.last_activity_at || post.created_at || '')}${post.pinned ? ' · Pinned' : ''}${post.locked ? ' · Locked' : ''}</p>${(data.posts || []).map((p) => `<section><p>${esc(p.author && (p.author.display_name || p.author.username) || 'Member')} · ${esc(p.created_at || '')}</p><div>${p.body_html || ''}</div></section>`).join('')}<p><a href="${esc(`${require('../config').community.publicUrl}/s/${encodeURIComponent(room.forum_space)}/t/${encodeURIComponent(post.slug)}`)}">Reply or edit in Community</a></p></article>` : `<section aria-label="Forum posts">${listMarkup}</section>`;
-                const forumForm = me && !post ? `<form class="oc-form" id="oc-forum-new" method="post" action="/s/${esc(server.slug)}/${esc(pick.slug)}/forum"><h3>Start a post</h3><label>Title <input name="title" maxlength="200" required></label><label>Post <textarea name="body" maxlength="40000" rows="5" required></textarea></label>${categories.length ? `<label>Tag <select name="category"><option value="">No tag</option>${categories.map((c) => `<option value="${esc(c.slug)}">${esc(c.name)}</option>`).join('')}</select></label>` : ''}<button class="ovk-btn ovk-btn--primary" type="submit">Post</button></form>` : '';
-                const replyForm = me && post && data.viewer && data.viewer.can_reply ? `<form class="oc-form" method="post" action="/s/${esc(server.slug)}/${esc(pick.slug)}/forum/${esc(post.slug)}/replies"><label>Reply <textarea name="body" maxlength="40000" rows="4" required></textarea></label><button class="ovk-btn ovk-btn--primary" type="submit">Reply</button></form>` : '';
+                // The forum view (12-12, the owner: "broken af feature and layout": raw underlined links, an ISO time, a bare
+                // form squeezed to the left). Shared's kit draws it, as everywhere else: the order as tabs, a search pill and
+                // New post on one bar; tags as chips; each post a row with its author's face, pinned and locked badges, the
+                // replies and a relative time; the new post a card that opens (chat-shell.js opens it from #oc-forum-new).
+                const base = `/s/${server.slug}/${pick.slug}`;
+                const sort = req.query.sort === 'new' ? 'new' : 'active';
+                const who = (a) => (a && (a.display_name || a.username)) || 'Member';
+                const face = (a, size = 36) => kit.mark({ name: who(a), src: (a && a.avatar_url) || '', size });
+                const searchUrl = `${require('../config').community.publicUrl}/search`;
+                const bar = `<div class="oc-forum-bar">${kit.tabs({ base, items: [{ key: 'active', label: 'Latest activity' }, { key: 'new', label: 'Newest' }], active: sort, param: 'sort', label: 'Order' })}`
+                    + `<div class="oc-forum-bar-end">${kit.find({ action: searchUrl, name: 'q', placeholder: 'Search posts', hidden: { type: 'thread' }, inset: true, id: 'oc-forum-q' })}`
+                    + '</div></div>';
+                const activeTag = String(req.query.category || '');
+                const tags = categories.length ? `<nav class="oc-forum-tags" aria-label="Tags"><a class="oc-forum-tag" href="${esc(base)}?sort=${sort}"${!activeTag ? ' aria-current="page"' : ''}>All</a>${categories.map((tag) => `<a class="oc-forum-tag" href="${esc(base)}?sort=${sort}&amp;category=${encodeURIComponent(tag.slug)}"${activeTag === tag.slug ? ' aria-current="page"' : ''}>${esc(tag.name)}</a>`).join('')}</nav>` : '';
+                const replies = (n) => `<span class="oc-forum-replies" title="${Number(n) || 0} replies">${IC.chat}<b>${Number(n) || 0}</b></span>`;
+                const rows = (data.threads || []).map((t) => {
+                    const at = kit.when(t.last_activity_at || t.created_at);
+                    return kit.row({ href: itemHref(t.slug), mark: face(t.author), title: t.title,
+                        badge: (t.pinned ? kit.badge('Pinned', 'accent') : '') + (t.locked ? kit.badge('Locked') : ''),
+                        meta: at.text, metaIso: at.iso, sub: `${who(t.author)}${t.category ? ` · ${t.category.name}` : ''}`, trail: replies(t.reply_count) });
+                });
+                const listMarkup = rows.length ? `<ul class="ovk-list oc-forum-list">${rows.join('')}</ul>` : kit.empty({ icon: 'chat', title: 'No posts yet', text: 'Be the first: ask something, show what you made, or start a discussion.', action: me && !post ? { href: '#oc-forum-new', label: 'New post', icon: 'plus' } : null });
+                const postedAt = (x) => { const w = kit.when(x); return w.iso ? `<time datetime="${esc(w.iso)}">${esc(w.text)}</time>` : ''; };
+                const postMarkup = post ? `<article class="oc-forum-thread"><a class="oc-forum-back" href="${esc(base)}?sort=${sort}">${IC.back}<span>All posts</span></a>`
+                    + `<header class="oc-forum-thread-head"><h2>${esc(post.title)}</h2><p class="oc-forum-by">${face(post.author, 28)}<strong>${esc(who(post.author))}</strong>${postedAt(post.last_activity_at || post.created_at)}${post.pinned ? kit.badge('Pinned', 'accent') : ''}${post.locked ? kit.badge('Locked') : ''}</p></header>`
+                    + `${(data.posts || []).map((p) => `<section class="oc-forum-post">${face(p.author, 32)}<div class="oc-forum-post-main"><p class="oc-forum-by"><strong>${esc(who(p.author))}</strong>${postedAt(p.created_at)}</p><div class="oc-forum-body">${p.body_html || ''}</div></div></section>`).join('')}`
+                    + `<p class="oc-forum-elsewhere"><a href="${esc(`${require('../config').community.publicUrl}/s/${encodeURIComponent(room.forum_space)}/t/${encodeURIComponent(post.slug)}`)}">Open in Community</a></p></article>`
+                    : `<section class="oc-forum-posts" aria-label="Forum posts">${listMarkup}</section>`;
+                const forumForm = me && !post ? kit.fold({ id: 'oc-forum-new', title: 'New post', icon: 'plus', body: `<form class="oc-form oc-forum-form" method="post" action="/s/${esc(server.slug)}/${esc(pick.slug)}/forum"><label>Title <input name="title" maxlength="200" required placeholder="What is it about?"></label><label>Post <textarea name="body" maxlength="40000" rows="6" required placeholder="Say more: what you made, what you need, what you think."></textarea></label>${categories.length ? `<label>Tag <select name="category"><option value="">No tag</option>${categories.map((c) => `<option value="${esc(c.slug)}">${esc(c.name)}</option>`).join('')}</select></label>` : ''}<p class="oc-forum-form-end">${kit.button({ label: 'Post', icon: 'send' })}</p></form>` }) : '';
+                const replyForm = me && post && data.viewer && data.viewer.can_reply ? `<form class="oc-form oc-forum-form oc-forum-reply" method="post" action="/s/${esc(server.slug)}/${esc(pick.slug)}/forum/${esc(post.slug)}/replies"><label>Reply <textarea name="body" maxlength="40000" rows="4" required placeholder="Write a reply"></textarea></label><p class="oc-forum-form-end">${kit.button({ label: 'Reply', icon: 'send' })}</p></form>` : '';
                 const modForm = me && post && data.viewer && data.viewer.can_moderate ? `<form class="oc-form" method="post" action="/s/${esc(server.slug)}/${esc(pick.slug)}/forum/${esc(post.slug)}/state"><label><input type="checkbox" name="pinned" value="true"${post.pinned ? ' checked' : ''}> Pinned</label><label><input type="checkbox" name="locked" value="true"${post.locked ? ' checked' : ''}> Locked</label><button class="ovk-btn ovk-btn--quiet" type="submit">Save moderation</button></form>` : '';
                 const shellBody = shell.shell({
                     rail: shell.rail({ servers: shell.railServers(mine, server.slug), dmUnread }),
@@ -231,8 +254,9 @@ ${sheet}`,
                             { name: 'Other channels', channels: chans.filter((c) => c.kind !== 'forum').map((c) => ({ kind: c.kind, name: c.name, slug: c.slug, href: `/s/${server.slug}/${c.slug}` })) }], occupants: {},
                         you: me ? { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } : {} }),
                     sideLabel: server.name,
-                    main: `${shell.channelHeader({ name: room.name, kind: 'forum', topic: room.topic || data.space && data.space.description, members: true })}<h2>${esc(data.space && data.space.name || 'Forum')}</h2>${sortLinks}${tags}<p><a href="${esc(searchHref)}">Search posts</a></p>${postMarkup}${forumForm}${replyForm}${modForm}`,
+                    main: `${shell.channelHeader({ name: room.name, kind: 'forum', topic: room.topic || data.space && data.space.description, members: true })}<div class="oc-forum">${post ? '' : bar + tags}${post ? postMarkup + replyForm + modForm : forumForm + postMarkup}</div>`,
                     mainLabel: `Forum: ${room.name}`,
+                    phoneRail: false,   // a forum is read like a conversation: the whole width on a phone
                     members: shell.membersColumn({ groups: [] }), membersLabel: `People in ${server.name}`,
                 });
                 return await page(req, res, 200, { actor, shell: true, footer: 'none', title: `${post ? post.title : 'Forum'} · ${server.name}`, path: req.path, active: 'servers', robots: 'noindex,follow', script: true, description: server.description || `${server.name} forum on OpenVibe.Chat.`, body: shellBody });
