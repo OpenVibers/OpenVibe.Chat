@@ -21,6 +21,8 @@ const ICONS = {
     check: svg('<path d="m5 12.5 4.5 4.5L19 7.5"/>'),
     clock: svg('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'),
     alert: svg('<path d="M12 4 2.8 19.5h18.4Z"/><path d="M12 10v4M12 17h.01"/>'),
+    // A speaker: the sound settings (12-12; the you-bar's link wore the warning triangle).
+    sound: svg('<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4Z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/>'),
     stop: svg('<circle cx="12" cy="12" r="8.5"/><path d="m8.5 8.5 7 7"/>'),
     working: svg('<path d="M12 3a9 9 0 1 0 9 9"/>'),
     copy: svg('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>'),

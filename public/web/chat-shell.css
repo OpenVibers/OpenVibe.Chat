@@ -88,7 +88,11 @@
 .oc-voice-people li { font-size: .8rem; color: var(--oc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The you-bar at the foot of the side column. */
-.oc-you { position: sticky; bottom: 0; display: flex; align-items: center; gap: 8px; margin-top: auto; padding: 8px; border-top: 1px solid var(--oc-line); background: var(--oc-bg); }
+/* The you-bar spans the column (the side's 8 px padding was a gap the rows showed through) and casts a soft edge, so the
+   list reads as going under it (12-12, Codex's phone walk, UI note 575: a row cut off above it, no separation); the
+   list's end keeps a little room above it. */
+.oc-you { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 8px; margin: auto -8px 0; padding: 8px 16px calc(8px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--oc-line); background: var(--oc-bg); box-shadow: 0 -14px 20px -16px rgb(0 0 0 / .6); }
+.oc-side > :has(+ .oc-you) { margin-bottom: 8px; }
 .oc-you-id { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--oc-text); text-decoration: none; }
 .oc-you-names { display: grid; min-width: 0; }
 .oc-you-names strong { font-size: .88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
