@@ -247,7 +247,7 @@ function composer(o = {}) {
 function youBar(o = {}) {
     if (!o.name) return '';
     return `<div class="oc-you"><a class="oc-you-id" href="/settings">${ui.initials(o.name, o.presence, { avatarUrl: o.avatarUrl })}<span class="oc-you-names"><strong>${esc(o.name)}</strong><span class="oc-muted">${esc(o.status || 'Online')}</span></span></a>
-<span class="oc-you-tools"><a class="oc-icon-btn" href="/settings#oc-sound" aria-label="Mute" title="Mute">${IC.alert}</a><a class="oc-icon-btn" href="/settings" aria-label="Settings" title="Settings">${IC.gear}</a></span></div>`;
+<span class="oc-you-tools"><a class="oc-icon-btn" href="/settings#oc-sound" aria-label="Sound settings" title="Sound">${IC.sound}</a><a class="oc-icon-btn" href="/settings" aria-label="Settings" title="Settings">${IC.gear}</a></span></div>`;
 }
 
 /**
