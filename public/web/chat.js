@@ -834,7 +834,9 @@
             var name = p.display_name || p.username || '?';
             paintPresence(document.getElementById('oc-dm-avatar'), name, p.presence);
             var status = document.getElementById('oc-dm-status');
-            setPresenceLine(status, p.presence, p.username);
+            // Offline falls back to @username, unless that is just the name again (12-12).
+            var same = String(p.display_name || '').trim().toLowerCase() === String(p.username || '').trim().toLowerCase();
+            setPresenceLine(status, p.presence, same ? '' : p.username);
           }).catch(function () {});
       };
       setInterval(refreshPresence, 60000);
