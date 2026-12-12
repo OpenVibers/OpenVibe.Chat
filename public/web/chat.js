@@ -585,7 +585,7 @@
     var bf = m && m.badgeFX;
     if (bf && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(bf.mediaId || ''))) {
       var img = document.createElement('img');
-      img.className = 'ov-badge'; img.src = 'https://openvibe.media/o/' + bf.mediaId; img.alt = ''; img.width = 16; img.height = 16;
+      img.className = 'ov-badge'; img.src = 'https://openvibe.media/o/' + bf.mediaId + '?w=96'; img.alt = ''; img.width = 16; img.height = 16;
       img.setAttribute('loading', 'lazy'); img.setAttribute('aria-hidden', 'true');
       frag.appendChild(img);
     }
