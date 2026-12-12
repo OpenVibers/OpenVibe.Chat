@@ -1,5 +1,5 @@
 'use strict';
-const aiChoice = require('openvibe-shared/ai-choice');   // Shared's model chip (12-12)
+const aiChoice = require('openvibe-shared/ov-ai-choice');   // Shared's model chip (12-12)
 const IC_TUNE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>';
 /**
  * openvibe.chat/vibe — the app for chatting with Vibe, OpenVibe's assistant (server/rooms/vibe.js), laid out the way
