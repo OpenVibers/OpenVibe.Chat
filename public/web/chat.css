@@ -214,6 +214,11 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-bubble-ai .oc-bubble { border:1px solid color-mix(in srgb, var(--oc-accent, #3b82f6) 45%, transparent); white-space:pre-wrap; }
 .oc-bubble { background:var(--oc-panel-raised,var(--oc-panel)); border-radius:17px 17px 17px 5px; padding:9px 12px; overflow-wrap:anywhere; white-space:pre-wrap; }
 .oc-bubble-mine .oc-bubble { background:var(--accent,#5879f6); color:#fff; border-radius:17px 17px 5px 17px; }
+/* 12-12 (the owner's phone on a DM in the menu: "font improve, colorize, revamp"): white on the accent was 1.9:1 on
+   Actor's teal. Your bubbles are the accent with its OKLCH lightness capped (hue and chroma kept): white reads at 4.5:1
+   or more on every built-in theme's accent (test dm-bubbles-readable); an OKLab-deepened accent without relative colours. */
+.oc-bubble-mine .oc-bubble { background:color-mix(in oklab, var(--accent,#5879f6) 50%, #031018); letter-spacing:.005em; }
+@supports (color: oklch(from red l c h)) { .oc-bubble-mine .oc-bubble { background:linear-gradient(160deg, oklch(from var(--accent,#5879f6) min(l, 0.51) c h), oklch(from var(--accent,#5879f6) min(l, 0.45) c h)); } }
 .oc-bubble-time { font-size:.75rem; opacity:.65; margin:3px 4px 0; }
 .oc-bubbles .oc-empty { align-self:center; }
 .oc-list#oc-convs { border:0; border-radius:0; background:transparent; overflow:visible; }
