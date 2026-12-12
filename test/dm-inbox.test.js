@@ -159,7 +159,8 @@ t('presence: a dot on the DM picture, the state under the name, and no dot when 
         assert.doesNotMatch(inbox.text, /class="oc-pdot"/);
         page = await req('GET', `/messages/${conv}`, { headers: cookie(alice) });
         assert.doesNotMatch(page.text, /class="oc-pdot"/);
-        assert.match(page.text, /id="oc-dm-status">@bob</);
+        // Offline: no state line; and no @bob under Bob (12-12: a handle that only repeats the name is left out).
+        assert.match(page.text, /id="oc-dm-status"><\/span>/);
         assert.doesNotMatch(page.text, /last seen/i);
     }
 });
