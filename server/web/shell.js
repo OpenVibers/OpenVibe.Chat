@@ -269,7 +269,7 @@ ${groups.map((g) => `<section class="oc-members-sec"><h3 class="oc-side-group">$
  * The way from a conversation to the list (a phone's two levels: the list, then the conversation). It is the first
  * thing in a conversation's head; on a computer the list is beside the conversation and this is not drawn.
  */
-const toList = `<button type="button" class="oc-icon-btn oc-tolist" data-oc-panel="side" aria-label="All chats" title="All chats">${IC.back}</button>`;
+const toList = `<button type="button" class="oc-icon-btn oc-tolist" data-oc-panel="side" aria-label="All chats" title="All chats">${IC.sidebar}</button>`;
 
 function channelHeader(o = {}) {
     const kind = o.kind === 'voice' ? IC.voice : '<span class="oc-chan-hash" aria-hidden="true">#</span>';
