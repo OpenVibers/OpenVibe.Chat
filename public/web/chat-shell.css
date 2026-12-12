@@ -3,6 +3,9 @@
    One icon button size: 40 px on a computer, 44 px on a phone. One primary style. Labels beside icons where there
    is room. */
 
+/* In another site's frame there is no bar above it: the app is the frame's whole height, less the main's 6 px (12-12, Live's
+   /chat signed in: a band of nothing under the app, the height of a navbar that is not there). */
+.oc-embedded .oc-app { height: calc(100dvh - 12px); min-height: 0; }
 .oc-app { display: grid; grid-template-columns: 72px 240px minmax(0, 1fr) 0; height: calc(100dvh - var(--ovnav-h, 56px)); min-height: 420px; background: var(--oc-panel); overflow: hidden; }
 .oc-app.is-members { grid-template-columns: 72px 240px minmax(0, 1fr) 240px; }
 .oc-app > .oc-col-members { overflow: hidden; border-left: 0; }
@@ -132,6 +135,7 @@
   /* The shell takes what the navbar and the app bar leave, so a channel fills the screen and its composer sits at the
      bottom, above the app bar (the body keeps --ovnav-appbar-h of padding for it). */
   .oc-app { height: calc(100dvh - var(--ovnav-h, 56px) - var(--ovnav-appbar-h, 0px)); min-height: 360px; }
+  .oc-embedded .oc-app { height: calc(100dvh - 12px); min-height: 0; }
   .oc-page { padding: 14px 16px 20px; }
   .oc-app.is-members { grid-template-columns: minmax(0, 1fr); }
   /* Two levels (11-10; the strip of places across the top is gone). The list level: the rail of places down the left,
