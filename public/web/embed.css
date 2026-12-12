@@ -25,6 +25,9 @@ a { color: var(--accent); }
 .em-me { justify-self: end; align-items: flex-end; }
 .em-bubble { padding: 9px 13px; border-radius: 16px 16px 16px 5px; background: var(--panel); overflow-wrap: anywhere; }
 .em-me .em-bubble { border-radius: 16px 16px 5px 16px; background: var(--accent); color: var(--on-accent, #fff); }
+/* 12-12: the same readable bubble as the chat's own (chat.css): the accent's lightness capped, white words on it. */
+.em-me .em-bubble { background: color-mix(in oklab, var(--accent, #5879f6) 50%, #031018); color: #fff; }
+@supports (color: oklch(from red l c h)) { .em-me .em-bubble { background: linear-gradient(160deg, oklch(from var(--accent, #5879f6) min(l, 0.51) c h), oklch(from var(--accent, #5879f6) min(l, 0.45) c h)); } }
 .em-bubble p { margin: 0 0 .5em; } .em-bubble p:last-child { margin: 0; }
 .em-bubble ul, .em-bubble ol { margin: .2em 0 .5em; padding-left: 1.2em; }
 .em-bubble code { font: .88em ui-monospace, Menlo, Consolas, monospace; background: rgba(127, 127, 127, .15); padding: .1em .3em; border-radius: 5px; }
