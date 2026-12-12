@@ -31,10 +31,16 @@
       location.replace(boot.getAttribute('data-path') || '/');
     }).catch(function () { fallback(); });
   }
+  // The person's token, as the host last sent it: the composer sends a picked file to Media with it. An embedded page
+  // has no navbar (the host has one), so the composer's OpenVibeNavbar.viewerToken() is this; without it the Add sheet
+  // offered no Images or Files (the owner's phone, 12-12: "can't attach images or files").
+  var latest = '';
+  if (!window.OpenVibeNavbar) window.OpenVibeNavbar = { viewerToken: function () { return latest; } };
   window.addEventListener('message', function (e) {
     if (allowed.indexOf(e.origin) < 0 || !e.data || e.data.type !== 'ov-chat-token') return;
     var t = e.data.token;
     if (t != null && (typeof t !== 'string' || t.length > 8192)) return;
+    latest = typeof t === 'string' ? t : '';
     signIn(t, e.origin, e.source);
   });
   // Signing in happens on the host, never inside the frame (12-11): a sign-in link asks the host, which signs the person
