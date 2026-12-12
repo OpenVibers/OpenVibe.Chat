@@ -302,11 +302,16 @@ async function livePreview(url, username) {
     if (!channel || typeof channel !== 'object') return null;
     const title = textOf(channel.display_name || channel.username || username, MAX_TITLE);
     if (!title) return null;
+    // 12-12 ("interconnect the websites … everything better"): live now, the card says what is on and how many watch.
+    const on = Array.isArray(item.streams) ? item.streams : (item.stream ? [item.stream] : []);
+    const viewers = on.reduce((n, s) => n + (Number(s && (s.total_viewer_count ?? s.viewer_count)) || 0), 0);
+    const onTitle = on.length ? textOf(on[0] && on[0].title, MAX_DESCRIPTION) : '';
     return {
         url,
         site_name: 'OpenVibe.Live',
         title,
-        description: textOf(channel.bio, MAX_DESCRIPTION),
+        description: onTitle || textOf(channel.bio, MAX_DESCRIPTION),
+        ...(on.length && viewers > 0 ? { viewers } : {}),
         image: imageOf(channel.avatar_url),
         kind: 'live',
         width: 0,
@@ -335,6 +340,8 @@ async function videoPreview(url, page) {
         height: 0,
         by: textOf(item.channel, 80),
         live: false,
+        // Its length, on the card's picture (12-12).
+        ...(Number(item.duration_seconds) > 0 ? { duration: Math.round(Number(item.duration_seconds)) } : {}),
     };
 }
 
@@ -586,6 +593,10 @@ function parsePreview(value) {
     // A deal's price now and before, as text ("$89.00"): data, never markup, like every field.
     if (typeof p.price === 'string' && p.price) preview.price = textOf(p.price, 24);
     if (typeof p.was === 'string' && p.was && preview.price) preview.was = textOf(p.was, 24);
+    // A video's length in seconds and a live stream's viewers (12-12): whole numbers in range, or nothing.
+    const whole = (v, max) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n > 0 && n <= max ? n : null; };
+    if (whole(p.duration, 360000)) preview.duration = whole(p.duration, 360000);
+    if (whole(p.viewers, 10000000)) preview.viewers = whole(p.viewers, 10000000);
     // The Media attachment behind the picture (the id a keep names). It travels with the preview, so a
     // picture that is shown again (the cache serves it a day later) can be kept for that message too.
     if (preview.image && typeof p.image_id === 'string' && /^att_[0-9A-HJKMNP-TV-Z]{26}$/.test(p.image_id)) preview.image_id = p.image_id;
