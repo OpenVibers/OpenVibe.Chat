@@ -113,6 +113,15 @@
   }
   var latest = Number(cfg.latest) || 0;
   var LIVE = 'https://openvibe.live';
+  // A drop-down closes when you tap elsewhere or press Escape (kit-web.js does it where the page loads it).
+  document.addEventListener('click', function (e) {
+    var open = document.querySelectorAll('details.oc-conv-more[open]');
+    for (var i = 0; i < open.length; i++) if (!open[i].contains(e.target)) open[i].removeAttribute('open');
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    var d = document.querySelector('details.oc-conv-more[open]'); if (d) { d.removeAttribute('open'); var s = d.querySelector('summary'); if (s) s.focus(); }
+  });
   var viewToggle = document.getElementById('oc-view-toggle');
   if (viewToggle && cfg.conversation) viewToggle.addEventListener('click', function () {
     var next = viewToggle.dataset.view === 'bubbles' ? 'room' : 'bubbles';
