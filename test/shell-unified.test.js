@@ -64,7 +64,9 @@ t('a forum channel is drawn by the kit', async () => {
         assert.match(html, new RegExp(`<a class="oc-forum-tag" href="/s/${slug}/showcase-forum\\?sort=active&amp;category=robots">Robots</a>`), 'tags as chips');
         assert.match(html, new RegExp(`<li class="ovk-row"><a href="/s/${slug}/showcase-forum\\?post=pi-robot">`), 'a row per post');
         assert.match(html, /<span class="ovk-badge ovk-badge--accent">Pinned<\/span>/);
-        assert.match(html, /<time datetime="[^"]+">\d\d:\d\d<\/time>|<time datetime="[^"]+">[A-Z][a-z]+/, 'a relative time, never the ISO string');
+        // The kit's relative time (08:14, 2 h ago, Yesterday, Mon, Dec 3): a <time> with the ISO only in its datetime.
+        const t = (html.match(/<time datetime="[^"]+"(?: data-ovk-ago)?>([^<]+)<\/time>/) || [])[1] || '';
+        assert.ok(t && !/^\d{4}-\d\d-\d\dT/.test(t), `a relative time, never the ISO string (${t})`);
         assert.ok(!/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z ·/.test(html), 'no raw ISO time in the words');
         assert.match(html, /<details class="ovk-fold" id="oc-forum-new">/, 'New post is a card that opens');
         assert.match(html, /<div class="oc-app" data-oc-app data-oc-panel="main" data-oc-norail>/, 'the whole width on a phone');
