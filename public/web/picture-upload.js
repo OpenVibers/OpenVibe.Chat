@@ -57,7 +57,9 @@
       xhr.send(fd);
     }
     form.addEventListener('submit', function (e) {
-      if (!file) { e.preventDefault(); say('Choose a picture first.', true); return; }
+      // No picture: a form that needs one says so (a room's picture); any other (a new server, 12-12 UI note 618: it
+      // said "Choose a picture first" though the picture is optional) goes on without one, as the browser would send it.
+      if (!file) { if (root.hasAttribute('data-required')) { e.preventDefault(); say('Choose a picture first.', true); } return; }
       e.preventDefault();
       send();
     });

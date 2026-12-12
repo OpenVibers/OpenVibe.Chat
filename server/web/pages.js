@@ -947,7 +947,7 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
 <form class="oc-form oc-pic-form" method="post" action="/r/${esc(room.slug)}/picture" data-room="${esc(room.slug)}" data-picture-upload-form>
 <input type="hidden" name="back" value="${esc(back)}">
 <div class="oc-field oc-field--wide"><span>Picture</span>
-<div data-picture-upload data-accept="image/jpeg,image/png,image/gif,image/webp,image/avif"></div>
+<div data-picture-upload data-required data-accept="image/jpeg,image/png,image/gif,image/webp,image/avif"></div>
 <p class="oc-muted" data-picture-status role="status" aria-live="polite"></p>
 <div data-picture-progress hidden></div>
 </div>
