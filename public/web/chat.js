@@ -113,6 +113,70 @@
   }
   var latest = Number(cfg.latest) || 0;
   var LIVE = 'https://openvibe.live';
+  // ── A name opens the person's card (12-12, the owner on his phone: "can't tap name for menu"). A name was a link that
+  // left for their Live channel; now it is a small menu: Mention (into the box), Message (a conversation with them),
+  // and their profile. An anonymous name offers Mention only. The network's drop-down look (kit.css .ovk-pop).
+  var personCard = null;
+  function closePerson() { if (personCard) { personCard.remove(); personCard = null; } }
+  function personItem(tag, label, icon) {
+    var it = document.createElement(tag); it.className = 'ovk-pop-item'; it.setAttribute('role', 'menuitem');
+    if (tag === 'button') it.type = 'button';
+    it.innerHTML = icon; var t = document.createElement('span'); t.textContent = label; it.appendChild(t);
+    return it;
+  }
+  var PI = {
+    at: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3.5"/><path d="M15.5 12v1.5a2.5 2.5 0 0 0 5 0V12a8.5 8.5 0 1 0-3.5 6.9"/></svg>',
+    dm: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M5 6.5h14a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5h-7l-4 3v-3H5A1.5 1.5 0 0 1 3.5 16V8A1.5 1.5 0 0 1 5 6.5z"/></svg>',
+    me: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5c1.3-3.3 4-5 7-5s5.7 1.7 7 5"/></svg>'
+  };
+  function openPerson(anchor) {
+    closePerson();
+    var m = /\/@([A-Za-z0-9_]{1,32})\/?$/.exec(anchor.getAttribute('href') || '');
+    var handle = m ? m[1] : null;
+    var name = (anchor.textContent || '').replace(/\s+/g, ' ').trim() || handle || 'someone';
+    var box = document.createElement('div'); box.className = 'ovk-pop oc-person'; box.setAttribute('role', 'menu'); box.setAttribute('aria-label', name);
+    var head = document.createElement('div'); head.className = 'oc-person-h';
+    var b = document.createElement('b'); b.textContent = name; head.appendChild(b);
+    if (handle) { var s = document.createElement('small'); s.textContent = '@' + handle; head.appendChild(s); }
+    box.appendChild(head);
+    var box2 = document.getElementById('oc-input');
+    if (box2) {
+      var mention = personItem('button', 'Mention', PI.at);
+      mention.addEventListener('click', function () {
+        var word = '@' + (handle || name.replace(/\s+/g, '')) + ' ';
+        var at = typeof box2.selectionStart === 'number' ? box2.selectionStart : box2.value.length;
+        var before = box2.value.slice(0, at), after = box2.value.slice(at);
+        box2.value = before + (before && !/\s$/.test(before) ? ' ' : '') + word + after;
+        box2.dispatchEvent(new Event('input', { bubbles: true }));
+        closePerson(); box2.focus();
+      });
+      box.appendChild(mention);
+    }
+    if (handle && box2) {
+      var f = document.createElement('form'); f.method = 'post'; f.action = '/messages/new';
+      var hid = document.createElement('input'); hid.type = 'hidden'; hid.name = 'username'; hid.value = handle; f.appendChild(hid);
+      var msg = personItem('button', 'Message', PI.dm); msg.type = 'submit'; f.appendChild(msg);
+      box.appendChild(f);
+    }
+    if (handle) {
+      var prof = personItem('a', 'Profile', PI.me); prof.href = anchor.getAttribute('href'); prof.target = '_top';
+      box.appendChild(prof);
+    }
+    document.body.appendChild(box);
+    var r = anchor.getBoundingClientRect(), w = box.offsetWidth, hgt = box.offsetHeight;
+    var left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left));
+    var top = r.bottom + 6; if (top + hgt > window.innerHeight - 8) top = Math.max(8, r.top - hgt - 6);
+    box.style.left = left + 'px'; box.style.top = top + 'px';
+    personCard = box;
+    var first = box.querySelector('.ovk-pop-item'); if (first) first.focus({ preventScroll: true });
+  }
+  document.addEventListener('click', function (e) {
+    var a = e.target && e.target.closest ? e.target.closest('.oc-msg .oc-name') : null;
+    if (a && !e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); openPerson(a); return; }
+    if (personCard && !personCard.contains(e.target)) closePerson();
+  });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && personCard) closePerson(); });
+  window.addEventListener('scroll', closePerson, true);
   var viewToggle = document.getElementById('oc-view-toggle');
   if (viewToggle && cfg.conversation) viewToggle.addEventListener('click', function () {
     var next = viewToggle.dataset.view === 'bubbles' ? 'room' : 'bubbles';
