@@ -362,7 +362,7 @@ t('what people wear: a name effect from Live\'s decor is drawn on the name, with
     assert.strictEqual((await req('POST', '/send', form(dave, { message: 'wearing my rainbow' }))).status, 303);
     assert.strictEqual((await req('POST', '/send', form(erin, { message: 'and mine' }))).status, 303);
     const r = await req('GET', '/');
-    assert.match(r.text, /<img class="ov-badge" src="https:\/\/openvibe\.media\/o\/med_01JZ00000000000000000000B1"[^>]*><span class="ov-hat ov-hat-pulse" aria-hidden="true">👑<\/span><span class="ov-fx name-fx-rainbow">Dave<\/span>/, 'dave\'s community badge, his crown, then his name in its effect');
+    assert.match(r.text, /<img class="ov-badge" src="https:\/\/openvibe\.media\/o\/med_01JZ00000000000000000000B1\?w=96"[^>]*><span class="ov-hat ov-hat-pulse" aria-hidden="true">👑<\/span><span class="ov-fx name-fx-rainbow">Dave<\/span>/, 'dave\'s community badge, his crown, then his name in its effect');
     assert.match(r.text, /<span class="ov-hat" aria-hidden="true">&lt;b&gt;<\/span>Erin/, 'a hat is text, and an unknown motion is no class');
     assert.ok(!/onload=/.test(r.text) && !/ov-fx[^"]*">Erin/i.test(r.text) && /Erin/.test(r.text), 'a token of the wrong shape is never a class');
     assert.match(r.text, /<link rel="stylesheet" href="\/shared\/items\.css\?v=[A-Za-z0-9_-]+">/);
