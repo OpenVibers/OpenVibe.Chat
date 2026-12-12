@@ -301,3 +301,18 @@ html.vb-has-messenger, html.vb-has-messenger body { overflow: hidden; }
 .vb-guest-note { margin: 8px 0 0; font-size: .82rem; color: var(--oc-muted); }
 .vb-guest-note.oc-error { color: inherit; }
 .vb-guest-signin { font-weight: 600; white-space: nowrap; }
+
+/* The model is Shared's chip (ov-ai-choice, 12-12); beside it a small settings menu for the answer's instructions and
+   temperature, which lived inside the old model sheet. */
+.vb-model-picker { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; position: relative; }
+.vb-model-settings { position: relative; }
+.vb-model-settings > summary { list-style: none; display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; cursor: pointer; color: var(--text-secondary, #9fb0c8); }
+.vb-model-settings > summary::-webkit-details-marker { display: none; }
+.vb-model-settings > summary:hover, .vb-model-settings[open] > summary { background: color-mix(in srgb, var(--text-primary, #e6edf7) 8%, transparent); color: var(--text-primary, #e6edf7); }
+.vb-model-settings > summary svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.vb-model-settings-pop { position: absolute; z-index: 30; left: 0; bottom: calc(100% + 8px); width: min(340px, calc(100vw - 32px)); display: grid; gap: 10px; padding: 14px; border-radius: 16px;
+  background: var(--bg-card, #111a2b); border: 1px solid var(--border, #25324a); box-shadow: 0 18px 40px -16px rgba(0, 0, 0, .6); }
+.vb-model-settings-pop label { display: grid; gap: 6px; font-weight: 600; font-size: .9rem; }
+.vb-model-settings-pop textarea { min-height: 84px; resize: vertical; }
+.vb-model-settings-pop .vb-model-floor { margin: 0; font-size: .8rem; color: var(--text-secondary, #9fb0c8); }
+.vb-model-guest { flex-basis: 100%; margin: 4px 0 0; font-size: .82rem; color: var(--text-secondary, #9fb0c8); }
