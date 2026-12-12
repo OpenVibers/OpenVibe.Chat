@@ -987,8 +987,28 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
     const agentPollCard = (r, v, can) => `<section class="oc-agent-poll" aria-labelledby="oc-poll-q"><h2 id="oc-poll-q">${esc(v.question)}</h2>
 <form method="post" action="/r/${esc(r.slug)}/poll" class="oc-agent-poll-vote"><input type="hidden" name="poll_id" value="${esc(v.poll_id)}"><ol>${v.options.map((o) => `<li><button type="submit" name="option" value="${esc(o.id)}"><span>${esc(o.label)}</span><small>${o.votes} vote${o.votes === 1 ? '' : 's'}</small></button></li>`).join('')}</ol></form>
 <p class="oc-muted">One vote each. ${v.options.length > 1 ? `Type !1 to !${v.options.length} too.` : ''}</p>${can && can.moderate ? `<form method="post" action="/r/${esc(r.slug)}/poll/close" class="oc-inline"><input type="hidden" name="poll_id" value="${esc(v.poll_id)}"><button class="oc-pill" type="submit" name="action" value="close">Close poll</button><button class="oc-pill" type="submit" name="action" value="veto">Veto result</button></form>` : ''}</section>`;
+    // A room's second line: its topic, unless the topic only repeats the name (UI note #642, 12-12: two private rooms both
+    // read "MMO Raid Boss Run with Squad" twice, nothing to tell them apart); then who is in it and when it last moved.
+    const roomSub = (r) => {
+        const same = (x) => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        if (r.topic && same(r.topic) !== same(r.name)) return r.topic;
+        const n = Number(r.members) || 0;
+        const people = `${n} member${n === 1 ? '' : 's'}`;
+        const at = (iso) => { const s = String(iso || ''); const ms = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : `${s.replace(' ', 'T')}Z`); return Number.isFinite(ms) ? ms : null; };
+        const when = (ms) => {
+            const days = Math.floor((Date.now() - ms) / 86400000);
+            if (days <= 0) return 'today';
+            if (days === 1) return 'yesterday';
+            if (days < 7) return `${days} days ago`;
+            return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+        };
+        const last = at(r.last_message_at);
+        if (last != null) return `${people} · active ${when(last)}`;
+        const made = at(r.created_at);
+        return made != null ? `${people} · started ${when(made)}` : people;
+    };
     const roomCard = (r) => `<li class="oc-row${r.unread ? ' oc-unread' : ''}"><a href="/r/${esc(r.slug)}">${ui.initials(r.name)}<span class="oc-row-main"><span class="oc-row-top"><strong>${esc(r.name)}</strong>${kindBadge(r)}${r.visibility === 'private' ? `<span class="oc-row-lock" title="Private">${IC.lock}<span class="oc-sr">private</span></span>` : ''}</span>`
-        + `<span class="oc-row-sub">${esc(r.topic || `${r.members} member${r.members === 1 ? '' : 's'}`)}${r.unread ? `<span class="oc-dot" aria-label="${r.unread} new">${r.unread > 9 ? '9+' : r.unread}</span>` : ''}</span></span></a></li>`;
+        + `<span class="oc-row-sub">${esc(roomSub(r))}${r.unread ? `<span class="oc-dot" aria-label="${r.unread} new">${r.unread > 9 ? '9+' : r.unread}</span>` : ''}</span></span></a></li>`;
     const roomMessage = (m, can, slug, me, emojis = null) => {
         const t = hhmm(m.created_at);
         const ai = m.ai_member_id != null;
