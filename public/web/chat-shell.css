@@ -464,3 +464,17 @@ fieldset.oc-role-set { min-width: 0; padding: 0 0 14px; }
 @media (pointer: coarse) {
     .oc-page-head.oc-dm-head .oc-page-tools .oc-dm-call .oc-icon-btn, .oc-page-head.oc-dm-head .oc-conv-more > summary { width: 44px; min-width: 44px; height: 44px; }
 }
+
+/* Send in Chat (12-12): the thing, the message, who to send it to, Send. */
+.oc-share { display: grid; gap: 14px; max-width: 640px; }
+.oc-share-thing { display: grid; gap: 2px; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--oc-line); text-decoration: none; color: var(--oc-text); background: color-mix(in srgb, var(--oc-accent) 6%, transparent); }
+.oc-share-thing small { color: var(--oc-muted); }
+.oc-share-form { display: grid; gap: 12px; }
+.oc-share-form label { display: grid; gap: 6px; font-weight: 600; }
+.oc-share-who { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
+.oc-share-who legend { font-weight: 700; margin-bottom: 4px; }
+.oc-share-to label { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 400; padding: 6px 0; }
+.oc-share-to input[type=radio], .oc-share-new input[type=radio] { width: 18px; height: 18px; accent-color: var(--oc-accent); flex: none; }
+.oc-share-new { display: flex !important; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; }
+.oc-share-new input[name=username] { flex: 1 1 160px; min-width: 0; }
+.oc-share-go { display: flex; justify-content: flex-end; margin: 0; }

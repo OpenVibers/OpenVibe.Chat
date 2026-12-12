@@ -595,6 +595,80 @@ ${blockedList}`,
         res.redirect(303, contactsBack(req));
     });
 
+    // ── Send in Chat (12-12, the owner: "need to interconnect the websites and services between chat, community, deals,
+    // pics, video, etc everything better"): any site's Share sheet (openvibe-shared ov-share.js) opens
+    // /share?url=…&title=…: the thing, a message ready with its title and link, and the person's conversations (or a new
+    // one by @name) to send it to. Sent as the person through the DM API, then the conversation opens. ──
+    const shareTarget = (q) => {
+        let url = null;
+        try { const u = new URL(String(q.url || '')); if (u.protocol === 'https:' || u.protocol === 'http:') url = u.href; } catch { url = null; }
+        const title = String(q.title || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+        return { url, title };
+    };
+    router.get('/share', async (req, res) => {
+        const { url, title } = shareTarget(req.query || {});
+        const actor = await needUser(req, res); if (!actor) return;
+        const kit = require('openvibe-shared/kit');
+        const me = actor.user;
+        const convs = url ? await dm.getConversations(me.id).catch(() => []) : [];
+        const people = await Promise.all(convs.slice(0, 30).map((c) => dm.getParticipants(c.id).catch(() => [])));
+        const rows = convs.slice(0, 30).map((c, i) => {
+            const others = people[i].filter((p) => p.id !== me.id);
+            const name = c.name || others.map((p) => p.display_name || p.username).join(', ') || 'Just you';
+            const one = others.length === 1 ? others[0] : null;
+            return `<li class="ovk-row oc-share-to"><label><input type="radio" name="to" value="dm:${Number(c.id)}"${i === 0 ? ' checked' : ''}>${kit.mark({ name, src: one && one.avatar_url || '', size: 36 })}<span class="ovk-row-main"><span class="ovk-row-top"><strong>${esc(name)}</strong></span>${c.last_message ? `<span class="ovk-row-sub"><span>${esc(String(c.last_message).slice(0, 80))}</span></span>` : ''}</span></label></li>`;
+        });
+        let host = '';
+        try { host = url ? new URL(url).hostname.replace(/^www\./, '') : ''; } catch { host = ''; }
+        const ready = url ? `${title ? `${title}\n` : ''}${url}` : '';
+        const body = url ? `<section class="oc-page oc-share">
+${kit.head({ title: 'Send in Chat', sub: 'To a conversation, or someone new' })}
+<a class="oc-share-thing" href="${esc(url)}" target="_blank" rel="noopener"><strong>${esc(title || host)}</strong><small>${esc(host)}</small></a>
+<form class="oc-form oc-share-form" method="post" action="/share">
+<input type="hidden" name="url" value="${esc(url)}"><input type="hidden" name="title" value="${esc(title)}">
+<label>Message <textarea name="message" rows="3" maxlength="2000">${esc(ready)}</textarea></label>
+<fieldset class="oc-share-who"><legend>Send to</legend>
+${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-muted">No conversations yet: send it to someone by their name.</p>'}
+<label class="oc-share-new"><input type="radio" name="to" value="new"${rows.length ? '' : ' checked'}> Someone new: <input name="username" placeholder="@username" autocomplete="off" pattern="@?[A-Za-z0-9_]{3,24}"></label>
+</fieldset>
+<p class="oc-share-go">${kit.button({ label: 'Send', icon: 'send' })}</p>
+</form></section>` : kit.empty({ icon: 'chat', title: 'Nothing to send', text: 'Open a share link from a picture, a video or a post to send it here.', action: { href: '/messages', label: 'Your messages' } });
+        return await page(req, res, 200, { actor, shell: true, kit: true, title: 'Send in Chat', path: '/share', active: 'messages', robots: 'noindex', body: shell.shell({
+            rail: shell.rail({ home: true, dmUnread: await dm.getTotalUnread(me.id).catch(() => 0), servers: shell.railServers((await require('../rooms/servers').list(me).catch(() => ({ mine: [] }))).mine) }),
+            main: body, mainLabel: 'Send in Chat', page: true, phoneRail: false }) });
+    });
+    router.post('/share', formLimit, sameSite, async (req, res, next) => {
+        const actor = await needUser(req, res); if (!actor) return;
+        const b = req.body || {};
+        const message = String(b.message || '').trim().slice(0, 2000);
+        const back = `/share?url=${encodeURIComponent(String(b.url || ''))}&title=${encodeURIComponent(String(b.title || ''))}`;
+        if (!message) return res.redirect(303, back);
+        req.headers.authorization = `Bearer ${req.cookies.ov_token}`;
+        const to = String(b.to || '');
+        const sendTo = (id) => apiBridge(dmApi, `/conversations/${id}/messages`, {
+            body: () => ({ message }),
+            ok: (r, s) => s.redirect(303, `/messages/${id}#oc-compose`),
+            fail: (r, s, status, error) => s.redirect(303, `${back}&error=${encodeURIComponent(error)}`),
+        })(req, res, next);
+        const m = /^dm:(\d{1,12})$/.exec(to);
+        if (m) {
+            const id = Number(m[1]);
+            const mine = await dm.getConversations(actor.user.id).catch(() => []);
+            if (!mine.some((c) => Number(c.id) === id)) return res.redirect(303, back);
+            return sendTo(id);
+        }
+        // Someone new: open (or find) the conversation, then send.
+        const name = String(b.username || '').trim().replace(/^@/, '');
+        if (!/^[A-Za-z0-9_]{3,24}$/.test(name)) return res.redirect(303, `${back}&error=${encodeURIComponent('Type their @username')}`);
+        let target = await ctx.getUserByUsername(name);
+        if (!target) target = await ctx.ensureUserByUsername(name).catch(() => null);
+        if (!target) return res.redirect(303, `${back}&error=${encodeURIComponent(`Nobody called ${name} on OpenVibe`)}`);
+        const c = await dm.getOrCreateDirect(actor.user.id, target.id).catch(() => null);
+        const id = c && typeof c === 'object' ? c.id : c;
+        if (!id) return res.redirect(303, `${back}&error=${encodeURIComponent('That conversation could not open')}`);
+        return sendTo(Number(id));
+    });
+
     router.post('/messages/new', formLimit, sameSite, async (req, res, next) => {
         const actor = await needUser(req, res); if (!actor) return;
         const name = String((req.body && req.body.username) || '').trim();
