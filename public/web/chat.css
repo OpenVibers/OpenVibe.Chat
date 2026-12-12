@@ -656,6 +656,9 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-compose-row > textarea:first-child { padding-left: 14px; }
 .oc-compose-add { display: none; place-items: center; width: 40px; height: 40px; flex: none; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--oc-muted); cursor: pointer; transition: background-color .15s ease, color .15s ease, transform .22s cubic-bezier(.2, .9, .3, 1.2); }
 .oc-js .oc-compose-add { display: grid; }
+/* One Add (12-12, Codex's phone walk, UI note 576: two plus buttons side by side): where the network's box takes files
+   itself (Media; data-ovc-media), its + is the Add; the room's older Pics picture form stays for a page without script. */
+.oc-compose.ovc-v2[data-ovc-media] [data-oc-attach] { display: none; }
 .oc-compose-add:hover { background: var(--oc-panel-2); color: var(--oc-text); }
 .oc-compose-add[aria-expanded="true"] { transform: rotate(45deg); background: color-mix(in srgb, var(--oc-accent) 18%, transparent); color: var(--oc-accent); }
 .oc-compose-add .oc-i { width: 22px; height: 22px; }
