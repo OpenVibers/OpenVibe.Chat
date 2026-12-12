@@ -7,6 +7,7 @@ const svg = (d) => `<svg class="oc-i" viewBox="0 0 24 24" aria-hidden="true" foc
 
 const ICONS = {
     back: svg('<path d="M15 5l-7 7 7 7"/>'),
+    pulse: svg('<path d="M3 12h4l2.5-6 5 12 2.5-6h4"/>'),   // a room's AI overview (12-12: not a second spark beside Vibe's)
     up: svg('<path d="M12 20V4M6 10l6-6 6 6"/>'),
     down: svg('<path d="M12 4v16M6 14l6 6 6-6"/>'),
     send: svg('<path d="M12 19V5M5 12l7-7 7 7"/>'),

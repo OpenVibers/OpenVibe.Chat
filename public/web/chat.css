@@ -1079,3 +1079,17 @@ html[data-ov-motion="off"] .oc-msg.oc-was-new { transition: none; }
 .oc-embedded .oc-room--fill > .oc-room-title > h2 { font-size: 1.05rem; }
 .oc-embedded .oc-room--fill .oc-feed { flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; }
 .oc-embedded .oc-room--fill .oc-signin { margin: 8px 0 0; }
+
+/* The overview as a scrolling line under a room's head (12-12): muted, one line, fades at its ends; pauses under the pointer;
+   still (and cut with …) where motion is off. A tap opens the overview. */
+.oc-ticker { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 12px; cursor: pointer;
+  border-bottom: 1px solid var(--oc-line, rgba(148,163,184,.16)); color: var(--oc-muted, #94a3b8); font-size: .82rem; }
+.oc-ticker > svg { flex: none; width: 16px; height: 16px; color: var(--oc-accent, #2dd4bf); }
+.oc-ticker-win { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; -webkit-mask-image: linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 24px), transparent); }
+.oc-ticker-run { display: inline-block; padding-left: 100%; animation: oc-ticker var(--oc-tick-dur, 40s) linear infinite; will-change: transform; }
+@keyframes oc-ticker { to { transform: translateX(-100%); } }
+.oc-ticker:hover .oc-ticker-run, .oc-ticker:focus-visible .oc-ticker-run { animation-play-state: paused; }
+.oc-ticker:focus-visible { outline: 2px solid var(--oc-accent, #2dd4bf); outline-offset: -2px; }
+html[data-ov-motion=off] .oc-ticker-run { animation: none; padding-left: 0; }
+html[data-ov-motion=off] .oc-ticker-win { text-overflow: ellipsis; -webkit-mask-image: none; mask-image: none; }
+html[data-ov-motion=reduced] .oc-ticker-run { animation-duration: calc(var(--oc-tick-dur, 40s) * 1.6); }

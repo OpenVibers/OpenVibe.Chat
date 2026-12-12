@@ -122,6 +122,13 @@
     if (e.key !== 'Escape') return;
     var d = document.querySelector('details.oc-conv-more[open]'); if (d) { d.removeAttribute('open'); var s = d.querySelector('summary'); if (s) s.focus(); }
   });
+  // The overview line under the head opens the whole overview (12-12).
+  document.addEventListener('click', function (e) {
+    var t = e.target && e.target.closest ? e.target.closest('[data-oc-ticker]') : null;
+    if (!t) return;
+    var d = document.querySelector('details.oc-insight');
+    if (d) { d.open = true; var s = d.querySelector('summary'); if (s) s.focus(); }
+  });
   var viewToggle = document.getElementById('oc-view-toggle');
   if (viewToggle && cfg.conversation) viewToggle.addEventListener('click', function () {
     var next = viewToggle.dataset.view === 'bubbles' ? 'room' : 'bubbles';
