@@ -1,0 +1,88 @@
+'use strict';
+/**
+ * Chat's places in one shell (the owner's shots, 12-12):
+ *   "switching to vibe gets you stuck in it because theres no back button"  → Vibe (and its Memory) draw the rail;
+ *   "maybe hide [the conversations] when on global"                         → Global has no side column, one sparkle;
+ *   "broken af feature and layout" (a forum channel)                         → Shared's kit draws the forum: tabs for the
+ *      order, a search pill, tag chips, a row per post with its face, badges, replies and a relative time, a New post card;
+ *   "model selector … needs to function properly" (bge embeddings, whisper speech-to-text offered as chat models)
+ *                                                                            → /api/vibe/models asks for chat models only.
+ */
+const assert = require('node:assert/strict');
+const { ids } = require('openvibe-contracts');
+const { boot, suite } = require('./helpers');
+
+const t = suite('shell unified');
+let h, me;
+const page = async (path) => (await fetch(`${h.base}${path}`, { headers: { Cookie: `ov_token=${me.token}` } })).text();
+
+t('boot', async () => {
+    h = await boot({ env: { CHAT_WEB_URL: 'https://openvibe.chat' } });
+    me = h.addUser(`alex${Date.now().toString(36).slice(-5)}`, { subject: ids.newId('user'), display_name: 'Alex' });
+    await h.ctx.upsertUser(h.live.users.get(me.id)); h.netModules.subjects.add(me.subject_id);
+});
+
+t('Vibe and its Memory keep the rail (the way back), and on a phone step aside for the app bar', async () => {
+    for (const path of ['/vibe', '/vibe/memory']) {
+        const html = await page(path);
+        assert.match(html, /<div class="oc-app" data-oc-app data-oc-panel="main" data-oc-norail>/, `${path}: inside the shell, no rail on a phone`);
+        assert.match(html, /<nav class="oc-rail" aria-label="Chat destinations">/, `${path}: the rail`);
+        assert.match(html, /class="oc-rail-icon oc-rail-vibe is-active" href="\/vibe" aria-current="page"/, `${path}: Vibe lit`);
+        assert.match(html, /class="oc-rail-icon oc-rail-global" href="\/"/, `${path}: Global one tap away`);
+    }
+    const vibe = await page('/vibe');
+    const foot = (vibe.match(/<p class="ovt-side-foot">([\s\S]*?)<\/p>/) || [])[1] || '';
+    assert.match(foot, /Computers &amp; robots|Computers & robots/, 'the foot keeps what the rail does not have');
+    assert.ok(!/Rooms and servers|Global chat|>Messages</.test(foot), 'the sidebar foot no longer repeats the rail');
+});
+
+t('Global chat: no conversations column, one sparkle in its header', async () => {
+    const html = await page('/');
+    const app = html.slice(html.indexOf('<div class="oc-app"'));
+    assert.ok(!/<aside class="oc-side"/.test(app.slice(0, app.indexOf('</section>') + 10)), 'no side column');
+    const head = html.slice(html.indexOf('<header class="oc-chan-head">'), html.indexOf('</header>', html.indexOf('<header class="oc-chan-head">')));
+    assert.ok(!/aria-label="Chat with Vibe"/.test(head), 'the rail leads to Vibe; the header does not repeat it');
+});
+
+t('a forum channel is drawn by the kit', async () => {
+    const servers = require('../server/rooms/servers');
+    const owner = { id: me.id, subject_id: me.subject_id, username: me.username };
+    const slug = `makers-${Date.now().toString(36)}`;
+    await servers.create(owner, { name: 'Makers', slug, description: 'People who build things' });
+    const srv = await servers.bySlug(slug);
+    const forum = require('../server/rooms/community-forum');
+    const keep = { verifyManage: forum.verifyManage, list: forum.list };
+    const ago = (hrs) => new Date(Date.now() - hrs * 3600e3).toISOString();
+    forum.verifyManage = async () => ({ space: { slug: 'showcase', style: 'forum' } });
+    forum.list = async () => ({ space: { slug: 'showcase', name: 'Showcase', description: 'Show what you made' }, categories: [{ slug: 'robots', name: 'Robots' }],
+        threads: [{ slug: 'pi-robot', title: 'My robot streams itself', author: { username: 'maticus', display_name: 'Maticus' }, reply_count: 7, last_activity_at: ago(2), created_at: ago(30), pinned: true }], viewer: { can_reply: true } });
+    try {
+        await servers.createChannel(srv, owner, { name: 'Showcase forum', kind: 'forum', community_space: 'showcase' });
+        const html = await page(`/s/${slug}/showcase-forum`);
+        assert.match(html, new RegExp(`<nav class="ovk-tabs" aria-label="Order"><a href="/s/${slug}/showcase-forum\\?sort=active" aria-current="page"><span>Latest activity</span></a>`));
+        assert.match(html, /<form class="ovk-find ovk-find--inset"/, 'a search pill');
+        assert.match(html, new RegExp(`<a class="oc-forum-tag" href="/s/${slug}/showcase-forum\\?sort=active&amp;category=robots">Robots</a>`), 'tags as chips');
+        assert.match(html, new RegExp(`<li class="ovk-row"><a href="/s/${slug}/showcase-forum\\?post=pi-robot">`), 'a row per post');
+        assert.match(html, /<span class="ovk-badge ovk-badge--accent">Pinned<\/span>/);
+        // The kit's relative time (08:14, 2 h ago, Yesterday, Mon, Dec 3): a <time> with the ISO only in its datetime.
+        const t = (html.match(/<time datetime="[^"]+"(?: data-ovk-ago)?>([^<]+)<\/time>/) || [])[1] || '';
+        assert.ok(t && !/^\d{4}-\d\d-\d\dT/.test(t), `a relative time, never the ISO string (${t})`);
+        assert.ok(!/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z ·/.test(html), 'no raw ISO time in the words');
+        assert.match(html, /<details class="ovk-fold" id="oc-forum-new">/, 'New post is a card that opens');
+        assert.match(html, /<div class="oc-app" data-oc-app data-oc-panel="main" data-oc-norail>/, 'the whole width on a phone');
+    } finally { Object.assign(forum, keep); }
+});
+
+t('Vibe offers only models that can chat', async () => {
+    const ai = require('../server/ai/client');
+    let asked = null;
+    ai._setCatalog(async (o) => { asked = o; return { models: [{ slug: 'deepseek-v4-flash', name: 'DeepSeek V4.1 Flash', kind: 'chat' }, { slug: 'bge-small-en-v1.5', name: 'bge-small-en-v1.5', kind: 'embedding' }, { slug: 'whisper-cpp', name: 'whisper.cpp', kind: 'stt' }] }; });
+    try {
+        const r = await fetch(`${h.base}/api/vibe/models`, { headers: { Cookie: `ov_token=${me.token}` } });
+        const body = await r.json();
+        assert.deepEqual(body.models.map((m) => m.slug), ['deepseek-v4-flash']);
+        assert.deepEqual(asked, { kind: 'chat' }, 'the catalogue is asked for chat models');
+    } finally { ai._setCatalog(null); }
+});
+
+t.run(async () => { if (h && h.close) await h.close(); });

@@ -102,7 +102,8 @@ function rail({ chats, current, signedIn, allowance, query = '', here = null }) 
     const allow = own ? `<p class="vb-allow" id="vb-allow" data-own="1">No daily limit: Vibe thinks with ${esc(own.you)}</p>`
         : left != null ? `<p class="vb-allow" id="vb-allow">${left} of ${allowance.per_day} answers left today</p>` : '';
     // Chat's other places, quietly at the foot (the network's navbar reaches them too).
-    const more = [['https://openvibe.link/machines', 'Computers & robots'], ['/work', 'Work together'], ['/messages', 'Messages'], ['/rooms', 'Rooms and servers'], ['/', 'Global chat']];
+    // Messages, Rooms and servers and Global chat are the rail's now (12-12, Vibe inside Chat's shell).
+    const more = [['https://openvibe.link/machines', 'Computers & robots'], ['/work', 'Work together']];
     const html = kit.sidebar({
         id: 'vb-rail', label: 'Your chats with Vibe',
         action: { href: '/vibe', label: 'New chat', icon: 'pencil' },
@@ -127,6 +128,20 @@ function rail({ chats, current, signedIn, allowance, query = '', here = null }) 
  * Under each answer: Copy (shown by ov-thread.js where the clipboard works) and, under the answer to the person's last
  * message, Try again (a form, so it works without JavaScript too).
  */
+/**
+ * Vibe inside Chat's shell (12-12, the owner: "switching to vibe gets you stuck in it because theres no back button on
+ * this next page" · "make the chat gui match how vibe looks … unified in layout"): the same rail as every other Chat
+ * page (Home, Global, Vibe, your servers) stays on the left, Vibe's own list and thread fill the rest. Signed out the
+ * rail still leads back to Global chat and the servers.
+ */
+async function inShell(user, body) {
+    const shell = require('./shell');
+    const mine = user ? await require('../rooms/servers').list(user).then((r) => r.mine).catch(() => []) : [];
+    const dmUnread = user ? await require('../chat/dm').getTotalUnread(user.id).catch(() => 0) : 0;
+    // On a phone the rail steps aside, as in a conversation: the app bar at the bottom (Home, Servers, Vibe…) leads out.
+    return shell.shell({ rail: shell.rail({ servers: shell.railServers(mine, null), dmUnread, vibe: true }), main: body, mainLabel: 'Vibe', phoneRail: false });
+}
+
 function acts(slug) {
     return `<div class="ovt-meta"><span class="ovt-acts"><button type="button" class="ovt-act" data-ovt-copy hidden>${thread.icon('copy')}<span>Copy</span></button>${slug ? `<form method="post" action="/vibe/${esc(slug)}/retry" class="vb-retry"><button type="submit" class="ovt-act">Try again</button></form>` : ''}</span></div>`;
 }
@@ -296,7 +311,7 @@ ${MARK}
             center: !room, label: room ? 'Your chat with Vibe' : 'A new chat with Vibe',
         })}</div>`;
         await page(req, res, status, {
-            actor, app: true, kit: true, upload: true, canvas: !!room, active: 'vibe', path: room ? `/vibe/${room.slug}` : '/vibe',
+            actor, app: true, kit: true, shell: true, upload: true, canvas: !!room, active: 'vibe', path: room ? `/vibe/${room.slug}` : '/vibe',
             // Signed in, /vibe is the network's messenger full-page (openvibe-shared ov-run.js OpenVibeRun.page, 4.250.0;
             // plan §AB.47): your agents and conversations beside the open one, the same as the menu's Vibe on every site.
             // public/web/vibe-messenger.js swaps it in once it loads with the person's token; until then, and without
@@ -309,7 +324,7 @@ ${MARK}
             fullTitle: room ? undefined : 'Vibe: chat with OpenVibe\'s assistant · OpenVibe.Chat',
             description: 'Chat with Vibe, OpenVibe\'s free assistant: it searches news, deals, jobs, rentals and videos across OpenVibe, reads pages you link and helps you think.',
             robots: room ? 'noindex, nofollow' : 'index, follow',
-            body,
+            body: await inShell(user, body),
             page: {
                 view: 'vibe', room: room ? room.slug : null, me: user ? user.id : null, latest: messages.length ? messages[messages.length - 1].id : 0,
                 waiting: !!waiting, enabled, signedIn: !!user, models: modelSettings.models,
@@ -350,7 +365,7 @@ ${notes.length ? `<h2 class="vb-group">${notes.length} of ${memory.MAX_NOTES} no
 </div>`,
         })}</div>`;
         await page(req, res, status, {
-            actor, app: true, kit: true, active: 'vibe', path: '/vibe/memory', title: 'Memory · Vibe', robots: 'noindex, nofollow', body,
+            actor, app: true, kit: true, shell: true, active: 'vibe', path: '/vibe/memory', title: 'Memory · Vibe', robots: 'noindex, nofollow', body: await inShell(user, body),
             page: { view: 'vibe', memory: true, room: null, me: user.id, latest: 0, waiting: false, enabled: vibe.enabled(), signedIn: true },
         });
     }

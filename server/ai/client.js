@@ -193,9 +193,10 @@ async function complete({ model, messages, subject, temperature = null }) {
         run_id: run.id || null };
 }
 
-async function catalog() {
-    if (_catalog) return _catalog();
-    const res = await fetch(`${config.ai.internalUrl}/api/v1/exchange/catalog`, { signal: AbortSignal.timeout(8000) });
+async function catalog({ kind = null } = {}) {
+    if (_catalog) return _catalog({ kind });
+    const q = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+    const res = await fetch(`${config.ai.internalUrl}/api/v1/exchange/catalog${q}`, { signal: AbortSignal.timeout(8000) });
     if (!res.ok) throw new Error(`AI catalogue answered ${res.status}`);
     return res.json();
 }

@@ -325,7 +325,9 @@ fieldset.oc-role-set { min-width: 0; padding: 0 0 14px; }
 
 /* The inbox's conversation on the network's kit: its conversation list is the shell's side column and its thread fills
    the middle, so the kit's own sidebar and sticky chrome give way to the shell's. */
-.oc-app .ovk-sidebar { position: static; height: auto; flex: 1; min-height: 0; border-right: 0; background: transparent; }
+.oc-app .oc-side .ovk-sidebar { position: static; height: auto; flex: 1; min-height: 0; border-right: 0; background: transparent; }
+/* (12-12) That is the side column's sidebar (the inbox); Vibe's sidebar inside the main column keeps the kit's own layout:
+   sticky beside the thread on a computer, a drawer on a phone. */
 .oc-app .ovt { height: 100%; min-height: 0; grid-template-columns: minmax(0, 1fr); }
 .oc-app .ovt-main { min-height: 0; height: 100%; }
 .oc-app .ovt-scroll { overflow-y: auto; min-height: 0; }
@@ -464,3 +466,63 @@ fieldset.oc-role-set { min-width: 0; padding: 0 0 14px; }
 @media (pointer: coarse) {
     .oc-page-head.oc-dm-head .oc-page-tools .oc-dm-call .oc-icon-btn, .oc-page-head.oc-dm-head .oc-conv-more > summary { width: 44px; min-width: 44px; height: 44px; }
 }
+
+/* ── A page with no side column (12-12: Global chat, "maybe hide when on global"): the rail, then the conversation
+   across the rest; the members column still opens beside it. ── */
+@media (min-width: 761px) {
+  .oc-app:not(:has(> .oc-side)) { grid-template-columns: 72px minmax(0, 1fr) 0; }
+  .oc-app.is-members:not(:has(> .oc-side)) { grid-template-columns: 72px minmax(0, 1fr) 240px; }
+}
+
+/* ── Vibe inside the shell (12-12, the owner: "switching to vibe gets you stuck in it … no back button" and "make the
+   chat gui match how vibe looks … unified"): the rail on the left as on every Chat page; Vibe's own list (Shared's kit
+   sidebar) sits where the side column sits, the same width and ground, and its thread fills the rest. ── */
+.vb-wrap > .oc-app { height: calc(100dvh - var(--ovnav-h, 56px)); }
+@media (min-width: 761px) { .oc-app:has(> .oc-col-main .vbk) { grid-template-columns: 72px minmax(0, 1fr); } }
+.oc-app > .oc-col-main:has(.vbk) { display: flex; min-height: 0; overflow: hidden; }
+.oc-col-main .vbk { flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; }
+.oc-col-main .vbk .ovk-sidebar { background: var(--oc-bg); border-right: 1px solid var(--oc-line); }
+/* Vibe's thread header reads as Chat's channel header: the panel's ground with one line under it; on the empty start
+   screen there is no header band at all. */
+.oc-col-main .vbk .ovt-head { background: var(--oc-panel); border-bottom: 1px solid var(--oc-line); }
+.oc-col-main .vbk .ovt.is-start .ovt-head { background: transparent; border-bottom-color: transparent; }
+@media (max-width: 760px) {
+  .vb-wrap > .oc-app { height: calc(100dvh - var(--ovnav-h, 56px) - var(--ovnav-appbar-h, 0px)); }
+}
+
+/* ── A forum channel (12-12, the owner: "broken af feature and layout"): Shared's kit draws it; this lays it out.
+   The order and the search on one bar, the tags as chips, the posts as rows, the new post as a card that opens. ── */
+.oc-forum { display: grid; gap: 12px; padding: 14px 18px 24px; overflow-y: auto; min-height: 0; align-content: start; }
+.oc-forum-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.oc-forum-bar .ovk-tabs { margin: 0; }
+.oc-forum-bar-end { display: flex; align-items: center; gap: 8px; flex: 1 1 260px; max-width: 420px; min-width: 0; }
+.oc-forum-bar-end .ovk-find { flex: 1 1 auto; min-width: 0; margin: 0; }
+.oc-forum-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.oc-forum-tag { display: inline-flex; align-items: center; min-height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--oc-line);
+  color: var(--oc-text); font-size: .86rem; font-weight: 600; text-decoration: none; transition: background-color .15s ease, border-color .15s ease; }
+.oc-forum-tag:hover { border-color: color-mix(in srgb, var(--oc-accent) 45%, transparent); }
+.oc-forum-tag[aria-current="page"] { background: color-mix(in srgb, var(--oc-accent) 18%, transparent); border-color: color-mix(in srgb, var(--oc-accent) 55%, transparent); color: var(--oc-accent); }
+.oc-forum-list { margin: 0; }
+.oc-forum-replies { display: inline-flex; align-items: center; gap: 4px; min-width: 44px; justify-content: flex-end; color: var(--oc-muted); font-size: .86rem; }
+.oc-forum-replies .oc-i, .oc-forum-replies svg { width: 16px; height: 16px; }
+.oc-forum-replies b { color: var(--oc-text); font-weight: 700; }
+.oc-forum-form { display: grid; gap: 10px; margin: 0; }
+.oc-forum-form label { display: grid; gap: 6px; font-weight: 600; }
+.oc-forum-form input, .oc-forum-form textarea, .oc-forum-form select { width: 100%; box-sizing: border-box; }
+.oc-forum-form-end { display: flex; justify-content: flex-end; margin: 0; }
+.oc-forum-thread { display: grid; gap: 12px; }
+.oc-forum-back { display: inline-flex; align-items: center; gap: 6px; width: fit-content; min-height: 36px; color: var(--oc-muted); text-decoration: none; font-weight: 600; }
+.oc-forum-back:hover { color: var(--oc-text); }
+.oc-forum-back svg, .oc-forum-back .oc-i { width: 18px; height: 18px; }
+.oc-forum-thread-head h2 { margin: 0 0 6px; font-size: 1.3rem; line-height: 1.3; text-wrap: balance; }
+.oc-forum-by { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; color: var(--oc-muted); font-size: .88rem; }
+.oc-forum-by strong { color: var(--oc-text); }
+.oc-forum-post { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 10px; padding: 12px; border-radius: 14px; background: color-mix(in srgb, var(--oc-text) 4%, transparent); }
+.oc-forum-post-main { min-width: 0; display: grid; gap: 4px; }
+.oc-forum-body { overflow-wrap: anywhere; line-height: 1.55; }
+.oc-forum-body > :first-child { margin-top: 0; } .oc-forum-body > :last-child { margin-bottom: 0; }
+.oc-forum-elsewhere { margin: 0; font-size: .86rem; }
+@media (max-width: 760px) { .oc-forum { padding: 12px 12px 20px; } .oc-forum-bar-end { max-width: none; flex-basis: 100%; } }
+/* A post's title wraps to two lines instead of "Show …" (the phone gave it a few words). */
+.oc-forum-list .ovk-row-top { flex-wrap: wrap; row-gap: 2px; }
+.oc-forum-list .ovk-row-top strong { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }

@@ -104,7 +104,13 @@ router.get('/conversations', personOnly, async (req, res) => {
 });
 
 router.get('/models', personOnly, async (_req, res) => {
-    try { return res.set('Cache-Control', 'private, max-age=120').json(await aiClient.catalog()); }
+    // Only models that can hold a conversation (12-12, the owner: "model selector sucks … needs to function properly": it
+    // offered bge-small embeddings and whisper.cpp speech-to-text as chat models). The catalogue says each model's kind.
+    try {
+        const cat = await aiClient.catalog({ kind: 'chat' });
+        const models = (cat && Array.isArray(cat.models) ? cat.models : []).filter((m) => !m.kind || m.kind === 'chat');
+        return res.set('Cache-Control', 'private, max-age=120').json({ ...cat, models });
+    }
     catch { return res.status(503).json({ error: 'Models are unavailable right now' }); }
 });
 router.post('/settings', personOnly, asked, async (req, res) => {

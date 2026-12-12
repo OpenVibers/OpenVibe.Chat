@@ -194,11 +194,11 @@ t('the rest of chat is inside the shell too: Global chat, Rooms, a room, setting
     const roomPath = roomRes.headers.get('location');
     assert.match(roomPath, /^\/r\/shell-room$/);
 
-    // Global chat: the rail's Global entry is current, Home's side column, the feed and its composer.
+    // Global chat: the rail's Global entry is current, no side column (12-12), the feed and its composer.
     let r = await page('/', dee);
     assert.match(r.text, /class="oc-app"/, 'the shell on Global chat');
     assert.match(r.text, /class="oc-rail-icon oc-rail-global is-active" href="\/"/, 'Global chat on the rail');
-    assert.match(r.text, /class="oc-side"/, 'Home down the side');
+    assert.ok(!/<aside class="oc-side"/.test(r.text.slice(r.text.indexOf('<div class="oc-app"'), r.text.indexOf('</section>', r.text.indexOf('<div class="oc-app"')))), 'no side column on Global (12-12, the owner: "maybe hide when on global")');
     assert.match(r.text, /id="oc-feed"/, 'the global feed');
     assert.match(r.text, /id="oc-compose"/, 'and the composer');
 
