@@ -74,7 +74,11 @@
 .oc-side-head .oc-badge { margin-left: 0; }
 .oc-side-meta { margin: 2px 0 0; font-size: .82rem; }
 .oc-side-desc { margin: 6px 0 0; font-size: .86rem; color: var(--oc-muted); }
-.oc-side-more { position: absolute; right: 8px; top: 8px; }
+/* 12-12 (the owner's shot of # general, "conflicting buttons"; Codex: in Live's embedded Chat the head was static, so the
+   Server menu was placed against the page and its dots landed on the channel's AI overview button): the menu belongs to
+   the server's header, beside its name, whatever the page around it. */
+.oc-side-head:has(> .oc-side-more) { position: relative; padding-right: 46px; }
+.oc-side-more { position: absolute; right: 0; top: -2px; }
 
 /* Channels: text (#) and voice (a speaker), with the people in each voice channel. */
 .oc-chan { display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 4px 8px; border-radius: 8px; color: var(--oc-muted); text-decoration: none; }
