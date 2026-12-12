@@ -149,7 +149,7 @@ t('a Live channel is a live kind from its public API, with no page fetch', async
         if (url.includes('/api/streams/channel/streamer')) {
             return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({
                 channel: { username: 'streamer', display_name: 'The Streamer', bio: 'Live every Friday', avatar_url: 'https://openvibe.media/avatars/s.jpg' },
-                streams: [{ id: 7 }],
+                streams: [{ id: 7, title: 'Building a robot arm', total_viewer_count: 23 }],
             }) };
         }
         return { status: 404, headers: {}, body: '' };
@@ -165,6 +165,8 @@ t('a Live channel is a live kind from its public API, with no page fetch', async
     assert.strictEqual(embed.by, 'streamer');
     assert.strictEqual(embed.live, true);
     assert.strictEqual(embed.image, 'https://openvibe.media/avatars/s.jpg');
+    // 12-12: live now, the card says what is on and how many watch.
+    assert.deepStrictEqual([embed.description, embed.viewers], ['Building a robot arm', 23], 'what is on, and its viewers');
     assert.deepStrictEqual(calls, ['https://93.184.216.34/api/streams/channel/streamer?pollOnly=1'], 'the page itself is never fetched');
 });
 
@@ -180,6 +182,7 @@ t('an offline Live channel is the same kind with live: false', async () => {
     const embed = got.body.messages.find((m) => m.id === sent.body.message.id).embeds[0];
     assert.strictEqual(embed.kind, 'live');
     assert.strictEqual(embed.live, false);
+    assert.strictEqual(embed.viewers, undefined, 'no viewers off air');
 });
 
 t('a Video watch page is resolved by Video and never page-fetched', async () => {
@@ -187,7 +190,7 @@ t('a Video watch page is resolved by Video and never page-fetched', async () => 
     const calls = [];
     previews._setRequest(async (url) => {
         calls.push(url);
-        return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Friday film', channel: 'ann', thumbnail_url: 'https://openvibe.media/vod/friday.jpg', duration_s: 3725 }) };
+        return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Friday film', channel: 'ann', thumbnail_url: 'https://openvibe.media/vod/friday.jpg', duration_seconds: 3725 }) };
     });
     const made = await h.http('POST', '/api/chat/rooms', { token: alice.token, body: { name: 'Video kind' } });
     const sent = await h.http('POST', `/api/chat/rooms/${made.body.room.slug}/messages`, { token: alice.token, body: { message: 'https://openvibe.video/watch?v=dQw4w9WgXcQ' } });
@@ -198,6 +201,7 @@ t('a Video watch page is resolved by Video and never page-fetched', async () => 
     assert.strictEqual(embed.kind, 'video');
     assert.strictEqual(embed.title, 'Friday film');
     assert.strictEqual(embed.by, 'ann');
+    assert.strictEqual(embed.duration, 3725, 'its length (12-12), drawn on the picture');
     assert.deepStrictEqual(calls, ['https://93.184.216.34/api/v1/video/watchable?url=https%3A%2F%2Fopenvibe.video%2Fwatch%3Fv%3DdQw4w9WgXcQ']);
 });
 
@@ -352,6 +356,40 @@ t('a Games creator world resolves through the public API; a built-in Play title 
     assert.strictEqual(world.by, 'alice');
     assert.strictEqual(await previews.previewOf('https://openvibe.games/play?game=scraplandia'), null, 'the built-in Play title has no public game read');
     assert.deepStrictEqual(calls, ['https://93.184.216.34/api/worlds/w0123456789'], 'the /play page is never read');
+});
+
+t('a deal on OpenVibe.Deals is a deal card from its JSON: the price now and before, the shop; removed deals have none', async () => {
+    process.env.CHAT_LINK_DEALS_URL = 'https://93.184.216.34';
+    const calls = [];
+    const offers = {
+        'headphones-89': { title: 'Sony WH-1000XM5 headphones', status: 'active', seller: 'Amazon',
+            feed: { price: { amount: 89, currency: 'USD' }, was: 139, store: 'dealnews.com', media: { thumb: 'https://openvibe.media/o/thumb.jpg' } } },
+        'hub-19': { title: 'USB-C hub', status: 'expired', expired_at: '2026-12-01T00:00:00Z', seller: null,
+            feed: { price: { amount: 19.5, currency: 'EUR' }, was: 12, store: 'shop.example', media: null } },
+        'gone-1': { title: 'Removed', status: 'disabled' },
+    };
+    previews._setRequest(async (url) => {
+        calls.push(url);
+        const m = /\/d\/([a-z0-9-]+)\.json$/.exec(url);
+        if (m && offers[m[1]]) return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer: offers[m[1]] }) };
+        return { status: 200, headers: { 'content-type': 'text/html' }, body: '<meta property="og:title" content="Should not be read">' };
+    });
+    const deal = await previews.previewOf('https://openvibe.deals/d/headphones-89');
+    assert.strictEqual(deal.kind, 'deal');
+    assert.strictEqual(deal.title, 'Sony WH-1000XM5 headphones');
+    assert.strictEqual(deal.site_name, 'OpenVibe.Deals');
+    assert.strictEqual(deal.price, '$89.00');
+    assert.strictEqual(deal.was, '$139.00');
+    assert.strictEqual(deal.description, 'at Amazon');
+    assert.strictEqual(deal.image, 'https://openvibe.media/o/thumb.jpg');
+    const hub = await previews.previewOf('https://openvibe.deals/d/hub-19');
+    assert.strictEqual(hub.price, '€19.50');
+    assert.strictEqual(hub.was, undefined, 'a "before" price lower than now is not a saving');
+    assert.strictEqual(hub.description, 'at shop.example · expired');
+    assert.strictEqual(await previews.previewOf('https://openvibe.deals/d/gone-1'), null, 'a removed deal has no card');
+    assert.strictEqual(await previews.previewOf('https://openvibe.deals/hot'), null, 'other Deals pages are not page-fetched');
+    assert.deepStrictEqual(calls, ['https://93.184.216.34/d/headphones-89.json', 'https://93.184.216.34/d/hub-19.json', 'https://93.184.216.34/d/gone-1.json'],
+        'Deals is asked through its JSON, never its page');
 });
 
 t.run(async () => { previews._reset(); await h.close(); });

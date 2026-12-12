@@ -1096,3 +1096,6 @@ html[data-ov-motion="off"] .oc-msg.oc-was-new { transition: none; }
 html[data-ov-motion=off] .oc-ticker-run { animation: none; padding-left: 0; }
 html[data-ov-motion=off] .oc-ticker-win { text-overflow: ellipsis; -webkit-mask-image: none; mask-image: none; }
 html[data-ov-motion=reduced] .oc-ticker-run { animation-duration: calc(var(--oc-tick-dur, 40s) * 1.6); }
+/* A deal card's price (12-12, plan 10r): now in the accent, before struck through. Shared's ov-linkcard draws the same. */
+.oc-card-price b { color: var(--accent); font-weight: 700; }
+.oc-card-price s { opacity: .7; margin-left: 4px; }
