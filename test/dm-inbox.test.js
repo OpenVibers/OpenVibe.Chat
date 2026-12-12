@@ -97,7 +97,7 @@ t('participants only: a guessed conversation looks like no conversation', async 
 t('block: the conversation closes both ways; the inbox lists who you blocked; unblock opens it again', async () => {
     assert.strictEqual((await req('POST', `/messages/${conv}/block`, form(bob, {}, { origin: 'https://evil.example' }))).status, 403, 'forms from elsewhere are refused');
     let page = await req('GET', `/messages/${conv}`, { headers: cookie(bob) });
-    assert.match(page.text, /<button type="submit" class="oc-pop-item oc-danger">.*<span>Block Alice<\/span><\/button>/);
+    assert.match(page.text, /<button type="submit" class="ovk-pop-item ovk-pop-item--danger" role="menuitem">.*<span>Block Alice<\/span><\/button>/);
     let r = await req('POST', `/messages/${conv}/block`, form(bob, {}));
     assert.strictEqual(r.headers.get('location'), `/messages/${conv}`);
 
