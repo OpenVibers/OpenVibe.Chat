@@ -16,7 +16,7 @@ const { ICONS } = require('./icons');
 
 function head({ title, sub = '', back = null, actions = [], avatar = '', cls = '' }) {
     return `<header class="oc-page-head${cls ? ` ${esc(cls)}` : ''}">
-${back ? `<a class="oc-icon-btn oc-back" href="${esc(back.href)}" aria-label="${esc(back.label)}" title="${esc(back.label)}">${ICONS.back}</a>` : ''}${avatar}<div class="oc-page-id"><h1>${title}</h1>${sub ? `<p class="oc-page-sub">${sub}</p>` : ''}</div>
+${back ? `<a class="oc-icon-btn oc-back${back.list ? ' oc-back-list' : ''}" href="${esc(back.href)}" aria-label="${esc(back.label)}" title="${esc(back.label)}">${back.list ? ICONS.sidebar : ICONS.back}</a>` : ''}${avatar}<div class="oc-page-id"><h1>${title}</h1>${sub ? `<p class="oc-page-sub">${sub}</p>` : ''}</div>
 ${actions.length ? `<div class="oc-page-tools">${actions.join('')}</div>` : ''}
 </header>`;
 }
