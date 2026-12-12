@@ -69,7 +69,10 @@
 .oc-side-list .oc-row-top strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .oc-side-list .oc-row-sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .8rem; }
 .oc-side-empty { margin: 0; padding: 2px 8px 6px; font-size: .84rem; }
-.oc-side-head { padding: 0 6px 8px; }
+/* The server menu (…) is placed against the head itself (12-12, the owner's "conflicting buttons": in Live's /chat frame
+   it was placed against the page and sat on the channel header's AI overview button). Room for it beside the name. */
+.oc-side-head { position: relative; padding: 0 6px 8px; }
+.oc-side-head:has(> .oc-side-more) { padding-right: 52px; }
 .oc-side-name { font-size: 1.05rem; line-height: 1.3; margin: 0 0 2px; overflow-wrap: anywhere; }
 .oc-side-head .oc-badge { margin-left: 0; }
 .oc-side-meta { margin: 2px 0 0; font-size: .82rem; }
