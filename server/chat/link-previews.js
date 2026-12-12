@@ -40,7 +40,7 @@ const MAX_DESCRIPTION = 300;
 const MAX_SITE = 80;
 const MAX_JOBS = 2;
 const MAX_QUEUE = 200;
-const KINDS = ['link', 'video', 'image', 'live', 'picture', 'design', 'post', 'profile', 'game'];
+const KINDS = ['link', 'video', 'image', 'live', 'picture', 'design', 'post', 'profile', 'game', 'deal'];
 const USER_AGENT = 'OpenVibe-Chat-LinkPreview/1 (+https://openvibe.chat)';
 const PREVIEWS_ON = String(process.env.CHAT_LINK_PREVIEWS || '').toLowerCase() !== 'off';
 
@@ -230,7 +230,7 @@ function oembedFor(url) {
 const OWN_HOSTS = new Map([
     ['openvibe.live', 'live'], ['openvibe.video', 'video'], ['openvibe.pics', 'picture'],
     ['openvibe.design', 'design'], ['openvibe.community', 'post'], ['openvibe.network', 'profile'],
-    ['openvibe.games', 'game'],
+    ['openvibe.games', 'game'], ['openvibe.deals', 'deal'],
 ]);
 
 function baseOf(value, production) {
@@ -248,6 +248,7 @@ const picsBase = baseFor('CHAT_LINK_PICS_URL', 'https://openvibe.pics');
 const communityBase = baseFor('CHAT_LINK_COMMUNITY_URL', 'https://openvibe.community');
 const networkBase = baseFor('CHAT_LINK_NETWORK_URL', 'https://openvibe.network');
 const gamesBase = baseFor('CHAT_LINK_GAMES_URL', 'https://openvibe.games');
+const dealsBase = baseFor('CHAT_LINK_DEALS_URL', 'https://openvibe.deals');
 
 /** What an address on one of our sites asks that site for, or null for host/path shapes we do not know. */
 function ownLink(u) {
@@ -274,6 +275,10 @@ function ownLink(u) {
     if (site === 'profile') {
         const m = /^\/@([A-Za-z0-9_.-]{1,40})\/?$/.exec(u.pathname);
         return m ? { site, username: m[1] } : { site };
+    }
+    if (site === 'deal') {
+        const m = /^\/d\/([a-z0-9][a-z0-9-]{0,159})\/?$/.exec(u.pathname);
+        return m ? { site, slug: m[1] } : { site };
     }
     if (site === 'game') {
         const m = /^\/worlds\/(w[0-9a-z]{10})\/?$/.exec(u.pathname);
@@ -431,6 +436,47 @@ async function gamePreview(url, world) {
     return preview;
 }
 
+/** A sum of money as people read it ("$89.00", "€12.50"); null for anything that is not one. */
+function moneyText(amount, currency) {
+    const n = Number(amount);
+    if (!Number.isFinite(n) || n < 0 || !/^[A-Z]{3}$/.test(String(currency || ''))) return null;
+    try { return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(n); } catch { return null; }
+}
+
+/** An OpenVibe.Deals deal (/d/<slug>, no page fetch; the owner 12-12, plan 10r: "interconnect … chat, community,
+ *  deals …"): Deals' public JSON (/d/<slug>.json) gives the price now and before and the shop, as the feed lists it
+ *  (feed.item@1). A removed deal has no card; an expired one says so. Its picture is brought into Media like a page's. */
+async function dealPreview(url, slug) {
+    const base = dealsBase();
+    if (!base) return null;
+    const item = await readJsonUrl(`${base}/d/${encodeURIComponent(slug)}.json`);
+    const offer = item && item.offer;
+    if (!offer || typeof offer !== 'object' || offer.status === 'disabled') return null;
+    const title = textOf(offer.title, MAX_TITLE);
+    if (!title) return null;
+    const feed = offer.feed && typeof offer.feed === 'object' ? offer.feed : {};
+    const price = feed.price && typeof feed.price === 'object' ? moneyText(feed.price.amount, feed.price.currency) : null;
+    const was = price && feed.was != null && Number(feed.was) > Number(feed.price.amount) ? moneyText(feed.was, feed.price.currency) : null;
+    const shop = textOf(offer.seller || feed.store || (offer.store && (offer.store.name || offer.store.domain)), 60);
+    const expired = offer.status === 'expired' || !!offer.expired_at;
+    const thumb = feed.media && typeof feed.media === 'object' ? String(feed.media.thumb || '') : '';
+    const image = imageOf(thumb);
+    const preview = {
+        url,
+        site_name: 'OpenVibe.Deals',
+        title,
+        description: [shop ? `at ${shop}` : '', expired ? 'expired' : ''].filter(Boolean).join(' · '),
+        image,
+        kind: 'deal',
+        width: 0,
+        height: 0,
+    };
+    if (!image && thumb) { const source = httpsAddress(thumb); if (source) preview.source_image = source; }
+    if (price) preview.price = price;
+    if (was) preview.was = was;
+    return preview;
+}
+
 /** One GET, https only, through the egress lookup, no redirects followed here, at most FETCH_TIMEOUT_MS and MAX_BYTES. */
 function requestOnce(url) {
     if (_request) return Promise.resolve(_request(url));
@@ -500,6 +546,7 @@ async function readUrl(url) {
         if (own.site === 'post' && own.space && own.thread) return await communityPreview(url, own.space, own.thread);
         if (own.site === 'profile' && own.username) return await profilePreview(url, own.username);
         if (own.site === 'game' && own.world) return await gamePreview(url, own.world);
+        if (own.site === 'deal' && own.slug) return await dealPreview(url, own.slug);
         return null;
     }
     const oembed = oembedFor(new URL(url));
@@ -536,6 +583,9 @@ function parsePreview(value) {
     };
     if (p.by != null) preview.by = textOf(p.by, 80);
     if (p.live === true || p.live === false) preview.live = p.live;
+    // A deal's price now and before, as text ("$89.00"): data, never markup, like every field.
+    if (typeof p.price === 'string' && p.price) preview.price = textOf(p.price, 24);
+    if (typeof p.was === 'string' && p.was && preview.price) preview.was = textOf(p.was, 24);
     // The Media attachment behind the picture (the id a keep names). It travels with the preview, so a
     // picture that is shown again (the cache serves it a day later) can be kept for that message too.
     if (preview.image && typeof p.image_id === 'string' && /^att_[0-9A-HJKMNP-TV-Z]{26}$/.test(p.image_id)) preview.image_id = p.image_id;

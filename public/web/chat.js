@@ -324,7 +324,7 @@
   // An address preview (server/chat/link-previews.js): the picture when there is one, the title as the link, the
   // description, and by/LIVE for OpenVibe's own kinds. Every field is data: textContent, and https only for links
   // and pictures (openvibe.media for the picture).
-  var EMBED_KINDS = ['link', 'video', 'image', 'live', 'picture', 'design', 'post', 'profile', 'game'];
+  var EMBED_KINDS = ['link', 'video', 'image', 'live', 'picture', 'design', 'post', 'profile', 'game', 'deal'];
   // The cards of a message can be taken back by its author or by a room moderator (server/rooms/routes.js):
   // a small × on each card, for those who may, and for nobody else.
   function mayHideCards(userId) {
@@ -365,6 +365,11 @@
     var body = el('div', 'oc-card-body');
     if (url) { var title = el('a', 'oc-card-title', e.title); title.href = url; title.target = '_blank'; title.rel = 'noopener nofollow'; body.appendChild(title); }
     else body.appendChild(el('span', 'oc-card-title', e.title));
+    if (typeof e.price === 'string' && e.price) {
+      var pr = el('p', 'oc-card-line oc-card-price'); pr.appendChild(el('b', '', e.price));
+      if (typeof e.was === 'string' && e.was) { pr.appendChild(document.createTextNode(' ')); pr.appendChild(el('s', '', e.was)); }
+      body.appendChild(pr);
+    }
     if (typeof e.description === 'string' && e.description) body.appendChild(el('p', 'oc-card-line', e.description));
     if (typeof e.by === 'string' && e.by) body.appendChild(el('p', 'oc-card-line', 'by ' + e.by));
     if (e.live === true) { var live = el('p', 'oc-card-note'); live.appendChild(el('span', 'oc-badge oc-badge-mod', 'LIVE')); body.appendChild(live); }

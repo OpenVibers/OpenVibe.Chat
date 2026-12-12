@@ -354,6 +354,40 @@ t('a Games creator world resolves through the public API; a built-in Play title 
     assert.deepStrictEqual(calls, ['https://93.184.216.34/api/worlds/w0123456789'], 'the /play page is never read');
 });
 
+t('a deal on OpenVibe.Deals is a deal card from its JSON: the price now and before, the shop; removed deals have none', async () => {
+    process.env.CHAT_LINK_DEALS_URL = 'https://93.184.216.34';
+    const calls = [];
+    const offers = {
+        'headphones-89': { title: 'Sony WH-1000XM5 headphones', status: 'active', seller: 'Amazon',
+            feed: { price: { amount: 89, currency: 'USD' }, was: 139, store: 'dealnews.com', media: { thumb: 'https://openvibe.media/o/thumb.jpg' } } },
+        'hub-19': { title: 'USB-C hub', status: 'expired', expired_at: '2026-12-01T00:00:00Z', seller: null,
+            feed: { price: { amount: 19.5, currency: 'EUR' }, was: 12, store: 'shop.example', media: null } },
+        'gone-1': { title: 'Removed', status: 'disabled' },
+    };
+    previews._setRequest(async (url) => {
+        calls.push(url);
+        const m = /\/d\/([a-z0-9-]+)\.json$/.exec(url);
+        if (m && offers[m[1]]) return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer: offers[m[1]] }) };
+        return { status: 200, headers: { 'content-type': 'text/html' }, body: '<meta property="og:title" content="Should not be read">' };
+    });
+    const deal = await previews.previewOf('https://openvibe.deals/d/headphones-89');
+    assert.strictEqual(deal.kind, 'deal');
+    assert.strictEqual(deal.title, 'Sony WH-1000XM5 headphones');
+    assert.strictEqual(deal.site_name, 'OpenVibe.Deals');
+    assert.strictEqual(deal.price, '$89.00');
+    assert.strictEqual(deal.was, '$139.00');
+    assert.strictEqual(deal.description, 'at Amazon');
+    assert.strictEqual(deal.image, 'https://openvibe.media/o/thumb.jpg');
+    const hub = await previews.previewOf('https://openvibe.deals/d/hub-19');
+    assert.strictEqual(hub.price, '€19.50');
+    assert.strictEqual(hub.was, undefined, 'a "before" price lower than now is not a saving');
+    assert.strictEqual(hub.description, 'at shop.example · expired');
+    assert.strictEqual(await previews.previewOf('https://openvibe.deals/d/gone-1'), null, 'a removed deal has no card');
+    assert.strictEqual(await previews.previewOf('https://openvibe.deals/hot'), null, 'other Deals pages are not page-fetched');
+    assert.deepStrictEqual(calls, ['https://93.184.216.34/d/headphones-89.json', 'https://93.184.216.34/d/hub-19.json', 'https://93.184.216.34/d/gone-1.json'],
+        'Deals is asked through its JSON, never its page');
+});
+
 t.run(async () => { previews._reset(); await h.close(); });
 
 // ── Part 4: privacy in direct messages ───────────────────────────────────────────────────────────────────────
