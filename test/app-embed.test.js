@@ -82,7 +82,11 @@ t('an embedded page: framed by the site that signed it in, no bar of its own; a 
     const script = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', 'embed-app.js'), 'utf8');
     assert.match(script, /ov-chat-signin/, 'Sign in asks the host');
     // 12-12 (Live's /chat signed in: a band of nothing under the app): in a frame the app is the frame's height, no navbar's taken off.
-    assert.match(require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', 'chat-shell.css'), 'utf8'), /\.oc-embedded \.oc-app \{ height: calc\(100dvh - 12px\); min-height: 0; \}/);
+    // 12-13 (the owner's phone in the menu's Chat door: "why black line"): edge to edge, no 6 px bands of the page's ground.
+    {   const css = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', 'chat-shell.css'), 'utf8');
+        assert.match(css, /\.oc-embedded \.oc-app \{ height: 100dvh; min-height: 0; \}/);
+        assert.match(css, /\.oc-embedded \.oc-main\.oc-main--shell \{ padding: 0; \}/);
+        assert.ok(!/100dvh - 12px/.test(css), 'no 12 px taken off anywhere'); }
     {   // 12-12 (the owner: "can't attach images or files"): an embedded page has no navbar, so the composer reads the
         // host's latest token from embed-app.js; with none it offered no Images or Files.
         const vm = require('vm');

@@ -3,9 +3,11 @@
    One icon button size: 40 px on a computer, 44 px on a phone. One primary style. Labels beside icons where there
    is room. */
 
-/* In another site's frame there is no bar above it: the app is the frame's whole height, less the main's 6 px (12-12, Live's
-   /chat signed in: a band of nothing under the app, the height of a navbar that is not there). */
-.oc-embedded .oc-app { height: calc(100dvh - 12px); min-height: 0; }
+/* In another site's frame there is no bar above it: the app is the frame's whole height, edge to edge (12-12, Live's
+   /chat signed in: a band of nothing under the app, the height of a navbar that is not there; 12-13, the owner's phone in
+   the menu's Chat door: "why black line", the main's 6 px above the head and under the box, the page's darker ground). */
+.oc-embedded .oc-main.oc-main--shell { padding: 0; }
+.oc-embedded .oc-app { height: 100dvh; min-height: 0; }
 .oc-app { display: grid; grid-template-columns: 72px 240px minmax(0, 1fr) 0; height: calc(100dvh - var(--ovnav-h, 56px)); min-height: 420px; background: var(--oc-panel); overflow: hidden; }
 .oc-app.is-members { grid-template-columns: 72px 240px minmax(0, 1fr) 240px; }
 .oc-app > .oc-col-members { overflow: hidden; border-left: 0; }
@@ -143,7 +145,7 @@
   /* The shell takes what the navbar and the app bar leave, so a channel fills the screen and its composer sits at the
      bottom, above the app bar (the body keeps --ovnav-appbar-h of padding for it). */
   .oc-app { height: calc(100dvh - var(--ovnav-h, 56px) - var(--ovnav-appbar-h, 0px)); min-height: 360px; }
-  .oc-embedded .oc-app { height: calc(100dvh - 12px); min-height: 0; }
+  .oc-embedded .oc-app { height: 100dvh; min-height: 0; }
   .oc-page { padding: 14px 16px 20px; }
   .oc-app.is-members { grid-template-columns: minmax(0, 1fr); }
   /* Two levels (11-10; the strip of places across the top is gone). The list level: the rail of places down the left,
@@ -429,8 +431,9 @@ fieldset.oc-role-set { min-width: 0; padding: 0 0 14px; }
 .oc-feed.is-grouped > .oc-msg.is-first[style*="--av-img"]::before { background-image: var(--av-img); background-size: cover; background-position: center; color: transparent; }
 .oc-feed.is-grouped > .oc-msg.is-first::before { content: attr(data-initial); position: absolute; left: 14px; top: 1px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; font-size: .92rem; font-weight: 800; color: var(--oc-text); background: color-mix(in srgb, var(--nc, var(--oc-accent)) 34%, var(--oc-panel-2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nc, var(--oc-accent)) 50%, transparent); }
 .oc-feed.is-grouped > .oc-msg.is-first > .oc-name { order: 1; font-weight: 750; }
-.oc-feed.is-grouped > .oc-msg.is-first > .oc-where { order: 2; font-size: .75rem; padding: 1px 7px; border-radius: 999px; color: var(--oc-muted); background: color-mix(in srgb, var(--oc-text) 7%, transparent); text-decoration: none; }
-.oc-feed.is-grouped > .oc-msg.is-first > .oc-time { order: 3; font-size: .75rem; color: var(--oc-muted); }
+/* Where it was sent from sits at the line's right end, after the time (12-13, the owner: "@ tags should go to right"). */
+.oc-feed.is-grouped > .oc-msg.is-first > .oc-where { order: 3; margin-left: auto; font-size: .75rem; padding: 1px 7px; border-radius: 999px; color: var(--oc-muted); background: color-mix(in srgb, var(--oc-text) 7%, transparent); text-decoration: none; }
+.oc-feed.is-grouped > .oc-msg.is-first > .oc-time { order: 2; font-size: .75rem; color: var(--oc-muted); }
 .oc-feed.is-grouped > .oc-msg.is-first > .oc-text { order: 4; flex: 1 0 100%; }
 /* What follows the words (an address card, Shared's .ovlc or Chat's own, an agent run, the hidden-cards note) comes after
    them on its own line: without an order it sat before the name in a run's first message (11-19). */
