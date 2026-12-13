@@ -216,6 +216,16 @@ t('rooms: start one, post and join without JavaScript, private rooms stay privat
     r = await req('POST', '/r/inner-circle/members', form(alice, { username: 'bob', role: 'member' }));
     assert.strictEqual(r.headers.get('location'), '/r/inner-circle/settings?saved=1');
     assert.strictEqual((await req('GET', '/r/inner-circle', { headers: cookie(bob) })).status, 200, 'invited');
+    // UI note #642 (12-12): two rooms of one name used to read the same twice; a room whose topic is only its name says who is
+    // in it and when it moved instead.
+    r = await req('POST', '/rooms/new', form(alice, { name: 'Inner Circle Two', private: '1' }));
+    const twin = String(r.headers.get('location') || '').replace('/r/', '');
+    assert.ok(twin && twin !== 'inner-circle', 'a second room: ' + twin);
+    r = await req('POST', `/r/${twin}/settings`, form(alice, { name: 'Inner Circle', topic: 'Inner Circle', visibility: 'private', slow_seconds: '0' }));
+    const mineList = (await req('GET', '/rooms', { headers: cookie(alice) })).text;
+    const subOf = (slug) => { const m = new RegExp(`<li class="oc-row[^"]*"><a href="/r/${slug}">[\\s\\S]*?<span class="oc-row-sub">([^<]*)`).exec(mineList); return m ? m[1] : null; };
+    assert.strictEqual(subOf('inner-circle'), '2 members · started today', 'who is in it, not the name again');
+    assert.strictEqual(subOf(twin), '1 member · started today', 'so the two can be told apart');
     assert.strictEqual((await req('GET', '/r/inner-circle/settings', { headers: cookie(bob) })).headers.get('location'), '/r/inner-circle', 'members are not managers');
     const settings = await req('GET', '/r/inner-circle/settings', { headers: cookie(alice) });
     assert.match(settings.text, /Room settings/);
