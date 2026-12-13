@@ -157,7 +157,8 @@ t('the app page: signed out it invites a sign-in, signed in it lists the chats a
     // 12-08 walk: a compare link signed in kept no models (the messenger has no compare): it stays on this page.
     const compare = await web('GET', '/vibe?models=a-model,b-model', ann);
     assert.ok(!compare.text.includes('vibe-messenger.js'), 'a compare link keeps the page with its models');
-    assert.ok(compare.text.includes('id="vb-model-compare"'), 'and its compare switch');
+    // 12-12: comparing is Shared's picker (ov-ai-choice, up to three side by side), not a switch of Vibe's own.
+    assert.ok(/data-ai-choice[^>]*data-compare="3"/.test(compare.text), 'and the picker compares up to three');
     assert.strictEqual((signed.text.match(/<h1[\s>]/g) || []).length, 1, 'one h1 on a new chat: the greeting (the header names it in a <p>)');
     assert.ok(signed.text.includes('class="ovk-sidebar-item" href="/vibe/v-'), 'the rail lists their chats (the network\'s one sidebar, kit.sidebar)');
     // The rail leads to the rest of the person's agent: their tasks, their computers and robots, team workspaces.
