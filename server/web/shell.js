@@ -270,6 +270,8 @@ ${groups.map((g) => `<section class="oc-members-sec"><h3 class="oc-side-group">$
  * thing in a conversation's head; on a computer the list is beside the conversation and this is not drawn.
  */
 const toList = `<button type="button" class="oc-icon-btn oc-tolist" data-oc-panel="side" aria-label="All chats" title="All chats">${IC.sidebar}</button>`;
+/** The same way back as a link, for a page with no list beside it (Global chat: it goes to all your chats, 12-13). */
+const toListLink = `<a class="oc-icon-btn oc-tolist" href="/messages" aria-label="All chats" title="All chats">${IC.sidebar}</a>`;
 
 function channelHeader(o = {}) {
     const kind = o.kind === 'voice' ? IC.voice : '<span class="oc-chan-hash" aria-hidden="true">#</span>';
@@ -296,4 +298,4 @@ ${o.members ? `<aside class="oc-col oc-col-members" aria-label="${esc(o.membersL
 </div>`;
 }
 
-module.exports = { APP_BAR, toList, rail, railServers, serverData, composer, sideHome, sideServer, sideRooms, sideSettings, sideInbox, membersColumn, channelHeader, youBar, shell, personRow };
+module.exports = { APP_BAR, toList, toListLink, rail, railServers, serverData, composer, sideHome, sideServer, sideRooms, sideSettings, sideInbox, membersColumn, channelHeader, youBar, shell, personRow };

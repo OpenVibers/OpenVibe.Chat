@@ -355,7 +355,8 @@ ${about ? `<p>${esc(about)}</p>
                 rail: shell.rail({ global: true, dmUnread: dms.reduce((n, d) => n + d.unread, 0), servers: shell.railServers(mineServers) }),
                 // Global chat is one room for everyone: no conversations column beside it (12-12, the owner: "maybe hide when
                 // on global"); the rail's Home holds the conversations. The message column takes the width.
-                main: `<header class="oc-chan-head"><h1 id="oc-h" class="oc-chan-title">Global chat</h1><span class="oc-muted oc-chan-topic">Everyone on OpenVibe${home.peopleLine(activity)}</span><span class="oc-chan-tools"><span class="oc-live" id="oc-live" hidden>● live</span>${insightHtml}<a class="oc-icon-btn" href="/settings" aria-label="Chat settings" title="Chat settings">${IC.gear}</a></span></header>${insight ? insightTicker(insight) : ''}
+                // The way back to the list on a phone, as every room's head has (12-13, the owner in the menu's Chat door: "add back button").
+                main: `<header class="oc-chan-head">${shell.toListLink}<h1 id="oc-h" class="oc-chan-title">Global chat</h1><span class="oc-muted oc-chan-topic">Everyone on OpenVibe${home.peopleLine(activity)}</span><span class="oc-chan-tools"><span class="oc-live" id="oc-live" hidden>● live</span>${insightHtml}<a class="oc-icon-btn" href="/settings" aria-label="Chat settings" title="Chat settings">${IC.gear}</a></span></header>${insight ? insightTicker(insight) : ''}
 ${error}
 ${feedList}
 ${composer}`,

@@ -92,6 +92,11 @@ t('the shell: the rail, the side column, the members column and the bottom bar',
     assert.match(r.text, /<textarea id="oc-input" name="message" maxlength="2000" rows="1" required placeholder="Message #general"><\/textarea><button type="submit" class="oc-send" aria-label="Send"/);
 });
 
+t('Global chat opens with the way back to all your chats (12-13, the owner in the menu Chat door: "add back button")', async () => {
+    const r = await page('/', dee);
+    assert.match(r.text, /<header class="oc-chan-head"><a class="oc-icon-btn oc-tolist" href="\/messages" aria-label="All chats"/);
+});
+
 t('Activity: what is waiting for you, and nothing waiting said as that', async () => {
     let r = await page('/activity', bob);
     assert.strictEqual(r.status, 200);
