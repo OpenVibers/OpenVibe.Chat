@@ -121,16 +121,8 @@ router.get('/models', personOnly, async (_req, res) => {
  *   PUT /api/vibe/choices/chat.reply { model, source } → AI PUT /api/v1/me/choices/chat.reply as the person
  */
 const personToken = (req) => (req.cookies && req.cookies.ov_token) || null;
-async function aiAsPerson(req, path, { method = 'GET', body } = {}) {
-    const token = personToken(req);
-    if (!token) return null;
-    const config = require('../config');
-    const r = await fetch(`${config.ai.internalUrl}${path}`, { method, headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
-        body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(6000) });
-    const out = await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(new Error(out.detail || out.error || 'AI could not do that just now'), { status: r.status });
-    return out;
-}
+/** The SDK's AI client as the person asking (their own token), or null signed out. */
+const aiAsPerson = (req) => { const token = personToken(req); return token ? aiClient.asPerson(token) : null; };
 router.get('/choices', async (req, res) => {
     try {
         const cat = await aiClient.catalog({ kind: 'chat' });
@@ -139,7 +131,8 @@ router.get('/choices', async (req, res) => {
         const models = (cat && Array.isArray(cat.models) ? cat.models : []).filter((m) => !m.kind || m.kind === 'chat');
         const openvibe = [{ model: 'openvibe/auto', name: 'Auto', maker: 'OpenVibe', source: 'openvibe', price_estimate_usd: 0, speed_ms: null },
             ...models.map((m) => ({ model: m.slug, name: m.name || m.slug, maker: m.family || null, source: 'openvibe', price_estimate_usd: perAnswer(m), speed_ms: speed(m), adult: !!m.uncensored }))];
-        const mine = await aiAsPerson(req, '/api/v1/choices?task=chat.reply').catch(() => null);
+        const person = aiAsPerson(req);
+        const mine = person ? await person.choices.get('chat.reply').catch(() => null) : null;
         const choice = mine && mine.choice && openvibe.some((o) => o.model === mine.choice.model) ? { model: mine.choice.model, source: 'openvibe' } : { model: 'openvibe/auto', source: 'openvibe' };
         return res.set('Cache-Control', 'private, no-store').json({ task: 'chat.reply', choice, recommended: { model: 'openvibe/auto', source: 'openvibe' }, adult: !!(mine && mine.adult), options: { openvibe, keys: [], machines: [] } });
     } catch { return res.status(503).json({ detail: 'Models are unavailable right now.' }); }
@@ -148,8 +141,10 @@ router.put('/choices/:task', personOnly, async (req, res) => {
     if (req.params.task !== 'chat.reply') return res.status(404).json({ detail: 'Vibe saves its own task only.' });
     const b = req.body || {};
     if (typeof b.model !== 'string' || b.source !== 'openvibe') return res.status(422).json({ detail: 'A model from the list.' });
-    try { return res.json(await aiAsPerson(req, '/api/v1/me/choices/chat.reply', { method: 'PUT', body: { model: b.model, source: 'openvibe' } })); }
-    catch (err) { return res.status(err.status || 502).json({ detail: err.message }); }
+    const person = aiAsPerson(req);
+    if (!person) return res.status(401).json({ detail: 'Sign in to save a model.' });
+    try { return res.json(await person.choices.set('chat.reply', { model: b.model, source: 'openvibe' })); }
+    catch (err) { return res.status(err.status || 502).json({ detail: err.status && err.status < 500 ? err.message : 'AI could not save that just now' }); }
 });
 router.post('/settings', personOnly, asked, async (req, res) => {
     try {

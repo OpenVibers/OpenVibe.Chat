@@ -193,6 +193,16 @@ async function complete({ model, messages, subject, temperature = null }) {
         run_id: run.id || null };
 }
 
+/**
+ * AI as one person, with their own token (the ov_token cookie): their saved choices (ai.choices.get/set) and the like,
+ * through the SDK's AI client rather than a fetch of Chat's own (12-12: Vibe's model picker).
+ */
+function asPerson(token, { timeoutMs = 6000 } = {}) {
+    const { createClient } = require('openvibe-sdk');
+    const { createAiClient } = require('openvibe-sdk/ai');
+    return createAiClient(createClient({ token, timeoutMs }), { baseUrl: config.ai.internalUrl });
+}
+
 async function catalog({ kind = null } = {}) {
     if (_catalog) return _catalog({ kind });
     const q = kind ? `?kind=${encodeURIComponent(kind)}` : '';
@@ -201,5 +211,5 @@ async function catalog({ kind = null } = {}) {
     return res.json();
 }
 
-module.exports = { structured, stream, complete, catalog, enabled, bearer, http, lastProblem, _setClient(c) { _ai = c; }, _setCatalog(c) { _catalog = c; }, _setComplete(c) { _complete = c; }, _setHttp(h) { _http = h; }, _setTokens(t) { _tokens = t; },
+module.exports = { structured, stream, complete, catalog, asPerson, enabled, bearer, http, lastProblem, _setClient(c) { _ai = c; }, _setCatalog(c) { _catalog = c; }, _setComplete(c) { _complete = c; }, _setHttp(h) { _http = h; }, _setTokens(t) { _tokens = t; },
     _setProblem(p) { _lastProblem = p; }, _reset() { _ai = null; _http = null; _tokens = null; _complete = null; _catalog = null; _lastProblem = null; } };

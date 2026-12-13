@@ -40,13 +40,17 @@
   // The model is Shared's picker (ov-ai-choice: search, compare up to three, the maker marks; 12-12, the owner: "always
   // use shared systems"). Its choice arrives as 'ai-choice': one model, or { choices } while comparing; Auto is none.
   var picker = document.querySelector('.vb-model-picker [data-ai-choice]');
+  // A model's name as the picker said it (its id's last part until then): the guest note names what they picked.
+  var modelNames = {};
+  function modelLabel(id) { return modelNames[id] || String(id || '').split('/').pop(); }
   function syncModelChip() {
     var label = picker && picker.querySelector('[data-ai-label]');
-    if (label) label.textContent = chosenModels.length > 1 ? chosenModels.length + ' models' : chosenModels[0] || 'Auto';
+    if (label) label.textContent = chosenModels.length > 1 ? chosenModels.length + ' models' : chosenModels.length ? modelLabel(chosenModels[0]) : 'Auto';
   }
   if (picker) picker.addEventListener('ai-choice', function (e) {
     var d = e.detail || {};
     var list = Array.isArray(d.choices) ? d.choices : [d];
+    list.forEach(function (c) { if (c && c.model && c.name) modelNames[c.model] = String(c.name); });
     chosenModels = list.map(function (c) { return c && c.model; }).filter(function (m) { return m && m !== 'openvibe/auto'; }).slice(0, 3);
     persistModelChoice();
   });
