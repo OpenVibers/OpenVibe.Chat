@@ -108,4 +108,27 @@ t('an embedded page: framed by the site that signed it in, no bar of its own; a 
     assert.ok(!/oc-embedded/.test(normal.text));
 });
 
+t('the framed page\'s chat socket is the person: its session cookie is HttpOnly (the owner, 12-13: "why anon me")', async () => {
+    const own = require('../server/config').web.baseUrl;
+    const signedIn = `ov_embed=${encodeURIComponent('https://openvibe.live')}; ov_token=${ann.token}`;
+    const ws = await h.ws({ ip: '198.51.100.41', origin: own, cookie: signedIn });
+    ws.sendJson({ type: 'join' });
+    const auth = await ws.next((m) => m.type === 'auth');
+    assert.strictEqual(auth.authenticated, true, JSON.stringify(auth));
+    assert.strictEqual(auth.user_id, ann.id);
+    ws.close();
+    // Another site's page with the same cookies, and Chat's own page without ov_embed, still sign in with a token.
+    for (const [ip, origin, cookie] of [['198.51.100.42', 'https://openvibe.live', signedIn], ['198.51.100.43', own, `ov_token=${ann.token}`]]) {
+        const other = await h.ws({ ip, origin, cookie });
+        other.sendJson({ type: 'join' });
+        assert.strictEqual((await other.next((m) => m.type === 'auth')).authenticated, false, origin);
+        other.close();
+    }
+});
+
+t('a page may send attachments to Media (the composer\'s uploads; "The file did not upload", 12-13)', async () => {
+    const page = await get('/');
+    assert.match(String(page.headers.get('content-security-policy') || ''), /connect-src[^;]*https:\/\/openvibe\.media(\s|;|$)/);
+});
+
 t('done', async () => { await h.close(); });

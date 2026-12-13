@@ -23,7 +23,7 @@ const crypto = require('crypto');
 const db = require('../db/database');
 const config = require('../config');
 const ctx = require('../live-context');
-const { extractWsToken, authenticateWs } = require('../auth/auth');
+const { extractWsToken, embedWsToken, authenticateWs } = require('../auth/auth');
 const session = require('../auth/network-session');
 const { clientIpOf } = require('../net/client-ip');
 const permissions = require('../auth/permissions');
@@ -315,8 +315,9 @@ class ChatServer {
         }
 
         const urlParams = new URL(req.url, 'http://localhost').searchParams;
-        // A bot's bearer; a browser's socket starts anonymous and signs in with its join.
-        const token = extractWsToken(req);
+        // A bot's bearer; a browser's socket starts anonymous and signs in with its join, except Chat's own page in
+        // another site's frame, whose session cookie it cannot read: the upgrade's cookie signs that one in (12-13).
+        const token = extractWsToken(req) || embedWsToken(req);
         const streamId = parseInt(urlParams.get('stream')) || null;
         // A token in the address is never read (addresses land in logs and proxies); a bot that put one there used to
         // sit anonymous with no word why (Maticus, 2026-10-26). It is told how, once the socket is set up.

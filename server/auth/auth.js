@@ -13,6 +13,24 @@
 const ctx = require('../live-context');
 const session = require('./network-session');
 const { isExtensionOrigin } = require('./extension-origin');
+const config = require('../config');
+
+/** The Cookie header as an object (raw Node/WebSocket upgrade requests do not go through cookie-parser). */
+function cookiesOf(req) {
+    if (req.cookies && typeof req.cookies === 'object') return req.cookies;
+    const parsed = {};
+    const cookieHeader = req.headers?.cookie;
+    if (!cookieHeader || typeof cookieHeader !== 'string') return parsed;
+    for (const part of cookieHeader.split(';')) {
+        const idx = part.indexOf('=');
+        if (idx === -1) continue;
+        const key = part.slice(0, idx).trim();
+        const value = part.slice(idx + 1).trim();
+        if (!key) continue;
+        try { parsed[key] = decodeURIComponent(value); } catch { parsed[key] = value; }
+    }
+    return parsed;
+}
 
 /**
  * What an hbt_ API token may do over REST, by scope (Live's apiTokenAllows, verbatim).
@@ -101,6 +119,22 @@ function extractWsToken(req) {
  */
 function banExemptionToken(req) {
     return extractTokenFrom(req).token;
+}
+
+/**
+ * A framed Chat page's own socket (12-13). Inside another OpenVibe site's frame (the menu's Chat door) the session is
+ * the partitioned, HttpOnly ov_token cookie that /embed/session set (web/app-embed-pages.js), so the page cannot read
+ * it to send in its join, and the person sat in Global chat as an anon number (the owner's phone, 12-13: "why anon
+ * me"). The upgrade carries that cookie: it signs the socket in when the request also carries ov_embed (a frame Chat
+ * signed in itself) and comes from Chat's own pages (its Origin is one of Chat's sites). Any other site's socket still
+ * brings its bearer or its join token.
+ */
+function embedWsToken(req) {
+    const origin = String(req.headers?.origin || '').replace(/\/+$/, '');
+    const own = [config.web && config.web.baseUrl, config.party && config.party.baseUrl].filter(Boolean);
+    if (!origin || !own.includes(origin)) return null;
+    const c = cookiesOf(req);
+    return c.ov_embed && c.ov_token ? String(c.ov_token) : null;
 }
 
 /**
@@ -221,6 +255,7 @@ module.exports = {
     extractToken,
     requestUser,
     extractWsToken,
+    embedWsToken,
     banExemptionToken,
     authenticateWs,
     requireAuth,
