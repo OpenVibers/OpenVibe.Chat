@@ -202,7 +202,9 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-dm-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
 .oc-dm-head h1 { margin: 0; }
 .oc-dm-call button { padding: 7px 14px; }
-.oc-page-tools #oc-view-toggle, .oc-page-tools .oc-dm-call .oc-icon-btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; width:auto; min-width:40px; padding:0 8px; white-space:nowrap; }
+/* #oc-view-toggle:not(.ovk-pop-item): the standalone icon button; inside the More menu it is a menu row and keeps its words
+   (12-13, Codex's note #710: squeezed to 44 px, "Show as a chat room" read "Sh…" on a phone). */
+.oc-page-tools #oc-view-toggle:not(.ovk-pop-item), .oc-page-tools .oc-dm-call .oc-icon-btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; width:auto; min-width:40px; padding:0 8px; white-space:nowrap; }
 .oc-view-label, .oc-call-label { font-size:.8rem; }
 .oc-av img { width:100%; height:100%; border-radius:inherit; object-fit:cover; display:block; }
 .oc-bubbles { display:flex; flex-direction:column; align-items:stretch; gap:5px; padding:16px clamp(12px,3vw,28px) 22px; }
@@ -238,7 +240,7 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-new-pop li small { display:block; color:var(--oc-muted); }
 .oc-feed.oc-bubbles { max-height:none; flex:1; min-height:0; margin:0; padding:16px clamp(12px,3vw,28px) 22px; border:0; border-radius:0; background:transparent; }
 @media (max-width:560px) {
-  .oc-page-tools #oc-view-toggle, .oc-page-tools .oc-dm-call .oc-icon-btn, .oc-new-picker > summary { width:44px; min-width:44px; height:44px; padding:0; }
+  .oc-page-tools #oc-view-toggle:not(.ovk-pop-item), .oc-page-tools .oc-dm-call .oc-icon-btn, .oc-new-picker > summary { width:44px; min-width:44px; height:44px; padding:0; }
   .oc-view-label, .oc-call-label, .oc-new-picker > summary span { display:none; }
   .oc-page-head:has(> .oc-page-tools > .oc-new-picker) { position:relative; }
   .oc-new-picker { position:static; }   /* the picker is as wide as the page's head, not 360px hanging over the rail */
