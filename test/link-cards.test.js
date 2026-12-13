@@ -312,6 +312,24 @@ t('a send does not wait for a slow card, and the card lands on the row afterward
     assert.strictEqual(read.body.messages.find((m) => m.id === r.body.message.id).card.title, 'Slow film');
 });
 
+t('your own global message can be deleted by you alone, and it is gone from the history (12-13)', async () => {
+    // Codex's "door test" in Global chat could not be taken back: only a whole history could be deleted.
+    const text = 'door test ' + Date.now();
+    await globalSend(ann, text);
+    const mine = (await h.http('GET', '/api/chat/global/history?limit=50', { token: ann.token })).body.messages.find((m) => m.message === text);
+    assert.ok(mine && mine.id, 'the message is there');
+    const notMine = await h.http('DELETE', `/api/chat/messages/${mine.id}`, { token: bob.token });
+    assert.strictEqual(notMine.status, 403, 'someone else cannot delete it');
+    const signedOut = await h.http('DELETE', `/api/chat/messages/${mine.id}`, {});
+    assert.strictEqual(signedOut.status, 401);
+    const gone = await h.http('DELETE', `/api/chat/messages/${mine.id}`, { token: ann.token });
+    assert.deepStrictEqual([gone.status, gone.body.deleted], [200, mine.id], gone.text);
+    const after = (await h.http('GET', '/api/chat/global/history?limit=50', { token: ann.token })).body.messages;
+    assert.ok(!after.some((m) => m.id === mine.id), 'gone from the history');
+    assert.strictEqual((await h.http('DELETE', `/api/chat/messages/${mine.id}`, { token: ann.token })).status, 404, 'twice: no such message');
+    assert.strictEqual((await h.http('DELETE', '/api/chat/messages/abc', { token: ann.token })).status, 404);
+});
+
 t('a 100-message history refreshes at most six stale cards in one read', async () => {
     const made = await h.http('POST', '/api/chat/rooms', { token: ann.token, body: { name: 'Stale cards' } });
     assert.strictEqual(made.status, 201, made.text);

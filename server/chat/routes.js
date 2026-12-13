@@ -333,6 +333,27 @@ router.patch('/messages/:id', requireAuth, limits('chat.message.edit', { minute:
     } catch (err) { return res.status(err.status || 500).json({ error: err.status ? err.message : 'Failed to edit message' }); }
 });
 
+// Delete one of your own messages (12-13: Codex's "door test" in Global chat could not be taken back; only your whole
+// history could). The author only, signed in; a soft delete as a moderator's is (moderators still see it in the
+// logs), shown gone everywhere the line was, and kept in the moderation log.
+router.delete('/messages/:id', requireAuth, limits('chat.message.delete', { minute: 30, hour: 300 }), async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) return res.status(404).json({ error: 'No such message' });
+    try {
+        const row = await db.get('SELECT id, user_id, stream_id, is_deleted FROM chat_messages WHERE id = ?', [id]);
+        if (!row || row.is_deleted) return res.status(404).json({ error: 'No such message' });
+        if (!row.user_id || Number(row.user_id) !== Number(req.user.id)) return res.status(403).json({ error: 'You can delete only your own messages' });
+        await db.deleteChatMessage(id, req.user.id);
+        const chatServer = require('./chat-server');
+        await chatServer._broadcastDeletedMessages(row.stream_id || null, [id]);
+        try {
+            await db.logModerationAction({ scope_type: row.stream_id ? 'stream' : 'site', scope_id: row.stream_id || undefined, actor_user_id: req.user.id,
+                action_type: 'self_message_delete', details: { message_id: id, stream_id: row.stream_id || null } });
+        } catch { /* the log is not the delete */ }
+        return res.json({ deleted: id });
+    } catch (err) { return res.status(500).json({ error: 'Failed to delete the message' }); }
+});
+
 router.get('/messages/:id/edits', requireAuth, async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id < 1) return res.status(404).json({ error: 'No such message' });
