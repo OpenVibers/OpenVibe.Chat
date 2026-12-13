@@ -131,7 +131,9 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
         // still call Chat's DM API there (openvibe.party is on the credentialed CORS list, server/app.js).
         // https://openvibe.actor: a Vibe chat draws the agent's canvas beside it (plan HO9), only the two canvas
         // GETs and only with the person's own Bearer (the Actor API's CORS route).
-        `connect-src 'self' ${wsOrigin} https://openvibe.chat https://openvibe.actor https://openvibe.network https://openvibe.quest wss://openvibe.network https://openvibe.events wss://openvibe.events https://cloudflareinsights.com`,
+        // https://openvibe.media: the composer sends a picked file to Media's attachments with the person's Bearer
+        // (Shared ov-composer.js); without it every DM and room attachment failed as "The file did not upload" (12-13).
+        `connect-src 'self' ${wsOrigin} https://openvibe.chat https://openvibe.media https://openvibe.actor https://openvibe.network https://openvibe.quest wss://openvibe.network https://openvibe.events wss://openvibe.events https://cloudflareinsights.com`,
         // A workspace room's shared screen: a screen share page from OpenVibe.Bot (rooms.screen_url).
         `frame-src 'self' https://openvibe.bot https://*.openvibe.link https://openvibe.network${partyProviders ? ' https://www.youtube-nocookie.com https://player.twitch.tv https://embed.twitch.tv' : ''}`,
         // In another OpenVibe site's frame (app-embed-pages.js): those sites; otherwise this one only.

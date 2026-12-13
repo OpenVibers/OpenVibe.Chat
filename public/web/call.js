@@ -48,7 +48,9 @@
   // The session token (the ov_token cookie is JS-readable), presented in the socket's first message.
   function sessionToken() {
     var m = /(?:^|;\s*)ov_token=([^;]+)/.exec(document.cookie || '');
-    return m ? decodeURIComponent(m[1]) : null;
+    if (m) return decodeURIComponent(m[1]);
+    // In another site's frame the session cookie is HttpOnly: the token the host sent (embed-app.js) instead (12-13).
+    try { var N = window.OpenVibeNavbar; var t = N && typeof N.viewerToken === 'function' ? N.viewerToken() : ''; return t || null; } catch (e) { return null; }
   }
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function setClass(n, c, on) {
