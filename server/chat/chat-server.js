@@ -1318,6 +1318,7 @@ class ChatServer {
             if (shown.retract.length && !permissions.can(client.user, 'staff.moderation.bypass')) {
                 const ids = [...shown.retract, chatMsg.id].filter(Boolean);
                 for (const id of ids) await db.deleteChatMessage(id, null).catch(() => {});
+                require('./history-store').invalidate('global');
                 await this.broadcastGlobal({ type: 'delete-messages', ids });
                 this.sendTo(ws, { type: 'system', message: GLOBAL_SLUR_REFUSED });
             } else {
@@ -3160,6 +3161,9 @@ class ChatServer {
 
     async _broadcastDeletedMessages(streamId, ids) {
         if (!Array.isArray(ids) || ids.length === 0) return;
+        // The first-paint memo keys on the newest id, which a deletion does not change (12-13): drop it, or a deleted
+        // line stays in the history a new reader gets.
+        require('./history-store').invalidate();
         const payload = { type: 'delete-messages', ids };
         if (streamId) {
             // The stream's room, the rest of its channel room (other slots, the offline room, a

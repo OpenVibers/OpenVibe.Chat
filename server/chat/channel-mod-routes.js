@@ -286,6 +286,7 @@ router.post('/:channelId/moderation/messages/:messageId/delete', requireAuth, re
 
         await db.deleteChatMessage(messageId, req.user.id);
 
+        require('./history-store').invalidate();   // the first-paint memo (12-13)
         const delPayload = { type: 'delete-messages', ids: [messageId] };
         const chanUid = message.channel_user_id || (message.stream_id ? (await ctx.getStreamById(message.stream_id) || {}).user_id || null : null);
         try {
