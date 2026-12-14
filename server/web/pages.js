@@ -1769,9 +1769,17 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
             || String(req.path || '').startsWith('/.well-known/')
             || !/\btext\/html\b/.test(req.get('accept') || '')) return next();
         try {
+            // The shared not-found card (12-13, the owner, of a not-found page on a phone: "the button styles are lame, need
+            // icons, and the overall layout and design for these kinda pages needs overhaul").
+            const kit = require('openvibe-shared/kit');
             await page(req, res, 404, {
-                title: 'Page not found', path: req.path, robots: 'noindex',
-                body: `<h1>Page not found</h1><p>There is no page at <code>${esc(req.path.slice(0, 200))}</code>. It may have moved, or the link may be wrong.</p><p><a href="/">Global chat</a> · <a href="/rooms">Rooms</a> · <a href="/messages">Messages</a></p>`,
+                title: 'Page not found', path: req.path, robots: 'noindex', kit: true,
+                body: kit.gone({
+                    status: 404, title: 'Page not found', icon: 'link-off',
+                    text: `There is no page at ${req.path.slice(0, 120)}. It may have moved, or the link may be wrong.`,
+                    actions: [{ href: '/', label: 'Global chat', icon: 'chat' }, { href: '/rooms', label: 'Rooms', icon: 'list' }, { href: '/messages', label: 'Messages', icon: 'user' }],
+                    report: { href: 'https://openvibe.help/tickets/new?site=openvibe.chat', label: 'Report a broken link' },
+                }),
             });
         } catch (err) { next(err); }
     });
