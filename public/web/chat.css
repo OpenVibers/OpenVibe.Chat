@@ -231,6 +231,10 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-new-picker { position:relative; }
 .oc-new-picker > summary { list-style:none; display:inline-flex; align-items:center; justify-content:center; gap:7px; width:auto; min-width:44px; height:44px; padding:0 12px; cursor:pointer; border:1px solid var(--oc-line); background:var(--oc-panel); }
 .oc-new-picker > summary::-webkit-details-marker { display:none; }
+/* 12-13 (Codex's UI note #742, 1280 px): the pen took .oc-icon-btn's 60 % of a button whose width is its own content, and
+   squeezed "New" to one letter a line, out of the button. The pen is 20 px and the word stays on one line. */
+.oc-new-picker > summary > .oc-i { flex:none; width:20px; height:20px; }
+.oc-new-picker > summary > span { white-space:nowrap; }
 .oc-new-pop { position:absolute; z-index:8; right:0; top:48px; width:min(360px,calc(100vw - 28px)); padding:12px; border:1px solid var(--oc-line); border-radius:12px; background:var(--oc-panel); box-shadow:0 12px 36px #0005; }
 .oc-new-pop label { display:block; font-weight:650; margin-bottom:6px; }
 .oc-new-pop input { width:100%; }
