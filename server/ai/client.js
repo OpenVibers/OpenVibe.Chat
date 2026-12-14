@@ -168,6 +168,26 @@ async function stream(workflow, input, opts = {}, onText = () => {}) {
     }
 }
 
+/**
+ * What a person reads when AI does not answer (12-13: Vibe showed "AI answered 422" and bare codes such as
+ * ai.allowance_spent). AI's own sentence when it sends one, else plain words by code; never a bare status.
+ */
+const AI_WORDS = {
+    'ai.allowance_spent': 'Today\'s free AI is used up. It comes back at midnight UTC, or use your own key.',
+    'quota.exceeded': 'OpenVibe\'s AI has reached its limit for today. Try again later.',
+    'ai.rate_limited': 'Too many requests right now. Wait a minute and try again.',
+    'ai.model_not_found': 'That model is not available right now. Pick another one.',
+    'ai.resting': 'No model can answer right now. Try again in a minute.',
+    'billing.payer_required': 'This model needs Vibes or your own key.',
+    'billing.insufficient_funds': 'Not enough Vibes for this model. Add some or pick a free one.',
+};
+function aiWords(code, detail, status) {
+    if (code && AI_WORDS[code]) return AI_WORDS[code];
+    const said = typeof detail === 'string' ? detail.trim() : '';
+    if (said && said.length <= 240 && !/^[a-z_]+\.[a-z_.]+$/.test(said)) return said;
+    return status ? `The model could not answer (OpenVibe AI: ${status}).` : 'The model could not answer.';
+}
+
 /** An explicit catalogue model, billed by AI to the person named in on_behalf_of. */
 async function complete({ model, messages, subject, temperature = null }) {
     if (_complete) return _complete({ model, messages, subject, temperature });
@@ -181,9 +201,14 @@ async function complete({ model, messages, subject, temperature = null }) {
             ...(temperature == null ? {} : { temperature }) }, on_behalf_of: { type: 'user', id: subject }, options: { cache: 'none' } }),
         signal: AbortSignal.timeout(config.ai.waitMs + 10000),
     });
-    const body = await res.json();
+    const body = await res.json().catch(() => null);
     const run = body && (body.run || body);
-    if (!res.ok || !run || !['succeeded', 'cached'].includes(run.status)) throw new Error((run && run.error && run.error.code) || `AI answered ${res.status}`);
+    if (!res.ok || !run || !['succeeded', 'cached'].includes(run.status)) {
+        const problem = (run && run.error) || body || {};
+        const err = new Error(aiWords(problem.code, problem.detail || problem.message, res.status));
+        err.code = problem.code || null;
+        throw err;
+    }
     const choice = run.output && run.output.choices && run.output.choices[0];
     return { text: String((choice && choice.message && choice.message.content) || ''),
         model: (run.output && run.output.model) || (run.provenance && run.provenance.model) || model,
@@ -211,5 +236,5 @@ async function catalog({ kind = null } = {}) {
     return res.json();
 }
 
-module.exports = { structured, stream, complete, catalog, asPerson, enabled, bearer, http, lastProblem, _setClient(c) { _ai = c; }, _setCatalog(c) { _catalog = c; }, _setComplete(c) { _complete = c; }, _setHttp(h) { _http = h; }, _setTokens(t) { _tokens = t; },
+module.exports = { structured, stream, complete, catalog, asPerson, enabled, bearer, http, lastProblem, aiWords, _setClient(c) { _ai = c; }, _setCatalog(c) { _catalog = c; }, _setComplete(c) { _complete = c; }, _setHttp(h) { _http = h; }, _setTokens(t) { _tokens = t; },
     _setProblem(p) { _lastProblem = p; }, _reset() { _ai = null; _http = null; _tokens = null; _complete = null; _catalog = null; _lastProblem = null; } };
