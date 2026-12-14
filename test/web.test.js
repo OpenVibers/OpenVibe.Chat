@@ -305,9 +305,9 @@ t('unknown pages: a browser gets the site\'s HTML 404 page, the API and other cl
     const r = await req('GET', '/__ovcheck-404', { headers: html });
     assert.strictEqual(r.status, 404);
     assert.match(r.headers.get('content-type'), /^text\/html/);
-    assert.match(r.text, /<h1>Page not found<\/h1>/);
+    assert.match(r.text, /<h1 id="ovk-gone-h" class="ovk-gone-title">Page not found<\/h1>/, 'the shared not-found card (12-13)');
     assert.match(r.text, /<meta name="robots" content="noindex">/);
-    assert.match(r.text, /<code>\/__ovcheck-404<\/code>/);
+    assert.ok(r.text.includes('There is no page at /__ovcheck-404.'), 'it names the address');
     assert.ok(!/og:image/.test(r.text), 'a noindex page advertises no card');
     assert.match(r.text, /\/shared\/navbar\.js\?v=/, 'inside the Frame, like every page');
     const x = await req('GET', '/%3Cscript%3Ex', { headers: html });
@@ -430,6 +430,19 @@ t('the front page shows real activity: this week\'s numbers, the busiest stream 
     const shown = [...r.text.matchAll(/<summary>([^<]*)<\/summary>/g)].map((m) => m[1].replace(/&#39;/g, "'"));
     assert.deepStrictEqual(faq.mainEntity.map((q) => q.name), shown, 'every question in the FAQPage is on the page');
     assert.match(r.text, /<meta name="description" content="[^"]{50,160}">/);
+});
+
+t('an address nothing answers: a browser gets the shared not-found card, a client not asking for HTML still gets JSON (12-13)', async () => {
+    const page = await req('GET', '/ov-not-a-page-1213', { headers: { accept: 'text/html,application/xhtml+xml' } });
+    assert.strictEqual(page.status, 404);
+    assert.match(page.headers.get('content-type') || '', /text\/html/);
+    assert.match(page.text, /<section class="ovk-gone[^"]*" aria-labelledby="ovk-gone-h">/, 'kit.gone');
+    for (const href of ['/', '/rooms', '/messages']) assert.match(page.text, new RegExp(`class="ovk-btn[^"]*"[^>]*href="${href.replace(/\//g, '\\/')}"|href="${href.replace(/\//g, '\\/')}"[^>]*class="ovk-btn`), `a way on to ${href}`);
+    assert.match(page.text, /kit\.css/, 'the kit\'s stylesheet');
+    assert.match(page.text, /<meta name="robots" content="noindex/, 'noindex');
+    const api = await req('GET', '/ov-not-a-page-1213');
+    assert.strictEqual(api.status, 404);
+    assert.deepStrictEqual(JSON.parse(api.text), { error: 'Not found' }, 'no Accept: the JSON 404 as before');
 });
 
 t.run(async () => { if (h && h.close) await h.close(); });
