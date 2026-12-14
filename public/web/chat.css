@@ -934,6 +934,9 @@ div.oc-set-row { cursor: default; }
     border: 1px solid var(--border, rgba(255, 255, 255, .1)); border-radius: 12px; background: var(--bg-card, #121826); box-shadow: 0 16px 40px -18px rgba(0, 0, 0, .6);
     font-size: .84rem; line-height: 1.5; color: var(--text-secondary, #96a7c2); }
 .oc-rules > ul li + li { margin-top: 3px; }
+/* 12-13 (UI note #735, /r/food at 390 px): the list hangs from the room's title, which starts ~130 px in on a phone, and
+   at 86vw it ran 60 px off the right edge. On a phone it spans the screen, 12 px in from each side, under its summary. */
+@media (max-width: 560px) { .oc-rules > ul { position: fixed; left: 12px; right: 12px; top: auto; min-width: 0; max-width: none; } }
 
 /* A Co-pilot room's banner and the agent's poll (Agent Streams S5). */
 .oc-agent-banner { margin: 4px 0 12px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 40%, transparent);
