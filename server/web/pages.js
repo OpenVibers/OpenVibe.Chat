@@ -424,7 +424,7 @@ ${composer}`,
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
             page: { view: 'global', latest: latest_id, historyMore, signedIn, me: signedIn ? actor.user.username : null,
-                openRef: { service: 'chat', kind: 'global', id: 'global' } },
+                openRef: { service: 'chat', kind: 'room', id: 'global', site: 'chat' } },
             shell: appShell, footer: appShell ? 'none' : 'full',
             // In another OpenVibe site's frame, signed in or out: the app (12-16; it was the room alone, 12-11). Chat's own
             // welcome, its questions and its links are for openvibe.chat itself.
@@ -801,10 +801,9 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
         const dmUnread = dms.reduce((n, d) => n + (d.current ? 0 : d.unread), 0);
         await page(req, res, 200, {
             actor, shell: true, title, path: `/messages/${id}`, active: 'messages', robots: 'noindex, nofollow', script: true, footer: 'none',
-            // A DM's view numbers belong to its participants only: it is counted under chat:dm:<conversation id>,
-            // Media never shows a DM publicly beyond its `views`, and its real numbers are never shown to anyone else.
-            page: { view: 'dm', conversation: id, messageView: view, latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: dmPage.more, me: me.id, other: other ? { id: other.id, username: other.username || '' } : null,
-                openRef: { service: 'chat', kind: 'dm', id: String(id) } },
+            // A DM never gets a view ref and never writes a room audience row (views plan step 5, Task 20): a DM is
+            // private to its two people, so no DM id is ever put in Media or in room_audience_opens.
+            page: { view: 'dm', conversation: id, messageView: view, latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: dmPage.more, me: me.id, other: other ? { id: other.id, username: other.username || '' } : null },
             body: shell.shell({
                 rail: shell.rail({ home: true, dmUnread, servers: shell.railServers(mineServers) }),
                 side: shell.sideHome({ dms, friends: contacts.friends, requests: contacts.requests, you: { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } }),
@@ -1287,6 +1286,7 @@ ${people}
         if (room.server_id) return res.redirect(302, await channelUrl(room));
         // A person's own Vibe chat opens in the Vibe app (its links in task pages and messages name /r/<slug>).
         if (me && Number(room.assistant) === 1 && await require('../rooms/vibe').ownChat(room.slug, me)) return res.redirect(302, `/vibe/${encodeURIComponent(room.slug)}`);
+        if (Number(room.assistant) !== 1) await require('../rooms/audience').noteOpen(req, String(room.id), me);
         const roomPage = await rooms.historyPage(room, { limit: 50 });
         const msgs = roomPage.messages.slice().reverse();
         if (me && can.role) await rooms.markRead(room, me);
@@ -1333,7 +1333,7 @@ ${people}
             footer: 'none', shell: true, upload: pictures.enabled(), player: true, scripts: [...(ais.length ? ['vibe-md.js'] : []), ...(pictures.enabled() ? ['picture-upload.js'] : [])],
             description,
             page: { view: 'room', room: room.slug, kind: room.kind, pics: pictures.enabled() ? pictures.publicUrl() : null, ai: ais.map((a) => a.handle), latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: roomPage.more, me: me ? me.id : null, moderate: can.moderate, post: can.post, role: can.role,
-                openRef: { service: 'chat', kind: 'room', id: room.slug, ...(typeof room.owner_subject === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(room.owner_subject) ? { creator: room.owner_subject } : {}) },
+                openRef: { service: 'chat', kind: 'room', id: String(room.id), site: 'chat', ...(typeof room.owner_subject === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(room.owner_subject) ? { creator: room.owner_subject } : {}) },
                 ...(callReady ? { call: { channel: `room-${room.slug}`, join: can.join, talk: can.talk } } : {}) },
             body: shell.shell({
                 rail: shell.rail({ dmUnread, servers: shell.railServers(mineServers) }),

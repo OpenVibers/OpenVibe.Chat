@@ -210,6 +210,7 @@ ${sheet}`,
         if (!pick) return page(req, res, 404, { actor, title: 'No such channel', path: req.path, robots: 'noindex', body: `<h1>No such channel</h1><p><a href="/s/${esc(server.slug)}">${esc(server.name)}</a></p>` });
         const room = await rooms.bySlug(pick.room);
         const rcan = await rooms.access(room, me);
+        if (room && Number(room.assistant) !== 1) await require('../rooms/audience').noteOpen(req, String(room.id), me);
         if (room.forum_space) {
             const forum = require('../rooms/community-forum');
             const bearer = /^Bearer\s+(.+)$/i.exec(String(req.get('authorization') || ''));
@@ -334,10 +335,9 @@ ${sheet}`,
         // request, and the channel's own URL when the request named it. `back` stays the channel URL the composer
         // and the sign-in link post to (POST /s/:slug/:channel).
         const canonicalPath = req.params.channel ? back : `/s/${server.slug}`;
-        // Room view counts (12-16, Task 8): the server page counts the server, a channel page counts that channel.
-        const openRef = req.params.channel
-            ? { service: 'chat', kind: 'channel', id: `${server.slug}/${pick.slug}`, ...ownerCreator(server.owner_subject) }
-            : { service: 'chat', kind: 'server', id: server.slug, ...ownerCreator(server.owner_subject) };
+        // Room view counts (12-16, Task 20): a server page and a channel page both open the channel's room, with the
+        // server owner's subject as creator when known.
+        const openRef = { service: 'chat', kind: 'room', id: String(room.id), site: 'chat', ...ownerCreator(server.owner_subject) };
         const insight = room ? await require('../chat/room-insight').room(room, { enabled: rooms.insightOn(room) }).catch(() => null) : null;
         const insightHtml = insight ? insightBlock(insight) : '';
         const serverEmojis = config.emotes.serverEmojiEnabled ? await require('../db/database').all('SELECT code, media_url FROM emotes WHERE server_id = ? ORDER BY lower(code)', [server.id]) : [];
