@@ -7,13 +7,16 @@
  * 'u:<user id>', anonymous visitors are an HMAC of address and user agent with a day-rotating key (no address is
  * stored). Distinct people are counted once per day and across the 7-day window. A chatter is one of those people
  * who also sent a message in the room in the same window (room_messages); lurkers are the rest, so
- * opened = chatted + lurked. DMs are never noted here.
+ * opened = chatted + lurked. DMs are never noted here. Rows older than the 7-day window (8 days) are pruned so the
+ * daily-salted anonymous keys are not kept forever.
  */
 const crypto = require('crypto');
 const db = require('../db/database');
 const config = require('../config');
 
 const DAY_MS = 86_400_000;
+const OPEN_KEEP_DAYS = 8;
+let pruneTimer = null;
 
 function dayOf(ms) {
     return new Date(ms).toISOString().slice(0, 10);
@@ -80,4 +83,18 @@ async function audienceOf(room, { now = Date.now() } = {}) {
     return { today: shape(todaySet, todayChatters), week: shape(weekSet, weekChatters) };
 }
 
-module.exports = { noteOpen, audienceOf, dayOf, personKeyFor, anonymousKey };
+/** Drop room-open rows older than 8 days: enough for the 7-day window, and the daily hash does not live forever. */
+async function prune({ now = Date.now(), days = OPEN_KEEP_DAYS } = {}) {
+    const cutoff = dayOf(now - days * DAY_MS);
+    return Number(((await db.run('DELETE FROM room_audience_opens WHERE day < ?', [cutoff])) || {}).changes) || 0;
+}
+
+/** The server's periodic prune (server/index.js); off in tests, which call prune() themselves (as party-pool). */
+function start({ intervalMs = 6 * 60 * 60 * 1000, log = console } = {}) {
+    if (pruneTimer || config.nodeEnv === 'test') return;
+    pruneTimer = setInterval(() => { prune().catch((err) => log.warn?.('[RoomAudience] prune failed:', err && err.message)); }, Math.max(60_000, intervalMs));
+    if (pruneTimer.unref) pruneTimer.unref();
+}
+function stop() { if (pruneTimer) clearInterval(pruneTimer); pruneTimer = null; }
+
+module.exports = { noteOpen, audienceOf, prune, start, stop, dayOf, personKeyFor, anonymousKey };

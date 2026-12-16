@@ -115,4 +115,17 @@ t('the audience route never caches (private, no-store)', async () => {
     assert.ok(src.includes("res.set('Cache-Control', 'private, no-store')"));
 });
 
+t('prune drops room-open rows older than 8 days and keeps the 7-day window', async () => {
+    const audience = require('../server/rooms/audience');
+    const now = Date.now();
+    const oldDay = dayOf(now - 9 * 86_400_000), keepDay = dayOf(now - 6 * 86_400_000);
+    const roomId = 'prune-test-room';
+    await h.db.run('INSERT INTO room_audience_opens (room_key, day, person) VALUES (?, ?, ?)', [roomId, oldDay, 'u:9003']);
+    await h.db.run('INSERT INTO room_audience_opens (room_key, day, person) VALUES (?, ?, ?)', [roomId, keepDay, 'u:9004']);
+    const removed = await audience.prune({ now });
+    assert.ok(removed >= 1, 'the old row is removed');
+    assert.strictEqual(Number((await h.db.get('SELECT COUNT(*) AS n FROM room_audience_opens WHERE room_key = ? AND day = ?', [roomId, oldDay])).n), 0, 'the 9-day-old row is gone');
+    assert.strictEqual(Number((await h.db.get('SELECT COUNT(*) AS n FROM room_audience_opens WHERE room_key = ? AND day = ?', [roomId, keepDay])).n), 1, 'the 6-day-old row is kept');
+});
+
 t.run();
