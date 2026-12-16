@@ -31,6 +31,7 @@
  * test/live-down.test.js renders every page and uses the core APIs with Live refusing and hanging.
  */
 const showcase = require('openvibe-shared/showcase');
+const brands = require('openvibe-shared/brands');
 const { ICONS } = require('./icons');
 const shell = require('./shell');
 const path = require('path');
@@ -120,13 +121,36 @@ function hatOnly(m) {
     if (!glyph) return '';
     return `<span class="ov-hat${HAT_MOTION.includes(h.animated) ? ` ov-hat-${h.animated}` : ''}" aria-hidden="true">${esc(glyph)}</span>`;
 }
+// Where a Global line was said, and from which platform (12-16, the owner on Global: "i cant see what channel/stream/global
+// people are chatting in", "chat badges when it comes from a different site or platform"). A line said in someone's
+// stream chat carries a chip: a screen glyph and their channel, linking to it. A line Live relayed from another platform
+// arrives named "[Twitch] someone": the platform is its logo (openvibe-shared/brands), the name is the person's.
+const WHERE_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="13" rx="2.5"/><path d="M8 21h8"/><path d="m10 9.5 4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"/></svg>';
+const PLATFORM_NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', facebook: 'Facebook', discord: 'Discord' };
+const PLATFORM_RE = /^\[(twitch|kick|youtube|tiktok|x|facebook|discord)\]\s*/i;
+function platformOf(name) {
+    const m = PLATFORM_RE.exec(String(name || ''));
+    return m ? { slug: m[1].toLowerCase(), rest: String(name).slice(m[0].length) } : null;
+}
+function platformBadge(slug) {
+    const b = brands.get(slug);
+    const title = `From ${PLATFORM_NAMES[slug] || slug}`;
+    return `<span class="oc-plat" style="--pc:${b ? b.hex : 'currentColor'}" title="${esc(title)}">${b ? brands.svg(slug, { size: 12, title }) : esc((PLATFORM_NAMES[slug] || slug).charAt(0))}</span>`;
+}
+function whereChip(channel) {
+    if (!channel) return '';
+    return ` <a class="oc-where" href="${LIVE}/@${encodeURIComponent(channel)}" title="Said in ${esc(channel)}'s stream chat">${WHERE_ICON}<span>${esc(channel)}</span></a>`;
+}
 function globalMessage(m) {
     const t = hhmm(m.timestamp);
     const handle = m.core_username || (m.user_id ? m.username : null);
     const fx = nameFxClass(m);
-    const name = fx ? `<span class="ov-fx ${fx}">${esc(m.display_name || m.username || m.anon_id || 'someone')}</span>` : esc(m.display_name || m.username || m.anon_id || 'someone');
+    const shownName = m.display_name || m.username || m.anon_id || 'someone';
+    const plat = platformOf(shownName) || platformOf(m.username);
+    const bare = plat ? (platformOf(shownName) ? platformOf(shownName).rest : shownName) || 'someone' : shownName;
+    const name = (plat ? platformBadge(plat.slug) : '') + (fx ? `<span class="ov-fx ${fx}">${esc(bare)}</span>` : esc(bare));
     const who = handle ? `<a class="oc-name" href="${LIVE}/@${encodeURIComponent(handle)}" style="--nc:${esc(/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? m.profile_color : 'inherit')}">${hatHtml(m)}${name}</a>` : `<span class="oc-name oc-anon">${name}</span>`;
-    const where = m.stream_channel ? ` <a class="oc-where" href="${LIVE}/@${encodeURIComponent(m.stream_channel)}" title="Sent from ${esc(m.stream_channel)}'s channel">@${esc(m.stream_channel)}</a>` : '';
+    const where = whereChip(m.stream_channel);
     return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${linkify(m.message)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageCards(m)}</li>`;
 }
 function dmMessage(m, me, view = 'room') {
