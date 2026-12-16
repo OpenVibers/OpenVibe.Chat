@@ -557,3 +557,21 @@ fieldset.oc-role-set { min-width: 0; padding: 0 0 14px; }
    host's, their edges hairlines, so the app sits in the host's page instead of a box inside it. */
 html.oc-embed-blend .oc-embedded .oc-app { background: transparent; }
 html.oc-embed-blend .oc-embedded :is(.oc-rail, .oc-side) { background: color-mix(in srgb, var(--oc-bg) 42%, transparent); border-right-color: color-mix(in srgb, var(--oc-line) 55%, transparent); }
+
+/* How much of the app a host shows (12-16, embed-app.js 'ov-chat-theme' shell): 'server' leaves out the rail (one
+   server's channels and the conversation), 'channel' the rail and the list too (one channel is the whole page). */
+html.oc-shell-server .oc-embedded .oc-app > .oc-rail,
+html.oc-shell-channel .oc-embedded .oc-app > .oc-rail,
+html.oc-shell-channel .oc-embedded .oc-app > .oc-side { display: none; }
+@media (min-width: 761px) {
+  html.oc-shell-server .oc-embedded .oc-app { grid-template-columns: 240px minmax(0, 1fr) 0; }
+  html.oc-shell-server .oc-embedded .oc-app.is-members { grid-template-columns: 240px minmax(0, 1fr) 240px; }
+  html.oc-shell-server .oc-embedded .oc-app:not(:has(> .oc-side)),
+  html.oc-shell-channel .oc-embedded .oc-app { grid-template-columns: minmax(0, 1fr) 0; }
+  html.oc-shell-server .oc-embedded .oc-app.is-members:not(:has(> .oc-side)),
+  html.oc-shell-channel .oc-embedded .oc-app.is-members { grid-template-columns: minmax(0, 1fr) 240px; }
+}
+@media (max-width: 760px) {
+  html.oc-shell-server .oc-embedded .oc-app, html.oc-shell-channel .oc-embedded .oc-app { grid-template-columns: minmax(0, 1fr); }
+  html.oc-shell-channel .oc-embedded .oc-tolist { display: none; }
+}

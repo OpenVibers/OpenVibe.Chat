@@ -32,12 +32,15 @@
     });
     var scheme = t.scheme === 'dark' || t.scheme === 'light' ? t.scheme : null;
     if (scheme) html.style.colorScheme = scheme;
+    // How much of the app the host shows (12-16): all of it, one server (no rail) or one channel as the whole page.
+    var shellKind = t.shell === 'server' || t.shell === 'channel' ? t.shell : 'app';
+    if (html.classList) { html.classList.remove('oc-shell-app', 'oc-shell-server', 'oc-shell-channel'); html.classList.add('oc-shell-' + shellKind); }
     if (t.blend) {
       if (html.classList) html.classList.add('oc-embed-blend');
       // The network's theme loader paints the canvas on <html> itself (theme-loader.js): in a host's page it stays clear.
       html.style.setProperty('background', 'transparent', 'important');
     }
-    look = { vars: clean, scheme: scheme, blend: !!t.blend };
+    look = { vars: clean, scheme: scheme, blend: !!t.blend, shell: shellKind };
   }
   // The theme loader also runs here, a moment later: it sets this site's theme's colours and canvas on <html>. Whatever
   // it changes, the host's look is put back (only when something drifted, so this never loops).
@@ -81,7 +84,7 @@
   window.addEventListener('message', function (e) {
     if (allowed.indexOf(e.origin) < 0 || !e.data) return;
     if (e.data.type === 'ov-chat-theme') {
-      var look = { vars: e.data.vars, scheme: e.data.scheme, blend: !!e.data.blend };
+      var look = { vars: e.data.vars, scheme: e.data.scheme, blend: !!e.data.blend, shell: e.data.shell };
       applyTheme(look);
       try { window.sessionStorage.setItem(THEME_KEY, JSON.stringify(look)); } catch (err) { /* no storage: the host sends it again */ }
       return;

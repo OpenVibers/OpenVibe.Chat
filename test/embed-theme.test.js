@@ -21,7 +21,7 @@ const store = {};
 function page() {
     const props = {}, classes = new Set(), handlers = {};
     const style = { setProperty: (k, v, p) => { props[k] = [v, p]; }, getPropertyValue: (k) => (props[k] ? props[k][0] : ''), getPropertyPriority: (k) => (props[k] ? props[k][1] || '' : ''), colorScheme: '' };
-    const html = { getAttribute: () => 'https://openvibe.live', style, classList: { add: (c) => classes.add(c) } };
+    const html = { getAttribute: () => 'https://openvibe.live', style, classList: { add: (c) => classes.add(c), remove: (...cs) => cs.forEach((c) => classes.delete(c)) } };
     const win = { addEventListener: (t, f) => { handlers[t] = f; }, parent: { postMessage() {} },
         sessionStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } } };
     win.window = win;
@@ -57,7 +57,16 @@ assert.deepStrictEqual(a.props['--bg-primary'], ['#0b1220', 'important'], "the h
 assert.deepStrictEqual(a.props.background, ['transparent', 'important'], 'clear again');
 assert.strictEqual(a.style.colorScheme, 'dark');
 
+// 12-16: the host says how much of the app it shows; the app unless it says one server or one channel.
+assert.ok(a.classes.has('oc-shell-app'), 'the whole app by default');
+a.send('https://openvibe.live', { type: 'ov-chat-theme', scheme: 'dark', blend: true, shell: 'channel', vars: { '--bg-primary': '#0b1220' } });
+assert.ok(a.classes.has('oc-shell-channel') && !a.classes.has('oc-shell-app'), 'one channel as the whole page');
+a.send('https://openvibe.live', { type: 'ov-chat-theme', scheme: 'dark', blend: true, shell: 'nonsense', vars: { '--bg-primary': '#0b1220' } });
+assert.ok(a.classes.has('oc-shell-app') && !a.classes.has('oc-shell-channel'), 'anything else is the app');
+a.send('https://openvibe.live', { type: 'ov-chat-theme', scheme: 'dark', blend: true, shell: 'server', vars: { '--bg-primary': '#0b1220' } });
+
 const b = page();
+assert.ok(b.classes.has('oc-shell-server'), "the next page keeps the host's choice");
 assert.deepStrictEqual(b.props['--bg-primary'], ['#0b1220', 'important'], "the next page puts the host's look on at once");
 assert.ok(b.classes.has('oc-embed-blend'));
 b.send('https://evil.example', { type: 'ov-chat-theme', vars: { '--bg-primary': '#ff0000' } });

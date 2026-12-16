@@ -82,12 +82,12 @@ function rail(o = {}) {
     const place = (cls, href, name, inner, on, extra = '') => `<a class="oc-rail-icon ${cls}${on ? ' is-active' : ''}" href="${href}"${on ? ' aria-current="page"' : ''}><span class="oc-rail-tile" aria-hidden="true">${inner}</span><span class="oc-rail-label">${esc(name)}</span>${extra}</a>`;
     const server = (s) => `<a class="oc-rail-icon oc-rail-server${s.active ? ' is-active' : ''}" href="/s/${esc(s.slug)}" style="--oc-hue:${ui.hueOf(s.slug)}"${s.active ? ' aria-current="page"' : ''}${serverData(s)}><span class="oc-rail-tile" aria-hidden="true">${esc(ui.serverLetters(s.name))}</span><span class="oc-rail-label">${esc(s.name)}</span>${s.active ? `<span class="oc-rail-more" aria-hidden="true">${IC.chevron}</span>` : ''}${dot(s.unread)}</a>`;
     return `<nav class="oc-rail" aria-label="Chat destinations">
-${place('oc-rail-home', '/messages', 'Home', IC.chat, o.home, dot(o.dmUnread))}
+${place('oc-rail-home', o.anon ? '/auth/login?next=%2Fmessages' : '/messages', 'Home', IC.chat, o.home, dot(o.dmUnread))}
 ${place('oc-rail-global', '/', 'Global', IC.globe, o.global)}
 ${place('oc-rail-vibe', '/vibe', 'Vibe', IC.spark, o.vibe)}
 <span class="oc-rail-divider" role="separator" aria-hidden="true"></span>
 ${servers.map(server).join('')}
-${place('oc-rail-add', '/servers#oc-new-server', 'New', IC.plus, false)}
+${place('oc-rail-add', o.anon ? '/auth/login?next=%2Fservers%23oc-new-server' : '/servers#oc-new-server', 'New', IC.plus, false)}
 ${place('oc-rail-explore', '/servers', 'Explore', IC.search, o.explore)}
 ${servers.length ? serverSheet(servers) : ''}</nav>`;
 }

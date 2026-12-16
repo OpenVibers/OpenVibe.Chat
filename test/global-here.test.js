@@ -17,7 +17,7 @@ const path = require('path');
 
 const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8');
 const btn = '<button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden>';
-assert.strictEqual(pages.split(btn).length - 1, 3, 'the signed-in header and both signed-out ones');
+assert.strictEqual(pages.split(btn).length - 1, 2, "the app's header (signed in, or in a host's frame) and Chat's own front page");
 
 const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.js'), 'utf8');
 const here = js.slice(js.indexOf('function hereList()'), js.indexOf('function startGlobal()'));
