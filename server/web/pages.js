@@ -282,9 +282,13 @@ function createWebRoutes({ config }) {
         // The visible link goes back to the path only. A query string on a private page holds words that must
         // never come back in an anonymous response — the security suite reads every 401 body for the private
         // room's words, and echoing ?q= here put them there (SEO-7 review, 2026-10-29).
+        // What the page is, in its heading (UI note #1093: "Sign in to continue" on Inbox never said what it opens).
+        const WHAT = [[/^\/inbox/, 'Sign in to view your inbox'], [/^\/messages/, 'Sign in to see your messages'], [/^\/settings/, 'Sign in to change your chat settings'],
+            [/^\/activity/, 'Sign in to see your activity'], [/^\/vibe/, 'Sign in to chat with Vibe'], [/^\/rooms/, 'Sign in to see your rooms']];
+        const heading = (WHAT.find(([re]) => re.test(req.path)) || [null, 'Sign in to continue'])[1];
         await page(req, res, about ? 200 : status, {
-            actor, title: 'Sign in to continue', path: req.path, active: null, footer: 'compact', robots: 'noindex, nofollow',
-            body: `<h1>Sign in to continue</h1>
+            actor, title: heading, path: req.path, active: null, footer: 'compact', robots: 'noindex, nofollow',
+            body: `<h1>${esc(heading)}</h1>
 ${about ? `<p>${esc(about)}</p>
 ` : ''}<p class="oc-muted">This page is for OpenVibe accounts. Sign in and you come straight back here.</p>
 <p><a class="oc-button" href="/auth/login?next=${encodeURIComponent(req.path)}">Sign in with OpenVibe</a></p>`,
@@ -403,7 +407,7 @@ ${composer}`,
             body: appShell ? shellBody : `<header class="oc-hero">
 <h1>Chat with everyone on OpenVibe, or start your own server</h1>
 <p class="oc-lede">The chat on every stream, servers with voice channels, messages and calls, and Vibe, your assistant. One free account, everywhere.</p>
-<p class="oc-hero-actions"><a class="oc-button" href="/vibe">Chat with Vibe</a> <a class="oc-button oc-button--quiet" href="${signedIn ? '/servers#oc-new-server' : '/auth/login?next=%2Fservers'}">Start a server</a></p>
+<p class="oc-hero-actions"><a class="oc-button" href="/vibe">Chat with Vibe</a> <a class="oc-button oc-button--quiet" href="${signedIn ? '/servers#oc-new-server' : '/auth/login?next=%2Fservers'}">${signedIn ? 'Start a server' : 'Sign in to start a server'}</a></p>
 ${parts.stats}</header>
 ${parts.vibe}
 <section class="oc-room" aria-labelledby="oc-h">

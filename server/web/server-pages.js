@@ -100,7 +100,10 @@ function mountServerPages(router, h) {
 <p class="oc-muted oc-card-meta">${isMember && YOURS[sv.role] ? `<span class="oc-card-yours">${YOURS[sv.role]}</span> · ` : ''}${Number(sv.members) || 0} member${Number(sv.members) === 1 ? '' : 's'}${online[sv.slug] ? ` · ${online[sv.slug]} online` : ''}</p>
 ${join}</article>`;
         };
-        const startCard = `<article class="oc-card oc-server-card oc-server-card--new"><h3>Start a server</h3><p class="oc-card-line">A template, a name and a picture: under ten seconds.</p><a class="oc-button" href="#oc-new-server">Start a server</a></article>`;
+        // UI note #1245: the sheet is only there for someone signed in; a guest's Start a server signs them in first.
+        const startHref = me ? '#oc-new-server' : '/auth/login?next=%2Fservers%23oc-new-server';
+        const startWords = me ? 'Start a server' : 'Sign in to start a server';
+        const startCard = `<article class="oc-card oc-server-card oc-server-card--new"><h3>Start a server</h3><p class="oc-card-line">A template, a name and a picture: under ten seconds.</p><a class="oc-button" href="${startHref}">${startWords}</a></article>`;
         // Staff feature a few servers above the categories. With none featured the row is left out entirely.
         const featuredRow = featuredServers.length ? `<section class="oc-featured" aria-labelledby="oc-featured-h"><h2 class="oc-list-head" id="oc-featured-h">Featured</h2><div class="oc-cards oc-featured-cards">${featuredServers.map(card).join('')}</div></section>` : '';
         // The sheet: a template first, then a name and a picture, then public or private.
@@ -129,7 +132,7 @@ ${join}</article>`;
 </fieldset>
 <p><button type="submit">Create server</button></p>
 </form></details>` : `<p class="oc-signin"><a class="oc-button" href="/auth/login?next=%2Fservers">Sign in with OpenVibe</a> to start or join a server.</p>`;
-        const side = `<div class="oc-side-top"><a class="oc-side-find" href="#oc-new-server">${IC.plus}<span>Start a server</span></a></div>
+        const side = `<div class="oc-side-top"><a class="oc-side-find" href="${startHref}">${IC.plus}<span>${startWords}</span></a></div>
 <section class="oc-side-sec"><h2 class="oc-side-group">Your servers</h2>
 ${mine.length ? `<ul class="oc-side-list">${mine.map((sv) => `<li class="oc-row"><a href="/s/${esc(sv.slug)}">${ui.serverMark(sv)}<span class="oc-row-main"><span class="oc-row-top"><strong>${esc(sv.name)}</strong></span><span class="oc-row-sub">${Number(sv.members) || 0} member${Number(sv.members) === 1 ? '' : 's'}</span></span></a></li>`).join('')}</ul>` : `<p class="oc-side-empty oc-muted">You are in no servers yet.</p>`}
 </section>`;
