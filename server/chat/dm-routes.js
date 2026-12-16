@@ -37,7 +37,7 @@ async function dmSettingsOf(target) {
 
 // Chat-internal columns (the Network subject next to Live's ids) are not part of Live's API.
 function publicMessage(m) {
-    if (m) { delete m.sender_subject_id; delete m.edit_history; }
+    if (m) { if (m.subject == null && m.sender_subject_id) m.subject = m.sender_subject_id; delete m.sender_subject_id; delete m.edit_history; }
     return m;
 }
 

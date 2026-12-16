@@ -33,6 +33,7 @@
 const showcase = require('openvibe-shared/showcase');
 const brands = require('openvibe-shared/brands');
 const eventCards = require('./event-cards');
+const { nameAttr } = require('./names');
 const { ICONS } = require('./icons');
 const shell = require('./shell');
 const path = require('path');
@@ -159,12 +160,18 @@ function globalMessage(m) {
     const ev = eventCards.eventOf(m);
     if (ev) return eventCards.rowHtml(ev, m.id, t);
     const handle = m.core_username || (m.user_id ? m.username : null);
-    const fx = nameFxClass(m);
     const shownName = m.display_name || m.username || m.anon_id || 'someone';
     const plat = (PLATFORM_NAMES[String(m.source_platform || '').toLowerCase()] ? { slug: String(m.source_platform).toLowerCase(), rest: shownName } : null) || platformOf(shownName) || platformOf(m.username);
     const bare = plat ? (platformOf(shownName) ? platformOf(shownName).rest : shownName) || 'someone' : shownName;
-    const name = (plat ? platformBadge(plat.slug) : '') + (fx ? `<span class="ov-fx ${fx}">${esc(bare)}</span>` : esc(bare));
-    const who = handle ? `<a class="oc-name" href="${LIVE}/@${encodeURIComponent(handle)}" style="--nc:${esc(/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? m.profile_color : 'inherit')}">${hatHtml(m)}${name}</a>` : `<span class="oc-name oc-anon">${name}</span>`;
+    // A marked name wears its items through shared 4.457.0's navbar: the old per-message hat/effect is not drawn beside
+    // it (12-16, the owner: "users are still missing their hats/equips/name effects … on user's names everywhere").
+    // The old drawing stays only for a sender that cannot be marked: anonymous, or a relayed platform name.
+    const attrs = nameAttr(m, plat ? null : handle);
+    const fx = attrs ? '' : nameFxClass(m);
+    const name = attrs
+        ? (plat ? platformBadge(plat.slug) : '') + `<span class="oc-name-text"${attrs}>${esc(bare)}</span>`
+        : (plat ? platformBadge(plat.slug) : '') + (fx ? `<span class="ov-fx ${fx}">${esc(bare)}</span>` : esc(bare));
+    const who = handle ? `<a class="oc-name" href="${LIVE}/@${encodeURIComponent(handle)}" style="--nc:${esc(/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? m.profile_color : 'inherit')}">${attrs ? '' : hatHtml(m)}${name}</a>` : `<span class="oc-name oc-anon">${name}</span>`;
     const where = whereChip(m);
     return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${Number(m.stream_id) ? ` data-stream="${Number(m.stream_id)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${linkify(m.message)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageCards(m)}</li>`;
 }
@@ -175,8 +182,8 @@ function dmMessage(m, me, view = 'room') {
     const mine = !ai && me && m.sender_id === me.id;
     if (ai && view === 'bubbles') return `<li class="oc-bubble-row oc-bubble-ai" data-id="${Number(m.id) || 0}" data-ai="1"><span class="oc-bubble-author">${esc(ai)} <span class="oc-ai-tag">AI</span></span><div class="oc-bubble">${linkify(m.message)}</div><time class="oc-bubble-time" datetime="${t.iso}">${t.text}</time></li>`;
     if (ai) return `<li class="oc-msg oc-ai" data-id="${Number(m.id) || 0}" data-ai="1"><time class="oc-time" datetime="${t.iso}">${t.text}</time> <span class="oc-name">${esc(ai)} <span class="oc-ai-tag">AI</span></span> <span class="oc-text">${linkify(m.message)}</span></li>`;
-    if (view === 'bubbles') return `<li class="oc-bubble-row${mine ? ' oc-bubble-mine' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.sender_id) || 0}">${!mine ? `<span class="oc-bubble-author">${esc(m.display_name || m.username)}</span>` : ''}<div class="oc-bubble">${linkify(m.message)}</div>${ui.messageAttachments({ media_attachments: m.attachments })}${ui.messageCards(m)}<time class="oc-bubble-time" datetime="${t.iso}">${t.text}${m.edited_at ? ` <span class="oc-edited" data-edited-at="${esc(m.edited_at)}">· edited ${esc(hhmm(m.edited_at).text)}</span>` : ''}</time></li>`;
-    return `<li class="oc-msg${mine ? ' oc-mine' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.sender_id) || 0}"><time class="oc-time" datetime="${t.iso}">${t.text}</time> <span class="oc-name">${esc(m.display_name || m.username)}</span> <span class="oc-text">${linkify(m.message)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments({ media_attachments: m.attachments })}${ui.messageCards(m)}</li>`;
+    if (view === 'bubbles') return `<li class="oc-bubble-row${mine ? ' oc-bubble-mine' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.sender_id) || 0}">${!mine ? `<span class="oc-bubble-author"${nameAttr(m, m.username)}>${esc(m.display_name || m.username)}</span>` : ''}<div class="oc-bubble">${linkify(m.message)}</div>${ui.messageAttachments({ media_attachments: m.attachments })}${ui.messageCards(m)}<time class="oc-bubble-time" datetime="${t.iso}">${t.text}${m.edited_at ? ` <span class="oc-edited" data-edited-at="${esc(m.edited_at)}">· edited ${esc(hhmm(m.edited_at).text)}</span>` : ''}</time></li>`;
+    return `<li class="oc-msg${mine ? ' oc-mine' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.sender_id) || 0}"><time class="oc-time" datetime="${t.iso}">${t.text}</time> <span class="oc-name"${nameAttr(m, m.username)}>${esc(m.display_name || m.username)}</span> <span class="oc-text">${linkify(m.message)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments({ media_attachments: m.attachments })}${ui.messageCards(m)}</li>`;
 }
 // Vibe, OpenVibe's assistant, as a room's AI member (one click on the room's settings; a person's own chats with it are
 // server/rooms/vibe.js): how it should be in a group.
@@ -395,7 +402,7 @@ ${about ? `<p>${esc(about)}</p>
                     id: c.id, title: c.name || others.map((p) => p.display_name || p.username).join(', ') || 'Just you',
                     preview: c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet',
                     unread: Number(c.unread_count) || 0, presence: others.length === 1 ? others[0].presence : null,
-                    avatarUrl: others.length === 1 ? others[0].avatar_url : '',
+                    avatarUrl: others.length === 1 ? others[0].avatar_url : '', who: others.length === 1 ? others[0] : null,
                 };
             });
             const mineServers = me ? (await require('../rooms/servers').list(me)).mine : [];
@@ -476,9 +483,9 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
             + '</div></details>';
     };
     /** One conversation in a list: initials, name and time on one line, the last message under it, unread marked. */
-    const convRow = ({ href, title, preview, at, unread = 0, badge = '', personPresence = null, avatarUrl = '' }) => {
+    const convRow = ({ href, title, preview, at, unread = 0, badge = '', personPresence = null, avatarUrl = '', who = null }) => {
         const t = ui.when(at);
-        return `<li class="oc-row${unread ? ' oc-unread' : ''}"><a href="${esc(href)}">${ui.initials(title, personPresence, { avatarUrl })}<span class="oc-row-main"><span class="oc-row-top"><strong>${esc(title)}</strong>${badge}${t.text ? `<time datetime="${t.iso}">${esc(t.text)}</time>` : ''}</span>`
+        return `<li class="oc-row${unread ? ' oc-unread' : ''}"><a href="${esc(href)}">${ui.initials(title, personPresence, { avatarUrl })}<span class="oc-row-main"><span class="oc-row-top"><strong${who ? nameAttr(who, who.username) : ''}>${esc(title)}</strong>${badge}${t.text ? `<time datetime="${t.iso}">${esc(t.text)}</time>` : ''}</span>`
             + `<span class="oc-row-sub">${esc(preview)}${unread ? `<span class="oc-dot" aria-label="${unread} new">${unread > 9 ? '9+' : unread}</span>` : ''}</span></span></a></li>`;
     };
     // ── Activity (the bottom bar's fourth place): what is waiting for you, in one page. People who asked to be your
@@ -498,7 +505,7 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
                 id: c.id, title: c.name || others.map((p) => p.display_name || p.username).join(', ') || 'Just you',
                 preview: c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet', at: c.last_message_at,
                 unread: Number(c.unread_count) || 0, presence: others.length === 1 ? others[0].presence : null,
-                avatarUrl: others.length === 1 ? others[0].avatar_url : '',
+                avatarUrl: others.length === 1 ? others[0].avatar_url : '', who: others.length === 1 ? others[0] : null,
             };
         });
         const unread = dms.reduce((n, d) => n + d.unread, 0);
@@ -513,8 +520,8 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
         const requests = contacts.requests || [];
         // A friend request is answered in place (2026-11-15 redo): Accept or Decline, and the page comes back here.
         const answerForm = (r, act, label, quiet) => `<form class="oc-inline" method="post" action="/messages/contacts/${Number(r.id)}/${act}"><input type="hidden" name="next" value="/activity"><button type="submit"${quiet ? ' class="oc-button--quiet"' : ''}>${label}</button></form>`;
-        const requestRows = requests.map((r) => `<li class="oc-row oc-act-row"><span class="oc-act-who">${ui.initials(r.display_name || r.username || '?', null, { avatarUrl: r.avatar_url })}<span class="oc-row-main"><span class="oc-row-top"><strong>${esc(r.display_name || r.username || '?')}</strong></span><span class="oc-row-sub">@${esc(r.username || '')} asked to be your friend</span></span></span><span class="oc-act-answer">${answerForm(r, 'accept', 'Accept', false)}${answerForm(r, 'remove', 'Decline', true)}</span></li>`);
-        const convRows = dms.filter((d) => d.unread).map((d) => convRow({ href: `/messages/${d.id}`, title: d.title, preview: d.preview, at: d.at, unread: d.unread, personPresence: d.presence, avatarUrl: d.avatarUrl }));
+        const requestRows = requests.map((r) => `<li class="oc-row oc-act-row"><span class="oc-act-who">${ui.initials(r.display_name || r.username || '?', null, { avatarUrl: r.avatar_url })}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(r, r.username)}>${esc(r.display_name || r.username || '?')}</strong></span><span class="oc-row-sub">@${esc(r.username || '')} asked to be your friend</span></span></span><span class="oc-act-answer">${answerForm(r, 'accept', 'Accept', false)}${answerForm(r, 'remove', 'Decline', true)}</span></li>`);
+        const convRows = dms.filter((d) => d.unread).map((d) => convRow({ href: `/messages/${d.id}`, title: d.title, preview: d.preview, at: d.at, unread: d.unread, personPresence: d.presence, avatarUrl: d.avatarUrl, who: d.who || null }));
         const serverBlocks = busy.map((sv, i) => `<li class="oc-act-server"><a class="oc-act-server-head" href="/s/${esc(sv.slug)}">${ui.serverMark(sv)}<strong>${esc(sv.name)}</strong></a>
 <ul class="oc-act-chans">${busyChannels[i].map((ch) => `<li><a class="oc-chan is-unread" href="/s/${esc(sv.slug)}/${esc(ch.slug)}">${ch.kind === 'voice' ? IC.voice : '<span class="oc-chan-hash" aria-hidden="true">#</span>'}<span class="oc-chan-name">${esc(ch.name)}</span><span class="oc-chan-dot" aria-label="${ch.unread} unread">${ch.unread > 99 ? '99+' : ch.unread}</span></a></li>`).join('')}</ul></li>`);
         const roomRows = myRooms.map((r) => `<li><a class="oc-chan is-unread" href="/r/${esc(r.slug)}"><span class="oc-chan-hash" aria-hidden="true">#</span><span class="oc-chan-name">${esc(r.name)}</span><span class="oc-chan-dot" aria-label="${r.unread} unread">${r.unread > 99 ? '99+' : r.unread}</span></a></li>`);
@@ -562,14 +569,14 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
             const others = participants[i].filter((p) => p.id !== me.id);
             const title = c.name || others.map((p) => p.display_name || p.username).join(', ') || 'Just you';
             const personPresence = others.length === 1 ? others[0].presence : null;
-            return convRow({ href: `/messages/${c.id}`, title, preview: c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet', at: c.last_message_at, unread: Number(c.unread_count) || 0, personPresence, avatarUrl: others.length === 1 ? others[0].avatar_url : '' });
+            return convRow({ href: `/messages/${c.id}`, title, preview: c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet', at: c.last_message_at, unread: Number(c.unread_count) || 0, personPresence, avatarUrl: others.length === 1 ? others[0].avatar_url : '', who: others.length === 1 ? others[0] : null });
         });
         const recentPeople = [...new Map(participants.flat().filter((person) => person.id !== me.id).map((person) => [person.id, person])).values()].slice(0, 6);
-        const recentPicker = recentPeople.map((person) => `<li><form method="post" action="/messages/new"><input type="hidden" name="username" value="${esc(person.username || '')}"><button type="submit">${ui.initials(person.display_name || person.username, person.presence, { avatarUrl: person.avatar_url })}<span>${esc(person.display_name || person.username)}${person.username ? ` <small>@${esc(person.username)}</small>` : ''}</span></button></form></li>`).join('');
+        const recentPicker = recentPeople.map((person) => `<li><form method="post" action="/messages/new"><input type="hidden" name="username" value="${esc(person.username || '')}"><button type="submit">${ui.initials(person.display_name || person.username, person.presence, { avatarUrl: person.avatar_url })}<span><span${nameAttr(person, person.username)}>${esc(person.display_name || person.username)}</span>${person.username ? ` <small>@${esc(person.username)}</small>` : ''}</span></button></form></li>`).join('');
         const error = req.query.error ? notice('error', String(req.query.error).slice(0, 200)) : '';
         const done = req.query.unblocked ? notice('ok', 'Unblocked. They can message you again, and you them.') : '';
         const blocked = await dm.getBlockedUsers(me.id);
-        const blockedList = blocked.length ? `<details class="oc-blocked"><summary>People you blocked (${blocked.length})</summary><ul class="oc-members">${blocked.map((b) => `<li><strong>${esc(b.display_name || b.username)}</strong> <span class="oc-muted">@${esc(b.username || '')}</span><form class="oc-inline" method="post" action="/messages/unblock/${Number(b.id)}"><button type="submit" class="oc-link">Unblock</button></form></li>`).join('')}</ul></details>` : '';
+        const blockedList = blocked.length ? `<details class="oc-blocked"><summary>People you blocked (${blocked.length})</summary><ul class="oc-members">${blocked.map((b) => `<li><strong${nameAttr(b, b.username)}>${esc(b.display_name || b.username)}</strong> <span class="oc-muted">@${esc(b.username || '')}</span><form class="oc-inline" method="post" action="/messages/unblock/${Number(b.id)}"><button type="submit" class="oc-link">Unblock</button></form></li>`).join('')}</ul></details>` : '';
         const unread = convs.reduce((n, c) => n + (Number(c.unread_count) || 0), 0);
         // Support conversations with sites' chats, where they signed in to OpenVibe (server/inbox/: theirs to follow up).
         const support = await require('../inbox/inbox').mySupport(me, { limit: 20 }).catch(() => []);
@@ -584,7 +591,7 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
             return {
                 id: c.id, title, preview: c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet',
                 unread: Number(c.unread_count) || 0, presence: others.length === 1 ? others[0].presence : null,
-                avatarUrl: others.length === 1 ? others[0].avatar_url : '',
+                avatarUrl: others.length === 1 ? others[0].avatar_url : '', who: others.length === 1 ? others[0] : null,
             };
         });
         await page(req, res, 200, {
@@ -786,7 +793,7 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
             return {
                 id: c.id, title: name, preview: c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet',
                 unread: Number(c.unread_count) || 0, presence: others.length === 1 ? others[0].presence : null,
-                avatarUrl: others.length === 1 ? others[0].avatar_url : '', current: Number(c.id) === Number(id),
+                avatarUrl: others.length === 1 ? others[0].avatar_url : '', current: Number(c.id) === Number(id), who: others.length === 1 ? others[0] : null,
             };
         });
         const contacts = await require('../chat/contacts').of(me.id);
@@ -802,7 +809,7 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
                 rail: shell.rail({ home: true, dmUnread, servers: shell.railServers(mineServers) }),
                 side: shell.sideHome({ dms, friends: contacts.friends, requests: contacts.requests, you: { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } }),
                 sideLabel: 'Home',
-                main: `${ui.head({ title: esc(title), sub: `<span id="oc-dm-status">${subLine}</span>`, avatar, back: { href: '/messages', label: 'All chats', list: true }, actions: [callForm, tools].filter(Boolean), cls: 'oc-dm-head' })}${error}
+                main: `${ui.head({ title: other ? `<span${nameAttr({ subject: other.subject_id }, other.username)}>${esc(other.display_name || other.username)}</span>` : esc(title), sub: `<span id="oc-dm-status">${subLine}</span>`, avatar, back: { href: '/messages', label: 'All chats', list: true }, actions: [callForm, tools].filter(Boolean), cls: 'oc-dm-head' })}${error}
 <ol class="oc-feed oc-room-feed${view === 'bubbles' ? ' oc-bubbles' : ''}" id="oc-feed" aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${msgs.map((m) => dmMessage(m, me, view)).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
 ${composer}`,
                 mainLabel: title,
@@ -1140,7 +1147,7 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
             ? `<span class="oc-name oc-ai-name">${esc(m.display_name || 'AI agent')}</span> <span class="oc-badge oc-ai" title="The stream's AI agent">AI agent</span>`
             : ai
             ? `<span class="oc-name oc-ai-name">${esc(m.display_name || 'AI')}</span> <span class="oc-badge oc-ai" title="An AI member of this room">AI</span>`
-            : `<a class="oc-name" href="${LIVE}/@${encodeURIComponent(m.username || '')}"${/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? ` style="--nc:${esc(m.profile_color)}"` : ''}>${esc(m.display_name || m.username || 'someone')}</a>${roleBadge(m.user_role)}`;
+            : `<a class="oc-name" href="${LIVE}/@${encodeURIComponent(m.username || '')}"${/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? ` style="--nc:${esc(m.profile_color)}"` : ''}><span class="oc-name-text"${nameAttr(m, m.username)}>${esc(m.display_name || m.username || 'someone')}</span></a>${roleBadge(m.user_role)}`;
         // An AI member writes Markdown (lists, bold, links): vibe-md.js escapes every character first, then marks it up.
         // The cards of this message: the author and the room's moderators may take them back, and put them back.
         const mayHide = !!(can.moderate || (me && !ai && !agent && Number(m.user_id) === Number(me.id)));
@@ -1487,7 +1494,7 @@ ${composer}${work ? `</div>${queuePanel(room, can, me, work)}</div>` : ''}`,
         const roleForm = (m) => m.role === 'owner' ? '<span class="oc-muted oc-role">owner</span>'
             : (m.role === 'mod' && !can.manage) ? '<span class="oc-muted oc-role">moderator</span>'
                 : `<form class="oc-role-form" method="post" action="/r/${esc(room.slug)}/members"><input type="hidden" name="username" value="${esc(m.username || '')}"><select name="role" aria-label="Role for ${esc(m.username || '')}">${choices.map((r) => roleOption(r, m.role)).join('')}</select><button type="submit" class="oc-icon-btn" aria-label="Set the role of ${esc(m.username || '')}" title="Set">${IC.check}</button></form>`;
-        const memberRow = (m) => `<li class="oc-row oc-row-static">${ui.initials(m.display_name || m.username || '?', m.presence)}<span class="oc-row-main"><span class="oc-row-top"><strong>${esc(m.display_name || m.username || '?')}</strong></span><span class="oc-row-sub">@${esc(m.username || '')}${seen(m)}</span></span>${roleForm(m)}</li>`;
+        const memberRow = (m) => `<li class="oc-row oc-row-static">${ui.initials(m.display_name || m.username || '?', m.presence)}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(m, m.username)}>${esc(m.display_name || m.username || '?')}</strong></span><span class="oc-row-sub">@${esc(m.username || '')}${seen(m)}</span></span>${roleForm(m)}</li>`;
         const addRole = rooms.joinRoleOf(room);
         const attachments = can.manage ? await rooms.attachments(room) : [];
         const ais = can.manage && room.kind !== 'system' ? await aiMembers.list(room) : [];
@@ -1835,4 +1842,4 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
     return router;
 }
 
-module.exports = { createWebRoutes, apiBridge, globalMessage, linkify, nameFxClass, hatHtml, viewerOf };
+module.exports = { createWebRoutes, apiBridge, globalMessage, dmMessage, linkify, nameFxClass, hatHtml, viewerOf };

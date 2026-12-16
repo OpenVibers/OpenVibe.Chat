@@ -17,6 +17,7 @@ function ownerCreator(ownerSubject) { return SUBJECT_RE.test(String(ownerSubject
  * room (a channel is a room), and call.js the voice channel's call.
  */
 const { esc } = require('./layout');
+const { nameAttr } = require('./names');
 const ui = require('./ui');
 const { ICONS: IC } = require('./icons');
 const kit = require('openvibe-shared/kit');
@@ -241,13 +242,13 @@ ${sheet}`,
                     const at = kit.when(t.last_activity_at || t.created_at);
                     return kit.row({ href: itemHref(t.slug), mark: face(t.author), title: t.title,
                         badge: (t.pinned ? kit.badge('Pinned', 'accent') : '') + (t.locked ? kit.badge('Locked') : ''),
-                        meta: at.text, metaIso: at.iso, sub: `${who(t.author)}${t.category ? ` · ${t.category.name}` : ''}`, trail: replies(t.reply_count) });
+                        meta: at.text, metaIso: at.iso, sub: `<span${nameAttr(t.author, t.author && t.author.username)}>${esc(who(t.author))}</span>${t.category ? ` · ${esc(t.category.name)}` : ''}`, trail: replies(t.reply_count) });
                 });
                 const listMarkup = rows.length ? `<ul class="ovk-list oc-forum-list">${rows.join('')}</ul>` : kit.empty({ icon: 'chat', title: 'No posts yet', text: 'Be the first: ask something, show what you made, or start a discussion.', action: me && !post ? { href: '#oc-forum-new', label: 'New post', icon: 'plus' } : null });
                 const postedAt = (x) => { const w = kit.when(x); return w.iso ? `<time datetime="${esc(w.iso)}">${esc(w.text)}</time>` : ''; };
                 const postMarkup = post ? `<article class="oc-forum-thread"><a class="oc-forum-back" href="${esc(base)}?sort=${sort}">${IC.back}<span>All posts</span></a>`
-                    + `<header class="oc-forum-thread-head"><h2>${esc(post.title)}</h2><p class="oc-forum-by">${face(post.author, 28)}<strong>${esc(who(post.author))}</strong>${postedAt(post.last_activity_at || post.created_at)}${post.pinned ? kit.badge('Pinned', 'accent') : ''}${post.locked ? kit.badge('Locked') : ''}</p></header>`
-                    + `${(data.posts || []).map((p) => `<section class="oc-forum-post">${face(p.author, 32)}<div class="oc-forum-post-main"><p class="oc-forum-by"><strong>${esc(who(p.author))}</strong>${postedAt(p.created_at)}</p><div class="oc-forum-body">${p.body_html || ''}</div></div></section>`).join('')}`
+                    + `<header class="oc-forum-thread-head"><h2>${esc(post.title)}</h2><p class="oc-forum-by">${face(post.author, 28)}<strong${nameAttr(post.author, post.author && post.author.username)}>${esc(who(post.author))}</strong>${postedAt(post.last_activity_at || post.created_at)}${post.pinned ? kit.badge('Pinned', 'accent') : ''}${post.locked ? kit.badge('Locked') : ''}</p></header>`
+                    + `${(data.posts || []).map((p) => `<section class="oc-forum-post">${face(p.author, 32)}<div class="oc-forum-post-main"><p class="oc-forum-by"><strong${nameAttr(p.author, p.author && p.author.username)}>${esc(who(p.author))}</strong>${postedAt(p.created_at)}</p><div class="oc-forum-body">${p.body_html || ''}</div></div></section>`).join('')}`
                     + `<p class="oc-forum-elsewhere"><a href="${esc(`${require('../config').community.publicUrl}/s/${encodeURIComponent(room.forum_space)}/t/${encodeURIComponent(post.slug)}`)}">Open in Community</a></p></article>`
                     : `<section class="oc-forum-posts" aria-label="Forum posts">${listMarkup}</section>`;
                 const forumForm = me && !post ? kit.fold({ id: 'oc-forum-new', title: 'New post', icon: 'plus', body: `<form class="oc-form oc-forum-form" method="post" action="/s/${esc(server.slug)}/${esc(pick.slug)}/forum"><label>Title <input name="title" maxlength="200" required placeholder="What is it about?"></label><label>Post <textarea name="body" maxlength="40000" rows="6" required placeholder="Say more: what you made, what you need, what you think."></textarea></label>${categories.length ? `<label>Tag <select name="category"><option value="">No tag</option>${categories.map((c) => `<option value="${esc(c.slug)}">${esc(c.name)}</option>`).join('')}</select></label>` : ''}<p class="oc-forum-form-end">${kit.button({ label: 'Post', icon: 'send' })}</p></form>` }) : '';
@@ -308,6 +309,7 @@ ${sheet}`,
             role: r, title: RANK_TITLE[r],
             people: byRank[r].map((p) => ({
                 id: p.user_id, username: p.username || '', display_name: p.display_name || p.username || '',
+                subject: p.subject_id || null,
                 avatar_url: p.avatar_url || null, presence: p.presence || null,
                 color: /^#[0-9a-f]{3,8}$/i.test(p.profile_color || '') ? p.profile_color : '',
                 roles: p.roles || [],
@@ -619,8 +621,8 @@ ${canInvite ? `<h2 id="oc-invites">Invites</h2><p class="oc-muted">${server.visi
 <ul class="oc-members">${invites.map(inviteRow).join('') || '<li class="oc-muted">No invites yet.</li>'}</ul>` : ''}
 <h2>Members <span class="oc-muted">${active.length}</span></h2>
 <p class="oc-muted">Admins manage channels, invites and members; moderators delete messages and remove or ban members. The owner appoints admins, admins appoint moderators.</p>
-<ul class="oc-members">${active.map((p) => `<li><strong>${esc(p.display_name || p.username || '?')}</strong> <span class="oc-muted">@${esc(p.username || '')}</span> ${roleForm(p)}</li>`).join('')}</ul>
-${banned.length ? `<details class="oc-blocked"><summary>Banned (${banned.length})</summary><ul class="oc-members">${banned.map((p) => `<li><strong>${esc(p.display_name || p.username || '?')}</strong> <span class="oc-muted">@${esc(p.username || '')}</span><form class="oc-inline" method="post" action="/s/${esc(server.slug)}/members"><input type="hidden" name="username" value="${esc(p.username || '')}"><input type="hidden" name="role" value="none"><button type="submit" class="oc-link">Lift the ban</button></form></li>`).join('')}</ul></details>` : ''}
+<ul class="oc-members">${active.map((p) => `<li><strong${nameAttr(p, p.username)}>${esc(p.display_name || p.username || '?')}</strong> <span class="oc-muted">@${esc(p.username || '')}</span> ${roleForm(p)}</li>`).join('')}</ul>
+${banned.length ? `<details class="oc-blocked"><summary>Banned (${banned.length})</summary><ul class="oc-members">${banned.map((p) => `<li><strong${nameAttr(p, p.username)}>${esc(p.display_name || p.username || '?')}</strong> <span class="oc-muted">@${esc(p.username || '')}</span><form class="oc-inline" method="post" action="/s/${esc(server.slug)}/members"><input type="hidden" name="username" value="${esc(p.username || '')}"><input type="hidden" name="role" value="none"><button type="submit" class="oc-link">Lift the ban</button></form></li>`).join('')}</ul></details>` : ''}
 <form class="oc-new" method="post" action="/s/${esc(server.slug)}/members"><label for="oc-ban">Ban someone</label> <input id="oc-ban" name="username" required pattern="[A-Za-z0-9_]{3,24}" placeholder="their username"><input type="hidden" name="role" value="blocked"> <button type="submit">Ban</button></form>
 ${can.owner || can.staff ? `<h2>Delete the server</h2><form class="oc-form" method="post" action="/s/${esc(server.slug)}/delete"><label class="oc-check"><input type="checkbox" name="confirm" value="1" required> Delete ${esc(server.name)} and all its channels</label><p><button type="submit" class="oc-danger">Delete server</button></p></form>` : ''}`,
                 mainLabel: 'Server settings',

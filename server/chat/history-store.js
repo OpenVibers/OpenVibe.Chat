@@ -27,7 +27,7 @@ const MAX_LIMIT = 500;
 
 const GLOBAL_TYPES = "('chat', 'system', 'channel-sound', 'soundboard', 'donation')";
 const GLOBAL_SELECT = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.display_name,
-              u.username AS core_username,
+              u.username AS core_username, u.subject_id AS subject,
               COALESCE(su.username, cu.username) AS stream_channel,
               COALESCE(su.display_name, cu.display_name, su.username, cu.username) AS stream_channel_name,
               s.is_live AS source_is_live,
@@ -44,7 +44,7 @@ const GLOBAL_SELECT = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.dis
          AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > datetime('now'))`;
 
 const CHANNEL_SELECT = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.display_name,
-              u.username AS core_username,
+              u.username AS core_username, u.subject_id AS subject,
               s.title AS source_stream_title, s.managed_stream_id AS source_managed_id,
               s.is_live AS source_is_live, ms.slug AS source_slug,
               COALESCE(bu.username, cu.username) AS source_channel
