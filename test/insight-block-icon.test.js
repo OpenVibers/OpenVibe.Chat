@@ -16,6 +16,6 @@ assert.match(line, /--oc-tick-dur:\d+s/, 'a reading pace by its length');
 assert.strictEqual(insightTicker({ state: 'off' }), '', 'no overview, no line');
 const pages = fs.readFileSync(path.join(__dirname, '../server/web/pages.js'), 'utf8');
 // 12-16: the who-is-here button sits between the title and the insight (test/global-here.test.js).
-assert.match(pages, /<div class="oc-room-title"><h2 id="oc-h">Global chat<\/h2><button type="button" class="oc-here-btn"[^`]*?<\/button>\$\{insightHtml\}<\/div>\$\{insight \? insightTicker\(insight\) : ''\}/, 'under the room\'s title');
-assert.match(pages, /<span class="oc-chan-tools"><span class="oc-live" id="oc-live" hidden>● live<\/span><button type="button" class="oc-here-btn"[^`]*?<\/button>\$\{insightHtml\}/, 'Global chat puts it among the tools');
+assert.match(pages, /<div class="oc-room-title"><h2 id="oc-h">Global chat<\/h2><button type="button" class="oc-icon-btn oc-find-btn"[^`]*?<\/button><button type="button" class="oc-here-btn"[^`]*?<\/button>\$\{insightHtml\}<\/div>\$\{insight \? insightTicker\(insight\) : ''\}/, 'under the room\'s title');
+assert.match(pages, /<span class="oc-chan-tools"><span class="oc-live" id="oc-live" hidden>● live<\/span><button type="button" class="oc-icon-btn oc-find-btn"[^`]*?<\/button><button type="button" class="oc-here-btn"[^`]*?<\/button>\$\{insightHtml\}/, 'Global chat puts it among the tools');
 console.log('insight-block-icon: the overview has its own mark, sits among the header tools, and scrolls as a line under the head');

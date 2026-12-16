@@ -32,6 +32,7 @@
  */
 const showcase = require('openvibe-shared/showcase');
 const brands = require('openvibe-shared/brands');
+const eventCards = require('./event-cards');
 const { ICONS } = require('./icons');
 const shell = require('./shell');
 const path = require('path');
@@ -143,15 +144,18 @@ function whereChip(channel) {
 }
 function globalMessage(m) {
     const t = hhmm(m.timestamp);
+    // An announcement (someone went live, a broadcast saved, updates shipped, a Rundown story) is its card (event-cards.js).
+    const ev = eventCards.eventOf(m);
+    if (ev) return `<li class="oc-msg oc-ev-row" data-id="${Number(m.id) || 0}"><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${eventCards.cardHtml(ev)}</li>`;
     const handle = m.core_username || (m.user_id ? m.username : null);
     const fx = nameFxClass(m);
     const shownName = m.display_name || m.username || m.anon_id || 'someone';
-    const plat = platformOf(shownName) || platformOf(m.username);
+    const plat = (PLATFORM_NAMES[String(m.source_platform || '').toLowerCase()] ? { slug: String(m.source_platform).toLowerCase(), rest: shownName } : null) || platformOf(shownName) || platformOf(m.username);
     const bare = plat ? (platformOf(shownName) ? platformOf(shownName).rest : shownName) || 'someone' : shownName;
     const name = (plat ? platformBadge(plat.slug) : '') + (fx ? `<span class="ov-fx ${fx}">${esc(bare)}</span>` : esc(bare));
     const who = handle ? `<a class="oc-name" href="${LIVE}/@${encodeURIComponent(handle)}" style="--nc:${esc(/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? m.profile_color : 'inherit')}">${hatHtml(m)}${name}</a>` : `<span class="oc-name oc-anon">${name}</span>`;
     const where = whereChip(m.stream_channel);
-    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${linkify(m.message)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageCards(m)}</li>`;
+    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${Number(m.stream_id) ? ` data-stream="${Number(m.stream_id)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${linkify(m.message)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageCards(m)}</li>`;
 }
 function dmMessage(m, me, view = 'room') {
     const t = hhmm(m.created_at);
@@ -318,7 +322,8 @@ ${about ? `<p>${esc(about)}</p>
         const hidden = actor.kind === 'user' ? await require('../chat/network-blocks').blockedUserIds(actor.user) : new Set();
         // And not what OpenVibe's global room does not show of other rooms' lines (chat/global-standard.js).
         const shown = require('../chat/global-standard').filterFeed(messages)
-            .filter((m) => !m.is_deleted && (m.message_type || 'chat') === 'chat' && !(m.user_id && hidden.has(Number(m.user_id))));
+            // 12-16: the announcements Global carries (live, a saved broadcast, updates, a Rundown story) show as their cards.
+            .filter((m) => !m.is_deleted && ((m.message_type || 'chat') === 'chat' || eventCards.eventOf(m)) && !(m.user_id && hidden.has(Number(m.user_id))));
         // What people wear: their name effects, from the decor cache (one Live read per 200 people, kept a minute). The
         // page waits for that read a quarter of a second at most: Live slow or down never holds the page, the names just
         // stay plain until the cache is warm.
@@ -388,7 +393,7 @@ ${about ? `<p>${esc(about)}</p>
                 // Global chat is one room for everyone: no conversations column beside it (12-12, the owner: "maybe hide when
                 // on global"); the rail's Home holds the conversations. The message column takes the width.
                 // The way back to the list on a phone, as every room's head has (12-13, the owner in the menu's Chat door: "add back button").
-                main: `<header class="oc-chan-head">${me ? shell.toListLink : ''}<h1 id="oc-h" class="oc-chan-title">Global chat</h1><span class="oc-muted oc-chan-topic">Everyone on OpenVibe${home.peopleLine(activity)}</span><span class="oc-chan-tools"><span class="oc-live" id="oc-live" hidden>● live</span><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}${me ? `<a class="oc-icon-btn" href="/settings" aria-label="Chat settings" title="Chat settings">${IC.gear}</a>` : ''}</span></header>${insight ? insightTicker(insight) : ''}
+                main: `<header class="oc-chan-head">${me ? shell.toListLink : ''}<h1 id="oc-h" class="oc-chan-title">Global chat</h1><span class="oc-muted oc-chan-topic">Everyone on OpenVibe${home.peopleLine(activity)}</span><span class="oc-chan-tools"><span class="oc-live" id="oc-live" hidden>● live</span><button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}${me ? `<a class="oc-icon-btn" href="/settings" aria-label="Chat settings" title="Chat settings">${IC.gear}</a>` : ''}</span></header>${insight ? insightTicker(insight) : ''}
 ${error}
 ${feedList}
 ${composer}`,
@@ -411,7 +416,7 @@ ${composer}`,
 ${parts.stats}</header>
 ${parts.vibe}
 <section class="oc-room" aria-labelledby="oc-h">
-<div class="oc-room-title"><h2 id="oc-h">Global chat</h2><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}</div>${insight ? insightTicker(insight) : ''}
+<div class="oc-room-title"><h2 id="oc-h">Global chat</h2><button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}</div>${insight ? insightTicker(insight) : ''}
 <p class="oc-muted">One room for everyone on OpenVibe: streamers, viewers and players, from every site. <span class="oc-live" id="oc-live" hidden>● live</span></p>
 ${error}
 ${feedList}

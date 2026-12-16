@@ -444,7 +444,15 @@
   }
   // openvibe.design rule 138: one cluster at the row's corner, never in its words (shared messages.js).
   function offerActions(li, m, mine) {
-    if (!li || !m || !m.id || !window.OVMessages || !mine) return;
+    if (!li || !m || !m.id || !window.OVMessages) return;
+    // Global (12-16, Codex's comparison with Live's old global chat: no Reply, no actions on others' lines): Reply and Copy
+    // on every line for someone signed in, Edit on their own.
+    if (cfg.view === 'global' && cfg.me && !li.classList.contains('oc-ev-row')) {
+      window.OVMessages.actions(li, mine ? ['reply', 'edit', 'copy'] : ['reply', 'copy'], { message: m, mine: !!mine, onAction: onMessageAction });
+      li.__ovm = m;
+      return;
+    }
+    if (!mine) return;
     var ids = ['edit'];
     if (cfg.view === 'room' || cfg.view === 'dm') ids.push('delete');
     var old = li.querySelector('.oc-del');
@@ -457,7 +465,7 @@
     var li = feed.querySelector('[data-id="' + Number(id) + '"]');
     if (!li) return;
     var t = rowText(li);
-    if (t) { t.textContent = ''; if (cfg.view === 'room') textWithRoomEmoji(t, m.message); else textWithLinks(t, m.message); }
+    if (t) { t.textContent = ''; t.removeAttribute('data-emotes'); if (cfg.view === 'room') textWithRoomEmoji(t, m.message); else { textWithLinks(t, m.message); if (cfg.view === 'global') emotify(t, li.dataset.stream); } }
     Array.prototype.forEach.call(li.querySelectorAll('.oc-edited, .ovm-edited'), function (x) { x.remove(); });
     if (t && m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     var mm = { id: Number(m.id) || Number(id), user_id: Number(m.user_id) || 0, message: String(m.message || ''), edited_at: m.edited_at || null };
@@ -527,6 +535,68 @@
   function onMessageAction(action, m, li) {
     if (action === 'edit') startEdit(li);
     else if (action === 'delete') deleteRow(li, m);
+    else if (action === 'reply') startReply(li, m);
+    else if (action === 'copy') copyRow(li);
+  }
+  // ── Replies on Global (the chat server keeps reply_to_id and sends the parent's words with a new line) ──
+  var replying = null;   // { id, name, text }
+  function nameOf(li) { var n = li && li.querySelector('.oc-name'); return n ? String(n.textContent || '').trim() : 'someone'; }
+  function startReply(li, m) {
+    var input = document.getElementById('oc-input') || document.querySelector('#oc-compose textarea, #oc-compose input[type="text"]');
+    var form = input && input.form;
+    if (!form) return;
+    var t = rowText(li);
+    replying = { id: Number(m && m.id) || Number(li.dataset.id) || 0, name: nameOf(li), text: t ? String(t.textContent || '').trim().slice(0, 100) : '' };
+    var bar = document.getElementById('oc-replying');
+    if (!bar) {
+      bar = el('div', 'oc-replying'); bar.id = 'oc-replying'; bar.setAttribute('role', 'status');
+      form.parentNode.insertBefore(bar, form);
+    }
+    bar.textContent = '';
+    var words = el('span', 'oc-replying-words');
+    words.appendChild(document.createTextNode('Replying to '));
+    words.appendChild(el('b', null, replying.name));
+    if (replying.text) words.appendChild(el('span', 'oc-replying-quote', replying.text));
+    bar.appendChild(words);
+    var x = el('button', 'oc-replying-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Do not reply');
+    x.addEventListener('click', function () { stopReply(); input.focus(); });
+    bar.appendChild(x);
+    bar.hidden = false;
+    input.focus();
+  }
+  function stopReply() { replying = null; var bar = document.getElementById('oc-replying'); if (bar) bar.hidden = true; }
+  function copyRow(li) {
+    var t = rowText(li); var words = t ? String(t.textContent || '').trim() : '';
+    if (!words) return;
+    var done = function () { li.classList.add('oc-copied'); setTimeout(function () { li.classList.remove('oc-copied'); }, 1200); };
+    try { navigator.clipboard.writeText(words).then(done, function () {}); } catch (e) { /* no clipboard here */ }
+  }
+  // A reply shows the line it answers: from the message (a new line carries reply_to), or from that line in the feed.
+  function quoteFor(li, ref) {
+    if (!li || li.querySelector('.oc-reply-to')) return;
+    var q = el('button', 'oc-reply-to'); q.type = 'button';
+    q.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v5"/></svg>';
+    q.appendChild(el('b', null, ref.name || 'someone'));
+    q.appendChild(el('span', null, ref.text || 'an earlier message'));
+    q.title = 'Show the message this answers';
+    q.addEventListener('click', function () {
+      var p = feed && feed.querySelector('[data-id="' + Number(ref.id) + '"]');
+      if (!p) return;
+      p.scrollIntoView({ block: 'center', behavior: document.documentElement.getAttribute('data-ov-motion') === 'off' ? 'auto' : 'smooth' });
+      p.classList.remove('oc-flash'); void p.offsetWidth; p.classList.add('oc-flash');
+    });
+    // Above the line, as a reference to what it answers (the line's own words keep their place).
+    li.insertBefore(q, li.firstChild);
+  }
+  function resolveReplies() {
+    if (!feed) return;
+    Array.prototype.forEach.call(feed.querySelectorAll('li[data-reply-to]:not(.oc-has-quote)'), function (li) {
+      var id = Number(li.dataset.replyTo); if (!id) return;
+      var p = feed.querySelector('[data-id="' + id + '"]');
+      li.classList.add('oc-has-quote');
+      var pt = p && rowText(p);
+      quoteFor(li, { id: id, name: p ? nameOf(p) : '', text: pt ? String(pt.textContent || '').trim().slice(0, 100) : '' });
+    });
   }
   // The server draws the first page: give its rows the same cluster and "edited" word as a row that arrives live.
   function hydrateFeed() {
@@ -542,7 +612,10 @@
         if (at && t) window.OVMessages.edited(t, at);
       }
       if (rowMine(li)) { m.user_id = Number(cfg.me); offerActions(li, m, true); }
+      else if (cfg.view === 'global') offerActions(li, m, false);
+      if (cfg.view === 'global' && t) emotify(t, li.dataset.stream);
     });
+    if (cfg.view === 'global') resolveReplies();
   }
   // The moderators' Earlier versions, in a small sheet (never window.alert).
   function showEditions(versions) {
@@ -664,12 +737,59 @@
     a.appendChild(el('span', '', channel));
     return a;
   }
+  // Global's announcements as cards (server/web/event-cards.js draws the same for the first page).
+  var EV_ICON = {
+    live: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/><path d="M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></svg>',
+    vod: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9.5 5 2.5-5 2.5z" fill="currentColor" stroke="none"/></svg>',
+    deploy: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 15c-1.5 1.3-2 4-2 6 2 0 4.7-.5 6-2"/><path d="M9 15 15 9c2-2 5-4 6-6-2 1-4 4-6 6l-6 6"/><path d="M9 15l-3-3 3-1M9 15l3 3 1-3"/></svg>',
+    rundown: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11a2 2 0 0 1 2 2v13a1 1 0 0 0 2 0V8"/><path d="M5 4v15a1 1 0 0 0 1 1h14"/><path d="M8 8h6M8 12h6M8 16h4"/></svg>'
+  };
+  var EV_KICKER = { live: 'Live now', vod: 'Saved broadcast', deploy: 'Updates', rundown: 'The Rundown' };
+  var OWN_HOST = /^https:\/\/([a-z0-9-]+\.)*(openvibe\.[a-z]+|openre\.stream)(\/|$)/i;
+  function httpsUrl(u) { return typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/.test(u) ? u : null; }
+  function ownUrl(u) { return httpsUrl(u) && OWN_HOST.test(u) ? u : null; }
+  function lengthOf(s) { s = Math.max(0, Math.round(Number(s) || 0)); var h = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60); return h ? h + 'h ' + (mm < 10 ? '0' : '') + mm + 'm' : mm + 'm'; }
+  function eventOf(m) {
+    if (!m || (m.message_type || 'chat') !== 'system') return null;
+    var meta = m.metadata; if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
+    meta = meta || {};
+    var name = m.display_name || m.username || 'Someone';
+    if (meta.kind === 'live_link' && httpsUrl(meta.url)) return { kind: 'live', url: meta.url, thumb: ownUrl(meta.thumb), title: name + ' is live', sub: m.source_stream_title || '', action: 'Watch' };
+    if (meta.kind === 'vod_link' && httpsUrl(meta.url)) return { kind: 'vod', url: meta.url, thumb: ownUrl(meta.thumbnail_url), title: meta.title ? String(meta.title).slice(0, 160) : 'A saved broadcast', sub: name + ' saved a broadcast', badge: meta.duration ? lengthOf(meta.duration) : '', action: 'Watch' };
+    if (meta.kind === 'deploy' && Array.isArray(meta.commits) && meta.commits.length) {
+      var subjects = meta.commits.map(function (c) { return String((c && c.subject) || '').replace(/\s*\(#\d+\)\s*$/, '').trim(); }).filter(Boolean);
+      return { kind: 'deploy', url: 'https://openvibe.network/updates', title: subjects.length + ' update' + (subjects.length === 1 ? '' : 's') + ' shipped', items: subjects.slice(0, 3), more: Math.max(0, subjects.length - 3), action: 'See what shipped' };
+    }
+    var r = /^📰\s*([^:]{1,60}):\s*[“"](.{1,200})[”"]\s*at\s*(https:\/\/\S+)\s*$/.exec(String(m.message || ''));
+    if (r && httpsUrl(r[3])) return { kind: 'rundown', url: r[3], title: r[2], sub: 'From ' + r[1].trim() + "'s stream", action: 'Read' };
+    return null;
+  }
+  function cardFor(ev) {
+    var a = el('a', 'oc-ev oc-ev--' + ev.kind); a.href = ev.url; a.target = '_blank'; a.rel = 'noopener';
+    if (ev.thumb) {
+      var pic = el('span', 'oc-ev-pic'); var img = el('img'); img.src = ev.thumb; img.alt = ''; img.loading = 'lazy'; img.decoding = 'async'; img.width = 128; img.height = 72; pic.appendChild(img);
+      if (ev.kind === 'live') pic.appendChild(el('span', 'oc-ev-live', 'LIVE'));
+      if (ev.badge) pic.appendChild(el('span', 'oc-ev-len', ev.badge));
+      a.appendChild(pic);
+    } else { var ico = el('span', 'oc-ev-ico'); ico.setAttribute('aria-hidden', 'true'); ico.innerHTML = EV_ICON[ev.kind]; a.appendChild(ico); }
+    var body = el('span', 'oc-ev-body');
+    body.appendChild(el('span', 'oc-ev-kick', EV_KICKER[ev.kind]));
+    body.appendChild(el('span', 'oc-ev-title', ev.title));
+    if (ev.sub) body.appendChild(el('span', 'oc-ev-sub', ev.sub));
+    if (ev.items) { var ul = el('ul', 'oc-ev-items'); ev.items.forEach(function (s) { ul.appendChild(el('li', null, s)); }); if (ev.more) ul.appendChild(el('li', 'oc-ev-more', 'and ' + ev.more + ' more')); body.appendChild(ul); }
+    a.appendChild(body);
+    a.appendChild(el('span', 'oc-ev-go', ev.action));
+    return a;
+  }
   function globalItem(m) {
+    var ev = eventOf(m);
+    if (ev) { var row = el('li', 'oc-msg oc-ev-row'); row.dataset.id = m.id || ''; row.appendChild(clock(m.timestamp)); row.appendChild(document.createTextNode(' ')); row.appendChild(cardFor(ev)); return row; }
     var li = el('li', 'oc-msg'); li.dataset.id = m.id || ''; li.dataset.user = m.user_id || '';
     li.appendChild(clock(m.timestamp)); li.appendChild(document.createTextNode(' '));
     var handle = m.core_username || (m.user_id ? m.username : null);
     var name = m.display_name || m.username || m.anon_id || 'someone';
-    var plat = platformOf(name) || platformOf(m.username);
+    var sp = String(m.source_platform || '').toLowerCase();
+    var plat = (PLATFORM_NAMES[sp] ? { slug: sp, rest: name } : null) || platformOf(name) || platformOf(m.username);
     if (plat && platformOf(name)) name = platformOf(name).rest || 'someone';
     var who;
     if (handle) { who = el('a', 'oc-name'); who.appendChild(wearing(m, name)); who.href = LIVE + '/@' + encodeURIComponent(handle); if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color); }
@@ -680,9 +800,13 @@
     if (m.stream_channel) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(String(m.stream_channel))); }
     li.appendChild(document.createTextNode(' '));
     var t = el('span', 'oc-text'); textWithLinks(t, m.message); li.appendChild(t);
+    if (m.stream_id) li.dataset.stream = m.stream_id;
+    emotify(t, m.stream_id);
     if (m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     addCard(li, m);
     offerActions(li, { id: m.id, user_id: m.user_id, message: m.message, edited_at: m.edited_at }, Number(m.user_id) === Number(cfg.me));
+    if (m.reply_to && m.reply_to.id) { li.classList.add('oc-has-quote'); li.dataset.replyTo = m.reply_to.id; quoteFor(li, { id: m.reply_to.id, name: m.reply_to.username, text: m.reply_to.message }); }
+    else if (m.reply_to_id) li.dataset.replyTo = m.reply_to_id;
     return li;
   }
   function removeIds(ids) {
@@ -696,7 +820,7 @@
       .then(function (d) {
         if (!d || !d.messages) return;
         removeIds(d.deleted_ids);
-        d.messages.forEach(function (m) { if ((m.message_type || 'chat') === 'chat' && !m.is_deleted) append(globalItem(m), m.id); });
+        d.messages.forEach(function (m) { if (((m.message_type || 'chat') === 'chat' || eventOf(m)) && !m.is_deleted) append(globalItem(m), m.id); });
         if (d.latest_id) latest = Math.max(latest, d.latest_id);
       }).catch(function () {});
   }
@@ -837,8 +961,148 @@
     };
   }
 
+  // ── Emotes on Global (12-16, the owner: "it supports all the same emotes shared across all sites"): a line's words that
+  // are emote codes are drawn as the emotes Live's chats draw: its own stream's channel emotes first, then OpenVibe's, the
+  // defaults, 7TV, BTTV and FFZ (GET /api/emotes/all/<stream>, once a stream, cached). Whole words only; never inside a
+  // link or a marked search word; the code stays the image's words.
+  var emoteSets = {};
+  var EMOTE_ORDER = ['channel', 'global', 'defaults', '7tv', 'bttv', 'ffz'];
+  function emoteMap(streamId) {
+    var key = String(Number(streamId) || 0);
+    if (emoteSets[key]) return emoteSets[key];
+    if (key !== '0' && Object.keys(emoteSets).length > 24) return emoteMap(0);
+    emoteSets[key] = fetch('/api/emotes/all/' + key, { credentials: 'same-origin' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        var map = new Map();
+        if (d) EMOTE_ORDER.forEach(function (k) { (Array.isArray(d[k]) ? d[k] : []).forEach(function (e) { if (e && e.code && e.url && !map.has(e.code)) map.set(String(e.code), e); }); });
+        return map;
+      })
+      .catch(function () { return new Map(); });
+    return emoteSets[key];
+  }
+  function emotify(span, streamId) {
+    if (!span || !span.textContent || span.getAttribute('data-emotes') === '1') return;
+    span.setAttribute('data-emotes', '1');
+    emoteMap(streamId).then(function (map) {
+      if (!map.size || !span.isConnected) return;
+      var nodes = [], walker = document.createTreeWalker(span, 4);
+      while (walker.nextNode()) { var tn = walker.currentNode; if (!(tn.parentNode && tn.parentNode.closest && tn.parentNode.closest('a, mark'))) nodes.push(tn); }
+      nodes.forEach(function (n) {
+        var parts = String(n.nodeValue).split(/(\s+)/);
+        if (!parts.some(function (p) { return map.has(p); })) return;
+        var frag = document.createDocumentFragment();
+        parts.forEach(function (p) {
+          var e = map.get(p), u = e ? String(e.url || '') : '';
+          if (!e || !(/^https:\/\//.test(u) || /^\/api\/emotes\//.test(u))) { frag.appendChild(document.createTextNode(p)); return; }
+          var img = document.createElement('img');
+          img.className = 'oc-emote' + (e.animated ? ' is-animated' : ''); img.src = u; img.alt = p; img.title = p;
+          img.loading = 'lazy'; img.decoding = 'async';
+          frag.appendChild(img);
+        });
+        n.parentNode.replaceChild(frag, n);
+      });
+    });
+  }
+
+  // ── Search Global (12-16, the owner: "timeline features, search, etc"): the header's search opens a panel; words as you
+  // type (2 to 80 characters) find the lines that say them, newest first, the words marked; a line in the feed is a tap
+  // away, an older one opens with the lines around it. GET /api/chat/global/search.
+  function findPanel() {
+    var btn = document.getElementById('oc-find');
+    if (!btn) return;
+    btn.hidden = false;
+    var pop = null, timer = 0, seq = 0, lastQ = '';
+    function marked(box, words, q) {
+      var s = String(words || ''), low = s.toLowerCase(), lq = q.toLowerCase(), at = 0, i;
+      while (lq && (i = low.indexOf(lq, at)) >= 0) {
+        if (i > at) box.appendChild(document.createTextNode(s.slice(at, i)));
+        box.appendChild(el('mark', null, s.slice(i, i + q.length)));
+        at = i + q.length;
+      }
+      if (at < s.length) box.appendChild(document.createTextNode(s.slice(at)));
+    }
+    function line(m, q, hit) {
+      var li = el('li', 'oc-find-row' + (hit ? ' is-hit' : ''));
+      var b = el('button', 'oc-find-go'); b.type = 'button';
+      var head = el('span', 'oc-find-head');
+      head.appendChild(el('b', null, m.display_name || m.username || m.anon_id || 'someone'));
+      if (m.stream_channel) head.appendChild(el('span', 'oc-find-where', m.stream_channel));
+      var t = new Date(m.timestamp); head.appendChild(el('time', null, isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })));
+      b.appendChild(head);
+      var words = el('span', 'oc-find-words'); marked(words, m.message, q || ''); b.appendChild(words);
+      b.addEventListener('click', function () { open(m); });
+      li.appendChild(b);
+      return li;
+    }
+    function list() { return pop && pop.querySelector('.oc-find-list'); }
+    function say(text) { var st = pop && pop.querySelector('.oc-find-state'); if (st) { st.textContent = text || ''; st.hidden = !text; } }
+    function search(q, before) {
+      var my = ++seq; lastQ = q;
+      if (!before) { list().textContent = ''; }
+      if (q.length < 2) { say(q ? 'Two letters or more' : ''); return; }
+      say('Searching');
+      fetch('/api/chat/global/search?q=' + encodeURIComponent(q) + (before ? '&before=' + Number(before) : ''), { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (my !== seq || !pop) return;
+          var ms = d && Array.isArray(d.messages) ? d.messages : [];
+          var ul = list(); var more = pop.querySelector('.oc-find-more'); if (more) more.remove();
+          ms.forEach(function (m) { ul.appendChild(line(m, q, false)); });
+          say(ul.children.length ? '' : 'No line in Global says that');
+          if (d && d.more && ms.length) {
+            var mb = el('button', 'oc-find-more', 'Older'); mb.type = 'button';
+            mb.addEventListener('click', function () { search(q, ms[ms.length - 1].id); });
+            ul.parentNode.appendChild(mb);
+          }
+        }).catch(function () { if (my === seq) say('Search did not answer just now'); });
+    }
+    // A line: in the feed, go there; older, the lines around it here.
+    function open(m) {
+      var row = feed && feed.querySelector('[data-id="' + Number(m.id) + '"]');
+      if (row) {
+        close();
+        row.scrollIntoView({ block: 'center', behavior: document.documentElement.getAttribute('data-ov-motion') === 'off' ? 'auto' : 'smooth' });
+        row.classList.remove('oc-flash'); void row.offsetWidth; row.classList.add('oc-flash');
+        return;
+      }
+      var ul = list(); ul.textContent = ''; say('Opening');
+      var more = pop.querySelector('.oc-find-more'); if (more) more.remove();
+      fetch('/api/chat/global/history?before=' + (Number(m.id) + 12) + '&limit=24', { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!pop) return;
+          var ms = d && Array.isArray(d.messages) ? d.messages.slice().reverse() : [];
+          var back = el('button', 'oc-find-more', 'Back to the results'); back.type = 'button';
+          back.addEventListener('click', function () { search(lastQ); });
+          ul.parentNode.insertBefore(back, ul);
+          ms.forEach(function (x) { if ((x.message_type || 'chat') === 'chat') ul.appendChild(line(x, Number(x.id) === Number(m.id) ? lastQ : '', Number(x.id) === Number(m.id))); });
+          say('');
+          var hit = ul.querySelector('.is-hit'); if (hit) hit.scrollIntoView({ block: 'center' });
+        }).catch(function () { say('That part of Global did not load'); });
+    }
+    function close() { if (!pop) return; pop.remove(); pop = null; btn.setAttribute('aria-expanded', 'false'); }
+    function show() {
+      pop = el('div', 'oc-find-pop'); pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', 'Search Global');
+      var top = el('div', 'oc-find-top');
+      var input = el('input', 'oc-find-input'); input.type = 'search'; input.placeholder = 'Search Global'; input.setAttribute('aria-label', 'Search Global'); input.maxLength = 80;
+      input.addEventListener('input', function () { clearTimeout(timer); var q = input.value.trim(); timer = setTimeout(function () { var b = pop && pop.querySelector('.oc-find-more'); if (b) b.remove(); search(q); }, 250); });
+      var x = el('button', 'oc-here-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', function () { close(); btn.focus(); });
+      top.appendChild(input); top.appendChild(x); pop.appendChild(top);
+      var st = el('p', 'oc-find-state'); st.setAttribute('role', 'status'); st.hidden = true; pop.appendChild(st);
+      var wrap = el('div', 'oc-find-body'); wrap.appendChild(el('ol', 'oc-find-list')); pop.appendChild(wrap);
+      btn.parentNode.appendChild(pop);
+      btn.setAttribute('aria-expanded', 'true');
+      input.focus();
+    }
+    btn.addEventListener('click', function () { if (pop) close(); else show(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && pop) { close(); btn.focus(); } });
+    document.addEventListener('click', function (e) { if (pop && !pop.contains(e.target) && !btn.contains(e.target)) close(); });
+  }
+
   function startGlobal() {
     reads = globalReads();
+    findPanel();
     var here = hereList(), hereTimer = 0;
     var live = document.getElementById('oc-live');
     var ws = null, delay = 1000, opened = false;
@@ -867,6 +1131,7 @@
         if (m.type === 'chat' && m.is_global) {
           if (m.id) latest = Math.max(latest, Number(m.id));
           append(globalItem(m), m.id);
+          resolveReplies();
           reads.seen();
         } else if (m.type === 'users-list' && m.users) {
           here.update(m.users);
@@ -894,7 +1159,8 @@
         if (!text) { e.preventDefault(); return; }
         if (!ws || ws.readyState !== 1) return;           // not connected: the form posts as without JavaScript
         e.preventDefault();
-        ws.send(JSON.stringify({ type: 'chat', message: text }));
+        ws.send(JSON.stringify(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text }));
+        stopReply();
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true }));
         input.focus();
       });

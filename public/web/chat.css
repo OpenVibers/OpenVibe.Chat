@@ -1164,3 +1164,92 @@ html[data-ov-motion=off] .oc-here-pop { animation: none; }
 .oc-here-more { margin: 8px 6px 2px; font-size: .82rem; color: var(--oc-muted); }
 .oc-room-title, .oc-chan-tools { position: relative; }
 .oc-room-title .oc-here-btn { margin-left: auto; }
+
+/* Global's announcements as cards (12-16; server/web/event-cards.js, chat.js cardFor): a picture or a glyph tile, a
+   kicker, the title (two lines at most), a quiet line, and the one action, the whole card one link. */
+.oc-ev-row { display: flex; align-items: flex-start; gap: 8px; }
+.oc-ev { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; flex: 1 1 auto; min-width: 0; max-width: 560px; margin: 4px 0;
+  padding: 8px 10px 8px 8px; border-radius: 14px; color: var(--oc-text); text-decoration: none;
+  background: color-mix(in srgb, var(--ev, var(--oc-accent)) 8%, var(--oc-panel)); border: 1px solid color-mix(in srgb, var(--ev, var(--oc-accent)) 28%, var(--oc-line));
+  transition: border-color .15s, background .15s, transform .15s; }
+.oc-ev:hover, .oc-ev:focus-visible { border-color: color-mix(in srgb, var(--ev, var(--oc-accent)) 60%, var(--oc-line)); background: color-mix(in srgb, var(--ev, var(--oc-accent)) 14%, var(--oc-panel)); transform: translateY(calc(-1px * var(--ov-move, 1))); }
+.oc-ev:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
+.oc-ev--live { --ev: #ef4444; } .oc-ev--vod { --ev: #60a5fa; } .oc-ev--deploy { --ev: #34d399; } .oc-ev--rundown { --ev: #e879f9; }
+.oc-ev-pic { position: relative; display: block; width: 112px; aspect-ratio: 16 / 9; border-radius: 9px; overflow: hidden; background: var(--oc-panel-2); }
+.oc-ev-pic img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.oc-ev-live { position: absolute; top: 5px; left: 5px; padding: 1px 6px; border-radius: 5px; font-size: .62rem; font-weight: 900; letter-spacing: .06em; color: #fff; background: #dc2626; }
+.oc-ev-len { position: absolute; right: 5px; bottom: 5px; padding: 1px 5px; border-radius: 5px; font-size: .66rem; font-weight: 700; color: #fff; background: rgba(0,0,0,.72); }
+.oc-ev-ico { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; color: var(--ev); background: color-mix(in srgb, var(--ev) 16%, transparent); }
+.oc-ev-ico svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.oc-ev-body { display: grid; gap: 2px; min-width: 0; }
+.oc-ev-kick { font-size: .66rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: color-mix(in srgb, var(--ev) 75%, var(--oc-text)); }
+.oc-ev-title { font-weight: 800; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.oc-ev-sub { font-size: .8rem; color: var(--oc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-ev-items { margin: 2px 0 0; padding: 0 0 0 16px; font-size: .8rem; color: var(--oc-muted); display: grid; gap: 1px; }
+.oc-ev-items li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-ev-more { list-style: none; margin-left: -16px; font-style: italic; }
+.oc-ev-go { align-self: center; padding: 6px 12px; border-radius: 999px; font-size: .78rem; font-weight: 800; white-space: nowrap; color: var(--oc-on-accent); background: var(--ev); }
+@media (max-width: 520px) {
+  .oc-ev { grid-template-columns: auto minmax(0, 1fr); }
+  .oc-ev-go { grid-column: 1 / -1; justify-self: start; }
+  .oc-ev-pic { width: 96px; }
+}
+html[data-ov-motion=off] .oc-ev { transition: none; transform: none; }
+
+/* A phone's Global header (12-16, Codex's 390 px walk of Live's chat tab: the list button, the title, its line, live,
+   the overview and settings already fill it): who is here shows as its faces alone, and the "people this week" line
+   steps aside for it (the button says who is here now). */
+@media (max-width: 520px) {
+  .oc-chan-tools .oc-here-btn { gap: 0; padding: 3px; min-width: 44px; min-height: 44px; justify-content: center; }
+  .oc-chan-tools .oc-here-n { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .oc-chan-head:has(.oc-here-btn:not([hidden])) .oc-chan-topic { display: none; }
+  .oc-here-pop { position: fixed; top: auto; bottom: 12px; left: 12px; right: 12px; width: auto; max-height: 70vh; }
+}
+
+/* Replies on Global (12-16): the line a reply answers, quoted above its words (a tap scrolls there), and the composer's
+   "Replying to" bar; a copied line flashes once. */
+.oc-reply-to { display: flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%; margin: 0 0 3px; padding: 2px 8px 2px 6px; border: 0; border-left: 2px solid color-mix(in srgb, var(--oc-accent) 60%, transparent);
+  border-radius: 0 8px 8px 0; background: color-mix(in srgb, var(--oc-accent) 7%, transparent); color: var(--oc-muted); font: inherit; font-size: .78rem; text-align: left; cursor: pointer; }
+.oc-reply-to svg { flex: none; color: var(--oc-accent); }
+.oc-reply-to b { flex: none; color: var(--oc-text); font-weight: 700; }
+.oc-reply-to span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-reply-to:hover { background: color-mix(in srgb, var(--oc-accent) 14%, transparent); color: var(--oc-text); }
+.oc-replying { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; padding: 6px 6px 6px 12px; border-radius: 12px; border-left: 3px solid var(--oc-accent);
+  background: color-mix(in srgb, var(--oc-accent) 10%, var(--oc-panel)); font-size: .84rem; }
+.oc-replying[hidden] { display: none; }
+.oc-replying-words { display: flex; gap: 6px; min-width: 0; flex: 1 1 auto; overflow: hidden; white-space: nowrap; }
+.oc-replying-quote { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--oc-muted); }
+.oc-replying-x { flex: none; width: 32px; height: 32px; border: 0; border-radius: 50%; background: none; color: var(--oc-muted); font-size: 1.1rem; cursor: pointer; }
+.oc-replying-x:hover { background: var(--oc-panel-2); color: var(--oc-text); }
+@keyframes ocFlash { from { background: color-mix(in srgb, var(--oc-accent) 22%, transparent); } to { background: transparent; } }
+.oc-msg.oc-flash { animation: ocFlash 1.6s ease-out; }
+.oc-msg.oc-copied { animation: ocFlash .9s ease-out; }
+html[data-ov-motion=off] .oc-msg.oc-flash, html[data-ov-motion=off] .oc-msg.oc-copied { animation: none; }
+
+/* Search Global (12-16): the header's search, a panel of the lines that say it, the words marked. */
+.oc-find-btn[hidden] { display: none; }
+.oc-find-pop { position: absolute; z-index: 41; top: calc(100% + 8px); right: 0; width: min(420px, calc(100vw - 24px)); max-height: min(72vh, 560px); display: flex; flex-direction: column;
+  padding: 10px; border-radius: 16px; border: 1px solid var(--oc-line); background: var(--oc-panel); box-shadow: 0 18px 48px rgba(0,0,0,.4); animation: ocHereIn .18s ease-out; }
+html[data-ov-motion=off] .oc-find-pop { animation: none; }
+.oc-find-top { display: flex; align-items: center; gap: 6px; }
+.oc-find-input { flex: 1 1 auto; min-width: 0; min-height: 40px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--oc-line); background: var(--oc-bg); color: var(--oc-text); font: inherit; }
+.oc-find-input:focus { outline: 2px solid var(--oc-accent); outline-offset: 1px; }
+.oc-find-state { margin: 10px 6px 2px; font-size: .84rem; color: var(--oc-muted); }
+.oc-find-state[hidden] { display: none; }
+.oc-find-body { min-height: 0; overflow: auto; margin-top: 6px; }
+.oc-find-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.oc-find-go { display: grid; gap: 2px; width: 100%; padding: 8px; border: 0; border-radius: 10px; background: none; color: var(--oc-text); font: inherit; text-align: left; cursor: pointer; }
+.oc-find-go:hover, .oc-find-go:focus-visible { background: var(--oc-panel-2); }
+.oc-find-row.is-hit .oc-find-go { background: color-mix(in srgb, var(--oc-accent) 14%, transparent); }
+.oc-find-head { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: .8rem; }
+.oc-find-head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-find-where { flex: none; padding: 0 7px; border-radius: 999px; font-size: .72rem; font-weight: 700; color: var(--oc-muted); background: color-mix(in srgb, var(--oc-accent) 10%, transparent); }
+.oc-find-head time { margin-left: auto; flex: none; color: var(--oc-muted); font-size: .74rem; }
+.oc-find-words { font-size: .88rem; line-height: 1.4; overflow-wrap: anywhere; }
+.oc-find-words mark { padding: 0 2px; border-radius: 4px; color: inherit; background: color-mix(in srgb, var(--oc-accent) 35%, transparent); }
+.oc-find-more { align-self: center; margin: 8px auto 2px; min-height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--oc-line); background: none; color: var(--oc-text); font: inherit; font-size: .82rem; font-weight: 700; cursor: pointer; }
+.oc-find-more:hover { border-color: var(--oc-accent); }
+@media (max-width: 520px) { .oc-find-pop { position: fixed; top: auto; bottom: 12px; left: 12px; right: 12px; width: auto; max-height: 75vh; } }
+
+/* Emotes in Global lines (12-16): the size of a line of words, sitting on it. */
+.oc-emote { display: inline-block; height: 1.75em; width: auto; max-width: 5em; margin: -.35em .08em; vertical-align: middle; object-fit: contain; }

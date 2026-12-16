@@ -188,4 +188,21 @@ function invalidate(room) {
     for (const k of memo.keys()) if (k.startsWith(`${room}|`)) memo.delete(k);
 }
 
-module.exports = { page, delta, deletedIds, invalidate, clampLimit, PAGE_MEMO_MS, DELETED_WINDOW };
+// ── search (12-16, Global's search: "timeline features, search"): the lines that say q, newest first, in the latest
+// SEARCH_WINDOW messages only (a primary-key range, so a rare word never scans the whole table).
+const SEARCH_WINDOW = 200000;
+const likeOf = (q) => `%${String(q).replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+async function search(room, { q, before, limit = 30 } = {}) {
+    const r = parseRoom(room);
+    const { sql, params } = baseSql(r);
+    const tip = await tipId();
+    let s = `${sql} AND cm.message_type = 'chat' AND cm.message ILIKE ? ESCAPE '\\' AND cm.id > ?`;
+    params.push(likeOf(q), Math.max(0, tip - SEARCH_WINDOW));
+    if (before) { s += ' AND cm.id < ?'; params.push(before); }
+    const n = Math.min(Math.max(1, parseInt(limit, 10) || 30), 50);
+    s += ' ORDER BY cm.id DESC LIMIT ?'; params.push(n + 1);
+    const rows = await db.all(s, params);
+    return { messages: rows.slice(0, n), more: rows.length > n };
+}
+
+module.exports = { page, delta, deletedIds, invalidate, clampLimit, search, likeOf, SEARCH_WINDOW, PAGE_MEMO_MS, DELETED_WINDOW };
