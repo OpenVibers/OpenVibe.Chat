@@ -1114,3 +1114,9 @@ html[data-ov-motion=reduced] .oc-ticker-run { animation-duration: calc(var(--oc-
 /* A deal card's price (12-12, plan 10r): now in the accent, before struck through. Shared's ov-linkcard draws the same. */
 .oc-card-price b { color: var(--accent); font-weight: 700; }
 .oc-card-price s { opacity: .7; margin-left: 4px; }
+
+/* In a host's page with its look (embed-app.js 'ov-chat-theme', 12-16, the owner on Live's /chat: "feels less like an
+   iframe and lazily thrown in … more built into the site and page"): the host's own background shows through and the
+   chat's boxes soften, so it reads as part of the host's page, not a page in a box. */
+html.oc-embed-blend, html.oc-embed-blend body { background: transparent; }
+html.oc-embed-blend .oc-embedded .oc-room--fill .oc-feed { background: color-mix(in srgb, var(--oc-panel) 52%, transparent); border-color: color-mix(in srgb, var(--oc-line) 55%, transparent); border-radius: 16px; }

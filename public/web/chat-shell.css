@@ -552,3 +552,8 @@ fieldset.oc-role-set { min-width: 0; padding: 0 0 14px; }
 .oc-share-new { display: flex !important; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; }
 .oc-share-new input[name=username] { flex: 1 1 160px; min-width: 0; }
 .oc-share-go { display: flex; justify-content: flex-end; margin: 0; }
+
+/* In a host's page with its look (embed-app.js, 12-16): no ground of its own; the rail and the list are a tint of the
+   host's, their edges hairlines, so the app sits in the host's page instead of a box inside it. */
+html.oc-embed-blend .oc-embedded .oc-app { background: transparent; }
+html.oc-embed-blend .oc-embedded :is(.oc-rail, .oc-side) { background: color-mix(in srgb, var(--oc-bg) 42%, transparent); border-right-color: color-mix(in srgb, var(--oc-line) 55%, transparent); }

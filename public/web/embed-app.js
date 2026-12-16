@@ -2,7 +2,11 @@
    for the person's Network token, signs the frame in (POST /embed/session), checks the cookie stuck (GET /embed/whoami)
    and opens the asked path; a browser that keeps no partitioned cookie gets a link to open Chat on its own. On every
    embedded page it takes a fresh token whenever the host sends one, so the sign-in never runs out. Messages are accepted
-   only from the sites the server lists (data-embed-origins), and answered only to the one that sent them. */
+   only from the sites the server lists (data-embed-origins), and answered only to the one that sent them.
+   12-16 (the owner on Live's /chat: "feels less like an iframe and lazily thrown in … more built into the site and page",
+   "make everything blend in better"): the host may send its look, { type: 'ov-chat-theme', vars, scheme, blend }; the
+   page takes the theme's colours, the host's light or dark, and with blend lets the host's own background show through.
+   It is kept for the frame's next pages, so none of them flashes Chat's own look first. */
 (function () {
   'use strict';
   var html = document.documentElement;
@@ -12,6 +16,21 @@
     if (boot) location.replace(boot.getAttribute('data-path') || '/');
     return;
   }
+  // The host's look. Only custom properties, and only plain values (no url(), no way out of the declaration).
+  var THEME_KEY = 'oc-embed-theme';
+  function applyTheme(t) {
+    if (!t || typeof t !== 'object' || !html.style) return;
+    var vars = t.vars && typeof t.vars === 'object' ? t.vars : {};
+    Object.keys(vars).slice(0, 64).forEach(function (k) {
+      var v = vars[k];
+      if (!/^--[a-z][a-z0-9-]{0,48}$/.test(k) || typeof v !== 'string' || !v || v.length > 200) return;
+      if (/[;{}<>\\]|url\s*\(|expression|@import|image-set|var\s*\(/i.test(v)) return;
+      html.style.setProperty(k, v, 'important');
+    });
+    if (t.scheme === 'dark' || t.scheme === 'light') html.style.colorScheme = t.scheme;
+    if (t.blend && html.classList) html.classList.add('oc-embed-blend');
+  }
+  try { applyTheme(JSON.parse(window.sessionStorage.getItem(THEME_KEY) || 'null')); } catch (e) { /* none kept, or no storage */ }
   function fallback() {
     if (!boot) return;
     var wait = boot.querySelector('.oc-embed-wait'); if (wait) wait.hidden = true;
@@ -37,7 +56,14 @@
   var latest = '';
   if (!window.OpenVibeNavbar) window.OpenVibeNavbar = { viewerToken: function () { return latest; } };
   window.addEventListener('message', function (e) {
-    if (allowed.indexOf(e.origin) < 0 || !e.data || e.data.type !== 'ov-chat-token') return;
+    if (allowed.indexOf(e.origin) < 0 || !e.data) return;
+    if (e.data.type === 'ov-chat-theme') {
+      var look = { vars: e.data.vars, scheme: e.data.scheme, blend: !!e.data.blend };
+      applyTheme(look);
+      try { window.sessionStorage.setItem(THEME_KEY, JSON.stringify(look)); } catch (err) { /* no storage: the host sends it again */ }
+      return;
+    }
+    if (e.data.type !== 'ov-chat-token') return;
     var t = e.data.token;
     if (t != null && (typeof t !== 'string' || t.length > 8192)) return;
     latest = typeof t === 'string' ? t : '';
