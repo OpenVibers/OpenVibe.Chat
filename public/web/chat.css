@@ -1205,3 +1205,23 @@ html[data-ov-motion=off] .oc-ev { transition: none; transform: none; }
   .oc-chan-head:has(.oc-here-btn:not([hidden])) .oc-chan-topic { display: none; }
   .oc-here-pop { position: fixed; top: auto; bottom: 12px; left: 12px; right: 12px; width: auto; max-height: 70vh; }
 }
+
+/* Replies on Global (12-16): the line a reply answers, quoted above its words (a tap scrolls there), and the composer's
+   "Replying to" bar; a copied line flashes once. */
+.oc-reply-to { display: flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%; margin: 0 0 3px; padding: 2px 8px 2px 6px; border: 0; border-left: 2px solid color-mix(in srgb, var(--oc-accent) 60%, transparent);
+  border-radius: 0 8px 8px 0; background: color-mix(in srgb, var(--oc-accent) 7%, transparent); color: var(--oc-muted); font: inherit; font-size: .78rem; text-align: left; cursor: pointer; }
+.oc-reply-to svg { flex: none; color: var(--oc-accent); }
+.oc-reply-to b { flex: none; color: var(--oc-text); font-weight: 700; }
+.oc-reply-to span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-reply-to:hover { background: color-mix(in srgb, var(--oc-accent) 14%, transparent); color: var(--oc-text); }
+.oc-replying { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; padding: 6px 6px 6px 12px; border-radius: 12px; border-left: 3px solid var(--oc-accent);
+  background: color-mix(in srgb, var(--oc-accent) 10%, var(--oc-panel)); font-size: .84rem; }
+.oc-replying[hidden] { display: none; }
+.oc-replying-words { display: flex; gap: 6px; min-width: 0; flex: 1 1 auto; overflow: hidden; white-space: nowrap; }
+.oc-replying-quote { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--oc-muted); }
+.oc-replying-x { flex: none; width: 32px; height: 32px; border: 0; border-radius: 50%; background: none; color: var(--oc-muted); font-size: 1.1rem; cursor: pointer; }
+.oc-replying-x:hover { background: var(--oc-panel-2); color: var(--oc-text); }
+@keyframes ocFlash { from { background: color-mix(in srgb, var(--oc-accent) 22%, transparent); } to { background: transparent; } }
+.oc-msg.oc-flash { animation: ocFlash 1.6s ease-out; }
+.oc-msg.oc-copied { animation: ocFlash .9s ease-out; }
+html[data-ov-motion=off] .oc-msg.oc-flash, html[data-ov-motion=off] .oc-msg.oc-copied { animation: none; }

@@ -444,7 +444,15 @@
   }
   // openvibe.design rule 138: one cluster at the row's corner, never in its words (shared messages.js).
   function offerActions(li, m, mine) {
-    if (!li || !m || !m.id || !window.OVMessages || !mine) return;
+    if (!li || !m || !m.id || !window.OVMessages) return;
+    // Global (12-16, Codex's comparison with Live's old global chat: no Reply, no actions on others' lines): Reply and Copy
+    // on every line for someone signed in, Edit on their own.
+    if (cfg.view === 'global' && cfg.me && !li.classList.contains('oc-ev-row')) {
+      window.OVMessages.actions(li, mine ? ['reply', 'edit', 'copy'] : ['reply', 'copy'], { message: m, mine: !!mine, onAction: onMessageAction });
+      li.__ovm = m;
+      return;
+    }
+    if (!mine) return;
     var ids = ['edit'];
     if (cfg.view === 'room' || cfg.view === 'dm') ids.push('delete');
     var old = li.querySelector('.oc-del');
@@ -527,6 +535,68 @@
   function onMessageAction(action, m, li) {
     if (action === 'edit') startEdit(li);
     else if (action === 'delete') deleteRow(li, m);
+    else if (action === 'reply') startReply(li, m);
+    else if (action === 'copy') copyRow(li);
+  }
+  // ── Replies on Global (the chat server keeps reply_to_id and sends the parent's words with a new line) ──
+  var replying = null;   // { id, name, text }
+  function nameOf(li) { var n = li && li.querySelector('.oc-name'); return n ? String(n.textContent || '').trim() : 'someone'; }
+  function startReply(li, m) {
+    var input = document.getElementById('oc-input') || document.querySelector('#oc-compose textarea, #oc-compose input[type="text"]');
+    var form = input && input.form;
+    if (!form) return;
+    var t = rowText(li);
+    replying = { id: Number(m && m.id) || Number(li.dataset.id) || 0, name: nameOf(li), text: t ? String(t.textContent || '').trim().slice(0, 100) : '' };
+    var bar = document.getElementById('oc-replying');
+    if (!bar) {
+      bar = el('div', 'oc-replying'); bar.id = 'oc-replying'; bar.setAttribute('role', 'status');
+      form.parentNode.insertBefore(bar, form);
+    }
+    bar.textContent = '';
+    var words = el('span', 'oc-replying-words');
+    words.appendChild(document.createTextNode('Replying to '));
+    words.appendChild(el('b', null, replying.name));
+    if (replying.text) words.appendChild(el('span', 'oc-replying-quote', replying.text));
+    bar.appendChild(words);
+    var x = el('button', 'oc-replying-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Do not reply');
+    x.addEventListener('click', function () { stopReply(); input.focus(); });
+    bar.appendChild(x);
+    bar.hidden = false;
+    input.focus();
+  }
+  function stopReply() { replying = null; var bar = document.getElementById('oc-replying'); if (bar) bar.hidden = true; }
+  function copyRow(li) {
+    var t = rowText(li); var words = t ? String(t.textContent || '').trim() : '';
+    if (!words) return;
+    var done = function () { li.classList.add('oc-copied'); setTimeout(function () { li.classList.remove('oc-copied'); }, 1200); };
+    try { navigator.clipboard.writeText(words).then(done, function () {}); } catch (e) { /* no clipboard here */ }
+  }
+  // A reply shows the line it answers: from the message (a new line carries reply_to), or from that line in the feed.
+  function quoteFor(li, ref) {
+    if (!li || li.querySelector('.oc-reply-to')) return;
+    var q = el('button', 'oc-reply-to'); q.type = 'button';
+    q.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v5"/></svg>';
+    q.appendChild(el('b', null, ref.name || 'someone'));
+    q.appendChild(el('span', null, ref.text || 'an earlier message'));
+    q.title = 'Show the message this answers';
+    q.addEventListener('click', function () {
+      var p = feed && feed.querySelector('[data-id="' + Number(ref.id) + '"]');
+      if (!p) return;
+      p.scrollIntoView({ block: 'center', behavior: document.documentElement.getAttribute('data-ov-motion') === 'off' ? 'auto' : 'smooth' });
+      p.classList.remove('oc-flash'); void p.offsetWidth; p.classList.add('oc-flash');
+    });
+    // Above the line, as a reference to what it answers (the line's own words keep their place).
+    li.insertBefore(q, li.firstChild);
+  }
+  function resolveReplies() {
+    if (!feed) return;
+    Array.prototype.forEach.call(feed.querySelectorAll('li[data-reply-to]:not(.oc-has-quote)'), function (li) {
+      var id = Number(li.dataset.replyTo); if (!id) return;
+      var p = feed.querySelector('[data-id="' + id + '"]');
+      li.classList.add('oc-has-quote');
+      var pt = p && rowText(p);
+      quoteFor(li, { id: id, name: p ? nameOf(p) : '', text: pt ? String(pt.textContent || '').trim().slice(0, 100) : '' });
+    });
   }
   // The server draws the first page: give its rows the same cluster and "edited" word as a row that arrives live.
   function hydrateFeed() {
@@ -542,7 +612,9 @@
         if (at && t) window.OVMessages.edited(t, at);
       }
       if (rowMine(li)) { m.user_id = Number(cfg.me); offerActions(li, m, true); }
+      else if (cfg.view === 'global') offerActions(li, m, false);
     });
+    if (cfg.view === 'global') resolveReplies();
   }
   // The moderators' Earlier versions, in a small sheet (never window.alert).
   function showEditions(versions) {
@@ -730,6 +802,8 @@
     if (m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     addCard(li, m);
     offerActions(li, { id: m.id, user_id: m.user_id, message: m.message, edited_at: m.edited_at }, Number(m.user_id) === Number(cfg.me));
+    if (m.reply_to && m.reply_to.id) { li.classList.add('oc-has-quote'); li.dataset.replyTo = m.reply_to.id; quoteFor(li, { id: m.reply_to.id, name: m.reply_to.username, text: m.reply_to.message }); }
+    else if (m.reply_to_id) li.dataset.replyTo = m.reply_to_id;
     return li;
   }
   function removeIds(ids) {
@@ -914,6 +988,7 @@
         if (m.type === 'chat' && m.is_global) {
           if (m.id) latest = Math.max(latest, Number(m.id));
           append(globalItem(m), m.id);
+          resolveReplies();
           reads.seen();
         } else if (m.type === 'users-list' && m.users) {
           here.update(m.users);
@@ -941,7 +1016,8 @@
         if (!text) { e.preventDefault(); return; }
         if (!ws || ws.readyState !== 1) return;           // not connected: the form posts as without JavaScript
         e.preventDefault();
-        ws.send(JSON.stringify({ type: 'chat', message: text }));
+        ws.send(JSON.stringify(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text }));
+        stopReply();
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true }));
         input.focus();
       });
