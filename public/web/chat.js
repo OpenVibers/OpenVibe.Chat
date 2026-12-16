@@ -867,7 +867,7 @@
     var plat = (PLATFORM_NAMES[sp] ? { slug: sp, rest: name } : null) || platformOf(name) || platformOf(m.username);
     if (plat && platformOf(name)) name = platformOf(name).rest || 'someone';
     var who;
-    if (handle) { who = el('a', 'oc-name'); who.appendChild(wearing(m, name, handle)); who.href = LIVE + '/@' + encodeURIComponent(handle); if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color); }
+    if (handle) { who = el('a', 'oc-name'); who.appendChild(wearing(m, name, handle)); who.href = LIVE + '/@' + encodeURIComponent(handle); who.setAttribute('data-handle', handle); if (/^(https:\/\/|\/[^/])/.test(String(m.avatar_url || ''))) who.setAttribute('data-av', m.avatar_url); if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color); }
     else { who = el('span', 'oc-name oc-anon'); who.appendChild(wearing(m, name, null)); }
     if (plat) who.insertBefore(platformBadge(plat.slug), who.firstChild);
     li.appendChild(who);
@@ -1711,6 +1711,97 @@
       if (img.complete && img.naturalWidth === 0) evCardNoPic(img);
     });
   }
+  // A name in Global opens a card about the person (12-16, Maticus: "the click on name is still cut off and very
+  // limited"). Global took over from Live's global chat, where a name opened a card; here it only followed its link,
+  // and inside Live's /chat frame that loaded a whole Live page into the chat. The card is fixed to the window, so no
+  // scroll box clips it: under the name (above it when there is no room below) on a wide screen, a sheet from the
+  // bottom on a phone. A click with a modifier key, or the middle button, still opens the profile.
+  if (cfg.view === 'global' && feed) (function () {
+    var card = null, from = null;
+    function close() {
+      if (!card) return;
+      card.remove(); card = null;
+      document.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('pointerdown', onOutside, true);
+      window.removeEventListener('resize', close);
+      feed.removeEventListener('scroll', close);
+      if (from && from.focus) { try { from.focus({ preventScroll: true }); } catch (e) { /* gone */ } }
+      from = null;
+    }
+    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); close(); } }
+    function onOutside(e) { if (card && !card.contains(e.target) && !(from && from.contains(e.target))) close(); }
+    function act(tag, cls, text) { var b = el(tag, 'oc-pcard-act ' + cls); b.appendChild(el('span', null, text)); return b; }
+    function place(a) {
+      if (window.matchMedia && window.matchMedia('(max-width: 640px)').matches) { card.classList.add('is-sheet'); return; }
+      var r = a.getBoundingClientRect(), w = card.offsetWidth, h = card.offsetHeight, gap = 6, m = 8;
+      var top = r.bottom + gap;
+      if (top + h > window.innerHeight - m) top = Math.max(m, r.top - gap - h);
+      var left = Math.min(Math.max(m, r.left), Math.max(m, window.innerWidth - w - m));
+      card.style.top = Math.round(top) + 'px'; card.style.left = Math.round(left) + 'px';
+    }
+    function open(a) {
+      close();
+      var handle = a.getAttribute('data-handle'); if (!handle) return;
+      var li = a.closest('.oc-msg');
+      var shown = String((a.querySelector('.oc-name-text') || a).textContent || '').trim() || handle;
+      from = a;
+      card = el('div', 'oc-pcard'); card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', shown);
+      var nc = a.style.getPropertyValue('--nc'); if (nc && nc !== 'inherit') card.style.setProperty('--nc', nc);
+      var head = el('div', 'oc-pcard-head');
+      var av = el('span', 'oc-pcard-av'); av.setAttribute('aria-hidden', 'true');
+      var initial = function () { av.textContent = shown.charAt(0).toUpperCase(); };
+      // The line's own picture (the feed's --av-img, a Network avatar at 80 px), larger; else the one the message named.
+      var face = /url\(["']?([^"')]+)["']?\)/.exec((li && li.style.getPropertyValue('--av-img')) || '');
+      var src = (face && /^(https:\/\/|\/[^/])/.test(face[1]) ? face[1].replace(/([?&]s=)\d+/, '$1160') : '') || a.getAttribute('data-av');
+      if (src) { var img = document.createElement('img'); img.alt = ''; img.decoding = 'async'; img.addEventListener('error', function () { img.remove(); initial(); }); img.src = src; av.appendChild(img); } else initial();
+      var id = el('div', 'oc-pcard-id');
+      var nm = el('span', 'oc-pcard-name'); Array.prototype.forEach.call(a.childNodes, function (n) { nm.appendChild(n.cloneNode(true)); });
+      id.appendChild(nm);
+      var sub = el('span', 'oc-pcard-handle', '@' + handle);
+      var role = li && li.querySelector('.oc-badge'); if (role) { sub.appendChild(document.createTextNode(' ')); sub.appendChild(role.cloneNode(true)); }
+      id.appendChild(sub);
+      var x = el('button', 'oc-pcard-x'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', close);
+      head.append(av, id, x);
+      card.appendChild(head);
+      var where = li && li.querySelector('.oc-where'); if (where) { var w = el('p', 'oc-pcard-where'); w.appendChild(where.cloneNode(true)); card.appendChild(w); }
+      var acts = el('div', 'oc-pcard-acts');
+      var profile = act('a', 'oc-pcard-profile', 'Profile'); profile.href = a.href; profile.target = '_blank'; profile.rel = 'noopener';
+      acts.appendChild(profile);
+      var mine = cfg.me && li && Number(li.dataset.user) === Number(cfg.me);
+      if (cfg.me && !mine) {
+        var f = el('form', 'oc-pcard-dm'); f.method = 'post'; f.action = '/messages/new';
+        var field = el('input'); field.type = 'hidden'; field.name = 'username'; field.value = handle;
+        var send = act('button', 'oc-pcard-message', 'Message'); send.type = 'submit';
+        f.append(field, send); acts.appendChild(f);
+      }
+      if (input && form && !mine) {
+        var at = act('button', 'oc-pcard-mention', 'Mention'); at.type = 'button';
+        at.addEventListener('click', function () {
+          var v = input.value, tag = '@' + handle + ' ';
+          input.value = v && !/\s$/.test(v) ? v + ' ' + tag : v + tag;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          close(); input.focus();
+        });
+        acts.appendChild(at);
+      }
+      card.appendChild(acts);
+      document.body.appendChild(card);
+      place(a);
+      document.addEventListener('keydown', onKey, true);
+      document.addEventListener('pointerdown', onOutside, true);
+      window.addEventListener('resize', close);
+      feed.addEventListener('scroll', close, { passive: true });
+      profile.focus({ preventScroll: true });
+    }
+    feed.addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('a.oc-name[data-handle]');
+      if (!a || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      if (card && from === a) { close(); return; }
+      open(a);
+    });
+  })();
+
   hydrateFeed();
   toBottom();
   if (cfg.view === 'global') startGlobal();

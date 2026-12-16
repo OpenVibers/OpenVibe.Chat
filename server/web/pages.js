@@ -171,7 +171,9 @@ function globalMessage(m) {
     const name = attrs
         ? (plat ? platformBadge(plat.slug) : '') + `<span class="oc-name-text"${attrs}>${esc(bare)}</span>`
         : (plat ? platformBadge(plat.slug) : '') + (fx ? `<span class="ov-fx ${fx}">${esc(bare)}</span>` : esc(bare));
-    const who = handle ? `<a class="oc-name" href="${LIVE}/@${encodeURIComponent(handle)}" style="--nc:${esc(/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? m.profile_color : 'inherit')}">${attrs ? '' : hatHtml(m)}${name}</a>` : `<span class="oc-name oc-anon">${name}</span>`;
+    // The person card (public/web/chat.js) reads who it is from the link: the handle, and the picture when it is one of ours.
+    const av = /^(https:\/\/|\/[^/])/.test(String(m.avatar_url || '')) ? ` data-av="${esc(m.avatar_url)}"` : '';
+    const who = handle ? `<a class="oc-name" href="${LIVE}/@${encodeURIComponent(handle)}" data-handle="${esc(handle)}"${av} style="--nc:${esc(/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? m.profile_color : 'inherit')}">${attrs ? '' : hatHtml(m)}${name}</a>` : `<span class="oc-name oc-anon">${name}</span>`;
     const where = whereChip(m);
     return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${Number(m.stream_id) ? ` data-stream="${Number(m.stream_id)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${linkify(m.message)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageCards(m)}</li>`;
 }
