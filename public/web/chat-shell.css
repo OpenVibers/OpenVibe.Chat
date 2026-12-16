@@ -433,8 +433,11 @@ fieldset.oc-role-set { min-width: 0; padding: 0 0 14px; }
 .oc-feed.is-grouped > .oc-msg.is-first[style*="--av-img"]::before { background-image: var(--av-img); background-size: cover; background-position: center; color: transparent; }
 .oc-feed.is-grouped > .oc-msg.is-first::before { content: attr(data-initial); position: absolute; left: 14px; top: 1px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; font-size: .92rem; font-weight: 800; color: var(--oc-text); background: color-mix(in srgb, var(--nc, var(--oc-accent)) 34%, var(--oc-panel-2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nc, var(--oc-accent)) 50%, transparent); }
 .oc-feed.is-grouped > .oc-msg.is-first > .oc-name { order: 1; font-weight: 750; }
+/* A role badge (STAFF, MOD) and what a person wears as a badge come after their name (12-16, the owner: "tags like STAFF
+   should come after the users name"): without an order they went first, before the name. */
+.oc-feed.is-grouped > .oc-msg.is-first > :is(.oc-badge, .ov-badge) { order: 1; }
 /* Where it was sent from sits at the line's right end, after the time (12-13, the owner: "@ tags should go to right"). */
-.oc-feed.is-grouped > .oc-msg.is-first > .oc-where { order: 3; margin-left: auto; font-size: .75rem; padding: 1px 7px; border-radius: 999px; color: var(--oc-muted); background: color-mix(in srgb, var(--oc-text) 7%, transparent); text-decoration: none; }
+.oc-feed.is-grouped > .oc-msg.is-first > .oc-where { order: 3; margin-left: auto; font-size: .75rem; }
 .oc-feed.is-grouped > .oc-msg.is-first > .oc-time { order: 2; font-size: .75rem; color: var(--oc-muted); }
 .oc-feed.is-grouped > .oc-msg.is-first > .oc-text { order: 4; flex: 1 0 100%; }
 /* What follows the words (an address card, Shared's .ovlc or Chat's own, an agent run, the hidden-cards note) comes after
@@ -450,6 +453,36 @@ fieldset.oc-role-set { min-width: 0; padding: 0 0 14px; }
 .oc-feed.is-grouped > .oc-day { display: flex; align-items: center; gap: 12px; margin: 18px 14px 4px; font-size: .75rem; font-weight: 700; color: var(--oc-muted); list-style: none; }
 .oc-feed.is-grouped > .oc-day::before, .oc-feed.is-grouped > .oc-day::after { content: ""; flex: 1; height: 1px; background: var(--oc-line); }
 .oc-feed.is-grouped > .oc-msg.is-first > .oc-time { display: inline; margin: 0; }
+/* 12-16 (the owner circling the blank rounds beside Global's cards: "broke/blank icons … improve global chat further"):
+   a card's row reads like a person's first line. The kind's own mark sits where a picture would (a live stream's pulses
+   red, a saved broadcast blue, an update green, the Rundown violet), the source is named in the brand's two tones, then
+   the time; the card takes the line under it, and its own icon tile goes (the mark says it). */
+.oc-feed.is-grouped > .oc-ev-row { display: flex; flex-wrap: wrap; align-items: baseline; align-content: flex-start; row-gap: 0; column-gap: 8px; margin-top: 10px; padding-right: 14px; }
+.oc-feed.is-grouped > .oc-msg.oc-ev-row.is-first::before, .oc-feed.is-grouped > .oc-msg.oc-ev-row::before { content: none; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev-mark { display: grid; place-items: center; position: absolute; left: 14px; top: 1px; width: 36px; height: 36px; border-radius: 12px;
+    color: var(--evm); background: color-mix(in srgb, var(--evm) 17%, var(--oc-panel, transparent)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--evm) 32%, transparent); }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev-mark svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.oc-ev-row--live { --evm: #ef4444; } .oc-ev-row--vod { --evm: #60a5fa; } .oc-ev-row--deploy { --evm: #34d399; } .oc-ev-row--rundown { --evm: #e879f9; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev-from { display: inline; order: 1; font-weight: 800; letter-spacing: -.005em; font-family: 'OV Brand', inherit; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev-from .oc-ev-dot { opacity: .5; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev-from .oc-ev-tld { color: color-mix(in srgb, var(--evm) 70%, var(--oc-text)); }
+.oc-feed.is-grouped > .oc-ev-row > .oc-time { order: 2; display: inline; position: static; opacity: 1; width: auto; font-size: .75rem; color: var(--oc-muted); }
+/* The line ends after the time, so the card always starts under it (a card narrower than the row sat beside the name). */
+.oc-feed.is-grouped > .oc-ev-row::after { content: ""; order: 2; flex-basis: 100%; height: 0; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev { order: 3; flex: 1 0 100%; max-width: 560px; margin: 6px 0 2px; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev--nopic { grid-template-columns: minmax(0, 1fr) auto; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev--nopic > .oc-ev-ico { display: none; }
+/* The name line already says Updates or The Rundown: the card does not say it again (a live or saved card keeps its kicker:
+   it says what happened). */
+.oc-feed.is-grouped > .oc-ev-row--deploy .oc-ev-kick, .oc-feed.is-grouped > .oc-ev-row--rundown .oc-ev-kick { display: none; }
+/* Live now: the mark breathes (Calm moves it less; Off keeps it still). */
+.oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { animation: oc-ev-live 2.4s ease-in-out infinite; }
+@keyframes oc-ev-live { 50% { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--evm) 32%, transparent), 0 0 0 calc(5px * var(--ov-move, 1)) color-mix(in srgb, var(--evm) 18%, transparent); } }
+html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { animation: none; }
+@media (max-width: 640px) {
+    .oc-feed.is-grouped > .oc-ev-row > .oc-ev { grid-template-columns: auto minmax(0, 1fr); }
+    .oc-feed.is-grouped > .oc-ev-row > .oc-ev--nopic { grid-template-columns: minmax(0, 1fr); }
+}
 .oc-feed.is-grouped > .oc-msg.is-cont > .oc-time { display: block; margin: 0; }
 /* Design rule 201 (the owner, 11-14): a page starts within 12 px of the bar, 8 px on a phone. */
 @media (max-width: 640px) { .oc-page { padding-top: 8px; } }

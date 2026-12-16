@@ -729,12 +729,21 @@
     });
     return b;
   }
-  function whereChip(channel) {
-    var a = el('a', 'oc-where');
+  // Where a Global line was said: the channel's display name, its stream's title, a red pulse when it is live now
+  // (server/web/pages.js whereChip draws the same for the first page).
+  function whereChip(m) {
+    var channel = String(m.stream_channel);
+    var name = String(m.stream_channel_name || channel).slice(0, 60);
+    var title = String(m.source_stream_title || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    var live = m.source_is_live === true || Number(m.source_is_live) === 1;
+    var a = el('a', 'oc-where' + (live ? ' is-live' : ''));
     a.href = LIVE + '/@' + encodeURIComponent(channel);
-    a.title = 'Said in ' + channel + "'s stream chat";
-    a.innerHTML = WHERE_ICON;
-    a.appendChild(el('span', '', channel));
+    a.title = 'Said in ' + name + "'s stream" + (title ? ': ' + title : '') + (live ? ' (live now)' : '');
+    var ic = el('span', 'oc-where-ic'); ic.setAttribute('aria-hidden', 'true');
+    if (live) ic.appendChild(el('i', 'oc-where-dot')); else ic.innerHTML = WHERE_ICON;
+    a.appendChild(ic);
+    a.appendChild(el('b', 'oc-where-n', name));
+    if (title) a.appendChild(el('span', 'oc-where-t', title));
     return a;
   }
   // Global's announcements as cards (server/web/event-cards.js draws the same for the first page).
@@ -745,19 +754,24 @@
     rundown: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11a2 2 0 0 1 2 2v13a1 1 0 0 0 2 0V8"/><path d="M5 4v15a1 1 0 0 0 1 1h14"/><path d="M8 8h6M8 12h6M8 16h4"/></svg>'
   };
   var EV_KICKER = { live: 'Live now', vod: 'Saved broadcast', deploy: 'Updates', rundown: 'The Rundown' };
+  var EV_FROM = { live: ['OpenVibe', 'Live'], vod: ['OpenVibe', 'Live'], deploy: ['OpenVibe', 'Updates'], rundown: ['The Rundown', ''] };
   var OWN_HOST = /^https:\/\/([a-z0-9-]+\.)*(openvibe\.[a-z]+|openre\.stream)(\/|$)/i;
   function httpsUrl(u) { return typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/.test(u) ? u : null; }
   function ownUrl(u) { return httpsUrl(u) && OWN_HOST.test(u) ? u : null; }
+  // A live card's picture: the stream's first frame (Live keeps it 30 days); a line saved with a live frame points there.
+  function liveThumb(u) { var own = ownUrl(u); if (!own) return null; var x = /^(https:\/\/[^/]+)\/api\/thumbnails\/stream-(\d{1,12})-\d+\.jpg$/.exec(own); return x ? x[1] + '/api/thumbnails/first-' + x[2] + '.jpg' : own; }
   function lengthOf(s) { s = Math.max(0, Math.round(Number(s) || 0)); var h = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60); return h ? h + 'h ' + (mm < 10 ? '0' : '') + mm + 'm' : mm + 'm'; }
   function eventOf(m) {
     if (!m || (m.message_type || 'chat') !== 'system') return null;
     var meta = m.metadata; if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
     meta = meta || {};
-    var name = m.display_name || m.username || 'Someone';
-    if (meta.kind === 'live_link' && httpsUrl(meta.url)) return { kind: 'live', url: meta.url, thumb: ownUrl(meta.thumb), title: name + ' is live', sub: m.source_stream_title || '', action: 'Watch' };
+    // 12-16: the streamer, never the poster (OpenVibe.Live): the metadata's name, else the name the line says (event-cards.js).
+    var said = function (re) { return String(meta.name || (re.exec(String(m.message || '')) || [])[1] || m.display_name || m.username || 'Someone').trim().slice(0, 80); };
+    if (meta.kind === 'live_link' && httpsUrl(meta.url)) return { kind: 'live', url: meta.url, thumb: liveThumb(meta.thumb), title: said(/^\u{1F534}\s*(.{1,80}?) is live\b/u) + ' is live', sub: String(meta.title || m.source_stream_title || '').slice(0, 160), action: 'Watch' };
+    var name = said(/^\u{1F4FC}\s*(.{1,80}?) saved a broadcast\b/u);
     if (meta.kind === 'vod_link' && httpsUrl(meta.url)) return { kind: 'vod', url: meta.url, thumb: ownUrl(meta.thumbnail_url), title: meta.title ? String(meta.title).slice(0, 160) : 'A saved broadcast', sub: name + ' saved a broadcast', badge: meta.duration ? lengthOf(meta.duration) : '', action: 'Watch' };
     if (meta.kind === 'deploy' && Array.isArray(meta.commits) && meta.commits.length) {
-      var subjects = meta.commits.map(function (c) { return String((c && c.subject) || '').replace(/\s*\(#\d+\)\s*$/, '').trim(); }).filter(Boolean);
+      var subjects = meta.commits.map(function (c) { return String((c && c.subject) || '').replace(/\s*\(#\d+\)\s*$/, '').replace(/\s*\((?=[^)]*[\/<>`{}=_])[^)]*\)/g, '').replace(/\s{2,}/g, ' ').trim(); }).filter(Boolean);
       return { kind: 'deploy', url: 'https://openvibe.network/updates', title: subjects.length + ' update' + (subjects.length === 1 ? '' : 's') + ' shipped', items: subjects.slice(0, 3), more: Math.max(0, subjects.length - 3), action: 'See what shipped' };
     }
     var r = /^📰\s*([^:]{1,60}):\s*[“"](.{1,200})[”"]\s*at\s*(https:\/\/\S+)\s*$/.exec(String(m.message || ''));
@@ -765,7 +779,7 @@
     return null;
   }
   function cardFor(ev) {
-    var a = el('a', 'oc-ev oc-ev--' + ev.kind); a.href = ev.url; a.target = '_blank'; a.rel = 'noopener';
+    var a = el('a', 'oc-ev oc-ev--' + ev.kind + (ev.thumb ? '' : ' oc-ev--nopic')); a.href = ev.url; a.target = '_blank'; a.rel = 'noopener';
     if (ev.thumb) {
       var pic = el('span', 'oc-ev-pic'); var img = el('img'); img.src = ev.thumb; img.alt = ''; img.loading = 'lazy'; img.decoding = 'async'; img.width = 128; img.height = 72; pic.appendChild(img);
       if (ev.kind === 'live') pic.appendChild(el('span', 'oc-ev-live', 'LIVE'));
@@ -783,7 +797,15 @@
   }
   function globalItem(m) {
     var ev = eventOf(m);
-    if (ev) { var row = el('li', 'oc-msg oc-ev-row'); row.dataset.id = m.id || ''; row.appendChild(clock(m.timestamp)); row.appendChild(document.createTextNode(' ')); row.appendChild(cardFor(ev)); return row; }
+    if (ev) {
+      // 12-16: the kind's mark where a person's picture sits, who it is from and when, then the card (event-cards.js rowHtml).
+      var row = el('li', 'oc-msg oc-ev-row oc-ev-row--' + ev.kind); row.dataset.id = m.id || '';
+      var mark = el('span', 'oc-ev-mark'); mark.setAttribute('aria-hidden', 'true'); mark.innerHTML = EV_ICON[ev.kind]; row.appendChild(mark);
+      var f = EV_FROM[ev.kind] || ['OpenVibe', ''];
+      var from = el('span', 'oc-ev-from', f[0]); if (f[1]) { from.appendChild(el('span', 'oc-ev-dot', '.')); from.appendChild(el('span', 'oc-ev-tld', f[1])); }
+      row.appendChild(from); row.appendChild(document.createTextNode(' '));
+      row.appendChild(clock(m.timestamp)); row.appendChild(document.createTextNode(' ')); row.appendChild(cardFor(ev)); return row;
+    }
     var li = el('li', 'oc-msg'); li.dataset.id = m.id || ''; li.dataset.user = m.user_id || '';
     li.appendChild(clock(m.timestamp)); li.appendChild(document.createTextNode(' '));
     var handle = m.core_username || (m.user_id ? m.username : null);
@@ -797,7 +819,7 @@
     if (plat) who.insertBefore(platformBadge(plat.slug), who.firstChild);
     li.appendChild(who);
     var b = badge(m.role); if (b) li.appendChild(b);
-    if (m.stream_channel) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(String(m.stream_channel))); }
+    if (m.stream_channel) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(m)); }
     li.appendChild(document.createTextNode(' '));
     var t = el('span', 'oc-text'); textWithLinks(t, m.message); li.appendChild(t);
     if (m.stream_id) li.dataset.stream = m.stream_id;

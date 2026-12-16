@@ -138,15 +138,26 @@ function platformBadge(slug) {
     const title = `From ${PLATFORM_NAMES[slug] || slug}`;
     return `<span class="oc-plat" style="--pc:${b ? b.hex : 'currentColor'}" title="${esc(title)}">${b ? brands.svg(slug, { size: 12, title }) : esc((PLATFORM_NAMES[slug] || slug).charAt(0))}</span>`;
 }
-function whereChip(channel) {
+/**
+ * Where a Global line was said (12-16, the owner: "not using my display name formatting/capitalization", "it should show
+ * title from the stream it came from like it used to", "and should look nicer"): the channel as its owner writes it
+ * ("Alex"), the stream's title after it, and a red pulse when that stream is live now; the address by its username. Small
+ * and at the row's right end (the owner's place for it); the whole title is its tooltip.
+ */
+function whereChip(m) {
+    const channel = m && m.stream_channel;
     if (!channel) return '';
-    return ` <a class="oc-where" href="${LIVE}/@${encodeURIComponent(channel)}" title="Said in ${esc(channel)}'s stream chat">${WHERE_ICON}<span>${esc(channel)}</span></a>`;
+    const name = String(m.stream_channel_name || channel).slice(0, 60);
+    const title = String(m.source_stream_title || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    const live = m.source_is_live === true || Number(m.source_is_live) === 1;
+    const tip = `Said in ${name}'s stream${title ? `: ${title}` : ''}${live ? ' (live now)' : ''}`;
+    return ` <a class="oc-where${live ? ' is-live' : ''}" href="${LIVE}/@${encodeURIComponent(channel)}" title="${esc(tip)}"><span class="oc-where-ic" aria-hidden="true">${live ? '<i class="oc-where-dot"></i>' : WHERE_ICON}</span><b class="oc-where-n">${esc(name)}</b>${title ? `<span class="oc-where-t">${esc(title)}</span>` : ''}</a>`;
 }
 function globalMessage(m) {
     const t = hhmm(m.timestamp);
     // An announcement (someone went live, a broadcast saved, updates shipped, a Rundown story) is its card (event-cards.js).
     const ev = eventCards.eventOf(m);
-    if (ev) return `<li class="oc-msg oc-ev-row" data-id="${Number(m.id) || 0}"><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${eventCards.cardHtml(ev)}</li>`;
+    if (ev) return eventCards.rowHtml(ev, m.id, t);
     const handle = m.core_username || (m.user_id ? m.username : null);
     const fx = nameFxClass(m);
     const shownName = m.display_name || m.username || m.anon_id || 'someone';
@@ -154,7 +165,7 @@ function globalMessage(m) {
     const bare = plat ? (platformOf(shownName) ? platformOf(shownName).rest : shownName) || 'someone' : shownName;
     const name = (plat ? platformBadge(plat.slug) : '') + (fx ? `<span class="ov-fx ${fx}">${esc(bare)}</span>` : esc(bare));
     const who = handle ? `<a class="oc-name" href="${LIVE}/@${encodeURIComponent(handle)}" style="--nc:${esc(/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? m.profile_color : 'inherit')}">${hatHtml(m)}${name}</a>` : `<span class="oc-name oc-anon">${name}</span>`;
-    const where = whereChip(m.stream_channel);
+    const where = whereChip(m);
     return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${Number(m.stream_id) ? ` data-stream="${Number(m.stream_id)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${linkify(m.message)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageCards(m)}</li>`;
 }
 function dmMessage(m, me, view = 'room') {

@@ -16,7 +16,11 @@ const { globalMessage } = require('../server/web/pages');
 
 const base = { id: 7, timestamp: '2026-12-16T08:00:00Z', message: 'hello', role: 'user' };
 const inStream = globalMessage({ ...base, user_id: 3, username: 'maticus', display_name: 'Maticus', stream_channel: 'alex' });
-assert.match(inStream, /<a class="oc-where" href="https:\/\/openvibe\.live\/@alex" title="Said in alex.s stream chat"><svg[^>]*>.*<\/svg><span>alex<\/span><\/a>/, 'a chip with the glyph and the channel');
+assert.match(inStream, /<a class="oc-where" href="https:\/\/openvibe\.live\/@alex" title="Said in alex(?:&#39;|')s stream"><span class="oc-where-ic" aria-hidden="true"><svg[^>]*>.*<\/svg><\/span><b class="oc-where-n">alex<\/b><\/a>/, 'a chip with the glyph and the channel');
+// 12-16 (the owner: "not using my display name formatting/capitalization", "it should show title from the stream it came from
+// like it used to", "and should look nicer"): the channel as its owner writes it, the stream's title, a red pulse when live.
+const titled = globalMessage({ ...base, id: 11, user_id: 3, username: 'maticus', stream_channel: 'alex', stream_channel_name: 'Alex', source_stream_title: 'Cooking with the cat', source_is_live: 1 });
+assert.match(titled, /<a class="oc-where is-live" href="https:\/\/openvibe\.live\/@alex" title="Said in Alex(?:&#39;|')s stream: Cooking with the cat \(live now\)"><span class="oc-where-ic" aria-hidden="true"><i class="oc-where-dot"><\/i><\/span><b class="oc-where-n">Alex<\/b><span class="oc-where-t">Cooking with the cat<\/span><\/a>/);
 assert.ok(!/>@alex</.test(inStream), 'not the old "@alex" that read as a mention');
 
 const relayed = globalMessage({ ...base, id: 8, username: '[Twitch] pettytrajectoryba8z', display_name: '[Twitch] pettytrajectoryba8z', stream_channel: 'alex' });
@@ -31,7 +35,7 @@ assert.ok(!/<img src=x/.test(plain), 'the text stays text');
 
 const client = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.js'), 'utf8');
 const item = client.slice(client.indexOf('function globalItem(m)'), client.indexOf('function removeIds('));
-assert.ok(/if \(m\.stream_channel\) \{[^}]*whereChip\(String\(m\.stream_channel\)\)/.test(item), 'the live feed draws the chip too');
+assert.ok(/if \(m\.stream_channel\) \{[^}]*whereChip\(m\)/.test(item), 'the live feed draws the chip too');
 assert.ok(/if \(plat\) who\.insertBefore\(platformBadge\(plat\.slug\), who\.firstChild\);/.test(item), 'and the logo');
 assert.ok(/s\.src = '\/shared\/brands\.js'/.test(client), 'the logos load from Shared the first time one is needed');
 const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.css'), 'utf8');

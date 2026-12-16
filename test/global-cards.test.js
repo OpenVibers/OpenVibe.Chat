@@ -20,8 +20,11 @@ const { globalMessage } = require('../server/web/pages');
 const base = { id: 1, timestamp: '2026-12-16T08:00:00Z', message_type: 'system', username: 'alex', display_name: 'Alex' };
 const live = globalMessage({ ...base, message: '🔴 Alex is live. Share the stream: https://openvibe.live/@alex', source_stream_title: 'yo',
     metadata: JSON.stringify({ kind: 'live_link', url: 'https://openvibe.live/@alex', thumb: 'https://openvibe.live/api/thumbnails/stream-3384-1.jpg' }) });
-assert.match(live, /<li class="oc-msg oc-ev-row" data-id="1">/);
-assert.match(live, /<a class="oc-ev oc-ev--live" href="https:\/\/openvibe\.live\/@alex" target="_blank" rel="noopener"><span class="oc-ev-pic"><img src="https:\/\/openvibe\.live\/api\/thumbnails\/stream-3384-1\.jpg"/);
+// 12-16 (the owner: "broke/blank icons" beside the cards): the row has the kind's mark and says who it is from, like a
+// person's first line; and the live picture is the stream's first frame (the live frame named in the line is long gone).
+assert.match(live, /<li class="oc-msg oc-ev-row oc-ev-row--live" data-id="1"><span class="oc-ev-mark" aria-hidden="true"><svg/);
+assert.match(live, /<span class="oc-ev-from">OpenVibe<span class="oc-ev-dot">\.<\/span><span class="oc-ev-tld">Live<\/span><\/span> <time class="oc-time"/);
+assert.match(live, /<a class="oc-ev oc-ev--live" href="https:\/\/openvibe\.live\/@alex" target="_blank" rel="noopener"><span class="oc-ev-pic"><img src="https:\/\/openvibe\.live\/api\/thumbnails\/first-3384\.jpg"/);
 assert.ok(live.includes('<span class="oc-ev-live">LIVE</span>') && live.includes('Alex is live') && live.includes('<span class="oc-ev-sub">yo</span>') && live.includes('>Watch<'));
 assert.ok(!live.includes('Share the stream'), 'not the raw line');
 
@@ -35,6 +38,19 @@ assert.ok(dep.includes('7 updates shipped') && dep.includes('<li>Change 1</li>')
 const rd = eventOf({ ...base, username: 'THE RUNDOWN', message: '📰 Alex: “Alex Decodes the Amazon Job Role Maze” at https://openvibe.live/rundown/e/3384' });
 assert.deepStrictEqual({ kind: rd.kind, title: rd.title, sub: rd.sub, url: rd.url }, { kind: 'rundown', title: 'Alex Decodes the Amazon Job Role Maze', sub: "From Alex's stream", url: 'https://openvibe.live/rundown/e/3384' });
 
+// 12-16 (the owner: "it just says 'openvibe.live is live' incorrectly"): the line is posted by OpenVibe.Live; the card names
+// the streamer, from the metadata's name or from the line itself, never the poster.
+const posted = { ...base, user_id: null, username: 'OpenVibe.Live', display_name: 'OpenVibe.Live' };
+assert.strictEqual(eventOf({ ...posted, message: '🔴 Alex is live. Share the stream: https://openvibe.live/@alex', metadata: { kind: 'live_link', url: 'https://openvibe.live/@alex' } }).title, 'Alex is live');
+assert.strictEqual(eventOf({ ...posted, message: '🔴 x', metadata: { kind: 'live_link', url: 'https://openvibe.live/@sam', name: 'Sam', title: 'cooking' } }).title, 'Sam is live', 'the metadata\'s name first');
+assert.strictEqual(eventOf({ ...posted, message: '🔴 x', metadata: { kind: 'live_link', url: 'https://openvibe.live/@sam', name: 'Sam', title: 'cooking' } }).sub, 'cooking', 'and its title');
+assert.strictEqual(eventOf({ ...posted, message: '📼 finditfixit saved a broadcast: “x” (11m) at https://openvibe.live/vod/9', metadata: { kind: 'vod_link', url: 'https://openvibe.live/vod/9', title: 'x' } }).sub, 'finditfixit saved a broadcast');
+// An update's title loses its code and paths, never cut mid-word.
+assert.deepStrictEqual(eventOf({ ...posted, metadata: { kind: 'deploy', commits: [{ subject: 'Streams keep their first frame for the feed (/api/thumbnails/first-<id>.jpg) (#1409)' }] } }).items, ['Streams keep their first frame for the feed']);
+// 12-16 (the owner: "tags like STAFF should come after the users name"): in the grouped room a role badge keeps its place after
+// the name (the markup has it there; without an order the CSS put it first).
+const shellCss = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat-shell.css'), 'utf8');
+assert.match(shellCss, /\.oc-msg\.is-first > :is\(\.oc-badge, \.ov-badge\) \{ order: 1; \}/, 'STAFF after the name');
 const offsite = eventOf({ ...base, metadata: { kind: 'live_link', url: 'https://openvibe.live/@alex', thumb: 'https://evil.example/x.jpg' } });
 assert.strictEqual(offsite.thumb, null, 'a picture from off the network is not drawn');
 assert.strictEqual(eventOf({ ...base, metadata: { kind: 'live_link', url: 'javascript:alert(1)' } }), null, 'no https link, no card');

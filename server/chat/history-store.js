@@ -29,6 +29,7 @@ const GLOBAL_TYPES = "('chat', 'system', 'channel-sound', 'soundboard', 'donatio
 const GLOBAL_SELECT = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.display_name,
               u.username AS core_username,
               COALESCE(su.username, cu.username) AS stream_channel,
+              COALESCE(su.display_name, cu.display_name, su.username, cu.username) AS stream_channel_name,
               s.is_live AS source_is_live,
               s.managed_stream_id AS source_managed_id,
               COALESCE(ms.title, s.title) AS source_stream_title,
