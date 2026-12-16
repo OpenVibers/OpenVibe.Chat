@@ -1187,6 +1187,14 @@
       return fetch('/api/chat/global/history?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; });
     }, globalItem, cfg.historyMore);
+    // A line for Global's feed. Lines said in a stream's chat (people there, and the lines Live relays from Twitch,
+    // Kick and RobotStreamer) reach Global through the server's forwardToGlobal / forwardToGlobalByChannel: the same
+    // frame the stream's room got, still is_global: false, plus where it was said (stream_channel, source_*). The
+    // server sends those only to a pure Global socket, so they belong here. Until 12-16 this read only is_global,
+    // so every stream line was dropped: Maticus heard each one read aloud and saw none until a reload.
+    function forGlobal(m) {
+      return !!m && m.type === 'chat' && !!(m.is_global || m.stream_channel || m.source_channel || m.source_stream_id);
+    }
     function connect() {
       ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
       ws.onopen = function () {
@@ -1204,7 +1212,7 @@
       };
       ws.onmessage = function (ev) {
         var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
-        if (m.type === 'chat' && m.is_global) {
+        if (forGlobal(m)) {
           if (m.id) latest = Math.max(latest, Number(m.id));
           append(globalItem(m), m.id);
           resolveReplies();
