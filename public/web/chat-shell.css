@@ -433,8 +433,11 @@ fieldset.oc-role-set { min-width: 0; padding: 0 0 14px; }
 .oc-feed.is-grouped > .oc-msg.is-first[style*="--av-img"]::before { background-image: var(--av-img); background-size: cover; background-position: center; color: transparent; }
 .oc-feed.is-grouped > .oc-msg.is-first::before { content: attr(data-initial); position: absolute; left: 14px; top: 1px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; font-size: .92rem; font-weight: 800; color: var(--oc-text); background: color-mix(in srgb, var(--nc, var(--oc-accent)) 34%, var(--oc-panel-2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nc, var(--oc-accent)) 50%, transparent); }
 .oc-feed.is-grouped > .oc-msg.is-first > .oc-name { order: 1; font-weight: 750; }
+/* A role badge (STAFF, MOD) and what a person wears as a badge come after their name (12-16, the owner: "tags like STAFF
+   should come after the users name"): without an order they went first, before the name. */
+.oc-feed.is-grouped > .oc-msg.is-first > :is(.oc-badge, .ov-badge) { order: 1; }
 /* Where it was sent from sits at the line's right end, after the time (12-13, the owner: "@ tags should go to right"). */
-.oc-feed.is-grouped > .oc-msg.is-first > .oc-where { order: 3; margin-left: auto; font-size: .75rem; padding: 1px 7px; border-radius: 999px; color: var(--oc-muted); background: color-mix(in srgb, var(--oc-text) 7%, transparent); text-decoration: none; }
+.oc-feed.is-grouped > .oc-msg.is-first > .oc-where { order: 3; margin-left: auto; font-size: .75rem; }
 .oc-feed.is-grouped > .oc-msg.is-first > .oc-time { order: 2; font-size: .75rem; color: var(--oc-muted); }
 .oc-feed.is-grouped > .oc-msg.is-first > .oc-text { order: 4; flex: 1 0 100%; }
 /* What follows the words (an address card, Shared's .ovlc or Chat's own, an agent run, the hidden-cards note) comes after

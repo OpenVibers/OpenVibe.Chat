@@ -56,12 +56,26 @@ h1 { font-size: 1.6rem; line-height: 1.25; margin: .3em 0 .2em; }
 .oc-name { color: color-mix(in oklab, var(--nc, var(--oc-text)) 50%, var(--oc-text)); }
 .oc-anon { color: var(--oc-muted); font-weight: 600; }
 /* Where a Global line was said (12-16): a chip, a screen glyph and the channel, so it reads as a place, not a mention. */
-.oc-where { display: inline-flex; align-items: center; gap: 4px; margin-left: 4px; padding: 0 8px 0 6px; border-radius: 999px; vertical-align: .06em;
-  font-size: .74em; font-weight: 700; line-height: 1.75; color: var(--oc-muted); text-decoration: none;
-  background: color-mix(in srgb, var(--oc-accent) 10%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--oc-accent) 22%, transparent);
-  transition: color .15s, background .15s; }
-.oc-where svg { flex: none; width: 12px; height: 12px; color: var(--oc-accent); }
-.oc-where:hover, .oc-where:focus-visible { color: var(--oc-text); background: color-mix(in srgb, var(--oc-accent) 18%, transparent); }
+.oc-where { display: inline-flex; align-items: center; gap: 6px; max-width: min(100%, 300px); margin-left: 4px; padding: 2px 10px 2px 2px;
+  border-radius: 999px; vertical-align: .06em; font-size: .74em; font-weight: 600; line-height: 1.45; white-space: nowrap; color: var(--oc-muted);
+  text-decoration: none; background: color-mix(in srgb, var(--oc-accent) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--oc-accent) 22%, transparent);
+  transition: color .15s, background .15s, box-shadow .15s, transform .15s; }
+.oc-where-ic { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: var(--oc-accent);
+  background: color-mix(in srgb, var(--oc-accent) 18%, transparent); }
+.oc-where-ic svg { width: 11px; height: 11px; }
+.oc-where-n { flex: none; font-weight: 800; color: var(--oc-text); }
+.oc-where-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.oc-where-t::before { content: "·"; margin-right: 6px; opacity: .55; }
+/* Live now: a red pulse in place of the screen, and a red edge. */
+.oc-where.is-live { background: color-mix(in srgb, #ef4444 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, #ef4444 32%, transparent); }
+.oc-where.is-live .oc-where-ic { background: color-mix(in srgb, #ef4444 18%, transparent); }
+.oc-where-dot { width: 7px; height: 7px; border-radius: 50%; background: #ef4444; animation: oc-where-live 1.8s ease-in-out infinite; }
+@keyframes oc-where-live { 50% { box-shadow: 0 0 0 calc(4px * var(--ov-move, 1)) color-mix(in srgb, #ef4444 28%, transparent); } }
+html[data-ov-motion=off] .oc-where-dot { animation: none; }
+.oc-where:hover, .oc-where:focus-visible { color: var(--oc-text); background: color-mix(in srgb, var(--oc-accent) 17%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--oc-accent) 45%, transparent); transform: translateY(calc(-1px * var(--ov-move, 1))); }
+html[data-ov-motion=off] .oc-where:hover { transform: none; }
+@media (max-width: 640px) { .oc-where { max-width: 200px; } }
 /* A line relayed from another platform: its logo in its colour, before the name. */
 .oc-plat { display: inline-grid; place-items: center; width: 18px; height: 18px; margin-right: 5px; border-radius: 5px; vertical-align: -.22em;
   font-size: .7em; font-weight: 800; color: var(--pc, var(--oc-muted)); background: color-mix(in srgb, var(--pc, var(--oc-muted)) 16%, transparent); }

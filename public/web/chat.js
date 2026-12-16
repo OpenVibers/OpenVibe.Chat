@@ -729,12 +729,21 @@
     });
     return b;
   }
-  function whereChip(channel) {
-    var a = el('a', 'oc-where');
+  // Where a Global line was said: the channel's display name, its stream's title, a red pulse when it is live now
+  // (server/web/pages.js whereChip draws the same for the first page).
+  function whereChip(m) {
+    var channel = String(m.stream_channel);
+    var name = String(m.stream_channel_name || channel).slice(0, 60);
+    var title = String(m.source_stream_title || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    var live = m.source_is_live === true || Number(m.source_is_live) === 1;
+    var a = el('a', 'oc-where' + (live ? ' is-live' : ''));
     a.href = LIVE + '/@' + encodeURIComponent(channel);
-    a.title = 'Said in ' + channel + "'s stream chat";
-    a.innerHTML = WHERE_ICON;
-    a.appendChild(el('span', '', channel));
+    a.title = 'Said in ' + name + "'s stream" + (title ? ': ' + title : '') + (live ? ' (live now)' : '');
+    var ic = el('span', 'oc-where-ic'); ic.setAttribute('aria-hidden', 'true');
+    if (live) ic.appendChild(el('i', 'oc-where-dot')); else ic.innerHTML = WHERE_ICON;
+    a.appendChild(ic);
+    a.appendChild(el('b', 'oc-where-n', name));
+    if (title) a.appendChild(el('span', 'oc-where-t', title));
     return a;
   }
   // Global's announcements as cards (server/web/event-cards.js draws the same for the first page).
@@ -810,7 +819,7 @@
     if (plat) who.insertBefore(platformBadge(plat.slug), who.firstChild);
     li.appendChild(who);
     var b = badge(m.role); if (b) li.appendChild(b);
-    if (m.stream_channel) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(String(m.stream_channel))); }
+    if (m.stream_channel) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(m)); }
     li.appendChild(document.createTextNode(' '));
     var t = el('span', 'oc-text'); textWithLinks(t, m.message); li.appendChild(t);
     if (m.stream_id) li.dataset.stream = m.stream_id;

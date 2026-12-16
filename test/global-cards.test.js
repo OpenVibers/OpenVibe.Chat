@@ -47,6 +47,10 @@ assert.strictEqual(eventOf({ ...posted, message: '🔴 x', metadata: { kind: 'li
 assert.strictEqual(eventOf({ ...posted, message: '📼 finditfixit saved a broadcast: “x” (11m) at https://openvibe.live/vod/9', metadata: { kind: 'vod_link', url: 'https://openvibe.live/vod/9', title: 'x' } }).sub, 'finditfixit saved a broadcast');
 // An update's title loses its code and paths, never cut mid-word.
 assert.deepStrictEqual(eventOf({ ...posted, metadata: { kind: 'deploy', commits: [{ subject: 'Streams keep their first frame for the feed (/api/thumbnails/first-<id>.jpg) (#1409)' }] } }).items, ['Streams keep their first frame for the feed']);
+// 12-16 (the owner: "tags like STAFF should come after the users name"): in the grouped room a role badge keeps its place after
+// the name (the markup has it there; without an order the CSS put it first).
+const shellCss = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat-shell.css'), 'utf8');
+assert.match(shellCss, /\.oc-msg\.is-first > :is\(\.oc-badge, \.ov-badge\) \{ order: 1; \}/, 'STAFF after the name');
 const offsite = eventOf({ ...base, metadata: { kind: 'live_link', url: 'https://openvibe.live/@alex', thumb: 'https://evil.example/x.jpg' } });
 assert.strictEqual(offsite.thumb, null, 'a picture from off the network is not drawn');
 assert.strictEqual(eventOf({ ...base, metadata: { kind: 'live_link', url: 'javascript:alert(1)' } }), null, 'no https link, no card');
