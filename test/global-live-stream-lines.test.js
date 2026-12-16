@@ -23,6 +23,8 @@ const src = client.slice(client.indexOf('    function forGlobal(m) {'), client.i
 assert.ok(src.includes('function forGlobal(m)'), 'the page names its Global filter');
 const forGlobal = new Function(`${src}\nreturn forGlobal;`)();
 const oldGate = (m) => m.type === 'chat' && !!m.is_global;
+// Ingress keys are idempotent beyond one run (a retry answers the saved line and broadcasts nothing): unique per run.
+const RUN = `${process.pid}-${Date.now()}`;
 
 const t = suite('global live stream lines');
 let h, streamer, viewer, streamId, channelId, globalRoom;
@@ -42,7 +44,7 @@ t('boot: a streamer live, and a Global socket', async () => {
 
 t('a line relayed from RobotStreamer into a stream is drawn in Global as it arrives', async () => {
     const message = 'relayed while Global watches';
-    const r = await post({ key: 'relay:rs:1', stream_id: streamId, username: '[RobotStreamer] buddy', message, source_platform: 'rs', mirror: true });
+    const r = await post({ key: `relay:rs:${RUN}`, stream_id: streamId, username: '[RobotStreamer] buddy', message, source_platform: 'rs', mirror: true });
     assert.strictEqual(r.status, 200, r.text);
     const frame = await globalRoom.next((m) => m.type === 'chat' && m.message === message);
     assert.strictEqual(frame.is_global, false, 'the forwarded frame is still the stream room\'s');
@@ -53,14 +55,14 @@ t('a line relayed from RobotStreamer into a stream is drawn in Global as it arri
 
 t('a person\'s line in a stream\'s chat is drawn too', async () => {
     const message = 'said in the stream';
-    const r = await post({ key: 'relay:person:1', stream_id: streamId, user_id: viewer.id, username: viewer.username, message, mirror: true });
+    const r = await post({ key: `relay:person:${RUN}`, stream_id: streamId, user_id: viewer.id, username: viewer.username, message, mirror: true });
     assert.strictEqual(r.status, 200, r.text);
     assert.strictEqual(forGlobal(await globalRoom.next((m) => m.type === 'chat' && m.message === message)), true);
 });
 
 t('a plain Global line still is; other frames are not chat lines', async () => {
     const message = 'plain global line';
-    const r = await post({ key: 'relay:global:1', user_id: viewer.id, username: viewer.username, message });
+    const r = await post({ key: `relay:global:${RUN}`, user_id: viewer.id, username: viewer.username, message });
     assert.strictEqual(r.status, 200, r.text);
     const frame = await globalRoom.next((m) => m.type === 'chat' && m.message === message);
     assert.strictEqual(frame.is_global, true);
