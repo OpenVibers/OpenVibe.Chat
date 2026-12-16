@@ -795,6 +795,31 @@
     a.appendChild(el('span', 'oc-ev-go', ev.action));
     return a;
   }
+
+  // A card picture that does not load (12-16, UI note #1649: older go-live cards for streams that kept no first frame
+  // and have no recording show a broken picture, /api/thumbnails/first-<id>.jpg answers 404): the picture box goes, the
+  // card gets oc-ev--nopic, and the kind's glyph tile stands where the picture was. One delegated error listener on the
+  // feed, capture phase (a picture's error does not bubble); the CSP allows no inline onerror.
+  function evCardNoPic(img) {
+    var pic = img && img.closest ? img.closest('.oc-ev-pic') : null;
+    var card = pic && pic.closest ? pic.closest('.oc-ev') : null;
+    if (!pic || !card) return;
+    var found = /(?:^|\s)oc-ev--([a-z]+)/.exec(card.className || '');
+    var kind = found ? found[1] : '';
+    card.classList.add('oc-ev--nopic');
+    var ico = document.createElement('span');
+    ico.className = 'oc-ev-ico';
+    ico.setAttribute('aria-hidden', 'true');
+    ico.innerHTML = EV_ICON[kind] || EV_ICON.rundown;
+    pic.replaceWith(ico);
+  }
+  if (feed) {
+    feed.addEventListener('error', function (ev) {
+      var t = ev && ev.target;
+      if (!t || t.tagName !== 'IMG' || !t.closest || !t.closest('.oc-ev-pic')) return;
+      evCardNoPic(t);
+    }, true);
+  }
   function globalItem(m) {
     var ev = eventOf(m);
     if (ev) {
@@ -1636,6 +1661,12 @@
           setTimeout(function () { b.classList.remove('is-done'); b.setAttribute('aria-label', 'Copy the result'); b.title = 'Copy'; }, 1800);
         }, function () {});
       });
+    });
+  }
+  // Server-rendered cards whose picture failed before this deferred script ran: fix them at once, as the listener would.
+  if (document.querySelectorAll) {
+    Array.prototype.forEach.call(document.querySelectorAll('.oc-ev-pic img'), function (img) {
+      if (img.complete && img.naturalWidth === 0) evCardNoPic(img);
     });
   }
   hydrateFeed();
