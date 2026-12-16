@@ -1195,3 +1195,13 @@ html[data-ov-motion=off] .oc-here-pop { animation: none; }
   .oc-ev-pic { width: 96px; }
 }
 html[data-ov-motion=off] .oc-ev { transition: none; transform: none; }
+
+/* A phone's Global header (12-16, Codex's 390 px walk of Live's chat tab: the list button, the title, its line, live,
+   the overview and settings already fill it): who is here shows as its faces alone, and the "people this week" line
+   steps aside for it (the button says who is here now). */
+@media (max-width: 520px) {
+  .oc-chan-tools .oc-here-btn { gap: 0; padding: 3px; min-width: 44px; min-height: 44px; justify-content: center; }
+  .oc-chan-tools .oc-here-n { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .oc-chan-head:has(.oc-here-btn:not([hidden])) .oc-chan-topic { display: none; }
+  .oc-here-pop { position: fixed; top: auto; bottom: 12px; left: 12px; right: 12px; width: auto; max-height: 70vh; }
+}
