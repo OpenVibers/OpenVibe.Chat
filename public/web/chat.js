@@ -859,7 +859,8 @@
         var askUsers = function () { try { if (ws && ws.readyState === 1 && !document.hidden) ws.send(JSON.stringify({ type: 'get-users' })); } catch (e) { /* the socket closed */ } };
         here.ask(askUsers);
         setTimeout(askUsers, 400);
-        clearInterval(hereTimer); hereTimer = setInterval(askUsers, 30000);
+        if (typeof clearInterval === 'function') clearInterval(hereTimer);
+        if (typeof setInterval === 'function') hereTimer = setInterval(askUsers, 30000);
       };
       ws.onmessage = function (ev) {
         var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
