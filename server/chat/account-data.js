@@ -111,13 +111,17 @@ const EXPORTS = [
     ['activity.json', `SELECT id, kind, actor_user_id, actor_username, room_id, server_id, conversation_id, message_id, parent_id, scope, excerpt, reaction, role, created_at, read_at FROM chat_activity WHERE user_id = ANY(@ids) OR actor_user_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
     // Which of that activity the Network was told about (server/chat/activity-notify.js).
     ['activity_notifications.json', `SELECT activity_id, kind, type, url, status, created_at FROM chat_activity_notifications WHERE user_id = ANY(@ids) ORDER BY activity_id DESC LIMIT ${LIMIT}`],
+    // Which rooms they opened and on what day (views plan step 5). Room and day only; the anonymous hashed rows
+    // (person starting with 'a:') are day-salted and cannot be tied to a person, so they are not exported or erased.
+    ['room_opens.json', `SELECT room_key AS room, day FROM room_audience_opens WHERE person = ANY(@persons) ORDER BY day DESC, room_key ASC LIMIT ${LIMIT}`],
 ];
 
 async function exportPart(d, subject) {
     const ids = await liveIds(d, [subject]);
+    const persons = [...new Set([`u:${subject}`, ...ids.map((id) => `u:${id}`)])];
     const files = []; const truncated = [];
     for (const [name, text] of EXPORTS) {
-        let rows = await d.prepare(text).all({ s: [subject], ids });
+        let rows = await d.prepare(text).all({ s: [subject], ids, persons });
         if (name === 'chat_messages.json') rows = rows.map(db.chatMessageRow);
         if (name === 'moderation_on_you.json') rows = rows.map(({ actor_user_id, actor_subject_id, ...r }) => db.moderationRow(r));   // who acted is staff's, not theirs
         if (!rows.length) continue;
@@ -137,6 +141,9 @@ const ERASE_FIRST = [
     ['conversations_left', 'DELETE FROM dm_participants WHERE subject_id = ANY(@s) OR user_id = ANY(@ids)'],
     ['conversations', 'DELETE FROM dm_conversations WHERE id NOT IN (SELECT conversation_id FROM dm_participants)'],
     ['room_memberships', 'DELETE FROM room_members WHERE user_id = ANY(@ids)'],
+    // Signed-in room opens are keyed by the person's subject (u:<subject>); the day-salted anonymous 'a:' hashes
+    // cannot be tied to anyone and stay as anonymous counters.
+    ['room_opens', 'DELETE FROM room_audience_opens WHERE person = ANY(@persons)'],
     ['global_read', 'DELETE FROM global_reads WHERE user_id = ANY(@ids)'],
     ['room_attachments', 'DELETE FROM room_attachments WHERE attached_by_subject = ANY(@s)'],
     ['command_poll_votes', 'DELETE FROM chat_command_poll_votes WHERE user_id = ANY(@ids)'],
@@ -226,7 +233,7 @@ const ERASE_CHANNEL = [
 
 async function erase(d, subjects) {
     const ids = await liveIds(d, subjects);
-    const p = { s: subjects, ids };
+    const p = { s: subjects, ids, persons: [...new Set([...subjects.map((s) => `u:${s}`), ...ids.map((id) => `u:${id}`)])] };
     const erased = {}; const retained = {};
     const add = (o, k, n) => { if (k && n) o[k] = (o[k] || 0) + n; };
     const del = async ([key, text]) => { const st = d.prepare(text); add(erased, key, (await (text.includes('@') ? st.run(p) : st.run())).changes); };

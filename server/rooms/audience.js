@@ -23,8 +23,10 @@ function dayOf(ms) {
 }
 
 function personKeyFor(user) {
-    if (user && user.id != null) return `u:${Number(user.id)}`;
+    // A signed-in person is keyed by their canonical subject (what account export/erase match); a user id is only
+    // the fallback when a caller has no subject. Anonymous rows are the day-salted hash and are never a person.
     if (user && typeof user.subject_id === 'string' && user.subject_id) return `u:${user.subject_id}`;
+    if (user && user.id != null) return `u:${Number(user.id)}`;
     return null;
 }
 
@@ -65,7 +67,7 @@ async function openPeople(roomKey, today, since) {
 }
 
 async function chatterPeople(roomId, sinceDay) {
-    const rows = await db.all("SELECT DISTINCT 'u:' || CAST(user_id AS text) AS person FROM room_messages WHERE room_id = ? AND user_id > 0 AND created_at >= ?",
+    const rows = await db.all("SELECT DISTINCT 'u:' || COALESCE(NULLIF(subject_id, ''), CAST(user_id AS text)) AS person FROM room_messages WHERE room_id = ? AND user_id > 0 AND created_at >= ?",
         [Number(roomId), `${sinceDay} 00:00:00`]);
     return new Set(rows.map((r) => r.person));
 }

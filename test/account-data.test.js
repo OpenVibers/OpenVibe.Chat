@@ -38,7 +38,7 @@ t('export, then erase and confirm', async () => {
                 'ctx_channels', 'ctx_managed_streams', 'ctx_streams', 'dm_conversations', 'dm_contacts', 'dm_participants', 'dm_view_defaults', 'dm_view_preferences', 'dm_link_preview_settings', 'emotes', 'inbox_actions',
                 'person_chat_memory', 'person_chat_memory_settings',
                 'inbox_members', 'inbox_saved_replies', 'inbox_webhooks', 'pending_ip_messages', 'room_hooks', 'room_members', 'global_reads', 'room_messages', 'agent_room_poll_votes', 'room_message_reactions', 'chat_activity', 'chat_activity_notifications',
-                'user_tags', 'vibe_asks', 'vibe_deliveries', 'vibe_canvases', 'vibe_canvas_versions', 'vibe_memory', 'vibe_memory_off', 'vibe_own_engine', 'vibe_usage', 'vibe_model_preferences', 'vibe_import_notices'],
+                'room_audience_opens', 'user_tags', 'vibe_asks', 'vibe_deliveries', 'vibe_canvases', 'vibe_canvas_versions', 'vibe_memory', 'vibe_memory_off', 'vibe_own_engine', 'vibe_usage', 'vibe_model_preferences', 'vibe_import_notices'],
             exempt: {
                 account_data_events: 'the ledger of requests itself: which export and deletion Chat applied',
                 config_snapshots: 'D11 owner settings: created_by/activated_by is the acting administrator (usr_...) for the config audit trail; the values are network configuration, not the person\'s account data, and are kept for rollback/history',
@@ -48,10 +48,13 @@ t('export, then erase and confirm', async () => {
                 agent_play_votes: "a vote in a chat plays queue: it belongs to the person who voted and to the room",
             },
         });
+        // room_audience_opens is covered above: signed-in rows use the person's subject key and are exported (room,
+        // day only) and erased; anonymous 'a:' day-salted hash rows cannot be tied to anyone and stay anonymous counters.
         assert.deepStrictEqual(missing, [], `a table with a person column is neither covered nor exempted: ${missing.join(', ')}`);
     }
     await d.prepare("INSERT INTO chat_messages (user_id, username, message, channel_user_id, subject_id) VALUES (?, 'dana', 'hi otto', ?, ?), (?, 'otto', 'hi dana', ?, ?), (?, 'dana_old', 'old me', ?, ?)")
         .run(dana.id, otto.id, dana.subject_id, otto.id, dana.id, otto.subject_id, old.id, otto.id, old.subject_id);
+    await d.prepare("INSERT INTO room_audience_opens (room_key, day, person) VALUES ('7', '2026-12-15', ?), ('7', '2026-12-14', ?), ('7', '2026-12-15', 'a:0123456789abcdef0123456789abcdef')").run(`u:${dana.subject_id}`, `u:${old.subject_id}`);
     const pair = (await h.http('POST', '/api/dm/conversations', { token: dana.token, body: { user_ids: [otto.id] } })).body.conversation.id;
     assert.ok((await h.http('POST', `/api/dm/conversations/${pair}/messages`, { token: dana.token, body: { message: 'psst' } })).status < 300);
     assert.ok((await h.http('POST', `/api/dm/conversations/${pair}/messages`, { token: otto.token, body: { message: 'what' } })).status < 300);
@@ -83,6 +86,7 @@ t('export, then erase and confirm', async () => {
     assert.deepStrictEqual(files['chat_app_links.json'].map((l) => l.service_user_id), ['123'], 'her linked chat account');
     assert.deepStrictEqual(files['chat_app_approvals.json'].map((c) => c.approval_id), ['apr1'], 'the button made for her');
     assert.deepStrictEqual(files['dm_link_preview_settings.json'].map((r) => Boolean(r.enabled)), [false], 'her direct-message preview choice');
+    assert.deepStrictEqual(files['room_opens.json'], [{ room: '7', day: '2026-12-15' }], 'her room opens: room and day only');
     assert.strictEqual(await accountData.apply(exp, { send }), 'unchanged');
     assert.strictEqual(sent.length, 1);
 
@@ -101,6 +105,7 @@ t('export, then erase and confirm', async () => {
     assert.strictEqual((await q('SELECT * FROM chat_app_link_tokens')).length, 0, 'her chat-app link goes');
     assert.strictEqual((await q('SELECT * FROM chat_app_callbacks')).length, 0, 'her approval buttons go');
     assert.strictEqual((await q('SELECT * FROM chat_app_deliveries')).length, 0, 'her queued chat text goes');
+    assert.deepStrictEqual((await q('SELECT person FROM room_audience_opens')).map((r) => r.person), ['a:0123456789abcdef0123456789abcdef'], 'her and the alias\'s opens go; the anonymous hash stays untied');
     assert.strictEqual((await d.prepare('SELECT username FROM ctx_users WHERE id = ?').get(dana.id)).username, `deleted-${dana.id}`);
     assert.strictEqual(await accountData.apply(del, { send }), 'confirmed', 'the retry confirms without erasing again');
     const conf = sent[1];
