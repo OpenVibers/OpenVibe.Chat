@@ -1,4 +1,7 @@
 'use strict';
+const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+/** The server owner's subject as the ref's creator, so Media answers the owner's token with real numbers. */
+function ownerCreator(ownerSubject) { return SUBJECT_RE.test(String(ownerSubject || '')) ? { creator: ownerSubject } : {}; }
 /**
  * Servers on openvibe.chat (server/rooms/servers.js), mounted by pages.js:
  *
@@ -329,6 +332,10 @@ ${sheet}`,
         // request, and the channel's own URL when the request named it. `back` stays the channel URL the composer
         // and the sign-in link post to (POST /s/:slug/:channel).
         const canonicalPath = req.params.channel ? back : `/s/${server.slug}`;
+        // Room view counts (12-16, Task 8): the server page counts the server, a channel page counts that channel.
+        const openRef = req.params.channel
+            ? { service: 'chat', kind: 'channel', id: `${server.slug}/${pick.slug}`, ...ownerCreator(server.owner_subject) }
+            : { service: 'chat', kind: 'server', id: server.slug, ...ownerCreator(server.owner_subject) };
         const insight = room ? await require('../chat/room-insight').room(room, { enabled: rooms.insightOn(room) }).catch(() => null) : null;
         const insightHtml = insight ? insightBlock(insight) : '';
         const serverEmojis = config.emotes.serverEmojiEnabled ? await require('../db/database').all('SELECT code, media_url FROM emotes WHERE server_id = ? ORDER BY lower(code)', [server.id]) : [];
@@ -338,6 +345,7 @@ ${sheet}`,
             robots: server.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true, callScript: callReady,
             description: server.description || `${server.name}, a server on OpenVibe.Chat with ${server.member_count} member${Number(server.member_count) === 1 ? '' : 's'}.`,
             page: {
+                openRef,
                 view: 'room', room: room.slug, back: `/s/${server.slug}`, kind: room.kind, pics: require('../rooms/pictures').enabled() ? require('../rooms/pictures').publicUrl() : null, ai: ais.map((a) => a.handle), latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: roomPage.more,
                 me: me ? me.id : null, moderate: rcan.moderate, post: rcan.post, role: rcan.role,
                 commandServer: config.slashCommands.enabled ? server.slug : null,
@@ -518,6 +526,11 @@ ${roles.length ? `<fieldset class="oc-set oc-role-set"><legend id="oc-onboard-ro
         const x = await loadServer(req, res); if (!x) return;
         const { actor, me, server, can } = x;
         if (!can.moderate) return res.redirect(303, `/s/${server.slug}`);
+        // The owner's own numbers (12-16, Task 8): OpenVibe.Media's /counts?real=1 read with the owner's token (the
+        // ov_token JWT). Data only — the settings sheet draws them; another role never asks, and a Media that does not
+        // answer leaves null so the page still renders.
+        let serverViews = null;
+        if (can.owner && actor && actor.token) serverViews = await require('./server-views').countsForServer(server, actor.token);
         const saved = req.query.saved ? notice('ok', 'Saved.') : '';
         const chans = await servers.channels(server);
         const people = await servers.members(server, { blocked: true, limit: 2000 });
@@ -569,6 +582,7 @@ ${can.manage && c.kind !== 'voice' && require('../rooms/ai-members').enabled() ?
 <form class="oc-inline" method="post" action="/s/${esc(server.slug)}/invites/${esc(i.code)}/revoke"><button type="submit" class="oc-link">Revoke</button></form></li>`;
         await page(req, res, 200, {
             actor, title: `${server.name}: settings`, path: `/s/${server.slug}/settings`, active: 'servers', robots: 'noindex, nofollow', shell: true, footer: 'none', upload: config.emotes.serverEmojiEnabled, scripts: config.emotes.serverEmojiEnabled ? ['server-emojis.js'] : [],
+            page: { view: 'settings', views: { server: serverViews } },
             body: shell.shell({
                 rail: shell.rail({ dmUnread, servers: railServers.map((sv) => ({ slug: sv.slug, name: sv.name, unread: sv.unread, active: sv.slug === server.slug })) }),
                 side: shell.sideServer({
