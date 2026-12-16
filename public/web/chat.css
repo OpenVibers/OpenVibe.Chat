@@ -1225,3 +1225,28 @@ html[data-ov-motion=off] .oc-ev { transition: none; transform: none; }
 .oc-msg.oc-flash { animation: ocFlash 1.6s ease-out; }
 .oc-msg.oc-copied { animation: ocFlash .9s ease-out; }
 html[data-ov-motion=off] .oc-msg.oc-flash, html[data-ov-motion=off] .oc-msg.oc-copied { animation: none; }
+
+/* Search Global (12-16): the header's search, a panel of the lines that say it, the words marked. */
+.oc-find-btn[hidden] { display: none; }
+.oc-find-pop { position: absolute; z-index: 41; top: calc(100% + 8px); right: 0; width: min(420px, calc(100vw - 24px)); max-height: min(72vh, 560px); display: flex; flex-direction: column;
+  padding: 10px; border-radius: 16px; border: 1px solid var(--oc-line); background: var(--oc-panel); box-shadow: 0 18px 48px rgba(0,0,0,.4); animation: ocHereIn .18s ease-out; }
+html[data-ov-motion=off] .oc-find-pop { animation: none; }
+.oc-find-top { display: flex; align-items: center; gap: 6px; }
+.oc-find-input { flex: 1 1 auto; min-width: 0; min-height: 40px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--oc-line); background: var(--oc-bg); color: var(--oc-text); font: inherit; }
+.oc-find-input:focus { outline: 2px solid var(--oc-accent); outline-offset: 1px; }
+.oc-find-state { margin: 10px 6px 2px; font-size: .84rem; color: var(--oc-muted); }
+.oc-find-state[hidden] { display: none; }
+.oc-find-body { min-height: 0; overflow: auto; margin-top: 6px; }
+.oc-find-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.oc-find-go { display: grid; gap: 2px; width: 100%; padding: 8px; border: 0; border-radius: 10px; background: none; color: var(--oc-text); font: inherit; text-align: left; cursor: pointer; }
+.oc-find-go:hover, .oc-find-go:focus-visible { background: var(--oc-panel-2); }
+.oc-find-row.is-hit .oc-find-go { background: color-mix(in srgb, var(--oc-accent) 14%, transparent); }
+.oc-find-head { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: .8rem; }
+.oc-find-head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-find-where { flex: none; padding: 0 7px; border-radius: 999px; font-size: .72rem; font-weight: 700; color: var(--oc-muted); background: color-mix(in srgb, var(--oc-accent) 10%, transparent); }
+.oc-find-head time { margin-left: auto; flex: none; color: var(--oc-muted); font-size: .74rem; }
+.oc-find-words { font-size: .88rem; line-height: 1.4; overflow-wrap: anywhere; }
+.oc-find-words mark { padding: 0 2px; border-radius: 4px; color: inherit; background: color-mix(in srgb, var(--oc-accent) 35%, transparent); }
+.oc-find-more { align-self: center; margin: 8px auto 2px; min-height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--oc-line); background: none; color: var(--oc-text); font: inherit; font-size: .82rem; font-weight: 700; cursor: pointer; }
+.oc-find-more:hover { border-color: var(--oc-accent); }
+@media (max-width: 520px) { .oc-find-pop { position: fixed; top: auto; bottom: 12px; left: 12px; right: 12px; width: auto; max-height: 75vh; } }

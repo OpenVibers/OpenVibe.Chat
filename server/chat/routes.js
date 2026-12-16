@@ -668,6 +668,23 @@ router.get('/global/history', optionalAuth, async (req, res) => {
     }
 });
 
+// ── Global search (12-16, the owner on Global: "timeline features, search, etc"): anyone may search the public room,
+// 2 to 80 characters, 30 lines a page (before= for older), through the same filters and wear as its history.
+router.get('/global/search', optionalAuth, searchLimit, async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    if (q.length < 2 || q.length > 80) return res.status(400).json({ error: 'Search for 2 to 80 characters' });
+    if (!historyBeforeOk(req.query.before)) return refuseBefore(res);
+    try {
+        const out = await historyStore.search('global', { q, before: req.query.before ? Number(req.query.before) : null, limit: 30 });
+        out.messages = await withoutBlocked(req, res, require('./global-standard').filterFeed(out.messages));
+        await loadDecor(out.messages);
+        out.messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })))));
+        res.json({ q, ...out });
+    } catch (err) {
+        res.status(500).json({ error: 'Search failed' });
+    }
+});
+
 // ── Chat Replay (for VOD/clip playback sync) ────────────────
 router.get('/:streamId/replay', optionalAuth, async (req, res) => {
     try {

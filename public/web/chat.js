@@ -958,8 +958,104 @@
     };
   }
 
+  // ── Search Global (12-16, the owner: "timeline features, search, etc"): the header's search opens a panel; words as you
+  // type (2 to 80 characters) find the lines that say them, newest first, the words marked; a line in the feed is a tap
+  // away, an older one opens with the lines around it. GET /api/chat/global/search.
+  function findPanel() {
+    var btn = document.getElementById('oc-find');
+    if (!btn) return;
+    btn.hidden = false;
+    var pop = null, timer = 0, seq = 0, lastQ = '';
+    function marked(box, words, q) {
+      var s = String(words || ''), low = s.toLowerCase(), lq = q.toLowerCase(), at = 0, i;
+      while (lq && (i = low.indexOf(lq, at)) >= 0) {
+        if (i > at) box.appendChild(document.createTextNode(s.slice(at, i)));
+        box.appendChild(el('mark', null, s.slice(i, i + q.length)));
+        at = i + q.length;
+      }
+      if (at < s.length) box.appendChild(document.createTextNode(s.slice(at)));
+    }
+    function line(m, q, hit) {
+      var li = el('li', 'oc-find-row' + (hit ? ' is-hit' : ''));
+      var b = el('button', 'oc-find-go'); b.type = 'button';
+      var head = el('span', 'oc-find-head');
+      head.appendChild(el('b', null, m.display_name || m.username || m.anon_id || 'someone'));
+      if (m.stream_channel) head.appendChild(el('span', 'oc-find-where', m.stream_channel));
+      var t = new Date(m.timestamp); head.appendChild(el('time', null, isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })));
+      b.appendChild(head);
+      var words = el('span', 'oc-find-words'); marked(words, m.message, q || ''); b.appendChild(words);
+      b.addEventListener('click', function () { open(m); });
+      li.appendChild(b);
+      return li;
+    }
+    function list() { return pop && pop.querySelector('.oc-find-list'); }
+    function say(text) { var st = pop && pop.querySelector('.oc-find-state'); if (st) { st.textContent = text || ''; st.hidden = !text; } }
+    function search(q, before) {
+      var my = ++seq; lastQ = q;
+      if (!before) { list().textContent = ''; }
+      if (q.length < 2) { say(q ? 'Two letters or more' : ''); return; }
+      say('Searching');
+      fetch('/api/chat/global/search?q=' + encodeURIComponent(q) + (before ? '&before=' + Number(before) : ''), { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (my !== seq || !pop) return;
+          var ms = d && Array.isArray(d.messages) ? d.messages : [];
+          var ul = list(); var more = pop.querySelector('.oc-find-more'); if (more) more.remove();
+          ms.forEach(function (m) { ul.appendChild(line(m, q, false)); });
+          say(ul.children.length ? '' : 'No line in Global says that');
+          if (d && d.more && ms.length) {
+            var mb = el('button', 'oc-find-more', 'Older'); mb.type = 'button';
+            mb.addEventListener('click', function () { search(q, ms[ms.length - 1].id); });
+            ul.parentNode.appendChild(mb);
+          }
+        }).catch(function () { if (my === seq) say('Search did not answer just now'); });
+    }
+    // A line: in the feed, go there; older, the lines around it here.
+    function open(m) {
+      var row = feed && feed.querySelector('[data-id="' + Number(m.id) + '"]');
+      if (row) {
+        close();
+        row.scrollIntoView({ block: 'center', behavior: document.documentElement.getAttribute('data-ov-motion') === 'off' ? 'auto' : 'smooth' });
+        row.classList.remove('oc-flash'); void row.offsetWidth; row.classList.add('oc-flash');
+        return;
+      }
+      var ul = list(); ul.textContent = ''; say('Opening');
+      var more = pop.querySelector('.oc-find-more'); if (more) more.remove();
+      fetch('/api/chat/global/history?before=' + (Number(m.id) + 12) + '&limit=24', { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!pop) return;
+          var ms = d && Array.isArray(d.messages) ? d.messages.slice().reverse() : [];
+          var back = el('button', 'oc-find-more', 'Back to the results'); back.type = 'button';
+          back.addEventListener('click', function () { search(lastQ); });
+          ul.parentNode.insertBefore(back, ul);
+          ms.forEach(function (x) { if ((x.message_type || 'chat') === 'chat') ul.appendChild(line(x, Number(x.id) === Number(m.id) ? lastQ : '', Number(x.id) === Number(m.id))); });
+          say('');
+          var hit = ul.querySelector('.is-hit'); if (hit) hit.scrollIntoView({ block: 'center' });
+        }).catch(function () { say('That part of Global did not load'); });
+    }
+    function close() { if (!pop) return; pop.remove(); pop = null; btn.setAttribute('aria-expanded', 'false'); }
+    function show() {
+      pop = el('div', 'oc-find-pop'); pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', 'Search Global');
+      var top = el('div', 'oc-find-top');
+      var input = el('input', 'oc-find-input'); input.type = 'search'; input.placeholder = 'Search Global'; input.setAttribute('aria-label', 'Search Global'); input.maxLength = 80;
+      input.addEventListener('input', function () { clearTimeout(timer); var q = input.value.trim(); timer = setTimeout(function () { var b = pop && pop.querySelector('.oc-find-more'); if (b) b.remove(); search(q); }, 250); });
+      var x = el('button', 'oc-here-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', function () { close(); btn.focus(); });
+      top.appendChild(input); top.appendChild(x); pop.appendChild(top);
+      var st = el('p', 'oc-find-state'); st.setAttribute('role', 'status'); st.hidden = true; pop.appendChild(st);
+      var wrap = el('div', 'oc-find-body'); wrap.appendChild(el('ol', 'oc-find-list')); pop.appendChild(wrap);
+      btn.parentNode.appendChild(pop);
+      btn.setAttribute('aria-expanded', 'true');
+      input.focus();
+    }
+    btn.addEventListener('click', function () { if (pop) close(); else show(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && pop) { close(); btn.focus(); } });
+    document.addEventListener('click', function (e) { if (pop && !pop.contains(e.target) && !btn.contains(e.target)) close(); });
+  }
+
   function startGlobal() {
     reads = globalReads();
+    findPanel();
     var here = hereList(), hereTimer = 0;
     var live = document.getElementById('oc-live');
     var ws = null, delay = 1000, opened = false;
