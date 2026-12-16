@@ -36,6 +36,7 @@ const vibe = require('./vibe');
 const persona = require('../persona');
 const vibeResults = require('./vibe-results');
 const aiClient = require('../ai/client');
+const config = require('../config');
 const compare = require('./vibe-compare');
 const importer = require('./vibe-import');
 
@@ -122,7 +123,7 @@ router.get('/models', personOnly, async (_req, res) => {
  */
 const personToken = (req) => (req.cookies && req.cookies.ov_token) || null;
 /** The SDK's AI client as the person asking (their own token), or null signed out. */
-const aiAsPerson = (req) => { const token = personToken(req); return token ? aiClient.asPerson(token) : null; };
+const aiAsPerson = (req, opts) => { const token = personToken(req); return token ? aiClient.asPerson(token, opts) : null; };
 router.get('/choices', async (req, res) => {
     try {
         const cat = await aiClient.catalog({ kind: 'chat' });
@@ -141,10 +142,15 @@ router.put('/choices/:task', personOnly, async (req, res) => {
     if (req.params.task !== 'chat.reply') return res.status(404).json({ detail: 'Vibe saves its own task only.' });
     const b = req.body || {};
     if (typeof b.model !== 'string' || b.source !== 'openvibe') return res.status(422).json({ detail: 'A model from the list.' });
-    const person = aiAsPerson(req);
+    // As the person, from Chat's own origin: AI lets a site save a person's choice for them from its origin (a site
+    // session alone may only read). The answer never repeats AI's own error text (it named an internal address).
+    const person = aiAsPerson(req, { origin: config.web.baseUrl });
     if (!person) return res.status(401).json({ detail: 'Sign in to save a model.' });
     try { return res.json(await person.choices.set('chat.reply', { model: b.model, source: 'openvibe' })); }
-    catch (err) { return res.status(err.status || 502).json({ detail: err.status && err.status < 500 ? err.message : 'AI could not save that just now' }); }
+    catch (err) {
+        const status = err.status && err.status < 500 ? err.status : 502;
+        return res.status(status).json({ detail: status === 401 ? 'Sign in again to save a model.' : status === 403 ? 'OpenVibe.AI would not save that choice here. Save it on Exchange instead.' : 'AI could not save that just now. Try again in a moment.' });
+    }
 });
 router.post('/settings', personOnly, asked, async (req, res) => {
     try {
