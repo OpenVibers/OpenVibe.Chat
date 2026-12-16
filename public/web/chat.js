@@ -5,12 +5,10 @@
   'use strict';
   var cfg = (window.__OV_PAGE && window.__OV_PAGE.chat) || null;
   if (!cfg) return;
-  // Room view counts (12-16, Task 8): OpenVibeViews is openvibe-shared 4.457.0's views client (layout.js loads it once
-  // the shared pin has it; guarded here so this ships before the pin). The page's server passes the ref to open:
-  // chat:global:global, chat:server:<server slug>, chat:channel:<server slug>/<channel>, chat:room:<room slug>, or
-  // chat:dm:<conversation id>. A DM's numbers are never shown to anyone but the two people in it: it is sent with the
-  // conversation id only, Media never shows a DM publicly beyond its `views`, and its real numbers are never shown to
-  // anyone but its participants.
+  // Room view counts (12-16, Task 20): OpenVibeViews is openvibe-shared 4.457.0's views client (layout.js loads it once
+  // the shared pin has it; guarded so this ships before the pin). The page's server passes the ref to open:
+  // chat:room:<room id> with site 'chat' for Global (id 'global'), a server's channel and a public room, with the
+  // room owner's subject as creator when known. A DM never gets a ref here: a DM is private to its two people.
   (function openRoomView() {
     var ref = cfg.openRef;
     if (!ref || !window.OpenVibeViews || typeof window.OpenVibeViews.open !== 'function') return;

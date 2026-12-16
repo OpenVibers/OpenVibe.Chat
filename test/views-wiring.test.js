@@ -1,9 +1,9 @@
 'use strict';
 /**
- * Views wiring (12-16, Task 8): when a person opens a room Chat calls OpenVibeViews.open(ref) (openvibe-shared 4.457.0,
- * guarded so it does nothing before the pin has it), DMs are counted by conversation id only and never expose real
- * numbers to anyone but their participants, and a server owner's settings page asks Media for the server's real counts
- * with the owner's own token.
+ * Views wiring (12-16, Task 8/20): when a person opens a room Chat calls OpenVibeViews.open(ref) (openvibe-shared 4.457.0,
+ * guarded so it does nothing before the pin has it) with chat:room:<room id> and site 'chat' (creator when known);
+ * DMs never get a ref (a DM is private to its two people), and a server owner's settings page asks Media for the
+ * server's real counts with the owner's own token.
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -41,15 +41,14 @@ t('static wiring: guarded OpenVibeViews.open, refs in page JSON, no service toke
     assert.ok(layout.indexOf('VIEWS_SCRIPT') < layout.indexOf("ovServe.url('navbar.js')"), 'the views script loads before the navbar');
     const chat = read('public/web/chat.js');
     assert.ok(chat.includes('var ref = cfg.openRef;') && chat.includes('!window.OpenVibeViews') && chat.includes('window.OpenVibeViews.open(ref)'), 'chat.js calls OpenVibeViews.open guarded');
-    assert.ok(/A DM's numbers are never shown to anyone but the two people in it/.test(chat), 'the DM privacy comment');
+    assert.ok(chat.includes('A DM never gets a ref here'), 'the DM privacy comment');
     const pages = read('server/web/pages.js');
-    assert.ok(pages.includes("openRef: { service: 'chat', kind: 'global', id: 'global' }"), 'global room ref');
-    assert.ok(pages.includes("openRef: { service: 'chat', kind: 'dm', id: String(id) }"), 'DM ref: conversation id only');
-    assert.ok(/kind: 'room', id: room\.slug/.test(pages), 'a standalone room is counted');
+    assert.ok(pages.includes("openRef: { service: 'chat', kind: 'room', id: 'global', site: 'chat' }"), 'global room ref');
+    assert.ok(!pages.includes("kind: 'dm'"), 'a DM never gets a ref');
+    assert.ok(pages.includes("kind: 'room', id: String(room.id), site: 'chat'"), 'a room is counted by room id');
     const serverPages = read('server/web/server-pages.js');
-    assert.ok(serverPages.includes("kind: 'channel', id: `${server.slug}/${pick.slug}`"), 'channel ref is server/channel');
-    assert.ok(serverPages.includes("kind: 'server', id: server.slug"), 'server ref is the server slug');
-    assert.ok(serverPages.includes('ownerCreator(server.owner_subject)'), 'the server/channel ref carries the owner creator');
+    assert.ok(serverPages.includes("kind: 'room', id: String(room.id), site: 'chat'"), 'a server channel is counted as its room');
+    assert.ok(serverPages.includes('ownerCreator(server.owner_subject)'), 'the room ref carries the server owner creator');
     assert.ok(serverPages.includes('can.owner && actor && actor.token') && serverPages.includes('countsForServer(server, actor.token)'), 'the owner settings call uses the owner token');
     assert.ok(!serverPages.includes('countsForServer(server, req.cookies') && !/serviceToken/i.test(read('server/web/server-views.js')), 'never a service token');
     const helper = read('server/web/server-views.js');
@@ -83,19 +82,21 @@ t('the pages carry their refs; the owner settings page carries Media\'s real num
     // Global chat: anyone, the global ref in the page data.
     const home = await getPage('/', null);
     assert.strictEqual(home.status, 200);
-    assert.ok(home.text.includes('"openRef":{"service":"chat","kind":"global","id":"global"}'), 'global room ref in the page');
+    assert.ok(home.text.includes('"openRef":{"service":"chat","kind":"room","id":"global","site":"chat"}'), 'global room ref in the page');
 
     // A server with its default #general channel, created over the API as ann.
     const created = await h.http('POST', '/api/chat/servers', { token: ann.token, body: { name: 'Views Test' } });
     assert.strictEqual(created.status, 201, created.text);
 
+    const channelRoom = await h.db.get("SELECT r.id FROM rooms r JOIN chat_servers s ON s.id = r.server_id WHERE s.slug = 'views-test' AND r.channel_slug = 'general'");
+    const expectedRef = `"openRef":{"service":"chat","kind":"room","id":"${channelRoom.id}","site":"chat","creator":"${ann.subject_id}"}`;
     const serverPage = await getPage('/s/views-test', null);
     assert.strictEqual(serverPage.status, 200);
-    assert.ok(serverPage.text.includes(`"openRef":{"service":"chat","kind":"server","id":"views-test","creator":"${ann.subject_id}"}`), 'server page ref carries the owner creator');
+    assert.ok(serverPage.text.includes(expectedRef), 'server page ref is its channel room');
 
     const channelPage = await getPage('/s/views-test/general', null);
     assert.strictEqual(channelPage.status, 200);
-    assert.ok(channelPage.text.includes(`"openRef":{"service":"chat","kind":"channel","id":"views-test/general","creator":"${ann.subject_id}"}`), 'channel page ref is server/channel');
+    assert.ok(channelPage.text.includes(expectedRef), 'channel page ref is its room');
 
     // The owner's settings page asks Media with the owner's token and puts the answer in the page data.
     asked = [];

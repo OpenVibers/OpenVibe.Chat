@@ -354,6 +354,8 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // channel sounds) that every viewer's player fetches are left to the per-address limit.
     const limits = require('./net/actor-limits').limits.attach(metrics.registry);
     app.use('/api/chat', limits.identify, limits.reads('chat.read'));
+    // A room's audience (lurkers vs chatters; views plan step 5, Task 20): owner, mods and admins only.
+    app.use('/api/rooms', limits.identify, limits.reads('chat.audience.read'), require('./rooms/audience-routes'));
     app.use('/api/dm', limits.identify, limits.reads('chat.dm.read'));
     app.use('/api/vibe', limits.identify, limits.reads('chat.vibe.read'));
     app.use('/api/tts', limits.identify, limits.reads('chat.tts.read', { skip: (req) => req.path.startsWith('/audio/') }));
