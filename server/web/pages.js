@@ -32,6 +32,7 @@
  */
 const showcase = require('openvibe-shared/showcase');
 const brands = require('openvibe-shared/brands');
+const eventCards = require('./event-cards');
 const { ICONS } = require('./icons');
 const shell = require('./shell');
 const path = require('path');
@@ -143,10 +144,13 @@ function whereChip(channel) {
 }
 function globalMessage(m) {
     const t = hhmm(m.timestamp);
+    // An announcement (someone went live, a broadcast saved, updates shipped, a Rundown story) is its card (event-cards.js).
+    const ev = eventCards.eventOf(m);
+    if (ev) return `<li class="oc-msg oc-ev-row" data-id="${Number(m.id) || 0}"><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${eventCards.cardHtml(ev)}</li>`;
     const handle = m.core_username || (m.user_id ? m.username : null);
     const fx = nameFxClass(m);
     const shownName = m.display_name || m.username || m.anon_id || 'someone';
-    const plat = platformOf(shownName) || platformOf(m.username);
+    const plat = (PLATFORM_NAMES[String(m.source_platform || '').toLowerCase()] ? { slug: String(m.source_platform).toLowerCase(), rest: shownName } : null) || platformOf(shownName) || platformOf(m.username);
     const bare = plat ? (platformOf(shownName) ? platformOf(shownName).rest : shownName) || 'someone' : shownName;
     const name = (plat ? platformBadge(plat.slug) : '') + (fx ? `<span class="ov-fx ${fx}">${esc(bare)}</span>` : esc(bare));
     const who = handle ? `<a class="oc-name" href="${LIVE}/@${encodeURIComponent(handle)}" style="--nc:${esc(/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? m.profile_color : 'inherit')}">${hatHtml(m)}${name}</a>` : `<span class="oc-name oc-anon">${name}</span>`;
@@ -314,7 +318,8 @@ ${about ? `<p>${esc(about)}</p>
         const hidden = actor.kind === 'user' ? await require('../chat/network-blocks').blockedUserIds(actor.user) : new Set();
         // And not what OpenVibe's global room does not show of other rooms' lines (chat/global-standard.js).
         const shown = require('../chat/global-standard').filterFeed(messages)
-            .filter((m) => !m.is_deleted && (m.message_type || 'chat') === 'chat' && !(m.user_id && hidden.has(Number(m.user_id))));
+            // 12-16: the announcements Global carries (live, a saved broadcast, updates, a Rundown story) show as their cards.
+            .filter((m) => !m.is_deleted && ((m.message_type || 'chat') === 'chat' || eventCards.eventOf(m)) && !(m.user_id && hidden.has(Number(m.user_id))));
         // What people wear: their name effects, from the decor cache (one Live read per 200 people, kept a minute). The
         // page waits for that read a quarter of a second at most: Live slow or down never holds the page, the names just
         // stay plain until the cache is warm.
