@@ -222,10 +222,12 @@ async function complete({ model, messages, subject, temperature = null }) {
  * AI as one person, with their own token (the ov_token cookie): their saved choices (ai.choices.get/set) and the like,
  * through the SDK's AI client rather than a fetch of Chat's own (12-12: Vibe's model picker).
  */
-function asPerson(token, { timeoutMs = 6000 } = {}) {
+function asPerson(token, { timeoutMs = 6000, origin = null } = {}) {
     const { createClient } = require('openvibe-sdk');
     const { createAiClient } = require('openvibe-sdk/ai');
-    return createAiClient(createClient({ token, timeoutMs }), { baseUrl: config.ai.internalUrl });
+    // `origin`: the site the person is on, for a write AI allows a site to make for them (their saved model choice,
+    // which AI accepts from a site's own origin; 12-16, the owner's shot: "Use this for every Vibe" answered 403).
+    return createAiClient(createClient({ token, timeoutMs, ...(origin ? { headers: { Origin: origin } } : {}) }), { baseUrl: config.ai.internalUrl });
 }
 
 async function catalog({ kind = null } = {}) {
