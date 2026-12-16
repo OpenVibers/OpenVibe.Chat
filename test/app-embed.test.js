@@ -76,9 +76,15 @@ t('an embedded page: framed by the site that signed it in, no bar of its own; a 
     assert.match(embedded.text, /embed-app\.js/);
     assert.ok(!/\/navbar\.js/.test(embedded.text), 'no OpenVibe bar of its own (the host has one)');
     const anon = await get('/', { cookie: `ov_embed=${encodeURIComponent('https://openvibe.live')}` });
-    assert.match(anon.text, /<h2 id="oc-h">Global chat<\/h2>/, 'signed out in a frame: the room');
+    // 12-16 (the owner: "access all the other features of our chat system like friends, servers … from the chat tab of
+    // live tho, not just global"): signed out in a frame, the app: the rail around Global, Home and New asking to sign in.
+    assert.match(anon.text, /<h1 id="oc-h" class="oc-chan-title">Global chat<\/h1>/, 'signed out in a frame: Global');
     assert.ok(!/class="oc-hero"/.test(anon.text), "and not Chat's own welcome over it");
-    assert.match(anon.text, /class="oc-room oc-room--fill"/, 'the room fills the frame');
+    assert.match(anon.text, /<div class="oc-app" data-oc-app/, 'the app around it');
+    assert.match(anon.text, /<a class="oc-rail-icon oc-rail-global is-active" href="\/"/, 'Global on the rail');
+    assert.match(anon.text, /<a class="oc-rail-icon oc-rail-explore" href="\/servers"/, 'the public servers a tap away');
+    assert.match(anon.text, /<a class="oc-rail-icon oc-rail-home" href="\/auth\/login\?next=%2Fmessages"/, 'Home asks to sign in (the host signs in)');
+    assert.ok(!/href="\/settings"/.test(anon.text.slice(anon.text.indexOf('oc-chan-head'), anon.text.indexOf('oc-chan-head') + 3000)), 'no settings for someone signed out');
     const script = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', 'embed-app.js'), 'utf8');
     assert.match(script, /ov-chat-signin/, 'Sign in asks the host');
     // 12-12 (Live's /chat signed in: a band of nothing under the app): in a frame the app is the frame's height, no navbar's taken off.

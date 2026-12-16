@@ -360,11 +360,15 @@ ${about ? `<p>${esc(about)}</p>
         const feedList = `<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${shown.slice().reverse().map(globalMessage).join('\n') || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
         // Someone signed in gets the app shell (the plan, 2026-11-09, stage V2): Global chat is a destination on the
         // rail, the side column is Home's, and the feed fills the middle with the composer at its foot.
-        const shellBody = signedIn ? await (async () => {
-            const me = actor.user;
-            const convs = await dm.getConversations(me.id);
+        // 12-16 (the owner: "make it so you can still access all the other features of our chat system like friends,
+        // servers … from the chat tab of live tho, not just global"): in another site's frame someone signed out gets the
+        // app too: the rail (Global, Explore's public servers, and Home and New that ask the host to sign in) around Global.
+        const appShell = signedIn || embeddedHere;
+        const shellBody = appShell ? await (async () => {
+            const me = signedIn ? actor.user : null;
+            const convs = me ? await dm.getConversations(me.id) : [];
             const participants = await Promise.all(convs.map((c) => dm.getParticipants(c.id)));
-            await presence.attachTo(me.subject_id, participants.flat());
+            if (me) await presence.attachTo(me.subject_id, participants.flat());
             const dms = convs.map((c, i) => {
                 const others = participants[i].filter((p) => p.id !== me.id);
                 return {
@@ -374,13 +378,13 @@ ${about ? `<p>${esc(about)}</p>
                     avatarUrl: others.length === 1 ? others[0].avatar_url : '',
                 };
             });
-            const mineServers = (await require('../rooms/servers').list(me)).mine;
+            const mineServers = me ? (await require('../rooms/servers').list(me)).mine : [];
             return shell.shell({
-                rail: shell.rail({ global: true, dmUnread: dms.reduce((n, d) => n + d.unread, 0), servers: shell.railServers(mineServers) }),
+                rail: shell.rail({ global: true, anon: !me, dmUnread: dms.reduce((n, d) => n + d.unread, 0), servers: shell.railServers(mineServers) }),
                 // Global chat is one room for everyone: no conversations column beside it (12-12, the owner: "maybe hide when
                 // on global"); the rail's Home holds the conversations. The message column takes the width.
                 // The way back to the list on a phone, as every room's head has (12-13, the owner in the menu's Chat door: "add back button").
-                main: `<header class="oc-chan-head">${shell.toListLink}<h1 id="oc-h" class="oc-chan-title">Global chat</h1><span class="oc-muted oc-chan-topic">Everyone on OpenVibe${home.peopleLine(activity)}</span><span class="oc-chan-tools"><span class="oc-live" id="oc-live" hidden>● live</span>${insightHtml}<a class="oc-icon-btn" href="/settings" aria-label="Chat settings" title="Chat settings">${IC.gear}</a></span></header>${insight ? insightTicker(insight) : ''}
+                main: `<header class="oc-chan-head">${me ? shell.toListLink : ''}<h1 id="oc-h" class="oc-chan-title">Global chat</h1><span class="oc-muted oc-chan-topic">Everyone on OpenVibe${home.peopleLine(activity)}</span><span class="oc-chan-tools"><span class="oc-live" id="oc-live" hidden>● live</span><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}${me ? `<a class="oc-icon-btn" href="/settings" aria-label="Chat settings" title="Chat settings">${IC.gear}</a>` : ''}</span></header>${insight ? insightTicker(insight) : ''}
 ${error}
 ${feedList}
 ${composer}`,
@@ -393,22 +397,17 @@ ${composer}`,
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
             page: { view: 'global', latest: latest_id, historyMore, signedIn, me: signedIn ? actor.user.username : null },
-            shell: signedIn, footer: signedIn ? 'none' : 'full',
-            // In another OpenVibe site's frame (app-embed-pages.js), signed out: the room alone. The host is the site the
-            // person came for; Chat's own welcome, its questions and its links repeated under it (12-11, Live's /chat).
-            body: signedIn ? shellBody : embeddedHere ? `<section class="oc-room oc-room--fill" aria-labelledby="oc-h">
-<div class="oc-room-title"><h2 id="oc-h">Global chat</h2>${insightHtml}</div>${insight ? insightTicker(insight) : ''}
-${error}
-${feedList}
-${composer}
-</section>` : `<header class="oc-hero">
+            shell: appShell, footer: appShell ? 'none' : 'full',
+            // In another OpenVibe site's frame, signed in or out: the app (12-16; it was the room alone, 12-11). Chat's own
+            // welcome, its questions and its links are for openvibe.chat itself.
+            body: appShell ? shellBody : `<header class="oc-hero">
 <h1>Chat with everyone on OpenVibe, or start your own server</h1>
 <p class="oc-lede">The chat on every stream, servers with voice channels, messages and calls, and Vibe, your assistant. One free account, everywhere.</p>
 <p class="oc-hero-actions"><a class="oc-button" href="/vibe">Chat with Vibe</a> <a class="oc-button oc-button--quiet" href="${signedIn ? '/servers#oc-new-server' : '/auth/login?next=%2Fservers'}">Start a server</a></p>
 ${parts.stats}</header>
 ${parts.vibe}
 <section class="oc-room" aria-labelledby="oc-h">
-<div class="oc-room-title"><h2 id="oc-h">Global chat</h2>${insightHtml}</div>${insight ? insightTicker(insight) : ''}
+<div class="oc-room-title"><h2 id="oc-h">Global chat</h2><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}</div>${insight ? insightTicker(insight) : ''}
 <p class="oc-muted">One room for everyone on OpenVibe: streamers, viewers and players, from every site. <span class="oc-live" id="oc-live" hidden>● live</span></p>
 ${error}
 ${feedList}
