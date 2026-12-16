@@ -575,3 +575,11 @@ html.oc-shell-channel .oc-embedded .oc-app > .oc-side { display: none; }
   html.oc-shell-server .oc-embedded .oc-app, html.oc-shell-channel .oc-embedded .oc-app { grid-template-columns: minmax(0, 1fr); }
   html.oc-shell-channel .oc-embedded .oc-tolist { display: none; }
 }
+
+/* UI note #1134: a room's name in the Your rooms list ends in an ellipsis when it is longer than the column, and says
+   itself in full on a long press (title). #1506: a server channel's head keeps its people and activity buttons together
+   beside the name on a phone; the topic wraps in its own row under them. */
+.oc-side-list .oc-row-top strong, .oc-side-list .oc-row-main > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 760px) {
+  .oc-col-main > .oc-chan-head > .oc-chan-tools { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 2px; }
+}
