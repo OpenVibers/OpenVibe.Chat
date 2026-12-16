@@ -20,15 +20,17 @@ const script = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'embe
 const store = {};
 function page() {
     const props = {}, classes = new Set(), handlers = {};
-    const style = { setProperty: (k, v, p) => { props[k] = [v, p]; }, colorScheme: '' };
+    const style = { setProperty: (k, v, p) => { props[k] = [v, p]; }, getPropertyValue: (k) => (props[k] ? props[k][0] : ''), getPropertyPriority: (k) => (props[k] ? props[k][1] || '' : ''), colorScheme: '' };
     const html = { getAttribute: () => 'https://openvibe.live', style, classList: { add: (c) => classes.add(c) } };
     const win = { addEventListener: (t, f) => { handlers[t] = f; }, parent: { postMessage() {} },
         sessionStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } } };
     win.window = win;
     const ctx = { window: win, document: { documentElement: html, getElementById: () => null, addEventListener() {}, hidden: false },
         location: { replace() {} }, fetch: async () => ({ ok: true, json: async () => ({ signed_in: true }) }), setTimeout: () => 0 };
+    let watcher = null;
+    ctx.MutationObserver = function (fn) { watcher = fn; this.observe = () => {}; };
     vm.runInNewContext(script, ctx);
-    return { props, classes, style, send: (origin, data) => handlers.message({ origin, data, source: { postMessage() {} } }) };
+    return { props, classes, style, send: (origin, data) => handlers.message({ origin, data, source: { postMessage() {} } }), loader: () => watcher && watcher([]) };
 }
 
 const a = page();
@@ -44,6 +46,16 @@ assert.ok(!('--evil' in a.props) && !('--evil2' in a.props) && !('--evil3' in a.
 assert.ok(!('color' in a.props) && !('--Up' in a.props), 'only lower-case custom properties');
 assert.strictEqual(a.style.colorScheme, 'dark', "the host's dark");
 assert.ok(a.classes.has('oc-embed-blend'), "the host's background shows through");
+assert.deepStrictEqual(a.props.background, ['transparent', 'important'], '<html> itself is clear');
+// Chat's own theme loader runs a moment later and paints its theme and canvas on <html> (theme-loader.js): the host's
+// look comes back.
+a.style.setProperty('--bg-primary', '#0a0f1c');
+a.style.setProperty('background', 'var(--bg-primary, #0a0f1c)');
+a.style.colorScheme = 'light';
+a.loader();
+assert.deepStrictEqual(a.props['--bg-primary'], ['#0b1220', 'important'], "the host's colour again");
+assert.deepStrictEqual(a.props.background, ['transparent', 'important'], 'clear again');
+assert.strictEqual(a.style.colorScheme, 'dark');
 
 const b = page();
 assert.deepStrictEqual(b.props['--bg-primary'], ['#0b1220', 'important'], "the next page puts the host's look on at once");
@@ -54,7 +66,7 @@ assert.deepStrictEqual(b.props['--bg-primary'], ['#0b1220', 'important'], "anoth
 const layout = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'layout.js'), 'utf8');
 assert.ok(layout.includes("${o.embedded ? `<script src=\"${asset('embed-app.js')}\"></script>`"), 'not deferred in a frame');
 const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.css'), 'utf8');
-assert.ok(css.includes('html.oc-embed-blend, html.oc-embed-blend body { background: transparent; }'));
+assert.ok(css.includes('html.oc-embed-blend, html.oc-embed-blend body { background: transparent !important; }'));
 const shell = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat-shell.css'), 'utf8');
 assert.ok(shell.includes('html.oc-embed-blend .oc-embedded .oc-app { background: transparent; }'));
 console.log("embed-theme: a host's colours, its dark or light and its background, kept for the next page; nothing else");

@@ -18,17 +18,40 @@
   }
   // The host's look. Only custom properties, and only plain values (no url(), no way out of the declaration).
   var THEME_KEY = 'oc-embed-theme';
+  var look = null;   // the host's look as applied (clean values only)
   function applyTheme(t) {
     if (!t || typeof t !== 'object' || !html.style) return;
     var vars = t.vars && typeof t.vars === 'object' ? t.vars : {};
+    var clean = {};
     Object.keys(vars).slice(0, 64).forEach(function (k) {
       var v = vars[k];
       if (!/^--[a-z][a-z0-9-]{0,48}$/.test(k) || typeof v !== 'string' || !v || v.length > 200) return;
       if (/[;{}<>\\]|url\s*\(|expression|@import|image-set|var\s*\(/i.test(v)) return;
+      clean[k] = v;
       html.style.setProperty(k, v, 'important');
     });
-    if (t.scheme === 'dark' || t.scheme === 'light') html.style.colorScheme = t.scheme;
-    if (t.blend && html.classList) html.classList.add('oc-embed-blend');
+    var scheme = t.scheme === 'dark' || t.scheme === 'light' ? t.scheme : null;
+    if (scheme) html.style.colorScheme = scheme;
+    if (t.blend) {
+      if (html.classList) html.classList.add('oc-embed-blend');
+      // The network's theme loader paints the canvas on <html> itself (theme-loader.js): in a host's page it stays clear.
+      html.style.setProperty('background', 'transparent', 'important');
+    }
+    look = { vars: clean, scheme: scheme, blend: !!t.blend };
+  }
+  // The theme loader also runs here, a moment later: it sets this site's theme's colours and canvas on <html>. Whatever
+  // it changes, the host's look is put back (only when something drifted, so this never loops).
+  function drifted() {
+    if (!look || !html.style || !html.style.getPropertyValue) return false;
+    var ks = Object.keys(look.vars);
+    for (var i = 0; i < ks.length; i++) {
+      if (html.style.getPropertyValue(ks[i]).trim() !== look.vars[ks[i]] || html.style.getPropertyPriority(ks[i]) !== 'important') return true;
+    }
+    if (look.scheme && html.style.colorScheme !== look.scheme) return true;
+    return !!look.blend && html.style.getPropertyValue('background').trim() !== 'transparent';
+  }
+  if (typeof MutationObserver === 'function') {
+    new MutationObserver(function () { if (drifted()) applyTheme(look); }).observe(html, { attributes: true, attributeFilter: ['style'] });
   }
   try { applyTheme(JSON.parse(window.sessionStorage.getItem(THEME_KEY) || 'null')); } catch (e) { /* none kept, or no storage */ }
   function fallback() {
