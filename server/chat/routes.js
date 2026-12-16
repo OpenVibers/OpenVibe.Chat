@@ -679,7 +679,8 @@ router.get('/global/search', optionalAuth, searchLimit, async (req, res) => {
         out.messages = await withoutBlocked(req, res, require('./global-standard').filterFeed(out.messages));
         await loadDecor(out.messages);
         out.messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })))));
-        res.json({ q, ...out });
+        // The words are not echoed back: a body never carries what someone typed (security-private reads every body).
+        res.json(out);
     } catch (err) {
         res.status(500).json({ error: 'Search failed' });
     }

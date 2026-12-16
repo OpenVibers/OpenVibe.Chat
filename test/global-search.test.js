@@ -36,7 +36,7 @@ t('the lines that say it, newest first, case aside, for anyone', async () => {
     const r = await h.http('GET', '/api/chat/global/search?q=ROBOTS');
     assert.strictEqual(r.status, 200, r.text);
     assert.deepStrictEqual(r.body.messages.map((m) => m.id), [9102, 9101], 'not the deleted line, not the announcement');
-    assert.strictEqual(r.body.q, 'ROBOTS');
+    assert.ok(!('q' in r.body), 'the words are not echoed back');
 });
 
 t('% and _ are letters', async () => {
