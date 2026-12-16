@@ -1168,6 +1168,10 @@ html[data-ov-motion=off] .oc-here-pop { animation: none; }
 /* Global's announcements as cards (12-16; server/web/event-cards.js, chat.js cardFor): a picture or a glyph tile, a
    kicker, the title (two lines at most), a quiet line, and the one action, the whole card one link. */
 .oc-ev-row { display: flex; align-items: flex-start; gap: 8px; }
+/* A plain list (the page without the app's grouping) keeps the card's own icon and kicker; the row's mark and source are
+   for the grouped room (chat-shell.css). */
+.oc-ev-row > .oc-ev-mark, .oc-ev-row > .oc-ev-from { display: none; }
+.oc-ev--nopic { grid-template-columns: auto minmax(0, 1fr) auto; }
 .oc-ev { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; flex: 1 1 auto; min-width: 0; max-width: 560px; margin: 4px 0;
   padding: 8px 10px 8px 8px; border-radius: 14px; color: var(--oc-text); text-decoration: none;
   background: color-mix(in srgb, var(--ev, var(--oc-accent)) 8%, var(--oc-panel)); border: 1px solid color-mix(in srgb, var(--ev, var(--oc-accent)) 28%, var(--oc-line));
@@ -1185,9 +1189,13 @@ html[data-ov-motion=off] .oc-here-pop { animation: none; }
 .oc-ev-kick { font-size: .66rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: color-mix(in srgb, var(--ev) 75%, var(--oc-text)); }
 .oc-ev-title { font-weight: 800; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .oc-ev-sub { font-size: .8rem; color: var(--oc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.oc-ev-items { margin: 2px 0 0; padding: 0 0 0 16px; font-size: .8rem; color: var(--oc-muted); display: grid; gap: 1px; }
-.oc-ev-items li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.oc-ev-more { list-style: none; margin-left: -16px; font-style: italic; }
+.oc-ev-items { margin: 2px 0 0; padding: 0; list-style: none; font-size: .8rem; color: var(--oc-muted); display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
+/* An update says its whole sentence, up to two lines (12-16: "…source bad…" cut mid-word read as broken). */
+.oc-ev-items li { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.35; }
+.oc-ev-items li + li { margin-top: 2px; }
+/* Each update starts at the card's edge with a dot in the card's colour (12-16: the lines were indented with no bullet). */
+.oc-ev-items li:not(.oc-ev-more)::before { content: ""; display: inline-block; width: 5px; height: 5px; margin: 0 7px 2px 0; border-radius: 50%; vertical-align: middle; background: var(--ev); }
+.oc-ev-more { list-style: none; font-style: italic; }
 .oc-ev-go { align-self: center; padding: 6px 12px; border-radius: 999px; font-size: .78rem; font-weight: 800; white-space: nowrap; color: var(--oc-on-accent); background: var(--ev); }
 @media (max-width: 520px) {
   .oc-ev { grid-template-columns: auto minmax(0, 1fr); }

@@ -146,7 +146,7 @@ function globalMessage(m) {
     const t = hhmm(m.timestamp);
     // An announcement (someone went live, a broadcast saved, updates shipped, a Rundown story) is its card (event-cards.js).
     const ev = eventCards.eventOf(m);
-    if (ev) return `<li class="oc-msg oc-ev-row" data-id="${Number(m.id) || 0}"><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${eventCards.cardHtml(ev)}</li>`;
+    if (ev) return eventCards.rowHtml(ev, m.id, t);
     const handle = m.core_username || (m.user_id ? m.username : null);
     const fx = nameFxClass(m);
     const shownName = m.display_name || m.username || m.anon_id || 'someone';
