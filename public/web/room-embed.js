@@ -45,7 +45,13 @@
     var empty = document.getElementById('re-empty'); if (empty) empty.remove();
     var stick = nearBottom();
     var li = el('li', 're-msg' + (m.ai_member_id != null ? ' re-ai' : '')); li.dataset.id = String(m.id);
-    li.appendChild(el('b', null, m.display_name || m.username || 'someone'));
+    var mwho = el('b', null);
+    if (m.ai_member_id == null) {
+      if (typeof m.subject === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(m.subject)) mwho.setAttribute('data-ov-subject', m.subject);
+      else if (/^[A-Za-z0-9_.-]{1,40}$/.test(String(m.username || ''))) mwho.setAttribute('data-ov-user', String(m.username));
+    }
+    mwho.appendChild(document.createTextNode(m.display_name || m.username || 'someone'));
+    li.appendChild(mwho);
     if (m.ai_member_id != null) li.appendChild(el('span', 're-badge', 'AI'));
     li.appendChild(document.createTextNode(' '));
     var t = el('span', 're-text'); textNodes(t, String(m.message || '')); li.appendChild(t);

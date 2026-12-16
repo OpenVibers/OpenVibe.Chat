@@ -868,6 +868,7 @@ class ChatServer {
                     display_name: c.user.display_name || c.user.username,
                     avatar_url: c.user.avatar_url || null,
                     role: c.user.role,
+                    subject: subject || null,
                 });
                 if (subject) subjects.set(c.user.username, subject);
             } else if (c.anonId) {
@@ -1143,6 +1144,7 @@ class ChatServer {
             username,
             core_username: coreUsername,
             user_id: client.user?.id || null,
+            subject: client.user?.subject_id || null,
             anon_id: client.anonId,
             role,
             message: text,
@@ -1582,6 +1584,7 @@ class ChatServer {
                 username,
                 core_username: coreUsername,
                 user_id: client.user?.id || null,
+                subject: client.user?.subject_id || null,
                 anon_id: client.anonId,
                 role,
                 stream_id: client.streamId,
@@ -1935,6 +1938,7 @@ class ChatServer {
                 username,
                 core_username: relay ? null : (client.user ? client.user.username : null),
                 user_id: client.user?.id || null,
+                subject: relay ? null : (client.user?.subject_id || null),
                 anon_id: relay ? null : client.anonId,
                 role: relay ? (relay.role || 'external') : (client.user ? client.user.role : 'anon'),
                 message: `played !${cmd}`,
@@ -2043,6 +2047,7 @@ class ChatServer {
                         username: client.user?.display_name || client.anonId,
                         core_username: client.user?.username || null,
                         user_id: client.user?.id || null,
+                        subject: client.user?.subject_id || null,
                         message: args,
                         timestamp: new Date().toISOString(),
                     };
@@ -2137,6 +2142,7 @@ class ChatServer {
                     username,
                     core_username: client.user?.username || null,
                     user_id: client.user?.id || null,
+                    subject: client.user?.subject_id || null,
                     role: client.user?.role || 'anon',
                     message: `* ${username} ${args}`,
                     is_action: true,
@@ -2150,7 +2156,7 @@ class ChatServer {
                 if (await this._commandTextBlocked(ws, client, content)) break;
                 const username = client.user?.display_name || client.anonId;
                 await this._broadcastToRoom(client, { type:'chat', username, core_username:client.user?.username || null,
-                    user_id:client.user?.id || null, role:client.user?.role || 'anon', message:content,
+                    user_id:client.user?.id || null, subject: client.user?.subject_id || null, role:client.user?.role || 'anon', message:content,
                     timestamp:new Date().toISOString() });
                 break;
             }
@@ -2642,6 +2648,7 @@ class ChatServer {
                 username,
                 core_username: coreUsername,
                 user_id: client.user?.id || null,
+                subject: client.user?.subject_id || null,
                 anon_id: client.anonId,
                 role,
                 stream_id: streamId,

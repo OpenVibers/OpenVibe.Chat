@@ -723,7 +723,11 @@
     var text = String(m.message || '');
     var li = el('li', 'pt-msg' + (ONLY_EMOJI.test(text) ? ' is-react' : ''));
     li.dataset.id = String(m.id);
-    li.appendChild(el('b', 'pt-msg-who', m.display_name || m.username || 'Someone'));
+    var mwho = el('b', 'pt-msg-who');
+    if (m && typeof m.subject === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(m.subject)) mwho.setAttribute('data-ov-subject', m.subject);
+    else if (m && /^[A-Za-z0-9_.-]{1,40}$/.test(String(m.username || ''))) mwho.setAttribute('data-ov-user', String(m.username));
+    mwho.appendChild(document.createTextNode(m.display_name || m.username || 'Someone'));
+    li.appendChild(mwho);
     var t = el('span', 'pt-msg-text');
     textNodes(t, text);
     li.appendChild(t);

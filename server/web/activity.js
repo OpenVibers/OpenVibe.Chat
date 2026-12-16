@@ -14,6 +14,7 @@
  */
 const { esc } = require('./layout');
 const ui = require('./ui');
+const { nameAttr } = require('./names');
 const activity = require('../chat/activity');
 
 const LIMIT = 15;
@@ -65,7 +66,7 @@ async function whatHappened(user, { network = false, nothingWaiting = false } = 
         const at = ui.when(row.at);
         return `<li class="oc-row oc-act-row${row.read ? '' : ' oc-unread'}"><a href="${esc(row.where.href)}">
 ${ui.initials(who, null, { avatarUrl: row.actor.avatar_url })}
-<span class="oc-row-main"><span class="oc-row-top"><strong>${esc(who)}</strong>${at.text ? `<time datetime="${esc(at.iso)}">${esc(at.text)}</time>` : ''}</span>
+<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(row.actor, row.actor.username)}>${esc(who)}</strong>${at.text ? `<time datetime="${esc(at.iso)}">${esc(at.text)}</time>` : ''}</span>
 <span class="oc-row-sub">${what(row, row.where)}</span></span></a></li>`;
     }).join('\n');
     // The Network's list takes this section's place when it is mounted (the shared notification UI).

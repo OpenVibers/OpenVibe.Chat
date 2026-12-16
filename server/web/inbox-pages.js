@@ -1,4 +1,5 @@
 'use strict';
+const { nameAttr } = require('./names');
 /**
  * Support inboxes on openvibe.chat (server/inbox/inbox.js, docs/platform.md):
  *
@@ -365,7 +366,7 @@ ${owner ? `<h2>Records</h2>
 <label>Sites that may show it (one per line; empty: any site) <textarea name="allowed_origins" rows="2" placeholder="https://example.com">${esc(shape.allowed_origins.join('\n'))}</textarea></label>
 <p><button type="submit">Save</button></p></form>` : '<p class="oc-muted">Only the owner changes the settings.</p>'}
 <h2>People</h2>
-<ul class="oc-members">${team.map((m) => `<li><b>${esc(m.display_name || m.username || `user ${m.user_id}`)}</b> <span class="oc-muted">@${esc(m.username || '')} · ${m.role}</span>${owner && m.role !== 'owner' ? ` <form class="oc-inline" method="post" action="/inbox/${esc(inbox.id)}/members/${m.user_id}/delete"><button class="oc-link" type="submit">Remove</button></form>` : ''}</li>`).join('')}</ul>
+<ul class="oc-members">${team.map((m) => `<li><b${nameAttr(m, m.username)}>${esc(m.display_name || m.username || `user ${m.user_id}`)}</b> <span class="oc-muted">@${esc(m.username || '')} · ${m.role}</span>${owner && m.role !== 'owner' ? ` <form class="oc-inline" method="post" action="/inbox/${esc(inbox.id)}/members/${m.user_id}/delete"><button class="oc-link" type="submit">Remove</button></form>` : ''}</li>`).join('')}</ul>
 ${owner ? `<form class="oc-form" method="post" action="/inbox/${esc(inbox.id)}/members"><label>Add a person by username <input name="username" required maxlength="40" placeholder="username"></label><p><button type="submit">Add</button></p></form>` : ''}
 <h2>Saved replies</h2>
 <p class="oc-muted">Ready answers for the whole team: type <code>/</code> in the reply box and its shortcut.</p>

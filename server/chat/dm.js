@@ -332,7 +332,7 @@ async function getMessages(conversationId, limit = 50, before = null, after = nu
     if (after) {
         // Fetch messages newer than `after` id (for live polling)
         rows = await db.all(`
-            SELECT m.*, u.username, u.display_name, u.avatar_url, u.profile_color
+            SELECT m.*, m.sender_subject_id AS subject, u.username, u.display_name, u.avatar_url, u.profile_color
             FROM dm_messages m
             JOIN ctx_users u ON u.id = m.sender_id
             WHERE m.conversation_id = ? AND m.id > ?
@@ -341,7 +341,7 @@ async function getMessages(conversationId, limit = 50, before = null, after = nu
         `, [conversationId, after, limit]);
     } else if (before) {
         rows = await db.all(`
-            SELECT m.*, u.username, u.display_name, u.avatar_url, u.profile_color
+            SELECT m.*, m.sender_subject_id AS subject, u.username, u.display_name, u.avatar_url, u.profile_color
             FROM dm_messages m
             JOIN ctx_users u ON u.id = m.sender_id
             WHERE m.conversation_id = ? AND m.id < ?
@@ -350,7 +350,7 @@ async function getMessages(conversationId, limit = 50, before = null, after = nu
         `, [conversationId, before, limit]);
     } else {
         rows = await db.all(`
-            SELECT m.*, u.username, u.display_name, u.avatar_url, u.profile_color
+            SELECT m.*, m.sender_subject_id AS subject, u.username, u.display_name, u.avatar_url, u.profile_color
             FROM dm_messages m
             JOIN ctx_users u ON u.id = m.sender_id
             WHERE m.conversation_id = ?

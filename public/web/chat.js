@@ -683,9 +683,28 @@
     clearTimeout(showError.t); showError.t = setTimeout(function () { p.remove(); }, 6000);
   }
 
+  // Names wear their items through shared 4.457.0's navbar (12-16, the owner: "users are still missing their
+  // hats/equips/name effects … on user's names everywhere"): the element that holds the name text carries
+  // data-ov-subject="usr_…", or data-ov-user="<username>" when only the username is known. A marked name does not also
+  // draw the old per-message hat/effect (the hat would show twice); the old drawing stays only for a sender that
+  // cannot be marked: anonymous, or a relayed platform name.
+  var OV_SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/, OV_USERNAME = /^[A-Za-z0-9_.-]{1,40}$/;
+  function nameMeta(m, user) {
+    var keys = ['subject', 'subject_id', 'sender_subject_id', 'user_subject', 'actor_subject'];
+    if (m) for (var i = 0; i < keys.length; i++) { var v = m[keys[i]]; if (typeof v === 'string' && OV_SUBJECT.test(v)) return ['data-ov-subject', v]; }
+    if (user && OV_USERNAME.test(String(user))) return ['data-ov-user', String(user)];
+    return null;
+  }
   // A name with the effect its person wears (m.nameFX from Live's decor; openvibe-shared items.css draws it).
   // Their hat (m.hatFX) goes just before the name, outside the effect so a gradient cannot hide it.
-  function wearing(m, text) {
+  function wearing(m, text, user) {
+    var meta = nameMeta(m, user);
+    if (meta) {
+      var marked = document.createElement('span');
+      marked.setAttribute(meta[0], meta[1]);
+      marked.appendChild(document.createTextNode(String(text == null ? '' : text)));
+      return marked;
+    }
     var frag = document.createDocumentFragment();
     var bf = m && m.badgeFX;
     if (bf && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(bf.mediaId || ''))) {
@@ -850,8 +869,8 @@
     var plat = (PLATFORM_NAMES[sp] ? { slug: sp, rest: name } : null) || platformOf(name) || platformOf(m.username);
     if (plat && platformOf(name)) name = platformOf(name).rest || 'someone';
     var who;
-    if (handle) { who = el('a', 'oc-name'); who.appendChild(wearing(m, name)); who.href = LIVE + '/@' + encodeURIComponent(handle); if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color); }
-    else who = el('span', 'oc-name oc-anon', name);
+    if (handle) { who = el('a', 'oc-name'); who.appendChild(wearing(m, name, handle)); who.href = LIVE + '/@' + encodeURIComponent(handle); if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color); }
+    else { who = el('span', 'oc-name oc-anon'); who.appendChild(wearing(m, name, null)); }
     if (plat) who.insertBefore(platformBadge(plat.slug), who.firstChild);
     li.appendChild(who);
     var b = badge(m.role); if (b) li.appendChild(b);
@@ -961,7 +980,7 @@
       var li = el('li', 'oc-here-row');
       var who = el('a', 'oc-here-who'); who.href = LIVE + '/@' + encodeURIComponent(u.username);
       who.appendChild(face(u));
-      var name = el('span', 'oc-here-name'); name.appendChild(wearing(u, u.display_name || u.username)); who.appendChild(name);
+      var name = el('span', 'oc-here-name'); name.appendChild(wearing(u, u.display_name || u.username, u.username)); who.appendChild(name);
       li.appendChild(who);
       var b = badge(u.role); if (b) li.appendChild(b);
       var s = presenceState(u.presence);
@@ -1084,7 +1103,8 @@
       var li = el('li', 'oc-find-row' + (hit ? ' is-hit' : ''));
       var b = el('button', 'oc-find-go'); b.type = 'button';
       var head = el('span', 'oc-find-head');
-      head.appendChild(el('b', null, m.display_name || m.username || m.anon_id || 'someone'));
+      var findHandle = m.core_username || (m.user_id ? m.username : null);
+      var findName = el('b', null); findName.appendChild(wearing(m, m.display_name || m.username || m.anon_id || 'someone', findHandle)); head.appendChild(findName);
       if (m.stream_channel) head.appendChild(el('span', 'oc-find-where', m.stream_channel));
       var t = new Date(m.timestamp); head.appendChild(el('time', null, isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })));
       b.appendChild(head);
@@ -1233,7 +1253,12 @@
     var mine = !ai && Number(m.sender_id) === Number(cfg.me);
     var li = el('li', 'oc-bubble-row' + (mine ? ' oc-bubble-mine' : '') + (ai ? ' oc-bubble-ai' : '')); li.dataset.id = m.id || '';
     if (ai) li.dataset.ai = '1'; else li.dataset.user = m.sender_id || '';
-    if (!mine) { var who = el('span', 'oc-bubble-author', ai || m.display_name || m.username); if (ai) { who.appendChild(document.createTextNode(' ')); who.appendChild(el('span', 'oc-ai-tag', 'AI')); } li.appendChild(who); }
+    if (!mine) {
+      var who;
+      if (ai) { who = el('span', 'oc-bubble-author', ai); who.appendChild(document.createTextNode(' ')); who.appendChild(el('span', 'oc-ai-tag', 'AI')); }
+      else { who = el('span', 'oc-bubble-author'); who.appendChild(wearing(m, m.display_name || m.username, m.username)); }
+      li.appendChild(who);
+    }
     var b = el('div', 'oc-bubble'); textWithLinks(b, m.message); li.appendChild(b);
     if (!ai) { var files = mediaAttachments(m.attachments); if (files) li.appendChild(files); addCard(li, m); }
     var tm = clock(m.created_at); tm.className = 'oc-bubble-time'; li.appendChild(tm);
@@ -1247,7 +1272,7 @@
     if (m.ai_name) { var row = el('li', 'oc-msg oc-ai'); row.dataset.id = m.id || ''; row.dataset.ai = '1'; row.appendChild(clock(m.created_at)); row.appendChild(document.createTextNode(' ')); var n = el('span', 'oc-name', String(m.ai_name)); n.appendChild(document.createTextNode(' ')); n.appendChild(el('span', 'oc-ai-tag', 'AI')); row.appendChild(n); row.appendChild(document.createTextNode(' ')); var tx = el('span', 'oc-text'); textWithLinks(tx, m.message); row.appendChild(tx); return row; }
     var li = el('li', 'oc-msg' + (m.sender_id === cfg.me ? ' oc-mine' : '')); li.dataset.id = m.id || ''; li.dataset.user = m.sender_id || '';
     li.appendChild(clock(m.created_at)); li.appendChild(document.createTextNode(' '));
-    li.appendChild(el('span', 'oc-name', m.display_name || m.username));
+    var dmWho = el('span', 'oc-name'); dmWho.appendChild(wearing(m, m.display_name || m.username, m.username)); li.appendChild(dmWho);
     li.appendChild(document.createTextNode(' '));
     var t = el('span', 'oc-text'); textWithLinks(t, m.message); li.appendChild(t);
     if (m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
@@ -1417,7 +1442,7 @@
       var ab = el('span', 'oc-badge oc-ai', 'AI'); ab.title = 'An AI member of this room'; li.appendChild(ab);
       clearThinking();
     } else {
-      var who = el('a', 'oc-name'); who.appendChild(wearing(m, m.display_name || m.username || 'someone'));
+      var who = el('a', 'oc-name'); who.appendChild(wearing(m, m.display_name || m.username || 'someone', m.username));
       who.href = LIVE + '/@' + encodeURIComponent(m.username || '');
       if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color);
       li.appendChild(who);

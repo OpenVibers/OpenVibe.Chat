@@ -248,7 +248,7 @@ t('a room member list draws presence: online first, then away, a count line and 
     assert.strictEqual(settings.status, 200);
     assert.match(settings.text, /<p class="oc-muted oc-members-online">1 online<\/p>/);
     const list = (/<ul class="oc-list oc-list-flush">([\s\S]*?)<\/ul>/.exec(settings.text) || [])[1] || '';
-    const order = ['Bob', 'Carol', 'Alice'].map((name) => list.indexOf(`<strong>${name}</strong>`));
+    const order = ['Bob', 'Carol', 'Alice'].map((name) => list.search(new RegExp(`<strong(?: data-ov-(?:subject|user)="[^"]*")?>${name}</strong>`)));
     assert.ok(order.every((i) => i > 0) && order[0] < order[1] && order[1] < order[2], `online, then away, then offline: ${order}`);
     assert.match(list, /aria-label="Bob, online"/);
     assert.match(list, /aria-label="Carol, away"/);
@@ -372,9 +372,12 @@ t('what people wear: a name effect from Live\'s decor is drawn on the name, with
     assert.strictEqual((await req('POST', '/send', form(dave, { message: 'wearing my rainbow' }))).status, 303);
     assert.strictEqual((await req('POST', '/send', form(erin, { message: 'and mine' }))).status, 303);
     const r = await req('GET', '/');
-    assert.match(r.text, /<img class="ov-badge" src="https:\/\/openvibe\.media\/o\/med_01JZ00000000000000000000B1\?w=96"[^>]*><span class="ov-hat ov-hat-pulse" aria-hidden="true">👑<\/span><span class="ov-fx name-fx-rainbow">Dave<\/span>/, 'dave\'s community badge, his crown, then his name in its effect');
-    assert.match(r.text, /<span class="ov-hat" aria-hidden="true">&lt;b&gt;<\/span>Erin/, 'a hat is text, and an unknown motion is no class');
-    assert.ok(!/onload=/.test(r.text) && !/ov-fx[^"]*">Erin/i.test(r.text) && /Erin/.test(r.text), 'a token of the wrong shape is never a class');
+    // 12-16: the name is marked for openvibe-shared 4.457.0's navbar, which draws what the person wears; the old
+    // per-message badge, hat and name effect are not drawn beside a marked name (the hat would show twice).
+    assert.ok(r.text.includes(`<span class="oc-name-text" data-ov-subject="${dave.subject_id}">Dave</span>`), 'dave\'s name is marked with his subject');
+    assert.ok(r.text.includes(`<span class="oc-name-text" data-ov-subject="${erin.subject_id}">Erin</span>`), 'erin\'s name is marked too');
+    assert.ok(!/med_01JZ00000000000000000000B1|ov-hat|ov-fx|👑/.test(r.text), 'no old hat, badge or name effect beside a marked name');
+    assert.ok(!/onload=/.test(r.text), 'a token of the wrong shape is never a class');
     assert.match(r.text, /<link rel="stylesheet" href="\/shared\/items\.css\?v=[A-Za-z0-9_-]+">/);
     assert.strictEqual((await req('GET', '/shared/items.css')).status, 200);
     const { nameFxClass } = require('../server/web/pages');

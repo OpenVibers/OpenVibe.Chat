@@ -1,4 +1,5 @@
 'use strict';
+const { nameAttr } = require('./names');
 /**
  * openvibe.chat page shell (server/web/). Every page is server-rendered and readable without
  * JavaScript; the OpenVibe Frame (navbar, footer, themes) comes from this site's own /shared/ copy of
@@ -193,7 +194,7 @@ function renderPage(o) {
     if (/^index/.test(o.robots)) head += '\n' + sharedSeo.linkHeaderTags(`${config.web.baseUrl}${o.path || '/'}`, `${config.web.baseUrl}/llms.txt`).head;
     const actor = o.actor || { kind: 'anonymous' };
     const who = actor.kind === 'user'
-        ? `<span>Signed in as ${esc(actor.user.display_name || actor.user.username)}</span> · <a href="/auth/logout?next=${encodeURIComponent(o.path || '/')}">Sign out</a>`
+        ? `<span>Signed in as <span${nameAttr(actor.user, actor.user.username)}>${esc(actor.user.display_name || actor.user.username)}</span></span> · <a href="/auth/logout?next=${encodeURIComponent(o.path || '/')}">Sign out</a>`
         : `<a href="/auth/login?next=${encodeURIComponent(o.path || '/')}">Sign in with OpenVibe</a>`;
     const p = o.prefs || {};
     const cls = [p.compact ? 'oc-compact' : '', p.timestamps ? 'oc-times' : '', p.show_badges === false ? 'oc-nobadges' : ''].filter(Boolean).join(' ');
