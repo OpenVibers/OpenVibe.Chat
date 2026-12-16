@@ -465,7 +465,7 @@
     var li = feed.querySelector('[data-id="' + Number(id) + '"]');
     if (!li) return;
     var t = rowText(li);
-    if (t) { t.textContent = ''; if (cfg.view === 'room') textWithRoomEmoji(t, m.message); else textWithLinks(t, m.message); }
+    if (t) { t.textContent = ''; t.removeAttribute('data-emotes'); if (cfg.view === 'room') textWithRoomEmoji(t, m.message); else { textWithLinks(t, m.message); if (cfg.view === 'global') emotify(t, li.dataset.stream); } }
     Array.prototype.forEach.call(li.querySelectorAll('.oc-edited, .ovm-edited'), function (x) { x.remove(); });
     if (t && m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     var mm = { id: Number(m.id) || Number(id), user_id: Number(m.user_id) || 0, message: String(m.message || ''), edited_at: m.edited_at || null };
@@ -613,6 +613,7 @@
       }
       if (rowMine(li)) { m.user_id = Number(cfg.me); offerActions(li, m, true); }
       else if (cfg.view === 'global') offerActions(li, m, false);
+      if (cfg.view === 'global' && t) emotify(t, li.dataset.stream);
     });
     if (cfg.view === 'global') resolveReplies();
   }
@@ -799,6 +800,8 @@
     if (m.stream_channel) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(String(m.stream_channel))); }
     li.appendChild(document.createTextNode(' '));
     var t = el('span', 'oc-text'); textWithLinks(t, m.message); li.appendChild(t);
+    if (m.stream_id) li.dataset.stream = m.stream_id;
+    emotify(t, m.stream_id);
     if (m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     addCard(li, m);
     offerActions(li, { id: m.id, user_id: m.user_id, message: m.message, edited_at: m.edited_at }, Number(m.user_id) === Number(cfg.me));
@@ -956,6 +959,50 @@
         draw();
       },
     };
+  }
+
+  // ── Emotes on Global (12-16, the owner: "it supports all the same emotes shared across all sites"): a line's words that
+  // are emote codes are drawn as the emotes Live's chats draw: its own stream's channel emotes first, then OpenVibe's, the
+  // defaults, 7TV, BTTV and FFZ (GET /api/emotes/all/<stream>, once a stream, cached). Whole words only; never inside a
+  // link or a marked search word; the code stays the image's words.
+  var emoteSets = {};
+  var EMOTE_ORDER = ['channel', 'global', 'defaults', '7tv', 'bttv', 'ffz'];
+  function emoteMap(streamId) {
+    var key = String(Number(streamId) || 0);
+    if (emoteSets[key]) return emoteSets[key];
+    if (key !== '0' && Object.keys(emoteSets).length > 24) return emoteMap(0);
+    emoteSets[key] = fetch('/api/emotes/all/' + key, { credentials: 'same-origin' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        var map = new Map();
+        if (d) EMOTE_ORDER.forEach(function (k) { (Array.isArray(d[k]) ? d[k] : []).forEach(function (e) { if (e && e.code && e.url && !map.has(e.code)) map.set(String(e.code), e); }); });
+        return map;
+      })
+      .catch(function () { return new Map(); });
+    return emoteSets[key];
+  }
+  function emotify(span, streamId) {
+    if (!span || !span.textContent || span.getAttribute('data-emotes') === '1') return;
+    span.setAttribute('data-emotes', '1');
+    emoteMap(streamId).then(function (map) {
+      if (!map.size || !span.isConnected) return;
+      var nodes = [], walker = document.createTreeWalker(span, 4);
+      while (walker.nextNode()) { var tn = walker.currentNode; if (!(tn.parentNode && tn.parentNode.closest && tn.parentNode.closest('a, mark'))) nodes.push(tn); }
+      nodes.forEach(function (n) {
+        var parts = String(n.nodeValue).split(/(\s+)/);
+        if (!parts.some(function (p) { return map.has(p); })) return;
+        var frag = document.createDocumentFragment();
+        parts.forEach(function (p) {
+          var e = map.get(p), u = e ? String(e.url || '') : '';
+          if (!e || !(/^https:\/\//.test(u) || /^\/api\/emotes\//.test(u))) { frag.appendChild(document.createTextNode(p)); return; }
+          var img = document.createElement('img');
+          img.className = 'oc-emote' + (e.animated ? ' is-animated' : ''); img.src = u; img.alt = p; img.title = p;
+          img.loading = 'lazy'; img.decoding = 'async';
+          frag.appendChild(img);
+        });
+        n.parentNode.replaceChild(frag, n);
+      });
+    });
   }
 
   // ── Search Global (12-16, the owner: "timeline features, search, etc"): the header's search opens a panel; words as you
