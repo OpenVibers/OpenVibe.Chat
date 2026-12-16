@@ -1210,7 +1210,7 @@ html[data-ov-motion=off] .oc-here-pop { animation: none; }
 /* Each update starts at the card's edge with a dot in the card's colour (12-16: the lines were indented with no bullet). */
 .oc-ev-items li:not(.oc-ev-more)::before { content: ""; display: inline-block; width: 5px; height: 5px; margin: 0 7px 2px 0; border-radius: 50%; vertical-align: middle; background: var(--ev); }
 .oc-ev-more { list-style: none; font-style: italic; }
-.oc-ev-go { align-self: center; padding: 6px 12px; border-radius: 999px; font-size: .78rem; font-weight: 800; white-space: nowrap; color: var(--oc-on-accent); background: var(--ev); }
+.oc-ev-go { align-self: center; padding: 6px 12px; border-radius: 999px; font-size: .78rem; font-weight: 800; white-space: nowrap; color: #0b0d10; background: var(--ev); }
 @media (max-width: 520px) {
   .oc-ev { grid-template-columns: auto minmax(0, 1fr); }
   .oc-ev-go { grid-column: 1 / -1; justify-self: start; }
