@@ -281,7 +281,10 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // had emotes). Writes (/api/emotes POST/PATCH/DELETE, /mine) keep the credentialed list.
     const publicEmoteRead = (req) => (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS')
         && (req.path === '/api/emotes/global' || req.path === '/api/emotes/defaults' || req.path.startsWith('/api/emotes/ov/')
-            || req.path.startsWith('/api/emotes/file/') || req.path.startsWith('/api/emotes/channel/'));
+            || req.path.startsWith('/api/emotes/file/') || req.path.startsWith('/api/emotes/channel/')
+            // 12-16 (the owner: "all the same emotes shared across all sites"): the cached 7TV, BTTV and FFZ sets too, for
+            // every site's emoji panel and its people's words (Shared ov-emotes.js).
+            || req.path === '/api/emotes/7tv' || req.path === '/api/emotes/bttv' || req.path === '/api/emotes/ffz');
     // Extension pages get no CORS grant (no echoed Origin, no credentials) and are not refused for the
     // origin alone. Only a Bearer may act there; auth/auth.js refuses the cookie separately.
     const extensionCors = (req, res, next) => {

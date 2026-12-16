@@ -27,6 +27,16 @@ t('the global emote list answers a site outside the credentialed list, without c
     assert.strictEqual(svg.status, 200, 'the pictures too');
 });
 
+t('the 7TV, BTTV and FFZ sets answer any site too (12-16: the same emotes on every site)', async () => {
+    for (const set of ['7tv', 'bttv', 'ffz']) {
+        const r = await h.http('GET', `/api/emotes/${set}`, { headers: { origin: 'https://openvibe.actor', accept: 'application/json' } });
+        assert.strictEqual(r.status, 200, `${set}: ${r.status} ${r.text}`);
+        assert.ok(Array.isArray(r.body.emotes), `${set}: a list`);
+        assert.strictEqual(r.headers.get('access-control-allow-origin'), 'https://openvibe.actor', `${set}: any site`);
+        assert.strictEqual(r.headers.get('access-control-allow-credentials'), null, `${set}: no credentials`);
+    }
+});
+
 t('writes and your own list keep the credentialed list', async () => {
     const write = await h.http('POST', '/api/emotes', { headers: { origin: 'https://openvibe.actor' }, body: { code: 'nope' } });
     assert.strictEqual(write.status, 403, `a write from outside the list is refused: ${write.status}`);
