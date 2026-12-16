@@ -22,6 +22,15 @@ const SITE_NAME = 'OpenVibe.Chat';
 const NETWORK_URL = 'https://openvibe.network';
 const DEFAULT_DESCRIPTION = 'OpenVibe.Chat: the network-wide chat room and your direct messages, one account across every OpenVibe site.';
 const PUBLIC_DIR = path.join(__dirname, '..', '..', 'public', 'web');
+
+// openvibe-shared 4.457.0 ships ov-views.js (OpenVibeViews: the two-count views client). Load it on every Chat page
+// once the shared package has it; before that the pages' guarded view calls do nothing (12-16, Task 8).
+let VIEWS_SCRIPT = '';
+try {
+    if (fs.existsSync(path.join(path.dirname(require.resolve('openvibe-shared/package.json')), 'ov-views.js'))) {
+        VIEWS_SCRIPT = `<script src="${ovServe.url('ov-views.js')}" defer></script>`;
+    }
+} catch { /* the shared package is required elsewhere; without it there is no views script */ }
 // The site's own places (the owner, 2026-10-28: "reanalyze all the nav bars… redundant… not front facing of what the
 // important stuff is"): the five people use every visit carry an icon, the rest fold into the navbar's More (Shared
 // 4.22). Search is the menu's orb by the logo and what shipped is the footer's.
@@ -221,6 +230,7 @@ ${String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-f
 ${String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-feed') ? `<script src="${ovServe.url('user-card.js')}" defer></script>\n` : ''}${String(o.body || '').includes('id="oc-compose"') ? `<script src="${ovServe.url('ov-composer.js')}" defer></script>\n<script src="${asset('composer.js')}" defer></script>` : ''}
 ${(o.scripts || []).map((n) => `<script src="${asset(n)}" defer></script>`).join('\n')}
 <script src="${ovServe.url('theme-loader.js')}" defer></script>
+${VIEWS_SCRIPT}
 ${o.embedded ? `<script src="${asset('embed-app.js')}"></script>` : `<script src="${ovServe.url('navbar.js')}" defer></script>`}
 ${String(o.body || '').includes('data-ov-machines') ? '<script src="/shared/machines.js" defer></script>' : ''}
 <script src="${ovServe.url('footer.js')}" defer></script>
