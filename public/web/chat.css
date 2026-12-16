@@ -1130,3 +1130,37 @@ html[data-ov-motion=reduced] .oc-ticker-run { animation-duration: calc(var(--oc-
    chat's boxes soften, so it reads as part of the host's page, not a page in a box. */
 html.oc-embed-blend, html.oc-embed-blend body { background: transparent !important; }
 html.oc-embed-blend .oc-embedded .oc-room--fill .oc-feed { background: color-mix(in srgb, var(--oc-panel) 52%, transparent); border-color: color-mix(in srgb, var(--oc-line) 55%, transparent); border-radius: 16px; }
+
+/* Who is here, on Global (12-16): the header's button (faces and a count) and its list, who is live first. */
+.oc-here-btn { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 3px 12px 3px 4px; border-radius: 999px; border: 1px solid var(--oc-line);
+  background: color-mix(in srgb, var(--oc-panel) 70%, transparent); color: var(--oc-text); font: inherit; font-size: .82rem; font-weight: 700; cursor: pointer; white-space: nowrap;
+  transition: border-color .15s, background .15s; }
+.oc-here-btn:hover, .oc-here-btn[aria-expanded="true"] { border-color: color-mix(in srgb, var(--oc-accent) 55%, var(--oc-line)); background: color-mix(in srgb, var(--oc-accent) 10%, var(--oc-panel)); }
+.oc-here-btn:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
+.oc-here-btn.has-live .oc-here-n { color: color-mix(in srgb, #ef4444 70%, var(--oc-text)); }
+.oc-here-faces { display: inline-flex; }
+.oc-here-faces .oc-here-face { width: 26px; height: 26px; margin-left: -8px; box-shadow: 0 0 0 2px var(--oc-bg); }
+.oc-here-faces .oc-here-face:first-child { margin-left: 0; }
+.oc-here-face { position: relative; flex: none; display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; overflow: visible;
+  background: var(--oc-panel-2); color: var(--oc-muted); font-size: .78rem; font-weight: 800; }
+.oc-here-face img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+.oc-here-face[data-state]::after { content: ''; position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px; border-radius: 50%; background: var(--ovp); box-shadow: 0 0 0 2px var(--oc-panel); }
+.oc-here-face[data-state="live"] { box-shadow: 0 0 0 2px #ef4444; }
+.oc-here-pop { position: absolute; z-index: 40; top: calc(100% + 8px); right: 0; width: min(320px, calc(100vw - 24px)); max-height: min(70vh, 520px); overflow: auto;
+  padding: 10px; border-radius: 16px; border: 1px solid var(--oc-line); background: var(--oc-panel); box-shadow: 0 18px 48px rgba(0,0,0,.4); animation: ocHereIn .18s ease-out; }
+@keyframes ocHereIn { from { opacity: 0; transform: translateY(calc(-4px * var(--ov-move, 1))); } }
+html[data-ov-motion=off] .oc-here-pop { animation: none; }
+.oc-here-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 4px 8px; }
+.oc-here-x { width: 32px; height: 32px; border: 0; border-radius: 50%; background: none; color: var(--oc-muted); font-size: 1.2rem; cursor: pointer; }
+.oc-here-x:hover { background: var(--oc-panel-2); color: var(--oc-text); }
+.oc-here-h { margin: 8px 4px 4px; font-size: .72rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--oc-muted); }
+.oc-here-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.oc-here-row { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 2px 6px; border-radius: 10px; }
+.oc-here-row:hover { background: var(--oc-panel-2); }
+.oc-here-who { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 auto; color: var(--oc-text); text-decoration: none; font-weight: 700; }
+.oc-here-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-here-watch { flex: none; padding: 2px 9px; border-radius: 999px; font-size: .72rem; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; text-decoration: none;
+  color: #fff; background: #dc2626; }
+.oc-here-more { margin: 8px 6px 2px; font-size: .82rem; color: var(--oc-muted); }
+.oc-room-title, .oc-chan-tools { position: relative; }
+.oc-room-title .oc-here-btn { margin-left: auto; }

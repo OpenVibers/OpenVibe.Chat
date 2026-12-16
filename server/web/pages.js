@@ -380,7 +380,7 @@ ${about ? `<p>${esc(about)}</p>
                 // Global chat is one room for everyone: no conversations column beside it (12-12, the owner: "maybe hide when
                 // on global"); the rail's Home holds the conversations. The message column takes the width.
                 // The way back to the list on a phone, as every room's head has (12-13, the owner in the menu's Chat door: "add back button").
-                main: `<header class="oc-chan-head">${shell.toListLink}<h1 id="oc-h" class="oc-chan-title">Global chat</h1><span class="oc-muted oc-chan-topic">Everyone on OpenVibe${home.peopleLine(activity)}</span><span class="oc-chan-tools"><span class="oc-live" id="oc-live" hidden>● live</span>${insightHtml}<a class="oc-icon-btn" href="/settings" aria-label="Chat settings" title="Chat settings">${IC.gear}</a></span></header>${insight ? insightTicker(insight) : ''}
+                main: `<header class="oc-chan-head">${shell.toListLink}<h1 id="oc-h" class="oc-chan-title">Global chat</h1><span class="oc-muted oc-chan-topic">Everyone on OpenVibe${home.peopleLine(activity)}</span><span class="oc-chan-tools"><span class="oc-live" id="oc-live" hidden>● live</span><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}<a class="oc-icon-btn" href="/settings" aria-label="Chat settings" title="Chat settings">${IC.gear}</a></span></header>${insight ? insightTicker(insight) : ''}
 ${error}
 ${feedList}
 ${composer}`,
@@ -397,7 +397,7 @@ ${composer}`,
             // In another OpenVibe site's frame (app-embed-pages.js), signed out: the room alone. The host is the site the
             // person came for; Chat's own welcome, its questions and its links repeated under it (12-11, Live's /chat).
             body: signedIn ? shellBody : embeddedHere ? `<section class="oc-room oc-room--fill" aria-labelledby="oc-h">
-<div class="oc-room-title"><h2 id="oc-h">Global chat</h2>${insightHtml}</div>${insight ? insightTicker(insight) : ''}
+<div class="oc-room-title"><h2 id="oc-h">Global chat</h2><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}</div>${insight ? insightTicker(insight) : ''}
 ${error}
 ${feedList}
 ${composer}
@@ -408,7 +408,7 @@ ${composer}
 ${parts.stats}</header>
 ${parts.vibe}
 <section class="oc-room" aria-labelledby="oc-h">
-<div class="oc-room-title"><h2 id="oc-h">Global chat</h2>${insightHtml}</div>${insight ? insightTicker(insight) : ''}
+<div class="oc-room-title"><h2 id="oc-h">Global chat</h2><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}</div>${insight ? insightTicker(insight) : ''}
 <p class="oc-muted">One room for everyone on OpenVibe: streamers, viewers and players, from every site. <span class="oc-live" id="oc-live" hidden>● live</span></p>
 ${error}
 ${feedList}

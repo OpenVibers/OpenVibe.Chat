@@ -759,8 +759,87 @@
   }
   var reads = { seen: function () {} };
 
+  // ── Who is here (12-16, the owner on Global: "you cant view who is live in the chat room like you could in old global
+  // … add users list type shit"): the header's button shows up to three faces and how many are here; it opens the list,
+  // who is live first (with the way to their stream), then everyone else here, then the guests. The chat server builds
+  // it per viewer (getUserList: a stranger's state is never disclosed, someone hidden from user lists is only counted).
+  function hereList() {
+    var btn = document.getElementById('oc-here');
+    if (!btn) return { update: function () {}, ask: function () {} };
+    var pop = null, last = null, ask = function () {};
+    function face(u) {
+      var f = el('span', 'oc-here-face');
+      if (u.avatar_url && /^https:\/\//.test(String(u.avatar_url))) { var img = el('img'); img.src = u.avatar_url; img.alt = ''; img.loading = 'lazy'; img.width = 28; img.height = 28; f.appendChild(img); }
+      else f.textContent = String(u.display_name || u.username || '?').trim().charAt(0).toUpperCase();
+      var s = presenceState(u.presence);
+      if (s) { f.dataset.state = s; f.style.setProperty('--ovp', PRESENCE[s].color); }
+      return f;
+    }
+    function row(u) {
+      var li = el('li', 'oc-here-row');
+      var who = el('a', 'oc-here-who'); who.href = LIVE + '/@' + encodeURIComponent(u.username);
+      who.appendChild(face(u));
+      var name = el('span', 'oc-here-name'); name.appendChild(wearing(u, u.display_name || u.username)); who.appendChild(name);
+      li.appendChild(who);
+      var b = badge(u.role); if (b) li.appendChild(b);
+      var s = presenceState(u.presence);
+      if (s === 'live') { var href = presenceHref(u.presence); var w = el(href ? 'a' : 'span', 'oc-here-watch', 'Live'); if (href) { w.href = href; w.title = 'Watch ' + (u.display_name || u.username); } li.appendChild(w); }
+      return li;
+    }
+    function draw() {
+      if (!pop || !last) return;
+      var body = pop.querySelector('.oc-here-body'); body.textContent = '';
+      var users = Array.isArray(last.logged) ? last.logged : [];
+      var liveOnes = users.filter(function (u) { return presenceState(u.presence) === 'live'; });
+      var rest = users.filter(function (u) { return presenceState(u.presence) !== 'live'; });
+      function section(title, list) {
+        if (!list.length) return;
+        body.appendChild(el('h3', 'oc-here-h', title + ' \u00b7 ' + list.length));
+        var ul = el('ul', 'oc-here-list'); list.forEach(function (u) { ul.appendChild(row(u)); }); body.appendChild(ul);
+      }
+      section('Live now', liveOnes);
+      section('Here', rest);
+      var extra = [];
+      if (last.anonCount) extra.push(last.anonCount + (last.anonCount === 1 ? ' guest' : ' guests'));
+      if (last.hiddenCount) extra.push(last.hiddenCount + ' keeping their name to themselves');
+      if (extra.length) body.appendChild(el('p', 'oc-here-more', '+ ' + extra.join(' \u00b7 ')));
+      if (!users.length && !extra.length) body.appendChild(el('p', 'oc-here-more', 'Just you for now.'));
+    }
+    function close() { if (!pop) return; pop.remove(); pop = null; btn.setAttribute('aria-expanded', 'false'); }
+    function open() {
+      pop = el('div', 'oc-here-pop'); pop.id = 'oc-here-pop'; pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', "Who's here");
+      var head = el('div', 'oc-here-top'); head.appendChild(el('strong', null, "Who's here"));
+      var x = el('button', 'oc-here-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', function () { close(); btn.focus(); });
+      head.appendChild(x); pop.appendChild(head); pop.appendChild(el('div', 'oc-here-body'));
+      btn.parentNode.appendChild(pop);
+      btn.setAttribute('aria-expanded', 'true');
+      draw(); ask();
+    }
+    btn.addEventListener('click', function () { if (pop) close(); else open(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && pop) { close(); btn.focus(); } });
+    document.addEventListener('click', function (e) { if (pop && !pop.contains(e.target) && !btn.contains(e.target)) close(); });
+    return {
+      ask: function (fn) { ask = fn; },
+      update: function (list) {
+        if (!list || typeof list !== 'object') return;
+        last = list;
+        var users = Array.isArray(list.logged) ? list.logged : [];
+        var n = users.length + (Number(list.anonCount) || 0) + (Number(list.hiddenCount) || 0);
+        var faces = btn.querySelector('.oc-here-faces'); faces.textContent = '';
+        users.slice(0, 3).forEach(function (u) { faces.appendChild(face(u)); });
+        var liveN = users.filter(function (u) { return presenceState(u.presence) === 'live'; }).length;
+        btn.querySelector('.oc-here-n').textContent = n + ' here' + (liveN ? ' \u00b7 ' + liveN + ' live' : '');
+        btn.setAttribute('aria-label', n + ' here' + (liveN ? ', ' + liveN + ' live' : '') + ": who's here");
+        btn.classList.toggle('has-live', liveN > 0);
+        btn.hidden = false;
+        draw();
+      },
+    };
+  }
+
   function startGlobal() {
     reads = globalReads();
+    var here = hereList(), hereTimer = 0;
     var live = document.getElementById('oc-live');
     var ws = null, delay = 1000, opened = false;
     var historyState = document.getElementById('oc-history-state');
@@ -776,6 +855,11 @@
         if (live) live.hidden = false;
         if (opened) catchUp();
         opened = true;
+        // Who is here: asked now, again every 30 s while the page is in view, and whenever the list is opened.
+        var askUsers = function () { try { if (ws && ws.readyState === 1 && !document.hidden) ws.send(JSON.stringify({ type: 'get-users' })); } catch (e) { /* the socket closed */ } };
+        here.ask(askUsers);
+        setTimeout(askUsers, 400);
+        clearInterval(hereTimer); hereTimer = setInterval(askUsers, 30000);
       };
       ws.onmessage = function (ev) {
         var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
@@ -783,6 +867,8 @@
           if (m.id) latest = Math.max(latest, Number(m.id));
           append(globalItem(m), m.id);
           reads.seen();
+        } else if (m.type === 'users-list' && m.users) {
+          here.update(m.users);
         } else if (m.type === 'chat_embeds' && m.id) {
           updateEmbeds(m.id, m.embeds);
         } else if (m.type === 'chat_edited' && m.message) {
