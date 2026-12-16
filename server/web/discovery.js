@@ -40,7 +40,7 @@ async function publicPages() {
         { path: '/vibe', title: 'Actor, your agent', text: 'Chat with your Actor: it searches the web and OpenVibe, reads pages and pictures, remembers what it is asked to and sets up recurring work; each conversation is private to its person.', changefreq: 'weekly', priority: 0.9 },
         { path: '/rooms', title: 'Public rooms', text: 'Every public room without a server, with its topic and activity; anyone can read a public room.', changefreq: 'daily', priority: 0.8, lastmod: () => newestRoomActivity(pages) },
         { path: '/servers', title: 'Public servers', text: 'Public servers: groups with text and voice channels, roles and invites; anyone can read, signed-in people join.', changefreq: 'daily', priority: 0.8 },
-        { path: '/updates', title: 'What shipped on OpenVibe.Chat', text: 'The shared changelog for OpenVibe.Chat, newest first.', changefreq: 'daily', priority: 0.5 },
+        { path: '/updates', title: 'What shipped on OpenVibe.Chat and Party', text: 'The shared changelog for OpenVibe.Chat, newest first.', changefreq: 'daily', priority: 0.5 },
         { path: '/developers', title: 'Developers', text: 'Add a support inbox or a room to any website with one tag, use the visitor API, openvibe-sdk/chat, feeds from Claude Code and signed webhooks; the limits are stated here.', changefreq: 'weekly', priority: 0.6 },
     ];
     for (const r of pages) {
@@ -144,7 +144,7 @@ function createDiscoveryRoutes({ config }) {
                 ] },
             ],
             optional: [
-                { title: 'What shipped on OpenVibe.Chat', url: abs('/updates') },
+                { title: 'What shipped on OpenVibe.Chat and Party', url: abs('/updates') },
                 { title: 'Sitemap', url: abs('/sitemap.xml'), note: 'the public pages above' },
                 { title: 'robots.txt', url: abs('/robots.txt') },
                 { title: 'Full text for language models', url: abs('/llms-full.txt') },
