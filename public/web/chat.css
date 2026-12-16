@@ -1228,6 +1228,12 @@ html[data-ov-motion=off] .oc-ev { transition: none; transform: none; }
   .oc-here-pop { position: fixed; top: auto; bottom: 12px; left: 12px; right: 12px; width: auto; max-height: 70vh; }
 }
 
+/* A phone's Global header, narrowest screens (12-16, UI notes #1617 / Live #1598 and #1610: the heading had 74 px but
+   "Global chat" needs 94 px): who is here shows one face so the room title has the width it needs. */
+@media (max-width: 420px) {
+  .oc-chan-tools .oc-here-faces .oc-here-face:nth-child(n+2) { display: none; }
+}
+
 /* Replies on Global (12-16): the line a reply answers, quoted above its words (a tap scrolls there), and the composer's
    "Replying to" bar; a copied line flashes once. */
 .oc-reply-to { display: flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%; margin: 0 0 3px; padding: 2px 8px 2px 6px; border: 0; border-left: 2px solid color-mix(in srgb, var(--oc-accent) 60%, transparent);
