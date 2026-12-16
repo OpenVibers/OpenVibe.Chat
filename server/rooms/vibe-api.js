@@ -134,7 +134,10 @@ router.get('/choices', async (req, res) => {
             ...models.map((m) => ({ model: m.slug, name: m.name || m.slug, maker: m.family || null, source: 'openvibe', price_estimate_usd: perAnswer(m), speed_ms: speed(m), adult: !!m.uncensored }))];
         const person = aiAsPerson(req);
         const mine = person ? await person.choices.get('chat.reply').catch(() => null) : null;
-        const choice = mine && mine.choice && openvibe.some((o) => o.model === mine.choice.model) ? { model: mine.choice.model, source: 'openvibe' } : { model: 'openvibe/auto', source: 'openvibe' };
+        // What the person picked, as they picked it: OpenVibe.AI's picked (Auto stays Auto), else its choice (UI note #1557:
+        // after saving Auto the page read back the cheapest model Auto may use, Claude Haiku 5.5).
+        const made = mine && (mine.picked || mine.choice);
+        const choice = made && openvibe.some((o) => o.model === made.model) ? { model: made.model, source: 'openvibe' } : { model: 'openvibe/auto', source: 'openvibe' };
         return res.set('Cache-Control', 'private, no-store').json({ task: 'chat.reply', choice, recommended: { model: 'openvibe/auto', source: 'openvibe' }, adult: !!(mine && mine.adult), options: { openvibe, keys: [], machines: [] } });
     } catch { return res.status(503).json({ detail: 'Models are unavailable right now.' }); }
 });
