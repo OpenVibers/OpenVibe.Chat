@@ -623,16 +623,61 @@
   }
 
   // ── Global chat ──
+  // Where a line was said and from which platform (12-16; pages.js whereChip / platformBadge draw the same for the first
+  // page): a chip with a screen glyph and the channel, and a relayed "[Twitch] someone" as the platform's logo and the
+  // person's name. The logos come from openvibe-shared/brands, loaded the first time one is needed.
+  var WHERE_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="13" rx="2.5"/><path d="M8 21h8"/><path d="m10 9.5 4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"/></svg>';
+  var PLATFORM_NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', facebook: 'Facebook', discord: 'Discord' };
+  var PLATFORM_RE = /^\[(twitch|kick|youtube|tiktok|x|facebook|discord)\]\s*/i;
+  function platformOf(name) {
+    var m = PLATFORM_RE.exec(String(name || ''));
+    return m ? { slug: m[1].toLowerCase(), rest: String(name).slice(m[0].length) } : null;
+  }
+  var brandsWait = null;
+  function withBrands(fn) {
+    if (window.OVBrands) return fn(window.OVBrands);
+    if (!brandsWait) {
+      brandsWait = [];
+      var s = document.createElement('script'); s.src = '/shared/brands.js'; s.async = true;
+      s.onload = function () { var q = brandsWait || []; brandsWait = null; q.forEach(function (f) { try { f(window.OVBrands); } catch (e) { /* a letter stays */ } }); };
+      document.head.appendChild(s);
+    }
+    if (brandsWait) brandsWait.push(fn);
+  }
+  function platformBadge(slug) {
+    var title = 'From ' + (PLATFORM_NAMES[slug] || slug);
+    var b = el('span', 'oc-plat', (PLATFORM_NAMES[slug] || slug).charAt(0));
+    b.title = title;
+    withBrands(function (B) {
+      var info = B && B.get(slug);
+      if (!info) return;
+      b.style.setProperty('--pc', info.hex);
+      b.innerHTML = B.svg(slug, { size: 12, title: title });
+    });
+    return b;
+  }
+  function whereChip(channel) {
+    var a = el('a', 'oc-where');
+    a.href = LIVE + '/@' + encodeURIComponent(channel);
+    a.title = 'Said in ' + channel + "'s stream chat";
+    a.innerHTML = WHERE_ICON;
+    a.appendChild(el('span', '', channel));
+    return a;
+  }
   function globalItem(m) {
     var li = el('li', 'oc-msg'); li.dataset.id = m.id || ''; li.dataset.user = m.user_id || '';
     li.appendChild(clock(m.timestamp)); li.appendChild(document.createTextNode(' '));
     var handle = m.core_username || (m.user_id ? m.username : null);
     var name = m.display_name || m.username || m.anon_id || 'someone';
+    var plat = platformOf(name) || platformOf(m.username);
+    if (plat && platformOf(name)) name = platformOf(name).rest || 'someone';
     var who;
     if (handle) { who = el('a', 'oc-name'); who.appendChild(wearing(m, name)); who.href = LIVE + '/@' + encodeURIComponent(handle); if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color); }
     else who = el('span', 'oc-name oc-anon', name);
+    if (plat) who.insertBefore(platformBadge(plat.slug), who.firstChild);
     li.appendChild(who);
     var b = badge(m.role); if (b) li.appendChild(b);
+    if (m.stream_channel) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(String(m.stream_channel))); }
     li.appendChild(document.createTextNode(' '));
     var t = el('span', 'oc-text'); textWithLinks(t, m.message); li.appendChild(t);
     if (m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
