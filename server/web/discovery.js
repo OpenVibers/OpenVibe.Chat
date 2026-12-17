@@ -6,8 +6,9 @@
  *
  * Every answer comes from public data only and never from the viewer: the global chat's last public
  * message, the rooms that are public and unarchived, and the site's own fixed pages. Direct
- * messages, your conversations, room settings, sign-in and the API are in no artifact. llms-full.txt
- * and the sitemap read the same public page catalogue.
+ * messages, your conversations, room settings, sign-in and private API paths are in no artifact;
+ * public read API routes appear only in the Command line recipes. llms-full.txt and the sitemap read
+ * the same public page catalogue.
  *
  * lastmod is the data's own timestamp (the newest public message, the room's last_message_at or its
  * created_at) — never "today", which would tell crawlers the whole site changed on every fetch.
@@ -106,6 +107,16 @@ function createDiscoveryRoutes({ config }) {
     const router = express.Router();
     const site = String(config.web.baseUrl).replace(/\/+$/, '');
     const abs = (p) => `${site}${p}`;
+    const commandLine = () => `## Command line
+
+Public rooms, servers, API paths and Markdown with curl and jq:
+
+\`\`\`sh
+curl -fsS "${site}/api/chat/rooms" | jq '.public | map({slug, name})'
+curl -fsS "${site}/api/chat/servers" | jq '.public | map({slug, name})'
+curl -fsS "${site}/openapi.json" | jq '.paths | keys | length'
+curl -fsS -H "Accept: text/markdown" "${site}/" | head -20
+\`\`\``;
 
     // The prefetch rules the Speculation-Rules header names on Chat's pages (server/web/layout.js, plan 7.2).
     router.get('/speculation-rules.json', (req, res) => {
@@ -125,13 +136,13 @@ function createDiscoveryRoutes({ config }) {
     });
 
     router.get('/llms.txt', (req, res) => {
-        res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(seo.llmsTxt({
+        const llms = seo.llmsTxt({
             name: 'OpenVibe.Chat',
             // AGT-5: own pages link their Markdown twins (openvibe-shared 4.108.0). ## Optional is what an agent may skip.
             markdown: true,
             base: site,
             summary: 'OpenVibe.Chat: Vibe, OpenVibe\'s free assistant, global chat for the whole OpenVibe network, the chat of every stream on OpenVibe.Live, servers with text and voice channels, rooms, direct messages, calls and AI members.',
-            details: 'One OpenVibe account works here and on every other OpenVibe site. Anyone can read the global chat and the public rooms without an account; posting needs a signed-in person. The global chat and the public room pages are readable as plain HTML without JavaScript and update live over the site\'s own WebSocket. Direct messages, room settings and the API are per-person and are never listed here.',
+            details: 'One OpenVibe account works here and on every other OpenVibe site. Anyone can read the global chat and the public rooms without an account; posting needs a signed-in person. The global chat and the public room pages are readable as plain HTML without JavaScript and update live over the site\'s own WebSocket. Direct messages, room settings and per-person API routes are never listed here.',
             sections: [
                 { title: 'Start here', links: [
                     { title: 'Actor', url: abs('/vibe'), note: 'Your agent: searches the web and OpenVibe, reads pages and pictures, remembers what it is asked to, sets up recurring work; chats are private to the signed-in person' },
@@ -142,6 +153,12 @@ function createDiscoveryRoutes({ config }) {
                 { title: 'Build with it', links: [
                     { title: 'Developers', url: abs('/developers'), note: 'a support inbox or a room on any website with one tag, the visitor API, openvibe-sdk/chat, feeds from Claude Code, signed webhooks, the limits' },
                 ] },
+                { title: 'API and agents', links: [
+                    { title: 'OpenAPI 3.1 document', url: abs('/openapi.json'), note: 'the public Chat API' },
+                    { title: 'Agent descriptor', url: abs('/.well-known/agent.json'), note: 'API, OpenAPI, docs and policy' },
+                    { title: 'MCP servers', url: abs('/.well-known/mcp.json'), note: 'the OpenVibe network MCP server' },
+                    { title: 'The OpenVibe network for agents', url: 'https://openvibe.network/agents', note: 'every site and tool, MCP tools and CLI recipes' },
+                ] },
             ],
             optional: [
                 { title: 'What shipped on OpenVibe.Chat and Party', url: abs('/updates') },
@@ -149,7 +166,11 @@ function createDiscoveryRoutes({ config }) {
                 { title: 'robots.txt', url: abs('/robots.txt') },
                 { title: 'Full text for language models', url: abs('/llms-full.txt') },
             ],
-        }));
+        });
+        const body = llms.includes('\n## Optional\n')
+            ? llms.replace('\n## Optional\n', `\n${commandLine()}\n\n## Optional\n`)
+            : `${llms}\n${commandLine()}`;
+        res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(body);
     });
 
     // The full AI map: the llms.txt header, then every public page with what it is. The page list comes
@@ -162,7 +183,11 @@ function createDiscoveryRoutes({ config }) {
             summary: 'OpenVibe.Chat: the global chat for the whole OpenVibe network, public rooms and servers with text and voice channels, Vibe the assistant, direct messages and calls.',
             base: site,
             maxBytes: 512 * 1024,
-            sections: [{ title: 'Pages', pages }],
+            sections: [
+                // Recipes first so the 512 KiB truncation drops pages, never the command line.
+                { title: 'Command line', pages: [{ title: 'curl and jq recipes', url: abs('/llms.txt'), text: commandLine().replace(/^## Command line\n\n/, '') }] },
+                { title: 'Pages', pages },
+            ],
         }));
     });
 
