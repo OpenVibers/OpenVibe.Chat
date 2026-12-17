@@ -2246,7 +2246,7 @@ class ChatServer {
                     break;
                 }
                 {
-                    const title = `Chat paste by ${client.username || client.displayName || 'anon'}`;
+                    const title = `Chat paste by ${client.user?.display_name || client.displayName || client.username || 'anon'}`;
                     const userId = client.userId || client.user?.id || null;
                     // Pastes: Live's pastes-client posts them to OpenVibe.Community, which owns pastes.
                     ctx.effects.createPaste({

@@ -11,7 +11,6 @@ const { boot, suite } = require('./helpers');
 
 const t = suite('share page');
 let h, me, friend, other, conv;
-const tag = Date.now().toString(36).slice(-5);
 const get = async (path, who = me) => { const r = await fetch(`${h.base}${path}`, { headers: { Cookie: `ov_token=${who.token}` }, redirect: 'manual' }); return { status: r.status, text: await r.text(), location: r.headers.get('location') }; };
 const post = async (form, who = me) => {
     const r = await fetch(`${h.base}/share`, { method: 'POST', redirect: 'manual', headers: { Cookie: `ov_token=${who.token}`, 'Content-Type': 'application/x-www-form-urlencoded', Origin: 'https://openvibe.chat' }, body: new URLSearchParams(form).toString() });
@@ -20,9 +19,9 @@ const post = async (form, who = me) => {
 
 t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: 'https://openvibe.chat' } });
-    me = h.addUser(`sharer${tag}`, { subject: ids.newId('user'), display_name: 'Sharer' });
-    friend = h.addUser(`friend${tag}`, { subject: ids.newId('user'), display_name: 'Friend' });
-    other = h.addUser(`other${tag}`, { subject: ids.newId('user'), display_name: 'Other' });
+    me = h.addUser('sharer', { subject: ids.newId('user'), display_name: 'Sharer' });
+    friend = h.addUser('friend', { subject: ids.newId('user'), display_name: 'Friend' });
+    other = h.addUser('other', { subject: ids.newId('user'), display_name: 'Other' });
     for (const u of [me, friend, other]) { await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); }
     const c = await require('../server/chat/dm').getOrCreateDirect(me.id, friend.id);
     conv = Number(c && typeof c === 'object' ? c.id : c);
@@ -48,7 +47,7 @@ t('Send posts it as the person and opens the conversation', async () => {
 });
 
 t('someone new by @name', async () => {
-    const r = await post({ to: 'new', username: `@other${tag}`, message: 'For you', url: 'https://openvibe.video/v/1', title: 'A video' });
+    const r = await post({ to: 'new', username: '@other', message: 'For you', url: 'https://openvibe.video/v/1', title: 'A video' });
     assert.equal(r.status, 303);
     assert.match(r.location, /^\/messages\/\d+#oc-compose$/);
 });

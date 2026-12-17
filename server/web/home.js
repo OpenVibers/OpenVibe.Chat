@@ -125,13 +125,15 @@ function stats(a) {
 const row = (href, name, mark, badge, sub) => `<li class="oc-row"><a href="${href}">${mark}<span class="oc-row-main"><span class="oc-row-top"><strong>${esc(name)}</strong>${badge}</span><span class="oc-row-sub">${sub}</span></span></a></li>`;
 const listSection = (id, title, more, rows) => `<section class="oc-home-sec oc-home-list" aria-labelledby="${id}"><div class="oc-home-head"><h2 id="${id}" class="oc-list-head">${title}</h2>${more}</div><ul class="oc-list">${rows.join('')}</ul></section>`;
 
+const streamPersonName = (stream) => stream.display_name || '@' + stream.username;
+
 function streamsSection(a, app) {
     if (!a.streams.length) return '';
     if (app) {
-        return listSection('oc-h-streams', 'Stream chats', `<a href="${LIVE}/">Who is live</a>`, a.streams.map((s) => row(`${LIVE}/@${esc(s.username)}`, '@' + s.username, ui.initials(s.display_name || s.username), s.live ? '<span class="oc-badge oc-badge-live">Live</span>' : '',
+        return listSection('oc-h-streams', 'Stream chats', `<a href="${LIVE}/">Who is live</a>`, a.streams.map((s) => row(`${LIVE}/@${esc(s.username)}`, streamPersonName(s), ui.initials(streamPersonName(s)), s.live ? '<span class="oc-badge oc-badge-live">Live</span>' : '',
             s.live && s.title ? esc(s.title) : `${s.messages ? `${plural(s.messages, 'message', 'messages')} this week` : ''}${s.last ? `${s.messages ? ' · ' : ''}last ${esc(ago(s.last))}` : ''}`)));
     }
-    const item = (s) => `<li><a class="oc-stream" href="${LIVE}/@${esc(s.username)}"><span class="oc-stream-name"><strong>@${esc(s.username)}</strong>${s.live ? ' <span class="oc-badge oc-badge-live">Live now</span>' : ''}</span>
+    const item = (s) => `<li><a class="oc-stream" href="${LIVE}/@${esc(s.username)}"><span class="oc-stream-name"><strong>${esc(streamPersonName(s))}</strong>${s.live ? ' <span class="oc-badge oc-badge-live">Live now</span>' : ''}</span>
 <span class="oc-muted">${s.live && s.title ? `${esc(s.title)}${s.messages ? ' · ' : ''}` : ''}${s.messages ? `${plural(s.messages, 'message', 'messages')} from ${plural(s.people, 'person', 'people')} this week` : ''}${s.last && !s.live ? ` · last ${esc(ago(s.last))}` : ''}</span></a></li>`;
     return `<section class="oc-home-sec" aria-labelledby="oc-h-streams"><div class="oc-home-head"><h2 id="oc-h-streams">Stream chats on OpenVibe.Live</h2><a href="${LIVE}/">Who is live</a></div>
 <p class="oc-muted">Every channel on OpenVibe.Live has its own chat, run by OpenVibe.Chat. The busiest this week:</p>

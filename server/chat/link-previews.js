@@ -379,7 +379,7 @@ async function communityPreview(url, space, thread) {
     const attachments = first && Array.isArray(first.attachments) ? first.attachments : [];
     const media = attachments.map((a) => imageOf(a && a.url)).find(Boolean) || null;
     const author = found.author || {};
-    const by = textOf(author.username || author.display_name, 80);
+    const by = textOf(author.display_name, 80) || textOf(author.username, 80);
     const preview = {
         url,
         site_name: 'OpenVibe.Community',

@@ -194,7 +194,7 @@ t('a model on your own computer: the machine and no key; the settings form comes
 
 t('Vibe thinks with your own key or computer when you choose it: every chat of yours, new ones too, until the key goes', async () => {
     const MACHINE = 'dev_01M5YGM39VC2RRGDQPRD6D4SHD';
-    const di = h.addUser('di', { subject: ids.newId('user') });
+    const di = h.addUser('dia', { subject: ids.newId('user') });
     await h.ctx.upsertUser(h.live.users.get(di.id));
     const vibeApi = (method, path, body) => h.http(method, `/api/chat/vibe${path}`, { token: di.token, body });
     const memberOf = async (slug) => (await h.db.get('SELECT m.engine, m.engine_subject, m.engine_label FROM room_ai_members m JOIN rooms r ON r.id = m.room_id WHERE r.slug = ?', [slug]));
@@ -208,8 +208,8 @@ t('Vibe thinks with your own key or computer when you choose it: every chat of y
     assert.strictEqual((await memberOf(first.body.room.slug)).engine, 'openvibe', 'OpenVibe\'s model by default');
     assert.strictEqual((await api('PUT', '/me/ai-key', di, { provider: 'link', machine: MACHINE, model: 'llama3.1:8b' })).status, 200);
     const on = await vibeApi('PUT', '/engine', { own: true });
-    assert.deepStrictEqual(on.body, { own: true, label: 'llama3.1:8b on Di\'s computer' }, on.text);
-    assert.deepStrictEqual(await memberOf(first.body.room.slug), { engine: 'own', engine_subject: h.live.users.get(di.id).subject_id, engine_label: 'llama3.1:8b on Di\'s computer' }, 'the chats they have');
+    assert.deepStrictEqual(on.body, { own: true, label: 'llama3.1:8b on Dia\'s computer' }, on.text);
+    assert.deepStrictEqual(await memberOf(first.body.room.slug), { engine: 'own', engine_subject: h.live.users.get(di.id).subject_id, engine_label: 'llama3.1:8b on Dia\'s computer' }, 'the chats they have');
     await settle(300);
     const before = runs.length;
     const next = await vibeApi('POST', '', { message: 'what is a mutex?' });
@@ -218,7 +218,7 @@ t('Vibe thinks with your own key or computer when you choose it: every chat of y
     const mine = runs.slice(before).filter((r) => r.credential && r.credential.subject === h.live.users.get(di.id).subject_id);
     assert.ok(mine.length >= 1, `Vibe answered with their computer (${runs.length - before} runs)`);
     const answer = await h.db.get('SELECT m.how FROM room_messages m JOIN rooms r ON r.id = m.room_id WHERE r.slug = ? AND m.user_id = 0 ORDER BY m.id DESC LIMIT 1', [next.body.room.slug]);
-    assert.ok(answer && String(answer.how).includes('Answered with llama3.1:8b on Di\'s computer'), `"How Vibe did this" names it (${answer && answer.how})`);
+    assert.ok(answer && String(answer.how).includes('Answered with llama3.1:8b on Dia\'s computer'), `"How Vibe did this" names it (${answer && answer.how})`);
     // Vibe's page says so, with a way to change it, and there is no daily limit then.
     const vibePage = (await web('GET', `/vibe/${next.body.room.slug}`, di)).text;
     assert.ok(vibePage.includes('Vibe thinks with llama3.1:8b on your computer (<a href="/settings#oc-ai-key">change</a>)'), 'the composer says what Vibe thinks with');
@@ -232,7 +232,7 @@ t('Vibe thinks with your own key or computer when you choose it: every chat of y
     assert.ok((await web('GET', '/vibe', di)).text.includes('answers left today'), 'the free answers left again');
     assert.strictEqual((await memberOf(first.body.room.slug)).engine, 'openvibe');
     await web('POST', '/settings/ai-key', di, { provider: 'link', machine: MACHINE, model: 'qwen2.5:7b', vibe: '1' });
-    assert.strictEqual((await memberOf(next.body.room.slug)).engine_label, 'qwen2.5:7b on Di\'s computer', 'checked: their computer, the new model');
+    assert.strictEqual((await memberOf(next.body.room.slug)).engine_label, 'qwen2.5:7b on Dia\'s computer', 'checked: their computer, the new model');
     // From openvibe.link's link the box comes checked.
     assert.ok((await web('GET', `/settings?own=link&machine=${MACHINE}&model=phi3`, di)).text.includes('name="vibe" value="1" checked'));
     // The key goes: so does Vibe's use of it.
