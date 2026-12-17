@@ -710,7 +710,7 @@
     relayToastTimer = setTimeout(dismissRelayToast, 8000);
   }
   function rebuildHiddenRows() {
-    if (!feed || cfg.view !== 'global') return;
+    if (!feed || cfg.view !== 'global' || typeof feed.querySelectorAll !== 'function') return;
     Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-hidden-row'), function (n) { n.remove(); });
     var kids = Array.prototype.slice.call(feed.children);
     for (var i = 0; i < kids.length; i++) {
