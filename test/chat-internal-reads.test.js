@@ -247,18 +247,21 @@ t('N1d first chats count: distinct people whose first chat in a channel falls in
     await first('anon:edge', streamer.id, 7);               // exactly on the boundary: the later window's, not the earlier one's
     await first(`user:${other.id}`, streamer.id, 8);
     await first('anon:anonOld', streamer.id, 13);
+    await first('anon:regular', streamer.id, -30);         // chatted here a month before the window...
+    await first('anon:regular', host.id, 4);               // ...and finds a new channel inside it: not a first-timer
     const count = async (since, until, status = 200) => {
         const q = until == null ? `since=${since}` : `since=${since}&until=${until}`;
         const r = await h.http('GET', `/internal/chat/first-chats?${q}`, { token: token('chat.analysis.read') });
         assert.strictEqual(r.status, status, `${q}: ${r.text}`);
         return r.body;
     };
-    assert.deepStrictEqual(await count(T, T + 7 * D), { ok: true, firsts: 3 }, 'the viewer (once), the anonymous guest and the relayed name');
-    assert.deepStrictEqual(await count(T + 7 * D, T + 14 * D), { ok: true, firsts: 3 }, 'the boundary guest, the other user and the older anonymous guest');
+    assert.deepStrictEqual(await count(T, T + 7 * D), { ok: true, firsts: 3, channel_firsts: 5 },
+        'the viewer (once), the anonymous guest and the relayed name are firsts; the regular finding a new channel is only a channel_first');
+    assert.deepStrictEqual(await count(T + 7 * D, T + 14 * D), { ok: true, firsts: 3, channel_firsts: 3 }, 'the boundary guest, the other user and the older anonymous guest');
     // A banned signed-in chatter is left out (the ctx_users projection carries Live's is_banned); Chat has no
     // test-account flag to leave those out by, and says so in server/chat/internal-reads.js.
     await h.db.run('UPDATE ctx_users SET is_banned = 1 WHERE id = ?', [other.id]);
-    assert.deepStrictEqual(await count(T + 7 * D, T + 14 * D), { ok: true, firsts: 2 }, 'the banned chatter drops out');
+    assert.deepStrictEqual(await count(T + 7 * D, T + 14 * D), { ok: true, firsts: 2, channel_firsts: 2 }, 'the banned chatter drops out of both');
     await h.db.run('UPDATE ctx_users SET is_banned = 0 WHERE id = ?', [other.id]);
     check('chat.first-chats-result@1', await count(T, T + 7 * D));
     for (const [since, until] of [[null, T], [T, T], [T + 1, T], ['abc', T + D], [T, T + 401 * D]])

@@ -11,7 +11,7 @@
  *                                                                                   { subject, candidates } → { subject, peers }
  *   GET  /internal/chat/timeline                      chat.analysis.read          → chat.timeline-result@1
  *   GET  /internal/chat/first-chat                    chat.analysis.read          → chat.first-chat-result@1 { first }
- *   GET  /internal/chat/first-chats                   chat.analysis.read          → { firsts }
+ *   GET  /internal/chat/first-chats                   chat.analysis.read          → { firsts, channel_firsts }
  *   GET  /internal/chat/moderation/pending-ip         chat.moderation.queue.read  → chat.moderation-queue-result@1 { pending_ip }
  *   GET  /internal/chat/moderation/relay-users        chat.moderation.queue.read  → { relay_users }
  *   GET  /internal/chat/moderation/relay-users/:id    chat.moderation.queue.read  → { relay_user }
@@ -258,23 +258,29 @@ async function timeline(req) {
     };
 }
 
-/** How many people chatted for the first time in any channel in [since, until) (12-16, the owner on Live's
- *  Happening Now: first-time chatters): distinct chatter keys in stream_first_chats, so one person first-chatting
- *  in three channels is one. Banned signed-in chatters are left out through the ctx_users projection (which
- *  carries Live's is_banned); Chat holds no is_test flag (USER_COLS in live-context.js), so test accounts cannot
- *  be left out here — an honest count of the records Chat has, said so in the answer's callers. */
+/** How many people chatted for the first time in [since, until) (12-16, the owner on Live's Happening Now:
+ *  first-time chatters). A person counts only when their EARLIEST first_chat_at across every channel falls in
+ *  the window — someone who has chatted for months and finds a new channel this week is not a first-time
+ *  chatter, however new that channel is to them. `channel_firsts` is the plainer row count behind it (first
+ *  chats in a channel, old hands finding new channels included). Banned signed-in chatters are left out through
+ *  the ctx_users projection (which carries Live's is_banned); Chat holds no is_test flag (USER_COLS in
+ *  live-context.js), so test accounts cannot be left out here — an honest count of the records Chat has, said
+ *  so in the answer's callers. */
 async function firstChats(req) {
     const q = query(req, { since: 'ms', until: 'ms' });
     if (q.since == null) bad('since is required');
     const until = q.until == null ? Date.now() : q.until;
     if (until <= q.since) bad('until must be after since');
     if (dayCount(q.since, until) > MAX_SERIES_DAYS) bad('Invalid window');
+    const notBanned = `NOT EXISTS (SELECT 1 FROM ctx_users u WHERE COALESCE(u.is_banned, 0) <> 0 AND s.chatter_key = 'user:' || u.id::text)`;
     const row = await db.get(
-        `SELECT COUNT(DISTINCT s.chatter_key) AS n FROM stream_first_chats s
-         WHERE s.first_chat_at >= ? AND s.first_chat_at < ?
-           AND NOT EXISTS (SELECT 1 FROM ctx_users u WHERE COALESCE(u.is_banned, 0) <> 0 AND s.chatter_key = 'user:' || u.id::text)`,
-        [sqlTime(q.since), sqlTime(until)]);
-    return { firsts: Number(row && row.n) || 0 };
+        `SELECT (SELECT COUNT(*) FROM (SELECT s.chatter_key FROM stream_first_chats s
+                        WHERE ${notBanned}
+                        GROUP BY s.chatter_key HAVING MIN(s.first_chat_at) >= ? AND MIN(s.first_chat_at) < ?) people) AS firsts,
+                (SELECT COUNT(*) FROM stream_first_chats s
+                 WHERE s.first_chat_at >= ? AND s.first_chat_at < ? AND ${notBanned}) AS channel_firsts`,
+        [sqlTime(q.since), sqlTime(until), sqlTime(q.since), sqlTime(until)]);
+    return { firsts: Number(row && row.firsts) || 0, channel_firsts: Number(row && row.channel_firsts) || 0 };
 }
 
 /** Live's welcome check: has this identity ever chatted in this channel (stream_first_chats)? */
