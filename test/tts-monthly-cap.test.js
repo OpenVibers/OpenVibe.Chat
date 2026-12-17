@@ -49,7 +49,9 @@ t('a line longer than the cap, a cap of 0, a bad cap and a count that cannot be 
 
 t('the engine: past the cap a Google voice never reaches Google again', async () => {
     const ctx = require('../server/live-context');
-    const SETTINGS = { tts_enabled: 'true', tts_google_api_key: 'test-key', tts_default_voice: 'gary' };
+    // tts_exchange off: this test measures the direct Google path's monthly meter (the Exchange
+    // path binds spend to the chatter instead and never reaches the meter) — batch 7 review.
+    const SETTINGS = { tts_enabled: 'true', tts_exchange: 'false', tts_google_api_key: 'test-key', tts_default_voice: 'gary' };
     const realGet = ctx.getSetting;
     ctx.getSetting = (k) => (Object.prototype.hasOwnProperty.call(SETTINGS, k) ? SETTINGS[k] : null);
     const tts = require('../server/chat/tts-engine');

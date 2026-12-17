@@ -115,6 +115,52 @@ function enrichMessagesWithCosmetics(messages) {
     return messages;
 }
 
+// Hidden relay users (Live's relay moderation): a hidden/banned relay identity's lines never leave
+// public stream history, channel-scoped or site-wide. The platform/prefix parsing mirrors Live's
+// relay identity so bridge rows ("[Twitch] name", "kick:name") and source_platform all match.
+const RELAY_PLATFORMS = { twitch: 'twitch', kick: 'kick', youtube: 'youtube', yt: 'youtube', rs: 'rs', robotstreamer: 'rs' };
+const relayPlatformOf = (v) => RELAY_PLATFORMS[String(v || '').trim().toLowerCase()] || '';
+function relayIdentityOf(row) {
+    if (!row) return null;
+    let platform = relayPlatformOf(row.source_platform);
+    let username = String(row.username || '').trim();
+    const m = /^\[([a-z]+)\]\s*(.+)$/i.exec(username) || /^([a-z]+):(.+)$/i.exec(username);
+    if (m) {
+        const byPrefix = relayPlatformOf(m[1]);
+        if (byPrefix) { platform = platform || byPrefix; username = m[2].trim(); }
+    }
+    if (!platform) return null;
+    return { platform, username: username.toLowerCase() };
+}
+async function hiddenRelayList(stream, broadcasterId) {
+    try {
+        let channelId = stream && stream.channel_id ? Number(stream.channel_id) : 0;
+        if (!channelId && broadcasterId) {
+            const ch = await ctx.getChannelByUserId(broadcasterId).catch(() => null);
+            if (ch && ch.id != null) channelId = Number(ch.id);
+        }
+        // No channel id means the channel's relay policy cannot be verified: fail closed for relay
+        // lines (never fall back to site-wide rules alone), while native lines still show.
+        if (!channelId) return null;
+        const rows = await db.all('SELECT platform, external_username FROM hidden_relay_users WHERE channel_id IS NULL OR channel_id = ?', [channelId]);
+        return (rows || []).map((r) => ({
+            platform: relayPlatformOf(r.platform) || String(r.platform || '').trim().toLowerCase(),
+            username: String(r.external_username || '').trim().toLowerCase(),
+        }));
+    } catch { return null; }
+}
+function dropHiddenRelays(rows, hidden) {
+    if (!Array.isArray(rows) || !rows.length) return rows;
+    // The channel's hidden-relay policy could not be loaded: keep native lines, suppress relayed ones.
+    if (hidden == null) return rows.filter((row) => !relayIdentityOf(row));
+    if (!hidden.length) return rows;
+    return rows.filter((row) => {
+        const id = relayIdentityOf(row);
+        if (!id) return true;
+        return !hidden.some((h) => h.platform === id.platform && h.username === id.username);
+    });
+}
+
 const MIN_SELF_DELETE_MINUTES = 3;
 const MAX_SELF_DELETE_MINUTES = 10080;
 // KLIPY (12-05): Tenor's API closed on 2026-06-30 and stopped new keys in January, so GIF search answered 503 on every
@@ -778,7 +824,7 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
                    LEFT JOIN ctx_managed_streams ms ON s.managed_stream_id = ms.id
                    LEFT JOIN ctx_users bu ON s.user_id = bu.id
                    LEFT JOIN ctx_users cu ON cm.channel_user_id = cu.id
-                   WHERE cm.channel_user_id = ? AND cm.is_deleted = 0
+                   WHERE cm.channel_user_id = ? AND cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0
                      AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())`;
             params.push(broadcasterId);
         } else {
@@ -789,7 +835,7 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
                    LEFT JOIN ctx_managed_streams ms ON s.managed_stream_id = ms.id
                    LEFT JOIN ctx_users bu ON s.user_id = bu.id
                    LEFT JOIN ctx_users cu ON cm.channel_user_id = cu.id
-                   WHERE cm.stream_id = ? AND cm.is_deleted = 0
+                   WHERE cm.stream_id = ? AND cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0
                      AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())`;
             params.push(streamId);
         }
@@ -813,6 +859,10 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
         let complete = true;
         if (afterId != null) { complete = rows.length <= limit; rows = rows.slice(0, limit); } else rows.reverse();
         const latest_id = rows.reduce((m, x) => (x.id > m ? x.id : m), 0) || (afterId || 0);
+        // Every consumer gets the same clean public history: filtered, deleted and expired rows
+        // were dropped in SQL; hidden relay identities are dropped here (channel + site-wide).
+        const hiddenRelays = await hiddenRelayList(stream, broadcasterId);
+        rows = dropHiddenRelays(rows, hiddenRelays);
         rows = await withoutBlocked(req, res, rows);
         await loadDecor(rows);
         const messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(rows)));

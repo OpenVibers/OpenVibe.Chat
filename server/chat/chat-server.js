@@ -1307,7 +1307,8 @@ class ChatServer {
                 null,
                 client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
                 null,
-                chatMsg.id ? `m${chatMsg.id}` : null
+                chatMsg.id ? `m${chatMsg.id}` : null,
+                client.user ? client.user.id : null
             );
 
             // Check for 101soundboards links in the message (async, non-blocking)
@@ -1344,7 +1345,8 @@ class ChatServer {
                 null,
                 client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
                 client.channelUserId,
-                chatMsg.id ? `m${chatMsg.id}` : null
+                chatMsg.id ? `m${chatMsg.id}` : null,
+                client.user ? client.user.id : null
             );
         }
 
@@ -2076,7 +2078,10 @@ class ChatServer {
                         args,
                         voiceFX,
                         null,
-                        client.user ? `user:${client.user.username}` : `anon:${client.anonId}`
+                        client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                        null,
+                        null,
+                        client.user ? client.user.id : null
                     );
                 }
                 break;
@@ -2404,7 +2409,7 @@ class ChatServer {
     // Queues the utterance (./audio-queue.js); it is synthesized and sent when its turn comes.
     // Returns the queue's answer ({ queued, id } or { queued: false, reason }) or undefined when
     // the message is not read at all.
-    async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null) {
+    async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null) {
         // Queue accounting key: per-stream when live, per-channel when offline.
         const queueKey = streamId || (channelUserId ? `ch:${channelUserId}` : null);
         // Duplicate suppression by MESSAGE IDENTITY, not content: the same chat
@@ -2432,6 +2437,8 @@ class ChatServer {
             const settings = ttsEngine.getTTSSettings();
             if (!settings.enabled) return;
 
+            // The chatter's Network subject, so Exchange speech runs on their allowance (M26 step 3).
+            const personSubject = personUserId ? await db.subjectFor(personUserId).catch(() => null) : null;
             const limits = ttsEngine.getQueueLimits();
             const r = await audioQueue.enqueue({
                 kind: 'tts',
@@ -2440,7 +2447,7 @@ class ChatServer {
                 requestedBy: username || null,
                 identityKey: identityKey || null,
                 label: String(text || '').slice(0, 300),
-                payload: { streamId: streamId || null, channelUserId: channelUserId || null, username, text, voiceFX: voiceFX || null, sourcePlatform: sourcePlatform || null, identityKey: identityKey || null, ttsKey: ttsKey || null },
+                payload: { streamId: streamId || null, channelUserId: channelUserId || null, username, text, voiceFX: voiceFX || null, sourcePlatform: sourcePlatform || null, identityKey: identityKey || null, ttsKey: ttsKey || null, personSubject: personSubject || null },
                 dedupeKey: ttsKey ? `tts:${ttsKey}` : null,
                 maxRoom: limits.maxGlobal,
                 maxPerRequester: limits.maxPerUser,
@@ -2473,13 +2480,13 @@ class ChatServer {
         // An admin-set voice wins over everything (12-02: it applied only to chatters with no equipped voice while
         // per-user voices were on, so an admin's change to someone with a voice of their own did nothing).
         const override = await ttsEngine.overrideFor(p.identityKey || p.username);
-        if (override) result = await ttsEngine.synthesizeWithOverride(p.text, override, p.username, ttsMaxOverride);
+        if (override) result = await ttsEngine.synthesizeWithOverride(p.text, override, p.username, ttsMaxOverride, p.personSubject);
         else if (!voiceId && settings.perUserVoices) {
             // No equipped cosmetic voice → give this chatter a stable per-username voice.
             const idKey = p.identityKey || p.username || 'anon';
             result = await ttsEngine.synthesizeUserVoice(p.text, idKey, p.username, ttsMaxOverride);
         } else {
-            result = await ttsEngine.synthesize(p.text, voiceId || settings.defaultVoice, p.username, ttsMaxOverride);
+            result = await ttsEngine.synthesize(p.text, voiceId || settings.defaultVoice, p.username, ttsMaxOverride, p.personSubject);
         }
         if (!result) return null;
 
