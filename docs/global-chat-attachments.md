@@ -1,0 +1,3 @@
+The site menu embeds the Global page via `/embed/app`. It uses an HttpOnly, Partitioned session and does not mount the Shared navbar, so Chat provides a same-origin upload handler without exposing the browser’s token. The server checks ownership and serves only supported Media images, plain text and PDF attachments.
+
+Apply additive migration 0092 with `CHAT_GLOBAL_ATTACHMENTS` off. Enable the flag only after verifying direct/embedded use, file delivery, Media moderation/takedown and expiration using synthetic accounts in staging. Removing a Chat message removes its attachment from Chat; it does not promise that previously distributed direct links or copies disappear. Roll back by unsetting the flag, retaining the additive table.

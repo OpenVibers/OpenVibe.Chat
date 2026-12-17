@@ -1004,6 +1004,7 @@
     if (m.stream_id) li.dataset.stream = m.stream_id;
     emotify(t, m.stream_id);
     if (m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
+    var attached = mediaAttachments(m.media_attachments); if (attached) li.appendChild(attached);
     addCard(li, m);
     offerActions(li, { id: m.id, user_id: m.user_id, message: m.message, edited_at: m.edited_at }, Number(m.user_id) === Number(cfg.me));
     if (m.reply_to && m.reply_to.id) { li.classList.add('oc-has-quote'); li.dataset.replyTo = m.reply_to.id; quoteFor(li, { id: m.reply_to.id, name: m.reply_to.username, text: m.reply_to.message }); }
@@ -1366,6 +1367,23 @@
     if (form && input) {
       form.addEventListener('submit', function (e) {
         var text = input.value.trim();
+        var ids = Array.prototype.map.call(form.querySelectorAll('input[type="hidden"][name="attachments"]'), function (h) { return h.value; }).filter(Boolean);
+        if (ids.length) {
+          e.preventDefault();
+          var button = form.querySelector('button[type="submit"]');
+          if (button && button.disabled) return;
+          if (button) button.disabled = true;
+          fetch('/send', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text, attachments: ids, reply_to_id: replying && replying.id }) })
+            .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'That did not send.'); }); })
+            .then(function () {
+              var c = form.__ovcComposer; if (c && typeof c.clearFiles === 'function') c.clearFiles();
+              recordChatView(); stopReply();
+              input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
+              catchUp();
+            }).catch(function (err) { showError(err.message || 'That did not send.'); })
+            .finally(function () { if (button) button.disabled = false; });
+          return;
+        }
         if (!text) { e.preventDefault(); return; }
         if (!ws || ws.readyState !== 1) return;           // not connected: the form posts as without JavaScript
         e.preventDefault();

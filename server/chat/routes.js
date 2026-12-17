@@ -366,9 +366,11 @@ router.get('/messages/:id/edits', requireAuth, async (req, res) => {
 
 router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour: 300 }), async (req, res) => {
     try {
-        const text = (req.body.message || '').trim();
+        const text = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+        const globalFiles = require('./global-attachments');
+        const carriesFiles = req.body?.attachments != null && req.body.attachments !== '' && (!Array.isArray(req.body.attachments) || req.body.attachments.length > 0);
         // 6000 = the absolute ceiling any channel/admin can configure (see chat-server handleChatMessage).
-        if (!text || text.length > 6000) {
+        if ((!text && !carriesFiles) || text.length > (carriesFiles ? 500 : 6000)) {
             return res.status(400).json({ error: 'Invalid message' });
         }
 
@@ -378,6 +380,11 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
         }
 
         const chatServer = require('./chat-server');
+        if (carriesFiles && !permissions.can(req.user, 'staff.moderation.bypass')
+            && (require('./global-standard').isWall(text) || require('./moderation-utils').containsCoreSlur(text, []))) {
+            return res.status(400).json({ error: 'The message does not follow the Global Chat rules.' });
+        }
+        const attachments = await globalFiles.resolve(req.body?.attachments, req.user.subject_id);
         // Cosmetics are Live's and only decorate the line: wait for them briefly, never for a slow or
         // hanging Live (openvibe.chat keeps working with Live down).
         await loadDecor([{ user_id: req.user.id }]);
@@ -462,10 +469,12 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
                 auto_delete_at: autoDeleteAt,
                 mentions: chatMsg.mentions,
                 card,
+                globalFiles: attachments,
             });
+            if (result.media_attachments?.length) chatMsg.media_attachments = result.media_attachments;
             savedId = result.lastInsertRowid;
             if (pending && savedId) linkCards.fillLater('chat_messages', Number(savedId), pending, filtered);
-        } catch { return res.status(503).json({ error: 'Message could not be saved' }); }
+        } catch (err) { if (err.status) throw err; return res.status(503).json({ error: 'Message could not be saved' }); }
 
         // Attach message ID and reply context to broadcast
         if (savedId) chatMsg.id = Number(savedId);
@@ -476,6 +485,7 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
         await chatServer.broadcastGlobal(chatMsg);
         res.json({ ok: true });
     } catch (err) {
+        if ([400, 403, 404, 409, 415, 502, 503].includes(err.status)) return res.status(err.status).json({ error: err.message });
         console.error('[Chat] REST send error:', err.message);
         res.status(500).json({ error: 'Failed to send message' });
     }

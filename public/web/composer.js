@@ -6,6 +6,19 @@
   'use strict';
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', scan, { once: true }); else scan();
   function scan() {
+    var C = window.OpenVibeComposer;
+    if (C && C.mod && !C.__ovGlobalUpload) {
+      C.__ovGlobalUpload = true;
+      C.mod({
+        id: 'chat-global-upload',
+        match: function (box) { return box.hasAttribute('data-ovc-media') && box.getAttribute('data-ovc-scope') === 'global'; },
+        upload: function (file, progress, signal) {
+          var fd = new FormData(); fd.append('file', file, file.name);
+          return fetch('/global/attachments', { method: 'POST', body: fd, credentials: 'same-origin', signal: signal })
+            .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'Could not upload the file.'); return d; }); });
+        },
+      });
+    }
     Array.prototype.forEach.call(document.querySelectorAll('form[data-ovc-compose]'), upgrade);
   }
   function upgrade(form) {
@@ -32,6 +45,7 @@
     c.form.dataset.preset = 'chat';
     c.form.dataset.ovcCompose = '';
     c.form.setAttribute('action', form.getAttribute('action') || '');
+    if (media && form.getAttribute('action') === '/send') c.form.setAttribute('data-ovc-scope', 'global');
     c.form.setAttribute('method', form.getAttribute('method') || 'post');
     Array.prototype.forEach.call(form.querySelectorAll('input[type="hidden"]'), function (h) { c.form.appendChild(h.cloneNode(true)); });
     if (add) { var tools = c.form.querySelector('.ovt-c-tools'); if (tools) tools.insertBefore(add, tools.firstChild); }
