@@ -813,6 +813,19 @@
     if (m) for (var i = 0; i < keys.length; i++) { var v = m[keys[i]]; if (typeof v === 'string' && OV_SUBJECT.test(v)) return ['data-ov-subject', v]; }
     return null;
   }
+  function personName(m, cls) {
+    var meta = nameMeta(m);
+    var linked = !!(meta && m.username);
+    var who = el(linked ? 'a' : 'span', cls);
+    who.appendChild(wearing(m, m.display_name || m.username || 'someone', m.username));
+    if (linked) {
+      who.href = LIVE + '/u/' + meta[1];
+      who.setAttribute('data-subject', meta[1]);
+      who.setAttribute('data-handle', m.username);
+      who.setAttribute('aria-haspopup', 'dialog');
+    }
+    return who;
+  }
   // A name with the effect its person wears (m.nameFX from Live's decor; openvibe-shared items.css draws it).
   // Their hat (m.hatFX) goes just before the name, outside the effect so a gradient cannot hide it.
   function wearing(m, text, user) {
@@ -1407,7 +1420,7 @@
     if (!mine) {
       var who;
       if (ai) { who = el('span', 'oc-bubble-author', ai); who.appendChild(document.createTextNode(' ')); who.appendChild(el('span', 'oc-ai-tag', 'AI')); }
-      else { who = el('span', 'oc-bubble-author'); who.appendChild(wearing(m, m.display_name || m.username, m.username)); }
+      else who = personName(m, 'oc-bubble-author');
       li.appendChild(who);
     }
     var b = el('div', 'oc-bubble'); textWithLinks(b, m.message, m.mentions); li.appendChild(b);
@@ -1423,7 +1436,7 @@
     if (m.ai_name) { var row = el('li', 'oc-msg oc-ai'); row.dataset.id = m.id || ''; row.dataset.ai = '1'; row.appendChild(clock(m.created_at)); row.appendChild(document.createTextNode(' ')); var n = el('span', 'oc-name', String(m.ai_name)); n.appendChild(document.createTextNode(' ')); n.appendChild(el('span', 'oc-ai-tag', 'AI')); row.appendChild(n); row.appendChild(document.createTextNode(' ')); var tx = el('span', 'oc-text'); textWithLinks(tx, m.message); row.appendChild(tx); return row; }
     var li = el('li', 'oc-msg' + (m.sender_id === cfg.me ? ' oc-mine' : '')); li.dataset.id = m.id || ''; li.dataset.user = m.sender_id || '';
     li.appendChild(clock(m.created_at)); li.appendChild(document.createTextNode(' '));
-    var dmWho = el('span', 'oc-name'); dmWho.appendChild(wearing(m, m.display_name || m.username, m.username)); li.appendChild(dmWho);
+    var dmWho = personName(m, 'oc-name'); li.appendChild(dmWho);
     li.appendChild(document.createTextNode(' '));
     var t = el('span', 'oc-text'); textWithLinks(t, m.message, m.mentions); li.appendChild(t);
     if (m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
@@ -1593,8 +1606,7 @@
       var ab = el('span', 'oc-badge oc-ai', 'AI'); ab.title = 'An AI member of this room'; li.appendChild(ab);
       clearThinking();
     } else {
-      var who = el('a', 'oc-name'); who.appendChild(wearing(m, m.display_name || m.username || 'someone', m.username));
-      if (OV_SUBJECT.test(m.subject)) who.href = LIVE + '/u/' + m.subject;
+      var who = personName(m, 'oc-name');
       if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color);
       li.appendChild(who);
       var b = badge(m.user_role); if (b) li.appendChild(b);
@@ -1862,7 +1874,7 @@
   // and inside Live's /chat frame that loaded a whole Live page into the chat. The card is fixed to the window, so no
   // scroll box clips it: under the name (above it when there is no room below) on a wide screen, a sheet from the
   // bottom on a phone. A click with a modifier key, or the middle button, still opens the profile.
-  if (cfg.view === 'global' && feed) (function () {
+  if (feed && ['global', 'room', 'dm'].includes(cfg.view)) (function () {
     var card = null, from = null;
     function close() {
       if (!card) return;
@@ -1888,7 +1900,7 @@
     function open(a) {
       close();
       var handle = a.getAttribute('data-handle'), subject = a.getAttribute('data-subject'); if (!handle || !OV_SUBJECT.test(subject)) return;
-      var li = a.closest('.oc-msg');
+      var li = a.closest('.oc-msg, .oc-bubble-row');
       var shown = String((a.querySelector('.oc-name-text') || a).textContent || '').trim() || handle;
       from = a;
       card = el('div', 'oc-pcard'); card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', shown);
@@ -1911,16 +1923,16 @@
       card.appendChild(head);
       var where = li && li.querySelector('.oc-where'); if (where) { var w = el('p', 'oc-pcard-where'); w.appendChild(where.cloneNode(true)); card.appendChild(w); }
       var acts = el('div', 'oc-pcard-acts');
-      var profile = act('a', 'oc-pcard-profile', 'Profile'); profile.href = a.href; profile.target = '_blank'; profile.rel = 'noopener';
+      var profile = act('a', 'oc-pcard-profile', 'Profile'); profile.href = LIVE + '/u/' + subject; profile.target = '_blank'; profile.rel = 'noopener';
       acts.appendChild(profile);
       var mine = cfg.me && li && Number(li.dataset.user) === Number(cfg.me);
-      if (cfg.me && !mine) {
+      if (cfg.me && !mine && cfg.view !== 'dm') {
         var f = el('form', 'oc-pcard-dm'); f.method = 'post'; f.action = '/messages/new';
         var field = el('input'); field.type = 'hidden'; field.name = 'subject_id'; field.value = subject;
         var send = act('button', 'oc-pcard-message', 'Message'); send.type = 'submit';
         f.append(field, send); acts.appendChild(f);
       }
-      if (input && form && !mine) {
+      if (input && form && !mine && cfg.view !== 'dm') {
         var at = act('button', 'oc-pcard-mention', 'Mention'); at.type = 'button';
         at.addEventListener('click', function () {
           var v = input.value, tag = '@' + handle + ' ';
@@ -1946,7 +1958,7 @@
       var plat = a.getAttribute('data-relay-platform') || '';
       var shown = a.getAttribute('data-relay-name') || '';
       if (!plat || !shown) return;
-      var li = a.closest('.oc-msg');
+      var li = a.closest('.oc-msg, .oc-bubble-row');
       from = a;
       card = el('div', 'oc-pcard oc-pcard--relay'); card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', shown);
       var head = el('div', 'oc-pcard-head');
@@ -1983,12 +1995,13 @@
       hide.focus({ preventScroll: true });
     }
     feed.addEventListener('click', function (e) {
-      var a = e.target.closest && e.target.closest('a.oc-name[data-handle], button.oc-relay-name');
+      var a = e.target.closest && e.target.closest('a[data-subject][data-handle], button.oc-relay-name');
       if (!a || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
       if (card && from === a) { close(); return; }
       if (a.tagName === 'BUTTON') openRelay(a); else open(a);
     });
+    if (cfg.view !== 'global') return;
     rebuildHiddenRows();
     feed.addEventListener('scroll', function () { if (newCount && nearBottom()) clearNewPill(); }, { passive: true });
     // Older lines loaded into the feed (chat-history.js) are collapsed too.

@@ -174,6 +174,16 @@ function whereChip(m) {
     const tip = `Said in ${name}'s stream${title ? `: ${title}` : ''}${live ? ' (live now)' : ''}`;
     return ` <a class="oc-where${live ? ' is-live' : ''}" ${isSubject(m.stream_channel_subject) ? `href="${LIVE}/u/${m.stream_channel_subject}"` : ''} title="${esc(tip)}"><span class="oc-where-ic" aria-hidden="true">${live ? '<i class="oc-where-dot"></i>' : WHERE_ICON}</span><b class="oc-where-n">${esc(name)}</b>${title ? `<span class="oc-where-t">${esc(title)}</span>` : ''}</a>`;
 }
+function personCardAttrs(subject, handle) {
+    return isSubject(subject) && handle
+        ? ' href="' + LIVE + '/u/' + subject + '" data-subject="' + subject + '" data-handle="' + esc(handle) + '" aria-haspopup="dialog"'
+        : '';
+}
+function dmAuthor(m, cls) {
+    const attrs = personCardAttrs(m.subject || m.sender_subject_id, m.username);
+    const tag = attrs ? 'a' : 'span';
+    return '<' + tag + ' class="' + cls + '"' + attrs + nameAttr(m) + '>' + esc(m.display_name || m.username) + '</' + tag + '>';
+}
 function globalMessage(m) {
     const t = hhmm(m.timestamp);
     // An announcement (someone went live, a broadcast saved, updates shipped, a Rundown story) is its card (event-cards.js).
@@ -214,8 +224,8 @@ function dmMessage(m, me, view = 'room') {
     const mine = !ai && me && m.sender_id === me.id;
     if (ai && view === 'bubbles') return `<li class="oc-bubble-row oc-bubble-ai" data-id="${Number(m.id) || 0}" data-ai="1"><span class="oc-bubble-author">${esc(ai)} <span class="oc-ai-tag">AI</span></span><div class="oc-bubble">${linkify(m.message, m.mentions)}</div><time class="oc-bubble-time" datetime="${t.iso}">${t.text}</time></li>`;
     if (ai) return `<li class="oc-msg oc-ai" data-id="${Number(m.id) || 0}" data-ai="1"><time class="oc-time" datetime="${t.iso}">${t.text}</time> <span class="oc-name">${esc(ai)} <span class="oc-ai-tag">AI</span></span> <span class="oc-text">${linkify(m.message, m.mentions)}</span></li>`;
-    if (view === 'bubbles') return `<li class="oc-bubble-row${mine ? ' oc-bubble-mine' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.sender_id) || 0}">${!mine ? `<span class="oc-bubble-author"${nameAttr(m, m.username)}>${esc(m.display_name || m.username)}</span>` : ''}<div class="oc-bubble">${linkify(m.message, m.mentions)}</div>${ui.messageAttachments({ media_attachments: m.attachments })}${ui.messageCards(m)}<time class="oc-bubble-time" datetime="${t.iso}">${t.text}${m.edited_at ? ` <span class="oc-edited" data-edited-at="${esc(m.edited_at)}">· edited ${esc(hhmm(m.edited_at).text)}</span>` : ''}</time></li>`;
-    return `<li class="oc-msg${mine ? ' oc-mine' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.sender_id) || 0}"><time class="oc-time" datetime="${t.iso}">${t.text}</time> <span class="oc-name"${nameAttr(m, m.username)}>${esc(m.display_name || m.username)}</span> <span class="oc-text">${linkify(m.message, m.mentions)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments({ media_attachments: m.attachments })}${ui.messageCards(m)}</li>`;
+    if (view === 'bubbles') return `<li class="oc-bubble-row${mine ? ' oc-bubble-mine' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.sender_id) || 0}">${!mine ? `${dmAuthor(m, 'oc-bubble-author')}` : ''}<div class="oc-bubble">${linkify(m.message, m.mentions)}</div>${ui.messageAttachments({ media_attachments: m.attachments })}${ui.messageCards(m)}<time class="oc-bubble-time" datetime="${t.iso}">${t.text}${m.edited_at ? ` <span class="oc-edited" data-edited-at="${esc(m.edited_at)}">· edited ${esc(hhmm(m.edited_at).text)}</span>` : ''}</time></li>`;
+    return `<li class="oc-msg${mine ? ' oc-mine' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.sender_id) || 0}"><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${dmAuthor(m, 'oc-name')} <span class="oc-text">${linkify(m.message, m.mentions)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments({ media_attachments: m.attachments })}${ui.messageCards(m)}</li>`;
 }
 // Vibe, OpenVibe's assistant, as a room's AI member (one click on the room's settings; a person's own chats with it are
 // server/rooms/vibe.js): how it should be in a group.
@@ -455,7 +465,7 @@ ${composer}`,
             description: 'Chat with everyone on OpenVibe, start a server with text and voice channels, message friends and call them. Free and open source.',
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
-            page: { view: 'global', latest: latest_id, historyMore, signedIn, me: signedIn ? actor.user.username : null,
+            page: { view: 'global', latest: latest_id, historyMore, signedIn, me: signedIn ? actor.user.id : null,
                 openRef: { service: 'chat', kind: 'room', id: 'global', site: 'chat' } },
             shell: appShell, footer: appShell ? 'none' : 'full',
             // In another OpenVibe site's frame, signed in or out: the app (12-16; it was the room alone, 12-11). Chat's own
@@ -1195,7 +1205,7 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
             ? `<span class="oc-name oc-ai-name">${esc(m.display_name || 'AI agent')}</span> <span class="oc-badge oc-ai" title="The stream's AI agent">AI agent</span>`
             : ai
             ? `<span class="oc-name oc-ai-name">${esc(m.display_name || 'AI')}</span> <span class="oc-badge oc-ai" title="An AI member of this room">AI</span>`
-            : `<a class="oc-name" ${isSubject(m.subject) ? `href="${LIVE}/u/${m.subject}"` : ''}${/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? ` style="--nc:${esc(m.profile_color)}"` : ''}><span class="oc-name-text"${nameAttr(m, m.username)}>${esc(m.display_name || m.username || 'someone')}</span></a>${roleBadge(m.user_role)}`;
+            : `<a class="oc-name"${personCardAttrs(m.subject, m.username)}${/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? ` style="--nc:${esc(m.profile_color)}"` : ''}><span class="oc-name-text"${nameAttr(m, m.username)}>${esc(m.display_name || m.username || 'someone')}</span></a>${roleBadge(m.user_role)}`;
         // An AI member writes Markdown (lists, bold, links): vibe-md.js escapes every character first, then marks it up.
         // The cards of this message: the author and the room's moderators may take them back, and put them back.
         const mayHide = !!(can.moderate || (me && !ai && !agent && Number(m.user_id) === Number(me.id)));
