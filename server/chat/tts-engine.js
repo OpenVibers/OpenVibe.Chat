@@ -686,6 +686,9 @@ function cutAtWord(text, maxLen) {
 // local espeak, never direct). Espeak and browser voices stay local — they cost nothing.
 const USER_SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 async function synthesizeViaExchange(text, voiceDef, voiceId, personId = null) {
+    // Paid synthesis binds to the chatter: without a verified subject the caller must not spend
+    // through Exchange at all (it would bill Chat's service token, unbounded by the monthly meter).
+    if (!personId || !USER_SUBJECT_RE.test(String(personId))) throw new Error('exchange TTS needs the chatter subject');
     const client = require('../ai/client');
     const token = await client.bearer();
     const { ai } = require('../config');
@@ -694,7 +697,7 @@ async function synthesizeViaExchange(text, voiceDef, voiceId, personId = null) {
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'audio/mpeg, audio/ogg, audio/wav' },
         // The voice id travels unchanged: Chat's voice ids map one to one onto Exchange voices.
         body: JSON.stringify({ model: 'tts-1', input: text, voice: voiceId, response_format: 'mp3',
-            ...(personId && USER_SUBJECT_RE.test(String(personId)) ? { on_behalf_of: { type: 'user', id: String(personId) } } : {}) }),
+            on_behalf_of: { type: 'user', id: String(personId) } }),
         signal: AbortSignal.timeout(60000),
     });
     if (!res.ok) throw new Error(`exchange TTS answered ${res.status}`);
@@ -760,8 +763,11 @@ async function _synthesizeWithDef(text, voiceDef, voiceId, personId = null) {
     }
 
     // Behind tts_exchange a cloud voice never touches a provider host: it speaks through Exchange,
-    // and an Exchange failure falls back to local espeak, never to the providers directly.
+    // and an Exchange failure falls back to local espeak, never to the providers directly. Without a
+    // verified chatter subject there is no Exchange spend at all: the local fallback speaks instead
+    // (batch 7 review). With tts_exchange off, the metered direct providers below keep their path.
     if (settings.exchange && (voiceDef.engine === 'google-cloud' || voiceDef.engine === 'amazon-polly')) {
+        if (!personId || !USER_SUBJECT_RE.test(String(personId))) return _espeakFallback(text, voiceId);
         try {
             return { ...(await synthesizeViaExchange(text, voiceDef, voiceId, personId)), voiceId };
         } catch (err) {
