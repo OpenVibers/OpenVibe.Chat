@@ -1268,6 +1268,22 @@ async function addChatTimelineEvents(scope, subjectId, events) {
     });
 }
 
+// ── Stream timeline events (Task AA): broadcast facts in the existing chat_timeline_events log ──
+// scope 'stream' + subject_id = Live stream id; label = kind; detail = validated JSON facts.
+async function recordStreamEvent(streamId, { ts, kind, detail }) {
+    const sid = Number(streamId);
+    const existing = await get("SELECT id FROM chat_timeline_events WHERE scope = 'stream' AND subject_id = ? AND ts = ? AND label = ?", [sid, ts, kind]);
+    if (existing) return Number(existing.id);
+    const res = await run("INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind) VALUES ('stream', ?, ?, ?, ?, 'stream-event') ON CONFLICT DO NOTHING", [sid, ts, kind, detail]);
+    if (res.changes) return Number(res.lastInsertRowid);
+    const row = await get("SELECT id FROM chat_timeline_events WHERE scope = 'stream' AND subject_id = ? AND ts = ? AND label = ?", [sid, ts, kind]);
+    return row ? Number(row.id) : null;
+}
+async function getStreamEvents(streamId, limit = 500) {
+    return await all("SELECT id, subject_id AS stream_id, ts, label, detail FROM chat_timeline_events WHERE scope = 'stream' AND subject_id = ? ORDER BY ts ASC, id ASC LIMIT ?",
+        [Number(streamId), Math.max(1, Math.min(1000, Number(limit) || 500))]);
+}
+
 // ── Chat AI reads (the job and its routes) ────────────────────
 // Live's server/db/database.js helpers, moved: same SQL, but Live's `users`/`streams` joins read
 // the ctx_* projections here (Live's rows are not in this database).
@@ -1584,6 +1600,8 @@ module.exports = {
     getChatAiSummaries,
     deleteChatAiSubjectMemory,
     getChatTimelineEvents,
+    recordStreamEvent,
+    getStreamEvents,
     getMaxChatMessageId,
     countChatMessagesSince,
     getChatMessagesForAi,
