@@ -55,6 +55,10 @@ h1 { font-size: 1.6rem; line-height: 1.25; margin: .3em 0 .2em; }
    and it reads on any theme's background (their raw colour was below 4.5:1 on the dark panel). */
 .oc-name { color: color-mix(in oklab, var(--nc, var(--oc-text)) 50%, var(--oc-text)); }
 .oc-anon { color: var(--oc-muted); font-weight: 600; }
+/* A relayed name ([RS] someone) opens the relay card; it is a button, so it must not wear button chrome. */
+.oc-relay-name { display: inline; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--oc-muted); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.oc-relay-name:hover { color: var(--oc-text); text-decoration: underline; }
+.oc-relay-name:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
 /* Where a Global line was said (12-16): a chip, a screen glyph and the channel, so it reads as a place, not a mention. */
 .oc-where { display: inline-flex; align-items: center; gap: 6px; max-width: min(100%, 300px); margin-left: 4px; padding: 2px 10px 2px 2px;
   border-radius: 999px; vertical-align: .06em; font-size: .74em; font-weight: 600; line-height: 1.45; white-space: nowrap; color: var(--oc-muted);
@@ -1309,3 +1313,28 @@ html[data-ov-motion=off] .oc-find-pop { animation: none; }
 .oc-pcard-message { --oc-pi: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z'/%3E%3C/svg%3E"); }
 .oc-pcard-mention { --oc-pi: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='4'/%3E%3Cpath d='M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8'/%3E%3C/svg%3E"); }
 html[data-ov-motion="off"] .oc-pcard { animation: none; }
+/* The relayed person's card (12-16, Task K): the platform mark sits where the avatar does, and one action hides
+   their lines in this browser. */
+.oc-pcard-av .oc-plat { width: 30px; height: 30px; margin: 0; border-radius: 9px; font-size: 1rem; }
+.oc-pcard-av .oc-plat svg { width: 20px; height: 20px; }
+.oc-pcard-hide { --oc-pi: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 3l18 18'/%3E%3Cpath d='M10.6 10.6a2 2 0 0 0 2.8 2.8'/%3E%3Cpath d='M9.9 5.1A10.8 10.8 0 0 1 12 5c5 0 9 4.5 10 7-.3 1-1.4 2.8-3.2 4.4'/%3E%3Cpath d='M6.6 6.6C4.4 8 3 10.3 2 12c1 2.5 5 7 10 7 1.2 0 2.3-.2 3.4-.6'/%3E%3C/svg%3E"); }
+/* Hidden relayed lines (12-16, Task K): the lines go, a one-line row says how many and expands on click. */
+.oc-feed > .oc-msg.oc-hidden-line { display: none !important; }
+.oc-hidden-row { list-style: none; margin: 4px 0; padding: 0; }
+.oc-feed.is-grouped > .oc-hidden-row { margin-left: 62px; }
+.oc-hidden-toggle { display: inline-flex; align-items: center; width: auto; min-height: 32px; padding: 0 12px; border: 1px dashed var(--oc-line); border-radius: 999px; background: transparent; color: var(--oc-muted); font: inherit; font-size: .82rem; font-weight: 650; cursor: pointer; }
+.oc-hidden-toggle:hover, .oc-hidden-toggle:focus-visible { color: var(--oc-text); border-color: var(--oc-accent); }
+@media (pointer: coarse) { .oc-hidden-toggle { min-height: 44px; } }
+/* New lines while scrolled up (12-16, Task K): a pill stuck at the bottom of the feed; tapping it goes to the end. */
+.oc-new-pill-row { position: sticky; bottom: 8px; z-index: 4; display: flex; justify-content: center; margin: 4px 0 0; padding: 0; list-style: none; pointer-events: none; }
+.oc-new-pill { pointer-events: auto; display: inline-flex; align-items: center; justify-content: center; min-height: 32px; padding: 0 16px; border: 0; border-radius: 999px; background: var(--oc-accent); color: var(--oc-on-accent); font: inherit; font-size: .85rem; font-weight: 800; box-shadow: 0 6px 18px rgba(0, 0, 0, .35); cursor: pointer; }
+.oc-new-pill:hover { filter: brightness(1.08); }
+.oc-new-pill:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
+@media (pointer: coarse) { .oc-new-pill { min-height: 44px; } }
+/* Undo toast for hiding a relayed person (this browser only). */
+.oc-toast { position: fixed; left: 50%; bottom: calc(88px + env(safe-area-inset-bottom, 0px)); z-index: 10003; display: flex; align-items: center; gap: 12px; max-width: calc(100vw - 24px); box-sizing: border-box; padding: 8px 10px 8px 16px; border-radius: 999px; background: var(--oc-panel); color: var(--oc-text); border: 1px solid var(--oc-line); box-shadow: 0 12px 30px rgba(0, 0, 0, .4); font-size: .88rem; transform: translateX(-50%); animation: oc-toast-in .16s ease-out; }
+.oc-toast-msg { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-toast-act { flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 12px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--oc-accent) 16%, transparent); color: var(--oc-accent); font: inherit; font-weight: 800; cursor: pointer; }
+@media (pointer: coarse) { .oc-toast-act { min-height: 44px; } }
+@keyframes oc-toast-in { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
+html[data-ov-motion="off"] .oc-toast { animation: none; }

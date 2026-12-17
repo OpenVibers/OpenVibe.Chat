@@ -128,16 +128,22 @@ function hatOnly(m) {
 // stream chat carries a chip: a screen glyph and their channel, linking to it. A line Live relayed from another platform
 // arrives named "[Twitch] someone": the platform is its logo (openvibe-shared/brands), the name is the person's.
 const WHERE_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="13" rx="2.5"/><path d="M8 21h8"/><path d="m10 9.5 4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"/></svg>';
-const PLATFORM_NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', facebook: 'Facebook', discord: 'Discord' };
-const PLATFORM_RE = /^\[(twitch|kick|youtube|tiktok|x|facebook|discord)\]\s*/i;
+const PLATFORM_NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', facebook: 'Facebook', discord: 'Discord', rs: 'RobotStreamer' };
+const PLATFORM_ALIAS = { yt: 'youtube', robotstreamer: 'rs' };
+const PLATFORM_MARK = { rs: 'RS', youtube: 'YT' };
+const PLATFORM_RE = /^\[(twitch|kick|youtube|yt|tiktok|x|facebook|discord|rs|robotstreamer)\]\s*/i;
+function platformSlug(raw) {
+    const s = String(raw || '').toLowerCase();
+    return PLATFORM_ALIAS[s] || s;
+}
 function platformOf(name) {
     const m = PLATFORM_RE.exec(String(name || ''));
-    return m ? { slug: m[1].toLowerCase(), rest: String(name).slice(m[0].length) } : null;
+    return m ? { slug: platformSlug(m[1]), rest: String(name).slice(m[0].length) } : null;
 }
 function platformBadge(slug) {
     const b = brands.get(slug);
     const title = `From ${PLATFORM_NAMES[slug] || slug}`;
-    return `<span class="oc-plat" style="--pc:${b ? b.hex : 'currentColor'}" title="${esc(title)}">${b ? brands.svg(slug, { size: 12, title }) : esc((PLATFORM_NAMES[slug] || slug).charAt(0))}</span>`;
+    return `<span class="oc-plat" style="--pc:${b ? b.hex : 'currentColor'}" title="${esc(title)}">${b ? brands.svg(slug, { size: 12, title }) : esc(PLATFORM_MARK[slug] || (PLATFORM_NAMES[slug] || slug).charAt(0))}</span>`;
 }
 /**
  * Where a Global line was said (12-16, the owner: "not using my display name formatting/capitalization", "it should show
@@ -161,21 +167,31 @@ function globalMessage(m) {
     if (ev) return eventCards.rowHtml(ev, m.id, t);
     const handle = m.core_username || (m.user_id ? m.username : null);
     const shownName = m.display_name || m.username || m.anon_id || 'someone';
-    const plat = (PLATFORM_NAMES[String(m.source_platform || '').toLowerCase()] ? { slug: String(m.source_platform).toLowerCase(), rest: shownName } : null) || platformOf(shownName) || platformOf(m.username);
+    const sp = platformSlug(m.source_platform);
+    const plat = (PLATFORM_NAMES[sp] ? { slug: sp, rest: shownName } : null) || platformOf(shownName) || platformOf(m.username);
     const bare = plat ? (platformOf(shownName) ? platformOf(shownName).rest : shownName) || 'someone' : shownName;
     // A marked name wears its items through shared 4.457.0's navbar: the old per-message hat/effect is not drawn beside
     // it (12-16, the owner: "users are still missing their hats/equips/name effects … on user's names everywhere").
     // The old drawing stays only for a sender that cannot be marked: anonymous, or a relayed platform name.
     const attrs = nameAttr(m, plat ? null : handle);
     const fx = attrs ? '' : nameFxClass(m);
+    // A relayed name has no OpenVibe account: it is a button for the small relay card (platform, name, "Said in …",
+    // "Hide their lines" in this browser), and the line carries the platform:name key so the page can collapse it.
+    const relay = !handle && !!plat;
+    const relayKey = relay ? `${plat.slug}:${String(bare).trim().toLowerCase()}` : '';
     const name = attrs
         ? (plat ? platformBadge(plat.slug) : '') + `<span class="oc-name-text"${attrs}>${esc(bare)}</span>`
         : (plat ? platformBadge(plat.slug) : '') + (fx ? `<span class="ov-fx ${fx}">${esc(bare)}</span>` : esc(bare));
     // The person card (public/web/chat.js) reads who it is from the link: the handle, and the picture when it is one of ours.
     const av = /^(https:\/\/|\/[^/])/.test(String(m.avatar_url || '')) ? ` data-av="${esc(m.avatar_url)}"` : '';
-    const who = handle ? `<a class="oc-name" href="${LIVE}/@${encodeURIComponent(handle)}" data-handle="${esc(handle)}"${av} style="--nc:${esc(/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? m.profile_color : 'inherit')}">${attrs ? '' : hatHtml(m)}${name}</a>` : `<span class="oc-name oc-anon">${name}</span>`;
+    const relayAttrs = relay ? ` data-relay-platform="${esc(plat.slug)}" data-relay-name="${esc(bare)}"` : '';
+    const who = handle
+        ? `<a class="oc-name" href="${LIVE}/@${encodeURIComponent(handle)}" data-handle="${esc(handle)}"${av} style="--nc:${esc(/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? m.profile_color : 'inherit')}">${attrs ? '' : hatHtml(m)}${name}</a>`
+        : relay
+            ? `<button type="button" class="oc-name oc-anon oc-relay-name"${relayAttrs} aria-haspopup="dialog">${attrs ? '' : hatHtml(m)}${name}</button>`
+            : `<span class="oc-name oc-anon">${name}</span>`;
     const where = whereChip(m);
-    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${Number(m.stream_id) ? ` data-stream="${Number(m.stream_id)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${linkify(m.message)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageCards(m)}</li>`;
+    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${Number(m.stream_id) ? ` data-stream="${Number(m.stream_id)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${linkify(m.message)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageCards(m)}</li>`;
 }
 function dmMessage(m, me, view = 'room') {
     const t = hhmm(m.created_at);
