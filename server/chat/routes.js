@@ -416,6 +416,7 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
             type: 'chat',
             username,
             core_username: req.user.username,
+            subject: req.user.subject_id || null,
             user_id: req.user.id,
             anon_id: null,
             role: req.user.role || 'user',
@@ -439,7 +440,11 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
         } catch { /* non-critical */ }
 
         // A known OpenVibe link gets its card resolved now, with a second's budget; a slower one fills the row later.
-        const { card, pending } = await linkCards.forSend(filtered);
+        const refs = require('./references');
+        const [{ card, pending }, recipients] = await Promise.all([
+            linkCards.forSend(filtered), refs.bind(filtered, req.user.id),
+        ]);
+        if (recipients.length) chatMsg.mentions = refs.publicRefs(recipients);
         if (card) chatMsg.card = card;
 
         // Save to database
@@ -455,14 +460,16 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
                 is_global: true,
                 reply_to_id: replyToId,
                 auto_delete_at: autoDeleteAt,
+                mentions: chatMsg.mentions,
                 card,
             });
             savedId = result.lastInsertRowid;
             if (pending && savedId) linkCards.fillLater('chat_messages', Number(savedId), pending, filtered);
-        } catch { /* non-critical */ }
+        } catch { return res.status(503).json({ error: 'Message could not be saved' }); }
 
         // Attach message ID and reply context to broadcast
         if (savedId) chatMsg.id = Number(savedId);
+        await require('./activity').mentionsInChat({ client: { user: req.user }, message: chatMsg, recipients });
         if (replyTo) chatMsg.reply_to = replyTo;
 
         // Broadcast to all global chat clients
@@ -817,10 +824,15 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
 // Persistent per-streamer chat history keyed by the broadcaster's USER id — spans
 // every live slot AND offline periods (channel_user_id), so it works when the
 // streamer has no active session. Used by the channel page (online + offline).
-router.get('/channel/:userId/history', optionalAuth, async (req, res) => {
+router.get('/channel/by-subject/:subject_id/history', optionalAuth, channelHistory);
+router.get('/channel/:userId/history', optionalAuth, channelHistory);
+async function channelHistory(req, res) {
     if (!historyBeforeOk(req.query.before)) return refuseBefore(res);
     try {
-        const userId = parseInt(req.params.userId);
+        const sid = req.params.subject_id;
+        const linked = sid ? await require('./references').one(null, sid) : null;
+        if (sid && !linked) return res.status(404).json({ error: 'Channel not found' });
+        const userId = linked ? linked.id : parseInt(req.params.userId);
         if (!userId) return res.status(400).json({ error: 'Bad user id' });
         const room = `channel:${userId}`;
         const out = req.query.after_id != null
@@ -829,19 +841,20 @@ router.get('/channel/:userId/history', optionalAuth, async (req, res) => {
         out.messages = await withoutBlocked(req, res, out.messages);
         await loadDecor(out.messages);
         out.messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })))));
-        let liveSlots = [], channel = null;
+        let liveSlots = [], channel = null, channelSubject = null;
         try {
-            const owner = await ctx.getUserById(userId);
+            const owner = linked || await ctx.getUserById(userId);
+            channelSubject = owner?.subject_id || null;
             channel = owner ? owner.username : null;
             liveSlots = (await ctx.getManagedStreamsByUserId(userId) || [])
                 .filter(ms => ms.is_currently_live)
                 .map(ms => ({ managed_stream_id: ms.id, slug: ms.slug, title: ms.title, live_session_id: ms.live_session_id }));
         } catch { /* non-critical */ }
-        res.json({ ...out, liveSlots, channel, activeStreamId: null, activeManagedId: null });
+        res.json({ ...out, liveSlots, channel, channel_subject_id: channelSubject, activeStreamId: null, activeManagedId: null });
     } catch (err) {
         res.status(500).json({ error: 'Failed to get channel chat history' });
     }
-});
+}
 
 // ── Online now (ADR-005 amendment 1: presence is ephemeral, in Chat's delivery plane) ──
 // GET /api/chat/online?users=ann,bob → { users: { ann: 'online', bob: 'offline' }, as_of }. Anyone may

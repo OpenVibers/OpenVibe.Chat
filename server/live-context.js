@@ -12,7 +12,8 @@
  *     GET/POST /internal/chat-context/*   capability live.chat_context.read
  *     POST     /internal/chat-effects/*   capability live.chat_effects.write
  *
- * Hot path rule: nothing a chat message touches makes a network call. Reads are answered from
+ * Plain chat lines do not wait on a network call. New structured mentions make one
+ * bounded Network attestation (references.js); message text stays here. Reads use
  *   - SQLite projections (ctx_users, ctx_streams, ctx_managed_streams, ctx_channels), kept
  *     complete by paged syncs and fetched on a miss, so history SQL can join them; and
  *   - in-memory caches with a TTL that serve a stale value while refreshing in the background
@@ -253,13 +254,22 @@ function emoteSources(raw) {
 
 async function upsertRows(table, cols, rows) {
     if (!rows || !rows.length) return 0;
+    const updates = cols.filter(c => c !== 'id').map(c => c === 'subject_id'
+        ? `subject_id = COALESCE(${table}.subject_id, excluded.subject_id)` : `${c} = excluded.${c}`);
+    const sameSubject = table === 'ctx_users'
+        ? ' WHERE ctx_users.subject_id IS NULL OR ctx_users.subject_id = excluded.subject_id' : '';
     const sql = `INSERT INTO ${table} (${cols.join(', ')}, synced_at) VALUES (${cols.map(() => '?').join(', ')}, ?)
-        ON CONFLICT(id) DO UPDATE SET ${cols.filter((c) => c !== 'id').map((c) => `${c} = excluded.${c}`).join(', ')}, synced_at = excluded.synced_at`;
+        ON CONFLICT(id) DO UPDATE SET ${updates.join(', ')}, synced_at = excluded.synced_at${sameSubject}`;
     const st = db.getDb().prepare(sql);
     const now = Date.now();
     await db.tx(async () => {
-        for (const r of rows) {
+        for (let r of rows) {
             if (!r || r.id == null) continue;
+            if (table === 'ctx_users') {
+                if (r.subject_id && !require('./chat/references').isSubject(r.subject_id)) continue;
+                if (typeof r.display_name !== 'string' || !/^[A-Za-z0-9_]{3,24}$/.test(r.display_name)
+                    || r.display_name.toLowerCase() !== String(r.username).toLowerCase()) r = { ...r, display_name: r.username };
+            }
             await st.run(...cols.map((c) => (r[c] === undefined ? null : (typeof r[c] === 'boolean' ? (r[c] ? 1 : 0) : r[c]))), now);
         }
     });
@@ -715,8 +725,15 @@ async function authenticate(token) {
     if (hit && hit.until > now) return hit.user ? { ...hit.user } : null;
     if (_authPending.has(key)) return _authPending.get(key).then((u) => (u ? { ...u } : null));
     const p = read('/auth', { token }).then(async (data) => {
-        const user = data && data.user ? data.user : null;
-        if (user) await upsertUser(user);
+        let user = data?.user || null;
+        if (user) {
+            await upsertUser(user);
+            // A projection rejecting a changed/malformed subject must not leak
+            // the rejected actor into the auth cache. Keep verified API scopes.
+            const row = await getUserById(user.id);
+            if (!row || (row.subject_id || null) !== (user.subject_id || null)) user = null;
+            else user = { ...user, username: row.username, display_name: row.display_name };
+        }
         const exp = data && data.expires_at ? Date.parse(data.expires_at) : null;
         const ttl = user ? TTL.auth : TTL.authNegative;
         const until = Math.min(now + ttl, exp && Number.isFinite(exp) ? exp : Infinity);
@@ -726,7 +743,7 @@ async function authenticate(token) {
     }).catch((err) => {
         // Live down: a recently verified token keeps working for its remaining lifetime.
         console.warn('[LiveContext] auth:', err.message);
-        return hit && hit.user ? hit.user : null;
+        return hit && hit.user && hit.until > Date.now() ? hit.user : null;
     }).finally(() => _authPending.delete(key));
     _authPending.set(key, p);
     const user = await p;

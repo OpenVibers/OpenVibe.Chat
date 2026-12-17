@@ -69,11 +69,11 @@
     });
   }
   var serverEmojis = new Map((Array.isArray(cfg.serverEmojis) ? cfg.serverEmojis : []).map(function (e) { return [String(e.name).toLowerCase(), e]; }));
-  function textWithRoomEmoji(parent, text) {
-    if (!cfg.serverEmojiSlug) { textWithLinks(parent, text); return; }
+  function textWithRoomEmoji(parent, text, mentions) {
+    if (!cfg.serverEmojiSlug) { textWithLinks(parent, text, mentions); return; }
     var raw = String(text || ''), re = /:([a-z0-9_]{2,32}):/gi, last = 0, m;
     while ((m = re.exec(raw))) {
-      textWithLinks(parent, raw.slice(last, m.index));
+      textWithLinks(parent, raw.slice(last, m.index), mentions);
       var emoji = serverEmojis.get(m[1].toLowerCase());
       if (emoji && /^https:\/\//.test(String(emoji.url || ''))) {
         var img = el('img', 'oc-server-emoji'); img.src = emoji.url; img.alt = m[0]; img.width = 22; img.height = 22; img.loading = 'lazy';
@@ -82,7 +82,7 @@
       } else parent.appendChild(document.createTextNode(m[0]));
       last = re.lastIndex;
     }
-    textWithLinks(parent, raw.slice(last));
+    textWithLinks(parent, raw.slice(last), mentions);
   }
   if (cfg.serverEmojiSlug && form && input) {
     var picker = el('details', 'oc-emoji-picker');
@@ -163,7 +163,7 @@
           (data.users || []).forEach(function (person) {
             var li = document.createElement('li'), form = document.createElement('form'), username = String(person.username || '');
             form.method = 'post'; form.action = '/messages/new';
-            var field = document.createElement('input'); field.type = 'hidden'; field.name = 'username'; field.value = username;
+            var field = document.createElement('input'); field.type = 'hidden'; field.name = 'subject_id'; field.value = OV_SUBJECT.test(person.subject_id) ? person.subject_id : '';
             var button = document.createElement('button'); button.type = 'submit'; button.textContent = String(person.display_name || username) + (username ? ' · @' + username : '');
             form.appendChild(field); form.appendChild(button); li.appendChild(form); peopleResults.appendChild(li);
           });
@@ -230,16 +230,16 @@
     return t;
   }
   // ||Spoilers||: each hidden part goes in a span.oc-spoiler (pages.js renders the same), shown once selected.
-  function textWithLinks(parent, text) {
+  function textWithLinks(parent, text, mentions) {
     var raw = String(text || ''), sre = /\|\|([\s\S]+?)\|\|/g, last = 0, m;
     while ((m = sre.exec(raw))) {
       if (!m[1].trim()) continue;
-      linksIn(parent, raw.slice(last, m.index));
+      linksIn(parent, raw.slice(last, m.index), mentions);
       var s = el('span', 'oc-spoiler'); s.tabIndex = 0; s.setAttribute('role', 'button'); s.setAttribute('aria-label', 'Spoiler, select to show');
-      linksIn(s, m[1]); parent.appendChild(s);
+      linksIn(s, m[1], mentions); parent.appendChild(s);
       last = m.index + m[0].length;
     }
-    linksIn(parent, raw.slice(last));
+    linksIn(parent, raw.slice(last), mentions);
   }
   function reveal(e) {
     var s = e.target && e.target.closest ? e.target.closest('.oc-spoiler:not(.revealed)') : null;
@@ -260,12 +260,23 @@
     if (find) find.focus();
   });
   document.addEventListener('keydown', reveal, true);
-  function linksIn(parent, text) {
-    var re = /https?:\/\/[^\s<>"']+/g, last = 0, m;
+  function linksIn(parent, text, mentions) {
+    var re = /https?:\/\/[^\s<>"']+|(?<![\p{L}\p{N}\p{M}_@/])@([A-Za-z0-9_]{3,24})(?![\p{L}\p{N}\p{M}_])/gu, last = 0, m;
     while ((m = re.exec(text))) {
       if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
-      var a = el('a', null, m[0]); a.href = m[0]; a.rel = 'nofollow ugc noopener'; a.target = '_blank';
-      parent.appendChild(a);
+      if (m[1]) {
+        var key = m[1].toLowerCase();
+        var ref = Array.isArray(mentions) && mentions.find(function (r) { return r && r.username === key && OV_SUBJECT.test(r.subject_id); });
+        if (ref) {
+          var person = el('a', 'oc-mention', m[0]);
+          person.href = 'https://openvibe.network/u/' + ref.subject_id;
+          person.setAttribute('data-ov-subject', ref.subject_id);
+          parent.appendChild(person);
+        } else parent.appendChild(document.createTextNode(m[0]));
+      } else {
+        var a = el('a', null, m[0]); a.href = m[0]; a.rel = 'nofollow ugc noopener'; a.target = '_blank';
+        parent.appendChild(a);
+      }
       last = m.index + m[0].length;
     }
     if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
@@ -474,7 +485,7 @@
     var li = feed.querySelector('[data-id="' + Number(id) + '"]');
     if (!li) return;
     var t = rowText(li);
-    if (t) { t.textContent = ''; t.removeAttribute('data-emotes'); if (cfg.view === 'room') textWithRoomEmoji(t, m.message); else { textWithLinks(t, m.message); if (cfg.view === 'global') emotify(t, li.dataset.stream); } }
+    if (t) { t.textContent = ''; t.removeAttribute('data-emotes'); if (cfg.view === 'room') textWithRoomEmoji(t, m.message, m.mentions); else { textWithLinks(t, m.message, m.mentions); if (cfg.view === 'global') emotify(t, li.dataset.stream); } }
     Array.prototype.forEach.call(li.querySelectorAll('.oc-edited, .ovm-edited'), function (x) { x.remove(); });
     if (t && m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     var mm = { id: Number(m.id) || Number(id), user_id: Number(m.user_id) || 0, message: String(m.message || ''), edited_at: m.edited_at || null };
@@ -785,14 +796,13 @@
 
   // Names wear their items through shared 4.457.0's navbar (12-16, the owner: "users are still missing their
   // hats/equips/name effects … on user's names everywhere"): the element that holds the name text carries
-  // data-ov-subject="usr_…", or data-ov-user="<username>" when only the username is known. A marked name does not also
+  // data-ov-subject="usr_…", never a possibly recycled username. A marked name does not also
   // draw the old per-message hat/effect (the hat would show twice); the old drawing stays only for a sender that
   // cannot be marked: anonymous, or a relayed platform name.
-  var OV_SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/, OV_USERNAME = /^[A-Za-z0-9_.-]{1,40}$/;
+  var OV_SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
   function nameMeta(m, user) {
     var keys = ['subject', 'subject_id', 'sender_subject_id', 'user_subject', 'actor_subject'];
     if (m) for (var i = 0; i < keys.length; i++) { var v = m[keys[i]]; if (typeof v === 'string' && OV_SUBJECT.test(v)) return ['data-ov-subject', v]; }
-    if (user && OV_USERNAME.test(String(user))) return ['data-ov-user', String(user)];
     return null;
   }
   // A name with the effect its person wears (m.nameFX from Live's decor; openvibe-shared items.css draws it).
@@ -870,7 +880,7 @@
     var title = String(m.source_stream_title || '').replace(/\s+/g, ' ').trim().slice(0, 140);
     var live = m.source_is_live === true || Number(m.source_is_live) === 1;
     var a = el('a', 'oc-where' + (live ? ' is-live' : ''));
-    a.href = LIVE + '/@' + encodeURIComponent(channel);
+    if (OV_SUBJECT.test(m.stream_channel_subject)) a.href = LIVE + '/u/' + m.stream_channel_subject;
     a.title = 'Said in ' + name + "'s stream" + (title ? ': ' + title : '') + (live ? ' (live now)' : '');
     var ic = el('span', 'oc-where-ic'); ic.setAttribute('aria-hidden', 'true');
     if (live) ic.appendChild(el('i', 'oc-where-dot')); else ic.innerHTML = WHERE_ICON;
@@ -974,7 +984,7 @@
     var isRelay = !handle && !!plat;
     if (isRelay) li.dataset.relayId = relayKey(plat.slug, name);
     var who;
-    if (handle) { who = el('a', 'oc-name'); who.appendChild(wearing(m, name, handle)); who.href = LIVE + '/@' + encodeURIComponent(handle); who.setAttribute('data-handle', handle); if (/^(https:\/\/|\/[^/])/.test(String(m.avatar_url || ''))) who.setAttribute('data-av', m.avatar_url); if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color); }
+    if (handle) { who = el('a', 'oc-name'); who.appendChild(wearing(m, name, handle)); if (OV_SUBJECT.test(m.subject)) { who.href = LIVE + '/u/' + m.subject; who.setAttribute('data-subject', m.subject); who.setAttribute('data-handle', handle); } if (/^(https:\/\/|\/[^/])/.test(String(m.avatar_url || ''))) who.setAttribute('data-av', m.avatar_url); if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color); }
     else if (isRelay) { who = el('button', 'oc-name oc-anon oc-relay-name'); who.type = 'button'; who.setAttribute('data-relay-platform', plat.slug); who.setAttribute('data-relay-name', name); who.setAttribute('aria-haspopup', 'dialog'); who.appendChild(wearing(m, name, null)); }
     else { who = el('span', 'oc-name oc-anon'); who.appendChild(wearing(m, name, null)); }
     if (plat) who.insertBefore(platformBadge(plat.slug), who.firstChild);
@@ -982,7 +992,7 @@
     var b = badge(m.role); if (b) li.appendChild(b);
     if (m.stream_channel) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(m)); }
     li.appendChild(document.createTextNode(' '));
-    var t = el('span', 'oc-text'); textWithLinks(t, m.message); li.appendChild(t);
+    var t = el('span', 'oc-text'); textWithLinks(t, m.message, m.mentions); li.appendChild(t);
     if (m.stream_id) li.dataset.stream = m.stream_id;
     emotify(t, m.stream_id);
     if (m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
@@ -1373,7 +1383,7 @@
       else { who = el('span', 'oc-bubble-author'); who.appendChild(wearing(m, m.display_name || m.username, m.username)); }
       li.appendChild(who);
     }
-    var b = el('div', 'oc-bubble'); textWithLinks(b, m.message); li.appendChild(b);
+    var b = el('div', 'oc-bubble'); textWithLinks(b, m.message, m.mentions); li.appendChild(b);
     if (!ai) { var files = mediaAttachments(m.attachments); if (files) li.appendChild(files); addCard(li, m); }
     var tm = clock(m.created_at); tm.className = 'oc-bubble-time'; li.appendChild(tm);
     if (m.edited_at && window.OVMessages) window.OVMessages.edited(b, m.edited_at);
@@ -1388,7 +1398,7 @@
     li.appendChild(clock(m.created_at)); li.appendChild(document.createTextNode(' '));
     var dmWho = el('span', 'oc-name'); dmWho.appendChild(wearing(m, m.display_name || m.username, m.username)); li.appendChild(dmWho);
     li.appendChild(document.createTextNode(' '));
-    var t = el('span', 'oc-text'); textWithLinks(t, m.message); li.appendChild(t);
+    var t = el('span', 'oc-text'); textWithLinks(t, m.message, m.mentions); li.appendChild(t);
     if (m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     // The files it carries (11-15): drawn as a room's are.
     var files = mediaAttachments(m.attachments); if (files) li.appendChild(files);
@@ -1557,7 +1567,7 @@
       clearThinking();
     } else {
       var who = el('a', 'oc-name'); who.appendChild(wearing(m, m.display_name || m.username || 'someone', m.username));
-      who.href = LIVE + '/@' + encodeURIComponent(m.username || '');
+      if (OV_SUBJECT.test(m.subject)) who.href = LIVE + '/u/' + m.subject;
       if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color);
       li.appendChild(who);
       var b = badge(m.user_role); if (b) li.appendChild(b);
@@ -1566,7 +1576,7 @@
     // An AI member writes Markdown: rendered by VibeMarkdown, which escapes every character first (as the server does).
     var t;
     if (ai && window.VibeMarkdown) { t = el('div', 'oc-text vb-md'); t.innerHTML = window.VibeMarkdown.render(m.message); }
-    else { t = el('span', 'oc-text'); textWithRoomEmoji(t, m.message); }
+    else { t = el('span', 'oc-text'); textWithRoomEmoji(t, m.message, m.mentions); }
     li.appendChild(t);
     if (m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     if (cfg.moderate && m.edited_at) { var versions = el('button', 'ovk-btn ovk-btn--quiet oc-edits', 'Earlier versions'); versions.type = 'button'; li.appendChild(versions); }
@@ -1849,7 +1859,7 @@
     }
     function open(a) {
       close();
-      var handle = a.getAttribute('data-handle'); if (!handle) return;
+      var handle = a.getAttribute('data-handle'), subject = a.getAttribute('data-subject'); if (!handle || !OV_SUBJECT.test(subject)) return;
       var li = a.closest('.oc-msg');
       var shown = String((a.querySelector('.oc-name-text') || a).textContent || '').trim() || handle;
       from = a;
@@ -1878,7 +1888,7 @@
       var mine = cfg.me && li && Number(li.dataset.user) === Number(cfg.me);
       if (cfg.me && !mine) {
         var f = el('form', 'oc-pcard-dm'); f.method = 'post'; f.action = '/messages/new';
-        var field = el('input'); field.type = 'hidden'; field.name = 'username'; field.value = handle;
+        var field = el('input'); field.type = 'hidden'; field.name = 'subject_id'; field.value = subject;
         var send = act('button', 'oc-pcard-message', 'Message'); send.type = 'submit';
         f.append(field, send); acts.appendChild(f);
       }

@@ -1193,7 +1193,11 @@ class ChatServer {
 
         // A known OpenVibe link gets its card resolved now, with a second's budget: the line never waits on another
         // site. A card that arrives later is filled into the saved row (server/chat/link-cards.js).
-        const { card, pending } = await linkCards.forSend(text);
+        const refs = require('./references');
+        const [{ card, pending }, recipients] = await Promise.all([
+            linkCards.forSend(text), refs.bind(text, client.user?.id),
+        ]);
+        if (recipients.length) chatMsg.mentions = refs.publicRefs(recipients);
         if (card) chatMsg.card = card;
 
         // Save to database. The save also records the first chat in the resolved channel
@@ -1212,6 +1216,7 @@ class ChatServer {
                 reply_to_id: replyToId,
                 auto_delete_at: autoDeleteAt,
                 metadata: chatMsg.vip_badge ? { vip_badge: chatMsg.vip_badge } : undefined,
+                mentions: chatMsg.mentions,
                 card,
             });
             if (result.lastInsertRowid) chatMsg.id = Number(result.lastInsertRowid);
@@ -1243,7 +1248,7 @@ class ChatServer {
         if (client.user && client.user.id) {
             const activity = require('./activity');
             if (replyTo) await activity.replyInChat({ client, message: chatMsg, parent: replyTo });
-            await activity.mentionsInChat({ client, message: chatMsg });
+            await activity.mentionsInChat({ client, message: chatMsg, recipients });
         }
 
         // Live's reactions to a real chat line — OpenCoins chat bonus (logged-in users in a
@@ -2306,7 +2311,7 @@ class ChatServer {
 
         switch (action) {
             case 'ban': {
-                const targetUser = await ctx.ensureUserByUsername(target);
+                const targetUser = await require('./references').one(target);
                 if (targetUser) {
                     // Prevent non-admins from banning admins
                     if (permissions.isGlobalModOrAbove(targetUser) && targetUser.role === 'admin' && !permissions.isAdmin(client.user)) {
@@ -2322,31 +2327,32 @@ class ChatServer {
                 } else {
                     // Ban by anon ID
                     const anonTarget = this.findClientByAnonId(target, client.streamId);
-                    if (anonTarget) {
-                        await banEffect({ action: 'ban', ip_address: anonTarget.ip, anon_id: target, reason: 'Banned by moderator', banned_by: client.user.id });
-                        this.sendTo(ws, { type: 'system', message: `${target} has been banned.` });
-                    }
+                    if (!anonTarget) return this.sendTo(ws, { type: 'system', message: 'No verified target found.' });
+                    await banEffect({ action: 'ban', ip_address: anonTarget.ip, anon_id: target, reason: 'Banned by moderator', banned_by: client.user.id });
+                    this.sendTo(ws, { type: 'system', message: `${target} has been banned.` });
                     await this.logChatModeration(client, scoped ? 'channel_anon_ban' : 'site_anon_ban', { anon_id: target });
                 }
                 break;
             }
             case 'timeout': {
                 const duration = parseInt(args.split(' ')[1]) || 300; // Default 5 min
-                const targetUser = await ctx.ensureUserByUsername(target);
+                const targetUser = await require('./references').one(target);
                 const expires = new Date(Date.now() + duration * 1000).toISOString();
                 if (targetUser) {
                     await banEffect({ action: 'ban', user_id: targetUser.id, reason: `Timeout ${duration}s`, banned_by: client.user.id, expires_at: expires });
                     await this.logChatModeration(client, scoped ? 'channel_timeout' : 'site_timeout', { username: targetUser.username, duration }, targetUser.id);
                 }
+                if (!targetUser) return this.sendTo(ws, { type: 'system', message: 'No verified target found.' });
                 this.sendTo(ws, { type: 'system', message: `${target} timed out for ${duration}s.` });
                 break;
             }
             case 'unban': {
-                const targetUser = await ctx.ensureUserByUsername(target);
+                const targetUser = await require('./references').one(target);
                 if (targetUser) {
                     await banEffect({ action: 'unban', user_id: targetUser.id });
                     await this.logChatModeration(client, scoped ? 'channel_unban' : 'site_unban', { username: targetUser.username }, targetUser.id);
                 }
+                if (!targetUser) return this.sendTo(ws, { type: 'system', message: 'No verified target found.' });
                 this.sendTo(ws, { type: 'system', message: `${target} has been unbanned.` });
                 break;
             }

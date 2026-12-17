@@ -412,6 +412,7 @@ async function boot({ env = {} } = {}) {
             const id = 1000 + (++h.userSeq);
             const row = { id, username, display_name: display_name || username.charAt(0).toUpperCase() + username.slice(1), avatar_url: null, profile_color: '#8b5cf6', role, is_banned: 0, ban_reason: null, is_owner, created_at, subject_id: subject };
             live.users.set(id, row);
+            if (subject) netFriends.names.set(subject, { username, display_name: row.display_name });
             const token = `tok-${username}-${crypto.randomBytes(4).toString('hex')}`;
             live.tokens.set(token, { userId: id, apiScopes });
             return { ...row, token };

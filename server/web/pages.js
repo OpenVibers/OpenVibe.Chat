@@ -34,6 +34,7 @@ const showcase = require('openvibe-shared/showcase');
 const brands = require('openvibe-shared/brands');
 const eventCards = require('./event-cards');
 const { nameAttr } = require('./names');
+const { isSubject } = require('../chat/references');
 const { ICONS } = require('./icons');
 const shell = require('./shell');
 const path = require('path');
@@ -86,19 +87,32 @@ const hhmm = (ts) => {
 // ||Spoilers|| (and /spoiler, sent as one): hidden until selected. The raw text is split before escaping, so a marker
 // never lands inside a link; without JavaScript a spoiler shows while it has focus, chat.js keeps it shown.
 const SPOILER_RE = /\|\|([\s\S]+?)\|\|/g;
-function linkify(text) {
+function linkify(text, mentions) {
     const raw = String(text ?? '');
     let out = '';
     let last = 0;
     for (const m of raw.matchAll(SPOILER_RE)) {
         if (!m[1].trim()) continue;
-        out += linkifyPart(raw.slice(last, m.index)) + `<span class="oc-spoiler" tabindex="0" role="button" aria-label="Spoiler, select to show">${linkifyPart(m[1])}</span>`;
+        out += linkifyPart(raw.slice(last, m.index), mentions) + `<span class="oc-spoiler" tabindex="0" role="button" aria-label="Spoiler, select to show">${linkifyPart(m[1], mentions)}</span>`;
         last = m.index + m[0].length;
     }
-    return out + linkifyPart(raw.slice(last));
+    return out + linkifyPart(raw.slice(last), mentions);
 }
-function linkifyPart(text) {
-    return esc(text).replace(/https?:\/\/[^\s<>"']+/g, (u) => `<a href="${u}" rel="nofollow ugc noopener" target="_blank">${u}</a>`);
+
+// Only the immutable bindings saved with this message can create person links.
+// Match on the raw text, then escape each part, never post-process HTML attributes.
+function linkifyPart(text, mentions) {
+    const tokens = /https?:\/\/[^\s<>"']+|(?<![\p{L}\p{N}\p{M}_@/])@([A-Za-z0-9_]{3,24})(?![\p{L}\p{N}\p{M}_])/gu;
+    let out = '', last = 0;
+    for (const m of text.matchAll(tokens)) {
+        out += esc(text.slice(last, m.index));
+        const label = esc(m[0]);
+        const ref = m[1] && Array.isArray(mentions) && mentions.find(r => r?.username === m[1].toLowerCase() && isSubject(r.subject_id));
+        if (!m[1]) out += `<a href="${label}" rel="nofollow ugc noopener" target="_blank">${label}</a>`;
+        else out += ref ? `<a class="oc-mention" href="https://openvibe.network/u/${ref.subject_id}" data-ov-subject="${ref.subject_id}">${label}</a>` : label;
+        last = m.index + m[0].length;
+    }
+    return out + esc(text.slice(last));
 }
 /** The author's badge, from the staff map (ADR-022): staff run the site, moderators moderate chat. */
 function roleBadge(role) {
@@ -158,7 +172,7 @@ function whereChip(m) {
     const title = String(m.source_stream_title || '').replace(/\s+/g, ' ').trim().slice(0, 140);
     const live = m.source_is_live === true || Number(m.source_is_live) === 1;
     const tip = `Said in ${name}'s stream${title ? `: ${title}` : ''}${live ? ' (live now)' : ''}`;
-    return ` <a class="oc-where${live ? ' is-live' : ''}" href="${LIVE}/@${encodeURIComponent(channel)}" title="${esc(tip)}"><span class="oc-where-ic" aria-hidden="true">${live ? '<i class="oc-where-dot"></i>' : WHERE_ICON}</span><b class="oc-where-n">${esc(name)}</b>${title ? `<span class="oc-where-t">${esc(title)}</span>` : ''}</a>`;
+    return ` <a class="oc-where${live ? ' is-live' : ''}" ${isSubject(m.stream_channel_subject) ? `href="${LIVE}/u/${m.stream_channel_subject}"` : ''} title="${esc(tip)}"><span class="oc-where-ic" aria-hidden="true">${live ? '<i class="oc-where-dot"></i>' : WHERE_ICON}</span><b class="oc-where-n">${esc(name)}</b>${title ? `<span class="oc-where-t">${esc(title)}</span>` : ''}</a>`;
 }
 function globalMessage(m) {
     const t = hhmm(m.timestamp);
@@ -186,22 +200,22 @@ function globalMessage(m) {
     const av = /^(https:\/\/|\/[^/])/.test(String(m.avatar_url || '')) ? ` data-av="${esc(m.avatar_url)}"` : '';
     const relayAttrs = relay ? ` data-relay-platform="${esc(plat.slug)}" data-relay-name="${esc(bare)}"` : '';
     const who = handle
-        ? `<a class="oc-name" href="${LIVE}/@${encodeURIComponent(handle)}" data-handle="${esc(handle)}"${av} style="--nc:${esc(/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? m.profile_color : 'inherit')}">${attrs ? '' : hatHtml(m)}${name}</a>`
+        ? `<a class="oc-name" ${isSubject(m.subject) ? `href="${LIVE}/u/${m.subject}" data-subject="${m.subject}" data-handle="${esc(handle)}"` : ''}${av} style="--nc:${esc(/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? m.profile_color : 'inherit')}">${attrs ? '' : hatHtml(m)}${name}</a>`
         : relay
             ? `<button type="button" class="oc-name oc-anon oc-relay-name"${relayAttrs} aria-haspopup="dialog">${attrs ? '' : hatHtml(m)}${name}</button>`
             : `<span class="oc-name oc-anon">${name}</span>`;
     const where = whereChip(m);
-    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${Number(m.stream_id) ? ` data-stream="${Number(m.stream_id)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${linkify(m.message)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageCards(m)}</li>`;
+    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${Number(m.stream_id) ? ` data-stream="${Number(m.stream_id)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${linkify(m.message, m.mentions)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageCards(m)}</li>`;
 }
 function dmMessage(m, me, view = 'room') {
     const t = hhmm(m.created_at);
     // Vibe's answer (dm_messages.ai_name, dm-vibe.js): its own name, never "mine" though the asker sent it.
     const ai = m.ai_name ? String(m.ai_name) : null;
     const mine = !ai && me && m.sender_id === me.id;
-    if (ai && view === 'bubbles') return `<li class="oc-bubble-row oc-bubble-ai" data-id="${Number(m.id) || 0}" data-ai="1"><span class="oc-bubble-author">${esc(ai)} <span class="oc-ai-tag">AI</span></span><div class="oc-bubble">${linkify(m.message)}</div><time class="oc-bubble-time" datetime="${t.iso}">${t.text}</time></li>`;
-    if (ai) return `<li class="oc-msg oc-ai" data-id="${Number(m.id) || 0}" data-ai="1"><time class="oc-time" datetime="${t.iso}">${t.text}</time> <span class="oc-name">${esc(ai)} <span class="oc-ai-tag">AI</span></span> <span class="oc-text">${linkify(m.message)}</span></li>`;
-    if (view === 'bubbles') return `<li class="oc-bubble-row${mine ? ' oc-bubble-mine' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.sender_id) || 0}">${!mine ? `<span class="oc-bubble-author"${nameAttr(m, m.username)}>${esc(m.display_name || m.username)}</span>` : ''}<div class="oc-bubble">${linkify(m.message)}</div>${ui.messageAttachments({ media_attachments: m.attachments })}${ui.messageCards(m)}<time class="oc-bubble-time" datetime="${t.iso}">${t.text}${m.edited_at ? ` <span class="oc-edited" data-edited-at="${esc(m.edited_at)}">· edited ${esc(hhmm(m.edited_at).text)}</span>` : ''}</time></li>`;
-    return `<li class="oc-msg${mine ? ' oc-mine' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.sender_id) || 0}"><time class="oc-time" datetime="${t.iso}">${t.text}</time> <span class="oc-name"${nameAttr(m, m.username)}>${esc(m.display_name || m.username)}</span> <span class="oc-text">${linkify(m.message)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments({ media_attachments: m.attachments })}${ui.messageCards(m)}</li>`;
+    if (ai && view === 'bubbles') return `<li class="oc-bubble-row oc-bubble-ai" data-id="${Number(m.id) || 0}" data-ai="1"><span class="oc-bubble-author">${esc(ai)} <span class="oc-ai-tag">AI</span></span><div class="oc-bubble">${linkify(m.message, m.mentions)}</div><time class="oc-bubble-time" datetime="${t.iso}">${t.text}</time></li>`;
+    if (ai) return `<li class="oc-msg oc-ai" data-id="${Number(m.id) || 0}" data-ai="1"><time class="oc-time" datetime="${t.iso}">${t.text}</time> <span class="oc-name">${esc(ai)} <span class="oc-ai-tag">AI</span></span> <span class="oc-text">${linkify(m.message, m.mentions)}</span></li>`;
+    if (view === 'bubbles') return `<li class="oc-bubble-row${mine ? ' oc-bubble-mine' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.sender_id) || 0}">${!mine ? `<span class="oc-bubble-author"${nameAttr(m, m.username)}>${esc(m.display_name || m.username)}</span>` : ''}<div class="oc-bubble">${linkify(m.message, m.mentions)}</div>${ui.messageAttachments({ media_attachments: m.attachments })}${ui.messageCards(m)}<time class="oc-bubble-time" datetime="${t.iso}">${t.text}${m.edited_at ? ` <span class="oc-edited" data-edited-at="${esc(m.edited_at)}">· edited ${esc(hhmm(m.edited_at).text)}</span>` : ''}</time></li>`;
+    return `<li class="oc-msg${mine ? ' oc-mine' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.sender_id) || 0}"><time class="oc-time" datetime="${t.iso}">${t.text}</time> <span class="oc-name"${nameAttr(m, m.username)}>${esc(m.display_name || m.username)}</span> <span class="oc-text">${linkify(m.message, m.mentions)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments({ media_attachments: m.attachments })}${ui.messageCards(m)}</li>`;
 }
 // Vibe, OpenVibe's assistant, as a room's AI member (one click on the room's settings; a person's own chats with it are
 // server/rooms/vibe.js): how it should be in a group.
@@ -590,7 +604,7 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
             return convRow({ href: `/messages/${c.id}`, title, preview: c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet', at: c.last_message_at, unread: Number(c.unread_count) || 0, personPresence, avatarUrl: others.length === 1 ? others[0].avatar_url : '', who: others.length === 1 ? others[0] : null });
         });
         const recentPeople = [...new Map(participants.flat().filter((person) => person.id !== me.id).map((person) => [person.id, person])).values()].slice(0, 6);
-        const recentPicker = recentPeople.map((person) => `<li><form method="post" action="/messages/new"><input type="hidden" name="username" value="${esc(person.username || '')}"><button type="submit">${ui.initials(person.display_name || person.username, person.presence, { avatarUrl: person.avatar_url })}<span><span${nameAttr(person, person.username)}>${esc(person.display_name || person.username)}</span>${person.username ? ` <small>@${esc(person.username)}</small>` : ''}</span></button></form></li>`).join('');
+        const recentPicker = recentPeople.map((person) => `<li><form method="post" action="/messages/new"><input type="hidden" name="subject_id" value="${isSubject(person.subject_id) ? person.subject_id : ''}"><button type="submit">${ui.initials(person.display_name || person.username, person.presence, { avatarUrl: person.avatar_url })}<span><span${nameAttr(person, person.username)}>${esc(person.display_name || person.username)}</span>${person.username ? ` <small>@${esc(person.username)}</small>` : ''}</span></button></form></li>`).join('');
         const error = req.query.error ? notice('error', String(req.query.error).slice(0, 200)) : '';
         const done = req.query.unblocked ? notice('ok', 'Unblocked. They can message you again, and you them.') : '';
         const blocked = await dm.getBlockedUsers(me.id);
@@ -643,7 +657,7 @@ ${blockedList}`,
         const name = String((req.body && req.body.username) || '').trim();
         const back = '/messages';
         if (!/^[A-Za-z0-9_]{3,24}$/.test(name)) return res.redirect(303, `${back}?error=${encodeURIComponent('That is not a username')}`);
-        const target = await ctx.getUserByUsername(name) || await ctx.ensureUserByUsername(name).catch(() => null);
+        const target = await require('../chat/references').one(name);
         if (!target) return res.redirect(303, `${back}?error=${encodeURIComponent(`Nobody called ${name.slice(0, 24)} on OpenVibe`)}`);
         if (Number(target.id) === Number(actor.user.id)) return res.redirect(303, back);
         const status = await require('../chat/contacts').add(actor.user.id, target.id);
@@ -729,8 +743,7 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
         // Someone new: open (or find) the conversation, then send.
         const name = String(b.username || '').trim().replace(/^@/, '');
         if (!/^[A-Za-z0-9_]{3,24}$/.test(name)) return res.redirect(303, `${back}&error=${encodeURIComponent('Type their @username')}`);
-        let target = await ctx.getUserByUsername(name);
-        if (!target) target = await ctx.ensureUserByUsername(name).catch(() => null);
+        const target = await require('../chat/references').one(name);
         if (!target) return res.redirect(303, `${back}&error=${encodeURIComponent(`Nobody called ${name} on OpenVibe`)}`);
         const c = await dm.getOrCreateDirect(actor.user.id, target.id).catch(() => null);
         const id = c && typeof c === 'object' ? c.id : c;
@@ -741,18 +754,11 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
     router.post('/messages/new', formLimit, sameSite, async (req, res, next) => {
         const actor = await needUser(req, res); if (!actor) return;
         const name = String((req.body && req.body.username) || '').trim();
-        let target = /^[A-Za-z0-9_]{3,24}$/.test(name) ? await ctx.getUserByUsername(name) : null;
-        if (!target && /^[A-Za-z0-9_]{3,24}$/.test(name)) target = await ctx.ensureUserByUsername(name).catch(() => null);
-        // A Network friend (plan §AB.51): the person is in the friend's circle even when Chat has never talked
-        // to them, and their row is found by subject, so a renamed account still matches.
-        if (!target && /^[A-Za-z0-9_]{3,24}$/.test(name)) {
-            const friend = await require('../chat/network-friends').friendByName(actor.user.subject_id, name).catch(() => null);
-            if (friend && friend.id) target = friend;
-        }
-        if (!target) return res.redirect(303, `/messages?error=${encodeURIComponent(`Nobody called ${name.slice(0, 24)} on OpenVibe`)}`);
+        const subject = req.body?.subject_id;
+        if (subject !== undefined && (!isSubject(subject) || name)) return res.redirect(303, '/messages?error=Recipient%20unavailable');
         req.headers.authorization = `Bearer ${req.cookies.ov_token}`;
         return apiBridge(dmApi, '/conversations', {
-            body: () => ({ user_ids: [target.id] }),
+            body: () => subject ? { subject_ids: [subject] } : { usernames: [name] },
             ok: (r, s, p) => { const id = (p.conversation && p.conversation.id) || p.id; return s.redirect(303, id ? `/messages/${Number(id)}` : '/messages'); },
             fail: (r, s, status, error) => s.redirect(303, `/messages?error=${encodeURIComponent(error)}`),
         })(req, res, next);
@@ -1164,7 +1170,7 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
             ? `<span class="oc-name oc-ai-name">${esc(m.display_name || 'AI agent')}</span> <span class="oc-badge oc-ai" title="The stream's AI agent">AI agent</span>`
             : ai
             ? `<span class="oc-name oc-ai-name">${esc(m.display_name || 'AI')}</span> <span class="oc-badge oc-ai" title="An AI member of this room">AI</span>`
-            : `<a class="oc-name" href="${LIVE}/@${encodeURIComponent(m.username || '')}"${/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? ` style="--nc:${esc(m.profile_color)}"` : ''}><span class="oc-name-text"${nameAttr(m, m.username)}>${esc(m.display_name || m.username || 'someone')}</span></a>${roleBadge(m.user_role)}`;
+            : `<a class="oc-name" ${isSubject(m.subject) ? `href="${LIVE}/u/${m.subject}"` : ''}${/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '') ? ` style="--nc:${esc(m.profile_color)}"` : ''}><span class="oc-name-text"${nameAttr(m, m.username)}>${esc(m.display_name || m.username || 'someone')}</span></a>${roleBadge(m.user_role)}`;
         // An AI member writes Markdown (lists, bold, links): vibe-md.js escapes every character first, then marks it up.
         // The cards of this message: the author and the room's moderators may take them back, and put them back.
         const mayHide = !!(can.moderate || (me && !ai && !agent && Number(m.user_id) === Number(me.id)));
@@ -1172,7 +1178,7 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
         const cards = m.embeds_hidden
             ? `<span class="oc-card-hidden-note">Previews hidden</span>${mayHide ? ui.showForm(hideAction) : ''}`
             : ui.messageCards(m, { hide: hideAction });
-        const text = ai ? `<div class="oc-text vb-md">${md.render(m.message)}</div>` : `<span class="oc-text">${emojis ? require('../chat/emoji-text').render(m.message, emojis, linkify, esc) : linkify(m.message)}</span>`;
+        const text = ai ? `<div class="oc-text vb-md">${md.render(m.message)}</div>` : `<span class="oc-text">${emojis ? require('../chat/emoji-text').render(m.message, emojis, text => linkify(text, m.mentions), esc) : linkify(m.message, m.mentions)}</span>`;
         // The files the message carries (Media's composer attachments): a video plays, a picture shows, a sound
         // gets a bar, a file is a link.
         const files = ui.messageAttachments(m);
@@ -1511,7 +1517,7 @@ ${composer}${work ? `</div>${queuePanel(room, can, me, work)}</div>` : ''}`,
         const seen = (m) => { const t = ui.when(m.last_seen_at); return t.text ? ` · seen <time datetime="${t.iso}">${esc(t.text)}</time>` : ''; };
         const roleForm = (m) => m.role === 'owner' ? '<span class="oc-muted oc-role">owner</span>'
             : (m.role === 'mod' && !can.manage) ? '<span class="oc-muted oc-role">moderator</span>'
-                : `<form class="oc-role-form" method="post" action="/r/${esc(room.slug)}/members"><input type="hidden" name="username" value="${esc(m.username || '')}"><select name="role" aria-label="Role for ${esc(m.username || '')}">${choices.map((r) => roleOption(r, m.role)).join('')}</select><button type="submit" class="oc-icon-btn" aria-label="Set the role of ${esc(m.username || '')}" title="Set">${IC.check}</button></form>`;
+                : `<form class="oc-role-form" method="post" action="/r/${esc(room.slug)}/members"><input type="hidden" name="subject" value="${esc(m.subject_id || '')}"><select name="role" aria-label="Role for ${esc(m.username || '')}">${choices.map((r) => roleOption(r, m.role)).join('')}</select><button type="submit" class="oc-icon-btn" aria-label="Set the role of ${esc(m.username || '')}" title="Set">${IC.check}</button></form>`;
         const memberRow = (m) => `<li class="oc-row oc-row-static">${ui.initials(m.display_name || m.username || '?', m.presence)}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(m, m.username)}>${esc(m.display_name || m.username || '?')}</strong></span><span class="oc-row-sub">@${esc(m.username || '')}${seen(m)}</span></span>${roleForm(m)}</li>`;
         const addRole = rooms.joinRoleOf(room);
         const attachments = can.manage ? await rooms.attachments(room) : [];
@@ -1778,8 +1784,7 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
         if (!room || !(await rooms.access(room, actor.user)).read) return res.redirect(303, '/rooms');
         req.roomBack = `/r/${room.slug}/settings`;
         const name = String((req.body && req.body.username) || '').trim();
-        let target = /^[A-Za-z0-9_]{3,24}$/.test(name) ? await ctx.getUserByUsername(name) : null;
-        if (!target && /^[A-Za-z0-9_]{3,24}$/.test(name)) target = await ctx.ensureUserByUsername(name).catch(() => null);
+        const target = await require('../chat/references').one(name, req.body?.subject);
         if (!target) return res.redirect(303, `/r/${room.slug}/settings?error=${encodeURIComponent(`Nobody called ${name.slice(0, 24)} on OpenVibe`)}`);
         const role = await rooms.setRole(room, actor.user, target.id, String((req.body && req.body.role) || rooms.joinRoleOf(room)));
         if (role === 'blocked' || (room.visibility === 'private' && role === 'none')) require('../chat/chat-server').removeFromRoom(room.id, target.id);
