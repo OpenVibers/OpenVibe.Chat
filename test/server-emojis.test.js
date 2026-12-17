@@ -8,6 +8,7 @@
  * CHAT_SERVER_EMOJI_ENABLED is off (the default).
  */
 const assert = require('assert');
+const { ids: subjectIds } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
 
 const t = suite('server-emojis');
@@ -32,11 +33,11 @@ const list = (u) => h.http('GET', `/api/chat/servers/${slug}/emojis`, { token: u
 
 t('boot: a public server with an owner, a member, a moderator and an outsider', async () => {
     h = await boot({ env: { CHAT_SERVER_EMOJI_ENABLED: 'true' } });
-    owner = h.addUser('ann');
-    member = h.addUser('bob');
-    outsider = h.addUser('cat');
-    mod = h.addUser('mox');
-    staff = h.addUser('staffer', { role: 'global_mod' });
+    owner = h.addUser('ann', { subject: subjectIds.newId('user') });
+    member = h.addUser('bob', { subject: subjectIds.newId('user') });
+    outsider = h.addUser('cat', { subject: subjectIds.newId('user') });
+    mod = h.addUser('mox', { subject: subjectIds.newId('user') });
+    staff = h.addUser('staffer', { subject: subjectIds.newId('user'), role: 'global_mod' });
     for (const u of [owner, member, outsider, mod, staff]) await h.ctx.upsertUser(h.live.users.get(u.id));
     const r = await api('POST', '/', owner, { name: 'Emoji Place' });
     assert.strictEqual(r.status, 201, r.text);

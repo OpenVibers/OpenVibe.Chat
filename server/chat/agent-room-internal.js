@@ -32,8 +32,10 @@ router.post('/agent-room', serviceAuth.guard('chat.live_bridge.write'), async (r
         if (visibility === 'unlisted' && !linkSecretHash) return res.status(400).json({ error: 'The unlisted link is missing', code: 'agent_room.link' });
         const existing = await room.roomByAgentId(id);
         if (visibility === 'private' && !existing) return res.json({ room: null, archived: false });
-        let user = owner ? await ctx.getUserBySubject(owner) : null;
-        if (!user && body.owner_username) user = await ctx.ensureUserByUsername(String(body.owner_username));
+        if (owner && !require('./references').isSubject(owner)) return res.status(400).json({ error: 'Invalid owner', code: 'agent_room.owner' });
+        if (existing?.owner_subject && owner && existing.owner_subject !== owner) return res.status(409).json({ error: 'Owner mismatch', code: 'agent_room.owner' });
+        const user = owner ? await require('./references').one(null, owner) : null;
+        if (user && existing?.owner_id && Number(existing.owner_id) !== Number(user.id)) return res.status(409).json({ error: 'Owner mismatch', code: 'agent_room.owner' });
         const made = await room.ensureRoom(id, { name, subject: owner, owner: user, visibility, linkSecretHash });
         res.status(200).json({ room: made.slug, id: made.id, banner: room.BANNER, kind: made.kind, archived: false });
     } catch (err) {

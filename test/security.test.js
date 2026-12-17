@@ -9,6 +9,7 @@
  */
 const assert = require('assert');
 const WebSocket = require('ws');
+const { ids: subjectIds } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
 
 const t = suite('security');
@@ -23,11 +24,11 @@ async function joined(opts, join) {
 
 t('boot', async () => {
     h = await boot();
-    streamer = h.addUser('xstreamer', { role: 'streamer' });
-    other = h.addUser('ystreamer', { role: 'streamer' });
-    mod = h.addUser('xmod');
-    alice = h.addUser('alice');
-    bob = h.addUser('bob');
+    streamer = h.addUser('xstreamer', { subject: subjectIds.newId('user'), role: 'streamer' });
+    other = h.addUser('ystreamer', { subject: subjectIds.newId('user'), role: 'streamer' });
+    mod = h.addUser('xmod', { subject: subjectIds.newId('user') });
+    alice = h.addUser('alice', { subject: subjectIds.newId('user') });
+    bob = h.addUser('bob', { subject: subjectIds.newId('user') });
     chanX = h.addChannel(streamer.id, { moderators: [mod.id] });
     chanY = h.addChannel(other.id);
     streamX = h.addStream(streamer.id, chanX);
@@ -52,6 +53,13 @@ t('offline channel room: a streamer\'s /ban and /timeout stay in their channel (
     await own.next((m) => m.type === 'system' && m.message === 'bob has been unbanned.');
     const unban = h.live.effects.filter((e) => e.name === 'ban' && e.body.action === 'unban').pop();
     assert.strictEqual(unban.body.stream_id, streamX);
+    const legacy = h.addUser('legacy_viewer');
+    await h.ctx.upsertUser(h.live.users.get(legacy.id));
+    const numEffects = h.live.effects.length;
+    await h.sleep(1100);
+    own.sendJson({ type: 'chat', message: '/ban legacy_viewer' });
+    await own.next((m) => m.type === 'system' && m.message === 'No verified target found.');
+    assert.strictEqual(h.live.effects.length, numEffects, 'no moderation effect when the target lacks a subject');
     h.live.clearBans();
     await h.ctx.invalidateBans();
     own.close();

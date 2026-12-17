@@ -12,15 +12,23 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const { ids } = require('openvibe-contracts');
 const { globalMessage } = require('../server/web/pages');
 
 const base = { id: 7, timestamp: '2026-12-16T08:00:00Z', message: 'hello', role: 'user' };
-const inStream = globalMessage({ ...base, user_id: 3, username: 'maticus', display_name: 'Maticus', stream_channel: 'alex' });
-assert.match(inStream, /<a class="oc-where" href="https:\/\/openvibe\.live\/@alex" title="Said in alex(?:&#39;|')s stream"><span class="oc-where-ic" aria-hidden="true"><svg[^>]*>.*<\/svg><\/span><b class="oc-where-n">alex<\/b><\/a>/, 'a chip with the glyph and the channel');
+const channelSubject = ids.newId('user');
+const channelLink = 'href="https://openvibe.live/u/' + channelSubject + '"';
+const inStream = globalMessage({ ...base, user_id: 3, username: 'maticus', display_name: 'Maticus', stream_channel: 'alex', stream_channel_subject: channelSubject });
+assert.ok(inStream.includes(channelLink));
+assert.match(inStream.replace(' ' + channelLink, ''), /<a class="oc-where" title="Said in alex(?:&#39;|')s stream"><span class="oc-where-ic" aria-hidden="true"><svg[^>]*>.*<\/svg><\/span><b class="oc-where-n">alex<\/b><\/a>/, 'a chip with the glyph and the channel');
 // 12-16 (the owner: "not using my display name formatting/capitalization", "it should show title from the stream it came from
 // like it used to", "and should look nicer"): the channel as its owner writes it, the stream's title, a red pulse when live.
-const titled = globalMessage({ ...base, id: 11, user_id: 3, username: 'maticus', stream_channel: 'alex', stream_channel_name: 'Alex', source_stream_title: 'Cooking with the cat', source_is_live: 1 });
-assert.match(titled, /<a class="oc-where is-live" href="https:\/\/openvibe\.live\/@alex" title="Said in Alex(?:&#39;|')s stream: Cooking with the cat \(live now\)"><span class="oc-where-ic" aria-hidden="true"><i class="oc-where-dot"><\/i><\/span><b class="oc-where-n">Alex<\/b><span class="oc-where-t">Cooking with the cat<\/span><\/a>/);
+const titled = globalMessage({ ...base, id: 11, user_id: 3, username: 'maticus', stream_channel: 'alex', stream_channel_subject: channelSubject, stream_channel_name: 'Alex', source_stream_title: 'Cooking with the cat', source_is_live: 1 });
+assert.ok(titled.includes(channelLink));
+assert.match(titled.replace(' ' + channelLink, ''), /<a class="oc-where is-live" title="Said in Alex(?:&#39;|')s stream: Cooking with the cat \(live now\)"><span class="oc-where-ic" aria-hidden="true"><i class="oc-where-dot"><\/i><\/span><b class="oc-where-n">Alex<\/b><span class="oc-where-t">Cooking with the cat<\/span><\/a>/);
+const legacy = globalMessage({ ...base, stream_channel: 'alex' });
+assert.match(legacy, /<b class="oc-where-n">alex<\/b>/);
+assert.doesNotMatch(legacy, /<a class="oc-where"[^>]*href=/, 'unlinked history never navigates by its old handle');
 assert.ok(!/>@alex</.test(inStream), 'not the old "@alex" that read as a mention');
 
 const relayed = globalMessage({ ...base, id: 8, username: '[Twitch] pettytrajectoryba8z', display_name: '[Twitch] pettytrajectoryba8z', stream_channel: 'alex' });

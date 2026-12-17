@@ -16,14 +16,19 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const { ids } = require('openvibe-contracts');
 const { globalMessage } = require('../server/web/pages');
 
-const base = { id: 7, timestamp: '2026-12-16T08:00:00Z', message: 'gm', role: 'user', user_id: 3, username: 'maticus', display_name: 'Maticus' };
+const subject = ids.newId('user');
+const base = { id: 7, timestamp: '2026-12-16T08:00:00Z', message: 'gm', role: 'user', user_id: 3, subject, username: 'maticus', display_name: 'Maticus' };
 const named = globalMessage({ ...base, avatar_url: 'https://openvibe.network/avatar/maticus?s=80' });
-assert.match(named, /<a class="oc-name" href="https:\/\/openvibe\.live\/@maticus" data-handle="maticus" data-av="https:\/\/openvibe\.network\/avatar\/maticus\?s=80"/, 'the server marks the name for the card');
+assert.ok(named.includes('<a class="oc-name" href="https://openvibe.live/u/' + subject + '" data-subject="' + subject + '" data-handle="maticus" data-av="https://openvibe.network/avatar/maticus?s=80"'), 'the server marks the card with the stable subject and current label');
+const legacy = globalMessage({ ...base, subject: null });
+assert.match(legacy, /Maticus/);
+assert.doesNotMatch(legacy, /href=|data-handle=|data-subject=/, 'unlinked history is readable, never links to the current holder');
 assert.ok(!/data-av=/.test(globalMessage({ ...base, avatar_url: 'javascript:alert(1)' })), 'a picture that is not ours is left out');
 assert.ok(!/data-av=/.test(globalMessage({ ...base, avatar_url: '//evil.example/x.png' })), 'a protocol-relative picture is left out');
-assert.ok(!/data-handle=/.test(globalMessage({ ...base, user_id: null, username: '[RS] someone', display_name: '[RS] someone' })), 'a relayed name has no account and no card');
+assert.ok(!/data-handle=/.test(globalMessage({ ...base, user_id: null, subject: null, username: '[RS] someone', display_name: '[RS] someone' })), 'a relayed name has no account and no card');
 
 const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.js'), 'utf8');
 const card = js.slice(js.indexOf("if (cfg.view === 'global' && feed) (function () {"), js.indexOf('  hydrateFeed();'));

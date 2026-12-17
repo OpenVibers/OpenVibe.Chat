@@ -104,7 +104,7 @@ router.post('/:channelId/mods', requireAuth, async (req, res) => {
         const { username } = req.body;
         if (!username) return res.status(400).json({ error: 'Username is required' });
 
-        const targetUser = await ctx.ensureUserByUsername(username);
+        const targetUser = await require('./references').one(username);
         if (!targetUser) return res.status(404).json({ error: 'User not found' });
         if (targetUser.id === channel.user_id) {
             return res.status(400).json({ error: 'Channel owner is already a moderator' });

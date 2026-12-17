@@ -19,8 +19,8 @@ t('boot Chat against a stub Live', async () => {
     streamer = h.addUser('streamer', { role: 'streamer' });
     mod = h.addUser('moddy');
     alice = h.addUser('alice', { subject: 'usr_01J9AAAAAAAAAAAAAAAAAAAAAA' });
-    bob = h.addUser('bob');
-    admin = h.addUser('boss', { role: 'admin' });
+    bob = h.addUser('bob', { subject: 'usr_01J9BBBBBBBBBBBBBBBBBBBBBB' });
+    admin = h.addUser('boss', { role: 'admin', subject: 'usr_01J9DDDDDDDDDDDDDDDDDDDDDD' });
     channelId = h.addChannel(streamer.id, { moderators: [mod.id] });
     await h.db.addChannelModerator(channelId, mod.id, streamer.id);   // the moderator row is Chat's own (C-04)
     streamId = h.addStream(streamer.id, channelId, { managed: { id: 71, slug: 'main-slot', title: 'Main slot' } });

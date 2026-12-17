@@ -22,7 +22,8 @@ t('boot a server channel', async () => {
 t('registry and autocomplete use the current server', async () => {
     const listed = await api('GET', `/api/chat/commands?server=${slug}`, member);
     assert.strictEqual(listed.status, 200, listed.text);
-    for (const name of ['me', 'shrug', 'nick', 'poll', 'remind']) assert.ok(listed.body.commands.some((c) => c.name === name), name);
+    for (const name of ['me', 'shrug', 'poll', 'remind']) assert.ok(listed.body.commands.some((c) => c.name === name), name);
+    assert.ok(!listed.body.commands.some((c) => c.name === 'nick'));
     assert.ok(!listed.body.commands.some((c) => c.name === 'timeout'), 'member does not see moderator commands');
     assert.strictEqual((await api('GET', '/api/chat/commands', member)).body.commands.some((c) => c.name === 'timeout'), false);
     assert.strictEqual((await api('GET', `/api/chat/commands/autocomplete?server=${slug}&command=timeout&option=user`, member)).status, 403);
@@ -67,9 +68,11 @@ t('messages, nicknames, polls, reminders and vote work as the sender', async () 
     assert.match(r.body.reply, /\/remind/);
     assert.doesNotMatch(r.body.reply, /\/timeout/);
     r = await api('POST', `/api/chat/rooms/${room}/messages`, member, { message: '/nick Moon' });
-    assert.deepStrictEqual([r.status, r.body.reply], [200, 'Your server nickname is Moon.']);
+    assert.strictEqual(r.status, 409, r.text);
+    // A pre-migration nickname remains private, not a current identity.
+    await h.db.run("UPDATE chat_server_members SET nickname = 'Moon' WHERE user_id = ?", [member.id]);
     r = await api('POST', `/api/chat/rooms/${room}/messages`, member, { message: '/shrug okay' });
-    assert.strictEqual(r.body.message.display_name, 'Moon');
+    assert.strictEqual(r.body.message.display_name, member.display_name);
     assert.match(r.body.message.message, /¯\\_\(ツ\)_\/¯/);
     r = await api('POST', `/api/chat/rooms/${room}/messages`, member, { message: '/poll Lunch? | Soup | Salad' });
     assert.strictEqual(r.status, 201, r.text);

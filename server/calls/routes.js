@@ -95,7 +95,7 @@ async function findUser(id, username) {
         user = await ctx.getUserById(id);
         if (!user) { await ctx.ensureUsers([id]).catch(() => {}); user = await ctx.getUserById(id); }
     }
-    if (!user && username) user = await ctx.ensureUserByUsername(username);
+    if (!id && username) user = await require('../chat/references').one(username);
     return user || null;
 }
 

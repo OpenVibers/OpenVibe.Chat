@@ -19,7 +19,6 @@ const { requireAuth } = require('../auth/auth');
 const { limits } = require('../net/actor-limits');
 const dm = require('./dm');
 const contacts = require('./contacts');
-const networkFriends = require('./network-friends');
 const ctx = require('../live-context');
 const prefStores = require('../prefs/stores');
 const database = require('../db/database');
@@ -133,21 +132,18 @@ router.post('/conversations', startLimit, async (req, res) => {
     try {
         const { name } = req.body;
         let user_ids = req.body.user_ids;
-        // 11-14: a site that knows a person by their OpenVibe username (Network's friends, the menu's Chat) may name them
-        // instead of Chat's own ids: { usernames: ['maya'] }, resolved as the friends route resolves them.
-        if ((!Array.isArray(user_ids) || !user_ids.length) && Array.isArray(req.body.usernames)) {
-            user_ids = [];
-            const wanted = req.body.usernames.slice(0, 10)
-                .map((u) => String(u || '').trim().replace(/^@/, ''))
-                .filter((n) => /^[A-Za-z0-9_]{2,32}$/.test(n));
-            // The person's Network friends (plan §AB.51): a friend is reachable by name even when Chat has
-            // never talked to them, and their Chat row is found by subject, so a renamed account still matches.
-            for (const name0 of wanted) {
-                const t = await ctx.getUserByUsername(name0) || await ctx.ensureUserByUsername(name0).catch(() => null);
-                if (t) { user_ids.push(t.id); continue; }
-                const friend = await networkFriends.friendByName(req.user.subject_id, name0);
-                if (friend && friend.id) user_ids.push(friend.id);
-            }
+        const refs = require('./references');
+        const has = key => Object.prototype.hasOwnProperty.call(req.body, key);
+        if (['user_ids', 'usernames', 'subject_ids'].filter(has).length !== 1) {
+            return res.status(400).json({ error: 'Supply exactly one recipient list' });
+        }
+        let expected;
+        if (has('subject_ids') || has('usernames')) {
+            const resolved = has('subject_ids') ? await refs.forSubjects(req.body.subject_ids)
+                : await refs.forNames(req.body.usernames, req.user.subject_id);
+            if (!resolved?.length) return res.status(400).json({ error: 'Recipient unavailable' });
+            expected = new Map(resolved.map(r => [Number(r.id), r.subject_id]));
+            user_ids = [...expected.keys()];
         }
         if (!user_ids || !Array.isArray(user_ids) || user_ids.length === 0) {
             return res.status(400).json({ error: 'user_ids array required' });
@@ -176,7 +172,7 @@ router.post('/conversations', startLimit, async (req, res) => {
         for (const uid of participantIds) {
             if (uid === req.user.id) continue;
             const target = await ctx.getUserById(uid);
-            if (!target) return res.status(400).json({ error: 'User not found' });
+            if (!target || (expected && expected.get(uid) !== target.subject_id)) return res.status(400).json({ error: 'User not found' });
             if (target.is_banned) return res.status(400).json({ error: 'Cannot message banned users' });
             if (await dm.isBlockedEither(req.user.id, uid)) {
                 return res.status(403).json({ error: 'Cannot start a conversation with this user' });
@@ -191,15 +187,21 @@ router.post('/conversations', startLimit, async (req, res) => {
             }
         }
 
-        let conversationId;
-        if (participantIds.length === 2) {
-            const otherId = participantIds.find(id => id !== req.user.id);
-            conversationId = await dm.getOrCreateDirect(req.user.id, otherId);
-        } else {
+        const conversationId = await database.tx(async () => {
+            // Check the immutable mappings again inside the same transaction that
+            // inserts the conversation and every participant. No outbound requests here.
+            if (expected) {
+                const rows = await database.all('SELECT id, subject_id FROM ctx_users WHERE subject_id = ANY(?) ORDER BY id FOR SHARE', [[...expected.values()]]);
+                if (rows.length !== expected.size || rows.some(r => expected.get(Number(r.id)) !== r.subject_id)) return null;
+            }
+            if (participantIds.length === 2) {
+                const otherId = participantIds.find(id => id !== req.user.id);
+                return dm.getOrCreateDirect(req.user.id, otherId);
+            }
             const safeName = name ? String(name).replace(/<[^>]*>/g, '').replace(/[\\`'"<>(){};:/\[\]]/g, '').replace(/\s+/g, ' ').trim().slice(0, 100) : null;
-            conversationId = await dm.createConversation(req.user.id, participantIds, safeName);
-        }
-
+            return dm.createConversation(req.user.id, participantIds, safeName);
+        });
+        if (!conversationId) return res.status(409).json({ error: 'Recipient unavailable' });
         const conversation = await dm.getConversation(conversationId);
         conversation.participants = await dm.getParticipants(conversationId);
         await withPresence(req.user.subject_id, [conversation]);
@@ -492,7 +494,7 @@ router.post('/contacts', manageLimit, async (req, res) => {
     try {
         const username = String((req.body && req.body.username) || '').trim();
         if (!/^[A-Za-z0-9_]{3,24}$/.test(username)) return res.status(400).json({ error: 'That is not a username' });
-        const target = await ctx.getUserByUsername(username) || await ctx.ensureUserByUsername(username).catch(() => null);
+        const target = await require('./references').one(username);
         if (!target) return res.status(404).json({ error: 'Nobody on OpenVibe goes by that name' });
         if (Number(target.id) === Number(req.user.id)) return res.status(400).json({ error: 'That is you' });
         if (await dm.hasBlocked(req.user.id, target.id) || await dm.hasBlocked(target.id, req.user.id)) {

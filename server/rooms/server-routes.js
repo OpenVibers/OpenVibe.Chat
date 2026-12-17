@@ -151,9 +151,7 @@ router.post('/:slug/members', requireAuth, manageLimit, async (req, res) => {
     try {
         const name = String((req.body && req.body.username) || '').trim();
         const subject = String((req.body && req.body.subject) || '').replace(/^user:/, '').trim();
-        let target = null;
-        if (/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(subject)) target = await ctx.getUserBySubject(subject);
-        else if (/^[A-Za-z0-9_]{3,24}$/.test(name)) target = await ctx.getUserByUsername(name) || await ctx.ensureUserByUsername(name).catch(() => null);
+        const target = await require('../chat/references').one(name, Object.hasOwn(req.body || {}, 'subject') ? subject : null);
         if (!target) return res.status(404).json({ error: subject ? 'No such OpenVibe account' : `Nobody called ${name.slice(0, 24)} on OpenVibe`, code: 'servers.no_user' });
         const role = await servers.setRole(server, req.user, target.id, String((req.body && req.body.role) || 'member'));
         if (role === 'blocked' || role == null) {
@@ -312,7 +310,7 @@ router.post('/:slug/invites', requireAuth, manageLimit, async (req, res) => {
         const targetId = Number(b.user_id) || 0;
         const name = String(b.username || '').trim();
         if (targetId || /^[A-Za-z0-9_]{3,24}$/.test(name)) {
-            const target = targetId ? await ctx.getUserById(targetId) : await ctx.getUserByUsername(name) || await ctx.ensureUserByUsername(name).catch(() => null);
+            const target = targetId ? await ctx.getUserById(targetId) : await require('../chat/references').one(name);
             if (!target) return res.status(404).json({ error: `Nobody called ${name.slice(0, 24)} on OpenVibe`, code: 'servers.no_user' });
             const invite = await servers.invitePerson(server, req.user, target.id);
             return res.status(201).json({ invite, user_id: target.id, url: `${siteUrl()}/join/${invite.code}` });

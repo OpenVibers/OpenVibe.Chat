@@ -2,7 +2,7 @@
 /**
  * Names wear their items (12-16, the owner: "users are still missing their hats/equips/name effects … that needs to
  * applies to user's names everywhere across all sites"): Chat marks the element that holds a person's name with
- * data-ov-subject (or data-ov-user when only the username is known) so openvibe-shared 4.457.0's navbar dresses it:
+ * data-ov-subject (and never a recycled username) so openvibe-shared 4.457.0's navbar dresses it:
  *   - Global lines (history-store subject + globalMessage + chat.js globalItem), room messages, DMs, member lists,
  *     who's here and the people lists;
  *   - a marked name does not also draw the old per-message nameFX/hatFX (the hat would show twice); the old drawing
@@ -30,11 +30,11 @@ const FX = { nameFX: { cssClass: 'name-fx-galaxy' }, hatFX: { hatChar: '🎩', a
     assert.ok(!/ov-hat|ov-fx|ov-badge|🎩/.test(html), 'no old hat, badge or name effect beside a marked name');
 }
 
-// No subject: the username marks it (Navbar looks it up), still without the old drawing.
+// No subject: preserve the original item, never dress it with a new owner's items.
 {
     const html = globalMessage({ ...base, user_id: 3, username: 'bob', core_username: 'bob', display_name: 'Bob', ...FX });
-    assert.ok(html.includes('<span class="oc-name-text" data-ov-user="bob">Bob</span>'), 'data-ov-user when only the username is known');
-    assert.ok(!/ov-hat|ov-fx|ov-badge|🎩/.test(html), 'no old hat beside a marked-by-username name');
+    assert.doesNotMatch(html, /data-ov-user|data-ov-subject|href="https:\/\/openvibe\.live\/@bob/);
+    assert.match(html, /ov-hat/);
 }
 
 // A sender that cannot be marked keeps the old drawing: a username that is not a Chat username (no subject).
@@ -57,7 +57,7 @@ const FX = { nameFX: { cssClass: 'name-fx-galaxy' }, hatFX: { hatChar: '🎩', a
     assert.ok(dmMessage(m, { id: 2 }, 'room').includes(`<span class="oc-name" data-ov-subject="${SUBJ}">Bob</span>`));
     assert.ok(dmMessage(m, { id: 2 }, 'bubbles').includes(`<span class="oc-bubble-author" data-ov-subject="${SUBJ}">Bob</span>`));
     const plain = { ...m, subject: null, sender_subject_id: null };
-    assert.ok(dmMessage(plain, { id: 2 }, 'room').includes('<span class="oc-name" data-ov-user="bob">Bob</span>'), 'falls back to the username');
+    assert.ok(dmMessage(plain, { id: 2 }, 'room').includes('<span class="oc-name">Bob</span>'), 'without a subject the name stays plain');
     const ai = { ...m, ai_name: 'Vibe', subject: null };
     assert.ok(!/data-ov-/.test(dmMessage(ai, { id: 2 }, 'room')), 'an AI answer is not a person');
 }
@@ -65,9 +65,9 @@ const FX = { nameFX: { cssClass: 'name-fx-galaxy' }, hatFX: { hatChar: '🎩', a
 // The data carries the subject: history-store, room and DM queries; dm-routes keeps `subject` on the row.
 {
     const history = read('server/chat/history-store.js');
-    assert.strictEqual(history.split('u.subject_id AS subject').length - 1, 2, 'GLOBAL_SELECT and CHANNEL_SELECT carry subject');
+    assert.strictEqual(history.split('COALESCE(cm.subject_id, u.subject_id) AS subject').length - 1, 2, 'GLOBAL_SELECT and CHANNEL_SELECT carry subject');
     assert.match(read('server/rooms/rooms.js'), /COALESCE\(m\.subject_id, u\.subject_id\) AS subject/);
-    assert.match(read('server/chat/dm.js'), /m\.sender_subject_id AS subject/);
+    assert.match(read('server/chat/dm.js'), /COALESCE\(m\.sender_subject_id, u\.subject_id\) AS subject/);
     const dmRoutes = read('server/chat/dm-routes.js');
     assert.match(dmRoutes, /if \(m\.subject == null && m\.sender_subject_id\) m\.subject = m\.sender_subject_id;/);
     const server = read('server/chat/chat-server.js');

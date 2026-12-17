@@ -20,7 +20,6 @@ const BUILT_INS = [
     { name:'help', description:'Show available commands', options:[] },
     { name:'mute', description:'Mute a member for five minutes', options:[{name:'user',description:'Member',type:'user',required:true}], permission:'moderate' },
     { name:'timeout', description:'Temporarily mute a member', options:[{name:'user',description:'Member',type:'user',required:true},{name:'seconds',description:'Duration',type:'integer',required:false,choices:['60','300','900']}], permission:'moderate' },
-    { name:'nick', description:'Set your server nickname', options:[{name:'name',description:'New nickname',type:'string',required:true}] },
     { name:'poll', description:'Ask a poll in this channel', options:[{name:'question',description:'Question and options separated by |',type:'string',required:true}] },
     { name:'vote', description:'Vote in a poll', options:[{name:'poll',description:'Poll number',type:'integer',required:true},{name:'option',description:'Option number',type:'integer',required:true}] },
     { name:'remind', description:'Remind yourself in this channel', options:[{name:'when',description:'10m, 2h or 1d and a message',type:'string',required:true}] },

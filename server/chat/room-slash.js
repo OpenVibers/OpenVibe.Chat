@@ -24,18 +24,14 @@ async function parse(room, user, raw) {
         const available = require('./slash-commands').BUILT_INS.filter((command) => !command.permission || a.moderate);
         return { handled: true, reply: `Commands: ${available.map((command) => `/${command.name}`).join(', ')}` };
     }
-    if (name === 'nick') {
-        if (!room.server_id) error(422, 'commands.server_only', '/nick works in a server channel');
-        if (!/^[^\x00-\x1f\x7f]{2,32}$/.test(args)) error(422, 'commands.options', 'Use /nick <2–32 character name>');
-        await db.run('UPDATE chat_server_members SET nickname = ? WHERE server_id = ? AND user_id = ?', [args, room.server_id, user.id]);
-        return { handled: true, reply: `Your server nickname is ${args}.` };
-    }
+    // Keep the legacy command recognizable but never store a second public identity.
+    if (name === 'nick') error(409, 'identity.network_required', 'Edit your OpenVibe username at https://openvibe.my/profile#username');
     if (name === 'mute' || name === 'timeout') {
         if (!room.server_id) error(422, 'commands.server_only', `/${name} works in a server channel`);
         const server = await servers.byId(room.server_id);
         const access = await servers.access(server, user);
         if (!access.moderate) error(403, 'commands.forbidden', 'You do not have permission');
-        const bits = args.split(/\s+/), target = await ctx.getUserByUsername(bits[0].replace(/^@/, ''));
+        const bits = args.split(/\s+/), target = await require('./references').one(bits[0].replace(/^@/, ''));
         if (!target || !(await servers.roleIn(server.id, target.id))) error(404, 'commands.no_user', 'No such member');
         const role = await servers.roleIn(server.id, target.id);
         if (role === 'owner' || (!access.staff && RANK[access.role] >= RANK[role])) error(403, 'commands.rank', 'You cannot time out this member');
