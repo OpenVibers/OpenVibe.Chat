@@ -1,10 +1,11 @@
 'use strict';
 /**
  * Server owners' audience (views plan step 5, 12-16): beside OpenVibe.Media's real "people who opened", Chat counts
- * the distinct people who posted in its own room_messages table, per room and for the whole server — "N opened,
- * M chatted, K only read". Below 5 people it says "Fewer than 5 people" (Report's floor); when Media's opens are
- * below the chatters (people chatting through a relay never open the page) it says "M chatted" alone, never a
- * negative "only read". Only the server owner sees it; moderators/admins and other roles never ask Media.
+ * the distinct people who posted in its own room_messages table, per room and for the whole server — "All time:
+ * N opened, M chatted, K only read". Below 5 people it says "All time: Fewer than 5 people" (Report's floor); when
+ * Media's opens are below the chatters (people chatting through a relay never open the page) it says "All time:
+ * M chatted" alone, never a negative "only read". Only the server owner sees it; moderators/admins and other roles
+ * never ask Media.
  */
 const assert = require('assert');
 const http = require('http');
@@ -55,14 +56,14 @@ t('boot and seed a server with rooms, chatters and a Media stub', async () => {
 
 t('summaries: counts, the 5-person floor, and chatters exceeding opens', async () => {
     const { summarizeAudience } = require('../server/web/server-audience');
-    assert.deepStrictEqual(summarizeAudience(12, 5), { opened: 12, chatted: 5, onlyRead: 7, hidden: false, line: '12 opened, 5 chatted, 7 only read' });
-    assert.deepStrictEqual(summarizeAudience(4, 2), { opened: null, chatted: null, onlyRead: null, hidden: true, line: 'Fewer than 5 people' });
-    assert.strictEqual(summarizeAudience(0, 0).line, 'Fewer than 5 people');
+    assert.deepStrictEqual(summarizeAudience(12, 5), { opened: 12, chatted: 5, onlyRead: 7, hidden: false, line: 'All time: 12 opened, 5 chatted, 7 only read' });
+    assert.deepStrictEqual(summarizeAudience(4, 2), { opened: null, chatted: null, onlyRead: null, hidden: true, line: 'All time: Fewer than 5 people' });
+    assert.strictEqual(summarizeAudience(0, 0).line, 'All time: Fewer than 5 people');
     const relay = summarizeAudience(3, 6);
-    assert.deepStrictEqual(relay, { opened: null, chatted: 6, onlyRead: null, hidden: false, line: '6 chatted' }, 'when Media opens are below chatters, say M chatted alone');
+    assert.deepStrictEqual(relay, { opened: null, chatted: 6, onlyRead: null, hidden: false, line: 'All time: 6 chatted' }, 'when Media opens are below chatters, say M chatted alone');
     assert.ok(!/only read/.test(relay.line) && !/-/.test(relay.line), 'never a negative only-read');
-    assert.strictEqual(summarizeAudience(6, 6).line, '6 opened, 6 chatted, 0 only read');
-    assert.strictEqual(summarizeAudience(null, 8).line, '8 chatted');
+    assert.strictEqual(summarizeAudience(6, 6).line, 'All time: 6 opened, 6 chatted, 0 only read');
+    assert.strictEqual(summarizeAudience(null, 8).line, 'All time: 8 chatted');
 });
 
 t('owner sees N opened, M chatted, K only read per room and whole server; distinct and deduped', async () => {
@@ -101,12 +102,12 @@ t('owner sees N opened, M chatted, K only read per room and whole server; distin
     const page = await getPage('/s/counts-test/settings', ann);
     assert.strictEqual(page.status, 200);
     assert.ok(page.text.includes('id="oc-audience"') && page.text.includes('>Audience</h2>'), 'the owner sees the audience section');
-    assert.ok(page.text.includes('12 opened, 5 chatted, 7 only read'), 'whole server: opened, chatted, only read');
-    assert.ok(page.text.includes('7 opened, 5 chatted, 2 only read'), 'per room: general');
-    assert.ok(page.text.includes('6 opened, 1 chatted, 5 only read'), 'per room: the other channel');
-    assert.deepStrictEqual(page.page.views.audience.server, { opened: 12, chatted: 5, onlyRead: 7, hidden: false, line: '12 opened, 5 chatted, 7 only read' });
+    assert.ok(page.text.includes('All time: 12 opened, 5 chatted, 7 only read'), 'whole server: opened, chatted, only read');
+    assert.ok(page.text.includes('All time: 7 opened, 5 chatted, 2 only read'), 'per room: general');
+    assert.ok(page.text.includes('All time: 6 opened, 1 chatted, 5 only read'), 'per room: the other channel');
+    assert.deepStrictEqual(page.page.views.audience.server, { opened: 12, chatted: 5, onlyRead: 7, hidden: false, line: 'All time: 12 opened, 5 chatted, 7 only read' });
     const general = page.page.views.audience.rooms.find((r) => r.id === counts.general.id);
-    assert.deepStrictEqual(general, { id: counts.general.id, slug: counts.general.slug, channel: 'general', name: 'general', kind: 'community', opened: 7, chatted: 5, onlyRead: 2, hidden: false, line: '7 opened, 5 chatted, 2 only read' });
+    assert.deepStrictEqual(general, { id: counts.general.id, slug: counts.general.slug, channel: 'general', name: 'general', kind: 'community', opened: 7, chatted: 5, onlyRead: 2, hidden: false, line: 'All time: 7 opened, 5 chatted, 2 only read' });
     assert.strictEqual(page.page.views.audience.server.chatted, 5, 'the person in two rooms counts once for the server');
     const serverCall = asked.find((x) => x.url.includes('kind=server'));
     const roomCall = asked.find((x) => x.url.includes('kind=room'));
@@ -118,15 +119,15 @@ t('owner sees N opened, M chatted, K only read per room and whole server; distin
 t('floor and relay honesty on the owner page', async () => {
     const floor = await getPage('/s/floor-test/settings', ann);
     assert.strictEqual(floor.status, 200);
-    assert.ok(floor.text.includes('Fewer than 5 people'), 'below 5 people shows the floor');
+    assert.ok(floor.text.includes('All time: Fewer than 5 people'), 'below 5 people shows the floor');
     assert.ok(!/\b4 opened\b/.test(floor.text), 'the exact small counts are not shown');
     assert.strictEqual(floor.page.views.audience.server.hidden, true);
 
     const relay = await getPage('/s/relay-test/settings', ann);
     assert.strictEqual(relay.status, 200);
-    assert.ok(relay.text.includes('6 chatted'), 'chatters exceed Media opens: say M chatted alone');
+    assert.ok(relay.text.includes('All time: 6 chatted'), 'chatters exceed Media opens: say M chatted alone');
     assert.ok(!relay.text.includes('only read'), 'no only-read line when opens are below chatters');
-    assert.strictEqual(relay.page.views.audience.server.line, '6 chatted');
+    assert.strictEqual(relay.page.views.audience.server.line, 'All time: 6 chatted');
     assert.strictEqual(relay.page.views.audience.server.onlyRead, null);
 });
 

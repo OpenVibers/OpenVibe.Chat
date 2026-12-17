@@ -1,8 +1,8 @@
 'use strict';
 /**
  * A server owner's audience (views plan step 5, 12-16; the owner: "Only show real view counts to the creators and
- * admins"). OpenVibe.Media counts the real people who opened a room (#859); Chat counts the distinct people who
- * posted in its own room_messages table. Beside each other: "N opened, M chatted, K only read".
+ * admins"). OpenVibe.Media counts the all-time real people who opened a room (#859); Chat counts the distinct people
+ * who posted in its own room_messages table. Beside each other: "All time: N opened, M chatted, K only read".
  *
  * Honesty and privacy:
  *   - below 5 people, say "Fewer than 5 people" (Report's floor), never the split;
@@ -33,10 +33,10 @@ function summarizeAudience(opened, chatted) {
     const o = countOf(opened);
     const c = Math.max(0, countOf(chatted) || 0);
     const top = Math.max(o == null ? 0 : o, c);
-    if (top < FLOOR) return { opened: null, chatted: null, onlyRead: null, hidden: true, line: 'Fewer than 5 people' };
-    if (o == null || o < c) return { opened: null, chatted: c, onlyRead: null, hidden: false, line: `${c} chatted` };
+    if (top < FLOOR) return { opened: null, chatted: null, onlyRead: null, hidden: true, line: 'All time: Fewer than 5 people' };
+    if (o == null || o < c) return { opened: null, chatted: c, onlyRead: null, hidden: false, line: `All time: ${c} chatted` };
     const onlyRead = o - c;
-    return { opened: o, chatted: c, onlyRead, hidden: false, line: `${o} opened, ${c} chatted, ${onlyRead} only read` };
+    return { opened: o, chatted: c, onlyRead, hidden: false, line: `All time: ${o} opened, ${c} chatted, ${onlyRead} only read` };
 }
 
 /** A server's rooms (channels) with the ids the view store uses. */
@@ -54,7 +54,7 @@ async function chatterSets(rooms) {
     const byRoom = new Map(ids.map((id) => [id, new Set()]));
     const all = new Set();
     if (!ids.length) return { byRoom, all };
-    const rows = await db.all(`SELECT room_id, 'u:' || COALESCE(NULLIF(subject_id, ''), CAST(user_id AS text)) AS person
+    const rows = await db.all(`SELECT DISTINCT room_id, 'u:' || COALESCE(NULLIF(subject_id, ''), CAST(user_id AS text)) AS person
         FROM room_messages
         WHERE room_id IN (${ids.map(() => '?').join(',')})
           AND is_deleted = 0 AND user_id > 0 AND ai_member_id IS NULL AND agent_stream = false`, ids);
