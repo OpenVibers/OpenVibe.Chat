@@ -215,7 +215,7 @@ function globalMessage(m) {
             ? `<button type="button" class="oc-name oc-anon oc-relay-name"${relayAttrs} aria-haspopup="dialog">${attrs ? '' : hatHtml(m)}${name}</button>`
             : `<span class="oc-name oc-anon">${name}</span>`;
     const where = whereChip(m);
-    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${Number(m.stream_id) ? ` data-stream="${Number(m.stream_id)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${linkify(m.message, m.mentions)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageCards(m)}</li>`;
+    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${Number(m.stream_id) ? ` data-stream="${Number(m.stream_id)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${linkify(m.message, m.mentions)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}</li>`;
 }
 function dmMessage(m, me, view = 'room') {
     const t = hhmm(m.created_at);
@@ -399,7 +399,7 @@ ${about ? `<p>${esc(about)}</p>
             }
         } catch { /* the names stay plain */ }
         const composer = actor.kind === 'user'
-            ? (actor.user.is_banned ? notice('error', 'Your account is banned from chat.') : shell.composer({ action: '/send', label: 'Message to everyone', placeholder: 'Message everyone on OpenVibe', max: 500 }))
+            ? (actor.user.is_banned ? notice('error', 'Your account is banned from chat.') : shell.composer({ action: '/send', label: 'Message to everyone', placeholder: 'Message everyone on OpenVibe', max: 500, media: Boolean(isSubject(actor.user.subject_id) && require('../chat/global-attachments').enabled()) }))
             : `<p class="oc-signin"><a class="oc-button" href="/auth/login?next=%2F">Sign in with OpenVibe</a> to chat. Anyone can read along.</p>`;
         const error = req.query.error ? notice('error', String(req.query.error).slice(0, 200)) : '';
         const signedIn = actor.kind === 'user';
@@ -492,13 +492,38 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
     });
 
     const chatApi = require('../chat/routes');
+    const globalFiles = require('../chat/global-attachments');
+    let globalUploads = 0;
+    const receiveGlobalFile = require('multer')({ storage: require('multer').memoryStorage(),
+        limits: { files: 1, fields: 0, fileSize: globalFiles.MAX_UPLOAD } }).single('file');
+    router.post('/global/attachments', formLimit, async (req, res, next) => {
+        if (!siteOrigin || req.get('origin') !== siteOrigin) return res.status(403).json({ error: 'Upload only from Chat.' });
+        if (!globalFiles.enabled()) return res.status(503).json({ error: 'Global Chat attachments are unavailable.' });
+        const actor = await viewerOf(req);
+        if (actor.kind !== 'user') return res.status(401).json({ error: 'Sign in to attach files.' });
+        if (!isSubject(actor.user.subject_id) || actor.user.is_banned) return res.status(403).json({ error: 'You cannot attach files in Global Chat.' });
+        if (globalUploads >= 4) return res.status(429).json({ error: 'Uploads are busy. Try again in a moment.' });
+        globalUploads++;
+        let counting = true;
+        const release = () => { if (counting) { counting = false; globalUploads--; } };
+        res.once('finish', release).once('close', release);
+        return receiveGlobalFile(req, res, (err) => {
+            if (err) return res.status(err.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: 'Attach one file up to 10 MB.' });
+            next();
+        });
+    }, async (req, res) => {
+        try { return res.status(201).json(await globalFiles.upload(req.file, req.cookies.ov_token)); }
+        catch (err) { return res.status(err.status || 502).json({ error: err.status ? err.message : 'The file did not upload.' }); }
+    });
     router.post('/send', formLimit, sameSite, async (req, res, next) => {
+        const json = req.is('application/json');
+        if (json && (!siteOrigin || req.get('origin') !== siteOrigin)) return res.status(403).json({ error: 'Send only from Chat.' });
         if (!(await needUser(req, res))) return;
-        req.headers.authorization = `Bearer ${req.cookies.ov_token}`;
+        req.headers.authorization = 'Bearer ' + req.cookies.ov_token;
         return apiBridge(chatApi, '/send', {
-            body: (r) => ({ message: String((r.body && r.body.message) || '').slice(0, 6000) }),
-            ok: (r, s) => s.redirect(303, '/#oc-compose'),
-            fail: (r, s, status, error) => s.redirect(303, `/?error=${encodeURIComponent(error)}#oc-compose`),
+            body: (r) => ({ message: String((r.body && r.body.message) || '').slice(0, 6000), attachments: r.body?.attachments, reply_to_id: r.body?.reply_to_id }),
+            ok: (r, s) => json ? s.type('json').send(JSON.stringify({ ok: true })) : s.redirect(303, '/#oc-compose'),
+            fail: (r, s, status, error) => json ? s.status(status).type('json').send(JSON.stringify({ error })) : s.redirect(303, '/?error=' + encodeURIComponent(error) + '#oc-compose'),
         })(req, res, next);
     });
 

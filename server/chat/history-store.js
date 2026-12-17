@@ -135,6 +135,7 @@ async function page(room, { limit, before, channelUsername, decorate } = {}) {
     // Copies: the page memo holds the rows, and a refreshed card must not change what the next reader sees.
     const rows = page.rows;
     const messages = decorate ? decorate(rows.map((x) => ({ ...x }))) : rows.map((x) => ({ ...x }));
+    if (r.kind === 'global') await require('./global-attachments').hydrate(messages);
     await linkCards.hydrate(messages, 'chat_messages');
     await linkPreviews.attach(messages, 'chat');
     for (const message of messages) delete message.edit_history;
@@ -154,6 +155,7 @@ async function delta(room, { afterId, limit, channelUsername, decorate } = {}) {
     const complete = rows.length <= lim;
     if (!complete) rows = rows.slice(0, lim);
     const messages = decorate ? decorate(rows.map((x) => ({ ...x }))) : rows.map((x) => ({ ...x }));
+    if (r.kind === 'global') await require('./global-attachments').hydrate(messages);
     await linkCards.hydrate(messages, 'chat_messages');
     await linkPreviews.attach(messages, 'chat');
     for (const message of messages) delete message.edit_history;

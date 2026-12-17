@@ -155,7 +155,7 @@ function anyKind(kind) {
 
 /** The row helpers over one table: room_message_attachments (rooms) or dm_message_attachments (direct messages). */
 function tableHelpers(table) {
-    if (!/^(room|dm)_message_attachments$/.test(table)) throw new Error('no such attachments table');
+    if (!/^(room|dm|global)_message_attachments$/.test(table)) throw new Error('no such attachments table');
     return {
         async createRows(messageId, items) {
             const out = [];

@@ -51,7 +51,16 @@ t('static wiring: guarded OpenVibeViews.open, refs in page JSON, no service toke
     const chat = read('public/web/chat.js');
     assert.ok(chat.includes('var ref = cfg.openRef;') && chat.includes('!window.OpenVibeViews') && chat.includes('window.OpenVibeViews.open(ref)'), 'chat.js calls OpenVibeViews.open guarded');
     assert.ok(chat.includes('typeof window.OpenVibeViews.chat !== \'function\'') && chat.includes('window.OpenVibeViews.chat(ref)'), 'chat.js calls OpenVibeViews.chat guarded the same way');
-    assert.strictEqual(chat.split('recordChatView();').length - 1, 2, 'both room post handlers (global feed and room) record the post');
+    assert.strictEqual(chat.split('recordChatView();').length - 1, 3, 'the two Global send paths and room send each record once');
+    const attachmentStart = chat.indexOf("fetch('/send',");
+    assert.ok(attachmentStart >= 0, 'Global attachments use a separate HTTP send path');
+    const attachmentEnd = chat.indexOf('.catch(function (err) { showError(', attachmentStart);
+    assert.ok(attachmentEnd > attachmentStart, 'the attachment send has its own failure path');
+    const attachmentSend = chat.slice(attachmentStart, attachmentEnd);
+    assert.match(attachmentSend, /attachments:\s*ids/, 'the new HTTP path sends attachment IDs');
+    assert.match(attachmentSend, /if \(!r\.ok\) throw[\s\S]*?\.then\(function \(\) \{[\s\S]*?\brecordChatView\(\);/, 'HTTP attachments record only in the successful completion handler');
+    assert.match(chat, /ws\.send\([^\n]+type: 'chat'[^\n]+\n\s*recordChatView\(\);/, 'Global text still records a post');
+    assert.match(chat, /ws\.send\([^\n]+type: 'room_message'[^\n]+\n\s*recordChatView\(\);/, 'room posts still record a post');
     assert.strictEqual(chat.split('OpenVibeViews.chat(').length - 1, 1, 'the only chat() call is the guarded room helper - never the DM handler');
     assert.ok(chat.includes('A DM never gets a ref here'), 'the DM privacy comment');
     const pages = read('server/web/pages.js');

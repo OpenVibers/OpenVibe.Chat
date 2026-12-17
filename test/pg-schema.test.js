@@ -44,6 +44,7 @@ const TABLES = [
     'chat_server_timeouts', 'chat_command_polls', 'chat_command_poll_votes', 'chat_command_reminders', 'chat_registered_commands',
     'room_memory',                           // 0071: what a room keeps between summaries
     'room_message_attachments',              // 0081: the files a room message carries (Media's composer attachments)
+    'global_message_attachments',            // 0092: the verified files carried by a Global message
     'room_audience_opens',                   // 0090: who opened a room each day (signed-in subject key or anonymous day hash)
     'dm_message_attachments',                // 0083: the files a direct message carries (any kind Media keeps)
     'chat_activity_notifications',            // 0082: the activity rows Chat told the Network about
@@ -56,6 +57,7 @@ const INDEXES = [
     'idx_dm_contacts_user', 'idx_rooms_forum_space',
     'chat_app_link_tokens_by_person', 'chat_app_link_tokens_expiry', 'chat_app_callbacks_by_chat', 'chat_app_callbacks_expiry',
     'idx_link_previews_message',
+    'global_message_attachments_id', 'global_message_attachments_message',
 ];
 const MIRRORED = ['chat_messages', 'dm_conversations', 'dm_participants', 'dm_messages', 'dm_blocks', 'tts_voice_overrides',
     'channel_sounds', 'relay_users', 'hidden_relay_users', 'pending_ip_messages', 'stream_first_chats', 'moderation_actions'];
