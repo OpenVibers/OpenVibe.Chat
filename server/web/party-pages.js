@@ -193,7 +193,7 @@ ${x.channel ? `<span class="pty-by">@${esc(String(x.channel).slice(0, 40))}</spa
 </section>` : '';
         await page(req, res, 200, {
             actor, title: 'Watch together', path: '/', robots: 'index, follow', footer: 'full', partyHome: true,
-            description: DESCRIPTION,
+            description: DESCRIPTION, jsonLd: [seo.jsonLd.website({ name: 'OpenVibe.Party', url: `https://${config.party.host}/`, description: DESCRIPTION })],
             body: `<header class="pty-hero">
 <p class="pty-eyebrow">OpenVibe.Party</p>
 <h1>Share a computer with friends</h1>
