@@ -1116,7 +1116,7 @@ class ChatServer {
         if (replyToId) {
             try {
                 const parent = await db.getChatMessageById(replyToId);
-                const parentStillVisible = parent && !parent.is_deleted
+                const parentStillVisible = parent && !parent.is_deleted && (await require('./relay-visibility').filter([parent])).length
                     && (!parent.auto_delete_at || new Date(parent.auto_delete_at).getTime() > Date.now());
                 if (parentStillVisible) {
                     replyTo = {

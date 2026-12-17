@@ -115,51 +115,7 @@ function enrichMessagesWithCosmetics(messages) {
     return messages;
 }
 
-// Hidden relay users (Live's relay moderation): a hidden/banned relay identity's lines never leave
-// public stream history, channel-scoped or site-wide. The platform/prefix parsing mirrors Live's
-// relay identity so bridge rows ("[Twitch] name", "kick:name") and source_platform all match.
-const RELAY_PLATFORMS = { twitch: 'twitch', kick: 'kick', youtube: 'youtube', yt: 'youtube', rs: 'rs', robotstreamer: 'rs' };
-const relayPlatformOf = (v) => RELAY_PLATFORMS[String(v || '').trim().toLowerCase()] || '';
-function relayIdentityOf(row) {
-    if (!row) return null;
-    let platform = relayPlatformOf(row.source_platform);
-    let username = String(row.username || '').trim();
-    const m = /^\[([a-z]+)\]\s*(.+)$/i.exec(username) || /^([a-z]+):(.+)$/i.exec(username);
-    if (m) {
-        const byPrefix = relayPlatformOf(m[1]);
-        if (byPrefix) { platform = platform || byPrefix; username = m[2].trim(); }
-    }
-    if (!platform) return null;
-    return { platform, username: username.toLowerCase() };
-}
-async function hiddenRelayList(stream, broadcasterId) {
-    try {
-        let channelId = stream && stream.channel_id ? Number(stream.channel_id) : 0;
-        if (!channelId && broadcasterId) {
-            const ch = await ctx.getChannelByUserId(broadcasterId).catch(() => null);
-            if (ch && ch.id != null) channelId = Number(ch.id);
-        }
-        // No channel id means the channel's relay policy cannot be verified: fail closed for relay
-        // lines (never fall back to site-wide rules alone), while native lines still show.
-        if (!channelId) return null;
-        const rows = await db.all('SELECT platform, external_username FROM hidden_relay_users WHERE channel_id IS NULL OR channel_id = ?', [channelId]);
-        return (rows || []).map((r) => ({
-            platform: relayPlatformOf(r.platform) || String(r.platform || '').trim().toLowerCase(),
-            username: String(r.external_username || '').trim().toLowerCase(),
-        }));
-    } catch { return null; }
-}
-function dropHiddenRelays(rows, hidden) {
-    if (!Array.isArray(rows) || !rows.length) return rows;
-    // The channel's hidden-relay policy could not be loaded: keep native lines, suppress relayed ones.
-    if (hidden == null) return rows.filter((row) => !relayIdentityOf(row));
-    if (!hidden.length) return rows;
-    return rows.filter((row) => {
-        const id = relayIdentityOf(row);
-        if (!id) return true;
-        return !hidden.some((h) => h.platform === id.platform && h.username === id.username);
-    });
-}
+const relayVisibility = require('./relay-visibility');
 
 const MIN_SELF_DELETE_MINUTES = 3;
 const MAX_SELF_DELETE_MINUTES = 10080;
@@ -341,14 +297,14 @@ async function hydrateReplies(messages) {
     if (!replyIds.length) return messages;
     const placeholders = replyIds.map(() => '?').join(',');
     const parents = await db.all(
-        `SELECT id, username, user_id, message
+        `SELECT id, username, user_id, message, source_platform, stream_id, channel_user_id
          FROM chat_messages
          WHERE id IN (${placeholders})
            AND is_deleted = 0
            AND (auto_delete_at IS NULL OR datetime(auto_delete_at) > ov_now())`,
         replyIds
     );
-    const parentMap = new Map(parents.map(p => [p.id, p]));
+    const parentMap = new Map((await relayVisibility.filter(parents)).map(p => [p.id, p]));
     return messages.map(m => {
         if (m.reply_to_id && parentMap.has(m.reply_to_id)) {
             const p = parentMap.get(m.reply_to_id);
@@ -456,7 +412,7 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
         let replyTo = null;
         if (replyToId) {
             const parent = await db.getChatMessageById(replyToId);
-            if (parent && !parent.is_deleted) {
+            if (parent && (await relayVisibility.filter([parent])).length && !parent.is_deleted) {
                 replyTo = {
                     id: parent.id,
                     username: parent.username,
@@ -761,7 +717,7 @@ router.get('/:streamId/replay', optionalAuth, async (req, res) => {
         const from = req.query.from || null;  // ISO timestamp
         const to = req.query.to || null;      // ISO timestamp
 
-        const messages = publicRows(await db.getChatReplay(streamId, from, to));
+        const messages = publicRows(await relayVisibility.filter(await db.getChatReplay(streamId, from, to)));
         res.json({ messages, events: await streamEvents.forStream(streamId, { from, to }) });
     } catch (err) {
         res.status(500).json({ error: 'Failed to get chat replay' });
@@ -861,8 +817,7 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
         const latest_id = rows.reduce((m, x) => (x.id > m ? x.id : m), 0) || (afterId || 0);
         // Every consumer gets the same clean public history: filtered, deleted and expired rows
         // were dropped in SQL; hidden relay identities are dropped here (channel + site-wide).
-        const hiddenRelays = await hiddenRelayList(stream, broadcasterId);
-        rows = dropHiddenRelays(rows, hiddenRelays);
+        rows = await relayVisibility.filter(rows, { stream, ownerId: broadcasterId, scoped: true });
         rows = await withoutBlocked(req, res, rows);
         await loadDecor(rows);
         const messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(rows)));
