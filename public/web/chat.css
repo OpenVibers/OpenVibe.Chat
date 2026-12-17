@@ -1342,3 +1342,7 @@ html[data-ov-motion="off"] .oc-toast { animation: none; }
 /* Task 98 (12-16): destination rail links show an inset ring; server search shows its own (#968, #1717, #2210). */
 .oc-srv-rail a:focus-visible { outline: 0; box-shadow: inset 0 0 0 2px var(--oc-accent, var(--accent, #60a5fa)); }
 #oc-server-q:focus-visible { outline: 2px solid var(--oc-accent, var(--accent, #60a5fa)); outline-offset: 2px; }
+
+/* Task 147: visible focus on the Chat rail links and server search */
+.oc-rail-icon:focus-visible, .oc-srv-icon:focus-visible, .oc-srv-side a:focus-visible, .oc-srv-rail a:focus-visible { outline: 2px solid var(--accent, #60a5fa); outline-offset: 2px; }
+#oc-server-q:focus-visible { outline: 2px solid var(--accent, #60a5fa); outline-offset: 2px; }
