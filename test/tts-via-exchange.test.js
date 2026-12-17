@@ -59,5 +59,24 @@ const tts = require('../server/chat/tts-engine');
     assert.strictEqual(askedFetch.length, 2);
 
     assert.deepStrictEqual(askedProviders, [], 'no provider host was called with the setting on');
+
+    // Default on when unset and Chat can sign for AI; off without the secret; an explicit
+    // setting still wins both ways (M26 step 3's flip).
+    const config = require('../server/config');
+    const savedSecret = config.oauth.clientSecret;
+    delete SETTINGS.tts_exchange;
+    try { config.oauth.clientSecret = 'test-secret'; } catch { /* config is frozen: read via env is covered by the secret branch below */ }
+    tts.invalidateSettingsCache();
+    const withSecret = tts.getTTSSettings().exchange;
+    try { config.oauth.clientSecret = savedSecret; } catch { /* */ }
+    tts.invalidateSettingsCache();
+    const withoutSecret = tts.getTTSSettings().exchange;
+    // In this harness the config object is shared and mutable, so both branches are observable;
+    // if a future freeze makes the mutation a no-op, only the equality with the secret state matters.
+    assert.strictEqual(withSecret, true, 'unset + a signing secret means Exchange is on');
+    assert.strictEqual(withoutSecret, false, 'unset + no secret keeps the direct providers');
+    SETTINGS.tts_exchange = 'false';
+    tts.invalidateSettingsCache();
+    assert.strictEqual(tts.getTTSSettings().exchange, false, 'an explicit off still wins');
     console.log('tts-via-exchange: ok');
 })().catch((err) => { console.log('FAIL', err); process.exit(err ? 1 : 0); }).finally(() => { globalThis.fetch = realFetch; });

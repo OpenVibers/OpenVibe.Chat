@@ -164,10 +164,12 @@ function getTTSSettings() {
     if (_settingsCache && (now - _settingsCacheTime) < SETTINGS_CACHE_TTL) return _settingsCache;
     _settingsCache = {
         enabled:               ctx.getSetting('tts_enabled') !== false,
-        // Exchange TTS (off): cloud voices synthesize through AI's POST /v1/audio/speech instead of
-        // the providers directly, so no provider host is called with the setting on.
-        // The owner's switch (chat.voices tts_through_exchange) wins; Live's old tts_exchange site setting is the fallback.
-        exchange:              (() => { const v = owner.value('tts_through_exchange', 'CHAT_TTS_EXCHANGE', ctx.getSetting('tts_exchange')); return v === true || v === 'true' || v === 1 || v === '1'; })(),
+        // Exchange TTS: cloud voices synthesize through AI's POST /v1/audio/speech instead of the
+        // providers directly (M26 step 3 — the shared speech system; an Exchange failure falls back
+        // to local espeak, never direct). Unset means ON when Chat can sign for AI (its service
+        // clientSecret); the owner's switch (chat.voices tts_through_exchange) and the old
+        // tts_exchange site setting still win when set, either way.
+        exchange:              (() => { const v = owner.value('tts_through_exchange', 'CHAT_TTS_EXCHANGE', ctx.getSetting('tts_exchange')); if (v === undefined || v === null || v === '') { try { return !!require('../config').oauth.clientSecret; } catch { return false; } } return v === true || v === 'true' || v === 1 || v === '1'; })(),
         // Characters a month Chat may send to Google itself (12-10, the owner's $10 Google Cloud cap; tts-meter.js).
         googleMonthlyChars:    (() => { const n = Number(owner.value('google_tts_monthly_chars', 'CHAT_GOOGLE_TTS_MONTHLY_CHARS', 1000000)); return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 1000000; })(),
         provider:              ctx.getSetting('tts_provider') || 'espeak-ng',
@@ -269,12 +271,12 @@ async function overrideFor(identityKey) {
  * Speak with an admin-set voice: a catalog voice (as equipped) or an espeak voice with its pitch and speed, then the
  * rate and semitones on top. It wins over an equipped voice and the per-user voice (chat-server _makeTtsAudio).
  */
-async function synthesizeWithOverride(text, ov, username, maxLengthOverride) {
+async function synthesizeWithOverride(text, ov, username, maxLengthOverride, personId = null) {
     const settings = getTTSSettings();
     if (!settings.enabled) return null;
     const p = _clampVoiceParams(ov);
     let result;
-    if (p.voice_id) result = await synthesize(text, p.voice_id, username, maxLengthOverride);
+    if (p.voice_id) result = await synthesize(text, p.voice_id, username, maxLengthOverride, personId);
     else {
         const effMax = Math.min(1200, Math.max(1, Number(maxLengthOverride) || settings.maxLength));
         const cleanText = sanitize(text, effMax, username);
@@ -676,11 +678,14 @@ function cutAtWord(text, maxLen) {
     return cut.trim();
 }
 
-// ── Exchange TTS (behind tts_exchange, off) ───────────────────
+// ── Exchange TTS (the shared speech system, on by default when AI is configured) ──
 // Cloud voices synthesize through AI's POST /v1/audio/speech instead of the providers directly:
-// Chat's voice id travels as the Exchange voice, one to one, so nobody hears a difference. With the
-// setting on no provider host is ever called (a failure falls back to local espeak, never direct).
-async function synthesizeViaExchange(text, voiceDef, voiceId) {
+// Chat's voice id travels as the Exchange voice, one to one, so nobody hears a difference, and
+// the chatter the line is for travels as on_behalf_of so the shared caps (and the bill) bind to
+// the person, not to Chat. No provider host is called on this path (a failure falls back to
+// local espeak, never direct). Espeak and browser voices stay local — they cost nothing.
+const USER_SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+async function synthesizeViaExchange(text, voiceDef, voiceId, personId = null) {
     const client = require('../ai/client');
     const token = await client.bearer();
     const { ai } = require('../config');
@@ -688,7 +693,8 @@ async function synthesizeViaExchange(text, voiceDef, voiceId) {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'audio/mpeg, audio/ogg, audio/wav' },
         // The voice id travels unchanged: Chat's voice ids map one to one onto Exchange voices.
-        body: JSON.stringify({ model: 'tts-1', input: text, voice: voiceId, response_format: 'mp3' }),
+        body: JSON.stringify({ model: 'tts-1', input: text, voice: voiceId, response_format: 'mp3',
+            ...(personId && USER_SUBJECT_RE.test(String(personId)) ? { on_behalf_of: { type: 'user', id: String(personId) } } : {}) }),
         signal: AbortSignal.timeout(60000),
     });
     if (!res.ok) throw new Error(`exchange TTS answered ${res.status}`);
@@ -707,7 +713,7 @@ async function synthesizeViaExchange(text, voiceDef, voiceId) {
  * @returns {Promise<{audio: string, mimeType: string, engine: string, voiceName: string, voiceId: string} | null>}
  *   Returns null if TTS is disabled or voice is browser-only
  */
-async function synthesize(text, voiceId, username, maxLengthOverride) {
+async function synthesize(text, voiceId, username, maxLengthOverride, personId = null) {
     const settings = getTTSSettings();
     if (!settings.enabled) return null;
 
@@ -721,13 +727,13 @@ async function synthesize(text, voiceId, username, maxLengthOverride) {
     if (!voiceDef) {
         // Fallback to default
         const fallback = VOICE_CATALOG[settings.defaultVoice] || VOICE_CATALOG.gary;
-        return await _synthesizeWithDef(cleanText, fallback, settings.defaultVoice);
+        return await _synthesizeWithDef(cleanText, fallback, settings.defaultVoice, personId);
     }
 
-    return await _synthesizeWithDef(cleanText, voiceDef, vid);
+    return await _synthesizeWithDef(cleanText, voiceDef, vid, personId);
 }
 
-async function _synthesizeWithDef(text, voiceDef, voiceId) {
+async function _synthesizeWithDef(text, voiceDef, voiceId, personId = null) {
     const settings = getTTSSettings();
 
     // "Browser" voices were designed for client-side Web Speech synthesis, but this
@@ -757,7 +763,7 @@ async function _synthesizeWithDef(text, voiceDef, voiceId) {
     // and an Exchange failure falls back to local espeak, never to the providers directly.
     if (settings.exchange && (voiceDef.engine === 'google-cloud' || voiceDef.engine === 'amazon-polly')) {
         try {
-            return { ...(await synthesizeViaExchange(text, voiceDef, voiceId)), voiceId };
+            return { ...(await synthesizeViaExchange(text, voiceDef, voiceId, personId)), voiceId };
         } catch (err) {
             console.error(`[TTS] Exchange synthesis failed (${voiceId}):`, err.message);
             return _espeakFallback(text, voiceId);
