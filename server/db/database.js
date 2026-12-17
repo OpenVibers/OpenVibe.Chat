@@ -280,7 +280,7 @@ async function getChatReplay(streamId, fromTime, toTime) {
     let sql = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.display_name
                FROM chat_messages cm
                LEFT JOIN ctx_users u ON cm.user_id = u.id
-               WHERE cm.stream_id = ? AND cm.is_deleted = 0 AND cm.message_type = 'chat'
+               WHERE cm.stream_id = ? AND cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0 AND cm.message_type = 'chat'
                  AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())`;
     const params = [streamId];
     if (fromTime) { sql += ` AND cm.timestamp >= ?`; params.push(fromTime); }
