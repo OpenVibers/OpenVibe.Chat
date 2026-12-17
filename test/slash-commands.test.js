@@ -16,7 +16,7 @@ t('boot: a stream room, its moderator and two viewers', async () => {
     streamer = h.addUser('streamer', { role: 'streamer' });
     mod = h.addUser('moddy');
     alice = h.addUser('alice');
-    bob = h.addUser('bob');
+    bob = h.addUser('bob', { subject: 'usr_01J0000000000000000000000B' });
     channelId = h.addChannel(streamer.id, { moderators: [mod.id] });
     await h.db.addChannelModerator(channelId, mod.id, streamer.id);
     streamId = h.addStream(streamer.id, channelId);
@@ -107,6 +107,20 @@ t('a moderating command runs with the sender\'s own rights and never more', asyn
     const rows = await h.db.all('SELECT action_type FROM moderation_actions');
     assert.deepStrictEqual(rows.map((r) => r.action_type), ['channel_timeout']);
     aliceWs.close(); modWs.close();
+});
+
+t('channel owner command refuses unresolved targets without writing', async () => {
+    const ownerWs = await h.ws({ ip: '198.51.100.67', token: streamer.token, stream: streamId });
+    try {
+        ownerWs.sendJson({ type: 'join', streamId, token: streamer.token });
+        await ownerWs.next((m) => m.type === 'auth');
+        const before = await h.db.all('SELECT id FROM moderation_actions ORDER BY id');
+        const effects = h.live.effects.filter((e) => e.name === 'ban').length;
+        ownerWs.sendJson({ type: 'chat', message: '/mute unknown_viewer' });
+        assert.strictEqual((await ownerWs.next((m) => m.type === 'system')).message, 'No verified target found.');
+        assert.deepStrictEqual(await h.db.all('SELECT id FROM moderation_actions ORDER BY id'), before);
+        assert.strictEqual(h.live.effects.filter((e) => e.name === 'ban').length, effects);
+    } finally { ownerWs.close(); }
 });
 
 t.run(async () => { if (h && h.close) await h.close(); });
