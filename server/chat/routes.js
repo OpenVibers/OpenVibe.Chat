@@ -18,6 +18,7 @@ const ctx = require('../live-context');
 const { optionalAuth, requireAuth } = require('../auth/auth');
 const permissions = require('../auth/permissions');
 const historyStore = require('./history-store');
+const streamEvents = require('./stream-events');
 const linkCards = require('./link-cards');
 const networkBlocks = require('./network-blocks');
 const { limits } = require('../net/actor-limits');
@@ -750,6 +751,8 @@ router.get('/global/search', optionalAuth, searchLimit, async (req, res) => {
 });
 
 // ── Chat Replay (for VOD/clip playback sync) ────────────────
+// Broadcast timeline events (device/orientation/source/reconnect cards) appear at the same time as
+// the chat lines in replay: `events` is `{ id, kind, ..., timestamp }` in the same time range.
 router.get('/:streamId/replay', optionalAuth, async (req, res) => {
     try {
         const streamId = parseInt(req.params.streamId);
@@ -759,9 +762,22 @@ router.get('/:streamId/replay', optionalAuth, async (req, res) => {
         const to = req.query.to || null;      // ISO timestamp
 
         const messages = publicRows(await db.getChatReplay(streamId, from, to));
-        res.json({ messages });
+        res.json({ messages, events: await streamEvents.forStream(streamId, { from, to }) });
     } catch (err) {
         res.status(500).json({ error: 'Failed to get chat replay' });
+    }
+});
+
+// Public broadcast timeline events for a stream (device, orientation, source, reconnect cards).
+router.get('/:streamId/events', optionalAuth, async (req, res) => {
+    try {
+        const streamId = positiveInt(req.params.streamId);
+        if (streamId === null) return res.status(400).json({ error: 'Invalid stream ID' });
+        const from = req.query.from && Number.isFinite(Date.parse(req.query.from)) ? req.query.from : null;
+        const to = req.query.to && Number.isFinite(Date.parse(req.query.to)) ? req.query.to : null;
+        res.json({ stream_id: streamId, events: await streamEvents.forStream(streamId, { from, to }) });
+    } catch (err) {
+        res.status(500).json({ error: 'Failed to get stream events' });
     }
 });
 
@@ -875,6 +891,7 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
             messages, latest_id, complete, ...deleted, liveSlots, channel,
             activeStreamId: streamId,
             activeManagedId: stream ? (stream.managed_stream_id || null) : null,
+            events: await streamEvents.forStream(streamId),
         });
     } catch (err) {
         res.status(500).json({ error: 'Failed to get chat history' });

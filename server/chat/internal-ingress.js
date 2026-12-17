@@ -8,6 +8,7 @@ const db = require('../db/database');
 const ctx = require('../live-context');
 const dm = require('./dm');
 const serviceAuth = require('../net/service-auth');
+const streamEvents = require('./stream-events');
 
 const locks = new Map();
 const int = (v) => Number.isSafeInteger(v) && v > 0;
@@ -178,7 +179,7 @@ async function deliverMessage(chatServer, b, result) {
 
 const TARGETS = new Set(['stream', 'channel', 'owner-streams', 'global', 'all', 'user']);
 const FRAMES = new Set(['chat', 'system', 'donation', 'goal-update', 'goal-reached', 'update', 'voice-channels', 'alert', 'channel-sound', 'server_restart',
-    'media_queue_update', 'media_now_playing', 'redemption', 'vibe-coding', 'vc-call-invite', 'vc-call-response', 'overlay-alert']);
+    'media_queue_update', 'media_now_playing', 'redemption', 'vibe-coding', 'vc-call-invite', 'vc-call-response', 'overlay-alert', 'stream-event']);
 // The overlay alert feed (Live's server/overlay/overlay-alerts.js): one moment per message, in the
 // streamer's own room. The shape is closed — a name, an avatar, an amount and a tipper's words, and
 // nothing else: no account, no email, no internals.
@@ -243,13 +244,30 @@ function validateEvent(b) {
     if (b.frame.type === 'redemption' && (!str(b.frame.username, 120) || !str(b.frame.reward_title, 200) || !Number.isFinite(b.frame.cost) || (b.frame.user_input != null && typeof b.frame.user_input !== 'string'))) bad('Invalid redemption');
     if (b.frame.type === 'vibe-coding' && (!int(b.frame.managed_stream_id) || !obj(b.frame.event))) bad('Invalid vibe-coding event');
     if (['redemption', 'vibe-coding'].includes(b.frame.type) && b.target.kind !== 'stream') bad('Stream event target must be a stream');
+    if (b.frame.type === 'stream-event') {
+        if (b.target.kind !== 'stream') bad('Stream event target must be a stream');
+        const event = streamEvents.normalizeFrame(b.frame);
+        if (!event) bad('Invalid stream event');
+        b.frame = { type: 'stream-event', ...event };
+    }
     const call = b.frame.type.startsWith('vc-call-');
     if (call) validateCallFrame(b.frame);
     if (call !== (b.target.kind === 'user')) bad('Only call frames target a user');
 }
-async function deliverEvent(chatServer, b) {
+async function writeEvent(b) {
+    if (!b.frame || b.frame.type !== 'stream-event') return {};
+    const streamId = b.target.id;
+    if (!await ctx.ensureStream(streamId)) missing('Stream not found');
+    const event = await streamEvents.record(streamId, b.frame);
+    return { id: event.id, event };
+}
+async function deliverEvent(chatServer, b, saved) {
     const { kind, id } = b.target;
     const f = b.frame;
+    if (f.type === 'stream-event') {
+        const event = saved && saved.event ? saved.event : { ...f, stream_id: id };
+        return chatServer.broadcastToStream(id, { type: 'stream-event', ...event });
+    }
     if (f.type === 'alert') return require('./alert-sounds').playAlertSound(chatServer, f.streamerId, f.streamId || null, f.kind);
     // The overlay alert feed: the streamer's own room, with the tipper's text moderated (chat/overlay-alerts.js).
     if (f.type === 'overlay-alert') return require('./overlay-alerts').deliver(chatServer, f, id);
@@ -385,7 +403,7 @@ async function deliverInvalidate(chatServer, b) {
 function createInternalIngress({ chatServer }) {
     const r = express.Router();
     r.post('/messages', serviceAuth.guard('chat.message.send'), endpoint('messages', validateMessage, writeMessage, (b, result) => deliverMessage(chatServer, b, result)));
-    r.post('/events', serviceAuth.guard('chat.event.publish'), endpoint('events', validateEvent, async () => ({}), (b) => deliverEvent(chatServer, b)));
+    r.post('/events', serviceAuth.guard('chat.event.publish'), endpoint('events', validateEvent, writeEvent, (b, saved) => deliverEvent(chatServer, b, saved)));
     r.post('/moderation', serviceAuth.guard('chat.moderation.write'), endpoint('moderation', validateModeration, writeModeration, (b, result) => deliverModeration(chatServer, b, result)));
     r.post('/invalidate', serviceAuth.guard('chat.cache.invalidate'), endpoint('invalidate', validateInvalidate, async () => ({}), (b) => deliverInvalidate(chatServer, b)));
     r.get('/presence', serviceAuth.guard('chat.presence.read'), async (req, res) => {
