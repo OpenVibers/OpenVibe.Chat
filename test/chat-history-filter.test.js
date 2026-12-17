@@ -67,4 +67,36 @@ t('a hide/unhide takes effect on the next read', async () => {
     assert.deepStrictEqual(back.body.messages.map((m) => m.id), [ids.kept, ids.visibleRelay, ids.native2]);
 });
 
+t('unverifiable hidden-relay policy fails closed for relays, keeping native lines', async () => {
+    // 1. The hidden_relay_users query fails: native lines stay, every relay line is suppressed (not only hidden ones).
+    const realAll = h.db.all;
+    h.db.all = async (sql, params) => {
+        if (/hidden_relay_users/.test(String(sql))) throw new Error('policy db down');
+        return realAll(sql, params);
+    };
+    try {
+        const r = await h.http('GET', `/api/chat/${streamId}/history?limit=100`);
+        assert.strictEqual(r.status, 200, r.text);
+        assert.deepStrictEqual(r.body.messages.map((m) => m.id), [ids.kept, ids.native2],
+            'policy query failure suppresses all relays and keeps native lines');
+    } finally { h.db.all = realAll; }
+
+    // 2. No channel_id and the channel lookup fails: still fail closed for relays, keep native lines.
+    const realGetChannel = h.ctx.getChannelByUserId;
+    await h.db.run('UPDATE ctx_streams SET channel_id = NULL WHERE id = ?', [streamId]);
+    h.ctx.getChannelByUserId = async () => { throw new Error('channel lookup down'); };
+    try {
+        const r = await h.http('GET', `/api/chat/${streamId}/history?limit=100`);
+        assert.strictEqual(r.status, 200, r.text);
+        assert.deepStrictEqual(r.body.messages.map((m) => m.id), [ids.kept, ids.native2],
+            'failed channel lookup fails closed for relays instead of using site-wide rules alone');
+    } finally {
+        h.ctx.getChannelByUserId = realGetChannel;
+        await h.db.run('UPDATE ctx_streams SET channel_id = ? WHERE id = ?', [channelId, streamId]);
+    }
+    // With the policy readable again, the clean public history is back.
+    const back = await h.http('GET', `/api/chat/${streamId}/history?limit=100`);
+    assert.deepStrictEqual(back.body.messages.map((m) => m.id), [ids.kept, ids.visibleRelay, ids.native2]);
+});
+
 t.run(async () => { if (h) await h.close(); });

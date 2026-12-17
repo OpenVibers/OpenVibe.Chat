@@ -138,10 +138,10 @@ async function hiddenRelayList(stream, broadcasterId) {
             const ch = await ctx.getChannelByUserId(broadcasterId).catch(() => null);
             if (ch && ch.id != null) channelId = Number(ch.id);
         }
-        const sql = channelId
-            ? 'SELECT platform, external_username FROM hidden_relay_users WHERE channel_id IS NULL OR channel_id = ?'
-            : 'SELECT platform, external_username FROM hidden_relay_users WHERE channel_id IS NULL';
-        const rows = await db.all(sql, channelId ? [channelId] : []);
+        // No channel id means the channel's relay policy cannot be verified: fail closed for relay
+        // lines (never fall back to site-wide rules alone), while native lines still show.
+        if (!channelId) return null;
+        const rows = await db.all('SELECT platform, external_username FROM hidden_relay_users WHERE channel_id IS NULL OR channel_id = ?', [channelId]);
         return (rows || []).map((r) => ({
             platform: relayPlatformOf(r.platform) || String(r.platform || '').trim().toLowerCase(),
             username: String(r.external_username || '').trim().toLowerCase(),
@@ -150,7 +150,8 @@ async function hiddenRelayList(stream, broadcasterId) {
 }
 function dropHiddenRelays(rows, hidden) {
     if (!Array.isArray(rows) || !rows.length) return rows;
-    if (hidden == null) return rows;   // no hidden policy loaded: do not hide native lines
+    // The channel's hidden-relay policy could not be loaded: keep native lines, suppress relayed ones.
+    if (hidden == null) return rows.filter((row) => !relayIdentityOf(row));
     if (!hidden.length) return rows;
     return rows.filter((row) => {
         const id = relayIdentityOf(row);
