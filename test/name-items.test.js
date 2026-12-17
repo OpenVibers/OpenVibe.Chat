@@ -54,8 +54,8 @@ const FX = { nameFX: { cssClass: 'name-fx-galaxy' }, hatFX: { hatChar: '🎩', a
 // DMs: the sender's name carries the subject (or the username), in a room line and in a bubble; AI stays plain.
 {
     const m = { id: 1, created_at: '2026-12-16T08:00:00Z', sender_id: 5, username: 'bob', display_name: 'Bob', subject: SUBJ, message: 'hi' };
-    assert.ok(dmMessage(m, { id: 2 }, 'room').includes(`<span class="oc-name" data-ov-subject="${SUBJ}">Bob</span>`));
-    assert.ok(dmMessage(m, { id: 2 }, 'bubbles').includes(`<span class="oc-bubble-author" data-ov-subject="${SUBJ}">Bob</span>`));
+    assert.match(dmMessage(m, { id: 2 }, 'room'), /<a class="oc-name"[^>]*data-ov-subject="usr_[^"]+"[^>]*>Bob<\/a>/);
+    assert.match(dmMessage(m, { id: 2 }, 'bubbles'), /<a class="oc-bubble-author"[^>]*data-ov-subject="usr_[^"]+"[^>]*>Bob<\/a>/);
     const plain = { ...m, subject: null, sender_subject_id: null };
     assert.ok(dmMessage(plain, { id: 2 }, 'room').includes('<span class="oc-name">Bob</span>'), 'without a subject the name stays plain');
     const ai = { ...m, ai_name: 'Vibe', subject: null };
@@ -86,7 +86,7 @@ const FX = { nameFX: { cssClass: 'name-fx-galaxy' }, hatFX: { hatChar: '🎩', a
     assert.ok(js.includes("wearing(m, name, handle)"), 'globalItem marks the name');
     assert.ok(js.includes("wearing(m, m.display_name || m.username || 'someone', m.username)"), 'roomItem marks the name');
     assert.ok(js.includes("wearing(u, u.display_name || u.username, u.username)"), 'who\'s here marks the name');
-    assert.ok(js.includes("wearing(m, m.display_name || m.username, m.username)"), 'DMs mark the name');
+    assert.ok(js.includes("personName(m, 'oc-bubble-author')") && js.includes("personName(m, 'oc-name')"), "DMs use the shared subject-marked author");
     assert.match(js, /if \(meta\) \{\s+var marked = document\.createElement\('span'\);\s+marked\.setAttribute\(meta\[0\], meta\[1\]\);/);
     assert.match(read('public/web/party.js'), /setAttribute\('data-ov-subject', m\.subject\)/);
     assert.match(read('public/web/room-embed.js'), /setAttribute\('data-ov-subject', m\.subject\)/);
