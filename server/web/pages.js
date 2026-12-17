@@ -1212,7 +1212,7 @@ ${staff ? '<label class="oc-kind"><input type="radio" name="kind" value="system"
 <label><input type="radio" name="join_role" value="viewer"><span>Listen and read</span></label></div></fieldset>
 <label class="oc-switch-row"><span><b>Private</b><small>Only people you invite can read and post</small></span><input type="checkbox" role="switch" name="private" value="1"><i class="oc-switch" aria-hidden="true"></i></label>
 <p><button type="submit">Create room</button></p>
-</form>` : `<p class="oc-signin"><a class="oc-button" href="/auth/login?next=${wantWork ? '%2Frooms%3Fnew%3Dworkspace' : '%2Frooms'}">Sign in with OpenVibe</a> to start or join a room.</p>`;
+</form>` : `<p class="oc-signin"><a class="oc-button" href="/auth/login?next=${wantWork ? '%2Frooms%3Fnew%3Dworkspace' : '%2Frooms'}">Sign in to start or join a room</a></p>`;
         const mineServers = me ? (await require('../rooms/servers').list(me)).mine : [];
         const dmUnread = me ? await require('../chat/dm').getTotalUnread(me.id) : 0;
         const sideRooms = shell.sideRooms({
@@ -1220,7 +1220,7 @@ ${staff ? '<label class="oc-kind"><input type="radio" name="kind" value="system"
             public: others.map((r) => ({ slug: r.slug, name: r.name, unread: r.unread, private: r.visibility === 'private' })),
             you: me ? { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } : {},
         });
-        const content = `${ui.head({ title: 'Rooms', sub: 'Group chats, calls and workspaces with Vibe', actions: me ? [`<a class="oc-icon-btn" href="#oc-new-room" aria-label="Start a room" title="Start a room">${IC.plus}</a>`] : [] })}${error}
+        const content = `${ui.head({ title: 'Rooms', sub: 'Group chats, calls and workspaces', actions: me ? [`<a class="oc-icon-btn" href="#oc-new-room" aria-label="Start a room" title="Start a room">${IC.plus}</a>`] : [] })}${error}
 ${mine.length ? `<h2 class="oc-list-head">Your rooms</h2><ul class="oc-list">${mine.map(roomCard).join('')}</ul>` : ''}
 <h2 class="oc-list-head">${mine.length ? 'More public rooms' : 'Public rooms'}</h2>${others.length ? `<ul class="oc-list">${others.map(roomCard).join('')}</ul>` : mine.length ? '<p class="oc-rooms-empty oc-muted">No other public room yet.</p>' : `<div class="oc-rooms-empty">
 <p><strong>No public room is open right now: start the first one below.</strong> A room can be about anything, private to the people you invite, a voice call, or a group chat with AI members who know the context.</p>

@@ -189,7 +189,7 @@ t('the direct-message link preview switch is on by default, saves off, and shows
 t('rooms: start one, post and join without JavaScript, private rooms stay private, owners manage', async () => {
     let r = await req('GET', '/rooms');
     assert.strictEqual(r.status, 200);
-    assert.match(r.text, /Sign in with OpenVibe<\/a> to start or join a room/);
+    assert.match(r.text, /Sign in to start or join a room/);
     r = await req('POST', '/rooms/new', form(alice, { name: 'Coffee Talk', topic: 'Beans and brews' }));
     assert.deepStrictEqual([r.status, r.headers.get('location')], [303, '/r/coffee-talk']);
     r = await req('POST', '/r/coffee-talk', form(alice, { message: 'first cup <b>hot</b>' }));
