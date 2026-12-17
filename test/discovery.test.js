@@ -15,6 +15,8 @@ const req = async (path) => {
     const r = await fetch(`${h.base}${path}`, { redirect: 'manual' });
     return { status: r.status, type: r.headers.get('content-type') || '', cache: r.headers.get('cache-control') || '', text: await r.text() };
 };
+// The Command line section names public API routes; every other artifact still stays free of private paths.
+const withoutCli = (text) => text.replace(/## Command line[\s\S]*?(?=\n## )/, '');
 // Anything that would only exist for one person, or that a crawler must not follow.
 const PRIVATE = [/\/messages/, /\/settings/, /\/auth\//, /\/api\//, /\/internal\//, /\/ws\//, /private-room/, /token/, /secret/i];
 
@@ -42,7 +44,7 @@ t('/llms.txt describes the site, its public pages and its machine-readable endpo
     for (const of_ of [`${SITE}/`, `${SITE}/rooms`, `${SITE}/updates`, `${SITE}/sitemap.xml`]) {
         assert.ok(r.text.includes(of_), `mentions ${of_}`);
     }
-    for (const re of PRIVATE) assert.ok(!re.test(r.text), `no private path in llms.txt (${re})`);
+    for (const re of PRIVATE) assert.ok(!re.test(withoutCli(r.text)), `no private path in llms.txt (${re})`);
     // AGT-5: every page is linked at its twin; Optional last.
     assert.ok(r.text.includes(`(${SITE}/index.md)`) && r.text.includes(`(${SITE}/rooms.md)`), 'own pages link their twins');
     assert.ok(r.text.includes(`(${SITE}/vibe.md)`) && r.text.includes(`(${SITE}/updates.md)`) && r.text.includes(`(${SITE}/developers.md)`), 'Vibe, Developers and Updates have twins now');
@@ -70,7 +72,7 @@ t('/llms-full.txt carries every public page and what it is, at least 500 charact
     const sitemap = await req('/sitemap.xml');
     for (const m of sitemap.text.matchAll(/<loc>([^<]+)<\/loc>/g)) assert.ok(r.text.includes(m[1]), `llms-full.txt names ${m[1]}`);
     for (const p of ['/terms', '/privacy', '/dmca']) assert.ok(r.text.includes(`${SITE}${p}`), `llms-full.txt names ${p}`);
-    for (const re of PRIVATE) assert.ok(!re.test(r.text), `no private path in llms-full.txt (${re})`);
+    for (const re of PRIVATE) assert.ok(!re.test(withoutCli(r.text)), `no private path in llms-full.txt (${re})`);
 });
 
 t('/robots.txt keeps every Disallow and welcomes the search and AI crawlers', async () => {
