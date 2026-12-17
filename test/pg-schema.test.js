@@ -45,6 +45,7 @@ const TABLES = [
     'room_memory',                           // 0071: what a room keeps between summaries
     'room_message_attachments',              // 0081: the files a room message carries (Media's composer attachments)
     'global_message_attachments',            // 0092: the verified files carried by a Global message
+    'broadcast_card_projections', 'broadcast_card_receipts',   // 0093: broadcast cards and event receipts
     'room_audience_opens',                   // 0090: who opened a room each day (signed-in subject key or anonymous day hash)
     'dm_message_attachments',                // 0083: the files a direct message carries (any kind Media keeps)
     'chat_activity_notifications',            // 0082: the activity rows Chat told the Network about
