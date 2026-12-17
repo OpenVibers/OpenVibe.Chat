@@ -326,7 +326,7 @@ t('Pics, Community and Network resolve through their public APIs, never their pa
     assert.strictEqual(embeds[0].width, 1200);
     assert.strictEqual(embeds[0].image, null, 'a Pics file is not on Media: never hot-linked');
     assert.strictEqual(embeds[1].title, 'A Community post');
-    assert.strictEqual(embeds[1].by, 'alice');
+    assert.strictEqual(embeds[1].by, 'Alice');
     assert.strictEqual(embeds[1].image, 'https://openvibe.media/att/1.jpg');
     assert.strictEqual(embeds[2].title, 'Alice');
     assert.strictEqual(embeds[2].by, 'alice');

@@ -211,11 +211,14 @@ async function sendMessage(conversationId, senderId, text, { reply_to_id = null,
         : null;
     if (replyToId && !replyTo) return null;
     // A known OpenVibe link's card is resolved when the message is sent, with a second's budget (link-cards.js).
-    const { card, pending } = await linkCards.forSend(trimmed);
+    const refs = require('./references');
+    const [{ card, pending }, recipients] = await Promise.all([
+        linkCards.forSend(trimmed), refs.bind(trimmed, senderId, { conversationId }),
+    ]);
     const row = await db.tx(async () => {
         const result = await db.run(
-            `INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id, card, reply_to_id) VALUES (?, ?, ?, ?, ?, ?)`,
-            [conversationId, senderId, trimmed, senderSubject, linkCards.toJson(card), replyToId]
+            `INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id, card, reply_to_id, mentions) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb)`,
+            [conversationId, senderId, trimmed, senderSubject, linkCards.toJson(card), replyToId, recipients.length ? JSON.stringify(refs.publicRefs(recipients)) : null]
         );
         // What Media answered about the files, kept beside the message (the bytes live in Media).
         if (files.length) await dmFiles.createRows(Number(result.lastInsertRowid), files);
@@ -266,7 +269,7 @@ async function sendMessage(conversationId, senderId, text, { reply_to_id = null,
         const activity = require('./activity');
         const sender = senderId ? await require('../live-context').getUserById(senderId) : null;
         if (sender) {
-            await activity.mentionsInDm({ conversationId, message: row, actor: sender });
+            await activity.mentionsInDm({ conversationId, message: row, actor: sender, recipients });
             if (replyTo) await activity.replyInDm({ conversationId, message: row, parent: replyTo, actor: sender });
         }
     }
@@ -302,7 +305,8 @@ async function editMessage(conversationId, messageId, senderId, text, { now = Da
     const { card, pending } = await linkCards.forSend(body);
     const editedAt = new Date(now).toISOString();
     const updated = await db.tx(async () => {
-        const changed = await db.run(`UPDATE dm_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'edited_at', COALESCE(edited_at, created_at))), message = ?, card = ?, edited_at = ? WHERE id = ?`, [body, linkCards.toJson(card), editedAt, messageId]);
+        const mentions = require('../chat/references').keep(msg.mentions, body);
+        const changed = await db.run(`UPDATE dm_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'mentions', mentions, 'edited_at', COALESCE(edited_at, created_at))), message = ?, card = ?, edited_at = ?, mentions = ?::jsonb WHERE id = ?`, [body, linkCards.toJson(card), editedAt, mentions.length ? JSON.stringify(mentions) : null, messageId]);
         if (!changed.changes) { const e = new Error('No such message'); e.status = 404; throw e; }
         await linkPreviews.replaceForEdit('dm', Number(messageId));
         const participants = await db.all('SELECT user_id, subject_id FROM dm_participants WHERE conversation_id = ?', [conversationId]);
@@ -332,7 +336,7 @@ async function getMessages(conversationId, limit = 50, before = null, after = nu
     if (after) {
         // Fetch messages newer than `after` id (for live polling)
         rows = await db.all(`
-            SELECT m.*, m.sender_subject_id AS subject, u.username, u.display_name, u.avatar_url, u.profile_color
+            SELECT m.*, COALESCE(m.sender_subject_id, u.subject_id) AS subject, u.username, u.display_name, u.avatar_url, u.profile_color
             FROM dm_messages m
             JOIN ctx_users u ON u.id = m.sender_id
             WHERE m.conversation_id = ? AND m.id > ?
@@ -341,7 +345,7 @@ async function getMessages(conversationId, limit = 50, before = null, after = nu
         `, [conversationId, after, limit]);
     } else if (before) {
         rows = await db.all(`
-            SELECT m.*, m.sender_subject_id AS subject, u.username, u.display_name, u.avatar_url, u.profile_color
+            SELECT m.*, COALESCE(m.sender_subject_id, u.subject_id) AS subject, u.username, u.display_name, u.avatar_url, u.profile_color
             FROM dm_messages m
             JOIN ctx_users u ON u.id = m.sender_id
             WHERE m.conversation_id = ? AND m.id < ?
@@ -350,7 +354,7 @@ async function getMessages(conversationId, limit = 50, before = null, after = nu
         `, [conversationId, before, limit]);
     } else {
         rows = await db.all(`
-            SELECT m.*, m.sender_subject_id AS subject, u.username, u.display_name, u.avatar_url, u.profile_color
+            SELECT m.*, COALESCE(m.sender_subject_id, u.subject_id) AS subject, u.username, u.display_name, u.avatar_url, u.profile_color
             FROM dm_messages m
             JOIN ctx_users u ON u.id = m.sender_id
             WHERE m.conversation_id = ?
@@ -373,7 +377,7 @@ async function getMessagesPage(conversationId, { before = null, limit = 50 } = {
     let where = 'm.conversation_id = ?';
     if (before != null) { where += ' AND m.id < ?'; params.push(Number(before) || 0); }
     params.push(lim + 1);
-    const rows = await db.all(`SELECT m.*, u.username, u.display_name, u.avatar_url, u.profile_color
+    const rows = await db.all(`SELECT m.*, COALESCE(m.sender_subject_id, u.subject_id) AS subject, u.username, u.display_name, u.avatar_url, u.profile_color
         FROM dm_messages m JOIN ctx_users u ON u.id = m.sender_id
         WHERE ${where} ORDER BY m.id DESC LIMIT ?`, params);
     const more = rows.length > lim;
@@ -419,7 +423,7 @@ async function searchUsers(query, excludeUserId, limit = 10) {
     networkBlocks.ensureSchema();
     const me = await db.subjectFor(excludeUserId) || '';
     return await db.all(`
-        SELECT id, username, display_name, avatar_url, profile_color
+        SELECT id, username, display_name, avatar_url, profile_color, subject_id
         FROM ctx_users
         WHERE id != ? AND is_banned = 0
           AND id NOT IN (SELECT blocked_id FROM dm_blocks WHERE blocker_id = ?)

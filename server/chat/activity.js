@@ -20,21 +20,13 @@
  * POST /api/v1/activity/read and POST /api/v1/activity/:id/read).
  */
 const db = require('../db/database');
-const networkBlocks = require('./network-blocks');
+const { handleSet, isSubject } = require('./references');
 
 const KINDS = Object.freeze(['mention', 'reply', 'reaction', 'server_invite', 'friend_accept', 'role']);
 const REACTIONS = Object.freeze(['thumbsup', 'thumbsdown', 'heart', 'laugh', 'surprised', 'sad']);
-const HANDLE_RE = /(^|[^\w@])@([A-Za-z0-9_]{3,24})(?![\w])/g;
 const MAX_EXCERPT = 200;
 const DEFAULT_LIMIT = 30;
 const MAX_LIMIT = 100;
-const MAX_MENTIONS = 10;
-
-const handleSet = (text) => {
-    const out = new Set();
-    for (const m of String(text || '').matchAll(HANDLE_RE)) out.add(String(m[2]).toLowerCase());
-    return out;
-};
 const excerptOf = (text) => {
     const s = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
     return s ? s.slice(0, MAX_EXCERPT) : null;
@@ -79,23 +71,10 @@ async function record({ userId, kind, actor, roomId = null, serverId = null, con
 
 // ── Recording at the place where the thing happens ───────────────────────────
 
-/** @you in a room or a server channel: its members, never the author. */
-async function mentionsInRoom({ room, message, actor }) {
-    const handles = handleSet(message && message.message);
-    if (!room || !message || !handles.size || !actor) return;
-    try {
-        const marks = [...handles].map(() => '?').join(',');
-        const rows = await db.all(`SELECT DISTINCT u.id, u.username, u.display_name, u.avatar_url
-            FROM room_members m JOIN ctx_users u ON u.id = m.user_id
-            WHERE m.room_id = ? AND u.id != ? AND lower(u.username) IN (${marks}) LIMIT ?`,
-        [room.id, actor.id, ...handles, MAX_MENTIONS]);
-        for (const p of rows) {
-            if (await networkBlocks.eitherBlockedUsers(actor.id, p.id)) continue;
-            await record({ userId: p.id, kind: 'mention', actor, roomId: room.id, messageId: message.id, scope: 'room', excerpt: message.message });
-        }
-    } catch (err) {
-        console.warn(`[Activity] room mention: ${err && err.message}`);
-    }
+// These recipients were resolved ONCE before the message transaction. Do not
+// reparse @text on a later read, edit, retry or notification.
+async function mentionsInRoom({ room, message, actor, recipients = [] }) {
+    for (const p of recipients) await record({ userId: p.id, kind: 'mention', actor, roomId: room.id, messageId: message.id, scope: 'room', excerpt: message.message });
 }
 
 /** A reply in a room or a server channel. `parent` is the message being answered. */
@@ -104,24 +83,8 @@ async function replyInRoom({ room, message, parent, actor }) {
     await record({ userId: parent.user_id, kind: 'reply', actor, roomId: room.id, messageId: message.id, parentId: parent.id, scope: 'room', excerpt: message.message });
 }
 
-/** @you in a direct message: the conversation's people, never the author. */
-async function mentionsInDm({ conversationId, message, actor }) {
-    const handles = handleSet(message && message.message);
-    if (!conversationId || !message || !handles.size || !actor) return;
-    try {
-        const rows = await db.all(`SELECT u.id, u.username, u.display_name, u.avatar_url
-            FROM dm_participants p JOIN ctx_users u ON u.id = p.user_id
-            WHERE p.conversation_id = ? AND u.id != ? LIMIT 20`, [conversationId, actor.id]);
-        let n = 0;
-        for (const p of rows) {
-            if (!handles.has(String(p.username || '').toLowerCase())) continue;
-            if (await networkBlocks.eitherBlockedUsers(actor.id, p.id)) continue;
-            await record({ userId: p.id, kind: 'mention', actor, conversationId, messageId: message.id, scope: 'dm', excerpt: message.message });
-            if (++n >= MAX_MENTIONS) break;
-        }
-    } catch (err) {
-        console.warn(`[Activity] dm mention: ${err && err.message}`);
-    }
+async function mentionsInDm({ conversationId, message, actor, recipients = [] }) {
+    for (const p of recipients) await record({ userId: p.id, kind: 'mention', actor, conversationId, messageId: message.id, scope: 'dm', excerpt: message.message });
 }
 
 /** A reply in a direct message. `parent` is the message being answered. */
@@ -137,31 +100,18 @@ async function chatPlace(client) {
         let ownerId = client && client.channelUserId;
         if (!ownerId && client && client.streamId) ownerId = (await ctx.getStreamById(client.streamId) || {}).user_id;
         const owner = ownerId ? await ctx.getUserById(ownerId) : null;
-        if (owner && owner.username) {
-            return { label: `${owner.display_name || owner.username}'s chat`, href: `https://openvibe.live/@${encodeURIComponent(owner.username)}` };
+        if (owner && isSubject(owner.subject_id)) {
+            return { label: `${owner.display_name || owner.username}'s chat`, href: `https://openvibe.live/u/${owner.subject_id}` };
         }
     } catch { /* the global room is still a place */ }
     return { label: 'Global chat', href: '/' };
 }
 
-/** @you in global or channel chat. */
-async function mentionsInChat({ client, message }) {
-    const handles = handleSet(message && message.message);
-    if (!client || !client.user || !client.user.id || !message || !message.id || !handles.size) return;
+async function mentionsInChat({ client, message, recipients = [] }) {
+    if (!recipients.length || !message?.id) return;
     const place = await chatPlace(client);
-    const ctx = require('../live-context');
-    let n = 0;
-    for (const handle of handles) {
-        if (n >= MAX_MENTIONS) break;
-        try {
-            // The ctx projection only: a chat message never waits on Live for a mention.
-            const p = await ctx.getUserByUsername(handle);
-            if (!p || samePerson(p.id, client.user.id)) continue;
-            if (await networkBlocks.eitherBlockedUsers(client.user.id, p.id)) continue;
-            await record({ userId: p.id, kind: 'mention', actor: client.user, messageId: message.id, scope: 'global', excerpt: message.message, placeLabel: place.label, placeHref: place.href });
-            n += 1;
-        } catch { /* one unknown handle never stops the rest */ }
-    }
+    for (const p of recipients) await record({ userId: p.id, kind: 'mention', actor: client.user, messageId: message.id,
+        scope: 'global', excerpt: message.message, placeLabel: place.label, placeHref: place.href });
 }
 
 /** A reply in global or channel chat (chat_messages.reply_to_id). */
@@ -306,7 +256,9 @@ function placeOf(r, dmNames) {
         };
     }
     if (r.scope === 'friends') return { kind: 'friends', label: 'Friends', href: '/messages' };
-    return { kind: 'global', label: r.place_label || 'Global chat', href: r.place_href || '/' };
+    // Retired @handle links could now represent someone else's channel.
+    const safeChannel = /^https:\/\/openvibe\.live\/u\/usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(r.place_href);
+    return { kind: 'global', label: r.place_label || 'Global chat', href: safeChannel ? r.place_href : '/' };
 }
 
 /** One row from the database as the API and the page want it: who, what, where, when. */
@@ -314,6 +266,7 @@ function shape(r, dmNames) {
     const actor = {
         id: r.actor_user_id == null ? null : Number(r.actor_user_id),
         username: r.actor_username || null,
+        subject_id: r.actor_subject || null,
         display_name: r.actor_display_name || r.actor_username || null,
         avatar_url: r.actor_avatar_url || null,
     };
@@ -341,7 +294,9 @@ async function list(user, { before = null, limit = DEFAULT_LIMIT, kind = null } 
     const kinds = [].concat(kind == null ? [] : kind).map((k) => String(k)).filter((k) => KINDS.includes(k));
     const vis = visibleTo(user);
     const params = [me];
-    let sql = `SELECT a.id, a.kind, a.actor_user_id, a.actor_username, a.actor_display_name, a.actor_avatar_url,
+    let sql = `SELECT a.id, a.kind, a.actor_user_id, actor.subject_id AS actor_subject,
+            COALESCE(actor.username, a.actor_username) AS actor_username,
+            COALESCE(actor.display_name, actor.username, a.actor_username) AS actor_display_name, a.actor_avatar_url,
             a.room_id, a.server_id, a.conversation_id, a.message_id, a.parent_id, a.scope, a.excerpt, a.reaction,
             a.role, a.invite_code, a.place_label, a.place_href, a.created_at, a.read_at,
             r.slug AS room_slug, r.name AS room_name, r.channel_slug,
@@ -349,6 +304,7 @@ async function list(user, { before = null, limit = DEFAULT_LIMIT, kind = null } 
             s.slug AS server_slug, s.name AS server_name,
             c.name AS conversation_name
         FROM chat_activity a
+        LEFT JOIN ctx_users actor ON actor.id = a.actor_user_id
         LEFT JOIN rooms r ON r.id = a.room_id
         LEFT JOIN chat_servers rs ON rs.id = r.server_id
         LEFT JOIN chat_servers s ON s.id = a.server_id

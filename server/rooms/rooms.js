@@ -314,7 +314,8 @@ async function editMessage(room, user, messageId, text, { now = Date.now() } = {
     const { card, pending } = await linkCards.forSend(message);
     const editedAt = new Date(now).toISOString();
     await db.tx(async () => {
-        const changed = await db.run(`UPDATE room_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'edited_at', COALESCE(edited_at, created_at))), message = ?, card = ?, edited_at = ? WHERE id = ? AND is_deleted = 0`, [message, linkCards.toJson(card), editedAt, m.id]);
+        const mentions = require('../chat/references').keep(m.mentions, message);
+        const changed = await db.run(`UPDATE room_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'mentions', mentions, 'edited_at', COALESCE(edited_at, created_at))), message = ?, card = ?, edited_at = ?, mentions = ?::jsonb WHERE id = ? AND is_deleted = 0`, [message, linkCards.toJson(card), editedAt, mentions.length ? JSON.stringify(mentions) : null, m.id]);
         if (!changed.changes) fail(404, 'rooms.no_message', 'No such message');
         await linkPreviews.replaceForEdit('room', Number(m.id));
         await announceEdited(room, user, Number(m.id), message, editedAt, card);
@@ -404,9 +405,12 @@ async function post(room, user, text, { now = Date.now(), ai = true, timezone = 
     const mediaFiles = await checkedAttachments(attachments, user);
     // The message's known OpenVibe link, with a second's budget: the card is stored on the row and arrives with the
     // broadcast when it is ready; a slower one fills the row later.
-    const { card, pending } = await linkCards.forSend(message);
+    const refs = require('../chat/references');
+    const [{ card, pending }, recipients] = await Promise.all([
+        linkCards.forSend(message), refs.bind(message, user.id, { roomId: room.id }),
+    ]);
     const id = await db.tx(async () => {
-        const r = await db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message, card, reply_to_id, files) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb)', [room.id, user.id, user.subject_id || null, message, linkCards.toJson(card), replyToId, JSON.stringify(attached)]);
+        const r = await db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message, card, reply_to_id, files, mentions) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)', [room.id, user.id, user.subject_id || null, message, linkCards.toJson(card), replyToId, JSON.stringify(attached), recipients.length ? JSON.stringify(refs.publicRefs(recipients)) : null]);
         await db.run('UPDATE rooms SET message_count = message_count + 1, last_message_at = ov_now() WHERE id = ?', [room.id]);
         await db.run('UPDATE room_members SET last_read_id = ?, last_seen_at = ov_now() WHERE room_id = ? AND user_id = ?', [r.lastInsertRowid, room.id, user.id]);
         // What Media answered about the files, kept beside the message (the bytes live in Media).
@@ -434,7 +438,7 @@ async function post(room, user, text, { now = Date.now(), ai = true, timezone = 
     // Activity: the people this names, and the person it answers (server/chat/activity.js). A failure here never
     // takes a message back.
     const activity = require('../chat/activity');
-    await activity.mentionsInRoom({ room, message: row, actor: user });
+    await activity.mentionsInRoom({ room, message: row, actor: user, recipients });
     if (replyTo) await activity.replyInRoom({ room, message: row, parent: replyTo, actor: user });
     // The chat plays commands of an agent stream's room (Agent Streams S6): '!do', '!vote', and the
     // moderators' '!skip', '!remove' and '!pin'. They are handled after the message is out, so a request is
@@ -520,11 +524,9 @@ async function attachMedia(rows, { freshen = false } = {}) {
 }
 
 // A message an AI member wrote (ai_member_id; user_id 0) takes the member's name and handle.
-const MSG_SELECT = `SELECT m.id, m.room_id, m.user_id, m.message, m.card, m.files, m.reply_to_id, m.created_at, m.edited_at, m.is_deleted, m.ai_member_id, m.agent_stream, m.how, m.results, m.vibe_model, m.embeds_hidden,
+const MSG_SELECT = `SELECT m.id, m.room_id, m.user_id, m.message, m.mentions, m.card, m.files, m.reply_to_id, m.created_at, m.edited_at, m.is_deleted, m.ai_member_id, m.agent_stream, m.how, m.results, m.vibe_model, m.embeds_hidden,
         CASE WHEN m.ai_member_id IS NOT NULL THEN a.handle WHEN m.agent_stream THEN 'aiagent' ELSE u.username END AS username,
-        CASE WHEN m.ai_member_id IS NOT NULL THEN a.name WHEN m.agent_stream THEN 'AI agent' ELSE COALESCE((
-            SELECT sm.nickname FROM chat_server_members sm JOIN rooms sr ON sr.server_id = sm.server_id
-            WHERE sr.id = m.room_id AND sm.user_id = m.user_id), u.display_name) END AS display_name,
+        CASE WHEN m.ai_member_id IS NOT NULL THEN a.name WHEN m.agent_stream THEN 'AI agent' ELSE u.display_name END AS display_name,
         m.agent_stream, u.profile_color, u.role AS user_role, COALESCE(m.subject_id, u.subject_id) AS subject
     FROM room_messages m LEFT JOIN ctx_users u ON u.id = m.user_id AND m.ai_member_id IS NULL
     LEFT JOIN room_ai_members a ON a.id = m.ai_member_id`;

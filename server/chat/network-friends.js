@@ -55,11 +55,12 @@ async function readSubjects(subject) {
 }
 
 /** The names of people Network knows (identity.subject.resolve, one batch). */
-async function readNames(subjects) {
+async function readNames(subjects, { timeoutMs } = {}) {
     if (!subjects.length) return {};
     try {
         const out = await client().json({
             service: 'network', baseUrl: config.networkInternalUrl, audience: 'openvibe.network', retries: 1,
+            ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs), retries: 0 } : {}),
             method: 'POST', path: '/internal/identity/resolve-batch', json: { subject_ids: subjects.slice(0, BATCH) }, idempotent: true,
         });
         return (out && out.results) || {};
@@ -127,4 +128,4 @@ async function friendByName(subject, username) {
 /** Forget the cached answer (a test, and the moment a friendship changes). */
 function reset() { _cache.clear(); }
 
-module.exports = { peopleOf, friendByName, reset, TTL_MS, FAIL_TTL_MS };
+module.exports = { readNames, peopleOf, friendByName, reset, TTL_MS, FAIL_TTL_MS };

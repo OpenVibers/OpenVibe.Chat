@@ -11,7 +11,7 @@ const MEDIA_ID = 'med_01M7VG159AD2EEPX4NV36V45H9';   // Media's object ids are t
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const { validate } = require('openvibe-contracts');
+const { ids: subjectIds, validate } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
 
 const t = suite('chat-apis');
@@ -29,11 +29,11 @@ t('boot', async () => {
     h = await boot({ env: { MAX_EMOTES_PER_CHANNEL: '3' } });
     RO = h.serviceToken(['chat.moderation.read']);
     OTHER = h.serviceToken(['chat.live_bridge.write']);
-    streamer = h.addUser('streamer', { role: 'streamer' });
-    other = h.addUser('otherstreamer', { role: 'streamer' });
-    admin = h.addUser('adminny', { role: 'admin' });
-    mod = h.addUser('moddy');
-    stranger = h.addUser('stranger');
+    streamer = h.addUser('streamer', { subject: subjectIds.newId('user'), role: 'streamer' });
+    other = h.addUser('otherstreamer', { subject: subjectIds.newId('user'), role: 'streamer' });
+    admin = h.addUser('adminny', { subject: subjectIds.newId('user'), role: 'admin' });
+    mod = h.addUser('moddy', { subject: subjectIds.newId('user') });
+    stranger = h.addUser('stranger', { subject: subjectIds.newId('user') });
     channelId = h.addChannel(streamer.id, { moderators: [mod.id], settings: { channel_id: 0, custom_emotes_enabled: 1 } });
     streamId = h.addStream(streamer.id, channelId);
     await h.ctx.sync();

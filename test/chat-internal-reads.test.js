@@ -6,7 +6,7 @@
  */
 
 const assert = require('assert');
-const { validate, catalog } = require('openvibe-contracts');
+const { ids: subjectIds, validate, catalog } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
 
 const t = suite('chat-internal-reads');
@@ -53,10 +53,10 @@ async function line(name, { ms, user = null, anon = null, username, type = 'chat
 
 t('boot', async () => {
     h = await boot();
-    streamer = h.addUser('reads-streamer', { role: 'streamer' });
-    viewer = h.addUser('reads-viewer', { display_name: 'Reads Viewer' });
-    other = h.addUser('reads-other');
-    host = h.addUser('reads-host', { role: 'streamer' });
+    streamer = h.addUser('reads_streamer', { subject: subjectIds.newId('user'), role: 'streamer' });
+    viewer = h.addUser('reads_viewer', { subject: subjectIds.newId('user'), display_name: 'Reads_Viewer' });
+    other = h.addUser('reads_other', { subject: subjectIds.newId('user') });
+    host = h.addUser('reads_host', { subject: subjectIds.newId('user'), role: 'streamer' });
     channelId = h.addChannel(streamer.id);
     streamId = h.addStream(streamer.id, channelId);
     otherStreamId = h.addStream(other.id, h.addChannel(other.id));
@@ -117,7 +117,7 @@ t('N1 stats: site, user, stream and channel-top over non-deleted lines in the wi
     assert.deepStrictEqual(await stats({ kind: 'stream', stream_id: streamId, since: T + 60e3, until: T + 120e3 }), { ok: true, messages: 2, chatters: 2, sounds: 0 });
 
     const top = (await stats({ kind: 'channel-top', stream_id: streamId, ...win })).top_chatters;
-    assert.deepStrictEqual(top[0], { user_id: viewer.id, username: viewer.username, display_name: 'Reads Viewer', avatar_url: null, profile_color: '#8b5cf6', count: 4 });
+    assert.deepStrictEqual(top[0], { user_id: viewer.id, username: viewer.username, display_name: 'Reads_Viewer', avatar_url: null, profile_color: '#8b5cf6', count: 4 });
     assert.deepStrictEqual(top.slice(1).map((c) => [c.user_id, c.username, c.count]).sort(),
         [[null, 'anon77', 1], [null, 'twitch:fan', 1], [other.id, other.username, 1]].sort());
     assert.deepStrictEqual((await stats({ kind: 'channel-top', channel_user_id: streamer.id, limit: 2, ...win })).top_chatters.map((c) => c.count), [4, 1]);

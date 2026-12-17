@@ -410,9 +410,7 @@ router.post('/:slug/members', requireAuth, manageLimit, async (req, res) => {
     try {
         const name = String((req.body && req.body.username) || '').trim();
         const subject = String((req.body && req.body.subject) || '').replace(/^user:/, '').trim();
-        let target = null;
-        if (/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(subject)) target = await ctx.getUserBySubject(subject);
-        else if (/^[A-Za-z0-9_]{3,24}$/.test(name)) target = await ctx.getUserByUsername(name) || await ctx.ensureUserByUsername(name).catch(() => null);
+        const target = await require('../chat/references').one(name, Object.hasOwn(req.body || {}, 'subject') ? subject : null);
         if (!target) return res.status(404).json({ error: subject ? 'No such OpenVibe account' : `Nobody called ${name.slice(0, 24)} on OpenVibe`, code: 'rooms.no_user' });
         const role = await rooms.setRole(room, req.user, target.id, String((req.body && req.body.role) || 'member'));
         if (role === 'blocked' || (room.visibility === 'private' && role === 'none')) chatServer().removeFromRoom(room.id, target.id);

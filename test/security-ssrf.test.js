@@ -18,8 +18,10 @@
 const assert = require('assert');
 const dns = require('dns');
 const fs = require('fs');
-const net = require('net');
+const https = require('https');
 const path = require('path');
+const { EventEmitter } = require('node:events');
+const { Readable } = require('node:stream');
 
 // DNS for the test's 101soundboards names, installed before anything captures dns.lookup.
 const PUBLIC_IP = '93.184.216.34';
@@ -49,13 +51,33 @@ dns.promises.lookup = async function (host, opts) {
     if (!a) return realPromiseLookup.call(this, host, opts);
     return opts && opts.all ? a : a[0];
 };
-// Every connection attempt, by address (the download must never try an internal one).
+// Substitute the transport, not the application lookup. Run the lookup the caller supplied,
+// record only the addresses it authorizes, and use an in-memory response; never open a socket.
 const connects = [];
-const realConnect = net.Socket.prototype.connect;
-net.Socket.prototype.connect = function (...args) {
-    const o = Array.isArray(args[0]) ? args[0][0] : args[0];
-    if (o && typeof o === 'object' && o.host) connects.push(`${o.host}:${o.port}`);
-    return realConnect.apply(this, args);
+const realGet = https.get;
+https.get = function (url, opts, onResponse) {
+    const request = new EventEmitter();
+    request.setTimeout = () => request;
+    request.destroy = () => request;
+    const host = new URL(url).hostname;
+    queueMicrotask(() => {
+        if (!FAKE[host] || typeof opts?.lookup !== 'function') {
+            request.emit('error', new Error('unstubbed HTTPS request in soundboard test'));
+            return;
+        }
+        opts.lookup(host, { all: true }, (error, records) => {
+            if (error) {
+                request.emit('error', error);
+                return;
+            }
+            connects.push(...records.map(({ address }) => address));
+            const response = Readable.from([Buffer.from('test audio')]);
+            response.statusCode = 200;
+            response.headers = { 'content-type': 'audio/mpeg' };
+            onResponse(response);
+        });
+    });
+    return request;
 };
 
 const { boot, suite } = require('./helpers');
@@ -153,4 +175,9 @@ t('ratchet: every file that makes an outbound request itself is reviewed', () =>
     assert.deepStrictEqual(found.filter((f) => !REVIEWED[f]).sort(), [], 'a new outbound request site: a user-chosen URL goes through openvibe-shared/egress; then add the file here with the reason');
 });
 
-t.run(() => h && h.close());
+t.run(async () => {
+    https.get = realGet;
+    dns.lookup = realLookup;
+    dns.promises.lookup = realPromiseLookup;
+    if (h) await h.close();
+});
