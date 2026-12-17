@@ -26,7 +26,14 @@ t('boot', async () => {
     for (const u of [ann, bob]) { await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); }
     media = http.createServer((req, res) => {
         asked.push({ url: req.url, auth: req.headers.authorization || '' });
+        const url = new URL(req.url, 'http://media.test');
         res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (url.searchParams.get('kind') === 'room') {
+            const counts = {};
+            for (const id of String(url.searchParams.get('ids') || '').split(',').filter(Boolean)) counts[`chat:room:${id}`] = { views: 3, real: { people: 1 } };
+            res.end(JSON.stringify({ counts }));
+            return;
+        }
         res.end(JSON.stringify({ ref: { service: 'chat', kind: 'server', id: 'views-test' }, counts: { views: 77, peak_concurrent: 4, real: { people: 12, watched: 11, engaged: 5, completed: 3 } } }));
     });
     await new Promise((r) => media.listen(0, '127.0.0.1', r));
@@ -104,9 +111,15 @@ t('the pages carry their refs; the owner settings page carries Media\'s real num
     assert.strictEqual(settings.status, 200);
     assert.ok(settings.text.includes('"views":{"server":{"ref":{"service":"chat","kind":"server","id":"views-test"},"counts":{"views":77'), 'the owner gets the server counts');
     assert.ok(settings.text.includes('"real":{"people":12,"watched":11,"engaged":5,"completed":3}'), 'with the real numbers');
-    assert.strictEqual(asked.length, 1);
-    assert.strictEqual(asked[0].url, '/api/v1/views/counts?service=chat&kind=server&id=views-test&real=1');
-    assert.strictEqual(asked[0].auth, `Bearer ${ann.token}`, 'the call uses the owner\'s own token');
+    assert.strictEqual(asked.length, 2, 'one Media call for the server counts and one for its rooms');
+    const serverCall = asked.find((x) => x.url.includes('kind=server'));
+    const roomsCall = asked.find((x) => x.url.includes('kind=room'));
+    assert.strictEqual(serverCall.url, '/api/v1/views/counts?service=chat&kind=server&id=views-test&real=1');
+    const roomUrl = new URL(roomsCall.url, 'http://chat.test');
+    assert.deepStrictEqual([roomUrl.pathname, roomUrl.searchParams.get('service'), roomUrl.searchParams.get('kind'), roomUrl.searchParams.get('real')], ['/api/v1/views/counts', 'chat', 'room', '1']);
+    assert.ok(roomUrl.searchParams.get('ids').split(',').length >= 1, 'asks for its rooms by id');
+    assert.strictEqual(serverCall.auth, `Bearer ${ann.token}`, 'the server call uses the owner\'s own token');
+    assert.strictEqual(roomsCall.auth, `Bearer ${ann.token}`, 'the room call uses the owner\'s own token');
 
     // Someone who is not the owner never makes the Media call.
     asked = [];

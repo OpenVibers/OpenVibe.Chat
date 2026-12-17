@@ -531,8 +531,17 @@ ${roles.length ? `<fieldset class="oc-set oc-role-set"><legend id="oc-onboard-ro
         // The owner's own numbers (12-16, Task 8): OpenVibe.Media's /counts?real=1 read with the owner's token (the
         // ov_token JWT). Data only — the settings sheet draws them; another role never asks, and a Media that does not
         // answer leaves null so the page still renders.
-        let serverViews = null;
-        if (can.owner && actor && actor.token) serverViews = await require('./server-views').countsForServer(server, actor.token);
+        // Audience (views plan step 5, 12-16): beside Media's real people who opened each room and the server, the
+        // distinct people who talked in Chat's own room_messages, with the 5-person floor and the relay-safe line.
+        let serverViews = null, roomViews = null, audience = null;
+        if (can.owner && actor && actor.token) {
+            const audienceRooms = await require('./server-audience').roomsOfServer(server);
+            [serverViews, roomViews] = await Promise.all([
+                require('./server-views').countsForServer(server, actor.token),
+                require('./server-views').countsForRooms(audienceRooms, actor.token),
+            ]);
+            audience = await require('./server-audience').audienceForServer(audienceRooms, { serverViews, roomViews });
+        }
         const saved = req.query.saved ? notice('ok', 'Saved.') : '';
         const chans = await servers.channels(server);
         const people = await servers.members(server, { blocked: true, limit: 2000 });
@@ -582,9 +591,15 @@ ${c.kind === 'voice' ? `<label>Members in the call <select name="join_role"><opt
 ${can.manage && c.kind !== 'voice' && require('../rooms/ai-members').enabled() ? `<p><a href="/r/${esc(c.room)}/settings#oc-ai">AI members in #${esc(c.name)}</a> <span class="oc-muted">(they answer when someone writes their @name, with OpenVibe's model or your own key's)</span></p>` : ''}</details></li>`;
         const inviteRow = (i) => `<li><code class="oc-invite-url">${esc(`${site}/join/${i.code}`)}</code> <span class="oc-muted">${i.uses} use${i.uses === 1 ? '' : 's'}${i.max_uses != null ? ` of ${i.max_uses}` : ''}${i.expires_at ? ` · until <time datetime="${esc(i.expires_at)}">${esc(i.expires_at.slice(0, 16).replace('T', ' '))} UTC</time>` : ' · never expires'}</span>
 <form class="oc-inline" method="post" action="/s/${esc(server.slug)}/invites/${esc(i.code)}/revoke"><button type="submit" class="oc-link">Revoke</button></form></li>`;
+        const audienceHtml = audience ? `<section class="oc-set oc-audience" id="oc-audience" aria-labelledby="oc-audience-h"><h2 id="oc-audience-h">Audience</h2>
+<p class="oc-muted">People who opened each room (OpenVibe.Media's real numbers) beside the people who posted there.</p>
+<ul class="oc-members">
+<li><strong>Whole server</strong> <span class="oc-muted">${esc(audience.server.line)}</span></li>
+${audience.rooms.map((r) => `<li><strong>${esc(r.kind === 'call' ? r.name : '#' + r.name)}</strong> <span class="oc-muted">${esc(r.line)}</span></li>`).join('')}
+</ul></section>` : '';
         await page(req, res, 200, {
             actor, title: `${server.name}: settings`, path: `/s/${server.slug}/settings`, active: 'servers', robots: 'noindex, nofollow', shell: true, footer: 'none', upload: config.emotes.serverEmojiEnabled, scripts: config.emotes.serverEmojiEnabled ? ['server-emojis.js'] : [],
-            page: { view: 'settings', views: { server: serverViews } },
+            page: { view: 'settings', views: { server: serverViews, audience } },
             body: shell.shell({
                 rail: shell.rail({ dmUnread, servers: railServers.map((sv) => ({ slug: sv.slug, name: sv.name, unread: sv.unread, active: sv.slug === server.slug })) }),
                 side: shell.sideServer({
@@ -600,6 +615,7 @@ ${can.manage ? `<h2>Overview</h2><form class="oc-form" method="post" action="/s/
 <label>Description <input name="description" maxlength="300" value="${esc(server.description || '')}"></label>
 <label>Who can find and read it <select name="visibility"><option value="public"${server.visibility === 'public' ? ' selected' : ''}>Anyone: listed, and signed-in people join (public)</option><option value="private"${server.visibility === 'private' ? ' selected' : ''}>Only people with an invite (private)</option></select></label>
 <p><button type="submit">Save</button></p></form>
+${audienceHtml}
 <h2>Channels</h2><ul class="oc-members oc-chan-rows">${chans.map(chanRow).join('')}</ul>
 <form class="oc-new" method="post" action="/s/${esc(server.slug)}/channels"><label for="oc-chan-new">Add a channel</label> <input id="oc-chan-new" name="name" required maxlength="40" placeholder="announcements"> <select name="kind" aria-label="Kind of channel"><option value="text">Text</option><option value="voice">Voice</option>${require('../settings').value('forum_channels_enabled', null, true) === true ? '<option value="forum">Forum</option>' : ''}${require('../settings').value('stage_channels_enabled', null, true) === true ? '<option value="stage">Stage</option>' : ''}</select>${require('../settings').value('forum_channels_enabled', null, true) === true ? '<label>Community forum slug <input name="community_space" maxlength="40" placeholder="my-forum"></label>' : ''} <button type="submit">Add</button></form>
 ${config.emotes.serverEmojiEnabled ? `<section id="oc-server-emojis" data-server-emoji-manager="${esc(server.slug)}"><h2>Emoji</h2><p class="oc-muted">${emojiRows.length} of 50 used. PNG, JPEG, GIF or WebP, up to 512 KB.</p><ul class="oc-members">${emojiRows.map((e) => `<li><img class="oc-server-emoji" src="${esc(e.media_url || '')}" alt=":${esc(e.code)}:" width="22" height="22"> <code>:${esc(e.code)}:</code> <button type="button" class="ovk-btn ovk-btn--quiet" data-emoji-remove="${Number(e.id)}">Remove</button></li>`).join('')}</ul><form data-emoji-upload><label>Name <input name="name" required pattern="[A-Za-z0-9_]{2,32}" maxlength="32"></label><div data-emoji-picker></div> <button class="ovk-btn ovk-btn--primary" type="submit">Add emoji</button></form><p role="status" data-emoji-status></p></section>` : ''}
