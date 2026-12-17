@@ -1338,3 +1338,7 @@ html[data-ov-motion="off"] .oc-pcard { animation: none; }
 @media (pointer: coarse) { .oc-toast-act { min-height: 44px; } }
 @keyframes oc-toast-in { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
 html[data-ov-motion="off"] .oc-toast { animation: none; }
+
+/* Task 98 (12-16): destination rail links show an inset ring; server search shows its own (#968, #1717, #2210). */
+.oc-srv-rail a:focus-visible { outline: 0; box-shadow: inset 0 0 0 2px var(--oc-accent, var(--accent, #60a5fa)); }
+#oc-server-q:focus-visible { outline: 2px solid var(--oc-accent, var(--accent, #60a5fa)); outline-offset: 2px; }
