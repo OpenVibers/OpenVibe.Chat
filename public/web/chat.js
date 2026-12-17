@@ -14,6 +14,14 @@
     if (!ref || !window.OpenVibeViews || typeof window.OpenVibeViews.open !== 'function') return;
     try { window.OpenVibeViews.open(ref); } catch (e) { /* view counting is optional */ }
   })();
+  // A post in this room (12-16, views in Chat): the poster is a chatter in it, not a lurker. Guarded like the
+  // open above (older shared pins have no chat()); a DM never reaches here because its page carries no
+  // openRef - a DM is recorded for nobody, ever.
+  function recordChatView() {
+    var ref = cfg.openRef;
+    if (!ref || !window.OpenVibeViews || typeof window.OpenVibeViews.chat !== 'function') return;
+    try { window.OpenVibeViews.chat(ref); } catch (e) { /* view counting is optional */ }
+  }
   // With this file running, a message's delete button waits for a tap on the message on a touch screen (chat.css).
   if (document.documentElement && document.documentElement.classList) document.documentElement.classList.add('oc-js');
   // The icons the server draws (server/web/icons.js), for controls made here: constant markup, never user text.
@@ -1362,6 +1370,7 @@
         if (!ws || ws.readyState !== 1) return;           // not connected: the form posts as without JavaScript
         e.preventDefault();
         ws.send(JSON.stringify(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text }));
+        recordChatView();
         stopReply();
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true }));
         input.focus();
@@ -1713,6 +1722,7 @@
         if (!ws || ws.readyState !== 1) return;
         e.preventDefault();
         ws.send(JSON.stringify({ type: 'room_message', message: text, attachments: files }));
+        recordChatView();
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
         clearPickedFiles(form);
       });

@@ -83,6 +83,7 @@ t('each route needs its own capability, a service token for Chat and loopback', 
         ['GET', `/dm/block-state?a=${viewer.id}&b=${other.id}`, 'chat.messages.read'],
         ['GET', `/timeline?stream_id=${streamId}&since=${T}&until=${T + 600e3}&bucket_ms=60000`, 'chat.analysis.read'],
         ['GET', `/first-chat?channel_id=${streamer.id}&identity=user:${viewer.id}`, 'chat.analysis.read'],
+        ['GET', `/first-chats?since=${T}&until=${T + 600e3}`, 'chat.analysis.read'],
         ['GET', `/moderation/pending-ip?channel_id=${channelId}`, 'chat.moderation.queue.read'],
         ['GET', `/moderation/relay-users?channel_id=${channelId}`, 'chat.moderation.queue.read'],
         ['GET', '/moderation/relay-users/1', 'chat.moderation.queue.read'],
@@ -232,6 +233,41 @@ t('N1c first chat: whether this identity has ever chatted in the channel', async
     for (const q of ['', `channel_id=${streamer.id}`, 'identity=user:1', `channel_id=abc&identity=user:1`, `channel_id=0&identity=user:1`,
         `channel_id=${streamer.id}&identity=123`, `channel_id=${streamer.id}&identity=user:`, `channel_id=${streamer.id}&identity=user:${'a'.repeat(200)}`,
         `channel_id=${streamer.id}&identity=user:1&extra=1`]) await fc(q, 400);
+});
+
+t('N1d first chats count: distinct people whose first chat in a channel falls in the window', async () => {
+    const D = 86400000;
+    const first = (key, channel, day) => h.db.run(
+        `INSERT INTO stream_first_chats (chatter_key, channel_user_id, first_chat_at) VALUES (?, ?, ?)`,
+        [key, channel, at(day * D)]);
+    await first(`user:${viewer.id}`, streamer.id, 1);
+    await first(`user:${viewer.id}`, other.id, 2);          // the same person in a second channel: still one person
+    await first('anon:anonNew', streamer.id, 3);
+    await first('ext:[Twitch] newfan', host.id, 6);
+    await first('anon:edge', streamer.id, 7);               // exactly on the boundary: the later window's, not the earlier one's
+    await first(`user:${other.id}`, streamer.id, 8);
+    await first('anon:anonOld', streamer.id, 13);
+    await first('anon:regular', streamer.id, -30);         // chatted here a month before the window...
+    await first('anon:regular', host.id, 4);               // ...and finds a new channel inside it: not a first-timer
+    const count = async (since, until, status = 200) => {
+        const q = until == null ? `since=${since}` : `since=${since}&until=${until}`;
+        const r = await h.http('GET', `/internal/chat/first-chats?${q}`, { token: token('chat.analysis.read') });
+        assert.strictEqual(r.status, status, `${q}: ${r.text}`);
+        return r.body;
+    };
+    assert.deepStrictEqual(await count(T, T + 7 * D), { ok: true, firsts: 3, channel_firsts: 5 },
+        'the viewer (once), the anonymous guest and the relayed name are firsts; the regular finding a new channel is only a channel_first');
+    assert.deepStrictEqual(await count(T + 7 * D, T + 14 * D), { ok: true, firsts: 3, channel_firsts: 3 }, 'the boundary guest, the other user and the older anonymous guest');
+    // A banned signed-in chatter is left out (the ctx_users projection carries Live's is_banned); Chat has no
+    // test-account flag to leave those out by, and says so in server/chat/internal-reads.js.
+    await h.db.run('UPDATE ctx_users SET is_banned = 1 WHERE id = ?', [other.id]);
+    assert.deepStrictEqual(await count(T + 7 * D, T + 14 * D), { ok: true, firsts: 2, channel_firsts: 2 }, 'the banned chatter drops out of both');
+    await h.db.run('UPDATE ctx_users SET is_banned = 0 WHERE id = ?', [other.id]);
+    check('chat.first-chats-result@1', await count(T, T + 7 * D));
+    for (const [since, until] of [[null, T], [T, T], [T + 1, T], ['abc', T + D], [T, T + 401 * D]])
+        await count(since, until, 400);
+    const bad = await h.http('GET', `/internal/chat/first-chats?since=${T}&extra=1`, { token: token('chat.analysis.read') });
+    assert.strictEqual(bad.status, 400, 'an unknown parameter is refused');
 });
 
 t('N4 moderation queues: pending IP messages, hidden relay users, TTS overrides', async () => {

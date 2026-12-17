@@ -1,7 +1,9 @@
 'use strict';
 /**
- * Views wiring (12-16, Task 8/20): when a person opens a room Chat calls OpenVibeViews.open(ref) (openvibe-shared 4.457.0,
- * guarded so it does nothing before the pin has it) with chat:room:<room id> and site 'chat' (creator when known);
+ * Views wiring (12-16, Task 8/20; chatters added 12-17): when a person opens a room Chat calls OpenVibeViews.open(ref)
+ * (openvibe-shared 4.457.0, guarded so it does nothing before the pin has it) with chat:room:<room id> and site 'chat'
+ * (creator when known), and when they post in it, OpenVibeViews.chat(ref) guarded the same way - the poster is a
+ * chatter, an open-only visit a lurker;
  * DMs never get a ref (a DM is private to its two people), and a server owner's settings page asks Media for the
  * server's real counts with the owner's own token.
  */
@@ -48,6 +50,9 @@ t('static wiring: guarded OpenVibeViews.open, refs in page JSON, no service toke
     assert.ok(layout.indexOf('VIEWS_SCRIPT') < layout.indexOf("ovServe.url('navbar.js')"), 'the views script loads before the navbar');
     const chat = read('public/web/chat.js');
     assert.ok(chat.includes('var ref = cfg.openRef;') && chat.includes('!window.OpenVibeViews') && chat.includes('window.OpenVibeViews.open(ref)'), 'chat.js calls OpenVibeViews.open guarded');
+    assert.ok(chat.includes('typeof window.OpenVibeViews.chat !== \'function\'') && chat.includes('window.OpenVibeViews.chat(ref)'), 'chat.js calls OpenVibeViews.chat guarded the same way');
+    assert.strictEqual(chat.split('recordChatView();').length - 1, 2, 'both room post handlers (global feed and room) record the post');
+    assert.strictEqual(chat.split('OpenVibeViews.chat(').length - 1, 1, 'the only chat() call is the guarded room helper - never the DM handler');
     assert.ok(chat.includes('A DM never gets a ref here'), 'the DM privacy comment');
     const pages = read('server/web/pages.js');
     assert.ok(pages.includes("openRef: { service: 'chat', kind: 'room', id: 'global', site: 'chat' }"), 'global room ref');
