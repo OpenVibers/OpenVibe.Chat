@@ -1279,9 +1279,15 @@ async function recordStreamEvent(streamId, { ts, kind, detail }) {
     const row = await get("SELECT id FROM chat_timeline_events WHERE scope = 'stream' AND subject_id = ? AND ts = ? AND label = ?", [sid, ts, kind]);
     return row ? Number(row.id) : null;
 }
-async function getStreamEvents(streamId, limit = 500) {
-    return await all("SELECT id, subject_id AS stream_id, ts, label, detail FROM chat_timeline_events WHERE scope = 'stream' AND subject_id = ? ORDER BY ts ASC, id ASC LIMIT ?",
-        [Number(streamId), Math.max(1, Math.min(1000, Number(limit) || 500))]);
+async function getStreamEvents(streamId, options = {}) {
+    const opts = typeof options === 'number' ? { limit: options } : (options || {});
+    const conds = ["scope = 'stream'", 'subject_id = ?'];
+    const params = [Number(streamId)];
+    if (opts.from) { conds.push('ts >= ?'); params.push(String(opts.from)); }
+    if (opts.to) { conds.push('ts <= ?'); params.push(String(opts.to)); }
+    const limit = Math.max(1, Math.min(1000, Number(opts.limit) || 500));
+    params.push(limit);
+    return await all(`SELECT id, subject_id AS stream_id, ts, label, detail FROM chat_timeline_events WHERE ${conds.join(' AND ')} ORDER BY ts ASC, id ASC LIMIT ?`, params);
 }
 
 // ── Chat AI reads (the job and its routes) ────────────────────

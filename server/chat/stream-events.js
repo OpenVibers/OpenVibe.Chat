@@ -34,10 +34,10 @@ function normalizeFrame(f) {
     if (!KINDS.has(f.kind)) return null;
     const event = { kind: f.kind };
     if (f.name != null) { const n = cleanText(f.name); if (!n) return null; event.name = n; }
-    if (f.timestamp != null) {
-        if (typeof f.timestamp !== 'string' || !Number.isFinite(Date.parse(f.timestamp))) return null;
-        event.timestamp = new Date(f.timestamp).toISOString();
-    } else event.timestamp = new Date().toISOString();
+    // The timestamp is required: assigning one here (before the idempotency hash is compared) made a
+    // timestamp-free retry hash differently and return 409 against its own first request.
+    if (typeof f.timestamp !== 'string' || !Number.isFinite(Date.parse(f.timestamp))) return null;
+    event.timestamp = new Date(f.timestamp).toISOString();
     const pick = (key, set, max = 24) => {
         if (f[key] == null) return null;
         if (typeof f[key] !== 'string' || f[key].length > max || !set.has(f[key])) return undefined;
@@ -96,10 +96,18 @@ async function record(streamId, event) {
     return { ...event, id: Number(id), stream_id: Number(streamId) };
 }
 
+const sqlStampFromMs = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 23).replace('T', ' ') : null);
+
 async function forStream(streamId, { from = null, to = null, limit = 500 } = {}) {
     const fromMs = from ? Date.parse(from) : null;
     const toMs = to ? Date.parse(to) : null;
-    const rows = await db.getStreamEvents(streamId, limit + 100);
+    // The time window is applied in SQL before LIMIT: filtering the oldest page in memory made a late
+    // replay window empty on streams with more than the page's rows before it.
+    const rows = await db.getStreamEvents(streamId, {
+        limit: limit + 100,
+        from: sqlStampFromMs(fromMs),
+        to: sqlStampFromMs(toMs),
+    });
     const out = [];
     for (const row of rows) {
         const ev = publicEvent(row);
