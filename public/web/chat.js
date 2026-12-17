@@ -661,6 +661,103 @@
   var BADGES = { admin: ['oc-badge oc-badge-staff', 'staff'], global_mod: ['oc-badge oc-badge-mod', 'mod'] };
   function badge(role) { var b = BADGES[role]; return b ? el('span', b[0], b[1]) : null; }
   function removeEmpty() { var e = feed && feed.querySelector('.oc-empty'); if (e) e.remove(); }
+  // ── Global's personal relay hiding and new-lines pill (12-16, Task K) ──
+  // A relayed name ("[RS] someone") has no OpenVibe account. Hiding their lines is this browser's choice, kept per
+  // platform+name in localStorage; hidden lines collapse to a one-line "N hidden line(s)" row that expands on click.
+  var HIDDEN_RELAY_KEY = 'ov-chat-hidden-relays';
+  var hiddenRelays = null, relayToast = null, relayToastTimer = 0, newPillRow = null, newCount = 0;
+  function relayKey(platform, name) { return String(platform || '').toLowerCase() + ':' + String(name || '').trim().toLowerCase(); }
+  function readHiddenRelays() {
+    if (hiddenRelays) return hiddenRelays;
+    try {
+      var raw = window.localStorage.getItem(HIDDEN_RELAY_KEY);
+      var list = raw ? JSON.parse(raw) : [];
+      hiddenRelays = Array.isArray(list) ? list.filter(function (x) { return typeof x === 'string'; }) : [];
+    } catch (e) { hiddenRelays = []; }
+    return hiddenRelays;
+  }
+  function saveHiddenRelays(list) {
+    hiddenRelays = list;
+    try {
+      if (list.length) window.localStorage.setItem(HIDDEN_RELAY_KEY, JSON.stringify(list));
+      else window.localStorage.removeItem(HIDDEN_RELAY_KEY);
+    } catch (e) { /* storage blocked: hidden for this page anyway */ }
+  }
+  function relayIsHidden(key) { return readHiddenRelays().indexOf(key) >= 0; }
+  function setRelayHidden(platform, name, hide) {
+    var key = relayKey(platform, name), list = readHiddenRelays().slice(), at = list.indexOf(key);
+    if (hide && at < 0) list.push(key);
+    if (!hide && at >= 0) list.splice(at, 1);
+    saveHiddenRelays(list);
+    if (feed) Array.prototype.forEach.call(feed.querySelectorAll('.oc-msg[data-relay-id]'), function (li) {
+      if (li.dataset.relayId === key && hide) li.__ovRevealed = false;
+    });
+    rebuildHiddenRows();
+  }
+  function dismissRelayToast() {
+    clearTimeout(relayToastTimer);
+    if (relayToast && relayToast.parentNode) relayToast.parentNode.removeChild(relayToast);
+    relayToast = null;
+  }
+  function showRelayToast(text, undo) {
+    dismissRelayToast();
+    relayToast = el('div', 'oc-toast'); relayToast.setAttribute('role', 'status');
+    relayToast.appendChild(el('span', 'oc-toast-msg', text));
+    var b = el('button', 'oc-toast-act', 'Undo'); b.type = 'button';
+    b.addEventListener('click', function () { dismissRelayToast(); undo(); });
+    relayToast.appendChild(b);
+    document.body.appendChild(relayToast);
+    relayToastTimer = setTimeout(dismissRelayToast, 8000);
+  }
+  function rebuildHiddenRows() {
+    if (!feed || cfg.view !== 'global' || typeof feed.querySelectorAll !== 'function') return;
+    Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-hidden-row'), function (n) { n.remove(); });
+    var kids = Array.prototype.slice.call(feed.children);
+    for (var i = 0; i < kids.length; i++) {
+      var li = kids[i];
+      if (!li.classList || !li.classList.contains('oc-msg') || !li.dataset.relayId) continue;
+      var hide = relayIsHidden(li.dataset.relayId) && !li.__ovRevealed;
+      li.classList.toggle('oc-hidden-line', hide);
+      if (!hide) continue;
+      var run = [li], j = i + 1;
+      while (j < kids.length) {
+        var n = kids[j];
+        if (n.classList && n.classList.contains('oc-msg') && n.dataset.relayId && relayIsHidden(n.dataset.relayId) && !n.__ovRevealed) {
+          n.classList.add('oc-hidden-line'); run.push(n); j++;
+        } else if (n.classList && (n.classList.contains('oc-hidden-row') || n.id === 'oc-history-state')) { j++; }
+        else break;
+      }
+      var row = el('li', 'oc-hidden-row');
+      var btn = el('button', 'oc-hidden-toggle', run.length + ' hidden ' + (run.length === 1 ? 'line' : 'lines'));
+      btn.type = 'button'; btn.setAttribute('aria-expanded', 'false');
+      btn.addEventListener('click', (function (lines) {
+        return function () {
+          lines.forEach(function (x) { x.__ovRevealed = true; x.classList.remove('oc-hidden-line'); });
+          rebuildHiddenRows();
+        };
+      })(run));
+      row.appendChild(btn);
+      feed.insertBefore(row, run[0]);
+      i = j - 1;
+    }
+  }
+  function clearNewPill() {
+    newCount = 0;
+    if (newPillRow && newPillRow.parentNode) newPillRow.parentNode.removeChild(newPillRow);
+    newPillRow = null;
+  }
+  function showNewPill(n) {
+    if (!feed || cfg.view !== 'global' || n <= 0) { clearNewPill(); return; }
+    newCount = n;
+    if (!newPillRow) {
+      newPillRow = el('li', 'oc-new-pill-row');
+      var b = el('button', 'oc-new-pill'); b.type = 'button';
+      b.addEventListener('click', function () { clearNewPill(); toBottom(); });
+      newPillRow.appendChild(b);
+    }
+    newPillRow.querySelector('.oc-new-pill').textContent = n + ' new';
+    feed.appendChild(newPillRow);
+  }
   function append(li, id) {
     if (!feed) return;
     if (id && feed.querySelector('[data-id="' + id + '"]')) return;
@@ -672,7 +769,12 @@
       if (!oldest) break;
       oldest.remove();
     }
-    if (stick) toBottom();
+    if (cfg.view === 'global') {
+      rebuildHiddenRows();
+      if (li.classList.contains('oc-hidden-line')) { if (stick) toBottom(); }
+      else if (stick) { clearNewPill(); toBottom(); }
+      else showNewPill(newCount + 1);
+    } else if (stick) toBottom();
   }
   function showError(text) {
     var p = document.querySelector('.oc-live-error');
@@ -728,11 +830,14 @@
   // page): a chip with a screen glyph and the channel, and a relayed "[Twitch] someone" as the platform's logo and the
   // person's name. The logos come from openvibe-shared/brands, loaded the first time one is needed.
   var WHERE_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="13" rx="2.5"/><path d="M8 21h8"/><path d="m10 9.5 4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"/></svg>';
-  var PLATFORM_NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', facebook: 'Facebook', discord: 'Discord' };
-  var PLATFORM_RE = /^\[(twitch|kick|youtube|tiktok|x|facebook|discord)\]\s*/i;
+  var PLATFORM_NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', facebook: 'Facebook', discord: 'Discord', rs: 'RobotStreamer' };
+  var PLATFORM_ALIAS = { yt: 'youtube', robotstreamer: 'rs' };
+  var PLATFORM_MARK = { rs: 'RS', youtube: 'YT' };
+  var PLATFORM_RE = /^\[(twitch|kick|youtube|yt|tiktok|x|facebook|discord|rs|robotstreamer)\]\s*/i;
+  function platformSlug(raw) { var s = String(raw || '').toLowerCase(); return PLATFORM_ALIAS[s] || s; }
   function platformOf(name) {
     var m = PLATFORM_RE.exec(String(name || ''));
-    return m ? { slug: m[1].toLowerCase(), rest: String(name).slice(m[0].length) } : null;
+    return m ? { slug: platformSlug(m[1]), rest: String(name).slice(m[0].length) } : null;
   }
   var brandsWait = null;
   function withBrands(fn) {
@@ -747,7 +852,7 @@
   }
   function platformBadge(slug) {
     var title = 'From ' + (PLATFORM_NAMES[slug] || slug);
-    var b = el('span', 'oc-plat', (PLATFORM_NAMES[slug] || slug).charAt(0));
+    var b = el('span', 'oc-plat', PLATFORM_MARK[slug] || (PLATFORM_NAMES[slug] || slug).charAt(0));
     b.title = title;
     withBrands(function (B) {
       var info = B && B.get(slug);
@@ -863,11 +968,14 @@
     li.appendChild(clock(m.timestamp)); li.appendChild(document.createTextNode(' '));
     var handle = m.core_username || (m.user_id ? m.username : null);
     var name = m.display_name || m.username || m.anon_id || 'someone';
-    var sp = String(m.source_platform || '').toLowerCase();
+    var sp = platformSlug(m.source_platform);
     var plat = (PLATFORM_NAMES[sp] ? { slug: sp, rest: name } : null) || platformOf(name) || platformOf(m.username);
     if (plat && platformOf(name)) name = platformOf(name).rest || 'someone';
+    var isRelay = !handle && !!plat;
+    if (isRelay) li.dataset.relayId = relayKey(plat.slug, name);
     var who;
     if (handle) { who = el('a', 'oc-name'); who.appendChild(wearing(m, name, handle)); who.href = LIVE + '/@' + encodeURIComponent(handle); who.setAttribute('data-handle', handle); if (/^(https:\/\/|\/[^/])/.test(String(m.avatar_url || ''))) who.setAttribute('data-av', m.avatar_url); if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color); }
+    else if (isRelay) { who = el('button', 'oc-name oc-anon oc-relay-name'); who.type = 'button'; who.setAttribute('data-relay-platform', plat.slug); who.setAttribute('data-relay-name', name); who.setAttribute('aria-haspopup', 'dialog'); who.appendChild(wearing(m, name, null)); }
     else { who = el('span', 'oc-name oc-anon'); who.appendChild(wearing(m, name, null)); }
     if (plat) who.insertBefore(platformBadge(plat.slug), who.firstChild);
     li.appendChild(who);
@@ -1793,13 +1901,67 @@
       feed.addEventListener('scroll', close, { passive: true });
       profile.focus({ preventScroll: true });
     }
+    // A relayed name has no account: its card shows the platform mark and name, where the line was said, and the
+    // one personal action, hiding this person's lines in this browser.
+    function openRelay(a) {
+      close();
+      var plat = a.getAttribute('data-relay-platform') || '';
+      var shown = a.getAttribute('data-relay-name') || '';
+      if (!plat || !shown) return;
+      var li = a.closest('.oc-msg');
+      from = a;
+      card = el('div', 'oc-pcard oc-pcard--relay'); card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', shown);
+      var head = el('div', 'oc-pcard-head');
+      var av = el('span', 'oc-pcard-av oc-pcard-av--relay'); av.setAttribute('aria-hidden', 'true');
+      av.appendChild(platformBadge(plat));
+      var id = el('div', 'oc-pcard-id');
+      id.appendChild(el('span', 'oc-pcard-name', shown));
+      id.appendChild(el('span', 'oc-pcard-handle', PLATFORM_NAMES[plat] || plat));
+      var x = el('button', 'oc-pcard-x'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', close);
+      head.append(av, id, x);
+      card.appendChild(head);
+      var where = li && li.querySelector('.oc-where');
+      if (where) {
+        var w = el('p', 'oc-pcard-where');
+        w.appendChild(document.createTextNode('Said in '));
+        w.appendChild(where.cloneNode(true));
+        card.appendChild(w);
+      }
+      var acts = el('div', 'oc-pcard-acts');
+      var hide = act('button', 'oc-pcard-hide', 'Hide their lines'); hide.type = 'button';
+      hide.addEventListener('click', function () {
+        from = null; close();
+        setRelayHidden(plat, shown, true);
+        showRelayToast('Hidden lines from ' + shown, function () { setRelayHidden(plat, shown, false); });
+      });
+      acts.appendChild(hide);
+      card.appendChild(acts);
+      document.body.appendChild(card);
+      place(a);
+      document.addEventListener('keydown', onKey, true);
+      document.addEventListener('pointerdown', onOutside, true);
+      window.addEventListener('resize', close);
+      feed.addEventListener('scroll', close, { passive: true });
+      hide.focus({ preventScroll: true });
+    }
     feed.addEventListener('click', function (e) {
-      var a = e.target.closest && e.target.closest('a.oc-name[data-handle]');
+      var a = e.target.closest && e.target.closest('a.oc-name[data-handle], button.oc-relay-name');
       if (!a || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
       if (card && from === a) { close(); return; }
-      open(a);
+      if (a.tagName === 'BUTTON') openRelay(a); else open(a);
     });
+    rebuildHiddenRows();
+    feed.addEventListener('scroll', function () { if (newCount && nearBottom()) clearNewPill(); }, { passive: true });
+    // Older lines loaded into the feed (chat-history.js) are collapsed too.
+    if (window.MutationObserver) new MutationObserver(function (list) {
+      var added = list.some(function (m) {
+        return Array.prototype.some.call(m.addedNodes, function (n) {
+          return n.nodeType === 1 && ((n.matches && n.matches('.oc-msg[data-relay-id]')) || (n.querySelector && n.querySelector('.oc-msg[data-relay-id]')));
+        });
+      });
+      if (added) rebuildHiddenRows();
+    }).observe(feed, { childList: true, subtree: true });
   })();
 
   hydrateFeed();
