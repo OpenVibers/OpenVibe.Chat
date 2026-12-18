@@ -342,7 +342,7 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-chan.is-active { background: color-mix(in srgb, var(--oc-accent) 18%, transparent); color: var(--oc-text); }
 .oc-chan.is-unread { color: var(--oc-text); font-weight: 700; }
 .oc-chan-hash { width: 16px; text-align: center; font-weight: 700; opacity: .75; }
-.oc-chan-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-chan-name { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
 .oc-chan-in { font-size: .78rem; }
 .oc-ico { flex: 0 0 auto; vertical-align: -3px; }
 .oc-srv-join, .oc-srv-invite { margin: 14px 6px 0; }
