@@ -52,14 +52,27 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             const ready = await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); return !!(window.OvChatHistory && window.OpenVibeChatCards && f); })()`);
             assert.strictEqual(ready, true, 'DM history paging is attached before scrolling');
         }, { timeout: 30000 });
+        // Scrolling near the top prefetches the older page; scroll restoration leaves the new row above the viewport,
+        // so it stays unread until it is actually scrolled into view.
         await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); f.scrollTop = 0; f.dispatchEvent(new Event('scroll')); })()`);
         await b.eventually(async () => {
             const count = await p.evaluate(`document.querySelectorAll('#oc-feed [data-id]').length`);
-            assert.strictEqual(count, 51, 'scrolling to the top loads the 51st message into view');
-            const st = await stats();
-            assert.strictEqual(st.seen, 51, 'scrolling the 51st message into view sends its receipt');
+            assert.strictEqual(count, 51, 'scrolling near the top prefetches the 51st message');
         }, { timeout: 8000 });
-        console.log('dm-views-chrome: scrolling the 51st message into view sends its receipt');
+        await new Promise((r) => setTimeout(r, 500));
+        let st = await stats();
+        assert.strictEqual(st.seen, 50, 'a prefetched row left off-screen stays unread');
+        const offscreen = await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); const row = f.querySelector('[data-id="1"]'); const a = f.getBoundingClientRect(), b = row.getBoundingClientRect(); return (b.top + b.bottom) / 2 < a.top; })()`);
+        assert.strictEqual(offscreen, true, 'scroll restoration keeps the prefetched row above the viewport');
+        // Now bring the row into view: its receipt is sent.
+        await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); f.scrollTop = 0; f.dispatchEvent(new Event('scroll')); })()`);
+        await b.eventually(async () => {
+            const visible = await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); const row = f.querySelector('[data-id="1"]'); const a = f.getBoundingClientRect(), b = row.getBoundingClientRect(); const mid = (b.top + b.bottom) / 2; return mid >= a.top && mid <= a.bottom; })()`);
+            assert.strictEqual(visible, true, 'the 51st message is scrolled into view');
+            const s2 = await stats();
+            assert.strictEqual(s2.seen, 51, 'scrolling the 51st message into view sends its receipt');
+        }, { timeout: 8000 });
+        console.log('dm-views-chrome: prefetched rows stay unread until scrolled into view');
     } finally {
         await browser.close().catch(() => {});
         await h.close();

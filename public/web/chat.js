@@ -1448,11 +1448,31 @@
   }
   function startDm() {
     var base = '/api/dm/conversations/' + encodeURIComponent(cfg.conversation);
+    var receiptsSent = {}, receiptTimer = 0;
     function markDelivered(ids) {
       var delivered = (ids || []).map(Number).filter(function (id) { return id > 0; });
       if (!delivered.length) return;
       fetch(base + '/read', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_ids: delivered }) }).catch(function () {});
     }
+    // A message is seen only once its row is actually in the visible feed: history prefetch and polling can render
+    // rows outside the viewport (scroll restoration keeps them off-screen), and those stay unread until scrolled to.
+    function scheduleReceipts() {
+      clearTimeout(receiptTimer);
+      receiptTimer = setTimeout(function () {
+        if (document.hidden || !feed) return;
+        var box = feed.getBoundingClientRect(), ids = [];
+        Array.prototype.forEach.call(feed.querySelectorAll('[data-id]'), function (x) {
+          var r = x.getBoundingClientRect(), id = Number(x.dataset.id) || 0;
+          var mid = (r.top + r.bottom) / 2;
+          if (id && !receiptsSent[id] && r.height > 0 && mid >= box.top && mid <= box.bottom) {
+            receiptsSent[id] = true; ids.push(id);
+          }
+        });
+        if (ids.length) markDelivered(ids);
+      }, 150);
+    }
+    feed.addEventListener('scroll', scheduleReceipts, { passive: true });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) scheduleReceipts(); });
     function connectDm() {
       var dmSocket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
       dmSocket.onopen = function () { dmSocket.send(JSON.stringify({ type: 'join', token: sessionToken() })); };
@@ -1462,12 +1482,7 @@
     connectDm();
     window.OvChatHistory.attach(feed, document.getElementById('oc-history-state'), function (before) {
       return fetch(base + '/messages?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (d) {
-          // Older messages delivered by scrolling into history are seen too, never only the first page.
-          if (d && Array.isArray(d.messages) && d.messages.length) markDelivered(d.messages.map(function (m) { return Number(m.id); }));
-          return d;
-        });
+        .then(function (r) { return r.ok ? r.json() : null; });
     }, dmItem, cfg.historyMore);
     function poll() {
       if (document.hidden) return;
@@ -1475,13 +1490,13 @@
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (d) {
           if (!d || !d.messages || !d.messages.length) return;
-          var delivered = [];
-          d.messages.forEach(function (m) { latest = Math.max(latest, Number(m.id) || 0); delivered.push(Number(m.id)); append(dmItem(m), m.id); });
-          markDelivered(delivered);
+          d.messages.forEach(function (m) { latest = Math.max(latest, Number(m.id) || 0); append(dmItem(m), m.id); });
+          scheduleReceipts();
         }).catch(function () {});
     }
     setInterval(poll, 4000);
     document.addEventListener('visibilitychange', poll);
+    scheduleReceipts();
     // The header's dot and state line refresh every 60 s while the tab is visible (Network's read is cached 30 s).
     if (cfg.other) {
       var refreshPresence = function () {
