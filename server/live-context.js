@@ -268,7 +268,9 @@ async function upsertRows(table, cols, rows) {
                     OR excluded.identity_revision > ctx_users.identity_revision
                     OR (excluded.identity_revision IS NOT DISTINCT FROM ctx_users.identity_revision
                         AND ctx_users.subject_id IS NOT NULL AND ctx_users.subject_id = excluded.subject_id
-                        AND excluded.username = ctx_users.username)
+                        AND excluded.username = ctx_users.username
+                        AND ctx_users.display_name = ctx_users.username
+                        AND excluded.display_name <> excluded.username)
                     THEN excluded.display_name ELSE ctx_users.display_name END`;
             }
             if (['username', 'identity_revision'].includes(c)) {
@@ -374,7 +376,8 @@ async function reconcileUserNames({ apply = false } = {}) {
                 // flattened display label may be repaired, with the username unchanged
                 // (02:17); anything else at this revision stays unresolved.
                 const labelOnly = rev != null && rev === Number(old.identity_revision)
-                    && row.username === old.username && shown !== old.display_name;
+                    && row.username === old.username && shown !== old.display_name
+                    && old.display_name === old.username && shown !== row.username;
                 if (!labelOnly) {
                     if (row.username !== old.username || shown !== old.display_name) counts.unresolved++;
                     continue;

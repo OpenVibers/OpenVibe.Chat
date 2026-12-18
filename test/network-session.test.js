@@ -200,6 +200,10 @@ t('a flattened projection repairs its display label at the same revision, for th
     await h.ctx.upsertUser(h.live.users.get(flat.id));
     let row = await h.ctx.getUserById(flat.id);
     assert.deepStrictEqual([row.display_name, row.username, row.subject_id], ['Flat Name', 'flat_name', subj], 'the label repaired; username and subject untouched');
+    // A blank incoming label (flattened to the handle before bind) never overwrites a real one (02:28).
+    await h.ctx.upsertUser({ ...h.live.users.get(flat.id), display_name: '', identity_revision: 7 });
+    row = await h.ctx.getUserById(flat.id);
+    assert.strictEqual(row.display_name, 'Flat Name', 'a blank label does not flatten a repaired one');
     // A different username at the same revision is a different pair: neither name moves.
     await h.ctx.upsertUser({ ...h.live.users.get(flat.id), username: 'flat_renamed', display_name: 'Renamed Label', identity_revision: 7 });
     row = await h.ctx.getUserById(flat.id);
@@ -212,6 +216,10 @@ t('a flattened projection repairs its display label at the same revision, for th
     assert.ok(applied.repaired >= 1, 'the backfill repaired the flattened label');
     row = await h.ctx.getUserById(flat2.id);
     assert.deepStrictEqual([row.display_name, row.username, row.subject_id], ['Flat Two', 'flat_two', flat2.subject_id], 'backfill repaired the label only');
+    // Live goes blank at the same revision: the backfill must not flatten the repaired label back.
+    h.live.users.set(flat2.id, { ...h.live.users.get(flat2.id), display_name: '', identity_revision: 3 });
+    await h.ctx.reconcileUserNames({ apply: true });
+    assert.strictEqual((await h.ctx.getUserById(flat2.id)).display_name, 'Flat Two', 'a blank incoming label never flattens a repaired one (02:28)');
 });
 
 t('/metrics counts where sign-ins were decided', async () => {
