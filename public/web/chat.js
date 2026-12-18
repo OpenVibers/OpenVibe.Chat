@@ -1450,22 +1450,36 @@
     var base = '/api/dm/conversations/' + encodeURIComponent(cfg.conversation);
     var receiptsSent = {}, receiptTimer = 0;
     function markDelivered(ids) {
-      var delivered = (ids || []).map(Number).filter(function (id) { return id > 0; });
+      var delivered = (ids || []).map(Number).filter(function (id) { return id > 0 && !receiptsSent[id]; });
       if (!delivered.length) return;
-      fetch(base + '/read', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_ids: delivered }) }).catch(function () {});
+      delivered.forEach(function (id) { receiptsSent[id] = 'pending'; });
+      fetch(base + '/read', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_ids: delivered }) })
+        .then(function (r) {
+          if (!r.ok) throw new Error('read failed');
+          delivered.forEach(function (id) { receiptsSent[id] = true; });
+        })
+        .catch(function () {
+          delivered.forEach(function (id) { if (receiptsSent[id] === 'pending') delete receiptsSent[id]; });
+          setTimeout(scheduleReceipts, 1000);
+        });
     }
-    // A message is seen only once its row is actually in the visible feed: history prefetch and polling can render
-    // rows outside the viewport (scroll restoration keeps them off-screen), and those stay unread until scrolled to.
+    // A message is seen only once its row is actually in the visible feed and the browser viewport: history prefetch
+    // and polling can render rows off-screen (scroll restoration keeps them above), and those stay unread until seen.
     function scheduleReceipts() {
       clearTimeout(receiptTimer);
       receiptTimer = setTimeout(function () {
         if (document.hidden || !feed) return;
-        var box = feed.getBoundingClientRect(), ids = [];
+        var box = feed.getBoundingClientRect();
+        var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+        var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+        var top = Math.max(box.top, 0), bottom = Math.min(box.bottom, vh);
+        var left = Math.max(box.left, 0), right = Math.min(box.right, vw);
+        var ids = [];
         Array.prototype.forEach.call(feed.querySelectorAll('[data-id]'), function (x) {
           var r = x.getBoundingClientRect(), id = Number(x.dataset.id) || 0;
-          var mid = (r.top + r.bottom) / 2;
-          if (id && !receiptsSent[id] && r.height > 0 && mid >= box.top && mid <= box.bottom) {
-            receiptsSent[id] = true; ids.push(id);
+          var midY = (r.top + r.bottom) / 2, midX = (r.left + r.right) / 2;
+          if (id && !receiptsSent[id] && r.height > 0 && midY >= top && midY <= bottom && midX >= left && midX <= right) {
+            ids.push(id);
           }
         });
         if (ids.length) markDelivered(ids);

@@ -64,15 +64,32 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         assert.strictEqual(st.seen, 50, 'a prefetched row left off-screen stays unread');
         const offscreen = await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); const row = f.querySelector('[data-id="1"]'); const a = f.getBoundingClientRect(), b = row.getBoundingClientRect(); return (b.top + b.bottom) / 2 < a.top; })()`);
         assert.strictEqual(offscreen, true, 'scroll restoration keeps the prefetched row above the viewport');
-        // Now bring the row into view: its receipt is sent.
+        // Now bring the row into view: its first receipt POST fails, so it stays pending and retries successfully.
+        await p.evaluate(`(() => {
+            const orig = window.fetch;
+            window.__readAttempts = 0;
+            window.fetch = function (url, opts) {
+                if (String(url).includes('/read') && opts && opts.method === 'POST') {
+                    window.__readAttempts++;
+                    if (window.__readAttempts === 1) return Promise.resolve(new Response('{}', { status: 500 }));
+                }
+                return orig.call(this, url, opts);
+            };
+        })()`);
         await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); f.scrollTop = 0; f.dispatchEvent(new Event('scroll')); })()`);
         await b.eventually(async () => {
             const visible = await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); const row = f.querySelector('[data-id="1"]'); const a = f.getBoundingClientRect(), b = row.getBoundingClientRect(); const mid = (b.top + b.bottom) / 2; return mid >= a.top && mid <= a.bottom; })()`);
             assert.strictEqual(visible, true, 'the 51st message is scrolled into view');
-            const s2 = await stats();
-            assert.strictEqual(s2.seen, 51, 'scrolling the 51st message into view sends its receipt');
+            assert.ok(await p.evaluate('window.__readAttempts >= 1'), 'a receipt POST was attempted');
         }, { timeout: 8000 });
-        console.log('dm-views-chrome: prefetched rows stay unread until scrolled into view');
+        let afterFail = await stats();
+        if (await p.evaluate('window.__readAttempts === 1')) assert.strictEqual(afterFail.seen, 50, 'a failed receipt leaves the row pending, not locally sent');
+        await b.eventually(async () => {
+            assert.ok(await p.evaluate('window.__readAttempts >= 2'), 'the pending receipt retries after failure');
+            const s2 = await stats();
+            assert.strictEqual(s2.seen, 51, 'scrolling the 51st message into view eventually sends its receipt');
+        }, { timeout: 8000 });
+        console.log('dm-views-chrome: prefetched rows stay unread until scrolled into view, and a failed receipt retries');
     } finally {
         await browser.close().catch(() => {});
         await h.close();
