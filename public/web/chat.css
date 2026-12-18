@@ -345,7 +345,7 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-chan.is-active { background: color-mix(in srgb, var(--oc-accent) 18%, transparent); color: var(--oc-text); }
 .oc-chan.is-unread { color: var(--oc-text); font-weight: 700; }
 .oc-chan-hash { width: 16px; text-align: center; font-weight: 700; opacity: .75; }
-.oc-chan-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-chan-name { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
 .oc-chan-in { font-size: .78rem; }
 .oc-ico { flex: 0 0 auto; vertical-align: -3px; }
 .oc-srv-join, .oc-srv-invite { margin: 14px 6px 0; }
@@ -356,7 +356,7 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-srv-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: color-mix(in srgb, var(--oc-panel-2) 60%, var(--oc-panel)); }
 .oc-srv-main .oc-msg:hover { background: color-mix(in srgb, var(--oc-text) 5%, transparent); }
 .oc-chan-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 12px 18px; border-bottom: 1px solid var(--oc-line); }
-.oc-chan-head h2 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 1.04rem; }
+.oc-chan-head h2 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 1.04rem; flex: 1 1 240px; min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
 .oc-chan-topic { min-width: 0; font-size: .88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .oc-srv-main > .oc-notice, .oc-srv-main > .oc-ai-here { margin: 10px 18px 0; }
 .oc-srv-main > .oc-call { margin: 12px 18px 0; }
@@ -664,10 +664,10 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-room-head { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; }
 .oc-room-head > .oc-icon-btn { margin-left: -8px; }
 .oc-room-id { flex: 1; min-width: 0; }
-.oc-room-id h1 { margin: 0; font-size: clamp(1.1rem, 4vw, 1.4rem); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-room-id h1 { margin: 0; font-size: clamp(1.1rem, 4vw, 1.4rem); min-width: 0; overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
 .oc-room-lock { display: inline-flex; margin-left: 6px; color: var(--oc-muted); vertical-align: -1px; }
 .oc-room-lock .oc-i { width: .85em; height: .85em; }
-.oc-room-sub { margin: 0; font-size: .86rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-room-sub { margin: 0; font-size: .86rem; overflow-wrap: anywhere; white-space: normal; }
 .oc-room-tools { display: flex; gap: 2px; margin-right: -8px; }
 .oc-ai-here { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 8px; padding: 6px 10px; border-radius: 10px; background: color-mix(in srgb, #a78bfa 8%, transparent); color: var(--oc-muted); font-size: .88rem; }
 /* Half the hue, half the theme's text: it held on dark themes only (Daylight contrast probe, 2026-11-01). */
