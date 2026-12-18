@@ -101,6 +101,7 @@ t('REST and the WebSocket keep working for a Network token while Live is down', 
 t('a Live rename refreshes the next join and new messages, even with an older Network token', async () => {
     const person = h.addUser('old_handle', { subject: ids.newId('user') });
     const oldToken = jwt(claimsFor(person));
+    h.live.users.get(person.id).identity_revision = 2;
     await h.ctx.upsertUser(h.live.users.get(person.id));
     const active = await h.ws({ token: oldToken, ip: '198.51.100.89' });
     active.sendJson({ type: 'join', token: oldToken });
@@ -109,16 +110,36 @@ t('a Live rename refreshes the next join and new messages, even with an older Ne
     const hint = key => h.http('POST', '/internal/chat/invalidate', {
         body: { key, user: person.id }, token: h.serviceToken(['chat.cache.invalidate']),
     });
-    h.live.users.set(person.id, { ...h.live.users.get(person.id), username: 'new_handle', display_name: 'New_Handle' });
+    let releaseSnapshot, snapshotBegun;
+    const held = new Promise((resolve) => { releaseSnapshot = resolve; });
+    const started = new Promise((resolve) => { snapshotBegun = resolve; });
+    h.live.onUserPage = async (rows, url) => {
+        if (url.searchParams.get('after_id') === '0' && rows.some(row => row.id === person.id)) {
+            snapshotBegun();
+            await held;
+        }
+    };
+    const slowSync = h.ctx.sync();
+    await started;
+    h.live.users.set(person.id, { ...h.live.users.get(person.id), username: 'new_handle', display_name: 'New_Handle', identity_revision: 3 });
     h.live.down = true;
     try {
         assert.strictEqual((await hint('profile:rename:1')).status, 503, 'a failed refresh is retryable');
         assert.strictEqual((await session.authenticate(oldToken)).username, 'old_handle', 'the old projection remains available');
     } finally { h.live.down = false; }
-    assert.strictEqual((await hint('profile:rename:1')).status, 200);
+    try {
+        assert.strictEqual((await hint('profile:rename:1')).status, 200);
+    } finally {
+        releaseSnapshot();
+        await slowSync;
+        delete h.live.onUserPage;
+    }
+    for (const revision of [null, 2, 3]) {
+        await h.ctx.upsertUser({ ...h.live.users.get(person.id), identity_revision: revision, username: 'old_handle', display_name: 'Old_Handle' });
+    }
     assert.deepStrictEqual(
-        await h.db.get('SELECT username, display_name FROM ctx_users WHERE id = ?', [person.id]),
-        { username: 'new_handle', display_name: 'New_Handle' });
+        await h.db.get('SELECT username, display_name, identity_revision FROM ctx_users WHERE id = ?', [person.id]),
+        { username: 'new_handle', display_name: 'New_Handle', identity_revision: 3 });
 
     const sendLine = async (ws, message) => {
         ws.sendJson({ type: 'chat', message });
@@ -127,6 +148,15 @@ t('a Live rename refreshes the next join and new messages, even with an older Ne
         const saved = await h.db.getChatMessageById(sent.id);
         assert.deepStrictEqual([saved.username, saved.user_id], ['New_Handle', person.id]);
     };
+    const lateAdminHint = await h.http('POST', '/internal/chat/invalidate', {
+        body: { key: 'profile:delayed-admin', user: person.id, user_data: { id: person.id, username: 'old_handle', display_name: 'Old_Handle', role: 'user' } },
+        token: h.serviceToken(['chat.cache.invalidate']),
+    });
+    assert.strictEqual(lateAdminHint.status, 200);
+    const accepted = await active.next(m => m.type === 'user-updated');
+    assert.strictEqual(accepted.user.username, 'new_handle');
+    const stillCurrent = await active.next(m => m.type === 'user-updated');
+    assert.strictEqual(stillCurrent.user.username, 'new_handle', 'delayed admin payload cannot send a stale name to the socket');
     await sendLine(active, 'Sent from the already open socket after rename');
     active.close();
 

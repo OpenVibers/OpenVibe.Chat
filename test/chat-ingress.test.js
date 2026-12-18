@@ -15,7 +15,7 @@ const post = (family, body, token = h.serviceToken([CAPS[family]]), headers) =>
 t('boot', async () => {
     h = await boot();
     streamer = h.addUser('ingress-streamer', { role: 'streamer' });
-    viewer = h.addUser('ingress-viewer');
+    viewer = h.addUser('ingress_viewer');
     channelId = h.addChannel(streamer.id);
     streamId = h.addStream(streamer.id, channelId);
     await h.ctx.sync();
@@ -347,11 +347,12 @@ t('invalidate accepts typed hints; presence is the connection snapshot; the reti
     const hint = { key: 'ingress:hint:1', user: viewer.id, approvals: channelId, bans: true };
     assert.strictEqual((await post('invalidate', hint)).status, 200);
     assert.strictEqual((await post('invalidate', hint)).status, 200);
+    const capitalized = viewer.username.toUpperCase();
     const changed = await post('invalidate', { key: 'ingress:hint:user-update', user: viewer.id,
-        user_data: { id: viewer.id, username: viewer.username, display_name: 'Renamed Viewer' } });
+        user_data: { id: viewer.id, username: viewer.username, display_name: capitalized } });
     assert.strictEqual(changed.status, 200, changed.text);
-    assert.strictEqual((await room.next((m) => m.type === 'user-updated' && m.user.display_name === 'Renamed Viewer')).user.id, viewer.id);
-    assert.strictEqual((await h.db.get('SELECT username FROM chat_messages WHERE id = ?', [messageId])).username, 'Renamed Viewer');
+    assert.strictEqual((await room.next((m) => m.type === 'user-updated' && m.user.display_name === capitalized)).user.id, viewer.id);
+    assert.strictEqual((await h.db.get('SELECT username FROM chat_messages WHERE id = ?', [messageId])).username, capitalized);
     assert.strictEqual((await post('invalidate', { key: 'ingress:hint:bad', nonsense: true })).status, 400);
     const r = await h.http('GET', '/internal/chat/presence', { token: h.serviceToken(['chat.presence.read']) });
     assert.strictEqual(r.status, 200, r.text);

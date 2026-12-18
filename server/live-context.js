@@ -235,7 +235,7 @@ class Swr {
 
 // ── Projections (SQLite) ────────────────────────────────────────────────────────────────────
 
-const USER_COLS = ['id', 'username', 'display_name', 'avatar_url', 'profile_color', 'role', 'is_banned', 'ban_reason', 'is_owner', 'created_at', 'subject_id'];
+const USER_COLS = ['id', 'username', 'display_name', 'avatar_url', 'profile_color', 'role', 'is_banned', 'ban_reason', 'is_owner', 'created_at', 'subject_id', 'identity_revision'];
 const STREAM_COLS = ['id', 'user_id', 'channel_id', 'managed_stream_id', 'title', 'is_live', 'started_at', 'ended_at', 'created_at'];
 const MS_COLS = ['id', 'user_id', 'slug', 'title', 'sort_order', 'created_at'];
 const CHANNEL_COLS = ['id', 'user_id', 'title', 'emote_sources'];
@@ -254,8 +254,19 @@ function emoteSources(raw) {
 
 async function upsertRows(table, cols, rows) {
     if (!rows || !rows.length) return 0;
-    const updates = cols.filter(c => c !== 'id').map(c => c === 'subject_id'
-        ? `subject_id = COALESCE(${table}.subject_id, excluded.subject_id)` : `${c} = excluded.${c}`);
+    const updates = cols.filter(c => c !== 'id').map(c => {
+        if (table === 'ctx_users') {
+            if (c === 'subject_id') return 'subject_id = COALESCE(ctx_users.subject_id, excluded.subject_id)';
+            // An older full sync or an unversioned response from old Live may
+            // finish after a rename. Keep the name pair and its revision atomic.
+            if (['username', 'display_name', 'identity_revision'].includes(c)) {
+                return `${c} = CASE WHEN ctx_users.identity_revision IS NULL
+                    OR excluded.identity_revision > ctx_users.identity_revision
+                    THEN excluded.${c} ELSE ctx_users.${c} END`;
+            }
+        }
+        return `${c} = excluded.${c}`;
+    });
     const sameSubject = table === 'ctx_users'
         ? ' WHERE ctx_users.subject_id IS NULL OR ctx_users.subject_id = excluded.subject_id' : '';
     const sql = `INSERT INTO ${table} (${cols.join(', ')}, synced_at) VALUES (${cols.map(() => '?').join(', ')}, ?)
@@ -267,6 +278,7 @@ async function upsertRows(table, cols, rows) {
             if (!r || r.id == null) continue;
             if (table === 'ctx_users') {
                 if (r.subject_id && !require('./chat/references').isSubject(r.subject_id)) continue;
+                r = { ...r, identity_revision: nameRevision(r) };
                 if (typeof r.display_name !== 'string' || !/^[A-Za-z0-9_]{3,24}$/.test(r.display_name)
                     || r.display_name.toLowerCase() !== String(r.username).toLowerCase()) r = { ...r, display_name: r.username };
             }
@@ -274,6 +286,11 @@ async function upsertRows(table, cols, rows) {
         }
     });
     return rows.length;
+}
+
+function nameRevision(row) {
+    const n = row.identity_revision;
+    return row.subject_id && Number.isInteger(n) && n > 0 && n <= 2147483647 ? n : null;
 }
 
 /** Store a user as Live sent it (only the projection columns are kept). */
@@ -318,7 +335,7 @@ async function reconcileUserNames({ apply = false } = {}) {
     const subjectOk = require('./chat/references').isSubject;
     let after = 0;
     for (;;) {
-        const locals = await db.all('SELECT id, subject_id, username, display_name FROM ctx_users WHERE id > ? AND subject_id IS NOT NULL ORDER BY id LIMIT 300', [after]);
+        const locals = await db.all('SELECT id, subject_id, username, display_name, identity_revision FROM ctx_users WHERE id > ? AND subject_id IS NOT NULL ORDER BY id LIMIT 300', [after]);
         if (!locals.length) return counts;
         after = locals[locals.length - 1].id;
         const remote = await read('/users/lookup', { ids: locals.map(row => Number(row.id)) });
@@ -338,12 +355,18 @@ async function reconcileUserNames({ apply = false } = {}) {
             }
             const shown = typeof row.display_name === 'string' && /^[A-Za-z0-9_]{3,24}$/.test(row.display_name)
                 && row.display_name.toLowerCase() === row.username.toLowerCase() ? row.display_name : row.username;
-            if (row.username === old.username && shown === old.display_name) continue;
+            const rev = nameRevision(row);
+            if (old.identity_revision != null && (rev == null || rev <= Number(old.identity_revision))) {
+                if (row.username !== old.username || shown !== old.display_name) counts.unresolved++;
+                continue;
+            }
+            if (row.username === old.username && shown === old.display_name && rev === old.identity_revision) continue;
             counts.stale++;
             if (!apply) continue;
-            const updated = await db.run(`UPDATE ctx_users SET username = ?, display_name = ?
-                WHERE id = ? AND subject_id = ? AND username IS NOT DISTINCT FROM ? AND display_name IS NOT DISTINCT FROM ?`,
-            [row.username, shown, old.id, old.subject_id, old.username, old.display_name]);
+            const updated = await db.run(`UPDATE ctx_users SET username = ?, display_name = ?, identity_revision = ?
+                WHERE id = ? AND subject_id = ? AND username IS NOT DISTINCT FROM ? AND display_name IS NOT DISTINCT FROM ?
+                  AND identity_revision IS NOT DISTINCT FROM ?`,
+            [row.username, shown, rev, old.id, old.subject_id, old.username, old.display_name, old.identity_revision]);
             if (updated.changes === 1) counts.repaired++;
             else counts.concurrent++;
         }
@@ -783,7 +806,7 @@ async function authenticate(token) {
             // the rejected actor into the auth cache. Keep verified API scopes.
             const row = await getUserById(user.id);
             if (!row || (row.subject_id || null) !== (user.subject_id || null)) user = null;
-            else user = { ...user, username: row.username, display_name: row.display_name };
+            else user = { ...user, username: row.username, display_name: row.display_name, identity_revision: row.identity_revision };
         }
         const exp = data && data.expires_at ? Date.parse(data.expires_at) : null;
         const ttl = user ? TTL.auth : TTL.authNegative;
