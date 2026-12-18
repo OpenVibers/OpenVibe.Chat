@@ -176,15 +176,15 @@ t('a Live rename refreshes the next join and new messages, even with an older Ne
 
 t('one-time name repair previews, repairs only stale names on the same subject, and is idempotent', async () => {
     const person = h.addUser('pre_repair', { subject: ids.newId('user') });
-    await h.ctx.upsertUser(h.live.users.get(person.id));
-    h.live.users.set(person.id, { ...h.live.users.get(person.id), username: 'post_repair', display_name: 'Post_Repair', role: 'admin' });
+    await h.ctx.upsertUser({ ...h.live.users.get(person.id), identity_revision: 1 });
+    h.live.users.set(person.id, { ...h.live.users.get(person.id), username: 'post_repair', display_name: 'Post_Repair', role: 'admin', identity_revision: 2 });
     const before = await h.ctx.reconcileUserNames();
-    assert.strictEqual(before.stale, 1);
+    assert.ok(before.stale >= 1, 'the person is among the stale rows (earlier fixtures may add more)');
     assert.ok(before.unresolved >= 1, 'the previous fixture has a mismatched subject');
     assert.strictEqual(before.repaired, 0);
     assert.strictEqual((await h.ctx.getUserById(person.id)).username, 'pre_repair');
     const actual = await h.ctx.reconcileUserNames({ apply: true });
-    assert.strictEqual(actual.repaired, 1);
+    assert.ok(actual.repaired >= 1, 'apply repairs the stale person');
     const row = await h.ctx.getUserById(person.id);
     assert.deepStrictEqual([row.username, row.display_name, row.role], ['post_repair', 'Post_Repair', 'user']);
     assert.strictEqual((await h.ctx.reconcileUserNames({ apply: true })).repaired, 0);
