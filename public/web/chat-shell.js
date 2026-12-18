@@ -194,18 +194,45 @@
       return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
     };
     var grouping = false;
+    // Where a line was said, as a key: the channel and its stream's title ('' for Global itself).
+    var whereKey = function (w) {
+      if (!w) return '';
+      var n = w.querySelector('.oc-where-n'), t = w.querySelector('.oc-where-t');
+      return (n ? n.textContent : w.textContent).trim() + '|' + (t ? t.textContent.trim() : '');
+    };
     var group = function () {
       if (grouping) return;
       grouping = true;
       feed.classList.add('is-grouped');
-      Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-day'), function (n) { n.remove(); });
-      var prev = null;
+      Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-day, :scope > .oc-where-div'), function (n) { n.remove(); });
+      var prev = null, prevWhere = null;
       Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-msg'), function (li) {
         var name = li.querySelector(':scope > .oc-name'), where = li.querySelector(':scope > .oc-where'), time = li.querySelector(':scope > .oc-time');
-        var who = (name ? name.textContent.trim() : '') + '|' + (where ? where.textContent.trim() : '');
+        var isEv = li.classList.contains('oc-ev-row');
+        var wk = isEv ? prevWhere : whereKey(where);
+        var who = (name ? name.textContent.trim() : '') + '|' + (wk || '');
         var at = time && time.dateTime ? new Date(time.dateTime) : null;
         var sameDay = !!(prev && at && prev.at && dayOf(prev.at) === dayOf(at));
         if (at && !sameDay) { var d = document.createElement('li'); d.className = 'oc-day'; d.textContent = dayName(at); /* a list item: a role on an li breaks the list (axe list, the browser check 11-15) */ feed.insertBefore(d, li); }
+        if (at && !sameDay) prevWhere = null;   // after a day line, where the talk is gets said again
+        // 12-18 (the owner: the channel names "waste hella space and not intuitive"): where the talk moves to another
+        // stream (or back to Global), one line says so, instead of a chip beside every name. Announcements do not move it.
+        if (!isEv && name && wk !== (prevWhere || '') && (wk || prevWhere)) {
+          var dv = document.createElement('li');
+          dv.className = 'oc-where-div' + (where && where.classList.contains('is-live') ? ' is-live' : '');
+          if (where) dv.appendChild(where.cloneNode(true));
+          else { var g = document.createElement('span'); g.className = 'oc-where oc-where--global'; g.textContent = 'Global chat'; dv.appendChild(g); }
+          feed.insertBefore(dv, li);
+        }
+        if (!isEv && name) prevWhere = wk;
+        // The platform a relayed line came from (RS, Kick, Twitch…) sits at the end of the name line (the owner, 12-18).
+        var plat = name && name.querySelector('.oc-plat');
+        if (plat) { plat.classList.add('is-end'); li.insertBefore(plat, name.nextSibling); }
+        // An announcement's time joins its card's kicker ("Live now · 09:12"): no header line of its own.
+        if (isEv && time) {
+          var kick = li.querySelector('.oc-ev-kick');
+          if (kick && !kick.querySelector('.oc-ev-at')) { var ka = document.createElement('span'); ka.className = 'oc-ev-at'; ka.textContent = time.textContent; kick.appendChild(ka); }
+        }
         var cont = !!(prev && sameDay && prev.who === who && name && at - prev.at < 5 * 60000);
         li.classList.toggle('is-cont', cont); li.classList.toggle('is-first', !cont);
         if (!cont && name) {
@@ -213,8 +240,14 @@
           // (Network's /avatar/<username> answers for everyone; 11-14, the owner: "the user avatars … don't work").
           var letter = (name.textContent.match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase();
           li.setAttribute('data-initial', letter);
-          var handle = (String(name.getAttribute('href') || '').match(/\/@([A-Za-z0-9_]{2,32})(?:$|[/?#])/) || [])[1];
-          if (handle && !li.style.getPropertyValue('--av-img')) li.style.setProperty('--av-img', 'url("https://openvibe.network/avatar/' + encodeURIComponent(handle) + '?s=80")');
+          // 12-18 (the owner: avatars not showing): names link to /u/<subject> now, so the handle comes from data-handle;
+          // the line's own picture (data-av, from the message) first, else Network's /avatar/<username>.
+          var handle = name.getAttribute('data-handle') || (String(name.getAttribute('href') || '').match(/\/@([A-Za-z0-9_]{2,32})(?:$|[/?#])/) || [])[1];
+          var own = li.getAttribute('data-av');
+          if (!li.style.getPropertyValue('--av-img')) {
+            if (own && /^https:\/\/[^\s"')]+$/.test(own)) li.style.setProperty('--av-img', 'url("' + own + '")');
+            else if (handle && /^[A-Za-z0-9_.-]{2,40}$/.test(handle)) li.style.setProperty('--av-img', 'url("https://openvibe.network/avatar/' + encodeURIComponent(handle) + '?s=80")');
+          }
           var nc = name.style.getPropertyValue('--nc'); if (nc) li.style.setProperty('--nc', nc);
         }
         if (time && at) time.title = at.toLocaleString();

@@ -1028,6 +1028,8 @@
       row.appendChild(clock(m.timestamp)); row.appendChild(document.createTextNode(' ')); row.appendChild(cardFor(ev)); return row;
     }
     var li = el('li', 'oc-msg'); li.dataset.id = m.id || ''; li.dataset.user = m.user_id || '';
+    // The picture the message names (12-18): Media pictures at 80 px WebP (an item SVG at its raw address never draws).
+    if (typeof m.avatar_url === 'string' && /^https:\/\/[^\s"')]+$/.test(m.avatar_url)) li.dataset.av = /^https:\/\/openvibe\.media\/o\/med_[0-9A-Z]{26}$/.test(m.avatar_url) ? m.avatar_url + '?w=80&fmt=webp' : m.avatar_url;
     li.appendChild(clock(m.timestamp)); li.appendChild(document.createTextNode(' '));
     var handle = m.core_username || (m.user_id ? m.username : null);
     var name = m.display_name || m.username || m.anon_id || 'someone';
