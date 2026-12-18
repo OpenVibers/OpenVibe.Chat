@@ -266,8 +266,8 @@ async function upsertRows(table, cols, rows) {
                 // the real label without ever moving username or subject (02:17).
                 // Both revisions missing (05:37): Live can answer a linked account
                 // before its revision exists, flattened to the handle. That never
-                // replaces a real existing label -- only a flattened (or absent)
-                // existing label may take a real incoming one, subject verified.
+                // replaces a real existing label. Only on a local, subject-less
+                // account can Live also replace a capitalized handle fallback.
                 return `display_name = CASE
                     WHEN excluded.identity_revision IS NOT NULL AND (ctx_users.identity_revision IS NULL OR excluded.identity_revision > ctx_users.identity_revision)
                     THEN excluded.display_name
@@ -279,7 +279,11 @@ async function upsertRows(table, cols, rows) {
                         AND excluded.display_name <> ''
                     THEN excluded.display_name
                     WHEN ctx_users.identity_revision IS NULL AND excluded.identity_revision IS NULL
-                        AND (ctx_users.display_name IS NULL OR ctx_users.display_name = ctx_users.username)
+                        AND (ctx_users.display_name IS NULL OR ctx_users.display_name = ctx_users.username
+                            OR (ctx_users.subject_id IS NULL AND excluded.subject_id IS NULL
+                                AND excluded.username = ctx_users.username
+                                AND lower(ctx_users.display_name) = lower(ctx_users.username)
+                                AND excluded.display_name <> excluded.username))
                         AND excluded.display_name <> ''
                     THEN excluded.display_name
                     ELSE ctx_users.display_name END`;
