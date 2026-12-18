@@ -98,6 +98,68 @@ t('REST and the WebSocket keep working for a Network token while Live is down', 
     } finally { h.live.down = false; }
 });
 
+t('a Live rename refreshes the next join and new messages, even with an older Network token', async () => {
+    const person = h.addUser('old_handle', { subject: ids.newId('user') });
+    const oldToken = jwt(claimsFor(person));
+    await h.ctx.upsertUser(h.live.users.get(person.id));
+    const active = await h.ws({ token: oldToken, ip: '198.51.100.89' });
+    active.sendJson({ type: 'join', token: oldToken });
+    assert.strictEqual((await active.next(m => m.type === 'auth')).core_username, 'old_handle');
+
+    const hint = key => h.http('POST', '/internal/chat/invalidate', {
+        body: { key, user: person.id }, token: h.serviceToken(['chat.cache.invalidate']),
+    });
+    h.live.users.set(person.id, { ...h.live.users.get(person.id), username: 'new_handle', display_name: 'New_Handle' });
+    h.live.down = true;
+    try {
+        assert.strictEqual((await hint('profile:rename:1')).status, 503, 'a failed refresh is retryable');
+        assert.strictEqual((await session.authenticate(oldToken)).username, 'old_handle', 'the old projection remains available');
+    } finally { h.live.down = false; }
+    assert.strictEqual((await hint('profile:rename:1')).status, 200);
+    assert.deepStrictEqual(
+        await h.db.get('SELECT username, display_name FROM ctx_users WHERE id = ?', [person.id]),
+        { username: 'new_handle', display_name: 'New_Handle' });
+
+    const sendLine = async (ws, message) => {
+        ws.sendJson({ type: 'chat', message });
+        const sent = await ws.next(m => m.type === 'chat' && m.message === message);
+        assert.deepStrictEqual([sent.username, sent.core_username, sent.subject], ['New_Handle', 'new_handle', person.subject_id]);
+        const saved = await h.db.getChatMessageById(sent.id);
+        assert.deepStrictEqual([saved.username, saved.user_id], ['New_Handle', person.id]);
+    };
+    await sendLine(active, 'Sent from the already open socket after rename');
+    active.close();
+
+    const next = await h.ws({ ip: '198.51.100.90' });
+    next.sendJson({ type: 'join', token: oldToken });
+    const auth = await next.next(m => m.type === 'auth');
+    assert.deepStrictEqual([auth.username, auth.core_username, auth.subject, auth.user_id],
+        ['New_Handle', 'new_handle', person.subject_id, person.id]);
+    await sendLine(next, 'Sent from the next join after rename');
+    next.close();
+
+    // A stale or mismatched bridge response cannot attach another subject's name to the account.
+    h.live.users.set(person.id, { ...h.live.users.get(person.id), subject_id: carol.subject_id, username: 'other_name', display_name: 'Other_Name' });
+    assert.strictEqual((await hint('profile:rename:mismatch')).status, 200);
+    assert.strictEqual((await session.authenticate(oldToken)).username, 'new_handle');
+});
+
+t('one-time name repair previews, repairs only stale names on the same subject, and is idempotent', async () => {
+    const person = h.addUser('pre_repair', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(person.id));
+    h.live.users.set(person.id, { ...h.live.users.get(person.id), username: 'post_repair', display_name: 'Post_Repair', role: 'admin' });
+    const before = await h.ctx.reconcileUserNames();
+    assert.strictEqual(before.stale, 1);
+    assert.ok(before.unresolved >= 1, 'the previous fixture has a mismatched subject');
+    assert.strictEqual(before.repaired, 0);
+    assert.strictEqual((await h.ctx.getUserById(person.id)).username, 'pre_repair');
+    const actual = await h.ctx.reconcileUserNames({ apply: true });
+    assert.strictEqual(actual.repaired, 1);
+    const row = await h.ctx.getUserById(person.id);
+    assert.deepStrictEqual([row.username, row.display_name, row.role], ['post_repair', 'Post_Repair', 'user']);
+    assert.strictEqual((await h.ctx.reconcileUserNames({ apply: true })).repaired, 0);
+});
+
 t('/metrics counts where sign-ins were decided', async () => {
     const m = (await h.http('GET', '/metrics')).text;
     for (const via of ['local', 'live', 'rejected']) assert.match(m, new RegExp(`chat_auth_resolutions\\{[^}]*via="${via}"[^}]*\\} [1-9]`), via);

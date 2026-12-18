@@ -3341,6 +3341,27 @@ class ChatServer {
         return closed;
     }
 
+    /** An ID-only Live change hint must refresh the projection and any already authenticated sockets. */
+    async refreshUserNames(userId) {
+        ctx.invalidateUser(userId);
+        const fresh = await ctx.refreshUser(userId);
+        if (!fresh) return;
+        // An authentication fallback may have filled its cache while the refresh was in flight.
+        ctx.invalidateUser(userId);
+        for (const [ws, client] of this.clients) {
+            const current = client.user;
+            if (!current || Number(current.id) !== Number(userId) || ws.readyState !== WebSocket.OPEN
+                || (current.subject_id || null) !== (fresh.subject_id || null)) continue;
+            if (current.username === fresh.username && current.display_name === fresh.display_name) continue;
+            // Refresh only the names: keep the token's scopes and verified authority on this socket.
+            client.user = { ...current, username: fresh.username, display_name: fresh.display_name };
+            this.sendTo(ws, { type: 'user-updated', user: {
+                id: current.id, username: fresh.username, display_name: fresh.display_name,
+                role: current.role, avatar_url: current.avatar_url, profile_color: current.profile_color,
+            } });
+        }
+    }
+
     /**
      * Push a profile/identity update to all chat connections belonging to a user.
      * Refreshes cached client.user so subsequent messages use the new info.
