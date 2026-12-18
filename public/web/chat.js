@@ -1448,21 +1448,36 @@
   }
   function startDm() {
     var base = '/api/dm/conversations/' + encodeURIComponent(cfg.conversation);
-    var receiptsSent = {}, receiptTimer = 0, receiptRetryTimer = 0;
+    var receiptsSent = {}, receiptTimer = 0, receiptRetryTimer = 0, receiptBackoffMs = 1000;
     function markDelivered(ids) {
       var delivered = (ids || []).map(Number).filter(function (id) { return id > 0 && (!receiptsSent[id] || receiptsSent[id] === 'failed'); });
       if (!delivered.length) return;
       delivered.forEach(function (id) { receiptsSent[id] = 'pending'; });
       fetch(base + '/read', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_ids: delivered }) })
         .then(function (r) {
+          if (r.status === 401 || r.status === 403) return { denied: true };
           if (!r.ok) throw new Error('read failed');
+          return { ok: true };
+        })
+        .then(function (out) {
+          if (out && out.denied) {
+            // A permission failure is permanent: stop retrying these ids (they stay unmarked locally, never re-posted).
+            delivered.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'denied'; });
+            clearTimeout(receiptRetryTimer); receiptRetryTimer = 0;
+            receiptBackoffMs = 1000;
+            return;
+          }
           delivered.forEach(function (id) { receiptsSent[id] = true; });
+          receiptBackoffMs = 1000;
         })
         .catch(function () {
-          // Retain every observed id until its POST succeeds: a scroll away must not lose a failed receipt.
+          // Retain every observed id until its POST succeeds: a scroll away must not lose a failed receipt. Transient
+          // errors back off (1 s, 2 s, 4 s ... up to a minute) instead of hammering the route every second.
           delivered.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'failed'; });
           clearTimeout(receiptRetryTimer);
-          receiptRetryTimer = setTimeout(flushReceipts, 1000);
+          var delay = receiptBackoffMs;
+          receiptBackoffMs = Math.min(Math.max(receiptBackoffMs * 2, 1000), 60000);
+          receiptRetryTimer = setTimeout(flushReceipts, delay);
         });
     }
     function flushReceipts() {
