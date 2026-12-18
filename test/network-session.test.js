@@ -176,18 +176,94 @@ t('a Live rename refreshes the next join and new messages, even with an older Ne
 
 t('one-time name repair previews, repairs only stale names on the same subject, and is idempotent', async () => {
     const person = h.addUser('pre_repair', { subject: ids.newId('user') });
-    await h.ctx.upsertUser(h.live.users.get(person.id));
-    h.live.users.set(person.id, { ...h.live.users.get(person.id), username: 'post_repair', display_name: 'Post_Repair', role: 'admin' });
+    await h.ctx.upsertUser({ ...h.live.users.get(person.id), identity_revision: 1 });
+    h.live.users.set(person.id, { ...h.live.users.get(person.id), username: 'post_repair', display_name: 'Post_Repair', role: 'admin', identity_revision: 2 });
     const before = await h.ctx.reconcileUserNames();
-    assert.strictEqual(before.stale, 1);
+    assert.ok(before.stale >= 1, 'the person is among the stale rows (earlier fixtures may add more)');
     assert.ok(before.unresolved >= 1, 'the previous fixture has a mismatched subject');
     assert.strictEqual(before.repaired, 0);
     assert.strictEqual((await h.ctx.getUserById(person.id)).username, 'pre_repair');
     const actual = await h.ctx.reconcileUserNames({ apply: true });
-    assert.strictEqual(actual.repaired, 1);
+    assert.ok(actual.repaired >= 1, 'apply repairs the stale person');
     const row = await h.ctx.getUserById(person.id);
     assert.deepStrictEqual([row.username, row.display_name, row.role], ['post_repair', 'Post_Repair', 'user']);
     assert.strictEqual((await h.ctx.reconcileUserNames({ apply: true })).repaired, 0);
+});
+
+t('a flattened projection repairs its display label at the same revision, for the same verified subject only (02:17)', async () => {
+    const flat = h.addUser('flat_name', { subject: ids.newId('user') });
+    const subj = flat.subject_id;
+    await h.ctx.upsertUser({ ...h.live.users.get(flat.id), display_name: 'flat_name', identity_revision: 7 });
+    assert.strictEqual((await h.ctx.getUserById(flat.id)).display_name, 'flat_name', 'the projected row starts flattened');
+    // Same subject, same username, same revision, real label: repaired in place.
+    h.live.users.set(flat.id, { ...h.live.users.get(flat.id), display_name: 'Flat Name', identity_revision: 7 });
+    await h.ctx.upsertUser(h.live.users.get(flat.id));
+    let row = await h.ctx.getUserById(flat.id);
+    assert.deepStrictEqual([row.display_name, row.username, row.subject_id], ['Flat Name', 'flat_name', subj], 'the label repaired; username and subject untouched');
+    // A blank incoming label (flattened to the handle before bind) never overwrites a real one (02:28).
+    await h.ctx.upsertUser({ ...h.live.users.get(flat.id), display_name: '', identity_revision: 7 });
+    row = await h.ctx.getUserById(flat.id);
+    assert.strictEqual(row.display_name, 'Flat Name', 'a blank label does not flatten a repaired one');
+    // A different username at the same revision is a different pair: neither name moves.
+    await h.ctx.upsertUser({ ...h.live.users.get(flat.id), username: 'flat_renamed', display_name: 'Renamed Label', identity_revision: 7 });
+    row = await h.ctx.getUserById(flat.id);
+    assert.deepStrictEqual([row.display_name, row.username], ['Flat Name', 'flat_name'], 'the same-revision pair guard holds');
+    // The one-time backfill repairs the same flattened row (label only), idempotently.
+    const flat2 = h.addUser('flat_two', { subject: ids.newId('user') });
+    await h.ctx.upsertUser({ ...h.live.users.get(flat2.id), display_name: 'flat_two', identity_revision: 3 });
+    h.live.users.set(flat2.id, { ...h.live.users.get(flat2.id), display_name: 'Flat Two', identity_revision: 3 });
+    const applied = await h.ctx.reconcileUserNames({ apply: true });
+    assert.ok(applied.repaired >= 1, 'the backfill repaired the flattened label');
+    row = await h.ctx.getUserById(flat2.id);
+    assert.deepStrictEqual([row.display_name, row.username, row.subject_id], ['Flat Two', 'flat_two', flat2.subject_id], 'backfill repaired the label only');
+    // Live goes blank at the same revision: the backfill must not flatten the repaired label back.
+    h.live.users.set(flat2.id, { ...h.live.users.get(flat2.id), display_name: '', identity_revision: 3 });
+    await h.ctx.reconcileUserNames({ apply: true });
+    assert.strictEqual((await h.ctx.getUserById(flat2.id)).display_name, 'Flat Two', 'a blank incoming label never flattens a repaired one (02:28)');
+});
+
+t('both revisions missing: a flattened sync or backfill never replaces a real label (05:37)', async () => {
+    const kid = h.addUser('kid_name', { subject: ids.newId('user') });
+    await h.ctx.upsertUser({ ...h.live.users.get(kid.id), display_name: 'Kid Real', identity_revision: undefined });
+    let row = await h.ctx.getUserById(kid.id);
+    assert.strictEqual(row.display_name, 'Kid Real');
+    h.live.users.set(kid.id, { ...h.live.users.get(kid.id), display_name: 'kid_name', identity_revision: undefined });
+    await h.ctx.upsertUser(h.live.users.get(kid.id));
+    row = await h.ctx.getUserById(kid.id);
+    assert.strictEqual(row.display_name, 'Kid Real', 'sync preserves the real label when both revisions are missing');
+    await h.ctx.reconcileUserNames({ apply: true });
+    row = await h.ctx.getUserById(kid.id);
+    assert.strictEqual(row.display_name, 'Kid Real', 'backfill preserves the real label on flattened input');
+    h.live.users.set(kid.id, { ...h.live.users.get(kid.id), display_name: '', identity_revision: undefined });
+    await h.ctx.reconcileUserNames({ apply: true });
+    row = await h.ctx.getUserById(kid.id);
+    assert.strictEqual(row.display_name, 'Kid Real', 'backfill preserves the real label on blank input');
+    const kid2 = h.addUser('kid_two', { subject: ids.newId('user') });
+    await h.ctx.upsertUser({ ...h.live.users.get(kid2.id), display_name: 'kid_two', identity_revision: undefined });
+    h.live.users.set(kid2.id, { ...h.live.users.get(kid2.id), display_name: 'Kid Two', identity_revision: undefined });
+    await h.ctx.reconcileUserNames({ apply: true });
+    row = await h.ctx.getUserById(kid2.id);
+    assert.strictEqual(row.display_name, 'Kid Two', 'both-missing repair still fills a flattened label');
+});
+
+t('a no-revision snapshot never splits the name pair; backfill repairs a mixed pair atomically (07:06)', async () => {
+    const kid3 = h.addUser('kid_three', { subject: ids.newId('user') });
+    await h.ctx.upsertUser({ ...h.live.users.get(kid3.id), display_name: 'Kid Three', identity_revision: undefined });
+    // Legacy snapshot after a rename: new handle, same real label, no revisions anywhere.
+    await h.ctx.upsertUser({ ...h.live.users.get(kid3.id), username: 'kid_three_new', display_name: 'Kid Three', identity_revision: undefined });
+    let row = await h.ctx.getUserById(kid3.id);
+    assert.deepStrictEqual([row.username, row.display_name], ['kid_three', 'Kid Three'], 'sync keeps the pair unchanged without authority');
+    // The backfill takes the incoming pair whole instead of leaving it mixed.
+    h.live.users.set(kid3.id, { ...h.live.users.get(kid3.id), username: 'kid_three_new', display_name: 'Kid Three', identity_revision: undefined });
+    await h.ctx.reconcileUserNames({ apply: true });
+    row = await h.ctx.getUserById(kid3.id);
+    assert.deepStrictEqual([row.username, row.display_name], ['kid_three_new', 'Kid Three'], 'backfill repairs the pair atomically');
+    // Flattened stored label: the legacy path still moves both fields together.
+    const kid4 = h.addUser('kid_four', { subject: ids.newId('user') });
+    await h.ctx.upsertUser({ ...h.live.users.get(kid4.id), display_name: 'kid_four', identity_revision: undefined });
+    await h.ctx.upsertUser({ ...h.live.users.get(kid4.id), username: 'kid_four_new', display_name: 'Kid Four', identity_revision: undefined });
+    row = await h.ctx.getUserById(kid4.id);
+    assert.deepStrictEqual([row.username, row.display_name], ['kid_four_new', 'Kid Four'], 'the both-missing legacy path updates the pair atomically');
 });
 
 t('/metrics counts where sign-ins were decided', async () => {

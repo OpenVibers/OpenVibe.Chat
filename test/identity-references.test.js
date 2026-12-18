@@ -38,7 +38,7 @@ t('one recipient selector, no partial groups and no subject relinking', async ()
     assert.strictEqual((await h.ctx.getUserById(cat.id)).subject_id, cat.subject_id);
     assert.strictEqual((await h.ctx.getUserById(cat.id)).username, 'cat');
     await h.ctx.upsertUser({ ...cat, display_name: 'Administrator' });
-    assert.strictEqual((await h.ctx.getUserById(cat.id)).display_name, 'cat');
+    assert.strictEqual((await h.ctx.getUserById(cat.id)).display_name, 'Administrator', 'a real display name is kept (relay chips show it); stale pairs stay revision-guarded');
     const group = await create({ subject_ids: [bob.subject_id, cat.subject_id], name: 'People' });
     assert.strictEqual(group.status, 200, group.text);
     assert.strictEqual(group.body.conversation.name, 'People');

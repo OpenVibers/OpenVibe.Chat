@@ -259,9 +259,41 @@ async function upsertRows(table, cols, rows) {
             if (c === 'subject_id') return 'subject_id = COALESCE(ctx_users.subject_id, excluded.subject_id)';
             // An older full sync or an unversioned response from old Live may
             // finish after a rename. Keep the name pair and its revision atomic.
-            if (['username', 'display_name', 'identity_revision'].includes(c)) {
-                return `${c} = CASE WHEN ctx_users.identity_revision IS NULL
-                    OR excluded.identity_revision > ctx_users.identity_revision
+            if (c === 'display_name') {
+                // The label may also be repaired at the SAME revision when the subject
+                // is verified and unchanged and the username pair still matches: a row
+                // projected while display names were flattened to the username picks up
+                // the real label without ever moving username or subject (02:17).
+                // Both revisions missing (05:37): Live can answer a linked account
+                // before its revision exists, flattened to the handle. That never
+                // replaces a real existing label -- only a flattened (or absent)
+                // existing label may take a real incoming one, subject verified.
+                return `display_name = CASE
+                    WHEN excluded.identity_revision IS NOT NULL AND (ctx_users.identity_revision IS NULL OR excluded.identity_revision > ctx_users.identity_revision)
+                    THEN excluded.display_name
+                    WHEN excluded.identity_revision IS NOT DISTINCT FROM ctx_users.identity_revision
+                        AND ctx_users.subject_id IS NOT NULL AND ctx_users.subject_id = excluded.subject_id
+                        AND excluded.username = ctx_users.username
+                        AND (ctx_users.display_name IS NULL OR ctx_users.display_name = ctx_users.username)
+                        AND excluded.display_name <> excluded.username
+                        AND excluded.display_name <> ''
+                    THEN excluded.display_name
+                    WHEN ctx_users.identity_revision IS NULL AND excluded.identity_revision IS NULL
+                        AND (ctx_users.display_name IS NULL OR ctx_users.display_name = ctx_users.username)
+                        AND excluded.display_name <> ''
+                    THEN excluded.display_name
+                    ELSE ctx_users.display_name END`;
+            }
+            if (['username', 'identity_revision'].includes(c)) {
+                // No revision anywhere is no authority to move the handle alone (07:06): an
+                // unversioned snapshot used to move username while the display CASE kept the
+                // old label -- a mixed identity. The pair moves atomically: with a revision,
+                // or on the both-missing legacy path only when no real label can be stranded.
+                return `${c} = CASE WHEN excluded.identity_revision IS NOT NULL
+                    AND (ctx_users.identity_revision IS NULL OR excluded.identity_revision > ctx_users.identity_revision)
+                    THEN excluded.${c}
+                    WHEN ctx_users.identity_revision IS NULL AND excluded.identity_revision IS NULL
+                    AND (ctx_users.display_name IS NULL OR ctx_users.display_name = ctx_users.username)
                     THEN excluded.${c} ELSE ctx_users.${c} END`;
             }
         }
@@ -279,8 +311,10 @@ async function upsertRows(table, cols, rows) {
             if (table === 'ctx_users') {
                 if (r.subject_id && !require('./chat/references').isSubject(r.subject_id)) continue;
                 r = { ...r, identity_revision: nameRevision(r) };
-                if (typeof r.display_name !== 'string' || !/^[A-Za-z0-9_]{3,24}$/.test(r.display_name)
-                    || r.display_name.toLowerCase() !== String(r.username).toLowerCase()) r = { ...r, display_name: r.username };
+                // Keep Live's real display name (relay chips and rosters show it);
+                // the identity_revision CASE in the SQL above keeps the
+                // username/display_name pair atomic against stale syncs.
+                if (typeof r.display_name !== 'string' || !r.display_name.trim()) r = { ...r, display_name: r.username };
             }
             await st.run(...cols.map((c) => (r[c] === undefined ? null : (typeof r[c] === 'boolean' ? (r[c] ? 1 : 0) : r[c]))), now);
         }
@@ -353,12 +387,34 @@ async function reconcileUserNames({ apply = false } = {}) {
                 counts.unresolved++;
                 continue;
             }
-            const shown = typeof row.display_name === 'string' && /^[A-Za-z0-9_]{3,24}$/.test(row.display_name)
-                && row.display_name.toLowerCase() === row.username.toLowerCase() ? row.display_name : row.username;
+            const shown = typeof row.display_name === 'string' && row.display_name.trim() ? row.display_name : row.username;
             const rev = nameRevision(row);
             if (old.identity_revision != null && (rev == null || rev <= Number(old.identity_revision))) {
-                if (row.username !== old.username || shown !== old.display_name) counts.unresolved++;
-                continue;
+                // Same verified subject (checked above) at the same revision: only a
+                // flattened display label may be repaired, with the username unchanged
+                // (02:17); anything else at this revision stays unresolved.
+                const labelOnly = rev != null && rev === Number(old.identity_revision)
+                    && row.username === old.username && shown !== old.display_name
+                    && old.display_name === old.username && shown !== row.username;
+                if (!labelOnly) {
+                    if (row.username !== old.username || shown !== old.display_name) counts.unresolved++;
+                    continue;
+                }
+            }
+            if (rev == null && old.identity_revision == null) {
+                // Both revisions missing (05:37): flattened/blank input never
+                // replaces a real label; only a flattened/absent existing label
+                // may take a real incoming one, username unchanged.
+                // A REAL incoming label may instead take the whole pair atomically
+                // (07:06): a mixed row (new handle, stranded old label) repairs to
+                // the incoming pair instead of staying mixed forever.
+                const storedFlattened = old.display_name == null || old.display_name === old.username;
+                const labelOnly = row.username === old.username && storedFlattened && shown !== row.username;
+                const pairRepair = !storedFlattened && shown !== row.username;
+                if (!labelOnly && !pairRepair) {
+                    if (row.username !== old.username || shown !== old.display_name) counts.unresolved++;
+                    continue;
+                }
             }
             if (row.username === old.username && shown === old.display_name && rev === old.identity_revision) continue;
             counts.stale++;
