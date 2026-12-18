@@ -1449,15 +1449,17 @@
   function startDm() {
     var base = '/api/dm/conversations/' + encodeURIComponent(cfg.conversation);
     var receiptsSent = {}, receiptTimer = 0, receiptRetryTimer = 0, receiptBackoffMs = 1000;
+    var receiptsSuspended = false;   // after 401/403 no receipt is sent until an authenticated conversation read succeeds again
     var RECEIPT_BATCH_MAX = 500;   // the server's markRead limit: chunk to it and mark only accepted ids
     function hasFailedReceipts() { return Object.keys(receiptsSent).some(function (k) { return receiptsSent[k] === 'failed'; }); }
     function scheduleReceiptRetry() {
-      if (receiptRetryTimer) return;
+      if (receiptRetryTimer || receiptsSuspended) return;
       var delay = receiptBackoffMs;
       receiptBackoffMs = Math.min(Math.max(receiptBackoffMs * 2, 1000), 60000);
       receiptRetryTimer = setTimeout(function () { receiptRetryTimer = 0; flushReceipts(); }, delay);
     }
     function sendReceiptBatch(batch) {
+      if (receiptsSuspended) return;
       batch.forEach(function (id) { receiptsSent[id] = 'pending'; });
       fetch(base + '/read', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_ids: batch }) })
         .then(function (r) {
@@ -1470,7 +1472,10 @@
         })
         .then(function (out) {
           if (out && out.denied) {
-            // A permission failure is permanent for these ids; do not cancel another batch's pending retry.
+            // A permission failure suspends receipts for the whole conversation (not just this batch): newly visible
+            // rows stay pending until an authenticated conversation read confirms access again.
+            receiptsSuspended = true;
+            if (receiptRetryTimer) { clearTimeout(receiptRetryTimer); receiptRetryTimer = 0; }
             batch.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'denied'; });
             return;
           }
@@ -1491,7 +1496,15 @@
           scheduleReceiptRetry();
         });
     }
+    function receiptReadDenied() { receiptsSuspended = true; if (receiptRetryTimer) { clearTimeout(receiptRetryTimer); receiptRetryTimer = 0; } }
+    function receiptAccessConfirmed() {
+      if (!receiptsSuspended) return;
+      receiptsSuspended = false;
+      receiptBackoffMs = 1000;
+      if (hasFailedReceipts()) flushReceipts(); else scheduleReceipts();
+    }
     function markDelivered(ids) {
+      if (receiptsSuspended) return;
       var seen = {};
       var delivered = (ids || []).map(Number).filter(function (id) {
         if (!(id > 0) || seen[id] || (receiptsSent[id] && receiptsSent[id] !== 'failed')) return false;
@@ -1500,6 +1513,7 @@
       for (var i = 0; i < delivered.length; i += RECEIPT_BATCH_MAX) sendReceiptBatch(delivered.slice(i, i + RECEIPT_BATCH_MAX));
     }
     function flushReceipts() {
+      if (receiptsSuspended) return;
       var failed = [];
       Object.keys(receiptsSent).forEach(function (k) { if (receiptsSent[k] === 'failed') failed.push(Number(k)); });
       if (failed.length) markDelivered(failed);
@@ -1510,7 +1524,7 @@
     function scheduleReceipts() {
       clearTimeout(receiptTimer);
       receiptTimer = setTimeout(function () {
-        if (document.hidden || !feed) return;
+        if (receiptsSuspended || document.hidden || !feed) return;
         var box = feed.getBoundingClientRect();
         var vw = window.innerWidth || document.documentElement.clientWidth || 0;
         var vh = window.innerHeight || document.documentElement.clientHeight || 0;
@@ -1538,12 +1552,22 @@
     connectDm();
     window.OvChatHistory.attach(feed, document.getElementById('oc-history-state'), function (before) {
       return fetch(base + '/messages?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
-        .then(function (r) { return r.ok ? r.json() : null; });
+        .then(function (r) {
+          if (r.status === 401 || r.status === 403) { receiptReadDenied(); return null; }
+          if (!r.ok) return null;
+          receiptAccessConfirmed();
+          return r.json();
+        });
     }, dmItem, cfg.historyMore);
     function poll() {
       if (document.hidden) return;
       fetch(base + '/messages?after=' + latest + '&limit=100', { credentials: 'same-origin' })
-        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (r) {
+          if (r.status === 401 || r.status === 403) { receiptReadDenied(); return null; }
+          if (!r.ok) return null;
+          receiptAccessConfirmed();
+          return r.json();
+        })
         .then(function (d) {
           if (!d || !d.messages || !d.messages.length) return;
           d.messages.forEach(function (m) { latest = Math.max(latest, Number(m.id) || 0); append(dmItem(m), m.id); });
