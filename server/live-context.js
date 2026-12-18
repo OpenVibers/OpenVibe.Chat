@@ -274,7 +274,7 @@ async function upsertRows(table, cols, rows) {
         AND (
             (ctx_users.subject_id IS NOT NULL AND ctx_users.subject_id = excluded.subject_id
                 AND (ctx_users.display_name IS NULL OR ctx_users.display_name = ctx_users.username)
-                AND lower(excluded.display_name) <> lower(excluded.username))
+                AND excluded.display_name <> excluded.username)
             OR (ctx_users.subject_id IS NULL AND excluded.subject_id IS NULL
                 AND (ctx_users.display_name IS NULL OR lower(ctx_users.display_name) = lower(ctx_users.username))
                 AND excluded.display_name <> excluded.username)
