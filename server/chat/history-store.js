@@ -18,6 +18,7 @@
  * once per socket). Swapping in a ring buffer or Redis later means replacing `readPage` /
  * `readDelta` and calling `invalidate(room)` from the write path — nothing in the routes changes.
  */
+const relayVisibility = require('./relay-visibility');
 const db = require('../db/database');
 const linkCards = require('./link-cards');
 const linkPreviews = require('./link-previews');
@@ -134,7 +135,8 @@ async function page(room, { limit, before, channelUsername, decorate } = {}) {
     }
     // Copies: the page memo holds the rows, and a refreshed card must not change what the next reader sees.
     const rows = page.rows;
-    const messages = decorate ? decorate(rows.map((x) => ({ ...x }))) : rows.map((x) => ({ ...x }));
+    const visible = (await relayVisibility.filter(rows)).map((x) => ({ ...x }));
+    const messages = decorate ? decorate(visible) : visible;
     if (r.kind === 'global') await require('./global-attachments').hydrate(messages);
     await linkCards.hydrate(messages, 'chat_messages');
     await linkPreviews.attach(messages, 'chat');
@@ -154,7 +156,8 @@ async function delta(room, { afterId, limit, channelUsername, decorate } = {}) {
     let rows = await readDelta(r, { afterId: after, limit: lim, channelUsername });
     const complete = rows.length <= lim;
     if (!complete) rows = rows.slice(0, lim);
-    const messages = decorate ? decorate(rows.map((x) => ({ ...x }))) : rows.map((x) => ({ ...x }));
+    const visible = (await relayVisibility.filter(rows)).map((x) => ({ ...x }));
+    const messages = decorate ? decorate(visible) : visible;
     if (r.kind === 'global') await require('./global-attachments').hydrate(messages);
     await linkCards.hydrate(messages, 'chat_messages');
     await linkPreviews.attach(messages, 'chat');
@@ -206,7 +209,7 @@ async function search(room, { q, before, limit = 30 } = {}) {
     const n = Math.min(Math.max(1, parseInt(limit, 10) || 30), 50);
     s += ' ORDER BY cm.id DESC LIMIT ?'; params.push(n + 1);
     const rows = await db.all(s, params);
-    return { messages: rows.slice(0, n), more: rows.length > n };
+    return { messages: await relayVisibility.filter(rows.slice(0, n)), more: rows.length > n };
 }
 
 module.exports = { page, delta, deletedIds, invalidate, clampLimit, search, likeOf, SEARCH_WINDOW, PAGE_MEMO_MS, DELETED_WINDOW };

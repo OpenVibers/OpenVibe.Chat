@@ -168,6 +168,9 @@ async function deliverMessage(chatServer, b, result) {
         message_type: b.message_type || 'chat', is_global: b.is_global ?? (!result.stream_id && !result.channel_user_id),
         reply_to_id: b.reply_to_id || null, auto_delete_at: b.auto_delete_at || null, metadata: b.metadata || null,
         source_platform: b.source_platform || null, timestamp: new Date().toISOString(), ...(b.frame || {}) };
+    // Bridge-side policy caches can lag a ban. Check Chat's policy once for all fanout,
+    // including the Global mirror and the TTS queue.
+    if (!(await require('./relay-visibility').filter([frame])).length) return;
     if (result.channel_user_id || result.stream_id) await chatServer.broadcastToChannelRoom(result.channel_user_id, result.stream_id, frame);
     else await chatServer.broadcastGlobal(frame);
     if (b.mirror && result.stream_id) {
@@ -274,6 +277,10 @@ async function deliverEvent(chatServer, b, saved) {
     if (f.type === 'channel-sound') {
         const stream = await ctx.ensureStream(f.streamId);
         if (!stream) missing('Stream not found');
+        if (f.relay && !(await require('./relay-visibility').filter(
+            [{ username: f.relay.username, source_platform: f.relay.sourcePlatform }],
+            { stream, ownerId: stream.user_id, scoped: true },
+        )).length) return;
         const client = { streamId: f.streamId, user: f.userId ? await ctx.getUserById(f.userId) : null, anonId: f.anonId || null };
         return chatServer.triggerChannelSound(null, client, stream, f.command, Array.isArray(f.args) ? f.args : [], f.relay || null);
     }
