@@ -266,6 +266,29 @@ t('a no-revision snapshot never splits the name pair; backfill repairs a mixed p
     assert.deepStrictEqual([row.username, row.display_name], ['kid_four_new', 'Kid Four'], 'the both-missing legacy path updates the pair atomically');
 });
 
+t('one monotonic pair guard keeps newer handles/labels against older snapshots and links subjects atomically', async () => {
+    const oldU = h.addUser('newer_handle', { subject: ids.newId('user') });
+    await h.ctx.upsertUser({ ...h.live.users.get(oldU.id), display_name: 'Newer Name' });
+    await h.ctx.upsertUser({ ...h.live.users.get(oldU.id), username: 'older_handle', display_name: 'older_handle' });
+    let row = await h.ctx.getUserById(oldU.id);
+    assert.deepStrictEqual([row.username, row.display_name], ['newer_handle', 'Newer Name'], 'an older unversioned flattened response cannot overwrite a newer pair');
+    const flatU = h.addUser('flat_newer', { subject: ids.newId('user') });
+    await h.ctx.upsertUser({ ...h.live.users.get(flatU.id), display_name: 'flat_newer' });
+    await h.ctx.upsertUser({ ...h.live.users.get(flatU.id), username: 'flat_older', display_name: 'flat_older' });
+    row = await h.ctx.getUserById(flatU.id);
+    assert.deepStrictEqual([row.username, row.display_name], ['flat_newer', 'flat_newer'], 'an older unversioned flattened response cannot roll back a newer flattened pair');
+    const revU = h.addUser('cat_like', { subject: ids.newId('user') });
+    await h.ctx.upsertUser({ ...h.live.users.get(revU.id), username: 'cat_like', display_name: 'Administrator', identity_revision: 7 });
+    await h.ctx.upsertUser({ ...h.live.users.get(revU.id), username: 'cat_like', display_name: 'Old Label', identity_revision: 7 });
+    row = await h.ctx.getUserById(revU.id);
+    assert.deepStrictEqual([row.username, row.display_name], ['cat_like', 'Administrator'], 'an equal-revision response cannot replace the current label');
+    const local = h.addUser('old_local', { subject: null });
+    await h.ctx.upsertUser({ ...h.live.users.get(local.id), subject_id: null, display_name: 'Old Local' });
+    await h.ctx.upsertUser({ ...h.live.users.get(local.id), subject_id: ids.newId('user'), username: 'linked_handle', display_name: 'Linked Label' });
+    row = await h.ctx.getUserById(local.id);
+    assert.deepStrictEqual([row.username, row.display_name, row.subject_id !== null], ['linked_handle', 'Linked Label', true], 'initial subject linking adopts the handle and label together, never a mixed pair');
+});
+
 t('/metrics counts where sign-ins were decided', async () => {
     const m = (await h.http('GET', '/metrics')).text;
     for (const via of ['local', 'live', 'rejected']) assert.match(m, new RegExp(`chat_auth_resolutions\\{[^}]*via="${via}"[^}]*\\} [1-9]`), via);
