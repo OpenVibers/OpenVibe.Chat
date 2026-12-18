@@ -490,12 +490,17 @@ html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { 
 .oc-feed.is-grouped > .oc-ev-row .oc-ev-pic { width: 96px; border-radius: 8px; }
 .oc-feed.is-grouped > .oc-ev-row .oc-ev-go { grid-column: auto; justify-self: end; padding: 5px 11px; font-size: .74rem; }
 .oc-feed.is-grouped > .oc-ev-row .oc-ev-sub { font-size: .76rem; }
-.oc-ev-at { margin-left: 6px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--oc-muted); }
+.oc-ev-at { margin-left: 6px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--oc-muted); white-space: nowrap; }
 .oc-ev-at::before { content: "·"; margin-right: 6px; opacity: .6; }
 @media (max-width: 640px) {
-    .oc-feed.is-grouped > .oc-ev-row > .oc-ev { grid-template-columns: 76px minmax(0, 1fr) auto; gap: 9px; }
-    .oc-feed.is-grouped > .oc-ev-row .oc-ev-pic { width: 76px; }
-    .oc-feed.is-grouped > .oc-ev-row .oc-ev-title { -webkit-line-clamp: 1; }
+    .oc-feed.is-grouped > .oc-ev-row > .oc-ev { grid-template-columns: 64px minmax(0, 1fr) auto; gap: 8px; }
+    .oc-feed.is-grouped > .oc-ev-row > .oc-ev--nopic { grid-template-columns: minmax(0, 1fr) auto; }
+    /* The update card's long "See what shipped" control takes a whole row under its readable list on a phone. */
+    .oc-feed.is-grouped > .oc-ev-row > .oc-ev--deploy { grid-template-columns: minmax(0, 1fr); }
+    .oc-feed.is-grouped > .oc-ev-row > .oc-ev--deploy > .oc-ev-go { justify-self: start; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-pic { width: 64px; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-kick { font-size: .6rem; letter-spacing: .03em; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-go { padding: 4px 9px; font-size: .68rem; }
 }
 /* Where the talk is (12-18): one divider line where it moves to another stream, not a chip on every name. */
 .oc-feed.is-grouped > .oc-msg > .oc-where { display: none; }
