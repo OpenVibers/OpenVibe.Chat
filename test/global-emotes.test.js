@@ -13,6 +13,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { parseHTML } = require('linkedom');
+const { globalMessage } = require('../server/web/pages');
 
 const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.js'), 'utf8');
 const start = js.indexOf('  var emoteSets = {};');
@@ -48,7 +49,22 @@ const code = js.slice(start, end);
     assert.ok(/emotify\(t, m\.stream_id\);/.test(js), 'a live Global line');
     assert.ok(/if \(cfg\.view === 'global' && t\) emotify\(t, li\.dataset\.stream\);/.test(js), 'the first page');
     assert.ok(/t\.removeAttribute\('data-emotes'\);[^\n]*emotify\(t, li\.dataset\.stream\)/.test(js), 'an edit');
-    const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8');
-    assert.ok(pages.includes('${Number(m.stream_id) ? ` data-stream="${Number(m.stream_id)}"` : \'\'}'), 'the first page says which stream a line is from');
+    // Check the actual server-rendered rows, not the spelling of the HTML template expression.
+    const attrs = document.createElement('ol');
+    const firstPage = { timestamp: '2026-12-18T09:00:00Z', username: 'test-user', message: 'LUL' };
+    attrs.innerHTML = globalMessage({ ...firstPage, id: 41, stream_id: '7', stream_channel: 'desk' })
+        + globalMessage({ ...firstPage, id: 42, stream_id: 18, source_stream_id: '7', stream_channel: 'desk' })
+        + globalMessage({ ...firstPage, id: 43, source_stream_id: '7', stream_channel: 'desk' })
+        + globalMessage({ ...firstPage, id: 44 });
+    document.body.appendChild(attrs);
+    const firstRow = attrs.querySelector('[data-id="41"]');
+    assert.strictEqual(firstRow.dataset.stream, '7', 'the first page names the stored stream as a numeric id');
+    assert.strictEqual(attrs.querySelector('[data-id="42"]').dataset.stream, '7', 'the actual source takes priority over the delivery stream');
+    assert.strictEqual(attrs.querySelector('[data-id="43"]').dataset.stream, '7', 'the source-only first-page row keeps its stream scope');
+    assert.strictEqual(attrs.querySelector('[data-id="44"]').hasAttribute('data-stream'), false, 'a plain Global row has no stream');
+    const firstText = firstRow.querySelector('.oc-text');
+    emotify(firstText, firstRow.dataset.stream); await settle();
+    assert.strictEqual(firstText.querySelector('img').getAttribute('src'), 'https://openvibe.live/channel-lul.png', 'the first page renders the source channel emote');
+    assert.deepStrictEqual(asked, ['/api/emotes/all/0', '/api/emotes/all/7'], 'first-page rendering reuses the scoped emote cache');
     console.log("global-emotes: Global's lines draw the network's emotes, the stream's own first");
 })().catch((e) => { console.error(e); process.exit(1); });

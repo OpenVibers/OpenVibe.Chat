@@ -1498,6 +1498,112 @@
   }
   function startDm() {
     var base = '/api/dm/conversations/' + encodeURIComponent(cfg.conversation);
+    var receiptsSent = {}, receiptTimer = 0, receiptRetryTimer = 0, receiptBackoffMs = 1000;
+    var receiptsSuspended = false;   // after 401/403 no receipt is sent until an authenticated conversation read succeeds again
+    var receiptDenialGen = 0;        // bumped on every 401/403; only a read started after the latest denial may resume receipts
+    var RECEIPT_BATCH_MAX = 500;   // the server's markRead limit: chunk to it and mark only accepted ids
+    function hasRetryableReceipts() {
+      return Object.keys(receiptsSent).some(function (k) { return receiptsSent[k] === 'failed' || receiptsSent[k] === 'parked'; });
+    }
+    function scheduleReceiptRetry() {
+      if (receiptRetryTimer || receiptsSuspended) return;
+      var delay = receiptBackoffMs;
+      receiptBackoffMs = Math.min(Math.max(receiptBackoffMs * 2, 1000), 60000);
+      receiptRetryTimer = setTimeout(function () { receiptRetryTimer = 0; flushReceipts(); }, delay);
+    }
+    function sendReceiptBatch(batch) {
+      if (receiptsSuspended) return;
+      batch.forEach(function (id) { receiptsSent[id] = 'pending'; });
+      fetch(base + '/read', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_ids: batch }) })
+        .then(function (r) {
+          if (r.status === 401 || r.status === 403) return { denied: true };
+          if (!r.ok) throw new Error('read failed');
+          if (typeof r.json !== 'function') return { ok: true, accepted: null };
+          return r.json().then(function (d) {
+            return { ok: true, accepted: d && Array.isArray(d.accepted) ? d.accepted.map(Number) : null };
+          }, function () { return { ok: true, accepted: null }; });
+        })
+        .then(function (out) {
+          if (out && out.denied) {
+            // A permission failure suspends receipts for the whole conversation and parks the batch for reauthorization:
+            // an authenticated conversation read (or a fresh session) started after this denial sends the parked ids.
+            receiptDenialGen++;
+            receiptsSuspended = true;
+            if (receiptRetryTimer) { clearTimeout(receiptRetryTimer); receiptRetryTimer = 0; }
+            batch.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'parked'; });
+            return;
+          }
+          // Only ids the server explicitly acknowledged are cleared; missing/unparseable acknowledgements stay retryable.
+          if (!out || !Array.isArray(out.accepted)) {
+            batch.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'failed'; });
+            scheduleReceiptRetry();
+            return;
+          }
+          var acceptedSet = {};
+          out.accepted.forEach(function (id) { acceptedSet[Number(id)] = true; });
+          batch.forEach(function (id) {
+            if (acceptedSet[id]) receiptsSent[id] = true;
+            else if (receiptsSent[id] === 'pending') receiptsSent[id] = 'failed';
+          });
+          if (hasRetryableReceipts()) scheduleReceiptRetry();
+          else receiptBackoffMs = 1000;
+        })
+        .catch(function () {
+          // Retain every observed id until its POST succeeds: a scroll away must not lose a failed receipt. Transient
+          // errors back off (1 s, 2 s, 4 s ... up to a minute) instead of hammering the route every second.
+          batch.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'failed'; });
+          scheduleReceiptRetry();
+        });
+    }
+    function receiptReadDenied() { receiptDenialGen++; receiptsSuspended = true; if (receiptRetryTimer) { clearTimeout(receiptRetryTimer); receiptRetryTimer = 0; } }
+    function receiptAccessConfirmed(gen) {
+      if (gen !== receiptDenialGen || !receiptsSuspended) return;   // a read started before the latest denial is not proof
+      receiptsSuspended = false;
+      receiptBackoffMs = 1000;
+      if (hasRetryableReceipts()) flushReceipts(); else scheduleReceipts();
+    }
+    function markDelivered(ids) {
+      if (receiptsSuspended) return;
+      var seen = {};
+      var delivered = (ids || []).map(Number).filter(function (id) {
+        if (!(id > 0) || seen[id] || (receiptsSent[id] && receiptsSent[id] !== 'failed' && receiptsSent[id] !== 'parked')) return false;
+        seen[id] = true; return true;
+      });
+      for (var i = 0; i < delivered.length; i += RECEIPT_BATCH_MAX) sendReceiptBatch(delivered.slice(i, i + RECEIPT_BATCH_MAX));
+    }
+    function flushReceipts() {
+      if (receiptsSuspended) return;
+      var retry = [];
+      Object.keys(receiptsSent).forEach(function (k) {
+        if (receiptsSent[k] === 'failed' || receiptsSent[k] === 'parked') retry.push(Number(k));
+      });
+      if (retry.length) markDelivered(retry);
+      else receiptBackoffMs = 1000;
+    }
+    // A message is seen only once its row is actually in the visible feed and the browser viewport: history prefetch
+    // and polling can render rows off-screen (scroll restoration keeps them above), and those stay unread until seen.
+    function scheduleReceipts() {
+      clearTimeout(receiptTimer);
+      receiptTimer = setTimeout(function () {
+        if (receiptsSuspended || document.hidden || !feed) return;
+        var box = feed.getBoundingClientRect();
+        var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+        var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+        var top = Math.max(box.top, 0), bottom = Math.min(box.bottom, vh);
+        var left = Math.max(box.left, 0), right = Math.min(box.right, vw);
+        var ids = [];
+        Array.prototype.forEach.call(feed.querySelectorAll('[data-id]'), function (x) {
+          var r = x.getBoundingClientRect(), id = Number(x.dataset.id) || 0;
+          var midY = (r.top + r.bottom) / 2, midX = (r.left + r.right) / 2;
+          if (id && !receiptsSent[id] && r.height > 0 && midY >= top && midY <= bottom && midX >= left && midX <= right) {
+            ids.push(id);
+          }
+        });
+        if (ids.length) markDelivered(ids);
+      }, 150);
+    }
+    feed.addEventListener('scroll', scheduleReceipts, { passive: true });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) scheduleReceipts(); });
     function connectDm() {
       var dmSocket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
       dmSocket.onopen = function () { dmSocket.send(JSON.stringify({ type: 'join', token: sessionToken() })); };
@@ -1506,21 +1612,34 @@
     }
     connectDm();
     window.OvChatHistory.attach(feed, document.getElementById('oc-history-state'), function (before) {
+      var gen = receiptDenialGen;
       return fetch(base + '/messages?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
-        .then(function (r) { return r.ok ? r.json() : null; });
+        .then(function (r) {
+          if (r.status === 401 || r.status === 403) { receiptReadDenied(); return null; }
+          if (!r.ok) return null;
+          receiptAccessConfirmed(gen);
+          return r.json();
+        });
     }, dmItem, cfg.historyMore);
     function poll() {
       if (document.hidden) return;
+      var gen = receiptDenialGen;
       fetch(base + '/messages?after=' + latest + '&limit=100', { credentials: 'same-origin' })
-        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (r) {
+          if (r.status === 401 || r.status === 403) { receiptReadDenied(); return null; }
+          if (!r.ok) return null;
+          receiptAccessConfirmed(gen);
+          return r.json();
+        })
         .then(function (d) {
           if (!d || !d.messages || !d.messages.length) return;
           d.messages.forEach(function (m) { latest = Math.max(latest, Number(m.id) || 0); append(dmItem(m), m.id); });
-          fetch(base + '/read', { method: 'POST', credentials: 'same-origin' }).catch(function () {});
+          scheduleReceipts();
         }).catch(function () {});
     }
     setInterval(poll, 4000);
     document.addEventListener('visibilitychange', poll);
+    scheduleReceipts();
     // The header's dot and state line refresh every 60 s while the tab is visible (Network's read is cached 30 s).
     if (cfg.other) {
       var refreshPresence = function () {
