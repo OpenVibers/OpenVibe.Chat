@@ -363,14 +363,14 @@ router.post('/conversations/:id/read', readLimit, async (req, res) => {
         }
         const rawIds = req.body && (req.body.message_ids !== undefined ? req.body.message_ids : req.body.ids);
         const delivered = Array.isArray(rawIds) ? rawIds : [];
-        await dm.markRead(convId, req.user.id, delivered);
+        const accepted = await dm.markRead(convId, req.user.id, delivered);
 
         // Clear matching DM notifications on the Network (through Live's utils/notify)
         try {
             ctx.effects.markDmRead(req.user.id, convId);
         } catch { /* non-critical */ }
 
-        res.json({ ok: true });
+        res.json({ ok: true, accepted: Array.isArray(accepted) ? accepted : [] });
     } catch (err) {
         console.error('[DM] Mark read error:', err.message);
         res.status(500).json({ error: 'Failed' });

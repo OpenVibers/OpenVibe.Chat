@@ -1449,41 +1449,61 @@
   function startDm() {
     var base = '/api/dm/conversations/' + encodeURIComponent(cfg.conversation);
     var receiptsSent = {}, receiptTimer = 0, receiptRetryTimer = 0, receiptBackoffMs = 1000;
-    function markDelivered(ids) {
-      var delivered = (ids || []).map(Number).filter(function (id) { return id > 0 && (!receiptsSent[id] || receiptsSent[id] === 'failed'); });
-      if (!delivered.length) return;
-      delivered.forEach(function (id) { receiptsSent[id] = 'pending'; });
-      fetch(base + '/read', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_ids: delivered }) })
+    var RECEIPT_BATCH_MAX = 500;   // the server's markRead limit: chunk to it and mark only accepted ids
+    function hasFailedReceipts() { return Object.keys(receiptsSent).some(function (k) { return receiptsSent[k] === 'failed'; }); }
+    function scheduleReceiptRetry() {
+      if (receiptRetryTimer) return;
+      var delay = receiptBackoffMs;
+      receiptBackoffMs = Math.min(Math.max(receiptBackoffMs * 2, 1000), 60000);
+      receiptRetryTimer = setTimeout(function () { receiptRetryTimer = 0; flushReceipts(); }, delay);
+    }
+    function sendReceiptBatch(batch) {
+      batch.forEach(function (id) { receiptsSent[id] = 'pending'; });
+      fetch(base + '/read', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_ids: batch }) })
         .then(function (r) {
           if (r.status === 401 || r.status === 403) return { denied: true };
           if (!r.ok) throw new Error('read failed');
-          return { ok: true };
+          if (!r.json) return { ok: true, accepted: null };
+          return r.json().then(function (d) {
+            return { ok: true, accepted: d && Array.isArray(d.accepted) ? d.accepted.map(Number) : null };
+          }, function () { return { ok: true, accepted: null }; });
         })
         .then(function (out) {
           if (out && out.denied) {
-            // A permission failure is permanent: stop retrying these ids (they stay unmarked locally, never re-posted).
-            delivered.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'denied'; });
-            clearTimeout(receiptRetryTimer); receiptRetryTimer = 0;
-            receiptBackoffMs = 1000;
+            // A permission failure is permanent for these ids; do not cancel another batch's pending retry.
+            batch.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'denied'; });
             return;
           }
-          delivered.forEach(function (id) { receiptsSent[id] = true; });
-          receiptBackoffMs = 1000;
+          var accepted = out && Array.isArray(out.accepted) ? out.accepted : batch;
+          var acceptedSet = {};
+          accepted.forEach(function (id) { acceptedSet[Number(id)] = true; });
+          batch.forEach(function (id) {
+            if (acceptedSet[id]) receiptsSent[id] = true;
+            else if (receiptsSent[id] === 'pending') receiptsSent[id] = 'failed';
+          });
+          if (hasFailedReceipts()) scheduleReceiptRetry();
+          else receiptBackoffMs = 1000;
         })
         .catch(function () {
           // Retain every observed id until its POST succeeds: a scroll away must not lose a failed receipt. Transient
           // errors back off (1 s, 2 s, 4 s ... up to a minute) instead of hammering the route every second.
-          delivered.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'failed'; });
-          clearTimeout(receiptRetryTimer);
-          var delay = receiptBackoffMs;
-          receiptBackoffMs = Math.min(Math.max(receiptBackoffMs * 2, 1000), 60000);
-          receiptRetryTimer = setTimeout(flushReceipts, delay);
+          batch.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'failed'; });
+          scheduleReceiptRetry();
         });
+    }
+    function markDelivered(ids) {
+      var seen = {};
+      var delivered = (ids || []).map(Number).filter(function (id) {
+        if (!(id > 0) || seen[id] || (receiptsSent[id] && receiptsSent[id] !== 'failed')) return false;
+        seen[id] = true; return true;
+      });
+      for (var i = 0; i < delivered.length; i += RECEIPT_BATCH_MAX) sendReceiptBatch(delivered.slice(i, i + RECEIPT_BATCH_MAX));
     }
     function flushReceipts() {
       var failed = [];
       Object.keys(receiptsSent).forEach(function (k) { if (receiptsSent[k] === 'failed') failed.push(Number(k)); });
       if (failed.length) markDelivered(failed);
+      else receiptBackoffMs = 1000;
     }
     // A message is seen only once its row is actually in the visible feed and the browser viewport: history prefetch
     // and polling can render rows off-screen (scroll restoration keeps them above), and those stay unread until seen.

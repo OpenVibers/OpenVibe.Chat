@@ -36,6 +36,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             [conv, bob.id, `scroll ${i}`, bob.subject_id]);
     }
     const stats = async () => (await h.http('GET', `/api/dm/conversations/${conv}/stats`, { token: alice.token })).body;
+    const seenInDb = async () => Number((await h.db.get('SELECT COUNT(*) AS c FROM dm_messages WHERE conversation_id = ? AND seen_at IS NOT NULL', [conv])).c);
     const browser = await b.launch({ tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ov-dm-views-')) });
     try {
         const context = await browser.newContext();
@@ -125,7 +126,83 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         await new Promise((r) => setTimeout(r, 2500));
         assert.strictEqual(await p.evaluate('window.__denyAttempts'), 1, '401/403 stops the receipt retry loop instead of posting every second');
         assert.strictEqual((await stats()).seen, 51, 'a denied receipt marks nothing seen');
-        console.log('dm-views-chrome: prefetched rows stay unread until scrolled into view, failed receipts retry with backoff even after scrolling away, and 401/403 stops retrying');
+
+        // A recovery batch of 501 ids is chunked to the server's 500 limit: all 501 are accepted and marked seen,
+        // never leaving one silently unsaved while the client believes it was sent.
+        const ids501 = [];
+        for (let i = 0; i < 501; i++) {
+            const r = await h.db.run(`INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)`,
+                [conv, bob.id, `recovery one ${i}`, bob.subject_id]);
+            ids501.push(Number(r.lastInsertRowid));
+        }
+        await p.evaluate(`((ids) => {
+            window.__recoverBatches = [];
+            window.fetch = function (url, opts) {
+                const u = String(url);
+                if (u.includes('/messages?after=')) return Promise.resolve(new Response(JSON.stringify({ messages: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+                if (u.includes('/read') && opts && opts.method === 'POST') {
+                    try { window.__recoverBatches.push(JSON.parse(opts.body).message_ids.length); } catch (e) { /* */ }
+                }
+                return window.__origFetch.call(this, url, opts);
+            };
+            const feed = document.getElementById('oc-feed');
+            feed.style.cssText = 'position:fixed;left:0;right:0;top:0;height:600px;max-height:none;z-index:9999;display:block;gap:0;padding:0';
+            feed.replaceChildren(...ids.map((id) => {
+                const li = document.createElement('li');
+                li.className = 'oc-msg'; li.dataset.id = String(id);
+                li.style.cssText = 'display:block;height:1px;min-height:1px;max-height:1px;padding:0;margin:0;border:0;line-height:0;font-size:0;overflow:hidden';
+                li.textContent = 'x';
+                return li;
+            }));
+            feed.scrollTop = 0; feed.dispatchEvent(new Event('scroll'));
+        })(${JSON.stringify(ids501)})`);
+        await b.eventually(async () => {
+            const seen = await seenInDb();
+            assert.strictEqual(seen, 552, `the 501-id recovery batch marks all 501 seen (seen ${seen})`);
+        }, { timeout: 10000, interval: 250 });
+        const batches = await p.evaluate('window.__recoverBatches');
+        assert.deepStrictEqual(batches.slice().sort((a, b) => a - b), [1, 500], '501 ids are sent as batches of at most 500');
+        assert.strictEqual(batches.reduce((a, b) => a + b, 0), 501);
+
+        // A denied batch must not cancel the transient retry of another batch: the 500-id batch fails 500 once and
+        // retries; the 1-id batch is denied 403; only the 500 accepted ids become seen.
+        const idsMix = [];
+        for (let i = 0; i < 501; i++) {
+            const r = await h.db.run(`INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)`,
+                [conv, bob.id, `recovery two ${i}`, bob.subject_id]);
+            idsMix.push(Number(r.lastInsertRowid));
+        }
+        await p.evaluate(`((ids) => {
+            window.__mixAttempts = 0;
+            window.fetch = function (url, opts) {
+                const u = String(url);
+                if (u.includes('/messages?after=')) return Promise.resolve(new Response(JSON.stringify({ messages: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+                if (u.includes('/read') && opts && opts.method === 'POST') {
+                    window.__mixAttempts++;
+                    if (window.__mixAttempts === 1) return Promise.resolve(new Response('{}', { status: 500 }));
+                    if (window.__mixAttempts === 2) return Promise.resolve(new Response('{}', { status: 403 }));
+                }
+                return window.__origFetch.call(this, url, opts);
+            };
+            const feed = document.getElementById('oc-feed');
+            feed.replaceChildren(...ids.map((id) => {
+                const li = document.createElement('li');
+                li.className = 'oc-msg'; li.dataset.id = String(id);
+                li.style.cssText = 'display:block;height:1px;min-height:1px;max-height:1px;padding:0;margin:0;border:0;line-height:0;font-size:0;overflow:hidden';
+                li.textContent = 'x';
+                return li;
+            }));
+            feed.scrollTop = 0; feed.dispatchEvent(new Event('scroll'));
+        })(${JSON.stringify(idsMix)})`);
+        await b.eventually(async () => {
+            const seen = await seenInDb();
+            assert.strictEqual(seen, 1052, `the transient batch retries despite the other batch's denial (seen ${seen})`);
+            assert.ok(await p.evaluate('window.__mixAttempts >= 3'), 'the transient batch retried after the denied one');
+        }, { timeout: 10000, interval: 250 });
+        await new Promise((r) => setTimeout(r, 1500));
+        assert.strictEqual(await seenInDb(), 1052, 'the denied single id is never marked seen');
+        assert.strictEqual(await p.evaluate('window.__mixAttempts'), 3, 'one transient failure, one denial and one successful retry: no extra posts');
+        console.log('dm-views-chrome: prefetched rows stay unread until scrolled into view, failed receipts retry with backoff even after scrolling away, 401/403 stops retrying, 501 ids chunk to 500 and a denial does not cancel a sibling retry');
     } finally {
         await browser.close().catch(() => {});
         await h.close();

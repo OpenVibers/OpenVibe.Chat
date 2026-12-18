@@ -402,12 +402,14 @@ async function markRead(conversationId, userId, deliveredIds = null) {
     const ids = Array.isArray(deliveredIds)
         ? [...new Set(deliveredIds.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))].slice(0, 500)
         : [];
-    if (!ids.length) return;
+    if (!ids.length) return [];
     await db.run(
         `UPDATE dm_messages SET seen_at = ov_now()
          WHERE conversation_id = ? AND sender_id != ? AND seen_at IS NULL AND id IN (${ids.map(() => '?').join(',')})`,
         [conversationId, userId, ...ids]
     );
+    // The ids this call accepted (the route's server limit is 500): the client marks only these as sent.
+    return ids;
 }
 
 /**
