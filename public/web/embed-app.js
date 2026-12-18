@@ -80,9 +80,12 @@
   // has no navbar (the host has one), so the composer's OpenVibeNavbar.viewerToken() is this; without it the Add sheet
   // offered no Images or Files (the owner's phone, 12-12: "can't attach images or files").
   var latest = '';
+  // The host that understands ov-chat-navigate says so on hello. An older host gets the normal link.
+  var hostNavigates = false;
   if (!window.OpenVibeNavbar) window.OpenVibeNavbar = { viewerToken: function () { return latest; } };
   window.addEventListener('message', function (e) {
     if (allowed.indexOf(e.origin) < 0 || !e.data) return;
+    if (e.data.type === 'ov-chat-capabilities') { hostNavigates = e.data.navigate === true; return; }
     if (e.data.type === 'ov-chat-theme') {
       var look = { vars: e.data.vars, scheme: e.data.scheme, blend: !!e.data.blend, shell: e.data.shell };
       applyTheme(look);
@@ -104,7 +107,7 @@
     // A link to Live (a live chip, a channel) belongs at the host's top level, never as a second site inside the frame.
     try {
       var target = new URL(a.href || href, location.href);
-      if (target.hostname === 'openvibe.live' || target.hostname === 'www.openvibe.live') {
+      if (target.origin === 'https://openvibe.live' && hostNavigates) {
         e.preventDefault();
         allowed.forEach(function (o) { try { window.parent.postMessage({ type: 'ov-chat-navigate', href: target.href }, o); } catch (err) { /* not this one */ } });
         return;
