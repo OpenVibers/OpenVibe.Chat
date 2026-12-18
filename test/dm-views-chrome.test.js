@@ -108,6 +108,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             window.__readPosts = [];
             window.__rejectNextRead = true;
             window.__readsDenied = false;
+            window.__holdOlderRead = true;
             window.fetch = function (url, opts) {
                 const u = String(url);
                 if (u.includes('/read') && opts && opts.method === 'POST') {
@@ -118,10 +119,19 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
                         return Promise.resolve(new Response('{}', { status: 403 }));
                     }
                 }
+                if (window.__holdOlderRead && u.includes('/messages?after=')) {
+                    window.__holdOlderRead = false;
+                    return new Promise((resolve) => {
+                        window.__releaseOlderRead = () => resolve(new Response(JSON.stringify({ messages: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+                    });
+                }
                 if (window.__readsDenied && u.includes('/messages?')) return Promise.resolve(new Response('{}', { status: 403 }));
                 return window.__origFetch.call(this, url, opts);
             };
+            // A read request that starts before the receipt denial will return 200 after it: it must not resume receipts.
+            document.dispatchEvent(new Event('visibilitychange'));
         })()`);
+        await b.eventually(async () => assert.ok(await p.evaluate('typeof window.__releaseOlderRead === "function"'), 'an older read is in flight'), { timeout: 5000 });
         await h.db.run(`INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)`,
             [conv, bob.id, 'after permission denied', bob.subject_id]);
         await p.evaluate(`(() => {
@@ -135,6 +145,10 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         await new Promise((r) => setTimeout(r, 2500));
         assert.strictEqual(await p.evaluate('window.__readPosts.length'), 1, '401/403 stops the receipt retry loop instead of posting every second');
         assert.strictEqual((await stats()).seen, 51, 'a denied receipt marks nothing seen');
+        // The older read (started before the denial) returns 200 now: it is from the previous denial generation, so it must
+        // not resume the parked batch.
+        await p.evaluate('window.__releaseOlderRead()');
+        await new Promise((r) => setTimeout(r, 300));
         // A newly visible row while suspended stays unsent too.
         const suspRes = await h.db.run(`INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)`,
             [conv, bob.id, 'visible while suspended', bob.subject_id]);
@@ -146,10 +160,10 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             f.appendChild(li); f.scrollTop = f.scrollHeight; f.dispatchEvent(new Event('scroll'));
         })(${suspId})`);
         await new Promise((r) => setTimeout(r, 700));
-        assert.strictEqual(await p.evaluate('window.__readPosts.length'), 1, 'newly visible rows send nothing while receipts are suspended');
+        assert.strictEqual(await p.evaluate('window.__readPosts.length'), 1, 'an older 200 read does not resume receipts; newly visible rows send nothing while suspended');
         assert.strictEqual((await stats()).seen, 51, 'the suspended row is not marked seen');
-        // The denied/while-suspended receipts are parked, not lost: an authenticated read (GET /messages 200) confirms
-        // access again and the parked row sends its receipt without being rendered anew.
+        // The denied/while-suspended receipts are parked, not lost: a read started after the denial (a new poll 200)
+        // confirms access again and the parked rows send their receipts without being rendered anew.
         await p.evaluate(`(() => {
             window.__readsDenied = false;
             document.dispatchEvent(new Event('visibilitychange'));
@@ -262,7 +276,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             assert.strictEqual(await seenInDb(), 1056, 'an unacknowledged id retries until the server explicitly accepts it');
         }, { timeout: 8000, interval: 250 });
         assert.strictEqual(await p.evaluate('window.__unackAttempts'), 2, 'the bare 200 did not clear the id; it retried once');
-        console.log('dm-views-chrome: prefetched rows stay unread until scrolled into view, failed receipts retry with backoff even after scrolling away, 401/403 parks and suspends receipts until an authenticated read succeeds, bare 200s clear nothing, 501 ids chunk to 500 and a denial does not cancel a sibling retry');
+        console.log('dm-views-chrome: prefetched rows stay unread until scrolled into view, failed receipts retry with backoff even after scrolling away, 401/403 parks and suspends receipts until a read started after the denial succeeds, bare 200s clear nothing, 501 ids chunk to 500 and a denial does not cancel a sibling retry');
     } finally {
         await browser.close().catch(() => {});
         await h.close();

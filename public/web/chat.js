@@ -1486,6 +1486,7 @@
     var base = '/api/dm/conversations/' + encodeURIComponent(cfg.conversation);
     var receiptsSent = {}, receiptTimer = 0, receiptRetryTimer = 0, receiptBackoffMs = 1000;
     var receiptsSuspended = false;   // after 401/403 no receipt is sent until an authenticated conversation read succeeds again
+    var receiptDenialGen = 0;        // bumped on every 401/403; only a read started after the latest denial may resume receipts
     var RECEIPT_BATCH_MAX = 500;   // the server's markRead limit: chunk to it and mark only accepted ids
     function hasRetryableReceipts() {
       return Object.keys(receiptsSent).some(function (k) { return receiptsSent[k] === 'failed' || receiptsSent[k] === 'parked'; });
@@ -1511,7 +1512,8 @@
         .then(function (out) {
           if (out && out.denied) {
             // A permission failure suspends receipts for the whole conversation and parks the batch for reauthorization:
-            // an authenticated conversation read (or a fresh session) sends the parked ids once access is back.
+            // an authenticated conversation read (or a fresh session) started after this denial sends the parked ids.
+            receiptDenialGen++;
             receiptsSuspended = true;
             if (receiptRetryTimer) { clearTimeout(receiptRetryTimer); receiptRetryTimer = 0; }
             batch.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'parked'; });
@@ -1539,9 +1541,9 @@
           scheduleReceiptRetry();
         });
     }
-    function receiptReadDenied() { receiptsSuspended = true; if (receiptRetryTimer) { clearTimeout(receiptRetryTimer); receiptRetryTimer = 0; } }
-    function receiptAccessConfirmed() {
-      if (!receiptsSuspended) return;
+    function receiptReadDenied() { receiptDenialGen++; receiptsSuspended = true; if (receiptRetryTimer) { clearTimeout(receiptRetryTimer); receiptRetryTimer = 0; } }
+    function receiptAccessConfirmed(gen) {
+      if (gen !== receiptDenialGen || !receiptsSuspended) return;   // a read started before the latest denial is not proof
       receiptsSuspended = false;
       receiptBackoffMs = 1000;
       if (hasRetryableReceipts()) flushReceipts(); else scheduleReceipts();
@@ -1596,21 +1598,23 @@
     }
     connectDm();
     window.OvChatHistory.attach(feed, document.getElementById('oc-history-state'), function (before) {
+      var gen = receiptDenialGen;
       return fetch(base + '/messages?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
         .then(function (r) {
           if (r.status === 401 || r.status === 403) { receiptReadDenied(); return null; }
           if (!r.ok) return null;
-          receiptAccessConfirmed();
+          receiptAccessConfirmed(gen);
           return r.json();
         });
     }, dmItem, cfg.historyMore);
     function poll() {
       if (document.hidden) return;
+      var gen = receiptDenialGen;
       fetch(base + '/messages?after=' + latest + '&limit=100', { credentials: 'same-origin' })
         .then(function (r) {
           if (r.status === 401 || r.status === 403) { receiptReadDenied(); return null; }
           if (!r.ok) return null;
-          receiptAccessConfirmed();
+          receiptAccessConfirmed(gen);
           return r.json();
         })
         .then(function (d) {
