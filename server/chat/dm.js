@@ -397,6 +397,33 @@ async function markRead(conversationId, userId) {
         `UPDATE dm_participants SET last_read_at = ov_now() WHERE conversation_id = ? AND user_id = ?`,
         [conversationId, userId]
     );
+    // A message becomes seen when someone other than its sender reads the conversation; no actor is stored.
+    await db.run(
+        `UPDATE dm_messages SET seen_at = ov_now() WHERE conversation_id = ? AND sender_id != ? AND seen_at IS NULL`,
+        [conversationId, userId]
+    );
+}
+
+/**
+ * One open of a conversation by a participant (views plan step 5, DMs for participants only): one row per
+ * conversation, no actor stored, never sent to Media or listed in Report.
+ */
+async function noteConversationOpen(conversationId) {
+    await db.run(
+        `INSERT INTO dm_view_counts (conversation_id, opens, updated_at) VALUES (?, 1, ov_now())
+         ON CONFLICT (conversation_id) DO UPDATE SET opens = dm_view_counts.opens + 1, updated_at = ov_now()`,
+        [conversationId]
+    );
+}
+
+/**
+ * A conversation's numbers for its participants only: opens and messages another participant has seen. No people
+ * counts and no actor identifiers are kept or returned.
+ */
+async function conversationStats(conversationId) {
+    const row = await db.get('SELECT opens FROM dm_view_counts WHERE conversation_id = ?', [conversationId]);
+    const seen = await db.get('SELECT COUNT(*) AS c FROM dm_messages WHERE conversation_id = ? AND seen_at IS NOT NULL', [conversationId]);
+    return { conversation_id: Number(conversationId), opens: Number(row && row.opens) || 0, seen: Number(seen && seen.c) || 0 };
 }
 
 /**
@@ -603,6 +630,8 @@ module.exports = {
     editMessage,
     getMessages, getMessagesPage,
     markRead,
+    noteConversationOpen,
+    conversationStats,
     getTotalUnread,
     searchUsers,
     isBlockedEither,

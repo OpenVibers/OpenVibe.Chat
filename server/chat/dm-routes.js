@@ -4,6 +4,7 @@
  * GET  /api/dm/conversations          — list conversations
  * POST /api/dm/conversations          — create or get 1-on-1 / group
  * GET  /api/dm/conversations/:id      — get conversation details + participants
+ * GET  /api/dm/conversations/:id/stats   — participants only: opens and seen (never people counts)
  * GET  /api/dm/conversations/:id/messages — paginated messages
  * POST /api/dm/conversations/:id/messages — send a message
  * POST /api/dm/conversations/:id/read — mark conversation read
@@ -227,6 +228,21 @@ router.get('/conversations/:id', async (req, res) => {
     } catch (err) {
         console.error('[DM] Get conversation error:', err.message);
         res.status(500).json({ error: 'Failed to load conversation' });
+    }
+});
+
+// A conversation's numbers for its participants only (views plan step 5): opens and seen messages, never people counts.
+router.get('/conversations/:id/stats', async (req, res) => {
+    try {
+        const convId = parseInt(req.params.id, 10);
+        if (!Number.isSafeInteger(convId) || !await dm.isParticipant(convId, req.user.id)) {
+            return res.status(403).json({ error: 'Not a participant' });
+        }
+        const stats = await dm.conversationStats(convId);
+        res.set('Cache-Control', 'private, no-store').json(stats);
+    } catch (err) {
+        console.error('[DM] Conversation stats error:', err.message);
+        res.status(500).json({ error: 'Failed to load conversation stats' });
     }
 });
 
