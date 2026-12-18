@@ -1116,7 +1116,7 @@ class ChatServer {
         if (replyToId) {
             try {
                 const parent = await db.getChatMessageById(replyToId);
-                const parentStillVisible = parent && !parent.is_deleted
+                const parentStillVisible = parent && !parent.is_deleted && (await require('./relay-visibility').filter([parent])).length
                     && (!parent.auto_delete_at || new Date(parent.auto_delete_at).getTime() > Date.now());
                 if (parentStillVisible) {
                     replyTo = {
@@ -1307,7 +1307,8 @@ class ChatServer {
                 null,
                 client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
                 null,
-                chatMsg.id ? `m${chatMsg.id}` : null
+                chatMsg.id ? `m${chatMsg.id}` : null,
+                client.user ? client.user.id : null
             );
 
             // Check for 101soundboards links in the message (async, non-blocking)
@@ -1344,7 +1345,8 @@ class ChatServer {
                 null,
                 client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
                 client.channelUserId,
-                chatMsg.id ? `m${chatMsg.id}` : null
+                chatMsg.id ? `m${chatMsg.id}` : null,
+                client.user ? client.user.id : null
             );
         }
 
@@ -2076,7 +2078,10 @@ class ChatServer {
                         args,
                         voiceFX,
                         null,
-                        client.user ? `user:${client.user.username}` : `anon:${client.anonId}`
+                        client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                        null,
+                        null,
+                        client.user ? client.user.id : null
                     );
                 }
                 break;
@@ -2404,7 +2409,7 @@ class ChatServer {
     // Queues the utterance (./audio-queue.js); it is synthesized and sent when its turn comes.
     // Returns the queue's answer ({ queued, id } or { queued: false, reason }) or undefined when
     // the message is not read at all.
-    async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null) {
+    async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null) {
         // Queue accounting key: per-stream when live, per-channel when offline.
         const queueKey = streamId || (channelUserId ? `ch:${channelUserId}` : null);
         // Duplicate suppression by MESSAGE IDENTITY, not content: the same chat
@@ -2432,6 +2437,8 @@ class ChatServer {
             const settings = ttsEngine.getTTSSettings();
             if (!settings.enabled) return;
 
+            // The chatter's Network subject, so Exchange speech runs on their allowance (M26 step 3).
+            const personSubject = personUserId ? await db.subjectFor(personUserId).catch(() => null) : null;
             const limits = ttsEngine.getQueueLimits();
             const r = await audioQueue.enqueue({
                 kind: 'tts',
@@ -2440,7 +2447,7 @@ class ChatServer {
                 requestedBy: username || null,
                 identityKey: identityKey || null,
                 label: String(text || '').slice(0, 300),
-                payload: { streamId: streamId || null, channelUserId: channelUserId || null, username, text, voiceFX: voiceFX || null, sourcePlatform: sourcePlatform || null, identityKey: identityKey || null, ttsKey: ttsKey || null },
+                payload: { streamId: streamId || null, channelUserId: channelUserId || null, username, text, voiceFX: voiceFX || null, sourcePlatform: sourcePlatform || null, identityKey: identityKey || null, ttsKey: ttsKey || null, personSubject: personSubject || null },
                 dedupeKey: ttsKey ? `tts:${ttsKey}` : null,
                 maxRoom: limits.maxGlobal,
                 maxPerRequester: limits.maxPerUser,
@@ -2473,13 +2480,13 @@ class ChatServer {
         // An admin-set voice wins over everything (12-02: it applied only to chatters with no equipped voice while
         // per-user voices were on, so an admin's change to someone with a voice of their own did nothing).
         const override = await ttsEngine.overrideFor(p.identityKey || p.username);
-        if (override) result = await ttsEngine.synthesizeWithOverride(p.text, override, p.username, ttsMaxOverride);
+        if (override) result = await ttsEngine.synthesizeWithOverride(p.text, override, p.username, ttsMaxOverride, p.personSubject);
         else if (!voiceId && settings.perUserVoices) {
             // No equipped cosmetic voice → give this chatter a stable per-username voice.
             const idKey = p.identityKey || p.username || 'anon';
             result = await ttsEngine.synthesizeUserVoice(p.text, idKey, p.username, ttsMaxOverride);
         } else {
-            result = await ttsEngine.synthesize(p.text, voiceId || settings.defaultVoice, p.username, ttsMaxOverride);
+            result = await ttsEngine.synthesize(p.text, voiceId || settings.defaultVoice, p.username, ttsMaxOverride, p.personSubject);
         }
         if (!result) return null;
 
@@ -3334,6 +3341,32 @@ class ChatServer {
         return closed;
     }
 
+    /** An ID-only Live change hint must refresh the projection and any already authenticated sockets. */
+    async refreshUserNames(userId) {
+        ctx.invalidateUser(userId);
+        const fresh = await ctx.refreshUser(userId);
+        if (!fresh) return;
+        // An authentication fallback may have filled its cache while the refresh was in flight.
+        ctx.invalidateUser(userId);
+        for (const [ws, client] of this.clients) {
+            const current = client.user;
+            if (!current || Number(current.id) !== Number(userId) || ws.readyState !== WebSocket.OPEN
+                || (current.subject_id || null) !== (fresh.subject_id || null)) continue;
+            if (current.identity_revision != null && (fresh.identity_revision == null
+                || fresh.identity_revision < current.identity_revision)) continue;
+            const sameNames = current.username === fresh.username && current.display_name === fresh.display_name;
+            // Refresh only the names: keep the token's scopes and verified authority on this socket.
+            client.user = {
+                ...current, username: fresh.username, display_name: fresh.display_name, identity_revision: fresh.identity_revision,
+            };
+            if (sameNames) continue;
+            this.sendTo(ws, { type: 'user-updated', user: {
+                id: current.id, username: fresh.username, display_name: fresh.display_name,
+                role: current.role, avatar_url: current.avatar_url, profile_color: current.profile_color,
+            } });
+        }
+    }
+
     /**
      * Push a profile/identity update to all chat connections belonging to a user.
      * Refreshes cached client.user so subsequent messages use the new info.
@@ -3343,29 +3376,36 @@ class ChatServer {
         // also rewritten into this user's stored chat lines, as Live did with its own rows.
         const before = await ctx.getUserById(userId);
         if (userData && userData.id != null) {
-            await ctx.upsertUser({ ...(before || {}), ...userData });
-            const newChatName = userData.display_name || userData.username;
-            if (before && newChatName && newChatName !== (before.display_name || before.username)) {
-                try { await db.renameUserChatMessages(userId, newChatName); } catch { /* non-critical */ }
-            }
+            // This legacy payload has no source revision. Once a subject has a
+            // versioned name, only the signed lookup can update that name pair.
+            await ctx.upsertUser({ ...(before || {}), ...userData, identity_revision: null });
         }
         ctx.invalidateUser(userId);
         const freshUser = await ctx.getUserById(userId);
+        if (!freshUser) return;
+        const newChatName = freshUser.display_name || freshUser.username;
+        if (before?.identity_revision == null && freshUser.identity_revision == null
+            && before && newChatName && newChatName !== (before.display_name || before.username)) {
+            try { await db.renameUserChatMessages(userId, newChatName); } catch { /* non-critical */ }
+        }
         const payload = JSON.stringify({
             type: 'user-updated',
             user: {
-                id: userData.id,
-                username: userData.username,
-                display_name: userData.display_name,
-                role: userData.role,
-                avatar_url: userData.avatar_url,
-                profile_color: userData.profile_color,
+                id: freshUser.id,
+                username: freshUser.username,
+                display_name: freshUser.display_name,
+                role: freshUser.role,
+                avatar_url: freshUser.avatar_url,
+                profile_color: freshUser.profile_color,
             },
         });
         for (const [ws, client] of this.clients) {
-            if (client.user?.id === userId && ws.readyState === WebSocket.OPEN) {
-                // Refresh cached user object so future messages use new name
-                if (freshUser) client.user = freshUser;
+            const current = client.user;
+            if (current?.id === userId && (current.subject_id || null) === (freshUser.subject_id || null)
+                && ws.readyState === WebSocket.OPEN && (current.identity_revision == null
+                    || (freshUser.identity_revision != null && freshUser.identity_revision >= current.identity_revision))) {
+                // Keep the connection's authentication status/scopes and use the accepted projection.
+                client.user = { ...current, ...freshUser };
                 try {
                     if (ws.bufferedAmount < MAX_SEND_BACKPRESSURE) ws.send(payload);
                 } catch { /* non-critical */ }

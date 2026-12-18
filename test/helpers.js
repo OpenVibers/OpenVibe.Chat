@@ -261,7 +261,11 @@ async function boot({ env = {} } = {}) {
                 const u = live.users.get(t.userId);
                 return send(200, { user: { ...u, auth_source: t.apiScopes ? 'api_token' : 'network', ...(t.apiScopes ? { scopes: t.apiScopes } : {}) }, expires_at: new Date(Date.now() + 3600e3).toISOString() });
             }
-            if (q === '/users') return send(200, { rows: pageOf(live.users) });
+            if (q === '/users') {
+                const rows = pageOf(live.users).map((row) => ({ ...row }));
+                if (live.onUserPage) await live.onUserPage(rows, url);
+                return send(200, { rows });
+            }
             if (q === '/users/lookup') {
                 const out = [];
                 for (const id of body.ids || []) if (live.users.has(id)) out.push(live.users.get(id));

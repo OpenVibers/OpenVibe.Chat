@@ -252,12 +252,13 @@ function apiBridge(apiRouter, apiPath, { body, ok, fail }) {
 
 function createWebRoutes({ config }) {
     const router = express.Router();
-    // Markdown twin requests and the agent manifest go to openvibe-shared/agent-layer, mounted after this router:
-    // .md paths, ?format=markdown, an explicit text/markdown preference, and the manifest's own path (the rest of
-    // /.well-known/ is this router's — security.txt above all).
+    // Markdown twin requests and the agent manifest/MCP card go to openvibe-shared/agent-layer, mounted after this
+    // router: .md paths, ?format=markdown, an explicit text/markdown preference, and the manifest/MCP paths (the
+    // rest of /.well-known/ is this router's — security.txt above all).
     router.use((req, res, next) => {
         const p = String(req.path || '');
-        if (p === '/.well-known/agent.json' || p.endsWith('.md') || (req.query && req.query.format === 'markdown')
+        const agentPath = p === '/.well-known/agent.json' || p === '/.well-known/mcp.json' || p === '/.well-known/mcp';
+        if (agentPath || p.endsWith('.md') || (req.query && req.query.format === 'markdown')
             || req.accepts(['html', 'text/markdown']) === 'text/markdown') return next('router');
         return next();
     });

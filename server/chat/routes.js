@@ -18,6 +18,7 @@ const ctx = require('../live-context');
 const { optionalAuth, requireAuth } = require('../auth/auth');
 const permissions = require('../auth/permissions');
 const historyStore = require('./history-store');
+const streamEvents = require('./stream-events');
 const linkCards = require('./link-cards');
 const networkBlocks = require('./network-blocks');
 const { limits } = require('../net/actor-limits');
@@ -113,6 +114,8 @@ function enrichMessagesWithCosmetics(messages) {
     }
     return messages;
 }
+
+const relayVisibility = require('./relay-visibility');
 
 const MIN_SELF_DELETE_MINUTES = 3;
 const MAX_SELF_DELETE_MINUTES = 10080;
@@ -294,14 +297,14 @@ async function hydrateReplies(messages) {
     if (!replyIds.length) return messages;
     const placeholders = replyIds.map(() => '?').join(',');
     const parents = await db.all(
-        `SELECT id, username, user_id, message
+        `SELECT id, username, user_id, message, source_platform, stream_id, channel_user_id
          FROM chat_messages
          WHERE id IN (${placeholders})
            AND is_deleted = 0
            AND (auto_delete_at IS NULL OR datetime(auto_delete_at) > ov_now())`,
         replyIds
     );
-    const parentMap = new Map(parents.map(p => [p.id, p]));
+    const parentMap = new Map((await relayVisibility.filter(parents)).map(p => [p.id, p]));
     return messages.map(m => {
         if (m.reply_to_id && parentMap.has(m.reply_to_id)) {
             const p = parentMap.get(m.reply_to_id);
@@ -409,7 +412,7 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
         let replyTo = null;
         if (replyToId) {
             const parent = await db.getChatMessageById(replyToId);
-            if (parent && !parent.is_deleted) {
+            if (parent && (await relayVisibility.filter([parent])).length && !parent.is_deleted) {
                 replyTo = {
                     id: parent.id,
                     username: parent.username,
@@ -704,6 +707,8 @@ router.get('/global/search', optionalAuth, searchLimit, async (req, res) => {
 });
 
 // ── Chat Replay (for VOD/clip playback sync) ────────────────
+// Broadcast timeline events (device/orientation/source/reconnect cards) appear at the same time as
+// the chat lines in replay: `events` is `{ id, kind, ..., timestamp }` in the same time range.
 router.get('/:streamId/replay', optionalAuth, async (req, res) => {
     try {
         const streamId = parseInt(req.params.streamId);
@@ -712,10 +717,23 @@ router.get('/:streamId/replay', optionalAuth, async (req, res) => {
         const from = req.query.from || null;  // ISO timestamp
         const to = req.query.to || null;      // ISO timestamp
 
-        const messages = publicRows(await db.getChatReplay(streamId, from, to));
-        res.json({ messages });
+        const messages = publicRows(await relayVisibility.filter(await db.getChatReplay(streamId, from, to)));
+        res.json({ messages, events: await streamEvents.forStream(streamId, { from, to }) });
     } catch (err) {
         res.status(500).json({ error: 'Failed to get chat replay' });
+    }
+});
+
+// Public broadcast timeline events for a stream (device, orientation, source, reconnect cards).
+router.get('/:streamId/events', optionalAuth, async (req, res) => {
+    try {
+        const streamId = positiveInt(req.params.streamId);
+        if (streamId === null) return res.status(400).json({ error: 'Invalid stream ID' });
+        const from = req.query.from && Number.isFinite(Date.parse(req.query.from)) ? req.query.from : null;
+        const to = req.query.to && Number.isFinite(Date.parse(req.query.to)) ? req.query.to : null;
+        res.json({ stream_id: streamId, events: await streamEvents.forStream(streamId, { from, to }) });
+    } catch (err) {
+        res.status(500).json({ error: 'Failed to get stream events' });
     }
 });
 
@@ -762,7 +780,7 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
                    LEFT JOIN ctx_managed_streams ms ON s.managed_stream_id = ms.id
                    LEFT JOIN ctx_users bu ON s.user_id = bu.id
                    LEFT JOIN ctx_users cu ON cm.channel_user_id = cu.id
-                   WHERE cm.channel_user_id = ? AND cm.is_deleted = 0
+                   WHERE cm.channel_user_id = ? AND cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0
                      AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())`;
             params.push(broadcasterId);
         } else {
@@ -773,7 +791,7 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
                    LEFT JOIN ctx_managed_streams ms ON s.managed_stream_id = ms.id
                    LEFT JOIN ctx_users bu ON s.user_id = bu.id
                    LEFT JOIN ctx_users cu ON cm.channel_user_id = cu.id
-                   WHERE cm.stream_id = ? AND cm.is_deleted = 0
+                   WHERE cm.stream_id = ? AND cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0
                      AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())`;
             params.push(streamId);
         }
@@ -797,6 +815,9 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
         let complete = true;
         if (afterId != null) { complete = rows.length <= limit; rows = rows.slice(0, limit); } else rows.reverse();
         const latest_id = rows.reduce((m, x) => (x.id > m ? x.id : m), 0) || (afterId || 0);
+        // Every consumer gets the same clean public history: filtered, deleted and expired rows
+        // were dropped in SQL; hidden relay identities are dropped here (channel + site-wide).
+        rows = await relayVisibility.filter(rows, { stream, ownerId: broadcasterId, scoped: true });
         rows = await withoutBlocked(req, res, rows);
         await loadDecor(rows);
         const messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(rows)));
@@ -825,6 +846,7 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
             messages, latest_id, complete, ...deleted, liveSlots, channel,
             activeStreamId: streamId,
             activeManagedId: stream ? (stream.managed_stream_id || null) : null,
+            events: await streamEvents.forStream(streamId),
         });
     } catch (err) {
         res.status(500).json({ error: 'Failed to get chat history' });

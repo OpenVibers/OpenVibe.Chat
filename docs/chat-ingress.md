@@ -114,3 +114,23 @@ Await the real message id; use one stable key per operation. Live J4b moves aren
 into the Chat-effects response; Chat sends each returned reply to the socket that ran the command.
 For deploy notices, Live publishes `live.release.deployed` through Events. If Events outbox
 initialization fails, Live must leave `deploy_last_announced` unchanged so the next boot retries.
+
+### Repair an already stale Chat name projection (D27)
+
+Run once as the Chat service account with the deployed Chat environment, while username changes are off.
+Use only the Chat runtime database connection; the script never runs migrations or writes to Live or
+Network. It joins existing Chat rows to Live's current names by both Live user ID and immutable subject.
+
+1. Preview: `node scripts/reconcile-chat-user-names.js` (counts only; no writes).
+2. Apply: `node scripts/reconcile-chat-user-names.js --apply`. Only the name columns and their Network revision change;
+   unmatched identities and rows changed concurrently are skipped, and chat history is untouched.
+3. Preview again and verify zero stale rows. Investigate unresolved or concurrent rows before enabling changes.
+   On a lookup failure, rerun; already applied names are skipped. Rejoin to refresh connections that predate this repair.
+
+A Live user-ID invalidation now forces a targeted refresh for both existing and new projections.
+Future renames use that normal delivery path, including updating already connected matching sockets.
+
+The Live service should publish the signed `identity_revision` before rollout. Chat accepts older Live
+responses for rows that have never had a revision. Once a revision is stored, missing, equal, or older
+revisions cannot overwrite the name pair, even if a full sync completes after an exact lookup.
+Keep username changes off until both services have shipped and existing-tab and next-join checks pass.
