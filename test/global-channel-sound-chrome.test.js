@@ -38,9 +38,12 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         ws.sendJson({ type: 'join', streamId, token: viewer.token });
         await ws.next((m) => m.type === 'auth');
         ws.sendJson({ type: 'chat', message: '!sustina' });
-        await ws.next((m) => m.type === 'chat' && m.message_type === 'channel-sound' && m.message === 'played !sustina');
+        const ann = await ws.next((m) => m.type === 'chat' && m.message_type === 'channel-sound' && m.message === 'played !sustina');
         ws.close();
+        assert.ok(Number(ann.id) > 0, 'the channel sound message has a server id');
+        return Number(ann.id);
     };
+    const emitted = [];
 
     const browser = await b.launch({ tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ov-cn-global-')) });
     try {
@@ -51,29 +54,31 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             await b.eventually(async () => {
                 assert.strictEqual(await p.evaluate(`document.getElementById('oc-live') && !document.getElementById('oc-live').hidden`), true, `${width}: Global socket connected`);
             }, { timeout: 8000 });
-            await trigger();
+            const msgId = await trigger();
+            assert.ok(!emitted.includes(msgId), `${width}: each width emits a new channel sound message id`);
+            emitted.push(msgId);
             const state = await (async () => {
                 let s = null;
                 await b.eventually(async () => {
-                    s = await p.evaluate(`(() => {
-                        const rows = [...document.querySelectorAll('.oc-msg')].filter((r) => r.querySelector('.channel-sound-pill'));
-                        const row = rows[rows.length - 1];
+                    s = await p.evaluate(`((msgId) => {
+                        const row = document.querySelector('.oc-msg[data-id="' + msgId + '"]');
                         if (!row) return null;
                         const pill = row.querySelector('.channel-sound-pill');
                         const chip = row.querySelector('.oc-where');
                         const rect = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { w: r.width, h: r.height, left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
                         return {
-                            pill: pill.textContent.replace(/\\s+/g, ' ').trim(), pillRect: rect(pill),
+                            id: row.dataset.id, pill: pill ? pill.textContent.replace(/\\s+/g, ' ').trim() : '', pillRect: rect(pill),
                             chip: chip ? chip.textContent.replace(/\\s+/g, ' ').trim() : '', chipTitle: chip ? chip.title : '', chipRect: rect(chip),
-                            who: (row.querySelector('.oc-name') || {}).textContent || '', sameRow: !!(row.querySelector('.channel-sound-pill') && row.querySelector('.oc-where')),
+                            who: (row.querySelector('.oc-name') || {}).textContent || '', sameRow: !!(pill && chip),
                             audio: document.querySelectorAll('audio, video').length,
                             overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
                         };
-                    })()`);
+                    })(${msgId})`);
                     assert.ok(s && s.pill.includes('played !sustina') && s.chip.includes('Alex') && s.chip.includes('Overhead'), `${width}: channel sound pill arrives in Global with chip (${JSON.stringify(s)})`);
                 }, { timeout: 8000 });
                 return s;
             })();
+            assert.strictEqual(state.id, String(msgId), `${width}: the rendered live row is the exact newly emitted message id`);
             assert.ok(state.pill.includes('played !sustina'), `${width}: the played !sustina pill is shown (${state.pill})`);
             assert.ok(state.pillRect && state.pillRect.w > 0 && state.pillRect.h > 0, `${width}: pill is visible`);
             assert.ok(state.sameRow && state.chip.includes('Alex') && state.chip.includes('Overhead'), `${width}: the same row has the Alex · Overhead channel chip (${state.chip})`);
@@ -89,13 +94,14 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             const p2 = await b.openPage(browser, context2, { width, height: width === 390 ? 844 : 850 });
             await p2.goto(`${h.base}/`, { maxMs: 10000 });
             await b.eventually(async () => {
-                const s = await p2.evaluate(`(() => {
-                    const row = [...document.querySelectorAll('.oc-msg')].find((r) => r.querySelector('.channel-sound-pill'));
+                const s = await p2.evaluate(`((msgId) => {
+                    const row = document.querySelector('.oc-msg[data-id="' + msgId + '"]');
                     if (!row) return null;
+                    const pill = row.querySelector('.channel-sound-pill');
                     const chip = row.querySelector('.oc-where');
-                    return { pill: row.querySelector('.channel-sound-pill').textContent.replace(/\\s+/g, ' ').trim(), chip: chip ? chip.textContent.replace(/\\s+/g, ' ').trim() : '' };
-                })()`);
-                assert.ok(s && s.pill.includes('played !sustina') && s.chip.includes('Alex') && s.chip.includes('Overhead'), `${width}: reload keeps the pill and chip (${JSON.stringify(s)})`);
+                    return { id: row.dataset.id, pill: pill ? pill.textContent.replace(/\\s+/g, ' ').trim() : '', chip: chip ? chip.textContent.replace(/\\s+/g, ' ').trim() : '' };
+                })(${msgId})`);
+                assert.ok(s && s.id === String(msgId) && s.pill.includes('played !sustina') && s.chip.includes('Alex') && s.chip.includes('Overhead'), `${width}: reload keeps the exact emitted message's pill and chip (${JSON.stringify(s)})`);
             }, { timeout: 8000 });
             await p2.close(); await context2.dispose();
         }
