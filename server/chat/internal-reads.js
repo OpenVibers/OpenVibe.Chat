@@ -200,7 +200,7 @@ async function messages(req) {
     const rows = await db.all(
         `SELECT ${MESSAGE_COLUMNS} FROM chat_messages WHERE ${page.join(' AND ')} ORDER BY id ${order} LIMIT ?`,
         [...pageParams, limit(q.limit, 100, MAX_MESSAGES)]);
-    return { messages: rows.map(messageRow), max_id };
+    return { messages: (await require('./relay-visibility').filter(rows)).map(messageRow), max_id };
 }
 
 // ── N2b: DM block state ──

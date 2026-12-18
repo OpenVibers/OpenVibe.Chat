@@ -235,7 +235,7 @@ class Swr {
 
 // ── Projections (SQLite) ────────────────────────────────────────────────────────────────────
 
-const USER_COLS = ['id', 'username', 'display_name', 'avatar_url', 'profile_color', 'role', 'is_banned', 'ban_reason', 'is_owner', 'created_at', 'subject_id'];
+const USER_COLS = ['id', 'username', 'display_name', 'avatar_url', 'profile_color', 'role', 'is_banned', 'ban_reason', 'is_owner', 'created_at', 'subject_id', 'identity_revision'];
 const STREAM_COLS = ['id', 'user_id', 'channel_id', 'managed_stream_id', 'title', 'is_live', 'started_at', 'ended_at', 'created_at'];
 const MS_COLS = ['id', 'user_id', 'slug', 'title', 'sort_order', 'created_at'];
 const CHANNEL_COLS = ['id', 'user_id', 'title', 'emote_sources'];
@@ -254,8 +254,19 @@ function emoteSources(raw) {
 
 async function upsertRows(table, cols, rows) {
     if (!rows || !rows.length) return 0;
-    const updates = cols.filter(c => c !== 'id').map(c => c === 'subject_id'
-        ? `subject_id = COALESCE(${table}.subject_id, excluded.subject_id)` : `${c} = excluded.${c}`);
+    const updates = cols.filter(c => c !== 'id').map(c => {
+        if (table === 'ctx_users') {
+            if (c === 'subject_id') return 'subject_id = COALESCE(ctx_users.subject_id, excluded.subject_id)';
+            // An older full sync or an unversioned response from old Live may
+            // finish after a rename. Keep the name pair and its revision atomic.
+            if (['username', 'display_name', 'identity_revision'].includes(c)) {
+                return `${c} = CASE WHEN ctx_users.identity_revision IS NULL
+                    OR excluded.identity_revision > ctx_users.identity_revision
+                    THEN excluded.${c} ELSE ctx_users.${c} END`;
+            }
+        }
+        return `${c} = excluded.${c}`;
+    });
     const sameSubject = table === 'ctx_users'
         ? ' WHERE ctx_users.subject_id IS NULL OR ctx_users.subject_id = excluded.subject_id' : '';
     const sql = `INSERT INTO ${table} (${cols.join(', ')}, synced_at) VALUES (${cols.map(() => '?').join(', ')}, ?)
@@ -267,6 +278,7 @@ async function upsertRows(table, cols, rows) {
             if (!r || r.id == null) continue;
             if (table === 'ctx_users') {
                 if (r.subject_id && !require('./chat/references').isSubject(r.subject_id)) continue;
+                r = { ...r, identity_revision: nameRevision(r) };
                 if (typeof r.display_name !== 'string' || !/^[A-Za-z0-9_]{3,24}$/.test(r.display_name)
                     || r.display_name.toLowerCase() !== String(r.username).toLowerCase()) r = { ...r, display_name: r.username };
             }
@@ -274,6 +286,11 @@ async function upsertRows(table, cols, rows) {
         }
     });
     return rows.length;
+}
+
+function nameRevision(row) {
+    const n = row.identity_revision;
+    return row.subject_id && Number.isInteger(n) && n > 0 && n <= 2147483647 ? n : null;
 }
 
 /** Store a user as Live sent it (only the projection columns are kept). */
@@ -297,6 +314,63 @@ async function ensureUsers(ids) {
     if (!missing.length) return 0;
     const data = await read('/users/lookup', { ids: missing.slice(0, 500) });
     return await upsertRows('ctx_users', USER_COLS, data.users || []);
+}
+/** Refresh an existing projection on a Live user-change hint; a cached row is not a hit here. */
+async function refreshUser(userId) {
+    const id = Number(userId);
+    if (!Number.isSafeInteger(id) || id <= 0) return null;
+    const old = await db.get(`${userSelect} WHERE id = ?`, [id]);
+    const data = await read('/users/lookup', { ids: [id] });
+    const rows = data.users;
+    if (!Array.isArray(rows) || rows.length !== 1 || Number(rows[0]?.id) !== id) return null;
+    const row = rows[0];
+    if (old?.subject_id && row.subject_id !== old.subject_id) return null;
+    await upsertUser(row);
+    const fresh = await db.get(`${userSelect} WHERE id = ?`, [id]);
+    return fresh && (fresh.subject_id || null) === (row.subject_id || null) ? fresh : null;
+}
+/** One-time repair: compare existing subject-bound names with Live, with no inserts or history rewrites. */
+async function reconcileUserNames({ apply = false } = {}) {
+    const counts = { checked: 0, stale: 0, repaired: 0, unresolved: 0, concurrent: 0 };
+    const subjectOk = require('./chat/references').isSubject;
+    let after = 0;
+    for (;;) {
+        const locals = await db.all('SELECT id, subject_id, username, display_name, identity_revision FROM ctx_users WHERE id > ? AND subject_id IS NOT NULL ORDER BY id LIMIT 300', [after]);
+        if (!locals.length) return counts;
+        after = locals[locals.length - 1].id;
+        const remote = await read('/users/lookup', { ids: locals.map(row => Number(row.id)) });
+        if (!Array.isArray(remote?.users)) throw new Error('Invalid Live user lookup response');
+        const byId = new Map();
+        for (const row of remote.users) {
+            const id = Number(row?.id);
+            byId.set(id, byId.has(id) ? null : row);
+        }
+        for (const old of locals) {
+            counts.checked++;
+            const row = byId.get(Number(old.id));
+            if (!row || !subjectOk(old.subject_id) || row.subject_id !== old.subject_id
+                || typeof row.username !== 'string' || !/^[A-Za-z0-9_]{3,24}$/.test(row.username)) {
+                counts.unresolved++;
+                continue;
+            }
+            const shown = typeof row.display_name === 'string' && /^[A-Za-z0-9_]{3,24}$/.test(row.display_name)
+                && row.display_name.toLowerCase() === row.username.toLowerCase() ? row.display_name : row.username;
+            const rev = nameRevision(row);
+            if (old.identity_revision != null && (rev == null || rev <= Number(old.identity_revision))) {
+                if (row.username !== old.username || shown !== old.display_name) counts.unresolved++;
+                continue;
+            }
+            if (row.username === old.username && shown === old.display_name && rev === old.identity_revision) continue;
+            counts.stale++;
+            if (!apply) continue;
+            const updated = await db.run(`UPDATE ctx_users SET username = ?, display_name = ?, identity_revision = ?
+                WHERE id = ? AND subject_id = ? AND username IS NOT DISTINCT FROM ? AND display_name IS NOT DISTINCT FROM ?
+                  AND identity_revision IS NOT DISTINCT FROM ?`,
+            [row.username, shown, rev, old.id, old.subject_id, old.username, old.display_name, old.identity_revision]);
+            if (updated.changes === 1) counts.repaired++;
+            else counts.concurrent++;
+        }
+    }
 }
 /** Look a user up by login (then display name) in the projection, asking Live on a miss. */
 async function ensureUserByUsername(name) {
@@ -732,7 +806,7 @@ async function authenticate(token) {
             // the rejected actor into the auth cache. Keep verified API scopes.
             const row = await getUserById(user.id);
             if (!row || (row.subject_id || null) !== (user.subject_id || null)) user = null;
-            else user = { ...user, username: row.username, display_name: row.display_name };
+            else user = { ...user, username: row.username, display_name: row.display_name, identity_revision: row.identity_revision };
         }
         const exp = data && data.expires_at ? Date.parse(data.expires_at) : null;
         const ttl = user ? TTL.auth : TTL.authNegative;
@@ -1013,7 +1087,7 @@ module.exports = {
     // lifecycle
     start, stop, sync, tick, warm, syncStatus,
     // identity + users
-    authenticate, authFailureReason, upsertUser, invalidateUser, subjectFor,
+    authenticate, authFailureReason, upsertUser, refreshUser, reconcileUserNames, invalidateUser, subjectFor,
     getUserById, getUserByUsername, getUserBySubject, getUserByDisplayName, ensureUsers, ensureUserByUsername,
     // streams + channels
     getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot,
