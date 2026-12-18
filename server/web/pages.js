@@ -190,15 +190,11 @@ function channelSoundPillHtml(m) {
     if (m.message_type === 'channel-sound') {
         snd = m.sound && typeof m.sound === 'object' ? m.sound : null;
         if (!snd) { try { const meta = typeof m.metadata === 'string' ? JSON.parse(m.metadata) : m.metadata; snd = meta && meta.sound && typeof meta.sound === 'object' ? meta.sound : null; } catch { snd = null; } }
-    } else if (m.message_type === 'soundboard') {
-        let sb = m.soundboard && typeof m.soundboard === 'object' ? m.soundboard : null;
-        if (!sb) { try { const meta = typeof m.metadata === 'string' ? JSON.parse(m.metadata) : m.metadata; sb = meta && meta.soundboard && typeof meta.soundboard === 'object' ? meta.soundboard : null; } catch { sb = null; } }
-        if (sb) snd = { label: `played ${sb.title || `sound ${sb.soundId || ''}`}`, speed: sb.speed, pitchShift: sb.pitchShift };
     }
     if (!snd) return '';
     const cmd = String(snd.command || '').replace(/[^a-z0-9_-]/gi, '').slice(0, 40);
-    const args = String(snd.args || '').slice(0, 40);
-    const label = snd.label || (args ? `played !${cmd} ${args}` : `played !${cmd}`);
+    // Never echo raw user arguments: only the canonical command and the parsed speed/pitch modifiers below.
+    const label = `played !${cmd}`;
     let mods = '';
     const sp = Number(snd.speed || 1);
     if (Math.abs(sp - 1) > 0.001) mods += `<span class="channel-sound-mod"><i class="fa-solid fa-gauge-high" aria-hidden="true"></i> ${esc(sp.toFixed(2))}x</span>`;
@@ -408,7 +404,7 @@ ${about ? `<p>${esc(about)}</p>
         // And not what OpenVibe's global room does not show of other rooms' lines (chat/global-standard.js).
         const shown = require('../chat/global-standard').filterFeed(messages)
             // 12-16: the announcements Global carries (live, a saved broadcast, updates, a Rundown story) show as their cards.
-            .filter((m) => !m.is_deleted && ((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || m.message_type === 'soundboard' || eventCards.eventOf(m)) && !(m.user_id && hidden.has(Number(m.user_id))));
+            .filter((m) => !m.is_deleted && ((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || eventCards.eventOf(m)) && !(m.user_id && hidden.has(Number(m.user_id))));
         // What people wear: their name effects, from the decor cache (one Live read per 200 people, kept a minute). The
         // page waits for that read a quarter of a second at most: Live slow or down never holds the page, the names just
         // stay plain until the cache is warm.

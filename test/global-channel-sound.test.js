@@ -70,6 +70,14 @@ t('the live Global renderer and its catch-up keep the line and draw the same pil
     assert.ok(/channel-sound-pill/.test(item), 'globalItem builds the played pill');
     assert.ok(/m\.stream_channel\)[^}]*whereChip\(m\)/.test(item) || /whereChip\(m\)/.test(item), 'globalItem still draws the channel chip');
     assert.ok(/m\.message_type === 'channel-sound'/.test(client.slice(client.indexOf('function catchUp()'), client.indexOf('function catchUp()') + 700)), 'catchUp does not drop channel-sound rows');
+    const { globalMessage } = require('../server/web/pages');
+    const baked = globalMessage({ id: 99, timestamp: '2026-12-18T00:00:00Z', message_type: 'channel-sound', username: 'GraveGateKeeper', message: 'played !sustina', stream_channel: 'alex', stream_channel_name: 'Alex', source_stream_title: 'Overhead',
+        sound: { command: 'sustina', args: 'SECRET-RAW <script>x</script>', speed: 1.5, pitchShift: 2 } });
+    assert.ok(baked.includes('played !sustina') && baked.includes('1.50x') && baked.includes('+2'), 'canonical command and parsed modifiers are shown');
+    assert.ok(!baked.includes('SECRET-RAW') && !baked.includes('<script>'), 'raw user sound arguments are never echoed');
+    const pillSrc = client.slice(client.indexOf('function channelSoundPill(m)'), client.indexOf('function globalItem(m)'));
+    assert.ok(!/\.args\b/.test(pillSrc), 'the live Global pill does not read raw sound arguments');
+    assert.ok(!/soundboard/.test(client.slice(client.indexOf('function channelSoundOf(m)'), client.indexOf('function globalItem(m)'))), 'soundboard stays out of Global scope');
     const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.css'), 'utf8');
     assert.match(css, /\.channel-sound-pill \{ display: inline-flex;/);
     const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8');

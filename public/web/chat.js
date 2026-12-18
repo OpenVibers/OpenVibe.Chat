@@ -995,20 +995,14 @@
       if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
       return meta && meta.sound && typeof meta.sound === 'object' ? meta.sound : null;
     }
-    if (m.message_type === 'soundboard') {
-      if (m.soundboard && typeof m.soundboard === 'object') return { label: 'played ' + String(m.soundboard.title || ('sound ' + (m.soundboard.soundId || ''))), speed: m.soundboard.speed, pitchShift: m.soundboard.pitchShift };
-      var sm = m.metadata;
-      if (typeof sm === 'string') { try { sm = JSON.parse(sm); } catch (e) { sm = null; } }
-      return sm && sm.soundboard && typeof sm.soundboard === 'object' ? { label: 'played ' + String(sm.soundboard.title || ('sound ' + (sm.soundboard.soundId || ''))), speed: sm.soundboard.speed, pitchShift: sm.soundboard.pitchShift } : null;
-    }
     return null;
   }
   function channelSoundPill(m) {
     var snd = channelSoundOf(m);
     if (!snd) return null;
     var cmd = String(snd.command || '').replace(/[^a-z0-9_-]/gi, '').slice(0, 40);
-    var argStr = String(snd.args || '').slice(0, 40);
-    var label = snd.label || (argStr ? 'played !' + cmd + ' ' + argStr : 'played !' + cmd);
+    // Never echo raw user arguments: only the canonical command and the parsed speed/pitch modifiers drawn below.
+    var label = 'played !' + cmd;
     var pill = el('span', 'channel-sound-pill');
     var ic = document.createElement('i'); ic.className = 'fa-solid fa-volume-high'; ic.setAttribute('aria-hidden', 'true'); pill.appendChild(ic);
     pill.appendChild(document.createTextNode(' ' + label));
@@ -1077,7 +1071,7 @@
       .then(function (d) {
         if (!d || !d.messages) return;
         removeIds(d.deleted_ids);
-        d.messages.forEach(function (m) { if (((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || m.message_type === 'soundboard' || eventOf(m)) && !m.is_deleted) append(globalItem(m), m.id); });
+        d.messages.forEach(function (m) { if (((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || eventOf(m)) && !m.is_deleted) append(globalItem(m), m.id); });
         if (d.latest_id) latest = Math.max(latest, d.latest_id);
       }).catch(function () {});
   }
@@ -1334,7 +1328,7 @@
           var back = el('button', 'oc-find-more', 'Back to the results'); back.type = 'button';
           back.addEventListener('click', function () { search(lastQ); });
           ul.parentNode.insertBefore(back, ul);
-          ms.forEach(function (x) { if ((x.message_type || 'chat') === 'chat' || x.message_type === 'channel-sound' || x.message_type === 'soundboard') ul.appendChild(line(x, Number(x.id) === Number(m.id) ? lastQ : '', Number(x.id) === Number(m.id))); });
+          ms.forEach(function (x) { if ((x.message_type || 'chat') === 'chat' || x.message_type === 'channel-sound') ul.appendChild(line(x, Number(x.id) === Number(m.id) ? lastQ : '', Number(x.id) === Number(m.id))); });
           say('');
           var hit = ul.querySelector('.is-hit'); if (hit) hit.scrollIntoView({ block: 'center' });
         }).catch(function () { say('That part of Global did not load'); });

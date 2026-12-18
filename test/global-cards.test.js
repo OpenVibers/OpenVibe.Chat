@@ -58,7 +58,7 @@ assert.strictEqual(eventOf({ ...base, message_type: 'chat', message: 'ğŸ“° a: â€
 assert.ok(!cardHtml(eventOf({ ...base, metadata: { kind: 'vod_link', url: 'https://openvibe.live/vod/1', title: '<img src=x onerror=alert(1)>' } })).includes('<img src=x'), 'titles stay text');
 
 const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8');
-assert.ok(/\(m\.message_type \|\| 'chat'\) === 'chat' \|\| m\.message_type === 'channel-sound' \|\| m\.message_type === 'soundboard' \|\| eventCards\.eventOf\(m\)\) && !\(m\.user_id/.test(pages), 'the first page keeps the announcements and channel sound lines');
+assert.ok(/\(m\.message_type \|\| 'chat'\) === 'chat' \|\| m\.message_type === 'channel-sound' \|\| eventCards\.eventOf\(m\)\) && !\(m\.user_id/.test(pages), 'the first page keeps the announcements and channel sound lines');
 const client = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.js'), 'utf8');
 assert.ok(/function globalItem\(m\) \{\s*var ev = eventOf\(m\);\s*if \(ev\) \{/.test(client), 'the live feed draws them too');
 assert.ok(/m\.message_type === 'channel-sound'[^\n]*eventOf\(m\)\) && !m\.is_deleted\) append\(globalItem\(m\), m\.id\)/.test(client), 'and after a reconnect, keeping channel sound lines too');
