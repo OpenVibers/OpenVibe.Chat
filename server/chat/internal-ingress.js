@@ -401,7 +401,7 @@ function validateInvalidate(b) {
 }
 async function deliverInvalidate(chatServer, b) {
     if (b.user_data) await chatServer.sendUserUpdate(b.user, b.user_data);
-    else if (b.user) { ctx.invalidateUser(b.user); await ctx.ensureUsers([b.user]).catch(() => {}); }
+    else if (b.user) await chatServer.refreshUserNames(b.user);
     if (b.channel) await ctx.invalidateChannel(b.channel);
     if (b.approvals) ctx.invalidateApprovals(b.approvals);
     if (b.bans) await ctx.invalidateBans();
