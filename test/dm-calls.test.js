@@ -47,7 +47,7 @@ function runScript(file, page, { docCookie = '', leaveVisible = false } = {}) {
     const ctx = {
         window: { __OV_PAGE: { chat: page }, RTCPeerConnection, WebSocket, fetch: true, addEventListener() {} },
         WebSocket, RTCPeerConnection, navigator: {}, location, document, JSON, Number, String, Map, Promise,
-        fetch: async (url, opts) => { fetches.push({ url, body: opts && opts.body ? JSON.parse(opts.body) : null }); return { ok: true, json: async () => ({}) }; },
+        fetch: async (url, opts) => { fetches.push({ url, body: opts && opts.body ? JSON.parse(opts.body) : null }); return { ok: true, json: async () => (/ice-servers/.test(String(url)) ? { iceServers: [{ urls: 'turn:relay.test:3478', username: 'u', credential: 'c' }] } : {}) }; },   // relay-only calls need a TURN server (12-18)
         setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout: (i) => { if (timers[i - 1]) timers[i - 1].cleared = true; }, setInterval: () => 0,
     };
     require('vm').runInNewContext(require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', file), 'utf8'), ctx);
