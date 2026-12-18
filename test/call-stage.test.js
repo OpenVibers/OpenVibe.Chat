@@ -43,7 +43,7 @@ function runCallPage(page) {
         navigator: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [audio], getAudioTracks: () => [audio], getVideoTracks: () => [] }) } },
         location: { protocol: 'https:', host: 'openvibe.chat', href: '' },
         document, JSON, Number, String, Map, Promise, Object,
-        fetch: async () => ({ ok: true, json: async () => ({}) }),
+        fetch: async (url) => ({ ok: true, json: async () => (/ice-servers/.test(String(url)) ? { iceServers: [{ urls: 'turn:relay.test:3478', username: 'u', credential: 'c' }] } : {}) }),   // relay-only calls need a TURN server (12-18)
         setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
     };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'call.js'), 'utf8'), ctx);

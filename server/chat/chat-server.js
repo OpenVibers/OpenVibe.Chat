@@ -2915,11 +2915,11 @@ class ChatServer {
      */
     async forwardToGlobalByChannel(channelUserId, data) {
         if (!channelUserId) return;
-        let username = null, shownName = null;
-        try { const u = await ctx.getUserById(channelUserId); username = u?.username; shownName = u?.display_name || null; } catch { /* ignore */ }
+        let username = null, shownName = null, ownerSubject = null;
+        try { const u = await ctx.getUserById(channelUserId); username = u?.username; shownName = u?.display_name || null; ownerSubject = u?.subject_id || null; } catch { /* ignore */ }
         if (!username) return;
-        // The chip shows the channel as its owner writes it (display name), and links by the username.
-        const globalMsg = JSON.stringify({ ...data, stream_channel: username, stream_channel_name: shownName || username, source_channel: username });
+        // The chip shows the display spelling, but its link and group identity come from the channel owner.
+        const globalMsg = JSON.stringify({ ...data, channel_user_id: channelUserId, stream_channel: username, stream_channel_name: shownName || username, stream_channel_subject: ownerSubject, source_channel: username });
         const blockers = await this._blockersOf(data);
         for (const [ws, client] of this.clients) {
             if (!client.streamId && !client.channelUserId && ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= MAX_SEND_BACKPRESSURE && !await this._blockedFor(client, blockers)) {
@@ -3113,6 +3113,8 @@ class ChatServer {
                 info = {
                     username: stream?.username || `stream-${streamId}`,
                     displayName: stream?.display_name || null,
+                    ownerId: stream?.user_id || null,
+                    ownerSubject: stream?.channel_owner_subject || null,
                     title: stream?.managed_stream_title || stream?.title || null,
                     slug: stream?.managed_stream_slug || null,
                     managedId: stream?.managed_stream_id || null,
@@ -3128,7 +3130,8 @@ class ChatServer {
             ...data,
             stream_channel: info.username,
             stream_channel_name: info.displayName || info.username,
-            source_is_live: true,
+            stream_channel_subject: info.ownerSubject || null,
+            channel_user_id: info.ownerId || data.channel_user_id || null,
             source_channel: info.username,
             source_stream_id: streamId,
             source_stream_title: info.title,

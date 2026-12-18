@@ -429,6 +429,7 @@ async function ensureUserByUsername(name) {
 }
 
 const STREAM_SELECT = `SELECT s.*, u.username, u.display_name, u.avatar_url, u.profile_color,
+        u.subject_id AS channel_owner_subject,
         ms.slug AS managed_stream_slug, ms.title AS managed_stream_title
     FROM ctx_streams s
     LEFT JOIN ctx_users u ON s.user_id = u.id

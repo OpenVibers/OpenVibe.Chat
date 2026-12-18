@@ -336,7 +336,7 @@ const runClient = (file, page, docCookie) => {
         window: { __OV_PAGE: { chat: page }, RTCPeerConnection: function () {}, WebSocket, addEventListener() {} },
         WebSocket, navigator: {}, location: { protocol: 'https:', host: 'openvibe.chat' },
         document: { cookie: docCookie, hidden: false, getElementById: element, createElement: () => element(null), addEventListener() {} },
-        fetch: async () => ({ ok: false }), setTimeout: () => 0, setInterval: () => 0,
+        fetch: async (url) => (/ice-servers/.test(String(url)) ? { ok: true, json: async () => ({ iceServers: [{ urls: 'turn:relay.test:3478', username: 'u', credential: 'c' }] }) } : { ok: false }), setTimeout: () => 0, setInterval: () => 0,   // relay-only calls need a TURN server (12-18)
     };
     if (file === 'chat.js') require('vm').runInNewContext(require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', 'chat-history.js'), 'utf8'), context);
     require('vm').runInNewContext(require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', file), 'utf8'), context);
