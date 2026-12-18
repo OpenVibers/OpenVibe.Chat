@@ -259,7 +259,19 @@ async function upsertRows(table, cols, rows) {
             if (c === 'subject_id') return 'subject_id = COALESCE(ctx_users.subject_id, excluded.subject_id)';
             // An older full sync or an unversioned response from old Live may
             // finish after a rename. Keep the name pair and its revision atomic.
-            if (['username', 'display_name', 'identity_revision'].includes(c)) {
+            if (c === 'display_name') {
+                // The label may also be repaired at the SAME revision when the subject
+                // is verified and unchanged and the username pair still matches: a row
+                // projected while display names were flattened to the username picks up
+                // the real label without ever moving username or subject (02:17).
+                return `display_name = CASE WHEN ctx_users.identity_revision IS NULL
+                    OR excluded.identity_revision > ctx_users.identity_revision
+                    OR (excluded.identity_revision IS NOT DISTINCT FROM ctx_users.identity_revision
+                        AND ctx_users.subject_id IS NOT NULL AND ctx_users.subject_id = excluded.subject_id
+                        AND excluded.username = ctx_users.username)
+                    THEN excluded.display_name ELSE ctx_users.display_name END`;
+            }
+            if (['username', 'identity_revision'].includes(c)) {
                 return `${c} = CASE WHEN ctx_users.identity_revision IS NULL
                     OR excluded.identity_revision > ctx_users.identity_revision
                     THEN excluded.${c} ELSE ctx_users.${c} END`;
@@ -355,12 +367,18 @@ async function reconcileUserNames({ apply = false } = {}) {
                 counts.unresolved++;
                 continue;
             }
-            const shown = typeof row.display_name === 'string' && /^[A-Za-z0-9_]{3,24}$/.test(row.display_name)
-                && row.display_name.toLowerCase() === row.username.toLowerCase() ? row.display_name : row.username;
+            const shown = typeof row.display_name === 'string' && row.display_name.trim() ? row.display_name : row.username;
             const rev = nameRevision(row);
             if (old.identity_revision != null && (rev == null || rev <= Number(old.identity_revision))) {
-                if (row.username !== old.username || shown !== old.display_name) counts.unresolved++;
-                continue;
+                // Same verified subject (checked above) at the same revision: only a
+                // flattened display label may be repaired, with the username unchanged
+                // (02:17); anything else at this revision stays unresolved.
+                const labelOnly = rev != null && rev === Number(old.identity_revision)
+                    && row.username === old.username && shown !== old.display_name;
+                if (!labelOnly) {
+                    if (row.username !== old.username || shown !== old.display_name) counts.unresolved++;
+                    continue;
+                }
             }
             if (row.username === old.username && shown === old.display_name && rev === old.identity_revision) continue;
             counts.stale++;

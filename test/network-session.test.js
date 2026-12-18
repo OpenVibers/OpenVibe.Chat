@@ -190,6 +190,30 @@ t('one-time name repair previews, repairs only stale names on the same subject, 
     assert.strictEqual((await h.ctx.reconcileUserNames({ apply: true })).repaired, 0);
 });
 
+t('a flattened projection repairs its display label at the same revision, for the same verified subject only (02:17)', async () => {
+    const flat = h.addUser('flat_name', { subject: ids.newId('user') });
+    const subj = flat.subject_id;
+    await h.ctx.upsertUser({ ...h.live.users.get(flat.id), display_name: 'flat_name', identity_revision: 7 });
+    assert.strictEqual((await h.ctx.getUserById(flat.id)).display_name, 'flat_name', 'the projected row starts flattened');
+    // Same subject, same username, same revision, real label: repaired in place.
+    h.live.users.set(flat.id, { ...h.live.users.get(flat.id), display_name: 'Flat Name', identity_revision: 7 });
+    await h.ctx.upsertUser(h.live.users.get(flat.id));
+    let row = await h.ctx.getUserById(flat.id);
+    assert.deepStrictEqual([row.display_name, row.username, row.subject_id], ['Flat Name', 'flat_name', subj], 'the label repaired; username and subject untouched');
+    // A different username at the same revision is a different pair: neither name moves.
+    await h.ctx.upsertUser({ ...h.live.users.get(flat.id), username: 'flat_renamed', display_name: 'Renamed Label', identity_revision: 7 });
+    row = await h.ctx.getUserById(flat.id);
+    assert.deepStrictEqual([row.display_name, row.username], ['Flat Name', 'flat_name'], 'the same-revision pair guard holds');
+    // The one-time backfill repairs the same flattened row (label only), idempotently.
+    const flat2 = h.addUser('flat_two', { subject: ids.newId('user') });
+    await h.ctx.upsertUser({ ...h.live.users.get(flat2.id), display_name: 'flat_two', identity_revision: 3 });
+    h.live.users.set(flat2.id, { ...h.live.users.get(flat2.id), display_name: 'Flat Two', identity_revision: 3 });
+    const applied = await h.ctx.reconcileUserNames({ apply: true });
+    assert.ok(applied.repaired >= 1, 'the backfill repaired the flattened label');
+    row = await h.ctx.getUserById(flat2.id);
+    assert.deepStrictEqual([row.display_name, row.username, row.subject_id], ['Flat Two', 'flat_two', flat2.subject_id], 'backfill repaired the label only');
+});
+
 t('/metrics counts where sign-ins were decided', async () => {
     const m = (await h.http('GET', '/metrics')).text;
     for (const via of ['local', 'live', 'rejected']) assert.match(m, new RegExp(`chat_auth_resolutions\\{[^}]*via="${via}"[^}]*\\} [1-9]`), via);
