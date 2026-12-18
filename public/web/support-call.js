@@ -1,5 +1,5 @@
 /* A support call (server/calls/call-server.js, channel support-<conversation>): a voice call between an inbox's people
-   and its visitor, peer to peer (a full mesh, at most four), signalled over /ws/call with the protocol call.js speaks.
+   and its visitor (at most four), with media through TURN and /ws/call signaling as in call.js.
    The visitor's panel (embed.js) joins with the visitor token, the inbox page (inbox.js) with the person's session.
 
      var call = OVSupportCall.join({ channel: 'support-cnv_…', visitorToken: '…' | token: '…',
@@ -137,7 +137,7 @@
       : Promise.resolve();
     Promise.all([ice, mic]).then(function () {
       if (ended) return;
-      if (!iceServers.length) { stop('failed', 'The call relay is not reachable right now, so the call did not start: OpenVibe calls never connect people directly.'); return; }
+      if (!iceServers.length) { stop('error', 'The call relay is not reachable right now, so the call did not start: OpenVibe calls never connect people directly.'); return; }
       ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/call?channelId=' + encodeURIComponent(opts.channel));
       ws.onopen = function () {
         if (opts.visitorToken) send({ type: 'support-visitor', token: opts.visitorToken });

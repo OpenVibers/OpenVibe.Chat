@@ -176,8 +176,8 @@ t('call rooms: the room decides who is in the call and who talks', async () => {
     assert.deepStrictEqual([joined.roomRole, joined.canTalk, joined.forceMuted], ['participant', false, true], 'everyone sees who may talk');
 
     // Signalling works both ways; a listener's own unmute is ignored.
-    parWs.sendJson({ type: 'offer', targetPeerId: ownWs.welcome.peerId, sdp: { type: 'offer', sdp: 'v=0 listener' } });
-    assert.strictEqual((await ownWs.next((m) => m.type === 'offer')).sdp.sdp, 'v=0 listener');
+    parWs.sendJson({ type: 'offer', targetPeerId: ownWs.welcome.peerId, sdp: { type: 'offer', sdp: 'v=0\r\ns=-\r\n' } });
+    assert.strictEqual((await ownWs.next((m) => m.type === 'offer')).sdp.sdp, 'v=0\r\ns=-\r\n');
     parWs.sendJson({ type: 'mute', muted: false });
     assert.ok(await ownWs.none((m) => m.type === 'peer-muted' && m.peerId === parWs.welcome.peerId), 'a listener stays muted');
 
@@ -372,6 +372,13 @@ t('ICE servers for calls: TURN only, with credentials (short-lived with TURN_AUT
         { urls: 'turn:turn.example.org:3478?transport=tcp', username: user, credential: crypto.createHmac('sha1', 's3cret').update(user).digest('base64') },
     ]);
     assert.strictEqual(eph.ephemeral, true);
+    const urls = (TURN_URL) => turn.iceServers('u7', turn.turnConfig({ TURN_URL, TURN_AUTH_SECRET: 'fixture' }), at).iceServers.map(s => s.urls);
+    assert.deepStrictEqual(urls('turn:turn.example.org:3478?transport=udp'), [
+        'turn:turn.example.org:3478?transport=udp', 'turn:turn.example.org:3478?transport=tcp',
+    ], 'UDP and TCP alternatives carry exactly one transport selector');
+    assert.deepStrictEqual(urls('turns:turn.example.org:5349?transport=tcp'), [
+        'turns:turn.example.org:5349?transport=tcp',
+    ], 'an explicit TCP relay is not advertised twice');
     assert.strictEqual(turn.iceServers('anon', turn.turnConfig({ TURN_URL: 'turn://turn.example.org' })).iceServers.length, 0, 'a turn: URL without credentials is left out');
     assert.strictEqual(turn.iceServers('anon', turn.turnConfig({ TURN_URL: 'turn:turn.example.org', TURN_USERNAME: 'u', TURN_CREDENTIAL: 'p' })).iceServers[0].username, 'u');
     assert.strictEqual(turn.normalizeTurnUrl('turn:user:pw@evil.example'), '', 'no credentials inside the URL');

@@ -53,8 +53,15 @@ function iceServers(tag = 'anon', cfg = turnConfig(), now = Date.now(), ttlSecon
     if (cfg.url) {
         const c = turnCredentials(tag, cfg, now, ttlSeconds);
         if (c) {
-            const tcp = cfg.url.includes('?') ? `${cfg.url}&transport=tcp` : `${cfg.url}?transport=tcp`;
-            servers.push({ urls: cfg.url, username: c.username, credential: c.credential }, { urls: tcp, username: c.username, credential: c.credential });
+            // The fallback replaces an explicit UDP transport rather than adding a second
+            // transport parameter (Chromium rejects invalid TURN URIs before it can connect).
+            const split = cfg.url.indexOf('?');
+            const base = split < 0 ? cfg.url : cfg.url.slice(0, split);
+            const query = new URLSearchParams(split < 0 ? '' : cfg.url.slice(split + 1));
+            const configuredTcp = query.getAll('transport').length === 1 && query.get('transport').toLowerCase() === 'tcp';
+            query.set('transport', 'tcp');
+            const tcp = `${base}?${query}`;
+            for (const urls of configuredTcp ? [cfg.url] : [cfg.url, tcp]) servers.push({ urls, username: c.username, credential: c.credential });
             ephemeral = c.ephemeral;
         }
     }
