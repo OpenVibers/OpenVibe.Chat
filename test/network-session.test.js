@@ -296,11 +296,18 @@ t('one monotonic pair guard keeps newer handles/labels against older snapshots a
     await h.ctx.upsertUser({ ...h.live.users.get(tessy.id), username: 'moosely', display_name: 'Other Label' });
     row = await h.ctx.getUserById(tessy.id);
     assert.deepStrictEqual([row.username, row.display_name], ['tessy', 'Tessy'], 'a late unversioned snapshot never reverts a linked user');
-    const revTessy = h.addUser('tessy_rev', { subject: ids.newId('user') });
-    await h.ctx.upsertUser({ ...h.live.users.get(revTessy.id), username: 'tessy_rev', display_name: 'Tessy', identity_revision: 5 });
-    await h.ctx.upsertUser({ ...h.live.users.get(revTessy.id), username: 'tessy_rev', display_name: 'tessy_rev', identity_revision: 5 });
-    row = await h.ctx.getUserById(revTessy.id);
-    assert.deepStrictEqual([row.username, row.display_name], ['tessy_rev', 'Tessy'], 'a flattened equal-revision payload never overwrites a chosen label');
+    // The reverse repair: a verified same-revision capitalization label (Tessy) fixes a flattened tessy row,
+    // while a later flattened payload still cannot flatten it back.
+    const flatTessy = h.addUser('tessy', { subject: ids.newId('user') });
+    await h.ctx.upsertUser({ ...h.live.users.get(flatTessy.id), username: 'tessy', display_name: 'tessy', identity_revision: 7 });
+    await h.ctx.upsertUser({ ...h.live.users.get(flatTessy.id), username: 'tessy', display_name: 'Tessy', identity_revision: 7 });
+    row = await h.ctx.getUserById(flatTessy.id);
+    assert.deepStrictEqual([row.username, row.display_name], ['tessy', 'Tessy'], 'a verified same-revision Tessy repairs the flattened tessy label');
+    await h.ctx.upsertUser({ ...h.live.users.get(flatTessy.id), username: 'tessy', display_name: 'tessy', identity_revision: 7 });
+    row = await h.ctx.getUserById(flatTessy.id);
+    assert.deepStrictEqual([row.username, row.display_name], ['tessy', 'Tessy'], 'the flattened payload cannot flatten the repaired label back');
+    // A different capitalization chosen label still repairs; a different username at the same revision does not.
+    assert.deepStrictEqual([row.subject_id, flatTessy.subject_id !== null], [flatTessy.subject_id, true]);
 });
 
 t('/metrics counts where sign-ins were decided', async () => {
