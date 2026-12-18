@@ -56,6 +56,10 @@ t('history itself drops filtered, deleted, expired and hidden-relay rows', async
     const cursor = await h.http('GET', `/api/chat/${streamId}/history?after_id=${ids.kept}&limit=100`);
     assert.strictEqual(cursor.status, 200, cursor.text);
     assert.deepStrictEqual(cursor.body.messages.map((m) => m.id), [ids.visibleRelay, ids.native2]);
+    // Replay for VOD/clip playback is the same clean public history.
+    const replay = await h.http('GET', `/api/chat/${streamId}/replay`);
+    assert.strictEqual(replay.status, 200, replay.text);
+    assert.deepStrictEqual(replay.body.messages.map((m) => m.id), [ids.kept, ids.visibleRelay, ids.native2], 'replay drops filtered/deleted/expired and hidden-relay rows');
 });
 
 t('a hide/unhide takes effect on the next read', async () => {
@@ -65,6 +69,8 @@ t('a hide/unhide takes effect on the next read', async () => {
     await h.db.run("DELETE FROM hidden_relay_users WHERE channel_id = ? AND platform = 'twitch' AND external_username = 'Keep'", [channelId]);
     const back = await h.http('GET', `/api/chat/${streamId}/history?limit=100`);
     assert.deepStrictEqual(back.body.messages.map((m) => m.id), [ids.kept, ids.visibleRelay, ids.native2]);
+    const replayBack = await h.http('GET', `/api/chat/${streamId}/replay`);
+    assert.deepStrictEqual(replayBack.body.messages.map((m) => m.id), [ids.kept, ids.visibleRelay, ids.native2], 'replay follows the hide/unhide');
 });
 
 t('unverifiable hidden-relay policy fails closed for relays, keeping native lines', async () => {
@@ -79,6 +85,9 @@ t('unverifiable hidden-relay policy fails closed for relays, keeping native line
         assert.strictEqual(r.status, 200, r.text);
         assert.deepStrictEqual(r.body.messages.map((m) => m.id), [ids.kept, ids.native2],
             'policy query failure suppresses all relays and keeps native lines');
+        const replay = await h.http('GET', `/api/chat/${streamId}/replay`);
+        assert.deepStrictEqual(replay.body.messages.map((m) => m.id), [ids.kept, ids.native2],
+            'replay also fails closed for relays and keeps native lines');
     } finally { h.db.all = realAll; }
 
     // 2. No channel_id and the channel lookup fails: still fail closed for relays, keep native lines.

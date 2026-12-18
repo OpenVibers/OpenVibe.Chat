@@ -717,7 +717,14 @@ router.get('/:streamId/replay', optionalAuth, async (req, res) => {
         const from = req.query.from || null;  // ISO timestamp
         const to = req.query.to || null;      // ISO timestamp
 
-        const messages = publicRows(await relayVisibility.filter(await db.getChatReplay(streamId, from, to)));
+        // Replay is the same clean public history: filtered/deleted/expired rows are dropped by the query,
+        // hidden relay identities are suppressed by the shared relay filter (failing closed if its policy cannot
+        // be read), and a signed-in reader does not see people they blocked on the network.
+        const stream = await ctx.ensureStream(streamId).catch(() => null);
+        const broadcasterId = stream ? stream.user_id : null;
+        let rows = await relayVisibility.filter(await db.getChatReplay(streamId, from, to), { stream, ownerId: broadcasterId, scoped: true });
+        rows = await withoutBlocked(req, res, rows);
+        const messages = publicRows(rows);
         res.json({ messages, events: await streamEvents.forStream(streamId, { from, to }) });
     } catch (err) {
         res.status(500).json({ error: 'Failed to get chat replay' });
