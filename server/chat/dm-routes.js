@@ -362,15 +362,16 @@ router.post('/conversations/:id/read', readLimit, async (req, res) => {
             return res.status(403).json({ error: 'Not a participant' });
         }
         const rawIds = req.body && (req.body.message_ids !== undefined ? req.body.message_ids : req.body.ids);
-        const delivered = Array.isArray(rawIds) ? rawIds : [];
-        const accepted = await dm.markRead(convId, req.user.id, delivered);
+        const hasDeliveredIds = Array.isArray(rawIds);
+        const accepted = await dm.markRead(convId, req.user.id, hasDeliveredIds ? rawIds : null);
 
         // Clear matching DM notifications on the Network (through Live's utils/notify)
         try {
             ctx.effects.markDmRead(req.user.id, convId);
         } catch { /* non-critical */ }
 
-        res.json({ ok: true, accepted: Array.isArray(accepted) ? accepted : [] });
+        // A bare mark-read call keeps its legacy `{ ok: true }` response; a delivered-id call returns the ids accepted.
+        res.json(hasDeliveredIds ? { ok: true, accepted: Array.isArray(accepted) ? accepted : [] } : { ok: true });
     } catch (err) {
         console.error('[DM] Mark read error:', err.message);
         res.status(500).json({ error: 'Failed' });

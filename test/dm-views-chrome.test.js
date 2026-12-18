@@ -148,24 +148,16 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         await new Promise((r) => setTimeout(r, 700));
         assert.strictEqual(await p.evaluate('window.__readPosts.length'), 1, 'newly visible rows send nothing while receipts are suspended');
         assert.strictEqual((await stats()).seen, 51, 'the suspended row is not marked seen');
-        await p.evaluate(`document.querySelector('#oc-feed [data-id="${suspId}"]').remove()`);
-        // An authenticated read (GET /messages 200) confirms access again; new visible rows then send receipts.
+        // The denied/while-suspended receipts are parked, not lost: an authenticated read (GET /messages 200) confirms
+        // access again and the parked row sends its receipt without being rendered anew.
         await p.evaluate(`(() => {
             window.__readsDenied = false;
-            window.__restoredOk = 0;
             document.dispatchEvent(new Event('visibilitychange'));
         })()`);
-        await new Promise((r) => setTimeout(r, 400));
-        await p.evaluate(`((id) => {
-            const f = document.getElementById('oc-feed');
-            const li = document.createElement('li');
-            li.className = 'oc-msg'; li.dataset.id = String(id); li.textContent = 'visible after access restored';
-            f.appendChild(li); f.scrollTop = f.scrollHeight; f.dispatchEvent(new Event('scroll'));
-        })(${suspId})`);
         await b.eventually(async () => {
-            assert.strictEqual((await stats()).seen, 52, 'after an authenticated read, a newly visible row sends its receipt');
+            assert.strictEqual((await stats()).seen, 53, 'after an authenticated read, the parked rows (the denied one and the suspended one) send their receipts');
         }, { timeout: 8000 });
-        assert.strictEqual(await p.evaluate('window.__readPosts.length'), 2, 'one further POST after access was confirmed');
+        assert.strictEqual(await p.evaluate('window.__readPosts.length'), 3, 'after access was confirmed the parked receipt and the polled visible row each send once, with no retry loop');
 
         // A recovery batch of 501 ids is chunked to the server's 500 limit: all 501 are accepted and marked seen,
         // never leaving one silently unsaved while the client believes it was sent.
@@ -198,14 +190,14 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         })(${JSON.stringify(ids501)})`);
         await b.eventually(async () => {
             const seen = await seenInDb();
-            assert.strictEqual(seen, 553, `the 501-id recovery batch marks all 501 seen (seen ${seen})`);
+            assert.strictEqual(seen, 554, `the 501-id recovery batch marks all 501 seen (seen ${seen})`);
         }, { timeout: 10000, interval: 250 });
         const batches = await p.evaluate('window.__recoverBatches');
         assert.deepStrictEqual(batches.slice().sort((a, b) => a - b), [1, 500], '501 ids are sent as batches of at most 500');
         assert.strictEqual(batches.reduce((a, b) => a + b, 0), 501);
 
         // A denied batch must not cancel the transient retry of another batch: the 500-id batch fails 500 once and
-        // retries; the 1-id batch is denied 403; only the 500 accepted ids become seen.
+        // retries; the 1-id batch is denied 403 and parked; after an authenticated read confirms access it retries too.
         const idsMix = [];
         for (let i = 0; i < 501; i++) {
             const r = await h.db.run(`INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)`,
@@ -236,13 +228,41 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         })(${JSON.stringify(idsMix)})`);
         await b.eventually(async () => {
             const seen = await seenInDb();
-            assert.strictEqual(seen, 1053, `the transient batch retries despite the other batch's denial (seen ${seen})`);
+            assert.strictEqual(seen, 1055, `the transient batch retries and the parked denied id retries after access is confirmed (seen ${seen})`);
             assert.ok(await p.evaluate('window.__mixAttempts >= 3'), 'the transient batch retried after the denied one');
         }, { timeout: 10000, interval: 250 });
         await new Promise((r) => setTimeout(r, 1500));
-        assert.strictEqual(await seenInDb(), 1053, 'the denied single id is never marked seen');
-        assert.strictEqual(await p.evaluate('window.__mixAttempts'), 3, 'one transient failure, one denial and one successful retry: no extra posts');
-        console.log('dm-views-chrome: prefetched rows stay unread until scrolled into view, failed receipts retry with backoff even after scrolling away, 401/403 stops retrying and suspends the conversation until an authenticated read succeeds, 501 ids chunk to 500 and a denial does not cancel a sibling retry');
+        assert.strictEqual(await seenInDb(), 1055, 'no extra receipts after the parked id was accepted');
+        assert.ok(await p.evaluate('window.__mixAttempts <= 4'), 'no retry loop after the denial and its reauthorization retry');
+
+        // A 200 without an explicit `accepted` list acknowledges nothing: the id stays retryable until a response names it.
+        const unackRes = await h.db.run(`INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)`,
+            [conv, bob.id, 'needs explicit acknowledgement', bob.subject_id]);
+        const unackId = Number(unackRes.lastInsertRowid);
+        await p.evaluate(`((id) => {
+            window.__unackAttempts = 0;
+            window.fetch = function (url, opts) {
+                const u = String(url);
+                if (u.includes('/messages?after=')) return Promise.resolve(new Response(JSON.stringify({ messages: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+                if (u.includes('/read') && opts && opts.method === 'POST') {
+                    window.__unackAttempts++;
+                    if (window.__unackAttempts === 1) return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+                }
+                return window.__origFetch.call(this, url, opts);
+            };
+            const feed = document.getElementById('oc-feed');
+            const li = document.createElement('li');
+            li.className = 'oc-msg'; li.dataset.id = String(id);
+            li.style.cssText = 'display:block;height:1px;min-height:1px;max-height:1px;padding:0;margin:0;border:0;line-height:0;font-size:0;overflow:hidden';
+            li.textContent = 'x';
+            feed.replaceChildren(li);
+            feed.scrollTop = 0; feed.dispatchEvent(new Event('scroll'));
+        })(${unackId})`);
+        await b.eventually(async () => {
+            assert.strictEqual(await seenInDb(), 1056, 'an unacknowledged id retries until the server explicitly accepts it');
+        }, { timeout: 8000, interval: 250 });
+        assert.strictEqual(await p.evaluate('window.__unackAttempts'), 2, 'the bare 200 did not clear the id; it retried once');
+        console.log('dm-views-chrome: prefetched rows stay unread until scrolled into view, failed receipts retry with backoff even after scrolling away, 401/403 parks and suspends receipts until an authenticated read succeeds, bare 200s clear nothing, 501 ids chunk to 500 and a denial does not cancel a sibling retry');
     } finally {
         await browser.close().catch(() => {});
         await h.close();

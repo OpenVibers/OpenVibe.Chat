@@ -1487,7 +1487,9 @@
     var receiptsSent = {}, receiptTimer = 0, receiptRetryTimer = 0, receiptBackoffMs = 1000;
     var receiptsSuspended = false;   // after 401/403 no receipt is sent until an authenticated conversation read succeeds again
     var RECEIPT_BATCH_MAX = 500;   // the server's markRead limit: chunk to it and mark only accepted ids
-    function hasFailedReceipts() { return Object.keys(receiptsSent).some(function (k) { return receiptsSent[k] === 'failed'; }); }
+    function hasRetryableReceipts() {
+      return Object.keys(receiptsSent).some(function (k) { return receiptsSent[k] === 'failed' || receiptsSent[k] === 'parked'; });
+    }
     function scheduleReceiptRetry() {
       if (receiptRetryTimer || receiptsSuspended) return;
       var delay = receiptBackoffMs;
@@ -1501,28 +1503,33 @@
         .then(function (r) {
           if (r.status === 401 || r.status === 403) return { denied: true };
           if (!r.ok) throw new Error('read failed');
-          if (!r.json) return { ok: true, accepted: null };
+          if (typeof r.json !== 'function') return { ok: true, accepted: null };
           return r.json().then(function (d) {
             return { ok: true, accepted: d && Array.isArray(d.accepted) ? d.accepted.map(Number) : null };
           }, function () { return { ok: true, accepted: null }; });
         })
         .then(function (out) {
           if (out && out.denied) {
-            // A permission failure suspends receipts for the whole conversation (not just this batch): newly visible
-            // rows stay pending until an authenticated conversation read confirms access again.
+            // A permission failure suspends receipts for the whole conversation and parks the batch for reauthorization:
+            // an authenticated conversation read (or a fresh session) sends the parked ids once access is back.
             receiptsSuspended = true;
             if (receiptRetryTimer) { clearTimeout(receiptRetryTimer); receiptRetryTimer = 0; }
-            batch.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'denied'; });
+            batch.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'parked'; });
             return;
           }
-          var accepted = out && Array.isArray(out.accepted) ? out.accepted : batch;
+          // Only ids the server explicitly acknowledged are cleared; missing/unparseable acknowledgements stay retryable.
+          if (!out || !Array.isArray(out.accepted)) {
+            batch.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'failed'; });
+            scheduleReceiptRetry();
+            return;
+          }
           var acceptedSet = {};
-          accepted.forEach(function (id) { acceptedSet[Number(id)] = true; });
+          out.accepted.forEach(function (id) { acceptedSet[Number(id)] = true; });
           batch.forEach(function (id) {
             if (acceptedSet[id]) receiptsSent[id] = true;
             else if (receiptsSent[id] === 'pending') receiptsSent[id] = 'failed';
           });
-          if (hasFailedReceipts()) scheduleReceiptRetry();
+          if (hasRetryableReceipts()) scheduleReceiptRetry();
           else receiptBackoffMs = 1000;
         })
         .catch(function () {
@@ -1537,22 +1544,24 @@
       if (!receiptsSuspended) return;
       receiptsSuspended = false;
       receiptBackoffMs = 1000;
-      if (hasFailedReceipts()) flushReceipts(); else scheduleReceipts();
+      if (hasRetryableReceipts()) flushReceipts(); else scheduleReceipts();
     }
     function markDelivered(ids) {
       if (receiptsSuspended) return;
       var seen = {};
       var delivered = (ids || []).map(Number).filter(function (id) {
-        if (!(id > 0) || seen[id] || (receiptsSent[id] && receiptsSent[id] !== 'failed')) return false;
+        if (!(id > 0) || seen[id] || (receiptsSent[id] && receiptsSent[id] !== 'failed' && receiptsSent[id] !== 'parked')) return false;
         seen[id] = true; return true;
       });
       for (var i = 0; i < delivered.length; i += RECEIPT_BATCH_MAX) sendReceiptBatch(delivered.slice(i, i + RECEIPT_BATCH_MAX));
     }
     function flushReceipts() {
       if (receiptsSuspended) return;
-      var failed = [];
-      Object.keys(receiptsSent).forEach(function (k) { if (receiptsSent[k] === 'failed') failed.push(Number(k)); });
-      if (failed.length) markDelivered(failed);
+      var retry = [];
+      Object.keys(receiptsSent).forEach(function (k) {
+        if (receiptsSent[k] === 'failed' || receiptsSent[k] === 'parked') retry.push(Number(k));
+      });
+      if (retry.length) markDelivered(retry);
       else receiptBackoffMs = 1000;
     }
     // A message is seen only once its row is actually in the visible feed and the browser viewport: history prefetch

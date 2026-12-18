@@ -83,11 +83,13 @@ t('receipts are scoped to delivered ids: a mark-read call and a 50-message page 
     // A bare mark-read call (no delivered ids) only advances last_read_at, never receipts.
     let r = await dmApi('POST', `/conversations/${conv}/read`, alice, {});
     assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual(r.body, { ok: true }, 'the legacy bare read response stays { ok: true }');
     stats = await dmApi('GET', `/conversations/${conv}/stats`, alice);
     assert.strictEqual(stats.body.seen, 3, 'a mark-read call without delivered ids marks nothing seen');
-    // A mark-read call naming the delivered id marks just that message.
+    // A mark-read call naming the delivered id marks just that message and returns the accepted ids.
     r = await dmApi('POST', `/conversations/${conv}/read`, alice, { message_ids: [newId] });
     assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual(r.body, { ok: true, accepted: [newId] }, 'a delivered-id read acknowledges exactly the ids it accepted');
     stats = await dmApi('GET', `/conversations/${conv}/stats`, alice);
     assert.strictEqual(stats.body.seen, 4, 'only the delivered id was marked seen');
 
