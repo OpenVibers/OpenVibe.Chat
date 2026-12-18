@@ -85,7 +85,8 @@
   if (!window.OpenVibeNavbar) window.OpenVibeNavbar = { viewerToken: function () { return latest; } };
   window.addEventListener('message', function (e) {
     if (allowed.indexOf(e.origin) < 0 || !e.data) return;
-    if (e.data.type === 'ov-chat-capabilities') { hostNavigates = e.data.navigate === true; return; }
+    // Only the embedding parent can say it navigates; another window on a listed site cannot turn interception on.
+    if (e.data.type === 'ov-chat-capabilities') { if (e.source === window.parent) hostNavigates = e.data.navigate === true; return; }
     if (e.data.type === 'ov-chat-theme') {
       var look = { vars: e.data.vars, scheme: e.data.scheme, blend: !!e.data.blend, shell: e.data.shell };
       applyTheme(look);
