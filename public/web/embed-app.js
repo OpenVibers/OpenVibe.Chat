@@ -101,6 +101,15 @@
     var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
     if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
     var href = a.getAttribute('href') || '';
+    // A link to Live (a live chip, a channel) belongs at the host's top level, never as a second site inside the frame.
+    try {
+      var target = new URL(a.href || href, location.href);
+      if (target.hostname === 'openvibe.live' || target.hostname === 'www.openvibe.live') {
+        e.preventDefault();
+        allowed.forEach(function (o) { try { window.parent.postMessage({ type: 'ov-chat-navigate', href: target.href }, o); } catch (err) { /* not this one */ } });
+        return;
+      }
+    } catch (err) { /* a malformed href stays in the frame */ }
     if (!/^\/auth\/login(?:[?#]|$)/.test(href)) return;
     e.preventDefault();
     allowed.forEach(function (o) { try { window.parent.postMessage({ type: 'ov-chat-signin' }, o); } catch (err) { /* not this one */ } });
