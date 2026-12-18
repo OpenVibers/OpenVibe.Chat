@@ -360,20 +360,20 @@ t('join_room: a token re-authenticates an anonymous socket, never switches a sig
     ws.close(); anon.close();
 });
 
-t('ICE servers for calls: STUN, and TURN only with credentials (short-lived with TURN_AUTH_SECRET)', async () => {
+t('ICE servers for calls: TURN only, with credentials (short-lived with TURN_AUTH_SECRET), never STUN', async () => {
     const crypto = require('crypto');
     const turn = require('../server/net/turn');
-    assert.deepStrictEqual((await h.http('GET', '/api/chat/ice-servers')).body.iceServers, [{ urls: 'stun:stun.l.google.com:19302' }], 'no TURN configured: STUN only');
+    assert.deepStrictEqual((await h.http('GET', '/api/chat/ice-servers')).body.iceServers, [], 'no TURN configured: nothing (calls refuse to start rather than connect directly)');
     const at = Date.UTC(2026, 8, 26, 12);
     const eph = turn.iceServers('u7', turn.turnConfig({ TURN_URL: 'turn:turn.example.org:3478', TURN_AUTH_SECRET: 's3cret' }), at);
     const user = `${Math.floor(at / 1000) + turn.TTL_SECONDS}:u7`;
-    assert.deepStrictEqual(eph.iceServers.slice(1), [
+    assert.deepStrictEqual(eph.iceServers, [
         { urls: 'turn:turn.example.org:3478', username: user, credential: crypto.createHmac('sha1', 's3cret').update(user).digest('base64') },
         { urls: 'turn:turn.example.org:3478?transport=tcp', username: user, credential: crypto.createHmac('sha1', 's3cret').update(user).digest('base64') },
     ]);
     assert.strictEqual(eph.ephemeral, true);
-    assert.strictEqual(turn.iceServers('anon', turn.turnConfig({ TURN_URL: 'turn://turn.example.org' })).iceServers.length, 1, 'a turn: URL without credentials is left out');
-    assert.strictEqual(turn.iceServers('anon', turn.turnConfig({ TURN_URL: 'turn:turn.example.org', TURN_USERNAME: 'u', TURN_CREDENTIAL: 'p' })).iceServers[1].username, 'u');
+    assert.strictEqual(turn.iceServers('anon', turn.turnConfig({ TURN_URL: 'turn://turn.example.org' })).iceServers.length, 0, 'a turn: URL without credentials is left out');
+    assert.strictEqual(turn.iceServers('anon', turn.turnConfig({ TURN_URL: 'turn:turn.example.org', TURN_USERNAME: 'u', TURN_CREDENTIAL: 'p' })).iceServers[0].username, 'u');
     assert.strictEqual(turn.normalizeTurnUrl('turn:user:pw@evil.example'), '', 'no credentials inside the URL');
     assert.strictEqual(turn.normalizeTurnUrl('https://turn.example.org'), '');
 });
