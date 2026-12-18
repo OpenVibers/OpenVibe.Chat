@@ -185,7 +185,7 @@
   // ── Messages grouped by who said them: a run from one person within five minutes shows their mark, name and the
   // time once; a line says where the day changes. New and older messages are grouped as they arrive. ──
   var feed = app.querySelector('.oc-feed');
-  if (feed && feed.querySelector(':scope > .oc-msg > .oc-name')) {
+  if (feed && (feed.hasAttribute('data-oc-global-feed') || feed.querySelector(':scope > .oc-msg > .oc-name'))) {
     var dayOf = function (d) { return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate(); };
     var dayName = function (d) {
       var now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
@@ -194,11 +194,23 @@
       return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
     };
     var grouping = false;
-    // Where a line was said, as a key: the channel and its stream's title ('' for Global itself).
-    var whereKey = function (w) {
-      if (!w) return '';
-      var n = w.querySelector('.oc-where-n'), t = w.querySelector('.oc-where-t');
-      return (n ? n.textContent : w.textContent).trim() + '|' + (t ? t.textContent.trim() : '');
+    // Group by identities, never by the visible name, title, decorations or platform badge.
+    var subjectId = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+    var stableId = /^[1-9][0-9]*$/;
+    var senderKey = function (li, name) {
+      if (!name || li.matches('.oc-msg-ai, .oc-msg-agent, .oc-ai, [data-ai]')) return null;
+      var marked = name.querySelector('[data-ov-subject]');
+      var subject = name.getAttribute('data-subject') || name.getAttribute('data-ov-subject') || (marked && marked.getAttribute('data-ov-subject'));
+      if (subjectId.test(subject)) return 'subject:' + subject;
+      if (stableId.test(li.dataset.user)) return 'user:' + li.dataset.user;
+      return li.dataset.authorRelay ? 'relay:' + li.dataset.authorRelay : null;
+    };
+    var whereKey = function (li, w) {
+      if (stableId.test(li.dataset.stream)) return 'stream:' + li.dataset.stream;
+      if (stableId.test(li.dataset.channelOwner)) return 'channel:' + li.dataset.channelOwner;
+      var route = w && /^https:\/\/openvibe\.live\/u\/(usr_[0-9A-HJKMNP-TV-Z]{26})$/.exec(w.getAttribute('href') || '');
+      // A chip without a stable source is its own location, not proof that its title names the same stream.
+      return route ? 'channel-subject:' + route[1] : w || '';
     };
     var group = function () {
       if (grouping) return;
@@ -209,8 +221,8 @@
       Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-msg'), function (li) {
         var name = li.querySelector(':scope > .oc-name'), where = li.querySelector(':scope > .oc-where'), time = li.querySelector(':scope > .oc-time');
         var isEv = li.classList.contains('oc-ev-row');
-        var wk = isEv ? prevWhere : whereKey(where);
-        var who = (name ? name.textContent.trim() : '') + '|' + (wk || '');
+        var wk = isEv ? prevWhere : whereKey(li, where);
+        var who = isEv ? null : senderKey(li, name);
         var at = time && time.dateTime ? new Date(time.dateTime) : null;
         var sameDay = !!(prev && at && prev.at && dayOf(prev.at) === dayOf(at));
         if (at && !sameDay) { var d = document.createElement('li'); d.className = 'oc-day'; d.textContent = dayName(at); /* a list item: a role on an li breaks the list (axe list, the browser check 11-15) */ feed.insertBefore(d, li); }
@@ -221,7 +233,7 @@
           var dv = document.createElement('li');
           dv.className = 'oc-where-div' + (where && where.classList.contains('is-live') ? ' is-live' : '');
           if (where) dv.appendChild(where.cloneNode(true));
-          else { var g = document.createElement('span'); g.className = 'oc-where oc-where--global'; g.textContent = 'Global chat'; dv.appendChild(g); }
+          else { var g = document.createElement('span'); g.className = 'oc-where oc-where--global'; g.textContent = wk ? 'Stream chat' : 'Global chat'; dv.appendChild(g); }
           feed.insertBefore(dv, li);
         }
         if (!isEv && name) prevWhere = wk;
@@ -233,7 +245,8 @@
           var kick = li.querySelector('.oc-ev-kick');
           if (kick && !kick.querySelector('.oc-ev-at')) { var ka = document.createElement('span'); ka.className = 'oc-ev-at'; ka.textContent = time.textContent; kick.appendChild(ka); }
         }
-        var cont = !!(prev && sameDay && prev.who === who && name && at - prev.at < 5 * 60000);
+        var gap = prev && at && prev.at ? at - prev.at : NaN;
+        var cont = !!(who && sameDay && prev.who === who && prev.where === wk && gap >= 0 && gap < 5 * 60000);
         li.classList.toggle('is-cont', cont); li.classList.toggle('is-first', !cont);
         if (!cont && name) {
           // The first letter or digit of the name (a decoration in front of it drew "?"), and the person's picture over it
@@ -254,7 +267,7 @@
           var nc = name.style.getPropertyValue('--nc'); if (nc) li.style.setProperty('--nc', nc);
         }
         if (time && at) time.title = at.toLocaleString();
-        prev = { who: who, at: at };
+        prev = { who: who, where: wk, at: at };
       });
       grouping = false;
     };

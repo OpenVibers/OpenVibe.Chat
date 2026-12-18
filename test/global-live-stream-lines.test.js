@@ -49,6 +49,9 @@ t('a line relayed from RobotStreamer into a stream is drawn in Global as it arri
     const frame = await globalRoom.next((m) => m.type === 'chat' && m.message === message);
     assert.strictEqual(frame.is_global, false, 'the forwarded frame is still the stream room\'s');
     assert.ok(frame.stream_channel, 'and says where it was said');
+    assert.strictEqual(Number(frame.source_stream_id), Number(streamId), 'Global can identify the actual session');
+    assert.strictEqual(Number(frame.channel_user_id), Number(streamer.id), 'the channel owner is stable');
+    assert.strictEqual(frame.stream_channel_subject, streamer.subject_id, 'the live chip links to the same owner as history');
     assert.strictEqual(oldGate(frame), false, 'the old filter dropped it (the bug)');
     assert.strictEqual(forGlobal(frame), true, 'the page draws it');
 });
@@ -58,6 +61,15 @@ t('a person\'s line in a stream\'s chat is drawn too', async () => {
     const r = await post({ key: `relay:person:${RUN}`, stream_id: streamId, user_id: viewer.id, username: viewer.username, message, mirror: true });
     assert.strictEqual(r.status, 200, r.text);
     assert.strictEqual(forGlobal(await globalRoom.next((m) => m.type === 'chat' && m.message === message)), true);
+});
+
+t('an offline channel also forwards its immutable location', async () => {
+    const message = 'said in the offline channel';
+    await h.chatServer.forwardToGlobalByChannel(streamer.id, { type: 'chat', is_global: false, message });
+    const frame = await globalRoom.next((m) => m.type === 'chat' && m.message === message);
+    assert.strictEqual(Number(frame.channel_user_id), Number(streamer.id));
+    assert.strictEqual(frame.stream_channel_subject, streamer.subject_id);
+    assert.strictEqual(forGlobal(frame), true);
 });
 
 t('a plain Global line still is; other frames are not chat lines', async () => {

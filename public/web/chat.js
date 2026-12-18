@@ -896,7 +896,7 @@
   // Where a Global line was said: the channel's display name, its stream's title, a red pulse when it is live now
   // (server/web/pages.js whereChip draws the same for the first page).
   function whereChip(m) {
-    var channel = String(m.stream_channel);
+    var channel = String(m.stream_channel || m.source_channel);
     var name = String(m.stream_channel_name || channel).slice(0, 60);
     var title = String(m.source_stream_title || '').replace(/\s+/g, ' ').trim().slice(0, 140);
     var live = m.source_is_live === true || Number(m.source_is_live) === 1;
@@ -1037,7 +1037,17 @@
     var plat = (PLATFORM_NAMES[sp] ? { slug: sp, rest: name } : null) || platformOf(name) || platformOf(m.username);
     if (plat && platformOf(name)) name = platformOf(name).rest || 'someone';
     var isRelay = !handle && !!plat;
-    if (isRelay) li.dataset.relayId = relayKey(plat.slug, name);
+    if (isRelay) {
+      li.dataset.relayId = relayKey(plat.slug, name);
+      // Use the relay's actual handle, never the display name used for its badge/card.
+      var raw = String(m.username || '').trim(), tagged = platformOf(raw);
+      if (tagged && tagged.slug === plat.slug) raw = tagged.rest.trim();
+      else {
+        var label = /^([a-z]+):(.+)$/i.exec(raw);
+        if (label && platformSlug(label[1]) === plat.slug) raw = label[2].trim();
+      }
+      if (raw) li.dataset.authorRelay = relayKey(plat.slug, raw);
+    }
     var who;
     if (handle) { who = el('a', 'oc-name'); who.appendChild(wearing(m, name, handle)); if (OV_SUBJECT.test(m.subject)) { who.href = LIVE + '/u/' + m.subject; who.setAttribute('data-subject', m.subject); who.setAttribute('data-handle', handle); } if (/^(https:\/\/|\/[^/])/.test(String(m.avatar_url || ''))) who.setAttribute('data-av', m.avatar_url); if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color); }
     else if (isRelay) { who = el('button', 'oc-name oc-anon oc-relay-name'); who.type = 'button'; who.setAttribute('data-relay-platform', plat.slug); who.setAttribute('data-relay-name', name); who.setAttribute('aria-haspopup', 'dialog'); who.appendChild(wearing(m, name, null)); }
@@ -1045,14 +1055,16 @@
     if (plat) who.insertBefore(platformBadge(plat.slug), who.firstChild);
     li.appendChild(who);
     var b = badge(m.role); if (b) li.appendChild(b);
-    if (m.stream_channel) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(m)); }
+    if (m.stream_channel || m.source_channel) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(m)); }
     li.appendChild(document.createTextNode(' '));
     var t = el('span', 'oc-text');
     var soundPill = channelSoundPill(m);
     if (soundPill) t.appendChild(soundPill);
     else textWithLinks(t, m.message, m.mentions);
     li.appendChild(t);
-    if (m.stream_id) li.dataset.stream = m.stream_id;
+    var sourceStream = m.source_stream_id || m.stream_id;
+    if (sourceStream) li.dataset.stream = sourceStream;
+    if (m.channel_user_id) li.dataset.channelOwner = m.channel_user_id;
     if (!soundPill) emotify(t, m.stream_id);
     if (m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     var attached = mediaAttachments(m.media_attachments); if (attached) li.appendChild(attached);

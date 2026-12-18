@@ -166,7 +166,7 @@ function platformBadge(slug) {
  * and at the row's right end (the owner's place for it); the whole title is its tooltip.
  */
 function whereChip(m) {
-    const channel = m && m.stream_channel;
+    const channel = m && (m.stream_channel || m.source_channel);
     if (!channel) return '';
     const name = String(m.stream_channel_name || channel).slice(0, 60);
     const title = String(m.source_stream_title || '').replace(/\s+/g, ' ').trim().slice(0, 140);
@@ -221,6 +221,18 @@ function globalMessage(m) {
     // "Hide their lines" in this browser), and the line carries the platform:name key so the page can collapse it.
     const relay = !handle && !!plat;
     const relayKey = relay ? `${plat.slug}:${String(bare).trim().toLowerCase()}` : '';
+    // The grouping key is the relay's handle, not the separately rendered display spelling.
+    let relayAuthor = '';
+    if (relay) {
+        let raw = String(m.username || '').trim();
+        const tagged = platformOf(raw);
+        if (tagged && tagged.slug === plat.slug) raw = tagged.rest.trim();
+        else {
+            const label = /^([a-z]+):(.+)$/i.exec(raw);
+            if (label && platformSlug(label[1]) === plat.slug) raw = label[2].trim();
+        }
+        if (raw) relayAuthor = `${plat.slug}:${raw.toLowerCase()}`;
+    }
     const name = attrs
         ? (plat ? platformBadge(plat.slug) : '') + `<span class="oc-name-text"${attrs}>${esc(bare)}</span>`
         : (plat ? platformBadge(plat.slug) : '') + (fx ? `<span class="ov-fx ${fx}">${esc(bare)}</span>` : esc(bare));
@@ -235,7 +247,12 @@ function globalMessage(m) {
     const where = whereChip(m);
     const soundPill = channelSoundPillHtml(m);
     const textHtml = soundPill || linkify(m.message, m.mentions);
-    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${Number(m.stream_id) ? ` data-stream="${Number(m.stream_id)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}</li>`;
+    const sourceStream = Number(m.source_stream_id || m.stream_id);
+    const channelOwner = Number(m.channel_user_id);
+    const avatar = String(m.avatar_url || '');
+    const rowAvatar = /^https:\/\/[^\s"')]+$/.test(avatar)
+        ? (/^https:\/\/openvibe\.media\/o\/med_[0-9A-Z]{26}$/.test(avatar) ? avatar + '?w=80&fmt=webp' : avatar) : '';
+    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${sourceStream ? ` data-stream="${sourceStream}"` : ''}${channelOwner ? ` data-channel-owner="${channelOwner}"` : ''}${relayAuthor ? ` data-author-relay="${esc(relayAuthor)}"` : ''}${rowAvatar ? ` data-av="${esc(rowAvatar)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}</li>`;
 }
 function dmMessage(m, me, view = 'room') {
     const t = hhmm(m.created_at);
@@ -447,7 +464,7 @@ ${about ? `<p>${esc(about)}</p>
         ].filter((pane) => pane.html);
         const explore = pickBlock({ key: 'explore', label: 'Explore OpenVibe.Chat', head: 'Explore OpenVibe.Chat', panes });
         const inlineStyles = [];
-        const feedList = `<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${shown.slice().reverse().map(globalMessage).join('\n') || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
+        const feedList = `<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" data-oc-global-feed aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${shown.slice().reverse().map(globalMessage).join('\n') || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
         // Someone signed in gets the app shell (the plan, 2026-11-09, stage V2): Global chat is a destination on the
         // rail, the side column is Home's, and the feed fills the middle with the composer at its foot.
         // 12-16 (the owner: "make it so you can still access all the other features of our chat system like friends,
