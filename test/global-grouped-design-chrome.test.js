@@ -71,7 +71,7 @@ const server = http.createServer((req, res) => {
             if (process.env.SHOTS) { const { data } = await pg.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true }); fs.writeFileSync(path.join(process.env.SHOTS, `global-grouped-${width}.png`), Buffer.from(data, 'base64')); }
             assert.deepStrictEqual(s.kids, ['day', 'div:Alex Overhead', 'first:1', 'first:2', 'cont:3', 'first:4', 'div:Maticus ShrimpQuest', 'first:5', 'div:Alex Overhead', 'first:6', 'div:Global chat', 'first:7'], `${width}: one divider where the talk moves, none on every name (${JSON.stringify(s.kids)})`);
             assert.ok(s.av1.includes('openvibe.media/o/med_01M6SV8E153JZRS9AJHBGS6XYT'), `${width}: the line's own picture is the mark (${s.av1})`);
-            assert.ok(s.av2.includes('openvibe.network/avatar/GraveGateKeeper'), `${width}: else Network's avatar by data-handle (${s.av2})`);
+            assert.ok(s.av2.includes('openvibe.network/avatar/u/usr_01KKCNDTNGJF6J0A5T9F902Z8A'), `${width}: else Network's avatar by the person's subject (${s.av2})`);
             assert.strictEqual(s.whereShown, 0, `${width}: no where chip beside a name`);
             assert.ok(s.plat && !s.platInName && s.platRight, `${width}: the RS badge sits at the end of the name line (${JSON.stringify(s)})`);
             assert.strictEqual(s.evAt, '09:12', `${width}: the announcement's time is in its kicker`);

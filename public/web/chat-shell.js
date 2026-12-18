@@ -243,9 +243,12 @@
           // 12-18 (the owner: avatars not showing): names link to /u/<subject> now, so the handle comes from data-handle;
           // the line's own picture (data-av, from the message) first, else Network's /avatar/<username>.
           var handle = name.getAttribute('data-handle') || (String(name.getAttribute('href') || '').match(/\/@([A-Za-z0-9_]{2,32})(?:$|[/?#])/) || [])[1];
-          var own = li.getAttribute('data-av');
+          var own = li.getAttribute('data-av'), subj = name.getAttribute('data-subject');
           if (!li.style.getPropertyValue('--av-img')) {
+            // The line's own picture, else Network's by the person's immutable id (/avatar/u/<subject> survives a rename),
+            // else by the username they had when the line was drawn.
             if (own && /^https:\/\/[^\s"')]+$/.test(own)) li.style.setProperty('--av-img', 'url("' + own + '")');
+            else if (subj && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(subj)) li.style.setProperty('--av-img', 'url("https://openvibe.network/avatar/u/' + subj + '?s=80")');
             else if (handle && /^[A-Za-z0-9_.-]{2,40}$/.test(handle)) li.style.setProperty('--av-img', 'url("https://openvibe.network/avatar/' + encodeURIComponent(handle) + '?s=80")');
           }
           var nc = name.style.getPropertyValue('--nc'); if (nc) li.style.setProperty('--nc', nc);
@@ -383,7 +386,9 @@
   document.addEventListener('click', function (e) {
     var name = e.target && e.target.closest && e.target.closest('.oc-msg .oc-name');
     if (!name || !window.OpenVibeUserCard || e.ctrlKey || e.metaKey || e.shiftKey) return;   // a modifier opens the profile page
-    var handle = (String(name.getAttribute('href') || '').match(/\/@([A-Za-z0-9_]{2,32})(?:$|[/?#])/) || [])[1];
+    // 12-18: names link to /u/<subject> now, so the handle is the name's data-handle (the /@name match never found one
+    // and a tap went to the profile page instead of the card).
+    var handle = name.getAttribute('data-handle') || (String(name.getAttribute('href') || '').match(/\/@([A-Za-z0-9_]{2,32})(?:$|[/?#])/) || [])[1];
     if (!handle) return;
     e.preventDefault();
     var box = name.getBoundingClientRect();
