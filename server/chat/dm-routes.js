@@ -356,7 +356,9 @@ router.post('/conversations/:id/read', readLimit, async (req, res) => {
         if (!await dm.isParticipant(convId, req.user.id)) {
             return res.status(403).json({ error: 'Not a participant' });
         }
-        await dm.markRead(convId, req.user.id);
+        const rawIds = req.body && (req.body.message_ids !== undefined ? req.body.message_ids : req.body.ids);
+        const delivered = Array.isArray(rawIds) ? rawIds : [];
+        await dm.markRead(convId, req.user.id, delivered);
 
         // Clear matching DM notifications on the Network (through Live's utils/notify)
         try {

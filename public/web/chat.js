@@ -1465,8 +1465,9 @@
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (d) {
           if (!d || !d.messages || !d.messages.length) return;
-          d.messages.forEach(function (m) { latest = Math.max(latest, Number(m.id) || 0); append(dmItem(m), m.id); });
-          fetch(base + '/read', { method: 'POST', credentials: 'same-origin' }).catch(function () {});
+          var delivered = [];
+          d.messages.forEach(function (m) { latest = Math.max(latest, Number(m.id) || 0); delivered.push(Number(m.id)); append(dmItem(m), m.id); });
+          fetch(base + '/read', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_ids: delivered }) }).catch(function () {});
         }).catch(function () {});
     }
     setInterval(poll, 4000);

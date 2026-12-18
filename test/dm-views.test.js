@@ -74,4 +74,37 @@ t('participants only: opens and seen, never people counts', async () => {
     assert.strictEqual(Number(audience.c), 0, 'a DM never writes room audience opens');
 });
 
+t('receipts are scoped to delivered ids: a mark-read call and a 50-message page never mark unseen messages seen', async () => {
+    const added = await h.db.get(`INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id)
+        VALUES (?, ?, 'one new line', ?) RETURNING id`, [conv, bob.id, bob.subject_id]);
+    const newId = Number(added.id);
+    let stats = await dmApi('GET', `/conversations/${conv}/stats`, alice);
+    assert.strictEqual(stats.body.seen, 3, 'the new line starts unseen');
+    // A bare mark-read call (no delivered ids) only advances last_read_at, never receipts.
+    let r = await dmApi('POST', `/conversations/${conv}/read`, alice, {});
+    assert.strictEqual(r.status, 200);
+    stats = await dmApi('GET', `/conversations/${conv}/stats`, alice);
+    assert.strictEqual(stats.body.seen, 3, 'a mark-read call without delivered ids marks nothing seen');
+    // A mark-read call naming the delivered id marks just that message.
+    r = await dmApi('POST', `/conversations/${conv}/read`, alice, { message_ids: [newId] });
+    assert.strictEqual(r.status, 200);
+    stats = await dmApi('GET', `/conversations/${conv}/stats`, alice);
+    assert.strictEqual(stats.body.seen, 4, 'only the delivered id was marked seen');
+
+    // 51 new messages: opening the page delivers the newest 50, leaving the oldest of the 51 unseen.
+    for (let i = 0; i < 51; i++) {
+        await h.db.run(`INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id)
+            VALUES (?, ?, ?, ?)`, [conv, bob.id, `bulk ${i}`, bob.subject_id]);
+    }
+    const before = await h.db.get('SELECT COUNT(*) AS n FROM dm_messages WHERE conversation_id = ? AND seen_at IS NULL', [conv]);
+    assert.strictEqual(Number(before.n), 51, 'all 51 new messages are unseen before the page');
+    const page = await req('GET', `/messages/${conv}`, { headers: cookie(alice) });
+    assert.strictEqual(page.status, 200);
+    stats = await dmApi('GET', `/conversations/${conv}/stats`, alice);
+    assert.strictEqual(stats.body.seen, 54, 'the page marked its 50 delivered messages seen, never the 51st unseen one');
+    assert.ok(page.text.includes('Opens: 4 · Seen: 54'));
+    const still = await h.db.all('SELECT id FROM dm_messages WHERE conversation_id = ? AND seen_at IS NULL', [conv]);
+    assert.strictEqual(still.length, 1, 'exactly the undelivered oldest message stays unseen');
+});
+
 t.run(async () => { if (h && h.close) await h.close(); });

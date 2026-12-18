@@ -816,7 +816,7 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
         const viewKind = others.length <= 1 ? 'one_to_one' : 'group';
         const viewDefaults = await require('../chat/view-defaults').of(me.id);
         const view = savedView?.view || viewDefaults[viewKind] || (viewKind === 'one_to_one' ? 'bubbles' : 'room');
-        try { await dm.markRead(id, me.id); } catch { /* best effort */ }
+        try { await dm.markRead(id, me.id, msgs.map((m) => m.id)); } catch { /* best effort */ }
         try { await dm.noteConversationOpen(id); } catch { /* best effort */ }
         const dmStats = await dm.conversationStats(id).catch(() => null);
         const dmStatsLine = dmStats ? `<p class="oc-muted oc-dm-stats" id="oc-dm-stats">Opens: ${dmStats.opens} · Seen: ${dmStats.seen}</p>` : '';

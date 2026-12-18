@@ -390,17 +390,23 @@ async function getMessagesPage(conversationId, { before = null, limit = 50 } = {
 }
 
 /**
- * Mark a conversation as read for a user (set last_read_at to now).
+ * Mark a conversation as read for a user (set last_read_at to now). Receipts (seen_at) are scoped to the message ids
+ * delivered to this reader: an undelivered older page, a poll and a bare mark-read call never mark unseen messages seen.
  */
-async function markRead(conversationId, userId) {
+async function markRead(conversationId, userId, deliveredIds = null) {
     await db.run(
         `UPDATE dm_participants SET last_read_at = ov_now() WHERE conversation_id = ? AND user_id = ?`,
         [conversationId, userId]
     );
-    // A message becomes seen when someone other than its sender reads the conversation; no actor is stored.
+    // A message becomes seen when someone other than its sender is actually delivered it; no actor is stored.
+    const ids = Array.isArray(deliveredIds)
+        ? [...new Set(deliveredIds.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))].slice(0, 500)
+        : [];
+    if (!ids.length) return;
     await db.run(
-        `UPDATE dm_messages SET seen_at = ov_now() WHERE conversation_id = ? AND sender_id != ? AND seen_at IS NULL`,
-        [conversationId, userId]
+        `UPDATE dm_messages SET seen_at = ov_now()
+         WHERE conversation_id = ? AND sender_id != ? AND seen_at IS NULL AND id IN (${ids.map(() => '?').join(',')})`,
+        [conversationId, userId, ...ids]
     );
 }
 
