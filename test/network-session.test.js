@@ -222,6 +222,30 @@ t('a flattened projection repairs its display label at the same revision, for th
     assert.strictEqual((await h.ctx.getUserById(flat2.id)).display_name, 'Flat Two', 'a blank incoming label never flattens a repaired one (02:28)');
 });
 
+t('both revisions missing: a flattened sync or backfill never replaces a real label (05:37)', async () => {
+    const kid = h.addUser('kid_name', { subject: ids.newId('user') });
+    await h.ctx.upsertUser({ ...h.live.users.get(kid.id), display_name: 'Kid Real', identity_revision: undefined });
+    let row = await h.ctx.getUserById(kid.id);
+    assert.strictEqual(row.display_name, 'Kid Real');
+    h.live.users.set(kid.id, { ...h.live.users.get(kid.id), display_name: 'kid_name', identity_revision: undefined });
+    await h.ctx.upsertUser(h.live.users.get(kid.id));
+    row = await h.ctx.getUserById(kid.id);
+    assert.strictEqual(row.display_name, 'Kid Real', 'sync preserves the real label when both revisions are missing');
+    await h.ctx.reconcileUserNames({ apply: true });
+    row = await h.ctx.getUserById(kid.id);
+    assert.strictEqual(row.display_name, 'Kid Real', 'backfill preserves the real label on flattened input');
+    h.live.users.set(kid.id, { ...h.live.users.get(kid.id), display_name: '', identity_revision: undefined });
+    await h.ctx.reconcileUserNames({ apply: true });
+    row = await h.ctx.getUserById(kid.id);
+    assert.strictEqual(row.display_name, 'Kid Real', 'backfill preserves the real label on blank input');
+    const kid2 = h.addUser('kid_two', { subject: ids.newId('user') });
+    await h.ctx.upsertUser({ ...h.live.users.get(kid2.id), display_name: 'kid_two', identity_revision: undefined });
+    h.live.users.set(kid2.id, { ...h.live.users.get(kid2.id), display_name: 'Kid Two', identity_revision: undefined });
+    await h.ctx.reconcileUserNames({ apply: true });
+    row = await h.ctx.getUserById(kid2.id);
+    assert.strictEqual(row.display_name, 'Kid Two', 'both-missing repair still fills a flattened label');
+});
+
 t('/metrics counts where sign-ins were decided', async () => {
     const m = (await h.http('GET', '/metrics')).text;
     for (const via of ['local', 'live', 'rejected']) assert.match(m, new RegExp(`chat_auth_resolutions\\{[^}]*via="${via}"[^}]*\\} [1-9]`), via);

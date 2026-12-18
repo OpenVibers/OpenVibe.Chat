@@ -264,14 +264,24 @@ async function upsertRows(table, cols, rows) {
                 // is verified and unchanged and the username pair still matches: a row
                 // projected while display names were flattened to the username picks up
                 // the real label without ever moving username or subject (02:17).
-                return `display_name = CASE WHEN ctx_users.identity_revision IS NULL
-                    OR excluded.identity_revision > ctx_users.identity_revision
-                    OR (excluded.identity_revision IS NOT DISTINCT FROM ctx_users.identity_revision
+                // Both revisions missing (05:37): Live can answer a linked account
+                // before its revision exists, flattened to the handle. That never
+                // replaces a real existing label -- only a flattened (or absent)
+                // existing label may take a real incoming one, subject verified.
+                return `display_name = CASE
+                    WHEN excluded.identity_revision IS NOT NULL AND (ctx_users.identity_revision IS NULL OR excluded.identity_revision > ctx_users.identity_revision)
+                    THEN excluded.display_name
+                    WHEN excluded.identity_revision IS NOT DISTINCT FROM ctx_users.identity_revision
                         AND ctx_users.subject_id IS NOT NULL AND ctx_users.subject_id = excluded.subject_id
                         AND excluded.username = ctx_users.username
-                        AND ctx_users.display_name = ctx_users.username
-                        AND excluded.display_name <> excluded.username)
-                    THEN excluded.display_name ELSE ctx_users.display_name END`;
+                        AND (ctx_users.display_name IS NULL OR ctx_users.display_name = ctx_users.username)
+                        AND excluded.display_name <> excluded.username
+                        AND excluded.display_name <> ''
+                    THEN excluded.display_name
+                    WHEN ctx_users.identity_revision IS NULL AND excluded.identity_revision IS NULL
+                        AND ctx_users.display_name IS NULL AND excluded.display_name <> ''
+                    THEN excluded.display_name
+                    ELSE ctx_users.display_name END`;
             }
             if (['username', 'identity_revision'].includes(c)) {
                 return `${c} = CASE WHEN ctx_users.identity_revision IS NULL
@@ -380,6 +390,18 @@ async function reconcileUserNames({ apply = false } = {}) {
                     && old.display_name === old.username && shown !== row.username;
                 if (!labelOnly) {
                     if (row.username !== old.username || shown !== old.display_name) counts.unresolved++;
+                    continue;
+                }
+            }
+            if (rev == null && old.identity_revision == null) {
+                // Both revisions missing (05:37): flattened/blank input never
+                // replaces a real label; only a flattened/absent existing label
+                // may take a real incoming one, username unchanged.
+                const labelOnly = row.username === old.username
+                    && (old.display_name == null || old.display_name === old.username)
+                    && shown !== row.username;
+                if (!labelOnly) {
+                    if (shown !== old.display_name) counts.unresolved++;
                     continue;
                 }
             }
