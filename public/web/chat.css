@@ -664,7 +664,7 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-room-id h1 { margin: 0; font-size: clamp(1.1rem, 4vw, 1.4rem); min-width: 0; overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
 .oc-room-lock { display: inline-flex; margin-left: 6px; color: var(--oc-muted); vertical-align: -1px; }
 .oc-room-lock .oc-i { width: .85em; height: .85em; }
-.oc-room-sub { margin: 0; font-size: .86rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-room-sub { margin: 0; font-size: .86rem; overflow-wrap: anywhere; white-space: normal; }
 .oc-room-tools { display: flex; gap: 2px; margin-right: -8px; }
 .oc-ai-here { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 8px; padding: 6px 10px; border-radius: 10px; background: color-mix(in srgb, #a78bfa 8%, transparent); color: var(--oc-muted); font-size: .88rem; }
 /* Half the hue, half the theme's text: it held on dark themes only (Daylight contrast probe, 2026-11-01). */
