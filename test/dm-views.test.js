@@ -107,4 +107,14 @@ t('receipts are scoped to delivered ids: a mark-read call and a 50-message page 
     assert.strictEqual(still.length, 1, 'exactly the undelivered oldest message stays unseen');
 });
 
+t('message API omits per-message seen_at; receipts stay aggregate in stats', async () => {
+    const r = await dmApi('GET', `/conversations/${conv}/messages?limit=100`, alice);
+    assert.strictEqual(r.status, 200, r.text);
+    assert.ok(r.body.messages.length > 0, 'messages are returned');
+    for (const m of r.body.messages) assert.ok(!Object.prototype.hasOwnProperty.call(m, 'seen_at'), 'no per-message seen_at is exposed');
+    assert.ok(!r.text.includes('seen_at'), 'the wire response never mentions seen_at');
+    const stats = await dmApi('GET', `/conversations/${conv}/stats`, alice);
+    assert.ok(stats.body.seen >= 54, 'the aggregate receipt count remains available');
+});
+
 t.run(async () => { if (h && h.close) await h.close(); });

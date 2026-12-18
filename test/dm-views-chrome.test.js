@@ -1,0 +1,68 @@
+'use strict';
+/**
+ * Scrolling older DM history into view sends receipts for the delivered older messages (views plan step 5).
+ * The first page delivers the newest 50 messages; scrolling to the top loads and delivers the 51st (oldest),
+ * which must be marked seen then, not only on the initial page render.
+ */
+const assert = require('assert');
+const fs = require('fs');
+const net = require('net');
+const os = require('os');
+const path = require('path');
+const b = require('openvibe-shared/browser-harness');
+const { ids } = require('openvibe-contracts');
+const { boot } = require('./helpers');
+
+if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
+    console.log('dm-views-chrome: skipped (no Chrome)');
+    process.exit(0);
+}
+
+(async () => {
+    // Same-origin browser POSTs carry an Origin header: allow the fixture's exact loopback origin and fix its port.
+    const port = await new Promise((resolve, reject) => {
+        const s = net.createServer();
+        s.once('error', reject);
+        s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
+    });
+    const h = await boot({ env: { PORT: String(port), ALLOWED_ORIGINS: `http://127.0.0.1:${port}` } });
+    const alice = h.addUser('alice', { subject: ids.newId('user') });
+    const bob = h.addUser('bob', { subject: ids.newId('user') });
+    for (const u of [alice, bob]) { await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); }
+    const created = await require('../server/chat/dm').getOrCreateDirect(alice.id, bob.id);
+    const conv = created && typeof created === 'object' ? created.id : created;
+    for (let i = 0; i < 51; i++) {
+        await h.db.run(`INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)`,
+            [conv, bob.id, `scroll ${i}`, bob.subject_id]);
+    }
+    const stats = async () => (await h.http('GET', `/api/dm/conversations/${conv}/stats`, { token: alice.token })).body;
+    const browser = await b.launch({ tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ov-dm-views-')) });
+    try {
+        const context = await browser.newContext();
+        const p = await b.openPage(browser, context, { width: 1280, height: 850 });
+        await p.send('Network.setCookie', { name: 'ov_token', value: alice.token, url: h.base });
+        await p.goto(`${h.base}/messages/${conv}`, { maxMs: 15000 });
+        await b.eventually(async () => {
+            const st = await stats();
+            assert.strictEqual(st.seen, 50, `the page delivers 50 of 51 (seen ${st.seen})`);
+        }, { timeout: 8000 });
+
+        await b.eventually(async () => {
+            // chat.js assigns OpenVibeChatCards synchronously while loading, after startDm() attaches history paging.
+            const ready = await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); return !!(window.OvChatHistory && window.OpenVibeChatCards && f); })()`);
+            assert.strictEqual(ready, true, 'DM history paging is attached before scrolling');
+        }, { timeout: 30000 });
+        await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); f.scrollTop = 0; f.dispatchEvent(new Event('scroll')); })()`);
+        await b.eventually(async () => {
+            const count = await p.evaluate(`document.querySelectorAll('#oc-feed [data-id]').length`);
+            assert.strictEqual(count, 51, 'scrolling to the top loads the 51st message into view');
+            const st = await stats();
+            assert.strictEqual(st.seen, 51, 'scrolling the 51st message into view sends its receipt');
+        }, { timeout: 8000 });
+        console.log('dm-views-chrome: scrolling the 51st message into view sends its receipt');
+    } finally {
+        await browser.close().catch(() => {});
+        await h.close();
+    }
+    process.exit(0);
+})().catch((e) => { console.error(e); process.exit(1); });

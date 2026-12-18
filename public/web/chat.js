@@ -1448,6 +1448,11 @@
   }
   function startDm() {
     var base = '/api/dm/conversations/' + encodeURIComponent(cfg.conversation);
+    function markDelivered(ids) {
+      var delivered = (ids || []).map(Number).filter(function (id) { return id > 0; });
+      if (!delivered.length) return;
+      fetch(base + '/read', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_ids: delivered }) }).catch(function () {});
+    }
     function connectDm() {
       var dmSocket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
       dmSocket.onopen = function () { dmSocket.send(JSON.stringify({ type: 'join', token: sessionToken() })); };
@@ -1457,7 +1462,12 @@
     connectDm();
     window.OvChatHistory.attach(feed, document.getElementById('oc-history-state'), function (before) {
       return fetch(base + '/messages?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
-        .then(function (r) { return r.ok ? r.json() : null; });
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          // Older messages delivered by scrolling into history are seen too, never only the first page.
+          if (d && Array.isArray(d.messages) && d.messages.length) markDelivered(d.messages.map(function (m) { return Number(m.id); }));
+          return d;
+        });
     }, dmItem, cfg.historyMore);
     function poll() {
       if (document.hidden) return;
@@ -1467,7 +1477,7 @@
           if (!d || !d.messages || !d.messages.length) return;
           var delivered = [];
           d.messages.forEach(function (m) { latest = Math.max(latest, Number(m.id) || 0); delivered.push(Number(m.id)); append(dmItem(m), m.id); });
-          fetch(base + '/read', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_ids: delivered }) }).catch(function () {});
+          markDelivered(delivered);
         }).catch(function () {});
     }
     setInterval(poll, 4000);
