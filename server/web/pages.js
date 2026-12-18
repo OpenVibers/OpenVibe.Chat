@@ -184,6 +184,28 @@ function dmAuthor(m, cls) {
     const tag = attrs ? 'a' : 'span';
     return '<' + tag + ' class="' + cls + '"' + attrs + nameAttr(m) + '>' + esc(m.display_name || m.username) + '</' + tag + '>';
 }
+/** Task CN: a channel sound command relayed to Global draws the same "played !name" pill as the channel room. */
+function channelSoundPillHtml(m) {
+    let snd = null;
+    if (m.message_type === 'channel-sound') {
+        snd = m.sound && typeof m.sound === 'object' ? m.sound : null;
+        if (!snd) { try { const meta = typeof m.metadata === 'string' ? JSON.parse(m.metadata) : m.metadata; snd = meta && meta.sound && typeof meta.sound === 'object' ? meta.sound : null; } catch { snd = null; } }
+    } else if (m.message_type === 'soundboard') {
+        let sb = m.soundboard && typeof m.soundboard === 'object' ? m.soundboard : null;
+        if (!sb) { try { const meta = typeof m.metadata === 'string' ? JSON.parse(m.metadata) : m.metadata; sb = meta && meta.soundboard && typeof meta.soundboard === 'object' ? meta.soundboard : null; } catch { sb = null; } }
+        if (sb) snd = { label: `played ${sb.title || `sound ${sb.soundId || ''}`}`, speed: sb.speed, pitchShift: sb.pitchShift };
+    }
+    if (!snd) return '';
+    const cmd = String(snd.command || '').replace(/[^a-z0-9_-]/gi, '').slice(0, 40);
+    const args = String(snd.args || '').slice(0, 40);
+    const label = snd.label || (args ? `played !${cmd} ${args}` : `played !${cmd}`);
+    let mods = '';
+    const sp = Number(snd.speed || 1);
+    if (Math.abs(sp - 1) > 0.001) mods += `<span class="channel-sound-mod"><i class="fa-solid fa-gauge-high" aria-hidden="true"></i> ${esc(sp.toFixed(2))}x</span>`;
+    const ps = Number(snd.pitchShift || 0);
+    if (Math.abs(ps) > 0.5) mods += `<span class="channel-sound-mod"><i class="fa-solid fa-music" aria-hidden="true"></i> ${ps > 0 ? '+' : ''}${esc(String(Math.round(ps)))}</span>`;
+    return `<span class="channel-sound-pill"><i class="fa-solid fa-volume-high" aria-hidden="true"></i> ${esc(label)}${mods}</span>`;
+}
 function globalMessage(m) {
     const t = hhmm(m.timestamp);
     // An announcement (someone went live, a broadcast saved, updates shipped, a Rundown story) is its card (event-cards.js).
@@ -215,7 +237,9 @@ function globalMessage(m) {
             ? `<button type="button" class="oc-name oc-anon oc-relay-name"${relayAttrs} aria-haspopup="dialog">${attrs ? '' : hatHtml(m)}${name}</button>`
             : `<span class="oc-name oc-anon">${name}</span>`;
     const where = whereChip(m);
-    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${Number(m.stream_id) ? ` data-stream="${Number(m.stream_id)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${linkify(m.message, m.mentions)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}</li>`;
+    const soundPill = channelSoundPillHtml(m);
+    const textHtml = soundPill || linkify(m.message, m.mentions);
+    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${Number(m.stream_id) ? ` data-stream="${Number(m.stream_id)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}</li>`;
 }
 function dmMessage(m, me, view = 'room') {
     const t = hhmm(m.created_at);
@@ -384,7 +408,7 @@ ${about ? `<p>${esc(about)}</p>
         // And not what OpenVibe's global room does not show of other rooms' lines (chat/global-standard.js).
         const shown = require('../chat/global-standard').filterFeed(messages)
             // 12-16: the announcements Global carries (live, a saved broadcast, updates, a Rundown story) show as their cards.
-            .filter((m) => !m.is_deleted && ((m.message_type || 'chat') === 'chat' || eventCards.eventOf(m)) && !(m.user_id && hidden.has(Number(m.user_id))));
+            .filter((m) => !m.is_deleted && ((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || m.message_type === 'soundboard' || eventCards.eventOf(m)) && !(m.user_id && hidden.has(Number(m.user_id))));
         // What people wear: their name effects, from the decor cache (one Live read per 200 people, kept a minute). The
         // page waits for that read a quarter of a second at most: Live slow or down never holds the page, the names just
         // stay plain until the cache is warm.

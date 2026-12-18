@@ -984,6 +984,44 @@
       evCardNoPic(t);
     }, true);
   }
+  // Task CN: a channel !sound command relayed to Global is the same "played !name" pill as in the channel, never
+  // dropped or shown as raw text. The sound payload rides on the live frame as m.sound and in history under
+  // metadata.sound; old rows carry only metadata.
+  function channelSoundOf(m) {
+    if (!m) return null;
+    if (m.message_type === 'channel-sound') {
+      if (m.sound && typeof m.sound === 'object') return m.sound;
+      var meta = m.metadata;
+      if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
+      return meta && meta.sound && typeof meta.sound === 'object' ? meta.sound : null;
+    }
+    if (m.message_type === 'soundboard') {
+      if (m.soundboard && typeof m.soundboard === 'object') return { label: 'played ' + String(m.soundboard.title || ('sound ' + (m.soundboard.soundId || ''))), speed: m.soundboard.speed, pitchShift: m.soundboard.pitchShift };
+      var sm = m.metadata;
+      if (typeof sm === 'string') { try { sm = JSON.parse(sm); } catch (e) { sm = null; } }
+      return sm && sm.soundboard && typeof sm.soundboard === 'object' ? { label: 'played ' + String(sm.soundboard.title || ('sound ' + (sm.soundboard.soundId || ''))), speed: sm.soundboard.speed, pitchShift: sm.soundboard.pitchShift } : null;
+    }
+    return null;
+  }
+  function channelSoundPill(m) {
+    var snd = channelSoundOf(m);
+    if (!snd) return null;
+    var cmd = String(snd.command || '').replace(/[^a-z0-9_-]/gi, '').slice(0, 40);
+    var argStr = String(snd.args || '').slice(0, 40);
+    var label = snd.label || (argStr ? 'played !' + cmd + ' ' + argStr : 'played !' + cmd);
+    var pill = el('span', 'channel-sound-pill');
+    var ic = document.createElement('i'); ic.className = 'fa-solid fa-volume-high'; ic.setAttribute('aria-hidden', 'true'); pill.appendChild(ic);
+    pill.appendChild(document.createTextNode(' ' + label));
+    var sp = Number(snd.speed || 1);
+    if (Math.abs(sp - 1) > 0.001) {
+      var bs = el('span', 'channel-sound-mod'); bs.appendChild(el('i', 'fa-solid fa-gauge-high')); bs.appendChild(document.createTextNode(' ' + sp.toFixed(2) + 'x')); pill.appendChild(bs);
+    }
+    var ps = Number(snd.pitchShift || 0);
+    if (Math.abs(ps) > 0.5) {
+      var bp = el('span', 'channel-sound-mod'); bp.appendChild(el('i', 'fa-solid fa-music')); bp.appendChild(document.createTextNode(' ' + (ps > 0 ? '+' : '') + Math.round(ps))); pill.appendChild(bp);
+    }
+    return pill;
+  }
   function globalItem(m) {
     var ev = eventOf(m);
     if (ev) {
@@ -1013,9 +1051,13 @@
     var b = badge(m.role); if (b) li.appendChild(b);
     if (m.stream_channel) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(m)); }
     li.appendChild(document.createTextNode(' '));
-    var t = el('span', 'oc-text'); textWithLinks(t, m.message, m.mentions); li.appendChild(t);
+    var t = el('span', 'oc-text');
+    var soundPill = channelSoundPill(m);
+    if (soundPill) t.appendChild(soundPill);
+    else textWithLinks(t, m.message, m.mentions);
+    li.appendChild(t);
     if (m.stream_id) li.dataset.stream = m.stream_id;
-    emotify(t, m.stream_id);
+    if (!soundPill) emotify(t, m.stream_id);
     if (m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     var attached = mediaAttachments(m.media_attachments); if (attached) li.appendChild(attached);
     addCard(li, m);
@@ -1035,7 +1077,7 @@
       .then(function (d) {
         if (!d || !d.messages) return;
         removeIds(d.deleted_ids);
-        d.messages.forEach(function (m) { if (((m.message_type || 'chat') === 'chat' || eventOf(m)) && !m.is_deleted) append(globalItem(m), m.id); });
+        d.messages.forEach(function (m) { if (((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || m.message_type === 'soundboard' || eventOf(m)) && !m.is_deleted) append(globalItem(m), m.id); });
         if (d.latest_id) latest = Math.max(latest, d.latest_id);
       }).catch(function () {});
   }
@@ -1292,7 +1334,7 @@
           var back = el('button', 'oc-find-more', 'Back to the results'); back.type = 'button';
           back.addEventListener('click', function () { search(lastQ); });
           ul.parentNode.insertBefore(back, ul);
-          ms.forEach(function (x) { if ((x.message_type || 'chat') === 'chat') ul.appendChild(line(x, Number(x.id) === Number(m.id) ? lastQ : '', Number(x.id) === Number(m.id))); });
+          ms.forEach(function (x) { if ((x.message_type || 'chat') === 'chat' || x.message_type === 'channel-sound' || x.message_type === 'soundboard') ul.appendChild(line(x, Number(x.id) === Number(m.id) ? lastQ : '', Number(x.id) === Number(m.id))); });
           say('');
           var hit = ul.querySelector('.is-hit'); if (hit) hit.scrollIntoView({ block: 'center' });
         }).catch(function () { say('That part of Global did not load'); });
