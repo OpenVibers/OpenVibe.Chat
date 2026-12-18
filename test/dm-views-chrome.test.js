@@ -72,13 +72,22 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             window.__origFetch = orig;
             window.__readAttempts = [];
             window.fetch = function (url, opts) {
-                if (String(url).includes('/read') && opts && opts.method === 'POST') {
+                const sameRoute = new URL(url, location.href).pathname === '/api/dm/conversations/${conv}/read';
+                if (sameRoute && opts && opts.method === 'POST' && JSON.parse(opts.body).message_ids.includes(1)) {
                     window.__readAttempts.push(performance.now());
                     if (window.__readAttempts.length <= 2) return Promise.resolve(new Response('{}', { status: 500 }));
                 }
                 return orig.call(this, url, opts);
             };
         })()`);
+        // Other already-delivered rows can still produce client receipts after a scroll. They must reach
+        // the real route without consuming either failure or becoming a timing sample for the oldest row.
+        const other = await p.evaluate(`(async () => {
+            const response = await fetch('/api/dm/conversations/${conv}/read', { method: 'POST', credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_ids: [2] }) });
+            return { status: response.status, accepted: (await response.json()).accepted || [] };
+        })()`);
+        assert.deepStrictEqual(other, { status: 200, accepted: [2] }, 'another receipt batch is not a retry for row 1');
         await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); f.scrollTop = 0; f.dispatchEvent(new Event('scroll')); })()`);
         await b.eventually(async () => {
             const visible = await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); const row = f.querySelector('[data-id="1"]'); const a = f.getBoundingClientRect(), b = row.getBoundingClientRect(); const mid = (b.top + b.bottom) / 2; return mid >= a.top && mid <= a.bottom; })()`);

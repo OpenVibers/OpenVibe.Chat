@@ -7,11 +7,13 @@ let h, ann, bob, cat, conv, message, refs, room;
 const api = (method, path, user, body) => h.http(method, path, { token: user?.token, body });
 const create = body => api('POST', '/api/dm/conversations', ann, body);
 const subject = () => ids.newId('user');
-const change = async (user, username) => {
-    const p = { ...h.live.users.get(user.id), username, display_name: username };
+const change = async (user, username, displayName = username) => {
+    // The signed Live lookup pairs a Network name with its identity revision.
+    const previous = h.live.users.get(user.id);
+    const p = { ...previous, username, display_name: displayName, identity_revision: (previous.identity_revision || 0) + 1 };
     h.netFriends.names.set(user.subject_id, p);
     h.live.users.set(user.id, p);
-    await h.ctx.upsertUser(p);
+    await h.ctx.refreshUser(user.id);
 };
 
 t('bootstrap and controlled parsing', async () => {
@@ -38,7 +40,12 @@ t('one recipient selector, no partial groups and no subject relinking', async ()
     assert.strictEqual((await h.ctx.getUserById(cat.id)).subject_id, cat.subject_id);
     assert.strictEqual((await h.ctx.getUserById(cat.id)).username, 'cat');
     await h.ctx.upsertUser({ ...cat, display_name: 'Administrator' });
-    assert.strictEqual((await h.ctx.getUserById(cat.id)).display_name, 'Administrator', 'a real display name is kept (relay chips show it); stale pairs stay revision-guarded');
+    assert.strictEqual((await h.ctx.getUserById(cat.id)).display_name, 'Cat', 'an unversioned update cannot replace the linked label');
+    await change(cat, cat.username, 'CAT');
+    await h.ctx.upsertUser(cat); // A late, unversioned snapshot must not flatten or revert the label.
+    const branded = await h.ctx.getUserById(cat.id);
+    assert.deepStrictEqual([branded.subject_id, branded.username, branded.display_name, branded.identity_revision],
+        [cat.subject_id, 'cat', 'CAT', 1]);
     const group = await create({ subject_ids: [bob.subject_id, cat.subject_id], name: 'People' });
     assert.strictEqual(group.status, 200, group.text);
     assert.strictEqual(group.body.conversation.name, 'People');
