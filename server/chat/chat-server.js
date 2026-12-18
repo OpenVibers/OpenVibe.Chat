@@ -3352,9 +3352,14 @@ class ChatServer {
             const current = client.user;
             if (!current || Number(current.id) !== Number(userId) || ws.readyState !== WebSocket.OPEN
                 || (current.subject_id || null) !== (fresh.subject_id || null)) continue;
-            if (current.username === fresh.username && current.display_name === fresh.display_name) continue;
+            if (current.identity_revision != null && (fresh.identity_revision == null
+                || fresh.identity_revision < current.identity_revision)) continue;
+            const sameNames = current.username === fresh.username && current.display_name === fresh.display_name;
             // Refresh only the names: keep the token's scopes and verified authority on this socket.
-            client.user = { ...current, username: fresh.username, display_name: fresh.display_name };
+            client.user = {
+                ...current, username: fresh.username, display_name: fresh.display_name, identity_revision: fresh.identity_revision,
+            };
+            if (sameNames) continue;
             this.sendTo(ws, { type: 'user-updated', user: {
                 id: current.id, username: fresh.username, display_name: fresh.display_name,
                 role: current.role, avatar_url: current.avatar_url, profile_color: current.profile_color,
@@ -3371,29 +3376,36 @@ class ChatServer {
         // also rewritten into this user's stored chat lines, as Live did with its own rows.
         const before = await ctx.getUserById(userId);
         if (userData && userData.id != null) {
-            await ctx.upsertUser({ ...(before || {}), ...userData });
-            const newChatName = userData.display_name || userData.username;
-            if (before && newChatName && newChatName !== (before.display_name || before.username)) {
-                try { await db.renameUserChatMessages(userId, newChatName); } catch { /* non-critical */ }
-            }
+            // This legacy payload has no source revision. Once a subject has a
+            // versioned name, only the signed lookup can update that name pair.
+            await ctx.upsertUser({ ...(before || {}), ...userData, identity_revision: null });
         }
         ctx.invalidateUser(userId);
         const freshUser = await ctx.getUserById(userId);
+        if (!freshUser) return;
+        const newChatName = freshUser.display_name || freshUser.username;
+        if (before?.identity_revision == null && freshUser.identity_revision == null
+            && before && newChatName && newChatName !== (before.display_name || before.username)) {
+            try { await db.renameUserChatMessages(userId, newChatName); } catch { /* non-critical */ }
+        }
         const payload = JSON.stringify({
             type: 'user-updated',
             user: {
-                id: userData.id,
-                username: userData.username,
-                display_name: userData.display_name,
-                role: userData.role,
-                avatar_url: userData.avatar_url,
-                profile_color: userData.profile_color,
+                id: freshUser.id,
+                username: freshUser.username,
+                display_name: freshUser.display_name,
+                role: freshUser.role,
+                avatar_url: freshUser.avatar_url,
+                profile_color: freshUser.profile_color,
             },
         });
         for (const [ws, client] of this.clients) {
-            if (client.user?.id === userId && ws.readyState === WebSocket.OPEN) {
-                // Refresh cached user object so future messages use new name
-                if (freshUser) client.user = freshUser;
+            const current = client.user;
+            if (current?.id === userId && (current.subject_id || null) === (freshUser.subject_id || null)
+                && ws.readyState === WebSocket.OPEN && (current.identity_revision == null
+                    || (freshUser.identity_revision != null && freshUser.identity_revision >= current.identity_revision))) {
+                // Keep the connection's authentication status/scopes and use the accepted projection.
+                client.user = { ...current, ...freshUser };
                 try {
                     if (ws.bufferedAmount < MAX_SEND_BACKPRESSURE) ws.send(payload);
                 } catch { /* non-critical */ }
