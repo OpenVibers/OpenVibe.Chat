@@ -88,7 +88,7 @@
 .oc-chan.is-active { background: color-mix(in srgb, var(--oc-accent) 18%, transparent); color: var(--oc-text); }
 .oc-chan.is-unread { color: var(--oc-text); font-weight: 700; }
 .oc-chan-hash { width: 16px; text-align: center; font-weight: 700; opacity: .75; }
-.oc-chan-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-chan-name { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
 .oc-chan .oc-i { width: 16px; height: 16px; }
 .oc-voice-people { list-style: none; margin: 0 0 4px; padding: 0 8px 0 32px; }
 .oc-voice-people li { font-size: .8rem; color: var(--oc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -116,7 +116,7 @@
 /* ── The middle column ── */
 .oc-col-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: color-mix(in srgb, var(--oc-panel-2) 60%, var(--oc-panel)); }
 .oc-chan-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 10px 16px; border-bottom: 1px solid var(--oc-line); }
-.oc-chan-title { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 1.04rem; }
+.oc-chan-title { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 1.04rem; flex: 1 1 240px; min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
 .oc-chan-tools { display: flex; align-items: center; gap: 4px; margin-left: auto; }
 .oc-col-main > .oc-notice, .oc-col-main > .oc-ai-here { margin: 10px 18px 0; }
 .oc-col-main > .oc-call { margin: 12px 18px 0; }
@@ -191,7 +191,7 @@
   /* Its head: the way back, the name over one line about it, the tools. One row. */
   .oc-col-main > .oc-chan-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto auto; align-items: center; gap: 0 4px; min-height: 52px; padding: 4px 6px 4px 2px; }
   .oc-chan-head > .oc-tolist { grid-column: 1; grid-row: 1 / 3; }
-  .oc-chan-head > .oc-chan-title { grid-column: 2; grid-row: 1; align-self: end; margin: 0; font-size: 1.04rem; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .oc-chan-head > .oc-chan-title { grid-column: 2; grid-row: 1; align-self: end; margin: 0; font-size: 1.04rem; line-height: 1.2; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; min-width: 0; }
   .oc-chan-head > .oc-chan-topic { grid-column: 2; grid-row: 2; align-self: start; font-size: .76rem; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* On a phone the line under the name takes two lines rather than losing its end (UI note #651, 12-12: "28 people this we…"
    between the header controls in Live's /chat). */
@@ -479,10 +479,33 @@ fieldset.oc-role-set { min-width: 0; padding: 0 0 14px; }
 .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { animation: oc-ev-live 2.4s ease-in-out infinite; }
 @keyframes oc-ev-live { 50% { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--evm) 32%, transparent), 0 0 0 calc(5px * var(--ov-move, 1)) color-mix(in srgb, var(--evm) 18%, transparent); } }
 html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { animation: none; }
+/* 12-18 (the owner: "waste of space", "improve layout"): an announcement is one compact row, its kind's tile where a
+   picture sits and the card beside it: a small picture, the kicker with the time, the title, and Watch as a chip on the
+   right at every width (it used to wrap to a line of its own on a phone). No "OpenVibe.Live 08:50" line above it. */
+.oc-feed.is-grouped > .oc-msg.oc-ev-row > :is(.oc-ev-from, .oc-time) { display: none; }
+.oc-feed.is-grouped > .oc-ev-row::after { content: none; }
+.oc-feed.is-grouped > .oc-ev-row { min-height: 40px; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev { grid-template-columns: 96px minmax(0, 1fr) auto; gap: 10px; padding: 7px 8px; margin: 0; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev--nopic { grid-template-columns: minmax(0, 1fr) auto; }
+.oc-feed.is-grouped > .oc-ev-row .oc-ev-pic { width: 96px; border-radius: 8px; }
+.oc-feed.is-grouped > .oc-ev-row .oc-ev-go { grid-column: auto; justify-self: end; padding: 5px 11px; font-size: .74rem; }
+.oc-feed.is-grouped > .oc-ev-row .oc-ev-sub { font-size: .76rem; }
+.oc-ev-at { margin-left: 6px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--oc-muted); }
+.oc-ev-at::before { content: "·"; margin-right: 6px; opacity: .6; }
 @media (max-width: 640px) {
-    .oc-feed.is-grouped > .oc-ev-row > .oc-ev { grid-template-columns: auto minmax(0, 1fr); }
-    .oc-feed.is-grouped > .oc-ev-row > .oc-ev--nopic { grid-template-columns: minmax(0, 1fr); }
+    .oc-feed.is-grouped > .oc-ev-row > .oc-ev { grid-template-columns: 76px minmax(0, 1fr) auto; gap: 9px; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-pic { width: 76px; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-title { -webkit-line-clamp: 1; }
 }
+/* Where the talk is (12-18): one divider line where it moves to another stream, not a chip on every name. */
+.oc-feed.is-grouped > .oc-msg > .oc-where { display: none; }
+.oc-feed.is-grouped > .oc-where-div { display: flex; align-items: center; gap: 10px; margin: 14px 14px 0; list-style: none; min-width: 0; }
+.oc-feed.is-grouped > .oc-where-div::after { content: ""; flex: 1 1 24px; height: 1px; background: var(--oc-line); }
+.oc-feed.is-grouped > .oc-where-div > .oc-where { margin: 0; max-width: calc(100% - 34px); font-size: .75rem; }
+.oc-where--global { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px; font-size: .75rem; font-weight: 700; color: var(--oc-muted); background: color-mix(in srgb, var(--oc-text) 6%, transparent); }
+/* The platform badge at the end of the name line (the owner, 12-18: "move badges like RS and kick to the right"). */
+.oc-feed.is-grouped > .oc-msg.is-first > .oc-plat.is-end { order: 3; margin-left: auto; align-self: center; }
+.oc-feed.is-grouped > .oc-msg.is-cont > .oc-plat { display: none; }
 .oc-feed.is-grouped > .oc-msg.is-cont > .oc-time { display: block; margin: 0; }
 /* Design rule 201 (the owner, 11-14): a page starts within 12 px of the bar, 8 px on a phone. */
 @media (max-width: 640px) { .oc-page { padding-top: 8px; } }

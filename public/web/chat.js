@@ -896,7 +896,7 @@
   // Where a Global line was said: the channel's display name, its stream's title, a red pulse when it is live now
   // (server/web/pages.js whereChip draws the same for the first page).
   function whereChip(m) {
-    var channel = String(m.stream_channel);
+    var channel = String(m.stream_channel || m.source_channel);
     var name = String(m.stream_channel_name || channel).slice(0, 60);
     var title = String(m.source_stream_title || '').replace(/\s+/g, ' ').trim().slice(0, 140);
     var live = m.source_is_live === true || Number(m.source_is_live) === 1;
@@ -984,6 +984,38 @@
       evCardNoPic(t);
     }, true);
   }
+  // Task CN: a channel !sound command relayed to Global is the same "played !name" pill as in the channel, never
+  // dropped or shown as raw text. The sound payload rides on the live frame as m.sound and in history under
+  // metadata.sound; old rows carry only metadata.
+  function channelSoundOf(m) {
+    if (!m) return null;
+    if (m.message_type === 'channel-sound') {
+      if (m.sound && typeof m.sound === 'object') return m.sound;
+      var meta = m.metadata;
+      if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
+      return meta && meta.sound && typeof meta.sound === 'object' ? meta.sound : null;
+    }
+    return null;
+  }
+  function channelSoundPill(m) {
+    var snd = channelSoundOf(m);
+    if (!snd) return null;
+    var cmd = String(snd.command || '').replace(/[^a-z0-9_-]/gi, '').slice(0, 40);
+    // Never echo raw user arguments: only the canonical command and the parsed speed/pitch modifiers drawn below.
+    var label = 'played !' + cmd;
+    var pill = el('span', 'channel-sound-pill');
+    var ic = document.createElement('i'); ic.className = 'fa-solid fa-volume-high'; ic.setAttribute('aria-hidden', 'true'); pill.appendChild(ic);
+    pill.appendChild(document.createTextNode(' ' + label));
+    var sp = Number(snd.speed || 1);
+    if (Math.abs(sp - 1) > 0.001) {
+      var bs = el('span', 'channel-sound-mod'); bs.appendChild(el('i', 'fa-solid fa-gauge-high')); bs.appendChild(document.createTextNode(' ' + sp.toFixed(2) + 'x')); pill.appendChild(bs);
+    }
+    var ps = Number(snd.pitchShift || 0);
+    if (Math.abs(ps) > 0.5) {
+      var bp = el('span', 'channel-sound-mod'); bp.appendChild(el('i', 'fa-solid fa-music')); bp.appendChild(document.createTextNode(' ' + (ps > 0 ? '+' : '') + Math.round(ps))); pill.appendChild(bp);
+    }
+    return pill;
+  }
   function globalItem(m) {
     var ev = eventOf(m);
     if (ev) {
@@ -996,6 +1028,8 @@
       row.appendChild(clock(m.timestamp)); row.appendChild(document.createTextNode(' ')); row.appendChild(cardFor(ev)); return row;
     }
     var li = el('li', 'oc-msg'); li.dataset.id = m.id || ''; li.dataset.user = m.user_id || '';
+    // The picture the message names (12-18): Media pictures at 80 px WebP (an item SVG at its raw address never draws).
+    if (typeof m.avatar_url === 'string' && /^https:\/\/[^\s"')]+$/.test(m.avatar_url)) li.dataset.av = /^https:\/\/openvibe\.media\/o\/med_[0-9A-Z]{26}$/.test(m.avatar_url) ? m.avatar_url + '?w=80&fmt=webp' : m.avatar_url;
     li.appendChild(clock(m.timestamp)); li.appendChild(document.createTextNode(' '));
     var handle = m.core_username || (m.user_id ? m.username : null);
     var name = m.display_name || m.username || m.anon_id || 'someone';
@@ -1003,7 +1037,17 @@
     var plat = (PLATFORM_NAMES[sp] ? { slug: sp, rest: name } : null) || platformOf(name) || platformOf(m.username);
     if (plat && platformOf(name)) name = platformOf(name).rest || 'someone';
     var isRelay = !handle && !!plat;
-    if (isRelay) li.dataset.relayId = relayKey(plat.slug, name);
+    if (isRelay) {
+      li.dataset.relayId = relayKey(plat.slug, name);
+      // Use the relay's actual handle, never the display name used for its badge/card.
+      var raw = String(m.username || '').trim(), tagged = platformOf(raw);
+      if (tagged && tagged.slug === plat.slug) raw = tagged.rest.trim();
+      else {
+        var label = /^([a-z]+):(.+)$/i.exec(raw);
+        if (label && platformSlug(label[1]) === plat.slug) raw = label[2].trim();
+      }
+      if (raw) li.dataset.authorRelay = relayKey(plat.slug, raw);
+    }
     var who;
     if (handle) { who = el('a', 'oc-name'); who.appendChild(wearing(m, name, handle)); if (OV_SUBJECT.test(m.subject)) { who.href = LIVE + '/u/' + m.subject; who.setAttribute('data-subject', m.subject); who.setAttribute('data-handle', handle); } if (/^(https:\/\/|\/[^/])/.test(String(m.avatar_url || ''))) who.setAttribute('data-av', m.avatar_url); if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color); }
     else if (isRelay) { who = el('button', 'oc-name oc-anon oc-relay-name'); who.type = 'button'; who.setAttribute('data-relay-platform', plat.slug); who.setAttribute('data-relay-name', name); who.setAttribute('aria-haspopup', 'dialog'); who.appendChild(wearing(m, name, null)); }
@@ -1011,11 +1055,17 @@
     if (plat) who.insertBefore(platformBadge(plat.slug), who.firstChild);
     li.appendChild(who);
     var b = badge(m.role); if (b) li.appendChild(b);
-    if (m.stream_channel) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(m)); }
+    if (m.stream_channel || m.source_channel) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(m)); }
     li.appendChild(document.createTextNode(' '));
-    var t = el('span', 'oc-text'); textWithLinks(t, m.message, m.mentions); li.appendChild(t);
-    if (m.stream_id) li.dataset.stream = m.stream_id;
-    emotify(t, m.stream_id);
+    var t = el('span', 'oc-text');
+    var soundPill = channelSoundPill(m);
+    if (soundPill) t.appendChild(soundPill);
+    else textWithLinks(t, m.message, m.mentions);
+    li.appendChild(t);
+    var sourceStream = m.source_stream_id || m.stream_id;
+    if (sourceStream) li.dataset.stream = sourceStream;
+    if (m.channel_user_id) li.dataset.channelOwner = m.channel_user_id;
+    if (!soundPill) emotify(t, m.stream_id);
     if (m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     var attached = mediaAttachments(m.media_attachments); if (attached) li.appendChild(attached);
     addCard(li, m);
@@ -1035,7 +1085,7 @@
       .then(function (d) {
         if (!d || !d.messages) return;
         removeIds(d.deleted_ids);
-        d.messages.forEach(function (m) { if (((m.message_type || 'chat') === 'chat' || eventOf(m)) && !m.is_deleted) append(globalItem(m), m.id); });
+        d.messages.forEach(function (m) { if (((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || eventOf(m)) && !m.is_deleted) append(globalItem(m), m.id); });
         if (d.latest_id) latest = Math.max(latest, d.latest_id);
       }).catch(function () {});
   }
@@ -1292,7 +1342,7 @@
           var back = el('button', 'oc-find-more', 'Back to the results'); back.type = 'button';
           back.addEventListener('click', function () { search(lastQ); });
           ul.parentNode.insertBefore(back, ul);
-          ms.forEach(function (x) { if ((x.message_type || 'chat') === 'chat') ul.appendChild(line(x, Number(x.id) === Number(m.id) ? lastQ : '', Number(x.id) === Number(m.id))); });
+          ms.forEach(function (x) { if ((x.message_type || 'chat') === 'chat' || x.message_type === 'channel-sound') ul.appendChild(line(x, Number(x.id) === Number(m.id) ? lastQ : '', Number(x.id) === Number(m.id))); });
           say('');
           var hit = ul.querySelector('.is-hit'); if (hit) hit.scrollIntoView({ block: 'center' });
         }).catch(function () { say('That part of Global did not load'); });
@@ -1448,6 +1498,112 @@
   }
   function startDm() {
     var base = '/api/dm/conversations/' + encodeURIComponent(cfg.conversation);
+    var receiptsSent = {}, receiptTimer = 0, receiptRetryTimer = 0, receiptBackoffMs = 1000;
+    var receiptsSuspended = false;   // after 401/403 no receipt is sent until an authenticated conversation read succeeds again
+    var receiptDenialGen = 0;        // bumped on every 401/403; only a read started after the latest denial may resume receipts
+    var RECEIPT_BATCH_MAX = 500;   // the server's markRead limit: chunk to it and mark only accepted ids
+    function hasRetryableReceipts() {
+      return Object.keys(receiptsSent).some(function (k) { return receiptsSent[k] === 'failed' || receiptsSent[k] === 'parked'; });
+    }
+    function scheduleReceiptRetry() {
+      if (receiptRetryTimer || receiptsSuspended) return;
+      var delay = receiptBackoffMs;
+      receiptBackoffMs = Math.min(Math.max(receiptBackoffMs * 2, 1000), 60000);
+      receiptRetryTimer = setTimeout(function () { receiptRetryTimer = 0; flushReceipts(); }, delay);
+    }
+    function sendReceiptBatch(batch) {
+      if (receiptsSuspended) return;
+      batch.forEach(function (id) { receiptsSent[id] = 'pending'; });
+      fetch(base + '/read', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_ids: batch }) })
+        .then(function (r) {
+          if (r.status === 401 || r.status === 403) return { denied: true };
+          if (!r.ok) throw new Error('read failed');
+          if (typeof r.json !== 'function') return { ok: true, accepted: null };
+          return r.json().then(function (d) {
+            return { ok: true, accepted: d && Array.isArray(d.accepted) ? d.accepted.map(Number) : null };
+          }, function () { return { ok: true, accepted: null }; });
+        })
+        .then(function (out) {
+          if (out && out.denied) {
+            // A permission failure suspends receipts for the whole conversation and parks the batch for reauthorization:
+            // an authenticated conversation read (or a fresh session) started after this denial sends the parked ids.
+            receiptDenialGen++;
+            receiptsSuspended = true;
+            if (receiptRetryTimer) { clearTimeout(receiptRetryTimer); receiptRetryTimer = 0; }
+            batch.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'parked'; });
+            return;
+          }
+          // Only ids the server explicitly acknowledged are cleared; missing/unparseable acknowledgements stay retryable.
+          if (!out || !Array.isArray(out.accepted)) {
+            batch.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'failed'; });
+            scheduleReceiptRetry();
+            return;
+          }
+          var acceptedSet = {};
+          out.accepted.forEach(function (id) { acceptedSet[Number(id)] = true; });
+          batch.forEach(function (id) {
+            if (acceptedSet[id]) receiptsSent[id] = true;
+            else if (receiptsSent[id] === 'pending') receiptsSent[id] = 'failed';
+          });
+          if (hasRetryableReceipts()) scheduleReceiptRetry();
+          else receiptBackoffMs = 1000;
+        })
+        .catch(function () {
+          // Retain every observed id until its POST succeeds: a scroll away must not lose a failed receipt. Transient
+          // errors back off (1 s, 2 s, 4 s ... up to a minute) instead of hammering the route every second.
+          batch.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'failed'; });
+          scheduleReceiptRetry();
+        });
+    }
+    function receiptReadDenied() { receiptDenialGen++; receiptsSuspended = true; if (receiptRetryTimer) { clearTimeout(receiptRetryTimer); receiptRetryTimer = 0; } }
+    function receiptAccessConfirmed(gen) {
+      if (gen !== receiptDenialGen || !receiptsSuspended) return;   // a read started before the latest denial is not proof
+      receiptsSuspended = false;
+      receiptBackoffMs = 1000;
+      if (hasRetryableReceipts()) flushReceipts(); else scheduleReceipts();
+    }
+    function markDelivered(ids) {
+      if (receiptsSuspended) return;
+      var seen = {};
+      var delivered = (ids || []).map(Number).filter(function (id) {
+        if (!(id > 0) || seen[id] || (receiptsSent[id] && receiptsSent[id] !== 'failed' && receiptsSent[id] !== 'parked')) return false;
+        seen[id] = true; return true;
+      });
+      for (var i = 0; i < delivered.length; i += RECEIPT_BATCH_MAX) sendReceiptBatch(delivered.slice(i, i + RECEIPT_BATCH_MAX));
+    }
+    function flushReceipts() {
+      if (receiptsSuspended) return;
+      var retry = [];
+      Object.keys(receiptsSent).forEach(function (k) {
+        if (receiptsSent[k] === 'failed' || receiptsSent[k] === 'parked') retry.push(Number(k));
+      });
+      if (retry.length) markDelivered(retry);
+      else receiptBackoffMs = 1000;
+    }
+    // A message is seen only once its row is actually in the visible feed and the browser viewport: history prefetch
+    // and polling can render rows off-screen (scroll restoration keeps them above), and those stay unread until seen.
+    function scheduleReceipts() {
+      clearTimeout(receiptTimer);
+      receiptTimer = setTimeout(function () {
+        if (receiptsSuspended || document.hidden || !feed) return;
+        var box = feed.getBoundingClientRect();
+        var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+        var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+        var top = Math.max(box.top, 0), bottom = Math.min(box.bottom, vh);
+        var left = Math.max(box.left, 0), right = Math.min(box.right, vw);
+        var ids = [];
+        Array.prototype.forEach.call(feed.querySelectorAll('[data-id]'), function (x) {
+          var r = x.getBoundingClientRect(), id = Number(x.dataset.id) || 0;
+          var midY = (r.top + r.bottom) / 2, midX = (r.left + r.right) / 2;
+          if (id && !receiptsSent[id] && r.height > 0 && midY >= top && midY <= bottom && midX >= left && midX <= right) {
+            ids.push(id);
+          }
+        });
+        if (ids.length) markDelivered(ids);
+      }, 150);
+    }
+    feed.addEventListener('scroll', scheduleReceipts, { passive: true });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) scheduleReceipts(); });
     function connectDm() {
       var dmSocket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
       dmSocket.onopen = function () { dmSocket.send(JSON.stringify({ type: 'join', token: sessionToken() })); };
@@ -1456,21 +1612,34 @@
     }
     connectDm();
     window.OvChatHistory.attach(feed, document.getElementById('oc-history-state'), function (before) {
+      var gen = receiptDenialGen;
       return fetch(base + '/messages?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
-        .then(function (r) { return r.ok ? r.json() : null; });
+        .then(function (r) {
+          if (r.status === 401 || r.status === 403) { receiptReadDenied(); return null; }
+          if (!r.ok) return null;
+          receiptAccessConfirmed(gen);
+          return r.json();
+        });
     }, dmItem, cfg.historyMore);
     function poll() {
       if (document.hidden) return;
+      var gen = receiptDenialGen;
       fetch(base + '/messages?after=' + latest + '&limit=100', { credentials: 'same-origin' })
-        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (r) {
+          if (r.status === 401 || r.status === 403) { receiptReadDenied(); return null; }
+          if (!r.ok) return null;
+          receiptAccessConfirmed(gen);
+          return r.json();
+        })
         .then(function (d) {
           if (!d || !d.messages || !d.messages.length) return;
           d.messages.forEach(function (m) { latest = Math.max(latest, Number(m.id) || 0); append(dmItem(m), m.id); });
-          fetch(base + '/read', { method: 'POST', credentials: 'same-origin' }).catch(function () {});
+          scheduleReceipts();
         }).catch(function () {});
     }
     setInterval(poll, 4000);
     document.addEventListener('visibilitychange', poll);
+    scheduleReceipts();
     // The header's dot and state line refresh every 60 s while the tab is visible (Network's read is cached 30 s).
     if (cfg.other) {
       var refreshPresence = function () {

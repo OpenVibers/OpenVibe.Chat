@@ -4,6 +4,7 @@
  * GET  /api/dm/conversations          — list conversations
  * POST /api/dm/conversations          — create or get 1-on-1 / group
  * GET  /api/dm/conversations/:id      — get conversation details + participants
+ * GET  /api/dm/conversations/:id/stats   — participants only: opens and seen (never people counts)
  * GET  /api/dm/conversations/:id/messages — paginated messages
  * POST /api/dm/conversations/:id/messages — send a message
  * POST /api/dm/conversations/:id/read — mark conversation read
@@ -36,7 +37,12 @@ async function dmSettingsOf(target) {
 
 // Chat-internal columns (the Network subject next to Live's ids) are not part of Live's API.
 function publicMessage(m) {
-    if (m) { if (m.subject == null && m.sender_subject_id) m.subject = m.sender_subject_id; delete m.sender_subject_id; delete m.edit_history; }
+    if (m) {
+        if (m.subject == null && m.sender_subject_id) m.subject = m.sender_subject_id;
+        delete m.sender_subject_id;
+        delete m.edit_history;
+        delete m.seen_at;   // receipts are aggregate-only (GET .../stats), never per-message fields
+    }
     return m;
 }
 
@@ -230,6 +236,21 @@ router.get('/conversations/:id', async (req, res) => {
     }
 });
 
+// A conversation's numbers for its participants only (views plan step 5): opens and seen messages, never people counts.
+router.get('/conversations/:id/stats', async (req, res) => {
+    try {
+        const convId = parseInt(req.params.id, 10);
+        if (!Number.isSafeInteger(convId) || !await dm.isParticipant(convId, req.user.id)) {
+            return res.status(403).json({ error: 'Not a participant' });
+        }
+        const stats = await dm.conversationStats(convId);
+        res.set('Cache-Control', 'private, no-store').json(stats);
+    } catch (err) {
+        console.error('[DM] Conversation stats error:', err.message);
+        res.status(500).json({ error: 'Failed to load conversation stats' });
+    }
+});
+
 // Get messages (paginated)
 router.get('/conversations/:id/messages', async (req, res) => {
     try {
@@ -340,14 +361,17 @@ router.post('/conversations/:id/read', readLimit, async (req, res) => {
         if (!await dm.isParticipant(convId, req.user.id)) {
             return res.status(403).json({ error: 'Not a participant' });
         }
-        await dm.markRead(convId, req.user.id);
+        const rawIds = req.body && (req.body.message_ids !== undefined ? req.body.message_ids : req.body.ids);
+        const hasDeliveredIds = Array.isArray(rawIds);
+        const accepted = await dm.markRead(convId, req.user.id, hasDeliveredIds ? rawIds : null);
 
         // Clear matching DM notifications on the Network (through Live's utils/notify)
         try {
             ctx.effects.markDmRead(req.user.id, convId);
         } catch { /* non-critical */ }
 
-        res.json({ ok: true });
+        // A bare mark-read call keeps its legacy `{ ok: true }` response; a delivered-id call returns the ids accepted.
+        res.json(hasDeliveredIds ? { ok: true, accepted: Array.isArray(accepted) ? accepted : [] } : { ok: true });
     } catch (err) {
         console.error('[DM] Mark read error:', err.message);
         res.status(500).json({ error: 'Failed' });

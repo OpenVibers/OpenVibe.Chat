@@ -12,7 +12,7 @@
  *
  * Discord-style voice/video channels accessible from the Chat tab.
  * Uses full-mesh WebRTC peer connections (each participant ↔ every other).
- * Signaling only — no media passes through the server.
+ * Relay-only signaling; media goes through TURN, not this server.
  *
  * A permanent "Public" lobby channel always exists. Users can create
  * temporary channels. Stream-linked channels are auto-created when a
@@ -39,6 +39,7 @@
  */
 'use strict';
 
+const { cleanCandidate, cleanSdp } = require('./relay-signaling');
 const WebSocket = require('ws');
 const config = require('../config');
 const ctx = require('../live-context');
@@ -478,6 +479,7 @@ class CallServer {
 
         ws.send(JSON.stringify({
             type: 'welcome',
+            relay_only: true, // Live waits for server-side filtering before it starts WebRTC.
             peerId,
             channelId: resolvedId,
             channelName: channel.name,
@@ -603,11 +605,13 @@ class CallServer {
 
         switch (msg.type) {
             case 'offer': case 'answer': case 'ice-candidate': {
-                // Validate SDP/candidate size to prevent abuse
-                if (msg.sdp && (typeof msg.sdp.sdp !== 'string' || msg.sdp.sdp.length > 16384)) break;
-                if (msg.candidate && (typeof msg.candidate.candidate !== 'string' || msg.candidate.candidate.length > 2048)) break;
+                // Enforce relay-only even when a previously loaded browser still offers direct ICE.
+                // Reject malformed descriptions; drop non-relay trickle silently so legacy mixed ICE can still relay.
+                const fields = msg.type === 'ice-candidate' ? { candidate: cleanCandidate(msg.candidate) }
+                    : { sdp: cleanSdp(msg.sdp, msg.type) };
+                if (!fields.candidate && !fields.sdp) break;
                 const tp = room.get(msg.targetPeerId);
-                if (tp && tp.ws.readyState === WebSocket.OPEN) tp.ws.send(JSON.stringify({ type: msg.type, fromPeerId: peerId, sdp: msg.sdp, candidate: msg.candidate }));
+                if (tp && tp.ws.readyState === WebSocket.OPEN) tp.ws.send(JSON.stringify({ type: msg.type, fromPeerId: peerId, ...fields }));
                 break;
             }
             case 'mute': {

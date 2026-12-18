@@ -33,7 +33,11 @@
   var callMode = '';             // the channel's mode from the welcome: 'mic', 'mic+cam' or 'cam+mic'
   var camTrack = null, camStream = null, forceCamOff = !canTalk, camStarting = false;
   var attempt = 0;   // each join; a teardown makes an attempt still starting stale
-  var iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
+/* 12-18 (the owner: "Don't use peer to peer systems anywhere… it shouldn't show any IPs"): every call's media goes
+     through OpenVibe's TURN relay only (iceTransportPolicy 'relay'), so no one in a call ever learns another person's
+     address, and Google's STUN is gone. Without the relay a call does not connect at all rather than go direct. */
+  var iceServers = [];
+  function turnOnly(list) { return (Array.isArray(list) ? list : []).filter(function (s) { var u = [].concat(s && s.urls || []); return u.length && u.every(function (x) { return /^turns?:/.test(String(x)); }); }); }
   var ringing = cfg.call.ring && cfg.call.ring.id ? cfg.call.ring : null;   // the callee the caller waits for
   var ringSock = null;
   var peers = new Map();      // peerId → { pc, audio, videoTx, videoStream, pending: [candidates] }
@@ -458,7 +462,7 @@
   }
   function createPeer(id, initiator) {
     closePeer(id);
-    var pc = new RTCPeerConnection({ iceServers: iceServers });
+    var pc = new RTCPeerConnection({ iceServers: iceServers, iceTransportPolicy: 'relay' });
     var p = { pc: pc, audio: null, videoTx: null, videoStream: null, pending: [] };
     peers.set(id, p);
     if (localStream) tracksOf(localStream, 'audio').forEach(function (t) { pc.addTrack(t, localStream); });
@@ -610,8 +614,8 @@
     status('Joining…');
     var ice = fetch('/api/chat/ice-servers', { credentials: 'same-origin' })
       .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { if (d && Array.isArray(d.iceServers) && d.iceServers.length) iceServers = d.iceServers; })
-      .catch(function () { /* STUN only */ });
+      .then(function (d) { iceServers = turnOnly(d && d.iceServers); })
+      .catch(function () { iceServers = []; });
     var md = media();
     var mic = canTalk && md
       ? md.getUserMedia({ audio: micConstraints(prefs.mic, false), video: false })
@@ -619,6 +623,7 @@
       : Promise.resolve();
     Promise.all([ice, mic]).then(function () {
       if (mine !== attempt) return;
+      if (!iceServers.length) { teardown('The call relay is not reachable right now, so the call did not start: OpenVibe calls never connect people directly.'); return; }
       ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/call?channelId=' + encodeURIComponent(cfg.call.channel));
       ws.onopen = function () { var t = sessionToken(); if (t) send({ type: 'auth-update', token: t }); };
       ws.onmessage = function (ev) { var m; try { m = JSON.parse(ev.data); } catch (e) { return; } onMessage(m); };

@@ -166,7 +166,7 @@ function platformBadge(slug) {
  * and at the row's right end (the owner's place for it); the whole title is its tooltip.
  */
 function whereChip(m) {
-    const channel = m && m.stream_channel;
+    const channel = m && (m.stream_channel || m.source_channel);
     if (!channel) return '';
     const name = String(m.stream_channel_name || channel).slice(0, 60);
     const title = String(m.source_stream_title || '').replace(/\s+/g, ' ').trim().slice(0, 140);
@@ -183,6 +183,24 @@ function dmAuthor(m, cls) {
     const attrs = personCardAttrs(m.subject || m.sender_subject_id, m.username);
     const tag = attrs ? 'a' : 'span';
     return '<' + tag + ' class="' + cls + '"' + attrs + nameAttr(m) + '>' + esc(m.display_name || m.username) + '</' + tag + '>';
+}
+/** Task CN: a channel sound command relayed to Global draws the same "played !name" pill as the channel room. */
+function channelSoundPillHtml(m) {
+    let snd = null;
+    if (m.message_type === 'channel-sound') {
+        snd = m.sound && typeof m.sound === 'object' ? m.sound : null;
+        if (!snd) { try { const meta = typeof m.metadata === 'string' ? JSON.parse(m.metadata) : m.metadata; snd = meta && meta.sound && typeof meta.sound === 'object' ? meta.sound : null; } catch { snd = null; } }
+    }
+    if (!snd) return '';
+    const cmd = String(snd.command || '').replace(/[^a-z0-9_-]/gi, '').slice(0, 40);
+    // Never echo raw user arguments: only the canonical command and the parsed speed/pitch modifiers below.
+    const label = `played !${cmd}`;
+    let mods = '';
+    const sp = Number(snd.speed || 1);
+    if (Math.abs(sp - 1) > 0.001) mods += `<span class="channel-sound-mod"><i class="fa-solid fa-gauge-high" aria-hidden="true"></i> ${esc(sp.toFixed(2))}x</span>`;
+    const ps = Number(snd.pitchShift || 0);
+    if (Math.abs(ps) > 0.5) mods += `<span class="channel-sound-mod"><i class="fa-solid fa-music" aria-hidden="true"></i> ${ps > 0 ? '+' : ''}${esc(String(Math.round(ps)))}</span>`;
+    return `<span class="channel-sound-pill"><i class="fa-solid fa-volume-high" aria-hidden="true"></i> ${esc(label)}${mods}</span>`;
 }
 function globalMessage(m) {
     const t = hhmm(m.timestamp);
@@ -203,6 +221,18 @@ function globalMessage(m) {
     // "Hide their lines" in this browser), and the line carries the platform:name key so the page can collapse it.
     const relay = !handle && !!plat;
     const relayKey = relay ? `${plat.slug}:${String(bare).trim().toLowerCase()}` : '';
+    // The grouping key is the relay's handle, not the separately rendered display spelling.
+    let relayAuthor = '';
+    if (relay) {
+        let raw = String(m.username || '').trim();
+        const tagged = platformOf(raw);
+        if (tagged && tagged.slug === plat.slug) raw = tagged.rest.trim();
+        else {
+            const label = /^([a-z]+):(.+)$/i.exec(raw);
+            if (label && platformSlug(label[1]) === plat.slug) raw = label[2].trim();
+        }
+        if (raw) relayAuthor = `${plat.slug}:${raw.toLowerCase()}`;
+    }
     const name = attrs
         ? (plat ? platformBadge(plat.slug) : '') + `<span class="oc-name-text"${attrs}>${esc(bare)}</span>`
         : (plat ? platformBadge(plat.slug) : '') + (fx ? `<span class="ov-fx ${fx}">${esc(bare)}</span>` : esc(bare));
@@ -215,7 +245,14 @@ function globalMessage(m) {
             ? `<button type="button" class="oc-name oc-anon oc-relay-name"${relayAttrs} aria-haspopup="dialog">${attrs ? '' : hatHtml(m)}${name}</button>`
             : `<span class="oc-name oc-anon">${name}</span>`;
     const where = whereChip(m);
-    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${Number(m.stream_id) ? ` data-stream="${Number(m.stream_id)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${linkify(m.message, m.mentions)}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}</li>`;
+    const soundPill = channelSoundPillHtml(m);
+    const textHtml = soundPill || linkify(m.message, m.mentions);
+    const sourceStream = Number(m.source_stream_id || m.stream_id);
+    const channelOwner = Number(m.channel_user_id);
+    const avatar = String(m.avatar_url || '');
+    const rowAvatar = /^https:\/\/[^\s"')]+$/.test(avatar)
+        ? (/^https:\/\/openvibe\.media\/o\/med_[0-9A-Z]{26}$/.test(avatar) ? avatar + '?w=80&fmt=webp' : avatar) : '';
+    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${sourceStream ? ` data-stream="${sourceStream}"` : ''}${channelOwner ? ` data-channel-owner="${channelOwner}"` : ''}${relayAuthor ? ` data-author-relay="${esc(relayAuthor)}"` : ''}${rowAvatar ? ` data-av="${esc(rowAvatar)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}</li>`;
 }
 function dmMessage(m, me, view = 'room') {
     const t = hhmm(m.created_at);
@@ -384,7 +421,7 @@ ${about ? `<p>${esc(about)}</p>
         // And not what OpenVibe's global room does not show of other rooms' lines (chat/global-standard.js).
         const shown = require('../chat/global-standard').filterFeed(messages)
             // 12-16: the announcements Global carries (live, a saved broadcast, updates, a Rundown story) show as their cards.
-            .filter((m) => !m.is_deleted && ((m.message_type || 'chat') === 'chat' || eventCards.eventOf(m)) && !(m.user_id && hidden.has(Number(m.user_id))));
+            .filter((m) => !m.is_deleted && ((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || eventCards.eventOf(m)) && !(m.user_id && hidden.has(Number(m.user_id))));
         // What people wear: their name effects, from the decor cache (one Live read per 200 people, kept a minute). The
         // page waits for that read a quarter of a second at most: Live slow or down never holds the page, the names just
         // stay plain until the cache is warm.
@@ -427,7 +464,7 @@ ${about ? `<p>${esc(about)}</p>
         ].filter((pane) => pane.html);
         const explore = pickBlock({ key: 'explore', label: 'Explore OpenVibe.Chat', head: 'Explore OpenVibe.Chat', panes });
         const inlineStyles = [];
-        const feedList = `<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${shown.slice().reverse().map(globalMessage).join('\n') || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
+        const feedList = `<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" data-oc-global-feed aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${shown.slice().reverse().map(globalMessage).join('\n') || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
         // Someone signed in gets the app shell (the plan, 2026-11-09, stage V2): Global chat is a destination on the
         // rail, the side column is Home's, and the feed fills the middle with the composer at its foot.
         // 12-16 (the owner: "make it so you can still access all the other features of our chat system like friends,
@@ -816,7 +853,10 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
         const viewKind = others.length <= 1 ? 'one_to_one' : 'group';
         const viewDefaults = await require('../chat/view-defaults').of(me.id);
         const view = savedView?.view || viewDefaults[viewKind] || (viewKind === 'one_to_one' ? 'bubbles' : 'room');
-        try { await dm.markRead(id, me.id); } catch { /* best effort */ }
+        try { await dm.markRead(id, me.id, msgs.map((m) => m.id)); } catch { /* best effort */ }
+        try { await dm.noteConversationOpen(id); } catch { /* best effort */ }
+        const dmStats = await dm.conversationStats(id).catch(() => null);
+        const dmStatsLine = dmStats ? `<p class="oc-muted oc-dm-stats" id="oc-dm-stats">Opens: ${dmStats.opens} · Seen: ${dmStats.seen}</p>` : '';
         const error = req.query.error ? notice('error', String(req.query.error).slice(0, 200)) : '';
         // A 1:1 conversation: block or unblock the other person here; a block (either way) closes the composer.
         const other = conv && !conv.is_group && others.length === 1 ? others[0] : null;
@@ -868,7 +908,7 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
                 rail: shell.rail({ home: true, dmUnread, servers: shell.railServers(mineServers) }),
                 side: shell.sideHome({ dms, friends: contacts.friends, requests: contacts.requests, you: { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } }),
                 sideLabel: 'Home',
-                main: `${ui.head({ title: other ? `<span${nameAttr({ subject: other.subject_id }, other.username)}>${esc(other.display_name || other.username)}</span>` : esc(title), sub: `<span id="oc-dm-status">${subLine}</span>`, avatar, back: { href: '/messages', label: 'All chats', list: true }, actions: [callForm, tools].filter(Boolean), cls: 'oc-dm-head' })}${error}
+                main: `${ui.head({ title: other ? `<span${nameAttr({ subject: other.subject_id }, other.username)}>${esc(other.display_name || other.username)}</span>` : esc(title), sub: `<span id="oc-dm-status">${subLine}</span>`, avatar, back: { href: '/messages', label: 'All chats', list: true }, actions: [callForm, tools].filter(Boolean), cls: 'oc-dm-head' })}${dmStatsLine}${error}
 <ol class="oc-feed oc-room-feed${view === 'bubbles' ? ' oc-bubbles' : ''}" id="oc-feed" aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${msgs.map((m) => dmMessage(m, me, view)).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
 ${composer}`,
                 mainLabel: title,
