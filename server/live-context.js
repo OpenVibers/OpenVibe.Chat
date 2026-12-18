@@ -279,13 +279,21 @@ async function upsertRows(table, cols, rows) {
                         AND excluded.display_name <> ''
                     THEN excluded.display_name
                     WHEN ctx_users.identity_revision IS NULL AND excluded.identity_revision IS NULL
-                        AND ctx_users.display_name IS NULL AND excluded.display_name <> ''
+                        AND (ctx_users.display_name IS NULL OR ctx_users.display_name = ctx_users.username)
+                        AND excluded.display_name <> ''
                     THEN excluded.display_name
                     ELSE ctx_users.display_name END`;
             }
             if (['username', 'identity_revision'].includes(c)) {
-                return `${c} = CASE WHEN ctx_users.identity_revision IS NULL
-                    OR excluded.identity_revision > ctx_users.identity_revision
+                // No revision anywhere is no authority to move the handle alone (07:06): an
+                // unversioned snapshot used to move username while the display CASE kept the
+                // old label -- a mixed identity. The pair moves atomically: with a revision,
+                // or on the both-missing legacy path only when no real label can be stranded.
+                return `${c} = CASE WHEN excluded.identity_revision IS NOT NULL
+                    AND (ctx_users.identity_revision IS NULL OR excluded.identity_revision > ctx_users.identity_revision)
+                    THEN excluded.${c}
+                    WHEN ctx_users.identity_revision IS NULL AND excluded.identity_revision IS NULL
+                    AND (ctx_users.display_name IS NULL OR ctx_users.display_name = ctx_users.username)
                     THEN excluded.${c} ELSE ctx_users.${c} END`;
             }
         }
@@ -397,11 +405,14 @@ async function reconcileUserNames({ apply = false } = {}) {
                 // Both revisions missing (05:37): flattened/blank input never
                 // replaces a real label; only a flattened/absent existing label
                 // may take a real incoming one, username unchanged.
-                const labelOnly = row.username === old.username
-                    && (old.display_name == null || old.display_name === old.username)
-                    && shown !== row.username;
-                if (!labelOnly) {
-                    if (shown !== old.display_name) counts.unresolved++;
+                // A REAL incoming label may instead take the whole pair atomically
+                // (07:06): a mixed row (new handle, stranded old label) repairs to
+                // the incoming pair instead of staying mixed forever.
+                const storedFlattened = old.display_name == null || old.display_name === old.username;
+                const labelOnly = row.username === old.username && storedFlattened && shown !== row.username;
+                const pairRepair = !storedFlattened && shown !== row.username;
+                if (!labelOnly && !pairRepair) {
+                    if (row.username !== old.username || shown !== old.display_name) counts.unresolved++;
                     continue;
                 }
             }

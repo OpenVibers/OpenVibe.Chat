@@ -246,6 +246,26 @@ t('both revisions missing: a flattened sync or backfill never replaces a real la
     assert.strictEqual(row.display_name, 'Kid Two', 'both-missing repair still fills a flattened label');
 });
 
+t('a no-revision snapshot never splits the name pair; backfill repairs a mixed pair atomically (07:06)', async () => {
+    const kid3 = h.addUser('kid_three', { subject: ids.newId('user') });
+    await h.ctx.upsertUser({ ...h.live.users.get(kid3.id), display_name: 'Kid Three', identity_revision: undefined });
+    // Legacy snapshot after a rename: new handle, same real label, no revisions anywhere.
+    await h.ctx.upsertUser({ ...h.live.users.get(kid3.id), username: 'kid_three_new', display_name: 'Kid Three', identity_revision: undefined });
+    let row = await h.ctx.getUserById(kid3.id);
+    assert.deepStrictEqual([row.username, row.display_name], ['kid_three', 'Kid Three'], 'sync keeps the pair unchanged without authority');
+    // The backfill takes the incoming pair whole instead of leaving it mixed.
+    h.live.users.set(kid3.id, { ...h.live.users.get(kid3.id), username: 'kid_three_new', display_name: 'Kid Three', identity_revision: undefined });
+    await h.ctx.reconcileUserNames({ apply: true });
+    row = await h.ctx.getUserById(kid3.id);
+    assert.deepStrictEqual([row.username, row.display_name], ['kid_three_new', 'Kid Three'], 'backfill repairs the pair atomically');
+    // Flattened stored label: the legacy path still moves both fields together.
+    const kid4 = h.addUser('kid_four', { subject: ids.newId('user') });
+    await h.ctx.upsertUser({ ...h.live.users.get(kid4.id), display_name: 'kid_four', identity_revision: undefined });
+    await h.ctx.upsertUser({ ...h.live.users.get(kid4.id), username: 'kid_four_new', display_name: 'Kid Four', identity_revision: undefined });
+    row = await h.ctx.getUserById(kid4.id);
+    assert.deepStrictEqual([row.username, row.display_name], ['kid_four_new', 'Kid Four'], 'the both-missing legacy path updates the pair atomically');
+});
+
 t('/metrics counts where sign-ins were decided', async () => {
     const m = (await h.http('GET', '/metrics')).text;
     for (const via of ['local', 'live', 'rejected']) assert.match(m, new RegExp(`chat_auth_resolutions\\{[^}]*via="${via}"[^}]*\\} [1-9]`), via);
