@@ -102,12 +102,14 @@
   // in on its own site and hands the frame the new token.
   document.addEventListener('click', function (e) {
     var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-    if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    // Explicit targets, downloads and modified clicks keep the browser's own behaviour.
+    if (a.hasAttribute('download') || (a.target && a.target !== '_self')) return;
     var href = a.getAttribute('href') || '';
     // A link to Live (a live chip, a channel) belongs at the host's top level, never as a second site inside the frame.
     try {
       var target = new URL(a.href || href, location.href);
-      if (target.origin === 'https://openvibe.live' && hostNavigates) {
+      if (target.origin === 'https://openvibe.live' && hostNavigates && /^\/@[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_-]+)?\/?$/.test(target.pathname)) {
         e.preventDefault();
         allowed.forEach(function (o) { try { window.parent.postMessage({ type: 'ov-chat-navigate', href: target.href }, o); } catch (err) { /* not this one */ } });
         return;
