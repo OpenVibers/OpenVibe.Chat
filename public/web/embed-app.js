@@ -80,9 +80,13 @@
   // has no navbar (the host has one), so the composer's OpenVibeNavbar.viewerToken() is this; without it the Add sheet
   // offered no Images or Files (the owner's phone, 12-12: "can't attach images or files").
   var latest = '';
+  // The host that understands ov-chat-navigate says so on hello. An older host gets the normal link.
+  var hostNavigates = false;
   if (!window.OpenVibeNavbar) window.OpenVibeNavbar = { viewerToken: function () { return latest; } };
   window.addEventListener('message', function (e) {
     if (allowed.indexOf(e.origin) < 0 || !e.data) return;
+    // Only the embedding parent can say it navigates; another window on a listed site cannot turn interception on.
+    if (e.data.type === 'ov-chat-capabilities') { if (e.source === window.parent) hostNavigates = e.data.navigate === true; return; }
     if (e.data.type === 'ov-chat-theme') {
       var look = { vars: e.data.vars, scheme: e.data.scheme, blend: !!e.data.blend, shell: e.data.shell };
       applyTheme(look);
@@ -99,8 +103,19 @@
   // in on its own site and hands the frame the new token.
   document.addEventListener('click', function (e) {
     var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-    if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    // Explicit targets, downloads and modified clicks keep the browser's own behaviour.
+    if (a.hasAttribute('download') || (a.target && a.target !== '_self')) return;
     var href = a.getAttribute('href') || '';
+    // A link to Live (a live chip, a channel) belongs at the host's top level, never as a second site inside the frame.
+    try {
+      var target = new URL(a.href || href, location.href);
+      if (target.origin === 'https://openvibe.live' && hostNavigates && /^\/@[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_-]+)?\/?$/.test(target.pathname)) {
+        e.preventDefault();
+        allowed.forEach(function (o) { try { window.parent.postMessage({ type: 'ov-chat-navigate', href: target.href }, o); } catch (err) { /* not this one */ } });
+        return;
+      }
+    } catch (err) { /* a malformed href stays in the frame */ }
     if (!/^\/auth\/login(?:[?#]|$)/.test(href)) return;
     e.preventDefault();
     allowed.forEach(function (o) { try { window.parent.postMessage({ type: 'ov-chat-signin' }, o); } catch (err) { /* not this one */ } });
