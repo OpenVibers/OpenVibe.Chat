@@ -1448,9 +1448,9 @@
   }
   function startDm() {
     var base = '/api/dm/conversations/' + encodeURIComponent(cfg.conversation);
-    var receiptsSent = {}, receiptTimer = 0;
+    var receiptsSent = {}, receiptTimer = 0, receiptRetryTimer = 0;
     function markDelivered(ids) {
-      var delivered = (ids || []).map(Number).filter(function (id) { return id > 0 && !receiptsSent[id]; });
+      var delivered = (ids || []).map(Number).filter(function (id) { return id > 0 && (!receiptsSent[id] || receiptsSent[id] === 'failed'); });
       if (!delivered.length) return;
       delivered.forEach(function (id) { receiptsSent[id] = 'pending'; });
       fetch(base + '/read', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_ids: delivered }) })
@@ -1459,9 +1459,16 @@
           delivered.forEach(function (id) { receiptsSent[id] = true; });
         })
         .catch(function () {
-          delivered.forEach(function (id) { if (receiptsSent[id] === 'pending') delete receiptsSent[id]; });
-          setTimeout(scheduleReceipts, 1000);
+          // Retain every observed id until its POST succeeds: a scroll away must not lose a failed receipt.
+          delivered.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'failed'; });
+          clearTimeout(receiptRetryTimer);
+          receiptRetryTimer = setTimeout(flushReceipts, 1000);
         });
+    }
+    function flushReceipts() {
+      var failed = [];
+      Object.keys(receiptsSent).forEach(function (k) { if (receiptsSent[k] === 'failed') failed.push(Number(k)); });
+      if (failed.length) markDelivered(failed);
     }
     // A message is seen only once its row is actually in the visible feed and the browser viewport: history prefetch
     // and polling can render rows off-screen (scroll restoration keeps them above), and those stay unread until seen.

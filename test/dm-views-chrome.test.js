@@ -84,12 +84,16 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         }, { timeout: 8000 });
         let afterFail = await stats();
         if (await p.evaluate('window.__readAttempts === 1')) assert.strictEqual(afterFail.seen, 50, 'a failed receipt leaves the row pending, not locally sent');
+        // Scroll away while the failed receipt is still pending: the retry must still deliver the observed id.
+        await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); f.scrollTop = f.scrollHeight; f.dispatchEvent(new Event('scroll')); })()`);
+        await new Promise((r) => setTimeout(r, 50));
+        assert.strictEqual(await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); const row = f.querySelector('[data-id="1"]'); const a = f.getBoundingClientRect(), b = row.getBoundingClientRect(); return (b.top + b.bottom) / 2 < a.top; })()`), true, 'the failed row is scrolled out of view before the retry');
         await b.eventually(async () => {
-            assert.ok(await p.evaluate('window.__readAttempts >= 2'), 'the pending receipt retries after failure');
+            assert.ok(await p.evaluate('window.__readAttempts >= 2'), 'the pending receipt retries after failure even after scrolling away');
             const s2 = await stats();
-            assert.strictEqual(s2.seen, 51, 'scrolling the 51st message into view eventually sends its receipt');
+            assert.strictEqual(s2.seen, 51, 'scrolling away does not lose the observed message receipt');
         }, { timeout: 8000 });
-        console.log('dm-views-chrome: prefetched rows stay unread until scrolled into view, and a failed receipt retries');
+        console.log('dm-views-chrome: prefetched rows stay unread until scrolled into view, and a failed receipt retries even after scrolling away');
     } finally {
         await browser.close().catch(() => {});
         await h.close();
