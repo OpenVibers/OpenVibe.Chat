@@ -279,8 +279,10 @@ async function upsertRows(table, cols, rows) {
             if (table === 'ctx_users') {
                 if (r.subject_id && !require('./chat/references').isSubject(r.subject_id)) continue;
                 r = { ...r, identity_revision: nameRevision(r) };
-                if (typeof r.display_name !== 'string' || !/^[A-Za-z0-9_]{3,24}$/.test(r.display_name)
-                    || r.display_name.toLowerCase() !== String(r.username).toLowerCase()) r = { ...r, display_name: r.username };
+                // Keep Live's real display name (relay chips and rosters show it);
+                // the identity_revision CASE in the SQL above keeps the
+                // username/display_name pair atomic against stale syncs.
+                if (typeof r.display_name !== 'string' || !r.display_name.trim()) r = { ...r, display_name: r.username };
             }
             await st.run(...cols.map((c) => (r[c] === undefined ? null : (typeof r[c] === 'boolean' ? (r[c] ? 1 : 0) : r[c]))), now);
         }
