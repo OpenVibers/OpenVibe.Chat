@@ -110,23 +110,31 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
         let probeDir = null;
         let probeDb = null;
         try {
-            probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvibe-chat-pglite-probe-'));
-            fs.cpSync(template, probeDir, { recursive: true });
-            probeDb = new PGlite(probeDir, { parsers });
-            await probeDb.waitReady;
-            const result = await probeDb.query("SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'public'");
-            const n = Number(result && result.rows && result.rows[0] && result.rows[0].n);
-            return Number.isFinite(n) && n > 0 ? 'healthy' : 'corrupt';
-        } catch (err) {
-            const text = `${err && err.code || ''} ${err && err.message || ''}`;
-            if (/ENOSPC|EDQUOT|EROFS|EACCES|EMFILE|ENFILE|no space|quota/i.test(text)) return 'unknown';
-            return 'corrupt';
+            try {
+                probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvibe-chat-pglite-probe-'));
+                fs.cpSync(template, probeDir, { recursive: true });
+            } catch {
+                // Scratch/source I/O failure is not proof that the shared template is corrupt.
+                return 'unknown';
+            }
+            try {
+                probeDb = new PGlite(probeDir, { parsers });
+                await probeDb.waitReady;
+                const result = await probeDb.query("SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'public'");
+                const n = Number(result && result.rows && result.rows[0] && result.rows[0].n);
+                if (Number.isFinite(n) && n > 0) return 'healthy';
+                if (Number.isFinite(n) && n === 0) return 'corrupt';
+                return 'unknown';
+            } catch (err) {
+                const text = `${err && err.code || ''} ${err && err.message || ''}`;
+                if (/corrupt|invalid checkpoint|invalid page|invalid magic|not a database/i.test(text)) return 'corrupt';
+                return 'unknown';
+            }
         } finally {
             if (probeDb) await probeDb.close().catch(() => {});
             if (probeDir) { try { fs.rmSync(probeDir, { recursive: true, force: true }); } catch {} }
         }
     }
-
     async function recoverPublishedTemplate(failedStat) {
         try {
             const lockText = String(process.pid);
@@ -197,11 +205,16 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
             const resourceError = /ENOSPC|EDQUOT|EROFS|EACCES|EMFILE|ENFILE|no space|quota/i.test(errText);
             let recovered = false;
             try {
-                if (cacheStage === 'copy' && (cacheFailure.code === 'ENOENT' || !fs.existsSync(template))) {
+                if (!resourceError && templateStat) {
+                    if (!templateReady()) {
+                        // A reader that already saw the template can catch a builder mid-replacement.
+                        const waitUntil = Date.now() + 5000;
+                        while (!templateReady() && Date.now() < waitUntil) await sleep(50);
+                    }
+                    if (templateReady()) recovered = await recoverPublishedTemplate(templateStat);
+                } else if (cacheStage === 'copy' && (cacheFailure.code === 'ENOENT' || !fs.existsSync(template))) {
                     await ensureTemplate();
                     recovered = templateReady();
-                } else if (!resourceError && templateReady() && templateStat) {
-                    recovered = await recoverPublishedTemplate(templateStat);
                 }
             } catch { recovered = false; }
             if (recovered) {
