@@ -36,6 +36,7 @@
  * number is a chat_messages id. Cursors are opaque keyset cursors on
  * (timestamp, ref); after/before are inclusive ISO timestamp bounds.
  */
+const { platformOf } = require('../chat/relay-visibility');
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ROOM_KINDS = "('community', 'party')";
 
@@ -86,21 +87,33 @@ function createChatArchive(db) {
         };
     }
 
-    // The hidden-relay clause mirrors server/chat/relay-visibility.js identity and
-    // scope rules in SQL: platform aliases (yt, robotstreamer), [tag]/tag: prefixes,
-    // site-wide and channel-scoped rules; an unresolvable stream scope fails closed.
+    // Both halves of the moderation identity use one fully trimmed stored name.
+    // Tag fallback is for policy; the explicit filter still selects stored source_platform.
+    const WS_CHARS = ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+    const wsSql = [...WS_CHARS].map((c) => `chr(${c.codePointAt(0)})`).join(' || ');
+    const wsClass = `[${WS_CHARS}]`;
+    const trim = (expr) => `btrim(${expr}, ${wsSql})`;
+    const platform = (expr) => `CASE lower(${trim(expr)}) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END`;
+    const sourcePlatform = platform("coalesce(cm.source_platform, '')");
+    const relayName = trim("coalesce(cm.username, '')");
+    const bracketPlatform = platform(`substring(${relayName} from '^\\[([A-Za-z]+)\\]')`);
+    const colonPlatform = platform(`substring(${relayName} from '^([A-Za-z]+):')`);
+    const relayPlatform = `COALESCE(${sourcePlatform}, ${bracketPlatform}, ${colonPlatform})`;
+    const relayHandle = `CASE WHEN ${bracketPlatform} IS NOT NULL THEN substring(${relayName} from '^\\[[A-Za-z]+\\]${wsClass}*(.*)$') WHEN ${colonPlatform} IS NOT NULL THEN substring(${relayName} from '^[A-Za-z]+:(.*)$') ELSE ${relayName} END`;
+    const relayChannel = `COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = COALESCE((SELECT s.user_id FROM ctx_streams s WHERE s.id = cm.stream_id), cm.channel_user_id)))`;
     const CHAT_PUBLIC = `cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL AND cm.message_type = 'chat'
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(cm.subject_id, cu.subject_id))
         AND NOT EXISTS (SELECT 1 FROM hidden_relay_users hr
-            WHERE (hr.channel_id IS NULL OR hr.channel_id = COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = COALESCE((SELECT s.user_id FROM ctx_streams s WHERE s.id = cm.stream_id), cm.channel_user_id))))
-              AND CASE lower(btrim(hr.platform)) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END = COALESCE(CASE lower(btrim(coalesce(cm.source_platform, ''))) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^\\[([A-Za-z]+)\\]')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^([A-Za-z]+):')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END)
-              AND lower(btrim(hr.external_username)) = lower(btrim(CASE WHEN CASE lower(substring(btrim(coalesce(cm.username, '')) from '^\\[([A-Za-z]+)\\]')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END IS NOT NULL THEN substring(btrim(coalesce(cm.username, '')) from '^\\[[A-Za-z]+\\]\\s*(.*)$') WHEN CASE lower(substring(btrim(coalesce(cm.username, '')) from '^([A-Za-z]+):')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END IS NOT NULL THEN substring(btrim(coalesce(cm.username, '')) from '^[A-Za-z]+:(.*)$') ELSE btrim(coalesce(cm.username, '')) END)))
-        AND (COALESCE(CASE lower(btrim(coalesce(cm.source_platform, ''))) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^\\[([A-Za-z]+)\\]')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^([A-Za-z]+):')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END) IS NULL OR (cm.stream_id IS NULL AND cm.channel_user_id IS NULL) OR COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = COALESCE((SELECT s.user_id FROM ctx_streams s WHERE s.id = cm.stream_id), cm.channel_user_id))) IS NOT NULL)`;
-    // Only global chat is archived today: a stream or channel id does not prove the
-    // stream is public, so unverified stream chat stays out of every read (listings,
-    // counts, permalinks) until Live can confirm publicity. The channel scope opens
-    // in this one place when that confirmation exists.
+            WHERE (hr.channel_id IS NULL OR hr.channel_id = ${relayChannel})
+              AND ${platform('hr.platform')} = ${relayPlatform}
+              AND lower(${trim('hr.external_username')}) = lower(${trim(relayHandle)}))
+        AND (${relayPlatform} IS NULL OR (cm.stream_id IS NULL AND cm.channel_user_id IS NULL) OR ${relayChannel} IS NOT NULL)`;
+    // Only global chat is archived today: a channel/stream ID does not prove publicity.
     const CHAT_SCOPED = '(cm.is_global = 1)';
+    const platformFilter = (v, parts, params) => {
+        const want = platformOf(v);
+        if (want) { parts.push(`${sourcePlatform} = ?`); params.push(want); } else parts.push('1 = 0');
+    };
     // Room visibility mirrors normal Chat for an anonymous reader (server/rooms): the room
     // itself public and unarchived, never an assistant (Vibe) room, never the staff room
     // (workspace + slug 'staff' — staff's own, nobody else reads it), and a server channel
@@ -154,7 +167,8 @@ function createChatArchive(db) {
         const scope = opts.scope || null;
         const dir = opts.order === 'desc' ? 'DESC' : 'ASC';
         const limit = clampLimit(opts.limit);
-        const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform: opts.platform || null }) : null;
+        const platform = opts.platform ? (platformOf(opts.platform) || String(opts.platform)) : null;
+        const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform }) : null;
         // Channel/stream scope: deliberately empty until Live confirms a stream is
         // public (see CHAT_SCOPED) -- a channel id alone proves no visibility.
         const timePred = (expr, params) => {
@@ -172,7 +186,7 @@ function createChatArchive(db) {
 
         const branches = [];
         const wantChat = scope !== 'room';
-        const wantRoom = !opts.platform && (!scope || scope === 'room');
+        const wantRoom = !platform && (!scope || scope === 'room');
         if (wantChat) {
             const params = [];
             const parts = [CHAT_PUBLIC];
@@ -180,7 +194,7 @@ function createChatArchive(db) {
             else if (scope === 'channel') parts.push('1 = 0');
             else parts.push(CHAT_SCOPED);
             if (personP) { if (personP.chatSql) { parts.push(personP.chatSql); params.push(...personP.chatParams); } else parts.push('1 = 0'); }
-            if (opts.platform) { parts.push('cm.source_platform = ?'); params.push(String(opts.platform)); }
+            if (platform) platformFilter(platform, parts, params);
             parts.push(...timePred('cm.timestamp', params), ...searchPred('cm.message', params));
             branches.push({ cols: CHAT_COLS, from: 'chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id', parts, params, tsExpr: 'cm.timestamp', idExpr: 'cm.id', srcLit: `'chat'` });
         }
@@ -271,13 +285,13 @@ function createChatArchive(db) {
     }
 
     async function person(name, opts = {}) {
-        const pred = await personPredicates(name, { platform: opts.platform || null });
-        const platform = opts.platform ? String(opts.platform) : null;
+        const platform = opts.platform ? (platformOf(opts.platform) || String(opts.platform)) : null;
+        const pred = await personPredicates(name, { platform });
         let chatCount = 0, roomCount = 0, probe = null;
         if (pred && pred.chatSql) {
             const parts = [CHAT_PUBLIC, CHAT_SCOPED, pred.chatSql];
             const params = [...pred.chatParams];
-            if (platform) { parts.push('cm.source_platform = ?'); params.push(platform); }
+            if (platform) platformFilter(platform, parts, params);
             const where = parts.join(' AND ');
             chatCount = Number((await db.get(`SELECT COUNT(*) AS n FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where}`, params)).n);
             probe = await db.get(`SELECT cm.username AS snap, cm.source_platform AS platform, (cm.anon_id IS NOT NULL) AS is_anon, cm.subject_id AS subject FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} ORDER BY cm.timestamp ASC LIMIT 1`, params);

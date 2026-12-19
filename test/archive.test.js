@@ -108,6 +108,8 @@ test('platform filter keeps only that relay platform', async () => {
     assert.deepEqual(refs(await archive.messages({ platform: 'kick' })), ['c3']);
 });
 
+
+
 test('time bounds are inclusive and applied in both tables', async () => {
     assert.deepEqual(refs(await archive.messages({ scope: 'global', after: '2026-10-26T10:20:00.000Z' })), ['c20', 'c22', 'c10', 'c11']);
     assert.deepEqual(refs(await archive.messages({ scope: 'global', before: '2026-10-26T10:10:00.000Z' })), ['c1', 'c3']);
@@ -181,4 +183,52 @@ test('message: one message with same-scope context; removed/private targets are 
     const around20 = await archive.message('c20', { context: 10 });
     assert.deepEqual(around20.before.map((m) => m.ref), ['c1', 'c3', 'c13', 'c15', 'c4', 'c19'], 'neighbors of a channel-tagged GLOBAL row stay global (no stream rows leak in)');
     assert.deepEqual(around20.after.map((m) => m.ref), ['c22', 'c10', 'c11']);
+});
+
+test('relay platform filters canonicalize like moderation: aliases, case and whitespace meet stored aliases', async () => {
+    // A visible row whose STORED platform is itself an alias ('YT').
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [25, null, null, null, 'AliasOkFan', 'zelda aliasstored part', 'chat', 1, 0, 0, 'YT', null, null, T(15), null]);
+    // Stored platforms wrapped in tab/newline and NBSP: JS trim() (moderation) strips
+    // them all; SQL btrim strips only spaces unless given the same set.
+    const NBSP = '\u00a0';
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [26, null, null, null, 'TabFan', 'zelda tabstored part', 'chat', 1, 0, 0, '\tYT\n', null, null, T(16), null]);
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [27, null, null, null, 'NbspFan', 'zelda nbspstored part', 'chat', 1, 0, 0, `${NBSP}YouTube${NBSP}`, null, null, T(17), null]);
+    // Narrow NBSP + thin space and BOM wrappers (the rest of JS trim()'s set), plus a
+    // hidden relay whose tag is followed by a narrow NBSP: moderation hides it (JS \s is
+    // Unicode-wide), so the archive must hide it too — one whitespace set for both parsers.
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [28, null, null, null, 'NarrowFan', 'zelda narrowstored part', 'chat', 1, 0, 0, '\u202fYT\u2009', null, null, T(18), null]);
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [29, null, null, null, 'BomFan', 'zelda bomstored part', 'chat', 1, 0, 0, '\ufeffYouTube', null, null, T(18), null]);
+    await db.run('INSERT INTO hidden_relay_users (channel_id, platform, external_username) VALUES (NULL, ?, ?)', ['youtube', 'HideNbspFan']);
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [30, null, null, null, '[YouTube]\u202fHideNbspFan', 'zelda nbsptagged hidden', 'chat', 1, 0, 0, 'youtube', null, null, T(20), null]);
+    // The tag's platform and handle use the same normalized identity for all archive reads.
+    for (const [id, name, source] of [[31, '\t[YouTube]\u202fHideNbspFan', 'youtube'], [32, '\u2009yt:HideNbspFan', null]]) {
+        await db.run(`INSERT INTO chat_messages (id, username, message, message_type, is_global, source_platform, timestamp)
+            VALUES (?, ?, ?, 'chat', 1, ?, ?)`, [id, name, 'relay policy fixture', source, T(20)]);
+        assert.equal(await archive.message(id, { context: 0 }), null, 'permalink honors the normalized relay identity');
+    }
+    const globalRefs = refs(await archive.messages({ scope: 'global' }));
+    assert.ok(!globalRefs.includes('c31') && !globalRefs.includes('c32'), 'global archive honors the normalized relay identity');
+    const yt = ['c15', 'c25', 'c26', 'c27', 'c28', 'c29', 'c19', 'c22'];
+    assert.deepEqual(refs(await archive.messages({ platform: 'youtube' })), yt, 'canonical filter meets stored aliases, tabs, newlines and NBSP');
+    assert.deepEqual(refs(await archive.messages({ platform: 'YT' })), yt, 'filter alias folds case');
+    assert.deepEqual(refs(await archive.messages({ platform: ' YouTube ' })), yt, 'filter whitespace and case fold');
+    assert.deepEqual(refs(await archive.messages({ platform: '\tYouTube\n' })), yt, 'filter tab/newline folds like moderation');
+    assert.deepEqual(refs(await archive.messages({ platform: `${NBSP}yt${NBSP}` })), yt, 'filter NBSP folds like moderation');
+    assert.deepEqual(refs(await archive.messages({ platform: '\u202fyt\ufeff' })), yt, 'filter narrow-NBSP/BOM folds like moderation');
+    assert.ok(!JSON.stringify(await archive.messages({ platform: 'youtube' })).includes('nbsptagged'), 'an NBSP-after-tag hidden relay stays hidden (visibility parity)');
+    assert.equal((await archive.person('NarrowFan', { platform: 'youtube' })).counts.total, 1, 'person counts meet a narrow-NBSP/thin-space-wrapped stored platform');
+    assert.equal((await archive.person('BomFan', { platform: 'yt' })).counts.total, 1, 'person counts meet a BOM-wrapped stored platform');
+    assert.equal((await archive.person('TabFan', { platform: 'youtube' })).counts.total, 1, 'person counts meet a tab/newline-wrapped stored platform');
+    assert.equal((await archive.person('NbspFan', { platform: 'yt' })).counts.total, 1, 'person counts meet an NBSP-wrapped stored platform');
+    assert.deepEqual(refs(await archive.messages({ platform: 'robotstreamer' })), [], 'the rs alias family has no rows here, and never falls back to unfiltered');
+    assert.deepEqual(refs(await archive.messages({ platform: 'myspace' })), [], 'an unknown platform matches nothing, never everything');
+    const person = await archive.person('AliasOkFan', { platform: 'yt' });
+    assert.equal(person.platform, 'youtube', 'person echoes the canonical platform');
+    assert.equal(person.counts.total, 1, 'the person filter meets the stored alias');
 });

@@ -74,4 +74,4 @@ async function filter(rows, { stream, ownerId, scoped = false } = {}) {
     }
 }
 
-module.exports = { filter };
+module.exports = { filter, platformOf };
