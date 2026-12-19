@@ -17,29 +17,26 @@ function mountPath(layer) {
     return /[\\^$()|[\]*+?]/.test(src) ? null : src;
 }
 
-/** Every route of the app behind `server` (an http.Server): [{ path, methods, afterGlobalJson? }]. */
+/** Every route of the app behind `server` (an http.Server): [{ path, methods }]. */
 function listRoutes(server) {
     const app = server.listeners('request').find((fn) => fn && fn._router);
     if (!app) throw new Error('no Express app on this server');
     const out = [];
-    let afterGlobalJson = false;
-    const walk = (stack, prefix, parsed) => {
+    const walk = (stack, prefix) => {
         for (const layer of stack) {
-            const isParsed = prefix === '' ? afterGlobalJson : parsed;
             if (layer.route) {
                 const methods = Object.keys(layer.route.methods).filter((m) => layer.route.methods[m]);
-                for (const p of [].concat(layer.route.path)) if (typeof p === 'string') out.push({ path: prefix + p, methods, afterGlobalJson: isParsed });
+                for (const p of [].concat(layer.route.path)) if (typeof p === 'string') out.push({ path: prefix + p, methods });
             } else if (layer.handle && Array.isArray(layer.handle.stack)) {
                 const mp = mountPath(layer);
-                if (mp !== null) walk(layer.handle.stack, prefix + mp, isParsed);
+                if (mp !== null) walk(layer.handle.stack, prefix + mp);
             } else {
                 const mp = mountPath(layer);
-                if (prefix === '' && mp === '' && layer.handle && layer.handle.name === 'jsonParser') afterGlobalJson = true;
                 if (mp) out.push({ path: prefix + mp, methods: ['_all'] });
             }
         }
     };
-    walk(app._router.stack, '', false);
+    walk(app._router.stack, '');
     const seen = new Set();
     return out.filter((r) => { const k = `${r.methods.join(',')} ${r.path}`; if (seen.has(k)) return false; seen.add(k); return true; });
 }

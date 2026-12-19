@@ -9,9 +9,9 @@
  * permission subset of it — along with probes (/health, /ready), unknown paths, the owner-only
  * routes as the site owner (who may see the stored keys but not environment secrets), and the
  * permission-sensitive probes as all six original people (anonymous, viewer, streamer, global mod,
- * admin, site owner). Every write route with a broken body is tested as anonymous and admin (all
- * routes before the app-wide JSON parser; routes after it share that parser's one error path and
- * are sampled); the internal routes are checked with a wrong or missing service token and the
+ * admin, site owner), with every seeded parameter value per route. Every write route with a
+ * broken body is tested as anonymous and admin; the internal routes are checked with a wrong or
+ * missing service token and the
  * events webhook with a forged signature. No body or header may contain an environment secret;
  * the stored provider keys are shown to the site owner only (the TTS settings page, where they are
  * edited). The events outbox and the log lines written meanwhile may not contain them either.
@@ -73,12 +73,7 @@ t('every GET route, page and probe: no environment secret to anyone, no stored k
     let r;
     try {
         const nonsense = ['-1', '99999999999', "'\"<x>", 'x'.repeat(300)];
-        // One sampled parameter value per route, rotating through every value the crawl seeded
-        // before (valid ids/usernames, the numeric edge and malformed/very long ones), so the
-        // cross-route coverage is the same without the 8× per-route expansion.
-        const candidates = [people.stream, people.streamer.id, 'streamer', 1, ...nonsense];
-        let valueIndex = 0;
-        const values = () => [candidates[valueIndex++ % candidates.length]];
+        const values = () => [people.stream, people.streamer.id, 'streamer', 1, ...nonsense];
         const probes = ['/health', '/ready', '/api/nope', '/nope/nope', '/.env', '/api/%',
             '/api/chat/gif/trending?provider=tenor', '/api/chat/gif/search?provider=giphy&q=cats', '/api/chat/gif/search?provider=klipy&q=cats', '/api/chat/gif/trending', '/api/chat/gif/providers',
             '/api/tts/settings', '/api/tts/voices', '/api/tts/admin/settings', '/sitemap.xml', '/robots.txt', '/api/chat/search?q=x&limit=-1', '/api/chat/rooms?q=x', '/rooms?q=x', '/settings?q=x&before=%27', '/?q=x&provider=tenor',
@@ -105,23 +100,14 @@ t('every GET route, page and probe: no environment secret to anyone, no stored k
 
 t('every write route with a broken body, anonymous and as an admin: the error names no secret', async () => {
     const found = [];
-    const beforeParser = [];
-    const afterParser = [];
+    const routes = [];
     for (const route of listRoutes(h.server)) {
         const method = route.methods.find((m) => ['post', 'put', 'patch', 'delete'].includes(m));
         if (!method) continue;
-        for (const p of expand(route.path, () => [people.streamer.id]).slice(0, 1)) {
-            (route.afterGlobalJson ? afterParser : beforeParser).push({ method, p });
-        }
+        for (const p of expand(route.path, () => [people.streamer.id]).slice(0, 1)) routes.push({ method, p });
     }
-    // Routes after the app-wide express.json parser all fail in that same parser before their
-    // handler runs (one broken-body error handler, whatever the path or identity): sample them.
-    // Every route mounted before it (or with its own parser) is tested as both identities.
-    const sample = [];
-    const step = Math.max(1, Math.floor(afterParser.length / 8));
-    for (let i = 0; i < afterParser.length; i += step) sample.push(afterParser[i]);
     const jobs = [];
-    for (const { method, p } of [...beforeParser, ...sample]) for (const who of [null, people.admin]) jobs.push({ method, p, who });
+    for (const { method, p } of routes) for (const who of [null, people.admin]) jobs.push({ method, p, who });
     const orig = {};
     for (const m of ['log', 'info', 'warn', 'error']) { orig[m] = console[m]; console[m] = (...a) => { logs.push(a.map(String).join(' ')); }; }
     try {
