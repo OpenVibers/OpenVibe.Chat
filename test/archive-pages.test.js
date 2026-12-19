@@ -44,6 +44,23 @@ t('boot', async () => {
     const rm = (row) => db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (?, ?, ?, ?, ?, ?, ?)', row);
     await rm([9001, 9201, 9101, SA, 'roomorchid visible', T(6), 0]);
     await rm([9002, 9202, 9101, SA, 'roomorchid private', T(7), 0]);
+    // Normal-Chat anonymous exclusions the archive must mirror: the staff workspace room,
+    // assistant (Vibe) rooms, and channels of archived servers never render.
+    // Boot seeds the real staff room; make it (artificially) public to prove the archive still excludes it.
+    await db.run("UPDATE rooms SET visibility = 'public', workspace = 1 WHERE slug = 'staff'");
+    const staffRoom = await db.get("SELECT id FROM rooms WHERE slug = 'staff'");
+    await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id, assistant) VALUES (9204, 'vibe-private', 'Vibe Private', 'community', 'public', 9101, NULL, 1)");
+    await db.run("INSERT INTO chat_servers (id, slug, name, visibility, owner_id, archived_at) VALUES (303, 'arch-lab', 'Arch Lab', 'public', 9101, '2026-10-01T00:00:00.000Z'), (304, 'chan-lab', 'Chan Lab', 'public', 9101, NULL)");
+    await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id, channel_slug) VALUES (9205, 'arch-chan-int', 'Arch Chan', 'community', 'public', 9101, 303, 'arch-general'), (9206, 'chan-internal-slug', 'Chan Room', 'community', 'public', 9101, 304, 'general-chan')");
+    await rm([9003, staffRoom.id, 9101, SA, 'staffroomsecret part', T(8), 0]);
+    await rm([9004, 9204, 9101, SA, 'assistantsecret part', T(9), 0]);
+    await rm([9005, 9205, 9101, SA, 'archivedsecret part', T(10), 0]);
+    await rm([9006, 9206, 9101, SA, 'channelorchid visible', T(11), 0]);
+    // A renamed account: snapshot name is the OLD username; the stable subject must win the link.
+    const SD = 'usr_' + 'D'.repeat(26);
+    await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9104, ?, ?, ?)', ['zedrenamed', 'Zed Renamed', SD]);
+    await cm([9009, null, 9104, null, 'oldname-zed', 'renamedorchid visible', 'chat', 1, 0, 0, null, SD, null, T(12), null]);
+    globalThis.__SD = SD;
 });
 
 t('/logs index: search forms and the recent global day', async () => {
@@ -55,7 +72,7 @@ t('/logs index: search forms and the recent global day', async () => {
     assert.ok(!r.text.includes('deletedorchid') && !r.text.includes('optoutorchid'), 'index leaks nothing');
 });
 
-t('global day page: visible only, canonical, JSON-LD, short cache', async () => {
+t('global day page: visible only, canonical, JSON-LD, never shared-cacheable', async () => {
     const r = await req(`/logs/global/${DAY}`);
     assert.strictEqual(r.status, 200);
     assert.ok(r.text.includes('orchid visible global'), 'visible message renders');
@@ -66,8 +83,9 @@ t('global day page: visible only, canonical, JSON-LD, short cache', async () => 
     assert.ok(r.text.includes(`rel="canonical" href="${SITE}/logs/global/${DAY}"`), 'canonical names the day page');
     assert.ok(r.text.includes('"@type":"DiscussionForumPosting"') || r.text.includes('"@type": "DiscussionForumPosting"'), 'DiscussionForumPosting JSON-LD');
     assert.ok(r.text.includes('/logs/m/c9001'), 'permalinks present');
+    assert.ok(r.text.includes(`/logs/u/${globalThis.__SD}`), 'renamed account links by stable subject, not snapshot name');
     assert.ok(r.text.includes(`/logs/global/2026-10-25`) && r.text.includes(`/logs/global/2026-10-27`), 'prev/next day links');
-    assert.match(r.cache, /max-age=60/, 'past day cached 60 s (opt-out within a minute)');
+    assert.ok(r.cache.includes('no-store') && !r.cache.includes('public'), 'past day is no-store: viewer chrome must not be shared-cached and removals leave at once');
 });
 
 t('browser navigation (Accept: text/html) reaches the archive, not the site 404 card', async () => {
@@ -143,6 +161,30 @@ t('sitemap: only days with visible messages; index and robots point at it', asyn
     const robots = await req('/robots.txt');
     assert.ok(robots.text.includes('/logs/sitemap.xml'), 'robots names the logs sitemap');
     assert.ok(robots.text.includes('/logs/'), 'robots allows crawling /logs/');
+});
+
+t('staff workspace, assistant rooms and archived servers never render; server channels resolve by channel slug', async () => {
+    const staff = await req(`/logs/rooms/staff/${DAY}`);
+    assert.ok(!staff.text.includes('staffroomsecret'), 'the staff workspace room is staff-only, even marked public');
+    const vibe = await req(`/logs/rooms/vibe-private/${DAY}`);
+    assert.ok(!vibe.text.includes('assistantsecret'), 'assistant rooms are never public archive surfaces');
+    const arch = await req(`/logs/rooms/arch-lab/arch-general/${DAY}`);
+    assert.ok(!arch.text.includes('archivedsecret'), 'an archived server\'s channels stay out');
+    const chan = await req(`/logs/rooms/chan-lab/general-chan/${DAY}`);
+    assert.strictEqual(chan.status, 200);
+    assert.ok(chan.text.includes('channelorchid visible'), 'a server channel resolves by its actual channel slug');
+    const byInternal = await req(`/logs/rooms/chan-lab/chan-internal-slug/${DAY}`);
+    assert.ok(!byInternal.text.includes('channelorchid visible'), 'the internal room slug is not the channel slug');
+    const standalone = await req(`/logs/rooms/chan-internal-slug/${DAY}`);
+    assert.ok(!standalone.text.includes('channelorchid visible'), 'standalone room route never matches a server channel');
+    const search = await req('/logs/search?q=staffroomsecret');
+    assert.ok(search.text.includes('No public archived messages match'), 'staff room text is unsearchable too');
+});
+
+t('the archive limiter is scoped to /logs: other traffic does not spend it', async () => {
+    for (let i = 0; i < 140; i++) await (await fetch(`${h.base}/no-such-page-xyz`, { redirect: 'manual' })).text();
+    const r = await req('/logs');
+    assert.strictEqual(r.status, 200, 'archive still answers after a burst elsewhere');
 });
 
 t('refused caller: the per-address limit answers 429 (last, it consumes the budget)', async () => {

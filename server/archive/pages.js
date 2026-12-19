@@ -17,9 +17,9 @@
  *   GET /logs/search?q=&in=&from=&platform=&after=&before=
  *   GET /logs/sitemap.xml                       global day pages that have visible messages (62 days)
  *
- * Rate-limited per address. Past day pages carry a 60-second public cache: the plan's
- * opt-out promise is "within a minute"; deletion/opt-out purge at the edge is piece 2's
- * follow-up, so no longer cache is claimed. Search and person pages are never cached.
+ * Rate-limited per address, scoped to /logs only. Nothing is shared-cacheable: day pages
+ * render the signed-in viewer's identity in the site chrome, and a removed message must
+ * leave at once — every page is no-store (edge purge wants a viewer-free variant first).
  */
 const express = require('express');
 const rateLimit = require('express-rate-limit');
@@ -80,7 +80,12 @@ function authorHtml(m) {
         const href = `/logs/u/${encodeURIComponent(a.name || '')}?platform=${encodeURIComponent(a.platform || '')}`;
         return `<a href="${esc(href)}">${name}</a>${plat ? `<span class="ov-logs-badge">${esc(plat)}</span>` : ''}`;
     }
-    if (a.kind === 'account') return `<a href="/logs/u/${encodeURIComponent(a.name || '')}">${name}</a>`;
+    if (a.kind === 'account') {
+        // Link by the stable subject, not the snapshot name: a renamed account's old
+        // messages must still land on the same person page.
+        const ref = a.subjectId || a.name || '';
+        return `<a href="/logs/u/${encodeURIComponent(ref)}">${name}</a>`;
+    }
     return name; // anon reads 'guest'; deleted reads 'deleted account' — plain, no lookup route
 }
 
@@ -116,10 +121,15 @@ function createLogRoutes({ config }) {
     const site = String(config.web.baseUrl).replace(/\/+$/, '');
     const router = express.Router();
 
-    router.use(rateLimit({
+    router.use('/logs', rateLimit({
         windowMs: 60 * 1000, max: 120, standardHeaders: true, legacyHeaders: false,
         message: 'Too many archive requests from this address, slow down partner',
     }));
+
+    // Express 4 does not forward rejected promises from async handlers: without this a
+    // failed archive read hangs the request. Every handler goes through wrap -> next(err),
+    // the app's error handler.
+    const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
     async function send(req, res, o) {
         const actor = o.actor || await viewerOf(req).catch(() => ({ kind: 'anonymous' }));
@@ -149,8 +159,7 @@ function createLogRoutes({ config }) {
         const day = req.params.day;
         if (!validDay(day)) return notFound(req, res, 'That date');
         const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: 200, cursor: req.query.cursor || undefined });
-        const isToday = day === todayUtc();
-        const cache = isToday ? 'no-store' : 'public, max-age=60, stale-while-revalidate=300';
+        const cache = 'no-store'; // viewer chrome + instant removal: never shared-cacheable (see header)
         const comments = page.messages.slice(0, 50).map((m) => ({
             '@type': 'Comment', text: m.text, datePublished: isoOf(m.timestamp),
             url: `${site}/logs/m/${m.ref}`,
@@ -176,7 +185,7 @@ function createLogRoutes({ config }) {
         });
     }
 
-    router.get('/logs', async (req, res) => {
+    router.get('/logs', wrap(async (req, res) => {
         const days = [];
         for (let i = 0; i < 14; i++) {
             const day = shiftDay(todayUtc(), -i);
@@ -201,12 +210,12 @@ function createLogRoutes({ config }) {
                 + `<p>Stream channel chat joins the archive once Live can confirm which streams are public; until then channel days stay out rather than guess.</p>`
                 + '</main>',
         });
-    });
+    }));
 
-    router.get('/logs/global/:day', (req, res) => dayPage(req, res, { base: '/logs/global', heading: 'Global chat', scopeOpts: { scope: 'global' } }));
-    router.get('/logs/rooms/:room/:day', (req, res) => dayPage(req, res, { base: `/logs/rooms/${encodeURIComponent(req.params.room)}`, heading: `Room ${req.params.room}`, scopeOpts: { scope: 'room', roomSlug: req.params.room } }));
-    router.get('/logs/rooms/:server/:room/:day', (req, res) => dayPage(req, res, { base: `/logs/rooms/${encodeURIComponent(req.params.server)}/${encodeURIComponent(req.params.room)}`, heading: `Room ${req.params.room}`, scopeOpts: { scope: 'room', roomSlug: req.params.room, serverSlug: req.params.server } }));
-    router.get('/logs/@:name/:day', (req, res) => dayPage(req, res, { base: `/logs/@${encodeURIComponent(req.params.name)}`, heading: `Channel @${req.params.name}`, scopeOpts: { scope: 'channel', channel: req.params.name } }));
+    router.get('/logs/global/:day', wrap((req, res) => dayPage(req, res, { base: '/logs/global', heading: 'Global chat', scopeOpts: { scope: 'global' } })));
+    router.get('/logs/rooms/:room/:day', wrap((req, res) => dayPage(req, res, { base: `/logs/rooms/${encodeURIComponent(req.params.room.toLowerCase())}`, heading: `Room ${req.params.room.toLowerCase()}`, scopeOpts: { scope: 'room', roomSlug: req.params.room.toLowerCase(), standalone: true } })));
+    router.get('/logs/rooms/:server/:room/:day', wrap((req, res) => dayPage(req, res, { base: `/logs/rooms/${encodeURIComponent(req.params.server.toLowerCase())}/${encodeURIComponent(req.params.room.toLowerCase())}`, heading: `Room ${req.params.room.toLowerCase()}`, scopeOpts: { scope: 'room', serverSlug: req.params.server.toLowerCase(), channelSlug: req.params.room.toLowerCase() } })));
+    router.get('/logs/@:name/:day', wrap((req, res) => dayPage(req, res, { base: `/logs/@${encodeURIComponent(req.params.name)}`, heading: `Channel @${req.params.name}`, scopeOpts: { scope: 'channel', channel: req.params.name } })));
 
     router.get('/logs/u', (req, res) => {
         const name = String(req.query.name || '').trim();
@@ -215,7 +224,7 @@ function createLogRoutes({ config }) {
         return res.redirect(`/logs/u/${encodeURIComponent(name)}${platform ? `?platform=${encodeURIComponent(platform)}` : ''}`);
     });
 
-    router.get('/logs/u/:name', async (req, res) => {
+    router.get('/logs/u/:name', wrap(async (req, res) => {
         const name = String(req.params.name || '');
         const platform = String(req.query.platform || '').trim() || null;
         const person = await archive.person(name, { platform });
@@ -232,9 +241,9 @@ function createLogRoutes({ config }) {
                 + (page.nextCursor ? `<nav class="ov-logs-nav"><a href="?cursor=${encodeURIComponent(page.nextCursor)}${platform ? `&platform=${encodeURIComponent(platform)}` : ''}">Older messages →</a></nav>` : '')
                 + '</main>',
         });
-    });
+    }));
 
-    router.get('/logs/m/:ref', async (req, res) => {
+    router.get('/logs/m/:ref', wrap(async (req, res) => {
         const found = await archive.message(req.params.ref, { context: 10 });
         if (!found) return notFound(req, res, 'That message');
         const m = found.message;
@@ -252,9 +261,9 @@ function createLogRoutes({ config }) {
                 + `<ul class="ov-logs-list">${found.before.map((b) => messageLi(b)).join('')}${messageLi(m, { target: true })}${found.after.map((a) => messageLi(a)).join('')}</ul>`
                 + '</main>',
         });
-    });
+    }));
 
-    router.get('/logs/search', async (req, res) => {
+    router.get('/logs/search', wrap(async (req, res) => {
         const q = String(req.query.q || '');
         const scope = ['global', 'room'].includes(req.query.in) ? req.query.in : null;
         const from = String(req.query.from || '').trim() || null;
@@ -288,10 +297,10 @@ function createLogRoutes({ config }) {
                     : '<p>Type words to search every public message in the archive.</p>')
                 + more + '</main>',
         });
-    });
+    }));
 
     let sitemapCache = { at: 0, xml: null };
-    router.get('/logs/sitemap.xml', async (req, res) => {
+    router.get('/logs/sitemap.xml', wrap(async (req, res) => {
         if (!sitemapCache.xml || Date.now() - sitemapCache.at > 3600 * 1000) {
             const urls = [{ loc: `${site}/logs`, changefreq: 'daily', priority: 0.8 }];
             for (let i = 0; i < 62; i++) {
@@ -302,7 +311,7 @@ function createLogRoutes({ config }) {
             sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls) };
         }
         res.type('application/xml').set('Cache-Control', cachePolicy.htmlHeaders({ maxAge: 3600 })).send(sitemapCache.xml);
-    });
+    }));
 
     return router;
 }

@@ -101,8 +101,13 @@ function createChatArchive(db) {
     // counts, permalinks) until Live can confirm publicity. The channel scope opens
     // in this one place when that confirmation exists.
     const CHAT_SCOPED = '(cm.is_global = 1)';
+    // Room visibility mirrors normal Chat for an anonymous reader (server/rooms): the room
+    // itself public and unarchived, never an assistant (Vibe) room, never the staff room
+    // (workspace + slug 'staff' — staff's own, nobody else reads it), and a server channel
+    // only under a public, unarchived server.
     const ROOM_PUBLIC = `rm.is_deleted = 0 AND r.visibility = 'public' AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
-        AND (r.server_id IS NULL OR s.visibility = 'public')
+        AND COALESCE(r.assistant, 0) = 0 AND NOT (COALESCE(r.workspace, 0) = 1 AND r.slug = 'staff')
+        AND (r.server_id IS NULL OR (s.visibility = 'public' AND s.archived_at IS NULL))
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(rm.subject_id, cu.subject_id))`;
 
     const CHAT_COLS = `SELECT 'c' || cm.id AS ref, cm.id AS numeric_id, 'chat' AS source, cm.timestamp AS ts,
@@ -184,6 +189,8 @@ function createChatArchive(db) {
             const parts = [ROOM_PUBLIC];
             if (opts.roomId != null) { parts.push('rm.room_id = ?'); params.push(Number(opts.roomId)); }
             if (opts.roomSlug) { parts.push('r.slug = ?'); params.push(String(opts.roomSlug)); }
+            if (opts.standalone) parts.push('r.server_id IS NULL');
+            if (opts.channelSlug) { parts.push('r.channel_slug = ?'); params.push(String(opts.channelSlug)); }
             if (opts.serverSlug) { parts.push('s.slug = ?'); params.push(String(opts.serverSlug)); }
             if (personP) { if (personP.roomSql) { parts.push(personP.roomSql); params.push(...personP.roomParams); } else parts.push('1 = 0'); }
             parts.push(...timePred('rm.created_at', params), ...searchPred('rm.message', params));
