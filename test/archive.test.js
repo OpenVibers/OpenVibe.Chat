@@ -189,10 +189,21 @@ test('relay platform filters canonicalize like moderation: aliases, case and whi
     // A visible row whose STORED platform is itself an alias ('YT').
     await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [25, null, null, null, 'AliasOkFan', 'zelda aliasstored part', 'chat', 1, 0, 0, 'YT', null, null, T(15), null]);
-    const yt = ['c15', 'c25', 'c19', 'c22'];
-    assert.deepEqual(refs(await archive.messages({ platform: 'youtube' })), yt, 'canonical filter meets a stored alias');
+    // Stored platforms wrapped in tab/newline and NBSP: JS trim() (moderation) strips
+    // them all; SQL btrim strips only spaces unless given the same set.
+    const NBSP = '\u00a0';
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [26, null, null, null, 'TabFan', 'zelda tabstored part', 'chat', 1, 0, 0, '\tYT\n', null, null, T(16), null]);
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [27, null, null, null, 'NbspFan', 'zelda nbspstored part', 'chat', 1, 0, 0, `${NBSP}YouTube${NBSP}`, null, null, T(17), null]);
+    const yt = ['c15', 'c25', 'c26', 'c27', 'c19', 'c22'];
+    assert.deepEqual(refs(await archive.messages({ platform: 'youtube' })), yt, 'canonical filter meets stored aliases, tabs, newlines and NBSP');
     assert.deepEqual(refs(await archive.messages({ platform: 'YT' })), yt, 'filter alias folds case');
     assert.deepEqual(refs(await archive.messages({ platform: ' YouTube ' })), yt, 'filter whitespace and case fold');
+    assert.deepEqual(refs(await archive.messages({ platform: '\tYouTube\n' })), yt, 'filter tab/newline folds like moderation');
+    assert.deepEqual(refs(await archive.messages({ platform: `${NBSP}yt${NBSP}` })), yt, 'filter NBSP folds like moderation');
+    assert.equal((await archive.person('TabFan', { platform: 'youtube' })).counts.total, 1, 'person counts meet a tab/newline-wrapped stored platform');
+    assert.equal((await archive.person('NbspFan', { platform: 'yt' })).counts.total, 1, 'person counts meet an NBSP-wrapped stored platform');
     assert.deepEqual(refs(await archive.messages({ platform: 'robotstreamer' })), [], 'the rs alias family has no rows here, and never falls back to unfiltered');
     assert.deepEqual(refs(await archive.messages({ platform: 'myspace' })), [], 'an unknown platform matches nothing, never everything');
     const person = await archive.person('AliasOkFan', { platform: 'yt' });
