@@ -34,7 +34,7 @@ function dayOf(ts) {
  * This is the one page catalogue: /sitemap.xml takes its paths and /llms-full.txt takes its titles
  * and descriptions, so the two can never describe different sites.
  */
-async function publicPages() {
+async function publicPages(config) {
     const pages = (await rooms.list(null, { limit: 100 })).public;
     const out = [
         { path: '/', title: 'Global chat', text: 'The whole-network public chat: read the newest messages without an account and without JavaScript; signed-in people post here.', changefreq: 'hourly', priority: 1.0, lastmod: async () => await newestGlobalMessage() },
@@ -44,6 +44,8 @@ async function publicPages() {
         { path: '/updates', title: 'What shipped on OpenVibe.Chat and Party', text: 'The shared changelog for OpenVibe.Chat, newest first.', changefreq: 'daily', priority: 0.5 },
         { path: '/developers', title: 'Developers', text: 'Add a support inbox or a room to any website with one tag, use the visitor API, openvibe-sdk/chat, feeds from Claude Code and signed webhooks; the limits are stated here.', changefreq: 'weekly', priority: 0.6 },
     ];
+    // The archive index joins the catalogue only with the pages themselves (off until the opt-out control exists).
+    if (config?.archivePages?.enabled) out.push({ path: '/logs', title: 'Chat logs archive', text: 'Every public message on OpenVibe.Chat — global chat and public rooms — searchable and crawlable; direct messages, private rooms and removed messages are never here.', changefreq: 'daily', priority: 0.8 });
     for (const r of pages) {
         out.push({
             path: `/r/${r.slug}`,
@@ -128,8 +130,8 @@ curl -fsS -H "Accept: text/markdown" "${site}/" | head -20
         // The same rules as before, plus the search and AI crawlers the shared kit names by name and
         // the sitemap. Every previous Disallow is kept.
         res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(seo.robotsTxt({
-            sitemaps: [abs('/sitemap.xml')],
-            allow: ['/', '/vibe', '/updates', '/developers', '/rooms', '/r/', '/servers', '/s/'],
+            sitemaps: config.archivePages.enabled ? [abs('/sitemap.xml'), abs('/logs/sitemap.xml')] : [abs('/sitemap.xml')],
+            allow: config.archivePages.enabled ? ['/', '/vibe', '/updates', '/developers', '/rooms', '/r/', '/servers', '/s/', '/logs/'] : ['/', '/vibe', '/updates', '/developers', '/rooms', '/r/', '/servers', '/s/'],
             // A person's own Vibe chats and memory (/vibe/…) are theirs: never crawled. /vibe itself is the app's front.
             disallow: ['/r/*/settings', '/s/*/settings', '/join/', '/messages', '/settings', '/auth/', '/api/', '/vibe/'],
         }) + `# Agent manifest: ${abs('/.well-known/agent.json')}\n`);
@@ -177,7 +179,7 @@ curl -fsS -H "Accept: text/markdown" "${site}/" | head -20
     // from publicPages() — the same catalogue the sitemap uses — plus the shared legal routes, so a page
     // cannot be added to one artifact and forgotten in the other.
     router.get('/llms-full.txt', async (req, res) => {
-        const pages = [...(await publicPages()), ...legalPages()].map((p) => ({ url: abs(p.path), title: p.title, text: p.text }));
+        const pages = [...(await publicPages(config)), ...legalPages()].map((p) => ({ url: abs(p.path), title: p.title, text: p.text }));
         res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(seo.llmsFull({
             site: 'OpenVibe.Chat',
             summary: 'OpenVibe.Chat: the global chat for the whole OpenVibe network, public rooms and servers with text and voice channels, Vibe the assistant, direct messages and calls.',
@@ -193,7 +195,7 @@ curl -fsS -H "Accept: text/markdown" "${site}/" | head -20
 
     router.get('/sitemap.xml', async (req, res) => {
         const urls = [];
-        for (const p of await publicPages()) {
+        for (const p of await publicPages(config)) {
             const lastmod = p.lastmod ? await p.lastmod() : null;
             urls.push({ loc: abs(p.path), ...(lastmod ? { lastmod } : {}), changefreq: p.changefreq, priority: p.priority });
         }
