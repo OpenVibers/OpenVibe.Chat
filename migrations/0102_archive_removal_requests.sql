@@ -17,5 +17,6 @@ CREATE TABLE IF NOT EXISTS archive_removal_requests (
     decided_by text COLLATE "C",
     decision_note text COLLATE "C"
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_archive_removal_open_ref ON archive_removal_requests (ref) WHERE status = 'open';
+-- One immutable request per canonical message reference: duplicates (open or already decided) keep the first reporter's evidence.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_archive_removal_ref ON archive_removal_requests (ref);
 CREATE INDEX IF NOT EXISTS idx_archive_removal_status ON archive_removal_requests (status, id);

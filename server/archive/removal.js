@@ -8,9 +8,19 @@
  */
 const VALID_REASONS = ['mine', 'about_me', 'private', 'illegal'];
 const STATUSES = ['open', 'removed', 'declined'];
-const REF = /^([crl])([0-9]{1,16})$/;
+const REF = /^([crl])([0-9]{1,16})$/i;
 const SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const SOURCE = { c: 'chat', r: 'room', l: 'relay' };
+
+/** Canonical message ref: lower-case source prefix, no leading zeros on the numeric id (c0009001 -> c9001). */
+function canonicalRef(value) {
+    const m = REF.exec(String(value == null ? '' : value).trim());
+    if (!m) return null;
+    const prefix = m[1].toLowerCase();
+    const digits = m[2].replace(/^0+(?=\d)/, '');
+    if (digits === '0') return null;
+    return { ref: prefix + digits, prefix, digits, source: SOURCE[prefix] };
+}
 
 function createRemovalRequests({ database = require('../db/database'), archive = null } = {}) {
     const sourceArchive = () => archive || require('./archive').createChatArchive(database);
@@ -27,25 +37,26 @@ function createRemovalRequests({ database = require('../db/database'), archive =
     };
 
     async function request({ ref, reason, note = null, subject = null } = {}) {
-        const m = REF.exec(String(ref || '').trim());
-        const normalized = m ? m[1] + m[2] : null;
-        if (!normalized) return { ok: false, error: 'ref' };
+        const canonical = canonicalRef(ref);
+        if (!canonical) return { ok: false, error: 'ref' };
         if (!VALID_REASONS.includes(reason)) return { ok: false, error: 'reason' };
         const cleaned = cleanNote(note);
         if (!cleaned.ok) return { ok: false, error: 'note' };
         const requester = SUBJECT.test(String(subject || '')) ? String(subject) : null;
-        const found = await sourceArchive().message(normalized, { context: 0 });
+        const found = await sourceArchive().message(canonical.ref, { context: 0 });
         if (!found) return { ok: false, notFound: true };
-        const source = SOURCE[m[1]];
-        const existing = await database.get("SELECT id FROM archive_removal_requests WHERE ref = ? AND status = 'open'", [normalized]);
-        if (existing) {
-            await database.run('UPDATE archive_removal_requests SET reason = ?, note = ?, requester_subject = COALESCE(?, requester_subject) WHERE id = ?',
-                [reason, cleaned.value, requester, existing.id]);
-            return { ok: true, id: Number(existing.id), duplicate: true };
+        // One immutable request per canonical message reference. The unique ref index makes the insert-and-dedupe
+        // atomic under concurrent submissions; an existing row (open or already decided) keeps its first evidence and
+        // is returned unchanged, never updated or replaced.
+        const inserted = await database.run(`INSERT INTO archive_removal_requests (ref, source, reason, note, requester_subject)
+            VALUES (?, ?, ?, ?, ?) ON CONFLICT (ref) DO NOTHING RETURNING id`,
+        [canonical.ref, canonical.source, reason, cleaned.value, requester]);
+        if (inserted && inserted.lastInsertRowid != null && Number(inserted.lastInsertRowid) > 0) {
+            return { ok: true, id: Number(inserted.lastInsertRowid), ref: canonical.ref };
         }
-        const res = await database.run('INSERT INTO archive_removal_requests (ref, source, reason, note, requester_subject) VALUES (?, ?, ?, ?, ?)',
-            [normalized, source, reason, cleaned.value, requester]);
-        return { ok: true, id: Number(res.lastInsertRowid) };
+        const existing = await database.get('SELECT id, status FROM archive_removal_requests WHERE ref = ?', [canonical.ref]);
+        if (!existing) return { ok: false, error: 'ref' };
+        return { ok: true, id: Number(existing.id), ref: canonical.ref, duplicate: true, status: existing.status };
     }
 
     async function list({ status = 'open', limit = 50 } = {}) {
@@ -76,20 +87,23 @@ function createRemovalRequests({ database = require('../db/database'), archive =
                     [decidedBy, cleaned.value, requestId]);
                 return { ok: true, id: requestId, status: 'declined', ref: row.ref };
             }
-            const m = REF.exec(row.ref);
-            if (!m) return { ok: false, error: 'ref' };
-            const numeric = Number(m[2]);
+            const canonical = canonicalRef(row.ref);
+            if (!canonical) return { ok: false, error: 'ref' };
+            const numeric = Number(canonical.digits);
+            if (!Number.isSafeInteger(numeric) || numeric < 1) return { ok: false, error: 'ref' };
             let removed = null;
-            if (m[1] === 'c') {
+            if (canonical.prefix === 'c') {
+                // Native chat history and archive visibility go together: is_deleted removes it from both.
                 const msg = await database.get('SELECT id, stream_id, channel_user_id FROM chat_messages WHERE id = ?', [numeric]);
                 if (msg) {
                     await database.run("UPDATE chat_messages SET is_deleted = 1, deleted_by = 'archive-removal', deleted_at = ov_now() WHERE id = ?", [Number(msg.id)]);
                     removed = { source: 'chat', id: Number(msg.id), stream_id: msg.stream_id == null ? null : Number(msg.stream_id), channel_user_id: msg.channel_user_id == null ? null : Number(msg.channel_user_id) };
                 }
-            } else if (m[1] === 'r') {
+            } else if (canonical.prefix === 'r') {
                 await database.run('UPDATE room_messages SET is_deleted = 1, deleted_by = 0 WHERE id = ?', [numeric]);
                 removed = { source: 'room', id: numeric };
             } else {
+                // relay_log is the archive-only outside-platform copy; archive_removed_at hides it from every archive read.
                 await database.run('UPDATE relay_log SET archive_removed_at = ov_now() WHERE id = ?', [numeric]);
                 removed = { source: 'relay', id: numeric };
             }
@@ -102,4 +116,4 @@ function createRemovalRequests({ database = require('../db/database'), archive =
     return { request, list, decide };
 }
 
-module.exports = { createRemovalRequests, VALID_REASONS, STATUSES };
+module.exports = { createRemovalRequests, canonicalRef, VALID_REASONS, STATUSES };

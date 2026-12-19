@@ -63,11 +63,17 @@ t('a valid request is stored once and the permalink confirms it', async () => {
     const rows = await db.all("SELECT id, ref, source, reason, note, status FROM archive_removal_requests WHERE ref = 'c9001'");
     assert.strictEqual(rows.length, 1);
     assert.deepStrictEqual([rows[0].source, rows[0].reason, rows[0].note, rows[0].status], ['chat', 'private', 'my address', 'open']);
-    const again = await req('POST', '/logs/m/c9001/request-removal', { form: { reason: 'about_me', note: 'updated note' } });
+    const again = await req('POST', '/logs/m/c0009001/request-removal', { form: { reason: 'about_me', note: 'updated note' } });
     assert.strictEqual(again.status, 303);
-    const after = await db.all("SELECT id, reason, note, status FROM archive_removal_requests WHERE ref = 'c9001'");
-    assert.strictEqual(after.length, 1, 'a second open request updates the same row');
-    assert.deepStrictEqual([after[0].reason, after[0].note], ['about_me', 'updated note']);
+    assert.strictEqual(again.loc, '/logs/m/c9001?removal=requested#request-removal', 'the canonical ref is used in the redirect');
+    const after = await db.all("SELECT id, ref, reason, note, status FROM archive_removal_requests WHERE ref = 'c9001'");
+    assert.strictEqual(after.length, 1, 'a second open request keeps the same row');
+    assert.deepStrictEqual([after[0].ref, after[0].reason, after[0].note, after[0].status], ['c9001', 'private', 'my address', 'open'],
+        'the first reporter evidence is preserved, including across a non-canonical ref spelling');
+    assert.strictEqual(Number((await db.get("SELECT COUNT(*) AS n FROM archive_removal_requests WHERE ref = 'c0009001'")).n), 0);
+    const { canonicalRef } = require('../server/archive/removal');
+    assert.deepStrictEqual(['c0009001', 'C9001', 'l0007', 'r0001'].map((value) => canonicalRef(value).ref), ['c9001', 'c9001', 'l7', 'r1']);
+    for (const bad of ['z1', 'c0', 'c', '', null]) assert.strictEqual(canonicalRef(bad), null, `${bad} is not a canonical message ref`);
     const notice = await req('GET', '/logs/m/c9001?removal=requested');
     assert.ok(notice.text.includes('Removal request received. A moderator will review it.'));
 });
@@ -93,7 +99,7 @@ t('the internal moderation queue needs the queue capability and lists notes', as
     assert.strictEqual(r.status, 200);
     assert.strictEqual(r.json.ok, true);
     const item = r.json.requests.find((x) => x.ref === 'c9001');
-    assert.ok(item && item.status === 'open' && item.reason === 'about_me' && item.note === 'updated note' && item.source === 'chat');
+    assert.ok(item && item.status === 'open' && item.reason === 'private' && item.note === 'my address' && item.source === 'chat');
     const bad = await req('GET', '/internal/chat/moderation/archive-removal-requests?status=nope', { token: staff('chat.moderation.queue.read') });
     assert.strictEqual(bad.status, 400);
 });
@@ -106,8 +112,20 @@ t('declining keeps the message public and closes the request', async () => {
     assert.strictEqual(r.json.ok, true);
     const archive = require('../server/archive/archive').createChatArchive(db);
     assert.ok(await archive.message('c9001'), 'declined request leaves the message public');
-    const row = await db.get('SELECT status, decided_by, decision_note FROM archive_removal_requests WHERE id = ?', [id]);
-    assert.deepStrictEqual([row.status, row.decided_by, row.decision_note], ['declined', 'mod1', 'not private']);
+    const row = await db.get('SELECT status, decided_by, decision_note, reason, note FROM archive_removal_requests WHERE id = ?', [id]);
+    assert.deepStrictEqual([row.status, row.decided_by, row.decision_note, row.reason, row.note], ['declined', 'mod1', 'not private', 'private', 'my address']);
+    // Even after a moderator's decision, a later submission cannot replace the evidence or open another request for
+    // the same canonical message (declined leaves the message public, so the form is still reachable).
+    const resubmit = await require('../server/archive/removal').createRemovalRequests({ database: db })
+        .request({ ref: 'c0009001', reason: 'illegal', note: 'later note' });
+    assert.deepStrictEqual([resubmit.ok, resubmit.duplicate, resubmit.id, resubmit.ref, resubmit.status],
+        [true, true, id, 'c9001', 'declined'], 'a later request dedupes to the decided canonical ref');
+    const rowsAfter = await db.all("SELECT id, status, reason, note FROM archive_removal_requests WHERE ref = 'c9001'");
+    assert.strictEqual(rowsAfter.length, 1, 'no second request is inserted after a decision');
+    assert.deepStrictEqual([Number(rowsAfter[0].id), rowsAfter[0].status, rowsAfter[0].reason, rowsAfter[0].note],
+        [id, 'declined', 'private', 'my address'], 'the decided row and its evidence stay unchanged');
+    assert.strictEqual(Number((await db.get("SELECT COUNT(*) AS n FROM archive_removal_requests WHERE ref = 'c9001' AND status = 'open'")).n), 0,
+        'a declined message does not re-enter the open queue');
     const again = await decide('decline-1-again', id, 'remove');
     assert.strictEqual(again.status, 409, 'a decided request cannot change');
 });
@@ -131,6 +149,13 @@ t('approving hides chat, room and relay messages from archive pages and search',
     assert.strictEqual(await archive.message(relayRef), null, 'approved relay removal hides the message');
     assert.strictEqual(Number((await db.get('SELECT is_deleted FROM chat_messages WHERE id = 9003')).is_deleted), 1);
     assert.strictEqual(Number((await db.get('SELECT is_deleted FROM room_messages WHERE id = 9001')).is_deleted), 1);
+    // Native chat history is removed together with archive visibility for chat/room rows.
+    const nativeHistory = await require('../server/chat/history-store').page('global', { limit: 200 });
+    assert.ok(nativeHistory.messages.some((row) => Number(row.id) === 9001), 'the declined message stays in native global history');
+    assert.ok(!nativeHistory.messages.some((row) => Number(row.id) === 9003), 'the approved chat message is gone from native global history');
+    assert.strictEqual(Number((await db.get('SELECT COUNT(*) AS n FROM room_messages WHERE id = 9001 AND is_deleted = 0')).n), 0,
+        'the approved room message is gone from native room history');
+    // relay_log is the archive-only outer-platform copy; archive_removed_at hides it from every archive read.
     assert.ok((await db.get('SELECT archive_removed_at FROM relay_log WHERE id = ?', [globalThis.__relayLogId])).archive_removed_at);
     assert.deepStrictEqual((await archive.search({ q: 'orchid' })).messages.map((m) => m.ref), ['c9001'], 'removed messages leave search, declined stays');
     assert.strictEqual((await req('GET', '/logs/m/c9003')).status, 404, 'removed message permalink 404s');

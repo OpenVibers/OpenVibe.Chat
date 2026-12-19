@@ -318,8 +318,9 @@ function createLogRoutes({ config }) {
         const subject = actor && actor.kind === 'user' && actor.user ? actor.user.subject_id : null;
         const out = await removal.request({ ref, reason: b.reason, note: b.note, subject });
         if (out.notFound) return notFound(req, res, 'That message');
-        if (!out.ok) return res.redirect(303, `/logs/m/${encodeURIComponent(ref)}?removal=error#request-removal`);
-        return res.redirect(303, `/logs/m/${encodeURIComponent(ref)}?removal=requested#request-removal`);
+        const shownRef = out.ref || ref;
+        if (!out.ok) return res.redirect(303, `/logs/m/${encodeURIComponent(shownRef)}?removal=error#request-removal`);
+        return res.redirect(303, `/logs/m/${encodeURIComponent(shownRef)}?removal=requested#request-removal`);
     }));
 
     router.get('/logs/search', wrap(async (req, res) => {
