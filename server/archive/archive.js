@@ -15,6 +15,8 @@
  *     rooms or servers, whispers, or the support inbox.
  *   - removed stays removed: is_deleted, is_filtered and any auto_delete_at row
  *     never appears; an opted-out person (archive_opt_outs, by subject) loses
+ *     every message at once. Account rows with no subject at all stay out too: their
+ *     author has no opt-out identity to key on, so they cannot be published yet.
  *     every message from reads at once. This layer caches nothing -- callers that
  *     cache past days must purge on delete/opt-out.
  *   - nothing private in the payload, by construction: anon ids are never even
@@ -103,6 +105,7 @@ function createChatArchive(db) {
     const relayChannel = `COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = COALESCE((SELECT s.user_id FROM ctx_streams s WHERE s.id = cm.stream_id), cm.channel_user_id)))`;
     const CHAT_PUBLIC = `cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL AND cm.message_type = 'chat'
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(cm.subject_id, cu.subject_id))
+        AND (cu.id IS NULL OR COALESCE(cm.subject_id, cu.subject_id) IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM hidden_relay_users hr
             WHERE (hr.channel_id IS NULL OR hr.channel_id = ${relayChannel})
               AND ${platform('hr.platform')} = ${relayPlatform}
@@ -116,7 +119,8 @@ function createChatArchive(db) {
     };
     const ROOM_PUBLIC = `rm.is_deleted = 0 AND r.visibility = 'public' AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
         AND (r.server_id IS NULL OR s.visibility = 'public')
-        AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(rm.subject_id, cu.subject_id))`;
+        AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(rm.subject_id, cu.subject_id))
+        AND (cu.id IS NULL OR COALESCE(rm.subject_id, cu.subject_id) IS NOT NULL)`;
 
     const CHAT_COLS = `SELECT 'c' || cm.id AS ref, cm.id AS numeric_id, 'chat' AS source, cm.timestamp AS ts,
             cm.stream_id AS stream_id, cm.channel_user_id AS channel_user_id, NULL::bigint AS room_id, NULL::bigint AS server_id,

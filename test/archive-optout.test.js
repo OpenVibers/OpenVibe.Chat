@@ -11,7 +11,7 @@ const { boot, suite } = require('./helpers');
 
 const t = suite('archive-optout');
 const SITE = 'https://openvibe.chat';
-let h, alice;
+let h, alice, legacybob;
 const cookie = (u) => ({ cookie: `ov_token=${u.token}` });
 const req = async (method, path, { headers = {}, raw } = {}) => {
     const r = await fetch(`${h.base}${path}`, { method, headers, body: raw, redirect: 'manual' });
@@ -24,10 +24,14 @@ t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: SITE } });
     alice = h.addUser('alice', { subject: ids.newId('user') });
     await h.ctx.upsertUser(h.live.users.get(alice.id));
+    legacybob = h.addUser('legacybob', {}); // signed-in account with NO Network subject
+    await h.ctx.upsertUser(h.live.users.get(legacybob.id));
     const db = require('../server/db/database');
     const today = new Date().toISOString().slice(0, 10);
     await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [9101, null, alice.id, null, 'alice', 'orchid visible global', 'chat', 1, 0, 0, null, alice.subject_id, null, `${today}T10:00:00.000Z`, null]);
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [9102, null, legacybob.id, null, 'legacybob', 'unboundorchid visible', 'chat', 1, 0, 0, null, null, null, `${today}T10:01:00.000Z`, null]);
 });
 
 t('settings shows the archive switch on by default', async () => {
@@ -49,6 +53,18 @@ t('turning it off hides her archive at once; turning it on brings it back', asyn
     const on = await req('POST', '/settings/archive-visibility', form(alice, { archive_visible: '1' }));
     assert.strictEqual(on.status, 303);
     assert.strictEqual((await archive().person('alice')).counts.total, 1, 'back on: visible again');
+});
+
+t('a subjectless account: messages stay out of the archive and the control shows unavailable', async () => {
+    assert.deepStrictEqual((await archive().search({ q: 'unboundorchid' })).messages, [], 'unbound account rows are never published');
+    assert.strictEqual((await archive().person('legacybob')).counts.total, 0, 'person reads see none of them');
+    const settings = await req('GET', '/settings', { headers: cookie(legacybob) });
+    assert.strictEqual(settings.status, 200, 'Settings itself still renders');
+    assert.ok(settings.text.includes('Unavailable for this account'), 'the control says unavailable, not on');
+    assert.ok(!settings.text.includes('name="archive_visible"'), 'no working-looking switch for an account that cannot opt out');
+    const post = await req('POST', '/settings/archive-visibility', form(legacybob, {}));
+    assert.strictEqual(post.status, 303);
+    assert.ok(post.loc.includes('error='), 'the write is refused honestly');
 });
 
 t('refused callers: anonymous posts go to sign-in, cross-origin posts are refused, state unchanged', async () => {
