@@ -218,7 +218,12 @@
       feed.classList.add('is-grouped');
       Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-day, :scope > .oc-where-div'), function (n) { n.remove(); });
       var prev = null, prevWhere = null;
-      Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-msg'), function (li) {
+      Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-msg, :scope > .oc-global-room'), function (li) {
+        if (li.classList.contains('oc-global-room')) {
+          // A folded room is a break between the Global rows on either side.
+          if (prev) prev.who = null;
+          return;
+        }
         var name = li.querySelector(':scope > .oc-name'), where = li.querySelector(':scope > .oc-where'), time = li.querySelector(':scope > .oc-time');
         var isEv = li.classList.contains('oc-ev-row');
         var wk = isEv ? prevWhere : whereKey(li, where);
@@ -274,7 +279,7 @@
     group();
     if (window.MutationObserver) new MutationObserver(function (list) {
       if (grouping) return;
-      var touched = list.some(function (m) { return Array.prototype.some.call(m.addedNodes, function (n) { return n.nodeType === 1 && n.classList.contains('oc-msg'); }) || Array.prototype.some.call(m.removedNodes, function (n) { return n.nodeType === 1 && n.classList.contains('oc-msg'); }); });
+      var touched = list.some(function (m) { return Array.prototype.some.call(m.addedNodes, function (n) { return n.nodeType === 1 && n.matches('.oc-msg, .oc-global-room'); }) || Array.prototype.some.call(m.removedNodes, function (n) { return n.nodeType === 1 && n.matches('.oc-msg, .oc-global-room'); }); });
       if (touched) group();
     }).observe(feed, { childList: true });
   }

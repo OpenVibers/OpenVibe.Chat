@@ -312,6 +312,7 @@ async function hydrateReplies(messages) {
                 id: p.id,
                 username: p.username,
                 user_id: p.user_id,
+                ...(p.source_platform === 'ai' ? { source_platform: 'ai' } : {}),
                 message: p.message.length > 100 ? p.message.slice(0, 100) + '…' : p.message,
             };
         }
