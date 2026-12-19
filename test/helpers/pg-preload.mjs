@@ -106,34 +106,64 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
     function sameEntry(a, b) {
         return !!a && !!b && a.dev === b.dev && a.ino === b.ino;
     }
-    async function recoverPublishedTemplate(failedStat) {
-        const lockText = String(process.pid);
-        const removeLockIfOwned = () => { try { if (fs.readFileSync(lock, 'utf8') === lockText) fs.unlinkSync(lock); } catch {} };
-        const deadline = Date.now() + 2500; // leave room for the private fallback
-        while (Date.now() < deadline) {
-            let current = null;
-            try { current = fs.statSync(template); } catch {}
-            if (!current || !sameEntry(current, failedStat)) return templateReady();
-            const tmpLock = `${lock}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.recover`;
-            let won = false;
-            try { fs.writeFileSync(tmpLock, lockText, { flag: 'wx' }); try { fs.linkSync(tmpLock, lock); won = true; } catch (err) { if (err.code !== 'EEXIST') throw err; } } finally { try { fs.unlinkSync(tmpLock); } catch {} }
-            if (won) {
-                process.once('exit', removeLockIfOwned);
-                try {
-                    let now = null;
-                    try { now = fs.statSync(template); } catch {}
-                    if (!now || !sameEntry(now, failedStat)) return templateReady();
-                    fs.rmSync(template, { recursive: true, force: true });
-                    await buildTemplate();
-                    return templateReady();
-                } catch { return false; }
-                finally { process.removeListener('exit', removeLockIfOwned); removeLockIfOwned(); }
-            }
-            await sleep(50);
+    async function probeTemplateHealth() {
+        let probeDir = null;
+        let probeDb = null;
+        try {
+            probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvibe-chat-pglite-probe-'));
+            fs.cpSync(template, probeDir, { recursive: true });
+            probeDb = new PGlite(probeDir, { parsers });
+            await probeDb.waitReady;
+            const result = await probeDb.query("SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'public'");
+            const n = Number(result && result.rows && result.rows[0] && result.rows[0].n);
+            return Number.isFinite(n) && n > 0 ? 'healthy' : 'corrupt';
+        } catch (err) {
+            const text = `${err && err.code || ''} ${err && err.message || ''}`;
+            if (/ENOSPC|EDQUOT|EROFS|EACCES|EMFILE|ENFILE|no space|quota/i.test(text)) return 'unknown';
+            return 'corrupt';
+        } finally {
+            if (probeDb) await probeDb.close().catch(() => {});
+            if (probeDir) { try { fs.rmSync(probeDir, { recursive: true, force: true }); } catch {} }
         }
-        return false;
     }
 
+    async function recoverPublishedTemplate(failedStat) {
+        try {
+            const lockText = String(process.pid);
+            const removeLockIfOwned = () => { try { if (fs.readFileSync(lock, 'utf8') === lockText) fs.unlinkSync(lock); } catch {} };
+            const deadline = Date.now() + 6000; // another builder may be replacing the template
+            while (Date.now() < deadline) {
+                let current = null;
+                try { current = fs.statSync(template); } catch {}
+                if (!current || !sameEntry(current, failedStat)) {
+                    if (templateReady()) return true;
+                    await sleep(50);
+                    continue;
+                }
+                const tmpLock = `${lock}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.recover`;
+                let won = false;
+                try { fs.writeFileSync(tmpLock, lockText, { flag: 'wx' }); try { fs.linkSync(tmpLock, lock); won = true; } catch (err) { if (err.code !== 'EEXIST') throw err; } } finally { try { fs.unlinkSync(tmpLock); } catch {} }
+                if (won) {
+                    process.once('exit', removeLockIfOwned);
+                    try {
+                        let now = null;
+                        try { now = fs.statSync(template); } catch {}
+                        if (!now || !sameEntry(now, failedStat)) return templateReady();
+                        // Verify corruption under the build lock before deleting a published template.
+                        const verdict = await probeTemplateHealth();
+                        if (verdict === 'healthy') return true;
+                        if (verdict !== 'corrupt') return false;
+                        fs.rmSync(template, { recursive: true, force: true });
+                        await buildTemplate();
+                        return templateReady();
+                    } catch { return false; }
+                    finally { process.removeListener('exit', removeLockIfOwned); removeLockIfOwned(); }
+                }
+                await sleep(50);
+            }
+            return templateReady();
+        } catch { return false; }
+    }
     let db = null;
     let instance = null;
     let runDir = null;
@@ -144,11 +174,16 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
         if (db) return db;
         let cacheFailure = null;
         let templateStat = null;
+        let cacheStage = 'ensure';
         try {
             await ensureTemplate();
+            cacheStage = 'stat';
             try { templateStat = fs.statSync(template); } catch {}
+            cacheStage = 'scratch';
             runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvibe-chat-pglite-run-'));
+            cacheStage = 'copy';
             fs.cpSync(template, runDir, { recursive: true });
+            cacheStage = 'load';
             instance = new PGlite(runDir, { parsers });
             await instance.waitReady;
         } catch (err) {
@@ -157,8 +192,19 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
             instance = null;
             removeRunDir();
         }
-        if (cacheFailure && templateStat && cacheFailure.code !== 'OV_TEMPLATE_TIMEOUT') {
-            if (await recoverPublishedTemplate(templateStat)) {
+        if (cacheFailure && cacheStage !== 'ensure' && cacheFailure.code !== 'OV_TEMPLATE_TIMEOUT') {
+            const errText = `${cacheFailure.code || ''} ${cacheFailure.message || ''}`;
+            const resourceError = /ENOSPC|EDQUOT|EROFS|EACCES|EMFILE|ENFILE|no space|quota/i.test(errText);
+            let recovered = false;
+            try {
+                if (cacheStage === 'copy' && (cacheFailure.code === 'ENOENT' || !fs.existsSync(template))) {
+                    await ensureTemplate();
+                    recovered = templateReady();
+                } else if (!resourceError && templateReady() && templateStat) {
+                    recovered = await recoverPublishedTemplate(templateStat);
+                }
+            } catch { recovered = false; }
+            if (recovered) {
                 try {
                     runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvibe-chat-pglite-run-'));
                     fs.cpSync(template, runDir, { recursive: true });
