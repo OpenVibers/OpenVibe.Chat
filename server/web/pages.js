@@ -1021,6 +1021,7 @@ ${composer}`,
         const sid = actor.user.subject_id;
         const [p, tts, dmSet, pres, viewDefaults] = await Promise.all([prefsOf(actor), prefStores.settingsOf(prefStores.tts, sid), prefStores.settingsOf(prefStores.dm, sid), prefStores.settingsOf(prefStores.presence, sid), require('../chat/view-defaults').of(actor.user.id)]);
         const dmPreviews = await require('../chat/dm-preview-settings').enabledFor(actor.user.id);
+        const archiveOptedOut = sid ? !!(await db.get('SELECT 1 AS x FROM archive_opt_outs WHERE subject_id = ?', [sid])) : false;
         const src = tts.sources || {};
         // A settings row: what it does on the left (with one muted line when it needs saying), the switch on the right.
         const box = (name, label, on, hint = '') => `<label class="oc-set-row"><span class="oc-set-text">${label}${hint ? `<small>${hint}</small>` : ''}</span><input type="checkbox" class="oc-switch" name="${name}" value="1"${on ? ' checked' : ''}></label>`;
@@ -1079,6 +1080,10 @@ ${volume('tts_sound_volume', 'Sound volume', tts.sound_volume)}
 </form>
 <section class="oc-set" aria-labelledby="oc-set-data"><h2 id="oc-set-data">Your data</h2>
 <div class="oc-set-row"><span class="oc-set-text">Every message you sent that is still visible<small>In Live chat and here</small></span><span class="oc-set-actions"><a class="oc-pill" href="/api/chat/me/export" download>${IC.download}<span>JSON</span></a><a class="oc-pill" href="/api/chat/me/export?format=csv" download>${IC.download}<span>CSV</span></a></span></div>
+<form method="post" action="/settings/archive-visibility">
+${box('archive_visible', 'Show my public chat messages in the public archive', !archiveOptedOut, 'Anyone can read and search these public messages, and search engines index them. Off hides every message of yours from the archive at once. Direct messages are never archived.')}
+<p class="oc-set-save"><button type="submit">Save archive setting</button></p>
+</form>
 </section>
 ${await aiKeySection(actor, req.query || {})}`,
                 mainLabel: 'Settings',
@@ -1139,6 +1144,19 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
             await require('../rooms/ai-members').dropKey(actor.user.subject_id);
             return res.redirect(303, '/settings?saved=1#oc-ai-key');
         } catch (err) { return res.redirect(303, `/settings?error=${encodeURIComponent(err.message || 'Could not remove your key right now')}#oc-ai-key`); }
+    });
+
+    // Public archive visibility (plan-public-chat-1218 piece 5): one row in archive_opt_outs
+    // hides every archived message of this subject, in pages, search, API and sitemap alike.
+    router.post('/settings/archive-visibility', formLimit, sameSite, async (req, res) => {
+        const actor = await needUser(req, res); if (!actor) return;
+        const sid = actor.user.subject_id;
+        if (!sid) return res.redirect(303, `/settings?error=${encodeURIComponent('This setting needs your Network subject id, which this account does not have')}#oc-set-data`);
+        try {
+            if ((req.body || {}).archive_visible === '1') await db.run('DELETE FROM archive_opt_outs WHERE subject_id = ?', [sid]);
+            else await db.run('INSERT INTO archive_opt_outs (subject_id) VALUES (?) ON CONFLICT (subject_id) DO NOTHING', [sid]);
+            return res.redirect(303, '/settings?saved=1#oc-set-data');
+        } catch (err) { return res.redirect(303, `/settings?error=${encodeURIComponent(err.message || 'Could not save that setting right now')}#oc-set-data`); }
     });
 
     router.post('/settings', formLimit, sameSite, async (req, res) => {
