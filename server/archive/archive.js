@@ -27,8 +27,10 @@
  * and guest names match the snapshot name chat showed. Deleted accounts (subject
  * known, no ctx row) read as 'deleted account'.
  *
- * Guests read as 'guest': a guest's stored username can be the raw anonymous id,
- * which is not a name -- the label never carries it, in rows or person results.
+ * Guests read as 'guest' in unfiltered listings: a guest's stored username can be
+ * the raw anonymous id, which is not a name. Guests are excluded from person
+ * lookup and person filters entirely -- a guest id must neither confirm itself
+ * nor group a guest's history.
  *
  * Refs: chat_messages rows are 'c<id>', room_messages rows are 'r<id>'; a bare
  * number is a chat_messages id. Cursors are opaque keyset cursors on
@@ -76,7 +78,7 @@ function createChatArchive(db) {
         const chatParts = [], chatParams = [], roomParts = [], roomParams = [];
         if (subject) { chatParts.push('cm.subject_id = ?'); chatParams.push(subject); roomParts.push('rm.subject_id = ?'); roomParams.push(subject); }
         if (userId != null) { chatParts.push('cm.user_id = ?'); chatParams.push(userId); roomParts.push('rm.user_id = ?'); roomParams.push(userId); }
-        if (nameLower) { chatParts.push('(lower(cm.username) = ? AND cm.subject_id IS NULL)'); chatParams.push(nameLower); roomParts.push('1 = 0'); }
+        if (nameLower) { chatParts.push('(lower(cm.username) = ? AND cm.subject_id IS NULL AND cm.anon_id IS NULL)'); chatParams.push(nameLower); roomParts.push('1 = 0'); }
         return {
             user, subject, userId,
             chatSql: chatParts.length ? `(${chatParts.join(' OR ')})` : null, chatParams,
@@ -90,10 +92,10 @@ function createChatArchive(db) {
     const CHAT_PUBLIC = `cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL AND cm.message_type = 'chat'
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(cm.subject_id, cu.subject_id))
         AND NOT EXISTS (SELECT 1 FROM hidden_relay_users hr
-            WHERE (hr.channel_id IS NULL OR hr.channel_id = COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = cm.channel_user_id)))
-              AND CASE lower(hr.platform) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END = COALESCE(CASE lower(cm.source_platform) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^\\[([A-Za-z]+)\\]')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^([A-Za-z]+):')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END)
+            WHERE (hr.channel_id IS NULL OR hr.channel_id = COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = COALESCE((SELECT s.user_id FROM ctx_streams s WHERE s.id = cm.stream_id), cm.channel_user_id))))
+              AND CASE lower(btrim(hr.platform)) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END = COALESCE(CASE lower(btrim(coalesce(cm.source_platform, ''))) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^\\[([A-Za-z]+)\\]')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^([A-Za-z]+):')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END)
               AND lower(btrim(hr.external_username)) = lower(btrim(CASE WHEN CASE lower(substring(btrim(coalesce(cm.username, '')) from '^\\[([A-Za-z]+)\\]')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END IS NOT NULL THEN substring(btrim(coalesce(cm.username, '')) from '^\\[[A-Za-z]+\\]\\s*(.*)$') WHEN CASE lower(substring(btrim(coalesce(cm.username, '')) from '^([A-Za-z]+):')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END IS NOT NULL THEN substring(btrim(coalesce(cm.username, '')) from '^[A-Za-z]+:(.*)$') ELSE btrim(coalesce(cm.username, '')) END)))
-        AND (COALESCE(CASE lower(cm.source_platform) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^\\[([A-Za-z]+)\\]')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^([A-Za-z]+):')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END) IS NULL OR (cm.stream_id IS NULL AND cm.channel_user_id IS NULL) OR COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = cm.channel_user_id)) IS NOT NULL)`;
+        AND (COALESCE(CASE lower(btrim(coalesce(cm.source_platform, ''))) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^\\[([A-Za-z]+)\\]')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^([A-Za-z]+):')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END) IS NULL OR (cm.stream_id IS NULL AND cm.channel_user_id IS NULL) OR COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = COALESCE((SELECT s.user_id FROM ctx_streams s WHERE s.id = cm.stream_id), cm.channel_user_id))) IS NOT NULL)`;
     // Only global chat is archived today: a stream or channel id does not prove the
     // stream is public, so unverified stream chat stays out of every read (listings,
     // counts, permalinks) until Live can confirm publicity. The channel scope opens
@@ -282,10 +284,8 @@ function createChatArchive(db) {
         if (pred && pred.user) { kind = 'account'; displayName = pred.user.display_name || pred.user.username || String(name); }
         else if (platform || (probe && probe.platform)) { kind = 'relay'; displayName = (probe && probe.snap) || String(name); }
         else if (subjectId) { kind = 'deleted'; displayName = 'deleted account'; }
-        else if (probe && probe.is_anon) { kind = 'anon'; displayName = 'guest'; }
         else if (total > 0) { kind = 'deleted'; displayName = 'deleted account'; }
         else { kind = 'unknown'; displayName = String(name); }
-        if (kind === 'anon') return { ref: 'guest', kind, displayName: 'guest', subjectId: null, platform: null, counts: { chat: 0, rooms: 0, total: 0 } };
         return {
             ref: String(name),
             kind,
