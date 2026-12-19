@@ -837,6 +837,25 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
         })(req, res, next);
     });
 
+    // GET /messages/new?to=<username>: a link that opens a conversation with someone (12-18, the owner: "DM Alex directly …
+    // a link that opens DMs with me on the chat system … or has them log in"). Signed out: sign in, then back here with
+    // the name (a username is public, so it may ride in next). Signed in: one press opens it (POST /messages/new, so a
+    // link on another page can never start a conversation by itself).
+    router.get('/messages/new', async (req, res) => {
+        const to = String(req.query.to || '').trim().replace(/^@/, '');
+        if (!/^[A-Za-z0-9_.-]{2,32}$/.test(to)) return res.redirect(303, '/messages');
+        const actor = await viewerOf(req);
+        if (actor.kind !== 'user') {
+            res.set('X-Robots-Tag', 'noindex');
+            return res.redirect(303, `/auth/login?next=${encodeURIComponent(`/messages/new?to=${to}`)}`);
+        }
+        await page(req, res, 200, {
+            actor, title: `Message @${to}`, path: '/messages/new', robots: 'noindex, nofollow', footer: 'full',
+            body: `<section class="oc-hero"><h1>Message @${esc(to)}</h1><p>A private conversation, just the two of you.</p>
+<form method="post" action="/messages/new"><input type="hidden" name="username" value="${esc(to)}"><button class="oc-button" type="submit">Open the conversation</button></form></section>`,
+        });
+    });
+
     router.get('/messages/:id', async (req, res) => {
         const actor = await needUser(req, res); if (!actor) return;
         const me = actor.user;
