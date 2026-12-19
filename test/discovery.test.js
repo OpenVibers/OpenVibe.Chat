@@ -163,4 +163,13 @@ t('/terms, /privacy and /dmca are this site\'s own documents (the Frame\'s foote
     }
 });
 
+t('the public archive stays off until the settings opt-out exists: no pages, no sitemap traces', async () => {
+    assert.strictEqual((await req('/logs')).status, 404, '/logs is not mounted while CHAT_ARCHIVE_PAGES is off');
+    assert.strictEqual((await req('/logs/sitemap.xml')).status, 404, 'no archive sitemap while off');
+    const robots = await req('/robots.txt');
+    assert.ok(!robots.text.includes('/logs/sitemap.xml'), 'robots does not name an unmounted sitemap');
+    const sm = await req('/sitemap.xml');
+    assert.ok(!sm.text.includes(`${SITE}/logs`), 'the main sitemap does not list /logs while off');
+});
+
 t.run(async () => { if (h && h.close) await h.close(); });

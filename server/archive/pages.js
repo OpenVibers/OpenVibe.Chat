@@ -1,0 +1,320 @@
+'use strict';
+/**
+ * Crawlable public chat archive pages (plan-public-chat-1218, piece 2): server-rendered,
+ * complete without JavaScript, reading only through server/archive/archive.js — the one
+ * SQL rule set (public only as shown, removed stays removed, opt-outs out, hidden relays
+ * out, guests as 'guest'). Nothing here re-decides visibility.
+ *
+ *   GET /logs                                   index: search, person lookup, recent global days
+ *   GET /logs/global/:day                       one UTC day of global chat, oldest first
+ *   GET /logs/rooms/:room/:day                  one UTC day of a public room (serverless rooms)
+ *   GET /logs/rooms/:server/:room/:day          one UTC day of a public server channel
+ *   GET /logs/@:name/:day                       a stream channel's day (empty until Live confirms
+ *                                               which streams are public — the archive's CHAT_SCOPED)
+ *   GET /logs/u/:name (?platform=)              a person's archived messages, newest first, paged
+ *   GET /logs/u?name=                           form entry point, redirects to /logs/u/:name
+ *   GET /logs/m/:ref                            one message with context, the permalink
+ *   GET /logs/search?q=&in=&from=&platform=&after=&before=
+ *   GET /logs/sitemap.xml                       global day pages that have visible messages (62 days)
+ *
+ * Rate-limited per address, scoped to /logs only. Nothing is shared-cacheable: day pages
+ * render the signed-in viewer's identity in the site chrome, and a removed message must
+ * leave at once — every page is no-store (edge purge wants a viewer-free variant first).
+ */
+const express = require('express');
+const rateLimit = require('express-rate-limit');
+const seo = require('openvibe-shared/seo');
+const cachePolicy = require('openvibe-shared/cache-policy');
+const { renderPage, esc } = require('../web/layout');
+const { createChatArchive } = require('./archive');
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const PLATFORM_NAMES = { youtube: 'YouTube', kick: 'Kick', twitch: 'Twitch', rs: 'RobotStreamer' };
+const CSS = `.ov-logs{max-width:44rem;margin:0 auto;padding:1rem 1rem 3rem}
+.ov-logs h1{font-size:1.35rem;margin:.2rem 0 .8rem}
+.ov-logs .ov-logs-sub{opacity:.75;margin:.2rem 0 1rem}
+.ov-logs-list{list-style:none;margin:0;padding:0}
+.ov-logs-list li{padding:.4rem 0;border-bottom:1px solid color-mix(in srgb,currentColor 12%,transparent)}
+.ov-logs-list time{font-variant-numeric:tabular-nums;opacity:.7;margin-right:.5rem}
+.ov-logs-list .ov-logs-author{font-weight:600}
+.ov-logs-list .ov-logs-author a{color:inherit}
+.ov-logs-badge{display:inline-block;border:1px solid color-mix(in srgb,currentColor 35%,transparent);border-radius:999px;padding:0 .45em;font-size:.78em;margin-left:.4em;vertical-align:1px}
+.ov-logs-text{overflow-wrap:anywhere;white-space:pre-wrap}
+.ov-logs-list li.ov-logs-target{background:color-mix(in srgb,currentColor 8%,transparent)}
+.ov-logs-nav{display:flex;gap:1rem;flex-wrap:wrap;margin:1rem 0}
+.ov-logs-form{display:flex;gap:.5rem;flex-wrap:wrap;margin:1rem 0}
+.ov-logs-form label{display:flex;flex-direction:column;gap:.25rem;font-size:.9rem}
+.ov-logs mark{background:color-mix(in srgb,#f5c542 45%,transparent);color:inherit;padding:0 .1em}
+.ov-logs pre.ov-logs-days{font:inherit;line-height:1.9;margin:0}
+.ov-logs table{border-collapse:collapse}
+.ov-logs td{padding:.15rem .8rem .15rem 0}`;
+
+/** A real calendar day in YYYY-MM-DD form (2026-02-31 is not a day). */
+function validDay(day) {
+    if (!DAY_RE.test(String(day || ''))) return false;
+    const d = new Date(`${day}T00:00:00.000Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === day;
+}
+function shiftDay(day, delta) {
+    const d = new Date(`${day}T00:00:00.000Z`);
+    d.setUTCDate(d.getUTCDate() + delta);
+    return d.toISOString().slice(0, 10);
+}
+const todayUtc = () => new Date().toISOString().slice(0, 10);
+/** Inclusive UTC bounds for one day, in the ISO form the archive's ov_ts reads. */
+const dayBounds = (day) => ({ after: `${day}T00:00:00.000Z`, before: `${day}T23:59:59.999Z` });
+/** Stored timestamps arrive as 'YYYY-MM-DD HH:MM:SS' or ISO; normalize for <time datetime>. */
+function isoOf(ts) {
+    const s = String(ts || '');
+    if (!s) return '';
+    const t = s.includes('T') ? s : s.replace(' ', 'T');
+    return /Z$|[+-]\d{2}:?\d{2}$/.test(t) ? t : `${t}Z`;
+}
+const clockOf = (ts) => isoOf(ts).slice(11, 16) || '··:··';
+
+function authorHtml(m) {
+    const a = m.author || {};
+    const name = esc(a.name || 'guest');
+    if (a.kind === 'relay') {
+        const plat = PLATFORM_NAMES[String(a.platform || '').toLowerCase()] || a.platform || '';
+        const href = `/logs/u/${encodeURIComponent(a.name || '')}?platform=${encodeURIComponent(a.platform || '')}`;
+        return `<a href="${esc(href)}">${name}</a>${plat ? `<span class="ov-logs-badge">${esc(plat)}</span>` : ''}`;
+    }
+    if (a.kind === 'account') {
+        // Link by the stable subject only: a renamed account's old messages still land on
+        // the same person page. Legacy rows without a subject have no durable identity —
+        // a name link could open the wrong person's history, so the name renders plain.
+        if (!a.subjectId) return name;
+        return `<a href="/logs/u/${encodeURIComponent(a.subjectId)}">${name}</a>`;
+    }
+    return name; // anon reads 'guest'; deleted reads 'deleted account' — plain, no lookup route
+}
+
+/** Escape text, then mark the (escaped) query's matches. Split/join keeps escaping honest. */
+function markedText(text, q) {
+    const safe = esc(text || '');
+    const needle = q ? esc(String(q).trim()) : '';
+    if (!needle) return safe;
+    const lower = safe.toLowerCase(), want = needle.toLowerCase();
+    let out = '', i = 0;
+    for (;;) {
+        const at = lower.indexOf(want, i);
+        if (at < 0) { out += safe.slice(i); break; }
+        out += `${safe.slice(i, at)}<mark>${safe.slice(at, at + needle.length)}</mark>`;
+        i = at + needle.length;
+    }
+    return out;
+}
+
+function messageLi(m, { q = '', target = false } = {}) {
+    return `<li${target ? ' class="ov-logs-target" id="target"' : ` id="${esc(m.ref)}"`}>`
+        + `<time datetime="${esc(isoOf(m.timestamp))}">${esc(clockOf(m.timestamp))}</time>`
+        + `<span class="ov-logs-author">${authorHtml(m)}</span> `
+        + `<span class="ov-logs-text">${markedText(m.text, q)}</span> `
+        + `<a href="/logs/m/${esc(m.ref)}" aria-label="Permalink">#</a></li>`;
+}
+const messageList = (rows, opts) => `<ul class="ov-logs-list">${rows.map((m) => messageLi(m, opts)).join('')}</ul>`;
+
+function createLogRoutes({ config }) {
+    const archive = createChatArchive(require('../db/database'));
+    const { viewerOf } = require('../web/pages');
+    const { contentSecurityPolicy, inlineScriptHashes } = require('../web/layout');
+    const site = String(config.web.baseUrl).replace(/\/+$/, '');
+    const router = express.Router();
+
+    router.use('/logs', rateLimit({
+        windowMs: 60 * 1000, max: 120, standardHeaders: true, legacyHeaders: false,
+        message: 'Too many archive requests from this address, slow down partner',
+    }));
+
+    // Express 4 does not forward rejected promises from async handlers: without this a
+    // failed archive read hangs the request. Every handler goes through wrap -> next(err),
+    // the app's error handler.
+    const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+    async function send(req, res, o) {
+        const actor = o.actor || await viewerOf(req).catch(() => ({ kind: 'anonymous' }));
+        const html = renderPage({
+            config, title: o.title, fullTitle: o.fullTitle, description: o.description,
+            path: o.path, robots: o.robots, body: o.body, jsonLd: o.jsonLd, actor,
+            inlineStyles: [CSS],
+        });
+        res.status(o.status || 200)
+            .set('Cache-Control', o.cache || 'no-store')
+            .set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), "'self'"))
+            .type('html').send(html);
+    }
+    const notFound = (req, res, what) => send(req, res, {
+        status: 404, title: 'Not in the public archive', path: req.path, robots: 'noindex, follow',
+        description: 'That page is not in the public chat archive.',
+        body: `<main class="ov-logs"><h1>Not in the public archive</h1><p>${esc(what)} never became, or is no longer, a public archived message. Removed and private messages stay out.</p><p><a href="/logs">Open the archive index</a></p></main>`,
+    });
+
+    const dayNav = (base, day, nextCursor) => `<nav class="ov-logs-nav" aria-label="Days">`
+        + `<a href="${base}/${shiftDay(day, -1)}">← ${shiftDay(day, -1)}</a>`
+        + `<a href="${base}/${shiftDay(day, 1)}">${shiftDay(day, 1)} →</a>`
+        + (nextCursor ? `<a href="?cursor=${encodeURIComponent(nextCursor)}">Later messages that day →</a>` : '')
+        + '</nav>';
+
+    async function dayPage(req, res, { base, heading, scopeOpts, jsonLdHeadline }) {
+        const day = req.params.day;
+        if (!validDay(day)) return notFound(req, res, 'That date');
+        const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: 200, cursor: req.query.cursor || undefined });
+        const cache = 'no-store'; // viewer chrome + instant removal: never shared-cacheable (see header)
+        const comments = page.messages.slice(0, 50).map((m) => ({
+            '@type': 'Comment', text: m.text, datePublished: isoOf(m.timestamp),
+            url: `${site}/logs/m/${m.ref}`,
+            author: { '@type': 'Person', name: (m.author && m.author.name) || 'guest' },
+        }));
+        return send(req, res, {
+            title: `${heading} — ${day}`, path: `${base}/${day}`,
+            robots: page.messages.length ? 'index, follow' : 'noindex, follow',
+            description: `${heading} on ${day}, from the public OpenVibe.Chat archive: ${page.messages.length ? `the day's messages, oldest first` : 'no archived messages this day'}.`,
+            cache,
+            jsonLd: [{
+                '@context': 'https://schema.org', '@type': 'DiscussionForumPosting',
+                headline: jsonLdHeadline || `${heading} — ${day}`, url: `${site}${base}/${day}`,
+                datePublished: `${day}T00:00:00.000Z`, inLanguage: 'en',
+                author: { '@type': 'Organization', name: 'OpenVibe.Chat', url: site },
+                ...(comments.length ? { comment: comments } : {}),
+            }],
+            body: `<main class="ov-logs"><h1>${esc(heading)} — ${esc(day)}</h1>`
+                + `<p class="ov-logs-sub">Public archive, oldest first. Times are UTC.</p>`
+                + (page.messages.length ? messageList(page.messages) : '<p>No public archived messages this day.</p>')
+                + dayNav(base, day, page.nextCursor)
+                + '</main>',
+        });
+    }
+
+    router.get('/logs', wrap(async (req, res) => {
+        const days = [];
+        for (let i = 0; i < 14; i++) {
+            const day = shiftDay(todayUtc(), -i);
+            const probe = await archive.messages({ scope: 'global', ...dayBounds(day), limit: 1 });
+            if (probe.messages.length) days.push(day);
+        }
+        return send(req, res, {
+            fullTitle: 'Chat logs archive', path: '/logs', robots: 'index, follow',
+            description: 'The public OpenVibe.Chat archive: global chat and public rooms, searchable and crawlable. Private messages and removed messages are never here.',
+            body: `<main class="ov-logs"><h1>Chat logs</h1>`
+                + `<p class="ov-logs-sub">Every public message on OpenVibe.Chat — global chat and public rooms — readable and searchable. Direct messages, private rooms and removed messages are never in the archive. A person can take their own messages out in settings.</p>`
+                + `<form class="ov-logs-form" method="get" action="/logs/search" role="search">`
+                + `<label>Search the archive <input type="search" name="q" required></label>`
+                + `<label>From (person or relay name) <input type="text" name="from"></label>`
+                + `<label>Platform <select name="platform"><option value="">Any</option><option value="youtube">YouTube</option><option value="kick">Kick</option><option value="twitch">Twitch</option><option value="rs">RobotStreamer</option></select></label>`
+                + `<button type="submit">Search</button></form>`
+                + `<form class="ov-logs-form" method="get" action="/logs/u">`
+                + `<label>A person's archived messages <input type="text" name="name" required></label>`
+                + `<button type="submit">Open</button></form>`
+                + `<h2>Recent days in global chat</h2>`
+                + (days.length ? `<p class="ov-logs-days">${days.map((d) => `<a href="/logs/global/${d}">${d}</a>`).join('<br>')}</p>` : '<p>No global messages are archived yet.</p>')
+                + `<p>Stream channel chat joins the archive once Live can confirm which streams are public; until then channel days stay out rather than guess.</p>`
+                + '</main>',
+        });
+    }));
+
+    router.get('/logs/global/:day', wrap((req, res) => dayPage(req, res, { base: '/logs/global', heading: 'Global chat', scopeOpts: { scope: 'global' } })));
+    router.get('/logs/rooms/:room/:day', wrap((req, res) => dayPage(req, res, { base: `/logs/rooms/${encodeURIComponent(req.params.room.toLowerCase())}`, heading: `Room ${req.params.room.toLowerCase()}`, scopeOpts: { scope: 'room', roomSlug: req.params.room.toLowerCase(), standalone: true } })));
+    router.get('/logs/rooms/:server/:room/:day', wrap((req, res) => dayPage(req, res, { base: `/logs/rooms/${encodeURIComponent(req.params.server.toLowerCase())}/${encodeURIComponent(req.params.room.toLowerCase())}`, heading: `Room ${req.params.room.toLowerCase()}`, scopeOpts: { scope: 'room', serverSlug: req.params.server.toLowerCase(), channelSlug: req.params.room.toLowerCase() } })));
+    router.get('/logs/@:name/:day', wrap((req, res) => dayPage(req, res, { base: `/logs/@${encodeURIComponent(req.params.name)}`, heading: `Channel @${req.params.name}`, scopeOpts: { scope: 'channel', channel: req.params.name } })));
+
+    router.get('/logs/u', (req, res) => {
+        const name = String(req.query.name || '').trim();
+        if (!name) return res.redirect('/logs');
+        const platform = String(req.query.platform || '').trim();
+        return res.redirect(`/logs/u/${encodeURIComponent(name)}${platform ? `?platform=${encodeURIComponent(platform)}` : ''}`);
+    });
+
+    router.get('/logs/u/:name', wrap(async (req, res) => {
+        const name = String(req.params.name || '');
+        const platform = String(req.query.platform || '').trim() || null;
+        const person = await archive.person(name, { platform });
+        const page = await archive.messages({ person: name, platform, order: 'desc', limit: 100, cursor: req.query.cursor || undefined });
+        const badge = person.platform ? `<span class="ov-logs-badge">${esc(PLATFORM_NAMES[String(person.platform).toLowerCase()] || person.platform)}</span>` : '';
+        const kindNote = person.kind === 'deleted' ? ' (account deleted)' : person.kind === 'unknown' ? '' : '';
+        return send(req, res, {
+            title: `${person.displayName} in the chat archive`, path: `/logs/u/${encodeURIComponent(name)}`,
+            robots: person.counts.total ? 'index, follow' : 'noindex, follow',
+            description: `${esc(person.displayName)} has ${person.counts.total} public archived message${person.counts.total === 1 ? '' : 's'} on OpenVibe.Chat.`,
+            body: `<main class="ov-logs"><h1>${esc(person.displayName)}${badge} <span class="ov-logs-sub">${esc(kindNote)}</span></h1>`
+                + `<p class="ov-logs-sub">${person.counts.total} public archived message${person.counts.total === 1 ? '' : 's'}${person.kind === 'relay' && !platform ? ' — pass ?platform= to narrow to one relay platform' : ''}.</p>`
+                + (page.messages.length ? messageList(page.messages) : '<p>Nothing public is archived for this name.</p>')
+                + (page.nextCursor ? `<nav class="ov-logs-nav"><a href="?cursor=${encodeURIComponent(page.nextCursor)}${platform ? `&platform=${encodeURIComponent(platform)}` : ''}">Older messages →</a></nav>` : '')
+                + '</main>',
+        });
+    }));
+
+    router.get('/logs/m/:ref', wrap(async (req, res) => {
+        const found = await archive.message(req.params.ref, { context: 10 });
+        if (!found) return notFound(req, res, 'That message');
+        const m = found.message;
+        const where = m.source === 'room' ? 'room message' : m.scope === 'global' ? 'global chat message' : 'channel chat message';
+        return send(req, res, {
+            title: `A message by ${m.author.name}`, path: `/logs/m/${m.ref}`, robots: 'index, follow',
+            description: `A public ${where} from the OpenVibe.Chat archive, with its neighbours.`,
+            jsonLd: [{
+                '@context': 'https://schema.org', '@type': 'Comment', text: m.text,
+                datePublished: isoOf(m.timestamp), url: `${site}/logs/m/${m.ref}`,
+                author: { '@type': 'Person', name: m.author.name || 'guest' },
+            }],
+            body: `<main class="ov-logs"><h1>Message ${esc(m.ref)}</h1>`
+                + `<p class="ov-logs-sub">A public ${where}, ${esc(isoOf(m.timestamp))} UTC, with ten messages either side.</p>`
+                + `<ul class="ov-logs-list">${found.before.map((b) => messageLi(b)).join('')}${messageLi(m, { target: true })}${found.after.map((a) => messageLi(a)).join('')}</ul>`
+                + '</main>',
+        });
+    }));
+
+    router.get('/logs/search', wrap(async (req, res) => {
+        const q = String(req.query.q || '');
+        const scope = ['global', 'room'].includes(req.query.in) ? req.query.in : null;
+        const from = String(req.query.from || '').trim() || null;
+        const platform = String(req.query.platform || '').trim() || null;
+        const after = String(req.query.after || '').trim() || null;
+        const before = String(req.query.before || '').trim() || null;
+        const page = q.trim()
+            ? await archive.search({ q, scope, person: from, platform, after, before, order: 'desc', limit: 50, cursor: req.query.cursor || undefined })
+            : { messages: [], nextCursor: null };
+        const chip = (label, params) => `<a href="/logs/search?${new URLSearchParams(params).toString()}">${esc(label)}</a>`;
+        const crumbs = [chip('anywhere', { q, ...(from ? { from } : {}), ...(platform ? { platform } : {}) })];
+        if (scope !== 'global') crumbs.push(chip('global only', { q, in: 'global', ...(from ? { from } : {}), ...(platform ? { platform } : {}) }));
+        if (scope !== 'room') crumbs.push(chip('rooms only', { q, in: 'room', ...(from ? { from } : {}), ...(platform ? { platform } : {}) }));
+        const more = page.nextCursor
+            ? `<nav class="ov-logs-nav"><a href="?${new URLSearchParams({ q, ...(scope ? { in: scope } : {}), ...(from ? { from } : {}), ...(platform ? { platform } : {}), ...(after ? { after } : {}), ...(before ? { before } : {}), cursor: page.nextCursor }).toString()}">More results →</a></nav>` : '';
+        return send(req, res, {
+            title: q.trim() ? `Search: ${q.trim()}` : 'Search the chat archive', path: '/logs/search', robots: 'noindex, follow',
+            description: 'Search the public OpenVibe.Chat archive. Removed, private and opted-out messages never appear.',
+            body: `<main class="ov-logs"><h1>Search the archive</h1>`
+                + `<form class="ov-logs-form" method="get" action="/logs/search" role="search">`
+                + `<label>Words <input type="search" name="q" value="${esc(q)}" required></label>`
+                + `<label>In <select name="in"><option value="">Everywhere</option><option value="global"${scope === 'global' ? ' selected' : ''}>Global chat</option><option value="room"${scope === 'room' ? ' selected' : ''}>Rooms</option></select></label>`
+                + `<label>From <input type="text" name="from" value="${esc(from || '')}"></label>`
+                + `<label>Platform <select name="platform"><option value="">Any</option>${['youtube', 'kick', 'twitch', 'rs'].map((p) => `<option value="${p}"${platform === p ? ' selected' : ''}>${PLATFORM_NAMES[p]}</option>`).join('')}</select></label>`
+                + `<label>After (ISO date) <input type="text" name="after" value="${esc(after || '')}" placeholder="2026-12-01"></label>`
+                + `<label>Before (ISO date) <input type="text" name="before" value="${esc(before || '')}" placeholder="2026-12-31"></label>`
+                + `<button type="submit">Search</button></form>`
+                + (q.trim() ? `<p class="ov-logs-nav">${crumbs.join(' · ')}</p>` : '')
+                + (q.trim()
+                    ? (page.messages.length ? messageList(page.messages, { q }) : '<p>No public archived messages match. Removed, private and opted-out messages never appear here.</p>')
+                    : '<p>Type words to search every public message in the archive.</p>')
+                + more + '</main>',
+        });
+    }));
+
+    let sitemapCache = { at: 0, xml: null };
+    router.get('/logs/sitemap.xml', wrap(async (req, res) => {
+        if (!sitemapCache.xml || Date.now() - sitemapCache.at > 3600 * 1000) {
+            const urls = [{ loc: `${site}/logs`, changefreq: 'daily', priority: 0.8 }];
+            for (let i = 0; i < 62; i++) {
+                const day = shiftDay(todayUtc(), -i);
+                const probe = await archive.messages({ scope: 'global', ...dayBounds(day), limit: 1 });
+                if (probe.messages.length) urls.push({ loc: `${site}/logs/global/${day}`, lastmod: day, changefreq: 'never', priority: 0.7 });
+            }
+            sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls) };
+        }
+        res.type('application/xml').set('Cache-Control', cachePolicy.htmlHeaders({ maxAge: 3600 })).send(sitemapCache.xml);
+    }));
+
+    return router;
+}
+
+module.exports = { createLogRoutes, validDay, shiftDay, dayBounds, isoOf };

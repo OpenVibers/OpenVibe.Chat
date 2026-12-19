@@ -202,6 +202,13 @@ module.exports = {
         ringTimeoutMs: int(process.env.CALL_RING_TIMEOUT_MS, 45_000),
     },
 
+    // Public chat archive pages (server/archive/pages.js, plan-public-chat-1218 piece 2):
+    // OFF until users have a settings opt-out write path — the pages promise one, so the
+    // archive and its sitemap stay unmounted until that control exists.
+    archivePages: {
+        enabled: bool(process.env.CHAT_ARCHIVE_PAGES, false),
+    },
+
     // Custom emotes (Live's /api/emotes moved here, plan T3 step 1). Uploaded image bytes go to
     // OpenVibe.Media (media, below); the limits and provider cache TTLs are Live's own values.
     emotes: {
