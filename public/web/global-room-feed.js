@@ -82,7 +82,10 @@
       var origin = mark.classifyGlobalRoomOrigin(message);
       if (!origin) return null;
       var row = renderRow(message);
-      if (origin.kind === 'room') row.__roomOrigin = origin;
+      if (origin.kind === 'room') {
+      if (message.message_type === 'channel-sound') row.dataset.roomAnnouncement = '';
+      else row.__roomOrigin = origin;
+    }
       if (mark.isMessage(message)) {
         row.dataset.ai = '1';
         row.dataset.roomAi = String(message.username || message.anon_id || '').trim().toLowerCase();

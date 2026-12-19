@@ -1365,6 +1365,6 @@ html[data-ov-motion="off"] .oc-toast { animation: none; }
 .oc-global-room-lines { list-style: none; margin: 0; padding: 3px 0; }
 .oc-global-room > details:not([open]) > .oc-global-room-lines { display: none; }
 .oc-global-room-lines .oc-hidden-row { display: block; }
-.oc-feed[data-room-filter=global] > .oc-global-room,
-.oc-feed[data-room-filter=rooms] > :is(.oc-msg, .oc-hidden-row, .oc-where-div, .oc-day, .oc-new-pill-row, .oc-new-line),
+.oc-feed[data-room-filter=global] > :is(.oc-global-room, .oc-msg[data-room-announcement]),
+.oc-feed[data-room-filter=rooms] > :is(.oc-msg:not([data-room-announcement]), .oc-hidden-row, .oc-where-div, .oc-day, .oc-new-pill-row, .oc-new-line),
 .oc-global-room.oc-global-room-muted { display: none !important; }

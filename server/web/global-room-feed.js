@@ -20,7 +20,9 @@ function preview(m) {
 
 function roomRowAttrs(m, presentation = mark) {
     const ai = presentation && presentation.isMessage(m);
-    return ai ? ' data-ai="1" data-room-ai="' + esc(aiKey(m, presentation)) + '"' : '';
+    const announcement = m.message_type === 'channel-sound' && presentation?.classifyGlobalRoomOrigin(m)?.kind === 'room';
+    return (ai ? ' data-ai="1" data-room-ai="' + esc(aiKey(m, presentation)) + '"' : '') +
+        (announcement ? ' data-room-announcement' : '');
 }
 
 function filterHtml() {
@@ -55,7 +57,8 @@ function renderRows(rows, render, presentation = mark) {
         if (!m || m.is_deleted) continue;
         const origin = presentation.classifyGlobalRoomOrigin(m);
         if (!origin) { close(); continue; }
-        if (origin.kind === 'global') { close(); out.push(render(m)); continue; }
+        // An authorized played-sound notice is a visible pill and channel chip, not room conversation.
+        if (origin.kind === 'global' || m.message_type === 'channel-sound') { close(); out.push(render(m)); continue; }
         if (!presentation.canGroupRoomMessages(run, origin)) { close(); run = { ...origin, messages: [] }; }
         run.owner ||= origin.owner;
         run.subject ||= origin.subject;

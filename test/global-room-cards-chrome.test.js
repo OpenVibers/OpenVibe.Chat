@@ -37,16 +37,28 @@ const wire = (origin, id, text, ai = false) => ({ type: 'chat', id, message_type
         stream_channel_subject: OWNER, channel_user_id: 100, source_stream_id: 200, stream_id: 200 } : {}) });
 function mockWire() {
     // Only the browser's transport is mocked, to control exact ordering; the HTML, CSP, routes, data and assets are real.
+    window.chatSockets = [];
+    window.historyReads = [];
     class LocalSocket {
-        constructor() { window.chatSocket = this; this.readyState = 1; setTimeout(() => this.onopen(), 0); }
-        send() {}
+        constructor() {
+            window.chatSocket = this;
+            window.chatSockets.push(this);
+            this.readyState = 1;
+            setTimeout(() => this.onopen(), 0);
+        }
+        send(text) {
+            if (JSON.parse(text).type === 'join') queueMicrotask(() => this.onmessage({ data: '{"type":"auth"}' }));
+        }
     }
     window.WebSocket = LocalSocket;
     const originalFetch = window.fetch.bind(window);
     window.fetch = (url, opts) => {
         if (typeof url === 'string' && url.startsWith('/api/chat/global/history?')) {
             if (url.includes('after_id=')) return new Promise((resolve) => {
-                window.replyHistory = (body) => resolve({ ok: true, json: async () => body });
+                window.historyReads.push({
+                    after: Number(new URL(url, location.href).searchParams.get('after_id')),
+                    finish: (body) => resolve({ ok: !!body, json: async () => body }),
+                });
             });
             if (window.pageOlder) {
                 const body = window.pageOlder; window.pageOlder = null;
@@ -142,17 +154,104 @@ function mockWire() {
                 assert.equal(await pg.evaluate("document.querySelectorAll('.oc-global-room')[1].querySelector('.oc-global-room-preview').textContent"), 'Live human preview');
                 await pg.evaluate("receiveChat({type:'delete-messages',ids:[800]})");
                 assert.equal(await pg.evaluate("document.querySelectorAll('.oc-global-room')[1].querySelector('.oc-global-room-preview').hidden"), true, 'no stale human preview after its deletion');
-                await pg.evaluate('window.chatSocket.onclose()');
-                await b.eventually(async () => assert.equal(await pg.evaluate('typeof replyHistory'), 'function'), { timeout: 3500 });
+                const read = (i) => b.eventually(async () => {
+                    const after = await pg.evaluate(`historyReads[${i}]?.after ?? null`);
+                    assert.notEqual(after, null, 'expected history request ' + i);
+                    return after;
+                }, { timeout: 6000 });
+                const close = () => pg.evaluate('window.chatSocket.onclose()');
+                const inject = (m) => pg.evaluate('receiveChat(' + JSON.stringify(m) + ')');
+                const respond = (i, body) => pg.evaluate(`historyReads[${i}].finish(${JSON.stringify(body)})`);
+                const ids = () => pg.evaluate("Array.from(document.querySelectorAll('#oc-feed .oc-msg[data-id]'), x => Number(x.dataset.id))");
                 const recovered = wire('room', 802, 'Recovered human preview');
                 const fresh = wire('global', 803, 'Global during reconnect');
-                await pg.evaluate('receiveChat(' + JSON.stringify(fresh) + ')');
-                await pg.evaluate('replyHistory(' + JSON.stringify({ messages: [recovered], deleted_ids: [], latest_id: 802 }) + ')');
+                await close();
+                await read(0);
+                assert.equal(await pg.evaluate('historyReads[0].after'), 801);
+                await inject(fresh);
+                await respond(0, { messages: [recovered], deleted_ids: [], latest_id: 802, complete: true });
                 await b.eventually(async () => {
                     const s = await pg.evaluate(tally);
                     assert.equal(s.cards, 2); assert.equal(s.global, 4); assert.equal(s.nested, 32); assert.equal(s.visibleAi, 0);
                     assert.equal(await pg.evaluate("document.querySelectorAll('.oc-global-room')[1].querySelector('.oc-global-room-preview').textContent"), 'Recovered human preview');
+                    assert.deepEqual((await ids()).slice(-3), [801, 802, 803]);
                 }, { timeout: 3500 });
+                const humanReply = { ...wire('global', 804, 'A reply to a person'), reply_to: { id: 802, username: 'Speaker', message: 'Recovered human preview' } };
+                const aiReply = { ...wire('global', 805, 'A reply to an AI viewer'), reply_to: { id: 801, username: 'luckymuffin42', message: 'AI after hydration', source_platform: 'ai' } };
+                const liveCard = { ...wire('global', 806, 'A live announcement'), message_type: 'system',
+                    metadata: { kind: 'live_link', url: 'https://openvibe.live/@gravegatekeeper', name: 'GraveGateKeeper' } };
+                await inject(humanReply);
+                await inject(aiReply);
+                await inject(liveCard);
+                assert.match(await pg.evaluate("document.querySelector('[data-id=\"804\"] .oc-reply-to').textContent"), /SpeakerRecovered human preview/);
+                assert.match(await pg.evaluate("document.querySelector('[data-id=\"805\"] .oc-reply-to').textContent"), /someonean earlier message/);
+                assert.ok(await pg.evaluate("document.querySelector('#oc-feed > [data-id=\"806\"] .oc-ev--live') !== null"), 'live announcement is a card');
+                await pg.evaluate("document.querySelector('[data-id=\"805\"] .oc-reply-to').click()");
+                assert.ok(await pg.evaluate("document.querySelector('[data-id=\"801\"]').closest('details').open"), 'reply jump expands the AI parent room explicitly');
+
+                // When a second socket joins during a pending read, that first snapshot is not enough.
+                await close();
+                await read(1);
+                const recoveredCard = { ...wire('global', 808, 'Before the second reconnect'), message_type: 'system',
+                    metadata: { kind: 'deploy', commits: [{ subject: 'Keep the reconnect chronological' }] } };
+                await inject(recoveredCard);
+                const oldSocketCount = await pg.evaluate('chatSockets.length');
+                await close();
+                await b.eventually(async () => assert.equal(await pg.evaluate('chatSockets.length'), oldSocketCount + 1), { timeout: 3500 });
+                await inject(wire('global', 810, 'Tail after the second reconnect'));
+                assert.equal(await pg.evaluate('historyReads.length'), 2, 'only one history request is in flight');
+                await respond(1, { messages: [wire('global', 807, 'From the first gap')], deleted_ids: [], latest_id: 807, complete: true });
+                await read(2);
+                assert.equal(await pg.evaluate('historyReads[2].after'), 807, 'the later connection resumes only from the committed page');
+                assert.ok(!(await ids()).includes(810), 'later socket has not advanced the history cursor or rendered out of order');
+                const recoveredSound = { ...wire('room', 809, 'played !sustina'), message_type: 'channel-sound',
+                    metadata: { sound: { command: 'sustina' } } };
+                await respond(2, { messages: [recoveredCard, recoveredSound,
+                    wire('global', 810, 'Tail after the second reconnect')], deleted_ids: [806], latest_id: 810, complete: true });
+                await b.eventually(async () => {
+                    assert.deepEqual((await ids()).slice(-4), [807, 808, 809, 810]);
+                    assert.ok(!(await ids()).includes(806), 'deletion from the recovered page is applied');
+                    assert.equal(await pg.evaluate(`document.querySelector('#oc-feed > [data-id="808"] .oc-ev--deploy')?.textContent.includes('Keep the reconnect chronological')`), true,
+                        'history restores the event card itself, not just its row or original text');
+                }, { timeout: 3500 });
+                const sound = "[data-id=\"809\"]";
+                const soundState = () => pg.evaluate(`(() => {
+                    const row = document.querySelector('${sound}'), pill = row.querySelector('.channel-sound-pill'), chip = row.querySelector('.oc-where');
+                    return { direct: row.parentElement.id === 'oc-feed', pill: pill.textContent.trim(), chip: chip.textContent,
+                        visible: !!(pill.getClientRects().length && chip.getClientRects().length), audio: !!document.querySelector('audio,video') };
+                })()`);
+                assert.deepEqual(await soundState(), { direct: true, pill: 'played !sustina', chip: 'GraveGateKeeper', visible: true, audio: false });
+                await pg.evaluate("document.querySelector('[data-room-filter=global]').click()");
+                assert.equal((await soundState()).visible, false, 'sound is a room event, not Global-only');
+                await pg.evaluate("document.querySelector('[data-room-filter=rooms]').click()");
+                assert.equal((await soundState()).visible, true, 'Rooms shows the sound without expanding conversations');
+                await pg.evaluate("document.querySelector('[data-room-filter=all]').click()");
+
+                if (width === 390) {
+                    // An ordinary burst during a stalled history read must stay bounded, without dropping
+                    // the first response, skipping another page, reviving a deletion, or committing a socket ID.
+                    await close();
+                    await read(3);
+                    assert.equal(await pg.evaluate('historyReads[3].after'), 810);
+                    const burst = Array.from({ length: 301 }, (_, n) => wire('global', 820 + n, 'During the reconnect ' + n));
+                    await pg.evaluate(JSON.stringify(burst) + '.forEach(receiveChat)');
+                    await inject({ type: 'delete-messages', ids: [803, 812] });
+                    assert.ok(!(await ids()).includes(803), 'the known rendered deletion is not held indefinitely');
+                    assert.ok(!(await ids()).includes(1120), 'buffer limit cannot render the fast socket tail');
+                    await respond(3, { messages: [wire('global', 811, 'First page survived'), wire('global', 812, 'Deleted while waiting')],
+                        deleted_ids: [807], latest_id: 812, complete: false });
+                    await read(4);
+                    assert.equal(await pg.evaluate('historyReads[4].after'), 812, 'the bounded next page uses the committed history cursor');
+                    assert.ok((await ids()).includes(811) && !(await ids()).some((id) => id === 807 || id === 812), 'history insert and both deletions survive overflow');
+                    await respond(4, null); // a transient HTTP failure must retry the same, still uncommitted page
+                    await read(5);
+                    assert.equal(await pg.evaluate('historyReads[5].after'), 812);
+                    assert.ok(!(await ids()).includes(1120));
+                    await respond(5, { messages: [wire('global', 813, 'Second page survived'), burst.at(-1)], deleted_ids: [], latest_id: 1120, complete: true });
+                    await b.eventually(async () => assert.deepEqual((await ids()).slice(-3), [811, 813, 1120]), { timeout: 3500 });
+                    await inject(wire('global', 1121, 'Live after recovery'));
+                    assert.deepEqual((await ids()).slice(-2), [1120, 1121]);
+                }
                 console.log(width + 'px: collapsed SSR, keyboard, all filters, socket, deletion and reconnect passed');
             } finally { await browser.send('Target.disposeBrowserContext', { browserContextId: c.id }); }
         }

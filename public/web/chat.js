@@ -1112,34 +1112,6 @@
     ids.forEach(function (id) { var x = feed.querySelector('[data-id="' + Number(id) + '"]'); if (x) x.remove(); });
     if (roomFeed) rebuildHiddenRows();
   }
-  // After a reconnect: what was written meanwhile, and what was deleted meanwhile (deleted_ids).
-  // In the room view a live Global row must not cut the recovered room run in half (or vice versa).
-  // Queue the socket only for this bounded read; the existing direct flow stays for older clients.
-  var replay = null;
-  function catchUp() {
-    if (replay) return replay.promise;
-    var pending = roomFeed ? { socket: [] } : null;
-    if (pending) replay = pending;
-    var opts = { credentials: 'same-origin' };
-    if (pending && typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opts.signal = AbortSignal.timeout(5000);
-    var fetched = fetch('/api/chat/global/history?after_id=' + latest + '&limit=200', opts)
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) {
-        if (!d || !d.messages || pending && replay !== pending) return;
-        removeIds(d.deleted_ids);
-        d.messages.forEach(function (m) { if (((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || eventOf(m)) && !m.is_deleted) append(renderGlobal(m), m.id); });
-        if (d.latest_id) latest = Math.max(latest, d.latest_id);
-      }).catch(function () {}).finally(function () {
-        if (pending && replay === pending) finishReplay();
-      });
-    if (pending) pending.promise = fetched;
-    return fetched;
-  }
-  function finishReplay() {
-    var queued = replay.socket;
-    replay = null;
-    queued.forEach(function (fn) { fn(); });
-  }
   // ── Where you stopped reading Global (the owner, 11-17: "remember where you were in the chat last … save it
   // locally and on the server … new messages … wherever you last read"): the same mark as the menu's Global on every
   // OpenVibe site (GET/POST /api/chat/global/read). The room opens at a New messages line when lines came after it; a
@@ -1433,7 +1405,9 @@
     findPanel();
     var here = hereList(), hereTimer = 0;
     var live = document.getElementById('oc-live');
-    var ws = null, delay = 1000, opened = false;
+    var ws = null, delay = 1000, opened = false, joined = false;
+    var replay = null;
+    var replayLimit = 300;
     var historyState = document.getElementById('oc-history-state');
     window.OvChatHistory.attach(feed, historyState, function (before) {
       return fetch('/api/chat/global/history?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
@@ -1447,14 +1421,126 @@
     function forGlobal(m) {
       return !!m && m.type === 'chat' && !!(m.is_global || m.stream_channel || m.source_channel || m.source_stream_id);
     }
+    function historyGlobal(m) {
+      return m && !m.is_deleted && ((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || eventOf(m));
+    }
+    function notifyNewLines() {
+      resolveReplies();
+      reads.seen();
+    }
+    function receive(m) {
+      if (forGlobal(m)) {
+        var row = renderGlobal(m);
+        if (!row) return;
+        append(row, m.id);
+        if (m.id) latest = Math.max(latest, Number(m.id));
+        notifyNewLines();
+      } else if (m.type === 'users-list' && m.users) {
+        here.update(m.users);
+      } else if (m.type === 'chat_embeds' && m.id) {
+        updateEmbeds(m.id, m.embeds);
+      } else if (m.type === 'chat_edited' && m.message) {
+        applyEdit(m.id, m.message);
+      } else if (m.type === 'delete-messages' && Array.isArray(m.ids || m.message_ids)) {
+        removeIds(m.ids || m.message_ids);
+      } else if (m.type === 'error' && m.message) {
+        showError(m.message);
+      } else if (m.type === 'auth_revoked') {
+        showError('You were signed out. Sign in again to keep chatting.');
+      }
+    }
+    // On a gap, only completed history pages advance the cursor. Tail frames wait until the
+    // subscription is joined and every page is read; a later join always needs its own snapshot.
+    function getReplay() {
+      return replay || (replay = { socket: [], removed: new Set(), retryDelay: 1000 });
+    }
+    function catchUp() {
+      var pending = getReplay();
+      if (pending.inFlight) pending.again = true;
+      else readReplay(pending);
+    }
+    function readReplay(pending) {
+      if (!joined) return;
+      clearTimeout(pending.timer);
+      pending.inFlight = true;
+      pending.again = pending.overflow = pending.discardPage = false;
+      var after = latest;
+      var opts = { credentials: 'same-origin', cache: 'no-store' };
+      if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opts.signal = AbortSignal.timeout(5000);
+      fetch('/api/chat/global/history?after_id=' + after + '&limit=100', opts)
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          var next = Number(d && d.latest_id);
+          if (!d || !Array.isArray(d.messages) || !Number.isSafeInteger(next) || next < after ||
+              (d.complete === false && next === after)) throw Error('Global history did not advance');
+          if (!pending.discardPage) {
+            d.messages.forEach(function (m) {
+              if (historyGlobal(m) && !pending.removed.has(Number(m.id))) append(renderGlobal(m), m.id);
+            });
+            removeIds(d.deleted_ids);
+            latest = next;
+            pending.removed.forEach(function (id) { if (id <= latest) pending.removed.delete(id); });
+            notifyNewLines();
+          }
+          pending.inFlight = false;
+          pending.retryDelay = 1000;
+          if (!joined || pending.again || d.complete === false) {
+            // Chat rows received before another authoritative read will be in that read (unless
+            // removed or filtered). Don't re-append them when the new socket had a gap.
+            pending.socket = pending.socket.filter(function (m) { return !forGlobal(m); });
+            readReplay(pending);
+            return;
+          }
+          replay = null;
+          var committed = latest;
+          pending.socket.forEach(function (m) {
+            if (!forGlobal(m) || (Number(m.id) > committed && !pending.removed.has(Number(m.id)))) receive(m);
+          });
+        }).catch(function () {
+          // Keep the queue and the last committed cursor through a transient history failure.
+          pending.inFlight = false;
+          if (!joined || replay !== pending) return;
+          pending.timer = setTimeout(function () { readReplay(pending); }, pending.retryDelay);
+          pending.retryDelay = Math.min(pending.retryDelay * 2, 30000);
+        });
+    }
+    function queueReplay(m) {
+      var pending = replay;
+      if (m.type === 'delete-messages') {
+        // Deletes of already-rendered rows are also applied between reads. Tombstones stop a
+        // late snapshot or queued chat frame from putting a row back.
+        receive(m);
+        var ids = m.ids || m.message_ids;
+        if (!Array.isArray(ids)) return;
+        for (var i = 0; i < ids.length; i++) {
+          var id = Number(ids[i]);
+          if (!(id > latest)) continue;
+          if (pending.removed.size >= replayLimit && !pending.removed.has(id)) {
+            // The next read starts after these deletions; the in-flight page is no longer safe.
+            pending.again = pending.discardPage = true;
+            pending.removed.clear();
+          }
+          pending.removed.add(id);
+        }
+        return;
+      }
+      if (!pending.overflow && pending.socket.length < replayLimit) { pending.socket.push(m); return; }
+      // Do not flush chat and jump past an uncommitted page on overflow. The persisted feed
+      // supplies those rows on a further read. Apply edits/previews to rows already on screen.
+      if (!pending.overflow) {
+        pending.socket.forEach(function (row) { if (!forGlobal(row)) receive(row); });
+        pending.socket.length = 0;
+        pending.overflow = true;
+      }
+      if (!forGlobal(m)) receive(m);
+      pending.again = true;
+    }
     function connect() {
-      ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
-      ws.onopen = function () {
+      var socket = ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
+      socket.onopen = function () {
         delay = 1000;
-        ws.send(JSON.stringify({ type: 'join', token: sessionToken() }));
+        socket.send(JSON.stringify({ type: 'join', token: sessionToken() }));
         if (live) live.hidden = false;
-        if (opened) catchUp();
-        opened = true;
         // Who is here: asked now, again every 30 s while the page is in view, and whenever the list is opened.
         var askUsers = function () { try { if (ws && ws.readyState === 1 && !document.hidden) ws.send(JSON.stringify({ type: 'get-users' })); } catch (e) { /* the socket closed */ } };
         here.ask(askUsers);
@@ -1462,36 +1548,24 @@
         if (typeof clearInterval === 'function') clearInterval(hereTimer);
         if (typeof setInterval === 'function') hereTimer = setInterval(askUsers, 30000);
       };
-      ws.onmessage = function (ev) {
+      socket.onmessage = function (ev) {
+        if (ws !== socket) return;
         var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
         if (!m || typeof m !== 'object') return;
-        var canWait = forGlobal(m) || m.type === 'chat_embeds' || m.type === 'chat_edited' || m.type === 'delete-messages';
-        if (replay && canWait) {
-          replay.socket.push(function () { receive(m); });
-          if (replay.socket.length >= 300) finishReplay();
-        } else receive(m);
-      };
-      function receive(m) {
-        if (forGlobal(m)) {
-          if (m.id) latest = Math.max(latest, Number(m.id));
-          append(renderGlobal(m), m.id);
-          resolveReplies();
-          reads.seen();
-        } else if (m.type === 'users-list' && m.users) {
-          here.update(m.users);
-        } else if (m.type === 'chat_embeds' && m.id) {
-          updateEmbeds(m.id, m.embeds);
-        } else if (m.type === 'chat_edited' && m.message) {
-          applyEdit(m.id, m.message);
-        } else if (m.type === 'delete-messages' && Array.isArray(m.ids || m.message_ids)) {
-          removeIds(m.ids || m.message_ids);
-        } else if (m.type === 'error' && m.message) {
-          showError(m.message);
-        } else if (m.type === 'auth_revoked') {
-          showError('You were signed out. Sign in again to keep chatting.');
+        if (m.type === 'auth' && !joined) {
+          joined = true;
+          if (opened || replay) catchUp();
+          opened = true;
+          return;
         }
-      }
-      ws.onclose = function () {
+        var canWait = forGlobal(m) || m.type === 'chat_embeds' || m.type === 'chat_edited' || m.type === 'delete-messages';
+        if (replay && canWait) queueReplay(m);
+        else receive(m);
+      };
+      socket.onclose = function () {
+        if (ws !== socket) return;
+        joined = false;
+        if (opened) clearTimeout(getReplay().timer);
         if (live) live.hidden = true;
         setTimeout(connect, delay); delay = Math.min(delay * 2, 30000);
       };
