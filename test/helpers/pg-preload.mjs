@@ -103,6 +103,75 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
         throw timeout;
     }
 
+    function sameEntry(a, b) {
+        return !!a && !!b && a.dev === b.dev && a.ino === b.ino;
+    }
+    async function probeTemplateHealth() {
+        let probeDir = null;
+        let probeDb = null;
+        try {
+            try {
+                probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvibe-chat-pglite-probe-'));
+                fs.cpSync(template, probeDir, { recursive: true });
+            } catch {
+                // Scratch/source I/O failure is not proof that the shared template is corrupt.
+                return 'unknown';
+            }
+            try {
+                probeDb = new PGlite(probeDir, { parsers });
+                await probeDb.waitReady;
+                const result = await probeDb.query("SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'public'");
+                const n = Number(result && result.rows && result.rows[0] && result.rows[0].n);
+                if (Number.isFinite(n) && n > 0) return 'healthy';
+                if (Number.isFinite(n) && n === 0) return 'corrupt';
+                return 'unknown';
+            } catch (err) {
+                const text = `${err && err.code || ''} ${err && err.message || ''}`;
+                if (/corrupt|invalid checkpoint|invalid page|invalid magic|not a database/i.test(text)) return 'corrupt';
+                return 'unknown';
+            }
+        } finally {
+            if (probeDb) await probeDb.close().catch(() => {});
+            if (probeDir) { try { fs.rmSync(probeDir, { recursive: true, force: true }); } catch {} }
+        }
+    }
+    async function recoverPublishedTemplate(failedStat) {
+        try {
+            const lockText = String(process.pid);
+            const removeLockIfOwned = () => { try { if (fs.readFileSync(lock, 'utf8') === lockText) fs.unlinkSync(lock); } catch {} };
+            const deadline = Date.now() + 6000; // another builder may be replacing the template
+            while (Date.now() < deadline) {
+                let current = null;
+                try { current = fs.statSync(template); } catch {}
+                if (!current || !sameEntry(current, failedStat)) {
+                    if (templateReady()) return true;
+                    await sleep(50);
+                    continue;
+                }
+                const tmpLock = `${lock}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.recover`;
+                let won = false;
+                try { fs.writeFileSync(tmpLock, lockText, { flag: 'wx' }); try { fs.linkSync(tmpLock, lock); won = true; } catch (err) { if (err.code !== 'EEXIST') throw err; } } finally { try { fs.unlinkSync(tmpLock); } catch {} }
+                if (won) {
+                    process.once('exit', removeLockIfOwned);
+                    try {
+                        let now = null;
+                        try { now = fs.statSync(template); } catch {}
+                        if (!now || !sameEntry(now, failedStat)) return templateReady();
+                        // Verify corruption under the build lock before deleting a published template.
+                        const verdict = await probeTemplateHealth();
+                        if (verdict === 'healthy') return true;
+                        if (verdict !== 'corrupt') return false;
+                        fs.rmSync(template, { recursive: true, force: true });
+                        await buildTemplate();
+                        return templateReady();
+                    } catch { return false; }
+                    finally { process.removeListener('exit', removeLockIfOwned); removeLockIfOwned(); }
+                }
+                await sleep(50);
+            }
+            return templateReady();
+        } catch { return false; }
+    }
     let db = null;
     let instance = null;
     let runDir = null;
@@ -112,10 +181,17 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
     async function open() {
         if (db) return db;
         let cacheFailure = null;
+        let templateStat = null;
+        let cacheStage = 'ensure';
         try {
             await ensureTemplate();
+            cacheStage = 'stat';
+            try { templateStat = fs.statSync(template); } catch {}
+            cacheStage = 'scratch';
             runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvibe-chat-pglite-run-'));
+            cacheStage = 'copy';
             fs.cpSync(template, runDir, { recursive: true });
+            cacheStage = 'load';
             instance = new PGlite(runDir, { parsers });
             await instance.waitReady;
         } catch (err) {
@@ -123,8 +199,38 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
             if (instance) await instance.close().catch(() => {});
             instance = null;
             removeRunDir();
-            // Readers never evict the shared template: a scratch copy or load failure stays private
-            // and the lock-owning builder alone replaces a verified bad template.
+        }
+        if (cacheFailure && cacheStage !== 'ensure' && cacheFailure.code !== 'OV_TEMPLATE_TIMEOUT') {
+            const errText = `${cacheFailure.code || ''} ${cacheFailure.message || ''}`;
+            const resourceError = /ENOSPC|EDQUOT|EROFS|EACCES|EMFILE|ENFILE|no space|quota/i.test(errText);
+            let recovered = false;
+            try {
+                if (!resourceError && templateStat) {
+                    if (!templateReady()) {
+                        // A reader that already saw the template can catch a builder mid-replacement.
+                        const waitUntil = Date.now() + 5000;
+                        while (!templateReady() && Date.now() < waitUntil) await sleep(50);
+                    }
+                    if (templateReady()) recovered = await recoverPublishedTemplate(templateStat);
+                } else if (cacheStage === 'copy' && (cacheFailure.code === 'ENOENT' || !fs.existsSync(template))) {
+                    await ensureTemplate();
+                    recovered = templateReady();
+                }
+            } catch { recovered = false; }
+            if (recovered) {
+                try {
+                    runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvibe-chat-pglite-run-'));
+                    fs.cpSync(template, runDir, { recursive: true });
+                    instance = new PGlite(runDir, { parsers });
+                    await instance.waitReady;
+                    cacheFailure = null;
+                } catch (err) {
+                    cacheFailure = err;
+                    if (instance) await instance.close().catch(() => {});
+                    instance = null;
+                    removeRunDir();
+                }
+            }
         }
         let opened = null;
         try {
