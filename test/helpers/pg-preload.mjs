@@ -98,7 +98,9 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
             }
             await sleep(100);
         }
-        throw new Error(`Chat test database template timed out: ${template}`);
+        const timeout = new Error(`Chat test database template timed out: ${template}`);
+        timeout.code = 'OV_TEMPLATE_TIMEOUT';
+        throw timeout;
     }
 
     let db = null;
@@ -110,8 +112,10 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
     async function open() {
         if (db) return db;
         let cacheFailure = null;
+        let failedTemplateStat = null;
         try {
             await ensureTemplate();
+            failedTemplateStat = fs.statSync(template);
             runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvibe-chat-pglite-run-'));
             fs.cpSync(template, runDir, { recursive: true });
             instance = new PGlite(runDir, { parsers });
@@ -121,7 +125,18 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
             if (instance) await instance.close().catch(() => {});
             instance = null;
             removeRunDir();
-            try { fs.rmSync(template, { recursive: true, force: true }); } catch {}
+            // A waiter that timed out never inspected the template: leave a concurrent winner's build alone.
+            // A genuinely broken cache is discarded only while it is still the same inode we failed to load.
+            if (err && err.code !== 'OV_TEMPLATE_TIMEOUT' && failedTemplateStat) {
+                try {
+                    const now = fs.statSync(template);
+                    if (now.dev === failedTemplateStat.dev && now.ino === failedTemplateStat.ino) {
+                        const bad = `${template}.bad-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+                        fs.renameSync(template, bad);
+                        fs.rmSync(bad, { recursive: true, force: true });
+                    }
+                } catch { /* another process already replaced/removed it */ }
+            }
         }
         let opened = null;
         try {
