@@ -28,7 +28,7 @@ const DAY = '2026-10-26';
 const T = (min) => `${DAY}T10:${String(min).padStart(2, '0')}:00.000Z`;
 
 t('boot', async () => {
-    h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1' } }); // same gate as the /logs pages
+    h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1', CHAT_LIMITS_MINUTE: '3', CHAT_LIMITS_HOUR: '100' } }); // same gate as the /logs pages; small person tier for the tier test
     const { createArchiveApi, ANON_PER_ADDRESS_MINUTE } = require('../server/archive/api');
     assert.strictEqual(typeof createArchiveApi, 'function');
     assert.strictEqual(ANON_PER_ADDRESS_MINUTE, 60, 'anonymous tier is the lower per-address limit');
@@ -104,6 +104,30 @@ t('person: known identity with evidence; opted-out and unseen read unknown with 
         ['unknown', null, null, 0]);
 });
 
+t('room filter: a room slug returns room rows only, never unrelated global rows', async () => {
+    const r = await req('/api/v1/archive/messages?roomSlug=orchid-room');
+    assert.strictEqual(r.status, 200, r.text);
+    const texts = r.body.messages.map((m) => m.text);
+    assert.ok(texts.includes('roomorchid public'), 'the public room row is listed');
+    assert.ok(!texts.includes('orchid visible global'), 'global rows stay out of a room-filtered listing');
+    assert.ok(!texts.includes('roomorchid private'), 'the private room never lists');
+    const contra = await req('/api/v1/archive/messages?scope=global&roomSlug=orchid-room');
+    assert.strictEqual(contra.status, 400, 'scope=global with a room filter is contradictory, refuse it');
+    assert.strictEqual(contra.body.ok, false);
+});
+
+t('people: order is honored, and a display name resolves its account', async () => {
+    const asc = await req('/api/v1/archive/people/zedalpha?order=asc');
+    assert.strictEqual(asc.status, 200, asc.text);
+    assert.strictEqual(asc.body.messages[0].text, 'orchid visible global', 'ascending starts at the oldest');
+    const desc = await req('/api/v1/archive/people/zedalpha?order=desc');
+    assert.strictEqual(desc.body.messages[0].text, 'roomorchid public', 'descending starts at the newest');
+    const byDisplay = await req('/api/v1/archive/people/Zed%20Alpha');
+    assert.strictEqual(byDisplay.status, 200, byDisplay.text);
+    assert.strictEqual(byDisplay.body.person.kind, 'account', 'display-name lookup resolves the account');
+    assert.strictEqual(byDisplay.body.person.counts.total, 2);
+});
+
 t('validation: bad scope, order and limit answer the error envelope, not a hang', async () => {
     for (const path of ['/api/v1/archive/messages?scope=everywhere', '/api/v1/archive/messages?order=sideways', '/api/v1/archive/messages?limit=abc', '/api/v1/archive/messages?limit=-1']) {
         const r = await req(path);
@@ -112,8 +136,8 @@ t('validation: bad scope, order and limit answer the error envelope, not a hang'
     }
 });
 
-t('tiers: anonymous reads stop at the per-address limit; a token from the same address keeps its own tier', async () => {
-    // Runs last: it spends the rest of this boot's anonymous per-address budget.
+t('tiers: anonymous reads stop at the per-address limit (envelope 429); a token keeps its own tier and its refusals use the envelope; a banned token gains no tier', async () => {
+    // Runs last: it spends this boot's anonymous per-address budget.
     let refused = null;
     for (let i = anonCount; i < 70 && !refused; i++) {
         const r = await req('/api/v1/archive/messages?limit=1');
@@ -121,12 +145,27 @@ t('tiers: anonymous reads stop at the per-address limit; a token from the same a
         else assert.strictEqual(r.status, 200, `anon read ${i}`);
     }
     assert.ok(refused, 'anonymous reads are refused past the per-address limit');
-    assert.strictEqual(refused.body.ok, false);
+    assert.deepStrictEqual([refused.body.ok, typeof refused.body.error], [false, 'string']);
+    assert.match(refused.cache, /no-store/, 'even refusals are no-store');
 
     const bogus = await req('/api/v1/archive/messages?limit=1', { authorization: 'Bearer nope-nope' });
     assert.strictEqual(bogus.status, 429, 'a bad token gains no tier: it counts by address like an anonymous read');
 
-    const authed = await h.http('GET', '/api/v1/archive/messages?limit=1', { token: h.tierUser.token });
-    assert.strictEqual(authed.status, 200, 'an identified caller counts against their person tier, not the exhausted address budget');
-    assert.strictEqual(authed.body.ok, true);
+    // The eligible-token tier: its own budget (small in this boot), then an envelope 429
+    // with Retry-After preserved and no-store set before the limiter ran.
+    const { tierEligible } = require('../server/archive/api');
+    const fakeReq = { ovActorUser: { id: 1, is_banned: 1 } };
+    tierEligible(fakeReq, {}, () => {});
+    assert.strictEqual(fakeReq.ovActorUser, null, 'a banned token is not eligible for the higher tier');
+
+    let tierRefused = null;
+    for (let i = 0; i < 12 && !tierRefused; i++) {
+        const r = await h.http('GET', '/api/v1/archive/messages?limit=1', { token: h.tierUser.token });
+        if (r.status === 429) tierRefused = r;
+        else assert.strictEqual(r.status, 200, `token read ${i}`);
+    }
+    assert.ok(tierRefused, 'the person tier refuses past its budget');
+    assert.deepStrictEqual([tierRefused.body.ok, typeof tierRefused.body.error], [false, 'string'], 'tier refusal uses the contracts envelope');
+    assert.ok(tierRefused.headers.get('retry-after'), 'Retry-After is preserved');
+    assert.match(tierRefused.headers.get('cache-control') || '', /no-store/, 'no-store is set before the limiters run');
 });

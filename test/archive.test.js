@@ -176,6 +176,27 @@ test('person: account, relay, anon, deleted and opted-out identities with counts
     assert.strictEqual(nobody.platform, null);
 });
 
+test('personPage: identity, counts and messages agree; display name resolves', async () => {
+    const page = await archive.personPage('alice');
+    assert.equal(page.person.kind, 'account');
+    assert.equal(page.person.counts.total, 3);
+    assert.equal(page.messages.length, 3, 'the page carries the same visible set the counts claim');
+    assert.ok(page.messages.map((m) => m.text).includes('mike room public'), 'the room row is on the page the counts claim');
+    const byDisplay = await archive.person('Alice A');
+    assert.equal(byDisplay.kind, 'account', 'a display name resolves its account');
+    assert.equal(byDisplay.counts.total, 3);
+    const opted = await archive.personPage('carol');
+    assert.deepEqual([opted.person.kind, opted.person.displayName, opted.messages.length], ['unknown', null, 0], 'opted-out page exposes nobody');
+});
+
+test('room filters: a room slug never returns global rows', async () => {
+    const room = await archive.messages({ roomSlug: 'town-square' });
+    assert.ok(room.messages.length > 0, 'town-square has visible rows');
+    assert.ok(room.messages.every((m) => m.source === 'room'), 'only room rows come back');
+    const asserted = await archive.messages({ scope: 'global' });
+    assert.ok(asserted.messages.every((m) => m.source === 'chat'), 'global stays chat-only');
+});
+
 test('message: one message with same-scope context; removed/private targets are null', async () => {
     const one = await archive.message('c1', { context: 1 });
     assert.equal(one.message.ref, 'c1');

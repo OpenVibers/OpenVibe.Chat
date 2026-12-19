@@ -66,7 +66,12 @@ function createChatArchive(db) {
         const s = String(ref);
         if (SUBJECT_RE.test(s)) return (await db.get('SELECT id, username, display_name, subject_id FROM ctx_users WHERE subject_id = ?', [s])) || null;
         if (/^\d+$/.test(s)) return (await db.get('SELECT id, username, display_name, subject_id FROM ctx_users WHERE id = ?', [Number(s)])) || null;
-        return (await db.get('SELECT id, username, display_name, subject_id FROM ctx_users WHERE lower(username) = lower(?) LIMIT 1', [s])) || null;
+        const byName = (await db.get('SELECT id, username, display_name, subject_id FROM ctx_users WHERE lower(username) = lower(?) LIMIT 1', [s])) || null;
+        if (byName) return byName;
+        // Display-name lookup (people/:name accepts a display name): only an unambiguous
+        // match resolves — a shared display name must never pick the wrong account.
+        const byDisplay = await db.all('SELECT id, username, display_name, subject_id FROM ctx_users WHERE lower(display_name) = lower(?) LIMIT 2', [s]);
+        return byDisplay.length === 1 ? byDisplay[0] : null;
     }
 
     // Person predicates per table (null side = that table can never match). With an
@@ -192,8 +197,11 @@ function createChatArchive(db) {
         };
 
         const branches = [];
-        const wantChat = scope !== 'room';
-        const wantRoom = !platform && (!scope || scope === 'room');
+        // A room/server/channel filter names rooms only: returning global rows beside it
+        // would answer a different question than the caller asked.
+        const roomFilter = opts.roomId != null || opts.roomSlug || opts.serverSlug || opts.standalone || opts.channelSlug;
+        const wantChat = scope !== 'room' && !(roomFilter && scope !== 'global');
+        const wantRoom = !platform && (!scope || scope === 'room' || roomFilter) && scope !== 'global' && scope !== 'channel';
         if (wantChat) {
             const params = [];
             const parts = [CHAT_PUBLIC];
@@ -267,7 +275,13 @@ function createChatArchive(db) {
         return (await db.get(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE cm.id = ? AND ${CHAT_PUBLIC} AND ${CHAT_SCOPED}`, [id])) || null;
     }
 
-    async function message(ref, { context = 10 } = {}) {
+    // One visibility snapshot for target + neighbours: a concurrent opt-out or removal
+    // must not leave a stale mix (target visible, context from after the removal).
+    async function message(ref, opts = {}) {
+        return db.transaction(() => messageSnapshot(ref, opts), { isolation: 'repeatable read' });
+    }
+
+    async function messageSnapshot(ref, { context = 10 } = {}) {
         const parsed = parseRef(ref);
         if (!parsed) return null;
         const target = await fetchRaw(parsed.source, parsed.id);
@@ -327,7 +341,20 @@ function createChatArchive(db) {
         };
     }
 
-    return { messages, search, message, person };
+    // Identity, counts and the message page from ONE visibility snapshot (repeatable
+    // read): a concurrent opt-out or removal cannot leave stale identity beside fresh
+    // messages, or fresh identity beside stale ones.
+    async function personPage(name, opts = {}) {
+        return db.transaction(async () => {
+            const found = await person(name, { platform: opts.platform || null });
+            const page = found.kind === 'unknown'
+                ? { messages: [], nextCursor: null }
+                : await messages({ person: name, platform: opts.platform, order: opts.order || 'desc', limit: opts.limit, cursor: opts.cursor });
+            return { person: found, messages: page.messages, nextCursor: page.nextCursor };
+        }, { isolation: 'repeatable read' });
+    }
+
+    return { messages, search, message, person, personPage };
 }
 
 module.exports = { createChatArchive };

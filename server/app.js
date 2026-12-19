@@ -192,11 +192,6 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // A room's memory (part 3): what the summariser keeps between summaries, for its members.
     app.use('/api/v1/rooms', require('./chat/memory-routes'));
     app.use('/api/v1/people', require('./chat/person-memory-routes'));
-    // The public archive API (plan-public-chat-1218 piece 3; capability chat.archive.read):
-    // anonymous reads under a lower per-address limit, a caller token under the higher
-    // per-person tier. Gated with the /logs pages (config.archivePages) until the
-    // settings opt-out write path exists.
-    if (config.archivePages.enabled) app.use('/api/v1/archive', require('./archive/api').createArchiveApi());
     app.get('/health', (req, res) => res.json({ ok: true, service: 'chat' }));
     // Readiness in the openvibe-shared/ready shape (status ready/degraded/not_ready, named checks):
     // 503 only when the required check fails. `db` is Chat's own database, which it cannot serve
@@ -369,6 +364,16 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
 
     // What happened to you in Chat (server/chat/activity.js, migration 0060): its own API, not Live's chat.
     app.use('/api/v1/activity', limits.identify, limits.reads('chat.activity.read'), require('./chat/activity-routes'));
+    // The public archive API (plan-public-chat-1218 piece 3; capability chat.archive.read):
+    // mounted here, behind CORS, the per-address /api limiter and the ban checks above.
+    // Anonymous reads keep the router's lower per-address limit; an eligible caller token
+    // counts against the higher per-person tier. Gated with the /logs pages
+    // (config.archivePages) until the settings opt-out write path exists.
+    if (config.archivePages.enabled) {
+        const archiveApi = require('./archive/api');
+        app.use('/api/v1/archive', archiveApi.noStore, limits.identify, archiveApi.tierEligible,
+            archiveApi.envelope429(limits.reads('chat.archive.read')), archiveApi.createArchiveApi());
+    }
 
     // The person's chat settings: the Network user modules Chat owns (server/prefs/stores.js).
     for (const [mount, router] of Object.entries(require('./prefs/routes').ROUTES)) app.use(`/api/chat/${mount}`, router);
