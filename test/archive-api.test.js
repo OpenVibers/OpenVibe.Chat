@@ -37,8 +37,9 @@ t('boot', async () => {
         await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', [id, username, display, subject]);
     }
     await db.run('INSERT INTO archive_opt_outs (subject_id) VALUES (?)', [SC]);
-    await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id) VALUES (9201, 'orchid-room', 'orchid-room', 'community', 'public', 9101, NULL), (9202, 'orchid-private', 'orchid-private', 'community', 'private', 9101, NULL)");
-    await db.run("INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (9301, 9201, 9101, ?, 'roomorchid public', ?, 0), (9302, 9202, 9101, ?, 'roomorchid private', ?, 0)", [SA, T(30), SA, T(31)]);
+    await db.run("INSERT INTO chat_servers (id, slug, name, visibility, owner_id, archived_at) VALUES (301, 'open-lab', 'Open Lab', 'public', 9101, NULL)");
+    await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id, channel_slug) VALUES (9201, 'orchid-room', 'orchid-room', 'community', 'public', 9101, NULL, NULL), (9202, 'orchid-private', 'orchid-private', 'community', 'private', 9101, NULL, NULL), (9203, 'orchid-server-room', 'orchid-server-room', 'community', 'public', 9101, 301, 'orchid-channel')");
+    await db.run("INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (9301, 9201, 9101, ?, 'roomorchid public', ?, 0), (9302, 9202, 9101, ?, 'roomorchid private', ?, 0), (9303, 9203, 9101, ?, 'serverorchid room', ?, 0)", [SA, T(30), SA, T(31), SA, T(32)]);
     const cm = (row) => db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, row);
     await cm([9001, null, 9101, null, 'zedalpha', 'orchid visible global', 'chat', 1, 0, 0, null, SA, null, T(0), null]);
@@ -111,6 +112,17 @@ t('room filter: a room slug returns room rows only, never unrelated global rows'
     assert.ok(texts.includes('roomorchid public'), 'the public room row is listed');
     assert.ok(!texts.includes('orchid visible global'), 'global rows stay out of a room-filtered listing');
     assert.ok(!texts.includes('roomorchid private'), 'the private room never lists');
+    assert.ok(!texts.includes('serverorchid room'), 'a bare room slug is the standalone namespace: a same-slug server channel stays out');
+    const serverSide = await req('/api/v1/archive/messages?serverSlug=open-lab&channelSlug=orchid-channel');
+    assert.strictEqual(serverSide.status, 200, serverSide.text);
+    const serverTexts = serverSide.body.messages.map((m) => m.text);
+    assert.ok(serverTexts.includes('serverorchid room'), 'serverSlug + channelSlug names the server channel');
+    assert.ok(!serverTexts.includes('roomorchid public'), 'the standalone room stays out of the server namespace');
+    for (const path of ['/api/v1/archive/messages?serverSlug=open-lab&roomSlug=orchid-room', '/api/v1/archive/messages?channelSlug=orchid-channel']) {
+        const badCombo = await req(path);
+        assert.strictEqual(badCombo.status, 400, `${path} mixes documented namespaces`);
+        assert.strictEqual(badCombo.body.ok, false);
+    }
     const contra = await req('/api/v1/archive/messages?scope=global&roomSlug=orchid-room');
     assert.strictEqual(contra.status, 400, 'scope=global with a room filter is contradictory, refuse it');
     assert.strictEqual(contra.body.ok, false);
@@ -121,11 +133,11 @@ t('people: order is honored, and a display name resolves its account', async () 
     assert.strictEqual(asc.status, 200, asc.text);
     assert.strictEqual(asc.body.messages[0].text, 'orchid visible global', 'ascending starts at the oldest');
     const desc = await req('/api/v1/archive/people/zedalpha?order=desc');
-    assert.strictEqual(desc.body.messages[0].text, 'roomorchid public', 'descending starts at the newest');
+    assert.strictEqual(desc.body.messages[0].text, 'serverorchid room', 'descending starts at the newest');
     const byDisplay = await req('/api/v1/archive/people/Zed%20Alpha');
     assert.strictEqual(byDisplay.status, 200, byDisplay.text);
     assert.strictEqual(byDisplay.body.person.kind, 'account', 'display-name lookup resolves the account');
-    assert.strictEqual(byDisplay.body.person.counts.total, 2);
+    assert.strictEqual(byDisplay.body.person.counts.total, 3);
 });
 
 t('validation: bad scope, order and limit answer the error envelope, not a hang', async () => {
@@ -134,6 +146,17 @@ t('validation: bad scope, order and limit answer the error envelope, not a hang'
         assert.strictEqual(r.status, 400, path);
         assert.deepStrictEqual([r.body.ok, typeof r.body.error], [false, 'string'], path);
     }
+});
+
+t('shared refusals: CORS and ban answers for this path carry the envelope and no-store', async () => {
+    const cors = await req('/api/v1/archive/messages?limit=1', { origin: 'https://evil.example' });
+    assert.strictEqual(cors.status, 403, cors.text);
+    assert.deepStrictEqual([cors.body.ok, cors.body.error], [false, 'Origin not allowed']);
+    assert.match(cors.cache, /no-store/);
+    const banned = await req('/api/v1/archive/messages?limit=1', { cookie: 'ov_banned=1' });
+    assert.strictEqual(banned.status, 403, banned.text);
+    assert.deepStrictEqual([banned.body.ok, banned.body.error], [false, 'Account is banned']);
+    assert.match(banned.cache, /no-store/);
 });
 
 t('tiers: anonymous reads stop at the per-address limit (envelope 429); a token keeps its own tier and its refusals use the envelope; a banned token gains no tier', async () => {
@@ -157,6 +180,13 @@ t('tiers: anonymous reads stop at the per-address limit (envelope 429); a token 
     const fakeReq = { ovActorUser: { id: 1, is_banned: 1 } };
     tierEligible(fakeReq, {}, () => {});
     assert.strictEqual(fakeReq.ovActorUser, null, 'a banned token is not eligible for the higher tier');
+    const botReq = (scopes) => ({ method: 'GET', originalUrl: '/api/v1/archive/messages', ovActorUser: { id: 2, auth_source: 'api_token', scopes } });
+    const botNoCap = botReq(['read', 'chat']);
+    tierEligible(botNoCap, {}, () => {});
+    assert.strictEqual(botNoCap.ovActorUser, null, 'an API token without the archive capability keeps the anonymous tier');
+    const botCap = botReq(['chat.archive.read']);
+    tierEligible(botCap, {}, () => {});
+    assert.ok(botCap.ovActorUser, 'an API token carrying chat.archive.read is eligible');
 
     let tierRefused = null;
     for (let i = 0; i < 12 && !tierRefused; i++) {

@@ -68,10 +68,19 @@ function createChatArchive(db) {
         if (/^\d+$/.test(s)) return (await db.get('SELECT id, username, display_name, subject_id FROM ctx_users WHERE id = ?', [Number(s)])) || null;
         const byName = (await db.get('SELECT id, username, display_name, subject_id FROM ctx_users WHERE lower(username) = lower(?) LIMIT 1', [s])) || null;
         if (byName) return byName;
-        // Display-name lookup (people/:name accepts a display name): only an unambiguous
-        // match resolves — a shared display name must never pick the wrong account.
-        const byDisplay = await db.all('SELECT id, username, display_name, subject_id FROM ctx_users WHERE lower(display_name) = lower(?) LIMIT 2', [s]);
-        return byDisplay.length === 1 ? byDisplay[0] : null;
+        // Display-name lookup (people/:name accepts a display name), resolved from VISIBLE
+        // archive evidence: the display name must name exactly one author who has public
+        // archived messages now. A directory-only match proves nothing (and could hide the
+        // account the evidence actually belongs to when a display name is shared).
+        const evidence = await db.all(`SELECT author_subject FROM (
+            SELECT COALESCE(cm.subject_id, cu.subject_id) AS author_subject FROM chat_messages cm JOIN ctx_users cu ON cu.id = cm.user_id
+             WHERE lower(cu.display_name) = lower(?) AND ${CHAT_PUBLIC}
+            UNION ALL
+            SELECT COALESCE(rm.subject_id, cu.subject_id) FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id JOIN ctx_users cu ON cu.id = rm.user_id
+             WHERE lower(cu.display_name) = lower(?) AND ${ROOM_PUBLIC}
+        ) _e WHERE author_subject IS NOT NULL GROUP BY author_subject LIMIT 2`, [s, s]);
+        if (evidence.length !== 1) return null;
+        return (await db.get('SELECT id, username, display_name, subject_id FROM ctx_users WHERE subject_id = ?', [evidence[0].author_subject])) || null;
     }
 
     // Person predicates per table (null side = that table can never match). With an
@@ -218,7 +227,10 @@ function createChatArchive(db) {
             const parts = [ROOM_PUBLIC];
             if (opts.roomId != null) { parts.push('rm.room_id = ?'); params.push(Number(opts.roomId)); }
             if (opts.roomSlug) { parts.push('r.slug = ?'); params.push(String(opts.roomSlug)); }
-            if (opts.standalone) parts.push('r.server_id IS NULL');
+            // Documented namespaces (chat.archive-request@1): a room slug names a
+            // STANDALONE room; a server channel is server slug + channel slug.
+            if (opts.standalone || opts.roomSlug) parts.push('r.server_id IS NULL');
+            if (opts.channelSlug && !opts.serverSlug) parts.push('1 = 0');
             if (opts.channelSlug) { parts.push('r.channel_slug = ?'); params.push(String(opts.channelSlug)); }
             if (opts.serverSlug) { parts.push('s.slug = ?'); params.push(String(opts.serverSlug)); }
             if (personP) { if (personP.roomSql) { parts.push(personP.roomSql); params.push(...personP.roomParams); } else parts.push('1 = 0'); }

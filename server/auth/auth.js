@@ -261,4 +261,5 @@ module.exports = {
     requireAuth,
     optionalAuth,
     requireAdmin,
+    apiTokenAllows,
 };

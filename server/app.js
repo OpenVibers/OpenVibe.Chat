@@ -295,6 +295,9 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
         }
         return next();
     };
+    // The archive API's refusals (CORS, ban, shared limiters below) must leave in the
+    // contracts envelope with no-store: this path-scoped wrapper runs ahead of them.
+    if (config.archivePages.enabled) app.use('/api/v1/archive', require('./archive/api').envelopeRefusals);
     app.use((req, res, next) => {
         if (isExtensionOrigin(req.headers.origin)) return extensionCors(req, res, next);
         if (openPath(req.path)) return openCors(req, res, next);

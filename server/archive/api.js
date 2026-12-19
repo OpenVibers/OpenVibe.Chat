@@ -32,11 +32,53 @@ function noStore(req, res, next) {
     next();
 }
 
-/** The higher tier is granted only to an eligible token: a resolved, not-banned caller.
- *  A banned account's token counts by address like an anonymous read (the ban middleware
- *  ahead of the mount refuses the request itself on banned networks/cookies). */
+const { apiTokenAllows } = require('../auth/auth');
+
+/** The higher tier is granted only to an eligible caller token (capability
+ *  chat.archive.read): the same eligibility optionalAuth applies — a resolved,
+ *  not-banned identity, never a Dock token — and for an hbt_ API token the token must
+ *  additionally carry the archive capability scope (apiTokenAllows alone would pass any
+ *  read-scoped bot). Anyone else counts by address like an anonymous read. */
 function tierEligible(req, res, next) {
-    if (req.ovActorUser && req.ovActorUser.is_banned) req.ovActorUser = null;
+    const u = req.ovActorUser;
+    if (u) {
+        let ok = !u.is_banned && u.auth_source !== 'dock';
+        if (ok && u.auth_source === 'api_token') {
+            const scopes = Array.isArray(u.scopes) ? u.scopes : [];
+            ok = apiTokenAllows(req, scopes) && scopes.includes('chat.archive.read');
+        }
+        if (!ok) req.ovActorUser = null;
+    }
+    next();
+}
+
+/** Mounted EARLY (ahead of the shared CORS/ban/limiter stack) for this path only: every
+ *  refusal the shared middleware issues for the archive — CORS, ban, per-address limit —
+ *  leaves in the contracts envelope with no-store, statuses and Retry-After preserved.
+ *  Successful responses pass through untouched (they already carry the envelope). */
+function envelopeRefusals(req, res, next) {
+    res.set('Cache-Control', 'no-store');
+    const end = res.end.bind(res);
+    let wrote = false;
+    const write = res.write && res.write.bind(res);
+    if (write) {
+        res.write = (...args) => { wrote = true; return write(...args); };
+    }
+    res.end = (chunk, ...rest) => {
+        if (!wrote && res.statusCode >= 400 && chunk != null) {
+            const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+            let body = null;
+            try { body = JSON.parse(text); } catch { /* not JSON: replaced below */ }
+            if (!body || body.ok !== false) {
+                const error = body && typeof body.error === 'string' && body.error ? body.error : 'Request refused';
+                res.removeHeader('Content-Type');
+                res.removeHeader('Content-Length');
+                res.setHeader('Content-Type', 'application/json');
+                return end(JSON.stringify({ ok: false, error }), ...rest);
+            }
+        }
+        return end(chunk, ...rest);
+    };
     next();
 }
 
@@ -103,10 +145,16 @@ function createArchiveApi() {
             order,
             limit,
         };
-        // A room filter with global scope asks two contradictory questions; refuse it
-        // rather than silently ignoring half of it.
+        // Contradictory namespace combinations refuse rather than silently ignoring
+        // half of the question (documented namespaces, chat.archive-request@1).
         if (scope === 'global' && (opts.roomSlug || opts.serverSlug || opts.channelSlug)) {
             return { error: 'room filters need scope=room or no scope, not scope=global' };
+        }
+        if (opts.roomSlug && opts.serverSlug) {
+            return { error: 'roomSlug names a standalone room; pair serverSlug with channelSlug instead' };
+        }
+        if (opts.channelSlug && !opts.serverSlug) {
+            return { error: 'channelSlug needs serverSlug' };
         }
         return { opts };
     }
@@ -157,4 +205,4 @@ function createArchiveApi() {
     return router;
 }
 
-module.exports = { createArchiveApi, noStore, tierEligible, envelope429, ANON_PER_ADDRESS_MINUTE };
+module.exports = { createArchiveApi, noStore, tierEligible, envelope429, envelopeRefusals, ANON_PER_ADDRESS_MINUTE };
