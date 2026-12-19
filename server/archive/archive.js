@@ -307,19 +307,22 @@ function createChatArchive(db) {
             roomCount = Number((await db.get(`SELECT COUNT(*) AS n FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${ROOM_PUBLIC} AND ${pred.roomSql}`, [...pred.roomParams])).n);
         }
         const total = chatCount + roomCount;
+        // Known identities require currently VISIBLE archive evidence, not an account-directory
+        // match alone (contracts chat.archive-person-result@1): a person with no visible
+        // messages — never appeared, opted out, or removed — reads unknown with no name,
+        // subject or platform, proving nothing about accounts.
         let kind, displayName;
         const subjectId = (pred && pred.subject) || (probe && probe.subject) || null;
-        if (pred && pred.user) { kind = 'account'; displayName = pred.user.display_name || pred.user.username || String(name); }
-        else if (platform || (probe && probe.platform)) { kind = 'relay'; displayName = (probe && probe.snap) || String(name); }
-        else if (subjectId) { kind = 'deleted'; displayName = 'deleted account'; }
+        if (total > 0 && pred && pred.user) { kind = 'account'; displayName = pred.user.display_name || pred.user.username || String(name); }
+        else if (total > 0 && probe && (platform || probe.platform)) { kind = 'relay'; displayName = (probe && probe.snap) || String(name); }
         else if (total > 0) { kind = 'deleted'; displayName = 'deleted account'; }
-        else { kind = 'unknown'; displayName = String(name); }
+        else { kind = 'unknown'; displayName = null; }
         return {
             ref: String(name),
             kind,
             displayName,
-            subjectId: (pred && pred.user && pred.user.subject_id) || subjectId,
-            platform: platform || (probe && probe.platform) || null,
+            subjectId: kind === 'unknown' ? null : (pred && pred.user && pred.user.subject_id) || subjectId,
+            platform: kind === 'unknown' ? null : platform || (probe && probe.platform) || null,
             counts: { chat: chatCount, rooms: roomCount, total },
         };
     }

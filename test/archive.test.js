@@ -158,6 +158,8 @@ test('person: account, relay, anon, deleted and opted-out identities with counts
     assert.equal((await archive.person('StreamFan', { platform: 'youtube' })).counts.total, 0, 'the hidden relay is out of person reads');
     const anon = await archive.person('anon-42');
     assert.equal(anon.kind, 'unknown', 'a known guest id reads exactly like an unknown name');
+    assert.strictEqual(anon.displayName, null, 'unknown carries no name');
+    assert.strictEqual(anon.subjectId, null, 'unknown carries no subject');
     assert.equal(anon.counts.total, 0, 'guest lookups confirm no counts');
     assert.deepEqual((await archive.messages({ person: 'anon-42' })).messages, [], 'person filters cannot group a guest history');
     assert.deepEqual((await archive.search({ q: 'anon', person: 'anon-42' })).messages, [], 'search person filters cannot group a guest either');
@@ -165,7 +167,13 @@ test('person: account, relay, anon, deleted and opted-out identities with counts
     assert.equal(deleted.kind, 'deleted'); assert.equal(deleted.displayName, 'deleted account'); assert.equal(deleted.counts.total, 1);
     const optedOut = await archive.person(SC);
     assert.equal(optedOut.counts.total, 0, 'opted out: every message hidden');
-    assert.equal((await archive.person('nobody')).kind, 'unknown');
+    assert.equal(optedOut.kind, 'unknown', 'opted out with no visible evidence is not an account (contracts person rule)');
+    assert.strictEqual(optedOut.displayName, null, 'opted out exposes no account name');
+    assert.strictEqual(optedOut.subjectId, null, 'opted out exposes no subject');
+    const nobody = await archive.person('nobody');
+    assert.equal(nobody.kind, 'unknown');
+    assert.strictEqual(nobody.displayName, null);
+    assert.strictEqual(nobody.platform, null);
 });
 
 test('message: one message with same-scope context; removed/private targets are null', async () => {
