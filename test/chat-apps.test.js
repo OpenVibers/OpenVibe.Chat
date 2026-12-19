@@ -9,6 +9,7 @@ const { router, parse } = require('../server/chat-apps/ingress');
 const { createProviders } = require('../server/chat-apps/providers');
 const { signButton } = require('openvibe-sdk/chat-apps');
 (async () => {
+    await db.initDb();
     const keys = crypto.generateKeyPairSync('ed25519');
     const cfg = { chatApps: { callbackSecret: 'fixture-callback-only', linkTtlMs: 600000, callbackTtlMs: 600000, perUserRatePerHour: 100,
         linkUrl: 'https://openvibe.network/chat-apps/link',
