@@ -36,6 +36,7 @@
  * number is a chat_messages id. Cursors are opaque keyset cursors on
  * (timestamp, ref); after/before are inclusive ISO timestamp bounds.
  */
+const { platformOf } = require('../chat/relay-visibility');
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ROOM_KINDS = "('community', 'party')";
 
@@ -101,6 +102,15 @@ function createChatArchive(db) {
     // counts, permalinks) until Live can confirm publicity. The channel scope opens
     // in this one place when that confirmation exists.
     const CHAT_SCOPED = '(cm.is_global = 1)';
+    // Explicit relay-platform filters canonicalize exactly like moderation's
+    // platformOf (trim/case-fold, yt->youtube, robotstreamer->rs), on BOTH the
+    // stored value and the filter value: a stored alias and a filter alias must
+    // meet. An unknown platform matches nothing (1 = 0), never unfiltered rows.
+    const PLATFORM_SQL = "CASE lower(btrim(coalesce(cm.source_platform, ''))) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END";
+    const platformFilter = (v, parts, params) => {
+        const want = platformOf(v) || null;
+        if (want) { parts.push(`${PLATFORM_SQL} = ?`); params.push(want); } else parts.push('1 = 0');
+    };
     const ROOM_PUBLIC = `rm.is_deleted = 0 AND r.visibility = 'public' AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
         AND (r.server_id IS NULL OR s.visibility = 'public')
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(rm.subject_id, cu.subject_id))`;
@@ -149,7 +159,8 @@ function createChatArchive(db) {
         const scope = opts.scope || null;
         const dir = opts.order === 'desc' ? 'DESC' : 'ASC';
         const limit = clampLimit(opts.limit);
-        const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform: opts.platform || null }) : null;
+        const platform = opts.platform ? (platformOf(opts.platform) || String(opts.platform)) : null;
+        const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform }) : null;
         // Channel/stream scope: deliberately empty until Live confirms a stream is
         // public (see CHAT_SCOPED) -- a channel id alone proves no visibility.
         const timePred = (expr, params) => {
@@ -167,7 +178,7 @@ function createChatArchive(db) {
 
         const branches = [];
         const wantChat = scope !== 'room';
-        const wantRoom = !opts.platform && (!scope || scope === 'room');
+        const wantRoom = !platform && (!scope || scope === 'room');
         if (wantChat) {
             const params = [];
             const parts = [CHAT_PUBLIC];
@@ -175,7 +186,7 @@ function createChatArchive(db) {
             else if (scope === 'channel') parts.push('1 = 0');
             else parts.push(CHAT_SCOPED);
             if (personP) { if (personP.chatSql) { parts.push(personP.chatSql); params.push(...personP.chatParams); } else parts.push('1 = 0'); }
-            if (opts.platform) { parts.push('cm.source_platform = ?'); params.push(String(opts.platform)); }
+            if (platform) platformFilter(platform, parts, params);
             parts.push(...timePred('cm.timestamp', params), ...searchPred('cm.message', params));
             branches.push({ cols: CHAT_COLS, from: 'chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id', parts, params, tsExpr: 'cm.timestamp', idExpr: 'cm.id', srcLit: `'chat'` });
         }
@@ -264,13 +275,13 @@ function createChatArchive(db) {
     }
 
     async function person(name, opts = {}) {
-        const pred = await personPredicates(name, { platform: opts.platform || null });
-        const platform = opts.platform ? String(opts.platform) : null;
+        const platform = opts.platform ? (platformOf(opts.platform) || String(opts.platform)) : null;
+        const pred = await personPredicates(name, { platform });
         let chatCount = 0, roomCount = 0, probe = null;
         if (pred && pred.chatSql) {
             const parts = [CHAT_PUBLIC, CHAT_SCOPED, pred.chatSql];
             const params = [...pred.chatParams];
-            if (platform) { parts.push('cm.source_platform = ?'); params.push(platform); }
+            if (platform) platformFilter(platform, parts, params);
             const where = parts.join(' AND ');
             chatCount = Number((await db.get(`SELECT COUNT(*) AS n FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where}`, params)).n);
             probe = await db.get(`SELECT cm.username AS snap, cm.source_platform AS platform, (cm.anon_id IS NOT NULL) AS is_anon, cm.subject_id AS subject FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} ORDER BY cm.timestamp ASC LIMIT 1`, params);

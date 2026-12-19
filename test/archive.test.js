@@ -108,6 +108,8 @@ test('platform filter keeps only that relay platform', async () => {
     assert.deepEqual(refs(await archive.messages({ platform: 'kick' })), ['c3']);
 });
 
+
+
 test('time bounds are inclusive and applied in both tables', async () => {
     assert.deepEqual(refs(await archive.messages({ scope: 'global', after: '2026-10-26T10:20:00.000Z' })), ['c20', 'c22', 'c10', 'c11']);
     assert.deepEqual(refs(await archive.messages({ scope: 'global', before: '2026-10-26T10:10:00.000Z' })), ['c1', 'c3']);
@@ -181,4 +183,19 @@ test('message: one message with same-scope context; removed/private targets are 
     const around20 = await archive.message('c20', { context: 10 });
     assert.deepEqual(around20.before.map((m) => m.ref), ['c1', 'c3', 'c13', 'c15', 'c4', 'c19'], 'neighbors of a channel-tagged GLOBAL row stay global (no stream rows leak in)');
     assert.deepEqual(around20.after.map((m) => m.ref), ['c22', 'c10', 'c11']);
+});
+
+test('relay platform filters canonicalize like moderation: aliases, case and whitespace meet stored aliases', async () => {
+    // A visible row whose STORED platform is itself an alias ('YT').
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [25, null, null, null, 'AliasOkFan', 'zelda aliasstored part', 'chat', 1, 0, 0, 'YT', null, null, T(15), null]);
+    const yt = ['c15', 'c25', 'c19', 'c22'];
+    assert.deepEqual(refs(await archive.messages({ platform: 'youtube' })), yt, 'canonical filter meets a stored alias');
+    assert.deepEqual(refs(await archive.messages({ platform: 'YT' })), yt, 'filter alias folds case');
+    assert.deepEqual(refs(await archive.messages({ platform: ' YouTube ' })), yt, 'filter whitespace and case fold');
+    assert.deepEqual(refs(await archive.messages({ platform: 'robotstreamer' })), [], 'the rs alias family has no rows here, and never falls back to unfiltered');
+    assert.deepEqual(refs(await archive.messages({ platform: 'myspace' })), [], 'an unknown platform matches nothing, never everything');
+    const person = await archive.person('AliasOkFan', { platform: 'yt' });
+    assert.equal(person.platform, 'youtube', 'person echoes the canonical platform');
+    assert.equal(person.counts.total, 1, 'the person filter meets the stored alias');
 });
