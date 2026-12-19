@@ -1877,13 +1877,14 @@ class ChatServer {
         const line = ROBOT_LINE_WORDS.has(word);
         if (!stream?.user_id || !/^[a-z0-9][a-z0-9_.-]{0,39}$/.test(word)) return;
         if (!client.user && !line) return;
-        (client.user ? this._subjectOfUser(client.user) : Promise.resolve(null))
+        const work = (client.user ? this._subjectOfUser(client.user) : Promise.resolve(null))
             .then((subject) => ctx.effects.hardwareCommand(stream.user_id, `button:${word}`, client.user ? (client.user.display_name || client.user.username || '') : `anon${client.anonId || ''}`,
                 { subject, userId: client.user ? client.user.id || null : null }))
             // The line's words, and the robot's stage (12-03: "!2" votes in its poll, "!feed" presses a stage button):
             // their answers are said to the viewer; a plain button stays quiet.
             .then((r) => { if ((line || (r && r.result === 'stage')) && ws && r && r.message && r.reason !== 'no_robot') this.sendTo(ws, { type: 'system', message: r.message }); })
             .catch(() => { /* quiet by design */ });
+        if (process.env.NODE_ENV === 'test' && typeof this._testTrack === 'function') this._testTrack(work);
     }
 
     /**

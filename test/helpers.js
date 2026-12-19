@@ -462,7 +462,8 @@ async function boot({ env = {} } = {}) {
     h.advance = (ms) => { h.clockOffset += Number(ms) || 0; };
     h.sockets = new Set();
     h.settle = async () => {
-        await Promise.all([...h.sockets].filter((socket) => socket.readyState === 1).map((socket) => socket._barrier()));
+        if (process.env.NODE_ENV === 'test' && typeof h.chatServer._testWaitIdle === 'function') await h.chatServer._testWaitIdle();
+        await Promise.all([...h.sockets].filter((socket) => socket.readyState === 1 && socket._dirty).map((socket) => socket._barrier()));
     };
     h.tick = async (ms = 1100) => { await h.settle(); h.clockOffset += Number(ms) || 0; };
     h.waitFor = async (pred, label = 'condition') => {
@@ -506,12 +507,14 @@ async function boot({ env = {} } = {}) {
             for (const w of [...waiters]) if (w.pred(m)) { waiters.splice(waiters.indexOf(w), 1); clearTimeout(w.timer); w.resolve(m); }
         });
         ws.all = all;
+        ws._dirty = false;
         ws._barrier = () => {
             if (ws.readyState !== 1) return Promise.resolve();
             return new Promise((resolve, reject) => {
             const id = ++barrierSeq;
             const timer = setTimeout(() => { barriers.delete(id); reject(new Error('timed out waiting for processing barrier')); }, 2000);
             barriers.set(id, { resolve, reject, timer });
+            ws._dirty = false;
             ws.send(JSON.stringify({ type: '__test_barrier_probe', id }));
             });
         };
@@ -526,7 +529,7 @@ async function boot({ env = {} } = {}) {
             });
         };
         ws.none = async (pred, ms) => { await new Promise((r) => setTimeout(r, ms === undefined ? 300 : ms)); return !all.some(pred); };
-        ws.sendJson = (o) => ws.send(JSON.stringify(o));
+        ws.sendJson = (o) => { ws._dirty = true; ws.send(JSON.stringify(o)); };
         ws.on('open', () => { h.sockets.add(ws); resolve(ws); });
         ws.on('close', () => { h.sockets.delete(ws); });
         ws.on('error', (e) => reject(e));

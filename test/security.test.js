@@ -151,9 +151,11 @@ t('the global feed does not mirror a slur spelled a letter a line, a wall or a l
     const wall = '\u2591\u2592\u2593'.repeat(60);
     await said(own, wall);
     await said(own, '%%%%%%');
+    await reader._barrier();
     assert.ok(own.all.some((m) => m.type === 'chat' && m.message === wall), 'the wall stays in its own room');
     assert.ok(reader.all.every((m) => m.message !== wall && m.message !== '%%%%%%'), 'a wall or a line of symbols reached the global feed');
     for (const l of letters.slice(0, -1)) await said(own, l);
+    await reader._barrier();
     const mirrored = reader.all.filter((m) => m.type === 'chat' && letters.includes(m.message)).map((m) => m.id);
     assert.strictEqual(mirrored.length, 3, 'single letters on their own are mirrored');
     own.sendJson({ type: 'chat', message: letters[letters.length - 1] });
