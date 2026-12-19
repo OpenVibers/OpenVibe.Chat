@@ -36,8 +36,11 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
     const { PARSERS } = require('openvibe-sdk/db');
     const parsers = {};
     for (const [oid, fn] of Object.entries(PARSERS)) parsers[oid] = (v) => fn(v);
+    let pgliteVersion = 'unknown';
+    try { pgliteVersion = require('@electric-sql/pglite/package.json').version; } catch { try { pgliteVersion = JSON.parse(fs.readFileSync(path.join(root, 'node_modules', '@electric-sql', 'pglite', 'package.json'), 'utf8')).version; } catch {} }
     const migrationKey = crypto.createHash('sha1')
         .update(require('openvibe-sdk/package.json').version)
+        .update(pgliteVersion)
         .update(fs.readdirSync(migrations).sort().map((f) => `${f}:${fs.readFileSync(path.join(migrations, f))}`).join('\n'))
         .digest('hex').slice(0, 16);
     const cacheRoot = process.env.OV_CHAT_PGLITE_CACHE || path.join(os.tmpdir(), 'openvibe-chat-pglite-template');
@@ -71,11 +74,18 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
         for (let tries = 0; tries < 600; tries += 1) {
             if (templateReady()) return;
             let fd = -1;
-            try { fd = fs.openSync(lock, 'wx'); }
-            catch (err) { if (err.code !== 'EEXIST') throw err; }
+            try { fd = fs.openSync(lock, 'wx'); if (fd >= 0) fs.writeSync(fd, String(process.pid)); }
+            catch (err) {
+                if (err.code !== 'EEXIST') throw err;
+                let stale = true;
+                try { const pid = Number(fs.readFileSync(lock, 'utf8').trim()); stale = !Number.isInteger(pid) || pid <= 0 || pid === process.pid; if (!stale) { try { process.kill(pid, 0); stale = false; } catch (e) { stale = e.code === 'ESRCH'; } } } catch {}
+                if (stale) { try { fs.unlinkSync(lock); } catch {} continue; }
+            }
             if (fd >= 0) {
+                const clearLock = () => { try { fs.closeSync(fd); } catch {} try { fs.unlinkSync(lock); } catch {} };
+                process.once('exit', clearLock);
                 try { await buildTemplate(); return; }
-                finally { try { fs.closeSync(fd); } catch {} try { fs.unlinkSync(lock); } catch {} }
+                finally { process.removeListener('exit', clearLock); clearLock(); }
             }
             await sleep(100);
         }
@@ -90,12 +100,30 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
     const removeRunDir = () => { if (runDir) { try { fs.rmSync(runDir, { recursive: true, force: true }); } catch {} runDir = null; } };
     async function open() {
         if (db) return db;
-        await ensureTemplate();
-        runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvibe-chat-pglite-run-'));
-        fs.cpSync(template, runDir, { recursive: true });
-        instance = new PGlite(runDir, { parsers });
-        await instance.waitReady;
-        db = createDb({ pglite: instance, service: 'chat-test', log: quiet });
+        let cacheFailure = null;
+        try {
+            await ensureTemplate();
+            runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvibe-chat-pglite-run-'));
+            fs.cpSync(template, runDir, { recursive: true });
+            instance = new PGlite(runDir, { parsers });
+            await instance.waitReady;
+        } catch (err) {
+            cacheFailure = err;
+            if (instance) await instance.close().catch(() => {});
+            instance = null;
+            removeRunDir();
+            try { fs.rmSync(template, { recursive: true, force: true }); } catch {}
+        }
+        if (cacheFailure) {
+            // A broken/unreadable cache must never fail the tests: migrate a private copy instead.
+            runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvibe-chat-pglite-run-'));
+            instance = new PGlite(runDir, { parsers });
+            await instance.waitReady;
+            db = createDb({ pglite: instance, service: 'chat-test', log: quiet });
+            await db.migrate({ dir: migrations, log: quiet });
+        } else {
+            db = createDb({ pglite: instance, service: 'chat-test', log: quiet });
+        }
         globalThis.__ovChatTestDb = db;
         process.once('exit', removeRunDir);
         return db;
