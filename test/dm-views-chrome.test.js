@@ -18,20 +18,22 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
 }
 
 (async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-dm-views-'));
+    let browser = null, warm = null, p = null, h = null;
+    try {
     // Same-origin browser POSTs carry an Origin header: allow the fixture's exact loopback origin and fix its port.
     const port = await fast.freePort();
     // Warm Chrome and open its page while the server boots; the page clock runs timers/backoff 60× faster.
-    const browserP = b.launch({ tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ov-dm-views-')) });
+    const browserP = b.launch({ tmpDir: tmp });
+    fast.cacheSharedMinify();
     const bootP = boot({ env: { PORT: String(port), ALLOWED_ORIGINS: `http://127.0.0.1:${port}` } });
     const started = await fast.bootWithBrowser(browserP, bootP, async (browser) => {
         const p = await fast.openPage(browser, null, { width: 1280, height: 850, initScript: fast.fastClockScript() });
         return { page: p, warm: await fast.warmPage(p) };
     });
-    const { browser, warm } = started;
-    const p = started.page;
-    const h = started.booted;
+    browser = started.browser; warm = started.warm; p = started.page; h = started.booted;
     await warm.ready;
-    await warm.close();
+    await warm.close(); warm = null;
     const { ids } = require('openvibe-contracts');
     const alice = h.addUser('alice', { subject: ids.newId('user') });
     const bob = h.addUser('bob', { subject: ids.newId('user') });
@@ -51,7 +53,6 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
     await insertDmMessages(bob, (i) => `scroll ${i}`, 51);
     const stats = async () => (await h.http('GET', `/api/dm/conversations/${conv}/stats`, { token: alice.token })).body;
     const seenInDb = async () => Number((await h.db.get('SELECT COUNT(*) AS c FROM dm_messages WHERE conversation_id = ? AND seen_at IS NOT NULL', [conv])).c);
-    try {
         await p.send('Network.setCookie', { name: 'ov_token', value: alice.token, url: h.base });
         assert.strictEqual(await p.goto(`${h.base}/messages/${conv}`), true, 'the DM document commits');
         await b.eventually(async () => {
@@ -316,8 +317,8 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         assert.strictEqual(await p.evaluate('window.__unackAttempts'), 2, 'the bare 200 did not clear the id; it retried once');
         console.log('dm-views-chrome: prefetched rows stay unread until scrolled into view, failed receipts retry with backoff even after scrolling away, 401/403 parks and suspends receipts until a read started after the denial succeeds, bare 200s clear nothing, 501 ids chunk to 500 and a denial does not cancel a sibling retry');
     } finally {
-        browser.close().catch(() => {});
-        await h.close();
+        await fast.teardown(p, warm, browser, h);
+        fs.rmSync(tmp, { recursive: true, force: true });
     }
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

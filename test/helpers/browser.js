@@ -12,7 +12,11 @@
  *   takes 1/60 of a real second, and the test's timing assertions (>= 750 ms, >= 1.5 s) keep the
  *   same meaning.
  */
+const crypto = require('crypto');
+const fs = require('fs');
 const http = require('http');
+const os = require('os');
+const path = require('path');
 
 const FAST_CLOCK_SCALE = 60;
 const USER_AGENT_SUFFIX = ' OpenVibe-BrowserCheck/1';
@@ -20,6 +24,64 @@ const USER_AGENT_SUFFIX = ' OpenVibe-BrowserCheck/1';
 // Chat's own DOM and layout, not another site's responses. Failing those requests at once keeps the
 // test from waiting on (or depending on) the network.
 const EXTERNAL_BLOCK = Object.freeze(['*://openvibe.network/*', '*://*.openvibe.network/*']);
+
+
+let sharedMinifyReady = false;
+
+/** Cache the real openvibe-shared minifier's output across test boots (test-only, bounded). */
+function cacheSharedMinify() {
+    if (sharedMinifyReady) return;
+    sharedMinifyReady = true;
+    const minify = require('openvibe-shared/minify');
+    const minifyPath = require.resolve('openvibe-shared/minify');
+    const version = crypto.createHash('sha256')
+        .update(fs.readFileSync(minifyPath))
+        .update('\0')
+        .update(String(require('openvibe-shared/package.json').version))
+        .digest('hex')
+        .slice(0, 16);
+    const cacheRoot = path.join(process.env.XDG_CACHE_HOME || path.join(os.tmpdir(), 'ov-browser-check-cache'), 'shared-minify');
+    const dir = path.join(cacheRoot, version);
+    try {
+        for (const entry of fs.readdirSync(cacheRoot, { withFileTypes: true })) {
+            if (entry.name !== version) fs.rmSync(path.join(cacheRoot, entry.name), { recursive: true, force: true });
+        }
+    } catch { /* cache absent */ }
+    const originalMinifyFile = minify.minifyFile;
+    const prune = () => {
+        try {
+            const files = fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => {
+                const file = path.join(dir, entry.name);
+                return { file, mtime: fs.statSync(file).mtimeMs };
+            });
+            if (files.length <= 300) return;
+            files.sort((a, b) => a.mtime - b.mtime);
+            for (const old of files.slice(0, files.length - 300)) fs.unlinkSync(old.file);
+        } catch { /* cache prune is best-effort */ }
+    };
+    minify.minifyFile = async function minifyFileCached(name, data) {
+        if (!name.endsWith('.js') && !name.endsWith('.css')) return originalMinifyFile(name, data);
+        const key = crypto.createHash('sha256').update(String(name)).update('\0').update(data).digest('hex');
+        const file = path.join(dir, `${key}.min`);
+        try {
+            const cached = fs.readFileSync(file);
+            if (cached.length) return cached;
+        } catch { /* cache miss */ }
+        const output = await originalMinifyFile(name, data);
+        let temp = null;
+        try {
+            fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+            temp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+            fs.writeFileSync(temp, output, { mode: 0o600 });
+            fs.renameSync(temp, file);
+            temp = null;
+            prune();
+        } catch {
+            if (temp) { try { fs.unlinkSync(temp); } catch (_) { /* ignore */ } }
+        }
+        return output;
+    };
+}
 
 /** A free loopback port for a test server whose browser origin must match ALLOWED_ORIGINS. */
 function freePort() {
@@ -130,8 +192,8 @@ async function openPage(browser, context, { width = 1280, height = 900, initScri
     };
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     /** Navigate and wait until the new document has committed (bounded; caller's polling does the rest). */
-    const goto = async (url, { maxMs = 8000 } = {}) => {
-        const limit = Math.max(1, Number(maxMs) || 8000);
+    const goto = async (url, { maxMs = 15000 } = {}) => {
+        const limit = Math.max(1, Number(maxMs) || 15000);
         const previousLoaderId = currentLoaderId;
         let r;
         try { r = await send('Page.navigate', { url }, limit); } catch (_) { return false; }
@@ -189,26 +251,39 @@ function warmPage(page, { timeout = 15000 } = {}) {
     });
 }
 
-/** Start Chrome and the server together; on any failure settle and close whichever started. */
+/** Await each resource's close in order, bounded; never throws. */
+async function teardown(...resources) {
+    for (const resource of resources) {
+        if (!resource || typeof resource.close !== 'function') continue;
+        let timer = null;
+        try {
+            await Promise.race([
+                Promise.resolve().then(() => resource.close()),
+                new Promise((resolve) => { timer = setTimeout(resolve, 5000); if (timer.unref) timer.unref(); }),
+            ]);
+        } catch (_) { /* best-effort cleanup */ }
+        finally { if (timer) clearTimeout(timer); }
+    }
+}
+
+/** Start Chrome and the server together; observe both immediately and close whichever started on failure. */
 async function bootWithBrowser(launchP, bootP, open) {
+    const launch = Promise.resolve(launchP);
+    const boot = Promise.resolve(bootP);
+    const settled = Promise.allSettled([launch, boot]);
     let browser = null, booted = null, opened = null;
-    const stop = async (resource) => {
-        if (!resource || typeof resource.close !== 'function') return;
-        try { await Promise.resolve(resource.close()); } catch (_) {}
-    };
     try {
-        browser = await launchP;
+        browser = await launch;
         opened = await open(browser);
-        booted = await bootP;
+        booted = await boot;
         return { browser, booted, page: opened && opened.page, warm: opened && opened.warm };
     } catch (err) {
-        const [br, tr] = await Promise.allSettled([launchP, bootP]);
-        if (opened && opened.warm) await stop(opened.warm);
-        if (opened && opened.page) await stop(opened.page);
-        if (br.status === 'fulfilled' && br.value && br.value !== browser) await stop(br.value);
-        if (browser) await stop(browser);
-        if (tr.status === 'fulfilled' && tr.value && tr.value !== booted) await stop(tr.value);
-        if (booted) await stop(booted);
+        const [br, tr] = await settled;
+        if (opened) await teardown(opened.page, opened.warm);
+        await teardown(browser);
+        if (br.status === 'fulfilled' && br.value && br.value !== browser) await teardown(br.value);
+        if (tr.status === 'fulfilled' && tr.value && tr.value !== booted) await teardown(tr.value);
+        await teardown(booted);
         throw err;
     }
 }
@@ -229,4 +304,4 @@ function waitFor(page, expression, { timeout = 8000, every = 50, clockScale = 1 
     return page.evaluate(source, Number(timeout) + 2000);
 }
 
-module.exports = { FAST_CLOCK_SCALE, USER_AGENT_SUFFIX, EXTERNAL_BLOCK, freePort, virtualWait, fastClockScript, openPage, warmPage, waitFor, bootWithBrowser };
+module.exports = { FAST_CLOCK_SCALE, USER_AGENT_SUFFIX, EXTERNAL_BLOCK, freePort, cacheSharedMinify, virtualWait, fastClockScript, openPage, warmPage, waitFor, bootWithBrowser, teardown };

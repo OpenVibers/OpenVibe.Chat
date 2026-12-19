@@ -25,20 +25,21 @@ assert.ok(pages.includes('data-edited-at'), 'the server says when a message was 
 assert.ok(chatJs.includes('oc-edits-sheet') && !/window\.alert\s*\(/.test(chatJs), 'Earlier versions opens a sheet, not an alert');
 
 (async () => {
-    let ok = false;
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-actions-'));
+    let ok = false, tmp = null, browser = null, page = null, warm = null, t = null;
+    try {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-actions-'));
     // Warm Chrome while the server boots; open and warm the page while the boot still runs.
     const browserP = h.launch({ tmpDir: tmp });
     const port = await fast.freePort();
+    fast.cacheSharedMinify();
     const bootP = boot({ env: { PORT: String(port), ALLOWED_ORIGINS: `http://127.0.0.1:${port}` } });
     const started = await fast.bootWithBrowser(browserP, bootP, async (browser) => {
         const page = await fast.openPage(browser, null, { width: 390, height: 900 });
         return { page, warm: await fast.warmPage(page) };
     });
-    const { browser, page, warm } = started;
-    const t = started.booted;
+    browser = started.browser; page = started.page; warm = started.warm; t = started.booted;
     await warm.ready;
-    await warm.close();
+    await warm.close(); warm = null;
     const { ids } = require('openvibe-contracts');
     const ann = t.addUser('ann', { subject: ids.newId('user') });
     const bob = t.addUser('bob', { subject: ids.newId('user') });
@@ -55,7 +56,6 @@ assert.ok(chatJs.includes('oc-edits-sheet') && !/window\.alert\s*\(/.test(chatJs
     assert.strictEqual(patched.status, 200, 'the API saves an edit');
 
     const until = (expr, ms = 8000) => fast.waitFor(page, expr, { timeout: ms });
-    try {
         await page.send('Network.setCookie', { name: 'ov_token', value: ann.token, domain: '127.0.0.1', path: '/', httpOnly: false });
         assert.strictEqual(await page.goto(`${t.base}/r/actions-room`), true, 'the room document commits');
         assert.ok(await until(`document.querySelectorAll('#oc-feed [data-id]').length >= 2`), 'the room rows are there');
@@ -82,10 +82,8 @@ assert.ok(chatJs.includes('oc-edits-sheet') && !/window\.alert\s*\(/.test(chatJs
         ok = true;
         console.log('chat actions: one cluster on own rows, tap to act, edit in the box, edited after the words, 390 px');
     } finally {
-        page.close().catch(() => {});
-        browser.close().catch(() => {});
-        await Promise.race([t.close(), new Promise((r) => setTimeout(r, 2000))]).catch(() => {});
-        fs.rmSync(tmp, { recursive: true, force: true });
+        await fast.teardown(page, warm, browser, t);
+        if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
         if (ok) process.exit(0);
     }
 })().catch((e) => { console.error(e); process.exit(1); });

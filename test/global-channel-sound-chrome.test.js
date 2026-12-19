@@ -16,18 +16,21 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
 }
 
 (async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-cn-global-'));
+    let browser = null, page = null, warm = null, h = null;
+    try {
     const port = await fast.freePort();
     // Warm Chrome while the server boots; open and warm the page while the boot still runs.
-    const browserP = b.launch({ tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ov-cn-global-')) });
+    const browserP = b.launch({ tmpDir: tmp });
+    fast.cacheSharedMinify();
     const bootP = boot({ env: { PORT: String(port), ALLOWED_ORIGINS: `http://127.0.0.1:${port}` } });
     const started = await fast.bootWithBrowser(browserP, bootP, async (browser) => {
         const page = await fast.openPage(browser, null, { width: 390, height: 844 });
         return { page, warm: await fast.warmPage(page) };
     });
-    const { browser, page, warm } = started;
-    const h = started.booted;
+    browser = started.browser; page = started.page; warm = started.warm; h = started.booted;
     await warm.ready;
-    await warm.close();
+    await warm.close(); warm = null;
     const streamer = h.addUser('alex', { role: 'streamer', display_name: 'Alex' });
     const viewer = h.addUser('GraveGateKeeper', { display_name: 'GraveGateKeeper' });
     for (const u of [streamer, viewer]) { await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); }
@@ -53,8 +56,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
     };
     const emitted = [];
 
-    try {
-        for (const width of [390, 1280]) {
+    for (const width of [390, 1280]) {
             await page.setViewport(width, width === 390 ? 844 : 850);
             assert.strictEqual(await page.goto(`${h.base}/`), true, `${width}: live document commits`);
             const connected = await fast.waitFor(page, `document.getElementById('oc-live') && !document.getElementById('oc-live').hidden`, { timeout: 8000 });
@@ -104,8 +106,8 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         }
         console.log('global-channel-sound-chrome: channel !sound shows as played pill with the Alex · Overhead chip in Global at 390 and 1280 px, live and after reload');
     } finally {
-        browser.close().catch(() => {});
-        await h.close().catch(() => {});
+        await fast.teardown(page, warm, browser, h);
+        fs.rmSync(tmp, { recursive: true, force: true });
     }
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
