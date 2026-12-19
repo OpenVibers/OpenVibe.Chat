@@ -21,6 +21,10 @@ test.before(async () => {
         await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', [id, username, display, subject]);
     }
     await db.run('INSERT INTO archive_opt_outs (subject_id) VALUES (?)', [SC]);
+    await db.run('INSERT INTO ctx_channels (id, user_id) VALUES (902, 102)');
+    for (const [ch, pf, un] of [[null, 'youtube', 'StreamFan'], [null, 'youtube', 'StreamFan2'], [null, 'youtube', 'StreamFan3'], [902, 'youtube', 'ChannelHidden']]) {
+        await db.run('INSERT INTO hidden_relay_users (channel_id, platform, external_username) VALUES (?, ?, ?)', [ch, pf, un]);
+    }
     await db.run("INSERT INTO chat_servers (id, slug, name, visibility, owner_id) VALUES (301, 'open-lab', 'Open Lab', 'public', 101), (302, 'closed-lab', 'Closed Lab', 'private', 101)");
     for (const r of [
         [201, 'town-square', 'community', 'public', null], [202, 'staff-corner', 'system', 'public', null],
@@ -41,6 +45,13 @@ test.before(async () => {
     await cm([10, null, 999, null, 'ghostold', 'juliett ghost token', 'chat', 1, 0, 0, null, SD, null, T(25), null]);
     await cm([11, null, 101, null, 'alice', 'kilo archive second', 'chat', 1, 0, 0, null, SA, null, T(30), null]);
     await cm([12, null, 101, null, 'alice', 'lima nowhere token', 'chat', 0, 0, 0, null, SA, null, T(31), null]);
+    await cm([13, null, 102, null, 'kickfan', 'mike native part', 'chat', 1, 0, 0, null, SB, null, T(12), null]);
+    await cm([14, null, null, null, 'StreamFan', 'november hidden part', 'chat', 1, 0, 0, 'youtube', null, null, T(13), null]);
+    await cm([15, null, null, null, 'kickfan', 'oscar relay part', 'chat', 1, 0, 0, 'youtube', null, null, T(14), null]);
+    await cm([16, null, null, null, 'StreamFan2', 'papa alias part', 'chat', 1, 0, 0, 'yt', null, null, T(16), null]);
+    await cm([17, null, null, null, '[YouTube] StreamFan3', 'quebec tagged part', 'chat', 1, 0, 0, 'youtube', null, null, T(17), null]);
+    await cm([18, null, null, null, 'ChannelHidden', 'romeo scoped part', 'chat', 1, 0, 0, 'youtube', null, null, T(18), 102]);
+    await cm([19, null, null, null, 'ChannelHidden', 'sierra global part', 'chat', 1, 0, 0, 'youtube', null, null, T(19), null]);
 
     const rm = async (row) => db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (?, ?, ?, ?, ?, ?, ?)', row);
     await rm([1, 201, 101, SA, 'mike room public', T(2), 0]);
@@ -57,23 +68,26 @@ const refs = (page) => page.messages.map((m) => m.ref);
 
 test('global scope: deleted, filtered, self-expiring, opted-out, non-chat and scopeless rows never appear', async () => {
     const page = await archive.messages({ scope: 'global' });
-    assert.deepEqual(refs(page), ['c1', 'c3', 'c4', 'c10', 'c11']);
+    assert.deepEqual(refs(page), ['c1', 'c3', 'c13', 'c15', 'c4', 'c19', 'c10', 'c11'], 'hidden relays (site-wide, alias, tagged, channel-scoped) out; same name global stays');
     assert.equal(page.nextCursor, null);
 });
 
 test('merged listing is chronological across tables and desc pages keyset correctly', async () => {
-    assert.deepEqual(refs(await archive.messages({})), ['c1', 'r1', 'c2', 'r4', 'c3', 'c4', 'c10', 'c11']);
+    assert.deepEqual(refs(await archive.messages({})), ['c1', 'r1', 'r4', 'c3', 'c13', 'c15', 'c4', 'c19', 'c10', 'c11']);
     const p1 = await archive.messages({ scope: 'global', order: 'desc', limit: 2 });
     assert.deepEqual(refs(p1), ['c11', 'c10']);
     const p2 = await archive.messages({ scope: 'global', order: 'desc', limit: 2, cursor: p1.nextCursor });
-    assert.deepEqual(refs(p2), ['c4', 'c3']);
+    assert.deepEqual(refs(p2), ['c19', 'c4']);
     const p3 = await archive.messages({ scope: 'global', order: 'desc', limit: 2, cursor: p2.nextCursor });
-    assert.deepEqual(refs(p3), ['c1']);
-    assert.equal(p3.nextCursor, null);
+    assert.deepEqual(refs(p3), ['c15', 'c13']);
+    const p4 = await archive.messages({ scope: 'global', order: 'desc', limit: 2, cursor: p3.nextCursor });
+    assert.deepEqual(refs(p4), ['c3', 'c1']);
+    assert.equal(p4.nextCursor, null);
 });
 
-test('channel scope resolves subject, username and id to the same channel', async () => {
-    for (const channel of [SB, 'bob', 102]) assert.deepEqual(refs(await archive.messages({ scope: 'channel', channel })), ['c2'], `channel ${channel}`);
+test('channel scope is empty until stream publicity is confirmable', async () => {
+    for (const channel of [SB, 'bob', 102]) assert.deepEqual(refs(await archive.messages({ scope: 'channel', channel })), [], `channel ${channel}`);
+    assert.equal(await archive.message('c2'), null, 'a stream-scoped row has no permalink either');
 });
 
 test('room scope: only public rooms and public-server channels, never staff/private', async () => {
@@ -103,21 +117,31 @@ test('payload hygiene: relay badge, anon label only, deleted account, no ids bey
     const page = await archive.messages({ scope: 'global' });
     const byRef = Object.fromEntries(page.messages.map((m) => [m.ref, m]));
     assert.deepEqual(byRef.c3.author, { kind: 'relay', name: 'KickFan', platform: 'kick' });
-    assert.deepEqual(byRef.c4.author, { kind: 'anon', name: 'anon-42' });
+    assert.deepEqual(byRef.c4.author, { kind: 'anon', name: 'guest' });
+    assert.deepEqual(byRef.c15.author, { kind: 'relay', name: 'kickfan', platform: 'youtube' });
+    assert.deepEqual(byRef.c13.author, { kind: 'account', name: 'kickfan', subjectId: SB });
     assert.deepEqual(byRef.c10.author, { kind: 'deleted', name: 'deleted account', subjectId: SD });
     assert.deepEqual(byRef.c1.author, { kind: 'account', name: 'alice', subjectId: SA });
     const wire = JSON.stringify(page);
     assert.ok(!wire.includes('anon_secret_1'), 'the anon id never leaves SQL');
     assert.ok(!wire.includes('"userId"'), 'no numeric user ids in the payload');
+    assert.ok(!wire.includes('"streamId"') && !wire.includes('"channelUserId"'), 'no numeric stream/channel ids in the payload');
+    assert.ok(!wire.includes('StreamFan'), 'hidden relay rows never reach the listing');
     assert.ok(!wire.includes('edit_history') && !wire.includes('metadata'), 'no edit history or metadata');
 });
 
 test('person: account, relay, anon, deleted and opted-out identities with counts', async () => {
     assert.deepEqual(await archive.person('alice'), { ref: 'alice', kind: 'account', displayName: 'Alice A', subjectId: SA, platform: null, counts: { chat: 2, rooms: 1, total: 3 } });
     const relay = await archive.person('kickfan');
-    assert.equal(relay.kind, 'relay'); assert.equal(relay.platform, 'kick'); assert.equal(relay.counts.total, 1); assert.equal(relay.displayName, 'KickFan');
+    assert.equal(relay.kind, 'relay'); assert.equal(relay.platform, 'kick'); assert.equal(relay.counts.total, 2, 'plain name matches relay rows across platforms');
+    assert.equal(relay.displayName, 'KickFan');
+    const ytKick = await archive.person('kickfan', { platform: 'youtube' });
+    assert.equal(ytKick.platform, 'youtube'); assert.equal(ytKick.counts.total, 1, 'explicit platform resolves only that relay handle');
+    assert.equal(ytKick.subjectId, null, 'a relay handle is never the same-named account');
+    assert.equal((await archive.person('bob')).counts.chat, 1, 'bob: only his global row counts (stream row out, native kickfan snapshot in)');
+    assert.equal((await archive.person('StreamFan', { platform: 'youtube' })).counts.total, 0, 'the hidden relay is out of person reads');
     const anon = await archive.person('anon-42');
-    assert.equal(anon.kind, 'anon'); assert.equal(anon.counts.total, 1);
+    assert.equal(anon.kind, 'anon'); assert.equal(anon.counts.total, 1); assert.equal(anon.displayName, 'guest');
     const deleted = await archive.person(SD);
     assert.equal(deleted.kind, 'deleted'); assert.equal(deleted.displayName, 'deleted account'); assert.equal(deleted.counts.total, 1);
     const optedOut = await archive.person(SC);

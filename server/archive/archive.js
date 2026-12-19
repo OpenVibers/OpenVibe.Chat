@@ -4,9 +4,13 @@
  * surface (crawlable pages, the public API, the SDK) reads through, with the
  * owner's public rules applied in SQL in this one place:
  *
- *   - public chat only, as it was shown: global chat, every stream channel's chat,
- *     public rooms and channels of public servers. Staff 'system' rooms, 'call'
- *     rooms and 'agent_stream' rooms are not archive surfaces.
+ *   - public chat only, as it was shown: global chat, public rooms and channels
+ *     of public servers. Stream/channel chat stays OUT of every archive read
+ *     until Live can confirm a stream is public (a stream or channel id alone
+ *     proves nothing about visibility) -- the scope opens here deliberately
+ *     closed. Staff 'system' rooms, 'call' rooms and 'agent_stream' rooms are
+ *     not archive surfaces. Hidden relay identities (Chat's hidden-relay policy)
+ *     never appear in text or counts.
  *   - never DMs or group DMs (their tables are never queried here), private
  *     rooms or servers, whispers, or the support inbox.
  *   - removed stays removed: is_deleted, is_filtered and any auto_delete_at row
@@ -23,9 +27,8 @@
  * and guest names match the snapshot name chat showed. Deleted accounts (subject
  * known, no ctx row) read as 'deleted account'.
  *
- * Channel chat is included by channel. Gating a stream channel's archive by that
- * stream's own publicity needs a Live visibility projection Chat does not carry
- * today (ctx_streams has no visibility) -- flagged for the dot at ungate time.
+ * Guests read as 'guest': a guest's stored username can be the raw anonymous id,
+ * which is not a name -- the label never carries it, in rows or person results.
  *
  * Refs: chat_messages rows are 'c<id>', room_messages rows are 'r<id>'; a bare
  * number is a chat_messages id. Cursors are opaque keyset cursors on
@@ -59,18 +62,21 @@ function createChatArchive(db) {
         return (await db.get('SELECT id, username, display_name, subject_id FROM ctx_users WHERE lower(username) = lower(?) LIMIT 1', [s])) || null;
     }
 
-    // Person predicates per table (null side = that table can never match).
-    async function personPredicates(person) {
+    // Person predicates per table (null side = that table can never match). With an
+    // explicit relay platform the name resolves as that platform's relay handle
+    // FIRST: a native account with the same username is a different person, and a
+    // handle collision must never return the wrong account.
+    async function personPredicates(person, { platform = null } = {}) {
         if (person == null || person === '') return null;
         const ref = String(person);
-        const user = await resolveUser(ref);
-        const subject = SUBJECT_RE.test(ref) ? ref : (user && user.subject_id) || null;
-        const userId = user ? Number(user.id) : (/^\d+$/.test(ref) ? Number(ref) : null);
-        const nameLower = subject || userId != null ? null : ref.toLowerCase();
+        const user = platform ? null : await resolveUser(ref);
+        const subject = SUBJECT_RE.test(ref) ? ref : (!platform && user && user.subject_id) || null;
+        const userId = !platform && user ? Number(user.id) : (!platform && /^\d+$/.test(ref) ? Number(ref) : null);
+        const nameLower = !subject && userId == null ? ref.toLowerCase() : null;
         const chatParts = [], chatParams = [], roomParts = [], roomParams = [];
         if (subject) { chatParts.push('cm.subject_id = ?'); chatParams.push(subject); roomParts.push('rm.subject_id = ?'); roomParams.push(subject); }
         if (userId != null) { chatParts.push('cm.user_id = ?'); chatParams.push(userId); roomParts.push('rm.user_id = ?'); roomParams.push(userId); }
-        if (nameLower) { chatParts.push('lower(cm.username) = ?'); chatParams.push(nameLower); roomParts.push('1 = 0'); }
+        if (nameLower) { chatParts.push('(lower(cm.username) = ? AND cm.subject_id IS NULL)'); chatParams.push(nameLower); roomParts.push('1 = 0'); }
         return {
             user, subject, userId,
             chatSql: chatParts.length ? `(${chatParts.join(' OR ')})` : null, chatParams,
@@ -78,11 +84,21 @@ function createChatArchive(db) {
         };
     }
 
+    // The hidden-relay clause mirrors server/chat/relay-visibility.js identity and
+    // scope rules in SQL: platform aliases (yt, robotstreamer), [tag]/tag: prefixes,
+    // site-wide and channel-scoped rules; an unresolvable stream scope fails closed.
     const CHAT_PUBLIC = `cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL AND cm.message_type = 'chat'
-        AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(cm.subject_id, cu.subject_id))`;
-    // A chat row belongs to a public scope only as global, a stream, or a channel row;
-    // counts and permalinks apply the same rule as listings (a scopeless row is nowhere).
-    const CHAT_SCOPED = '(cm.is_global = 1 OR cm.channel_user_id IS NOT NULL OR cm.stream_id IS NOT NULL)';
+        AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(cm.subject_id, cu.subject_id))
+        AND NOT EXISTS (SELECT 1 FROM hidden_relay_users hr
+            WHERE (hr.channel_id IS NULL OR hr.channel_id = COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = cm.channel_user_id)))
+              AND CASE lower(hr.platform) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END = COALESCE(CASE lower(cm.source_platform) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^\\[([A-Za-z]+)\\]')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^([A-Za-z]+):')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END)
+              AND lower(btrim(hr.external_username)) = lower(btrim(CASE WHEN CASE lower(substring(btrim(coalesce(cm.username, '')) from '^\\[([A-Za-z]+)\\]')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END IS NOT NULL THEN substring(btrim(coalesce(cm.username, '')) from '^\\[[A-Za-z]+\\]\\s*(.*)$') WHEN CASE lower(substring(btrim(coalesce(cm.username, '')) from '^([A-Za-z]+):')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END IS NOT NULL THEN substring(btrim(coalesce(cm.username, '')) from '^[A-Za-z]+:(.*)$') ELSE btrim(coalesce(cm.username, '')) END)))
+        AND (COALESCE(CASE lower(cm.source_platform) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^\\[([A-Za-z]+)\\]')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^([A-Za-z]+):')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END) IS NULL OR cm.stream_id IS NULL OR COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = cm.channel_user_id)) IS NOT NULL)`;
+    // Only global chat is archived today: a stream or channel id does not prove the
+    // stream is public, so unverified stream chat stays out of every read (listings,
+    // counts, permalinks) until Live can confirm publicity. The channel scope opens
+    // in this one place when that confirmation exists.
+    const CHAT_SCOPED = '(cm.is_global = 1)';
     const ROOM_PUBLIC = `rm.is_deleted = 0 AND r.visibility = 'public' AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
         AND (r.server_id IS NULL OR s.visibility = 'public')
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(rm.subject_id, cu.subject_id))`;
@@ -92,12 +108,13 @@ function createChatArchive(db) {
             cm.user_id AS _uid, cm.subject_id AS _subject, cm.username AS _snap_name,
             cu.username AS _ctx_username, cu.display_name AS _ctx_display, cu.subject_id AS _ctx_subject,
             cm.source_platform AS _platform, (cm.anon_id IS NOT NULL) AS _is_anon,
+            cm.is_global AS _is_global,
             cm.message AS text, cm.reply_to_id AS reply_to_id, cm.edited_at AS edited_at`;
     const ROOM_COLS = `SELECT 'r' || rm.id AS ref, rm.id AS numeric_id, 'room' AS source, rm.created_at AS ts,
             NULL::bigint AS stream_id, NULL::bigint AS channel_user_id, rm.room_id AS room_id, r.server_id AS server_id,
             rm.user_id AS _uid, rm.subject_id AS _subject, NULL AS _snap_name,
             cu.username AS _ctx_username, cu.display_name AS _ctx_display, cu.subject_id AS _ctx_subject,
-            NULL AS _platform, false AS _is_anon,
+            NULL AS _platform, false AS _is_anon, NULL AS _is_global,
             rm.message AS text, NULL::bigint AS reply_to_id, NULL AS edited_at`;
 
     function authorOf(row) {
@@ -105,7 +122,7 @@ function createChatArchive(db) {
             return { kind: 'account', name: row._snap_name || row._ctx_display || row._ctx_username, subjectId: row._subject || row._ctx_subject || null };
         }
         if (row._platform) return { kind: 'relay', name: row._snap_name, platform: row._platform };
-        if (row._is_anon || row._uid == null) return { kind: 'anon', name: row._snap_name };
+        if (row._is_anon || row._uid == null) return { kind: 'anon', name: 'guest' };
         return { kind: 'deleted', name: 'deleted account', subjectId: row._subject || null };
     }
     function shape(row) {
@@ -113,9 +130,7 @@ function createChatArchive(db) {
         return {
             ref: row.ref,
             source: row.source,
-            scope: row.source === 'room' ? 'room' : (row.channel_user_id != null ? 'channel' : 'global'),
-            streamId: row.stream_id != null ? Number(row.stream_id) : null,
-            channelUserId: row.channel_user_id != null ? Number(row.channel_user_id) : null,
+            scope: row.source === 'room' ? 'room' : (row._is_global ? 'global' : 'channel'),
             roomId: row.room_id != null ? Number(row.room_id) : null,
             serverId: row.server_id != null ? Number(row.server_id) : null,
             author: authorOf(row),
@@ -132,23 +147,20 @@ function createChatArchive(db) {
         const scope = opts.scope || null;
         const dir = opts.order === 'desc' ? 'DESC' : 'ASC';
         const limit = clampLimit(opts.limit);
-        const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person) : null;
-        let channelUserId = null;
-        if (scope === 'channel') {
-            const u = await resolveUser(opts.channel);
-            channelUserId = u ? Number(u.id) : null;
-        }
+        const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform: opts.platform || null }) : null;
+        // Channel/stream scope: deliberately empty until Live confirms a stream is
+        // public (see CHAT_SCOPED) -- a channel id alone proves no visibility.
         const timePred = (expr, params) => {
             const parts = [];
             if (opts.after) { parts.push(`${expr} >= ?`); params.push(String(opts.after)); }
             if (opts.before) { parts.push(`${expr} <= ?`); params.push(String(opts.before)); }
             return parts;
         };
-        const searchPred = (params) => {
+        const searchPred = (expr, params) => {
             const t = q == null ? '' : String(q).trim();
             if (!t) return [];
             params.push(t);
-            return [`archive_tsv @@ plainto_tsquery('simple', ?)`];
+            return [`to_tsvector('simple', ${expr}) @@ plainto_tsquery('simple', ?)`];
         };
 
         const branches = [];
@@ -158,11 +170,11 @@ function createChatArchive(db) {
             const params = [];
             const parts = [CHAT_PUBLIC];
             if (scope === 'global') parts.push('cm.is_global = 1');
-            else if (scope === 'channel') { if (channelUserId != null) { parts.push('cm.channel_user_id = ?'); params.push(channelUserId); } else parts.push('1 = 0'); }
+            else if (scope === 'channel') parts.push('1 = 0');
             else parts.push(CHAT_SCOPED);
             if (personP) { if (personP.chatSql) { parts.push(personP.chatSql); params.push(...personP.chatParams); } else parts.push('1 = 0'); }
             if (opts.platform) { parts.push('cm.source_platform = ?'); params.push(String(opts.platform)); }
-            parts.push(...timePred('cm.timestamp', params), ...searchPred(params));
+            parts.push(...timePred('cm.timestamp', params), ...searchPred('cm.message', params));
             branches.push({ cols: CHAT_COLS, from: 'chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id', parts, params, tsExpr: 'cm.timestamp', idExpr: 'cm.id', srcLit: `'chat'` });
         }
         if (wantRoom) {
@@ -172,7 +184,7 @@ function createChatArchive(db) {
             if (opts.roomSlug) { parts.push('r.slug = ?'); params.push(String(opts.roomSlug)); }
             if (opts.serverSlug) { parts.push('s.slug = ?'); params.push(String(opts.serverSlug)); }
             if (personP) { if (personP.roomSql) { parts.push(personP.roomSql); params.push(...personP.roomParams); } else parts.push('1 = 0'); }
-            parts.push(...timePred('rm.created_at', params), ...searchPred(params));
+            parts.push(...timePred('rm.created_at', params), ...searchPred('rm.message', params));
             branches.push({ cols: ROOM_COLS, from: 'room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id', parts, params, tsExpr: 'rm.created_at', idExpr: 'rm.id', srcLit: `'room'` });
         }
         if (!branches.length) return { messages: [], nextCursor: null };
@@ -251,7 +263,7 @@ function createChatArchive(db) {
     }
 
     async function person(name, opts = {}) {
-        const pred = await personPredicates(name);
+        const pred = await personPredicates(name, { platform: opts.platform || null });
         const platform = opts.platform ? String(opts.platform) : null;
         let chatCount = 0, roomCount = 0, probe = null;
         if (pred && pred.chatSql) {
@@ -271,7 +283,7 @@ function createChatArchive(db) {
         if (pred && pred.user) { kind = 'account'; displayName = pred.user.display_name || pred.user.username || String(name); }
         else if (platform || (probe && probe.platform)) { kind = 'relay'; displayName = (probe && probe.snap) || String(name); }
         else if (subjectId) { kind = 'deleted'; displayName = 'deleted account'; }
-        else if (probe && probe.is_anon) { kind = 'anon'; displayName = probe.snap || String(name); }
+        else if (probe && probe.is_anon) { kind = 'anon'; displayName = 'guest'; }
         else if (total > 0) { kind = 'deleted'; displayName = 'deleted account'; }
         else { kind = 'unknown'; displayName = String(name); }
         return {
