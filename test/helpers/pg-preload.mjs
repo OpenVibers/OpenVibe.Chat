@@ -71,21 +71,30 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
     async function ensureTemplate() {
         if (templateReady()) return;
         fs.mkdirSync(cacheRoot, { recursive: true });
-        for (let tries = 0; tries < 600; tries += 1) {
+        const lockText = String(process.pid);
+        const removeLockIfOwned = () => { try { if (fs.readFileSync(lock, 'utf8') === lockText) fs.unlinkSync(lock); } catch {} };
+        const deadline = Date.now() + 8000; // always leave time for a private uncached migration
+        while (Date.now() < deadline) {
             if (templateReady()) return;
-            let fd = -1;
-            try { fd = fs.openSync(lock, 'wx'); if (fd >= 0) fs.writeSync(fd, String(process.pid)); }
-            catch (err) {
-                if (err.code !== 'EEXIST') throw err;
-                let stale = true;
-                try { const pid = Number(fs.readFileSync(lock, 'utf8').trim()); stale = !Number.isInteger(pid) || pid <= 0 || pid === process.pid; if (!stale) { try { process.kill(pid, 0); stale = false; } catch (e) { stale = e.code === 'ESRCH'; } } } catch {}
-                if (stale) { try { fs.unlinkSync(lock); } catch {} continue; }
-            }
-            if (fd >= 0) {
-                const clearLock = () => { try { fs.closeSync(fd); } catch {} try { fs.unlinkSync(lock); } catch {} };
-                process.once('exit', clearLock);
+            const tmpLock = `${lock}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+            let won = false;
+            try { fs.writeFileSync(tmpLock, lockText, { flag: 'wx' }); try { fs.linkSync(tmpLock, lock); won = true; } catch (err) { if (err.code !== 'EEXIST') throw err; } } finally { try { fs.unlinkSync(tmpLock); } catch {} }
+            if (won) {
+                process.once('exit', removeLockIfOwned);
                 try { await buildTemplate(); return; }
-                finally { process.removeListener('exit', clearLock); clearLock(); }
+                finally { process.removeListener('exit', removeLockIfOwned); removeLockIfOwned(); }
+            }
+            let raw = null;
+            try { raw = fs.readFileSync(lock, 'utf8').trim(); } catch (err) { if (err.code === 'ENOENT') continue; }
+            if (raw !== null) {
+                const pid = Number(raw);
+                let stale = !Number.isInteger(pid) || pid <= 0;
+                if (!stale) { try { process.kill(pid, 0); stale = false; } catch (err) { stale = err.code === 'ESRCH'; } }
+                if (stale) {
+                    // Remove only the exact lock we inspected (never a freshly replaced owner).
+                    try { if (fs.readFileSync(lock, 'utf8').trim() === raw) fs.unlinkSync(lock); } catch {}
+                    continue;
+                }
             }
             await sleep(100);
         }
@@ -114,16 +123,25 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
             removeRunDir();
             try { fs.rmSync(template, { recursive: true, force: true }); } catch {}
         }
-        if (cacheFailure) {
-            // A broken/unreadable cache must never fail the tests: migrate a private copy instead.
-            runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvibe-chat-pglite-run-'));
-            instance = new PGlite(runDir, { parsers });
-            await instance.waitReady;
-            db = createDb({ pglite: instance, service: 'chat-test', log: quiet });
-            await db.migrate({ dir: migrations, log: quiet });
-        } else {
-            db = createDb({ pglite: instance, service: 'chat-test', log: quiet });
+        let opened = null;
+        try {
+            if (cacheFailure) {
+                // A broken/unreadable cache must never fail the tests: migrate a private copy instead.
+                runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvibe-chat-pglite-run-'));
+                instance = new PGlite(runDir, { parsers });
+                await instance.waitReady;
+                opened = createDb({ pglite: instance, service: 'chat-test', log: quiet });
+                await opened.migrate({ dir: migrations, log: quiet });
+            } else {
+                opened = createDb({ pglite: instance, service: 'chat-test', log: quiet });
+            }
+        } catch (err) {
+            if (opened) await opened.close().catch(() => {});
+            if (instance) await instance.close().catch(() => {});
+            instance = null; runDir && removeRunDir();
+            throw err;
         }
+        db = opened;
         globalThis.__ovChatTestDb = db;
         process.once('exit', removeRunDir);
         return db;
