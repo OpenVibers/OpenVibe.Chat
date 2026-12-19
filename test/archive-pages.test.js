@@ -132,6 +132,26 @@ t('person pages: counts follow the rules; opted-out reads empty', async () => {
     assert.strictEqual(form.loc, '/logs/u/zedalpha', 'form entry redirects to the canonical person URL');
 });
 
+t('person and author-filtered search ignore a directory-only alias and excluded stream evidence', async () => {
+    const db = require('../server/db/database');
+    for (const user of [
+        [9110, 'pages-display', 'PageAlias', 'usr_' + 'G'.repeat(26)],
+        [9111, 'pagealias', 'Directory Row', 'usr_' + 'H'.repeat(26)],
+        [9112, 'stream-display', 'PageAlias', 'usr_' + 'J'.repeat(26)],
+    ]) await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', user);
+    await db.run('INSERT INTO ctx_streams (id, user_id, channel_id) VALUES (9512, 9112, NULL)');
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, username, message, message_type, is_global, is_deleted, is_filtered, subject_id, timestamp)
+        VALUES (9910, NULL, 9110, 'pages-display', 'lookupfixture visible', 'chat', 1, 0, 0, ?, ?),
+               (9912, 9512, 9112, 'stream-display', 'lookupfixture stream', 'chat', 0, 0, 0, ?, ?)`,
+        ['usr_' + 'G'.repeat(26), T(41), 'usr_' + 'J'.repeat(26), T(42)]);
+    for (const url of ['/logs/u/PageAlias', '/logs/search?q=lookupfixture&from=PageAlias']) {
+        const r = await req(url);
+        assert.equal(r.status, 200, url);
+        assert.ok(r.text.includes('<a href="/logs/m/c9910"') || r.text.includes('/logs/m/c9910'), 'the visible matching author still appears');
+        assert.ok(!r.text.includes('/logs/m/c9912'), 'a stream outside the archive does not qualify');
+    }
+});
+
 t('permalink: target marked with context; deleted and garbage refs 404', async () => {
     const r = await req('/logs/m/c9001');
     assert.strictEqual(r.status, 200);

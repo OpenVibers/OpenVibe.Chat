@@ -369,8 +369,8 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     app.use('/api/v1/activity', limits.identify, limits.reads('chat.activity.read'), require('./chat/activity-routes'));
     // The public archive API (plan-public-chat-1218 piece 3; capability chat.archive.read):
     // mounted here, behind CORS, the per-address /api limiter and the ban checks above.
-    // Anonymous reads keep the router's lower per-address limit; an eligible caller token
-    // counts against the higher per-person tier. Gated with the /logs pages
+    // Anonymous reads and ordinary Live bot tokens keep the lower per-address limit;
+    // a signed-in Network user counts against the higher per-person tier. Gated with the /logs pages
     // (config.archivePages) until the settings opt-out write path exists.
     if (config.archivePages.enabled) {
         const archiveApi = require('./archive/api');

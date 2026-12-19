@@ -51,7 +51,7 @@ const { platformOf } = require('../chat/relay-visibility');
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ROOM_KINDS = "('community', 'party')";
 
-function createChatArchive(db) {
+function createChatArchive(db, { includeRelayLog = true } = {}) {
     const clampLimit = (v, dflt = 50, max = 200) => {
         const n = Number(v);
         return Number.isFinite(n) && n > 0 ? Math.min(max, Math.floor(n)) : dflt;
@@ -73,21 +73,26 @@ function createChatArchive(db) {
         const s = String(ref);
         if (SUBJECT_RE.test(s)) return (await db.get('SELECT id, username, display_name, subject_id FROM ctx_users WHERE subject_id = ?', [s])) || null;
         if (/^\d+$/.test(s)) return (await db.get('SELECT id, username, display_name, subject_id FROM ctx_users WHERE id = ?', [Number(s)])) || null;
-        const byName = (await db.get('SELECT id, username, display_name, subject_id FROM ctx_users WHERE lower(username) = lower(?) LIMIT 1', [s])) || null;
-        if (byName) return byName;
-        // Display-name lookup (people/:name accepts a display name), resolved from VISIBLE
-        // archive evidence: the display name must name exactly one author who has public
-        // archived messages now. A directory-only match proves nothing (and could hide the
-        // account the evidence actually belongs to when a display name is shared).
-        const evidence = await db.all(`SELECT author_subject FROM (
-            SELECT COALESCE(cm.subject_id, cu.subject_id) AS author_subject FROM chat_messages cm JOIN ctx_users cu ON cu.id = cm.user_id
-             WHERE lower(cu.display_name) = lower(?) AND ${CHAT_PUBLIC}
-            UNION ALL
-            SELECT COALESCE(rm.subject_id, cu.subject_id) FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id JOIN ctx_users cu ON cu.id = rm.user_id
-             WHERE lower(cu.display_name) = lower(?) AND ${ROOM_PUBLIC}
-        ) _e WHERE author_subject IS NOT NULL GROUP BY author_subject LIMIT 2`, [s, s]);
-        if (evidence.length !== 1) return null;
-        return (await db.get('SELECT id, username, display_name, subject_id FROM ctx_users WHERE subject_id = ?', [evidence[0].author_subject])) || null;
+        // A username wins over a display name only if that account actually has an
+        // archived public row. The same scope and visibility predicates as the listing
+        // decide the evidence; an excluded stream or a directory-only match is not proof.
+        const candidates = await db.all(`SELECT cu.id, cu.username, cu.display_name, cu.subject_id,
+                   lower(cu.username) = lower(?) AS username_match
+              FROM ctx_users cu
+             WHERE cu.subject_id IS NOT NULL AND (lower(cu.username) = lower(?) OR lower(cu.display_name) = lower(?))
+               AND (EXISTS (
+                   SELECT 1 FROM chat_messages cm
+                    WHERE (cm.subject_id = cu.subject_id OR (cm.subject_id IS NULL AND cm.user_id = cu.id))
+                      AND ${CHAT_PUBLIC} AND ${CHAT_SCOPED}
+               ) OR EXISTS (
+                   SELECT 1 FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id
+                    WHERE (rm.subject_id = cu.subject_id OR (rm.subject_id IS NULL AND rm.user_id = cu.id))
+                      AND ${ROOM_PUBLIC}
+               ))
+             ORDER BY username_match DESC NULLS LAST, cu.id LIMIT 2`, [s, s, s]);
+        const [first, second] = candidates;
+        if (!first || (second && Boolean(second.username_match) === Boolean(first.username_match))) return null;
+        return first;
     }
 
     // Person predicates per table (null side = that table can never match). With an
@@ -232,7 +237,7 @@ function createChatArchive(db) {
         const roomFilter = opts.roomId != null || opts.roomSlug || opts.serverSlug || opts.standalone || opts.channelSlug;
         const wantChat = scope !== 'room' && !(roomFilter && scope !== 'global');
         const wantRoom = !platform && (!scope || scope === 'room' || roomFilter) && scope !== 'global' && scope !== 'channel';
-        const wantLog = (!scope || scope === 'relay') && !roomFilter;
+        const wantLog = includeRelayLog && (!scope || scope === 'relay') && !roomFilter;
         if (wantChat) {
             const params = [];
             const parts = [CHAT_PUBLIC];
@@ -312,7 +317,10 @@ function createChatArchive(db) {
     }
 
     async function fetchRaw(source, id) {
-        if (source === 'log') return (await db.get(`${LOG_COLS} FROM ${LOG_FROM} WHERE rl.id = ?`, [id])) || null;
+        if (source === 'log') {
+            if (!includeRelayLog) return null;
+            return (await db.get(`${LOG_COLS} FROM ${LOG_FROM} WHERE rl.id = ?`, [id])) || null;
+        }
         if (source === 'room') {
             return (await db.get(`${ROOM_COLS} FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE rm.id = ? AND ${ROOM_PUBLIC}`, [id])) || null;
         }
@@ -370,7 +378,7 @@ function createChatArchive(db) {
         if (!platform && pred && pred.roomSql) {
             roomCount = Number((await db.get(`SELECT COUNT(*) AS n FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${ROOM_PUBLIC} AND ${pred.roomSql}`, [...pred.roomParams])).n);
         }
-        if (pred && pred.logSql) {
+        if (includeRelayLog && pred && pred.logSql) {
             const parts = [pred.logSql]; const params = [...pred.logParams];
             if (platform) { const want = platformOf(platform); if (want) { parts.push('rl.platform = ?'); params.push(want); } else parts.push('1 = 0'); }
             logCount = Number((await db.get(`SELECT COUNT(*) AS n FROM relay_log rl WHERE ${parts.join(' AND ')}`, params)).n);

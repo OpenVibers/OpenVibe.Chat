@@ -8,11 +8,12 @@
  * chat.archive-person-result rule), never as their account.
  */
 const assert = require('assert');
+const { validate } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
 
 const t = suite('archive-api');
 const SITE = 'https://openvibe.chat';
-let h;
+let h, externalRef;
 let anonCount = 0;
 const req = async (path, headers = {}) => {
     anonCount++;
@@ -24,6 +25,7 @@ const req = async (path, headers = {}) => {
 };
 
 const SA = 'usr_' + 'A'.repeat(26), SC = 'usr_' + 'C'.repeat(26);
+const SB = 'usr_' + 'B'.repeat(26), SD = 'usr_' + 'D'.repeat(26), SE = 'usr_' + 'E'.repeat(26);
 const DAY = '2026-10-26';
 const T = (min) => `${DAY}T10:${String(min).padStart(2, '0')}:00.000Z`;
 
@@ -33,7 +35,11 @@ t('boot', async () => {
     assert.strictEqual(typeof createArchiveApi, 'function');
     assert.strictEqual(ANON_PER_ADDRESS_MINUTE, 60, 'anonymous tier is the lower per-address limit');
     const db = require('../server/db/database');
-    for (const [id, username, display, subject] of [[9101, 'zedalpha', 'Zed Alpha', SA], [9103, 'zedcarol', 'Zed Carol', SC]]) {
+    for (const [id, username, display, subject] of [
+        [9101, 'zedalpha', 'Zed Alpha', SA], [9103, 'zedcarol', 'Zed Carol', SC],
+        [9102, 'zedb', 'Zed Alpha', SB], [9104, 'orchid-writer', 'ArchiveAlias', SD],
+        [9105, 'archivealias', 'Another Author', SE],
+    ]) {
         await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', [id, username, display, subject]);
     }
     await db.run('INSERT INTO archive_opt_outs (subject_id) VALUES (?)', [SC]);
@@ -45,7 +51,16 @@ t('boot', async () => {
     await cm([9001, null, 9101, null, 'zedalpha', 'orchid visible global', 'chat', 1, 0, 0, null, SA, null, T(0), null]);
     await cm([9002, null, 9101, null, 'zedalpha', 'deletedorchid token', 'chat', 1, 1, 0, null, SA, null, T(1), null]);
     await cm([9003, null, 9103, null, 'zedcarol', 'optoutorchid token', 'chat', 1, 0, 0, null, SC, null, T(2), null]);
+    await db.run('INSERT INTO ctx_streams (id, user_id, channel_id) VALUES (9501, 9102, NULL)');
+    await cm([9004, 9501, 9102, null, 'zedb', 'orchid staged stream line', 'chat', 0, 0, 0, null, SB, null, T(3), 9102]);
+    await cm([9005, null, 9104, null, 'orchid-writer', 'orchid alias visible', 'chat', 1, 0, 0, null, SD, null, T(4), null]);
+    await cm([9006, null, null, null, 'PublicRelay', 'relaycheck global line', 'chat', 1, 0, 0, 'rs', null, null, T(5), null]);
+    await db.logRelayMessage({ platform: 'rs', channel: 'desk-fixture', username: 'PublicRelay', message: 'relaycheck external line', sentAt: T(6) });
+    externalRef = 'l' + (await db.get("SELECT id FROM relay_log WHERE message = 'relaycheck external line'")).id;
     h.tierUser = h.addUser('tieruser', { subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1ZCCC' });
+    const liveBot = h.addUser('tierbot', { subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1ZDDD', apiScopes: ['chat', 'read'] });
+    h.liveBotToken = 'hbt_fixture_bot';
+    h.live.tokens.set(h.liveBotToken, h.live.tokens.get(liveBot.token));
     await h.ctx.sync();
 });
 
@@ -140,6 +155,70 @@ t('people: order is honored, and a display name resolves its account', async () 
     assert.strictEqual(byDisplay.body.person.counts.total, 3);
 });
 
+const archived = '/api/v1/archive';
+const schemaOf = (name, body) => {
+    const result = validate(`chat.archive-${name}-result@1`, body);
+    assert.ok(result.valid, JSON.stringify(result.errors));
+};
+
+t('v1 replies validate against the pinned schemas; external relay log still renders on HTML', async () => {
+    const cases = [
+        [`${archived}/messages`, 'messages', 200],
+        [`${archived}/search?q=relaycheck`, 'messages', 200],
+        [`${archived}/search?q=unmatched-fixture`, 'messages', 200],
+        [`${archived}/messages/c9006`, 'message', 200],
+        [`${archived}/messages/${externalRef}`, 'message', 404],
+        [`${archived}/people/zedalpha`, 'person', 200],
+        [`${archived}/people/unused-fixture`, 'person', 200],
+        [`${archived}/people/PublicRelay?platform=rs`, 'person', 200],
+    ];
+    for (const [url, schema, status] of cases) {
+        const r = await req(url);
+        assert.equal(r.status, status, url);
+        schemaOf(schema, r.body);
+        assert.match(r.cache, /no-store/);
+        if (schema === 'messages' && url.includes('relaycheck')) assert.deepEqual(r.body.messages.map(m => m.ref), ['c9006']);
+        if (schema === 'messages' && url.includes('unmatched')) assert.deepEqual(r.body.messages, []);
+        if (schema === 'person' && url.includes('PublicRelay')) assert.deepEqual(r.body.person.counts, { chat: 1, rooms: 0, total: 1 });
+        if (schema === 'person' && url.includes('unused-fixture')) assert.equal(r.body.person.kind, 'unknown');
+    }
+    const html = await req(`/logs/m/${externalRef}`);
+    assert.equal(html.status, 200, 'the existing external relay permalink still works on the website');
+    assert.match(html.text, /relaycheck external line/);
+});
+
+t('names resolve using only eligible public rows in API listing, search, and person lookups', async () => {
+    for (const [name, ref, subject] of [['Zed Alpha', 'c9001', SA], ['ArchiveAlias', 'c9005', SD]]) {
+        const who = encodeURIComponent(name);
+        const [list, search, person] = await Promise.all([
+            req(`${archived}/messages?scope=global&person=${who}`),
+            req(`${archived}/search?scope=global&person=${who}&q=orchid`),
+            req(`${archived}/people/${who}`),
+        ]);
+        for (const r of [list, search, person]) assert.equal(r.status, 200, r.text);
+        assert.deepEqual(list.body.messages.map(m => m.ref), [ref]);
+        assert.deepEqual(search.body.messages.map(m => m.ref), [ref]);
+        assert.equal(person.body.person.subjectId, subject);
+        assert.ok(person.body.messages.some(m => m.ref === ref));
+    }
+});
+
+t('Live channel and unknown filters refuse explicitly instead of falling through to another namespace', async () => {
+    for (const route of ['messages', 'search']) {
+        const url = `${archived}/${route}?${route === 'search' ? 'q=orchid&' : ''}`;
+        const unsupported = await req(url + 'scope=channel&channel=zedalpha');
+        assert.equal(unsupported.status, 400);
+        schemaOf('messages', unsupported.body);
+        assert.match(unsupported.body.error, /Live channel archives are not available/);
+        for (const filter of ['scope=room&channel=orchid-channel&serverSlug=open-lab',
+            'scope=channel&serverSlug=open-lab&channelSlug=orchid-channel', 'roomId=9201', 'scope=global&scope=room']) {
+            const invalid = await req(url + filter);
+            assert.equal(invalid.status, 400, filter);
+            schemaOf('messages', invalid.body);
+        }
+    }
+});
+
 t('validation: bad scope, order and limit answer the error envelope, not a hang', async () => {
     for (const path of ['/api/v1/archive/messages?scope=everywhere', '/api/v1/archive/messages?order=sideways', '/api/v1/archive/messages?limit=abc', '/api/v1/archive/messages?limit=-1']) {
         const r = await req(path);
@@ -173,6 +252,9 @@ t('tiers: anonymous reads stop at the per-address limit (envelope 429); a token 
 
     const bogus = await req('/api/v1/archive/messages?limit=1', { authorization: 'Bearer nope-nope' });
     assert.strictEqual(bogus.status, 429, 'a bad token gains no tier: it counts by address like an anonymous read');
+    const liveBot = await h.http('GET', '/api/v1/archive/messages?limit=1', { token: h.liveBotToken });
+    assert.equal(liveBot.status, 429, 'a standard Live chat/read token stays in the anonymous tier');
+    schemaOf('messages', liveBot.body);
 
     // The eligible-token tier: its own budget (small in this boot), then an envelope 429
     // with Retry-After preserved and no-store set before the limiter ran.

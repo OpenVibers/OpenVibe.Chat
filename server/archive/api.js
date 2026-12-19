@@ -12,8 +12,8 @@
  *
  * Mounted in app.js with the shared API middleware (CORS, the per-address /api limiter,
  * ban checks, then limits.identify + limits.reads('chat.archive.read')): anonymous reads
- * keep the lower per-address limit below, an eligible caller token counts against the
- * person with the higher per-actor tier. Every answer — refusals included — is no-store
+ * keep the lower per-address limit below. A signed-in Network user gets the per-person
+ * tier; ordinary Live bot tokens do not. Every answer — refusals included — is no-store
  * (removal and opt-out must leave at once) in the contracts envelope { ok, ... } /
  * { ok: false, error }.
  *
@@ -38,7 +38,8 @@ const { apiTokenAllows } = require('../auth/auth');
  *  chat.archive.read): the same eligibility optionalAuth applies — a resolved,
  *  not-banned identity, never a Dock token — and for an hbt_ API token the token must
  *  additionally carry the archive capability scope (apiTokenAllows alone would pass any
- *  read-scoped bot). Anyone else counts by address like an anonymous read. */
+ *  read-scoped bot). Live does not currently issue that scope, so its standard tokens
+ *  count by address like any other ineligible caller. */
 function tierEligible(req, res, next) {
     const u = req.ovActorUser;
     if (u) {
@@ -101,8 +102,35 @@ function envelope429(readsMw) {
     };
 }
 
+// The pinned v1 message and person schemas predate the external relay log. Keep
+// that source on /logs, and only expose v1 fields on this API (incl. native global relays).
+function messageV1({ ref, source, scope, roomId, serverId, author, text, timestamp, editedAt, replyToRef }) {
+    return { ref, source, scope, roomId, serverId, author, text, timestamp, editedAt, replyToRef };
+}
+
+function personV1({ ref, kind, displayName, subjectId, platform, counts: { chat, rooms, total } }) {
+    return { ref, kind, displayName, subjectId, platform, counts: { chat, rooms, total } };
+}
+
+const PAGE_FIELDS = ['order', 'limit', 'platform', 'cursor'];
+const LIST_FIELDS = [...PAGE_FIELDS, 'scope', 'roomSlug', 'serverSlug', 'channelSlug', 'channel', 'person', 'after', 'before'];
+const SEARCH_FIELDS = [...LIST_FIELDS, 'q'];
+
+function queryError(query, accepted) {
+    if (Object.keys(query).some(key => !accepted.includes(key))) return 'Unsupported archive query parameter';
+    if (Object.values(query).some(value => typeof value !== 'string')) return 'Archive query parameters must have one value';
+    return null;
+}
+
+function pageOpts({ order, limit, platform, cursor }) {
+    if (order !== undefined && !['asc', 'desc'].includes(order)) return { error: 'order must be asc or desc' };
+    const count = limit === undefined ? undefined : Number(limit);
+    if (count !== undefined && (!Number.isInteger(count) || count < 1)) return { error: 'limit must be a positive integer' };
+    return { opts: { order, limit: count, platform: platform || undefined, cursor: cursor || undefined } };
+}
+
 function createArchiveApi() {
-    const archive = createChatArchive(require('../db/database'));
+    const archive = createChatArchive(require('../db/database'), { includeRelayLog: false });
     const router = express.Router();
 
     // Express 4 does not forward rejected promises from async handlers (same guard as the
@@ -120,62 +148,43 @@ function createArchiveApi() {
     const bad = (res, error) => { res.status(400).json({ ok: false, error }); };
     const send = (res, body) => { res.json(body); };
 
-    function listOpts(req) {
-        const q = req.query;
-        const scope = q.scope == null ? undefined : String(q.scope);
+    function listOpts(query, accepted) {
+        const error = queryError(query, accepted);
+        if (error) return { error };
+        const { scope, roomSlug, serverSlug, channelSlug, channel, person, after, before } = query;
         if (scope !== undefined && !['global', 'room', 'channel'].includes(scope)) return { error: 'scope must be global, room or channel' };
-        const order = q.order == null ? undefined : String(q.order);
-        if (order !== undefined && !['asc', 'desc'].includes(order)) return { error: 'order must be asc or desc' };
-        let limit;
-        if (q.limit != null) {
-            limit = Number(q.limit);
-            if (!Number.isInteger(limit) || limit < 1) return { error: 'limit must be a positive integer' };
+        if (scope === 'channel') {
+            if (roomSlug || serverSlug || channelSlug) return { error: 'Live channel scope cannot be combined with room filters' };
+            return { error: 'Live channel archives are not available yet' };
         }
-        const text = (v) => (v == null || v === '' ? undefined : String(v));
-        const opts = {
-            scope,
-            roomSlug: text(q.roomSlug),
-            serverSlug: text(q.serverSlug),
-            channelSlug: text(q.channelSlug) || text(q.channel),
-            person: text(q.person),
-            platform: text(q.platform),
-            after: text(q.after),
-            before: text(q.before),
-            cursor: text(q.cursor),
-            order,
-            limit,
-        };
-        // Contradictory namespace combinations refuse rather than silently ignoring
-        // half of the question (documented namespaces, chat.archive-request@1).
-        if (scope === 'global' && (opts.roomSlug || opts.serverSlug || opts.channelSlug)) {
-            return { error: 'room filters need scope=room or no scope, not scope=global' };
-        }
-        if (opts.roomSlug && opts.serverSlug) {
-            return { error: 'roomSlug names a standalone room; pair serverSlug with channelSlug instead' };
-        }
-        if (opts.channelSlug && !opts.serverSlug) {
-            return { error: 'channelSlug needs serverSlug' };
-        }
-        return { opts };
+        if (channel !== undefined) return { error: 'channel is a Live username and requires scope=channel' };
+        const page = pageOpts(query);
+        if (page.error) return page;
+        if (scope === 'global' && (roomSlug || serverSlug || channelSlug)) return { error: 'room filters need scope=room or no scope, not scope=global' };
+        if (roomSlug && serverSlug) return { error: 'roomSlug names a standalone room; pair serverSlug with channelSlug instead' };
+        if (channelSlug && !serverSlug) return { error: 'channelSlug needs serverSlug' };
+        return { opts: { ...page.opts, scope, roomSlug, serverSlug, channelSlug, person, after, before } };
     }
 
     router.get('/messages', wrap(async (req, res) => {
-        const { opts, error } = listOpts(req);
+        const { opts, error } = listOpts(req.query, LIST_FIELDS);
         if (error) return bad(res, error);
         const page = await archive.messages(opts);
-        return send(res, { ok: true, messages: page.messages, nextCursor: page.nextCursor });
+        return send(res, { ok: true, messages: page.messages.map(messageV1), nextCursor: page.nextCursor });
     }));
 
     router.get('/search', wrap(async (req, res) => {
-        const q = req.query.q == null ? '' : String(req.query.q).trim();
-        if (!q) return bad(res, 'q is required');
-        const { opts, error } = listOpts(req);
+        const { opts, error } = listOpts(req.query, SEARCH_FIELDS);
         if (error) return bad(res, error);
+        const q = (req.query.q || '').trim();
+        if (!q) return bad(res, 'q is required');
         const page = await archive.search({ ...opts, q });
-        return send(res, { ok: true, messages: page.messages, nextCursor: page.nextCursor });
+        return send(res, { ok: true, messages: page.messages.map(messageV1), nextCursor: page.nextCursor });
     }));
 
     router.get('/messages/:id', wrap(async (req, res) => {
+        const error = queryError(req.query, ['context']);
+        if (error) return bad(res, error);
         let context;
         if (req.query.context != null) {
             context = Number(req.query.context);
@@ -183,16 +192,18 @@ function createArchiveApi() {
         }
         const found = await archive.message(String(req.params.id || ''), { context: context == null ? 10 : context });
         if (!found) return res.status(404).json({ ok: false, error: 'Message not found in the public archive' });
-        return send(res, { ok: true, message: found.message, before: found.before, after: found.after });
+        return send(res, { ok: true, message: messageV1(found.message), before: found.before.map(messageV1), after: found.after.map(messageV1) });
     }));
 
     router.get('/people/:name', wrap(async (req, res) => {
         const name = String(req.params.name || '');
         if (!name) return bad(res, 'name is required');
-        const { opts, error } = listOpts(req);
+        const queryProblem = queryError(req.query, PAGE_FIELDS);
+        if (queryProblem) return bad(res, queryProblem);
+        const { opts, error } = pageOpts(req.query);
         if (error) return bad(res, error);
-        const { person, messages, nextCursor } = await archive.personPage(name, { platform: opts.platform, order: opts.order, limit: opts.limit, cursor: opts.cursor });
-        return send(res, { ok: true, person, messages, nextCursor });
+        const { person, messages, nextCursor } = await archive.personPage(name, opts);
+        return send(res, { ok: true, person: personV1(person), messages: messages.map(messageV1), nextCursor });
     }));
 
     // Read failures answer the contracts envelope too (never internals).
