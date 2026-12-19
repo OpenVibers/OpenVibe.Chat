@@ -11,7 +11,7 @@ const { boot, suite } = require('./helpers');
 
 const t = suite('archive-optout');
 const SITE = 'https://openvibe.chat';
-let h, alice, legacybob;
+let h, alice, legacybob, publicAiRef, privateAiRef;
 const cookie = (u) => ({ cookie: `ov_token=${u.token}` });
 const req = async (method, path, { headers = {}, raw } = {}) => {
     const r = await fetch(`${h.base}${path}`, { method, headers, body: raw, redirect: 'manual' });
@@ -37,6 +37,17 @@ t('boot', async () => {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [9103, null, 99999, null, 'orphanpub', 'orphanorchid visible', 'chat', 1, 0, 0, null, null, null, `${today}T10:02:00.000Z`, null]);
     await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id) VALUES (9201, 'optout-room', 'optout-room', 'community', 'public', ?, NULL)", [alice.id]);
     await db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (?, ?, ?, ?, ?, ?, ?)', [9103, 9201, 99999, null, 'orphanroomorchid visible', `${today}T10:03:00.000Z`, 0]);
+    await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id) VALUES (9202, 'optout-private', 'optout-private', 'community', 'private', ?, NULL)", [alice.id]);
+    await db.run("INSERT INTO room_ai_members (id, room_id, name, handle) VALUES (9301, 9201, 'Archive Bot', 'archivebot'), (9302, 9202, 'Private Bot', 'privatebot')");
+    const postAsAi = require('../server/rooms/rooms').postAsAi;
+    const room = { kind: 'community', link_previews: false };
+    const publicAi = await postAsAi({ ...room, id: 9201, slug: 'optout-room', name: 'optout-room', visibility: 'public' },
+        { id: 9301, name: 'Archive Bot', handle: 'archivebot' }, 'botorchid public reply');
+    const privateAi = await postAsAi({ ...room, id: 9202, slug: 'optout-private', name: 'optout-private', visibility: 'private' },
+        { id: 9302, name: 'Private Bot', handle: 'privatebot' }, 'botorchid private reply');
+    publicAiRef = `r${publicAi.id}`;
+    privateAiRef = `r${privateAi.id}`;
+    await db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (?, ?, ?, ?, ?, ?, ?)', [9104, 9201, 0, null, 'botorchid unattributed row', `${today}T10:04:00.000Z`, 0]);
 });
 
 t('settings shows the archive switch on by default', async () => {
@@ -74,6 +85,15 @@ t('a subjectless account: messages stay out of the archive and the control shows
     const post = await req('POST', '/settings/archive-visibility', form(legacybob, {}));
     assert.strictEqual(post.status, 303);
     assert.ok(post.loc.includes('error='), 'the write is refused honestly');
+});
+
+t('public room AI replies survive the native-account guard without opening other rows', async () => {
+    const refs = (await archive().search({ q: 'botorchid' })).messages.map((m) => m.ref);
+    assert.deepStrictEqual(refs, [publicAiRef], 'only the explicitly authored public AI reply is searchable');
+    assert.deepStrictEqual((await archive().messages({ scope: 'room', roomId: 9201 })).messages.map((m) => m.ref), [publicAiRef]);
+    assert.strictEqual((await archive().message(publicAiRef, { context: 0 })).message.text, 'botorchid public reply');
+    assert.strictEqual(await archive().message(privateAiRef), null, 'private AI room remains out');
+    assert.strictEqual(await archive().message('r9104'), null, 'zero user ID alone does not prove an AI author');
 });
 
 t('refused callers: anonymous posts go to sign-in, cross-origin posts are refused, state unchanged', async () => {

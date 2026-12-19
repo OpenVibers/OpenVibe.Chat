@@ -17,9 +17,9 @@
  *     never appears; an opted-out person (archive_opt_outs, by subject) loses
  *     every message at once. Native account messages with no subject stay out too —
  *     projection present or missing (neither table requires a matching ctx_users row):
- *     relay and guest rows (no user_id) are unaffected, and a deleted account's rows
- *     stay in under their stamped subject.
- *     every message from reads at once. This layer caches nothing -- callers that
+ *     relay and guest rows (no user_id) and explicit AI room replies are unaffected.
+ *     A deleted account's rows stay in under their stamped subject.
+ *     This layer caches nothing -- callers that
  *     cache past days must purge on delete/opt-out.
  *   - nothing private in the payload, by construction: anon ids are never even
  *     selected, numeric user ids never leave the SQL, and no edit history,
@@ -119,10 +119,16 @@ function createChatArchive(db) {
         const want = platformOf(v);
         if (want) { parts.push(`${sourcePlatform} = ?`); params.push(want); } else parts.push('1 = 0');
     };
+    // Room visibility mirrors normal Chat for an anonymous reader (server/rooms): the room
+    // itself public and unarchived, never an assistant (Vibe) room, never the staff room
+    // (workspace + slug 'staff' — staff's own, nobody else reads it), and a server channel
+    // only under a public, unarchived server.
+    // postAsAi stores the reserved user id 0 plus ai_member_id, not a person's subject.
     const ROOM_PUBLIC = `rm.is_deleted = 0 AND r.visibility = 'public' AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
-        AND (r.server_id IS NULL OR s.visibility = 'public')
+        AND COALESCE(r.assistant, 0) = 0 AND NOT (COALESCE(r.workspace, 0) = 1 AND r.slug = 'staff')
+        AND (r.server_id IS NULL OR (s.visibility = 'public' AND s.archived_at IS NULL))
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(rm.subject_id, cu.subject_id))
-        AND (rm.user_id IS NULL OR COALESCE(rm.subject_id, cu.subject_id) IS NOT NULL)`;
+        AND (rm.user_id IS NULL OR (rm.user_id = 0 AND rm.ai_member_id IS NOT NULL) OR COALESCE(rm.subject_id, cu.subject_id) IS NOT NULL)`;
 
     const CHAT_COLS = `SELECT 'c' || cm.id AS ref, cm.id AS numeric_id, 'chat' AS source, cm.timestamp AS ts,
             cm.stream_id AS stream_id, cm.channel_user_id AS channel_user_id, NULL::bigint AS room_id, NULL::bigint AS server_id,
@@ -204,6 +210,8 @@ function createChatArchive(db) {
             const parts = [ROOM_PUBLIC];
             if (opts.roomId != null) { parts.push('rm.room_id = ?'); params.push(Number(opts.roomId)); }
             if (opts.roomSlug) { parts.push('r.slug = ?'); params.push(String(opts.roomSlug)); }
+            if (opts.standalone) parts.push('r.server_id IS NULL');
+            if (opts.channelSlug) { parts.push('r.channel_slug = ?'); params.push(String(opts.channelSlug)); }
             if (opts.serverSlug) { parts.push('s.slug = ?'); params.push(String(opts.serverSlug)); }
             if (personP) { if (personP.roomSql) { parts.push(personP.roomSql); params.push(...personP.roomParams); } else parts.push('1 = 0'); }
             parts.push(...timePred('rm.created_at', params), ...searchPred('rm.message', params));
