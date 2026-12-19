@@ -13,8 +13,8 @@
  *     never appear in text or counts.
  *   - never DMs or group DMs (their tables are never queried here), private
  *     rooms or servers, whispers, or the support inbox.
- *   - removed stays removed: is_deleted, is_filtered and any auto_delete_at row
- *     never appears; an opted-out person (archive_opt_outs, by subject) loses
+ *   - removed stays removed: is_deleted, archive_removed_at (archive-only removal approval),
+ *     is_filtered and any auto_delete_at row never appears; an opted-out person (archive_opt_outs, by subject) loses
  *     every message at once. Native account messages with no subject stay out too —
  *     projection present or missing (neither table requires a matching ctx_users row):
  *     relay and guest rows (no user_id) and explicit AI room replies are unaffected.
@@ -114,7 +114,7 @@ function createChatArchive(db) {
     const relayPlatform = `COALESCE(${sourcePlatform}, ${bracketPlatform}, ${colonPlatform})`;
     const relayHandle = `CASE WHEN ${bracketPlatform} IS NOT NULL THEN substring(${relayName} from '^\\[[A-Za-z]+\\]${wsClass}*(.*)$') WHEN ${colonPlatform} IS NOT NULL THEN substring(${relayName} from '^[A-Za-z]+:(.*)$') ELSE ${relayName} END`;
     const relayChannel = `COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = COALESCE((SELECT s.user_id FROM ctx_streams s WHERE s.id = cm.stream_id), cm.channel_user_id)))`;
-    const CHAT_PUBLIC = `cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL AND cm.message_type = 'chat'
+    const CHAT_PUBLIC = `cm.is_deleted = 0 AND cm.archive_removed_at IS NULL AND COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL AND cm.message_type = 'chat'
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(cm.subject_id, cu.subject_id))
         AND (cm.user_id IS NULL OR COALESCE(cm.subject_id, cu.subject_id) IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM hidden_relay_users hr
@@ -133,7 +133,7 @@ function createChatArchive(db) {
     // (workspace + slug 'staff' — staff's own, nobody else reads it), and a server channel
     // only under a public, unarchived server.
     // postAsAi stores the reserved user id 0 plus ai_member_id, not a person's subject.
-    const ROOM_PUBLIC = `rm.is_deleted = 0 AND r.visibility = 'public' AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
+    const ROOM_PUBLIC = `rm.is_deleted = 0 AND rm.archive_removed_at IS NULL AND r.visibility = 'public' AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
         AND COALESCE(r.assistant, 0) = 0 AND NOT (COALESCE(r.workspace, 0) = 1 AND r.slug = 'staff')
         AND (r.server_id IS NULL OR (s.visibility = 'public' AND s.archived_at IS NULL))
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(rm.subject_id, cu.subject_id))
@@ -242,7 +242,7 @@ function createChatArchive(db) {
         }
         if (wantLog) {
             const params = [];
-            const parts = ["rl.platform IN ('rs', 'twitch', 'kick', 'youtube')"];
+            const parts = ["rl.platform IN ('rs', 'twitch', 'kick', 'youtube')", 'rl.archive_removed_at IS NULL'];
             if (platform) { const want = platformOf(platform); if (want) { parts.push('rl.platform = ?'); params.push(want); } else parts.push('1 = 0'); }
             if (opts.relayChannel != null && opts.relayChannel !== '') { parts.push('rl.external_channel = ?'); params.push(String(opts.relayChannel)); }
             if (personP) { if (personP.logSql) { parts.push(personP.logSql); params.push(...personP.logParams); } else parts.push('1 = 0'); }
@@ -293,7 +293,7 @@ function createChatArchive(db) {
     }
 
     async function fetchRaw(source, id) {
-        if (source === 'log') return (await db.get(`${LOG_COLS} FROM ${LOG_FROM} WHERE rl.id = ?`, [id])) || null;
+        if (source === 'log') return (await db.get(`${LOG_COLS} FROM ${LOG_FROM} WHERE rl.id = ? AND rl.archive_removed_at IS NULL`, [id])) || null;
         if (source === 'room') {
             return (await db.get(`${ROOM_COLS} FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE rm.id = ? AND ${ROOM_PUBLIC}`, [id])) || null;
         }
@@ -310,7 +310,7 @@ function createChatArchive(db) {
         if (n > 0) {
             if (parsed.source === 'log') {
                 // neighbours on the same platform channel (or the same OpenVibe stream for rows from before channels were known)
-                const where = target._relay_channel ? 'rl.platform = ? AND rl.external_channel = ?' : 'rl.platform = ? AND rl.external_channel IS NULL AND rl.via_stream_id IS NOT DISTINCT FROM ?';
+                const where = (target._relay_channel ? 'rl.platform = ? AND rl.external_channel = ?' : 'rl.platform = ? AND rl.external_channel IS NULL AND rl.via_stream_id IS NOT DISTINCT FROM ?') + ' AND rl.archive_removed_at IS NULL';
                 const key = [target._platform, target._relay_channel || (target.stream_id == null ? null : Number(target.stream_id))];
                 before = await db.all(`${LOG_COLS} FROM ${LOG_FROM} WHERE ${where} AND (ov_ts(rl.sent_at) < ov_ts(?) OR (ov_ts(rl.sent_at) = ov_ts(?) AND rl.id < ?)) ORDER BY ov_ts(rl.sent_at) DESC, rl.id DESC LIMIT ?`, [...key, target.ts, target.ts, Number(target.numeric_id), n]);
                 after = await db.all(`${LOG_COLS} FROM ${LOG_FROM} WHERE ${where} AND (ov_ts(rl.sent_at) > ov_ts(?) OR (ov_ts(rl.sent_at) = ov_ts(?) AND rl.id > ?)) ORDER BY ov_ts(rl.sent_at) ASC, rl.id ASC LIMIT ?`, [...key, target.ts, target.ts, Number(target.numeric_id), n]);
@@ -346,7 +346,7 @@ function createChatArchive(db) {
             roomCount = Number((await db.get(`SELECT COUNT(*) AS n FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${ROOM_PUBLIC} AND ${pred.roomSql}`, [...pred.roomParams])).n);
         }
         if (pred && pred.logSql) {
-            const parts = [pred.logSql]; const params = [...pred.logParams];
+            const parts = [pred.logSql, 'rl.archive_removed_at IS NULL']; const params = [...pred.logParams];
             if (platform) { const want = platformOf(platform); if (want) { parts.push('rl.platform = ?'); params.push(want); } else parts.push('1 = 0'); }
             logCount = Number((await db.get(`SELECT COUNT(*) AS n FROM relay_log rl WHERE ${parts.join(' AND ')}`, params)).n);
             if (!probe && logCount) probe = await db.get(`SELECT rl.username AS snap, rl.platform AS platform, false AS is_anon, NULL AS subject FROM relay_log rl WHERE ${parts.join(' AND ')} ORDER BY ov_ts(rl.sent_at) DESC LIMIT 1`, params);
@@ -371,7 +371,7 @@ function createChatArchive(db) {
 
     // The days each platform has logged messages, newest first (one grouped read for the /logs index).
     async function relayDays({ since } = {}) {
-        const rows = await db.all(`SELECT platform, substr(sent_at, 1, 10) AS day FROM relay_log WHERE sent_at >= ? GROUP BY 1, 2 ORDER BY 2 DESC`, [String(since || '')]);
+        const rows = await db.all(`SELECT platform, substr(sent_at, 1, 10) AS day FROM relay_log WHERE sent_at >= ? AND archive_removed_at IS NULL GROUP BY 1, 2 ORDER BY 2 DESC`, [String(since || '')]);
         const out = {};
         rows.forEach((r) => { (out[r.platform] = out[r.platform] || []).push(r.day); });
         return out;
