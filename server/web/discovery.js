@@ -43,6 +43,7 @@ async function publicPages() {
         { path: '/servers', title: 'Public servers', text: 'Public servers: groups with text and voice channels, roles and invites; anyone can read, signed-in people join.', changefreq: 'daily', priority: 0.8 },
         { path: '/updates', title: 'What shipped on OpenVibe.Chat and Party', text: 'The shared changelog for OpenVibe.Chat, newest first.', changefreq: 'daily', priority: 0.5 },
         { path: '/developers', title: 'Developers', text: 'Add a support inbox or a room to any website with one tag, use the visitor API, openvibe-sdk/chat, feeds from Claude Code and signed webhooks; the limits are stated here.', changefreq: 'weekly', priority: 0.6 },
+        { path: '/logs', title: 'Chat logs archive', text: 'Every public message on OpenVibe.Chat — global chat and public rooms — searchable and crawlable; direct messages, private rooms and removed messages are never here.', changefreq: 'daily', priority: 0.8 },
     ];
     for (const r of pages) {
         out.push({
@@ -128,8 +129,8 @@ curl -fsS -H "Accept: text/markdown" "${site}/" | head -20
         // The same rules as before, plus the search and AI crawlers the shared kit names by name and
         // the sitemap. Every previous Disallow is kept.
         res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(seo.robotsTxt({
-            sitemaps: [abs('/sitemap.xml')],
-            allow: ['/', '/vibe', '/updates', '/developers', '/rooms', '/r/', '/servers', '/s/'],
+            sitemaps: [abs('/sitemap.xml'), abs('/logs/sitemap.xml')],
+            allow: ['/', '/vibe', '/updates', '/developers', '/rooms', '/r/', '/servers', '/s/', '/logs/'],
             // A person's own Vibe chats and memory (/vibe/…) are theirs: never crawled. /vibe itself is the app's front.
             disallow: ['/r/*/settings', '/s/*/settings', '/join/', '/messages', '/settings', '/auth/', '/api/', '/vibe/'],
         }) + `# Agent manifest: ${abs('/.well-known/agent.json')}\n`);
