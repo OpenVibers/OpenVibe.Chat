@@ -98,7 +98,9 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
             }
             await sleep(100);
         }
-        throw new Error(`Chat test database template timed out: ${template}`);
+        const timeout = new Error(`Chat test database template timed out: ${template}`);
+        timeout.code = 'OV_TEMPLATE_TIMEOUT';
+        throw timeout;
     }
 
     let db = null;
@@ -121,7 +123,8 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
             if (instance) await instance.close().catch(() => {});
             instance = null;
             removeRunDir();
-            try { fs.rmSync(template, { recursive: true, force: true }); } catch {}
+            // Readers never evict the shared template: a scratch copy or load failure stays private
+            // and the lock-owning builder alone replaces a verified bad template.
         }
         let opened = null;
         try {
