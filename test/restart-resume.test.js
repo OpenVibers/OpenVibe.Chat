@@ -90,6 +90,8 @@ t('boot the stubs, then Chat as its own process', async () => {
     await h.detach();
     port = await h.freePort();
     chat = await h.spawnChat({ port });
+    // detach() closed the parent's handle; reopen it before the parent asserts rows again.
+    await require('../server/db/database').initDb();
 });
 
 t('readers load the rooms and follow live frames', async () => {

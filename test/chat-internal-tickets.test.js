@@ -46,6 +46,7 @@ t('migrate the final schema and boot', async () => {
     // The shared harness migrates with the N-1 window, which holds 0005 (a contract migration) and
     // with it the later 0006/0007. The ticket tables arrive in 0007, so apply the final schema
     // first, exactly as test/pg-schema.test.js does.
+    if (typeof globalThis.__ovChatTestDbReady === 'function') await globalThis.__ovChatTestDbReady();
     const owner = globalThis.__ovChatTestOwnerDb && globalThis.__ovChatTestOwnerDb();
     if (!owner) throw new Error('run this file through test/run.js (test/helpers/pg-preload.mjs provides the test database)');
     await owner.migrate({ dir: MIGRATIONS, windowDays: 0, log: quiet });
