@@ -27,15 +27,16 @@ assert.ok(chatJs.includes('oc-edits-sheet') && !/window\.alert\s*\(/.test(chatJs
 (async () => {
     let ok = false;
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-actions-'));
-    // Warm Chrome while the server boots; open the page while the boot still runs.
+    // Warm Chrome while the server boots; open and warm the page while the boot still runs.
     const browserP = h.launch({ tmpDir: tmp });
     const port = await fast.freePort();
-    fast.skipMinify();
     const bootP = boot({ env: { PORT: String(port), ALLOWED_ORIGINS: `http://127.0.0.1:${port}` } });
-    const browser = await browserP;
-    const page = await fast.openPage(browser, null, { width: 390, height: 900 });
-    const warm = await fast.warmPage(page);
-    const t = await bootP;
+    const started = await fast.bootWithBrowser(browserP, bootP, async (browser) => {
+        const page = await fast.openPage(browser, null, { width: 390, height: 900 });
+        return { page, warm: await fast.warmPage(page) };
+    });
+    const { browser, page, warm } = started;
+    const t = started.booted;
     await warm.ready;
     await warm.close();
     const { ids } = require('openvibe-contracts');
@@ -56,7 +57,7 @@ assert.ok(chatJs.includes('oc-edits-sheet') && !/window\.alert\s*\(/.test(chatJs
     const until = (expr, ms = 8000) => fast.waitFor(page, expr, { timeout: ms });
     try {
         await page.send('Network.setCookie', { name: 'ov_token', value: ann.token, domain: '127.0.0.1', path: '/', httpOnly: false });
-        await page.goto(`${t.base}/r/actions-room`);
+        assert.strictEqual(await page.goto(`${t.base}/r/actions-room`), true, 'the room document commits');
         assert.ok(await until(`document.querySelectorAll('#oc-feed [data-id]').length >= 2`), 'the room rows are there');
         assert.ok(await until(`!!document.querySelector('#oc-feed [data-id="${mineId}"] .ovm-act-edit')`), 'my row has the edit action');
         const shape = await page.evaluate(`(() => { const mine = document.querySelector('#oc-feed [data-id="${mineId}"]'), other = [...document.querySelectorAll('#oc-feed [data-id]')].find((x) => x.dataset.id !== '${mineId}'); return { mine: [...mine.querySelectorAll('.ovm-act')].map((b) => b.dataset.action), other: other ? [...other.querySelectorAll('.ovm-act')].map((b) => b.dataset.action) : null, pill: !!document.querySelector('.oc-edit, .ovk-btn.oc-edit') }; })()`);

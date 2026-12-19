@@ -11,6 +11,7 @@
  */
 'use strict';
 
+require('./web/shared-minify-cache');
 const http = require('http');
 const config = require('./config');
 const db = require('./db/database');

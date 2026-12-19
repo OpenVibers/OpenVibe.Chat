@@ -17,14 +17,15 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
 
 (async () => {
     const port = await fast.freePort();
-    // Warm Chrome while the server boots; open the page while the boot still runs.
+    // Warm Chrome while the server boots; open and warm the page while the boot still runs.
     const browserP = b.launch({ tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ov-cn-global-')) });
-    fast.skipMinify();
     const bootP = boot({ env: { PORT: String(port), ALLOWED_ORIGINS: `http://127.0.0.1:${port}` } });
-    const browser = await browserP;
-    const page = await fast.openPage(browser, null, { width: 390, height: 844 });
-    const warm = await fast.warmPage(page);
-    const h = await bootP;
+    const started = await fast.bootWithBrowser(browserP, bootP, async (browser) => {
+        const page = await fast.openPage(browser, null, { width: 390, height: 844 });
+        return { page, warm: await fast.warmPage(page) };
+    });
+    const { browser, page, warm } = started;
+    const h = started.booted;
     await warm.ready;
     await warm.close();
     const streamer = h.addUser('alex', { role: 'streamer', display_name: 'Alex' });
@@ -55,7 +56,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
     try {
         for (const width of [390, 1280]) {
             await page.setViewport(width, width === 390 ? 844 : 850);
-            await page.goto(`${h.base}/`);
+            assert.strictEqual(await page.goto(`${h.base}/`), true, `${width}: live document commits`);
             const connected = await fast.waitFor(page, `document.getElementById('oc-live') && !document.getElementById('oc-live').hidden`, { timeout: 8000 });
             assert.strictEqual(connected, true, `${width}: Global socket connected`);
             const msgId = await trigger();
@@ -90,7 +91,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             assert.strictEqual(state.overflow, false, `${width}: no horizontal overflow`);
 
             // Reload: history/SSR still shows the pill with the chip.
-            await page.goto(`${h.base}/`);
+            assert.strictEqual(await page.goto(`${h.base}/`), true, `${width}: reload document commits`);
             const reloaded = await fast.waitFor(page, `((msgId) => {
                 const row = document.querySelector('.oc-msg[data-id="' + msgId + '"]');
                 if (!row) return null;

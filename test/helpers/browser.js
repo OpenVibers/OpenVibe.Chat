@@ -11,8 +11,6 @@
  *   accelerated rate. A 1 s production backoff still waits 1 000 ms on the page clock; it just
  *   takes 1/60 of a real second, and the test's timing assertions (>= 750 ms, >= 1.5 s) keep the
  *   same meaning.
- * - skipMinify(): serve the shared browser JS/CSS raw in this test process instead of running
- *   terser/clean-css for every asset on the first page load (production serving is untouched).
  */
 const http = require('http');
 
@@ -30,29 +28,6 @@ function freePort() {
         s.once('error', reject);
         s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
     });
-}
-
-/** Serve shared browser assets unchanged in this test process (called before boot() loads server/). */
-function skipMinify() {
-    const Module = require('module');
-    const minifyPath = require.resolve('openvibe-shared/minify');
-    if (require.cache[minifyPath]) {
-        const exports = require.cache[minifyPath].exports;
-        exports.minifyJs = async (src) => String(src);
-        exports.minifyCss = (src) => String(src);
-        exports.minifyFile = async (name, data) => data;
-        return;
-    }
-    // Put the pass-through in the module cache without loading terser/clean-css at all.
-    const stub = new Module(minifyPath, module);
-    stub.filename = minifyPath;
-    stub.loaded = true;
-    stub.exports = {
-        minifyJs: async (src) => String(src),
-        minifyCss: (src) => String(src),
-        minifyFile: async (name, data) => data,
-    };
-    require.cache[minifyPath] = stub;
 }
 
 /** Real milliseconds for a wait the test expresses in virtual (page-clock) milliseconds. */
@@ -120,11 +95,16 @@ async function openPage(browser, context, { width = 1280, height = 900, initScri
     }
     const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
     const send = (method, params, timeoutMs) => browser.send(method, params, sessionId, timeoutMs);
+    await send('Page.enable');
     const setup = [];
-    if (initScript || (Array.isArray(block) && block.length)) setup.push(send('Page.enable'));
     if (initScript) setup.push(send('Page.addScriptToEvaluateOnNewDocument', { source: initScript }));
-    if (Array.isArray(block) && block.length) setup.push(send('Network.setBlockedURLs', { urls: block }));
     await Promise.all(setup);
+    if (Array.isArray(block) && block.length) {
+        await send('Network.enable');
+        await send('Network.setBlockedURLs', { urls: block });
+    }
+    const { frameTree } = await send('Page.getFrameTree');
+    let currentLoaderId = (frameTree && frameTree.frame && frameTree.frame.loaderId) || null;
 
     let touchOn = false;
     const applyViewport = async (w, h) => {
@@ -150,22 +130,34 @@ async function openPage(browser, context, { width = 1280, height = 900, initScri
     };
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     /** Navigate and wait until the new document has committed (bounded; caller's polling does the rest). */
-    const goto = async (url, { maxMs = 3000 } = {}) => {
-        const marker = `${Date.now()}-${Math.random()}`;
-        const before = await evaluate(`(window.__ovNavMarker = ${JSON.stringify(marker)}, performance.timeOrigin)`, maxMs).catch(() => null);
-        const r = await send('Page.navigate', { url });
-        if (r.errorText) return false;
-        const start = Date.now();
-        while (Date.now() - start < maxMs) {
+    const goto = async (url, { maxMs = 8000 } = {}) => {
+        const limit = Math.max(1, Number(maxMs) || 8000);
+        const previousLoaderId = currentLoaderId;
+        let r;
+        try { r = await send('Page.navigate', { url }, limit); } catch (_) { return false; }
+        if (!r || r.errorText) return false;
+        const expectedLoaderId = r.loaderId || null;
+        const deadline = Date.now() + limit;
+        while (Date.now() < deadline) {
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) break;
             try {
-                const cur = await evaluate('({ href: location.href, t: performance.timeOrigin, m: window.__ovNavMarker })', maxMs);
-                if (cur && (cur.href === url || cur.href.startsWith(url + '?')) && cur.m !== marker && (before == null || cur.t !== before)) return true;
-            } catch { /* the execution context is being replaced */ }
+                const tree = await send('Page.getFrameTree', {}, Math.min(300, remaining));
+                const frame = tree && tree.frameTree && tree.frameTree.frame;
+                if (frame && (frame.url === url || frame.url.startsWith(url + '?')) && frame.loaderId &&
+                    frame.loaderId !== previousLoaderId && (!expectedLoaderId || frame.loaderId === expectedLoaderId)) {
+                    currentLoaderId = frame.loaderId;
+                    return true;
+                }
+            } catch (_) { /* frame tree not readable while navigation commits */ }
             await sleep(10);
         }
         return false;
     };
-    const close = () => send('Target.closeTarget', { targetId }).catch(() => {});
+    const close = () => {
+        browser.off(sessionId);
+        return send('Target.closeTarget', { targetId }).catch(() => {});
+    };
     const state = {};
     return { send, evaluate, goto, close, state, targetId, sessionId, setViewport: applyViewport };
 }
@@ -197,6 +189,30 @@ function warmPage(page, { timeout = 15000 } = {}) {
     });
 }
 
+/** Start Chrome and the server together; on any failure settle and close whichever started. */
+async function bootWithBrowser(launchP, bootP, open) {
+    let browser = null, booted = null, opened = null;
+    const stop = async (resource) => {
+        if (!resource || typeof resource.close !== 'function') return;
+        try { await Promise.resolve(resource.close()); } catch (_) {}
+    };
+    try {
+        browser = await launchP;
+        opened = await open(browser);
+        booted = await bootP;
+        return { browser, booted, page: opened && opened.page, warm: opened && opened.warm };
+    } catch (err) {
+        const [br, tr] = await Promise.allSettled([launchP, bootP]);
+        if (opened && opened.warm) await stop(opened.warm);
+        if (opened && opened.page) await stop(opened.page);
+        if (br.status === 'fulfilled' && br.value && br.value !== browser) await stop(br.value);
+        if (browser) await stop(browser);
+        if (tr.status === 'fulfilled' && tr.value && tr.value !== booted) await stop(tr.value);
+        if (booted) await stop(booted);
+        throw err;
+    }
+}
+
 /** Poll `expression` in the page until it is truthy, with both the deadline and the protocol call bounded. */
 function waitFor(page, expression, { timeout = 8000, every = 50, clockScale = 1 } = {}) {
     const source = `new Promise((resolve) => {
@@ -213,4 +229,4 @@ function waitFor(page, expression, { timeout = 8000, every = 50, clockScale = 1 
     return page.evaluate(source, Number(timeout) + 2000);
 }
 
-module.exports = { FAST_CLOCK_SCALE, USER_AGENT_SUFFIX, EXTERNAL_BLOCK, freePort, skipMinify, virtualWait, fastClockScript, openPage, warmPage, waitFor };
+module.exports = { FAST_CLOCK_SCALE, USER_AGENT_SUFFIX, EXTERNAL_BLOCK, freePort, virtualWait, fastClockScript, openPage, warmPage, waitFor, bootWithBrowser };

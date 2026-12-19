@@ -22,12 +22,14 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
     const port = await fast.freePort();
     // Warm Chrome and open its page while the server boots; the page clock runs timers/backoff 60× faster.
     const browserP = b.launch({ tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ov-dm-views-')) });
-    fast.skipMinify();
     const bootP = boot({ env: { PORT: String(port), ALLOWED_ORIGINS: `http://127.0.0.1:${port}` } });
-    const browser = await browserP;
-    const p = await fast.openPage(browser, null, { width: 1280, height: 850, initScript: fast.fastClockScript() });
-    const warm = await fast.warmPage(p);
-    const h = await bootP;
+    const started = await fast.bootWithBrowser(browserP, bootP, async (browser) => {
+        const p = await fast.openPage(browser, null, { width: 1280, height: 850, initScript: fast.fastClockScript() });
+        return { page: p, warm: await fast.warmPage(p) };
+    });
+    const { browser, warm } = started;
+    const p = started.page;
+    const h = started.booted;
     await warm.ready;
     await warm.close();
     const { ids } = require('openvibe-contracts');
@@ -51,7 +53,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
     const seenInDb = async () => Number((await h.db.get('SELECT COUNT(*) AS c FROM dm_messages WHERE conversation_id = ? AND seen_at IS NOT NULL', [conv])).c);
     try {
         await p.send('Network.setCookie', { name: 'ov_token', value: alice.token, url: h.base });
-        await p.goto(`${h.base}/messages/${conv}`);
+        assert.strictEqual(await p.goto(`${h.base}/messages/${conv}`), true, 'the DM document commits');
         await b.eventually(async () => {
             const st = await stats();
             assert.strictEqual(st.seen, 50, `the page delivers 50 of 51 (seen ${st.seen})`);
@@ -76,11 +78,39 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             const orig = window.fetch;
             window.__origFetch = orig;
             window.__readAttempts = [];
+            window.__retryDelays = [];
+            const fastSetTimeout = window.setTimeout;
+            window.setTimeout = function (fn, ms, ...args) {
+                const delay = Number(ms) || 0;
+                if (window.__holdBackoff && delay >= 500) {
+                    window.__holdBackoff = false;
+                    window.__retryDelays.push(delay);
+                    window.__fireRetry = () => fastSetTimeout(fn, 0, ...args);
+                    window.__retryScheduled = true;
+                    return 0;
+                }
+                if (window.__captureBackoff && delay >= 500) {
+                    window.__captureBackoff = false;
+                    window.__retryDelays.push(delay);
+                }
+                return fastSetTimeout(fn, ms, ...args);
+            };
             window.fetch = function (url, opts) {
                 const sameRoute = new URL(url, location.href).pathname === '/api/dm/conversations/${conv}/read';
                 if (sameRoute && opts && opts.method === 'POST' && JSON.parse(opts.body).message_ids.includes(1)) {
                     window.__readAttempts.push(performance.now());
-                    if (window.__readAttempts.length <= 2) return Promise.resolve(new Response('{}', { status: 500 }));
+                    const attempt = window.__readAttempts.length;
+                    if (attempt === 1) {
+                        window.__holdBackoff = true;
+                        return Promise.resolve(new Response('{}', { status: 500 }));
+                    }
+                    if (attempt === 2) {
+                        const f = document.getElementById('oc-feed'), row = f.querySelector('[data-id="1"]');
+                        const a = f.getBoundingClientRect(), r = row.getBoundingClientRect();
+                        window.__offscreenAtRetry = (r.top + r.bottom) / 2 < a.top;
+                        window.__captureBackoff = true;
+                        return Promise.resolve(new Response('{}', { status: 500 }));
+                    }
                 }
                 return orig.call(this, url, opts);
             };
@@ -100,20 +130,23 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         assert.ok(attempted, 'a receipt POST was attempted');
         let afterFail = await stats();
         if (await p.evaluate('window.__readAttempts.length === 1')) assert.strictEqual(afterFail.seen, 50, 'a failed receipt leaves the row pending, not locally sent');
-        // Scroll away while the failed receipt is still pending: the retry must still deliver the observed id.
+        const scheduled = await fast.waitFor(p, `window.__retryScheduled || null`, { timeout: 8000, clockScale: fast.FAST_CLOCK_SCALE });
+        assert.ok(scheduled, 'the failed receipt schedules its retry before scrolling away');
+        // Scroll away while the failed receipt is pending and its retry is held at the fixture gate.
         await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); f.scrollTop = f.scrollHeight; f.dispatchEvent(new Event('scroll')); })()`);
-        await fast.virtualWait(50);
         assert.strictEqual(await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); const row = f.querySelector('[data-id="1"]'); const a = f.getBoundingClientRect(), b = row.getBoundingClientRect(); return (b.top + b.bottom) / 2 < a.top; })()`), true, 'the failed row is scrolled out of view before the retry');
-        const retried = await fast.waitFor(p, `window.__readAttempts.length >= 2 ? { ok: true, gap: window.__readAttempts[1] - window.__readAttempts[0] } : null`, { timeout: 8000, clockScale: fast.FAST_CLOCK_SCALE });
+        await p.evaluate('window.__fireRetry()');
+        const retried = await fast.waitFor(p, `window.__readAttempts.length >= 2 ? { ok: true, gap: window.__retryDelays[0], offscreen: window.__offscreenAtRetry } : null`, { timeout: 8000, clockScale: fast.FAST_CLOCK_SCALE });
         assert.ok(retried && retried.ok, 'the pending receipt retries after failure even after scrolling away');
-        assert.ok(retried && retried.gap >= 750, 'the first transient retry waits about a second (backoff)');
-        const retriedTwice = await fast.waitFor(p, `window.__readAttempts.length >= 3 ? { ok: true, gap: window.__readAttempts[2] - window.__readAttempts[1] } : null`, { timeout: 8000, clockScale: fast.FAST_CLOCK_SCALE });
+        assert.strictEqual(retried && retried.offscreen, true, 'the retry starts while the row is still offscreen');
+        assert.ok(retried && retried.gap >= 750, 'the first transient retry schedules about a second of backoff');
+        const retriedTwice = await fast.waitFor(p, `window.__readAttempts.length >= 3 ? { ok: true, gap: window.__retryDelays[1] } : null`, { timeout: 8000, clockScale: fast.FAST_CLOCK_SCALE });
         assert.ok(retriedTwice && retriedTwice.ok, 'a second transient failure backs off longer and retries');
         await b.eventually(async () => {
             const s2 = await stats();
             assert.strictEqual(s2.seen, 51, 'scrolling away does not lose the observed message receipt');
         }, { timeout: 8000 });
-        assert.ok(retriedTwice && retriedTwice.gap >= 1500, 'the second transient retry waits longer than the first (exponential backoff)');
+        assert.ok(retriedTwice && retriedTwice.gap >= 1500, 'the second transient retry schedules a longer backoff than the first');
 
         // A permanent permission failure stops immediately: no every-second retry loop; receipts stay suspended for the
         // conversation (newly visible rows are not sent) until an authenticated conversation read succeeds again.
