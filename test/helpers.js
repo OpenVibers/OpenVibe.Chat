@@ -37,7 +37,14 @@ function sqliteNow(offsetMs = 0) { return new Date(Date.now() + offsetMs).toISOS
 
 async function boot({ env = {} } = {}) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-chat-test-'));
-    const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+    const keys = (() => {
+        // One process-independent test keypair: RSA generation is paid once per cache, not once per test file.
+        const keyPath = path.join(os.tmpdir(), 'ov-chat-test-rsa-2048.json');
+        try { const saved = JSON.parse(fs.readFileSync(keyPath, 'utf8')); if (saved.publicKey && saved.privateKey) return saved; } catch { /* generate below */ }
+        const made = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+        try { const tmp = `${keyPath}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(made)); fs.renameSync(tmp, keyPath); } catch { /* the key still works for this process */ }
+        return made;
+    })();
     fs.writeFileSync(path.join(tmp, 'network.pem'), keys.publicKey);
     fs.mkdirSync(path.join(tmp, 'sounds'));
     const { serviceAuth } = require('openvibe-contracts');
@@ -457,6 +464,10 @@ async function boot({ env = {} } = {}) {
     h.db = require('../server/db/database');
     h.ctx = require('../server/live-context');
     h.chatServer = require('../server/chat/chat-server');
+    h.clockOffset = 0;
+    h.chatServer._now = () => Date.now() + h.clockOffset;
+    h.advance = (ms) => { h.clockOffset += Number(ms) || 0; };
+    h.tick = async (ms = 1100) => { await new Promise((r) => setTimeout(r, 10)); h.clockOffset += Number(ms) || 0; await new Promise((r) => setImmediate(r)); };
 
     h.http = async (method, p, { token, body, headers = {}, raw } = {}) => {
         const res = await fetch(`${h.base}${p}`, {
@@ -493,14 +504,14 @@ async function boot({ env = {} } = {}) {
                 waiters.push(w);
             });
         };
-        ws.none = async (pred, ms = 300) => { await new Promise((r) => setTimeout(r, ms)); return !all.some(pred); };
+        ws.none = async (pred, ms) => { await new Promise((r) => setTimeout(r, ms === undefined ? (h.negMs || 300) : ms)); return !all.some(pred); };
         ws.sendJson = (o) => ws.send(JSON.stringify(o));
         ws.on('open', () => resolve(ws));
         ws.on('error', (e) => reject(e));
         ws.on('unexpected-response', (req, res) => reject(new Error(`upgrade refused ${res.statusCode}`)));
     });
     /** Whether an upgrade is refused (socket destroyed). */
-    h.wsRefused = (opts) => h.ws(opts).then((ws) => new Promise((r) => { const t = setTimeout(() => { ws.close(); r(false); }, 300); ws.on('close', () => { clearTimeout(t); r(true); }); }), () => true);
+    h.wsRefused = (opts) => h.ws(opts).then((ws) => new Promise((r) => { const t = setTimeout(() => { ws.close(); r(false); }, h.refusedMs || 300); ws.on('close', () => { clearTimeout(t); r(true); }); }), () => true);
 
     /**
      * Restart tests: stop the in-process Chat (the stubs and the data directory stay), then run

@@ -50,6 +50,8 @@ const actorBase = () => baseOf(process.env.CHAT_LINK_ACTOR_URL, 'https://openvib
 const partyBase = () => String(process.env.CHAT_PARTY_URL || 'https://openvibe.party').replace(/\/+$/, '');
 
 const cache = new Map(); // key → { at, value }
+const defaultRequest = (url, opts) => fetch(url, opts);
+let requestImpl = defaultRequest;
 
 /** One lookup, cached a minute. A throw (a network error) leaves the cache alone, so the next read tries again. */
 async function cached(key, fn) {
@@ -68,7 +70,7 @@ async function cached(key, fn) {
 async function readJson(base, path) {
     if (!base) throw new Error('link-cards: no origin for this service');
     return await cached(`${base}${path}`, async () => {
-        const r = await fetch(`${base}${path}`, {
+        const r = await requestImpl(`${base}${path}`, {
             headers: { accept: 'application/json' },
             redirect: 'error',
             signal: AbortSignal.timeout(2500),
@@ -322,7 +324,10 @@ async function hydrate(rows, table) {
 /** The JSON stored on the row at send time (null for no card). */
 const toJson = (card) => (card ? JSON.stringify(card) : null);
 
+const _setRequest = (fn) => { requestImpl = typeof fn === 'function' ? fn : defaultRequest; };
+const _reset = () => { cache.clear(); requestImpl = defaultRequest; };
+
 module.exports = {
-    resolve, forSend, fillLater, parse, hydrate, toJson, firstLink, known, imageOf,
+    resolve, forSend, fillLater, parse, hydrate, toJson, firstLink, known, imageOf, _setRequest, _reset,
     SEND_BUDGET_MS, REFRESH_PER_READ, TABLES, MAX_TITLE, MAX_LINE, MAX_NOTE, FRESH_MS,
 };

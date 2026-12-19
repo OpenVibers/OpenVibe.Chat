@@ -110,6 +110,8 @@ class ChatServer {
         /** @type {Map<string, number>} `${ip}:${streamId}` → last message time (rate limiting) */
         this.rateLimits = new Map();
         this.DEFAULT_RATE_LIMIT_MS = 1000; // 1 message per second
+        /** Injectable time source for rate/slow-mode decisions; tests advance it instead of waiting. */
+        this._now = () => Date.now();
         // Guests (no account) by the day: 20 messages, 3 links, 5,000 for all guests (guest-caps.js; plan §V.1).
         this.guestCaps = require('./guest-caps').createGuestCaps();
         /** @type {Map<string, {t: number, k: string}[]>} `${ip}:${streamId}` → recent lines (repeat guard, _repeats) */
@@ -491,7 +493,7 @@ class ChatServer {
 
         // Rate limiting (only for chat messages, not join/leave)
         if (msg.type === 'chat') {
-            const now = Date.now();
+            const now = this._now();
             const rateKey = `${client.ip}:${client.streamId || 'global'}`;
             const lastMsg = this.rateLimits.get(rateKey) || 0;
             // Slow mode of the stream that governs the room (an offline/channel-room join has no
@@ -2995,7 +2997,8 @@ class ChatServer {
     }
 
     /** Per-socket token bucket for the room clock, clock pings and remote messages. */
-    _withinRate(client, key, max, windowMs, now = Date.now()) {
+    _withinRate(client, key, max, windowMs, now) {
+        if (now === undefined) now = this._now();
         if (!client._rateBuckets) client._rateBuckets = new Map();
         const bucket = client._rateBuckets.get(key);
         if (!bucket || now - bucket.start >= windowMs) {

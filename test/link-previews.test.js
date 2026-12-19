@@ -7,7 +7,7 @@
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
-let previews;
+let previews, rooms;
 
 const t = suite('link-previews');
 let h, alice, mod, bob, room;
@@ -18,6 +18,8 @@ const type = (body) => ({ status: 200, headers: { 'content-type': 'text/html; ch
 t('boot', async () => {
     h = await boot();
     previews = require('../server/chat/link-previews');
+    rooms = require('../server/rooms/rooms');
+    require('../server/chat/link-cards')._setRequest(async () => ({ ok: false, status: 404, json: async () => null }));
     alice = h.addUser('alice', { subject: ids.newId('user') });
     mod = h.addUser('mod', { subject: ids.newId('user'), role: 'global_mod' });
     bob = h.addUser('bob', { subject: ids.newId('user') });
@@ -313,7 +315,7 @@ t('Pics, Community and Network resolve through their public APIs, never their pa
         }
         return { status: 404, headers: {}, body: '' };
     });
-    await new Promise((r) => setTimeout(r, 10500));   // the room's per-person posting budget
+    rooms._reset();   // the room's per-person posting budget (test-only reset)
     const sent = await h.http('POST', `/api/chat/rooms/${room.slug}/messages`, { token: alice.token, body: {
         message: 'https://openvibe.pics/i/abcd2345 https://openvibe.community/s/feedback/t/hello-post https://openvibe.network/@alice',
     } });
