@@ -4,8 +4,15 @@
 // files open no database themselves. A Chat the test spawns as its own process (a restart) gets the same database:
 // DATABASE_URL/DATABASE_DIRECT_URL of the run's schema, or, on PGlite, this process's instance served over the
 // PostgreSQL protocol (openChildDatabase below, with a one-connection pool: PGlite is one session).
+//
+// PGlite migration is expensive per process, so the first process migrates a template data directory in the temp
+// cache once; every process then copies that directory (fast) and opens it, and files that never initialize the
+// database never open PGlite at all.
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
@@ -29,15 +36,80 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
     const { PARSERS } = require('openvibe-sdk/db');
     const parsers = {};
     for (const [oid, fn] of Object.entries(PARSERS)) parsers[oid] = (v) => fn(v);
-    const instance = new PGlite(undefined, { parsers });
-    const db = createDb({ pglite: instance, service: 'chat-test', log: quiet });
+    const migrationKey = crypto.createHash('sha1')
+        .update(require('openvibe-sdk/package.json').version)
+        .update(fs.readdirSync(migrations).sort().map((f) => `${f}:${fs.readFileSync(path.join(migrations, f))}`).join('\n'))
+        .digest('hex').slice(0, 16);
+    const cacheRoot = process.env.OV_CHAT_PGLITE_CACHE || path.join(os.tmpdir(), 'openvibe-chat-pglite-template');
+    const template = path.join(cacheRoot, migrationKey);
+    const lock = `${template}.lock`;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const templateReady = () => fs.existsSync(path.join(template, 'PG_VERSION'));
+
+    async function buildTemplate() {
+        const tmp = fs.mkdtempSync(path.join(cacheRoot, `.build-${process.pid}-`));
+        let db0 = null;
+        try {
+            const instance = new PGlite(tmp, { parsers });
+            await instance.waitReady;
+            db0 = createDb({ pglite: instance, service: 'chat-template', log: quiet });
+            await db0.migrate({ dir: migrations, log: quiet });
+            await db0.close();
+            db0 = null;
+            if (!templateReady()) {
+                try { fs.renameSync(tmp, template); }
+                catch (err) { if (!templateReady()) throw err; }
+            }
+        } finally {
+            if (db0) await db0.close().catch(() => {});
+            if (fs.existsSync(tmp)) fs.rmSync(tmp, { recursive: true, force: true });
+        }
+    }
+    async function ensureTemplate() {
+        if (templateReady()) return;
+        fs.mkdirSync(cacheRoot, { recursive: true });
+        for (let tries = 0; tries < 600; tries += 1) {
+            if (templateReady()) return;
+            let fd = -1;
+            try { fd = fs.openSync(lock, 'wx'); }
+            catch (err) { if (err.code !== 'EEXIST') throw err; }
+            if (fd >= 0) {
+                try { await buildTemplate(); return; }
+                finally { try { fs.closeSync(fd); } catch {} try { fs.unlinkSync(lock); } catch {} }
+            }
+            await sleep(100);
+        }
+        throw new Error(`Chat test database template timed out: ${template}`);
+    }
+
+    let db = null;
+    let instance = null;
+    let runDir = null;
     let server = null;
-    let migrated = null;
-    const ready = () => (migrated ||= db.migrate({ dir: migrations, log: quiet }).catch((err) => { migrated = null; throw err; }));
-    globalThis.__ovChatTestDb = db;
+    let opening = null;
+    const removeRunDir = () => { if (runDir) { try { fs.rmSync(runDir, { recursive: true, force: true }); } catch {} runDir = null; } };
+    async function open() {
+        if (db) return db;
+        await ensureTemplate();
+        runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvibe-chat-pglite-run-'));
+        fs.cpSync(template, runDir, { recursive: true });
+        instance = new PGlite(runDir, { parsers });
+        await instance.waitReady;
+        db = createDb({ pglite: instance, service: 'chat-test', log: quiet });
+        globalThis.__ovChatTestDb = db;
+        process.once('exit', removeRunDir);
+        return db;
+    }
+    const ready = () => (opening ||= open().catch((err) => { opening = null; removeRunDir(); throw err; }));
     globalThis.__ovChatTestDbReady = ready;
     globalThis.__ovChatTestOwnerDb = () => db;
-    globalThis.__ovChatTestDbClose = async () => { if (server) await server.stop().catch(() => {}); if (migrated) await migrated.catch(() => {}); await db.close().catch(() => {}); };
+    globalThis.__ovChatTestDbClose = async () => {
+        if (opening) await opening.catch(() => {});
+        if (server) await server.stop().catch(() => {});
+        if (instance) await instance.close().catch(() => {});
+        server = null; instance = null; db = null; opening = null;
+        removeRunDir();
+    };
     globalThis.__ovChatTestChildEnv = async () => {
         await ready();
         if (!server) {

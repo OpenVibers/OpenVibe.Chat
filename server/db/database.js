@@ -71,7 +71,7 @@ async function initDb(cfg = config, opts) {
     if (_initPromise) return _initPromise;
     const opening = (async () => {
         let opened = db;
-        if (!opened && globalThis.__ovChatTestDb) {
+        if (!opened && (globalThis.__ovChatTestDbReady || globalThis.__ovChatTestDb)) {
             const ready = globalThis.__ovChatTestDbReady;   // tests (test/helpers/pg-preload.mjs)
             if (typeof ready === 'function') await ready();
             opened = globalThis.__ovChatTestDb;

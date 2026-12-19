@@ -1,3 +1,6 @@
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 'use strict';
 const assert = require('assert');
 const isPg = process.env.OV_TEST_STORE === 'pg';
@@ -24,5 +27,7 @@ assert.throws(() => chatDb.getDb(), /not open/, 'getDb before initDb must not by
     assert.strictEqual(readyCalls, 2, 'migration runs once across concurrent callers and retries after failure');
     assert.strictEqual(chatDb.getDb(), first);
     await first.query('SELECT 1 AS ok');
+    const cacheRoot = process.env.OV_CHAT_PGLITE_CACHE || path.join(os.tmpdir(), 'openvibe-chat-pglite-template');
+    assert.ok(fs.readdirSync(cacheRoot).some((entry) => fs.existsSync(path.join(cacheRoot, entry, 'PG_VERSION'))), 'migrated PGlite template directory is cached for reuse');
     console.log('helpers-lazy-preload: OK');
 })().catch((err) => { console.error(err); process.exitCode = 1; });
