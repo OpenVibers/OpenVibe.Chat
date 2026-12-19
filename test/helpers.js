@@ -54,6 +54,13 @@ async function settleSocketWork(sockets, waitIdle, recipients = [], idleMs = 200
 }
 
 async function boot({ env = {} } = {}) {
+    // Start the test database (template copy + PGlite open) first: its async startup overlaps the
+    // synchronous stub/server module setup below instead of waiting for boot's first await.
+    if (typeof globalThis.__ovChatTestDbReady === 'function') {
+        const opening = globalThis.__ovChatTestDbReady();
+        opening.catch(() => { /* initDb() reports the real failure when it awaits this */ });
+        await Promise.resolve();
+    }
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-chat-test-'));
     const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
     fs.writeFileSync(path.join(tmp, 'network.pem'), keys.publicKey);

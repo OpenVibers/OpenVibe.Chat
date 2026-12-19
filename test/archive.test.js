@@ -147,7 +147,7 @@ test('payload hygiene: relay badge, anon label only, deleted account, no ids bey
 });
 
 test('person: account, relay, anon, deleted and opted-out identities with counts', async () => {
-    assert.deepEqual(await archive.person('alice'), { ref: 'alice', kind: 'account', displayName: 'Alice A', subjectId: SA, platform: null, counts: { chat: 2, rooms: 1, total: 3 } });
+    assert.deepEqual(await archive.person('alice'), { ref: 'alice', kind: 'account', displayName: 'Alice A', subjectId: SA, platform: null, counts: { chat: 2, rooms: 1, relay: 0, total: 3 } });
     const relay = await archive.person('kickfan');
     assert.equal(relay.kind, 'relay'); assert.equal(relay.platform, 'kick'); assert.equal(relay.counts.total, 2, 'plain name matches relay rows across platforms');
     assert.equal(relay.displayName, 'KickFan');

@@ -129,4 +129,100 @@ module.exports = {
             },
         };
     },
+
+    /**
+     * Boots this checkout in the test's own process on an already-open database handle (dbPath on
+     * PGlite holds the N-1 schema this release migrated), seeding it exactly as boot-child.js does
+     * (which remains the child-process path used to boot another release at record time).
+     * → { url, ids, headers(auth), wsValues(auth), close() }
+     */
+    async bootLocal({ db: dbHandle, dbPath = null, dataDir = null }) {
+        if (!dbHandle) throw new Error('bootLocal: an already-open database handle is required');
+        const helpers = require(path.join(ROOT, 'test', 'helpers'));
+        const saved = {
+            ready: globalThis.__ovChatTestDbReady,
+            db: globalThis.__ovChatTestDb,
+            owner: globalThis.__ovChatTestOwnerDb,
+            childEnv: globalThis.__ovChatTestChildEnv,
+            close: globalThis.__ovChatTestDbClose,
+        };
+        globalThis.__ovChatTestDbReady = undefined;
+        globalThis.__ovChatTestDb = dbHandle;
+        let h;
+        try {
+            // This checkout serves /shared/* by minifying JS/CSS with terser at first request; the
+            // N-1 replay only checks the assets answer 200 and their kind, not the minifier. Keep the
+            // integration fast with the raw pinned bytes (same status, headers and content type).
+            try {
+                const servePath = require.resolve('openvibe-shared/serve', { paths: [ROOT] });
+                if (!require.cache[servePath]) {
+                    const minify = require(require.resolve('openvibe-shared/minify', { paths: [ROOT] }));
+                    if (!minify.__n1Raw) {
+                        const real = minify.minifyFile;
+                        minify.minifyFile = async (name, data) => (Buffer.isBuffer(data) ? data : await real(name, data));
+                        minify.__n1Raw = true;
+                    }
+                }
+            } catch { /* serve already loaded or minify unavailable: serve minified, as production does */ }
+            h = await helpers.boot({ env: { ...(dbPath ? { CHAT_PGLITE_DIR: dbPath } : {}) } });
+            // Required after helpers.boot() has set process.env: the server config reads it at load.
+            const dbmod = require(path.join(ROOT, 'server', 'db', 'database'));
+            const star = h.addUser('n1star', { role: 'streamer' });
+            const fan = h.addUser('n1fan');
+            const channel = h.addChannel(star.id);
+            const stream = h.addStream(star.id, channel, { title: 'N-1 live stream' });
+            await dbmod.saveChatMessage({ stream_id: stream, channel_user_id: star.id, user_id: fan.id, username: 'n1fan', message: 'hello from N-1' });
+            await dbmod.saveChatMessage({ user_id: fan.id, username: 'n1fan', message: 'global hello from N-1', is_global: 1 });
+            let room = null;
+            try {
+                const rooms = require(path.join(ROOT, 'server', 'rooms', 'rooms'));
+                room = await rooms.create(star, { name: 'N-1 room', slug: 'n1-room' });
+                await rooms.post(await rooms.bySlug('n1-room'), star, 'first post from N-1');
+            } catch (err) { process.stderr.write(`[n-1] room seed: ${err.message}\n`); }
+            let conversation = null;
+            try {
+                const dm = require(path.join(ROOT, 'server', 'chat', 'dm'));
+                const c = await dm.getOrCreateDirect(star.id, fan.id);
+                conversation = c && (c.id || c.conversation_id || c);
+                await dm.sendMessage(conversation, fan.id, 'a direct hello from N-1');
+            } catch (err) { process.stderr.write(`[n-1] dm seed: ${err.message}\n`); }
+            const ids = { star: star.id, fan: fan.id, channel, stream, room: room && room.slug, conversation };
+            const token = star.token;
+            let closed = false;
+            return {
+                url: h.base,
+                ids,
+                log: () => '',
+                headers: (auth) => (auth === 'user' ? { authorization: `Bearer ${token}` } : {}),
+                wsValues: (auth) => ({
+                    streamId: ids.stream, channelUserId: ids.star, room: ids.room || 'n1-room',
+                    message: 'hello from the N-1 client', token: auth === 'user' ? token : undefined,
+                }),
+                db: dbHandle,
+                advance: (ms) => { if (typeof h.advance === 'function') h.advance(ms); },
+                async close() {
+                    if (closed) return;
+                    closed = true;
+                    // Keep the shared handle open (h.close skips closing globalThis.__ovChatTestDb);
+                    // the caller closes it after the SQL checks on the same PGlite instance.
+                    globalThis.__ovChatTestDb = dbHandle;
+                    try { await h.close(); } finally {
+                        globalThis.__ovChatTestDbReady = saved.ready;
+                        globalThis.__ovChatTestDb = saved.db;
+                        globalThis.__ovChatTestOwnerDb = saved.owner;
+                        globalThis.__ovChatTestChildEnv = saved.childEnv;
+                        globalThis.__ovChatTestDbClose = saved.close;
+                    }
+                },
+            };
+        } catch (err) {
+            globalThis.__ovChatTestDbReady = saved.ready;
+            globalThis.__ovChatTestDb = saved.db;
+            globalThis.__ovChatTestOwnerDb = saved.owner;
+            globalThis.__ovChatTestChildEnv = saved.childEnv;
+            globalThis.__ovChatTestDbClose = saved.close;
+            if (h) await h.close().catch(() => {});
+            throw err;
+        }
+    },
 };

@@ -503,7 +503,7 @@ html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { 
     .oc-feed.is-grouped > .oc-ev-row .oc-ev-go { padding: 4px 9px; font-size: .68rem; }
 }
 /* Where the talk is (12-18): one divider line where it moves to another stream, not a chip on every name. */
-.oc-feed.is-grouped > .oc-msg > .oc-where { display: none; }
+.oc-feed.is-grouped > .oc-msg:not([data-room-announcement]) > .oc-where { display: none; }
 .oc-feed.is-grouped > .oc-where-div { display: flex; align-items: center; gap: 10px; margin: 14px 14px 0; list-style: none; min-width: 0; }
 .oc-feed.is-grouped > .oc-where-div::after { content: ""; flex: 1 1 24px; height: 1px; background: var(--oc-line); }
 .oc-feed.is-grouped > .oc-where-div > .oc-where { margin: 0; max-width: calc(100% - 34px); font-size: .75rem; }

@@ -106,10 +106,21 @@ function markedText(text, q) {
     return out;
 }
 
+// 12-19: a message logged from an outside platform says where it was sent (the platform's channel) and links that day
+function whereHtml(m) {
+    const rc = m && m.relayChannel;
+    if (!rc || !rc.platform) return '';
+    const plat = PLATFORM_NAMES[String(rc.platform).toLowerCase()] || rc.platform;
+    const day = String(m.timestamp || '').slice(0, 10);
+    if (!rc.id) return `<span class="ov-logs-where">on ${esc(plat)}</span> `;
+    const href = `/logs/relay/${encodeURIComponent(rc.platform)}/${encodeURIComponent(rc.id)}/${encodeURIComponent(day)}`;
+    return `<span class="ov-logs-where">in <a href="${esc(href)}">${esc(rc.name || rc.id)}</a> on ${esc(plat)}</span> `;
+}
+
 function messageLi(m, { q = '', target = false } = {}) {
     return `<li${target ? ' class="ov-logs-target" id="target"' : ` id="${esc(m.ref)}"`}>`
         + `<time datetime="${esc(isoOf(m.timestamp))}">${esc(clockOf(m.timestamp))}</time>`
-        + `<span class="ov-logs-author">${authorHtml(m)}</span> `
+        + `<span class="ov-logs-author">${authorHtml(m)}</span> ` + whereHtml(m)
         + `<span class="ov-logs-text">${markedText(m.text, q)}</span> `
         + `<a href="/logs/m/${esc(m.ref)}" aria-label="Permalink">#</a></li>`;
 }
@@ -193,6 +204,7 @@ function createLogRoutes({ config }) {
             const probe = await archive.messages({ scope: 'global', ...dayBounds(day), limit: 1 });
             if (probe.messages.length) days.push(day);
         }
+        const relayDays = Object.fromEntries(Object.entries(await archive.relayDays({ since: shiftDay(todayUtc(), -13) })).filter(([p]) => PLATFORM_NAMES[p]));
         return send(req, res, {
             fullTitle: 'Chat logs archive', path: '/logs', robots: 'index, follow',
             description: 'The public OpenVibe.Chat archive: global chat and public rooms, searchable and crawlable. Private messages and removed messages are never here.',
@@ -208,12 +220,25 @@ function createLogRoutes({ config }) {
                 + `<button type="submit">Open</button></form>`
                 + `<h2>Recent days in global chat</h2>`
                 + (days.length ? `<p class="ov-logs-days">${days.map((d) => `<a href="/logs/global/${d}">${d}</a>`).join('<br>')}</p>` : '<p>No global messages are archived yet.</p>')
+                + Object.entries(relayDays).map(([plat, ds]) => `<h2>Recent days on ${esc(PLATFORM_NAMES[plat])}</h2><p class="ov-logs-days">${ds.map((d) => `<a href="/logs/relay/${plat}/${d}">${d}</a>`).join('<br>')}</p>`).join('')
                 + `<p>Stream channel chat joins the archive once Live can confirm which streams are public; until then channel days stay out rather than guess.</p>`
                 + '</main>',
         });
     }));
 
     router.get('/logs/global/:day', wrap((req, res) => dayPage(req, res, { base: '/logs/global', heading: 'Global chat', scopeOpts: { scope: 'global' } })));
+    // 12-19 (the owner): public chat from outside platforms, logged where it was sent, banned or hidden senders included
+    router.get('/logs/relay/:platform/:day', wrap((req, res) => {
+        const plat = String(req.params.platform || '').toLowerCase();
+        if (!PLATFORM_NAMES[plat]) return notFound(req, res, 'That platform');
+        return dayPage(req, res, { base: `/logs/relay/${plat}`, heading: `${PLATFORM_NAMES[plat]} chat`, scopeOpts: { scope: 'relay', platform: plat } });
+    }));
+    router.get('/logs/relay/:platform/:channel/:day', wrap((req, res) => {
+        const plat = String(req.params.platform || '').toLowerCase();
+        if (!PLATFORM_NAMES[plat]) return notFound(req, res, 'That platform');
+        const ch = String(req.params.channel || '').slice(0, 120);
+        return dayPage(req, res, { base: `/logs/relay/${plat}/${encodeURIComponent(ch)}`, heading: `${PLATFORM_NAMES[plat]} channel ${ch}`, scopeOpts: { scope: 'relay', platform: plat, relayChannel: ch } });
+    }));
     router.get('/logs/rooms/:room/:day', wrap((req, res) => dayPage(req, res, { base: `/logs/rooms/${encodeURIComponent(req.params.room.toLowerCase())}`, heading: `Room ${req.params.room.toLowerCase()}`, scopeOpts: { scope: 'room', roomSlug: req.params.room.toLowerCase(), standalone: true } })));
     router.get('/logs/rooms/:server/:room/:day', wrap((req, res) => dayPage(req, res, { base: `/logs/rooms/${encodeURIComponent(req.params.server.toLowerCase())}/${encodeURIComponent(req.params.room.toLowerCase())}`, heading: `Room ${req.params.room.toLowerCase()}`, scopeOpts: { scope: 'room', serverSlug: req.params.server.toLowerCase(), channelSlug: req.params.room.toLowerCase() } })));
     router.get('/logs/@:name/:day', wrap((req, res) => dayPage(req, res, { base: `/logs/@${encodeURIComponent(req.params.name)}`, heading: `Channel @${req.params.name}`, scopeOpts: { scope: 'channel', channel: req.params.name } })));

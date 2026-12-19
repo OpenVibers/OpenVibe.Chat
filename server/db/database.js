@@ -528,6 +528,24 @@ async function recordRelayUser(platform, username) {
             [String(platform).toLowerCase(), key, String(username)]);
     } catch { /* non-critical */ }
 }
+// Log one public message sent on an outside platform (relay_log, migration 0099), whoever sent it: hidden or banned on
+// OpenVibe still logs (the owner, 12-19). Two listeners can see the same message (the always-on RobotStreamer
+// listener and a stream's own bridge): the same platform, channel, sender and text within 5 seconds is one message.
+const RELAY_LOG_PLATFORMS = new Set(['rs', 'twitch', 'kick', 'youtube']);
+async function logRelayMessage({ platform, channel = null, channelName = null, username, message, avatarUrl = null, sentAt = null, viaStreamId = null, hidden = false } = {}) {
+    const p = String(platform || '').trim().toLowerCase().replace(/^robotstreamer$/, 'rs').replace(/^yt$/, 'youtube');
+    const name = String(username || '').replace(/^\s*\[[A-Za-z]+\]\s*/, '').trim().slice(0, 80);
+    const text = String(message == null ? '' : message).slice(0, 4000);
+    if (!RELAY_LOG_PLATFORMS.has(p) || !name || !text.trim()) return { changes: 0 };
+    const ch = channel == null || channel === '' ? null : String(channel).slice(0, 120);
+    const at = sentAt && !Number.isNaN(Date.parse(sentAt)) ? new Date(sentAt).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '').replace('Z', '') : null;
+    return await run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, message, avatar_url, sent_at, via_stream_id, hidden_on_openvibe)
+        SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ov_now()), ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM relay_log l WHERE l.platform = ? AND l.external_channel IS NOT DISTINCT FROM ? AND l.username_key = ?
+            AND l.message = ? AND abs(extract(epoch FROM ov_ts(l.sent_at) - ov_ts(COALESCE(?, ov_now())))) < 5)`,
+        [p, ch, channelName ? String(channelName).slice(0, 120) : null, name, name.toLowerCase(), text, avatarUrl ? String(avatarUrl).slice(0, 500) : null, at,
+            viaStreamId == null ? null : Number(viaStreamId), !!hidden, p, ch, name.toLowerCase(), text, at]);
+}
 async function getRelayUser(platform, username) {
     if (!platform || !username) return null;
     // rowid is a stable integer id for a relay user (no dedicated id column); used to key
@@ -1558,6 +1576,7 @@ module.exports = {
     renameUserChatMessages,
     // relay + anon chatters
     recordRelayUser,
+    logRelayMessage,
     getRelayUser,
     getRelayUserChatHistory,
     hideRelayUser,
