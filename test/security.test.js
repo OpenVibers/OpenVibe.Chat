@@ -159,7 +159,7 @@ t('the global feed does not mirror a slur spelled a letter a line, a wall or a l
     own.sendJson({ type: 'chat', message: letters[letters.length - 1] });
     const gone = await reader.next((m) => m.type === 'delete-messages');
     assert.deepStrictEqual(gone.ids.map(Number).sort(), mirrored.map(Number).sort(), 'the run is taken off the global feed');
-    await h.sleep(50);
+    await h.settle();
     assert.strictEqual(reader.all.filter((m) => m.type === 'chat' && letters.includes(m.message)).length, 3, 'the last letter is not mirrored');
 
     // Global chat itself: the run is refused like a slur said whole, and its lines are deleted.
@@ -232,7 +232,7 @@ t('a catastrophic custom slur regex cannot freeze the chat server', async () => 
 function rawWs(headers) {
     return new Promise((resolve) => {
         const ws = new WebSocket(`ws://127.0.0.1:${h.port}/ws/chat`, { headers: { origin: 'https://openvibe.live', ...headers } });
-        ws.on('open', () => setTimeout(() => resolve({ ws, open: ws.readyState === WebSocket.OPEN }), 50));
+        ws.on('open', () => resolve({ ws, open: ws.readyState === WebSocket.OPEN }));
         ws.on('close', () => resolve({ ws, open: false }));
         ws.on('error', () => resolve({ ws, open: false }));
     });
@@ -248,6 +248,7 @@ t('CF-Connecting-IP / X-Forwarded-For are believed only from Cloudflare', async 
     // Through Cloudflare (peer in Cloudflare's ranges) the header is the visitor.
     const viaCf = await rawWs({ 'x-real-ip': '104.16.0.9', 'x-forwarded-for': '203.0.113.201, 104.16.0.9', 'cf-connecting-ip': '203.0.113.201' });
     assert.strictEqual(viaCf.open, true);
+    await h.waitFor(() => [...h.chatServer.clients.values()].some((c) => c.ip === '203.0.113.201'), 'registered Cloudflare visitor');
     const ips = [...h.chatServer.clients.values()].map((c) => c.ip);
     assert.ok(ips.includes('203.0.113.201'), `Cloudflare visitor address used (${ips})`);
     viaCf.ws.close();

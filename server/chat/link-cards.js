@@ -51,7 +51,8 @@ const partyBase = () => String(process.env.CHAT_PARTY_URL || 'https://openvibe.p
 
 const cache = new Map(); // key → { at, value }
 const defaultRequest = (url, opts) => fetch(url, opts);
-let requestImpl = defaultRequest;
+let testRequest = null;
+const requestImpl = (url, opts) => (process.env.NODE_ENV === 'test' && testRequest ? testRequest(url, opts) : defaultRequest(url, opts));
 
 /** One lookup, cached a minute. A throw (a network error) leaves the cache alone, so the next read tries again. */
 async function cached(key, fn) {
@@ -324,8 +325,8 @@ async function hydrate(rows, table) {
 /** The JSON stored on the row at send time (null for no card). */
 const toJson = (card) => (card ? JSON.stringify(card) : null);
 
-const _setRequest = (fn) => { requestImpl = typeof fn === 'function' ? fn : defaultRequest; };
-const _reset = () => { cache.clear(); requestImpl = defaultRequest; };
+const _setRequest = (fn) => { if (process.env.NODE_ENV === 'test') testRequest = typeof fn === 'function' ? fn : null; };
+const _reset = () => { cache.clear(); testRequest = null; };
 
 module.exports = {
     resolve, forSend, fillLater, parse, hydrate, toJson, firstLink, known, imageOf, _setRequest, _reset,

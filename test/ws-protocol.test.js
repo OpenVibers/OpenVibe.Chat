@@ -86,7 +86,7 @@ t('the pre-admission buffer is capped: 201 early messages close the socket (1008
             saved = (await h.http('GET', `/api/chat/${streamId}/history`)).body.messages.find((m) => m.message === 'from the buffer');
             if (saved) break;
             if (Date.now() > end) throw new Error('the buffered chat frame was not replayed');
-            await h.sleep(20);
+            await new Promise((r) => setImmediate(r));
         }
         assert.strictEqual(saved.core_username, 'moddy', 'the early chat frame was replayed once admitted');
         few.close();
@@ -146,11 +146,8 @@ t('a chat command is marked for Elements on the existing chat-message effect', a
     ws.sendJson({ type: 'join', streamId, token: carol.token });
     await ws.next((m) => m.type === 'auth');
     ws.sendJson({ type: 'chat', message: '!dance please' });
-    let fx = null;
-    for (let i = 0; i < 60 && !fx; i++) {
-        fx = h.live.effects.find((e) => e.name === 'chat-message' && e.body.message === '!dance please');
-        if (!fx) await h.sleep(25);
-    }
+    await h.waitFor(() => h.live.effects.some((e) => e.name === 'chat-message' && e.body.message === '!dance please'), 'chat-message effect');
+    const fx = h.live.effects.find((e) => e.name === 'chat-message' && e.body.message === '!dance please');
     assert.ok(fx, 'the command reaches Live on the one chat-message effect');
     assert.strictEqual(fx.body.element_command, true);
     assert.strictEqual(fx.body.element, true);
@@ -170,7 +167,7 @@ t('a message that could not be saved is not broadcast; the sender is told', asyn
         bobWs.sendJson({ type: 'chat', message: 'ghost line' });   // bob has not spoken yet (no rate limit)
         const err = await bobWs.next((m) => m.type === 'error' && /could not be sent/.test(m.message));
         assert.ok(err);
-        await new Promise((r) => setTimeout(r, 200));
+        await h.settle();
         assert.ok(!aliceWs.all.some((m) => m.type === 'chat' && m.message === 'ghost line'), 'nobody else received it');
     } finally { h.db.saveChatMessage = orig; }
 });
@@ -278,7 +275,7 @@ t('moderation: only moderators; /ban goes to Live and takes effect at once', asy
     modWs.sendJson({ type: 'chat', message: '/slow 5' });
     assert.strictEqual((await aliceWs.next((m) => m.type === 'slowmode')).seconds, 5);
     await aliceWs.next((m) => m.type === 'system' && m.message === 'Slow mode enabled: 5s between messages');
-    await h.sleep(100);
+    await h.settle();
     assert.strictEqual((await h.ctx.getChannelModerationSettings(channelId)).slow_mode_seconds, 5, 'saved on Chat’s own row');
     assert.strictEqual((await h.chatServer.slowModeByStream()).get(streamId), 5000);
     // Every action is logged (and announced as an internal moderation event).
@@ -320,7 +317,7 @@ t('/paste creates the paste through Live and announces the Community link', asyn
 t('!hype goes to Live with the socket’s conn_id; sendToConn answers that socket', async () => {
     await h.tick(1100);
     aliceWs.sendJson({ type: 'chat', message: '!hype' });
-    await h.sleep(200);
+    await h.waitFor(() => h.live.effects.some((e) => e.name === 'arena-command'), 'arena-command effect');
     const fx = h.live.effects.find((e) => e.name === 'arena-command');
     assert.strictEqual(fx.body.cmd, '!hype');
     assert.strictEqual(fx.body.client.user.id, alice.id);
@@ -411,11 +408,10 @@ t('a !word that is not a channel sound is pressed as the robot button of that na
     const hardware = () => h.live.effects.slice(before).filter((e) => e.name === 'hardware');
     const seen = aliceWs.all.length;
     aliceWs.sendJson({ type: 'chat', message: '!ir_light' });
-    const deadline = Date.now() + 5000;
-    while (!hardware().length && Date.now() < deadline) await h.sleep(50);
+    await h.waitFor(() => hardware().length === 1, 'hardware button effect');
     assert.deepStrictEqual(hardware().map((e) => [e.body.command, e.body.from_subject, e.body.from_user_id]), [['button:ir_light', 'usr_01J9AAAAAAAAAAAAAAAAAAAAAA', alice.id]]);
     // Live's "no robot" is not said: most channels have no robot and most words are no button.
-    await h.sleep(50);
+    await h.settle();
     assert.ok(!aliceWs.all.slice(seen).some((m) => m.type === 'system' && /No robot here/.test(m.message)));
     // Not a plain word, or a viewer who is not signed in: nothing is asked.
     await h.tick(1100);
@@ -424,7 +420,7 @@ t('a !word that is not a channel sound is pressed as the robot button of that na
     anon.sendJson({ type: 'join', streamId });
     await anon.next((m) => m.type === 'auth');
     anon.sendJson({ type: 'chat', message: '!cycle_gear' });
-    await h.sleep(50);
+    await h.settle();
     assert.strictEqual(hardware().length, 1);
     anon.close();
 });
@@ -506,7 +502,7 @@ t('the same line again and again is refused after three in 30 s (punctuation cou
     const before = dots();
     ws.sendJson({ type: 'chat', message: '.' });
     await ws.next((m) => m.type === 'system' && m.message === 'You already said that. Try something new.');
-    await h.sleep(50);
+    await h.settle();
     assert.strictEqual(dots(), before, 'the fourth is not delivered');
     await h.tick(1100);
     ws.sendJson({ type: 'chat', message: 'something new' });
