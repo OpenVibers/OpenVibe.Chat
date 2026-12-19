@@ -110,6 +110,10 @@ class ChatServer {
         /** @type {Map<string, number>} `${ip}:${streamId}` → last message time (rate limiting) */
         this.rateLimits = new Map();
         this.DEFAULT_RATE_LIMIT_MS = 1000; // 1 message per second
+        /** Injectable time source for rate/slow-mode decisions; tests advance it instead of waiting. */
+        this._now = () => (process.env.NODE_ENV === 'test' && typeof this._testNow === 'function' ? this._testNow() : Date.now());
+        this._testActive = 0;
+        this._testWaiters = [];
         // Guests (no account) by the day: 20 messages, 3 links, 5,000 for all guests (guest-caps.js; plan §V.1).
         this.guestCaps = require('./guest-caps').createGuestCaps();
         /** @type {Map<string, {t: number, k: string}[]>} `${ip}:${streamId}` → recent lines (repeat guard, _repeats) */
@@ -333,7 +337,7 @@ class ChatServer {
         // meanwhile wait, in order, and are handled once the connection is registered.
         const early = [];
         let closedEarly = false;
-        const onEarlyMessage = (data) => { if (early.length >= MAX_EARLY_MESSAGES) { try { ws.close(1008, 'Too many messages'); } catch {} return; } early.push(data); };
+        const onEarlyMessage = (data) => { if (process.env.NODE_ENV === 'test') this._testReceived = (this._testReceived || 0) + 1; if (early.length >= MAX_EARLY_MESSAGES) { try { ws.close(1008, 'Too many messages'); } catch {} return; } early.push(data); };
         const onEarlyClose = () => { closedEarly = true; };
         ws.on('message', onEarlyMessage);
         ws.on('close', onEarlyClose);
@@ -406,6 +410,7 @@ class ChatServer {
         // token or a cold stream) finishes before the chat line typed right after it.
         let chain = Promise.resolve();
         const onData = (data) => {
+            if (process.env.NODE_ENV === 'test') this._testReceived = (this._testReceived || 0) + 1;
             let msg;
             try {
                 msg = JSON.parse(data.toString());
@@ -413,9 +418,11 @@ class ChatServer {
                 console.warn('[Chat] Malformed message from', ws._clientIp || 'unknown', ':', err.message);
                 return;
             }
-            chain = chain.then(async () => await this.handleMessage(ws, msg)).catch((err) => {
+            const step = chain.then(async () => await this.handleMessage(ws, msg)).catch((err) => {
                 console.warn('[Chat] message handling failed:', err.message);
             });
+            if (process.env.NODE_ENV === 'test') this._testTrack(step);
+            chain = step;
         };
         ws.on('message', onData);
         for (const data of early || []) onData(data);
@@ -486,12 +493,16 @@ class ChatServer {
      * Handle incoming chat message
      */
     async handleMessage(ws, msg) {
+        if (process.env.NODE_ENV === 'test' && msg && msg.type === '__test_barrier_probe') {
+            this.sendTo(ws, { type: '__test_barrier', id: msg.id });
+            return;
+        }
         const client = this.clients.get(ws);
         if (!client) return;
 
         // Rate limiting (only for chat messages, not join/leave)
         if (msg.type === 'chat') {
-            const now = Date.now();
+            const now = this._now();
             const rateKey = `${client.ip}:${client.streamId || 'global'}`;
             const lastMsg = this.rateLimits.get(rateKey) || 0;
             // Slow mode of the stream that governs the room (an offline/channel-room join has no
@@ -1866,13 +1877,14 @@ class ChatServer {
         const line = ROBOT_LINE_WORDS.has(word);
         if (!stream?.user_id || !/^[a-z0-9][a-z0-9_.-]{0,39}$/.test(word)) return;
         if (!client.user && !line) return;
-        (client.user ? this._subjectOfUser(client.user) : Promise.resolve(null))
+        const work = (client.user ? this._subjectOfUser(client.user) : Promise.resolve(null))
             .then((subject) => ctx.effects.hardwareCommand(stream.user_id, `button:${word}`, client.user ? (client.user.display_name || client.user.username || '') : `anon${client.anonId || ''}`,
                 { subject, userId: client.user ? client.user.id || null : null }))
             // The line's words, and the robot's stage (12-03: "!2" votes in its poll, "!feed" presses a stage button):
             // their answers are said to the viewer; a plain button stays quiet.
             .then((r) => { if ((line || (r && r.result === 'stage')) && ws && r && r.message && r.reason !== 'no_robot') this.sendTo(ws, { type: 'system', message: r.message }); })
             .catch(() => { /* quiet by design */ });
+        if (process.env.NODE_ENV === 'test' && typeof this._testTrack === 'function') this._testTrack(work);
     }
 
     /**
@@ -2995,7 +3007,26 @@ class ChatServer {
     }
 
     /** Per-socket token bucket for the room clock, clock pings and remote messages. */
-    _withinRate(client, key, max, windowMs, now = Date.now()) {
+    _testTrack(promise) {
+        if (process.env.NODE_ENV !== 'test') return promise;
+        this._testActive += 1;
+        return Promise.resolve(promise).catch(() => {}).finally(() => {
+            this._testActive -= 1;
+            if (this._testActive === 0 && this._testWaiters.length) {
+                const waiters = this._testWaiters;
+                this._testWaiters = [];
+                for (const resolve of waiters) resolve();
+            }
+        });
+    }
+
+    _testWaitIdle() {
+        if (process.env.NODE_ENV !== 'test' || this._testActive === 0) return Promise.resolve();
+        return new Promise((resolve) => this._testWaiters.push(resolve));
+    }
+
+    _withinRate(client, key, max, windowMs, now) {
+        if (now === undefined) now = this._now();
         if (!client._rateBuckets) client._rateBuckets = new Map();
         const bucket = client._rateBuckets.get(key);
         if (!bucket || now - bucket.start >= windowMs) {

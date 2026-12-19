@@ -35,6 +35,24 @@ function readBody(req) {
 
 function sqliteNow(offsetMs = 0) { return new Date(Date.now() + offsetMs).toISOString().replace('T', ' ').slice(0, 19); }
 
+// A recipient's probe cannot order work originating on another socket. First fence
+// input on every dirty sender, then drain tracked effects that those handlers
+// started, and only then probe the specific receivers the assertion will read.
+async function settleSocketWork(sockets, waitIdle, recipients = [], idleMs = 2000) {
+    const senders = [...sockets].filter((socket) => socket.readyState === 1 && socket._dirty);
+    await Promise.all(senders.map((socket) => socket._barrier()));
+    let timer;
+    try {
+        await Promise.race([
+            Promise.resolve().then(waitIdle),
+            new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('timed out waiting for tracked chat effects')), idleMs);
+            }),
+        ]);
+    } finally { clearTimeout(timer); }
+    await Promise.all([...new Set(recipients)].map((socket) => socket._barrier()));
+}
+
 async function boot({ env = {} } = {}) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-chat-test-'));
     const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
@@ -457,6 +475,19 @@ async function boot({ env = {} } = {}) {
     h.db = require('../server/db/database');
     h.ctx = require('../server/live-context');
     h.chatServer = require('../server/chat/chat-server');
+    h.clockOffset = 0;
+    h.chatServer._testNow = () => Date.now() + h.clockOffset;
+    h.advance = (ms) => { h.clockOffset += Number(ms) || 0; };
+    h.sockets = new Set();
+    h.settle = (...recipients) => settleSocketWork(h.sockets, () => h.chatServer._testWaitIdle(), recipients);
+    h.tick = async (ms = 1100) => { await h.settle(); h.clockOffset += Number(ms) || 0; };
+    h.waitFor = async (pred, label = 'condition') => {
+        const deadline = Date.now() + 2000;
+        while (!pred()) {
+            if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+            await new Promise((r) => setImmediate(r));
+        }
+    };
 
     h.http = async (method, p, { token, body, headers = {}, raw } = {}) => {
         const res = await fetch(`${h.base}${p}`, {
@@ -478,12 +509,37 @@ async function boot({ env = {} } = {}) {
         const ws = new WebSocket(url, { headers: { 'cf-connecting-ip': ip, origin, ...(bearer || token ? { authorization: `Bearer ${bearer || token}` } : {}), ...(cookie ? { cookie } : {}) } });
         const all = [];
         const waiters = [];
+        const barriers = new Map();
+        let barrierSeq = 0;
+        const finishBarrier = (id, err) => {
+            const b = barriers.get(id);
+            if (!b) return;
+            barriers.delete(id);
+            clearTimeout(b.timer);
+            if (err) b.reject(err); else b.resolve();
+        };
         ws.on('message', (d) => {
             let m; try { m = JSON.parse(d.toString()); } catch { return; }
+            if (m && m.type === '__test_barrier') {
+                finishBarrier(m.id);
+                return;
+            }
             all.push(m);
             for (const w of [...waiters]) if (w.pred(m)) { waiters.splice(waiters.indexOf(w), 1); clearTimeout(w.timer); w.resolve(m); }
         });
         ws.all = all;
+        ws._dirty = false;
+        ws._barrier = () => {
+            if (ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('socket is not open for processing barrier'));
+            return new Promise((resolve, reject) => {
+                const id = ++barrierSeq;
+                const timer = setTimeout(() => finishBarrier(id, new Error('timed out waiting for processing barrier')), 2000);
+                barriers.set(id, { resolve, reject, timer });
+                ws._dirty = false;
+                ws.send(JSON.stringify({ type: '__test_barrier_probe', id }), (err) => { if (err) finishBarrier(id, err); });
+            });
+        };
+        ws.quiet = async (pred) => { await h.settle(ws); return !all.some(pred); };
         ws.next = (pred, ms = 3000) => {
             const hit = all.find((m) => pred(m) && !m.__taken);
             if (hit) { hit.__taken = true; return Promise.resolve(hit); }
@@ -493,9 +549,13 @@ async function boot({ env = {} } = {}) {
                 waiters.push(w);
             });
         };
-        ws.none = async (pred, ms = 300) => { await new Promise((r) => setTimeout(r, ms)); return !all.some(pred); };
-        ws.sendJson = (o) => ws.send(JSON.stringify(o));
-        ws.on('open', () => resolve(ws));
+        ws.none = async (pred, ms) => { await new Promise((r) => setTimeout(r, ms === undefined ? 300 : ms)); return !all.some(pred); };
+        ws.sendJson = (o) => { ws._dirty = true; ws.send(JSON.stringify(o)); };
+        ws.on('open', () => { h.sockets.add(ws); resolve(ws); });
+        ws.on('close', () => {
+            h.sockets.delete(ws);
+            for (const id of barriers.keys()) finishBarrier(id, new Error('socket closed before processing barrier'));
+        });
         ws.on('error', (e) => reject(e));
         ws.on('unexpected-response', (req, res) => reject(new Error(`upgrade refused ${res.statusCode}`)));
     });
@@ -585,4 +645,4 @@ function suite(name) {
     return t;
 }
 
-module.exports = { boot, suite, sqliteNow, b64url };
+module.exports = { boot, suite, sqliteNow, b64url, settleSocketWork };

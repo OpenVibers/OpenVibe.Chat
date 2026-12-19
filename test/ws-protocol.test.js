@@ -16,6 +16,8 @@ let h, streamer, mod, alice, bob, admin, channelId, streamId;
 
 t('boot Chat against a stub Live', async () => {
     h = await boot();
+    h.negMs = 20;
+    h.refusedMs = 50;
     streamer = h.addUser('streamer', { role: 'streamer' });
     mod = h.addUser('moddy');
     alice = h.addUser('alice', { subject: 'usr_01J9AAAAAAAAAAAAAAAAAAAAAA' });
@@ -64,18 +66,36 @@ t('anonymous socket upgrades to signed-in on join with a token', async () => {
 
 t('the pre-admission buffer is capped: 201 early messages close the socket (1008); a few are replayed', async () => {
     const warm = h.ctx.warm;
-    h.ctx.warm = async (...a) => { await h.sleep(250); return warm.apply(h.ctx, a); };
+    function holdAdmission() {
+        let enter; let release;
+        const entered = new Promise((r) => { enter = r; });
+        const gate = new Promise((r) => { release = r; });
+        const prev = h.ctx.warm;
+        h.ctx.warm = async (...a) => { enter(); await gate; return prev.apply(h.ctx, a); };
+        return { entered, release() { release(); h.ctx.warm = prev; } };
+    }
     try {
         // 201 messages while the socket is being admitted: the buffer does not grow past the cap.
-        const flood = await h.ws({ ip: '198.51.100.90', token: alice.token, stream: streamId });
+        const hold1 = holdAdmission();
+        const floodPromise = h.ws({ ip: '198.51.100.90', token: alice.token, stream: streamId });
+        await Promise.race([hold1.entered, new Promise((_, reject) => setTimeout(() => reject(new Error('flood admission did not start')), 2000))]);
+        const flood = await floodPromise;
         const closed = new Promise((r) => flood.on('close', (code) => r(code)));
+        const boundedClose = Promise.race([closed, new Promise((_, reject) => setTimeout(() => reject(new Error('flood socket did not close')), 2000))]);
         for (let i = 0; i < 201; i++) flood.sendJson({ type: 'join', streamId });
-        assert.strictEqual(await closed, 1008, 'closed with 1008, not buffered without bound');
+        assert.strictEqual(await boundedClose, 1008, 'closed with 1008, not buffered without bound');
         assert.ok(!flood.all.some((m) => m.type === 'auth'), 'never registered');
+        hold1.release();
         // A few messages before admission: still registered, and the buffer is replayed in order.
-        const few = await h.ws({ ip: '198.51.100.91', token: mod.token, stream: streamId });
+        const hold2 = holdAdmission();
+        const fewPromise = h.ws({ ip: '198.51.100.91', token: mod.token, stream: streamId });
+        await Promise.race([hold2.entered, new Promise((_, reject) => setTimeout(() => reject(new Error('replay admission did not start')), 2000))]);
+        const few = await fewPromise;
+        const before = h.chatServer._testReceived || 0;
         few.sendJson({ type: 'join', streamId, token: mod.token });
         few.sendJson({ type: 'chat', message: 'from the buffer' });
+        await h.waitFor(() => (h.chatServer._testReceived || 0) >= before + 2, 'server receipt of both replayed frames');
+        hold2.release();
         const auth = await few.next((m) => m.type === 'auth');
         assert.strictEqual(auth.username, 'Moddy');
         const end = Date.now() + 2000;
@@ -84,7 +104,7 @@ t('the pre-admission buffer is capped: 201 early messages close the socket (1008
             saved = (await h.http('GET', `/api/chat/${streamId}/history`)).body.messages.find((m) => m.message === 'from the buffer');
             if (saved) break;
             if (Date.now() > end) throw new Error('the buffered chat frame was not replayed');
-            await h.sleep(20);
+            await new Promise((r) => setImmediate(r));
         }
         assert.strictEqual(saved.core_username, 'moddy', 'the early chat frame was replayed once admitted');
         few.close();
@@ -144,11 +164,8 @@ t('a chat command is marked for Elements on the existing chat-message effect', a
     ws.sendJson({ type: 'join', streamId, token: carol.token });
     await ws.next((m) => m.type === 'auth');
     ws.sendJson({ type: 'chat', message: '!dance please' });
-    let fx = null;
-    for (let i = 0; i < 60 && !fx; i++) {
-        fx = h.live.effects.find((e) => e.name === 'chat-message' && e.body.message === '!dance please');
-        if (!fx) await h.sleep(25);
-    }
+    await h.waitFor(() => h.live.effects.some((e) => e.name === 'chat-message' && e.body.message === '!dance please'), 'chat-message effect');
+    const fx = h.live.effects.find((e) => e.name === 'chat-message' && e.body.message === '!dance please');
     assert.ok(fx, 'the command reaches Live on the one chat-message effect');
     assert.strictEqual(fx.body.element_command, true);
     assert.strictEqual(fx.body.element, true);
@@ -168,7 +185,7 @@ t('a message that could not be saved is not broadcast; the sender is told', asyn
         bobWs.sendJson({ type: 'chat', message: 'ghost line' });   // bob has not spoken yet (no rate limit)
         const err = await bobWs.next((m) => m.type === 'error' && /could not be sent/.test(m.message));
         assert.ok(err);
-        await new Promise((r) => setTimeout(r, 200));
+        await h.settle(aliceWs);
         assert.ok(!aliceWs.all.some((m) => m.type === 'chat' && m.message === 'ghost line'), 'nobody else received it');
     } finally { h.db.saveChatMessage = orig; }
 });
@@ -196,7 +213,7 @@ t('stream history and channel history return the message like Live did', async (
 });
 
 t('/w and /whisper answer that DMs replaced whispers', async () => {
-    await h.sleep(1100); // chat rate limit (1 message per second per address and room)
+    await h.tick(1100); // chat rate limit (1 message per second per address and room)
     aliceWs.sendJson({ type: 'chat', message: '/w bob hi' });
     const m = await aliceWs.next((x) => x.type === 'system' && /Whispers have been replaced by DMs/.test(x.message)).catch((e) => { console.log(JSON.stringify(aliceWs.all)); throw e; });
     assert.ok(m);
@@ -213,7 +230,7 @@ t('DM delivery keeps the participant check (REST send → live socket; a non-par
     const dm = await bobWs.next((m) => m.type === 'dm');
     assert.strictEqual(dm.conversation_id, convId);
     assert.strictEqual(dm.message.message, 'secret hello');
-    assert.ok(await aliceWs.none((m) => m.type === 'dm'), 'the sender is not echoed');
+    assert.ok(await aliceWs.quiet((m) => m.type === 'dm'), 'the sender is not echoed');
     // chatServer.sendDm is guarded by dm.isParticipant: a non-participant never receives it.
     const eve = h.addUser('eve');
     await h.ctx.sync();
@@ -221,7 +238,7 @@ t('DM delivery keeps the participant check (REST send → live socket; a non-par
     eveWs.sendJson({ type: 'join', token: eve.token });
     await eveWs.next((m) => m.type === 'auth');
     await h.chatServer.sendDm(eve.id, { type: 'dm', conversation_id: convId, message: { message: 'leak' } });
-    assert.ok(await eveWs.none((m) => m.type === 'dm'), 'participant check held');
+    assert.ok(await eveWs.quiet((m) => m.type === 'dm'), 'participant check held');
     assert.strictEqual((await h.http('GET', `/api/dm/conversations/${convId}/messages`, { token: eve.token })).status, 403);
     // Offline notification went to Live; the DM event is subject-scoped and carries no text.
     assert.ok(h.live.effects.some((e) => e.name === 'notify/dm' && e.body.recipient_ids.includes(bob.id)));
@@ -244,39 +261,39 @@ t('moderation: only moderators; /ban goes to Live and takes effect at once', asy
     assert.strictEqual(banFx.body.moderation_stream_id, streamId);
     assert.strictEqual(banFx.body.stream_id, streamId);
     await bobWs.next((m) => m.type === 'system' && m.message === 'bob has been banned.');
-    await h.sleep(1100); // chat rate limit (1 msg/s per address+room)
+    await h.tick(1100); // chat rate limit (1 msg/s per address+room)
     bobWs.sendJson({ type: 'chat', message: 'am I banned?' });
     await bobWs.next((m) => m.type === 'system' && m.message === 'You are banned from this chat.');
     // A moderator cannot ban an admin.
-    await h.sleep(1100);
+    await h.tick(1100);
     modWs.sendJson({ type: 'chat', message: '/ban boss' });
     await modWs.next((m) => m.type === 'system' && m.message === 'You cannot ban an admin.');
     // /unban lifts it.
-    await h.sleep(1100);
+    await h.tick(1100);
     modWs.sendJson({ type: 'chat', message: '/unban bob' });
     await modWs.next((m) => m.type === 'system' && m.message === 'bob has been unbanned.');
-    await h.sleep(1100);
+    await h.tick(1100);
     bobWs.sendJson({ type: 'chat', message: 'back again' });
     await aliceWs.next((m) => m.type === 'chat' && m.message === 'back again');
     // /timeout writes an expiring ban.
-    await h.sleep(1100);
+    await h.tick(1100);
     modWs.sendJson({ type: 'chat', message: '/timeout bob 60' });
     await modWs.next((m) => m.type === 'system' && m.message === 'bob timed out for 60s.');
     const to = h.live.effects.filter((e) => e.name === 'ban' && e.body.user_id === bob.id).pop();
     assert.strictEqual(to.body.reason, 'Timeout 60s');
     assert.ok(to.body.expires_at);
     // /clear
-    await h.sleep(1100);
+    await h.tick(1100);
     modWs.sendJson({ type: 'chat', message: '/clear' });
     await aliceWs.next((m) => m.type === 'clear');
     // /slow: slowmode event + system line to the room, persisted in Chat's own settings row (C-04).
     // It applies to viewers; the room's moderators keep only the 1 s flood limit (the check runs
     // before commands, so a slowed moderator could not even turn it off).
-    await h.sleep(1100);
+    await h.tick(1100);
     modWs.sendJson({ type: 'chat', message: '/slow 5' });
     assert.strictEqual((await aliceWs.next((m) => m.type === 'slowmode')).seconds, 5);
     await aliceWs.next((m) => m.type === 'system' && m.message === 'Slow mode enabled: 5s between messages');
-    await h.sleep(100);
+    await h.settle();
     assert.strictEqual((await h.ctx.getChannelModerationSettings(channelId)).slow_mode_seconds, 5, 'saved on Chat’s own row');
     assert.strictEqual((await h.chatServer.slowModeByStream()).get(streamId), 5000);
     // Every action is logged (and announced as an internal moderation event).
@@ -286,10 +303,10 @@ t('moderation: only moderators; /ban goes to Live and takes effect at once', asy
     assert.ok(modEv.length >= 5 && modEv.every((e) => e.visibility === 'internal'));
     aliceWs.sendJson({ type: 'chat', message: 'slow one' });
     await bobWs.next((m) => m.type === 'chat' && m.message === 'slow one');
-    await h.sleep(1100);
+    await h.tick(1100);
     aliceWs.sendJson({ type: 'chat', message: 'slow two' });
     await aliceWs.next((m) => m.type === 'system' && m.message === 'Slow down! You are sending messages too fast.');
-    assert.ok(await bobWs.none((m) => m.type === 'chat' && m.message === 'slow two'), 'a viewer is slowed');
+    assert.ok(await bobWs.quiet((m) => m.type === 'chat' && m.message === 'slow two'), 'a viewer is slowed');
     // The moderator, 1.1 s after /slow 5 (inside the 5 s window), is not.
     modWs.sendJson({ type: 'chat', message: '/slow off' });
     await aliceWs.next((m) => m.type === 'system' && m.message === 'Slow mode disabled.').catch((e) => { console.log('MOD', JSON.stringify(modWs.all.slice(-6))); throw e; });
@@ -297,7 +314,7 @@ t('moderation: only moderators; /ban goes to Live and takes effect at once', asy
 });
 
 t('/tts broadcasts the line to the room', async () => {
-    await h.sleep(1100);
+    await h.tick(1100);
     aliceWs.sendJson({ type: 'chat', message: '/tts hello voice' });
     const m = await bobWs.next((x) => x.type === 'tts');
     assert.strictEqual(m.message, 'hello voice');
@@ -305,7 +322,7 @@ t('/tts broadcasts the line to the room', async () => {
 });
 
 t('/paste creates the paste through Live and announces the Community link', async () => {
-    await h.sleep(1100);
+    await h.tick(1100);
     aliceWs.sendJson({ type: 'chat', message: '/paste const x = 1;' });
     const m = await bobWs.next((x) => x.type === 'system' && /shared a paste/.test(x.message));
     assert.strictEqual(m.message, `📋 Anonymous shared a paste: ${require('../server/config').web.communityUrl}/p/abc123`);
@@ -316,9 +333,9 @@ t('/paste creates the paste through Live and announces the Community link', asyn
 });
 
 t('!hype goes to Live with the socket’s conn_id; sendToConn answers that socket', async () => {
-    await h.sleep(1100);
+    await h.tick(1100);
     aliceWs.sendJson({ type: 'chat', message: '!hype' });
-    await h.sleep(200);
+    await h.waitFor(() => h.live.effects.some((e) => e.name === 'arena-command'), 'arena-command effect');
     const fx = h.live.effects.find((e) => e.name === 'arena-command');
     assert.strictEqual(fx.body.cmd, '!hype');
     assert.strictEqual(fx.body.client.user.id, alice.id);
@@ -327,7 +344,7 @@ t('!hype goes to Live with the socket’s conn_id; sendToConn answers that socke
 });
 
 t('arena replies returned by the effect reach the sender through Chat’s ingress', async () => {
-    await h.sleep(1100);
+    await h.tick(1100);
     h.live.arenaReplies = [{ type: 'system', message: 'Ingress hyped!' }];
     try {
         aliceWs.sendJson({ type: 'chat', message: '!beef' });
@@ -339,18 +356,18 @@ t('arena replies returned by the effect reach the sender through Chat’s ingres
 });
 
 t('media commands go to Live’s queue with the same replies', async () => {
-    await h.sleep(1100);
+    await h.tick(1100);
     aliceWs.sendJson({ type: 'chat', message: '!sr https://youtu.be/x' });
     const m = await bobWs.next((x) => x.type === 'system' && /added/.test(x.message));
     assert.strictEqual(m.message, 'Alice added “A Video” (1m5s) to the media queue for 25 gold.');
     await aliceWs.next((x) => x.type === 'coin_earned' && x.reason === 'Media request purchase');
-    await h.sleep(1100);
+    await h.tick(1100);
     aliceWs.sendJson({ type: 'chat', message: '!queue' });
     await aliceWs.next((x) => x.type === 'system' && /^The media queue is empty/.test(x.message));
-    await h.sleep(1100);
+    await h.tick(1100);
     aliceWs.sendJson({ type: 'chat', message: '!skip' });
     await aliceWs.next((x) => x.type === 'system' && x.message === 'Only the streamer or a moderator can skip media.');
-    await h.sleep(1100);
+    await h.tick(1100);
     aliceWs.sendJson({ type: 'chat', message: '!forward' });
     // The robot command goes to Live with the viewer's Network subject (Live forwards it to OpenVibe.Bot as them),
     // and Live's refusal is shown to the viewer as it said it.
@@ -358,7 +375,7 @@ t('media commands go to Live’s queue with the same replies', async () => {
 });
 
 t('Bench votes reach Live once with signed-in viewer and stream ids', async () => {
-    await h.sleep(1100);
+    await h.tick(1100);
     // Bob is still timed out by the moderation test. Use a viewer with no moderation history.
     const viewer = h.addUser('benchvoter');
     await h.ctx.sync();
@@ -379,7 +396,7 @@ t('Bench votes reach Live once with signed-in viewer and stream ids', async () =
 });
 
 t('!drive gets in the robot\'s line and Live\'s answer is said to the viewer; a signed-out viewer hears to sign in', async () => {
-    await h.sleep(1100);
+    await h.tick(1100);
     const before = h.live.effects.length;
     aliceWs.sendJson({ type: 'chat', message: '!drive' });
     await aliceWs.next((x) => x.type === 'system' && x.message === 'You are #2 in line for the robot.');
@@ -395,7 +412,7 @@ t('!drive gets in the robot\'s line and Live\'s answer is said to the viewer; a 
 });
 
 t('a !word the robot\'s stage takes (a poll\'s vote) is answered to the viewer, in Live\'s words', async () => {
-    await h.sleep(1100);
+    await h.tick(1100);
     const before = h.live.effects.length;
     aliceWs.sendJson({ type: 'chat', message: '!algae' });
     await aliceWs.next((x) => x.type === 'system' && x.message === 'You voted Algae wafer.');
@@ -404,25 +421,25 @@ t('a !word the robot\'s stage takes (a poll\'s vote) is answered to the viewer, 
 });
 
 t('a !word that is not a channel sound is pressed as the robot button of that name, quietly', async () => {
-    await h.sleep(1100);
+    await h.tick(1100);
     const before = h.live.effects.length;
     const hardware = () => h.live.effects.slice(before).filter((e) => e.name === 'hardware');
     const seen = aliceWs.all.length;
     aliceWs.sendJson({ type: 'chat', message: '!ir_light' });
-    const deadline = Date.now() + 5000;
-    while (!hardware().length && Date.now() < deadline) await h.sleep(50);
+    await h.waitFor(() => hardware().length === 1, 'hardware button effect');
     assert.deepStrictEqual(hardware().map((e) => [e.body.command, e.body.from_subject, e.body.from_user_id]), [['button:ir_light', 'usr_01J9AAAAAAAAAAAAAAAAAAAAAA', alice.id]]);
     // Live's "no robot" is not said: most channels have no robot and most words are no button.
-    await h.sleep(300);
+    await h.settle(aliceWs);
     assert.ok(!aliceWs.all.slice(seen).some((m) => m.type === 'system' && /No robot here/.test(m.message)));
     // Not a plain word, or a viewer who is not signed in: nothing is asked.
-    await h.sleep(1100);
+    await h.tick(1100);
     aliceWs.sendJson({ type: 'chat', message: '!Not/A_Button' });
     const anon = await h.ws({ ip: '198.51.100.71', stream: streamId });
     anon.sendJson({ type: 'join', streamId });
     await anon.next((m) => m.type === 'auth');
     anon.sendJson({ type: 'chat', message: '!cycle_gear' });
-    await h.sleep(600);
+    // Both senders finish before the detached-effect drain; the stub records effects, not frames.
+    await h.settle();
     assert.strictEqual(hardware().length, 1);
     anon.close();
 });
@@ -438,7 +455,7 @@ t('a token in the socket address is not read, and the socket says how to send it
     const fine = await h.ws({ ip: '198.51.100.73', token: alice.token });
     fine.sendJson({ type: 'join' });
     assert.strictEqual((await fine.next((m) => m.type === 'auth')).authenticated, true);
-    assert.ok(await fine.none((m) => m.code === 'token_in_url'), 'a header token gets no notice');
+    assert.ok(await fine.quiet((m) => m.code === 'token_in_url'), 'a header token gets no notice');
     fine.close();
 });
 
@@ -451,9 +468,15 @@ t('upgrade guards: foreign origin refused, banned address refused (admins exempt
     h.live.addBan({ ip_address: '192.0.2.0/24' });
     await h.ctx.invalidateBans();
     assert.strictEqual(await h.wsRefused({ ip: '192.0.2.55' }), true, 'CIDR network ban');
-    assert.strictEqual(await h.wsRefused({ ip: '192.0.2.56', token: admin.token }), false, 'admin passes');
+    const adminWs = await h.ws({ ip: '192.0.2.56', token: admin.token });
+    adminWs.sendJson({ type: 'join', streamId, token: admin.token });
+    assert.strictEqual((await adminWs.next((m) => m.type === 'auth')).authenticated, true, 'admin is admitted');
+    adminWs.close();
     // A browser cannot show its token before this check: the session cookie exempts it (identity still comes from the join).
-    assert.strictEqual(await h.wsRefused({ ip: '192.0.2.57', cookie: `ov_token=${admin.token}` }), false, 'admin passes with the session cookie');
+    const adminCookieWs = await h.ws({ ip: '192.0.2.57', cookie: `ov_token=${admin.token}` });
+    adminCookieWs.sendJson({ type: 'join', streamId, token: admin.token });
+    assert.strictEqual((await adminCookieWs.next((m) => m.type === 'auth')).authenticated, true, 'cookie admin is admitted');
+    adminCookieWs.close();
     assert.strictEqual(await h.wsRefused({ ip: '192.0.2.58', cookie: `token=${admin.token}` }), true, "Live's legacy cookie does not exempt");
     // And REST from a banned network (through Cloudflare: the hop before nginx is a Cloudflare edge).
     const r = await h.http('GET', '/api/chat/global/history', { headers: { 'X-Forwarded-For': '192.0.2.9, 104.16.0.1' } });
@@ -498,15 +521,15 @@ t('the same line again and again is refused after three in 30 s (punctuation cou
     for (const line of ['.', '..', '...']) {
         ws.sendJson({ type: 'chat', message: line });
         await aliceWs.next((m) => m.type === 'chat' && m.message === line);
-        await h.sleep(1100);
+        await h.tick(1100);
     }
     const dots = () => aliceWs.all.filter((m) => m.type === 'chat' && m.message === '.' && m.core_username === 'dana').length;
     const before = dots();
     ws.sendJson({ type: 'chat', message: '.' });
     await ws.next((m) => m.type === 'system' && m.message === 'You already said that. Try something new.');
-    await h.sleep(300);
+    await h.settle(aliceWs);
     assert.strictEqual(dots(), before, 'the fourth is not delivered');
-    await h.sleep(1100);
+    await h.tick(1100);
     ws.sendJson({ type: 'chat', message: 'something new' });
     await aliceWs.next((m) => m.type === 'chat' && m.message === 'something new');
     ws.close();
@@ -527,7 +550,7 @@ t('the same line again and again is refused after three in 30 s (punctuation cou
     for (let i = 0; i < 4; i++) {
         mws.sendJson({ type: 'chat', message: 'raid incoming' });
         await aliceWs.next((m) => m.type === 'chat' && m.message === 'raid incoming');
-        await h.sleep(1100);
+        await h.tick(1100);
     }
     mws.close();
 });
@@ -555,7 +578,7 @@ t('a new Go Live moves sockets left on the channel\'s ended stream onto the new 
     assert.deepStrictEqual([told.stream_id, told.previous_stream_id, told.channel_user_id], [second, first, gus.id]);
     const client = [...h.chatServer.clients.values()].find((c) => c.ip && c.ip.endsWith('100.74'));
     assert.strictEqual(client.streamId, second, 'now in the new stream\'s room');
-    assert.ok(await secondSlot.none((m) => m.type === 'stream_changed'), 'a still-live second slot keeps its viewers');
+    assert.ok(await secondSlot.quiet((m) => m.type === 'stream_changed'), 'a still-live second slot keeps its viewers');
     bot.close(); secondSlot.close();
 });
 
