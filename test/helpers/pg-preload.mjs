@@ -31,12 +31,15 @@ if ((process.env.OV_TEST_STORE || 'pglite') === 'pg') {
     for (const [oid, fn] of Object.entries(PARSERS)) parsers[oid] = (v) => fn(v);
     const instance = new PGlite(undefined, { parsers });
     const db = createDb({ pglite: instance, service: 'chat-test', log: quiet });
-    await db.migrate({ dir: migrations, log: quiet });
     let server = null;
+    let migrated = null;
+    const ready = () => (migrated ||= db.migrate({ dir: migrations, log: quiet }).catch((err) => { migrated = null; throw err; }));
     globalThis.__ovChatTestDb = db;
+    globalThis.__ovChatTestDbReady = ready;
     globalThis.__ovChatTestOwnerDb = () => db;
-    globalThis.__ovChatTestDbClose = async () => { if (server) await server.stop().catch(() => {}); await db.close().catch(() => {}); };
+    globalThis.__ovChatTestDbClose = async () => { if (server) await server.stop().catch(() => {}); if (migrated) await migrated.catch(() => {}); await db.close().catch(() => {}); };
     globalThis.__ovChatTestChildEnv = async () => {
+        await ready();
         if (!server) {
             const { PGLiteSocketServer } = require('@electric-sql/pglite-socket');
             // Several connections may be open at once (the child's migrator closing as its pool opens); the pool has one.

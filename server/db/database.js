@@ -65,7 +65,10 @@ function quiet(log) { return { log() {}, info() {}, warn: (...a) => log.warn(...
 
 /** Open the process-wide database once, at boot (server/index.js, scripts). */
 async function initDb(cfg = config, opts) {
-    if (!db && globalThis.__ovChatTestDb) db = globalThis.__ovChatTestDb;   // tests (test/helpers/pg-preload.mjs)
+    if (!db && globalThis.__ovChatTestDb) {
+        db = globalThis.__ovChatTestDb;   // tests (test/helpers/pg-preload.mjs)
+        if (globalThis.__ovChatTestDbReady) await globalThis.__ovChatTestDbReady();
+    }
     if (!db) db = await openDb(cfg, opts);
     if (!_idTables) {
         const rows = await db.many(`SELECT table_name FROM information_schema.columns
