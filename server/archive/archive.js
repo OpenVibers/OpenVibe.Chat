@@ -70,7 +70,7 @@ function createChatArchive(db) {
         if (person == null || person === '') return null;
         const ref = String(person);
         const user = platform ? null : await resolveUser(ref);
-        const subject = SUBJECT_RE.test(ref) ? ref : (!platform && user && user.subject_id) || null;
+        const subject = !platform && SUBJECT_RE.test(ref) ? ref : (!platform && user && user.subject_id) || null;
         const userId = !platform && user ? Number(user.id) : (!platform && /^\d+$/.test(ref) ? Number(ref) : null);
         const nameLower = !subject && userId == null ? ref.toLowerCase() : null;
         const chatParts = [], chatParams = [], roomParts = [], roomParams = [];
@@ -93,7 +93,7 @@ function createChatArchive(db) {
             WHERE (hr.channel_id IS NULL OR hr.channel_id = COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = cm.channel_user_id)))
               AND CASE lower(hr.platform) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END = COALESCE(CASE lower(cm.source_platform) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^\\[([A-Za-z]+)\\]')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^([A-Za-z]+):')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END)
               AND lower(btrim(hr.external_username)) = lower(btrim(CASE WHEN CASE lower(substring(btrim(coalesce(cm.username, '')) from '^\\[([A-Za-z]+)\\]')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END IS NOT NULL THEN substring(btrim(coalesce(cm.username, '')) from '^\\[[A-Za-z]+\\]\\s*(.*)$') WHEN CASE lower(substring(btrim(coalesce(cm.username, '')) from '^([A-Za-z]+):')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END IS NOT NULL THEN substring(btrim(coalesce(cm.username, '')) from '^[A-Za-z]+:(.*)$') ELSE btrim(coalesce(cm.username, '')) END)))
-        AND (COALESCE(CASE lower(cm.source_platform) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^\\[([A-Za-z]+)\\]')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^([A-Za-z]+):')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END) IS NULL OR cm.stream_id IS NULL OR COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = cm.channel_user_id)) IS NOT NULL)`;
+        AND (COALESCE(CASE lower(cm.source_platform) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^\\[([A-Za-z]+)\\]')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END, CASE lower(substring(btrim(coalesce(cm.username, '')) from '^([A-Za-z]+):')) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END) IS NULL OR (cm.stream_id IS NULL AND cm.channel_user_id IS NULL) OR COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = cm.channel_user_id)) IS NOT NULL)`;
     // Only global chat is archived today: a stream or channel id does not prove the
     // stream is public, so unverified stream chat stays out of every read (listings,
     // counts, permalinks) until Live can confirm publicity. The channel scope opens
@@ -152,8 +152,8 @@ function createChatArchive(db) {
         // public (see CHAT_SCOPED) -- a channel id alone proves no visibility.
         const timePred = (expr, params) => {
             const parts = [];
-            if (opts.after) { parts.push(`${expr} >= ?`); params.push(String(opts.after)); }
-            if (opts.before) { parts.push(`${expr} <= ?`); params.push(String(opts.before)); }
+            if (opts.after) { parts.push(`ov_ts(${expr}) >= ov_ts(?)`); params.push(String(opts.after)); }
+            if (opts.before) { parts.push(`ov_ts(${expr}) <= ov_ts(?)`); params.push(String(opts.before)); }
             return parts;
         };
         const searchPred = (expr, params) => {
@@ -197,13 +197,13 @@ function createChatArchive(db) {
             const parts = [...b.parts];
             const params = [...b.params];
             if (cursor) {
-                parts.push(`(${b.tsExpr} ${cmp} ? OR (${b.tsExpr} = ? AND (${b.idExpr} ${cmp} ? OR (${b.idExpr} = ? AND ${b.srcLit} ${cmp} ?))))`);
+                parts.push(`(ov_ts(${b.tsExpr}) ${cmp} ov_ts(?) OR (ov_ts(${b.tsExpr}) = ov_ts(?) AND (${b.idExpr} ${cmp} ? OR (${b.idExpr} = ? AND ${b.srcLit} ${cmp} ?))))`);
                 params.push(cursor.t, cursor.t, cursor.n, cursor.n, cursor.s);
             }
             sqlParts.push(`${b.cols} FROM ${b.from} WHERE ${parts.join(' AND ')}`);
             allParams.push(...params);
         }
-        const sql = `${sqlParts.join(' UNION ALL ')} ORDER BY ts ${dir}, numeric_id ${dir}, source ${dir} LIMIT ?`;
+        const sql = `SELECT * FROM (${sqlParts.join(' UNION ALL ')}) AS _u ORDER BY ov_ts(_u.ts) ${dir}, _u.numeric_id ${dir}, _u.source ${dir} LIMIT ?`;
         allParams.push(limit + 1);
         const rows = await db.all(sql, allParams);
         const page = rows.slice(0, limit);
@@ -247,16 +247,15 @@ function createChatArchive(db) {
         if (n > 0) {
             if (parsed.source === 'room') {
                 const where = `${ROOM_PUBLIC} AND rm.room_id = ?`;
-                before = await db.all(`${ROOM_COLS} FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${where} AND (rm.created_at < ? OR (rm.created_at = ? AND rm.id < ?)) ORDER BY rm.created_at DESC, rm.id DESC LIMIT ?`, [target.room_id, target.ts, target.ts, target.numeric_id, n]);
-                after = await db.all(`${ROOM_COLS} FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${where} AND (rm.created_at > ? OR (rm.created_at = ? AND rm.id > ?)) ORDER BY rm.created_at ASC, rm.id ASC LIMIT ?`, [target.room_id, target.ts, target.ts, target.numeric_id, n]);
+                before = await db.all(`${ROOM_COLS} FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${where} AND (ov_ts(rm.created_at) < ov_ts(?) OR (ov_ts(rm.created_at) = ov_ts(?) AND rm.id < ?)) ORDER BY ov_ts(rm.created_at) DESC, rm.id DESC LIMIT ?`, [target.room_id, target.ts, target.ts, target.numeric_id, n]);
+                after = await db.all(`${ROOM_COLS} FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${where} AND (ov_ts(rm.created_at) > ov_ts(?) OR (ov_ts(rm.created_at) = ov_ts(?) AND rm.id > ?)) ORDER BY ov_ts(rm.created_at) ASC, rm.id ASC LIMIT ?`, [target.room_id, target.ts, target.ts, target.numeric_id, n]);
             } else {
-                let scopePred, scopeParams;
-                if (target.channel_user_id == null && target.stream_id == null) { scopePred = 'cm.is_global = 1'; scopeParams = []; }
-                else if (target.channel_user_id != null) { scopePred = 'cm.channel_user_id = ?'; scopeParams = [target.channel_user_id]; }
-                else { scopePred = 'cm.stream_id = ?'; scopeParams = [target.stream_id]; }
-                const where = `${CHAT_PUBLIC} AND ${scopePred}`;
-                before = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (cm.timestamp < ? OR (cm.timestamp = ? AND cm.id < ?)) ORDER BY cm.timestamp DESC, cm.id DESC LIMIT ?`, [...scopeParams, target.ts, target.ts, target.numeric_id, n]);
-                after = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (cm.timestamp > ? OR (cm.timestamp = ? AND cm.id > ?)) ORDER BY cm.timestamp ASC, cm.id ASC LIMIT ?`, [...scopeParams, target.ts, target.ts, target.numeric_id, n]);
+                // Neighbors stay in the target's PROVEN scope: fetchRaw already
+                // required CHAT_SCOPED (global), so a global target's channel/stream
+                // ids never widen the context to unverified stream chat.
+                const where = `${CHAT_PUBLIC} AND ${CHAT_SCOPED}`;
+                before = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (ov_ts(cm.timestamp) < ov_ts(?) OR (ov_ts(cm.timestamp) = ov_ts(?) AND cm.id < ?)) ORDER BY ov_ts(cm.timestamp) DESC, cm.id DESC LIMIT ?`, [target.ts, target.ts, target.numeric_id, n]);
+                after = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (ov_ts(cm.timestamp) > ov_ts(?) OR (ov_ts(cm.timestamp) = ov_ts(?) AND cm.id > ?)) ORDER BY ov_ts(cm.timestamp) ASC, cm.id ASC LIMIT ?`, [target.ts, target.ts, target.numeric_id, n]);
             }
         }
         return { message: shape(target), before: before.reverse().map(shape), after: after.map(shape) };
@@ -286,6 +285,7 @@ function createChatArchive(db) {
         else if (probe && probe.is_anon) { kind = 'anon'; displayName = 'guest'; }
         else if (total > 0) { kind = 'deleted'; displayName = 'deleted account'; }
         else { kind = 'unknown'; displayName = String(name); }
+        if (kind === 'anon') return { ref: 'guest', kind, displayName: 'guest', subjectId: null, platform: null, counts: { chat: 0, rooms: 0, total: 0 } };
         return {
             ref: String(name),
             kind,

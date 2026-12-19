@@ -52,6 +52,9 @@ test.before(async () => {
     await cm([17, null, null, null, '[YouTube] StreamFan3', 'quebec tagged part', 'chat', 1, 0, 0, 'youtube', null, null, T(17), null]);
     await cm([18, null, null, null, 'ChannelHidden', 'romeo scoped part', 'chat', 1, 0, 0, 'youtube', null, null, T(18), 102]);
     await cm([19, null, null, null, 'ChannelHidden', 'sierra global part', 'chat', 1, 0, 0, 'youtube', null, null, T(19), null]);
+    await cm([20, null, 102, null, 'bob', 'tango global channel', 'chat', 1, 0, 0, null, SB, null, T(21), 102]);
+    await cm([21, null, null, null, 'OwnerScoped', 'uniform scoped relay', 'chat', 1, 0, 0, 'youtube', null, null, T(22), 999]);
+    await cm([22, null, null, null, 'OwnerScopedOk', 'victor scoped relay', 'chat', 1, 0, 0, 'youtube', null, null, T(23), 102]);
 
     const rm = async (row) => db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (?, ?, ?, ?, ?, ?, ?)', row);
     await rm([1, 201, 101, SA, 'mike room public', T(2), 0]);
@@ -68,21 +71,23 @@ const refs = (page) => page.messages.map((m) => m.ref);
 
 test('global scope: deleted, filtered, self-expiring, opted-out, non-chat and scopeless rows never appear', async () => {
     const page = await archive.messages({ scope: 'global' });
-    assert.deepEqual(refs(page), ['c1', 'c3', 'c13', 'c15', 'c4', 'c19', 'c10', 'c11'], 'hidden relays (site-wide, alias, tagged, channel-scoped) out; same name global stays');
+    assert.deepEqual(refs(page), ['c1', 'c3', 'c13', 'c15', 'c4', 'c19', 'c20', 'c22', 'c10', 'c11'], 'hidden relays (site-wide, alias, tagged, channel-scoped, unresolvable owner scope) out; resolvable owner scope and global stay');
     assert.equal(page.nextCursor, null);
 });
 
 test('merged listing is chronological across tables and desc pages keyset correctly', async () => {
-    assert.deepEqual(refs(await archive.messages({})), ['c1', 'r1', 'r4', 'c3', 'c13', 'c15', 'c4', 'c19', 'c10', 'c11']);
+    assert.deepEqual(refs(await archive.messages({})), ['c1', 'r1', 'r4', 'c3', 'c13', 'c15', 'c4', 'c19', 'c20', 'c22', 'c10', 'c11']);
     const p1 = await archive.messages({ scope: 'global', order: 'desc', limit: 2 });
     assert.deepEqual(refs(p1), ['c11', 'c10']);
     const p2 = await archive.messages({ scope: 'global', order: 'desc', limit: 2, cursor: p1.nextCursor });
-    assert.deepEqual(refs(p2), ['c19', 'c4']);
+    assert.deepEqual(refs(p2), ['c22', 'c20']);
     const p3 = await archive.messages({ scope: 'global', order: 'desc', limit: 2, cursor: p2.nextCursor });
-    assert.deepEqual(refs(p3), ['c15', 'c13']);
+    assert.deepEqual(refs(p3), ['c19', 'c4']);
     const p4 = await archive.messages({ scope: 'global', order: 'desc', limit: 2, cursor: p3.nextCursor });
-    assert.deepEqual(refs(p4), ['c3', 'c1']);
-    assert.equal(p4.nextCursor, null);
+    assert.deepEqual(refs(p4), ['c15', 'c13']);
+    const p5 = await archive.messages({ scope: 'global', order: 'desc', limit: 2, cursor: p4.nextCursor });
+    assert.deepEqual(refs(p5), ['c3', 'c1']);
+    assert.equal(p5.nextCursor, null);
 });
 
 test('channel scope is empty until stream publicity is confirmable', async () => {
@@ -101,7 +106,7 @@ test('platform filter keeps only that relay platform', async () => {
 });
 
 test('time bounds are inclusive and applied in both tables', async () => {
-    assert.deepEqual(refs(await archive.messages({ scope: 'global', after: '2026-10-26T10:20:00.000Z' })), ['c10', 'c11']);
+    assert.deepEqual(refs(await archive.messages({ scope: 'global', after: '2026-10-26T10:20:00.000Z' })), ['c20', 'c22', 'c10', 'c11']);
     assert.deepEqual(refs(await archive.messages({ scope: 'global', before: '2026-10-26T10:10:00.000Z' })), ['c1', 'c3']);
 });
 
@@ -127,6 +132,7 @@ test('payload hygiene: relay badge, anon label only, deleted account, no ids bey
     assert.ok(!wire.includes('"userId"'), 'no numeric user ids in the payload');
     assert.ok(!wire.includes('"streamId"') && !wire.includes('"channelUserId"'), 'no numeric stream/channel ids in the payload');
     assert.ok(!wire.includes('StreamFan'), 'hidden relay rows never reach the listing');
+    assert.ok(!wire.includes('uniform scoped'), 'an owner-scoped relay with no resolvable channel fails closed');
     assert.ok(!wire.includes('edit_history') && !wire.includes('metadata'), 'no edit history or metadata');
 });
 
@@ -138,10 +144,15 @@ test('person: account, relay, anon, deleted and opted-out identities with counts
     const ytKick = await archive.person('kickfan', { platform: 'youtube' });
     assert.equal(ytKick.platform, 'youtube'); assert.equal(ytKick.counts.total, 1, 'explicit platform resolves only that relay handle');
     assert.equal(ytKick.subjectId, null, 'a relay handle is never the same-named account');
-    assert.equal((await archive.person('bob')).counts.chat, 1, 'bob: only his global row counts (stream row out, native kickfan snapshot in)');
+    assert.equal((await archive.person('bob')).counts.chat, 2, 'bob: only his global rows count (stream row out, native kickfan snapshot and channel-tagged global in)');
+    const sbRelay = await archive.person(SB, { platform: 'youtube' });
+    assert.strictEqual(sbRelay.subjectId, null, 'a subject-shaped handle with an explicit platform is not a native subject');
+    assert.strictEqual(sbRelay.counts.total, 0, '...and matches no native account rows');
     assert.equal((await archive.person('StreamFan', { platform: 'youtube' })).counts.total, 0, 'the hidden relay is out of person reads');
     const anon = await archive.person('anon-42');
-    assert.equal(anon.kind, 'anon'); assert.equal(anon.counts.total, 1); assert.equal(anon.displayName, 'guest');
+    assert.equal(anon.kind, 'anon'); assert.equal(anon.displayName, 'guest');
+    assert.equal(anon.ref, 'guest', 'guest person results never echo the identifier');
+    assert.equal(anon.counts.total, 0, 'guest lookups confirm no counts');
     const deleted = await archive.person(SD);
     assert.equal(deleted.kind, 'deleted'); assert.equal(deleted.displayName, 'deleted account'); assert.equal(deleted.counts.total, 1);
     const optedOut = await archive.person(SC);
@@ -161,4 +172,7 @@ test('message: one message with same-scope context; removed/private targets are 
     assert.equal(await archive.message('r3'), null, 'a private-room message has no permalink');
     assert.equal(await archive.message('r2'), null, 'a staff-room message has no permalink');
     assert.equal(await archive.message('nope'), null);
+    const around20 = await archive.message('c20', { context: 10 });
+    assert.deepEqual(around20.before.map((m) => m.ref), ['c1', 'c3', 'c13', 'c15', 'c4', 'c19'], 'neighbors of a channel-tagged GLOBAL row stay global (no stream rows leak in)');
+    assert.deepEqual(around20.after.map((m) => m.ref), ['c22', 'c10', 'c11']);
 });
