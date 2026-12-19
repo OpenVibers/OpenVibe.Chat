@@ -46,11 +46,12 @@ function cacheSharedMinify() {
     }
     const version = fingerprint.digest('hex').slice(0, 16);
     const cacheRoot = path.join(process.env.XDG_CACHE_HOME || path.join(os.tmpdir(), 'ov-browser-check-cache'), 'shared-minify');
-    const dir = path.join(cacheRoot, version);
+    const checkout = crypto.createHash('sha256').update(path.resolve(__dirname, '..', '..')).digest('hex').slice(0, 12);
+    const dir = path.join(cacheRoot, checkout, version);
     const originalMinifyFile = minify.minifyFile;
     const prune = () => {
         try {
-            const files = fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => {
+            const files = fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.min')).map((entry) => {
                 const file = path.join(dir, entry.name);
                 return { file, mtime: fs.statSync(file).mtimeMs };
             });
