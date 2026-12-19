@@ -34,19 +34,19 @@ function cacheSharedMinify() {
     sharedMinifyReady = true;
     const minify = require('openvibe-shared/minify');
     const minifyPath = require.resolve('openvibe-shared/minify');
-    const version = crypto.createHash('sha256')
+    const sharedRoot = path.dirname(require.resolve('openvibe-shared/package.json'));
+    const fingerprint = crypto.createHash('sha256')
         .update(fs.readFileSync(minifyPath))
         .update('\0')
-        .update(String(require('openvibe-shared/package.json').version))
-        .digest('hex')
-        .slice(0, 16);
+        .update(String(require('openvibe-shared/package.json').version));
+    for (const compiler of ['terser', 'clean-css']) {
+        let installed = 'missing';
+        try { installed = fs.readFileSync(require.resolve(`${compiler}/package.json`, { paths: [sharedRoot] })); } catch { /* fingerprint stays missing */ }
+        fingerprint.update('\0').update(compiler).update(installed);
+    }
+    const version = fingerprint.digest('hex').slice(0, 16);
     const cacheRoot = path.join(process.env.XDG_CACHE_HOME || path.join(os.tmpdir(), 'ov-browser-check-cache'), 'shared-minify');
     const dir = path.join(cacheRoot, version);
-    try {
-        for (const entry of fs.readdirSync(cacheRoot, { withFileTypes: true })) {
-            if (entry.name !== version) fs.rmSync(path.join(cacheRoot, entry.name), { recursive: true, force: true });
-        }
-    } catch { /* cache absent */ }
     const originalMinifyFile = minify.minifyFile;
     const prune = () => {
         try {

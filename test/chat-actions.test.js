@@ -28,18 +28,10 @@ assert.ok(chatJs.includes('oc-edits-sheet') && !/window\.alert\s*\(/.test(chatJs
     let ok = false, tmp = null, browser = null, page = null, warm = null, t = null;
     try {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-actions-'));
-    // Warm Chrome while the server boots; open and warm the page while the boot still runs.
-    const browserP = h.launch({ tmpDir: tmp });
     const port = await fast.freePort();
     fast.cacheSharedMinify();
     const bootP = boot({ env: { PORT: String(port), ALLOWED_ORIGINS: `http://127.0.0.1:${port}` } });
-    const started = await fast.bootWithBrowser(browserP, bootP, async (browser) => {
-        const page = await fast.openPage(browser, null, { width: 390, height: 900 });
-        return { page, warm: await fast.warmPage(page) };
-    });
-    browser = started.browser; page = started.page; warm = started.warm; t = started.booted;
-    await warm.ready;
-    await warm.close(); warm = null;
+    t = await bootP;
     const { ids } = require('openvibe-contracts');
     const ann = t.addUser('ann', { subject: ids.newId('user') });
     const bob = t.addUser('bob', { subject: ids.newId('user') });
@@ -54,6 +46,16 @@ assert.ok(chatJs.includes('oc-edits-sheet') && !/window\.alert\s*\(/.test(chatJs
     const mineId = r.body.message.id;
     const patched = await t.http('PATCH', '/api/chat/rooms/actions-room/messages/' + mineId, { token: ann.token, body: { message: 'from me' } });
     assert.strictEqual(patched.status, 200, 'the API saves an edit');
+
+    // The fixture is ready before Chrome starts; then launch Chrome and warm it while the page route loads.
+    const browserP = h.launch({ tmpDir: tmp });
+    const started = await fast.bootWithBrowser(browserP, Promise.resolve(t), async (browser) => {
+        const p = await fast.openPage(browser, null, { width: 390, height: 900 });
+        return { page: p, warm: await fast.warmPage(p) };
+    });
+    browser = started.browser; page = started.page; warm = started.warm;
+    await warm.ready;
+    await warm.close(); warm = null;
 
     const until = (expr, ms = 8000) => fast.waitFor(page, expr, { timeout: ms });
         await page.send('Network.setCookie', { name: 'ov_token', value: ann.token, domain: '127.0.0.1', path: '/', httpOnly: false });
