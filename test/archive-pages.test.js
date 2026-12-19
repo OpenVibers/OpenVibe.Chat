@@ -61,7 +61,7 @@ t('boot', async () => {
     await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9104, ?, ?, ?)', ['zedrenamed', 'Zed Renamed', SD]);
     await cm([9009, null, 9104, null, 'oldname-zed', 'renamedorchid visible', 'chat', 1, 0, 0, null, SD, null, T(12), null]);
     globalThis.__SD = SD;
-    // Legacy account with no subject: the name must render unlinked (no durable identity to link by).
+    // Legacy native account with no subject: no durable identity to opt out, so it stays out.
     await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9105, ?, ?, NULL)', ['legacyzed', 'Legacy Zed']);
     await cm([9010, null, 9105, null, 'legacyzed', 'legacyorchid visible', 'chat', 1, 0, 0, null, null, null, T(13), null]);
 });
@@ -87,8 +87,7 @@ t('global day page: visible only, canonical, JSON-LD, never shared-cacheable', a
     assert.ok(r.text.includes('"@type":"DiscussionForumPosting"') || r.text.includes('"@type": "DiscussionForumPosting"'), 'DiscussionForumPosting JSON-LD');
     assert.ok(r.text.includes('/logs/m/c9001'), 'permalinks present');
     assert.ok(r.text.includes(`/logs/u/${globalThis.__SD}`), 'renamed account links by stable subject, not snapshot name');
-    assert.ok(r.text.includes('legacyorchid visible') && r.text.includes('>legacyzed<'), 'legacy author name renders');
-    assert.ok(!r.text.includes('/logs/u/legacyzed'), 'legacy author without a subject is never linked by name');
+    assert.ok(!r.text.includes('legacyorchid') && !r.text.includes('legacyzed'), 'legacy native messages without an opt-out identity are withheld');
     assert.ok(r.text.includes(`/logs/global/2026-10-25`) && r.text.includes(`/logs/global/2026-10-27`), 'prev/next day links');
     assert.ok(r.cache.includes('no-store') && !r.cache.includes('public'), 'past day is no-store: viewer chrome must not be shared-cached and removals leave at once');
 });
@@ -139,6 +138,7 @@ t('permalink: target marked with context; deleted and garbage refs 404', async (
     assert.ok(r.text.includes('orchid visible global'), 'target text renders');
     assert.strictEqual((await req('/logs/m/c9002')).status, 404, 'a deleted message has no permalink');
     assert.strictEqual((await req('/logs/m/c9003')).status, 404, 'an opted-out message has no permalink');
+    assert.strictEqual((await req('/logs/m/c9010')).status, 404, 'a subjectless native message has no permalink');
     assert.strictEqual((await req('/logs/m/nope')).status, 404, 'garbage ref');
     assert.strictEqual((await req('/logs/m/r9002')).status, 404, 'a private-room message has no permalink');
 });
@@ -152,6 +152,8 @@ t('search: marked matches under the same rules; removed-only words find nothing'
     assert.ok(hit.text.includes('noindex'), 'search pages are not indexed');
     const miss = await req('/logs/search?q=deletedorchid');
     assert.ok(miss.text.includes('No public archived messages match'), 'a word only in a deleted message finds nothing');
+    const legacy = await req('/logs/search?q=legacyorchid');
+    assert.ok(legacy.text.includes('No public archived messages match'), 'a subjectless native message cannot be found through search');
     const relay = await req('/logs/search?q=kickorchid&platform=kick');
     assert.ok(relay.text.includes('<mark>kickorchid</mark> part'), 'platform filter narrows to the relay rows');
     const wrongPlat = await req('/logs/search?q=kickorchid&platform=youtube');
