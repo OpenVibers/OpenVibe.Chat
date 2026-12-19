@@ -23,6 +23,7 @@ const TODAY = new Date().toISOString().slice(0, 10);
 
 t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1' } }); // gate on: the pages stay off in production until the opt-out control exists
+    assert.strictEqual(typeof require('../server/archive/pages').createLogRoutes, 'function');
     const db = require('../server/db/database');
     for (const [id, username, display, subject] of [[9101, 'zedalpha', 'Zed Alpha', SA], [9102, 'zedbob', 'Zed Bob', SB], [9103, 'zedcarol', 'Zed Carol', SC]]) {
         await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', [id, username, display, subject]);

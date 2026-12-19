@@ -295,6 +295,9 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
         }
         return next();
     };
+    // The archive API's refusals (CORS, ban, shared limiters below) must leave in the
+    // contracts envelope with no-store: this path-scoped wrapper runs ahead of them.
+    if (config.archivePages.enabled) app.use('/api/v1/archive', require('./archive/api').envelopeRefusals);
     app.use((req, res, next) => {
         if (isExtensionOrigin(req.headers.origin)) return extensionCors(req, res, next);
         if (openPath(req.path)) return openCors(req, res, next);
@@ -364,6 +367,16 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
 
     // What happened to you in Chat (server/chat/activity.js, migration 0060): its own API, not Live's chat.
     app.use('/api/v1/activity', limits.identify, limits.reads('chat.activity.read'), require('./chat/activity-routes'));
+    // The public archive API (plan-public-chat-1218 piece 3; capability chat.archive.read):
+    // mounted here, behind CORS, the per-address /api limiter and the ban checks above.
+    // Anonymous reads keep the router's lower per-address limit; an eligible caller token
+    // counts against the higher per-person tier. Gated with the /logs pages
+    // (config.archivePages) until the settings opt-out write path exists.
+    if (config.archivePages.enabled) {
+        const archiveApi = require('./archive/api');
+        app.use('/api/v1/archive', archiveApi.noStore, limits.identify, archiveApi.tierEligible,
+            archiveApi.envelope429(limits.reads('chat.archive.read')), archiveApi.createArchiveApi());
+    }
 
     // The person's chat settings: the Network user modules Chat owns (server/prefs/stores.js).
     for (const [mount, router] of Object.entries(require('./prefs/routes').ROUTES)) app.use(`/api/chat/${mount}`, router);
