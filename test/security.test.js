@@ -106,7 +106,7 @@ t('/me and /tts obey followers-only and the slur filter', async () => {
     bobWs.sendJson({ type: 'chat', message: '/me sneaks past followers-only' });
     await h.tick(1100);
     bobWs.sendJson({ type: 'chat', message: '/tts sneaks past followers-only' });
-    assert.ok(await viewer.quiet((m) => /sneaks past/.test(m.message || ''), 50), '/me or /tts bypassed followers-only');
+    assert.ok(await viewer.quiet((m) => /sneaks past/.test(m.message || '')), '/me or /tts bypassed followers-only');
 
     h.live.follows.set(bob.id, [streamer.id]);
     await h.setChannelSettings(chanX, { slur_filter_enabled: 1, slur_filter_terms: 'bannedword' });
@@ -116,7 +116,7 @@ t('/me and /tts obey followers-only and the slur filter', async () => {
     await h.tick(1100);
     bob2.sendJson({ type: 'chat', message: '/tts bannedword' });
     await bob2.next((m) => m.type === 'slur-blocked');
-    assert.ok(await viewer.quiet((m) => /bannedword/.test(m.message || ''), 50), 'slur filter bypassed by /me or /tts');
+    assert.ok(await viewer.quiet((m) => /bannedword/.test(m.message || '')), 'slur filter bypassed by /me or /tts');
     await h.setChannelSettings(chanX, null);
     for (const w of [viewer, bobWs, bob2]) w.close();
 });
@@ -130,14 +130,14 @@ t('global chat refuses the built-in slurs, /me included; an offline channel room
     await h.tick(1100);
     bobG.sendJson({ type: 'chat', message: `/me says ${slur}` });
     await bobG.next((m) => m.type === 'system' && /global chat does not allow slurs/.test(m.message));
-    assert.ok(await reader.quiet((m) => new RegExp(slur).test(m.message || ''), 50), 'a slur reached global chat');
+    assert.ok(await reader.quiet((m) => new RegExp(slur).test(m.message || '')), 'a slur reached global chat');
     await h.tick(1100);
     bobG.sendJson({ type: 'chat', message: 'a perfectly ordinary line' });
     await reader.next((m) => m.type === 'chat' && m.message === 'a perfectly ordinary line');
     // An offline channel's room is the streamer's own: no global rule there (their Anti-Slur Nudge is off).
     const own = await joined({ ip: '198.51.100.42', token: bob.token }, { channelUserId: other.id });
     own.sendJson({ type: 'chat', message: `quoting ${slur} in a channel room` });
-    assert.ok(await own.quiet((m) => m.type === 'system' && /global chat/.test(m.message || ''), 50), 'the global rule reached a channel room');
+    assert.ok(await own.quiet((m) => m.type === 'system' && /global chat/.test(m.message || '')), 'the global rule reached a channel room');
     for (const w of [reader, bobG, own]) w.close();
 });
 
@@ -161,7 +161,7 @@ t('the global feed does not mirror a slur spelled a letter a line, a wall or a l
     own.sendJson({ type: 'chat', message: letters[letters.length - 1] });
     const gone = await reader.next((m) => m.type === 'delete-messages');
     assert.deepStrictEqual(gone.ids.map(Number).sort(), mirrored.map(Number).sort(), 'the run is taken off the global feed');
-    await h.settle();
+    await h.settle(reader);
     assert.strictEqual(reader.all.filter((m) => m.type === 'chat' && letters.includes(m.message)).length, 3, 'the last letter is not mirrored');
 
     // Global chat itself: the run is refused like a slur said whole, and its lines are deleted.
@@ -178,9 +178,9 @@ t('the global feed does not mirror a slur spelled a letter a line, a wall or a l
     const repeated = '[8]'.repeat(167);
     bobG.sendJson({ type: 'chat', message: repeated });
     await bobG.next((m) => m.type === 'system' && /global chat does not allow walls/.test(m.message));
-    assert.ok(await reader.quiet((m) => m.message === repeated, 50), 'a repeated wall reached global chat');
+    assert.ok(await reader.quiet((m) => m.message === repeated), 'a repeated wall reached global chat');
     await said(own, repeated);
-    assert.ok(reader.all.every((m) => m.message !== repeated), 'a repeated wall was mirrored to the global feed');
+    assert.ok(await reader.quiet((m) => m.message === repeated), 'a repeated wall was mirrored to the global feed');
 
     // The history the front page and every site's global feed read: none of it.
     const hist = await (await fetch(`${h.base}/api/chat/global/history?limit=200`)).json();
@@ -213,7 +213,7 @@ t('joining the channel room without the stream id does not skip slow mode or IP 
     assert.ok(await h.db.get("SELECT 1 FROM pending_ip_messages WHERE message = 'unapproved hello'"), 'held for review');
     await h.tick(1100);
     fresh.sendJson({ type: 'chat', message: '/me unapproved action' });
-    assert.ok(await own.quiet((m) => /unapproved action/.test(m.message || ''), 50), '/me bypassed IP approval');
+    assert.ok(await own.quiet((m) => /unapproved action/.test(m.message || '')), '/me bypassed IP approval');
     await h.setChannelSettings(chanX, null);
     for (const w of [own, sneaky, fresh]) w.close();
 });

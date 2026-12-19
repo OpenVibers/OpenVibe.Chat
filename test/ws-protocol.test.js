@@ -185,7 +185,7 @@ t('a message that could not be saved is not broadcast; the sender is told', asyn
         bobWs.sendJson({ type: 'chat', message: 'ghost line' });   // bob has not spoken yet (no rate limit)
         const err = await bobWs.next((m) => m.type === 'error' && /could not be sent/.test(m.message));
         assert.ok(err);
-        await h.settle();
+        await h.settle(aliceWs);
         assert.ok(!aliceWs.all.some((m) => m.type === 'chat' && m.message === 'ghost line'), 'nobody else received it');
     } finally { h.db.saveChatMessage = orig; }
 });
@@ -429,7 +429,7 @@ t('a !word that is not a channel sound is pressed as the robot button of that na
     await h.waitFor(() => hardware().length === 1, 'hardware button effect');
     assert.deepStrictEqual(hardware().map((e) => [e.body.command, e.body.from_subject, e.body.from_user_id]), [['button:ir_light', 'usr_01J9AAAAAAAAAAAAAAAAAAAAAA', alice.id]]);
     // Live's "no robot" is not said: most channels have no robot and most words are no button.
-    await h.settle();
+    await h.settle(aliceWs);
     assert.ok(!aliceWs.all.slice(seen).some((m) => m.type === 'system' && /No robot here/.test(m.message)));
     // Not a plain word, or a viewer who is not signed in: nothing is asked.
     await h.tick(1100);
@@ -438,6 +438,7 @@ t('a !word that is not a channel sound is pressed as the robot button of that na
     anon.sendJson({ type: 'join', streamId });
     await anon.next((m) => m.type === 'auth');
     anon.sendJson({ type: 'chat', message: '!cycle_gear' });
+    // Both senders finish before the detached-effect drain; the stub records effects, not frames.
     await h.settle();
     assert.strictEqual(hardware().length, 1);
     anon.close();
@@ -526,7 +527,7 @@ t('the same line again and again is refused after three in 30 s (punctuation cou
     const before = dots();
     ws.sendJson({ type: 'chat', message: '.' });
     await ws.next((m) => m.type === 'system' && m.message === 'You already said that. Try something new.');
-    await h.settle();
+    await h.settle(aliceWs);
     assert.strictEqual(dots(), before, 'the fourth is not delivered');
     await h.tick(1100);
     ws.sendJson({ type: 'chat', message: 'something new' });
