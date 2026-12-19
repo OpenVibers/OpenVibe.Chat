@@ -76,7 +76,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
                 return {
                     id: row.dataset.id, pill: pillText, pillRect: rect(pill),
                     chip: chipText, chipTitle: chip ? chip.title : '', chipRect: rect(chip),
-                    who: (row.querySelector('.oc-name') || {}).textContent || '', sameRow: !!(pill && chip),
+                    who: (row.querySelector('.oc-name') || {}).textContent || '', sameRow: !!(pill && chip), direct: row.parentElement.id === 'oc-feed',
                     audio: document.querySelectorAll('audio, video').length,
                     overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
                 };
@@ -84,6 +84,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             assert.ok(state && state.pill.includes('played !sustina') && state.chip.includes('Alex') && state.chip.includes('Overhead'), `${width}: channel sound pill arrives in Global with chip (${JSON.stringify(state)})`);
             assert.strictEqual(state.id, String(msgId), `${width}: the rendered live row is the exact newly emitted message id`);
             assert.ok(state.pill.includes('played !sustina'), `${width}: the played !sustina pill is shown (${state.pill})`);
+            assert.strictEqual(state.direct, true, `${width}: sound is not trapped in the collapsed details`);
             assert.ok(state.pillRect && state.pillRect.w > 0 && state.pillRect.h > 0, `${width}: pill is visible`);
             assert.ok(state.sameRow && state.chip.includes('Alex') && state.chip.includes('Overhead'), `${width}: the same row has the Alex · Overhead channel chip (${state.chip})`);
             assert.ok(/Alex/.test(state.chipTitle) && /Overhead/.test(state.chipTitle), `${width}: chip title names Alex's stream Overhead (${state.chipTitle})`);
@@ -99,10 +100,10 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
                 if (!row) return null;
                 const pill = row.querySelector('.channel-sound-pill');
                 const chip = row.querySelector('.oc-where');
-                const s = { id: row.dataset.id, pill: pill ? pill.textContent.replace(/\\s+/g, ' ').trim() : '', chip: chip ? chip.textContent.replace(/\\s+/g, ' ').trim() : '' };
+                const s = { id: row.dataset.id, direct: row.parentElement.id === 'oc-feed', visible: !!(pill?.getClientRects().length && chip?.getClientRects().length), pill: pill ? pill.textContent.replace(/\\s+/g, ' ').trim() : '', chip: chip ? chip.textContent.replace(/\\s+/g, ' ').trim() : '' };
                 return (s.id === String(msgId) && s.pill.includes('played !sustina') && s.chip.includes('Alex') && s.chip.includes('Overhead')) ? s : null;
             })(${msgId})`, { timeout: 8000 });
-            assert.ok(reloaded && reloaded.id === String(msgId) && reloaded.pill.includes('played !sustina') && reloaded.chip.includes('Alex') && reloaded.chip.includes('Overhead'), `${width}: reload keeps the exact emitted message's pill and chip (${JSON.stringify(reloaded)})`);
+            assert.ok(reloaded && reloaded.id === String(msgId) && reloaded.direct && reloaded.visible && reloaded.pill.includes('played !sustina') && reloaded.chip.includes('Alex') && reloaded.chip.includes('Overhead'), `${width}: reload keeps the exact emitted message's pill and chip (${JSON.stringify(reloaded)})`);
         }
         console.log('global-channel-sound-chrome: channel !sound shows as played pill with the Alex · Overhead chip in Global at 390 and 1280 px, live and after reload');
     } finally {
