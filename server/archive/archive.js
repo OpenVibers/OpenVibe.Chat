@@ -26,10 +26,10 @@
  *     mentions or metadata are read. Authors carry only the public subject (for
  *     accounts), the displayed name, and a relay platform badge.
  *
- * Identity refs (person/channel) accept a Network subject (usr_...), a numeric
- * user id, or a username (case-insensitive), resolved through ctx_users; relay
- * and guest names match the snapshot name chat showed. Deleted accounts (subject
- * known, no ctx row) read as 'deleted account'.
+ * Person refs accept a Network subject (usr_...), a case-insensitive username
+ * or display name, or a relay name as shown in chat. Digits alone are a name,
+ * never a private database user id. Deleted accounts (subject known, no ctx row)
+ * read as 'deleted account'.
  *
  * Guests read as 'guest' in unfiltered listings: a guest's stored username can be
  * the raw anonymous id, which is not a name. Guests are excluded from person
@@ -72,7 +72,6 @@ function createChatArchive(db, { includeRelayLog = true } = {}) {
         if (ref == null || ref === '') return null;
         const s = String(ref);
         if (SUBJECT_RE.test(s)) return (await db.get('SELECT id, username, display_name, subject_id FROM ctx_users WHERE subject_id = ?', [s])) || null;
-        if (/^\d+$/.test(s)) return (await db.get('SELECT id, username, display_name, subject_id FROM ctx_users WHERE id = ?', [Number(s)])) || null;
         // A username wins over a display name only if that account actually has an
         // archived public row. The same scope and visibility predicates as the listing
         // decide the evidence; an excluded stream or a directory-only match is not proof.
@@ -104,7 +103,9 @@ function createChatArchive(db, { includeRelayLog = true } = {}) {
         const ref = String(person);
         const user = platform ? null : await resolveUser(ref);
         const subject = !platform && SUBJECT_RE.test(ref) ? ref : (!platform && user && user.subject_id) || null;
-        const userId = !platform && user ? Number(user.id) : (!platform && /^\d+$/.test(ref) ? Number(ref) : null);
+        // The resolved account's id still joins legacy rows without a stamped subject;
+        // never interpret the public ref itself as a database id.
+        const userId = user ? Number(user.id) : null;
         const nameLower = !subject && userId == null ? ref.toLowerCase() : null;
         const chatParts = [], chatParams = [], roomParts = [], roomParams = [], logParts = [], logParams = [];
         if (subject) { chatParts.push('cm.subject_id = ?'); chatParams.push(subject); roomParts.push('rm.subject_id = ?'); roomParams.push(subject); }

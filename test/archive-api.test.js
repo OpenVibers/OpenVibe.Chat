@@ -26,6 +26,7 @@ const req = async (path, headers = {}) => {
 
 const SA = 'usr_' + 'A'.repeat(26), SC = 'usr_' + 'C'.repeat(26);
 const SB = 'usr_' + 'B'.repeat(26), SD = 'usr_' + 'D'.repeat(26), SE = 'usr_' + 'E'.repeat(26);
+const SN = 'usr_' + 'N'.repeat(26);
 const DAY = '2026-10-26';
 const T = (min) => `${DAY}T10:${String(min).padStart(2, '0')}:00.000Z`;
 
@@ -118,6 +119,33 @@ t('person: known identity with evidence; opted-out and unseen read unknown with 
     assert.deepStrictEqual(
         [nobody.body.person.kind, nobody.body.person.displayName, nobody.body.person.subjectId, nobody.body.messages.length],
         ['unknown', null, null, 0]);
+});
+
+t('a numeric username is a public name across list, search, and person reads', async () => {
+    const db = require('../server/db/database');
+    await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', [9106, '9101', 'Archive Number', SN]);
+    await db.run(`INSERT INTO chat_messages (id, user_id, username, subject_id, message, message_type, is_global, is_deleted, is_filtered, timestamp)
+        VALUES (9010, 9106, '9101', ?, 'numberfixture public global', 'chat', 1, 0, 0, ?)`, [SN, T(12)]);
+    await db.run(`INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted)
+        VALUES (9310, 9201, 9106, ?, 'numberfixture public room', ?, 0)`, [SN, T(33)]);
+
+    // The digits also happen to be another fixture author's database ID.
+    for (const name of ['9101', SN, 'Archive Number']) {
+        const encoded = encodeURIComponent(name);
+        for (const path of [
+            `/api/v1/archive/messages?person=${encoded}`,
+            `/api/v1/archive/search?q=numberfixture&person=${encoded}`,
+            `/api/v1/archive/people/${encoded}`,
+        ]) {
+            const r = await req(path);
+            assert.strictEqual(r.status, 200, r.text);
+            assert.deepStrictEqual(r.body.messages.map(m => m.ref).sort(), ['c9010', 'r9310'], path);
+            if (r.body.person) assert.deepStrictEqual([r.body.person.kind, r.body.person.subjectId, r.body.person.counts.total], ['account', SN, 2], path);
+        }
+    }
+    const unknown = await req('/api/v1/archive/people/9106');
+    assert.strictEqual(unknown.status, 200, unknown.text);
+    assert.deepStrictEqual([unknown.body.person.kind, unknown.body.messages.length], ['unknown', 0], 'database IDs are not public names');
 });
 
 t('room filter: a room slug returns room rows only, never unrelated global rows', async () => {

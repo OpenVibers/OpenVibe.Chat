@@ -152,6 +152,23 @@ t('person and author-filtered search ignore a directory-only alias and excluded 
     }
 });
 
+t('person and author-filtered search resolve an all-digit public username', async () => {
+    const db = require('../server/db/database');
+    const subject = 'usr_' + 'N'.repeat(26);
+    await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', [9113, '9101', 'Archive Number', subject]);
+    await db.run(`INSERT INTO chat_messages (id, user_id, username, subject_id, message, message_type, is_global, is_deleted, is_filtered, timestamp)
+        VALUES (9913, 9113, '9101', ?, 'numberfixture visible', 'chat', 1, 0, 0, ?)`, [subject, T(43)]);
+    for (const path of ['/logs/u/9101', '/logs/search?q=numberfixture&from=9101', '/logs/u/Archive%20Number', '/logs/u/' + subject]) {
+        const r = await req(path);
+        assert.strictEqual(r.status, 200, path);
+        assert.ok(r.text.includes('/logs/m/c9913'), path);
+        assert.ok(!r.text.includes('/logs/m/c9001'), 'a different author with that database ID does not match');
+    }
+    const unknown = await req('/logs/u/9113');
+    assert.strictEqual(unknown.status, 200);
+    assert.ok(unknown.text.includes('noindex') && !unknown.text.includes('/logs/m/c9913'), 'database IDs are not public names');
+});
+
 t('permalink: target marked with context; deleted and garbage refs 404', async () => {
     const r = await req('/logs/m/c9001');
     assert.strictEqual(r.status, 200);
