@@ -8,8 +8,8 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { ids } = require('openvibe-contracts');
 const { boot } = require('./helpers');
+const fast = require('./helpers/browser');
 const h = require('openvibe-shared/browser-harness');
 if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('chat actions: skipped (no Chrome; set CHROME_BIN)'); process.exit(0); }
 const ROOT = path.join(__dirname, '..');
@@ -25,7 +25,20 @@ assert.ok(pages.includes('data-edited-at'), 'the server says when a message was 
 assert.ok(chatJs.includes('oc-edits-sheet') && !/window\.alert\s*\(/.test(chatJs), 'Earlier versions opens a sheet, not an alert');
 
 (async () => {
-    const t = await boot();
+    let ok = false;
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-actions-'));
+    // Warm Chrome while the server boots; open the page while the boot still runs.
+    const browserP = h.launch({ tmpDir: tmp });
+    const port = await fast.freePort();
+    fast.skipMinify();
+    const bootP = boot({ env: { PORT: String(port), ALLOWED_ORIGINS: `http://127.0.0.1:${port}` } });
+    const browser = await browserP;
+    const page = await fast.openPage(browser, null, { width: 390, height: 900 });
+    const warm = await fast.warmPage(page);
+    const t = await bootP;
+    await warm.ready;
+    await warm.close();
+    const { ids } = require('openvibe-contracts');
     const ann = t.addUser('ann', { subject: ids.newId('user') });
     const bob = t.addUser('bob', { subject: ids.newId('user') });
     for (const u of [ann, bob]) await t.ctx.upsertUser(t.live.users.get(u.id));
@@ -40,15 +53,10 @@ assert.ok(chatJs.includes('oc-edits-sheet') && !/window\.alert\s*\(/.test(chatJs
     const patched = await t.http('PATCH', '/api/chat/rooms/actions-room/messages/' + mineId, { token: ann.token, body: { message: 'from me' } });
     assert.strictEqual(patched.status, 200, 'the API saves an edit');
 
-    let ok = false;
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-actions-'));
-    const browser = await h.launch({ tmpDir: tmp });
-    const page = await h.openPage(browser, await browser.newContext(), { width: 390, height: 900 });
-    const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
-    const until = async (expr, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { const v = await page.evaluate(expr); if (v) return v; await wait(50); } return false; };
+    const until = (expr, ms = 8000) => fast.waitFor(page, expr, { timeout: ms });
     try {
         await page.send('Network.setCookie', { name: 'ov_token', value: ann.token, domain: '127.0.0.1', path: '/', httpOnly: false });
-        await page.goto(`${t.base}/r/actions-room`, { maxMs: 10000 });
+        await page.goto(`${t.base}/r/actions-room`);
         assert.ok(await until(`document.querySelectorAll('#oc-feed [data-id]').length >= 2`), 'the room rows are there');
         assert.ok(await until(`!!document.querySelector('#oc-feed [data-id="${mineId}"] .ovm-act-edit')`), 'my row has the edit action');
         const shape = await page.evaluate(`(() => { const mine = document.querySelector('#oc-feed [data-id="${mineId}"]'), other = [...document.querySelectorAll('#oc-feed [data-id]')].find((x) => x.dataset.id !== '${mineId}'); return { mine: [...mine.querySelectorAll('.ovm-act')].map((b) => b.dataset.action), other: other ? [...other.querySelectorAll('.ovm-act')].map((b) => b.dataset.action) : null, pill: !!document.querySelector('.oc-edit, .ovk-btn.oc-edit') }; })()`);
@@ -73,8 +81,8 @@ assert.ok(chatJs.includes('oc-edits-sheet') && !/window\.alert\s*\(/.test(chatJs
         ok = true;
         console.log('chat actions: one cluster on own rows, tap to act, edit in the box, edited after the words, 390 px');
     } finally {
-        await page.close().catch(() => {});
-        await browser.close().catch(() => {});
+        page.close().catch(() => {});
+        browser.close().catch(() => {});
         await Promise.race([t.close(), new Promise((r) => setTimeout(r, 2000))]).catch(() => {});
         fs.rmSync(tmp, { recursive: true, force: true });
         if (ok) process.exit(0);

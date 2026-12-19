@@ -6,12 +6,11 @@
  */
 const assert = require('assert');
 const fs = require('fs');
-const net = require('net');
 const os = require('os');
 const path = require('path');
 const b = require('openvibe-shared/browser-harness');
-const { ids } = require('openvibe-contracts');
 const { boot } = require('./helpers');
+const fast = require('./helpers/browser');
 
 if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
     console.log('dm-views-chrome: skipped (no Chrome)');
@@ -20,47 +19,53 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
 
 (async () => {
     // Same-origin browser POSTs carry an Origin header: allow the fixture's exact loopback origin and fix its port.
-    const port = await new Promise((resolve, reject) => {
-        const s = net.createServer();
-        s.once('error', reject);
-        s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
-    });
-    const h = await boot({ env: { PORT: String(port), ALLOWED_ORIGINS: `http://127.0.0.1:${port}` } });
+    const port = await fast.freePort();
+    // Warm Chrome and open its page while the server boots; the page clock runs timers/backoff 60× faster.
+    const browserP = b.launch({ tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ov-dm-views-')) });
+    fast.skipMinify();
+    const bootP = boot({ env: { PORT: String(port), ALLOWED_ORIGINS: `http://127.0.0.1:${port}` } });
+    const browser = await browserP;
+    const p = await fast.openPage(browser, null, { width: 1280, height: 850, initScript: fast.fastClockScript() });
+    const warm = await fast.warmPage(p);
+    const h = await bootP;
+    await warm.ready;
+    await warm.close();
+    const { ids } = require('openvibe-contracts');
     const alice = h.addUser('alice', { subject: ids.newId('user') });
     const bob = h.addUser('bob', { subject: ids.newId('user') });
     for (const u of [alice, bob]) { await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); }
     const created = await require('../server/chat/dm').getOrCreateDirect(alice.id, bob.id);
     const conv = created && typeof created === 'object' ? created.id : created;
-    for (let i = 0; i < 51; i++) {
-        await h.db.run(`INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)`,
-            [conv, bob.id, `scroll ${i}`, bob.subject_id]);
-    }
+    /** Insert `count` DM rows in one statement (the same rows and ids as one-by-one inserts, without 500 round trips). */
+    const insertDmMessages = async (sender, makeText, count) => {
+        const values = [], params = [];
+        for (let i = 0; i < count; i++) {
+            values.push('(?, ?, ?, ?)');
+            params.push(conv, sender.id, makeText(i), sender.subject_id);
+        }
+        const rows = await h.db.all(`INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES ${values.join(', ')} RETURNING id`, params);
+        return rows.map((row) => Number(row.id)).sort((a, b2) => a - b2);
+    };
+    await insertDmMessages(bob, (i) => `scroll ${i}`, 51);
     const stats = async () => (await h.http('GET', `/api/dm/conversations/${conv}/stats`, { token: alice.token })).body;
     const seenInDb = async () => Number((await h.db.get('SELECT COUNT(*) AS c FROM dm_messages WHERE conversation_id = ? AND seen_at IS NOT NULL', [conv])).c);
-    const browser = await b.launch({ tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ov-dm-views-')) });
     try {
-        const context = await browser.newContext();
-        const p = await b.openPage(browser, context, { width: 1280, height: 850 });
         await p.send('Network.setCookie', { name: 'ov_token', value: alice.token, url: h.base });
-        await p.goto(`${h.base}/messages/${conv}`, { maxMs: 15000 });
+        await p.goto(`${h.base}/messages/${conv}`);
         await b.eventually(async () => {
             const st = await stats();
             assert.strictEqual(st.seen, 50, `the page delivers 50 of 51 (seen ${st.seen})`);
         }, { timeout: 8000 });
 
-        await b.eventually(async () => {
-            // chat.js assigns OpenVibeChatCards synchronously while loading, after startDm() attaches history paging.
-            const ready = await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); return !!(window.OvChatHistory && window.OpenVibeChatCards && f); })()`);
-            assert.strictEqual(ready, true, 'DM history paging is attached before scrolling');
-        }, { timeout: 30000 });
+        // chat.js assigns OpenVibeChatCards synchronously while loading, after startDm() attaches history paging.
+        const ready = await fast.waitFor(p, `(() => { const f = document.getElementById('oc-feed'); return !!(window.OvChatHistory && window.OpenVibeChatCards && f); })()`, { timeout: 30000, clockScale: fast.FAST_CLOCK_SCALE });
+        assert.strictEqual(ready, true, 'DM history paging is attached before scrolling');
         // Scrolling near the top prefetches the older page; scroll restoration leaves the new row above the viewport,
         // so it stays unread until it is actually scrolled into view.
         await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); f.scrollTop = 0; f.dispatchEvent(new Event('scroll')); })()`);
-        await b.eventually(async () => {
-            const count = await p.evaluate(`document.querySelectorAll('#oc-feed [data-id]').length`);
-            assert.strictEqual(count, 51, 'scrolling near the top prefetches the 51st message');
-        }, { timeout: 8000 });
-        await new Promise((r) => setTimeout(r, 500));
+        const count = await fast.waitFor(p, `(() => { const n = document.querySelectorAll('#oc-feed [data-id]').length; return n === 51 ? n : null; })()`, { timeout: 8000, clockScale: fast.FAST_CLOCK_SCALE });
+        assert.strictEqual(count, 51, 'scrolling near the top prefetches the 51st message');
+        await fast.virtualWait(500);
         let st = await stats();
         assert.strictEqual(st.seen, 50, 'a prefetched row left off-screen stays unread');
         const offscreen = await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); const row = f.querySelector('[data-id="1"]'); const a = f.getBoundingClientRect(), b = row.getBoundingClientRect(); return (b.top + b.bottom) / 2 < a.top; })()`);
@@ -89,31 +94,30 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         })()`);
         assert.deepStrictEqual(other, { status: 200, accepted: [2] }, 'another receipt batch is not a retry for row 1');
         await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); f.scrollTop = 0; f.dispatchEvent(new Event('scroll')); })()`);
-        await b.eventually(async () => {
-            const visible = await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); const row = f.querySelector('[data-id="1"]'); const a = f.getBoundingClientRect(), b = row.getBoundingClientRect(); const mid = (b.top + b.bottom) / 2; return mid >= a.top && mid <= a.bottom; })()`);
-            assert.strictEqual(visible, true, 'the 51st message is scrolled into view');
-            assert.ok(await p.evaluate('window.__readAttempts.length >= 1'), 'a receipt POST was attempted');
-        }, { timeout: 8000 });
+        const visible = await fast.waitFor(p, `(() => { const f = document.getElementById('oc-feed'); const row = f.querySelector('[data-id="1"]'); const a = f.getBoundingClientRect(), b = row.getBoundingClientRect(); const mid = (b.top + b.bottom) / 2; return mid >= a.top && mid <= a.bottom; })()`, { timeout: 8000, clockScale: fast.FAST_CLOCK_SCALE });
+        assert.strictEqual(visible, true, 'the 51st message is scrolled into view');
+        const attempted = await fast.waitFor(p, `window.__readAttempts.length >= 1`, { timeout: 8000, clockScale: fast.FAST_CLOCK_SCALE });
+        assert.ok(attempted, 'a receipt POST was attempted');
         let afterFail = await stats();
         if (await p.evaluate('window.__readAttempts.length === 1')) assert.strictEqual(afterFail.seen, 50, 'a failed receipt leaves the row pending, not locally sent');
         // Scroll away while the failed receipt is still pending: the retry must still deliver the observed id.
         await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); f.scrollTop = f.scrollHeight; f.dispatchEvent(new Event('scroll')); })()`);
-        await new Promise((r) => setTimeout(r, 50));
+        await fast.virtualWait(50);
         assert.strictEqual(await p.evaluate(`(() => { const f = document.getElementById('oc-feed'); const row = f.querySelector('[data-id="1"]'); const a = f.getBoundingClientRect(), b = row.getBoundingClientRect(); return (b.top + b.bottom) / 2 < a.top; })()`), true, 'the failed row is scrolled out of view before the retry');
+        const retried = await fast.waitFor(p, `window.__readAttempts.length >= 2 ? { ok: true, gap: window.__readAttempts[1] - window.__readAttempts[0] } : null`, { timeout: 8000, clockScale: fast.FAST_CLOCK_SCALE });
+        assert.ok(retried && retried.ok, 'the pending receipt retries after failure even after scrolling away');
+        assert.ok(retried && retried.gap >= 750, 'the first transient retry waits about a second (backoff)');
+        const retriedTwice = await fast.waitFor(p, `window.__readAttempts.length >= 3 ? { ok: true, gap: window.__readAttempts[2] - window.__readAttempts[1] } : null`, { timeout: 8000, clockScale: fast.FAST_CLOCK_SCALE });
+        assert.ok(retriedTwice && retriedTwice.ok, 'a second transient failure backs off longer and retries');
         await b.eventually(async () => {
-            assert.ok(await p.evaluate('window.__readAttempts.length >= 2'), 'the pending receipt retries after failure even after scrolling away');
-        }, { timeout: 8000 });
-        assert.ok(await p.evaluate('window.__readAttempts[1] - window.__readAttempts[0] >= 750'), 'the first transient retry waits about a second (backoff)');
-        await b.eventually(async () => {
-            assert.ok(await p.evaluate('window.__readAttempts.length >= 3'), 'a second transient failure backs off longer and retries');
             const s2 = await stats();
             assert.strictEqual(s2.seen, 51, 'scrolling away does not lose the observed message receipt');
         }, { timeout: 8000 });
-        assert.ok(await p.evaluate('window.__readAttempts[2] - window.__readAttempts[1] >= 1500'), 'the second transient retry waits longer than the first (exponential backoff)');
+        assert.ok(retriedTwice && retriedTwice.gap >= 1500, 'the second transient retry waits longer than the first (exponential backoff)');
 
         // A permanent permission failure stops immediately: no every-second retry loop; receipts stay suspended for the
         // conversation (newly visible rows are not sent) until an authenticated conversation read succeeds again.
-        await p.evaluate(`(() => {
+        const olderRead = await p.evaluate(`(() => {
             window.__readPosts = [];
             window.__rejectNextRead = true;
             window.__readsDenied = false;
@@ -139,25 +143,26 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             };
             // A read request that starts before the receipt denial will return 200 after it: it must not resume receipts.
             document.dispatchEvent(new Event('visibilitychange'));
+            return typeof window.__releaseOlderRead === 'function';
         })()`);
-        await b.eventually(async () => assert.ok(await p.evaluate('typeof window.__releaseOlderRead === "function"'), 'an older read is in flight'), { timeout: 5000 });
+        assert.ok(olderRead, 'an older read is in flight');
         await h.db.run(`INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)`,
             [conv, bob.id, 'after permission denied', bob.subject_id]);
         await p.evaluate(`(() => {
             document.dispatchEvent(new Event('visibilitychange'));
             const f = document.getElementById('oc-feed'); f.scrollTop = f.scrollHeight; f.dispatchEvent(new Event('scroll'));
         })()`);
-        await b.eventually(async () => {
-            assert.ok(await p.evaluate('window.__readPosts.length >= 1'), 'a receipt POST was made for the new message');
-            assert.ok(await p.evaluate(`(() => { const row = [...document.querySelectorAll('#oc-feed [data-id]')].find((x) => x.textContent.includes('after permission denied')); if (!row) return false; const f = document.getElementById('oc-feed'); const a = f.getBoundingClientRect(), b = row.getBoundingClientRect(); const mid = (b.top + b.bottom) / 2; return mid >= a.top && mid <= a.bottom; })()`), 'the denied message is in view');
-        }, { timeout: 10000 });
-        await new Promise((r) => setTimeout(r, 2500));
+        const readPosted = await fast.waitFor(p, `window.__readPosts.length >= 1`, { timeout: 10000, clockScale: fast.FAST_CLOCK_SCALE });
+        assert.ok(readPosted, 'a receipt POST was made for the new message');
+        const deniedVisible = await fast.waitFor(p, `(() => { const row = [...document.querySelectorAll('#oc-feed [data-id]')].find((x) => x.textContent.includes('after permission denied')); if (!row) return false; const f = document.getElementById('oc-feed'); const a = f.getBoundingClientRect(), b = row.getBoundingClientRect(); const mid = (b.top + b.bottom) / 2; return mid >= a.top && mid <= a.bottom; })()`, { timeout: 10000, clockScale: fast.FAST_CLOCK_SCALE });
+        assert.ok(deniedVisible, 'the denied message is in view');
+        await fast.virtualWait(2500);
         assert.strictEqual(await p.evaluate('window.__readPosts.length'), 1, '401/403 stops the receipt retry loop instead of posting every second');
         assert.strictEqual((await stats()).seen, 51, 'a denied receipt marks nothing seen');
         // The older read (started before the denial) returns 200 now: it is from the previous denial generation, so it must
         // not resume the parked batch.
         await p.evaluate('window.__releaseOlderRead()');
-        await new Promise((r) => setTimeout(r, 300));
+        await fast.virtualWait(300);
         // A newly visible row while suspended stays unsent too.
         const suspRes = await h.db.run(`INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)`,
             [conv, bob.id, 'visible while suspended', bob.subject_id]);
@@ -168,7 +173,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             li.className = 'oc-msg'; li.dataset.id = String(id); li.textContent = 'visible while suspended';
             f.appendChild(li); f.scrollTop = f.scrollHeight; f.dispatchEvent(new Event('scroll'));
         })(${suspId})`);
-        await new Promise((r) => setTimeout(r, 700));
+        await fast.virtualWait(700);
         assert.strictEqual(await p.evaluate('window.__readPosts.length'), 1, 'an older 200 read does not resume receipts; newly visible rows send nothing while suspended');
         assert.strictEqual((await stats()).seen, 51, 'the suspended row is not marked seen');
         // The denied/while-suspended receipts are parked, not lost: a read started after the denial (a new poll 200)
@@ -184,12 +189,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
 
         // A recovery batch of 501 ids is chunked to the server's 500 limit: all 501 are accepted and marked seen,
         // never leaving one silently unsaved while the client believes it was sent.
-        const ids501 = [];
-        for (let i = 0; i < 501; i++) {
-            const r = await h.db.run(`INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)`,
-                [conv, bob.id, `recovery one ${i}`, bob.subject_id]);
-            ids501.push(Number(r.lastInsertRowid));
-        }
+        const ids501 = await insertDmMessages(bob, (i) => `recovery one ${i}`, 501);
         await p.evaluate(`((ids) => {
             window.__recoverBatches = [];
             window.fetch = function (url, opts) {
@@ -221,12 +221,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
 
         // A denied batch must not cancel the transient retry of another batch: the 500-id batch fails 500 once and
         // retries; the 1-id batch is denied 403 and parked; after an authenticated read confirms access it retries too.
-        const idsMix = [];
-        for (let i = 0; i < 501; i++) {
-            const r = await h.db.run(`INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)`,
-                [conv, bob.id, `recovery two ${i}`, bob.subject_id]);
-            idsMix.push(Number(r.lastInsertRowid));
-        }
+        const idsMix = await insertDmMessages(bob, (i) => `recovery two ${i}`, 501);
         await p.evaluate(`((ids) => {
             window.__mixAttempts = 0;
             window.fetch = function (url, opts) {
@@ -252,9 +247,10 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         await b.eventually(async () => {
             const seen = await seenInDb();
             assert.strictEqual(seen, 1055, `the transient batch retries and the parked denied id retries after access is confirmed (seen ${seen})`);
-            assert.ok(await p.evaluate('window.__mixAttempts >= 3'), 'the transient batch retried after the denied one');
         }, { timeout: 10000, interval: 250 });
-        await new Promise((r) => setTimeout(r, 1500));
+        const mixRetried = await fast.waitFor(p, `window.__mixAttempts >= 3`, { timeout: 10000, clockScale: fast.FAST_CLOCK_SCALE });
+        assert.ok(mixRetried, 'the transient batch retried after the denied one');
+        await fast.virtualWait(1500);
         assert.strictEqual(await seenInDb(), 1055, 'no extra receipts after the parked id was accepted');
         assert.ok(await p.evaluate('window.__mixAttempts <= 4'), 'no retry loop after the denial and its reauthorization retry');
 
@@ -287,7 +283,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         assert.strictEqual(await p.evaluate('window.__unackAttempts'), 2, 'the bare 200 did not clear the id; it retried once');
         console.log('dm-views-chrome: prefetched rows stay unread until scrolled into view, failed receipts retry with backoff even after scrolling away, 401/403 parks and suspends receipts until a read started after the denial succeeds, bare 200s clear nothing, 501 ids chunk to 500 and a denial does not cancel a sibling retry');
     } finally {
-        await browser.close().catch(() => {});
+        browser.close().catch(() => {});
         await h.close();
     }
     process.exit(0);
