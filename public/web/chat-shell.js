@@ -79,8 +79,16 @@
   });
 
   // ── The panels: the side column on the left, the people on the right, the conversation between them ──
+  var globalNav = app.querySelector('.oc-global-nav-toggle');
+  var globalRail = globalNav && app.querySelector('.oc-rail-global.is-active');
   function panel(name) {
+    var was = app.getAttribute('data-oc-panel');
     app.setAttribute('data-oc-panel', name);
+    if (globalNav) {
+      globalNav.setAttribute('aria-expanded', String(name === 'side'));
+      if (name === 'side' && was !== name && globalRail) globalRail.focus({ preventScroll: true });
+      if (name === 'main' && was === 'side') globalNav.focus({ preventScroll: true });
+    }
     app.classList.toggle('is-members', name === 'members');
     document.querySelectorAll('[data-oc-panel-toggle]').forEach(function (b) {
       b.setAttribute('aria-pressed', b.getAttribute('data-oc-panel-toggle') === name ? 'true' : 'false');
@@ -90,12 +98,20 @@
     var b = e.target.closest && e.target.closest('[data-oc-panel]');
     if (!b || b === app) return;
     var to = b.getAttribute('data-oc-panel');
-    if (!to) return;
+    if (!to || (b.tagName === 'A' && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey))) return;
     e.preventDefault();
     panel(app.getAttribute('data-oc-panel') === to ? 'main' : to);
   });
   document.querySelectorAll('[data-oc-panel-toggle]').forEach(function (b) {
     b.addEventListener('click', function () { panel(b.getAttribute('data-oc-panel-toggle')); });
+  });
+
+  if (globalNav) document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && app.getAttribute('data-oc-panel') === 'side' && !e.defaultPrevented &&
+        e.target.closest && e.target.closest('.oc-side, .oc-rail, .oc-global-nav-toggle')) {
+      e.preventDefault();
+      panel('main');
+    }
   });
 
   // ── The phone: swipe right from the conversation for the side column, left for the people ──
@@ -111,9 +127,9 @@
       var dx = e.clientX - startX, dy = e.clientY - startY;
       if (Math.abs(dx) < 60 || Math.abs(dy) > Math.abs(dx)) return;
       var here = app.getAttribute('data-oc-panel');
-      if (dx > 0 && here === 'main') panel('side');
+      if (dx > 0 && here === 'main' && (!globalNav || globalNav.getClientRects().length)) panel('side');
       else if (dx > 0 && here === 'members') panel('main');
-      else if (dx < 0 && here === 'main') panel('members');
+      else if (dx < 0 && here === 'main' && !globalNav) panel('members');
       else if (dx < 0 && here === 'side') panel('main');
     }, { passive: true });
   }
@@ -166,7 +182,7 @@
   // The place that is open, pressed again from the list: back into its conversation, with no reload.
   document.addEventListener('click', function (e) {
     var here = e.target.closest && e.target.closest('.oc-rail-icon.is-active');
-    if (!here || !phone() || !talk || app.getAttribute('data-oc-panel') !== 'side' || e.metaKey || e.ctrlKey) return;
+    if (!here || (!globalNav && (!phone() || !talk)) || app.getAttribute('data-oc-panel') !== 'side' || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
     panel('main');
   });
