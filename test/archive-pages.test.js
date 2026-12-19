@@ -22,7 +22,7 @@ const T = (min) => `${DAY}T10:${String(min).padStart(2, '0')}:00.000Z`;
 const TODAY = new Date().toISOString().slice(0, 10);
 
 t('boot', async () => {
-    h = await boot({ env: { CHAT_WEB_URL: SITE } });
+    h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1' } }); // gate on: the pages stay off in production until the opt-out control exists
     const db = require('../server/db/database');
     for (const [id, username, display, subject] of [[9101, 'zedalpha', 'Zed Alpha', SA], [9102, 'zedbob', 'Zed Bob', SB], [9103, 'zedcarol', 'Zed Carol', SC]]) {
         await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', [id, username, display, subject]);
@@ -61,6 +61,9 @@ t('boot', async () => {
     await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9104, ?, ?, ?)', ['zedrenamed', 'Zed Renamed', SD]);
     await cm([9009, null, 9104, null, 'oldname-zed', 'renamedorchid visible', 'chat', 1, 0, 0, null, SD, null, T(12), null]);
     globalThis.__SD = SD;
+    // Legacy account with no subject: the name must render unlinked (no durable identity to link by).
+    await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9105, ?, ?, NULL)', ['legacyzed', 'Legacy Zed']);
+    await cm([9010, null, 9105, null, 'legacyzed', 'legacyorchid visible', 'chat', 1, 0, 0, null, null, null, T(13), null]);
 });
 
 t('/logs index: search forms and the recent global day', async () => {
@@ -84,6 +87,8 @@ t('global day page: visible only, canonical, JSON-LD, never shared-cacheable', a
     assert.ok(r.text.includes('"@type":"DiscussionForumPosting"') || r.text.includes('"@type": "DiscussionForumPosting"'), 'DiscussionForumPosting JSON-LD');
     assert.ok(r.text.includes('/logs/m/c9001'), 'permalinks present');
     assert.ok(r.text.includes(`/logs/u/${globalThis.__SD}`), 'renamed account links by stable subject, not snapshot name');
+    assert.ok(r.text.includes('legacyorchid visible') && r.text.includes('>legacyzed<'), 'legacy author name renders');
+    assert.ok(!r.text.includes('/logs/u/legacyzed'), 'legacy author without a subject is never linked by name');
     assert.ok(r.text.includes(`/logs/global/2026-10-25`) && r.text.includes(`/logs/global/2026-10-27`), 'prev/next day links');
     assert.ok(r.cache.includes('no-store') && !r.cache.includes('public'), 'past day is no-store: viewer chrome must not be shared-cached and removals leave at once');
 });

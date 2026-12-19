@@ -425,7 +425,8 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // The public chat archive's crawlable pages (server/archive/pages.js, plan-public-chat-1218 piece 2):
     // readable without JavaScript; every visibility rule lives in server/archive/archive.js. Mounted BEFORE
     // the web router: its catch-all renders the not-found card for HTML navigations, which would shadow /logs.
-    app.use(require('./archive/pages').createLogRoutes({ config }));
+    // Off (config.archivePages.enabled) until the settings opt-out write path exists.
+    if (config.archivePages.enabled) app.use(require('./archive/pages').createLogRoutes({ config }));
     const webRoutes = require('./web/pages').createWebRoutes({ config });
     app.use(webRoutes);
     // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the Markdown twins of the public

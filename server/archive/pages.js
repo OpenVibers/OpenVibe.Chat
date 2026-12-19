@@ -81,10 +81,11 @@ function authorHtml(m) {
         return `<a href="${esc(href)}">${name}</a>${plat ? `<span class="ov-logs-badge">${esc(plat)}</span>` : ''}`;
     }
     if (a.kind === 'account') {
-        // Link by the stable subject, not the snapshot name: a renamed account's old
-        // messages must still land on the same person page.
-        const ref = a.subjectId || a.name || '';
-        return `<a href="/logs/u/${encodeURIComponent(ref)}">${name}</a>`;
+        // Link by the stable subject only: a renamed account's old messages still land on
+        // the same person page. Legacy rows without a subject have no durable identity —
+        // a name link could open the wrong person's history, so the name renders plain.
+        if (!a.subjectId) return name;
+        return `<a href="/logs/u/${encodeURIComponent(a.subjectId)}">${name}</a>`;
     }
     return name; // anon reads 'guest'; deleted reads 'deleted account' — plain, no lookup route
 }
