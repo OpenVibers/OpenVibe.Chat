@@ -42,6 +42,7 @@ const TABLES = [
     'link_previews', 'link_preview_cache',   // 0065: address previews beside the message, and the address cache
     'dm_link_preview_settings',              // 0070: a person's link previews in DMs (on unless they say otherwise)
     'chat_server_timeouts', 'chat_command_polls', 'chat_command_poll_votes', 'chat_command_reminders', 'chat_registered_commands',
+    'archive_opt_outs',                      // 0096: public-archive per-person opt-outs (R1218-1642-1)
     'room_memory',                           // 0071: what a room keeps between summaries
     'room_message_attachments',              // 0081: the files a room message carries (Media's composer attachments)
     'global_message_attachments',            // 0092: the verified files carried by a Global message
@@ -57,6 +58,7 @@ const INDEXES = [
     'idx_room_messages_room', 'idx_room_members_user', 'idx_network_blocks_blocked', 'idx_mod_actions_created',
     'idx_dm_contacts_user', 'idx_rooms_forum_space',
     'chat_app_link_tokens_by_person', 'chat_app_link_tokens_expiry', 'chat_app_callbacks_by_chat', 'chat_app_callbacks_expiry',
+    'idx_chat_messages_archive_tsv', 'idx_room_messages_archive_tsv',   // 0097/0098: archive full-text search
     'idx_link_previews_message',
     'global_message_attachments_id', 'global_message_attachments_message',
 ];
