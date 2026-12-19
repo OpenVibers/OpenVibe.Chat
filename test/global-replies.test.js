@@ -27,7 +27,7 @@ assert.ok(/action === 'reply'\) startReply\(li, m\)/.test(js) && /action === 'co
 assert.ok(/replying \? \{ type: 'chat', message: text, reply_to_id: replying\.id \}/.test(js), 'the reply goes with the message');
 assert.ok(/stopReply\(\);\s*input\.value = ''/.test(js), 'sending ends it');
 assert.ok(/words\.appendChild\(document\.createTextNode\('Replying to '\)\)/.test(js), 'Replying to <name>');
-assert.ok(/if \(m\.reply_to && m\.reply_to\.id\) \{[^}]*quoteFor\(li, \{ id: m\.reply_to\.id, name: m\.reply_to\.username, text: m\.reply_to\.message \}\)/.test(js), 'a new line quotes what it answers');
+// global-room-cards-chrome.test.js exercises the actual human quote and collapsed AI-parent redaction.
 assert.ok(/function resolveReplies\(\)/.test(js) && /if \(cfg\.view === 'global'\) resolveReplies\(\);/.test(js), 'the first page too');
 assert.ok(/p\.scrollIntoView\(\{ block: 'center'/.test(js) && /p\.classList\.add\('oc-flash'\)/.test(js), 'a tap goes to it');
 assert.ok(/navigator\.clipboard\.writeText\(words\)/.test(js), 'Copy');

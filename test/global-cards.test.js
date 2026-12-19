@@ -61,5 +61,17 @@ const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages
 assert.ok(/\(m\.message_type \|\| 'chat'\) === 'chat' \|\| m\.message_type === 'channel-sound' \|\| eventCards\.eventOf\(m\)\) && !\(m\.user_id/.test(pages), 'the first page keeps the announcements and channel sound lines');
 const client = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.js'), 'utf8');
 assert.ok(/function globalItem\(m\) \{\s*var ev = eventOf\(m\);\s*if \(ev\) \{/.test(client), 'the live feed draws them too');
-assert.ok(/m\.message_type === 'channel-sound'[^\n]*eventOf\(m\)\) && !m\.is_deleted\) append\(globalItem\(m\), m\.id\)/.test(client), 'and after a reconnect, keeping channel sound lines too');
+const grouping = require('../server/web/global-room-feed');
+if (grouping.mark) {
+    const grouped = grouping.renderRows([
+        { ...base, id: 2, is_global: false, message_type: 'chat', message: 'Talking in the room', stream_id: 42, channel_user_id: 7, stream_channel: 'alex' },
+        { ...base, id: 3, is_global: true, metadata: { kind: 'live_link', url: 'https://openvibe.live/@alex' } },
+        { ...base, id: 4, is_global: false, stream_id: 42, channel_user_id: 7, stream_channel: 'alex',
+            message_type: 'channel-sound', sound: { command: 'sustina' } },
+    ], globalMessage);
+    assert.match(grouped, /data-id="2"[\s\S]*<\/details><\/li>\n<li class="oc-msg oc-ev-row[^"]*" data-id="3"/,
+        'the real SSR renderer keeps the announcement card outside folded room lines');
+    assert.match(grouped, /data-id="4"[^>]*data-room-announcement[\s\S]*channel-sound-pill/, 'the visible sound announcement stays a room event');
+}
+/* Realtime and recovered announcements, including sound, are exercised in global-room-cards-chrome.test.js. */
 console.log("global-cards: Global's announcements are cards: live, a saved broadcast, updates shipped, a Rundown story");

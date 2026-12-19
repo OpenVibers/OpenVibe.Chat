@@ -234,25 +234,32 @@
       feed.classList.add('is-grouped');
       Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-day, :scope > .oc-where-div'), function (n) { n.remove(); });
       var prev = null, prevWhere = null;
-      Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-msg'), function (li) {
+      Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-msg, :scope > .oc-global-room'), function (li) {
+        if (li.classList.contains('oc-global-room')) {
+          // A folded room is a break between the Global rows on either side.
+          if (prev) prev.who = null;
+          return;
+        }
         var name = li.querySelector(':scope > .oc-name'), where = li.querySelector(':scope > .oc-where'), time = li.querySelector(':scope > .oc-time');
         var isEv = li.classList.contains('oc-ev-row');
-        var wk = isEv ? prevWhere : whereKey(li, where);
-        var who = isEv ? null : senderKey(li, name);
+        // A played-sound notice carries its own chip; it neither needs nor moves a conversation divider.
+        var isNotice = isEv || li.hasAttribute('data-room-announcement');
+        var wk = isNotice ? prevWhere : whereKey(li, where);
+        var who = isNotice ? null : senderKey(li, name);
         var at = time && time.dateTime ? new Date(time.dateTime) : null;
         var sameDay = !!(prev && at && prev.at && dayOf(prev.at) === dayOf(at));
         if (at && !sameDay) { var d = document.createElement('li'); d.className = 'oc-day'; d.textContent = dayName(at); /* a list item: a role on an li breaks the list (axe list, the browser check 11-15) */ feed.insertBefore(d, li); }
         if (at && !sameDay) prevWhere = null;   // after a day line, where the talk is gets said again
         // 12-18 (the owner: the channel names "waste hella space and not intuitive"): where the talk moves to another
         // stream (or back to Global), one line says so, instead of a chip beside every name. Announcements do not move it.
-        if (!isEv && name && wk !== (prevWhere || '') && (wk || prevWhere)) {
+        if (!isNotice && name && wk !== (prevWhere || '') && (wk || prevWhere)) {
           var dv = document.createElement('li');
           dv.className = 'oc-where-div' + (where && where.classList.contains('is-live') ? ' is-live' : '');
           if (where) dv.appendChild(where.cloneNode(true));
           else { var g = document.createElement('span'); g.className = 'oc-where oc-where--global'; g.textContent = wk ? 'Stream chat' : 'Global chat'; dv.appendChild(g); }
           feed.insertBefore(dv, li);
         }
-        if (!isEv && name) prevWhere = wk;
+        if (!isNotice && name) prevWhere = wk;
         // The platform a relayed line came from (RS, Kick, Twitch…) sits at the end of the name line (the owner, 12-18).
         var plat = name && name.querySelector('.oc-plat');
         if (plat) { plat.classList.add('is-end'); li.insertBefore(plat, name.nextSibling); }
@@ -290,7 +297,7 @@
     group();
     if (window.MutationObserver) new MutationObserver(function (list) {
       if (grouping) return;
-      var touched = list.some(function (m) { return Array.prototype.some.call(m.addedNodes, function (n) { return n.nodeType === 1 && n.classList.contains('oc-msg'); }) || Array.prototype.some.call(m.removedNodes, function (n) { return n.nodeType === 1 && n.classList.contains('oc-msg'); }); });
+      var touched = list.some(function (m) { return Array.prototype.some.call(m.addedNodes, function (n) { return n.nodeType === 1 && n.matches('.oc-msg, .oc-global-room'); }) || Array.prototype.some.call(m.removedNodes, function (n) { return n.nodeType === 1 && n.matches('.oc-msg, .oc-global-room'); }); });
       if (touched) group();
     }).observe(feed, { childList: true });
   }

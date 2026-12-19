@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const ovServe = require('openvibe-shared/serve');
+const { mark: chatAiMark } = require('./global-room-feed');
 const sharedSeo = require('openvibe-shared/seo');
 const social = require('openvibe-shared/social');
 const appIcon = require('openvibe-shared/app-icon');
@@ -211,6 +212,7 @@ ${head}
 ${appIcon.headTags({ site: 'network' })}
 ${INSTALL_LINKS}
 <link rel="stylesheet" href="${asset('chat.css')}">
+${chatAiMark ? `<link rel="stylesheet" href="${ovServe.url('chat-ai-mark.css')}">` : ''}
 <link rel="stylesheet" href="${ovServe.url('messages.css')}">
 ${o.shell ? `<link rel="stylesheet" href="${asset('chat-shell.css')}">` : ''}
 <link rel="stylesheet" href="${ovServe.url('items.css')}">
@@ -235,6 +237,8 @@ ${VIEWS_SCRIPT}
 ${o.embedded ? `<script src="${asset('embed-app.js')}"></script>` : `<script src="${ovServe.url('navbar.js')}" defer></script>`}
 ${String(o.body || '').includes('data-ov-machines') ? '<script src="/shared/machines.js" defer></script>' : ''}
 <script src="${ovServe.url('footer.js')}" defer></script>
+${o.script && chatAiMark ? `<script src="${ovServe.url('chat-ai-mark-client.js')}" defer></script>` : ''}
+${o.page?.roomCards ? `<script src="${asset('global-room-feed.js')}" defer></script>` : ''}
 ${o.script ? `<script src="${asset('chat-history.js')}" defer></script>
 <script src="${asset('chat.js')}" defer></script>` : ''}
 ${o.shell ? `<script src="${asset('chat-shell.js')}" defer></script>` : ''}
