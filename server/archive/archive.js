@@ -36,8 +36,15 @@
  * lookup and person filters entirely -- a guest id must neither confirm itself
  * nor group a guest's history.
  *
+ * Relay log (12-19, the owner: every public relay message, "even if the relay user is banned or blocked"):
+ * relay_log rows are messages people sent in public on an outside platform (RobotStreamer, Twitch, Kick,
+ * YouTube), logged where they were sent. They are their own source (refs 'l<id>', scope 'relay'), shown by
+ * platform and platform channel; hidden or banned on OpenVibe does not remove them. Relay copies in
+ * global chat stay in the chat branch as before; the log holds the relayed stream chat the archive never had,
+ * so nothing shows twice.
+ *
  * Refs: chat_messages rows are 'c<id>', room_messages rows are 'r<id>'; a bare
- * number is a chat_messages id. Cursors are opaque keyset cursors on
+ * number is a chat_messages id; relay_log rows are 'l<id>'. Cursors are opaque keyset cursors on
  * (timestamp, ref); after/before are inclusive ISO timestamp bounds.
  */
 const { platformOf } = require('../chat/relay-visibility');
@@ -80,14 +87,16 @@ function createChatArchive(db) {
         const subject = !platform && SUBJECT_RE.test(ref) ? ref : (!platform && user && user.subject_id) || null;
         const userId = !platform && user ? Number(user.id) : (!platform && /^\d+$/.test(ref) ? Number(ref) : null);
         const nameLower = !subject && userId == null ? ref.toLowerCase() : null;
-        const chatParts = [], chatParams = [], roomParts = [], roomParams = [];
+        const chatParts = [], chatParams = [], roomParts = [], roomParams = [], logParts = [], logParams = [];
         if (subject) { chatParts.push('cm.subject_id = ?'); chatParams.push(subject); roomParts.push('rm.subject_id = ?'); roomParams.push(subject); }
         if (userId != null) { chatParts.push('cm.user_id = ?'); chatParams.push(userId); roomParts.push('rm.user_id = ?'); roomParams.push(userId); }
-        if (nameLower) { chatParts.push('(lower(cm.username) = ? AND cm.subject_id IS NULL AND cm.anon_id IS NULL)'); chatParams.push(nameLower); roomParts.push('1 = 0'); }
+        if (nameLower) { chatParts.push('(lower(cm.username) = ? AND cm.subject_id IS NULL AND cm.anon_id IS NULL)'); chatParams.push(nameLower); roomParts.push('1 = 0');
+            logParts.push('rl.username_key = ?'); logParams.push(nameLower.replace(/^\s*\[[a-z]+\]\s*/, '').trim()); }
         return {
             user, subject, userId,
             chatSql: chatParts.length ? `(${chatParts.join(' OR ')})` : null, chatParams,
             roomSql: roomParts.length ? `(${roomParts.join(' OR ')})` : null, roomParams,
+            logSql: logParts.length ? `(${logParts.join(' OR ')})` : null, logParams,
         };
     }
 
@@ -136,13 +145,24 @@ function createChatArchive(db) {
             cu.username AS _ctx_username, cu.display_name AS _ctx_display, cu.subject_id AS _ctx_subject,
             cm.source_platform AS _platform, (cm.anon_id IS NOT NULL) AS _is_anon,
             cm.is_global AS _is_global,
-            cm.message AS text, cm.reply_to_id AS reply_to_id, cm.edited_at AS edited_at`;
+            cm.message AS text, cm.reply_to_id AS reply_to_id, cm.edited_at AS edited_at,
+            NULL AS _relay_channel, NULL AS _relay_channel_name`;
     const ROOM_COLS = `SELECT 'r' || rm.id AS ref, rm.id AS numeric_id, 'room' AS source, rm.created_at AS ts,
             NULL::bigint AS stream_id, NULL::bigint AS channel_user_id, rm.room_id AS room_id, r.server_id AS server_id,
             rm.user_id AS _uid, rm.subject_id AS _subject, NULL AS _snap_name,
             cu.username AS _ctx_username, cu.display_name AS _ctx_display, cu.subject_id AS _ctx_subject,
             NULL AS _platform, false AS _is_anon, NULL AS _is_global,
-            rm.message AS text, NULL::bigint AS reply_to_id, NULL AS edited_at`;
+            rm.message AS text, NULL::bigint AS reply_to_id, NULL AS edited_at,
+            NULL AS _relay_channel, NULL AS _relay_channel_name`;
+
+    const LOG_COLS = `SELECT 'l' || rl.id AS ref, rl.id AS numeric_id, 'log' AS source, rl.sent_at AS ts,
+            rl.via_stream_id AS stream_id, NULL::bigint AS channel_user_id, NULL::bigint AS room_id, NULL::bigint AS server_id,
+            NULL::bigint AS _uid, NULL AS _subject, rl.username AS _snap_name,
+            NULL AS _ctx_username, NULL AS _ctx_display, NULL AS _ctx_subject,
+            rl.platform AS _platform, false AS _is_anon, NULL AS _is_global,
+            rl.message AS text, NULL::bigint AS reply_to_id, NULL AS edited_at,
+            rl.external_channel AS _relay_channel, rl.external_channel_name AS _relay_channel_name`;
+    const LOG_FROM = 'relay_log rl';
 
     function authorOf(row) {
         if (row._ctx_username || row._ctx_display) {
@@ -157,7 +177,8 @@ function createChatArchive(db) {
         return {
             ref: row.ref,
             source: row.source,
-            scope: row.source === 'room' ? 'room' : (row._is_global ? 'global' : 'channel'),
+            scope: row.source === 'room' ? 'room' : row.source === 'log' ? 'relay' : (row._is_global ? 'global' : 'channel'),
+            relayChannel: row.source === 'log' ? { platform: row._platform, id: row._relay_channel || null, name: row._relay_channel_name || null } : null,
             roomId: row.room_id != null ? Number(row.room_id) : null,
             serverId: row.server_id != null ? Number(row.server_id) : null,
             author: authorOf(row),
@@ -194,6 +215,8 @@ function createChatArchive(db) {
         const branches = [];
         const wantChat = scope !== 'room';
         const wantRoom = !platform && (!scope || scope === 'room');
+        const roomOnly = opts.roomId != null || opts.roomSlug || opts.standalone || opts.channelSlug || opts.serverSlug;
+        const wantLog = (!scope || scope === 'relay') && !roomOnly;
         if (wantChat) {
             const params = [];
             const parts = [CHAT_PUBLIC];
@@ -216,6 +239,15 @@ function createChatArchive(db) {
             if (personP) { if (personP.roomSql) { parts.push(personP.roomSql); params.push(...personP.roomParams); } else parts.push('1 = 0'); }
             parts.push(...timePred('rm.created_at', params), ...searchPred('rm.message', params));
             branches.push({ cols: ROOM_COLS, from: 'room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id', parts, params, tsExpr: 'rm.created_at', idExpr: 'rm.id', srcLit: `'room'` });
+        }
+        if (wantLog) {
+            const params = [];
+            const parts = ["rl.platform IN ('rs', 'twitch', 'kick', 'youtube')"];
+            if (platform) { const want = platformOf(platform); if (want) { parts.push('rl.platform = ?'); params.push(want); } else parts.push('1 = 0'); }
+            if (opts.relayChannel != null && opts.relayChannel !== '') { parts.push('rl.external_channel = ?'); params.push(String(opts.relayChannel)); }
+            if (personP) { if (personP.logSql) { parts.push(personP.logSql); params.push(...personP.logParams); } else parts.push('1 = 0'); }
+            parts.push(...timePred('rl.sent_at', params), ...searchPred('rl.message', params));
+            branches.push({ cols: LOG_COLS, from: LOG_FROM, parts, params, tsExpr: 'rl.sent_at', idExpr: 'rl.id', srcLit: `'log'` });
         }
         if (!branches.length) return { messages: [], nextCursor: null };
 
@@ -255,12 +287,13 @@ function createChatArchive(db) {
 
     function parseRef(ref) {
         if (typeof ref === 'number' && Number.isSafeInteger(ref)) return { source: 'chat', id: ref };
-        const m = /^([cr])(\d+)$/.exec(String(ref || ''));
+        const m = /^([crl])(\d+)$/.exec(String(ref || ''));
         if (!m) return null;
-        return { source: m[1] === 'r' ? 'room' : 'chat', id: Number(m[2]) };
+        return { source: m[1] === 'r' ? 'room' : m[1] === 'l' ? 'log' : 'chat', id: Number(m[2]) };
     }
 
     async function fetchRaw(source, id) {
+        if (source === 'log') return (await db.get(`${LOG_COLS} FROM ${LOG_FROM} WHERE rl.id = ?`, [id])) || null;
         if (source === 'room') {
             return (await db.get(`${ROOM_COLS} FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE rm.id = ? AND ${ROOM_PUBLIC}`, [id])) || null;
         }
@@ -275,7 +308,13 @@ function createChatArchive(db) {
         const n = clampContext(context);
         let before = [], after = [];
         if (n > 0) {
-            if (parsed.source === 'room') {
+            if (parsed.source === 'log') {
+                // neighbours on the same platform channel (or the same OpenVibe stream for rows from before channels were known)
+                const where = target._relay_channel ? 'rl.platform = ? AND rl.external_channel = ?' : 'rl.platform = ? AND rl.external_channel IS NULL AND rl.via_stream_id IS NOT DISTINCT FROM ?';
+                const key = [target._platform, target._relay_channel || (target.stream_id == null ? null : Number(target.stream_id))];
+                before = await db.all(`${LOG_COLS} FROM ${LOG_FROM} WHERE ${where} AND (ov_ts(rl.sent_at) < ov_ts(?) OR (ov_ts(rl.sent_at) = ov_ts(?) AND rl.id < ?)) ORDER BY ov_ts(rl.sent_at) DESC, rl.id DESC LIMIT ?`, [...key, target.ts, target.ts, Number(target.numeric_id), n]);
+                after = await db.all(`${LOG_COLS} FROM ${LOG_FROM} WHERE ${where} AND (ov_ts(rl.sent_at) > ov_ts(?) OR (ov_ts(rl.sent_at) = ov_ts(?) AND rl.id > ?)) ORDER BY ov_ts(rl.sent_at) ASC, rl.id ASC LIMIT ?`, [...key, target.ts, target.ts, Number(target.numeric_id), n]);
+            } else if (parsed.source === 'room') {
                 const where = `${ROOM_PUBLIC} AND rm.room_id = ?`;
                 before = await db.all(`${ROOM_COLS} FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${where} AND (ov_ts(rm.created_at) < ov_ts(?) OR (ov_ts(rm.created_at) = ov_ts(?) AND rm.id < ?)) ORDER BY ov_ts(rm.created_at) DESC, rm.id DESC LIMIT ?`, [target.room_id, target.ts, target.ts, target.numeric_id, n]);
                 after = await db.all(`${ROOM_COLS} FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${where} AND (ov_ts(rm.created_at) > ov_ts(?) OR (ov_ts(rm.created_at) = ov_ts(?) AND rm.id > ?)) ORDER BY ov_ts(rm.created_at) ASC, rm.id ASC LIMIT ?`, [target.room_id, target.ts, target.ts, target.numeric_id, n]);
@@ -294,7 +333,7 @@ function createChatArchive(db) {
     async function person(name, opts = {}) {
         const platform = opts.platform ? (platformOf(opts.platform) || String(opts.platform)) : null;
         const pred = await personPredicates(name, { platform });
-        let chatCount = 0, roomCount = 0, probe = null;
+        let chatCount = 0, roomCount = 0, logCount = 0, probe = null;
         if (pred && pred.chatSql) {
             const parts = [CHAT_PUBLIC, CHAT_SCOPED, pred.chatSql];
             const params = [...pred.chatParams];
@@ -306,7 +345,13 @@ function createChatArchive(db) {
         if (!platform && pred && pred.roomSql) {
             roomCount = Number((await db.get(`SELECT COUNT(*) AS n FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${ROOM_PUBLIC} AND ${pred.roomSql}`, [...pred.roomParams])).n);
         }
-        const total = chatCount + roomCount;
+        if (pred && pred.logSql) {
+            const parts = [pred.logSql]; const params = [...pred.logParams];
+            if (platform) { const want = platformOf(platform); if (want) { parts.push('rl.platform = ?'); params.push(want); } else parts.push('1 = 0'); }
+            logCount = Number((await db.get(`SELECT COUNT(*) AS n FROM relay_log rl WHERE ${parts.join(' AND ')}`, params)).n);
+            if (!probe && logCount) probe = await db.get(`SELECT rl.username AS snap, rl.platform AS platform, false AS is_anon, NULL AS subject FROM relay_log rl WHERE ${parts.join(' AND ')} ORDER BY ov_ts(rl.sent_at) DESC LIMIT 1`, params);
+        }
+        const total = chatCount + roomCount + logCount;
         let kind, displayName;
         const subjectId = (pred && pred.subject) || (probe && probe.subject) || null;
         if (pred && pred.user) { kind = 'account'; displayName = pred.user.display_name || pred.user.username || String(name); }
@@ -320,11 +365,19 @@ function createChatArchive(db) {
             displayName,
             subjectId: (pred && pred.user && pred.user.subject_id) || subjectId,
             platform: platform || (probe && probe.platform) || null,
-            counts: { chat: chatCount, rooms: roomCount, total },
+            counts: { chat: chatCount, rooms: roomCount, relay: logCount, total },
         };
     }
 
-    return { messages, search, message, person };
+    // The days each platform has logged messages, newest first (one grouped read for the /logs index).
+    async function relayDays({ since } = {}) {
+        const rows = await db.all(`SELECT platform, substr(sent_at, 1, 10) AS day FROM relay_log WHERE sent_at >= ? GROUP BY 1, 2 ORDER BY 2 DESC`, [String(since || '')]);
+        const out = {};
+        rows.forEach((r) => { (out[r.platform] = out[r.platform] || []).push(r.day); });
+        return out;
+    }
+
+    return { messages, search, message, person, relayDays };
 }
 
 module.exports = { createChatArchive };

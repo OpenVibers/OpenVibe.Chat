@@ -69,8 +69,9 @@ const server = http.createServer((req, res) => {
                 const card = (kind) => document.querySelector('.oc-feed.is-grouped > .oc-ev-row--' + kind + ' > .oc-ev');
                 const info = (kind) => {
                     const c = card(kind), body = c.querySelector('.oc-ev-body'), title = c.querySelector('.oc-ev-title'), go = c.querySelector('.oc-ev-go');
-                    const cs = getComputedStyle(title);
-                    return { card: rect(c), body: rect(body), title: { ...rect(title), text: title.textContent, clamp: cs.webkitLineClamp || cs.getPropertyValue('-webkit-line-clamp'), line: parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.3, scrollH: title.scrollHeight, clientH: title.clientHeight }, go: { ...rect(go), text: go.textContent, scrollW: go.scrollWidth, clientW: go.clientWidth } };
+                    const cs = getComputedStyle(title), cardStyle = getComputedStyle(c);
+                    const contentWidth = c.clientWidth - parseFloat(cardStyle.paddingLeft) - parseFloat(cardStyle.paddingRight);
+                    return { card: rect(c), contentWidth, body: rect(body), title: { ...rect(title), text: title.textContent, clamp: cs.webkitLineClamp || cs.getPropertyValue('-webkit-line-clamp'), line: parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.3, scrollH: title.scrollHeight, clientH: title.clientHeight }, go: { ...rect(go), text: go.textContent, scrollW: go.scrollWidth, clientW: go.clientWidth } };
                 };
                 const pic = (kind) => {
                     const c = card(kind), p = c.querySelector('.oc-ev-pic'), pr = p.getBoundingClientRect();
@@ -98,7 +99,8 @@ const server = http.createServer((req, res) => {
                 assert.ok(s[kind].body.w >= minBody, `${width}: ${kind} body is readable (${s[kind].body.w})`);
             }
             if (width === 390) {
-                assert.ok(s.deploy.body.w > 200 && s.deploy.body.w > s.live.body.w + 80, `390: the no-picture update card uses the full width (${s.deploy.body.w})`);
+                // The live card is full-bleed; compare the shipped list to its own available content box.
+                assert.ok(Math.abs(s.deploy.body.w - s.deploy.contentWidth) <= 1, `390: shipped body fills its card (${s.deploy.body.w} of ${s.deploy.contentWidth})`);
                 assert.ok(s.deploy.go.t > s.deploy.title.b && s.deploy.go.l < s.deploy.body.l + 4, '390: See what shipped sits on its own row under the full-width list');
                 assert.ok(s.deployItems.every((it) => it.w >= s.deploy.body.w - 2), '390: update items use the card width');
                 assert.ok(s.vod.title.h <= s.vod.title.line * 2 + 2, '390: the saved-broadcast title keeps two lines');
