@@ -196,12 +196,26 @@ test('relay platform filters canonicalize like moderation: aliases, case and whi
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [26, null, null, null, 'TabFan', 'zelda tabstored part', 'chat', 1, 0, 0, '\tYT\n', null, null, T(16), null]);
     await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [27, null, null, null, 'NbspFan', 'zelda nbspstored part', 'chat', 1, 0, 0, `${NBSP}YouTube${NBSP}`, null, null, T(17), null]);
-    const yt = ['c15', 'c25', 'c26', 'c27', 'c19', 'c22'];
+    // Narrow NBSP + thin space and BOM wrappers (the rest of JS trim()'s set), plus a
+    // hidden relay whose tag is followed by a narrow NBSP: moderation hides it (JS \s is
+    // Unicode-wide), so the archive must hide it too — one whitespace set for both parsers.
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [28, null, null, null, 'NarrowFan', 'zelda narrowstored part', 'chat', 1, 0, 0, '\u202fYT\u2009', null, null, T(18), null]);
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [29, null, null, null, 'BomFan', 'zelda bomstored part', 'chat', 1, 0, 0, '\ufeffYouTube', null, null, T(18), null]);
+    await db.run('INSERT INTO hidden_relay_users (channel_id, platform, external_username) VALUES (NULL, ?, ?)', ['youtube', 'HideNbspFan']);
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [30, null, null, null, '[YouTube]\u202fHideNbspFan', 'zelda nbsptagged hidden', 'chat', 1, 0, 0, 'youtube', null, null, T(20), null]);
+    const yt = ['c15', 'c25', 'c26', 'c27', 'c28', 'c29', 'c19', 'c22'];
     assert.deepEqual(refs(await archive.messages({ platform: 'youtube' })), yt, 'canonical filter meets stored aliases, tabs, newlines and NBSP');
     assert.deepEqual(refs(await archive.messages({ platform: 'YT' })), yt, 'filter alias folds case');
     assert.deepEqual(refs(await archive.messages({ platform: ' YouTube ' })), yt, 'filter whitespace and case fold');
     assert.deepEqual(refs(await archive.messages({ platform: '\tYouTube\n' })), yt, 'filter tab/newline folds like moderation');
     assert.deepEqual(refs(await archive.messages({ platform: `${NBSP}yt${NBSP}` })), yt, 'filter NBSP folds like moderation');
+    assert.deepEqual(refs(await archive.messages({ platform: '\u202fyt\ufeff' })), yt, 'filter narrow-NBSP/BOM folds like moderation');
+    assert.ok(!JSON.stringify(await archive.messages({ platform: 'youtube' })).includes('nbsptagged'), 'an NBSP-after-tag hidden relay stays hidden (visibility parity)');
+    assert.equal((await archive.person('NarrowFan', { platform: 'youtube' })).counts.total, 1, 'person counts meet a narrow-NBSP/thin-space-wrapped stored platform');
+    assert.equal((await archive.person('BomFan', { platform: 'yt' })).counts.total, 1, 'person counts meet a BOM-wrapped stored platform');
     assert.equal((await archive.person('TabFan', { platform: 'youtube' })).counts.total, 1, 'person counts meet a tab/newline-wrapped stored platform');
     assert.equal((await archive.person('NbspFan', { platform: 'yt' })).counts.total, 1, 'person counts meet an NBSP-wrapped stored platform');
     assert.deepEqual(refs(await archive.messages({ platform: 'robotstreamer' })), [], 'the rs alias family has no rows here, and never falls back to unfiltered');
