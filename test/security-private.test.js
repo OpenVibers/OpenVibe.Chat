@@ -5,11 +5,8 @@
  * by route; this suite covers the class: it seeds a private community room, a private call room and
  * a DM, each with words found nowhere else, then GETs EVERY route the booted app has (listed from
  * Express's router stack, test/security-crawl.js), with the private rooms' slugs and message ids,
- * the DM's id and its participants' names in every parameter, plus the pages. Every route is
- * requested as a signed-in stranger (the outsider who reaches authenticated handlers); a
- * representative sample spanning the route table is requested as anonymous, a blocked person and
- * chat staff too (they are permission variants of the same handlers, and the write/id-swap checks
- * below exercise both outsiders on every path). None of those words may appear. Chat staff may
+ * the DM's id and its participants' names in every parameter, plus the pages, as anonymous, a
+ * signed-in stranger and someone the room blocked. None of those words may appear. Chat staff may
  * look into private rooms (the moderation rule) but are strangers to DMs.
  *
  * Then the paths the crawl cannot reach: the WebSocket (joining the private room, and a message
@@ -83,10 +80,6 @@ t('control: members see all of it (the seeded words are live)', async () => {
 });
 
 t('every GET route and page: nothing of the private rooms or the DM reaches anonymous, a stranger, a blocked person; staff get no DM', async () => {
-    // One concrete value per route parameter (the seeded private resource the route acts on), not
-    // every candidate per route: the seeded words are in the private rooms and the DM, so every
-    // route is requested against the private data it could expose; extra probes below exercise
-    // query strings and the other seeded resources.
     const q = `q=${SECRET.roomWords}&room=${seeded.slug}&conversation=${seeded.conv}&user=ann&before=999999&after=0`;
     const values = (name, template = '') => {
         if (/^\/api\/dm(?:\/|$)/.test(template)) {
@@ -101,31 +94,15 @@ t('every GET route and page: nothing of the private rooms or the DM reaches anon
         if (/^id$/i.test(name)) return [/^\/messages(?:\/|$)/.test(template) ? seeded.conv : seeded.msg];
         return [seeded.msg];
     };
-    const allPaths = getPaths(h.server, values, {
+    const paths = getPaths(h.server, values, {
         extra: ['/', '/rooms', `/r/${seeded.slug}`, `/r/${seeded.call}`, `/r/${seeded.slug}/settings`, `/messages/${seeded.conv}`, '/messages',
             '/sitemap.xml', '/robots.txt', '/updates', `/api/chat/search?q=${SECRET.roomWords}`, `/api/chat/search?q=${SECRET.dmWords}`,
             '/api/chat/rooms?q=Hidden', '/api/chat/rooms?visibility=private', '/api/chat/global/history', '/api/chat/online',
             `/r/${seeded.slug}?${q}`, `/messages/${seeded.conv}?${q}`, `/rooms?${q}`, `/api/chat/rooms?${q}`, `/api/chat/global/history?${q}`, `/settings?${q}`],
     });
-    // The signed-in non-member (an outsider who can reach authenticated routes) checks every GET
-    // route and page. The other three identities check a representative sample spanning the route
-    // table (every 16th path plus the private-data and query probes): they are narrower permission
-    // variations of the same handlers. Every assertion below still holds on the sampled matrix.
-    const sample = [];
-    const push = (p) => { if (allPaths.includes(p) && !sample.includes(p)) sample.push(p); };
-    const step = Math.max(1, Math.floor(allPaths.length / 16));
-    for (let i = 0; i < allPaths.length; i += step) push(allPaths[i]);
-    for (const p of [`/r/${seeded.slug}`, `/r/${seeded.call}`, `/messages/${seeded.conv}`, `/api/chat/search?q=${SECRET.roomWords}`, `/api/chat/rooms?q=Hidden`, '/api/chat/global/history', '/api/chat/online', `/rooms?${q}`]) push(p);
-    const paths = sample;
-    const rest = allPaths.filter((p) => !paths.includes(p));
     const everything = { roomName: SECRET.roomName, roomWords: SECRET.roomWords, callWords: SECRET.callWords, dmWords: SECRET.dmWords, topic: SECRET.topic };
-    const need = (who) => (who === 'staff' ? { dmWords: SECRET.dmWords } : everything);
-    const r = await crawl(h, paths, { anonymous: null, stranger: cat, blocked: dan, staff: mod }, need);
-    assert.ok(r.answered >= paths.length * 3, `${r.answered} matrix answers`);
-    const restRes = await crawl(h, rest, { stranger: cat }, need);
-    r.found.push(...restRes.found); r.answered += restRes.answered;
-    for (const [k, v] of Object.entries(restRes.statuses)) r.statuses[k] = (r.statuses[k] || 0) + v;
-    process.stdout.write(`    (${paths.length} paths × 4 people + ${rest.length} paths × stranger = ${allPaths.length} routes; answers ${JSON.stringify(r.statuses)})\n`);
+    const r = await crawl(h, paths, { anonymous: null, stranger: cat, blocked: dan, staff: mod }, (who) => (who === 'staff' ? { dmWords: SECRET.dmWords } : everything));
+    process.stdout.write(`    (${paths.length} paths × 4 people; answers ${JSON.stringify(r.statuses)})\n`);
     assert.ok(r.answered >= paths.length * 3, `${r.answered} answers`);
     assert.deepStrictEqual(r.found, []);
 });
