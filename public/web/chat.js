@@ -1452,7 +1452,7 @@
     // On a gap, only completed history pages advance the cursor. Tail frames wait until the
     // subscription is joined and every page is read; a later join always needs its own snapshot.
     function getReplay() {
-      return replay || (replay = { socket: [], removed: new Set(), retryDelay: 1000 });
+      return replay || (replay = { socket: [], removed: new Set(), staleFrom: Infinity, retryDelay: 1000 });
     }
     function catchUp() {
       var pending = getReplay();
@@ -1464,6 +1464,7 @@
       clearTimeout(pending.timer);
       pending.inFlight = true;
       pending.again = pending.overflow = pending.discardPage = false;
+      pending.staleFrom = Infinity;
       var after = latest;
       var opts = { credentials: 'same-origin', cache: 'no-store' };
       if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opts.signal = AbortSignal.timeout(5000);
@@ -1473,7 +1474,8 @@
           var next = Number(d && d.latest_id);
           if (!d || !Array.isArray(d.messages) || !Number.isSafeInteger(next) || next < after ||
               (d.complete === false && next === after)) throw Error('Global history did not advance');
-          if (!pending.discardPage) {
+          var discard = pending.discardPage || next >= pending.staleFrom;
+          if (!discard) {
             d.messages.forEach(function (m) {
               if (historyGlobal(m) && !pending.removed.has(Number(m.id))) append(renderGlobal(m), m.id);
             });
@@ -1484,7 +1486,7 @@
           }
           pending.inFlight = false;
           pending.retryDelay = 1000;
-          if (!joined || pending.again || d.complete === false) {
+          if (!joined || pending.again || discard || d.complete === false) {
             // Chat rows received before another authoritative read will be in that read (unless
             // removed or filtered). Don't re-append them when the new socket had a gap.
             pending.socket = pending.socket.filter(function (m) { return !forGlobal(m); });
@@ -1503,6 +1505,18 @@
           pending.timer = setTimeout(function () { readReplay(pending); }, pending.retryDelay);
           pending.retryDelay = Math.min(pending.retryDelay * 2, 30000);
         });
+    }
+    function receiveOverflow(pending, m) {
+      if (forGlobal(m)) return;
+      var id = Number(m.id);
+      if ((m.type === 'chat_edited' || m.type === 'chat_embeds') &&
+          Number.isSafeInteger(id) && id > latest && !feed.querySelector('[data-id="' + id + '"]')) {
+        // The update was stored before broadcast. If the outstanding snapshot reaches
+        // this unrendered row, it may be stale: reread it before committing any cursor.
+        pending.staleFrom = Math.min(pending.staleFrom, id);
+        return;
+      }
+      receive(m);
     }
     function queueReplay(m) {
       var pending = replay;
@@ -1528,11 +1542,11 @@
       // Do not flush chat and jump past an uncommitted page on overflow. The persisted feed
       // supplies those rows on a further read. Apply edits/previews to rows already on screen.
       if (!pending.overflow) {
-        pending.socket.forEach(function (row) { if (!forGlobal(row)) receive(row); });
+        pending.socket.forEach(function (row) { receiveOverflow(pending, row); });
         pending.socket.length = 0;
         pending.overflow = true;
       }
-      if (!forGlobal(m)) receive(m);
+      receiveOverflow(pending, m);
       pending.again = true;
     }
     function connect() {
