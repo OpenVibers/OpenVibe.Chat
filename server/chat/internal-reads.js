@@ -443,6 +443,22 @@ async function soundByCommand(req) {
     return { sound: soundRow(row) };
 }
 
+async function archiveRemovalRequests(req) {
+    const raw = req.query || {};
+    if (Object.keys(raw).some((k) => !['status', 'limit'].includes(k))) bad('Invalid parameter');
+    const status = raw.status === undefined ? 'open' : String(raw.status);
+    if (!['open', 'removed', 'declined'].includes(status)) bad('Invalid status');
+    let limit = 50;
+    if (raw.limit !== undefined) {
+        if (typeof raw.limit !== 'string' || !/^\d{1,3}$/.test(raw.limit)) bad('Invalid limit');
+        limit = Number(raw.limit);
+        if (limit < 1 || limit > 100) bad('Invalid limit');
+    }
+    const out = await require('../archive/removal').createRemovalRequests({ database: db }).list({ status, limit });
+    if (!out.ok) bad('Invalid request');
+    return { requests: out.requests };
+}
+
 const router = express.Router();
 router.post('/stats', serviceAuth.guard('chat.stats.read'), route('stats', stats));
 router.get('/messages', serviceAuth.guard('chat.messages.read'), route('messages', messages));
@@ -463,6 +479,7 @@ router.get('/moderation/pending-ip', queue, route('pending-ip', pendingIp));
 router.get('/moderation/relay-users', queue, route('relay-users', relayUsers));
 router.get('/moderation/relay-users/:id', queue, route('relay-user', relayUser));
 router.get('/moderation/tts-override', queue, route('tts-override', ttsOverride));
+router.get('/moderation/archive-removal-requests', queue, route('archive-removal-requests', archiveRemovalRequests));
 router.get('/moderation/tts-voice', queue, route('tts-voice', ttsVoiceEditor));
 router.post('/moderation/tts-preview', queue, express.json({ limit: '8kb' }), route('tts-preview', ttsPreview));
 router.get('/parties/count', serviceAuth.guard('chat.messages.read'), route('party-count', partyCount));

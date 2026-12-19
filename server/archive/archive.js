@@ -242,7 +242,7 @@ function createChatArchive(db) {
         }
         if (wantLog) {
             const params = [];
-            const parts = ["rl.platform IN ('rs', 'twitch', 'kick', 'youtube')"];
+            const parts = ["rl.platform IN ('rs', 'twitch', 'kick', 'youtube')", 'rl.archive_removed_at IS NULL'];
             if (platform) { const want = platformOf(platform); if (want) { parts.push('rl.platform = ?'); params.push(want); } else parts.push('1 = 0'); }
             if (opts.relayChannel != null && opts.relayChannel !== '') { parts.push('rl.external_channel = ?'); params.push(String(opts.relayChannel)); }
             if (personP) { if (personP.logSql) { parts.push(personP.logSql); params.push(...personP.logParams); } else parts.push('1 = 0'); }
@@ -293,7 +293,7 @@ function createChatArchive(db) {
     }
 
     async function fetchRaw(source, id) {
-        if (source === 'log') return (await db.get(`${LOG_COLS} FROM ${LOG_FROM} WHERE rl.id = ?`, [id])) || null;
+        if (source === 'log') return (await db.get(`${LOG_COLS} FROM ${LOG_FROM} WHERE rl.id = ? AND rl.archive_removed_at IS NULL`, [id])) || null;
         if (source === 'room') {
             return (await db.get(`${ROOM_COLS} FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE rm.id = ? AND ${ROOM_PUBLIC}`, [id])) || null;
         }
@@ -310,7 +310,7 @@ function createChatArchive(db) {
         if (n > 0) {
             if (parsed.source === 'log') {
                 // neighbours on the same platform channel (or the same OpenVibe stream for rows from before channels were known)
-                const where = target._relay_channel ? 'rl.platform = ? AND rl.external_channel = ?' : 'rl.platform = ? AND rl.external_channel IS NULL AND rl.via_stream_id IS NOT DISTINCT FROM ?';
+                const where = (target._relay_channel ? 'rl.platform = ? AND rl.external_channel = ?' : 'rl.platform = ? AND rl.external_channel IS NULL AND rl.via_stream_id IS NOT DISTINCT FROM ?') + ' AND rl.archive_removed_at IS NULL';
                 const key = [target._platform, target._relay_channel || (target.stream_id == null ? null : Number(target.stream_id))];
                 before = await db.all(`${LOG_COLS} FROM ${LOG_FROM} WHERE ${where} AND (ov_ts(rl.sent_at) < ov_ts(?) OR (ov_ts(rl.sent_at) = ov_ts(?) AND rl.id < ?)) ORDER BY ov_ts(rl.sent_at) DESC, rl.id DESC LIMIT ?`, [...key, target.ts, target.ts, Number(target.numeric_id), n]);
                 after = await db.all(`${LOG_COLS} FROM ${LOG_FROM} WHERE ${where} AND (ov_ts(rl.sent_at) > ov_ts(?) OR (ov_ts(rl.sent_at) = ov_ts(?) AND rl.id > ?)) ORDER BY ov_ts(rl.sent_at) ASC, rl.id ASC LIMIT ?`, [...key, target.ts, target.ts, Number(target.numeric_id), n]);
@@ -346,7 +346,7 @@ function createChatArchive(db) {
             roomCount = Number((await db.get(`SELECT COUNT(*) AS n FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${ROOM_PUBLIC} AND ${pred.roomSql}`, [...pred.roomParams])).n);
         }
         if (pred && pred.logSql) {
-            const parts = [pred.logSql]; const params = [...pred.logParams];
+            const parts = [pred.logSql, 'rl.archive_removed_at IS NULL']; const params = [...pred.logParams];
             if (platform) { const want = platformOf(platform); if (want) { parts.push('rl.platform = ?'); params.push(want); } else parts.push('1 = 0'); }
             logCount = Number((await db.get(`SELECT COUNT(*) AS n FROM relay_log rl WHERE ${parts.join(' AND ')}`, params)).n);
             if (!probe && logCount) probe = await db.get(`SELECT rl.username AS snap, rl.platform AS platform, false AS is_anon, NULL AS subject FROM relay_log rl WHERE ${parts.join(' AND ')} ORDER BY ov_ts(rl.sent_at) DESC LIMIT 1`, params);
@@ -371,7 +371,7 @@ function createChatArchive(db) {
 
     // The days each platform has logged messages, newest first (one grouped read for the /logs index).
     async function relayDays({ since } = {}) {
-        const rows = await db.all(`SELECT platform, substr(sent_at, 1, 10) AS day FROM relay_log WHERE sent_at >= ? GROUP BY 1, 2 ORDER BY 2 DESC`, [String(since || '')]);
+        const rows = await db.all(`SELECT platform, substr(sent_at, 1, 10) AS day FROM relay_log WHERE sent_at >= ? AND archive_removed_at IS NULL GROUP BY 1, 2 ORDER BY 2 DESC`, [String(since || '')]);
         const out = {};
         rows.forEach((r) => { (out[r.platform] = out[r.platform] || []).push(r.day); });
         return out;

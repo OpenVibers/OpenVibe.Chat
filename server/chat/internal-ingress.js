@@ -326,6 +326,7 @@ const MOD_FIELDS = {
     'relay-unhide': ['id', 'channel_id', 'platform', 'external_username'],
     'relay-record': ['platform', 'username'],
     'relay-log': ['platform', 'channel', 'channel_name', 'username', 'message', 'avatar_url', 'sent_at', 'stream_id', 'hidden'],
+    'archive-removal-decide': ['id', 'decision', 'decided_by', 'note'],
     'tts-voice-override': ['identity_key', 'params', 'set_by'],
     disconnect: ['user_id', 'ip', 'stream_id'],
     log: ['scope_type', 'scope_id', 'actor_user_id', 'target_user_id', 'action_type', 'details'],
@@ -347,6 +348,11 @@ function validateModeration(b) {
     if (b.action.startsWith('relay-') && b.action !== 'relay-unhide' && (!str(b.platform, 80) || !str(b.external_username || b.username, 120))) bad('Invalid relay identity');
     if (b.action === 'relay-hide' && b.mode != null && !['hide', 'ban'].includes(b.mode)) bad('Invalid relay action');
     if (b.action === 'relay-unhide' && !int(b.id) && (!str(b.platform, 80) || !str(b.external_username, 120))) bad('Invalid relay identity');
+    if (b.action === 'archive-removal-decide') {
+        if (!int(b.id) || !['remove', 'decline'].includes(b.decision)) bad('Invalid removal decision');
+        if (b.decided_by != null && !int(b.decided_by) && !str(b.decided_by, 120)) bad('Invalid decided_by');
+        if (b.note != null && !str(b.note, 500)) bad('Invalid note');
+    }
     // The voice's numbers are clamped by tts-engine (pitch 0-99, speed 80-450 wpm, gap 0-20, rate 0.5-2, semitones -12 to
     // 12); here only their shape (12-02: this refused every pitch and speed above 10, so no admin's voice was ever saved).
     if (b.action === 'tts-voice-override' && (!str(b.identity_key, 120) || (b.params != null && (!obj(b.params) || Object.keys(b.params).some((k) => !['voice', 'pitch', 'speed', 'gap', 'voice_id', 'rate', 'semitones', '_voiceInList'].includes(k)) || !str(b.params.voice, 80) || (b.params.voice_id != null && !str(b.params.voice_id, 80)) || ['pitch', 'speed', 'gap', 'rate', 'semitones'].some((k) => b.params[k] != null && !Number.isFinite(b.params[k])))))) bad('Invalid TTS override');
@@ -357,6 +363,18 @@ function validateModeration(b) {
 async function writeModeration(b) {
     let rows = [];
     const deletedBy = b.deleted_by == null ? null : String(b.deleted_by);
+    if (b.action === 'archive-removal-decide') {
+        const out = await require('../archive/removal').createRemovalRequests({ database: db })
+            .decide(b.id, b.decision, { by: b.decided_by == null ? null : String(b.decided_by), note: b.note || null });
+        if (!out.ok) {
+            const err = new Error(out.notFound ? 'Removal request not found' : out.state ? `Request already ${out.state}` : 'Invalid removal decision');
+            err.status = out.notFound ? 404 : out.state ? 409 : 400;
+            throw err;
+        }
+        const result = { request: { id: out.id, status: out.status, ref: out.ref }, removed: out.removed || null };
+        if (out.removed && out.removed.source === 'chat') result.rows = [{ id: out.removed.id, stream_id: out.removed.stream_id, channel_user_id: out.removed.channel_user_id }];
+        return result;
+    }
     if (b.action.startsWith('delete-')) {
         if (b.action === 'delete-message') rows = await db.all('SELECT id, stream_id, channel_user_id FROM chat_messages WHERE id = ? AND is_deleted = 0', [b.id]);
         else if (b.action === 'delete-user-messages') rows = await db.all(`SELECT id, stream_id, channel_user_id FROM chat_messages WHERE user_id = ? AND is_deleted = 0${b.stream_id ? ' AND stream_id = ?' : ''}`, b.stream_id ? [b.user_id, b.stream_id] : [b.user_id]);

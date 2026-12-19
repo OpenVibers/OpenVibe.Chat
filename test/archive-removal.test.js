@@ -1,0 +1,144 @@
+'use strict';
+/**
+ * Public archive removal requests (plan-public-chat-1218 piece 6): a guest or relayed viewer can ask for a public
+ * archived message to come down, a moderator reviews the internal queue, approving hides the message from archive
+ * pages, search and permalinks at once, and declining leaves it public.
+ */
+const assert = require('assert');
+const { boot, suite } = require('./helpers');
+
+const t = suite('archive-removal');
+const SITE = 'https://openvibe.chat';
+let h;
+const req = async (method, path, { token = null, form = null, json = null, headers = {} } = {}) => {
+    const hdr = { ...headers };
+    if (token) hdr.authorization = `Bearer ${token}`;
+    let body;
+    if (form) { hdr['content-type'] = 'application/x-www-form-urlencoded'; body = new URLSearchParams(form).toString(); }
+    if (json) { hdr['content-type'] = 'application/json'; body = JSON.stringify(json); }
+    const r = await fetch(`${h.base}${path}`, { method, headers: hdr, body, redirect: 'manual' });
+    const text = await r.text();
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch { /* html */ }
+    return { status: r.status, loc: r.headers.get('location') || '', text, json: parsed };
+};
+const staff = (cap) => h.serviceToken([cap]);
+const decide = (key, id, decision, extra = {}) => req('POST', '/internal/chat/moderation', {
+    token: staff('chat.moderation.write'),
+    json: { key, action: 'archive-removal-decide', id, decision, decided_by: 'mod1', ...extra },
+});
+
+t('boot', async () => {
+    h = await boot({ env: { CHAT_ARCHIVE_PAGES: '1' } });
+    const db = require('../server/db/database');
+    const SA = 'usr_' + 'A'.repeat(26);
+    await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9101, ?, ?, ?)', ['removaluser', 'Removal User', SA]);
+    const cm = (row) => db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, row);
+    await cm([9001, null, 9101, null, 'removaluser', 'removal orchid chat', 'chat', 1, 0, 0, null, SA, null, '2026-10-26T10:00:00.000Z', null]);
+    await cm([9002, null, 9101, null, 'removaluser', 'removal deleted chat', 'chat', 1, 1, 0, null, SA, null, '2026-10-26T10:01:00.000Z', null]);
+    await cm([9003, null, 9101, null, 'removaluser', 'removal approve chat', 'chat', 1, 0, 0, null, SA, null, '2026-10-26T10:02:00.000Z', null]);
+    await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id) VALUES (9201, 'removal-room', 'removal-room', 'community', 'public', 9101, NULL), (9202, 'removal-private', 'removal-private', 'community', 'private', 9101, NULL)");
+    await db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (9001, 9201, 9101, ?, ?, ?, 0), (9002, 9202, 9101, ?, ?, ?, 0)',
+        [SA, 'removal orchid room', '2026-10-26T10:03:00.000Z', SA, 'removal private room', '2026-10-26T10:04:00.000Z']);
+    await db.logRelayMessage({ platform: 'rs', channel: '9747', channelName: 'Desktop', username: '[RS] RemovalFan', message: 'removal orchid relay', sentAt: '2026-10-26T10:05:00Z' });
+    globalThis.__relayLogId = Number((await db.get("SELECT id FROM relay_log WHERE message = 'removal orchid relay'")).id);
+});
+
+t('every archived message carries the removal link and the permalink has the form', async () => {
+    const r = await req('GET', '/logs/m/c9001');
+    assert.strictEqual(r.status, 200);
+    assert.ok(r.text.includes('Request removal'), 'the message carries the request removal link');
+    assert.ok(r.text.includes('/logs/m/c9001/request-removal'), 'the permalink form posts to the removal route');
+    assert.ok(r.text.includes('name="reason"') && r.text.includes('value="private"'), 'the form offers the reasons');
+    assert.ok(r.text.includes('name="note"') && r.text.includes('maxlength="500"'), 'an optional note is bounded');
+    assert.ok(r.text.includes('class="ov-logs-remove-link"'), 'message lists carry the link too');
+});
+
+t('a valid request is stored once and the permalink confirms it', async () => {
+    const r = await req('POST', '/logs/m/c9001/request-removal', { form: { reason: 'private', note: 'my address' } });
+    assert.strictEqual(r.status, 303);
+    assert.strictEqual(r.loc, '/logs/m/c9001?removal=requested#request-removal');
+    const db = require('../server/db/database');
+    const rows = await db.all("SELECT id, ref, source, reason, note, status FROM archive_removal_requests WHERE ref = 'c9001'");
+    assert.strictEqual(rows.length, 1);
+    assert.deepStrictEqual([rows[0].source, rows[0].reason, rows[0].note, rows[0].status], ['chat', 'private', 'my address', 'open']);
+    const again = await req('POST', '/logs/m/c9001/request-removal', { form: { reason: 'about_me', note: 'updated note' } });
+    assert.strictEqual(again.status, 303);
+    const after = await db.all("SELECT id, reason, note, status FROM archive_removal_requests WHERE ref = 'c9001'");
+    assert.strictEqual(after.length, 1, 'a second open request updates the same row');
+    assert.deepStrictEqual([after[0].reason, after[0].note], ['about_me', 'updated note']);
+    const notice = await req('GET', '/logs/m/c9001?removal=requested');
+    assert.ok(notice.text.includes('Removal request received. A moderator will review it.'));
+});
+
+t('invalid, deleted and private targets are refused without creating a request', async () => {
+    const db = require('../server/db/database');
+    const before = Number((await db.get('SELECT COUNT(*) AS n FROM archive_removal_requests')).n);
+    const badReason = await req('POST', '/logs/m/c9003/request-removal', { form: { reason: 'nope' } });
+    assert.strictEqual(badReason.status, 303);
+    assert.ok(badReason.loc.includes('removal=error'));
+    const longNote = await req('POST', '/logs/m/c9003/request-removal', { form: { reason: 'mine', note: 'x'.repeat(501) } });
+    assert.strictEqual(longNote.status, 303);
+    assert.ok(longNote.loc.includes('removal=error'));
+    assert.strictEqual((await req('POST', '/logs/m/c9002/request-removal', { form: { reason: 'mine' } })).status, 404, 'a deleted message has no form target');
+    assert.strictEqual((await req('POST', '/logs/m/r9002/request-removal', { form: { reason: 'private' } })).status, 404, 'a private room message cannot be requested');
+    assert.strictEqual(Number((await db.get('SELECT COUNT(*) AS n FROM archive_removal_requests')).n), before, 'no request was stored');
+});
+
+t('the internal moderation queue needs the queue capability and lists notes', async () => {
+    assert.notStrictEqual((await req('GET', '/internal/chat/moderation/archive-removal-requests')).status, 200, 'no token is refused');
+    assert.notStrictEqual((await req('GET', '/internal/chat/moderation/archive-removal-requests', { token: staff('chat.moderation.write') })).status, 200, 'another capability is refused');
+    const r = await req('GET', '/internal/chat/moderation/archive-removal-requests', { token: staff('chat.moderation.queue.read') });
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.json.ok, true);
+    const item = r.json.requests.find((x) => x.ref === 'c9001');
+    assert.ok(item && item.status === 'open' && item.reason === 'about_me' && item.note === 'updated note' && item.source === 'chat');
+    const bad = await req('GET', '/internal/chat/moderation/archive-removal-requests?status=nope', { token: staff('chat.moderation.queue.read') });
+    assert.strictEqual(bad.status, 400);
+});
+
+t('declining keeps the message public and closes the request', async () => {
+    const db = require('../server/db/database');
+    const id = Number((await db.get("SELECT id FROM archive_removal_requests WHERE ref = 'c9001'")).id);
+    const r = await decide('decline-1', id, 'decline', { note: 'not private' });
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.json.ok, true);
+    const archive = require('../server/archive/archive').createChatArchive(db);
+    assert.ok(await archive.message('c9001'), 'declined request leaves the message public');
+    const row = await db.get('SELECT status, decided_by, decision_note FROM archive_removal_requests WHERE id = ?', [id]);
+    assert.deepStrictEqual([row.status, row.decided_by, row.decision_note], ['declined', 'mod1', 'not private']);
+    const again = await decide('decline-1-again', id, 'remove');
+    assert.strictEqual(again.status, 409, 'a decided request cannot change');
+});
+
+t('approving hides chat, room and relay messages from archive pages and search', async () => {
+    const db = require('../server/db/database');
+    const archive = require('../server/archive/archive').createChatArchive(db);
+    assert.strictEqual((await req('POST', '/logs/m/c9003/request-removal', { form: { reason: 'mine' } })).status, 303);
+    assert.strictEqual((await req('POST', '/logs/m/r9001/request-removal', { form: { reason: 'private' } })).status, 303);
+    const relayRef = `l${globalThis.__relayLogId}`;
+    assert.strictEqual((await req('POST', `/logs/m/${relayRef}/request-removal`, { form: { reason: 'about_me' } })).status, 303);
+    for (const [key, ref] of [['remove-chat-1', 'c9003'], ['remove-room-1', 'r9001'], ['remove-relay-1', relayRef]]) {
+        const id = Number((await db.get('SELECT id FROM archive_removal_requests WHERE ref = ? AND status = \'open\'', [ref])).id);
+        const r = await decide(key, id, 'remove', { note: 'approved' });
+        assert.strictEqual(r.status, 200, `${ref}: ${r.text}`);
+        assert.strictEqual(r.json.ok, true);
+        assert.strictEqual(r.json.request.status, 'removed');
+    }
+    assert.strictEqual(await archive.message('c9003'), null, 'approved chat removal hides the message');
+    assert.strictEqual(await archive.message('r9001'), null, 'approved room removal hides the message');
+    assert.strictEqual(await archive.message(relayRef), null, 'approved relay removal hides the message');
+    assert.strictEqual(Number((await db.get('SELECT is_deleted FROM chat_messages WHERE id = 9003')).is_deleted), 1);
+    assert.strictEqual(Number((await db.get('SELECT is_deleted FROM room_messages WHERE id = 9001')).is_deleted), 1);
+    assert.ok((await db.get('SELECT archive_removed_at FROM relay_log WHERE id = ?', [globalThis.__relayLogId])).archive_removed_at);
+    assert.deepStrictEqual((await archive.search({ q: 'orchid' })).messages.map((m) => m.ref), ['c9001'], 'removed messages leave search, declined stays');
+    assert.strictEqual((await req('GET', '/logs/m/c9003')).status, 404, 'removed message permalink 404s');
+    assert.strictEqual((await req('POST', '/logs/m/c9003/request-removal', { form: { reason: 'mine' } })).status, 404, 'removed message cannot be requested again');
+    const queue = await req('GET', '/internal/chat/moderation/archive-removal-requests?status=declined', { token: staff('chat.moderation.queue.read') });
+    assert.ok(queue.json.requests.some((x) => x.ref === 'c9001' && x.status === 'declined'));
+    const bad = await req('POST', '/internal/chat/moderation', { token: staff('chat.moderation.write'), json: { key: 'bad-decide-1', action: 'archive-removal-decide', id: 1, decision: 'maybe' } });
+    assert.strictEqual(bad.status, 400, 'an invalid decision is refused');
+});
+
+t.run(async () => { if (h && h.close) await h.close(); });
