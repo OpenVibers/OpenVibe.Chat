@@ -4,14 +4,10 @@
  * internal-secret class). Chat boots with a sentinel in every secret it holds: its Network OAuth
  * client secret, its OpenVibe.Events subscription secret, and the provider keys it reads from Live's
  * site settings (GIF, TTS, soundboard). Then every GET route the booted app has (listed from
- * Express's router stack, test/security-crawl.js) is requested as a non-owner admin — the highest
- * role that must never see any secret or stored key; every other route role is a narrower
- * permission subset of it — along with probes (/health, /ready), unknown paths, the owner-only
- * routes as the site owner (who may see the stored keys but not environment secrets), and the
- * permission-sensitive probes as all six original people (anonymous, viewer, streamer, global mod,
- * admin, site owner), with every seeded parameter value per route. Every write route with a
- * broken body is tested as anonymous and admin; the internal routes are checked with a wrong or
- * missing service token and the
+ * Express's router stack, test/security-crawl.js) is requested as anonymous, a viewer, a streamer, a global
+ * mod, an admin and the site owner, along with the probes (/health, /ready), unknown paths, every
+ * seeded parameter value per route, every write route with a broken body (anonymous and admin),
+ * the internal routes with a wrong, missing or other-audience service token, and the
  * events webhook with a forged signature. No body or header may contain an environment secret;
  * the stored provider keys are shown to the site owner only (the TTS settings page, where they are
  * edited). The events outbox and the log lines written meanwhile may not contain them either.
@@ -67,7 +63,7 @@ t('control: the site owner\'s TTS settings show the stored key (so a crawl that 
     assert.ok(!a.text.includes(SETTINGS.tts_google_api_key), 'an admin who is not the owner gets them masked');
 });
 
-t('every GET route, page and probe: no environment secret to anyone, no stored key to anyone but the owner', async () => {
+t('every GET route, page and probe, as six people: no environment secret to anyone, no stored key to anyone but the owner', async () => {
     const orig = {};
     for (const m of ['log', 'info', 'warn', 'error']) { orig[m] = console[m]; console[m] = (...a) => { logs.push(a.map(String).join(' ')); }; }
     let r;
@@ -78,21 +74,10 @@ t('every GET route, page and probe: no environment secret to anyone, no stored k
             '/api/chat/gif/trending?provider=tenor', '/api/chat/gif/search?provider=giphy&q=cats', '/api/chat/gif/search?provider=klipy&q=cats', '/api/chat/gif/trending', '/api/chat/gif/providers',
             '/api/tts/settings', '/api/tts/voices', '/api/tts/admin/settings', '/sitemap.xml', '/robots.txt', '/api/chat/search?q=x&limit=-1', '/api/chat/rooms?q=x', '/rooms?q=x', '/settings?q=x&before=%27', '/?q=x&provider=tenor',
             `/api/chat/${people.stream}/history?limit=50`, `/api/chat/channels/${people.channel}/moderation`, '/api/chat/admin/logs', '/api/chat/me/export', `/api/chat/channel/${people.streamer.id}/history`];
-        const paths = getPaths(h.server, values, { extra: probes });
+        const paths = getPaths(h.server, values, { query: 'q=x&provider=tenor&limit=-1&before=%27', extra: probes });
         const all = { ...ENV, ...SETTINGS };
-        // Every role is represented: the non-owner admin reaches every staff/mod/streamer/channel-
-        // owned route and is the highest role that must never see stored keys or environment
-        // secrets, so it crawls every route; the owner-only routes are probed as the owner (who
-        // may see stored keys but never environment secrets); permission-sensitive probes run as
-        // all six original people (viewer/streamer/global mod included).
-        r = await crawl(h, paths, { admin: people.admin }, () => all);
-        const roleProbes = [`/api/tts/admin/settings`, '/admin/persona', '/api/chat/admin/logs', `/api/chat/channels/${people.channel}/moderation`,
-            '/api/chat/me/export', '/api/chat/search?q=x&limit=-1', '/settings', `/api/chat/${people.stream}/history?limit=50`, '/api/chat/gif/providers'];
-        const six = await crawl(h, roleProbes, people, (who) => (who === 'site owner' ? ENV : all));
-        const owner = await crawl(h, [`/api/tts/admin/settings`, '/admin/persona', '/settings'], { 'site owner': people['site owner'] }, () => ENV);
-        r.found.push(...six.found, ...owner.found); r.answered += six.answered + owner.answered;
-        for (const res of [six, owner]) for (const [k, v] of Object.entries(res.statuses)) r.statuses[k] = (r.statuses[k] || 0) + v;
-        process.stdout.write(`    (${paths.length} paths × admin + ${roleProbes.length} probes × 6 people + ${3} owner-only probes; answers ${JSON.stringify(r.statuses)})\n`);
+        r = await crawl(h, paths, people, (who) => (who === 'site owner' ? ENV : all));
+        process.stdout.write(`    (${paths.length} paths × 6 people; answers ${JSON.stringify(r.statuses)})\n`);
     } finally { Object.assign(console, orig); }
     assert.ok(r.answered > 0);
     assert.deepStrictEqual(r.found, []);

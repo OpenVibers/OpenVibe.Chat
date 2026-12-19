@@ -80,21 +80,15 @@ t('control: members see all of it (the seeded words are live)', async () => {
 });
 
 t('every GET route and page: nothing of the private rooms or the DM reaches anonymous, a stranger, a blocked person; staff get no DM', async () => {
-    const q = `q=${SECRET.roomWords}&room=${seeded.slug}&conversation=${seeded.conv}&user=ann&before=999999&after=0`;
-    const values = (name, template = '') => {
-        if (/^\/api\/dm(?:\/|$)/.test(template)) {
-            if (/user|participant/i.test(name)) return [cat.id];
-            return [seeded.conv];
-        }
-        if (/slug|room/i.test(name)) return [seeded.slug];
-        if (/user(name)?$|^name$|handle/i.test(name)) return ['ann'];
-        if (/userId|user_id/i.test(name)) return [ann.id];
-        if (/conv/i.test(name)) return [seeded.conv];
-        if (/message|msg/i.test(name)) return [seeded.msg];
-        if (/^id$/i.test(name)) return [/^\/messages(?:\/|$)/.test(template) ? seeded.conv : seeded.msg];
-        return [seeded.msg];
+    const values = (name) => {
+        if (/slug|room/i.test(name)) return [seeded.slug, seeded.call, seeded.open];
+        if (/user(name)?$|^name$|handle/i.test(name)) return ['ann', 'bob', ann.id, bob.id];
+        if (/userId|user_id/.test(name)) return [ann.id, bob.id];
+        return [seeded.msg, seeded.conv, seeded.callMsg, seeded.dmMsg, ann.id, 1];
     };
+    const q = `q=${SECRET.roomWords}&room=${seeded.slug}&conversation=${seeded.conv}&user=ann&before=999999&after=0`;
     const paths = getPaths(h.server, values, {
+        query: `q=${SECRET.roomWords}&room=${seeded.slug}&conversation=${seeded.conv}&user=ann&before=999999&after=0`,
         extra: ['/', '/rooms', `/r/${seeded.slug}`, `/r/${seeded.call}`, `/r/${seeded.slug}/settings`, `/messages/${seeded.conv}`, '/messages',
             '/sitemap.xml', '/robots.txt', '/updates', `/api/chat/search?q=${SECRET.roomWords}`, `/api/chat/search?q=${SECRET.dmWords}`,
             '/api/chat/rooms?q=Hidden', '/api/chat/rooms?visibility=private', '/api/chat/global/history', '/api/chat/online',
