@@ -460,10 +460,9 @@ async function boot({ env = {} } = {}) {
     h.clockOffset = 0;
     h.chatServer._testNow = () => Date.now() + h.clockOffset;
     h.advance = (ms) => { h.clockOffset += Number(ms) || 0; };
+    h.sockets = new Set();
     h.settle = async () => {
-        if (typeof h.chatServer._testWaitIdle === 'function') await h.chatServer._testWaitIdle();
-        await new Promise((r) => setImmediate(r));
-        await new Promise((r) => setImmediate(r));
+        await Promise.all([...h.sockets].filter((socket) => socket.readyState === 1).map((socket) => socket._barrier()));
     };
     h.tick = async (ms = 1100) => { await h.settle(); h.clockOffset += Number(ms) || 0; };
     h.waitFor = async (pred, label = 'condition') => {
@@ -494,12 +493,29 @@ async function boot({ env = {} } = {}) {
         const ws = new WebSocket(url, { headers: { 'cf-connecting-ip': ip, origin, ...(bearer || token ? { authorization: `Bearer ${bearer || token}` } : {}), ...(cookie ? { cookie } : {}) } });
         const all = [];
         const waiters = [];
+        const barriers = new Map();
+        let barrierSeq = 0;
         ws.on('message', (d) => {
             let m; try { m = JSON.parse(d.toString()); } catch { return; }
+            if (m && m.type === '__test_barrier') {
+                const b = barriers.get(m.id);
+                if (b) { barriers.delete(m.id); clearTimeout(b.timer); b.resolve(); }
+                return;
+            }
             all.push(m);
             for (const w of [...waiters]) if (w.pred(m)) { waiters.splice(waiters.indexOf(w), 1); clearTimeout(w.timer); w.resolve(m); }
         });
         ws.all = all;
+        ws._barrier = () => {
+            if (ws.readyState !== 1) return Promise.resolve();
+            return new Promise((resolve, reject) => {
+            const id = ++barrierSeq;
+            const timer = setTimeout(() => { barriers.delete(id); reject(new Error('timed out waiting for processing barrier')); }, 2000);
+            barriers.set(id, { resolve, reject, timer });
+            ws.send(JSON.stringify({ type: '__test_barrier_probe', id }));
+            });
+        };
+        ws.quiet = async (pred) => { await ws._barrier(); return !all.some(pred); };
         ws.next = (pred, ms = 3000) => {
             const hit = all.find((m) => pred(m) && !m.__taken);
             if (hit) { hit.__taken = true; return Promise.resolve(hit); }
@@ -509,14 +525,15 @@ async function boot({ env = {} } = {}) {
                 waiters.push(w);
             });
         };
-        ws.none = async (pred) => { await h.settle(); return !all.some(pred); };
+        ws.none = async (pred, ms) => { await new Promise((r) => setTimeout(r, ms === undefined ? 300 : ms)); return !all.some(pred); };
         ws.sendJson = (o) => ws.send(JSON.stringify(o));
-        ws.on('open', () => resolve(ws));
+        ws.on('open', () => { h.sockets.add(ws); resolve(ws); });
+        ws.on('close', () => { h.sockets.delete(ws); });
         ws.on('error', (e) => reject(e));
         ws.on('unexpected-response', (req, res) => reject(new Error(`upgrade refused ${res.statusCode}`)));
     });
     /** Whether an upgrade is refused (socket destroyed). */
-    h.wsRefused = (opts) => h.ws(opts).then((ws) => { ws.close(); return false; }, () => true);
+    h.wsRefused = (opts) => h.ws(opts).then((ws) => new Promise((r) => { const t = setTimeout(() => { ws.close(); r(false); }, 300); ws.on('close', () => { clearTimeout(t); r(true); }); }), () => true);
 
     /**
      * Restart tests: stop the in-process Chat (the stubs and the data directory stay), then run

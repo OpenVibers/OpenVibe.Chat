@@ -73,24 +73,24 @@ t('/me, /clear and ban notices from global chat or a channel room stay in that r
     const fromGlobal = await joined({ ip: '198.51.100.12', token: alice.token });
     fromGlobal.sendJson({ type: 'chat', message: '/me waves from global' });
     await globalWs.next((m) => m.type === 'chat' && /waves from global/.test(m.message));
-    assert.ok(await roomY.none((m) => /waves from global/.test(m.message || '')), '/me from global chat leaked into channel Y');
+    assert.ok(await roomY.quiet((m) => /waves from global/.test(m.message || '')), '/me from global chat leaked into channel Y');
 
     const roomX = await joined({ ip: '198.51.100.13', token: streamer.token }, { channelUserId: streamer.id });
     const roomXviewer = await joined({ ip: '198.51.100.14', token: alice.token }, { channelUserId: streamer.id });
     await h.tick(1100);
     roomX.sendJson({ type: 'chat', message: '/me says hi in X' });
     await roomXviewer.next((m) => m.type === 'chat' && /says hi in X/.test(m.message));
-    assert.ok(await roomY.none((m) => /says hi in X/.test(m.message || '')), '/me leaked into channel Y');
-    assert.ok(await globalWs.none((m) => /says hi in X/.test(m.message || '')), '/me leaked into global chat');
+    assert.ok(await roomY.quiet((m) => /says hi in X/.test(m.message || '')), '/me leaked into channel Y');
+    assert.ok(await globalWs.quiet((m) => /says hi in X/.test(m.message || '')), '/me leaked into global chat');
     await h.tick(1100);
     roomX.sendJson({ type: 'chat', message: '/clear' });
     await roomXviewer.next((m) => m.type === 'clear');
-    assert.ok(await roomY.none((m) => m.type === 'clear'), 'channel X\'s /clear cleared channel Y');
-    assert.ok(await globalWs.none((m) => m.type === 'clear'), 'channel X\'s /clear cleared global chat');
+    assert.ok(await roomY.quiet((m) => m.type === 'clear'), 'channel X\'s /clear cleared channel Y');
+    assert.ok(await globalWs.quiet((m) => m.type === 'clear'), 'channel X\'s /clear cleared global chat');
     await h.tick(1100);
     roomX.sendJson({ type: 'chat', message: '/ban bob' });
     await roomXviewer.next((m) => m.type === 'system' && m.message === 'bob has been banned.');
-    assert.ok(await globalWs.none((m) => m.message === 'bob has been banned.'), 'ban notice leaked into global chat');
+    assert.ok(await globalWs.quiet((m) => m.message === 'bob has been banned.'), 'ban notice leaked into global chat');
     h.live.clearBans();
     await h.ctx.invalidateBans();
     for (const w of [globalWs, roomY, fromGlobal, roomX, roomXviewer]) w.close();
@@ -106,7 +106,7 @@ t('/me and /tts obey followers-only and the slur filter', async () => {
     bobWs.sendJson({ type: 'chat', message: '/me sneaks past followers-only' });
     await h.tick(1100);
     bobWs.sendJson({ type: 'chat', message: '/tts sneaks past followers-only' });
-    assert.ok(await viewer.none((m) => /sneaks past/.test(m.message || ''), 50), '/me or /tts bypassed followers-only');
+    assert.ok(await viewer.quiet((m) => /sneaks past/.test(m.message || ''), 50), '/me or /tts bypassed followers-only');
 
     h.live.follows.set(bob.id, [streamer.id]);
     await h.setChannelSettings(chanX, { slur_filter_enabled: 1, slur_filter_terms: 'bannedword' });
@@ -116,7 +116,7 @@ t('/me and /tts obey followers-only and the slur filter', async () => {
     await h.tick(1100);
     bob2.sendJson({ type: 'chat', message: '/tts bannedword' });
     await bob2.next((m) => m.type === 'slur-blocked');
-    assert.ok(await viewer.none((m) => /bannedword/.test(m.message || ''), 50), 'slur filter bypassed by /me or /tts');
+    assert.ok(await viewer.quiet((m) => /bannedword/.test(m.message || ''), 50), 'slur filter bypassed by /me or /tts');
     await h.setChannelSettings(chanX, null);
     for (const w of [viewer, bobWs, bob2]) w.close();
 });
@@ -130,14 +130,14 @@ t('global chat refuses the built-in slurs, /me included; an offline channel room
     await h.tick(1100);
     bobG.sendJson({ type: 'chat', message: `/me says ${slur}` });
     await bobG.next((m) => m.type === 'system' && /global chat does not allow slurs/.test(m.message));
-    assert.ok(await reader.none((m) => new RegExp(slur).test(m.message || ''), 50), 'a slur reached global chat');
+    assert.ok(await reader.quiet((m) => new RegExp(slur).test(m.message || ''), 50), 'a slur reached global chat');
     await h.tick(1100);
     bobG.sendJson({ type: 'chat', message: 'a perfectly ordinary line' });
     await reader.next((m) => m.type === 'chat' && m.message === 'a perfectly ordinary line');
     // An offline channel's room is the streamer's own: no global rule there (their Anti-Slur Nudge is off).
     const own = await joined({ ip: '198.51.100.42', token: bob.token }, { channelUserId: other.id });
     own.sendJson({ type: 'chat', message: `quoting ${slur} in a channel room` });
-    assert.ok(await own.none((m) => m.type === 'system' && /global chat/.test(m.message || ''), 50), 'the global rule reached a channel room');
+    assert.ok(await own.quiet((m) => m.type === 'system' && /global chat/.test(m.message || ''), 50), 'the global rule reached a channel room');
     for (const w of [reader, bobG, own]) w.close();
 });
 
@@ -176,7 +176,7 @@ t('the global feed does not mirror a slur spelled a letter a line, a wall or a l
     const repeated = '[8]'.repeat(167);
     bobG.sendJson({ type: 'chat', message: repeated });
     await bobG.next((m) => m.type === 'system' && /global chat does not allow walls/.test(m.message));
-    assert.ok(await reader.none((m) => m.message === repeated, 50), 'a repeated wall reached global chat');
+    assert.ok(await reader.quiet((m) => m.message === repeated, 50), 'a repeated wall reached global chat');
     await said(own, repeated);
     assert.ok(reader.all.every((m) => m.message !== repeated), 'a repeated wall was mirrored to the global feed');
 
@@ -200,18 +200,18 @@ t('joining the channel room without the stream id does not skip slow mode or IP 
     await h.tick(1100);
     sneaky.sendJson({ type: 'chat', message: 'second within slow mode' });
     await sneaky.next((m) => m.type === 'system' && /too fast/.test(m.message));
-    assert.ok(await own.none((m) => m.message === 'second within slow mode'), 'slow mode bypassed from the channel room');
+    assert.ok(await own.quiet((m) => m.message === 'second within slow mode'), 'slow mode bypassed from the channel room');
     // (/slow 30 is the channel's saved setting now; the policy set below replaces it)
 
     await h.setChannelSettings(chanX, { ip_approval_mode: 1 });
     const fresh = await joined({ ip: '198.51.100.32' }, { channelUserId: streamer.id });
     fresh.sendJson({ type: 'chat', message: 'unapproved hello' });
     await fresh.next((m) => m.type === 'system' && /IP approval mode/.test(m.message));
-    assert.ok(await own.none((m) => m.message === 'unapproved hello'), 'IP approval bypassed from the channel room');
+    assert.ok(await own.quiet((m) => m.message === 'unapproved hello'), 'IP approval bypassed from the channel room');
     assert.ok(await h.db.get("SELECT 1 FROM pending_ip_messages WHERE message = 'unapproved hello'"), 'held for review');
     await h.tick(1100);
     fresh.sendJson({ type: 'chat', message: '/me unapproved action' });
-    assert.ok(await own.none((m) => /unapproved action/.test(m.message || ''), 50), '/me bypassed IP approval');
+    assert.ok(await own.quiet((m) => /unapproved action/.test(m.message || ''), 50), '/me bypassed IP approval');
     await h.setChannelSettings(chanX, null);
     for (const w of [own, sneaky, fresh]) w.close();
 });
@@ -271,7 +271,7 @@ t('/spoiler sends the message hidden as ||text||, on the ordinary path; with no 
     await h.tick(1100);
     sender.sendJson({ type: 'chat', message: '/SPOILER   ' });
     await sender.next((m) => m.type === 'system' && /^Usage: \/spoiler <text>/.test(m.message));
-    assert.ok(await viewer.none((m) => m.type === 'chat' && /^\|\|/.test(m.message || '') && m !== got), 'nothing sent');
+    assert.ok(await viewer.quiet((m) => m.type === 'chat' && /^\|\|/.test(m.message || '') && m !== got), 'nothing sent');
     sender.close();
     viewer.close();
 });

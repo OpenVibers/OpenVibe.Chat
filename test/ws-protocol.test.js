@@ -66,18 +66,34 @@ t('anonymous socket upgrades to signed-in on join with a token', async () => {
 
 t('the pre-admission buffer is capped: 201 early messages close the socket (1008); a few are replayed', async () => {
     const warm = h.ctx.warm;
-    h.ctx.warm = async (...a) => { await h.sleep(20); return warm.apply(h.ctx, a); };
+    function holdAdmission() {
+        let enter; let release;
+        const entered = new Promise((r) => { enter = r; });
+        const gate = new Promise((r) => { release = r; });
+        const prev = h.ctx.warm;
+        h.ctx.warm = async (...a) => { enter(); await gate; return prev.apply(h.ctx, a); };
+        return { entered, release() { release(); h.ctx.warm = prev; } };
+    }
     try {
         // 201 messages while the socket is being admitted: the buffer does not grow past the cap.
-        const flood = await h.ws({ ip: '198.51.100.90', token: alice.token, stream: streamId });
+        const hold1 = holdAdmission();
+        const floodPromise = h.ws({ ip: '198.51.100.90', token: alice.token, stream: streamId });
+        await hold1.entered;
+        const flood = await floodPromise;
         const closed = new Promise((r) => flood.on('close', (code) => r(code)));
+        const boundedClose = Promise.race([closed, new Promise((_, reject) => setTimeout(() => reject(new Error('flood socket did not close')), 2000))]);
         for (let i = 0; i < 201; i++) flood.sendJson({ type: 'join', streamId });
-        assert.strictEqual(await closed, 1008, 'closed with 1008, not buffered without bound');
+        assert.strictEqual(await boundedClose, 1008, 'closed with 1008, not buffered without bound');
         assert.ok(!flood.all.some((m) => m.type === 'auth'), 'never registered');
+        hold1.release();
         // A few messages before admission: still registered, and the buffer is replayed in order.
-        const few = await h.ws({ ip: '198.51.100.91', token: mod.token, stream: streamId });
+        const hold2 = holdAdmission();
+        const fewPromise = h.ws({ ip: '198.51.100.91', token: mod.token, stream: streamId });
+        await hold2.entered;
+        const few = await fewPromise;
         few.sendJson({ type: 'join', streamId, token: mod.token });
         few.sendJson({ type: 'chat', message: 'from the buffer' });
+        hold2.release();
         const auth = await few.next((m) => m.type === 'auth');
         assert.strictEqual(auth.username, 'Moddy');
         const end = Date.now() + 2000;
@@ -212,7 +228,7 @@ t('DM delivery keeps the participant check (REST send → live socket; a non-par
     const dm = await bobWs.next((m) => m.type === 'dm');
     assert.strictEqual(dm.conversation_id, convId);
     assert.strictEqual(dm.message.message, 'secret hello');
-    assert.ok(await aliceWs.none((m) => m.type === 'dm'), 'the sender is not echoed');
+    assert.ok(await aliceWs.quiet((m) => m.type === 'dm'), 'the sender is not echoed');
     // chatServer.sendDm is guarded by dm.isParticipant: a non-participant never receives it.
     const eve = h.addUser('eve');
     await h.ctx.sync();
@@ -220,7 +236,7 @@ t('DM delivery keeps the participant check (REST send → live socket; a non-par
     eveWs.sendJson({ type: 'join', token: eve.token });
     await eveWs.next((m) => m.type === 'auth');
     await h.chatServer.sendDm(eve.id, { type: 'dm', conversation_id: convId, message: { message: 'leak' } });
-    assert.ok(await eveWs.none((m) => m.type === 'dm'), 'participant check held');
+    assert.ok(await eveWs.quiet((m) => m.type === 'dm'), 'participant check held');
     assert.strictEqual((await h.http('GET', `/api/dm/conversations/${convId}/messages`, { token: eve.token })).status, 403);
     // Offline notification went to Live; the DM event is subject-scoped and carries no text.
     assert.ok(h.live.effects.some((e) => e.name === 'notify/dm' && e.body.recipient_ids.includes(bob.id)));
@@ -288,7 +304,7 @@ t('moderation: only moderators; /ban goes to Live and takes effect at once', asy
     await h.tick(1100);
     aliceWs.sendJson({ type: 'chat', message: 'slow two' });
     await aliceWs.next((m) => m.type === 'system' && m.message === 'Slow down! You are sending messages too fast.');
-    assert.ok(await bobWs.none((m) => m.type === 'chat' && m.message === 'slow two'), 'a viewer is slowed');
+    assert.ok(await bobWs.quiet((m) => m.type === 'chat' && m.message === 'slow two'), 'a viewer is slowed');
     // The moderator, 1.1 s after /slow 5 (inside the 5 s window), is not.
     modWs.sendJson({ type: 'chat', message: '/slow off' });
     await aliceWs.next((m) => m.type === 'system' && m.message === 'Slow mode disabled.').catch((e) => { console.log('MOD', JSON.stringify(modWs.all.slice(-6))); throw e; });
@@ -436,7 +452,7 @@ t('a token in the socket address is not read, and the socket says how to send it
     const fine = await h.ws({ ip: '198.51.100.73', token: alice.token });
     fine.sendJson({ type: 'join' });
     assert.strictEqual((await fine.next((m) => m.type === 'auth')).authenticated, true);
-    assert.ok(await fine.none((m) => m.code === 'token_in_url'), 'a header token gets no notice');
+    assert.ok(await fine.quiet((m) => m.code === 'token_in_url'), 'a header token gets no notice');
     fine.close();
 });
 
@@ -449,9 +465,15 @@ t('upgrade guards: foreign origin refused, banned address refused (admins exempt
     h.live.addBan({ ip_address: '192.0.2.0/24' });
     await h.ctx.invalidateBans();
     assert.strictEqual(await h.wsRefused({ ip: '192.0.2.55' }), true, 'CIDR network ban');
-    assert.strictEqual(await h.wsRefused({ ip: '192.0.2.56', token: admin.token }), false, 'admin passes');
+    const adminWs = await h.ws({ ip: '192.0.2.56', token: admin.token });
+    adminWs.sendJson({ type: 'join', streamId, token: admin.token });
+    assert.strictEqual((await adminWs.next((m) => m.type === 'auth')).authenticated, true, 'admin is admitted');
+    adminWs.close();
     // A browser cannot show its token before this check: the session cookie exempts it (identity still comes from the join).
-    assert.strictEqual(await h.wsRefused({ ip: '192.0.2.57', cookie: `ov_token=${admin.token}` }), false, 'admin passes with the session cookie');
+    const adminCookieWs = await h.ws({ ip: '192.0.2.57', cookie: `ov_token=${admin.token}` });
+    adminCookieWs.sendJson({ type: 'join', streamId, token: admin.token });
+    assert.strictEqual((await adminCookieWs.next((m) => m.type === 'auth')).authenticated, true, 'cookie admin is admitted');
+    adminCookieWs.close();
     assert.strictEqual(await h.wsRefused({ ip: '192.0.2.58', cookie: `token=${admin.token}` }), true, "Live's legacy cookie does not exempt");
     // And REST from a banned network (through Cloudflare: the hop before nginx is a Cloudflare edge).
     const r = await h.http('GET', '/api/chat/global/history', { headers: { 'X-Forwarded-For': '192.0.2.9, 104.16.0.1' } });
@@ -553,7 +575,7 @@ t('a new Go Live moves sockets left on the channel\'s ended stream onto the new 
     assert.deepStrictEqual([told.stream_id, told.previous_stream_id, told.channel_user_id], [second, first, gus.id]);
     const client = [...h.chatServer.clients.values()].find((c) => c.ip && c.ip.endsWith('100.74'));
     assert.strictEqual(client.streamId, second, 'now in the new stream\'s room');
-    assert.ok(await secondSlot.none((m) => m.type === 'stream_changed'), 'a still-live second slot keeps its viewers');
+    assert.ok(await secondSlot.quiet((m) => m.type === 'stream_changed'), 'a still-live second slot keeps its viewers');
     bot.close(); secondSlot.close();
 });
 

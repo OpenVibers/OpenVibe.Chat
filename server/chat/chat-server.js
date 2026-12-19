@@ -492,6 +492,10 @@ class ChatServer {
      * Handle incoming chat message
      */
     async handleMessage(ws, msg) {
+        if (process.env.NODE_ENV === 'test' && msg && msg.type === '__test_barrier_probe') {
+            this.sendTo(ws, { type: '__test_barrier', id: msg.id });
+            return;
+        }
         const client = this.clients.get(ws);
         if (!client) return;
 
