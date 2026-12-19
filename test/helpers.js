@@ -515,7 +515,7 @@ async function boot({ env = {} } = {}) {
             ws.send(JSON.stringify({ type: '__test_barrier_probe', id }));
             });
         };
-        ws.quiet = async (pred) => { await ws._barrier(); return !all.some(pred); };
+        ws.quiet = async (pred) => { await h.settle(); await ws._barrier(); return !all.some(pred); };
         ws.next = (pred, ms = 3000) => {
             const hit = all.find((m) => pred(m) && !m.__taken);
             if (hit) { hit.__taken = true; return Promise.resolve(hit); }

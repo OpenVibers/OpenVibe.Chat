@@ -337,7 +337,7 @@ class ChatServer {
         // meanwhile wait, in order, and are handled once the connection is registered.
         const early = [];
         let closedEarly = false;
-        const onEarlyMessage = (data) => { if (early.length >= MAX_EARLY_MESSAGES) { try { ws.close(1008, 'Too many messages'); } catch {} return; } early.push(data); };
+        const onEarlyMessage = (data) => { if (process.env.NODE_ENV === 'test') this._testReceived = (this._testReceived || 0) + 1; if (early.length >= MAX_EARLY_MESSAGES) { try { ws.close(1008, 'Too many messages'); } catch {} return; } early.push(data); };
         const onEarlyClose = () => { closedEarly = true; };
         ws.on('message', onEarlyMessage);
         ws.on('close', onEarlyClose);
@@ -410,6 +410,7 @@ class ChatServer {
         // token or a cold stream) finishes before the chat line typed right after it.
         let chain = Promise.resolve();
         const onData = (data) => {
+            if (process.env.NODE_ENV === 'test') this._testReceived = (this._testReceived || 0) + 1;
             let msg;
             try {
                 msg = JSON.parse(data.toString());

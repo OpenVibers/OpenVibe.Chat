@@ -78,7 +78,7 @@ t('the pre-admission buffer is capped: 201 early messages close the socket (1008
         // 201 messages while the socket is being admitted: the buffer does not grow past the cap.
         const hold1 = holdAdmission();
         const floodPromise = h.ws({ ip: '198.51.100.90', token: alice.token, stream: streamId });
-        await hold1.entered;
+        await Promise.race([hold1.entered, new Promise((_, reject) => setTimeout(() => reject(new Error('flood admission did not start')), 2000))]);
         const flood = await floodPromise;
         const closed = new Promise((r) => flood.on('close', (code) => r(code)));
         const boundedClose = Promise.race([closed, new Promise((_, reject) => setTimeout(() => reject(new Error('flood socket did not close')), 2000))]);
@@ -89,10 +89,12 @@ t('the pre-admission buffer is capped: 201 early messages close the socket (1008
         // A few messages before admission: still registered, and the buffer is replayed in order.
         const hold2 = holdAdmission();
         const fewPromise = h.ws({ ip: '198.51.100.91', token: mod.token, stream: streamId });
-        await hold2.entered;
+        await Promise.race([hold2.entered, new Promise((_, reject) => setTimeout(() => reject(new Error('replay admission did not start')), 2000))]);
         const few = await fewPromise;
+        const before = h.chatServer._testReceived || 0;
         few.sendJson({ type: 'join', streamId, token: mod.token });
         few.sendJson({ type: 'chat', message: 'from the buffer' });
+        await h.waitFor(() => (h.chatServer._testReceived || 0) >= before + 2, 'server receipt of both replayed frames');
         hold2.release();
         const auth = await few.next((m) => m.type === 'auth');
         assert.strictEqual(auth.username, 'Moddy');
