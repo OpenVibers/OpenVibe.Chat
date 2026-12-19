@@ -66,11 +66,12 @@ test('search, platform channel days and permalinks include the log; global and r
     assert.deepEqual(one.after, []);
 });
 
-test('the backfill copies relayed stream chat once and leaves global relay rows to chat_messages', async () => {
-    await db.run("INSERT INTO chat_messages (id, stream_id, username, message, message_type, is_global, source_platform, timestamp) VALUES (9001, 3441, '[RS] OldViewer', 'old relayed line', 'chat', 0, 'rs', ?), (9002, NULL, 'KickGlobal', 'a global relay', 'chat', 1, 'kick', ?)", [at(1), at(2)]);
+test('the backfill copies relayed stream chat once, leaves global relay rows to chat_messages, and keeps outside platforms only', async () => {
+    await db.run("INSERT INTO chat_messages (id, stream_id, username, message, message_type, is_global, source_platform, timestamp) VALUES (9001, 3441, '[RS] OldViewer', 'old relayed line', 'chat', 0, 'rs', ?), (9002, NULL, 'KickGlobal', 'a global relay', 'chat', 1, 'kick', ?), (9003, 3441, 'AI viewer', 'an AI viewer line', 'chat', 0, 'ai', ?)", [at(1), at(2), at(3)]);
     const sql = require('node:fs').readFileSync(require('node:path').join(__dirname, '../migrations/0100_relay_log_backfill.sql'), 'utf8');
     await db.run(sql);
     await db.run(sql);
+    await db.run(require('node:fs').readFileSync(require('node:path').join(__dirname, '../migrations/0101_relay_log_platforms.sql'), 'utf8'));
     const rows = await db.all("SELECT username, platform, via_stream_id, source_ref FROM relay_log WHERE source_ref IS NOT NULL ORDER BY id");
     assert.deepEqual(rows.map((r) => [r.username, r.platform, Number(r.via_stream_id), r.source_ref]), [['OldViewer', 'rs', 3441, 'c9001']]);
 });

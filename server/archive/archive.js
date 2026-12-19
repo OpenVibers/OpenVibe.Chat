@@ -242,7 +242,7 @@ function createChatArchive(db) {
         }
         if (wantLog) {
             const params = [];
-            const parts = ['true'];
+            const parts = ["rl.platform IN ('rs', 'twitch', 'kick', 'youtube')"];
             if (platform) { const want = platformOf(platform); if (want) { parts.push('rl.platform = ?'); params.push(want); } else parts.push('1 = 0'); }
             if (opts.relayChannel != null && opts.relayChannel !== '') { parts.push('rl.external_channel = ?'); params.push(String(opts.relayChannel)); }
             if (personP) { if (personP.logSql) { parts.push(personP.logSql); params.push(...personP.logParams); } else parts.push('1 = 0'); }
