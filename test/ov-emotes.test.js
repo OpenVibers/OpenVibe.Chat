@@ -9,8 +9,10 @@ const http = require('http');
 const express = require('express');
 const ov = require('../server/chat/ov-emotes');
 const routes = require('../server/chat/emotes-routes');
+const db = require('../server/db/database');
 
 (async () => {
+    await db.initDb();
     const set = ov.list();
     assert.ok(set.length >= 12, `a starter set (${set.length})`);
     assert.strictEqual(new Set(set.map((e) => e.code)).size, set.length, 'every code once');

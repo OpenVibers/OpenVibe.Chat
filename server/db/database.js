@@ -21,6 +21,8 @@ const MIGRATIONS = path.join(__dirname, '..', '..', 'migrations');
 const DEV_PGLITE = path.join(__dirname, '..', '..', 'data', 'pglite');
 
 let db = null;
+let _dbReady = false;
+let _initPromise = null;
 let _idTables = null;   // tables with an `id` column: an INSERT into one returns it (lastInsertRowid)
 const _stmts = new Map();
 
@@ -65,25 +67,38 @@ function quiet(log) { return { log() {}, info() {}, warn: (...a) => log.warn(...
 
 /** Open the process-wide database once, at boot (server/index.js, scripts). */
 async function initDb(cfg = config, opts) {
-    if (!db && globalThis.__ovChatTestDb) db = globalThis.__ovChatTestDb;   // tests (test/helpers/pg-preload.mjs)
-    if (!db) db = await openDb(cfg, opts);
-    if (!_idTables) {
-        const rows = await db.many(`SELECT table_name FROM information_schema.columns
-                                    WHERE table_schema = current_schema() AND column_name = 'id'`);
-        _idTables = new Set(rows.map((r) => r.table_name));
-    }
-    return db;
+    if (_dbReady && db && _idTables) return db;
+    if (_initPromise) return _initPromise;
+    const opening = (async () => {
+        let opened = db;
+        if (!opened && (globalThis.__ovChatTestDbReady || globalThis.__ovChatTestDb)) {
+            const ready = globalThis.__ovChatTestDbReady;   // tests (test/helpers/pg-preload.mjs)
+            if (typeof ready === 'function') await ready();
+            opened = globalThis.__ovChatTestDb;
+        }
+        if (!opened) opened = await openDb(cfg, opts);
+        if (!_idTables) {
+            const rows = await opened.many(`SELECT table_name FROM information_schema.columns
+                                            WHERE table_schema = current_schema() AND column_name = 'id'`);
+            _idTables = new Set(rows.map((r) => r.table_name));
+        }
+        db = opened;
+        _dbReady = true;
+        return db;
+    })();
+    _initPromise = opening;
+    try { return await opening; }
+    finally { if (_initPromise === opening) _initPromise = null; }
 }
 
 /** The process-wide database (openvibe-sdk/db) initDb() opened. */
 function getDb() {
-    if (!db && globalThis.__ovChatTestDb) db = globalThis.__ovChatTestDb;
-    if (!db) throw new Error('the database is not open: await initDb() at boot');
+    if (!_dbReady || !db) throw new Error('the database is not open: await initDb() at boot');
     return db;
 }
 
 /** Tests and tools: use this handle as the process-wide database (null forgets it). */
-function setDb(handle) { db = handle; _stmts.clear(); }
+function setDb(handle) { db = handle; _dbReady = !!handle; _idTables = null; _stmts.clear(); _initPromise = null; }
 
 // An INSERT into a table with an `id` column returns it, preserving the run() result shape.
 const INSERT_INTO = /^\s*INSERT\s+INTO\s+([a-z_]+)/i;
