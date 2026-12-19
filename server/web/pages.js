@@ -1024,10 +1024,10 @@ ${composer}`,
         // Archive visibility state, isolated: a lookup failure (or a subjectless account,
         // which has no opt-out identity) shows the control as unavailable — never as on,
         // and never takes the rest of Settings down with it.
-        let archiveOptedOut = false, archiveUnavailable = !sid;
+        let archiveOptedOut = false, archiveUnavailable = !sid, archiveLookupFailed = false;
         if (sid) {
             try { archiveOptedOut = !!(await db.get('SELECT 1 AS x FROM archive_opt_outs WHERE subject_id = ?', [sid])); }
-            catch (err) { console.warn('[Settings] archive preference lookup failed:', err.message); archiveUnavailable = true; }
+            catch (err) { console.warn('[Settings] archive preference lookup failed:', err.message); archiveUnavailable = true; archiveLookupFailed = true; }
         }
         const src = tts.sources || {};
         // A settings row: what it does on the left (with one muted line when it needs saying), the switch on the right.
@@ -1088,7 +1088,7 @@ ${volume('tts_sound_volume', 'Sound volume', tts.sound_volume)}
 <section class="oc-set" aria-labelledby="oc-set-data"><h2 id="oc-set-data">Your data</h2>
 <div class="oc-set-row"><span class="oc-set-text">Every message you sent that is still visible<small>In Live chat and here</small></span><span class="oc-set-actions"><a class="oc-pill" href="/api/chat/me/export" download>${IC.download}<span>JSON</span></a><a class="oc-pill" href="/api/chat/me/export?format=csv" download>${IC.download}<span>CSV</span></a></span></div>
 ${archiveUnavailable
-    ? `<div class="oc-set-row"><span class="oc-set-text">Show my public chat messages in the public archive<small>Unavailable for this account right now. Your messages are not in the public archive meanwhile.</small></span><span class="oc-set-actions"><span class="oc-pill" aria-disabled="true">Unavailable</span></span></div>`
+    ? `<div class="oc-set-row"><span class="oc-set-text">Show my public chat messages in the public archive<small>Unavailable for this account right now. ${archiveLookupFailed ? 'We could not check your current archive setting — that does not change whether your messages are archived.' : 'Your messages are not in the public archive meanwhile.'}</small></span><span class="oc-set-actions"><span class="oc-pill" aria-disabled="true">Unavailable</span></span></div>`
     : `<form method="post" action="/settings/archive-visibility">
 ${box('archive_visible', 'Show my public chat messages in the public archive', !archiveOptedOut, 'Anyone can read and search these public messages, and search engines index them. Off hides every message of yours from the archive at once. Direct messages are never archived.')}
 <p class="oc-set-save"><button type="submit">Save archive setting</button></p>

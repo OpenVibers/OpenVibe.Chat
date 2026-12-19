@@ -32,6 +32,11 @@ t('boot', async () => {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [9101, null, alice.id, null, 'alice', 'orchid visible global', 'chat', 1, 0, 0, null, alice.subject_id, null, `${today}T10:00:00.000Z`, null]);
     await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [9102, null, legacybob.id, null, 'legacybob', 'unboundorchid visible', 'chat', 1, 0, 0, null, null, null, `${today}T10:01:00.000Z`, null]);
+    // Native author id with NO ctx projection and no subject: still cannot opt out, still out.
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [9103, null, 99999, null, 'orphanpub', 'orphanorchid visible', 'chat', 1, 0, 0, null, null, null, `${today}T10:02:00.000Z`, null]);
+    await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id) VALUES (9201, 'optout-room', 'optout-room', 'community', 'public', ?, NULL)", [alice.id]);
+    await db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (?, ?, ?, ?, ?, ?, ?)', [9103, 9201, 99999, null, 'orphanroomorchid visible', `${today}T10:03:00.000Z`, 0]);
 });
 
 t('settings shows the archive switch on by default', async () => {
@@ -57,10 +62,14 @@ t('turning it off hides her archive at once; turning it on brings it back', asyn
 
 t('a subjectless account: messages stay out of the archive and the control shows unavailable', async () => {
     assert.deepStrictEqual((await archive().search({ q: 'unboundorchid' })).messages, [], 'unbound account rows are never published');
+    assert.deepStrictEqual((await archive().search({ q: 'orphanorchid' })).messages, [], 'orphan native rows (no projection, no subject) stay out of global reads');
+    assert.deepStrictEqual((await archive().search({ q: 'orphanroomorchid' })).messages, [], 'orphan native rows stay out of room reads too');
+    assert.strictEqual((await archive().person('orphanpub')).counts.total, 0, 'orphan native person reads see none');
     assert.strictEqual((await archive().person('legacybob')).counts.total, 0, 'person reads see none of them');
     const settings = await req('GET', '/settings', { headers: cookie(legacybob) });
     assert.strictEqual(settings.status, 200, 'Settings itself still renders');
     assert.ok(settings.text.includes('Unavailable for this account'), 'the control says unavailable, not on');
+    assert.ok(settings.text.includes('Your messages are not in the public archive meanwhile'), 'subjectless copy promises only what the exclusion guarantees');
     assert.ok(!settings.text.includes('name="archive_visible"'), 'no working-looking switch for an account that cannot opt out');
     const post = await req('POST', '/settings/archive-visibility', form(legacybob, {}));
     assert.strictEqual(post.status, 303);
