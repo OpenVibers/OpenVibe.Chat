@@ -206,6 +206,14 @@ test('relay platform filters canonicalize like moderation: aliases, case and whi
     await db.run('INSERT INTO hidden_relay_users (channel_id, platform, external_username) VALUES (NULL, ?, ?)', ['youtube', 'HideNbspFan']);
     await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [30, null, null, null, '[YouTube]\u202fHideNbspFan', 'zelda nbsptagged hidden', 'chat', 1, 0, 0, 'youtube', null, null, T(20), null]);
+    // The tag's platform and handle use the same normalized identity for all archive reads.
+    for (const [id, name, source] of [[31, '\t[YouTube]\u202fHideNbspFan', 'youtube'], [32, '\u2009yt:HideNbspFan', null]]) {
+        await db.run(`INSERT INTO chat_messages (id, username, message, message_type, is_global, source_platform, timestamp)
+            VALUES (?, ?, ?, 'chat', 1, ?, ?)`, [id, name, 'relay policy fixture', source, T(20)]);
+        assert.equal(await archive.message(id, { context: 0 }), null, 'permalink honors the normalized relay identity');
+    }
+    const globalRefs = refs(await archive.messages({ scope: 'global' }));
+    assert.ok(!globalRefs.includes('c31') && !globalRefs.includes('c32'), 'global archive honors the normalized relay identity');
     const yt = ['c15', 'c25', 'c26', 'c27', 'c28', 'c29', 'c19', 'c22'];
     assert.deepEqual(refs(await archive.messages({ platform: 'youtube' })), yt, 'canonical filter meets stored aliases, tabs, newlines and NBSP');
     assert.deepEqual(refs(await archive.messages({ platform: 'YT' })), yt, 'filter alias folds case');
