@@ -70,6 +70,12 @@ t('global day page: visible only, canonical, JSON-LD, short cache', async () => 
     assert.match(r.cache, /max-age=60/, 'past day cached 60 s (opt-out within a minute)');
 });
 
+t('browser navigation (Accept: text/html) reaches the archive, not the site 404 card', async () => {
+    const r = await fetch(`${h.base}/logs/global/${DAY}`, { headers: { Accept: 'text/html,application/xhtml+xml' } });
+    assert.strictEqual(r.status, 200);
+    assert.ok((await r.text()).includes('orchid visible global'), 'a real browser gets the day page');
+});
+
 t('invalid days 404; channel day page stays empty until Live confirms publicity', async () => {
     for (const p of ['/logs/global/2026-02-31', '/logs/global/nope', '/logs/global/2026-1-1']) {
         assert.strictEqual((await req(p)).status, 404, p);

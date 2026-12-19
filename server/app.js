@@ -422,11 +422,12 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     app.use((req, res, next) => (party.isPartyHost(req) ? party.router(req, res, next) : next()));
 
     // openvibe.chat, the site: pages, sign-in, the Frame's /shared/ files (server/web/).
+    // The public chat archive's crawlable pages (server/archive/pages.js, plan-public-chat-1218 piece 2):
+    // readable without JavaScript; every visibility rule lives in server/archive/archive.js. Mounted BEFORE
+    // the web router: its catch-all renders the not-found card for HTML navigations, which would shadow /logs.
+    app.use(require('./archive/pages').createLogRoutes({ config }));
     const webRoutes = require('./web/pages').createWebRoutes({ config });
     app.use(webRoutes);
-    // The public chat archive's crawlable pages (server/archive/pages.js, plan-public-chat-1218 piece 2):
-    // readable without JavaScript; every visibility rule lives in server/archive/archive.js.
-    app.use(require('./archive/pages').createLogRoutes({ config }));
     // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the Markdown twins of the public
     // pages, rendered by the routes above in-process. It sits after them, so a browser gets the page's own head and
     // cache and only a twin request reaches it; before the JSON 404, so an unknown .md is a 404.
