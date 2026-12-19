@@ -1,0 +1,140 @@
+'use strict';
+// The public chat archive layer (plan-public-chat-1218 piece 1): one rule set in SQL
+// for every surface -- a DM-shaped row, a deleted/filtered/self-expiring message, an
+// opted-out person and a private room/server never come back, whatever is asked.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const db = require('../server/db/database');
+const { createChatArchive } = require('../server/archive/archive');
+
+const SA = 'usr_' + 'A'.repeat(26);
+const SB = 'usr_' + 'B'.repeat(26);
+const SC = 'usr_' + 'C'.repeat(26);
+const SD = 'usr_' + 'D'.repeat(26);
+const T = (min) => `2026-10-26T10:${String(min).padStart(2, '0')}:00.000Z`;
+let archive;
+
+test.before(async () => {
+    await db.initDb();
+    archive = createChatArchive(db);
+    for (const [id, username, display, subject] of [[101, 'alice', 'Alice A', SA], [102, 'bob', 'Bob B', SB], [103, 'carol', 'Carol C', SC]]) {
+        await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', [id, username, display, subject]);
+    }
+    await db.run('INSERT INTO archive_opt_outs (subject_id) VALUES (?)', [SC]);
+    await db.run("INSERT INTO chat_servers (id, slug, name, visibility, owner_id) VALUES (301, 'open-lab', 'Open Lab', 'public', 101), (302, 'closed-lab', 'Closed Lab', 'private', 101)");
+    for (const r of [
+        [201, 'town-square', 'community', 'public', null], [202, 'staff-corner', 'system', 'public', null],
+        [203, 'members-only', 'community', 'private', null], [204, 'open-general', 'community', 'public', 301], [205, 'closed-general', 'community', 'public', 302],
+    ]) await db.run('INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id) VALUES (?, ?, ?, ?, ?, 101, ?)', [r[0], r[1], r[1], r[2], r[3], r[4]]);
+
+    const cm = async (row) => db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, row);
+    await cm([1, null, 101, null, 'alice', 'alpha archive hello', 'chat', 1, 0, 0, null, SA, null, T(0), null]);
+    await cm([2, 501, 102, null, 'bob', 'bravo robot build', 'chat', 0, 0, 0, null, SB, null, T(5), 102]);
+    await cm([3, null, null, null, 'KickFan', 'charlie kick relay', 'chat', 1, 0, 0, 'kick', null, null, T(10), null]);
+    await cm([4, null, null, 'anon_secret_1', 'anon-42', 'delta anon hello', 'chat', 1, 0, 0, null, null, null, T(15), null]);
+    await cm([5, null, 101, null, 'alice', 'echo deleted token', 'chat', 1, 1, 0, null, SA, null, T(20), null]);
+    await cm([6, null, 101, null, 'alice', 'foxtrot filtered token', 'chat', 1, 0, 1, null, SA, null, T(21), null]);
+    await cm([7, null, 101, null, 'alice', 'golf expiring token', 'chat', 1, 0, 0, null, SA, '2026-10-26T12:00:00.000Z', T(22), null]);
+    await cm([8, null, 103, null, 'carol', 'hotel optedout token', 'chat', 1, 0, 0, null, SC, null, T(23), null]);
+    await cm([9, null, 102, null, 'bob', 'india donation token', 'donation', 1, 0, 0, null, SB, null, T(24), null]);
+    await cm([10, null, 999, null, 'ghostold', 'juliett ghost token', 'chat', 1, 0, 0, null, SD, null, T(25), null]);
+    await cm([11, null, 101, null, 'alice', 'kilo archive second', 'chat', 1, 0, 0, null, SA, null, T(30), null]);
+    await cm([12, null, 101, null, 'alice', 'lima nowhere token', 'chat', 0, 0, 0, null, SA, null, T(31), null]);
+
+    const rm = async (row) => db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (?, ?, ?, ?, ?, ?, ?)', row);
+    await rm([1, 201, 101, SA, 'mike room public', T(2), 0]);
+    await rm([2, 202, 102, SB, 'november staff token', T(3), 0]);
+    await rm([3, 203, 101, SA, 'papa private room', T(4), 0]);
+    await rm([4, 204, 102, SB, 'oscar server channel', T(6), 0]);
+    await rm([5, 205, 101, SA, 'quebec private server', T(7), 0]);
+    await rm([6, 201, 103, SC, 'romeo carol room', T(8), 0]);
+    await rm([7, 201, 101, SA, 'sierra room deleted', T(9), 1]);
+});
+test.after(async () => { await db.close(); await globalThis.__ovChatTestDbClose?.(); });
+
+const refs = (page) => page.messages.map((m) => m.ref);
+
+test('global scope: deleted, filtered, self-expiring, opted-out, non-chat and scopeless rows never appear', async () => {
+    const page = await archive.messages({ scope: 'global' });
+    assert.deepEqual(refs(page), ['c1', 'c3', 'c4', 'c10', 'c11']);
+    assert.equal(page.nextCursor, null);
+});
+
+test('merged listing is chronological across tables and desc pages keyset correctly', async () => {
+    assert.deepEqual(refs(await archive.messages({})), ['c1', 'r1', 'c2', 'r4', 'c3', 'c4', 'c10', 'c11']);
+    const p1 = await archive.messages({ scope: 'global', order: 'desc', limit: 2 });
+    assert.deepEqual(refs(p1), ['c11', 'c10']);
+    const p2 = await archive.messages({ scope: 'global', order: 'desc', limit: 2, cursor: p1.nextCursor });
+    assert.deepEqual(refs(p2), ['c4', 'c3']);
+    const p3 = await archive.messages({ scope: 'global', order: 'desc', limit: 2, cursor: p2.nextCursor });
+    assert.deepEqual(refs(p3), ['c1']);
+    assert.equal(p3.nextCursor, null);
+});
+
+test('channel scope resolves subject, username and id to the same channel', async () => {
+    for (const channel of [SB, 'bob', 102]) assert.deepEqual(refs(await archive.messages({ scope: 'channel', channel })), ['c2'], `channel ${channel}`);
+});
+
+test('room scope: only public rooms and public-server channels, never staff/private', async () => {
+    assert.deepEqual(refs(await archive.messages({ scope: 'room' })), ['r1', 'r4']);
+    assert.deepEqual(refs(await archive.messages({ scope: 'room', roomSlug: 'open-general' })), ['r4']);
+    assert.deepEqual(refs(await archive.messages({ scope: 'room', serverSlug: 'closed-lab' })), [], 'a private server channel yields nothing');
+});
+
+test('platform filter keeps only that relay platform', async () => {
+    assert.deepEqual(refs(await archive.messages({ platform: 'kick' })), ['c3']);
+});
+
+test('time bounds are inclusive and applied in both tables', async () => {
+    assert.deepEqual(refs(await archive.messages({ scope: 'global', after: '2026-10-26T10:20:00.000Z' })), ['c10', 'c11']);
+    assert.deepEqual(refs(await archive.messages({ scope: 'global', before: '2026-10-26T10:10:00.000Z' })), ['c1', 'c3']);
+});
+
+test('search: full-text over both tables under the same rules; blank query is empty', async () => {
+    assert.deepEqual(refs(await archive.search({ q: 'archive' })), ['c1', 'c11']);
+    assert.deepEqual(refs(await archive.search({ q: 'token' })), ['c10'], 'every other token row is deleted/filtered/expiring/opted-out/private/staff');
+    assert.deepEqual(refs(await archive.search({ q: 'hello' })), ['c1', 'c4']);
+    assert.deepEqual(refs(await archive.search({ q: '  ' })), []);
+    assert.deepEqual(refs(await archive.search({ q: 'alpha archive' })), ['c1'], 'multi-word is a conjunction');
+});
+
+test('payload hygiene: relay badge, anon label only, deleted account, no ids beyond subject', async () => {
+    const page = await archive.messages({ scope: 'global' });
+    const byRef = Object.fromEntries(page.messages.map((m) => [m.ref, m]));
+    assert.deepEqual(byRef.c3.author, { kind: 'relay', name: 'KickFan', platform: 'kick' });
+    assert.deepEqual(byRef.c4.author, { kind: 'anon', name: 'anon-42' });
+    assert.deepEqual(byRef.c10.author, { kind: 'deleted', name: 'deleted account', subjectId: SD });
+    assert.deepEqual(byRef.c1.author, { kind: 'account', name: 'alice', subjectId: SA });
+    const wire = JSON.stringify(page);
+    assert.ok(!wire.includes('anon_secret_1'), 'the anon id never leaves SQL');
+    assert.ok(!wire.includes('"userId"'), 'no numeric user ids in the payload');
+    assert.ok(!wire.includes('edit_history') && !wire.includes('metadata'), 'no edit history or metadata');
+});
+
+test('person: account, relay, anon, deleted and opted-out identities with counts', async () => {
+    assert.deepEqual(await archive.person('alice'), { ref: 'alice', kind: 'account', displayName: 'Alice A', subjectId: SA, platform: null, counts: { chat: 2, rooms: 1, total: 3 } });
+    const relay = await archive.person('kickfan');
+    assert.equal(relay.kind, 'relay'); assert.equal(relay.platform, 'kick'); assert.equal(relay.counts.total, 1); assert.equal(relay.displayName, 'KickFan');
+    const anon = await archive.person('anon-42');
+    assert.equal(anon.kind, 'anon'); assert.equal(anon.counts.total, 1);
+    const deleted = await archive.person(SD);
+    assert.equal(deleted.kind, 'deleted'); assert.equal(deleted.displayName, 'deleted account'); assert.equal(deleted.counts.total, 1);
+    const optedOut = await archive.person(SC);
+    assert.equal(optedOut.counts.total, 0, 'opted out: every message hidden');
+    assert.equal((await archive.person('nobody')).kind, 'unknown');
+});
+
+test('message: one message with same-scope context; removed/private targets are null', async () => {
+    const one = await archive.message('c1', { context: 1 });
+    assert.equal(one.message.ref, 'c1');
+    assert.deepEqual(one.before.map((m) => m.ref), []);
+    assert.deepEqual(one.after.map((m) => m.ref), ['c3']);
+    const room = await archive.message('r4');
+    assert.equal(room.message.ref, 'r4');
+    assert.deepEqual(room.before, []); assert.deepEqual(room.after, []);
+    assert.equal(await archive.message(5), null, 'a deleted message has no permalink');
+    assert.equal(await archive.message('r3'), null, 'a private-room message has no permalink');
+    assert.equal(await archive.message('r2'), null, 'a staff-room message has no permalink');
+    assert.equal(await archive.message('nope'), null);
+});
