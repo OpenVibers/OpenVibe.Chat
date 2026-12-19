@@ -2,7 +2,7 @@
 /**
  * Chat's places in one shell (the owner's shots, 12-12):
  *   "switching to vibe gets you stuck in it because theres no back button"  → Vibe (and its Memory) draw the rail;
- *   "maybe hide [the conversations] when on global"                         → Global has no side column, one sparkle;
+ *   "maybe hide [the conversations] when on global"                         → Global opens without a conversations column, with one sparkle;
  *   "broken af feature and layout" (a forum channel)                         → Shared's kit draws the forum: tabs for the
  *      order, a search pill, tag chips, a row per post with its face, badges, replies and a relative time, a New post card;
  *   "model selector … needs to function properly" (bge embeddings, whisper speech-to-text offered as chat models)
@@ -36,12 +36,17 @@ t('Vibe and its Memory keep the rail (the way back), and on a phone step aside f
     assert.ok(!/Rooms and servers|Global chat|>Messages</.test(foot), 'the sidebar foot no longer repeats the rail');
 });
 
-t('Global chat: no conversations column, one sparkle in its header', async () => {
+t('Global chat: collapsed navigation, no conversations column, one AI overview in its header', async () => {
     const html = await page('/');
-    const app = html.slice(html.indexOf('<div class="oc-app"'));
-    assert.ok(!/<aside class="oc-side"/.test(app.slice(0, app.indexOf('</section>') + 10)), 'no side column');
-    const head = html.slice(html.indexOf('<header class="oc-chan-head">'), html.indexOf('</header>', html.indexOf('<header class="oc-chan-head">')));
-    assert.ok(!/aria-label="Chat with Vibe"/.test(head), 'the rail leads to Vibe; the header does not repeat it');
+    assert.match(html, /<div class="oc-app" data-oc-app data-oc-panel="main">/);
+    const side = html.match(/<aside class="oc-side" aria-label="Global chat navigation">([\s\S]*?)<\/aside>/);
+    assert.ok(side, 'the collapsible navigation belongs to Global');
+    assert.match(side[1], /<h2>Global chat<\/h2>/);
+    assert.doesNotMatch(side[1], /\/messages|Conversations/, 'no DM list in the Global navigation');
+    const head = html.match(/<header class="oc-chan-head oc-global-toolbar">([\s\S]*?)<\/header>/);
+    assert.ok(head, 'Global has its own toolbar');
+    assert.equal((head[1].match(/aria-label="AI overview of this room"/g) || []).length, 1, 'one room insight in the toolbar');
+    assert.doesNotMatch(head[1], /aria-label="Chat with Vibe"/, 'the rail still leads to Vibe without a duplicate in the header');
 });
 
 t('a forum channel is drawn by the kit', async () => {

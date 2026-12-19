@@ -54,7 +54,9 @@ t('before= pages back; 2 to 80 characters', async () => {
 
 t('the page: a search button that opens the panel', async () => {
     const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8');
-    assert.strictEqual(pages.split('<button type="button" class="oc-icon-btn oc-find-btn" id="oc-find"').length - 1, 2, 'both Global headers');
+    const root = await h.http('GET', '/', { headers: { cookie: 'ov_embed=https%3A%2F%2Fopenvibe.live' } });
+    assert.match(root.text, /class="oc-icon-btn oc-find-btn" id="oc-find"/, 'the embedded Global app exposes search');
+    assert.match(pages, /<button type="button" class="oc-icon-btn oc-find-btn" id="oc-find"/, 'standalone public Global still exposes search');
     const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.js'), 'utf8');
     const find = js.slice(js.indexOf('function findPanel()'), js.indexOf('function startGlobal()'));
     assert.ok(/fetch\('\/api\/chat\/global\/search\?q=' \+ encodeURIComponent\(q\)/.test(find), 'it asks the server');
