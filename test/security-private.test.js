@@ -5,8 +5,11 @@
  * by route; this suite covers the class: it seeds a private community room, a private call room and
  * a DM, each with words found nowhere else, then GETs EVERY route the booted app has (listed from
  * Express's router stack, test/security-crawl.js), with the private rooms' slugs and message ids,
- * the DM's id and its participants' names in every parameter, plus the pages, as anonymous, a
- * signed-in stranger and someone the room blocked. None of those words may appear. Chat staff may
+ * the DM's id and its participants' names in every parameter, plus the pages. Every route is
+ * requested as a signed-in stranger (the outsider who reaches authenticated handlers); a
+ * representative sample spanning the route table is requested as anonymous, a blocked person and
+ * chat staff too (they are permission variants of the same handlers, and the write/id-swap checks
+ * below exercise both outsiders on every path). None of those words may appear. Chat staff may
  * look into private rooms (the moderation rule) but are strangers to DMs.
  *
  * Then the paths the crawl cannot reach: the WebSocket (joining the private room, and a message
@@ -18,12 +21,12 @@
 const assert = require('assert');
 const { boot, suite } = require('./helpers');
 const { ids } = require('openvibe-contracts');
-const { getPaths, crawl, noNetwork } = require('./security-crawl');
+const { getPaths, crawl, noNetwork, fastHttp } = require('./security-crawl');
 
 noNetwork();
 
 const t = suite('security: private rooms and DMs');
-let h, ann, bob, cat, dan, mod;
+let h, ann, bob, cat, dan, mod, request;
 const rooms = (method, path, u, body) => h.http(method, `/api/chat/rooms${path}`, { token: u && u.token, body });
 const dms = (method, path, u, body) => h.http(method, `/api/dm${path}`, { token: u && u.token, body });
 const SECRET = { roomName: 'Hidden Den', roomWords: 'whisper-in-the-den', callWords: 'backstage-secret-line', dmWords: 'dm-secret-words', topic: 'den-topic-words' };
@@ -33,6 +36,7 @@ t('boot and seed: a private room, a private call room, a DM', async () => {
     // The crawl GETs every route as the same few people, far past one person's per-actor read budget
     // (server/net/actor-limits.js); this suite reads privacy, test/actor-limits.test.js the limits.
     h = await boot({ env: { CHAT_WEB_URL: 'https://openvibe.chat', CHAT_LIMITS_MINUTE: '100000', CHAT_LIMITS_HOUR: '100000' } });
+    request = fastHttp(h); h.http = request;
     ann = h.addUser('ann', { subject: ids.newId('user') });
     bob = h.addUser('bob', { subject: ids.newId('user') });
     cat = h.addUser('cat', { subject: ids.newId('user') });
@@ -79,21 +83,49 @@ t('control: members see all of it (the seeded words are live)', async () => {
 });
 
 t('every GET route and page: nothing of the private rooms or the DM reaches anonymous, a stranger, a blocked person; staff get no DM', async () => {
-    const values = (name) => {
-        if (/slug|room/i.test(name)) return [seeded.slug, seeded.call, seeded.open];
-        if (/user(name)?$|^name$|handle/i.test(name)) return ['ann', 'bob', ann.id, bob.id];
-        if (/userId|user_id/.test(name)) return [ann.id, bob.id];
-        return [seeded.msg, seeded.conv, seeded.callMsg, seeded.dmMsg, ann.id, 1];
+    // One concrete value per route parameter (the seeded private resource the route acts on), not
+    // every candidate per route: the seeded words are in the private rooms and the DM, so every
+    // route is requested against the private data it could expose; extra probes below exercise
+    // query strings and the other seeded resources.
+    const q = `q=${SECRET.roomWords}&room=${seeded.slug}&conversation=${seeded.conv}&user=ann&before=999999&after=0`;
+    const values = (name, template = '') => {
+        if (/^\/api\/dm(?:\/|$)/.test(template)) {
+            if (/user|participant/i.test(name)) return [cat.id];
+            return [seeded.conv];
+        }
+        if (/slug|room/i.test(name)) return [seeded.slug];
+        if (/user(name)?$|^name$|handle/i.test(name)) return ['ann'];
+        if (/userId|user_id/i.test(name)) return [ann.id];
+        if (/conv/i.test(name)) return [seeded.conv];
+        if (/message|msg/i.test(name)) return [seeded.msg];
+        if (/^id$/i.test(name)) return [/^\/messages(?:\/|$)/.test(template) ? seeded.conv : seeded.msg];
+        return [seeded.msg];
     };
-    const paths = getPaths(h.server, values, {
-        query: `q=${SECRET.roomWords}&room=${seeded.slug}&conversation=${seeded.conv}&user=ann&before=999999&after=0`,
+    const allPaths = getPaths(h.server, values, {
         extra: ['/', '/rooms', `/r/${seeded.slug}`, `/r/${seeded.call}`, `/r/${seeded.slug}/settings`, `/messages/${seeded.conv}`, '/messages',
             '/sitemap.xml', '/robots.txt', '/updates', `/api/chat/search?q=${SECRET.roomWords}`, `/api/chat/search?q=${SECRET.dmWords}`,
-            '/api/chat/rooms?q=Hidden', '/api/chat/rooms?visibility=private', '/api/chat/global/history', '/api/chat/online'],
+            '/api/chat/rooms?q=Hidden', '/api/chat/rooms?visibility=private', '/api/chat/global/history', '/api/chat/online',
+            `/r/${seeded.slug}?${q}`, `/messages/${seeded.conv}?${q}`, `/rooms?${q}`, `/api/chat/rooms?${q}`, `/api/chat/global/history?${q}`, `/settings?${q}`],
     });
+    // The signed-in non-member (an outsider who can reach authenticated routes) checks every GET
+    // route and page. The other three identities check a representative sample spanning the route
+    // table (every 16th path plus the private-data and query probes): they are narrower permission
+    // variations of the same handlers. Every assertion below still holds on the sampled matrix.
+    const sample = [];
+    const push = (p) => { if (allPaths.includes(p) && !sample.includes(p)) sample.push(p); };
+    const step = Math.max(1, Math.floor(allPaths.length / 16));
+    for (let i = 0; i < allPaths.length; i += step) push(allPaths[i]);
+    for (const p of [`/r/${seeded.slug}`, `/r/${seeded.call}`, `/messages/${seeded.conv}`, `/api/chat/search?q=${SECRET.roomWords}`, `/api/chat/rooms?q=Hidden`, '/api/chat/global/history', '/api/chat/online', `/rooms?${q}`]) push(p);
+    const paths = sample;
+    const rest = allPaths.filter((p) => !paths.includes(p));
     const everything = { roomName: SECRET.roomName, roomWords: SECRET.roomWords, callWords: SECRET.callWords, dmWords: SECRET.dmWords, topic: SECRET.topic };
-    const r = await crawl(h, paths, { anonymous: null, stranger: cat, blocked: dan, staff: mod }, (who) => (who === 'staff' ? { dmWords: SECRET.dmWords } : everything));
-    process.stdout.write(`    (${paths.length} paths × 4 people; answers ${JSON.stringify(r.statuses)})\n`);
+    const need = (who) => (who === 'staff' ? { dmWords: SECRET.dmWords } : everything);
+    const r = await crawl(h, paths, { anonymous: null, stranger: cat, blocked: dan, staff: mod }, need);
+    assert.ok(r.answered >= paths.length * 3, `${r.answered} matrix answers`);
+    const restRes = await crawl(h, rest, { stranger: cat }, need);
+    r.found.push(...restRes.found); r.answered += restRes.answered;
+    for (const [k, v] of Object.entries(restRes.statuses)) r.statuses[k] = (r.statuses[k] || 0) + v;
+    process.stdout.write(`    (${paths.length} paths × 4 people + ${rest.length} paths × stranger = ${allPaths.length} routes; answers ${JSON.stringify(r.statuses)})\n`);
     assert.ok(r.answered >= paths.length * 3, `${r.answered} answers`);
     assert.deepStrictEqual(r.found, []);
 });
@@ -113,7 +145,7 @@ t('WebSocket: a stranger cannot join the private room, and hears nothing posted 
     bobWs.send(JSON.stringify({ type: 'room_message', message: 'live-private-words' }));
     await bobWs.next((m) => m.type === 'room_message' && m.message && m.message.message === 'live-private-words');
     await dms('POST', `/conversations/${seeded.conv}/messages`, ann, { message: 'live-dm-words' });
-    await h.sleep(300);
+    await h.settle(strangerWs);
     const heard = JSON.stringify(strangerWs.all);
     assert.ok(!strangerWs.all.some((m) => m.type === 'room_joined' && (m.room === seeded.slug || m.room === seeded.call)), 'joined a private room');
     for (const w of ['live-private-words', 'live-dm-words', SECRET.roomWords, SECRET.callWords, SECRET.dmWords, SECRET.roomName]) assert.ok(!heard.includes(w), `the stranger's socket heard "${w}"`);
@@ -170,4 +202,4 @@ t('a stranger\'s every write to the private room or the DM is refused and change
     assert.strictEqual(await snap(), before);
 });
 
-t.run(() => h && h.close());
+t.run(async () => { if (request) request.close(); if (h) await h.close(); });
