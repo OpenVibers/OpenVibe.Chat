@@ -1156,6 +1156,7 @@
     var btn = document.getElementById('oc-here');
     if (!btn) return { update: function () {}, ask: function () {} };
     var pop = null, last = null, ask = function () {};
+    var self = btn.querySelector('.oc-global-self');
     function face(u) {
       var f = el('span', 'oc-here-face');
       if (u.avatar_url && /^https:\/\//.test(String(u.avatar_url))) { var img = el('img'); img.src = u.avatar_url; img.alt = ''; img.loading = 'lazy'; img.width = 28; img.height = 28; f.appendChild(img); }
@@ -1176,8 +1177,9 @@
       return li;
     }
     function draw() {
-      if (!pop || !last) return;
+      if (!pop) return;
       var body = pop.querySelector('.oc-here-body'); body.textContent = '';
+      if (!last) { body.appendChild(el('p', 'oc-here-more', 'Room activity is not available yet.')); return; }
       var users = Array.isArray(last.logged) ? last.logged : [];
       var liveOnes = users.filter(function (u) { return presenceState(u.presence) === 'live'; });
       var rest = users.filter(function (u) { return presenceState(u.presence) !== 'live'; });
@@ -1215,10 +1217,19 @@
         var users = Array.isArray(list.logged) ? list.logged : [];
         var n = users.length + (Number(list.anonCount) || 0) + (Number(list.hiddenCount) || 0);
         var faces = btn.querySelector('.oc-here-faces'); faces.textContent = '';
-        users.slice(0, 3).forEach(function (u) { faces.appendChild(face(u)); });
+        var ownState = null;
+        if (self) {
+          var mark = self.querySelector('.oc-av');
+          var mine = users.find(function (u) { return u.subject && u.subject === self.dataset.ocSelfSubject; });
+          ownState = mine ? presenceState(mine.presence) : null;
+          if (ownState) { mark.dataset.state = ownState; mark.style.setProperty('--ovp', PRESENCE[ownState].color); }
+          else { delete mark.dataset.state; mark.style.removeProperty('--ovp'); }
+        } else {
+          users.slice(0, btn.closest('.oc-global-toolbar') ? 1 : 3).forEach(function (u) { faces.appendChild(face(u)); });
+        }
         var liveN = users.filter(function (u) { return presenceState(u.presence) === 'live'; }).length;
         btn.querySelector('.oc-here-n').textContent = n + ' here' + (liveN ? ' \u00b7 ' + liveN + ' live' : '');
-        btn.setAttribute('aria-label', n + ' here' + (liveN ? ', ' + liveN + ' live' : '') + ": who's here");
+        btn.setAttribute('aria-label', n + ' here' + (liveN ? ', ' + liveN + ' live' : '') + ": who's here" + (ownState ? ', your presence: ' + PRESENCE[ownState].a11y : ''));
         btn.classList.toggle('has-live', liveN > 0);
         btn.hidden = false;
         draw();

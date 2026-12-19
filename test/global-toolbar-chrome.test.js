@@ -1,0 +1,220 @@
+'use strict';
+/** The actual Chat app inside a loopback Live-shaped host: Global's menu, compact toolbar and live-card overlays. */
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const b = require('openvibe-shared/browser-harness');
+if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
+    console.log('global-toolbar-chrome: skipped (no Chrome)');
+    process.exit(0);
+}
+const { boot } = require('./helpers');
+const { ids } = require('openvibe-contracts');
+
+const FIRST = 9182, RUNTIME = 9183, BROKEN = 9184, PREVIEW = 9185;
+const firstTime = new Date(Date.now() - 10_000).toISOString();
+const shotDir = process.env.OV_GLOBAL_TOOLBAR_SHOTS;
+const thumb = 'https://openvibe.live/api/thumbnails/';
+const firstMeta = { kind: 'live_link', url: 'https://openvibe.live/@alex', name: 'Alex', title: 'Not Supreme', thumb: thumb + 'stream-' + FIRST + '-1.jpg' };
+const channelPreview = { kind: 'live', url: 'https://openvibe.live/@alex', site_name: 'OpenVibe.Live', title: 'Alex’s channel', description: 'Not Supreme', image: 'https://openvibe.media/o/med_01M6SV8E153JZRS9AJHBGS6XYZ', live: true };
+const picture = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540"><defs><linearGradient id="a" x2="1" y2="1"><stop stop-color="#10364b"/><stop offset="1" stop-color="#c7b285"/></linearGradient></defs><rect width="960" height="540" fill="url(#a)"/><circle cx="640" cy="172" r="110" fill="#f3d6a4"/><path fill="#294c56" d="M0 482 236 220 420 430 525 309 680 452 728 397 960 482v58H0z"/><path fill="#183644" d="m0 482 175-136 122 159 240-111 154 88 269-91v149H0z"/></svg>').toString('base64');
+const palettes = {
+    light: { '--bg-primary': '#f5f4f0', '--bg-secondary': '#ffffff', '--bg-tertiary': '#ebeef1', '--bg-card': '#f8f9fa', '--bg-hover': '#e9edf0', '--text-primary': '#20242a', '--text-secondary': '#44505c', '--text-muted': '#566575', '--border-color': '#c7ced4', '--accent': '#234c97', '--success': '#17834f' },
+    dark: { '--bg-primary': '#14191e', '--bg-secondary': '#1e2730', '--bg-tertiary': '#25313b', '--bg-card': '#1e2730', '--bg-hover': '#26323c', '--text-primary': '#eef2f5', '--text-secondary': '#b8c8d6', '--text-muted': '#a0b6c7', '--border-color': '#465767', '--accent': '#b8d6ff', '--success': '#22c55e' },
+};
+const fixtureHost = (open, theme) => "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Live /chat fixture</title>"
+    + '<style>html{color-scheme:' + theme + ';' + Object.entries(palettes[theme]).map(([key, value]) => key + ':' + value).join(';') + ';background:var(--bg-primary);color:var(--text-primary)}body{margin:0;font:14px system-ui}.fixture-head{box-sizing:border-box;height:48px;padding:13px 16px;border-bottom:1px solid #75859544;font-weight:700}.chat-voice-layout{height:calc(100dvh - 48px)}.chat-app-frame{height:100%}iframe{width:100%;height:100%;border:0}.global-chat-main[hidden]{display:none}.chat-app-wait{display:none}</style></head>'
+    + '<body><header class=fixture-head>OpenVibe.Live · Chat</header><section id=page-chat><div class=chat-voice-layout><div class=global-chat-main hidden></div></div></section>'
+    + '<script>' + open + '</script></body></html>';
+
+function mockSocket(user) {
+    const roster = { logged: [{ subject: user.subject_id, username: user.username, display_name: user.display_name,
+        avatar_url: user.avatar_url, presence: { state: 'online' } }], anonCount: 1, hiddenCount: 0 };
+    const messages = [RUNTIME, BROKEN].map((id) => ({
+        id, type: 'chat', message_type: 'system', is_global: true, timestamp: new Date(Date.now() + id - RUNTIME).toISOString(),
+        message: '🔴 Alex is live', metadata: { ...firstMeta, title: id === BROKEN ? 'Audio only (no still)' : 'A second stream', thumb: thumb + 'stream-' + id + '-1.jpg' },
+    }));
+    messages.push({ id: 9186, type: 'chat', message_type: 'chat', is_global: true, timestamp: new Date().toISOString(),
+        username: 'Alex', message: 'Here is another stream link', embeds: [{ ...channelPreview, title: 'Alex’s channel, just shared' }] });
+    return '(' + function (roster, messages) {
+        if (location.pathname !== '/') return;
+        class FixtureSocket {
+            constructor() {
+                this.readyState = 1;
+                window.fixtureSocket = this;
+                setTimeout(() => this.onopen && this.onopen(), 0);
+            }
+            emit(message) { if (this.onmessage) this.onmessage({ data: JSON.stringify(message) }); }
+            send(raw) {
+                if (JSON.parse(raw).type === 'get-users') queueMicrotask(() => this.emit({ type: 'users-list', users: roster }));
+            }
+            close() {}
+        }
+        window.WebSocket = FixtureSocket;
+        document.addEventListener('fixture-append-live', () => messages.forEach((message) => window.fixtureSocket.emit(message)));
+    }.toString() + ')(' + JSON.stringify(roster) + ',' + JSON.stringify(messages) + ');';
+}
+
+async function frameOf(page, base) {
+    let id;
+    await b.eventually(async () => {
+        const { frameTree } = await page.send('Page.getFrameTree');
+        id = frameTree.childFrames?.find(({ frame }) => frame.url === base + '/')?.frame.id;
+        assert.ok(id, 'the actual Chat bootstrap reached the framed Global page');
+    }, { timeout: 12000 });
+    const { executionContextId: contextId } = await page.send('Page.createIsolatedWorld', { frameId: id, worldName: 'global-toolbar-check' });
+    return async (expression) => {
+        const out = await page.send('Runtime.evaluate', { contextId, expression, returnByValue: true, awaitPromise: true });
+        if (out.exceptionDetails) throw new Error(out.exceptionDetails.exception?.description || out.exceptionDetails.text);
+        return out.result.value;
+    };
+}
+
+const measure = '(' + function () {
+    const box = (node) => {
+        if (!node) return null;
+        const { x, y, width, height, right, bottom } = node.getBoundingClientRect();
+        return { x, y, width, height, right, bottom, mid: y + height / 2 };
+    };
+    const head = document.querySelector('.oc-col-main > .oc-chan-head');
+    const picCards = [...document.querySelectorAll('.oc-ev--live:not(.oc-ev--nopic)')].map((a) => {
+        const pic = a.querySelector('img'), title = box(a.querySelector('.oc-ev-title')), go = box(a.querySelector('.oc-ev-go')), rect = box(a);
+        const time = a.querySelector('.oc-ev-at');
+        return { rect, pic: box(pic), title, go, loaded: pic.complete && pic.naturalWidth > 0,
+            timeColor: time ? getComputedStyle(time).color : null,
+            gradient: getComputedStyle(a, '::after').backgroundImage, href: a.getAttribute('href'), rel: a.rel, target: a.target };
+    });
+    const previews = [...document.querySelectorAll('.ovlc[data-kind="live"]')].map((a) => ({
+        live: !!a.querySelector('.ovlc-live'), card: box(a), pic: box(a.querySelector('img')),
+        title: box(a.querySelector('.ovlc-title')), gradient: getComputedStyle(a, '::after').backgroundImage,
+        watch: getComputedStyle(a, '::before').content, href: a.querySelector('a').href, rel: a.querySelector('a').rel,
+    }));
+    const avatar = head?.querySelector('.oc-global-self .oc-av');
+    return {
+        head: box(head), title: box(head?.querySelector('h1')), toolbar: !!head?.classList.contains('oc-global-toolbar'),
+        controls: ['.oc-global-nav-toggle', '#oc-live', '#oc-find', '#oc-here', '.oc-insight summary', 'a[href="/settings"]'].map((s) => box(head?.querySelector(s))),
+        oldHref: head?.querySelector('.oc-tolist')?.getAttribute('href'), selfRing: avatar && getComputedStyle(avatar).boxShadow,
+        selfState: avatar?.dataset.state, palette: getComputedStyle(document.documentElement).getPropertyValue('--bg-secondary').trim(), cards: picCards, previews, overflow: document.documentElement.scrollWidth - innerWidth, width: innerWidth,
+    };
+}.toString() + ')()';
+
+(async () => {
+    let h, chrome, host, fixtureToken;
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-global-toolbar-'));
+    const observed = [];
+    try {
+        host = http.createServer((req, res) => {
+            const request = new URL(req.url, 'http://127.0.0.1');
+            if (request.pathname !== '/chat') { res.writeHead(404); return res.end(); }
+            const theme = request.searchParams.get('testTheme') === 'dark' ? 'dark' : 'light';
+            const base = h.base;
+            const setup = 'window.OV_CHAT_APP_ORIGIN=' + JSON.stringify(base) + ';window.getStoredAuthToken=()=>'
+                + JSON.stringify(fixtureToken) + ';';
+            const actualHostCode = process.env.OV_LIVE_CHAT_SCRIPT ? fs.readFileSync(process.env.OV_LIVE_CHAT_SCRIPT, 'utf8') : null;
+            const fixture = 'const f=document.createElement("iframe"); f.title="OpenVibe.Chat";f.referrerPolicy="origin";'
+                + 'f.src=window.OV_CHAT_APP_ORIGIN+"/embed/app?path=%2F";document.querySelector(".chat-voice-layout").append(f);'
+                + 'addEventListener("message",e=>{if(e.origin===window.OV_CHAT_APP_ORIGIN&&e.source===f.contentWindow&&e.data?.type==="ov-chat-hello"){'
+                + 'e.source.postMessage({type:"ov-chat-token",token:getStoredAuthToken()},e.origin);'
+                + 'e.source.postMessage({type:"ov-chat-theme",scheme:' + JSON.stringify(theme) + ',vars:' + JSON.stringify(palettes[theme]) + ',blend:true},e.origin);}});';
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+            res.end(fixtureHost(setup + (actualHostCode ? actualHostCode + '\nloadChatPage();' : fixture), theme));
+        });
+        await new Promise((resolve) => host.listen(0, '127.0.0.1', resolve));
+        const parentBase = 'http://127.0.0.1:' + host.address().port;
+        const booking = http.createServer();
+        await new Promise((resolve) => booking.listen(0, '127.0.0.1', resolve));
+        const chatPort = booking.address().port;
+        await new Promise((resolve) => booking.close(resolve));
+        // The real embed session POST comes from the Chat document's own origin (which is loopback here).
+        const standaloneDb = globalThis.__ovChatTestDbReady || globalThis.__ovChatTestDb
+            ? {} : { CHAT_PGLITE_DIR: path.join(scratch, 'db'), DATABASE_URL: '', DATABASE_DIRECT_URL: '' };
+        h = await boot({ env: { ...standaloneDb, PORT: String(chatPort), CHAT_WEB_URL: 'http://127.0.0.1:' + chatPort, ALLOWED_ORIGINS: parentBase } });
+        const me = h.addUser('alex', { display_name: 'Alex', subject: ids.newId('user') });
+        me.avatar_url = 'https://openvibe.media/o/med_01M6SV8E153JZRS9AJHBGS6XYT';
+        h.live.users.get(me.id).avatar_url = me.avatar_url;
+        await h.ctx.upsertUser(h.live.users.get(me.id));
+        h.netModules.subjects.add(me.subject_id);
+        fixtureToken = me.token;
+        await h.db.run('INSERT INTO chat_messages (id, user_id, username, message, message_type, is_global, timestamp, metadata) OVERRIDING SYSTEM VALUE VALUES (?, NULL, ?, ?, ?, 1, ?, ?)',
+            [FIRST, 'OpenVibe.Live', '🔴 Alex is live', 'system', firstTime, JSON.stringify(firstMeta)]);
+        await h.db.run('INSERT INTO chat_messages (id, user_id, username, message, message_type, is_global, timestamp) OVERRIDING SYSTEM VALUE VALUES (?, ?, ?, ?, ?, 1, ?)',
+            [PREVIEW, me.id, 'alex', 'Here is Alex’s channel', 'chat', firstTime]);
+        for (const [i, row] of [channelPreview, { ...channelPreview, title: 'Offline channel', live: false }].entries()) {
+            await h.db.run('INSERT INTO link_previews (message_scope, message_id, position, url, data) VALUES (?, ?, ?, ?, ?)',
+                ['chat', PREVIEW, i, row.url, JSON.stringify(row)]);
+        }
+        chrome = await b.launch({ args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
+        for (const width of [390, 1280]) for (const theme of ['light', 'dark']) {
+            const ctx = await chrome.newContext();
+            const page = await b.openPage(chrome, ctx, { width, height: width === 390 ? 844 : 900 });
+            page.on('Fetch.requestPaused', ({ requestId, request }) => {
+                const missing = request.url.includes('/first-' + BROKEN + '.jpg');
+                page.send('Fetch.fulfillRequest', { requestId, responseCode: missing ? 404 : 200,
+                    responseHeaders: [{ name: 'Content-Type', value: 'image/svg+xml' }], body: missing ? '' : picture }).catch(() => {});
+            });
+            await page.send('Fetch.enable', { patterns: [{ urlPattern: thumb + '*' }, { urlPattern: me.avatar_url + '*' }, { urlPattern: channelPreview.image + '*' }] });
+            await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
+            await page.send('Page.addScriptToEvaluateOnNewDocument', { source: mockSocket(me) });
+            await page.goto(parentBase + '/chat?testTheme=' + theme, { maxMs: 12000, quietMs: 120 });
+            const view = await frameOf(page, h.base);
+            await b.eventually(async () => assert.ok(await view('!!document.querySelector(".oc-col-main .oc-chan-head a[href=\\"/settings\\"]") && !document.getElementById("oc-find").hidden && document.querySelector(".oc-ev--live img")?.naturalWidth > 0'), 'signed-in toolbar and server-rendered card'), { timeout: 10000 });
+            // The WebSocket shim is in the frame's main world; trigger it from a real DOM event in either world.
+            await view('document.dispatchEvent(new Event("fixture-append-live"))');
+            await b.eventually(async () => assert.ok(await view('!!document.querySelector("[data-id=\\"9183\\"] .oc-ev--live img")?.naturalWidth && !!document.querySelector("[data-id=\\"9184\\"] .oc-ev--nopic")'), 'realtime picture and broken-image fallback'), { timeout: 10000 });
+            await b.eventually(async () => assert.ok(await view('String(document.getElementById("oc-here").getAttribute("aria-label")).includes("2 here")'), 'the synthetic presence roster has arrived'), { timeout: 6000 });
+            await view('(document.querySelector("#oc-feed").scrollTop = 0)');
+            const facts = await view(measure);
+            if (shotDir) {
+                const { data } = await page.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+                fs.writeFileSync(path.join(shotDir, 'global-chat-' + width + '-' + theme + '.png'), Buffer.from(data, 'base64'));
+            }
+            let nav = null;
+            if (facts.toolbar) {
+                nav = await view('(() => { const opener=document.querySelector(".oc-global-nav-toggle"), app=document.querySelector("[data-oc-app]"), feed=document.querySelector("#oc-feed"), before=location.href; opener.focus(); opener.click(); const open=[app.dataset.ocPanel,opener.getAttribute("aria-expanded"),app.querySelector(".oc-rail [aria-current=page]")?.innerText,document.activeElement.classList.contains("oc-rail-global")]; document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})); return {open,closed:app.dataset.ocPanel,focus:document.activeElement===opener,same:location.href===before && document.querySelector("#oc-feed")===feed}; })()');
+            }
+            observed.push({ approx: width, theme, facts, nav });
+            await page.close();
+            await ctx.dispose();
+        }
+    } finally {
+        if (chrome) await chrome.close();
+        if (h) await h.close();
+        if (globalThis.__ovChatTestDbClose) await globalThis.__ovChatTestDbClose();
+        if (host) await new Promise((resolve) => host.close(resolve));
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+    if (shotDir) fs.writeFileSync(path.join(shotDir, 'measurements.json'), JSON.stringify(observed, null, 2));
+    for (const { approx, theme, facts: f, nav } of observed) {
+        const key = approx + 'px ' + theme;
+        assert.equal(f.palette, palettes[theme]['--bg-secondary'], key + ' uses the host’s palette');
+        assert.ok(f.toolbar && f.head.height <= 60, key + ' compact Global toolbar');
+        assert.ok(f.title.width >= 70 && f.overflow <= 0, key + ' full title without horizontal overflow');
+        assert.ok(f.controls.every((r) => r?.width > 0 && Math.abs(r.mid - f.head.mid) < 3), key + ' visible, aligned tools');
+        assert.ok(f.controls.every((r) => r.right <= f.width + 1), key + ' no clipped controls');
+        assert.match(f.selfRing || '', /rgb\(34, 197, 94\).*4px/, key + ' own avatar has an online ring');
+        assert.deepEqual(nav, { open: ['side', 'true', 'Global', true], closed: 'main', focus: true, same: true }, key + ' side navigation opens and closes in place with Global selected');
+        assert.equal(f.cards.length, 2, key + ' both server and realtime pictures');
+        for (const { rect, pic, title, go, loaded, gradient, timeColor, href, rel, target } of f.cards) {
+            assert.ok(loaded && pic.width >= rect.width - 3 && pic.height >= rect.height - 3, key + ' picture fills card');
+            assert.ok(title.bottom > rect.y + rect.height * 0.66 && go.bottom > rect.y + rect.height * 0.8, key + ' title and Watch overlay the bottom');
+            assert.match(gradient, /linear-gradient/, key + ' readable over a gradient');
+            assert.equal(timeColor, 'rgb(228, 233, 238)', key + ' timestamp uses light ink on that gradient in both themes');
+            assert.deepEqual([href, rel, target], ['https://openvibe.live/@alex', 'noopener', '_blank'], key + ' one safe link');
+        }
+        assert.equal(f.previews.length, 3, key + ' two live Shared previews plus an offline channel');
+        for (const item of f.previews) {
+            assert.equal(item.href, 'https://openvibe.live/@alex', key + ' keeps the Shared preview href');
+            assert.ok(item.rel.includes('noopener'), key + ' keeps the Shared link safety');
+            if (item.live) {
+                assert.ok(item.pic.width >= item.card.width - 3 && item.title.bottom > item.card.y + item.card.height * .66, key + ' live previews fill the card behind their caption');
+                assert.match(item.gradient, /linear-gradient/, key + ' shared preview captions sit on a gradient');
+                assert.match(item.watch, /Watch/, key + ' shows Watch without introducing another link');
+            } else {
+                assert.ok(item.pic.width < item.card.width - 10, key + ' an offline channel keeps the regular preview');
+            }
+        }
+        console.log('global-toolbar-chrome: ' + key + ', compact header, Global nav, shared avatar ring, SSR/realtime full-bleed cards and Shared live previews');
+    }
+})().then(() => process.exit(0), (err) => { console.error(err); process.exit(1); });

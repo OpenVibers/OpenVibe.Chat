@@ -3,7 +3,7 @@
  * Who is here, on Global (12-16, the owner: "you cant view who is live in the chat room like you could in old global and
  * how you can on openvibe.live chats add that to all chat rooms and servers including global and beyond and add users list
  * type shit"):
- *   - both of Global's headers (signed in and out) carry the button, hidden until the first list arrives;
+ *   - both of Global's headers carry the button; signed in, the viewer's own mark works while the real roster loads;
  *   - the page asks the chat server for the list (get-users) when the socket opens, every 30 s while in view, and when
  *     the list is opened; a users-list answer fills the button (up to three faces, "N here · K live") and the list;
  *   - the list: who is live first with the way to their stream, then everyone else here, then guests and the people who
@@ -17,7 +17,12 @@ const path = require('path');
 
 const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8');
 const btn = '<button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden>';
-assert.strictEqual(pages.split(btn).length - 1, 2, "the app's header (signed in, or in a host's frame) and Chat's own front page");
+assert.strictEqual(pages.split(btn).length - 1, 1, "Chat's own public front page keeps its original people control");
+const { globalToolbar } = require('../server/web/global-toolbar');
+assert.match(globalToolbar({}), /id="oc-here"[^>]*aria-controls="oc-here-pop" hidden>/, 'the anonymous app waits for a real list');
+const signedIn = globalToolbar({ me: { username: 'viewer', subject_id: 'usr_fixture' } });
+assert.match(signedIn, /id="oc-here"[^>]*aria-controls="oc-here-pop">/, 'the signed-in app renders the control immediately');
+assert.match(signedIn, /data-oc-self-subject="usr_fixture"><span class="oc-av"/, 'the header uses the shared Chat avatar');
 
 const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.js'), 'utf8');
 const here = js.slice(js.indexOf('function hereList()'), js.indexOf('function startGlobal()'));

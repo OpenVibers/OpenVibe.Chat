@@ -1349,3 +1349,59 @@ html[data-ov-motion="off"] .oc-toast { animation: none; }
 /* Task 147: visible focus on the Chat rail links and server search */
 .oc-rail-icon:focus-visible, .oc-srv-icon:focus-visible, .oc-srv-side a:focus-visible, .oc-srv-rail a:focus-visible { outline: 2px solid var(--accent, #60a5fa); outline-offset: 2px; }
 #oc-server-q:focus-visible { outline: 2px solid var(--accent, #60a5fa); outline-offset: 2px; }
+
+/* Live announcements from either renderer: the still is the card. The whole picture-and-caption is one Watch link.
+   An absent/failed still keeps the existing compact, readable fallback. Other event kinds keep their own layouts. */
+.oc-ev.oc-ev--live:not(.oc-ev--nopic),
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev--live:not(.oc-ev--nopic) {
+  position: relative; isolation: isolate; overflow: hidden; box-sizing: border-box;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px;
+  width: 100%; max-width: 480px; aspect-ratio: 16 / 9; min-height: 130px; padding: 12px;
+  background: #182126; color: #fff;
+}
+.oc-ev--live:not(.oc-ev--nopic)::after {
+  content: ""; position: absolute; z-index: 1; inset: 0; pointer-events: none;
+  background: linear-gradient(to top, rgb(0 0 0 / .94) 0%, rgb(0 0 0 / .78) 33%, rgb(0 0 0 / .32) 60%, transparent 82%);
+}
+.oc-ev--live:not(.oc-ev--nopic) > .oc-ev-pic,
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev--live:not(.oc-ev--nopic) > .oc-ev-pic {
+  position: absolute; inset: 0; width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0;
+}
+.oc-ev--live:not(.oc-ev--nopic) > :is(.oc-ev-body, .oc-ev-go) { position: relative; z-index: 2; }
+.oc-ev--live:not(.oc-ev--nopic) :is(.oc-ev-kick, .oc-ev-sub) { color: #f4f4f4; }
+.oc-ev--live:not(.oc-ev--nopic) .oc-ev-at { color: #e4e9ee; }
+.oc-ev--live:not(.oc-ev--nopic) .oc-ev-title { font-size: 1rem; }
+.oc-ev--live:not(.oc-ev--nopic) > .oc-ev-go,
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev--live:not(.oc-ev--nopic) > .oc-ev-go {
+  grid-column: 2; align-self: end; justify-self: end; padding: 6px 12px; color: #171a1d; background: #fff;
+}
+
+/* A pasted address that's live uses Shared's existing preview and stretched, safe title link.
+   Give it the same treatment here without changing Shared previews on other sites or on past streams. */
+.ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain),
+.oc-card[data-kind="live"]:has(> .oc-card-pic):has(> .oc-card-body .oc-card-title[href]):has(> .oc-card-body .oc-badge) {
+  position: relative; isolation: isolate; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr);
+  align-items: end; width: 100%; max-width: 480px; min-height: 130px; aspect-ratio: 16 / 9; padding: 12px;
+  background: #182126;
+}
+:is(.ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain), .oc-card[data-kind="live"]:has(> .oc-card-pic):has(> .oc-card-body .oc-card-title[href]):has(> .oc-card-body .oc-badge))::after {
+  content: ""; position: absolute; z-index: 1; inset: 0; pointer-events: none;
+  background: linear-gradient(to top, rgb(0 0 0 / .94) 0%, rgb(0 0 0 / .78) 33%, rgb(0 0 0 / .32) 60%, transparent 82%);
+}
+.ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) > .ovlc-pic,
+.oc-card[data-kind="live"]:has(> .oc-card-body .oc-badge) > .oc-card-pic {
+  position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 0;
+}
+.oc-card[data-kind="live"]:has(> .oc-card-body .oc-badge) .oc-card-pic img { height: 100%; aspect-ratio: auto; }
+.ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) > .ovlc-body,
+.oc-card[data-kind="live"]:has(> .oc-card-pic):has(> .oc-card-body .oc-card-title[href]):has(> .oc-card-body .oc-badge) > .oc-card-body {
+  z-index: 2; min-width: 0; padding: 0 70px 0 0;
+}
+.ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) .ovlc-play { display: none; }
+.ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) :is(.ovlc-title, .ovlc-site, .ovlc-line),
+.oc-card[data-kind="live"]:has(> .oc-card-pic):has(> .oc-card-body .oc-card-title[href]):has(> .oc-card-body .oc-badge) :is(.oc-card-title, .oc-card-line) { color: #fff; }
+:is(.ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain), .oc-card[data-kind="live"]:has(> .oc-card-pic):has(> .oc-card-body .oc-card-title[href]):has(> .oc-card-body .oc-badge))::before {
+  content: "Watch" / ""; position: absolute; right: 12px; bottom: 12px; z-index: 3; pointer-events: none;
+  padding: 6px 12px; border-radius: 999px; font-size: .74rem; line-height: 1.4; font-weight: 800; color: #171a1d; background: #fff;
+}
+.ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) .ovlc-hide { top: 8px; right: 8px; z-index: 4; }
