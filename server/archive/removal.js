@@ -3,8 +3,9 @@
  * Public archive removal requests (plan-public-chat-1218 piece 6). Guests and relayed viewers have no account to
  * opt out, so every archived message carries a "Request removal" form. A request names the message ref, one of four
  * reasons and an optional note; a moderator reviews it through the internal moderation queue and approves or declines.
- * Approval hides the message from every archive surface at once: chat_messages and room_messages use is_deleted,
- * relay_log rows get archive_removed_at (kept for audit, filtered by the archive queries).
+ * Approval hides the message from every archive surface at once with archive_removed_at on its chat_messages,
+ * room_messages or relay_log row (kept for audit, filtered by every archive query); native chat history and a separate
+ * moderator delete/is_deleted are unchanged.
  */
 const VALID_REASONS = ['mine', 'about_me', 'private', 'illegal'];
 const STATUSES = ['open', 'removed', 'declined'];
@@ -93,14 +94,14 @@ function createRemovalRequests({ database = require('../db/database'), archive =
             if (!Number.isSafeInteger(numeric) || numeric < 1) return { ok: false, error: 'ref' };
             let removed = null;
             if (canonical.prefix === 'c') {
-                // Native chat history and archive visibility go together: is_deleted removes it from both.
+                // Archive-only suppression: keep native chat history and a moderator's is_deleted untouched.
                 const msg = await database.get('SELECT id, stream_id, channel_user_id FROM chat_messages WHERE id = ?', [numeric]);
                 if (msg) {
-                    await database.run("UPDATE chat_messages SET is_deleted = 1, deleted_by = 'archive-removal', deleted_at = ov_now() WHERE id = ?", [Number(msg.id)]);
+                    await database.run('UPDATE chat_messages SET archive_removed_at = ov_now() WHERE id = ?', [Number(msg.id)]);
                     removed = { source: 'chat', id: Number(msg.id), stream_id: msg.stream_id == null ? null : Number(msg.stream_id), channel_user_id: msg.channel_user_id == null ? null : Number(msg.channel_user_id) };
                 }
             } else if (canonical.prefix === 'r') {
-                await database.run('UPDATE room_messages SET is_deleted = 1, deleted_by = 0 WHERE id = ?', [numeric]);
+                await database.run('UPDATE room_messages SET archive_removed_at = ov_now() WHERE id = ?', [numeric]);
                 removed = { source: 'room', id: numeric };
             } else {
                 // relay_log is the archive-only outside-platform copy; archive_removed_at hides it from every archive read.

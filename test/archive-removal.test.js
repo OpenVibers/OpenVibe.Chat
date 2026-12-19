@@ -143,23 +143,44 @@ t('approving hides chat, room and relay messages from archive pages and search',
         assert.strictEqual(r.status, 200, `${ref}: ${r.text}`);
         assert.strictEqual(r.json.ok, true);
         assert.strictEqual(r.json.request.status, 'removed');
+        assert.strictEqual(r.json.rows, undefined, 'archive-only approval sends no native delete broadcast rows');
     }
     assert.strictEqual(await archive.message('c9003'), null, 'approved chat removal hides the message');
     assert.strictEqual(await archive.message('r9001'), null, 'approved room removal hides the message');
     assert.strictEqual(await archive.message(relayRef), null, 'approved relay removal hides the message');
-    assert.strictEqual(Number((await db.get('SELECT is_deleted FROM chat_messages WHERE id = 9003')).is_deleted), 1);
-    assert.strictEqual(Number((await db.get('SELECT is_deleted FROM room_messages WHERE id = 9001')).is_deleted), 1);
-    // Native chat history is removed together with archive visibility for chat/room rows.
-    const nativeHistory = await require('../server/chat/history-store').page('global', { limit: 200 });
-    assert.ok(nativeHistory.messages.some((row) => Number(row.id) === 9001), 'the declined message stays in native global history');
-    assert.ok(!nativeHistory.messages.some((row) => Number(row.id) === 9003), 'the approved chat message is gone from native global history');
-    assert.strictEqual(Number((await db.get('SELECT COUNT(*) AS n FROM room_messages WHERE id = 9001 AND is_deleted = 0')).n), 0,
-        'the approved room message is gone from native room history');
-    // relay_log is the archive-only outer-platform copy; archive_removed_at hides it from every archive read.
+    // Archive-only suppression: native is_deleted and native history stay untouched.
+    assert.strictEqual(Number((await db.get('SELECT is_deleted FROM chat_messages WHERE id = 9003')).is_deleted), 0);
+    assert.strictEqual(Number((await db.get('SELECT is_deleted FROM room_messages WHERE id = 9001')).is_deleted), 0);
+    assert.ok((await db.get('SELECT archive_removed_at FROM chat_messages WHERE id = 9003')).archive_removed_at);
+    assert.ok((await db.get('SELECT archive_removed_at FROM room_messages WHERE id = 9001')).archive_removed_at);
     assert.ok((await db.get('SELECT archive_removed_at FROM relay_log WHERE id = ?', [globalThis.__relayLogId])).archive_removed_at);
+    const historyStore = require('../server/chat/history-store');
+    historyStore.invalidate('global');
+    const nativeHistory = await historyStore.page('global', { limit: 200 });
+    assert.ok(nativeHistory.messages.some((row) => Number(row.id) === 9001), 'the declined message stays in native global history');
+    assert.ok(nativeHistory.messages.some((row) => Number(row.id) === 9003), 'archive-approved chat removal keeps native global history');
+    assert.strictEqual(Number((await db.get('SELECT COUNT(*) AS n FROM room_messages WHERE id = 9001 AND is_deleted = 0')).n), 1,
+        'archive-approved room removal keeps native room history');
+    // Every archive surface uses archive_removed_at: list, search, permalink, neighbours and identity counts.
+    const listedRefs = (await archive.messages({ limit: 200 })).messages.map((m) => m.ref);
+    assert.ok(listedRefs.includes('c9001') && !listedRefs.includes('c9003') && !listedRefs.includes('r9001') && !listedRefs.includes(relayRef),
+        'archive list shows the declined message and hides all three removed messages');
     assert.deepStrictEqual((await archive.search({ q: 'orchid' })).messages.map((m) => m.ref), ['c9001'], 'removed messages leave search, declined stays');
+    const neighbouring = await archive.message('c9001', { context: 10 });
+    assert.ok(![...neighbouring.before, ...neighbouring.after].some((m) => m.ref === 'c9003'), 'permalink neighbours exclude the archive-removed message');
+    const identity = await archive.person('removaluser');
+    assert.deepStrictEqual([identity.counts.chat, identity.counts.rooms, identity.platform], [1, 0, null], 'identity counts exclude archive-removed chat and room messages');
     assert.strictEqual((await req('GET', '/logs/m/c9003')).status, 404, 'removed message permalink 404s');
     assert.strictEqual((await req('POST', '/logs/m/c9003/request-removal', { form: { reason: 'mine' } })).status, 404, 'removed message cannot be requested again');
+    // The separate moderator delete action still removes native history and emits its native delete rows.
+    const moderatorDelete = await req('POST', '/internal/chat/moderation', { token: staff('chat.moderation.write'),
+        json: { key: 'mod-delete-9003', action: 'delete-message', id: 9003, deleted_by: 'mod1' } });
+    assert.strictEqual(moderatorDelete.status, 200, moderatorDelete.text);
+    assert.strictEqual(moderatorDelete.json.ok, true);
+    assert.strictEqual(Number((await db.get('SELECT is_deleted FROM chat_messages WHERE id = 9003')).is_deleted), 1);
+    historyStore.invalidate('global');
+    assert.ok(!(await historyStore.page('global', { limit: 200 })).messages.some((row) => Number(row.id) === 9003),
+        'the separate moderator delete still removes native chat history');
     const queue = await req('GET', '/internal/chat/moderation/archive-removal-requests?status=declined', { token: staff('chat.moderation.queue.read') });
     assert.ok(queue.json.requests.some((x) => x.ref === 'c9001' && x.status === 'declined'));
     const bad = await req('POST', '/internal/chat/moderation', { token: staff('chat.moderation.write'), json: { key: 'bad-decide-1', action: 'archive-removal-decide', id: 1, decision: 'maybe' } });

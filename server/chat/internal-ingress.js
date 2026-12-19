@@ -371,9 +371,8 @@ async function writeModeration(b) {
             err.status = out.notFound ? 404 : out.state ? 409 : 400;
             throw err;
         }
-        const result = { request: { id: out.id, status: out.status, ref: out.ref }, removed: out.removed || null };
-        if (out.removed && out.removed.source === 'chat') result.rows = [{ id: out.removed.id, stream_id: out.removed.stream_id, channel_user_id: out.removed.channel_user_id }];
-        return result;
+        // Archive-only approval: no native chat row is deleted and no native delete broadcast is delivered.
+        return { request: { id: out.id, status: out.status, ref: out.ref }, removed: out.removed || null };
     }
     if (b.action.startsWith('delete-')) {
         if (b.action === 'delete-message') rows = await db.all('SELECT id, stream_id, channel_user_id FROM chat_messages WHERE id = ? AND is_deleted = 0', [b.id]);
