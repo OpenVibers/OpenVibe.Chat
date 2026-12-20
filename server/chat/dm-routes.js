@@ -363,11 +363,17 @@ router.post('/conversations/:id/read', readLimit, async (req, res) => {
         }
         const rawIds = req.body && (req.body.message_ids !== undefined ? req.body.message_ids : req.body.ids);
         const hasDeliveredIds = Array.isArray(rawIds);
-        const accepted = await dm.markRead(convId, req.user.id, hasDeliveredIds ? rawIds : null);
+        const upTo = req.body && req.body.last_id !== undefined ? Number(req.body.last_id) : null;
+        let accepted = [];
+        if (hasDeliveredIds) accepted = await dm.markRead(convId, req.user.id, rawIds);
+        else if (upTo !== null && Number.isSafeInteger(upTo) && upTo > 0) accepted = await dm.markReadUpTo(convId, req.user.id, upTo);
+        else if (req.body && req.body.all === true) accepted = await dm.markRead(convId, req.user.id, null);
+        else accepted = await dm.markRead(convId, req.user.id, []); // bare poll ack: bounded no-op — never clears the unread tail
 
-        // Clear matching DM notifications on the Network (through Live's utils/notify)
+        // Clear matching DM notifications on the Network (through Live's utils/notify) only once this
+        // conversation is fully read: a partial or empty ack that leaves messages unread keeps its notice.
         try {
-            ctx.effects.markDmRead(req.user.id, convId);
+            if (!(await dm.unreadInConversation(convId, req.user.id))) ctx.effects.markDmRead(req.user.id, convId);
         } catch { /* non-critical */ }
 
         // A bare mark-read call keeps its legacy `{ ok: true }` response; a delivered-id call returns the ids accepted.

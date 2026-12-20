@@ -135,7 +135,7 @@ async function getConversations(userId) {
             (SELECT dm.message FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1) AS last_message,
             (SELECT dm.sender_id FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1) AS last_sender_id,
             (SELECT dm.created_at FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1) AS last_message_at,
-            (SELECT COUNT(*) FROM dm_messages dm WHERE dm.conversation_id = c.id AND dm.sender_id != ? AND dm.id > CASE WHEN p.last_read_at > p.read_cursor_at THEN GREATEST(p.last_read_message_id, COALESCE((SELECT MAX(m2.id) FROM dm_messages m2 WHERE m2.conversation_id = c.id AND m2.created_at <= p.last_read_at), 0)) ELSE p.last_read_message_id END) AS unread_count
+            (SELECT COUNT(*) FROM dm_messages dm WHERE dm.conversation_id = c.id AND dm.sender_id != ? AND dm.id > ${effectiveCursorSql('p', 'c.id')}) AS unread_count
         FROM dm_conversations c
         JOIN dm_participants p ON p.conversation_id = c.id AND p.user_id = ?
         ORDER BY
@@ -224,8 +224,18 @@ async function sendMessage(conversationId, senderId, text, { reply_to_id = null,
         if (files.length) await dmFiles.createRows(Number(result.lastInsertRowid), files);
         // Touch conversation updated_at
         await db.run(`UPDATE dm_conversations SET updated_at = ov_now() WHERE id = ?`, [conversationId]);
-        // Auto-mark read for sender
-        await markRead(conversationId, senderId);
+        // Bounded automatic read for the sender (review #984 round 3): fold any old-version read into
+        // the id cursor first, then advance to this new message only when nothing unseen sits between
+        // the cursor and it — an overlapping arrival in between stays unread instead of being cleared
+        // unrendered by our own send.
+        await db.run(
+            `UPDATE dm_participants p SET last_read_message_id = ${effectiveCursorSql('p', '?')}, read_cursor_at = ov_now_iso() WHERE p.conversation_id = ? AND p.user_id = ?`,
+            [conversationId, conversationId, senderId]
+        );
+        await db.run(
+            `UPDATE dm_participants p SET last_read_message_id = ?, read_cursor_at = ov_now_iso(), last_read_at = GREATEST(p.last_read_at, COALESCE((SELECT created_at || '.000001' FROM dm_messages WHERE id = ?), p.last_read_at)) WHERE p.conversation_id = ? AND p.user_id = ? AND p.last_read_message_id >= ?`,
+            [Number(result.lastInsertRowid), Number(result.lastInsertRowid), conversationId, senderId, Number(result.lastInsertRowid) - 1]
+        );
         // The event names who is in the conversation, never what was said.
         const participants = await db.all('SELECT user_id, subject_id FROM dm_participants WHERE conversation_id = ?', [conversationId]);
         await outbox.emit({
@@ -390,6 +400,47 @@ async function getMessagesPage(conversationId, { before = null, limit = 50 } = {
 }
 
 /**
+ * The effective read cursor for a participant row, as SQL over alias `alias` bound to conversation
+ * expression `convExpr` (a `?` placeholder or a correlated column):
+ *   - normally the id cursor alone;
+ *   - when last_read_at is in the old second-precision format (19 chars, no fraction — only an
+ *     old-version writer stores that; new writers store fractional timestamps) and is at-or-after
+ *     the id cursor's write stamp (compared at second granularity — an old write in the same second
+ *     as the last new-code advance still counts), the timestamp was moved by an old-version writer
+ *     during rollout/rollback, so the cursor also credits every message at-or-before it.
+ * A same-second reply after the reader's own send is safe: new-code mark-all writes a fractional
+ * timestamp, which never takes the legacy branch. Residual ambiguity: an old-version read in the
+ * same second as a new-code partial ack's timestamp bump — the bump is fractional, so unread
+ * delivery to old readers can lag by that one second until the next advance.
+ */
+function effectiveCursorSql(alias, convExpr) {
+    return `CASE WHEN length(${alias}.last_read_at) = 19 AND ${alias}.last_read_at >= (substr(${alias}.read_cursor_at, 1, 10) || ' ' || substr(${alias}.read_cursor_at, 12, 8)) THEN GREATEST(${alias}.last_read_message_id, COALESCE((SELECT MAX(m2.id) FROM dm_messages m2 WHERE m2.conversation_id = ${convExpr} AND m2.created_at <= ${alias}.last_read_at), 0)) ELSE ${alias}.last_read_message_id END`;
+}
+
+/**
+ * Advance a participant's cursor to a bounded target (a scalar SQL expression `boundSql` over
+ * boundParams): fold any old-version timestamp read into the id cursor first (so a delayed ack
+ * landing after an old-version full read never resurrects what that read cleared), advance to the
+ * bound, stamp the write, and bump the timestamp cursor to just past the bounded message
+ * (fractional suffix) so timestamp-only readers in a rollback agree — without widening the bound
+ * to same-second undelivered messages. Returns the bounded target id (0 when nothing matched).
+ */
+async function advanceBounded(conversationId, userId, boundSql, boundParams) {
+    const hit = await db.get(`SELECT ${boundSql} AS v`, boundParams);
+    const targetId = Number(hit && hit.v) || 0;
+    if (!targetId) return 0;
+    await db.run(
+        `UPDATE dm_participants p SET
+           last_read_message_id = GREATEST(${effectiveCursorSql('p', '?')}, ${boundSql}),
+           read_cursor_at = ov_now_iso(),
+           last_read_at = GREATEST(p.last_read_at, COALESCE((SELECT m.created_at || '.000001' FROM dm_messages m WHERE m.id = ${boundSql}), p.last_read_at))
+         WHERE p.conversation_id = ? AND p.user_id = ?`,
+        [conversationId, ...boundParams, ...boundParams, conversationId, userId]
+    );
+    return targetId;
+}
+
+/**
  * Mark a conversation as read for a user, in one of two shapes:
  *   - explicit mark-all (deliveredIds null: opening the conversation, or the sender auto-mark on send):
  *     both cursors advance to the newest message. The timestamp keeps pre-id-cursor readers honest
@@ -407,14 +458,15 @@ async function markRead(conversationId, userId, deliveredIds = null) {
         : null;
     if (ids) {
         if (ids.length) {
-            await db.run(
-                `UPDATE dm_participants SET last_read_message_id = GREATEST(last_read_message_id, COALESCE((SELECT MAX(m.id) FROM dm_messages m WHERE m.conversation_id = ? AND m.id IN (${ids.map(() => '?').join(',')})), 0)), read_cursor_at = ov_now() WHERE conversation_id = ? AND user_id = ?`,
-                [conversationId, ...ids, conversationId, userId]
-            );
+            await advanceBounded(conversationId, userId,
+                `COALESCE((SELECT MAX(m.id) FROM dm_messages m WHERE m.conversation_id = ? AND m.id IN (${ids.map(() => '?').join(',')})), 0)`,
+                [conversationId, ...ids]);
         }
     } else {
+        // Fractional timestamp: new-code writes are distinguishable from old-version second-precision
+        // writes (see effectiveCursorSql), which is what makes the rollout credit above safe.
         await db.run(
-            `UPDATE dm_participants SET last_read_at = ov_now(), read_cursor_at = ov_now(), last_read_message_id = COALESCE((SELECT MAX(id) FROM dm_messages WHERE conversation_id = ?), 0) WHERE conversation_id = ? AND user_id = ?`,
+            `UPDATE dm_participants SET last_read_at = ov_now() || '.000000', read_cursor_at = ov_now_iso(), last_read_message_id = COALESCE((SELECT MAX(id) FROM dm_messages WHERE conversation_id = ?), 0) WHERE conversation_id = ? AND user_id = ?`,
             [conversationId, conversationId, userId]
         );
     }
@@ -427,6 +479,29 @@ async function markRead(conversationId, userId, deliveredIds = null) {
     );
     // The ids this call accepted (the route's server limit is 500): the client marks only these as sent.
     return ids;
+}
+
+/**
+ * Bounded acknowledgement up to a message id (the web client's last-rendered-id ack): advance the
+ * cursor to the newest delivered message at-or-before upToId, never past it. Returns the ids this
+ * call accepted (the bound itself, when it matched a message in this conversation).
+ */
+async function markReadUpTo(conversationId, userId, upToId) {
+    const upTo = Number(upToId);
+    if (!Number.isSafeInteger(upTo) || upTo <= 0) return [];
+    const target = await advanceBounded(conversationId, userId,
+        `COALESCE((SELECT MAX(m.id) FROM dm_messages m WHERE m.conversation_id = ? AND m.id <= ?), 0)`,
+        [conversationId, upTo]);
+    return target ? [target] : [];
+}
+
+/** Unread count for one participant in one conversation, under the effective cursor (see above). */
+async function unreadInConversation(conversationId, userId) {
+    const row = await db.get(
+        `SELECT COUNT(*) AS c FROM dm_messages m JOIN dm_participants p ON p.conversation_id = m.conversation_id AND p.user_id = ? WHERE m.conversation_id = ? AND m.sender_id != ? AND m.id > ${effectiveCursorSql('p', 'm.conversation_id')}`,
+        [userId, conversationId, userId]
+    );
+    return Number(row && row.c) || 0;
 }
 
 /**
@@ -454,12 +529,14 @@ async function conversationStats(conversationId) {
 /**
  * Get total unread message count across all conversations for a user.
  *
- * The effective read cursor reconciles the two writers: when the timestamp cursor is ahead of the
- * id cursor's own write stamp (read_cursor_at), an old-version writer moved it during rollout or
- * rollback, so the cursor also credits every message at-or-before that timestamp. Otherwise the id
- * cursor stands alone — a same-second reply after the reader's own send must count unread, which a
- * blind max(timestamp-derived, id) would swallow. Partial acks advance only the id cursor (and its
- * stamp), never the timestamp, so they cannot pull the reconciled side past an undelivered message.
+ * The effective cursor (effectiveCursorSql) credits an old-version timestamp-only read during
+ * rollout/rollback, while new-code fractional writes keep the id cursor authoritative — a
+ * same-second reply after the reader's own send still counts unread. Bounded acks fold any such
+ * credit into the id cursor before advancing, so they never resurrect what an old-version read
+ * cleared, and never clear past their bound.
+
+ * Only an explicit mark-all clears the unread tail: automatic reads (send auto-advance, poll acks)
+ * are bounded to what was actually rendered or sent, never to the newest message in the room.
  */
 async function getTotalUnread(userId) {
     const row = await db.get(`
@@ -467,7 +544,7 @@ async function getTotalUnread(userId) {
             SELECT COUNT(*) as unread
             FROM dm_messages m
             JOIN dm_participants p ON p.conversation_id = m.conversation_id AND p.user_id = ?
-            WHERE m.sender_id != ? AND m.id > CASE WHEN p.last_read_at > p.read_cursor_at THEN GREATEST(p.last_read_message_id, COALESCE((SELECT MAX(m2.id) FROM dm_messages m2 WHERE m2.conversation_id = m.conversation_id AND m2.created_at <= p.last_read_at), 0)) ELSE p.last_read_message_id END
+            WHERE m.sender_id != ? AND m.id > ${effectiveCursorSql('p', 'm.conversation_id')}
         ) AS per_conversation
     `, [userId, userId]);
     return row?.total || 0;
@@ -661,7 +738,7 @@ module.exports = {
     sendMessage,
     editMessage,
     getMessages, getMessagesPage,
-    markRead,
+    markRead, markReadUpTo, unreadInConversation,
     noteConversationOpen,
     conversationStats,
     getTotalUnread,

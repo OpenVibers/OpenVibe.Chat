@@ -45,7 +45,7 @@ t('unread → read → reply, read cross-origin from the site roots the dock liv
     x = await xread(bob, 'https://www.openvibe.live');
     assert.strictEqual(x.acao, 'https://www.openvibe.live', 'the www form is allowed too');
 
-    r = await dmApi('POST', `/conversations/${conv}/read`, bob, {});
+    r = await dmApi('POST', `/conversations/${conv}/read`, bob, { all: true });
     assert.strictEqual(r.status, 200, JSON.stringify(r.body));
     x = await xread(bob, 'https://openvibe.live');
     assert.strictEqual(x.body.unread, 0, 'reading clears it on the other side too');
@@ -89,8 +89,20 @@ t('pinned clock: same-second ties, partial acks bound to delivered ids, old-vers
     x = await xread(alice, 'https://openvibe.live');
     assert.strictEqual(x.body.unread, base + 1, 'a retried partial ack neither regresses nor over-clears');
 
-    // Explicit mark-all still clears everything, and a later stale partial ack cannot resurrect unread.
+    // Dock-poll shape: message 3 arrives after the fetched page; a bare ack must not clear it (or m2).
+    await dmApi('POST', `/conversations/${conv2}/messages`, carol, { message: 'pinned three' });
+    await h.db.run('UPDATE dm_messages SET created_at = ? WHERE conversation_id = ?', [PIN, conv2]);
     r = await dmApi('POST', `/conversations/${conv2}/read`, alice, {});
+    assert.strictEqual(r.status, 200);
+    x = await xread(alice, 'https://openvibe.live');
+    assert.strictEqual(x.body.unread, base + 2, 'a bare poll ack clears nothing it never rendered');
+    r = await dmApi('POST', `/conversations/${conv2}/read`, alice, { last_id: ids[1] });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    x = await xread(alice, 'https://openvibe.live');
+    assert.strictEqual(x.body.unread, base + 1, 'a last_id ack clears only up to the rendered bound');
+
+    // Explicit mark-all still clears everything, and a later stale partial ack cannot resurrect unread.
+    r = await dmApi('POST', `/conversations/${conv2}/read`, alice, { all: true });
     assert.strictEqual(r.status, 200);
     x = await xread(alice, 'https://openvibe.live');
     assert.strictEqual(x.body.unread, base, 'mark-all clears all');
@@ -99,9 +111,14 @@ t('pinned clock: same-second ties, partial acks bound to delivered ids, old-vers
     assert.strictEqual(x.body.unread, base, 'a stale partial ack after mark-all does not regress the cursor');
 
     // Old-version read (timestamp advanced, id cursor left stale by a pre-cursor writer): reconciles.
-    await h.db.run("UPDATE dm_participants SET last_read_at = ?, last_read_message_id = 0, read_cursor_at = '1970-01-01 00:00:00' WHERE conversation_id = ? AND user_id = ?", [PIN, conv2, alice.id]);
+    // Same-second legacy mark-all: second-precision timestamp at the stamp's own second still credits.
+    await h.db.run("UPDATE dm_participants SET last_read_at = ?, last_read_message_id = 0, read_cursor_at = '2026-12-20T12:00:00.000Z' WHERE conversation_id = ? AND user_id = ?", [PIN, conv2, alice.id]);
     x = await xread(alice, 'https://openvibe.live');
-    assert.strictEqual(x.body.unread, base, 'an old-version read leaves nothing unread under the reconciled cursor');
+    assert.strictEqual(x.body.unread, base, 'a same-second old-version read reconciles to nothing unread');
+    // A delayed partial ack landing after that old-version read resurrects nothing it cleared.
+    await dmApi('POST', `/conversations/${conv2}/read`, alice, { message_ids: [ids[0]] });
+    x = await xread(alice, 'https://openvibe.live');
+    assert.strictEqual(x.body.unread, base, 'delayed partial ack after an old-version read resurrects nothing');
 });
 
 t.run(async () => { if (h && h.close) await h.close(); });
