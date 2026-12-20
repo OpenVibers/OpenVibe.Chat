@@ -15,6 +15,9 @@
  *   GET /logs/u?name=                           form entry point, redirects to /logs/u/:name
  *   GET /logs/m/:ref                            one message with context, the permalink
  *   GET /logs/search?q=&in=&from=&platform=&after=&before=
+ *
+ * Times render in UTC unless ?tz=<IANA zone> asks for the reader's zone (validated;
+ * an unknown zone is ignored). The day a page covers stays the UTC day; only the clocks move.
  *   GET /logs/sitemap.xml                       global day pages that have visible messages (62 days)
  *
  * Rate-limited per address, scoped to /logs only. Nothing is shared-cacheable: day pages
@@ -73,7 +76,21 @@ function isoOf(ts) {
     const t = s.includes('T') ? s : s.replace(' ', 'T');
     return /Z$|[+-]\d{2}:?\d{2}$/.test(t) ? t : `${t}Z`;
 }
-const clockOf = (ts) => isoOf(ts).slice(11, 16) || '··:··';
+const clockOf = (ts, tz = null) => {
+    const iso = isoOf(ts);
+    if (tz) {
+        try { return new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(iso)); }
+        catch { /* fall through to the UTC clock */ }
+    }
+    return iso.slice(11, 16) || '··:··';
+};
+/** A reader-supplied IANA zone (?tz=), or null: unknown zones are ignored, never an error. */
+function tzOf(req) {
+    const tz = req && req.query ? String(req.query.tz || '').slice(0, 64) : '';
+    if (!tz) return null;
+    try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return tz; } catch { return null; }
+}
+const tzQuery = (tz) => (tz ? `?tz=${encodeURIComponent(tz)}` : '');
 
 function authorHtml(m) {
     const a = m.author || {};
@@ -120,9 +137,9 @@ function whereHtml(m) {
     return `<span class="ov-logs-where">in <a href="${esc(href)}">${esc(rc.name || rc.id)}</a> on ${esc(plat)}</span> `;
 }
 
-function messageLi(m, { q = '', target = false } = {}) {
+function messageLi(m, { q = '', target = false, tz = null } = {}) {
     return `<li${target ? ' class="ov-logs-target" id="target"' : ` id="${esc(m.ref)}"`}>`
-        + `<time datetime="${esc(isoOf(m.timestamp))}">${esc(clockOf(m.timestamp))}</time>`
+        + `<time datetime="${esc(isoOf(m.timestamp))}">${esc(clockOf(m.timestamp, tz))}</time>`
         + `<span class="ov-logs-author">${authorHtml(m)}</span> ` + whereHtml(m)
         + `<span class="ov-logs-text">${markedText(m.text, q)}</span> `
         + `<a href="/logs/m/${esc(m.ref)}" aria-label="Permalink">#</a>`
@@ -166,10 +183,10 @@ function createLogRoutes({ config }) {
         body: `<main class="ov-logs"><h1>Not in the public archive</h1><p>${esc(what)} never became, or is no longer, a public archived message. Removed and private messages stay out.</p><p><a href="/logs">Open the archive index</a></p></main>`,
     });
 
-    const dayNav = (base, day, nextCursor) => `<nav class="ov-logs-nav" aria-label="Days">`
-        + `<a href="${base}/${shiftDay(day, -1)}">← ${shiftDay(day, -1)}</a>`
-        + `<a href="${base}/${shiftDay(day, 1)}">${shiftDay(day, 1)} →</a>`
-        + (nextCursor ? `<a href="?cursor=${encodeURIComponent(nextCursor)}">Later messages that day →</a>` : '')
+    const dayNav = (base, day, nextCursor, tz = null) => `<nav class="ov-logs-nav" aria-label="Days">`
+        + `<a href="${base}/${shiftDay(day, -1)}${tzQuery(tz)}">← ${shiftDay(day, -1)}</a>`
+        + `<a href="${base}/${shiftDay(day, 1)}${tzQuery(tz)}">${shiftDay(day, 1)} →</a>`
+        + (nextCursor ? `<a href="?cursor=${encodeURIComponent(nextCursor)}${tz ? `&tz=${encodeURIComponent(tz)}` : ''}">Later messages that day →</a>` : '')
         + '</nav>';
 
     async function dayPage(req, res, { base, heading, scopeOpts, jsonLdHeadline }) {
@@ -182,6 +199,7 @@ function createLogRoutes({ config }) {
             url: `${site}/logs/m/${m.ref}`,
             author: { '@type': 'Person', name: (m.author && m.author.name) || 'guest' },
         }));
+        const tz = tzOf(req);
         return send(req, res, {
             title: `${heading} — ${day}`, path: `${base}/${day}`,
             robots: page.messages.length ? 'index, follow' : 'noindex, follow',
@@ -195,9 +213,9 @@ function createLogRoutes({ config }) {
                 ...(comments.length ? { comment: comments } : {}),
             }],
             body: `<main class="ov-logs"><h1>${esc(heading)} — ${esc(day)}</h1>`
-                + `<p class="ov-logs-sub">Public archive, oldest first. Times are UTC.</p>`
-                + (page.messages.length ? messageList(page.messages) : '<p>No public archived messages this day.</p>')
-                + dayNav(base, day, page.nextCursor)
+                + `<p class="ov-logs-sub">Public archive, oldest first. Times are ${esc(tz || 'UTC')}.</p>`
+                + (page.messages.length ? messageList(page.messages, { tz }) : '<p>No public archived messages this day.</p>')
+                + dayNav(base, day, page.nextCursor, tz)
                 + '</main>',
         });
     }
@@ -269,7 +287,7 @@ function createLogRoutes({ config }) {
             description: `${esc(who)} has ${person.counts.total} public archived message${person.counts.total === 1 ? '' : 's'} on OpenVibe.Chat.`,
             body: `<main class="ov-logs"><h1>${esc(who)}${badge} <span class="ov-logs-sub">${esc(kindNote)}</span></h1>`
                 + `<p class="ov-logs-sub">${person.counts.total} public archived message${person.counts.total === 1 ? '' : 's'}${person.kind === 'relay' && !platform ? ' — pass ?platform= to narrow to one relay platform' : ''}.</p>`
-                + (page.messages.length ? messageList(page.messages) : '<p>Nothing public is archived for this name.</p>')
+                + (page.messages.length ? messageList(page.messages, { tz: tzOf(req) }) : '<p>Nothing public is archived for this name.</p>')
                 + (page.nextCursor ? `<nav class="ov-logs-nav"><a href="?cursor=${encodeURIComponent(page.nextCursor)}${platform ? `&platform=${encodeURIComponent(platform)}` : ''}">Older messages →</a></nav>` : '')
                 + '</main>',
         });
@@ -302,7 +320,7 @@ function createLogRoutes({ config }) {
             body: `<main class="ov-logs"><h1>Message ${esc(m.ref)}</h1>`
                 + `<p class="ov-logs-sub">A public ${where}, ${esc(isoOf(m.timestamp))} UTC, with ten messages either side.</p>`
                 + note
-                + `<ul class="ov-logs-list">${found.before.map((b) => messageLi(b)).join('')}${messageLi(m, { target: true })}${found.after.map((a) => messageLi(a)).join('')}</ul>`
+                + `<ul class="ov-logs-list">${found.before.map((b) => messageLi(b, { tz: tzOf(req) })).join('')}${messageLi(m, { target: true, tz: tzOf(req) })}${found.after.map((a) => messageLi(a, { tz: tzOf(req) })).join('')}</ul>`
                 + removalForm
                 + '</main>',
         });
@@ -354,7 +372,7 @@ function createLogRoutes({ config }) {
                 + `<button type="submit">Search</button></form>`
                 + (q.trim() ? `<p class="ov-logs-nav">${crumbs.join(' · ')}</p>` : '')
                 + (q.trim()
-                    ? (page.messages.length ? messageList(page.messages, { q }) : '<p>No public archived messages match. Removed, private and opted-out messages never appear here.</p>')
+                    ? (page.messages.length ? messageList(page.messages, { q, tz: tzOf(req) }) : '<p>No public archived messages match. Removed, private and opted-out messages never appear here.</p>')
                     : '<p>Type words to search every public message in the archive.</p>')
                 + more + '</main>',
         });
