@@ -479,7 +479,7 @@ async function latestStreamIdForUser(userId) {
     return (await db.get('SELECT id FROM ctx_streams WHERE user_id = ? ORDER BY id DESC LIMIT 1', [userId]))?.id || null;
 }
 async function getLiveStreamsByUserId(userId) {
-    return await db.all(`${STREAM_SELECT} WHERE s.user_id = ? AND s.is_live = 1 ORDER BY s.started_at DESC`, [userId]);
+    return await db.all(`${STREAM_SELECT} WHERE s.user_id = ? AND s.is_live = 1 ORDER BY s.started_at DESC, s.id DESC`, [userId]);
 }
 async function getStreamsByUserId(userId, limit = 50) {
     return await db.all(`${STREAM_SELECT} WHERE s.user_id = ? ORDER BY s.created_at DESC LIMIT ?`, [userId, limit]);
@@ -940,6 +940,8 @@ async function syncTable(kind, table, cols, { full = false } = {}) {
 const _liveListeners = new Set();
 const _announcedLive = new Set();
 function onStreamLive(fn) { _liveListeners.add(fn); return () => _liveListeners.delete(fn); }
+const _streamSyncListeners = new Set();
+function onStreamSync(fn) { _streamSyncListeners.add(fn); return () => _streamSyncListeners.delete(fn); }
 
 async function syncActiveStreams() {
     const data = await read('/streams/active');
@@ -957,6 +959,9 @@ async function syncActiveStreams() {
         for (const fn of _liveListeners) {
             try { await fn(r); } catch (err) { console.warn('[LiveContext] stream live listener:', err.message); }
         }
+    }
+    for (const fn of _streamSyncListeners) {
+        try { await fn(); } catch (err) { console.warn('[LiveContext] stream sync listener:', err.message); }
     }
 }
 
@@ -1146,7 +1151,7 @@ module.exports = {
     emoteSources, setChannelEmoteSources,
     // policy
     getChannelModerationSettings, isChannelModerator, channelLanguage, getChannelAlertSoundsByUser, ensurePolicy, invalidateChannel,
-    reloadPolicy, onChannelSettings, onStreamLive, defaultModerationSettings,
+    reloadPolicy, onChannelSettings, onStreamLive, onStreamSync, defaultModerationSettings,
     // subscriptions (sub-only chat)
     isSubscriber, subscriberState, ensureSubscriber,
     // bans, follows, approvals, decor

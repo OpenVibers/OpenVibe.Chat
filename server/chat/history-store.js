@@ -122,12 +122,12 @@ async function readDelta(r, { afterId, limit, channelUsername }) {
  * Newest rows of a room, newest→oldest. `before` is an exclusive message id cursor.
  * @returns {{ messages: object[], latest_id: number, more: boolean }}
  */
-async function page(room, { limit, before, channelUsername, decorate } = {}) {
+async function page(room, { limit, before, channelUsername, decorate, fresh } = {}) {
     const r = parseRoom(room);
     const lim = clampLimit(limit);
     // The newest row id is part of the memo key, so a memoised page can never miss a message:
     // one primary-key lookup instead of the five-table join for every repeat reader in the window.
-    const key = !before ? `${room}|${lim}|${channelUsername || ''}|${await tipId()}` : null;
+    const key = !before && !fresh ? `${room}|${lim}|${channelUsername || ''}|${await tipId()}` : null;
     let page = key ? memoGet(key) : null;
     if (!page) {
         page = await readPage(r, { limit: lim, before, channelUsername });

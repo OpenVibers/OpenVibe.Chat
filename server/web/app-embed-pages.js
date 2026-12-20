@@ -77,6 +77,8 @@ function isEmbedded(req, config) {
 }
 
 /** Who may frame an embedded page: the site that signed it in (an ov_embed=1 from before 12-11: the core list). */
+const isPublicChannelPath = (path) => /^\/channel\/[A-Za-z0-9._-]{1,80}\/?$/.test(String(path || ''));
+
 function frameAncestorsFor(req, config) {
     const o = embedOriginOf(req, config);
     if (o) return o === 'legacy' ? embedOrigins(config) : [o];
@@ -85,7 +87,7 @@ function frameAncestorsFor(req, config) {
     // names an ancestor the browser then insists on, which is exactly the framing site allowed, so
     // nobody else gains a frame. Signed-in data still needs the ov_token cookie either way.
     const dest = req && req.headers && String(req.headers['sec-fetch-dest'] || '');
-    if (dest === 'iframe') {
+    if (dest === 'iframe' && isPublicChannelPath(req.path)) {
         const from = allowedOrigin(req.query && req.query.oc_from, config);
         if (from) return [from];
     }

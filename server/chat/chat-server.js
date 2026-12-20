@@ -126,6 +126,7 @@ class ChatServer {
         this._blockMemo = new WeakMap();
         ctx.onChannelSettings(async (channelId, settings) => await this._channelSettingsSeen(channelId, settings));
         ctx.onStreamLive(async (stream) => await this._followNewStream(stream));
+        ctx.onStreamSync(async () => await this._refreshChannelEmbeds());
         this.heartbeatInterval = null;
         // TTS and sound requests queue in Chat's database (./audio-queue.js), one room at a time.
         /** @type {Map<string, number>} `${streamId}:${userKey}` → last soundboard trigger */
@@ -492,6 +493,19 @@ class ChatServer {
     /**
      * Handle incoming chat message
      */
+    _isChannelSendId(id) {
+        return typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);
+    }
+
+    _channelReceipt(channel, user, id) {
+        return db.get('SELECT message_id::text AS id FROM channel_send_receipts WHERE channel_user_id = ? AND user_id = ? AND send_id = ?',
+            [channel, user, id]);
+    }
+
+    _channelSendResult(ws, id, fields) {
+        this.sendTo(ws, { type: 'channel_send_result', send_id: id, ...fields });
+    }
+
     async handleMessage(ws, msg) {
         if (process.env.NODE_ENV === 'test' && msg && msg.type === '__test_barrier_probe') {
             this.sendTo(ws, { type: '__test_barrier', id: msg.id });
@@ -499,6 +513,35 @@ class ChatServer {
         }
         const client = this.clients.get(ws);
         if (!client) return;
+
+        // This opt-in socket uses one private receipt per send, separate from chat broadcasts.
+        // Scope it to the identity and channel established by the existing authenticated join.
+        let channelSend = null;
+        if (client.channelEmbed && (msg.type === 'chat' || msg.type === 'channel_receipt')) {
+            const id = msg.send_id;
+            const channel = client.channelUserId;
+            const user = client.user?.id;
+            if (!this._isChannelSendId(id)) return;
+            if (!user || !channel || Number(msg.channel_user_id) !== Number(channel)) {
+                return this._channelSendResult(ws, id, { status: 'refused', message: 'Sign in to this channel before sending.' });
+            }
+            const saved = await this._channelReceipt(channel, user, id);
+            if (saved) return this._channelSendResult(ws, id, { status: 'sent', id: saved.id });
+            if (msg.type === 'channel_receipt') return;  // a save may still be in flight on the old socket
+            const live = await require('./channel-history').channelStream(channel);
+            const current = live ? Number(live.id) : null;
+            if (current !== (Number(client.streamId) || null) || current !== (Number(msg.stream_id) || null)) {
+                this.sendTo(ws, { type: 'stream_changed', stream_id: current, channel_user_id: channel });
+                return this._channelSendResult(ws, id, { status: 'refused', message: 'The live stream changed. Try again when the channel reconnects.' });
+            }
+            channelSend = { id, channel, user, finished: false };
+        }
+        const refuseChannel = (message) => {
+            if (channelSend) {
+                channelSend.finished = true;
+                this._channelSendResult(ws, channelSend.id, { status: 'refused', message });
+            } else this.sendTo(ws, { type: 'system', message });
+        };
 
         // Rate limiting (only for chat messages, not join/leave)
         if (msg.type === 'chat') {
@@ -514,14 +557,14 @@ class ChatServer {
             const slowExempt = streamSlowMs > 0 && !!client.user && await permissions.canModerateStream(client.user, slowStreamId);
             const effectiveLimit = slowExempt ? this.DEFAULT_RATE_LIMIT_MS : Math.max(this.DEFAULT_RATE_LIMIT_MS, streamSlowMs);
             if (now - lastMsg < effectiveLimit) {
-                this.sendTo(ws, { type: 'system', message: 'Slow down! You are sending messages too fast.' });
+                refuseChannel('Slow down! You are sending messages too fast.');
                 return;
             }
             this.rateLimits.set(rateKey, now);
             // The same line again and again (2026-10-23: one viewer posted "." 170 times, 36 a minute, under
             // the flood limit): the room's moderators may, everyone else is told once it repeats.
             if (this._repeats(rateKey, msg.message, now) && !(client.user && await permissions.canModerateStream(client.user, slowStreamId))) {
-                this.sendTo(ws, { type: 'system', message: 'You already said that. Try something new.' });
+                refuseChannel('You already said that. Try something new.');
                 return;
             }
         }
@@ -529,7 +572,8 @@ class ChatServer {
         switch (msg.type) {
             case 'chat':
                 await this._warmSubOnly(client).catch(() => {});
-                await this.handleChatMessage(ws, client, msg);
+                await this.handleChatMessage(ws, client, msg, channelSend);
+                if (channelSend && !channelSend.finished) refuseChannel('This did not add a message to the channel.');
                 break;
             case 'self-delete-history':
                 await this.handleSelfDeleteHistory(ws, client);
@@ -539,7 +583,7 @@ class ChatServer {
                 // (Re-)authenticate if a token is provided
                 await this._applyJoinToken(client, msg);
                 const oldStream = client.streamId;
-                const nextStreamId = parseInt(msg.streamId || msg.stream_id) || null;
+                let nextStreamId = parseInt(msg.streamId || msg.stream_id) || null;
                 let requestedChannel = parseInt(msg.channelUserId || msg.channel_user_id) || null;
                 // A room can also be named by its channel's username: the overlay page joins with
                 // `channel: '<username>'` (it may be offline, so it has no stream id to join with).
@@ -548,6 +592,14 @@ class ChatServer {
                 if (!requestedChannel && typeof msg.channel === 'string') {
                     const named = String(msg.channel).trim();
                     if (/^[A-Za-z0-9._-]{1,80}$/.test(named)) requestedChannel = await this._channelOwnerByName(named);
+                }
+                client.channelEmbed = msg.channel_embed === true;
+                client.channelEmbedPendingStream = undefined;
+                if (client.channelEmbed) {
+                    // The frame is about the channel, not a particular playback slot. Do not trust a
+                    // stale stream id from its HTML, or allow it to override the intended room.
+                    const active = await require('./channel-history').channelStream(requestedChannel);
+                    nextStreamId = active ? Number(active.id) : null;
                 }
                 // Load what this room's messages will read (stream, channel policy, the viewer's
                 // follows and decor, the channel's latest stream) before the socket is moved.
@@ -565,7 +617,7 @@ class ChatServer {
                 // With a stream, the room is that stream's owner — whatever the client says. Taking the
                 // client's value let a viewer join stream A's session while posting into channel B's
                 // room, where B's bans and chat rules (checked against the stream) never applied.
-                if (client.streamId) {
+                if (client.streamId && !client.channelEmbed) {
                     channelUserId = null;
                     try { const s = await ctx.getStreamById(client.streamId); if (s) channelUserId = s.user_id; } catch { /* ignore */ }
                 }
@@ -596,6 +648,8 @@ class ChatServer {
                     subject: client.user?.subject_id || null,
                     role: client.user ? client.user.role : 'anon',
                     user_id: client.user?.id || null,
+                    ...(client.channelEmbed ? { channel_user_id: client.channelUserId, stream_id: client.streamId,
+                        join_id: Number.isSafeInteger(msg.join_id) ? msg.join_id : null } : {}),
                     slowmode_seconds: streamSlowSec,
                     sub_only: !!(roomStreamId && (await this._getChannelChatSettings(roomStreamId)).sub_only),
                     allow_auto_delete: !client.streamId || streamSettings.viewer_auto_delete_enabled !== 0,
@@ -998,13 +1052,22 @@ class ChatServer {
     /**
      * Handle a chat message
      */
-    async handleChatMessage(ws, client, msg) {
-        let text = (msg.message || '').trim();
+    async handleChatMessage(ws, client, msg, channelSend = null) {
+        const privateReply = (frame) => {
+            if (channelSend && !channelSend.finished) {
+                channelSend.finished = true;
+                this._channelSendResult(ws, channelSend.id, { status: 'refused', message: frame.message });
+            } else this.sendTo(ws, frame);
+        };
+        let text = (typeof msg.message === 'string' ? msg.message : '').trim();
         // Absolute upper bound (DoS guard) = the highest value any channel/admin can configure
         // (admins can set a channel up to 6000). The REAL per-channel limit is enforced below at
         // the `max_message_length` check — this must never be lower than that or it silently
         // swallows long messages the channel actually allows.
-        if (!text || text.length > 6000) return;
+        if (!text || text.length > 6000) {
+            if (channelSend) privateReply({ type: 'error', message: 'A message has 1 to 6000 characters.' });
+            return;
+        }
 
         // ── Ban check ────────────────────────────────────────
         // This has to come before the command dispatch below, not after it. Both command paths
@@ -1016,11 +1079,11 @@ class ChatServer {
         // most recent stream, so a ban does not stop at the end of a broadcast.
         const modStreamId = client.streamId || await this._moderationStreamFor(client);
         if (client.user && ctx.isUserBanned(client.user.id, modStreamId)) {
-            this.sendTo(ws, { type: 'system', message: 'You are banned from this chat.' });
+            privateReply({ type: 'system', message: 'You are banned from this chat.' });
             return;
         }
         if (!this._isBanExemptAdmin(client) && ctx.isIpBanned(client.ip, modStreamId)) {
-            this.sendTo(ws, { type: 'system', message: 'You are banned from this chat.' });
+            privateReply({ type: 'system', message: 'You are banned from this chat.' });
             return;
         }
 
@@ -1035,7 +1098,7 @@ class ChatServer {
         const spoiler = /^\/spoiler(?:\s+([\s\S]*))?$/i.exec(text);
         if (spoiler) {
             const hidden = (spoiler[1] || '').replace(/\|\|/g, '').trim();
-            if (!hidden) { this.sendTo(ws, { type: 'system', message: 'Usage: /spoiler <text> (or ||text|| anywhere in a message)' }); return; }
+            if (!hidden) { privateReply({ type: 'system', message: 'Usage: /spoiler <text> (or ||text|| anywhere in a message)' }); return; }
             text = `||${hidden}||`;
         }
 
@@ -1090,7 +1153,7 @@ class ChatServer {
                                         username,
                                         message: text,
                                     });
-                                    this.sendTo(ws, {
+                                    privateReply({
                                         type: 'system',
                                         message: 'This channel has IP approval mode enabled. Your message is being held for review by the streamer.',
                                     });
@@ -1106,12 +1169,12 @@ class ChatServer {
         }
 
         // ── Channel moderation settings ──────────────────────
-        if (await this._chatRulesBlock(ws, client, text, modStreamId)) return;
+        if (await this._chatRulesBlock(ws, client, text, modStreamId, privateReply)) return;
 
         // A guest's message counts toward the day's caps once every other rule let it through (guest-caps.js).
         if (!client.user) {
             const refused = this.guestCaps.take(client.ip, text);
-            if (refused) { this.sendTo(ws, { type: 'system', message: refused }); return; }
+            if (refused) { privateReply({ type: 'system', message: refused }); return; }
         }
 
         const username = client.user ? client.user.display_name : client.anonId;
@@ -1216,6 +1279,15 @@ class ChatServer {
         // (channel_user_id, or the stream owner), so a channel-only line counts too.
         let firstChat = false;
         try {
+            if (channelSend) {
+                const active = await require('./channel-history').channelStream(channelSend.channel);
+                const current = active ? Number(active.id) : null;
+                if (current !== (Number(client.streamId) || null)) {
+                    this.sendTo(ws, { type: 'stream_changed', stream_id: current, channel_user_id: channelSend.channel });
+                    privateReply({ type: 'system', message: 'The live stream changed. Try again when the channel reconnects.' });
+                    return;
+                }
+            }
             const result = await db.saveChatMessage({
                 stream_id: client.streamId || null,
                 channel_user_id: client.channelUserId || null,
@@ -1230,8 +1302,13 @@ class ChatServer {
                 metadata: chatMsg.vip_badge ? { vip_badge: chatMsg.vip_badge } : undefined,
                 mentions: chatMsg.mentions,
                 card,
+                channelSendId: channelSend?.id,
             });
             if (result.lastInsertRowid) chatMsg.id = Number(result.lastInsertRowid);
+            if (channelSend && result.lastInsertRowid) {
+                channelSend.finished = true;
+                this._channelSendResult(ws, channelSend.id, { status: 'sent', id: String(result.lastInsertRowid) });
+            }
             if (pending && result.lastInsertRowid) linkCards.fillLater('chat_messages', Number(result.lastInsertRowid), pending, text);
             // General address previews run after the line is out (server/chat/link-previews.js): the saved message
             // carries embeds: [] and a later frame carries the filled list. Channel/global viewers get the same frame.
@@ -1245,10 +1322,18 @@ class ChatServer {
             }
             firstChat = !!result.first_chat;
         } catch (err) {
+            if (channelSend && err?.code === 'CHAT_SEND_DUPLICATE') {
+                const original = await this._channelReceipt(channelSend.channel, channelSend.user, channelSend.id);
+                if (original) {
+                    channelSend.finished = true;
+                    this._channelSendResult(ws, channelSend.id, { status: 'sent', id: original.id });
+                    return;
+                }
+            }
             // Not saved means not sent: a line everyone saw but history, moderation and replays never
             // have would be a ghost. Tell the sender and stop here.
             console.warn('[Chat] message not saved, not broadcast:', err && err.message);
-            this.sendTo(ws, { type: 'error', message: 'Your message could not be sent. Please try again.' });
+            privateReply({ type: 'error', message: 'Your message could not be sent. Please try again.' });
             return;
         }
 
@@ -1340,7 +1425,7 @@ class ChatServer {
                 for (const id of ids) await db.deleteChatMessage(id, null).catch(() => {});
                 require('./history-store').invalidate('global');
                 await this.broadcastGlobal({ type: 'delete-messages', ids });
-                this.sendTo(ws, { type: 'system', message: GLOBAL_SLUR_REFUSED });
+                privateReply({ type: 'system', message: GLOBAL_SLUR_REFUSED });
             } else {
                 await this.broadcastGlobal(chatMsg);
             }
@@ -1412,16 +1497,16 @@ class ChatServer {
      * the text of /me and /tts): length, anonymous, links, GIF hosts, followers-only, account age,
      * the anti-slur filter. Tells the sender and returns true when the line is refused.
      */
-    async _chatRulesBlock(ws, client, text, modStreamId) {
+    async _chatRulesBlock(ws, client, text, modStreamId, privateReply = (frame) => this.sendTo(ws, frame)) {
         if (!modStreamId) {
             // A channel's room with no live stream is still the streamer's; only global chat has OpenVibe's rule.
             if (client.streamId || client.channelUserId || permissions.can(client.user, 'staff.moderation.bypass')) return false;
             if (globalStandard.isWall(text)) {
-                this.sendTo(ws, { type: 'system', message: GLOBAL_WALL_REFUSED });
+                privateReply({ type: 'system', message: GLOBAL_WALL_REFUSED });
                 return true;
             }
             if (!this._containsCoreSlur(text, [])) return false;
-            this.sendTo(ws, { type: 'system', message: GLOBAL_SLUR_REFUSED });
+            privateReply({ type: 'system', message: GLOBAL_SLUR_REFUSED });
             return true;
         }
         const chatSettings = await this._getChannelChatSettings(modStreamId);
@@ -1431,13 +1516,13 @@ class ChatServer {
         // Max message length
         const maxLen = Math.max(50, Number(chatSettings.max_message_length || 500));
         if (text.length > maxLen) {
-            this.sendTo(ws, { type: 'system', message: `Message too long. Max ${maxLen} characters.` });
+            privateReply({ type: 'system', message: `Message too long. Max ${maxLen} characters.` });
             return true;
         }
 
         // Anonymous not allowed
         if (!client.user && !chatSettings.allow_anonymous) {
-            this.sendTo(ws, { type: 'system', message: 'This channel requires a logged-in account to chat.' });
+            privateReply({ type: 'system', message: 'This channel requires a logged-in account to chat.' });
             return true;
         }
 
@@ -1448,7 +1533,7 @@ class ChatServer {
             const ownerId = (await ctx.getStreamById(modStreamId))?.user_id || null;
             const allowed = !!(client.user && ownerId && (Number(ownerId) === Number(client.user.id) || ctx.isSubscriber(client.user.id, ownerId)));
             if (!allowed) {
-                this.sendTo(ws, { type: 'system', message: client.user ? SUB_ONLY_REFUSED : SUB_ONLY_ANON });
+                privateReply({ type: 'system', message: client.user ? SUB_ONLY_REFUSED : SUB_ONLY_ANON });
                 return true;
             }
         }
@@ -1457,7 +1542,7 @@ class ChatServer {
         if (chatSettings.links_allowed === 0 && !isStaff) {
             const textWithoutGifs = text.replace(/\[gif:https?:\/\/[^\]]+\]/gi, '');
             if (/(https?:\/\/|www\.)/i.test(textWithoutGifs)) {
-                this.sendTo(ws, { type: 'system', message: 'Links are disabled in this channel chat.' });
+                privateReply({ type: 'system', message: 'Links are disabled in this channel chat.' });
                 return true;
             }
         }
@@ -1469,11 +1554,11 @@ class ChatServer {
             try {
                 const gifUrl = new URL(gifTagMatch[1]);
                 if (!ALLOWED_GIF_DOMAINS.includes(gifUrl.hostname)) {
-                    this.sendTo(ws, { type: 'system', message: 'Only GIFs from Tenor, Giphy and KLIPY are allowed.' });
+                    privateReply({ type: 'system', message: 'Only GIFs from Tenor, Giphy and KLIPY are allowed.' });
                     return true;
                 }
             } catch {
-                this.sendTo(ws, { type: 'system', message: 'Invalid GIF URL.' });
+                privateReply({ type: 'system', message: 'Invalid GIF URL.' });
                 return true;
             }
         }
@@ -1482,7 +1567,7 @@ class ChatServer {
         if (chatSettings.followers_only && client.user && !isStaff) {
             const stream = await ctx.getStreamById(modStreamId);
             if (stream && stream.user_id !== client.user.id && !ctx.isFollowing(client.user.id, stream.user_id)) {
-                this.sendTo(ws, { type: 'system', message: 'This chat is currently followers-only.' });
+                privateReply({ type: 'system', message: 'This chat is currently followers-only.' });
                 return true;
             }
         }
@@ -1491,7 +1576,7 @@ class ChatServer {
         if (chatSettings.account_age_gate_hours && client.user && !isStaff) {
             const ageMs = Date.now() - new Date(client.user.created_at).getTime();
             if (ageMs < Number(chatSettings.account_age_gate_hours) * 3600000) {
-                this.sendTo(ws, { type: 'system', message: `This chat requires accounts older than ${chatSettings.account_age_gate_hours} hour(s).` });
+                privateReply({ type: 'system', message: `This chat requires accounts older than ${chatSettings.account_age_gate_hours} hour(s).` });
                 return true;
             }
         }
@@ -1504,7 +1589,7 @@ class ChatServer {
             const hitCore = chatSettings.slur_filter_use_builtin !== 0 && this._containsCoreSlur(text, (() => { try { return JSON.parse(chatSettings.slur_filter_disabled_categories || '[]') || []; } catch { return []; } })());
             const hitRegex = configuredRegexLines.length && this._containsRegexSlur(text, configuredRegexLines);
             if (hitConfigured || hitCore || hitRegex) {
-                this.sendTo(ws, {
+                privateReply({
                     type: 'slur-blocked',
                     message: String(chatSettings.slur_filter_nudge_message || '').trim() || DEFAULT_SLUR_NUDGE,
                     streamer_enabled: true,
@@ -1820,6 +1905,22 @@ class ChatServer {
      * new session id; bots drop off the guest list"). A socket on another stream that is still live (a second slot)
      * stays, and so does one on a different slot of the channel.
      */
+    async _refreshChannelEmbeds() {
+        const active = new Map();
+        for (const [ws, client] of this.clients) {
+            const channel = client.channelUserId;
+            if (!client.channelEmbed || !channel) continue;
+            if (!active.has(channel)) active.set(channel, require('./channel-history').channelStream(channel));
+            const live = await active.get(channel);
+            const current = live ? Number(live.id) : null;
+            if (current === (Number(client.streamId) || null) || current === client.channelEmbedPendingStream) continue;
+            client.channelEmbedPendingStream = current;
+            // Don't move the socket under a send already underway; the numbered join moves it
+            // before any next send re-arms. This also wakes clients joined when it was offline.
+            this.sendTo(ws, { type: 'stream_changed', stream_id: current, channel_user_id: channel });
+        }
+    }
+
     async _followNewStream(stream) {
         const to = Number(stream && stream.id);
         const channel = Number(stream && stream.user_id);
@@ -1827,7 +1928,7 @@ class ChatServer {
         const ended = new Map();   // stream id → may move (ended, and the same slot or no slot)
         const moved = [];
         for (const [ws, c] of this.clients) {
-            if (!c.streamId || Number(c.streamId) === to || Number(c.channelUserId) !== channel) continue;
+            if (c.channelEmbed || !c.streamId || Number(c.streamId) === to || Number(c.channelUserId) !== channel) continue;
             if (!ended.has(c.streamId)) {
                 const old = await ctx.getStreamById(c.streamId).catch(() => null);
                 const sameSlot = !old || !old.managed_stream_id || !stream.managed_stream_id || Number(old.managed_stream_id) === Number(stream.managed_stream_id);

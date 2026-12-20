@@ -1967,22 +1967,12 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
             if (!owner || !owner.id) return res.status(404).type('text').send('No such channel');
             const actor = await viewerOf(req).catch(() => null);
             const me = actor && actor.kind === 'user' ? actor.user : null;
-            const [{ messages }, liveRow] = await Promise.all([
-                historyStore.page(`channel:${owner.id}`, { limit: 50 }).catch(() => ({ messages: [] })),
-                db.get('SELECT id, is_live FROM ctx_streams WHERE user_id = ? ORDER BY id DESC LIMIT 1', [owner.id]).catch(() => null),
+            const { visibleChannelRows, channelStream } = require('../chat/channel-history');
+            const [rows, liveRow] = await Promise.all([
+                historyStore.page(`channel:${owner.id}`, { limit: 50, fresh: true })
+                    .then(({ messages }) => visibleChannelRows(me, messages)).catch(() => []),
+                channelStream(owner.id).catch(() => null),
             ]);
-            // The same visibility the channel history API applies (chat/routes.js channelHistory):
-            // global-standard's filtered rows, not deleted lines, and not lines by people this reader
-            // blocked on the network. Fail closed: a signed-in reader whose block lookup fails sees no
-            // history at all rather than a blocked person's lines (review round 3).
-            let hidden = new Set(), blocksOk = true;
-            if (me) {
-                try { hidden = await require('../chat/network-blocks').blockedUserIds(me); }
-                catch { blocksOk = false; }
-            }
-            const filtered = blocksOk ? require('../chat/global-standard').filterFeed(messages || []) : [];
-            const rows = filtered.slice().reverse()
-                .filter((m) => !m.is_deleted && !(m.user_id && hidden.has(Number(m.user_id))));
             const name = owner.display_name || owner.username;
             const avatar = ui.initials(name, null, { large: true, avatarUrl: owner.avatar_url || '' });
             // Disabled in the served HTML too: Send arms only when the socket confirms auth+room
@@ -1994,10 +1984,10 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
                 actor, shell: true, title: `${name} — channel chat`, path: req.path, robots: 'noindex, nofollow', script: false, footer: 'none', scripts: ['channel-embed.js'],
                 page: { view: 'channel', channel: owner.username, channelUserId: owner.id, subjectId: owner.subject_id || null, streamId: liveRow && liveRow.is_live ? liveRow.id : null, me: me ? me.id : null },
                 body: `<div class="oc-channel-page">${shell.shell({
-                    side: shell.sideHome({ dms: [], friends: null, requests: null, you: me ? { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } : null }),
+                    side: '<button type="button" class="oc-channel-return" data-oc-panel="main">Back to channel chat</button>' + shell.sideHome({ dms: [], friends: null, requests: null, you: me ? { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } : null }),
                     sideLabel: 'Home',
-                    main: `${ui.head({ title: `<span${nameAttr({ subject: owner.subject_id }, owner.username)}>${esc(name)}</span>`, sub: liveRow && liveRow.is_live ? '<span id="oc-channel-status">Live now</span>' : `<span id="oc-channel-status">@${esc(owner.username)}</span>`, avatar, cls: 'oc-dm-head' })}
-<ol class="oc-feed oc-room-feed" id="oc-feed" aria-live="polite" aria-label="Channel chat"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${rows.map((m) => globalMessage(m)).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
+                    main: `${ui.head({ title: `<span${nameAttr({ subject: owner.subject_id }, owner.username)}>${esc(name)}</span>`, sub: liveRow && liveRow.is_live ? '<span id="oc-channel-status">Live now</span>' : `<span id="oc-channel-status">@${esc(owner.username)}</span>`, avatar, actions: ['<button type="button" class="oc-button oc-tolist oc-channel-nav" data-oc-panel="side" aria-expanded="false">All chats</button>'], cls: 'oc-dm-head' })}
+<ol class="oc-feed oc-room-feed" id="oc-feed" aria-live="polite" aria-label="Channel chat">${rows.slice().reverse().map((m) => globalMessage(m)).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
 <p class="oc-muted oc-channel-note" id="oc-channel-note" hidden></p>
 ${composer}`,
                     mainLabel: `${name} channel chat`,

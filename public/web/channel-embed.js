@@ -1,12 +1,5 @@
-/* channel-embed.js — the live half of /channel/:username (M8-PIPCHAT): join the channel's room on
-   /ws/chat the way Live's client does (join by channel name, chat-server.js), append what arrives, and send
-   the shared composer's words into the same room. The page without this file is the server-rendered history,
-   read-only when signed out. User text is always set with textContent, never parsed as HTML.
-   Review round (12-20): sending waits for the socket's confirmed auth for THIS channel (the join's auth
-   reply arrives only after the server has put the socket in the room), the active stream id rides the
-   join and is re-joined on `stream_changed` (live<->offline swaps keep one room, the draft and the
-   scrollback — Live chat.js's rejoin), a typed draft stays put until the room echoes it or refuses it,
-   edit frames carry the edited row as an object, and the newest lines start on screen. */
+/* Channel chat uses the existing room socket and authoritative history. Sending waits for
+   the exact join confirmation; only a private durable receipt confirms a draft. */
 (function () {
     'use strict';
     var cfg = (window.__OV_PAGE && window.__OV_PAGE.chat) || {};
@@ -22,7 +15,7 @@
 
     function sessionToken() {
         var m = /(?:^|;\s*)ov_token=([^;]+)/.exec(document.cookie || '');
-        return m ? decodeURIComponent(m[1]) : undefined;
+        try { return m ? decodeURIComponent(m[1]) : undefined; } catch (_) { return undefined; }
     }
     function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
     var noteTimer = 0;
@@ -66,6 +59,7 @@
         var li = el('li', 'oc-msg');
         li.dataset.id = String(m.id || 0);
         li.dataset.user = String(m.user_id || 0);
+        if (m.edited_at) li.dataset.ocEdited = String(m.edited_at);
         var time = el('time', 'oc-time', clock(m.timestamp));
         if (m.timestamp) time.dateTime = String(m.timestamp);
         li.appendChild(time);
@@ -78,177 +72,251 @@
         return li;
     }
     function nearBottom() { return feed.scrollHeight - feed.scrollTop - feed.clientHeight < 160; }
-    function mine(m) { return cfg.me != null && m.user_id != null && Number(m.user_id) === Number(cfg.me); }
-    function appendRow(m) {
-        var id = String(m.id || 0);
-        if (id !== '0' && feed.querySelector('[data-id="' + id + '"]')) return;
-        var empty = feed.querySelector('.oc-empty');
-        if (empty) empty.remove();
-        var stick = nearBottom() || mine(m);
-        feed.appendChild(rowFor(m));
-        if (stick) feed.scrollTop = feed.scrollHeight;
+    function toBottom() { feed.scrollTop = feed.scrollHeight; }
+    function same(a, b) { return a != null && b != null && String(a) === String(b); }
+    function idOf(value) { var id = String(value == null ? '' : value); return /^[1-9][0-9]*$/.test(id) ? id : ''; }
+    function byId(a, b) { return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0); }
+    function existing(id) {
+        return id && Array.from(feed.children).find((r) => r.dataset.id === id);
+    }
+    function rowVersion(r) { return r.dataset.ocEdited || r.querySelector('[data-edited-at]')?.dataset.editedAt || ''; }
+    function visibleRow(m) {
+        return m && !m.is_deleted && (!m.auto_delete_at || Date.parse(m.auto_delete_at) > Date.now())
+            && (m.channel_user_id == null || same(m.channel_user_id, cfg.channelUserId));
+    }
+    function emptyMessage(text) {
+        var old = feed.querySelector('.oc-empty');
+        if (old) old.remove();
+        if (text) feed.appendChild(el('li', 'oc-empty oc-muted', text));
+    }
+    function syncRows(rows) {
+        var stick = nearBottom(), old = new Map(), next = new Map();
+        for (var row of feed.children) if (idOf(row.dataset.id)) old.set(row.dataset.id, row);
+        for (var m of rows) {
+            var id = m && idOf(m.id);
+            if (!id || !visibleRow(m)) continue;
+            var keep = old.get(id);
+            // Keep server-rendered decorations/recording cards and revealed spoilers when the
+            // authoritative version is unchanged. A removed or changed ID cannot leave stale HTML.
+            next.set(id, keep && rowVersion(keep) === String(m.edited_at || '') ? keep : rowFor(m));
+        }
+        var frag = document.createDocumentFragment();
+        for (var id of [...next.keys()].sort(byId)) frag.appendChild(next.get(id));
+        feed.replaceChildren(frag);
+        if (!next.size) emptyMessage('No messages yet.');
+        if (stick) toBottom();
+    }
+    function apply(m) {
+        var id = idOf(m.id), row = existing(id);
+        if (m.type === 'chat' && id && visibleRow(m)) {
+            if (row) return; // snapshot already includes this saved line
+            var stick = nearBottom() || same(cfg.me, m.user_id), fresh = rowFor(m);
+            emptyMessage('');
+            var before = Array.from(feed.children).find((r) => idOf(r.dataset.id) && byId(id, r.dataset.id) < 0);
+            feed.insertBefore(fresh, before || null);
+            if (stick) toBottom();
+        } else if (m.type === 'chat_edited' && row) {
+            var edit = m.message;
+            var txt = typeof edit === 'string' ? edit : edit && edit.message;
+            var version = String(m.edited_at || (edit && edit.edited_at) || '');
+            var body = row.querySelector('.oc-text');
+            if (body && typeof txt === 'string' && (!version || Date.parse(version) >= (Date.parse(rowVersion(row)) || 0))) {
+                fillText(body, txt);
+                if (version) {
+                    row.dataset.ocEdited = version;
+                    var label = row.querySelector('.oc-edited');
+                    if (!label) { label = el('span', 'oc-muted oc-edited'); row.appendChild(label); }
+                    label.dataset.editedAt = version;
+                    label.textContent = ' edited · ' + clock(version);
+                }
+            }
+        } else if (m.type === 'delete-messages') {
+            var removed = Array.isArray(m.ids) ? m.ids : [m.id];
+            removed.forEach((v) => existing(idOf(v))?.remove());
+            if (!feed.querySelector('[data-id]')) emptyMessage('No messages yet.');
+        }
     }
 
-    // Sending is armed only by the join's auth reply: the server sends it after the socket is in the
-    // intended channel room, authenticated as this person — before that a send could land as a guest
-    // or not land at all, with the words already cleared.
-    var confirmed = false;
+    var confirmed = false, roomReady = false, stream = null;
     function setControls(on) {
         var cur = inputEl(); if (cur) cur.disabled = !on;
         if (form) form.querySelectorAll('button').forEach((b) => { b.disabled = !on; });
     }
-    if (form) setControls(false);
+    function pause() { confirmed = false; roomReady = false; if (form) setControls(false); }
+    pause();
 
-    // The draft stays in the input until the room echoes it back (or refuses it): a refused or lost
-    // send never eats what the person typed.
-    var pending = null, pendingTimer = 0;
-    // The room echoes the server's normalized text (trimmed, whitespace-collapsed), not always the
-    // exact bytes typed: settle on the normalized comparison, and clear only what is still there.
-    var norm = (v) => String(v == null ? '' : v).trim().replace(/\s+/g, ' ');
-    function settlePending(sent) {
-        if (!pending) return;
-        var p = pending; pending = null;
-        window.clearTimeout(pendingTimer);
-        var cur2 = inputEl();
-        if (sent && cur2 && norm(cur2.value) === norm(p.text)) {
-            cur2.value = '';
-            cur2.dispatchEvent(new Event('input', { bubbles: true }));
+    // A draft is a *particular edit*, even if its text is identical to an older message or another
+    // draft. A timeout permits a manual retry with the same ID; nothing is automatically resent.
+    var pending = null, retryable = null, revision = 0, attempts = 0;
+    var pendingTimer = 0, receiptTimer = 0;
+    if (form) form.addEventListener('input', (e) => { if (e.target.id === 'oc-input') revision += 1; }, true);
+    function sameDraft(p) {
+        var cur = inputEl();
+        return cur && cur.value === p.raw && revision === p.revision;
+    }
+    function stopReceipt() { window.clearTimeout(receiptTimer); receiptTimer = 0; }
+    function checkReceipt() {
+        stopReceipt();
+        var target = pending || (retryable && sameDraft(retryable) ? retryable : null);
+        if (!target || !confirmed || !ws || ws.readyState !== 1 || attempts >= 5) return;
+        attempts++;
+        ws.send(JSON.stringify({ type: 'channel_receipt', channel_user_id: cfg.channelUserId, send_id: target.id }));
+        receiptTimer = window.setTimeout(checkReceipt, 1200);
+    }
+    function settle(m) {
+        var target = pending?.id === m.send_id ? pending : retryable?.id === m.send_id ? retryable : null;
+        if (!target || (m.status !== 'sent' && m.status !== 'refused')) return;
+        if (target === pending) {
+            pending = null;
+            window.clearTimeout(pendingTimer);
+        }
+        if (target === retryable) retryable = null;
+        if (!pending) stopReceipt();
+        if (m.status === 'sent' && idOf(m.id)) {
+            if (!sameDraft(target)) return;
+            var cur = inputEl();
+            cur.value = '';
+            cur.dispatchEvent(new Event('input', { bubbles: true }));
+            if (note) note.hidden = true;
+        } else {
+            // A refusal identifies this attempt, never some unrelated welcome/slow-mode update.
+            if (typeof m.message === 'string') showNote(m.message + ' Your draft is kept.');
         }
     }
 
-    function joinMsg() {
-        var m = { type: 'join', channel: cfg.channel, token: sessionToken() };
-        if (cfg.channelUserId != null) m.channelUserId = cfg.channelUserId;
-        if (cfg.streamId != null) m.streamId = cfg.streamId;
-        return JSON.stringify(m);
+    var snapshot = null, historyRetry = 0;
+    function stopHistory() {
+        window.clearTimeout(historyRetry);
+        if (snapshot) snapshot.abort.abort();
+        snapshot = null;
+    }
+    function backfill() {
+        stopHistory();
+        var next = { abort: new AbortController(), events: [] };
+        snapshot = next;
+        var url = '/api/chat/channel/' + encodeURIComponent(cfg.channelUserId) + '/history?limit=50&snapshot=1';
+        if (cfg.me != null) url += '&reader=' + encodeURIComponent(cfg.me);
+        fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.any([next.abort.signal, AbortSignal.timeout(8000)]) })
+            .then((r) => { if (!r.ok) throw new Error('History unavailable'); return r.json(); })
+            .then((out) => {
+                if (snapshot !== next || !roomReady) return;
+                if (!Array.isArray(out.messages)) throw new Error('Invalid history');
+                snapshot = null;
+                syncRows(out.messages);
+                next.events.forEach(apply);
+            }).catch(() => {
+                if (snapshot !== next || !roomReady) return;
+                snapshot = null;
+                // Do not retain a potentially no-longer-visible saved page for a signed-in reader
+                // when the current visibility check fails. Retry with the same reader/session.
+                if (cfg.me != null) feed.replaceChildren();
+                emptyMessage('Chat history is reconnecting…');
+                historyRetry = window.setTimeout(backfill, 2500);
+            });
     }
 
-    // Missed history on reconnect: the socket only streams from the join on, so a drop silently loses
-    // lines said while away. On every join after the first, backfill from the channel history API
-    // (server-filtered like the page) and append what's missing (dedupe by id in appendRow).
-    var joinedOnce = false;
-    function backfill() {
-        if (!cfg.subjectId) return;
-        fetch('/api/chat/channel/by-subject/' + encodeURIComponent(cfg.subjectId) + '/history?limit=50', { credentials: 'same-origin' })
-            .then((r) => (r.ok ? r.json() : null))
-            .then((out) => {
-                var rows = (out && out.messages) || [];
-                rows.slice().reverse().forEach(function (m) {
-                    if (m.channel_user_id != null && cfg.channelUserId != null && Number(m.channel_user_id) !== Number(cfg.channelUserId)) return;
-                    appendRow(m);
-                    // A send whose echo was missed in a drop lands here instead of the live handler:
-                    // it is accepted, so it settles the pending draft exactly like the live echo does.
-                    if (pending && mine(m) && norm(m.message) === norm(pending.text)) settlePending(true);
-                });
-            })
-            .catch(() => { /* the next reconnect tries again */ });
+    var ws = null, retry = 0, joinTimer = 0, joinId = 0, waiting = 0, changed = false, reconnectMs = 1000;
+    function join(sock) {
+        pause();
+        stopHistory();
+        stopReceipt();
+        waiting = ++joinId;
+        changed = false;
+        sock.send(JSON.stringify({ type: 'join', channel: cfg.channel, channelUserId: cfg.channelUserId,
+            token: sessionToken(), channel_embed: true, join_id: waiting }));
+        window.clearTimeout(joinTimer);
+        joinTimer = window.setTimeout(() => { if (ws === sock && waiting) sock.close(); }, 12000);
     }
-    var ws = null, retry = null;
     function connect() {
-        if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
-        ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
-        ws.onopen = function () { ws.send(joinMsg()); if (joinedOnce) backfill(); joinedOnce = true; };
-        ws.onmessage = function (ev) {
-            var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+        if (ws && ws.readyState < 2) return;
+        var sock = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
+        ws = sock;
+        sock.onopen = function () { if (ws === sock) join(sock); };
+        sock.onmessage = function (ev) {
+            if (ws !== sock) return;
+            var m; try { m = JSON.parse(ev.data); } catch (_) { return; }
             if (!m || typeof m !== 'object') return;
             if (m.type === 'auth') {
-                if (m.authenticated && cfg.me != null && m.user_id != null && Number(m.user_id) !== Number(cfg.me)) {
-                    // Authenticated as someone else than the page was rendered for: not the intended
-                    // sign-in for this room — stay read-only rather than send as them.
-                    confirmed = false;
-                    if (form) form.hidden = true;
-                    showNote('Sign in to chat here.');
+                if (!waiting || m.join_id !== waiting) return;
+                waiting = 0;
+                window.clearTimeout(joinTimer);
+                if (!same(m.channel_user_id, cfg.channelUserId) ||
+                    (cfg.me != null && (!m.authenticated || !same(m.user_id, cfg.me)))) {
+                    pause();
+                    if (form) showNote('Reconnecting your sign-in. Your draft is kept.');
+                    sock.close();
                     return;
                 }
-                confirmed = !!m.authenticated;
-                if (!m.authenticated && form) {
-                    // The cookie sign-in did not hold on the socket: stay read-only rather than send as a guest.
-                    form.hidden = true;
-                    showNote('Sign in to chat here.');
-                } else if (form) setControls(true);
+                if (changed) { join(sock); return; }
+                reconnectMs = 1000;
+                stream = m.stream_id || null;
+                var status = document.getElementById('oc-channel-status');
+                if (status) status.textContent = stream ? 'Live now' : '@' + cfg.channel;
+                roomReady = true;
+                confirmed = !!form && cfg.me != null;
+                if (form) setControls(confirmed);
+                backfill();
+                attempts = 0;
+                checkReceipt();
                 return;
             }
             if (m.type === 'stream_changed') {
-                if (cfg.channelUserId != null && m.channel_user_id != null && Number(m.channel_user_id) !== Number(cfg.channelUserId)) return;
-                // Live<->offline swap (or a new live part): rejoin the same socket on the new stream id,
-                // keeping the room, the scrollback and the draft — messages now reach the new stream's
-                // replay/rewards. Sending re-arms on the new join's auth reply.
-                cfg.streamId = m.stream_id || null;
-                var st = document.getElementById('oc-channel-status');
-                if (st) st.textContent = cfg.streamId ? 'Live now' : '@' + cfg.channel;
-                confirmed = false;
-                if (form) setControls(false);
-                if (ws && ws.readyState === 1) ws.send(joinMsg());
+                if (!same(m.channel_user_id, cfg.channelUserId)) return;
+                if (waiting) changed = true;
+                else join(sock);
                 return;
             }
-            if (m.type === 'chat') {
-                if (m.channel_user_id != null && cfg.channelUserId != null && Number(m.channel_user_id) !== Number(cfg.channelUserId)) return;
-                appendRow(m);
-                if (pending && mine(m) && norm(m.message) === norm(pending.text)) settlePending(true);
-                return;
-            }
-            if (m.type === 'chat_edited' && m.id) {
-                // The edit frame carries the edited row as an object (chat/routes.js PATCH), sometimes as text.
-                var txt = typeof m.message === 'string' ? m.message : (m.message && typeof m.message.message === 'string' ? m.message.message : null);
-                var liText = feed.querySelector('[data-id="' + m.id + '"] .oc-text');
-                if (liText && txt != null) fillText(liText, txt);
-                return;
-            }
-            if (m.type === 'delete-messages') {
-                (m.ids || (m.id ? [m.id] : [])).forEach(function (id) {
-                    var row = feed.querySelector('[data-id="' + id + '"]');
-                    if (row) row.remove();
-                });
-                return;
-            }
-            // Actual refusals: the server answers a refused send privately as system/error (banned,
-            // slowmode and sub-only rules, too long, links off — chat-server.js _chatRulesBlock and
-            // friends). While a draft is pending, show that reason verbatim and keep the words.
-            // Only 'error' settles the pending send as failed: a system/notice frame is ambiguous — the
-            // first-chat welcome is broadcast as system BEFORE the echo of the accepted line, so settling
-            // on it would strand the draft under a landed row. Show the words and keep waiting instead:
-            // the echo clears an accepted draft, and the pending timer keeps a refused one's words.
-            if ((m.type === 'error' || m.type === 'notice' || m.type === 'system' || m.type === 'slowmode' || m.type === 'subonly') && m.message) {
-                var hadPending = !!pending;
-                if (hadPending && m.type === 'error') settlePending(false);
-                if (hadPending) showNote(String(m.message) + ' Your draft is kept.');
-                else if (m.type !== 'system') showNote(String(m.message));
-            }
+            if (m.type === 'channel_send_result') { settle(m); return; }
+            if (roomReady && ['chat', 'chat_edited', 'delete-messages'].includes(m.type)) {
+                if (snapshot?.events.length === 300) backfill();
+                if (snapshot) snapshot.events.push(m);
+                apply(m);
+            } else if (m.type === 'notice' && m.message) showNote(String(m.message));
         };
-        ws.onclose = function () {
-            confirmed = false;
-            if (form) setControls(false);
+        sock.onclose = function () {
+            if (ws !== sock) return;
+            pause();
+            stopHistory();
+            stopReceipt();
+            waiting = 0;
+            window.clearTimeout(joinTimer);
             window.clearTimeout(retry);
-            retry = window.setTimeout(connect, 2000);
+            retry = window.setTimeout(connect, reconnectMs);
+            reconnectMs = Math.min(8000, reconnectMs * 2);
         };
-        ws.onerror = function () { try { ws.close(); } catch (e) { /* the close path reconnects */ } };
+        sock.onerror = () => sock.close();
     }
 
     if (form && input) {
-        // Capture phase: the shared composer's own submit wiring (composer.js) must not also send this as a
-        // room/global post — the channel room is ours to send into, over the socket joined above.
         form.addEventListener('submit', function (ev) {
             ev.preventDefault();
-            ev.stopImmediatePropagation();
+            ev.stopImmediatePropagation();  // This is not the Shared room/global form handler.
             var elem = inputEl();
             var text = elem ? elem.value.trim() : '';
             if (!text) return;
-            if (!confirmed) { showNote('Still signing you in — your draft is kept.'); return; }
-            if (!ws || ws.readyState !== 1) { showNote('Still connecting — your draft is kept.'); return; }
-            settlePending(false);
-            pending = { text: text };
-            ws.send(JSON.stringify({ type: 'chat', message: text }));
+            if (!confirmed || !ws || ws.readyState !== 1) { showNote('Still connecting. Your draft is kept.'); return; }
+            if (pending) { showNote('Waiting for the last send. Your draft is kept.'); return; }
+            if (!window.crypto?.randomUUID) { showNote('Unable to confirm sends in this browser. Your draft is kept.'); return; }
+            pending = retryable && sameDraft(retryable) ? retryable : { id: window.crypto.randomUUID(), raw: elem.value, revision };
+            retryable = null;
+            attempts = 0;
+            ws.send(JSON.stringify({ type: 'chat', message: text, send_id: pending.id,
+                channel_user_id: cfg.channelUserId, stream_id: stream }));
             window.clearTimeout(pendingTimer);
-            pendingTimer = window.setTimeout(function () {
-                if (pending) { pending = null; showNote('That did not reach the room — your words are still here; send again when ready.'); }
+            pendingTimer = window.setTimeout(() => {
+                if (!pending) return;
+                retryable = pending;
+                pending = null;
+                showNote('That send was not confirmed. Your words are still here; send again when ready.');
+                checkReceipt();
             }, 8000);
             if (elem) elem.focus();
         }, true);
     }
     connect();
-    // Newest history starts on screen (and stays there while arrivals land at the bottom).
-    function toBottom() { feed.scrollTop = feed.scrollHeight; }
     requestAnimationFrame(toBottom);
     window.addEventListener('load', toBottom);
-    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && (!ws || ws.readyState > 1)) connect(); });
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && (!ws || ws.readyState > 1)) connect();
+    });
 })();

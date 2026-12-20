@@ -650,6 +650,18 @@ html.oc-shell-channel .oc-embedded .oc-app > .oc-side { display: none; }
   .oc-channel-page .oc-app { grid-template-columns: minmax(0, 1fr) 0; }
 }
 
+.oc-channel-return { display: none; }
+@media (max-width: 760px) {
+  .oc-channel-page .oc-channel-nav { display: inline-flex; min-height: 44px; }
+  html.oc-shell-channel .oc-embedded .oc-channel-page .oc-channel-nav { display: inline-flex; }
+  html.oc-shell-channel .oc-embedded .oc-channel-page .oc-app[data-oc-panel="side"] > .oc-side { display: flex; }
+  .oc-channel-page .oc-channel-return {
+    display: block; min-height: 44px; padding: 6px 14px; margin: 8px;
+    border: 1px solid var(--oc-line); border-radius: 8px;
+    background: var(--oc-panel); color: var(--oc-text); font: inherit;
+  }
+}
+
 /* UI note #1134: a room's name in the Your rooms list ends in an ellipsis when it is longer than the column, and says
    itself in full on a long press (title). #1506: a server channel's head keeps its people and activity buttons together
    beside the name on a phone; the topic wraps in its own row under them. */

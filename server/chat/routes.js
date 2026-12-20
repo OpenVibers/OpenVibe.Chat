@@ -867,6 +867,12 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
 router.get('/channel/by-subject/:subject_id/history', optionalAuth, channelHistory);
 router.get('/channel/:userId/history', optionalAuth, channelHistory);
 async function channelHistory(req, res) {
+    // The signed-in frame must never reconcile against an anonymous page if its session has
+    // temporarily failed. Other existing public history callers do not provide reader.
+    if (req.query.reader != null) {
+        res.set('Cache-Control', 'private, no-store');
+        if (!req.user || String(req.query.reader) !== String(req.user.id)) return res.status(401).json({ error: 'Sign in again to read this history' });
+    }
     if (!historyBeforeOk(req.query.before)) return refuseBefore(res);
     try {
         const sid = req.params.subject_id;
@@ -877,8 +883,9 @@ async function channelHistory(req, res) {
         const room = `channel:${userId}`;
         const out = req.query.after_id != null
             ? await historyStore.delta(room, { afterId: req.query.after_id, limit: req.query.limit })
-            : await historyStore.page(room, { limit: req.query.limit, before: req.query.before });
-        out.messages = await withoutBlocked(req, res, out.messages);
+            : await historyStore.page(room, { limit: req.query.limit, before: req.query.before, fresh: req.query.snapshot === '1' });
+        if (req.user) res.set('Cache-Control', cache.htmlHeaders({ private: true }));
+        out.messages = await require('./channel-history').visibleChannelRows(req.user, out.messages);
         await loadDecor(out.messages);
         out.messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })))));
         let liveSlots = [], channel = null, channelSubject = null;

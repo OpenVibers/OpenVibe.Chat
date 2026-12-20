@@ -55,6 +55,7 @@ t('an unknown channel is a 404, a known one renders its room', async () => {
     assert.ok(page.text.includes('Channel Star'), 'the header names the channel');
     assert.ok(page.text.includes('hello channel room'), 'the room history is on the page');
     assert.ok(page.text.includes('id="oc-compose"'), 'a signed-in viewer gets the shared composer');
+    assert.match(page.text, /<textarea[^>]*id="oc-input"[^>]*disabled/, 'the served composer starts disabled before its matching join');
 });
 
 t('signed out it is read-only, and framed only by the signing OpenVibe site', async () => {
@@ -100,6 +101,35 @@ t('history obeys the reader’s network blocks and moderation deletions (the cha
     } finally { blocks.blockedUserIds = origBlocked; }
 });
 
+t('channel scope keeps recording notices and checks the intended history reader', async () => {
+    const recording = 'A guarded fixture recording';
+    const expired = 'Expired fixture channel line';
+    await h.db.run(`INSERT INTO chat_messages (user_id, username, message, message_type, channel_user_id, is_global, metadata)
+        VALUES (?, ?, ?, 'system', ?, 0, ?)`, [them.id, them.username, recording, them.id,
+        JSON.stringify({ kind: 'vod_link', url: 'https://openvibe.live/v/fixture', title: recording })]);
+    await h.db.run(`INSERT INTO chat_messages (user_id, username, message, message_type, channel_user_id, is_global, auto_delete_at)
+        VALUES (?, ?, ?, 'chat', ?, 0, ?)`, [them.id, them.username, expired, them.id, '2001-01-01T00:00:00Z']);
+    const target = '/api/chat/channel/' + them.id + '/history?limit=50&snapshot=1';
+    const page = await req('GET', '/channel/channelstar', cookie(alice));
+    const history = await req('GET', target + '&reader=' + alice.id, cookie(alice));
+    const guest = await req('GET', target);
+    for (const response of [history, guest]) {
+        assert.equal(response.status, 200);
+        assert.ok(response.body.messages.some((r) => r.message === recording));
+        assert.ok(!response.body.messages.some((r) => r.message === expired || r.message === '*** !!!'));
+    }
+    assert.ok(!history.body.messages.some((r) => r.message === 'mallory blocked line'));
+    assert.ok(guest.body.messages.some((r) => r.message === 'mallory blocked line'));
+    assert.ok(page.text.includes(recording) && !page.text.includes(expired));
+    const unconfirmed = await req('GET', target + '&reader=' + alice.id);
+    assert.equal(unconfirmed.status, 401);
+    assert.match(unconfirmed.headers.get('cache-control'), /no-store/);
+    const blocks = require('../server/chat/network-blocks'), saved = blocks.blockedUserIds;
+    blocks.blockedUserIds = async () => { throw new Error('fixture block lookup unavailable'); };
+    try { assert.equal((await req('GET', target + '&reader=' + alice.id, cookie(alice))).status, 500); }
+    finally { blocks.blockedUserIds = saved; }
+});
+
 t('Chat pages may frame Chat itself (the party host’s frame-src)', async () => {
     // On openvibe.party (Chat’s other host, the party pages) 'self' is not the chat origin: the shared
     // mini-player's chat frame needs openvibe.chat named in frame-src (Shared #933 review).
@@ -126,6 +156,47 @@ t('the same room takes a socket join by channel name and carries the message', a
     } finally { ws.close(); }
     const page = await req('GET', '/channel/channelstar', cookie(alice));
     assert.ok(page.text.includes('via socket room'), 'and the page history shows it');
+});
+
+t('only the sender receives the persisted receipt, including a retry after reconnect', async () => {
+    const { randomUUID } = require('crypto');
+    const send = randomUUID();
+    const author = await h.ws({ token: alice.token });
+    const reader = await h.ws({ token: mallory.token });
+    async function join(ws, seq) {
+        ws.send(JSON.stringify({ type: 'join', channel: 'channelstar', channelUserId: them.id, channel_embed: true, join_id: seq }));
+        return await ws.next((m) => m.type === 'auth' && m.join_id === seq);
+    }
+    try {
+        const [bound, witness] = await Promise.all([join(author, 101), join(reader, 102)]);
+        assert.equal(bound.user_id, alice.id);
+        assert.equal(witness.user_id, mallory.id);
+        assert.equal(bound.channel_user_id, them.id);
+        const payload = { type: 'chat', send_id: send, message: '/spoiler a fixture transform', channel_user_id: them.id, stream_id: bound.stream_id };
+        const chat = require('../server/chat/chat-server'), ordinaryTime = chat._testNow;
+        try {
+            chat._testNow = () => Date.now() + 3000;
+            author.send(JSON.stringify(payload));
+            const first = await author.next((m) => m.type === 'channel_send_result' && m.send_id === send);
+            assert.equal(first.status, 'sent');
+            const publicRow = await reader.next((m) => m.type === 'chat' && m.message === '||a fixture transform||');
+            assert.equal(String(publicRow.id), first.id);
+            assert.ok(!Object.hasOwn(publicRow, 'send_id'));
+            await join(author, 103);
+            author.send(JSON.stringify({ type: 'channel_receipt', channel_user_id: them.id, send_id: send }));
+            const recovered = await author.next((m) => m.type === 'channel_send_result' && m.send_id === send);
+            assert.equal(recovered.id, first.id);
+            author.send(JSON.stringify(payload));
+            const retried = await author.next((m) => m.type === 'channel_send_result' && m.send_id === send);
+            assert.equal(retried.id, first.id);
+            const rows = await h.db.all('SELECT id FROM chat_messages WHERE channel_user_id = ? AND message = ?', [them.id, publicRow.message]);
+            assert.equal(rows.length, 1);
+            chat._testNow = () => Date.now() + 5000;
+            author.send(JSON.stringify({ ...payload, message: '/spoiler', send_id: randomUUID() }));
+            const refused = await author.next((m) => m.type === 'channel_send_result');
+            assert.equal(refused.status, 'refused');
+        } finally { chat._testNow = ordinaryTime; }
+    } finally { author.close(); reader.close(); }
 });
 
 t.run(async () => { if (h && h.close) await h.close(); });

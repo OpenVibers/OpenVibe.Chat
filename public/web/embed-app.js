@@ -76,10 +76,14 @@
       // A public channel room stays readable signed-out: when the session did not hold (a browser that
       // keeps no cookies at all), still land there read-only instead of the fallback. Elsewhere the
       // fallback stands — those pages need the sign-in this frame cannot keep.
-      if (token && !(who && who.signed_in) && dest.indexOf('/channel/') !== 0) { fallback(); return; }
-      // oc_from: the framing site's origin, so the room page can name it in frame-ancestors even when
-      // the ov_embed cookie itself cannot stick (frameAncestorsFor checks it only on iframe requests).
-      location.replace(dest + (dest.indexOf('?') >= 0 ? '&' : '?') + 'oc_from=' + encodeURIComponent(origin));
+      var target = new URL(dest, location.origin);
+      var publicRoom = /^\/channel\/[A-Za-z0-9._-]{1,80}\/?$/.test(target.pathname);
+      if (token && !(who && who.signed_in) && !publicRoom) { fallback(); return; }
+      // Other destinations still use the partitioned embed cookie, including Global's exact / URL.
+      // Public channel pages may name the allowed parent without a cookie. Add the query before
+      // the hash so a deep link keeps its fragment.
+      if (publicRoom) { target.searchParams.set('oc_from', origin); dest = target.pathname + target.search + target.hash; }
+      location.replace(dest);
     }).catch(function () {
       // No answer from the session check must still answer the host: ov-chat-ready signed_in:false is
       // what lets it give up into its fallback instead of spinning on "Opening chat" forever (the

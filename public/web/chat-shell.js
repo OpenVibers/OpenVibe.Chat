@@ -80,6 +80,8 @@
 
   // ── The panels: the side column on the left, the people on the right, the conversation between them ──
   var globalNav = app.querySelector('.oc-global-nav-toggle');
+  var channelNav = app.querySelector('.oc-channel-nav');
+  var channelReturn = channelNav && app.querySelector('.oc-channel-return');
   var globalRail = globalNav && app.querySelector('.oc-rail-global.is-active');
   function panel(name) {
     var was = app.getAttribute('data-oc-panel');
@@ -88,6 +90,11 @@
       globalNav.setAttribute('aria-expanded', String(name === 'side'));
       if (name === 'side' && was !== name && globalRail) globalRail.focus({ preventScroll: true });
       if (name === 'main' && was === 'side') globalNav.focus({ preventScroll: true });
+    }
+    if (channelNav && channelReturn) {
+      channelNav.setAttribute('aria-expanded', String(name === 'side'));
+      if (name === 'side' && was !== name) channelReturn.focus({ preventScroll: true });
+      if (name === 'main' && was === 'side') channelNav.focus({ preventScroll: true });
     }
     app.classList.toggle('is-members', name === 'members');
     document.querySelectorAll('[data-oc-panel-toggle]').forEach(function (b) {
@@ -106,9 +113,9 @@
     b.addEventListener('click', function () { panel(b.getAttribute('data-oc-panel-toggle')); });
   });
 
-  if (globalNav) document.addEventListener('keydown', function (e) {
+  if (globalNav || channelNav) document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && app.getAttribute('data-oc-panel') === 'side' && !e.defaultPrevented &&
-        e.target.closest && e.target.closest('.oc-side, .oc-rail, .oc-global-nav-toggle')) {
+        e.target.closest && e.target.closest('.oc-side, .oc-rail, .oc-global-nav-toggle, .oc-channel-nav')) {
       e.preventDefault();
       panel('main');
     }
@@ -127,9 +134,9 @@
       var dx = e.clientX - startX, dy = e.clientY - startY;
       if (Math.abs(dx) < 60 || Math.abs(dy) > Math.abs(dx)) return;
       var here = app.getAttribute('data-oc-panel');
-      if (dx > 0 && here === 'main' && (!globalNav || globalNav.getClientRects().length)) panel('side');
+      if (dx > 0 && here === 'main' && (!(globalNav || channelNav) || (globalNav || channelNav).getClientRects().length)) panel('side');
       else if (dx > 0 && here === 'members') panel('main');
-      else if (dx < 0 && here === 'main' && !globalNav) panel('members');
+      else if (dx < 0 && here === 'main' && !globalNav && !channelNav) panel('members');
       else if (dx < 0 && here === 'side') panel('main');
     }, { passive: true });
   }
