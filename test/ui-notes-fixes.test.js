@@ -5,5 +5,5 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.css'), 'utf8');
-assert.match(css, /@media \(max-width: 420px\) \{\s*\.oc-chan-tools \.oc-here-faces \.oc-here-face:nth-child\(n\+2\) \{ display: none; \}\s*\}/);
+assert.match(css, /@media \(max-width: 420px\) \{\s*\.oc-chan-tools \.oc-here-faces \.oc-here-face \{ width: 22px; height: 22px; margin-left: -8px; \}\s*\}/);
 console.log('ui-notes-fixes: narrow screens fit the Global chat title: ok');

@@ -1133,7 +1133,7 @@ html[data-ov-motion="off"] .oc-msg.oc-was-new { transition: none; }
    still (and cut with …) where motion is off. A tap opens the overview. */
 .oc-ticker { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 12px; cursor: pointer;
   border-bottom: 1px solid var(--oc-line, rgba(148,163,184,.16)); color: var(--oc-muted, #94a3b8); font-size: .82rem; }
-.oc-ticker > svg { flex: none; width: 16px; height: 16px; color: var(--oc-accent, #2dd4bf); }
+.oc-ticker > svg { flex: none; width: 18px; height: 18px; color: var(--oc-accent, #2dd4bf); }
 .oc-ticker-win { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; -webkit-mask-image: linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 24px), transparent); }
 .oc-ticker-run { display: inline-block; padding-left: 100%; animation: oc-ticker var(--oc-tick-dur, 40s) linear infinite; will-change: transform; }
 @keyframes oc-ticker { to { transform: translateX(-100%); } }
@@ -1202,12 +1202,12 @@ html[data-ov-motion=off] .oc-here-pop { animation: none; }
 .oc-ev--live { --ev: #ef4444; } .oc-ev--vod { --ev: #60a5fa; } .oc-ev--deploy { --ev: #34d399; } .oc-ev--rundown { --ev: #e879f9; }
 .oc-ev-pic { position: relative; display: block; width: 112px; aspect-ratio: 16 / 9; border-radius: 9px; overflow: hidden; background: var(--oc-panel-2); }
 .oc-ev-pic img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.oc-ev-live { position: absolute; top: 5px; left: 5px; padding: 1px 6px; border-radius: 5px; font-size: .62rem; font-weight: 900; letter-spacing: .06em; color: #fff; background: #dc2626; }
-.oc-ev-len { position: absolute; right: 5px; bottom: 5px; padding: 1px 5px; border-radius: 5px; font-size: .66rem; font-weight: 700; color: #fff; background: rgba(0,0,0,.72); }
+.oc-ev-live { position: absolute; top: 5px; left: 5px; padding: 1px 6px; border-radius: 5px; font-size: .75rem; font-weight: 900; letter-spacing: .06em; color: #fff; background: #dc2626; }
+.oc-ev-len { position: absolute; right: 5px; bottom: 5px; padding: 1px 5px; border-radius: 5px; font-size: .75rem; font-weight: 700; color: #fff; background: rgba(0,0,0,.72); }
 .oc-ev-ico { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; color: var(--ev); background: color-mix(in srgb, var(--ev) 16%, transparent); }
-.oc-ev-ico svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.oc-ev-ico svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .oc-ev-body { display: grid; gap: 2px; min-width: 0; }
-.oc-ev-kick { font-size: .66rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: color-mix(in srgb, var(--ev) 75%, var(--oc-text)); }
+.oc-ev-kick { font-size: .75rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: color-mix(in srgb, var(--ev) 75%, var(--oc-text)); }
 .oc-ev-title { font-weight: 800; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .oc-ev-sub { font-size: .8rem; color: var(--oc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .oc-ev-items { margin: 2px 0 0; padding: 0; list-style: none; font-size: .8rem; color: var(--oc-muted); display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
@@ -1238,7 +1238,7 @@ html[data-ov-motion=off] .oc-ev { transition: none; transform: none; }
 /* A phone's Global header, narrowest screens (12-16, UI notes #1617 / Live #1598 and #1610: the heading had 74 px but
    "Global chat" needs 94 px): who is here shows one face so the room title has the width it needs. */
 @media (max-width: 420px) {
-  .oc-chan-tools .oc-here-faces .oc-here-face:nth-child(n+2) { display: none; }
+  .oc-chan-tools .oc-here-faces .oc-here-face { width: 22px; height: 22px; margin-left: -8px; }
 }
 
 /* Replies on Global (12-16): the line a reply answers, quoted above its words (a tap scrolls there), and the composer's
@@ -1356,7 +1356,7 @@ html[data-ov-motion="off"] .oc-toast { animation: none; }
 .oc-global-filters button { min-height: 38px; padding: 4px 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--oc-muted); font: inherit; font-size: .82rem; cursor: pointer; }
 .oc-global-filters button:is(:hover, [aria-pressed=true]) { border-color: var(--oc-line); background: var(--oc-panel-2); color: var(--oc-text); }
 .oc-global-filters button:focus-visible, .oc-global-room :is(summary, a):focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
-.oc-global-room { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0 8px; margin: 6px 7px; padding: 4px 7px; list-style: none; border: 1px solid var(--oc-line); border-radius: 9px; background: var(--oc-panel-2); }
+.oc-global-room { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0 8px; margin: 6px 7px; padding: 8px 12px; list-style: none; border: 1px solid var(--oc-line); border-radius: 9px; background: var(--oc-panel-2); }
 .oc-global-room > details { min-width: 0; }
 .oc-global-room summary { padding: 6px 3px; cursor: pointer; color: var(--oc-text); overflow-wrap: anywhere; }
 .oc-global-room-count { display: block; margin-left: 1.1rem; font-size: .75rem; color: var(--oc-muted); }
@@ -1424,3 +1424,18 @@ html[data-ov-motion="off"] .oc-toast { animation: none; }
   padding: 6px 12px; border-radius: 999px; font-size: .74rem; line-height: 1.4; font-weight: 800; color: #171a1d; background: #fff;
 }
 .ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) .ovlc-hide { top: 8px; right: 8px; z-index: 4; }
+
+/* Who is here as a facepile (12-19, the owner, on Maticus asking where Global's guest list went: "displays the avatars
+   stacked up of the people/anons that are online in the room, so that users don't get confused"): the pile replaces the
+   viewer's own face once the roster arrives; faces overlap and part a little on hover; guests have a face of their own;
+   "+N" counts the rest; on a computer "N here" stands beside it. */
+.oc-here-btn.has-pile .oc-global-self, .oc-here-btn.has-pile .oc-global-people { display: none; }
+.oc-here-faces .oc-here-face { margin-left: -9px; box-shadow: 0 0 0 2px var(--oc-panel, var(--oc-bg)); transition: margin-left .18s ease; }
+.oc-here-faces .oc-here-face:first-child { margin-left: 0; }
+.oc-here-btn:hover .oc-here-faces .oc-here-face:not(:first-child), .oc-here-btn:focus-visible .oc-here-faces .oc-here-face:not(:first-child) { margin-left: -4px; }
+.oc-here-guest { color: var(--oc-muted); background: color-mix(in srgb, var(--oc-text) 14%, var(--oc-panel, var(--oc-bg))); }
+.oc-here-guest svg { width: 62%; height: 62%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.oc-here-more-n { font-size: 11px; font-weight: 800; letter-spacing: -.02em; color: var(--oc-text); background: color-mix(in srgb, var(--oc-accent) 24%, var(--oc-panel, var(--oc-bg))); }
+.oc-global-toolbar .oc-here-n { font-size: 13px; font-weight: 700; white-space: nowrap; color: var(--oc-text); }
+.oc-chan-tools .oc-icon-btn > svg { width: 22px; height: 22px; }
+html[data-ov-motion=off] .oc-here-faces .oc-here-face { transition: none; }

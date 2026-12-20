@@ -1194,6 +1194,16 @@
       if (s) { f.dataset.state = s; f.style.setProperty('--ovp', PRESENCE[s].color); }
       return f;
     }
+    // 12-19 (the owner, on Maticus asking where the Global guest list went: "displays the avatars stacked up of the
+    // people/anons that are online in the room, so that users don't get confused"): guests get a face in the pile too.
+    function guestFace() {
+      var g = el('span', 'oc-here-face oc-here-guest');
+      var NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg'); svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
+      var c = document.createElementNS(NS, 'circle'); c.setAttribute('cx', '12'); c.setAttribute('cy', '8'); c.setAttribute('r', '4');
+      var p = document.createElementNS(NS, 'path'); p.setAttribute('d', 'M4.5 20c1.4-3.8 4.3-5.8 7.5-5.8s6.1 2 7.5 5.8');
+      svg.appendChild(c); svg.appendChild(p); g.appendChild(svg);
+      return g;
+    }
     function row(u) {
       var li = el('li', 'oc-here-row');
       var who = el('a', 'oc-here-who'); who.href = LIVE + '/@' + encodeURIComponent(u.username);
@@ -1236,9 +1246,15 @@
       draw(); ask();
     }
     btn.addEventListener('click', function () { if (pop) close(); else open(); });
+    // the pile's size follows the width (4, 3 or 2 faces): redraw when it crosses a breakpoint
+    if (window.matchMedia) ['(max-width: 420px)', '(max-width: 520px)'].forEach(function (q) {
+      var m = window.matchMedia(q), redraw = function () { if (last && api) api.update(last); };
+      if (m.addEventListener) m.addEventListener('change', redraw); else if (m.addListener) m.addListener(redraw);
+    });
+    var api;
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && pop) { close(); btn.focus(); } });
     document.addEventListener('click', function (e) { if (pop && !pop.contains(e.target) && !btn.contains(e.target)) close(); });
-    return {
+    return (api = {
       ask: function (fn) { ask = fn; },
       update: function (list) {
         if (!list || typeof list !== 'object') return;
@@ -1246,16 +1262,29 @@
         var users = Array.isArray(list.logged) ? list.logged : [];
         var n = users.length + (Number(list.anonCount) || 0) + (Number(list.hiddenCount) || 0);
         var faces = btn.querySelector('.oc-here-faces'); faces.textContent = '';
-        var ownState = null;
+        var ownState = null, mineSubject = self ? self.dataset.ocSelfSubject : null;
         if (self) {
           var mark = self.querySelector('.oc-av');
           var mine = users.find(function (u) { return u.subject && u.subject === self.dataset.ocSelfSubject; });
           ownState = mine ? presenceState(mine.presence) : null;
           if (ownState) { mark.dataset.state = ownState; mark.style.setProperty('--ovp', PRESENCE[ownState].color); }
           else { delete mark.dataset.state; mark.style.removeProperty('--ovp'); }
-        } else {
-          users.slice(0, btn.closest('.oc-global-toolbar') ? 1 : 3).forEach(function (u) { faces.appendChild(face(u)); });
         }
+        // The pile: who is live first, then everyone else here, then you (your face keeps its presence ring), then one
+        // guest face when guests are here, and "+N" for everyone the pile has no room for (4 faces; 3 on a phone, 1 on
+        // the narrowest, where the room title needs the width).
+        var rank = function (u) { return presenceState(u.presence) === 'live' ? 0 : (mineSubject && u.subject === mineSubject ? 2 : 1); };
+        var order = users.slice().sort(function (a, b) { return rank(a) - rank(b); });
+        var mq = function (q) { return !!(window.matchMedia && window.matchMedia(q).matches); };
+        var roomFor = mq('(max-width: 420px)') ? 1 : mq('(max-width: 520px)') ? 3 : 4;   // the narrowest: one face and "+N" (the title needs its 94 px, UI note #1617)
+        var guests = (Number(list.anonCount) || 0) + (Number(list.hiddenCount) || 0);
+        var people = order.slice(0, roomFor);
+        people.forEach(function (u) { faces.appendChild(face(u)); });
+        var guestShown = guests > 0 && people.length < roomFor ? 1 : 0;
+        if (guestShown) faces.appendChild(guestFace());
+        var more = n - people.length - guestShown;
+        if (more > 0) faces.appendChild(el('span', 'oc-here-face oc-here-more-n', '+' + (more > 99 ? '99' : more)));
+        btn.classList.toggle('has-pile', faces.childNodes.length > 0);
         var liveN = users.filter(function (u) { return presenceState(u.presence) === 'live'; }).length;
         btn.querySelector('.oc-here-n').textContent = n + ' here' + (liveN ? ' \u00b7 ' + liveN + ' live' : '');
         btn.setAttribute('aria-label', n + ' here' + (liveN ? ', ' + liveN + ' live' : '') + ": who's here" + (ownState ? ', your presence: ' + PRESENCE[ownState].a11y : ''));
@@ -1263,7 +1292,7 @@
         btn.hidden = false;
         draw();
       },
-    };
+    });
   }
 
   // ── Emotes on Global (12-16, the owner: "it supports all the same emotes shared across all sites"): a line's words that
