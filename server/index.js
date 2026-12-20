@@ -114,6 +114,9 @@ async function start() {
     if (socketActivated) console.log('[Server] socket-activated: listening on the socket systemd handed over (fd 3)');
     await new Promise((resolve) => server.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, config.host]), resolve));
     console.log(`[Chat] listening on http://${config.host}:${server.address().port} (ws /ws/chat${config.calls.enabled ? ', /ws/call' : ''})`);
+    // Backfill trusted Chat view ownership in Media for existing public servers/rooms (best effort; new page renders
+    // also bind their owner before the browser beacon can arrive).
+    void require('./web/server-views').backfillOwnership().catch(() => {});
     const subs = subscriptions.startAtBoot({ config, port: server.address().port });
     // Request telemetry (openvibe-sdk/service, plan T1): one aggregated sample per route template, method and status
     // class each minute, stored in this service's telemetry_samples table; rows older than 14 days go daily.

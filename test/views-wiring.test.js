@@ -200,6 +200,36 @@ t('the pages carry their refs; the owner settings page carries Media\'s real num
     assert.strictEqual(asked.length, 0);
 });
 
+t('backfillOwnership sends existing public servers, rooms, channels and standalone rooms to Media', async () => {
+    const { backfillOwnership, resetOwnershipCache } = require('../server/web/server-views');
+    resetOwnershipCache();
+    await h.db.run("INSERT INTO rooms (slug, name, kind, visibility, owner_id, owner_subject) VALUES ('standalone-public', 'Standalone', 'community', 'public', ?, ?)", [ann.id, ann.subject_id]);
+    const calls = [];
+    const fetchImpl = async (url, init = {}) => {
+        calls.push({ url: String(url), body: JSON.parse(init.body || '{}'), headers: init.headers || {} });
+        return { ok: true, status: 200, json: async () => ({ ok: true, updated: 0 }) };
+    };
+    const out = await backfillOwnership({ fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer chat-service-token' }), mediaUrl: 'http://media.test/' });
+    assert.strictEqual(out.ok, true);
+    assert.ok(out.refs >= 3 && out.batches >= 1);
+    const refs = calls.flatMap((c) => c.body.refs);
+    assert.ok(calls.every((c) => c.url === 'http://media.test/internal/views/chat-ownership' && c.headers.Authorization === 'Bearer chat-service-token'));
+    const find = (kind, id) => refs.find((r) => r.kind === kind && r.id === String(id));
+    assert.deepStrictEqual(find('server', 'views-test'), { kind: 'server', id: 'views-test', owner: ann.subject_id }, 'public server owner is backfilled');
+    const general = await h.db.get("SELECT r.id FROM rooms r JOIN chat_servers s ON s.id = r.server_id WHERE s.slug = 'views-test' AND r.channel_slug = 'general'");
+    assert.deepStrictEqual(find('room', general.id), { kind: 'room', id: String(general.id), owner: ann.subject_id }, 'server rooms are backfilled');
+    assert.deepStrictEqual(find('channel', 'views-test/general'), { kind: 'channel', id: 'views-test/general', owner: ann.subject_id }, 'legacy channel refs are backfilled too');
+    const standalone = await h.db.get("SELECT id FROM rooms WHERE slug = 'standalone-public'");
+    assert.deepStrictEqual(find('room', standalone.id), { kind: 'room', id: String(standalone.id), owner: ann.subject_id }, 'standalone public rooms are backfilled');
+    // Owner clearing/transfer is forwarded so Media can revoke the old owner.
+    await h.db.run("UPDATE chat_servers SET owner_subject = NULL WHERE slug = 'views-test'");
+    resetOwnershipCache();
+    calls.length = 0;
+    await backfillOwnership({ fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer chat-service-token' }), mediaUrl: 'http://media.test/' });
+    const cleared = calls.flatMap((c) => c.body.refs).find((r) => r.kind === 'server' && r.id === 'views-test');
+    assert.deepStrictEqual(cleared, { kind: 'server', id: 'views-test', owner: null }, 'cleared owner is forwarded as null to revoke attribution');
+});
+
 t('cleanup', async () => {
     if (media) await new Promise((r) => media.close(r));
 });

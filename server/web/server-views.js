@@ -132,4 +132,32 @@ async function syncOwnership(refs, opts = {}) {
 
 function resetOwnershipCache() { _ownersSynced.clear(); }
 
-module.exports = { countsForServer, countsForRooms, syncOwnership, resetOwnershipCache };
+/**
+ * Backfill trusted ownership in Media for every existing public Chat server, its channel rooms, and standalone
+ * public rooms. Best effort, batched at Media's 200-ref limit; returns { refs, batches, ok }.
+ */
+async function backfillOwnership(opts = {}) {
+    const db = require('../db/database');
+    const servers = await db.all("SELECT id, slug, owner_subject FROM chat_servers WHERE visibility = 'public' AND archived_at IS NULL ORDER BY id");
+    const refs = [];
+    for (const s of servers) {
+        const owner = s.owner_subject || null;
+        refs.push({ kind: 'server', id: String(s.slug), owner });
+        const rooms = await db.all('SELECT id, channel_slug FROM rooms WHERE server_id = ? AND archived_at IS NULL ORDER BY id', [s.id]);
+        for (const r of rooms) {
+            refs.push({ kind: 'room', id: String(r.id), owner });
+            if (r.channel_slug) refs.push({ kind: 'channel', id: `${s.slug}/${r.channel_slug}`, owner });
+        }
+    }
+    const standalone = await db.all("SELECT id, owner_subject FROM rooms WHERE server_id IS NULL AND visibility = 'public' AND archived_at IS NULL AND assistant = 0 ORDER BY id");
+    for (const r of standalone) refs.push({ kind: 'room', id: String(r.id), owner: r.owner_subject || null });
+    let batches = 0, ok = true;
+    for (let i = 0; i < refs.length; i += 200) {
+        batches++;
+        const good = await syncOwnership(refs.slice(i, i + 200), opts);
+        if (!good) ok = false;
+    }
+    return { refs: refs.length, batches, ok };
+}
+
+module.exports = { countsForServer, countsForRooms, syncOwnership, backfillOwnership, resetOwnershipCache };
