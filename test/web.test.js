@@ -32,7 +32,7 @@ t('boot', async () => {
 t('global chat reads without JavaScript; signing in shows the composer', async () => {
     const r = await req('GET', '/');
     assert.strictEqual(r.status, 200);
-    assert.match(r.text, /<h2 id="oc-h">Global chat<\/h2>/);
+    assert.match(r.text, /<h2 id="oc-h">Global<span class="oc-global-title-tail"> chat<\/span><\/h2>/);
     assert.strictEqual((r.text.match(/<h1[\s>]/g) || []).length, 1, 'one h1: what the site is');
     assert.match(r.text, /<title>OpenVibe\.Chat: global chat, servers, rooms and calls<\/title>/);
     assert.match(r.text, /Sign in with OpenVibe/);
@@ -335,7 +335,7 @@ const runClient = (file, page, docCookie) => {
     const context = {
         window: { __OV_PAGE: { chat: page }, RTCPeerConnection: function () {}, WebSocket, addEventListener() {} },
         WebSocket, navigator: {}, location: { protocol: 'https:', host: 'openvibe.chat' },
-        document: { cookie: docCookie, hidden: false, getElementById: element, createElement: () => element(null), addEventListener() {} },
+        document: { cookie: docCookie, hidden: false, querySelector: () => null, getElementById: element, createElement: () => element(null), addEventListener() {} },
         fetch: async (url) => (/ice-servers/.test(String(url)) ? { ok: true, json: async () => ({ iceServers: [{ urls: 'turn:relay.test:3478', username: 'u', credential: 'c' }] }) } : { ok: false }), setTimeout: () => 0, setInterval: () => 0,   // relay-only calls need a TURN server (12-18)
     };
     if (file === 'chat.js') require('vm').runInNewContext(require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', 'chat-history.js'), 'utf8'), context);

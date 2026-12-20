@@ -45,7 +45,7 @@ const frame = require('openvibe-shared/frame');
 const cache = require('openvibe-shared/cache-policy');
 const { renderPage, contentSecurityPolicy, inlineScriptHashes, assetVersion, esc, SITE_NAME } = require('./layout');
 const { insightBlock, insightTicker } = require('./insight-block');
-const { globalToolbar, globalNavigation } = require('./global-toolbar');
+const { globalTitle, globalToolbar, globalNavigation } = require('./global-toolbar');
 const { createSessionRoutes } = require('./session');
 const { createDiscoveryRoutes, homeJsonLd } = require('./discovery');
 const home = require('./home');
@@ -446,7 +446,8 @@ ${about ? `<p>${esc(about)}</p>
         // The room's AI insight (server/chat/room-insight.js): a local read of the stored summary, so the page
         // never waits on OpenVibe.AI. Public like the room: signed out too.
         const insight = await require('../chat/room-insight').global().catch(() => null);
-        const insightHtml = insight ? insightBlock(insight) : '';
+        const insightHtml = insight ? insightBlock(insight, { spark: true }) : '';
+        const globalTicker = insightTicker(insight, { includeQuietTimeline: true });
         // Around the room: the real activity (server/web/home.js, read once a minute). Someone signed in gets the app: the
         // room first at the screen's height, Ask Vibe in one line, compact lists, and no introduction or questions (those,
         // the hero and the full footer, are for people who are new here, and for search).
@@ -494,7 +495,7 @@ ${about ? `<p>${esc(about)}</p>
                 rail: shell.rail({ global: true, anon: !me, dmUnread: dms.reduce((n, d) => n + d.unread, 0), servers: shell.railServers(mineServers) }),
                 // The rail belongs to this same page. Opening it keeps Global selected and the feed mounted.
                 panel: globalNavOpen ? 'side' : 'main', side: globalNavigation(), sideLabel: 'Global chat navigation',
-                main: `${globalToolbar({ me, insight, navOpen: globalNavOpen })}${insight ? insightTicker(insight) : ''}
+                main: `${globalToolbar({ me, insight, navOpen: globalNavOpen })}${globalTicker}
 ${error}
 ${feedList}
 ${composer}`,
@@ -518,7 +519,7 @@ ${composer}`,
 ${parts.stats}</header>
 ${parts.vibe}
 <section class="oc-room" aria-labelledby="oc-h">
-<div class="oc-room-title"><h2 id="oc-h">Global chat</h2><button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}</div>${insight ? insightTicker(insight) : ''}
+<div class="oc-room-title"><h2 id="oc-h">${globalTitle()}</h2><button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}</div>${globalTicker}
 <p class="oc-muted">One room for everyone on OpenVibe: streamers, viewers and players, from every site. <span class="oc-live" id="oc-live" hidden>● live</span></p>
 ${error}
 ${feedList}

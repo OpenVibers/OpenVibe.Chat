@@ -150,13 +150,35 @@
     if (e.key !== 'Escape') return;
     var d = document.querySelector('details.oc-conv-more[open]'); if (d) { d.removeAttribute('open'); var s = d.querySelector('summary'); if (s) s.focus(); }
   });
-  // The overview line under the head opens the whole overview (12-12).
-  document.addEventListener('click', function (e) {
-    var t = e.target && e.target.closest ? e.target.closest('[data-oc-ticker]') : null;
-    if (!t) return;
-    var d = document.querySelector('details.oc-insight');
-    if (d) { d.open = true; var s = d.querySelector('summary'); if (s) s.focus(); }
-  });
+  // The banner and the toolbar button share the same overview.
+  var insight = document.querySelector('details.oc-insight');
+  var ticker = document.querySelector('[data-oc-ticker]');
+  if (insight) {
+    var insightButton = insight.querySelector('summary');
+    var globalInsight = insight.classList.contains('oc-insight--spark');
+    var insightOpener = insightButton;
+    if (ticker) ticker.addEventListener('click', function () {
+      insightOpener = ticker;
+      insight.open = true;
+      (globalInsight ? insight.querySelector('.oc-insight-pop') : insightButton).focus();
+    });
+    if (globalInsight) {
+      insightButton.addEventListener('click', function () { insightOpener = insightButton; });
+      function dismissInsight() {
+        insight.open = false;
+        var target = insightOpener.getClientRects().length ? insightOpener : ticker;
+        if (target) target.focus();
+      }
+      document.addEventListener('click', function (e) {
+        if (!insight.open) return;
+        if (e.target === insight) dismissInsight();
+        else if (!insight.contains(e.target) && !(ticker && ticker.contains(e.target))) insight.open = false;
+      });
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && insight.open) dismissInsight();
+      });
+    }
+  }
   var viewToggle = document.getElementById('oc-view-toggle');
   if (viewToggle && cfg.conversation) viewToggle.addEventListener('click', function () {
     var next = viewToggle.dataset.view === 'bubbles' ? 'room' : 'bubbles';
