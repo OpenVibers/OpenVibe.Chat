@@ -115,12 +115,17 @@ function personV1({ ref, kind, displayName, subjectId, platform, counts: { chat,
 
 const PAGE_FIELDS = ['order', 'limit', 'platform', 'cursor'];
 const LIST_FIELDS = [...PAGE_FIELDS, 'scope', 'roomSlug', 'serverSlug', 'channelSlug', 'channel', 'relayChannel', 'person', 'after', 'before'];
-// The stream takes the listing filters but not paging: it always carries the newest page, oldest first.
-const STREAM_FIELDS = LIST_FIELDS.filter((f) => !PAGE_FIELDS.includes(f) || f === 'platform');
+// The stream takes the listing filters but not paging: it seeds from the newest page, then
+// follows the keyset cursor (accepted back as ?cursor= on reconnect).
+const STREAM_FIELDS = LIST_FIELDS.filter((f) => !PAGE_FIELDS.includes(f) || f === 'platform' || f === 'cursor');
 const STREAM_POLL_MS = 1000;
 const STREAM_LIFETIME_MS = 5 * 60000;
 const STREAM_MAX_CONNECTIONS = 64;
 const STREAM_PAGE = 50;
+const STREAM_MAX_PAGES_PER_TICK = 20;
+const STREAM_SEEN_MAX = 10000;
+const STREAM_SEEN_KEEP = 5000;
+const STREAM_MAX_PENDING_BYTES = 1024 * 1024;
 const SEARCH_FIELDS = [...LIST_FIELDS, 'q'];
 
 function queryError(query, accepted) {
@@ -197,35 +202,89 @@ function createArchiveApi() {
         return send(res, { ok: true, messages: page.messages.map(messageV1), nextCursor: page.nextCursor });
     }));
 
-    // SSE tail of the listing (piece 3): same filters, same archive layer, newest page first
-    // rendered oldest-first per frame. Removals and opt-outs apply on every poll, so a line
-    // deleted after it streamed simply never appears again; frames already sent cannot unsend.
+    // SSE tail of the listing (piece 3): same filters, same archive layer. Delivery is
+    // resumable and lossless. A connection seeds from the newest page, then follows the
+    // keyset cursor in ascending pages, catching up across as many pages as a burst needs
+    // (bounded per tick, with a gap frame when more is pending) — so a burst, a slow read or
+    // a backpressure pause cannot skip rows the way re-reading a newest-50 window did, and a
+    // shrinking window can never replay rows already delivered. Frames carry the cursor
+    // after their last row; reconnect with ?cursor= to resume without replay. Rows archived
+    // late, behind the cursor but at/after this connection's seed floor, are reconciled by
+    // walking that range and marked late:true. Removals and opt-outs apply on every poll, so a
+    // line deleted after it streamed simply never appears again; frames already sent cannot
+    // unsend.
     let streamConnections = 0;
+    const decodeKey = (cursor) => {
+        try {
+            const o = JSON.parse(Buffer.from(String(cursor || ''), 'base64url').toString('utf8'));
+            return o && typeof o.t === 'string' && Number.isSafeInteger(o.n) && typeof o.s === 'string' ? o : null;
+        } catch { return null; }
+    };
+    const keyOf = (m) => {
+        const match = /^([crl])(\d+)$/.exec(String(m.ref || ''));
+        return match && m.timestamp && m.source ? { t: m.timestamp, n: Number(match[2]), s: m.source } : null;
+    };
+    const keyCmp = (a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : (a.n - b.n) || (a.s < b.s ? -1 : a.s > b.s ? 1 : 0));
     router.get('/messages/stream', wrap(async (req, res) => {
         const { opts, error } = listOpts(req.query, STREAM_FIELDS);
         if (error) return bad(res, error);
         if (req.method === 'HEAD') return res.type('text/event-stream').end();
+        if (opts.cursor && !decodeKey(opts.cursor)) return bad(res, 'cursor is invalid');
         if (streamConnections >= STREAM_MAX_CONNECTIONS) return res.set('Retry-After', '15').status(503).json({ ok: false, error: 'Archive stream is full right now' });
         streamConnections++;
         let stopped = false;
         let busy = false;
         let waitingForDrain = false;
-        let seen = new Set();
+        let released = false;
         let timer = null;
         let expiry = null;
-        const onDrain = () => { waitingForDrain = false; };
+        let cursor = opts.cursor || undefined;
+        let seeded = !!cursor;
+        let floor = decodeKey(cursor);
+        let floorCursor = cursor;
+        let walkCursor = cursor;
+        const seen = new Set();
+        const pending = [];
+        let pendingBytes = 0;
+        // The connection slot is released only once no poll read is in flight: freeing it at
+        // disconnect while its DB read is still pending would let the cap over-admit work.
+        const release = () => { if (!released) { released = true; streamConnections--; } };
+        const markSeen = (ref) => {
+            if (seen.has(ref)) return false;
+            seen.add(ref);
+            if (seen.size > STREAM_SEEN_MAX) {
+                let n = seen.size - STREAM_SEEN_KEEP;
+                for (const old of seen) { if (n-- <= 0) break; seen.delete(old); }
+            }
+            return true;
+        };
+        function pump() {
+            if (stopped || waitingForDrain) return;
+            while (pending.length) {
+                const chunk = pending[0];
+                if (!res.write(chunk)) {
+                    waitingForDrain = true;
+                    res.once('drain', () => { waitingForDrain = false; pump(); });
+                    break;
+                }
+                pending.shift();
+                pendingBytes -= chunk.length;
+            }
+        }
+        const enqueue = (chunk) => { pending.push(chunk); pendingBytes += chunk.length; pump(); };
+        const frame = (messages, late = false) =>
+            `event: messages\ndata: ${JSON.stringify({ ok: true, ...(late ? { late: true } : {}), messages: messages.map(messageV1), cursor })}\n\n`;
         function stop() {
             if (stopped) return;
             stopped = true;
-            streamConnections--;
             if (timer) clearInterval(timer);
             if (expiry) clearTimeout(expiry);
-            res.removeListener('drain', onDrain);
+            if (!busy) release();
         }
         function end() {
             stop();
             if (res.writableEnded || res.destroyed) return;
-            if (waitingForDrain) res.destroy();
+            if (waitingForDrain || pending.length) res.destroy();
             else res.end();
         }
         res.once('close', stop);
@@ -236,22 +295,59 @@ function createArchiveApi() {
         });
         res.flushHeaders();
         async function tick() {
-            if (busy || waitingForDrain || stopped) return;
+            if (busy || waitingForDrain || stopped || pendingBytes > STREAM_MAX_PENDING_BYTES) return;
             busy = true;
             try {
-                const page = await archive.messages({ ...opts, order: 'desc', limit: STREAM_PAGE });
-                if (stopped) return;
-                const fresh = page.messages.filter((m) => !seen.has(m.ref));
-                seen = new Set(page.messages.map((m) => m.ref));
-                const frame = fresh.length
-                    ? `event: messages\ndata: ${JSON.stringify({ ok: true, messages: fresh.reverse().map(messageV1) })}\n\n`
-                    : ': keep-alive\n\n';
-                if (!res.write(frame)) {
-                    waitingForDrain = true;
-                    res.once('drain', onDrain);
+                let generated = false;
+                if (!seeded) {
+                    seeded = true;
+                    const page = await archive.messages({ ...opts, order: 'desc', limit: STREAM_PAGE, cursor: undefined });
+                    if (stopped) return;
+                    const fresh = page.messages.filter((m) => markSeen(m.ref)).reverse();
+                    if (page.messages.length) {
+                        cursor = archive.keysetCursor(page.messages[0]) || cursor;
+                        floorCursor = floorCursor || archive.keysetCursor(page.messages[page.messages.length - 1]);
+                        floor = floor || decodeKey(floorCursor);
+                        walkCursor = walkCursor || floorCursor;
+                    }
+                    if (fresh.length) { enqueue(frame(fresh)); generated = true; }
                 }
+                let reachedTail = false;
+                for (let p = 0; p < STREAM_MAX_PAGES_PER_TICK && !stopped; p++) {
+                    const page = await archive.messages({ ...opts, order: 'asc', limit: STREAM_PAGE, cursor });
+                    if (stopped) return;
+                    const fresh = page.messages.filter((m) => markSeen(m.ref));
+                    if (page.messages.length) cursor = page.nextCursor || archive.keysetCursor(page.messages[page.messages.length - 1]) || cursor;
+                    reachedTail = !page.nextCursor;
+                    if (fresh.length) { enqueue(frame(fresh)); generated = true; }
+                    if (!page.nextCursor) break;
+                }
+                const gapFrame = 'event: gap\ndata: {"ok":true,"gap":true,"detail":"More archived messages are pending; they follow on this stream, or refetch /messages"}\n\n';
+                if (!reachedTail && !stopped) { enqueue(gapFrame); generated = true; }
+                // Late arrivals: walk [floor, cursor] delivering rows archived behind the cursor
+                // during this connection. The walk persists walkCursor across ticks and cycles
+                // back to the seed floor on completion, so a row archived late at any point in
+                // the connection is found within one cycle; rows behind the seed floor itself
+                // are the documented limit (refetch via /messages).
+                if (reachedTail && !stopped && !waitingForDrain && pendingBytes <= STREAM_MAX_PENDING_BYTES && floor) {
+                    const cursorKey = decodeKey(cursor);
+                    let walkedPast = false;
+                    for (let p = 0; p < STREAM_MAX_PAGES_PER_TICK && !stopped; p++) {
+                        const page = await archive.messages({ ...opts, order: 'asc', limit: STREAM_PAGE, cursor: walkCursor });
+                        if (stopped) return;
+                        const inRange = page.messages.filter((m) => { const k = keyOf(m); return k && (!cursorKey || keyCmp(k, cursorKey) <= 0); });
+                        const late = inRange.filter((m) => markSeen(m.ref));
+                        if (late.length) { enqueue(frame(late, true)); generated = true; }
+                        const lastKey = page.messages.length ? keyOf(page.messages[page.messages.length - 1]) : null;
+                        if (page.messages.length) walkCursor = page.nextCursor || archive.keysetCursor(page.messages[page.messages.length - 1]) || walkCursor;
+                        if (!page.nextCursor || !lastKey || (cursorKey && keyCmp(lastKey, cursorKey) > 0)) { walkedPast = true; break; }
+                    }
+                    if (!walkedPast && !stopped) { enqueue(gapFrame); generated = true; }
+                    else if (cursorKey) { walkCursor = floorCursor; }
+                }
+                if (!generated && !pending.length) enqueue(': keep-alive\n\n');
             } catch { end(); }
-            finally { busy = false; }
+            finally { busy = false; if (stopped) release(); }
         }
         timer = setInterval(tick, STREAM_POLL_MS);
         timer.unref();
