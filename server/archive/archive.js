@@ -143,8 +143,12 @@ function createChatArchive(db) {
               AND ${platform('hr.platform')} = ${relayPlatform}
               AND lower(${trim('hr.external_username')}) = lower(${trim(relayHandle)}))
         AND (${relayPlatform} IS NULL OR (cm.stream_id IS NULL AND cm.channel_user_id IS NULL) OR ${relayChannel} IS NOT NULL)`;
-    // Only global chat is archived today: a channel/stream ID does not prove publicity.
-    const CHAT_SCOPED = '(cm.is_global = 1)';
+    // Live confirms which streams are public broadcasts (ctx_streams.archive_public = 1 from Live's
+    // chat-context projection): global chat and confirmed stream-channel chat enter the archive,
+    // unconfirmed stream rows stay out. A stream or channel id alone still proves no publicity.
+    const STREAM_OWNER = `COALESCE((SELECT s2.user_id FROM ctx_streams s2 WHERE s2.id = cm.stream_id), cm.channel_user_id)`;
+    const CHANNEL_HANDLE = `lower(COALESCE((SELECT u2.username FROM ctx_users u2 WHERE u2.id = ${STREAM_OWNER}), ''))`;
+    const CHAT_SCOPED = '(cm.is_global = 1 OR (cm.is_global = 0 AND cm.stream_id IS NOT NULL AND EXISTS (SELECT 1 FROM ctx_streams cs WHERE cs.id = cm.stream_id AND cs.archive_public = 1)))';
     const platformFilter = (v, parts, params) => {
         const want = platformOf(v);
         if (want) { parts.push(`${sourcePlatform} = ?`); params.push(want); } else parts.push('1 = 0');
@@ -238,13 +242,22 @@ function createChatArchive(db) {
         // A room/server/channel filter names rooms only: returning global rows beside it
         // would answer a different question than the caller asked.
         const roomFilter = opts.roomId != null || opts.roomSlug || opts.serverSlug || opts.standalone || opts.channelSlug;
-        const wantChat = (!scope || scope === 'global') && !roomFilter;
+        const channelScope = scope === 'channel';
+        const channelName = opts.channel != null && opts.channel !== '' ? String(opts.channel).toLowerCase() : null;
+        const wantChat = !roomFilter && (!scope || scope === 'global' || channelScope);
         const wantRoom = !platform && (!scope || scope === 'room');
         const wantLog = opts.includeRelay !== false && (!scope || scope === 'relay') && !roomFilter;
         if (wantChat) {
             const params = [];
             const parts = [CHAT_PUBLIC];
             parts.push(CHAT_SCOPED);
+            if (channelScope) {
+                parts.push('cm.is_global = 0');
+                if (!channelName) parts.push('1 = 0');
+                else { parts.push(`${CHANNEL_HANDLE} = ?`); params.push(channelName); }
+            } else if (scope === 'global') {
+                parts.push('cm.is_global = 1');
+            }
             if (personP) { if (personP.chatSql) { parts.push(personP.chatSql); params.push(...personP.chatParams); } else parts.push('1 = 0'); }
             if (platform) platformFilter(platform, parts, params);
             parts.push(...timePred('cm.timestamp', params), ...searchPred('cm.message', params));

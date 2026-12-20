@@ -156,7 +156,11 @@ function createArchiveApi() {
         if (scope !== undefined && !['global', 'room', 'channel', 'relay'].includes(scope)) return { error: 'scope must be global, room, channel or relay' };
         if (scope === 'channel') {
             if (hasRoomFilter || relayChannel !== undefined) return { error: 'Live channel scope cannot be combined with room or relay filters' };
-            return { error: 'Live channel archives are not available yet' };
+            const handle = channel === undefined ? '' : channel.trim();
+            if (!handle || handle.length > 120 || /[\u0000-\u001f\u007f]/.test(handle)) return { error: 'scope=channel needs a Live channel username (1 to 120 characters)' };
+            const page = pageOpts(query);
+            if (page.error) return page;
+            return { opts: { ...page.opts, scope, channel: handle, after, before, includeRelay: false } };
         }
         if (channel !== undefined) return { error: 'channel is a Live username and requires scope=channel' };
         if (scope === 'relay' && hasRoomFilter) return { error: 'Relay scope cannot be combined with room filters' };
