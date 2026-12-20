@@ -499,7 +499,10 @@ html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { 
     .oc-feed.is-grouped > .oc-ev-row > .oc-ev--deploy { grid-template-columns: minmax(0, 1fr); }
     .oc-feed.is-grouped > .oc-ev-row > .oc-ev--deploy > .oc-ev-go { justify-self: start; }
     .oc-feed.is-grouped > .oc-ev-row .oc-ev-pic { width: 64px; }
-    .oc-feed.is-grouped > .oc-ev-row .oc-ev-kick { font-size: max(.75rem, 12px); letter-spacing: .03em; }
+    /* 12-19 (review of Chat #949): 12 px stays; the spacing gives way so the kicker and its time keep two lines at 360 px */
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-kick { font-size: max(.75rem, 12px); letter-spacing: .01em; line-height: 1.35; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-at { margin-left: 4px; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-at::before { margin-right: 4px; }
     .oc-feed.is-grouped > .oc-ev-row .oc-ev-go { padding: 4px 9px; }
 }
 /* Where the talk is (12-18): one divider line where it moves to another stream, not a chip on every name. */
