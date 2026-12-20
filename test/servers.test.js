@@ -118,8 +118,20 @@ t('channels: admins add, rename, move and delete them; a server keeps one text c
     } finally { settings.activate(previous); }
     let r = await api('POST', '/saturday-raiders/channels', bob, { name: 'Announcements', topic: 'News' });
     assert.match(r.body.channel.thread.id, /^thr_[0-9A-HJKMNP-TV-Z]{26}$/, 'a text channel is minted its shared thread id (common.thread-reference@1)');
-    assert.deepStrictEqual(r.body.channel.thread.owner, { service: 'chat', type: 'channel', id: 'announcements' });
+    assert.deepStrictEqual(r.body.channel.thread.owner, { service: 'chat', type: 'channel', id: r.body.channel.room }, 'the owner id is the immutable room slug, not the per-server channel slug');
     assert.deepStrictEqual(r.body.channel.thread.views, ['channel']);
+    const annThread = r.body.channel.thread.id, annOwner = r.body.channel.thread.owner.id;
+    // Two servers both have a 'general': their thread owners must not collide.
+    const satGeneral = (await api('GET', '/saturday-raiders', ann)).body.channels.find((c) => c.slug === 'general');
+    await api('POST', '/', ann, { name: 'Sunday Racers', visibility: 'private' });
+    const sunGeneral = (await api('GET', '/sunday-racers', ann)).body.channels.find((c) => c.slug === 'general');
+    assert.strictEqual(sunGeneral.thread.owner.id, sunGeneral.room);
+    assert.notStrictEqual(sunGeneral.thread.owner.id, satGeneral.thread.owner.id, "two servers' general channels never share an owner id");
+    assert.notStrictEqual(sunGeneral.thread.id, satGeneral.thread.id);
+    // A forum channel's linked Community space holds independent topics: never claim a forum view.
+    const forumRef = require('../server/rooms/servers').publicChannel({ channel_slug: 'ideas', slug: 'chzzzzzzzzzzzz', name: 'Ideas', kind: 'text', thread_id: 'thr_0123456789ABCDEFGHJKMNP', forum_space: 'ideas', position: 0, message_count: 0 });
+    assert.deepStrictEqual(forumRef.thread.views, ['channel'], 'a linked space with its own topics is never a view of this conversation');
+    assert.strictEqual(forumRef.thread.owner.id, 'chzzzzzzzzzzzz');
     assert.deepStrictEqual([r.status, r.body.channel.slug, r.body.channel.kind], [201, 'announcements', 'text']);
     r = await api('POST', '/saturday-raiders/channels', bob, { name: 'Settings', kind: 'voice' });
     assert.strictEqual(r.body.channel.thread, null, 'a voice channel carries no thread');
@@ -133,6 +145,11 @@ t('channels: admins add, rename, move and delete them; a server keeps one text c
     assert.strictEqual(dee2, 'member');
     assert.strictEqual((await roomApi('GET', `/${lounge}`, dee)).body.can.talk, false, 'members listen in a participant channel');
     assert.strictEqual((await api('DELETE', '/saturday-raiders/channels/announcements', bob)).status, 204);
+    r = await api('POST', '/saturday-raiders/channels', bob, { name: 'Announcements', topic: 'News again' });
+    assert.strictEqual(r.body.channel.slug, 'announcements', 'the recreated channel reuses the archived slug');
+    assert.notStrictEqual(r.body.channel.thread.id, annThread, 'but carries a fresh thread id');
+    assert.notStrictEqual(r.body.channel.thread.owner.id, annOwner, 'and a fresh owner id -- the archived channel keeps its own identity');
+    assert.strictEqual((await api('DELETE', '/saturday-raiders/channels/announcements', bob)).status, 204, 'cleanup: the recreated channel goes too, so general is the last text channel again');
     assert.deepStrictEqual([(await api('DELETE', '/saturday-raiders/channels/general', bob)).status, (await api('DELETE', '/saturday-raiders/channels/general', bob)).body.code], [409, 'servers.last_channel']);
     assert.strictEqual((await roomApi('PATCH', `/${general}`, ann, { visibility: 'private' })).body.code, 'rooms.server_channel', 'a channel is as public as its server');
 });

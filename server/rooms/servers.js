@@ -142,8 +142,14 @@ function publicChannel(r, extra = {}) {
         slug: r.channel_slug, room: r.slug, name: r.name, topic: r.topic || null, kind: r.forum_space ? 'forum' : r.stage_channel ? 'stage' : r.kind === 'call' ? 'voice' : 'text',
         thread: r.thread_id ? {
             id: r.thread_id, kind: 'channel',
-            owner: { service: 'chat', type: 'channel', id: r.channel_slug },
-            views: r.forum_space ? ['channel', 'forum'] : ['channel'],
+            // The owner id is the room's immutable globally-unique slug (ch<random>), never the
+            // per-server channel_slug: two servers both have a 'general', and an archived channel's
+            // slug is reused by its replacement -- a channel_slug owner id would collide both ways.
+            owner: { service: 'chat', type: 'channel', id: r.slug },
+            // A linked Community space holds independent topic threads with their own thread refs;
+            // this Chat conversation is never one of them, so no 'forum' view is claimed (the
+            // forum_space link serves the /forum routes only).
+            views: ['channel'],
         } : null,
         position: Number(r.position) || 0, message_count: Number(r.message_count) || 0, last_message_at: r.last_message_at || null,
         category: r.category || null,
