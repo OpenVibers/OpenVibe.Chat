@@ -86,32 +86,50 @@ function publicEvent(row) {
         if (older && older[k] != null) out[k] = older[k];
     }
     out.timestamp = isoFromTs(d.timestamp || row.ts);
+    if (Number.isSafeInteger(Number(d.broadcast_id)) && Number(d.broadcast_id) > 0) out.broadcast_id = Number(d.broadcast_id);
     return out;
 }
 
-async function record(streamId, event) {
+async function record(streamId, event, { broadcastId = null } = {}) {
     const ts = sqlStamp(event.timestamp);
-    const detail = JSON.stringify(event);
+    // A resumed part stamps the broadcast chain key (the first part's stream id, as Live's
+    // streams.broadcast_id holds it) so replay can merge every part's events into one timeline.
+    const chainId = Number.isSafeInteger(Number(broadcastId)) && Number(broadcastId) > 0 ? Number(broadcastId) : null;
+    const stamped = chainId ? { ...event, broadcast_id: chainId } : event;
+    const detail = JSON.stringify(stamped);
     const id = await db.recordStreamEvent(streamId, { ts, kind: event.kind, detail });
-    return { ...event, id: Number(id), stream_id: Number(streamId) };
+    return { ...stamped, id: Number(id), stream_id: Number(streamId) };
 }
 
 const sqlStampFromMs = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 23).replace('T', ' ') : null);
 
-async function forStream(streamId, { from = null, to = null, limit = 500 } = {}) {
+async function forStream(streamId, { from = null, to = null, limit = 500, broadcastId = null } = {}) {
     const fromMs = from ? Date.parse(from) : null;
     const toMs = to ? Date.parse(to) : null;
+    const chainId = Number.isSafeInteger(Number(broadcastId)) && Number(broadcastId) > 0 ? Number(broadcastId) : null;
     // The time window is applied in SQL before LIMIT: filtering the oldest page in memory made a late
     // replay window empty on streams with more than the page's rows before it.
-    const rows = await db.getStreamEvents(streamId, {
+    let rows = await db.getStreamEvents(streamId, {
         limit: limit + 100,
         from: sqlStampFromMs(fromMs),
         to: sqlStampFromMs(toMs),
     });
+    if (chainId) {
+        // One broadcast across parts: merge in the other parts' stamped events, deduped and ordered.
+        const extra = await db.getStreamEventsByBroadcast(chainId, {
+            limit: limit + 100,
+            from: sqlStampFromMs(fromMs),
+            to: sqlStampFromMs(toMs),
+        });
+        const byId = new Map(rows.map((r) => [Number(r.id), r]));
+        for (const r of extra) if (!byId.has(Number(r.id))) byId.set(Number(r.id), r);
+        rows = [...byId.values()].sort((a, b) => String(a.ts).localeCompare(String(b.ts)) || (Number(a.id) - Number(b.id)));
+    }
     const out = [];
     for (const row of rows) {
         const ev = publicEvent(row);
         if (!ev) continue;
+        if (chainId && ev.stream_id !== Number(streamId) && ev.broadcast_id !== chainId) continue;
         const t = Date.parse(ev.timestamp || '');
         if (fromMs != null && Number.isFinite(fromMs) && Number.isFinite(t) && t < fromMs) continue;
         if (toMs != null && Number.isFinite(toMs) && Number.isFinite(t) && t > toMs) continue;

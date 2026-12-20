@@ -136,6 +136,21 @@ t('transient events do not persist; a stream-event needs a real stream', async (
     assert.strictEqual(wrongTarget.status, 400, wrongTarget.text);
 });
 
+t('events attach to the broadcast chain: a resumed part replays the whole broadcast timeline', async () => {
+    const se = require('../server/chat/stream-events');
+    const part2 = h.addStream(streamer.id, channelId);
+    await h.ctx.sync();
+    const root = streamId; // the first part is the chain root (Live's broadcast_id is the first stream id)
+    await se.record(streamId, { kind: 'device', device: 'desktop', timestamp: '2026-12-17T11:00:00.000Z' }, { broadcastId: root });
+    await se.record(part2, { kind: 'reconnect', gap_s: 25, timestamp: '2026-12-17T11:05:00.000Z' }, { broadcastId: root });
+    const own = await se.forStream(part2);
+    assert.deepStrictEqual(own.map((e) => e.kind), ['reconnect'], 'without the chain key a part sees only its own events');
+    const chain = await se.forStream(part2, { broadcastId: root });
+    assert.deepStrictEqual(chain.map((e) => e.kind), ['device', 'reconnect'], 'with the chain key both parts replay as one broadcast');
+    assert.strictEqual(chain[0].broadcast_id, root);
+    assert.strictEqual(chain[1].broadcast_id, root);
+});
+
 t.run(async () => {
     if (room) room.close();
     if (h) await h.close();
