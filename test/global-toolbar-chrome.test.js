@@ -104,6 +104,7 @@ const measure = '(' + function () {
         watch: getComputedStyle(a, '::before').content, href: a.querySelector('a').href, rel: a.querySelector('a').rel,
     }));
     const here = head?.querySelector('#oc-here'), label = here?.querySelector('.oc-here-n'), title = head?.querySelector('h1');
+    const identity = head?.querySelector('.oc-global-identity');
     const range = document.createRange();
     range.selectNodeContents(title);
     const titleText = range.getBoundingClientRect();
@@ -123,6 +124,7 @@ const measure = '(' + function () {
     const muted = getComputedStyle(sample).color; sample.remove();
     return {
         head: box(head), title: box(title), titleText: { left: titleText.left, right: titleText.right, width: titleText.width, lines: range.getClientRects().length },
+        identity: box(identity), hereWidth: box(here).width, tracking: parseFloat(getComputedStyle(title).letterSpacing) || 0,
         toolbar: !!head?.classList.contains('oc-global-toolbar'), dot: box(head?.querySelector('#oc-live')),
         controls: ['.oc-global-nav-toggle', '#oc-find', '#oc-here', '.oc-insight summary', 'a[href="/settings"]'].map((s) => box(head?.querySelector(s))),
         glyphSizes: sizes(head, '.oc-icon-btn > svg').map(r => [r.width, r.height]),
@@ -134,6 +136,16 @@ const measure = '(' + function () {
         overflow: Math.max(document.documentElement.scrollWidth - innerWidth, feed.scrollWidth - feed.clientWidth), width: innerWidth, height: innerHeight,
     };
 }.toString() + ')()';
+
+function assertTitle(f, key) {
+    const geometry = JSON.stringify({ text: f.titleText, title: f.title, dot: f.dot, whoWidth: f.hereWidth, overflow: f.overflow });
+    assert.equal(f.titleText.lines, 1, key + ' title stays on one line: ' + geometry);
+    assert.ok(f.titleText.width > 70 && f.titleText.right <= f.title.right + 1, key + ' Global chat title is uncut: ' + geometry);
+    assert.ok(f.dot.width > 0 && f.dot.x >= f.titleText.right, key + ' online dot is separate from the title: ' + geometry);
+    assert.ok(f.overflow <= 1, key + ' no sideways overflow: ' + geometry);
+}
+
+const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' : face.count));
 
 (async () => {
     let h, chrome, host, fixtureToken;
@@ -206,6 +218,7 @@ const measure = '(' + function () {
                     assert.ok(await view('!!document.querySelector(".oc-global-room[data-oc-global-room], #oc-feed > .oc-global-room")'), 'the signed-in Global page folds the channel line');
                 }, { timeout: 6000 });
                 await view('(document.querySelector("#oc-feed").scrollTop = 0)');
+                await view('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => resolve(true))))');
                 const facts = await view(measure);
                 if (shotDir) {
                     const { data } = await page.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
@@ -245,21 +258,37 @@ const measure = '(' + function () {
                 if (facts.toolbar) {
                     nav = await view('(() => { const opener=document.querySelector(".oc-global-nav-toggle"), app=document.querySelector("[data-oc-app]"), feed=document.querySelector("#oc-feed"), before=location.href; opener.focus(); opener.click(); const open=[app.dataset.ocPanel,opener.getAttribute("aria-expanded"),app.querySelector(".oc-rail [aria-current=page]")?.innerText,document.activeElement.classList.contains("oc-rail-global")]; document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})); return {open,closed:app.dataset.ocPanel,focus:document.activeElement===opener,same:location.href===before && document.querySelector("#oc-feed")===feed}; })()');
                 }
-                let resized = null, hiddenGuest = null;
+                let resized = null, hiddenGuest = null, widerFont = null;
                 if (width === 360) {
                     await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
                     await b.eventually(async () => {
                         const now = await view(measure);
                         assert.equal(now.width, 390);
-                        assert.equal(now.pile.length, 4, 'the same iframe redraws the roster on a 360 → 390 resize');
-                        resized = now.pile.map(face => face.state || (face.guest ? 'guest' : face.count));
+                        assert.ok(now.pile.length > facts.pile.length, 'the same iframe adds faces when 360 → 390 makes room');
+                        resized = pileOrder(now);
                     });
                 }
                 if (width === 390) {
+                    // Model a wider user/system font: use up the measured slack plus 5 px. One fewer
+                    // overlapping face is sufficient. This exercises the resize/font path without changing the roster.
+                    const slack = Math.max(0, facts.identity.right - facts.dot.right);
+                    const spread = facts.tracking + (slack + 5) / 'Global chat'.length;
+                    await view("document.getElementById('oc-h').style.letterSpacing = " + JSON.stringify(spread + 'px'));
+                    await b.eventually(async () => {
+                        const now = await view(measure);
+                        assertTitle(now, width + 'px ' + theme + ' wider font');
+                        assert.ok(now.head.height <= 60, 'wider font still fits a single toolbar row');
+                        assert.equal(now.pile.length, facts.pile.length - 1, 'give back only one face to the wider title');
+                        assert.ok(now.controls.every(r => r.width >= 44 && r.height >= 44 && r.right <= width), 'wider font leaves every 44 px tool reachable');
+                        assert.equal(now.pile.at(-1).count, '+' + (6 - now.pile.length), 'overflow still counts the hidden faces');
+                        widerFont = { text: now.titleText.width, dot: now.dot.x, who: now.hereWidth };
+                    });
+                    await view("document.getElementById('oc-h').style.removeProperty('letter-spacing')");
+                    await b.eventually(async () => assert.deepEqual(pileOrder(await view(measure)), pileOrder(facts), 'original font restores the faces'));
                     await view('document.dispatchEvent(new Event("fixture-hidden-roster"))');
                     hiddenGuest = await view('[!!document.querySelector(".oc-here-guest"),document.querySelector(".oc-here-more-n")?.textContent]');
                 }
-                observed.push({ approx: width, theme, facts, nav, popovers, resized, hiddenGuest });
+                observed.push({ approx: width, theme, facts, nav, popovers, resized, hiddenGuest, widerFont });
             } finally { try { if (page) await page.close(); } finally { await ctx.dispose(); } }
         }
     } finally {
@@ -270,14 +299,14 @@ const measure = '(' + function () {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
     if (shotDir) fs.writeFileSync(path.join(shotDir, 'measurements.json'), JSON.stringify(observed, null, 2));
-    for (const { approx, theme, facts: f, nav, popovers, resized, hiddenGuest } of observed) {
+    for (const { approx, theme, facts: f, nav, popovers, resized, hiddenGuest, widerFont } of observed) {
         const key = approx + 'px ' + theme;
         assert.equal(f.width, approx, key + ' exact iframe width');
         assert.equal(f.palette, palettes[theme]['--bg-secondary'], key + ' uses the host’s palette');
         assert.ok(f.toolbar && f.head.height <= 60, key + ' compact Global toolbar');
         const fits = (r) => r.width > 0 && r.left >= -1 && r.right <= f.width + 1 && r.bottom <= f.height + 1;
         const hit = (r) => r.width >= 44 && r.height >= 44;
-        assert.ok(f.titleText.lines === 1 && f.titleText.width > 70 && f.titleText.right <= f.title.right + 1 && f.dot.x >= f.titleText.right && f.overflow <= 1, key + ' title is uncut, separated from the online dot, with no sideways overflow');
+        assertTitle(f, key);
         assert.ok(f.controls.every((r) => r && hit(r) && Math.abs(r.mid - f.head.mid) < 3), key + ' aligned 44 px tools');
         assert.ok(f.controls.every((r, i) => r.x >= 0 && r.right <= f.width + 1 && (i === 0 || r.x >= f.controls[i - 1].right - 1)), key + ' no clipped or overlapping tools');
         assert.ok(f.glyphSizes.length >= 4 && f.glyphSizes.every(([w, h]) => w === 22 && h === 22), key + ' matching 22 px toolbar glyphs');
@@ -285,8 +314,9 @@ const measure = '(' + function () {
         assert.equal(f.label, '5 here · 1 live');
         assert.equal(f.labelWidth > 1, approx === 1280, key + ' visible desktop count, mobile facepile');
         assert.equal(f.ownFallback.width, 0, key + ' no duplicate viewer face after load');
-        assert.deepEqual(f.pile.map(face => face.state || (face.guest ? 'guest' : face.count)),
-            approx === 360 ? ['live', '+4'] : ['live', 'online', 'guest', '+2'], key + ' pile order and guest/overflow count');
+        const full = ['live', 'online', 'guest', '+2'], compact = ['live', 'online', '+3'];
+        const expected = approx === 360 ? ['live', '+4'] : approx === 390 && f.pile.length === 3 ? compact : full;
+        assert.deepEqual(pileOrder(f), expected, key + ' pile order and guest/overflow count');
         assert.equal(f.pile[0].avatar, LIVE_AVATAR);
         const who = f.controls[2];
         assert.ok(f.pile.every(face => face.rect.x >= who.x && face.rect.right <= who.right + 1), key + ' every face sits in its own control, not under settings');
@@ -294,9 +324,9 @@ const measure = '(' + function () {
         if (approx !== 360) {
             assert.equal(f.pile[1].avatar, 'https://openvibe.media/o/med_01M6SV8E153JZRS9AJHBGS6XYT');
             assert.match(f.pile[1].ring, /rgb\(34, 197, 94\).*4px/, key + ' actual viewer face carries its online ring');
-            assert.equal(f.pile[2].glyph, true, key + ' actual Shared guest glyph');
+            if (expected.includes('guest')) assert.equal(f.pile[2].glyph, true, key + ' actual Shared guest glyph');
         }
-        if (approx === 360) assert.deepEqual(resized, ['live', 'online', 'guest', '+2']);
+        if (approx === 360) assert.deepEqual(resized, resized.length === 4 ? full : compact);
         if (approx === 390) assert.deepEqual(hiddenGuest, [false, '+1'], key + ' hidden people count without impersonating a guest');
         assert.ok(f.eventGlyphs.length && f.eventGlyphs.every(r => r.width === 24 && r.height === 24), key + ' event glyphs use 24 px art');
         assert.ok(f.fonts.length && f.fonts.every(([, size]) => size >= 12), key + ' event and room metadata remain readable: ' + JSON.stringify(f.fonts));
@@ -333,6 +363,9 @@ const measure = '(' + function () {
                 assert.ok(item.pic.width < item.card.width - 10, key + ' an offline channel keeps the regular preview');
             }
         }
-        console.log('global-toolbar-chrome: ' + key + ', facepile, overlay focus, 44px tools, readable lines, compact header and live cards');
+        console.log('global-toolbar-chrome: ' + key + ', title ' + f.titleText.width.toFixed(2) + 'px, dot x '
+            + f.dot.x.toFixed(2) + ', who ' + f.hereWidth.toFixed(2) + 'px'
+            + (widerFont ? ', wider title ' + widerFont.text.toFixed(2) + 'px, dot x ' + widerFont.dot.toFixed(2) + ', who ' + widerFont.who.toFixed(2) + 'px' : '')
+            + '; facepile, overlay focus, 44px tools, compact header and live cards');
     }
 })().then(() => process.exit(0), (err) => { console.error(err); process.exit(1); });

@@ -1252,25 +1252,60 @@
       draw(); ask();
     }
     btn.addEventListener('click', function () { if (pop) close(); else open(); });
-    // One face on the narrowest screens, three on other phones, four on wide screens.
+    // One face on the narrowest screens, up to three on other phones, four on wide screens.
     var narrow = window.matchMedia && window.matchMedia('(max-width: 375px)');
     var phone = window.matchMedia && window.matchMedia('(max-width: 520px)');
+    var toolbar = btn.closest('.oc-global-toolbar');
+    var identity = toolbar && toolbar.querySelector('.oc-global-identity');
+    var title = identity && identity.querySelector('.oc-chan-title');
+    var tools = toolbar && toolbar.querySelector('.oc-chan-tools');
+    function paintPile() {
+      if (!last) return;
+      var users = Array.isArray(last.logged) ? last.logged : [];
+      var guests = Number(last.anonCount) || 0; // Hidden people count toward +N, not toward the guest glyph.
+      var total = users.length + guests + (Number(last.hiddenCount) || 0);
+      var mineSubject = self && self.dataset.ocSelfSubject;
+      var rank = function (u) { return presenceState(u.presence) === 'live' ? 0 : (mineSubject && u.subject === mineSubject ? 2 : 1); };
+      var order = users.slice().sort(function (a, b) { return rank(a) - rank(b); });
+      var roomFor = narrow && narrow.matches ? 1 : phone && phone.matches ? 3 : 4;
+      var faces = btn.querySelector('.oc-here-faces');
+      do {
+        faces.textContent = '';
+        var people = order.slice(0, roomFor);
+        people.forEach(function (u) { faces.appendChild(face(u)); });
+        var guestShown = guests > 0 && people.length < roomFor ? 1 : 0;
+        if (guestShown) faces.appendChild(guestFace());
+        var more = total - people.length - guestShown;
+        if (more > 0) faces.appendChild(el('span', 'oc-here-face oc-here-more-n', more > 99 ? '99+' : '+' + more));
+        btn.classList.toggle('has-pile', faces.childNodes.length > 0);
+        // Keep the actual unshrunk title and dot together. If the tools wrap, give back one face
+        // at a time; the overflow chip and the full accessible roster still count everyone.
+        if (!(phone && phone.matches && identity && tools && tools.getBoundingClientRect().top >= identity.getBoundingClientRect().bottom)) break;
+      } while (--roomFor > 0);
+    }
     [narrow, phone].filter(Boolean).forEach(function (m) {
-      var redraw = function () { if (last && api) api.update(last); };
-      if (m.addEventListener) m.addEventListener('change', redraw); else if (m.addListener) m.addListener(redraw);
+      if (m.addEventListener) m.addEventListener('change', paintPile); else if (m.addListener) m.addListener(paintPile);
     });
-    var api;
+    if (toolbar && title && window.ResizeObserver) {
+      var headerWidth, titleWidth;
+      var fit = new ResizeObserver(function () {
+        var width = toolbar.clientWidth, textWidth = title.getBoundingClientRect().width;
+        if (width === headerWidth && textWidth === titleWidth) return;
+        headerWidth = width; titleWidth = textWidth;
+        paintPile();
+      });
+      fit.observe(toolbar); fit.observe(title);
+    }
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && pop) { close(); btn.focus(); } });
     document.addEventListener('click', function (e) { if (pop && !pop.contains(e.target) && !btn.contains(e.target)) close(); });
-    return (api = {
+    return {
       ask: function (fn) { ask = fn; },
       update: function (list) {
         if (!list || typeof list !== 'object') return;
         last = list;
         var users = Array.isArray(list.logged) ? list.logged : [];
         var n = users.length + (Number(list.anonCount) || 0) + (Number(list.hiddenCount) || 0);
-        var faces = btn.querySelector('.oc-here-faces'); faces.textContent = '';
-        var ownState = null, mineSubject = self ? self.dataset.ocSelfSubject : null;
+        var ownState = null;
         if (self) {
           var mark = self.querySelector('.oc-av');
           var mine = users.find(function (u) { return u.subject && u.subject === self.dataset.ocSelfSubject; });
@@ -1278,29 +1313,16 @@
           if (ownState) { mark.dataset.state = ownState; mark.style.setProperty('--ovp', PRESENCE[ownState].color); }
           else { delete mark.dataset.state; mark.style.removeProperty('--ovp'); }
         }
-        // The pile: who is live first, then everyone else here, then you (your face keeps its presence ring), then one
-        // guest face when guests are here, and "+N" for everyone the pile has no room for (4 faces; 3 on a phone, 1 on
-        // the narrowest, where the room title needs the width).
-        var rank = function (u) { return presenceState(u.presence) === 'live' ? 0 : (mineSubject && u.subject === mineSubject ? 2 : 1); };
-        var order = users.slice().sort(function (a, b) { return rank(a) - rank(b); });
-        var roomFor = narrow && narrow.matches ? 1 : phone && phone.matches ? 3 : 4;
-        var guests = Number(list.anonCount) || 0; // Hidden people count toward +N, not toward the guest glyph.
-        var people = order.slice(0, roomFor);
-        people.forEach(function (u) { faces.appendChild(face(u)); });
-        var guestShown = guests > 0 && people.length < roomFor ? 1 : 0;
-        if (guestShown) faces.appendChild(guestFace());
-        var more = n - people.length - guestShown;
-        if (more > 0) faces.appendChild(el('span', 'oc-here-face oc-here-more-n', more > 99 ? '99+' : '+' + more));
         btn.classList.add('has-roster');
-        btn.classList.toggle('has-pile', faces.childNodes.length > 0);
+        btn.hidden = false;
+        paintPile();
         var liveN = users.filter(function (u) { return presenceState(u.presence) === 'live'; }).length;
         btn.querySelector('.oc-here-n').textContent = n + ' here' + (liveN ? ' \u00b7 ' + liveN + ' live' : '');
         btn.setAttribute('aria-label', n + ' here' + (liveN ? ', ' + liveN + ' live' : '') + ": who's here" + (ownState ? ', your presence: ' + PRESENCE[ownState].a11y : ''));
         btn.classList.toggle('has-live', liveN > 0);
-        btn.hidden = false;
         draw();
       },
-    });
+    };
   }
 
   // ── Emotes on Global (12-16, the owner: "it supports all the same emotes shared across all sites"): a line's words that

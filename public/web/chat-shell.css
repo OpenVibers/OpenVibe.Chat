@@ -652,11 +652,11 @@ html.oc-shell-channel .oc-embedded .oc-app > .oc-side { display: none; }
 
 /* The Global toolbar stays together in the app and in Live's narrow embed, without a second title row. */
 .oc-col-main > .oc-global-toolbar {
-  display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; min-height: 54px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 54px;
   padding: 4px clamp(6px, 1vw, 16px); background: color-mix(in srgb, var(--oc-panel) 74%, transparent);
 }
-.oc-global-toolbar > .oc-global-identity { display: flex; flex: 1; min-width: 0; align-items: center; gap: 7px; }
-.oc-global-toolbar .oc-chan-title { display: block; flex: 0 1 auto; font-size: clamp(.89rem, 3.9vw, 1.05rem); overflow-wrap: normal; white-space: nowrap; }
+.oc-global-toolbar > .oc-global-identity { display: flex; flex: 1; min-width: max-content; align-items: center; gap: 7px; }
+.oc-global-toolbar .oc-chan-title { display: block; flex: none; font-size: clamp(.89rem, 3.9vw, 1.05rem); overflow-wrap: normal; white-space: nowrap; }
 .oc-global-toolbar .oc-global-live { width: 8px; height: 8px; margin: 0; border-radius: 50%; flex: none; background: var(--oc-ok-fill, #22c55e); }
 .oc-col-main > .oc-global-toolbar > .oc-chan-tools { display: flex; flex: none; gap: 0; margin: 0; }
 .oc-global-toolbar .oc-icon-btn { flex: 0 0 auto; width: 44px; height: 44px; }
