@@ -79,15 +79,48 @@
   });
 
   // ── The panels: the side column on the left, the people on the right, the conversation between them ──
-  var globalNav = app.querySelector('.oc-global-nav-toggle');
-  var globalRail = globalNav && app.querySelector('.oc-rail-global.is-active');
+  // Global's own navigation (#oc-global-nav in the side column) starts closed on a computer and a phone. Its toggle
+  // is the shared navbar's leading page slot (12-20: the panel icon left of Global chat moved into the navbar, left of
+  // the site mark); the chat header no longer carries a button. In another site's frame, embed-app.js tells the host's
+  // navbar whether this page has the sidebar and whether it is open (ov-chat-sidebar), and its slot toggles it back
+  // (ov-chat-sidebar-toggle). The same drawer opens either way.
+  var globalSide = app.querySelector(':scope > .oc-side > #oc-global-nav');
+  var hasGlobalNav = !!globalSide;
+  var globalNavShown = hasGlobalNav && !document.documentElement.classList.contains('oc-shell-server') && !document.documentElement.classList.contains('oc-shell-channel');
+  var globalRail = hasGlobalNav && app.querySelector('.oc-rail-global.is-active');
+  var sidebarLead = null;
+  var sidebarBridge = window.OVChatEmbedFrame && typeof window.OVChatEmbedFrame.sidebar === 'function' ? window.OVChatEmbedFrame : null;
+  function updateSidebarLead() {
+    if (!globalNavShown) return;
+    var open = app.getAttribute('data-oc-panel') === 'side';
+    if (sidebarBridge) sidebarBridge.sidebar({ available: true, label: 'Chat navigation', open: open });
+    if (sidebarLead) sidebarLead.set({ expanded: open });
+  }
+  function toggleGlobalSidebar() {
+    panel(app.getAttribute('data-oc-panel') === 'side' ? 'main' : 'side');
+  }
+  function takeSidebarLead(n) {
+    if (!globalNavShown || sidebarBridge) return;
+    var nav = window.OpenVibeNavbar;
+    if (!nav || typeof nav.lead !== 'function' || !nav.getElement || !nav.getElement()) {
+      if ((n || 0) < 40) setTimeout(function () { takeSidebarLead((n || 0) + 1); }, 125);
+      return;
+    }
+    sidebarLead = nav.lead({
+      icon: 'sidebar', label: 'Chat navigation', controls: 'oc-global-nav',
+      expanded: app.getAttribute('data-oc-panel') === 'side', onClick: toggleGlobalSidebar,
+    });
+  }
   function panel(name) {
     var was = app.getAttribute('data-oc-panel');
     app.setAttribute('data-oc-panel', name);
-    if (globalNav) {
-      globalNav.setAttribute('aria-expanded', String(name === 'side'));
+    if (hasGlobalNav) {
+      updateSidebarLead();
       if (name === 'side' && was !== name && globalRail) globalRail.focus({ preventScroll: true });
-      if (name === 'main' && was === 'side') globalNav.focus({ preventScroll: true });
+      if (name === 'main' && was === 'side') {
+        var lead = document.getElementById('ovnav-lead');
+        if (lead) lead.focus({ preventScroll: true });
+      }
     }
     app.classList.toggle('is-members', name === 'members');
     document.querySelectorAll('[data-oc-panel-toggle]').forEach(function (b) {
@@ -105,10 +138,17 @@
   document.querySelectorAll('[data-oc-panel-toggle]').forEach(function (b) {
     b.addEventListener('click', function () { panel(b.getAttribute('data-oc-panel-toggle')); });
   });
+  if (sidebarBridge) {
+    if (typeof sidebarBridge.onSidebarToggle === 'function') sidebarBridge.onSidebarToggle(toggleGlobalSidebar);
+    if (globalNavShown) updateSidebarLead();
+    else sidebarBridge.sidebar({ available: false });
+  } else if (globalNavShown) {
+    takeSidebarLead(0);
+  }
 
-  if (globalNav) document.addEventListener('keydown', function (e) {
+  if (hasGlobalNav) document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && app.getAttribute('data-oc-panel') === 'side' && !e.defaultPrevented &&
-        e.target.closest && e.target.closest('.oc-side, .oc-rail, .oc-global-nav-toggle')) {
+        e.target.closest && e.target.closest('.oc-side, .oc-rail, #ovnav-lead')) {
       e.preventDefault();
       panel('main');
     }
@@ -127,9 +167,9 @@
       var dx = e.clientX - startX, dy = e.clientY - startY;
       if (Math.abs(dx) < 60 || Math.abs(dy) > Math.abs(dx)) return;
       var here = app.getAttribute('data-oc-panel');
-      if (dx > 0 && here === 'main' && (!globalNav || globalNav.getClientRects().length)) panel('side');
+      if (dx > 0 && here === 'main' && (!hasGlobalNav || globalNavShown)) panel('side');
       else if (dx > 0 && here === 'members') panel('main');
-      else if (dx < 0 && here === 'main' && !globalNav) panel('members');
+      else if (dx < 0 && here === 'main' && !hasGlobalNav) panel('members');
       else if (dx < 0 && here === 'side') panel('main');
     }, { passive: true });
   }
@@ -182,7 +222,7 @@
   // The place that is open, pressed again from the list: back into its conversation, with no reload.
   document.addEventListener('click', function (e) {
     var here = e.target.closest && e.target.closest('.oc-rail-icon.is-active');
-    if (!here || (!globalNav && (!phone() || !talk)) || app.getAttribute('data-oc-panel') !== 'side' || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (!here || (!hasGlobalNav && (!phone() || !talk)) || app.getAttribute('data-oc-panel') !== 'side' || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
     panel('main');
   });

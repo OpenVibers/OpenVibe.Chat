@@ -94,13 +94,19 @@ t('the shell: the rail, the side column, the members column and the bottom bar',
 
 t('Global chat opens its own navigation without changing the selected destination', async () => {
     const closed = await page('/', dee);
-    assert.match(closed.text, /<header class="oc-chan-head oc-global-toolbar"><a href="\/\?panel=side" class="oc-icon-btn oc-global-nav-toggle" data-oc-panel="side" aria-controls="oc-global-nav" aria-expanded="false"/);
+    assert.match(closed.text, /<div class="oc-app" data-oc-app data-oc-panel="main">/);
+    assert.match(closed.text, /<aside class="oc-side" aria-label="Global chat navigation"><div id="oc-global-nav">/);
+    const head = (closed.text.match(/<header class="oc-chan-head oc-global-toolbar">([\s\S]*?)<\/header>/) || [])[1] || '';
+    assert.ok(head.startsWith('<div class="oc-global-identity">'), 'the Global header starts with the title, no sidebar button of its own');
+    assert.ok(!/oc-global-nav-toggle|data-oc-panel="side"|Show chat navigation/.test(head), 'the sidebar button moved to the shared navbar slot');
+    assert.match(closed.text, /navbar\.js/, 'the shared navbar is on the page');
+    assert.match(closed.text, /chat-shell\.js/, 'the shell script that registers the navbar slot is on the page');
     const open = await page('/?panel=side', dee);
     assert.strictEqual(open.status, 200);
     assert.match(open.text, /<div class="oc-app" data-oc-app data-oc-panel="side">/);
     assert.match(open.text, /class="oc-rail-icon oc-rail-global is-active" href="\/"/);
-    assert.match(open.text, /aria-controls="oc-global-nav" aria-expanded="true"/);
     assert.match(open.text, /id="oc-feed"/);
+    assert.ok(!/oc-global-nav-toggle/.test(open.text), 'no header toggle in the server markup when the sidebar starts open');
 });
 
 t('Activity: what is waiting for you, and nothing waiting said as that', async () => {

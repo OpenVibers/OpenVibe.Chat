@@ -6,7 +6,10 @@
    12-16 (the owner on Live's /chat: "feels less like an iframe and lazily thrown in … more built into the site and page",
    "make everything blend in better"): the host may send its look, { type: 'ov-chat-theme', vars, scheme, blend }; the
    page takes the theme's colours, the host's light or dark, and with blend lets the host's own background show through.
-   It is kept for the frame's next pages, so none of them flashes Chat's own look first. */
+   It is kept for the frame's next pages, so none of them flashes Chat's own look first.
+   12-20: the chat's sidebar button is the shared navbar's page-level leading button. Chat announces the Global page's
+   sidebar to the host (OpenVibeChatEmbed: ov-chat-sidebar { available, label, open }), and the host's navbar slot asks
+   the frame to toggle the same sidebar (ov-chat-sidebar-toggle). Only the embedding parent's toggle is accepted. */
 (function () {
   'use strict';
   var html = document.documentElement;
@@ -82,11 +85,27 @@
   var latest = '';
   // The host that understands ov-chat-navigate says so on hello. An older host gets the normal link.
   var hostNavigates = false;
+  var sidebarToggle = null;
+  window.OVChatEmbedFrame = {
+    /** Tell the host's navbar whether this page has the Global sidebar and whether it is open (or hide the slot). */
+    sidebar: function (state) {
+      var msg = state && state.available
+        ? { type: 'ov-chat-sidebar', available: true, label: typeof state.label === 'string' ? state.label.slice(0, 80) : 'Chat navigation', open: !!state.open }
+        : { type: 'ov-chat-sidebar', available: false };
+      allowed.forEach(function (o) { try { window.parent.postMessage(msg, o); } catch (err) { /* the host left */ } });
+    },
+    /** Chat's shell registers how the host's navbar button toggles the same sidebar. */
+    onSidebarToggle: function (fn) { sidebarToggle = typeof fn === 'function' ? fn : null; },
+  };
   if (!window.OpenVibeNavbar) window.OpenVibeNavbar = { viewerToken: function () { return latest; } };
   window.addEventListener('message', function (e) {
     if (allowed.indexOf(e.origin) < 0 || !e.data) return;
     // Only the embedding parent can say it navigates; another window on a listed site cannot turn interception on.
     if (e.data.type === 'ov-chat-capabilities') { if (e.source === window.parent) hostNavigates = e.data.navigate === true; return; }
+    if (e.data.type === 'ov-chat-sidebar-toggle') {
+      if (e.source === window.parent && sidebarToggle) { try { sidebarToggle(); } catch (err) { /* Chat's page */ } }
+      return;
+    }
     if (e.data.type === 'ov-chat-theme') {
       var look = { vars: e.data.vars, scheme: e.data.scheme, blend: !!e.data.blend, shell: e.data.shell };
       applyTheme(look);
