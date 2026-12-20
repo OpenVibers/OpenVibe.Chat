@@ -45,6 +45,7 @@ const db = require('../db/database');
 const ctx = require('../live-context');
 const wordFilter = require('../chat/word-filter');
 const prefs = require('../prefs/stores');
+const { uniqueThreadId } = require('./thread-ref');
 
 const { capabilities, http } = contracts;
 const AUDIENCE = 'openvibe.chat';
@@ -134,10 +135,11 @@ async function ensureRoom(agentRoomId, { owner, name, subject, visibility = 'pub
         return await db.get('SELECT * FROM rooms WHERE id = ?', [existing.id]);
     }
     const slug = String(agentRoomId || '').toLowerCase();
+    const threadId = await uniqueThreadId(db);
     const id = await db.tx(async () => {
         const r = await db.run(
-            "INSERT INTO rooms (slug, name, topic, kind, visibility, owner_id, owner_subject) VALUES (?, ?, ?, 'agent_stream', ?, ?, ?)",
-            [slug, String(name || slug).slice(0, 40), BANNER, audience, owner ? Number(owner.id) || 0 : 0, subject || null]
+            "INSERT INTO rooms (slug, name, topic, kind, visibility, owner_id, owner_subject, thread_id) VALUES (?, ?, ?, 'agent_stream', ?, ?, ?, ?)",
+            [slug, String(name || slug).slice(0, 40), BANNER, audience, owner ? Number(owner.id) || 0 : 0, subject || null, threadId]
         );
         const roomId = Number(r.lastInsertRowid);
         await db.run('INSERT INTO agent_room_identities (room_id, link_secret_hash) VALUES (?, ?)', [roomId, visibility === 'unlisted' ? linkSecretHash : null]);
