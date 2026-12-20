@@ -15,7 +15,7 @@ function globalToolbar({ me, insight, navOpen = false }) {
         + '<div class="oc-chan-tools">'
         + '<button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden>' + IC.search + '</button>'
         + '<button type="button" class="oc-icon-btn oc-here-btn" id="oc-here" aria-label="Who is here" title="Who is here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop"' + (self ? '' : ' hidden') + '>'
-        + self + '<span class="oc-here-faces" aria-hidden="true"></span><span class="oc-global-people" aria-hidden="true">' + IC.members + '</span><span class="oc-here-n oc-sr"></span></button>'
+        + self + '<span class="oc-here-faces" aria-hidden="true"></span><span class="oc-global-people" aria-hidden="true">' + IC.members + '</span><span class="oc-here-n"></span></button>'
         + (insight ? insightBlock(insight, { spark: true }) : '')
         + (me ? '<a class="oc-icon-btn" href="/settings" aria-label="Chat settings" title="Chat settings">' + IC.gear + '</a>' : '')
         + '</div></header>';
