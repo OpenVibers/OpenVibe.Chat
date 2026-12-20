@@ -9,7 +9,7 @@ const { ids } = require('openvibe-contracts');
 const { suite, boot } = require('./helpers');
 
 const t = suite('channel embed');
-let h, alice, them;
+let h, alice, them, mallory, cold;
 
 const cookie = (u) => ({ headers: { cookie: `ov_token=${u.token}` } });
 const req = (method, path, o = {}) => h.http(method, path, { token: (o.headers && (o.headers.cookie || '').match(/ov_token=([^;]+)/)?.[1]) || null, body: o.body, headers: o.headers });
@@ -18,10 +18,28 @@ t('boot', async () => {
     h = await boot();
     alice = h.addUser('alice', { subject: ids.newId('user') });
     them = h.addUser('channelstar', { display_name: 'Channel Star', subject: ids.newId('user') });
-    for (const u of [alice, them]) { await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); }
+    mallory = h.addUser('mallory', { subject: ids.newId('user') });
+    // A valid channel this projection has never seen: known to the stub Live, not upserted here.
+    cold = h.addUser('coldstar', { display_name: 'Cold Star', subject: ids.newId('user') });
+    for (const u of [alice, them, mallory]) { await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); }
+    h.netModules.subjects.add(cold.subject_id);
     await h.db.run(
         "INSERT INTO chat_messages (user_id, username, subject_id, message, message_type, channel_user_id, is_global) VALUES (?, ?, ?, ?, 'chat', ?, 0)",
         [alice.id, alice.username, alice.subject_id, 'hello channel room', them.id]);
+    await h.db.run(
+        "INSERT INTO chat_messages (user_id, username, subject_id, message, message_type, channel_user_id, is_global) VALUES (?, ?, ?, ?, 'chat', ?, 0)",
+        [mallory.id, mallory.username, mallory.subject_id, 'mallory blocked line', them.id]);
+    await h.db.run(
+        "INSERT INTO chat_messages (user_id, username, subject_id, message, message_type, channel_user_id, is_global, is_deleted) VALUES (?, ?, ?, ?, 'chat', ?, 0, 1)",
+        [mallory.id, mallory.username, mallory.subject_id, 'deleted moderation line', them.id]);
+    await h.db.run('INSERT INTO ctx_streams (id, user_id, channel_id, is_live) VALUES (9701, ?, NULL, 1)', [them.id]);
+    // Alice blocks Mallory on the network (the events-consumer shape network-blocks.test.js uses).
+    const blockEvent = (blocker, blocked, active, revision) => ({
+        event_id: ids.newId('event'), event_type: 'network.block.changed', version: 1, source: 'network',
+        actor: { type: 'user', id: blocker }, timestamp: new Date().toISOString(), visibility: 'internal',
+        subject: { type: 'user', id: blocker }, payload: { blocker, blocked, active, revision, at: new Date().toISOString() },
+    });
+    assert.strictEqual((await h.eventsConsumer.apply(blockEvent(alice.subject_id, mallory.subject_id, true, 1))).outcome, 'blocked');
 });
 
 t('an unknown channel is a 404, a known one renders its room', async () => {
@@ -50,10 +68,30 @@ t('signed out it is read-only, and framed only by the signing OpenVibe site', as
     assert.ok(!/(^|[;\s])\*(?=[;\s]|$)/.test(csp), 'frame-ancestors is never *');
 });
 
+t('history obeys the reader’s network blocks and moderation deletions (the channel history API’s visibility)', async () => {
+    const mine = await req('GET', '/channel/channelstar', cookie(alice));
+    assert.strictEqual(mine.status, 200);
+    assert.ok(mine.text.includes('hello channel room'), 'my own room still renders');
+    assert.ok(!mine.text.includes('mallory blocked line'), 'a person I blocked on the network is not in my history');
+    assert.ok(!mine.text.includes('deleted moderation line'), 'a deleted line is not in my history');
+    assert.ok(mine.text.includes('"streamId":9701'), 'the live stream id rides the page for the socket join');
+    assert.ok(mine.text.includes('oc-channel-page'), 'the standalone layout hook is on the page');
+
+    const anon = await req('GET', '/channel/channelstar');
+    assert.ok(anon.text.includes('mallory blocked line'), 'a signed-out reader has no blocks, so the line shows');
+    assert.ok(!anon.text.includes('deleted moderation line'), 'but deleted lines show for nobody');
+});
+
+t('a cold but valid channel resolves instead of 404ing', async () => {
+    const page = await req('GET', '/channel/coldstar', cookie(alice));
+    assert.strictEqual(page.status, 200, 'the regular resolver asks Live on a projection miss');
+    assert.ok(page.text.includes('Cold Star'), 'the cold channel renders its room header');
+});
+
 t('the same room takes a socket join by channel name and carries the message', async () => {
     const ws = await h.ws({ token: alice.token });
     try {
-        ws.send(JSON.stringify({ type: 'join', channel: 'channelstar' }));
+        ws.send(JSON.stringify({ type: 'join', channel: 'channelstar', channelUserId: them.id, streamId: 9701 }));
         const auth = await ws.next((m) => m.type === 'auth');
         assert.strictEqual(auth.authenticated, true, 'the embed token signs the socket in');
         ws.send(JSON.stringify({ type: 'chat', message: 'via socket room' }));

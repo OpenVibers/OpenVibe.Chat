@@ -1961,15 +1961,21 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
         try {
             const username = String(req.params.username || '');
             if (!/^[A-Za-z0-9._-]{1,80}$/.test(username)) return res.status(404).type('text').send('No such channel');
-            const owner = await db.get('SELECT id, username, display_name, avatar_url, subject_id FROM ctx_users WHERE LOWER(username) = LOWER(?)', [username]).catch(() => null);
-            if (!owner) return res.status(404).type('text').send('No such channel');
+            // The regular channel resolver (chat-server.js's _channelOwnerByName): a cold but valid
+            // channel — its owner not yet in this projection — resolves through Live instead of 404ing.
+            const owner = await ctx.ensureUserByUsername(username).catch(() => null);
+            if (!owner || !owner.id) return res.status(404).type('text').send('No such channel');
             const actor = await viewerOf(req).catch(() => null);
             const me = actor && actor.kind === 'user' ? actor.user : null;
             const [{ messages }, liveRow] = await Promise.all([
                 historyStore.page(`channel:${owner.id}`, { limit: 50 }).catch(() => ({ messages: [] })),
-                db.get('SELECT is_live FROM ctx_streams WHERE user_id = ? ORDER BY id DESC LIMIT 1', [owner.id]).catch(() => null),
+                db.get('SELECT id, is_live FROM ctx_streams WHERE user_id = ? ORDER BY id DESC LIMIT 1', [owner.id]).catch(() => null),
             ]);
-            const rows = (messages || []).slice().reverse();
+            // The same visibility the channel history API applies (chat/routes.js channelHistory):
+            // not deleted lines, and not lines by people this reader blocked on the network.
+            const hidden = me ? await require('../chat/network-blocks').blockedUserIds(me).catch(() => new Set()) : new Set();
+            const rows = (messages || []).slice().reverse()
+                .filter((m) => !m.is_deleted && !(m.user_id && hidden.has(Number(m.user_id))));
             const name = owner.display_name || owner.username;
             const avatar = ui.initials(name, null, { large: true, avatarUrl: owner.avatar_url || '' });
             const composer = me
@@ -1977,8 +1983,8 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
                 : `<p class="oc-muted oc-channel-signin">Sign in to chat in ${esc(name)}'s channel. <a href="/auth/login?next=${encodeURIComponent(req.path)}">Sign in</a></p>`;
             await page(req, res, 200, {
                 actor, shell: true, title: `${name} — channel chat`, path: req.path, robots: 'noindex, nofollow', script: false, footer: 'none', scripts: ['channel-embed.js'],
-                page: { view: 'channel', channel: owner.username, channelUserId: owner.id, me: me ? me.id : null },
-                body: shell.shell({
+                page: { view: 'channel', channel: owner.username, channelUserId: owner.id, streamId: liveRow && liveRow.is_live ? liveRow.id : null, me: me ? me.id : null },
+                body: `<div class="oc-channel-page">${shell.shell({
                     side: shell.sideHome({ dms: [], friends: null, requests: null, you: me ? { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } : null }),
                     sideLabel: 'Home',
                     main: `${ui.head({ title: `<span${nameAttr({ subject: owner.subject_id }, owner.username)}>${esc(name)}</span>`, sub: liveRow && liveRow.is_live ? '<span id="oc-channel-status">Live now</span>' : `<span id="oc-channel-status">@${esc(owner.username)}</span>`, avatar, cls: 'oc-dm-head' })}
@@ -1986,7 +1992,7 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
 <p class="oc-muted oc-channel-note" id="oc-channel-note" hidden></p>
 ${composer}`,
                     mainLabel: `${name} channel chat`,
-                }),
+                })}</div>`,
             });
         } catch (err) { next(err); }
     });

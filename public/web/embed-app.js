@@ -74,7 +74,13 @@
       if (!boot) return;
       if (token && !(who && who.signed_in)) { fallback(); return; }
       location.replace(boot.getAttribute('data-path') || '/');
-    }).catch(function () { fallback(); });
+    }).catch(function () {
+      // No answer from the session check must still answer the host: ov-chat-ready signed_in:false is
+      // what lets it give up into its fallback instead of spinning on "Opening chat" forever (the
+      // frame's own fallback link is invisible until the host marks the frame ready).
+      try { source.postMessage({ type: 'ov-chat-ready', signed_in: false }, origin); } catch (e) { /* the host left */ }
+      fallback();
+    });
   }
   // The person's token, as the host last sent it: the composer sends a picked file to Media with it. An embedded page
   // has no navbar (the host has one), so the composer's OpenVibeNavbar.viewerToken() is this; without it the Add sheet

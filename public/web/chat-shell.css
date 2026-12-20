@@ -641,6 +641,10 @@ html.oc-shell-channel .oc-embedded .oc-app > .oc-side { display: none; }
   html.oc-shell-server .oc-embedded .oc-app, html.oc-shell-channel .oc-embedded .oc-app { grid-template-columns: minmax(0, 1fr); }
   html.oc-shell-channel .oc-embedded .oc-tolist { display: none; }
 }
+/* /channel/:username opened directly (not framed): one channel is the whole page there too, so the
+   conversation takes the full width instead of the app shell's rail + side list (M8-PIPCHAT review). */
+.oc-channel-page .oc-app > .oc-rail, .oc-channel-page .oc-app > .oc-side { display: none; }
+.oc-channel-page .oc-app { grid-template-columns: minmax(0, 1fr) 0; }
 
 /* UI note #1134: a room's name in the Your rooms list ends in an ellipsis when it is longer than the column, and says
    itself in full on a long press (title). #1506: a server channel's head keeps its people and activity buttons together
