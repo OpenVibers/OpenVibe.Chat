@@ -13,8 +13,8 @@
  *     never appear in text or counts.
  *   - never DMs or group DMs (their tables are never queried here), private
  *     rooms or servers, whispers, or the support inbox.
- *   - removed stays removed: is_deleted, is_filtered and any auto_delete_at row
- *     never appears; an opted-out person (archive_opt_outs, by subject) loses
+ *   - removed stays removed: is_deleted, archive_removed_at (archive-only removal approval),
+ *     is_filtered and any auto_delete_at row never appears; an opted-out person (archive_opt_outs, by subject) loses
  *     every message at once. Native account messages with no subject stay out too —
  *     projection present or missing (neither table requires a matching ctx_users row):
  *     relay and guest rows (no user_id) and explicit AI room replies are unaffected.
@@ -51,7 +51,7 @@ const { platformOf } = require('../chat/relay-visibility');
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ROOM_KINDS = "('community', 'party')";
 
-function createChatArchive(db, { includeRelayLog = true } = {}) {
+function createChatArchive(db) {
     const clampLimit = (v, dflt = 50, max = 200) => {
         const n = Number(v);
         return Number.isFinite(n) && n > 0 ? Math.min(max, Math.floor(n)) : dflt;
@@ -98,11 +98,12 @@ function createChatArchive(db, { includeRelayLog = true } = {}) {
     // explicit relay platform the name resolves as that platform's relay handle
     // FIRST: a native account with the same username is a different person, and a
     // handle collision must never return the wrong account.
-    async function personPredicates(person, { platform = null } = {}) {
+    async function personPredicates(person, { platform = null, relayOnly = false } = {}) {
         if (person == null || person === '') return null;
         const ref = String(person);
-        const user = platform ? null : await resolveUser(ref);
-        const subject = !platform && SUBJECT_RE.test(ref) ? ref : (!platform && user && user.subject_id) || null;
+        const external = relayOnly || !!platform;
+        const user = external ? null : await resolveUser(ref);
+        const subject = !external && SUBJECT_RE.test(ref) ? ref : (!external && user && user.subject_id) || null;
         // The resolved account's id still joins legacy rows without a stamped subject;
         // never interpret the public ref itself as a database id.
         const userId = user ? Number(user.id) : null;
@@ -134,7 +135,7 @@ function createChatArchive(db, { includeRelayLog = true } = {}) {
     const relayPlatform = `COALESCE(${sourcePlatform}, ${bracketPlatform}, ${colonPlatform})`;
     const relayHandle = `CASE WHEN ${bracketPlatform} IS NOT NULL THEN substring(${relayName} from '^\\[[A-Za-z]+\\]${wsClass}*(.*)$') WHEN ${colonPlatform} IS NOT NULL THEN substring(${relayName} from '^[A-Za-z]+:(.*)$') ELSE ${relayName} END`;
     const relayChannel = `COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = COALESCE((SELECT s.user_id FROM ctx_streams s WHERE s.id = cm.stream_id), cm.channel_user_id)))`;
-    const CHAT_PUBLIC = `cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL AND cm.message_type = 'chat'
+    const CHAT_PUBLIC = `cm.is_deleted = 0 AND cm.archive_removed_at IS NULL AND COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL AND cm.message_type = 'chat'
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(cm.subject_id, cu.subject_id))
         AND (cm.user_id IS NULL OR COALESCE(cm.subject_id, cu.subject_id) IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM hidden_relay_users hr
@@ -153,7 +154,7 @@ function createChatArchive(db, { includeRelayLog = true } = {}) {
     // (workspace + slug 'staff' — staff's own, nobody else reads it), and a server channel
     // only under a public, unarchived server.
     // postAsAi stores the reserved user id 0 plus ai_member_id, not a person's subject.
-    const ROOM_PUBLIC = `rm.is_deleted = 0 AND r.visibility = 'public' AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
+    const ROOM_PUBLIC = `rm.is_deleted = 0 AND rm.archive_removed_at IS NULL AND r.visibility = 'public' AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
         AND COALESCE(r.assistant, 0) = 0 AND NOT (COALESCE(r.workspace, 0) = 1 AND r.slug = 'staff')
         AND (r.server_id IS NULL OR (s.visibility = 'public' AND s.archived_at IS NULL))
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(rm.subject_id, cu.subject_id))
@@ -183,6 +184,7 @@ function createChatArchive(db, { includeRelayLog = true } = {}) {
             rl.message AS text, NULL::bigint AS reply_to_id, NULL AS edited_at,
             rl.external_channel AS _relay_channel, rl.external_channel_name AS _relay_channel_name`;
     const LOG_FROM = 'relay_log rl';
+    const LOG_PUBLIC = "rl.platform IN ('rs', 'twitch', 'kick', 'youtube') AND rl.archive_removed_at IS NULL";
 
     function authorOf(row) {
         if (row._ctx_username || row._ctx_display) {
@@ -209,14 +211,14 @@ function createChatArchive(db, { includeRelayLog = true } = {}) {
         };
     }
 
-    // One listing over both tables. Each branch carries the full public rules for
+    // One listing over the three archive sources. Each branch carries the full public rules for
     // its table; scope/person/platform/time/search predicates layer on top.
     async function list(opts = {}, { q = null } = {}) {
         const scope = opts.scope || null;
         const dir = opts.order === 'desc' ? 'DESC' : 'ASC';
         const limit = clampLimit(opts.limit);
         const platform = opts.platform ? (platformOf(opts.platform) || String(opts.platform)) : null;
-        const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform }) : null;
+        const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform, relayOnly: scope === 'relay' }) : null;
         // Channel/stream scope: deliberately empty until Live confirms a stream is
         // public (see CHAT_SCOPED) -- a channel id alone proves no visibility.
         const timePred = (expr, params) => {
@@ -236,15 +238,13 @@ function createChatArchive(db, { includeRelayLog = true } = {}) {
         // A room/server/channel filter names rooms only: returning global rows beside it
         // would answer a different question than the caller asked.
         const roomFilter = opts.roomId != null || opts.roomSlug || opts.serverSlug || opts.standalone || opts.channelSlug;
-        const wantChat = scope !== 'room' && !(roomFilter && scope !== 'global');
-        const wantRoom = !platform && (!scope || scope === 'room' || roomFilter) && scope !== 'global' && scope !== 'channel';
-        const wantLog = includeRelayLog && (!scope || scope === 'relay') && !roomFilter;
+        const wantChat = (!scope || scope === 'global') && !roomFilter;
+        const wantRoom = !platform && (!scope || scope === 'room');
+        const wantLog = (!scope || scope === 'relay') && !roomFilter;
         if (wantChat) {
             const params = [];
             const parts = [CHAT_PUBLIC];
-            if (scope === 'global') parts.push('cm.is_global = 1');
-            else if (scope === 'channel') parts.push('1 = 0');
-            else parts.push(CHAT_SCOPED);
+            parts.push(CHAT_SCOPED);
             if (personP) { if (personP.chatSql) { parts.push(personP.chatSql); params.push(...personP.chatParams); } else parts.push('1 = 0'); }
             if (platform) platformFilter(platform, parts, params);
             parts.push(...timePred('cm.timestamp', params), ...searchPred('cm.message', params));
@@ -267,7 +267,7 @@ function createChatArchive(db, { includeRelayLog = true } = {}) {
         }
         if (wantLog) {
             const params = [];
-            const parts = ["rl.platform IN ('rs', 'twitch', 'kick', 'youtube')"];
+            const parts = [LOG_PUBLIC];
             if (platform) { const want = platformOf(platform); if (want) { parts.push('rl.platform = ?'); params.push(want); } else parts.push('1 = 0'); }
             if (opts.relayChannel != null && opts.relayChannel !== '') { parts.push('rl.external_channel = ?'); params.push(String(opts.relayChannel)); }
             if (personP) { if (personP.logSql) { parts.push(personP.logSql); params.push(...personP.logParams); } else parts.push('1 = 0'); }
@@ -318,10 +318,7 @@ function createChatArchive(db, { includeRelayLog = true } = {}) {
     }
 
     async function fetchRaw(source, id) {
-        if (source === 'log') {
-            if (!includeRelayLog) return null;
-            return (await db.get(`${LOG_COLS} FROM ${LOG_FROM} WHERE rl.id = ?`, [id])) || null;
-        }
+        if (source === 'log') return (await db.get(`${LOG_COLS} FROM ${LOG_FROM} WHERE rl.id = ? AND ${LOG_PUBLIC}`, [id])) || null;
         if (source === 'room') {
             return (await db.get(`${ROOM_COLS} FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE rm.id = ? AND ${ROOM_PUBLIC}`, [id])) || null;
         }
@@ -344,7 +341,7 @@ function createChatArchive(db, { includeRelayLog = true } = {}) {
         if (n > 0) {
             if (parsed.source === 'log') {
                 // neighbours on the same platform channel (or the same OpenVibe stream for rows from before channels were known)
-                const where = target._relay_channel ? 'rl.platform = ? AND rl.external_channel = ?' : 'rl.platform = ? AND rl.external_channel IS NULL AND rl.via_stream_id IS NOT DISTINCT FROM ?';
+                const where = (target._relay_channel ? 'rl.platform = ? AND rl.external_channel = ?' : 'rl.platform = ? AND rl.external_channel IS NULL AND rl.via_stream_id IS NOT DISTINCT FROM ?') + ` AND ${LOG_PUBLIC}`;
                 const key = [target._platform, target._relay_channel || (target.stream_id == null ? null : Number(target.stream_id))];
                 before = await db.all(`${LOG_COLS} FROM ${LOG_FROM} WHERE ${where} AND (ov_ts(rl.sent_at) < ov_ts(?) OR (ov_ts(rl.sent_at) = ov_ts(?) AND rl.id < ?)) ORDER BY ov_ts(rl.sent_at) DESC, rl.id DESC LIMIT ?`, [...key, target.ts, target.ts, Number(target.numeric_id), n]);
                 after = await db.all(`${LOG_COLS} FROM ${LOG_FROM} WHERE ${where} AND (ov_ts(rl.sent_at) > ov_ts(?) OR (ov_ts(rl.sent_at) = ov_ts(?) AND rl.id > ?)) ORDER BY ov_ts(rl.sent_at) ASC, rl.id ASC LIMIT ?`, [...key, target.ts, target.ts, Number(target.numeric_id), n]);
@@ -379,8 +376,8 @@ function createChatArchive(db, { includeRelayLog = true } = {}) {
         if (!platform && pred && pred.roomSql) {
             roomCount = Number((await db.get(`SELECT COUNT(*) AS n FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${ROOM_PUBLIC} AND ${pred.roomSql}`, [...pred.roomParams])).n);
         }
-        if (includeRelayLog && pred && pred.logSql) {
-            const parts = [pred.logSql]; const params = [...pred.logParams];
+        if (pred && pred.logSql) {
+            const parts = [pred.logSql, LOG_PUBLIC]; const params = [...pred.logParams];
             if (platform) { const want = platformOf(platform); if (want) { parts.push('rl.platform = ?'); params.push(want); } else parts.push('1 = 0'); }
             logCount = Number((await db.get(`SELECT COUNT(*) AS n FROM relay_log rl WHERE ${parts.join(' AND ')}`, params)).n);
             if (!probe && logCount) probe = await db.get(`SELECT rl.username AS snap, rl.platform AS platform, false AS is_anon, NULL AS subject FROM relay_log rl WHERE ${parts.join(' AND ')} ORDER BY ov_ts(rl.sent_at) DESC LIMIT 1`, params);
@@ -421,7 +418,7 @@ function createChatArchive(db, { includeRelayLog = true } = {}) {
 
     // The days each platform has logged messages, newest first (one grouped read for the /logs index).
     async function relayDays({ since } = {}) {
-        const rows = await db.all(`SELECT platform, substr(sent_at, 1, 10) AS day FROM relay_log WHERE sent_at >= ? GROUP BY 1, 2 ORDER BY 2 DESC`, [String(since || '')]);
+        const rows = await db.all(`SELECT platform, substr(sent_at, 1, 10) AS day FROM relay_log rl WHERE sent_at >= ? AND ${LOG_PUBLIC} GROUP BY 1, 2 ORDER BY 2 DESC`, [String(since || '')]);
         const out = {};
         rows.forEach((r) => { (out[r.platform] = out[r.platform] || []).push(r.day); });
         return out;

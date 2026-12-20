@@ -45,6 +45,9 @@ const CSS = `.ov-logs{max-width:44rem;margin:0 auto;padding:1rem 1rem 3rem}
 .ov-logs-form{display:flex;gap:.5rem;flex-wrap:wrap;margin:1rem 0}
 .ov-logs-form label{display:flex;flex-direction:column;gap:.25rem;font-size:.9rem}
 .ov-logs mark{background:color-mix(in srgb,#f5c542 45%,transparent);color:inherit;padding:0 .1em}
+.ov-logs-remove-link{display:inline-block;margin-left:.55rem;font-size:.78em;opacity:.72}
+.ov-logs-removal{margin-top:1.5rem;border-top:1px solid color-mix(in srgb,currentColor 18%,transparent);padding-top:.8rem}
+.ov-logs-note{padding:.55rem .7rem;border:1px solid color-mix(in srgb,currentColor 25%,transparent);border-radius:6px}
 .ov-logs pre.ov-logs-days{font:inherit;line-height:1.9;margin:0}
 .ov-logs table{border-collapse:collapse}
 .ov-logs td{padding:.15rem .8rem .15rem 0}`;
@@ -122,12 +125,14 @@ function messageLi(m, { q = '', target = false } = {}) {
         + `<time datetime="${esc(isoOf(m.timestamp))}">${esc(clockOf(m.timestamp))}</time>`
         + `<span class="ov-logs-author">${authorHtml(m)}</span> ` + whereHtml(m)
         + `<span class="ov-logs-text">${markedText(m.text, q)}</span> `
-        + `<a href="/logs/m/${esc(m.ref)}" aria-label="Permalink">#</a></li>`;
+        + `<a href="/logs/m/${esc(m.ref)}" aria-label="Permalink">#</a>`
+        + `<a class="ov-logs-remove-link" href="/logs/m/${esc(m.ref)}#request-removal">Request removal</a></li>`;
 }
 const messageList = (rows, opts) => `<ul class="ov-logs-list">${rows.map((m) => messageLi(m, opts)).join('')}</ul>`;
 
 function createLogRoutes({ config }) {
     const archive = createChatArchive(require('../db/database'));
+    const removal = require('./removal').createRemovalRequests({ archive });
     const { viewerOf } = require('../web/pages');
     const { contentSecurityPolicy, inlineScriptHashes } = require('../web/layout');
     const site = String(config.web.baseUrl).replace(/\/+$/, '');
@@ -275,6 +280,17 @@ function createLogRoutes({ config }) {
         if (!found) return notFound(req, res, 'That message');
         const m = found.message;
         const where = m.source === 'room' ? 'room message' : m.scope === 'global' ? 'global chat message' : 'channel chat message';
+        const note = req.query.removal === 'requested'
+            ? '<p class="ov-logs-note" role="status">Removal request received. A moderator will review it.</p>'
+            : req.query.removal === 'error'
+                ? '<p class="ov-logs-note" role="status">Could not send that request. Check the reason and note, then try again.</p>'
+                : '';
+        const removalForm = `<section class="ov-logs-removal" id="request-removal"><h2>Request removal</h2>`
+            + `<p class="ov-logs-sub">Ask a moderator to remove this public message from the archive. Guests and relayed names can use this too: say why it should come down.</p>`
+            + `<form class="ov-logs-form" method="post" action="/logs/m/${esc(m.ref)}/request-removal">`
+            + `<label>Reason <select name="reason"><option value="mine">It is mine</option><option value="about_me">It is about me</option><option value="private">It contains private information</option><option value="illegal">It is illegal</option></select></label>`
+            + `<label>Note (optional) <input type="text" name="note" maxlength="500"></label>`
+            + `<button type="submit">Send removal request</button></form></section>`;
         return send(req, res, {
             title: `A message by ${m.author.name}`, path: `/logs/m/${m.ref}`, robots: 'index, follow',
             description: `A public ${where} from the OpenVibe.Chat archive, with its neighbours.`,
@@ -285,9 +301,27 @@ function createLogRoutes({ config }) {
             }],
             body: `<main class="ov-logs"><h1>Message ${esc(m.ref)}</h1>`
                 + `<p class="ov-logs-sub">A public ${where}, ${esc(isoOf(m.timestamp))} UTC, with ten messages either side.</p>`
+                + note
                 + `<ul class="ov-logs-list">${found.before.map((b) => messageLi(b)).join('')}${messageLi(m, { target: true })}${found.after.map((a) => messageLi(a)).join('')}</ul>`
+                + removalForm
                 + '</main>',
         });
+    }));
+
+    const removalLimit = rateLimit({
+        windowMs: 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false,
+        message: 'Too many removal requests from this address, slow down partner',
+    });
+    router.post('/logs/m/:ref/request-removal', removalLimit, wrap(async (req, res) => {
+        const ref = String(req.params.ref || '');
+        const b = req.body && typeof req.body === 'object' ? req.body : {};
+        const actor = await viewerOf(req).catch(() => ({ kind: 'anonymous' }));
+        const subject = actor && actor.kind === 'user' && actor.user ? actor.user.subject_id : null;
+        const out = await removal.request({ ref, reason: b.reason, note: b.note, subject });
+        if (out.notFound) return notFound(req, res, 'That message');
+        const shownRef = out.ref || ref;
+        if (!out.ok) return res.redirect(303, `/logs/m/${encodeURIComponent(shownRef)}?removal=error#request-removal`);
+        return res.redirect(303, `/logs/m/${encodeURIComponent(shownRef)}?removal=requested#request-removal`);
     }));
 
     router.get('/logs/search', wrap(async (req, res) => {

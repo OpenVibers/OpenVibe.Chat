@@ -13,10 +13,10 @@ const { boot, suite } = require('./helpers');
 
 const t = suite('archive-api');
 const SITE = 'https://openvibe.chat';
-let h, externalRef;
+let h, externalRef, neighbourRef;
 let anonCount = 0;
 const req = async (path, headers = {}) => {
-    anonCount++;
+    if (!headers['x-forwarded-for']) anonCount++;
     const r = await fetch(`${h.base}${path}`, { redirect: 'manual', headers });
     const text = await r.text();
     let body = null;
@@ -56,8 +56,12 @@ t('boot', async () => {
     await cm([9004, 9501, 9102, null, 'zedb', 'orchid staged stream line', 'chat', 0, 0, 0, null, SB, null, T(3), 9102]);
     await cm([9005, null, 9104, null, 'orchid-writer', 'orchid alias visible', 'chat', 1, 0, 0, null, SD, null, T(4), null]);
     await cm([9006, null, null, null, 'PublicRelay', 'relaycheck global line', 'chat', 1, 0, 0, 'rs', null, null, T(5), null]);
-    await db.logRelayMessage({ platform: 'rs', channel: 'desk-fixture', username: 'PublicRelay', message: 'relaycheck external line', sentAt: T(6) });
+    await db.logRelayMessage({ platform: 'rs', channel: 'desk-fixture', channelName: 'Fixture Desk', username: 'PublicRelay', message: 'relaycheck external line', sentAt: T(6) });
+    await db.logRelayMessage({ platform: 'rs', channel: 'desk-fixture', username: 'LogOnly', message: 'one public neighbour', sentAt: T(7) });
+    await db.logRelayMessage({ platform: 'rs', channel: 'other-desk', username: 'OtherRelay', message: 'different public channel', sentAt: T(8) });
+    await db.logRelayMessage({ platform: 'twitch', channel: 'desk-fixture', username: 'PlatformRelay', message: 'different public platform', sentAt: T(9) });
     externalRef = 'l' + (await db.get("SELECT id FROM relay_log WHERE message = 'relaycheck external line'")).id;
+    neighbourRef = 'l' + (await db.get("SELECT id FROM relay_log WHERE message = 'one public neighbour'")).id;
     h.tierUser = h.addUser('tieruser', { subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1ZCCC' });
     const liveBot = h.addUser('tierbot', { subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1ZDDD', apiScopes: ['chat', 'read'] });
     h.liveBotToken = 'hbt_fixture_bot';
@@ -189,29 +193,46 @@ const schemaOf = (name, body) => {
     assert.ok(result.valid, JSON.stringify(result.errors));
 };
 
-t('v1 replies validate against the pinned schemas; external relay log still renders on HTML', async () => {
+t('all v1 responses validate: mixed and scoped relay reads, permalink context and person counts', async () => {
+    // A second anonymous fixture client behind our loopback test proxy. Keep the tier test's
+    // original client budget separate from these additional relay cases.
+    const relayReq = (path) => req(path, { 'x-forwarded-for': '192.0.2.22' });
+    const relay = 'scope=relay&platform=robotstreamer&relayChannel=desk-fixture';
     const cases = [
-        [`${archived}/messages`, 'messages', 200],
-        [`${archived}/search?q=relaycheck`, 'messages', 200],
-        [`${archived}/search?q=unmatched-fixture`, 'messages', 200],
-        [`${archived}/messages/c9006`, 'message', 200],
-        [`${archived}/messages/${externalRef}`, 'message', 404],
-        [`${archived}/people/zedalpha`, 'person', 200],
-        [`${archived}/people/unused-fixture`, 'person', 200],
-        [`${archived}/people/PublicRelay?platform=rs`, 'person', 200],
+        [`${archived}/messages`, 'messages', 200, (b) => assert.ok(b.messages.some(m => m.ref === externalRef))],
+        [`${archived}/messages?${relay}`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), [externalRef, neighbourRef])],
+        [`${archived}/search?q=relaycheck`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), ['c9006', externalRef])],
+        [`${archived}/search?q=relaycheck&scope=global`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), ['c9006'])],
+        [`${archived}/search?q=relaycheck&${relay}`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), [externalRef])],
+        [`${archived}/search?q=unmatched-fixture`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages, [])],
+        [`${archived}/messages/c9006`, 'message', 200, (b) => assert.equal(b.message.relayChannel, null)],
+        [`${archived}/messages/${externalRef}`, 'message', 200, (b) => {
+            assert.deepStrictEqual([b.message.ref, b.message.source, b.message.scope], [externalRef, 'log', 'relay']);
+            assert.deepStrictEqual(b.message.relayChannel, { platform: 'rs', id: 'desk-fixture', name: 'Fixture Desk' });
+            assert.deepStrictEqual(b.before, []);
+            assert.deepStrictEqual(b.after.map(m => m.ref), [neighbourRef], 'other platforms and channels are not context');
+        }],
+        [`${archived}/people/zedalpha`, 'person', 200, (b) => assert.deepStrictEqual(b.person.counts, { chat: 1, rooms: 2, relay: 0, total: 3 })],
+        [`${archived}/people/unused-fixture`, 'person', 200, (b) => {
+            assert.equal(b.person.kind, 'unknown');
+            assert.deepStrictEqual(b.person.counts, { chat: 0, rooms: 0, total: 0 });
+        }],
+        [`${archived}/people/PublicRelay?platform=rs`, 'person', 200, (b) => assert.deepStrictEqual(b.person.counts, { chat: 1, rooms: 0, relay: 1, total: 2 })],
+        [`${archived}/people/LogOnly?platform=rs`, 'person', 200, (b) => {
+            assert.equal(b.person.kind, 'relay');
+            assert.deepStrictEqual(b.person.counts, { chat: 0, rooms: 0, relay: 1, total: 1 });
+            assert.deepStrictEqual(b.messages.map(m => m.ref), [neighbourRef]);
+        }],
     ];
-    for (const [url, schema, status] of cases) {
-        const r = await req(url);
-        assert.equal(r.status, status, url);
+    for (const [url, schema, status, verify] of cases) {
+        const r = await relayReq(url);
+        assert.equal(r.status, status, url + ' ' + r.text);
         schemaOf(schema, r.body);
         assert.match(r.cache, /no-store/);
-        if (schema === 'messages' && url.includes('relaycheck')) assert.deepEqual(r.body.messages.map(m => m.ref), ['c9006']);
-        if (schema === 'messages' && url.includes('unmatched')) assert.deepEqual(r.body.messages, []);
-        if (schema === 'person' && url.includes('PublicRelay')) assert.deepEqual(r.body.person.counts, { chat: 1, rooms: 0, total: 1 });
-        if (schema === 'person' && url.includes('unused-fixture')) assert.equal(r.body.person.kind, 'unknown');
+        verify(r.body);
     }
-    const html = await req(`/logs/m/${externalRef}`);
-    assert.equal(html.status, 200, 'the existing external relay permalink still works on the website');
+    const html = await relayReq(`/logs/m/${externalRef}`);
+    assert.equal(html.status, 200, 'the same external relay permalink works on the website');
     assert.match(html.text, /relaycheck external line/);
 });
 
@@ -239,9 +260,11 @@ t('Live channel and unknown filters refuse explicitly instead of falling through
         schemaOf('messages', unsupported.body);
         assert.match(unsupported.body.error, /Live channel archives are not available/);
         for (const filter of ['scope=room&channel=orchid-channel&serverSlug=open-lab',
-            'scope=channel&serverSlug=open-lab&channelSlug=orchid-channel', 'roomId=9201', 'scope=global&scope=room']) {
+            'scope=channel&serverSlug=open-lab&channelSlug=orchid-channel', 'roomId=9201', 'scope=global&scope=room',
+            'scope=relay&roomSlug=orchid-room', 'scope=relay&channel=zedalpha', 'scope=global&platform=rs&relayChannel=desk-fixture',
+            'scope=relay&relayChannel=desk-fixture']) {
             const invalid = await req(url + filter);
-            assert.equal(invalid.status, 400, filter);
+            assert.equal(invalid.status, 400, filter + ' ' + invalid.text);
             schemaOf('messages', invalid.body);
         }
     }

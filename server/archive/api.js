@@ -102,18 +102,18 @@ function envelope429(readsMw) {
     };
 }
 
-// The pinned v1 message and person schemas predate the external relay log. Keep
-// that source on /logs, and only expose v1 fields on this API (incl. native global relays).
-function messageV1({ ref, source, scope, roomId, serverId, author, text, timestamp, editedAt, replyToRef }) {
-    return { ref, source, scope, roomId, serverId, author, text, timestamp, editedAt, replyToRef };
+// Only the released v1 public fields, including the external source and its channel.
+function messageV1({ ref, source, scope, relayChannel, roomId, serverId, author, text, timestamp, editedAt, replyToRef }) {
+    return { ref, source, scope, relayChannel, roomId, serverId, author, text, timestamp, editedAt, replyToRef };
 }
 
-function personV1({ ref, kind, displayName, subjectId, platform, counts: { chat, rooms, total } }) {
-    return { ref, kind, displayName, subjectId, platform, counts: { chat, rooms, total } };
+function personV1({ ref, kind, displayName, subjectId, platform, counts: { chat, rooms, relay, total } }) {
+    // The released schema permits the relay count on known identities only.
+    return { ref, kind, displayName, subjectId, platform, counts: { chat, rooms, ...(kind !== 'unknown' ? { relay } : {}), total } };
 }
 
 const PAGE_FIELDS = ['order', 'limit', 'platform', 'cursor'];
-const LIST_FIELDS = [...PAGE_FIELDS, 'scope', 'roomSlug', 'serverSlug', 'channelSlug', 'channel', 'person', 'after', 'before'];
+const LIST_FIELDS = [...PAGE_FIELDS, 'scope', 'roomSlug', 'serverSlug', 'channelSlug', 'channel', 'relayChannel', 'person', 'after', 'before'];
 const SEARCH_FIELDS = [...LIST_FIELDS, 'q'];
 
 function queryError(query, accepted) {
@@ -130,7 +130,7 @@ function pageOpts({ order, limit, platform, cursor }) {
 }
 
 function createArchiveApi() {
-    const archive = createChatArchive(require('../db/database'), { includeRelayLog: false });
+    const archive = createChatArchive(require('../db/database'));
     const router = express.Router();
 
     // Express 4 does not forward rejected promises from async handlers (same guard as the
@@ -151,19 +151,24 @@ function createArchiveApi() {
     function listOpts(query, accepted) {
         const error = queryError(query, accepted);
         if (error) return { error };
-        const { scope, roomSlug, serverSlug, channelSlug, channel, person, after, before } = query;
-        if (scope !== undefined && !['global', 'room', 'channel'].includes(scope)) return { error: 'scope must be global, room or channel' };
+        const { scope, roomSlug, serverSlug, channelSlug, channel, relayChannel, person, after, before } = query;
+        const hasRoomFilter = [roomSlug, serverSlug, channelSlug].some(value => value !== undefined);
+        if (scope !== undefined && !['global', 'room', 'channel', 'relay'].includes(scope)) return { error: 'scope must be global, room, channel or relay' };
         if (scope === 'channel') {
-            if (roomSlug || serverSlug || channelSlug) return { error: 'Live channel scope cannot be combined with room filters' };
+            if (hasRoomFilter || relayChannel !== undefined) return { error: 'Live channel scope cannot be combined with room or relay filters' };
             return { error: 'Live channel archives are not available yet' };
         }
         if (channel !== undefined) return { error: 'channel is a Live username and requires scope=channel' };
+        if (scope === 'relay' && hasRoomFilter) return { error: 'Relay scope cannot be combined with room filters' };
+        if (relayChannel !== undefined && (scope !== 'relay' || !query.platform?.trim() || !relayChannel.trim() || relayChannel.length > 120)) {
+            return { error: 'relayChannel needs scope=relay, a platform and a channel of 1 to 120 characters' };
+        }
         const page = pageOpts(query);
         if (page.error) return page;
-        if (scope === 'global' && (roomSlug || serverSlug || channelSlug)) return { error: 'room filters need scope=room or no scope, not scope=global' };
+        if (scope === 'global' && hasRoomFilter) return { error: 'room filters need scope=room or no scope, not scope=global' };
         if (roomSlug && serverSlug) return { error: 'roomSlug names a standalone room; pair serverSlug with channelSlug instead' };
         if (channelSlug && !serverSlug) return { error: 'channelSlug needs serverSlug' };
-        return { opts: { ...page.opts, scope, roomSlug, serverSlug, channelSlug, person, after, before } };
+        return { opts: { ...page.opts, scope, roomSlug, serverSlug, channelSlug, relayChannel, person, after, before } };
     }
 
     router.get('/messages', wrap(async (req, res) => {
