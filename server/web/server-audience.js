@@ -6,9 +6,12 @@
  * (invite-only) servers keep their whole audience in Chat and send nothing to Media.
  *
  * Honesty and privacy:
- *   - below 5 people say "Fewer than 5 people" (Report's floor) and never expose the small raw counts;
+ *   - each of opened, chatted and only-read has its own 5-person floor: a sub-five count is hidden even when another
+ *     metric reaches 5, and the whole line says "Fewer than 5 people" when both opened and chatted are hidden;
  *   - "only read" is the openers who did not post (opened minus the real overlap of openers and chatters), never
- *     openers minus an unrelated chatter total; when the overlap is unknown the line omits "only read";
+ *     openers minus an unrelated chatter total; it is derived only when opened, chatted and the overlap are all at
+ *     or above the floor, so a hidden overlap or small count is never recovered by subtraction; when the overlap is
+ *     unknown the line omits "only read";
  *   - if Media's opens are below the chatters (people who chat through a relay never open the page), say
  *     "M chatted" alone — never a negative "only read";
  *   - only the server owner gets this (the settings route checks can.owner); DMs are never involved.
@@ -52,12 +55,21 @@ function summarizeAudience(opened, chatted, overlap = null) {
     if (openedSet && chattedSet) shared = intersectionSize(openedSet, chattedSet);
     else if (overlap instanceof Set) shared = openedSet ? intersectionSize(openedSet, overlap) : null;
     else if (overlap != null) shared = countOf(overlap);
-    const top = Math.max(o == null ? 0 : o, c);
-    if (top < FLOOR) return { opened: null, chatted: null, onlyRead: null, hidden: true, line: 'All time: Fewer than 5 people' };
-    if (o == null || o < FLOOR) return { opened: null, chatted: c, onlyRead: null, hidden: false, line: `All time: ${c} chatted` };
-    if (shared == null) return { opened: o, chatted: c, onlyRead: null, hidden: false, line: `All time: ${o} opened, ${c} chatted` };
-    const onlyRead = Math.max(0, o - shared);
-    return { opened: o, chatted: c, onlyRead, hidden: false, line: `All time: ${o} opened, ${c} chatted, ${onlyRead} only read` };
+    const shownOpened = o != null && o >= FLOOR ? o : null;
+    const shownChatted = c >= FLOOR ? c : null;
+    if (shownOpened == null && shownChatted == null) {
+        return { opened: null, chatted: null, onlyRead: null, hidden: true, line: 'All time: Fewer than 5 people' };
+    }
+    let shownOnlyRead = null;
+    if (shownOpened != null && shownChatted != null && shared != null && shared >= FLOOR) {
+        const onlyRead = Math.max(0, o - shared);
+        if (onlyRead >= FLOOR) shownOnlyRead = onlyRead;
+    }
+    const parts = [];
+    if (shownOpened != null) parts.push(`${shownOpened} opened`);
+    if (shownChatted != null) parts.push(`${shownChatted} chatted`);
+    if (shownOnlyRead != null) parts.push(`${shownOnlyRead} only read`);
+    return { opened: shownOpened, chatted: shownChatted, onlyRead: shownOnlyRead, hidden: false, line: `All time: ${parts.join(', ')}` };
 }
 
 /** A server's rooms (channels) with the ids the view store uses. */

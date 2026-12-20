@@ -2,10 +2,12 @@
 /**
  * Server owners' audience (views plan step 5, 12-16): beside OpenVibe.Media's real "people who opened", Chat counts
  * the distinct people who posted in its own room_messages table, per room and for the whole server — "All time:
- * N opened, M chatted, K only read". Below 5 people it says "All time: Fewer than 5 people" (Report's floor); when
- * Media's opens are below the chatters (people chatting through a relay never open the page) it says "All time:
- * M chatted" alone, never a negative "only read". Only the server owner sees it; moderators/admins and other roles
- * never ask Media.
+ * N opened, M chatted, K only read". Each metric keeps its own 5-person floor: a sub-five opened, chatted or
+ * only-read count is suppressed even when another metric reaches 5, and only-read is not derived from a sub-five
+ * or unknown overlap. When both opened and chatted are below 5 it says "All time: Fewer than 5 people" (Report's
+ * floor); when Media's opens are below the chatters (people chatting through a relay never open the page) it says
+ * "All time: M chatted" alone, never a negative "only read". Only the server owner sees it; moderators/admins and
+ * other roles never ask Media.
  */
 const assert = require('assert');
 const http = require('http');
@@ -55,18 +57,37 @@ t('boot and seed a server with rooms, chatters and a Media stub', async () => {
 });
 
 t('summaries: counts, the 5-person floor, and chatters exceeding opens', async () => {
-    const { summarizeAudience } = require('../server/web/server-audience');
+    const { summarizeAudience, FLOOR } = require('../server/web/server-audience');
     assert.deepStrictEqual(summarizeAudience(12, 5, 5), { opened: 12, chatted: 5, onlyRead: 7, hidden: false, line: 'All time: 12 opened, 5 chatted, 7 only read' });
-    assert.deepStrictEqual(summarizeAudience(12, 5, 2), { opened: 12, chatted: 5, onlyRead: 10, hidden: false, line: 'All time: 12 opened, 5 chatted, 10 only read' }, 'only read uses the real overlap, never opened minus chatters');
+    assert.deepStrictEqual(summarizeAudience(12, 7, 5), { opened: 12, chatted: 7, onlyRead: 7, hidden: false, line: 'All time: 12 opened, 7 chatted, 7 only read' }, 'only read uses the real overlap, never opened minus chatters');
+    assert.deepStrictEqual(summarizeAudience(12, 5, 2), { opened: 12, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 12 opened, 5 chatted' }, 'a sub-five overlap is hidden; only read is not derived from it');
     assert.deepStrictEqual(summarizeAudience(12, 5), { opened: 12, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 12 opened, 5 chatted' }, 'an unknown overlap never invents an only-read count');
+    assert.deepStrictEqual(summarizeAudience(12, 5, 0), { opened: 12, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 12 opened, 5 chatted' }, 'a zero overlap is also below the floor');
+    assert.deepStrictEqual(summarizeAudience(9, 5, 5), { opened: 9, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 9 opened, 5 chatted' }, 'a sub-five only-read cohort is suppressed even when opened and chatted reach 5');
     assert.deepStrictEqual(summarizeAudience(4, 2), { opened: null, chatted: null, onlyRead: null, hidden: true, line: 'All time: Fewer than 5 people' });
     assert.strictEqual(summarizeAudience(0, 0).line, 'All time: Fewer than 5 people');
     const relay = summarizeAudience(3, 6);
     assert.deepStrictEqual(relay, { opened: null, chatted: 6, onlyRead: null, hidden: false, line: 'All time: 6 chatted' }, 'when Media opens are below chatters, say M chatted alone');
     assert.ok(!/only read/.test(relay.line) && !/-/.test(relay.line), 'never a negative only-read');
-    assert.strictEqual(summarizeAudience(6, 6, 6).line, 'All time: 6 opened, 6 chatted, 0 only read');
+    assert.strictEqual(summarizeAudience(6, 6, 6).line, 'All time: 6 opened, 6 chatted', 'a zero only-read cohort is below the floor too');
     assert.strictEqual(summarizeAudience(null, 8).line, 'All time: 8 chatted');
     assert.ok(!JSON.stringify(summarizeAudience(4, 2)).includes('4'), 'raw sub-five counts are never included while the cohort is suppressed');
+
+    // Boundary cases around the 5-person floor: each metric is suppressed independently.
+    for (const [o, c, overlap] of [[5, 1, 0], [5, 4, 4], [5, 1, 1]]) {
+        const got = summarizeAudience(o, c, overlap);
+        assert.deepStrictEqual(got, { opened: 5, chatted: null, onlyRead: null, hidden: false, line: 'All time: 5 opened' }, `opened ${o}, chatted ${c}, overlap ${overlap}: sub-five chatted suppressed`);
+    }
+    for (const [o, c, overlap] of [[4, 5, 0], [4, 5, 4]]) {
+        const got = summarizeAudience(o, c, overlap);
+        assert.deepStrictEqual(got, { opened: null, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 5 chatted' }, `opened ${o}, chatted ${c}, overlap ${overlap}: sub-five opened suppressed`);
+    }
+    assert.deepStrictEqual(summarizeAudience(5, 5, 5), { opened: 5, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 5 opened, 5 chatted' }, 'at the floor both broad cohorts show; zero only-read stays hidden');
+    assert.deepStrictEqual(summarizeAudience(5, 5, 4), { opened: 5, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 5 opened, 5 chatted' }, 'sub-five overlap hides only-read at the floor');
+    for (const got of [summarizeAudience(5, 1, 0), summarizeAudience(5, 4, 4), summarizeAudience(4, 5, 0), summarizeAudience(5, 5, 5), summarizeAudience(9, 5, 5), summarizeAudience(12, 5, 2)]) {
+        for (const v of [got.opened, got.chatted, got.onlyRead]) assert.ok(v == null || v >= FLOOR, `no returned metric is below ${FLOOR}: ${JSON.stringify(got)}`);
+        assert.ok(!/\b[0-4]\b/.test(got.line), `the line never shows a sub-five count: ${got.line}`);
+    }
 });
 
 t('owner sees N opened, M chatted, K only read per room and whole server; distinct and deduped', async () => {
@@ -115,11 +136,17 @@ t('owner sees N opened, M chatted, K only read per room and whole server; distin
     assert.strictEqual(page.status, 200);
     assert.ok(page.text.includes('id="oc-audience"') && page.text.includes('>Audience</h2>'), 'the owner sees the audience section');
     assert.ok(page.text.includes('All time: 12 opened, 5 chatted, 7 only read'), 'whole server: opened, chatted, only read');
-    assert.ok(page.text.includes('All time: 7 opened, 5 chatted, 2 only read'), 'per room: general');
-    assert.ok(page.text.includes('All time: 6 opened, 1 chatted, 5 only read'), 'per room: the other channel');
+    assert.ok(page.text.includes('All time: 7 opened, 5 chatted'), 'per room: general, sub-five only-read suppressed');
+    assert.ok(page.text.includes('All time: 6 opened'), 'per room: the other channel, sub-five chatted and only-read suppressed');
+    assert.ok(!page.text.includes('1 chatted') && !page.text.includes('2 only read'), 'sub-five room metrics are not shown');
     assert.deepStrictEqual(page.page.views.audience.server, { opened: 12, chatted: 5, onlyRead: 7, hidden: false, line: 'All time: 12 opened, 5 chatted, 7 only read' });
     const general = page.page.views.audience.rooms.find((r) => r.id === counts.general.id);
-    assert.deepStrictEqual(general, { id: counts.general.id, slug: counts.general.slug, channel: 'general', name: 'general', kind: 'community', opened: 7, chatted: 5, onlyRead: 2, hidden: false, line: 'All time: 7 opened, 5 chatted, 2 only read' });
+    assert.deepStrictEqual(general, { id: counts.general.id, slug: counts.general.slug, channel: 'general', name: 'general', kind: 'community', opened: 7, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 7 opened, 5 chatted' });
+    const other = page.page.views.audience.rooms.find((r) => r.id === lounge.id);
+    assert.strictEqual(other.opened, 6);
+    assert.strictEqual(other.chatted, null);
+    assert.strictEqual(other.onlyRead, null);
+    assert.strictEqual(other.line, 'All time: 6 opened');
     assert.strictEqual(page.page.views.audience.server.chatted, 5, 'the person in two rooms counts once for the server');
     const serverCall = asked.find((x) => x.url.includes('kind=server'));
     const roomCall = asked.find((x) => x.url.includes('kind=room'));
