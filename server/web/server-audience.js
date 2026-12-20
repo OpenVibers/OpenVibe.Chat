@@ -80,61 +80,119 @@ async function roomsOfServer(server) {
         ORDER BY CASE kind WHEN 'call' THEN 1 ELSE 0 END, position, id`, [server.id]);
 }
 
-/** Distinct people who posted at least one live line in each room (and across the server). Chat server rooms keep
- *  their lines in room_messages (account user_id with subject_id when known); AI and agent rows are not people. */
-async function chatterSets(rooms) {
-    const ids = (Array.isArray(rooms) ? rooms : []).map((r) => Number(r && r.id)).filter((n) => Number.isInteger(n) && n > 0);
-    const byRoom = new Map(ids.map((id) => [id, new Set()]));
-    const all = new Set();
-    if (!ids.length) return { byRoom, all };
-    const rows = await db.all(`SELECT DISTINCT room_id, 'u:' || COALESCE(NULLIF(subject_id, ''), CAST(user_id AS text)) AS person
-        FROM room_messages
-        WHERE room_id IN (${ids.map(() => '?').join(',')})
-          AND is_deleted = 0 AND user_id > 0 AND ai_member_id IS NULL AND agent_stream = false`, ids);
-    for (const r of rows) {
-        const id = Number(r.room_id);
-        const set = byRoom.get(id);
-        if (set) set.add(r.person);
-        all.add(r.person);
-    }
-    return { byRoom, all };
+const CHAT_PERSON_SQL = `'u:' || COALESCE(NULLIF(subject_id, ''), CAST(user_id AS text))`;
+const CHAT_ELIGIBLE_SQL = `is_deleted = 0 AND user_id > 0 AND ai_member_id IS NULL AND agent_stream = false`;
+
+function roomIdList(rooms) {
+    return [...new Set((Array.isArray(rooms) ? rooms : [])
+        .map((r) => Number(r && r.id))
+        .filter((n) => Number.isInteger(n) && n > 0))];
 }
 
-/** Distinct people who opened each room (and the server, deduped across its rooms) in Chat's own audience rollup. */
-async function openSets(rooms) {
-    const ids = (Array.isArray(rooms) ? rooms : []).map((r) => Number(r && r.id)).filter((n) => Number.isInteger(n) && n > 0).map(String);
-    const byRoom = new Map(ids.map((id) => [Number(id), new Set()]));
-    const all = new Set();
-    if (!ids.length) return { byRoom, all };
-    const rows = await db.all(`SELECT room_key, person FROM room_audience_opens WHERE room_key IN (${ids.map(() => '?').join(',')})`, ids);
-    for (const r of rows) {
-        const id = Number(r.room_key);
-        const set = byRoom.get(id);
-        if (set) set.add(r.person);
-        all.add(r.person);
+/**
+ * Bounded SQL aggregates for the whole server and each room: at most one row per room (plus one total row per
+ * query), never the all-time opener/chatter populations loaded into in-memory Sets. Counts for the server are
+ * distinct across all of its rooms, and overlap is the distinct people who both opened and chatted.
+ */
+async function audienceCounts(rooms) {
+    const ids = roomIdList(rooms);
+    const byRoom = new Map(ids.map((id) => [id, { opened: 0, chatted: 0, overlap: 0 }]));
+    if (!ids.length) return { byRoom, server: { opened: 0, chatted: 0, overlap: 0 } };
+    const keys = ids.map(String);
+    const idPh = ids.map(() => '?').join(',');
+    const keyPh = keys.map(() => '?').join(',');
+    const countOfRow = (row) => {
+        const n = row ? countOf(row.n) : null;
+        return n == null ? 0 : n;
+    };
+
+    const chatRows = await db.all(`SELECT room_id, COUNT(DISTINCT ${CHAT_PERSON_SQL}) AS n
+        FROM room_messages
+        WHERE room_id IN (${idPh}) AND ${CHAT_ELIGIBLE_SQL}
+        GROUP BY room_id`, ids);
+    const chatAll = await db.all(`SELECT COUNT(DISTINCT ${CHAT_PERSON_SQL}) AS n
+        FROM room_messages
+        WHERE room_id IN (${idPh}) AND ${CHAT_ELIGIBLE_SQL}`, ids);
+    const openRows = await db.all(`SELECT room_key, COUNT(DISTINCT person) AS n
+        FROM room_audience_opens
+        WHERE room_key IN (${keyPh})
+        GROUP BY room_key`, keys);
+    const openAll = await db.all(`SELECT COUNT(DISTINCT person) AS n
+        FROM room_audience_opens
+        WHERE room_key IN (${keyPh})`, keys);
+    const overlapRows = await db.all(`SELECT o.room_key, COUNT(DISTINCT o.person) AS n
+        FROM room_audience_opens o
+        JOIN (
+            SELECT DISTINCT room_id, ${CHAT_PERSON_SQL} AS person
+            FROM room_messages
+            WHERE room_id IN (${idPh}) AND ${CHAT_ELIGIBLE_SQL}
+        ) m ON CAST(m.room_id AS text) = o.room_key AND m.person = o.person
+        WHERE o.room_key IN (${keyPh})
+        GROUP BY o.room_key`, [...ids, ...keys]);
+    const overlapAll = await db.all(`SELECT COUNT(DISTINCT o.person) AS n
+        FROM room_audience_opens o
+        JOIN (
+            SELECT DISTINCT room_id, ${CHAT_PERSON_SQL} AS person
+            FROM room_messages
+            WHERE room_id IN (${idPh}) AND ${CHAT_ELIGIBLE_SQL}
+        ) m ON CAST(m.room_id AS text) = o.room_key AND m.person = o.person
+        WHERE o.room_key IN (${keyPh})`, [...ids, ...keys]);
+
+    for (const row of chatRows) {
+        const entry = byRoom.get(Number(row.room_id));
+        if (entry) entry.chatted = countOfRow(row);
     }
-    return { byRoom, all };
+    for (const row of openRows) {
+        const entry = byRoom.get(Number(row.room_key));
+        if (entry) entry.opened = countOfRow(row);
+    }
+    for (const row of overlapRows) {
+        const entry = byRoom.get(Number(row.room_key));
+        if (entry) entry.overlap = countOfRow(row);
+    }
+    return {
+        byRoom,
+        server: { opened: countOfRow(openAll[0]), chatted: countOfRow(chatAll[0]), overlap: countOfRow(overlapAll[0]) },
+    };
+}
+
+/** Count override shape (`{ byRoom, all }`) accepted by audienceForServer; Sets count by size, numbers as-is. */
+function injectedOpenCounts(rooms, opens) {
+    const sizeOf = (v) => {
+        if (v instanceof Set || v instanceof Map) return v.size;
+        if (v && typeof v === 'object' && typeof v.size === 'number') return countOf(v.size) || 0;
+        return countOf(v) || 0;
+    };
+    const ids = roomIdList(rooms);
+    const byRoom = new Map();
+    for (const id of ids) {
+        const raw = opens.byRoom instanceof Map ? opens.byRoom.get(id) : (opens.byRoom && opens.byRoom[id]);
+        byRoom.set(id, { opened: sizeOf(raw), chatted: 0, overlap: null });
+    }
+    return { injected: true, byRoom, server: { opened: sizeOf(opens.all), chatted: 0, overlap: null } };
 }
 
 /** The whole server's audience and each room's, from the same opener and chatter populations. */
 async function audienceForServer(rooms, { serverViews = null, roomViews = null, opens = null } = {}) {
-    const chat = await chatterSets(rooms);
-    const local = opens || await openSets(rooms);
-    const summarize = (mediaViews, openSet, chatters) => {
+    const counts = await audienceCounts(rooms);
+    const injected = opens && typeof opens === 'object' ? injectedOpenCounts(rooms, opens) : null;
+    const summarize = (mediaViews, openCount, chatCount, overlapCount) => {
         const media = peopleOf(mediaViews);
-        const localCount = openSet ? openSet.size : 0;
+        const localCount = openCount == null ? 0 : openCount;
         const opened = media != null ? Math.max(media, localCount) : localCount;
-        return summarizeAudience(opened, chatters.size, intersectionSize(openSet || new Set(), chatters) ?? 0);
+        return summarizeAudience(opened, chatCount == null ? 0 : chatCount, overlapCount);
     };
-    const server = summarize(serverViews, local.all, chat.all);
+    const serverOpen = injected ? injected.server.opened : counts.server.opened;
+    const server = summarize(serverViews, serverOpen, counts.server.chatted, injected ? null : counts.server.overlap);
     const out = (Array.isArray(rooms) ? rooms : []).map((r) => {
         const id = Number(r.id);
         const media = roomViews && (roomViews[String(id)] || roomViews[id]);
-        const openSet = local.byRoom.get(id) || new Set();
-        const sum = summarize(media, openSet, chat.byRoom.get(id) || new Set());
+        const entry = counts.byRoom.get(id) || { opened: 0, chatted: 0, overlap: 0 };
+        const openCount = injected ? injected.byRoom.get(id).opened : entry.opened;
+        const sum = summarize(media, openCount, entry.chatted, injected ? null : entry.overlap);
         return { id, slug: r.slug, channel: r.channel_slug || null, name: r.name, kind: r.kind, ...sum };
     });
     return { server, rooms: out };
 }
 
-module.exports = { FLOOR, summarizeAudience, audienceForServer, roomsOfServer, chatterSets, openSets, peopleOf };
+module.exports = { FLOOR, summarizeAudience, audienceForServer, audienceCounts, roomsOfServer, peopleOf };

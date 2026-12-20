@@ -172,6 +172,48 @@ t('floor and relay honesty on the owner page', async () => {
     assert.strictEqual(relay.page.views.audience.server.onlyRead, null);
 });
 
+t('large all-time history is counted with bounded SQL aggregate rows', async () => {
+    const db = require('../server/db/database');
+    const { audienceForServer } = require('../server/web/server-audience');
+    const created = await h.http('POST', '/api/chat/servers', { token: ann.token, body: { name: 'Large History' } });
+    assert.strictEqual(created.status, 201, created.text);
+    const rooms = await h.db.all("SELECT r.id, r.slug, r.channel_slug, r.name, r.kind FROM rooms r JOIN chat_servers s ON s.id = r.server_id WHERE s.slug = ? ORDER BY r.id", [created.body.server.slug]);
+    const general = rooms.find((x) => x.channel_slug === 'general');
+    const other = rooms.find((x) => x.id !== general.id);
+    const today = new Date().toISOString().slice(0, 10);
+    await h.db.run(`INSERT INTO room_audience_opens (room_key, day, person)
+        SELECT CAST(? AS text), ?, 'u:bulk-' || g FROM generate_series(1, 2000) AS g ON CONFLICT DO NOTHING`, [String(general.id), today]);
+    await h.db.run(`INSERT INTO room_audience_opens (room_key, day, person)
+        SELECT CAST(? AS text), ?, 'u:bulk-' || g FROM generate_series(1, 300) AS g ON CONFLICT DO NOTHING`, [String(other.id), today]);
+    await h.db.run(`INSERT INTO room_messages (room_id, user_id, subject_id, message, is_deleted, ai_member_id)
+        SELECT CAST(? AS bigint), 5000 + g, 'bulk-' || g, 'bulk line ' || g, 0, NULL FROM generate_series(1, 1200) AS g`, [general.id]);
+    await h.db.run(`INSERT INTO room_messages (room_id, user_id, subject_id, message, is_deleted, ai_member_id)
+        SELECT CAST(? AS bigint), 5000 + g, 'bulk-' || g, 'bulk line ' || g, 0, NULL FROM generate_series(1, 100) AS g`, [other.id]);
+
+    const seen = [];
+    const originalAll = db.all;
+    db.all = async (sql, params) => {
+        const rows = await originalAll.call(db, sql, params);
+        seen.push({ sql, rows: Array.isArray(rows) ? rows.length : 0 });
+        return rows;
+    };
+    let got;
+    try {
+        got = await audienceForServer(rooms, {
+            serverViews: { counts: { real: { people: 0 } } },
+            roomViews: Object.fromEntries(rooms.map((x) => [String(x.id), { counts: { real: { people: 0 } } }])),
+        });
+    } finally { db.all = originalAll; }
+    assert.ok(seen.length >= 1, 'audience queries ran');
+    assert.ok(seen.every((x) => x.rows <= rooms.length + 1), `aggregate queries return bounded rows, never the 2000 people: ${seen.map((x) => x.rows).join(',')}`);
+    assert.ok(seen.every((x) => /\bCOUNT\s*\(/i.test(x.sql)), 'counts are aggregated in SQL');
+    assert.deepStrictEqual(got.server, { opened: 2000, chatted: 1200, onlyRead: 800, hidden: false, line: 'All time: 2000 opened, 1200 chatted, 800 only read' });
+    const g = got.rooms.find((x) => x.id === general.id);
+    assert.strictEqual(g.line, 'All time: 2000 opened, 1200 chatted, 800 only read');
+    const o = got.rooms.find((x) => x.id === other.id);
+    assert.deepStrictEqual(o, { id: other.id, slug: other.slug, channel: other.channel_slug || null, name: other.name, kind: other.kind, opened: 300, chatted: 100, onlyRead: 200, hidden: false, line: 'All time: 300 opened, 100 chatted, 200 only read' });
+});
+
 t('non-owners never get it and never make Media calls', async () => {
     // Make bob a moderator so he can open settings, but he is not the owner.
     assert.strictEqual((await h.http('POST', '/api/chat/servers/counts-test/join', { token: bob.token })).status, 200);
