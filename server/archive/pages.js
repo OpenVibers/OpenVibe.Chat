@@ -258,15 +258,16 @@ function createLogRoutes({ config }) {
     router.get('/logs/u/:name', wrap(async (req, res) => {
         const name = String(req.params.name || '');
         const platform = String(req.query.platform || '').trim() || null;
-        const person = await archive.person(name, { platform });
-        const page = await archive.messages({ person: name, platform, order: 'desc', limit: 100, cursor: req.query.cursor || undefined });
+        const { person, messages: rows, nextCursor } = await archive.personPage(name, { platform, limit: 100, cursor: req.query.cursor || undefined });
+        const page = { messages: rows, nextCursor };
         const badge = person.platform ? `<span class="ov-logs-badge">${esc(PLATFORM_NAMES[String(person.platform).toLowerCase()] || person.platform)}</span>` : '';
         const kindNote = person.kind === 'deleted' ? ' (account deleted)' : person.kind === 'unknown' ? '' : '';
+        const who = person.displayName || name;
         return send(req, res, {
-            title: `${person.displayName} in the chat archive`, path: `/logs/u/${encodeURIComponent(name)}`,
+            title: `${who} in the chat archive`, path: `/logs/u/${encodeURIComponent(name)}`,
             robots: person.counts.total ? 'index, follow' : 'noindex, follow',
-            description: `${esc(person.displayName)} has ${person.counts.total} public archived message${person.counts.total === 1 ? '' : 's'} on OpenVibe.Chat.`,
-            body: `<main class="ov-logs"><h1>${esc(person.displayName)}${badge} <span class="ov-logs-sub">${esc(kindNote)}</span></h1>`
+            description: `${esc(who)} has ${person.counts.total} public archived message${person.counts.total === 1 ? '' : 's'} on OpenVibe.Chat.`,
+            body: `<main class="ov-logs"><h1>${esc(who)}${badge} <span class="ov-logs-sub">${esc(kindNote)}</span></h1>`
                 + `<p class="ov-logs-sub">${person.counts.total} public archived message${person.counts.total === 1 ? '' : 's'}${person.kind === 'relay' && !platform ? ' — pass ?platform= to narrow to one relay platform' : ''}.</p>`
                 + (page.messages.length ? messageList(page.messages) : '<p>Nothing public is archived for this name.</p>')
                 + (page.nextCursor ? `<nav class="ov-logs-nav"><a href="?cursor=${encodeURIComponent(page.nextCursor)}${platform ? `&platform=${encodeURIComponent(platform)}` : ''}">Older messages →</a></nav>` : '')

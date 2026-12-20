@@ -11,6 +11,7 @@ const SA = 'usr_' + 'A'.repeat(26);
 const SB = 'usr_' + 'B'.repeat(26);
 const SC = 'usr_' + 'C'.repeat(26);
 const SD = 'usr_' + 'D'.repeat(26);
+const SE = 'usr_' + 'E'.repeat(26), SF = 'usr_' + 'F'.repeat(26);
 const T = (min) => `2026-10-26T10:${String(min).padStart(2, '0')}:00.000Z`;
 let archive;
 
@@ -31,6 +32,7 @@ test.before(async () => {
         [201, 'town-square', 'community', 'public', null], [202, 'staff-corner', 'system', 'public', null],
         [203, 'members-only', 'community', 'private', null], [204, 'open-general', 'community', 'public', 301], [205, 'closed-general', 'community', 'public', 302],
     ]) await db.run('INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id) VALUES (?, ?, ?, ?, ?, 101, ?)', [r[0], r[1], r[1], r[2], r[3], r[4]]);
+    await db.run("UPDATE rooms SET channel_slug = 'open-general-chan' WHERE id = 204");
 
     const cm = async (row) => db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, row);
@@ -100,7 +102,8 @@ test('channel scope is empty until stream publicity is confirmable', async () =>
 
 test('room scope: only public rooms and public-server channels, never staff/private', async () => {
     assert.deepEqual(refs(await archive.messages({ scope: 'room' })), ['r1', 'r4']);
-    assert.deepEqual(refs(await archive.messages({ scope: 'room', roomSlug: 'open-general' })), ['r4']);
+    assert.deepEqual(refs(await archive.messages({ scope: 'room', serverSlug: 'open-lab', channelSlug: 'open-general-chan' })), ['r4'], 'a server channel is addressed by server slug + channel slug');
+    assert.deepEqual(refs(await archive.messages({ scope: 'room', roomSlug: 'open-general' })), [], 'a bare room slug is the standalone namespace, never a server channel');
     assert.deepEqual(refs(await archive.messages({ scope: 'room', serverSlug: 'closed-lab' })), [], 'a private server channel yields nothing');
 });
 
@@ -158,6 +161,8 @@ test('person: account, relay, anon, deleted and opted-out identities with counts
     assert.equal((await archive.person('StreamFan', { platform: 'youtube' })).counts.total, 0, 'the hidden relay is out of person reads');
     const anon = await archive.person('anon-42');
     assert.equal(anon.kind, 'unknown', 'a known guest id reads exactly like an unknown name');
+    assert.strictEqual(anon.displayName, null, 'unknown carries no name');
+    assert.strictEqual(anon.subjectId, null, 'unknown carries no subject');
     assert.equal(anon.counts.total, 0, 'guest lookups confirm no counts');
     assert.deepEqual((await archive.messages({ person: 'anon-42' })).messages, [], 'person filters cannot group a guest history');
     assert.deepEqual((await archive.search({ q: 'anon', person: 'anon-42' })).messages, [], 'search person filters cannot group a guest either');
@@ -165,7 +170,49 @@ test('person: account, relay, anon, deleted and opted-out identities with counts
     assert.equal(deleted.kind, 'deleted'); assert.equal(deleted.displayName, 'deleted account'); assert.equal(deleted.counts.total, 1);
     const optedOut = await archive.person(SC);
     assert.equal(optedOut.counts.total, 0, 'opted out: every message hidden');
-    assert.equal((await archive.person('nobody')).kind, 'unknown');
+    assert.equal(optedOut.kind, 'unknown', 'opted out with no visible evidence is not an account (contracts person rule)');
+    assert.strictEqual(optedOut.displayName, null, 'opted out exposes no account name');
+    assert.strictEqual(optedOut.subjectId, null, 'opted out exposes no subject');
+    const nobody = await archive.person('nobody');
+    assert.equal(nobody.kind, 'unknown');
+    assert.strictEqual(nobody.displayName, null);
+    assert.strictEqual(nobody.platform, null);
+});
+
+test('personPage: identity, counts and messages agree; display name resolves', async () => {
+    const page = await archive.personPage('alice');
+    assert.equal(page.person.kind, 'account');
+    assert.equal(page.person.counts.total, 3);
+    assert.equal(page.messages.length, 3, 'the page carries the same visible set the counts claim');
+    assert.ok(page.messages.map((m) => m.text).includes('mike room public'), 'the room row is on the page the counts claim');
+    const byDisplay = await archive.person('Alice A');
+    assert.equal(byDisplay.kind, 'account', 'a display name resolves its account');
+    assert.equal(byDisplay.counts.total, 3);
+    const opted = await archive.personPage('carol');
+    assert.deepEqual([opted.person.kind, opted.person.displayName, opted.messages.length], ['unknown', null, 0], 'opted-out page exposes nobody');
+});
+
+test('display-name lookup resolves from visible evidence when a display name is shared', async () => {
+    for (const [id, username, subject] of [[105, 'samone', SE], [106, 'samtwo', SF]]) {
+        await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', [id, username, 'Sam Twin', subject]);
+    }
+    await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id) VALUES (290, 'twin-room', 'Twin Room', 'community', 'public', 101, NULL)");
+    const rmTwin = (row) => db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (?, ?, ?, ?, ?, ?, ?)', row);
+    await rmTwin([901, 290, 105, SE, 'twin visible orchid', T(40), 0]);
+    await rmTwin([902, 290, 106, SF, 'twin deleted orchid', T(41), 1]);
+    const twin = await archive.person('Sam Twin');
+    assert.equal(twin.kind, 'account', 'the twin WITH visible evidence resolves');
+    assert.equal(twin.subjectId, SE);
+    assert.equal(twin.counts.total, 1);
+    assert.equal(twin.displayName, 'Sam Twin');
+});
+
+test('room filters: a room slug never returns global rows', async () => {
+    const room = await archive.messages({ roomSlug: 'town-square' });
+    assert.ok(room.messages.length > 0, 'town-square has visible rows');
+    assert.ok(room.messages.every((m) => m.source === 'room'), 'only room rows come back');
+    const asserted = await archive.messages({ scope: 'global' });
+    assert.ok(asserted.messages.every((m) => m.source === 'chat'), 'global stays chat-only');
 });
 
 test('message: one message with same-scope context; removed/private targets are null', async () => {

@@ -23,6 +23,7 @@ const TODAY = new Date().toISOString().slice(0, 10);
 
 t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1' } }); // gate on: the pages stay off in production until the opt-out control exists
+    assert.strictEqual(typeof require('../server/archive/pages').createLogRoutes, 'function');
     const db = require('../server/db/database');
     for (const [id, username, display, subject] of [[9101, 'zedalpha', 'Zed Alpha', SA], [9102, 'zedbob', 'Zed Bob', SB], [9103, 'zedcarol', 'Zed Carol', SC]]) {
         await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', [id, username, display, subject]);
@@ -129,6 +130,43 @@ t('person pages: counts follow the rules; opted-out reads empty', async () => {
     const form = await req('/logs/u?name=zedalpha');
     assert.strictEqual(form.status, 302);
     assert.strictEqual(form.loc, '/logs/u/zedalpha', 'form entry redirects to the canonical person URL');
+});
+
+t('person and author-filtered search ignore a directory-only alias and excluded stream evidence', async () => {
+    const db = require('../server/db/database');
+    for (const user of [
+        [9110, 'pages-display', 'PageAlias', 'usr_' + 'G'.repeat(26)],
+        [9111, 'pagealias', 'Directory Row', 'usr_' + 'H'.repeat(26)],
+        [9112, 'stream-display', 'PageAlias', 'usr_' + 'J'.repeat(26)],
+    ]) await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', user);
+    await db.run('INSERT INTO ctx_streams (id, user_id, channel_id) VALUES (9512, 9112, NULL)');
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, username, message, message_type, is_global, is_deleted, is_filtered, subject_id, timestamp)
+        VALUES (9910, NULL, 9110, 'pages-display', 'lookupfixture visible', 'chat', 1, 0, 0, ?, ?),
+               (9912, 9512, 9112, 'stream-display', 'lookupfixture stream', 'chat', 0, 0, 0, ?, ?)`,
+        ['usr_' + 'G'.repeat(26), T(41), 'usr_' + 'J'.repeat(26), T(42)]);
+    for (const url of ['/logs/u/PageAlias', '/logs/search?q=lookupfixture&from=PageAlias']) {
+        const r = await req(url);
+        assert.equal(r.status, 200, url);
+        assert.ok(r.text.includes('<a href="/logs/m/c9910"') || r.text.includes('/logs/m/c9910'), 'the visible matching author still appears');
+        assert.ok(!r.text.includes('/logs/m/c9912'), 'a stream outside the archive does not qualify');
+    }
+});
+
+t('person and author-filtered search resolve an all-digit public username', async () => {
+    const db = require('../server/db/database');
+    const subject = 'usr_' + 'N'.repeat(26);
+    await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', [9113, '9101', 'Archive Number', subject]);
+    await db.run(`INSERT INTO chat_messages (id, user_id, username, subject_id, message, message_type, is_global, is_deleted, is_filtered, timestamp)
+        VALUES (9913, 9113, '9101', ?, 'numberfixture visible', 'chat', 1, 0, 0, ?)`, [subject, T(43)]);
+    for (const path of ['/logs/u/9101', '/logs/search?q=numberfixture&from=9101', '/logs/u/Archive%20Number', '/logs/u/' + subject]) {
+        const r = await req(path);
+        assert.strictEqual(r.status, 200, path);
+        assert.ok(r.text.includes('/logs/m/c9913'), path);
+        assert.ok(!r.text.includes('/logs/m/c9001'), 'a different author with that database ID does not match');
+    }
+    const unknown = await req('/logs/u/9113');
+    assert.strictEqual(unknown.status, 200);
+    assert.ok(unknown.text.includes('noindex') && !unknown.text.includes('/logs/m/c9913'), 'database IDs are not public names');
 });
 
 t('permalink: target marked with context; deleted and garbage refs 404', async () => {

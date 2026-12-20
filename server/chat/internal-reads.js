@@ -445,7 +445,7 @@ async function soundByCommand(req) {
 
 async function archiveRemovalRequests(req) {
     const raw = req.query || {};
-    if (Object.keys(raw).some((k) => !['status', 'limit'].includes(k))) bad('Invalid parameter');
+    if (Object.keys(raw).some((k) => !['status', 'limit', 'cursor'].includes(k))) bad('Invalid parameter');
     const status = raw.status === undefined ? 'open' : String(raw.status);
     if (!['open', 'removed', 'declined'].includes(status)) bad('Invalid status');
     let limit = 50;
@@ -454,9 +454,14 @@ async function archiveRemovalRequests(req) {
         limit = Number(raw.limit);
         if (limit < 1 || limit > 100) bad('Invalid limit');
     }
-    const out = await require('../archive/removal').createRemovalRequests({ database: db }).list({ status, limit });
-    if (!out.ok) bad('Invalid request');
-    return { requests: out.requests };
+    let cursor = null;
+    if (raw.cursor !== undefined) {
+        if (typeof raw.cursor !== 'string' || !/^\d{1,16}$/.test(raw.cursor) || Number(raw.cursor) < 1 || !Number.isSafeInteger(Number(raw.cursor))) bad('Invalid cursor');
+        cursor = raw.cursor;
+    }
+    const out = await require('../archive/removal').createRemovalRequests({ database: db }).list({ status, limit, cursor });
+    if (!out.ok) bad(out.error === 'cursor' ? 'Invalid cursor' : 'Invalid request');
+    return { requests: out.requests, next_cursor: out.next_cursor || null };
 }
 
 const router = express.Router();
