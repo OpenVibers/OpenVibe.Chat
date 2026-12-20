@@ -104,9 +104,8 @@ async function syncOwnership(refs, opts = {}) {
     if (!list.length) return false;
     const now = Date.now();
     const fresh = list.filter((r) => {
-        const key = `${r.kind}:${r.id}:${r.owner || ''}`;
-        const at = _ownersSynced.get(key);
-        return !(at && now - at < OWNER_TTL_MS);
+        const state = _ownersSynced.get(`${r.kind}:${r.id}`);
+        return !(state && state.owner === (r.owner || '') && now - state.at < OWNER_TTL_MS);
     });
     if (!fresh.length) return true;
     const fetchImpl = opts.fetchImpl || globalThis.fetch;
@@ -124,7 +123,8 @@ async function syncOwnership(refs, opts = {}) {
         if (!res || !res.ok) return false;
         for (const r of fresh) {
             if (_ownersSynced.size > 5000) _ownersSynced.clear();
-            _ownersSynced.set(`${r.kind}:${r.id}:${r.owner || ''}`, now);
+            // One current owner per ref: an A→B→A transfer inside the TTL must still tell Media about the final A.
+            _ownersSynced.set(`${r.kind}:${r.id}`, { owner: r.owner || '', at: now });
         }
         return true;
     } catch { return false; }

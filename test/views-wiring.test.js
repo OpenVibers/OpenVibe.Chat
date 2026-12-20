@@ -110,6 +110,13 @@ t('syncOwnership binds trusted chat refs through Chat\'s service principal and c
     ], 'only valid chat kinds/owners are bound; DMs and bad owners are never sent');
     assert.strictEqual(await syncOwnership([{ kind: 'room', id: '42', owner }], { fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer x' }), mediaUrl: 'http://media.test/' }), true, 'fresh cached owner is reused');
     assert.strictEqual(calls.length, 1, 'no repeat call inside the cache window');
+    const otherOwner = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPR';
+    assert.strictEqual(await syncOwnership([{ kind: 'room', id: '42', owner: otherOwner }], { fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer x' }), mediaUrl: 'http://media.test/' }), true, 'owner transfer is sent to Media');
+    assert.strictEqual(calls.length, 2);
+    assert.strictEqual(calls[1].body.refs[0].owner, otherOwner);
+    assert.strictEqual(await syncOwnership([{ kind: 'room', id: '42', owner }], { fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer x' }), mediaUrl: 'http://media.test/' }), true, 'owner transfer back inside the TTL is sent again');
+    assert.strictEqual(calls.length, 3);
+    assert.strictEqual(calls[2].body.refs[0].owner, owner, 'Media receives the final owner after A→B→A');
     assert.strictEqual(await syncOwnership([{ kind: 'room', id: '44', owner }], { fetchImpl: async () => ({ ok: false, status: 500 }), authHeaders: async () => ({ Authorization: 'Bearer x' }), mediaUrl: 'http://media.test/' }), false, 'failure is reported without throwing');
     resetOwnershipCache();
 });
