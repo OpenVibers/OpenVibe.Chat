@@ -307,6 +307,19 @@ t('validation: bad scope, order and limit answer the error envelope, not a hang'
     }
 });
 
+t('status: counts-free range of the public archive; unknown params refuse', async () => {
+    const r = await req('/api/v1/archive/status');
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.body.ok, true);
+    assert.strictEqual(r.body.enabled, true);
+    assert.ok(String(r.body.oldest_at).startsWith('2026-10-26T10:00:00'), `oldest visible line opens the range (got ${r.body.oldest_at})`);
+    assert.ok(String(r.body.newest_at) >= '2026-10-26T10:05:00', `newest visible line closes it (got ${r.body.newest_at})`);
+    assert.ok(!('messages_24h' in r.body), 'no invented counts: status is the range, nothing per person');
+    const bad = await req('/api/v1/archive/status?bogus=1');
+    assert.strictEqual(bad.status, 400);
+    assert.deepStrictEqual([bad.body.ok, typeof bad.body.error], [false, 'string']);
+});
+
 t('messages/stream: SSE frames carry new public messages oldest-first; exclusions hold; bad filters refuse before any frame', async () => {
     const badStream = await req('/api/v1/archive/messages/stream?scope=channel&channel=zedalpha');
     assert.strictEqual(badStream.status, 400);
