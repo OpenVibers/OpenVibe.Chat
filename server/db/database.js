@@ -133,8 +133,8 @@ async function all(sql, params = []) {
 }
 
 /** fn runs in one transaction; db calls inside it join it (openvibe-sdk/db ambient transactions). */
-async function transaction(fn) {
-    return await getDb().tx(async () => await fn());
+async function transaction(fn, opts) {
+    return await getDb().tx(async () => await fn(), opts);
 }
 
 async function close() {

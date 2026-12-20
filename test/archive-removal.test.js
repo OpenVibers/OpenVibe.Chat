@@ -43,6 +43,8 @@ t('boot', async () => {
         [SA, 'removal orchid room', '2026-10-26T10:03:00.000Z', SA, 'removal private room', '2026-10-26T10:04:00.000Z']);
     await db.logRelayMessage({ platform: 'rs', channel: '9747', channelName: 'Desktop', username: '[RS] RemovalFan', message: 'removal orchid relay', sentAt: '2026-10-26T10:05:00Z' });
     globalThis.__relayLogId = Number((await db.get("SELECT id FROM relay_log WHERE message = 'removal orchid relay'")).id);
+    await db.logRelayMessage({ platform: 'rs', channel: '9747', channelName: 'Desktop', username: '[RS] RemovalFan', message: 'a public relay neighbour', sentAt: '2026-10-25T10:05:00Z' });
+    globalThis.__relayNeighbourId = Number((await db.get("SELECT id FROM relay_log WHERE message = 'a public relay neighbour'")).id);
 });
 
 t('every archived message carries the removal link and the permalink has the form', async () => {
@@ -170,6 +172,22 @@ t('approving hides chat, room and relay messages from archive pages and search',
     assert.ok(![...neighbouring.before, ...neighbouring.after].some((m) => m.ref === 'c9003'), 'permalink neighbours exclude the archive-removed message');
     const identity = await archive.person('removaluser');
     assert.deepStrictEqual([identity.counts.chat, identity.counts.rooms, identity.platform], [1, 0, null], 'identity counts exclude archive-removed chat and room messages');
+    const api = '/api/v1/archive';
+    for (const ref of ['c9003', 'r9001', relayRef]) {
+        const result = await req('GET', `${api}/messages/${ref}`);
+        assert.strictEqual(result.status, 404, `archive API permalink hides ${ref}`);
+    }
+    const apiList = (await req('GET', `${api}/messages?scope=relay&platform=rs&relayChannel=9747`)).json;
+    const neighbourRef = `l${globalThis.__relayNeighbourId}`;
+    assert.deepStrictEqual(apiList.messages.map(m => m.ref), [neighbourRef], 'relay list hides the approved removal');
+    const apiSearch = (await req('GET', `${api}/search?q=orchid`)).json;
+    assert.deepStrictEqual(apiSearch.messages.map(m => m.ref), ['c9001'], 'API search hides all three approved removals');
+    const apiContext = (await req('GET', `${api}/messages/${neighbourRef}?context=5`)).json;
+    assert.deepStrictEqual([apiContext.before, apiContext.after], [[], []], 'relay context hides its archive-removed neighbour');
+    const apiPerson = (await req('GET', `${api}/people/RemovalFan?platform=rs`)).json;
+    assert.deepStrictEqual(apiPerson.person.counts, { chat: 0, rooms: 0, relay: 1, total: 1 }, 'API counts only surviving relay evidence');
+    assert.deepStrictEqual(apiPerson.messages.map(m => m.ref), [neighbourRef]);
+    assert.deepStrictEqual((await archive.relayDays({ since: '2026-10-24' })).rs, ['2026-10-25'], 'relay archive days omit days with only removed entries');
     assert.strictEqual((await req('GET', '/logs/m/c9003')).status, 404, 'removed message permalink 404s');
     assert.strictEqual((await req('POST', '/logs/m/c9003/request-removal', { form: { reason: 'mine' } })).status, 404, 'removed message cannot be requested again');
     // The separate moderator delete action still removes native history and emits its native delete rows.
