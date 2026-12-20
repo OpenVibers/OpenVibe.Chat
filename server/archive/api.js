@@ -123,8 +123,10 @@ const STREAM_LIFETIME_MS = 5 * 60000;
 const STREAM_MAX_CONNECTIONS = 64;
 const STREAM_PAGE = 50;
 const STREAM_MAX_PAGES_PER_TICK = 20;
-const STREAM_SEEN_MAX = 10000;
-const STREAM_SEEN_KEEP = 5000;
+// Dedupe memory bound per connection (eviction watermark in the stream route). The env knob
+// exists so tests can prove the bound at a small cap instead of streaming ten thousand rows.
+const STREAM_SEEN_MAX = Math.max(200, Number(process.env.CHAT_STREAM_SEEN_MAX) || 10000);
+const STREAM_SEEN_KEEP = process.env.CHAT_STREAM_SEEN_MAX ? Math.floor(STREAM_SEEN_MAX / 2) : 5000;
 const STREAM_MAX_PENDING_BYTES = 1024 * 1024;
 const SEARCH_FIELDS = [...LIST_FIELDS, 'q'];
 
@@ -203,33 +205,80 @@ function createArchiveApi() {
     }));
 
     // SSE tail of the listing (piece 3): same filters, same archive layer. Delivery is
-    // resumable and lossless. A connection seeds from the newest page, then follows the
-    // keyset cursor in ascending pages, catching up across as many pages as a burst needs
-    // (bounded per tick, with a gap frame when more is pending) — so a burst, a slow read or
-    // a backpressure pause cannot skip rows the way re-reading a newest-50 window did, and a
-    // shrinking window can never replay rows already delivered. Frames carry the cursor
-    // after their last row; reconnect with ?cursor= to resume without replay. Rows archived
-    // late, behind the cursor but at/after this connection's seed floor, are reconciled by
-    // walking that range and marked late:true. Removals and opt-outs apply on every poll, so a
+    // resumable and lossless within its bounds. A connection seeds from the newest page, then
+    // follows the keyset cursor in ascending pages, catching up across as many pages as a burst
+    // needs (bounded per tick and by backpressure, with a gap frame when more is pending) — so
+    // a burst, a slow read or a paused drain cannot skip rows the way re-reading a newest-50
+    // window did, and a shrinking window can never replay rows already delivered. Frames carry
+    // a wrapped cursor (archive cursor + this connection's floor, walk position and per-source
+    // delivered-id marks); reconnect with ?cursor= to resume without replay and without losing
+    // late arrivals that landed while away. Rows archived late, behind the cursor but at/after
+    // the seed floor, are reconciled by walking that range (bounded per tick; dedupe memory is
+    // capped, and past the eviction watermark a very late row is the documented loss — refetch
+    // via /messages) and marked late:true. Removals and opt-outs apply on every poll, so a
     // line deleted after it streamed simply never appears again; frames already sent cannot
     // unsend.
     let streamConnections = 0;
-    const decodeKey = (cursor) => {
-        try {
-            const o = JSON.parse(Buffer.from(String(cursor || ''), 'base64url').toString('utf8'));
-            return o && typeof o.t === 'string' && Number.isSafeInteger(o.n) && typeof o.s === 'string' ? o : null;
-        } catch { return null; }
+    // ov_ts(...) in JS: the exact instant the SQL keyset orders by, across the stored formats
+    // (SQLite text, ISO Z, ISO offsets). Raw text order disagrees (space < 'T', offsets shift
+    // the hour), which dropped late rows and misranged the walk. No-offset values are UTC, as
+    // stored (ov_now); unparseable values are NaN and sort last, as ov_ts NULLs do in SQL ASC.
+    const tsMs = (t) => {
+        const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:?\d{2})?$/.exec(String(t || ''));
+        if (!m) { const p = Date.parse(String(t || '')); return Number.isFinite(p) ? p : NaN; }
+        let ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0), m[7] ? Number(m[7].padEnd(3, '0').slice(0, 3)) : 0);
+        if (m[8] && m[8] !== 'Z') {
+            const digits = m[8].slice(1).replace(':', '');
+            ms -= (m[8][0] === '-' ? -1 : 1) * ((+digits.slice(0, 2)) * 3600000 + (+digits.slice(2, 4) || 0) * 60000);
+        }
+        return ms;
+    };
+    const parseCursorJson = (s) => { try { return JSON.parse(Buffer.from(String(s || ''), 'base64url').toString('utf8')); } catch { return null; } };
+    // A complete archive cursor: every field the archive layer's decodeCursor requires,
+    // consistent (ref number = n, known source, parseable timestamp). Anything less is refused
+    // on GET and HEAD alike, before headers — an incomplete cursor would otherwise be silently
+    // ignored by the archive layer and restart the stream from the beginning (a replay).
+    const completeArchiveCursor = (s) => {
+        const o = parseCursorJson(s);
+        if (!o || typeof o.t !== 'string' || !Number.isFinite(tsMs(o.t)) || typeof o.r !== 'string'
+            || !/^([crl])(\d+)$/.test(o.r) || !Number.isSafeInteger(o.n) || o.n < 1
+            || Number(o.r.slice(1)) !== o.n || !['chat', 'room', 'log'].includes(o.s)) return null;
+        return o;
+    };
+    // The stream's emitted cursor wraps the archive cursor with this connection's floor, walk
+    // position and per-source delivered-id high-water marks, so a reconnect resumes the late
+    // walk instead of losing it (or replaying the seed). A bare archive cursor (older frames)
+    // still decodes: floor/walk start at it, high-water marks at 0.
+    const decodeStreamCursor = (raw) => {
+        const o = parseCursorJson(raw);
+        if (!o || typeof o !== 'object') return null;
+        if (o.c === undefined) {
+            return completeArchiveCursor(raw) ? { c: raw, f: raw, w: raw, m: {} } : null;
+        }
+        if (!completeArchiveCursor(o.c)) return null;
+        if (o.f !== undefined && !completeArchiveCursor(o.f)) return null;
+        if (o.w !== undefined && !completeArchiveCursor(o.w)) return null;
+        if (o.m !== undefined && (typeof o.m !== 'object' || o.m === null || Object.entries(o.m).some(([k, v]) => !['chat', 'room', 'log'].includes(k) || !Number.isSafeInteger(v) || v < 0))) return null;
+        return { c: o.c, f: o.f || o.c, w: o.w || o.f || o.c, m: o.m || {} };
     };
     const keyOf = (m) => {
         const match = /^([crl])(\d+)$/.exec(String(m.ref || ''));
         return match && m.timestamp && m.source ? { t: m.timestamp, n: Number(match[2]), s: m.source } : null;
     };
-    const keyCmp = (a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : (a.n - b.n) || (a.s < b.s ? -1 : a.s > b.s ? 1 : 0));
+    const keyCmp = (a, b) => {
+        const ta = tsMs(a.t), tb = tsMs(b.t);
+        const taOk = Number.isFinite(ta), tbOk = Number.isFinite(tb);
+        if (taOk !== tbOk) return taOk ? -1 : 1;
+        if (taOk && ta !== tb) return ta < tb ? -1 : 1;
+        return (a.n - b.n) || (a.s < b.s ? -1 : a.s > b.s ? 1 : 0);
+    };
+    const decodeKey = (archiveCursor) => { const o = completeArchiveCursor(archiveCursor); return o ? { t: o.t, n: o.n, s: o.s } : null; };
     router.get('/messages/stream', wrap(async (req, res) => {
         const { opts, error } = listOpts(req.query, STREAM_FIELDS);
         if (error) return bad(res, error);
+        const resumed = opts.cursor ? decodeStreamCursor(opts.cursor) : null;
+        if (opts.cursor && !resumed) return bad(res, 'cursor is invalid');
         if (req.method === 'HEAD') return res.type('text/event-stream').end();
-        if (opts.cursor && !decodeKey(opts.cursor)) return bad(res, 'cursor is invalid');
         if (streamConnections >= STREAM_MAX_CONNECTIONS) return res.set('Retry-After', '15').status(503).json({ ok: false, error: 'Archive stream is full right now' });
         streamConnections++;
         let stopped = false;
@@ -238,42 +287,69 @@ function createArchiveApi() {
         let released = false;
         let timer = null;
         let expiry = null;
-        let cursor = opts.cursor || undefined;
+        let cursor = resumed?.c || undefined;
         let seeded = !!cursor;
-        let floor = decodeKey(cursor);
-        let floorCursor = cursor;
-        let walkCursor = cursor;
-        const seen = new Set();
+        let floorCursor = resumed?.f || null;
+        let walkCursor = resumed?.w || floorCursor;
+        let floor = floorCursor ? decodeKey(floorCursor) : null;
+        // Per-source numeric-id high-water marks: what this connection's late walk may deliver
+        // is bounded below by the marks carried in the resume cursor (rows inserted after those
+        // marks are genuinely late; everything at/below them was already delivered), and the
+        // marks advance with every delivery so the next resume carries them forward.
+        const startIds = { ...(resumed?.m || {}) };
+        const maxIds = { ...startIds };
+        const seen = new Map(); // ref -> key, for the eviction watermark below
+        let evictedFloor = null;
         const pending = [];
         let pendingBytes = 0;
         // The connection slot is released only once no poll read is in flight: freeing it at
         // disconnect while its DB read is still pending would let the cap over-admit work.
         const release = () => { if (!released) { released = true; streamConnections--; } };
-        const markSeen = (ref) => {
-            if (seen.has(ref)) return false;
-            seen.add(ref);
+        const markSeen = (m) => {
+            if (seen.has(m.ref)) return false;
+            const k = keyOf(m);
+            seen.set(m.ref, k);
+            if (k && !(maxIds[k.s] >= k.n)) maxIds[k.s] = k.n;
             if (seen.size > STREAM_SEEN_MAX) {
+                // Eviction must not resurrect delivered rows on the next walk cycle: remember
+                // the highest evicted key as a watermark and never re-deliver at/below it.
+                // (Bounded memory ⇒ bounded late window: a row archived late behind the
+                // watermark after an eviction is the documented loss; refetch via /messages.)
                 let n = seen.size - STREAM_SEEN_KEEP;
-                for (const old of seen) { if (n-- <= 0) break; seen.delete(old); }
+                for (const [oldRef, oldKey] of seen) {
+                    if (n-- <= 0) break;
+                    seen.delete(oldRef);
+                    if (oldKey && (!evictedFloor || keyCmp(oldKey, evictedFloor) > 0)) evictedFloor = oldKey;
+                }
             }
             return true;
         };
         function pump() {
             if (stopped || waitingForDrain) return;
             while (pending.length) {
-                const chunk = pending[0];
+                const chunk = pending.shift();
+                pendingBytes -= chunk.length;
                 if (!res.write(chunk)) {
+                    // write() accepted the chunk into the buffer; false only means pause.
+                    // Shifting it out BEFORE the check is what stops the drain handler from
+                    // sending the same frame a second time.
                     waitingForDrain = true;
                     res.once('drain', () => { waitingForDrain = false; pump(); });
                     break;
                 }
-                pending.shift();
-                pendingBytes -= chunk.length;
             }
         }
         const enqueue = (chunk) => { pending.push(chunk); pendingBytes += chunk.length; pump(); };
+        const emitCursor = () => {
+            if (!cursor) return cursor;
+            const o = { c: cursor };
+            if (floorCursor) o.f = floorCursor;
+            if (walkCursor) o.w = walkCursor;
+            if (Object.keys(maxIds).length) o.m = maxIds;
+            return Buffer.from(JSON.stringify(o), 'utf8').toString('base64url');
+        };
         const frame = (messages, late = false) =>
-            `event: messages\ndata: ${JSON.stringify({ ok: true, ...(late ? { late: true } : {}), messages: messages.map(messageV1), cursor })}\n\n`;
+            `event: messages\ndata: ${JSON.stringify({ ok: true, ...(late ? { late: true } : {}), messages: messages.map(messageV1), cursor: emitCursor() })}\n\n`;
         function stop() {
             if (stopped) return;
             stopped = true;
@@ -303,7 +379,7 @@ function createArchiveApi() {
                     seeded = true;
                     const page = await archive.messages({ ...opts, order: 'desc', limit: STREAM_PAGE, cursor: undefined });
                     if (stopped) return;
-                    const fresh = page.messages.filter((m) => markSeen(m.ref)).reverse();
+                    const fresh = page.messages.filter((m) => markSeen(m)).reverse();
                     if (page.messages.length) {
                         cursor = archive.keysetCursor(page.messages[0]) || cursor;
                         floorCursor = floorCursor || archive.keysetCursor(page.messages[page.messages.length - 1]);
@@ -313,10 +389,18 @@ function createArchiveApi() {
                     if (fresh.length) { enqueue(frame(fresh)); generated = true; }
                 }
                 let reachedTail = false;
-                for (let p = 0; p < STREAM_MAX_PAGES_PER_TICK && !stopped; p++) {
+                for (let p = 0; p < STREAM_MAX_PAGES_PER_TICK && !stopped && !waitingForDrain && pendingBytes <= STREAM_MAX_PENDING_BYTES; p++) {
                     const page = await archive.messages({ ...opts, order: 'asc', limit: STREAM_PAGE, cursor });
                     if (stopped) return;
-                    const fresh = page.messages.filter((m) => markSeen(m.ref));
+                    const fresh = page.messages.filter((m) => markSeen(m));
+                    if (!floor && page.messages.length) {
+                        // Empty seed (or a bare-cursor resume with no floor): the first row this
+                        // connection delivers becomes its floor, so late rows behind the advancing
+                        // cursor still reconcile instead of being lost with a null floor.
+                        floorCursor = archive.keysetCursor(page.messages[0]) || floorCursor;
+                        floor = decodeKey(floorCursor) || keyOf(page.messages[0]);
+                        if (!walkCursor) walkCursor = floorCursor;
+                    }
                     if (page.messages.length) cursor = page.nextCursor || archive.keysetCursor(page.messages[page.messages.length - 1]) || cursor;
                     reachedTail = !page.nextCursor;
                     if (fresh.length) { enqueue(frame(fresh)); generated = true; }
@@ -332,11 +416,19 @@ function createArchiveApi() {
                 if (reachedTail && !stopped && !waitingForDrain && pendingBytes <= STREAM_MAX_PENDING_BYTES && floor) {
                     const cursorKey = decodeKey(cursor);
                     let walkedPast = false;
-                    for (let p = 0; p < STREAM_MAX_PAGES_PER_TICK && !stopped; p++) {
+                    for (let p = 0; p < STREAM_MAX_PAGES_PER_TICK && !stopped && !waitingForDrain && pendingBytes <= STREAM_MAX_PENDING_BYTES; p++) {
                         const page = await archive.messages({ ...opts, order: 'asc', limit: STREAM_PAGE, cursor: walkCursor });
                         if (stopped) return;
-                        const inRange = page.messages.filter((m) => { const k = keyOf(m); return k && (!cursorKey || keyCmp(k, cursorKey) <= 0); });
-                        const late = inRange.filter((m) => markSeen(m.ref));
+                        // Late = in [floor, cursor] under the SQL keyset ordering (normalized
+                        // instants), inserted after this connection's resume marks, and not
+                        // already delivered (seen set, or below the eviction watermark).
+                        const inRange = page.messages.filter((m) => {
+                            const k = keyOf(m);
+                            return k && (!cursorKey || keyCmp(k, cursorKey) <= 0)
+                                && k.n > (startIds[k.s] || 0)
+                                && (!evictedFloor || keyCmp(k, evictedFloor) > 0);
+                        });
+                        const late = inRange.filter((m) => markSeen(m));
                         if (late.length) { enqueue(frame(late, true)); generated = true; }
                         const lastKey = page.messages.length ? keyOf(page.messages[page.messages.length - 1]) : null;
                         if (page.messages.length) walkCursor = page.nextCursor || archive.keysetCursor(page.messages[page.messages.length - 1]) || walkCursor;

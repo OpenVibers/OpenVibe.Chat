@@ -31,7 +31,7 @@ const DAY = '2026-10-26';
 const T = (min) => `${DAY}T10:${String(min).padStart(2, '0')}:00.000Z`;
 
 t('boot', async () => {
-    h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1', CHAT_LIMITS_MINUTE: '3', CHAT_LIMITS_HOUR: '100' } }); // same gate as the /logs pages; small person tier for the tier test
+    h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1', CHAT_LIMITS_MINUTE: '3', CHAT_LIMITS_HOUR: '100', CHAT_STREAM_SEEN_MAX: '1000' } }); // same gate as the /logs pages; small person tier for the tier test
     const { createArchiveApi, ANON_PER_ADDRESS_MINUTE } = require('../server/archive/api');
     assert.strictEqual(typeof createArchiveApi, 'function');
     assert.strictEqual(ANON_PER_ADDRESS_MINUTE, 60, 'anonymous tier is the lower per-address limit');
@@ -433,6 +433,142 @@ t('messages/stream: tied bursts deliver fully once, late arrivals reconcile, wit
     await second.reader.cancel().catch(() => {});
     const badCursor = await req('/api/v1/archive/messages/stream?scope=global&cursor=garbage', { 'x-forwarded-for': 'stream-badcursor-1' });
     assert.deepStrictEqual([badCursor.status, badCursor.body.ok, badCursor.body.error], [400, false, 'cursor is invalid']);
+});
+
+t('messages/stream: backpressure never duplicates, mixed-format late rows land, empty-seed floor, reconnect resumes late walk, seen-cap never replays', async () => {
+    const db2 = require('../server/db/database');
+    const insert = (id, text, ts) => db2.run('INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [id, null, 9101, null, 'zedalpha', text, 'chat', 1, 0, 0, null, SA, null, ts, null]);
+    const bulk = async (from, count, ts, prefix) => {
+        for (let base = from; base < from + count; base += 500) {
+            const n = Math.min(500, from + count - base);
+            const rows = [], params = [];
+            for (let i = 0; i < n; i++) {
+                const id = base + i;
+                rows.push('(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+                params.push(id, null, 9101, null, 'zedalpha', `${prefix}${id}`, 'chat', 1, 0, 0, null, SA, null, ts, null);
+            }
+            await db2.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id) VALUES ${rows.join(',')}`, params);
+        }
+    };
+    const parseFrames = (text) => {
+        const frames = [];
+        for (const block of text.split('\n\n')) {
+            const ev = /^event: (.+)$/m.exec(block)?.[1];
+            const data = /^data: (.+)$/m.exec(block)?.[1];
+            if (ev && data) { try { frames.push({ event: ev, data: JSON.parse(data) }); } catch { /* partial block */ } }
+        }
+        return frames;
+    };
+    const connect = async (qs) => {
+        const ac = new AbortController();
+        const r = await fetch(`${h.base}/api/v1/archive/messages/stream?${qs}`, { signal: ac.signal, headers: { 'x-forwarded-for': `streamfix2-${Math.random()}` } });
+        assert.strictEqual(r.status, 200, qs);
+        return { ac, reader: r.body.getReader(), decoder: new TextDecoder(), buf: '', frames: [], pos: 0 };
+    };
+    // Incremental parsing: re-parsing the whole accumulated buffer per chunk is O(n^2) JSON
+    // work and starves the deluge phase on a loaded machine; only complete blocks are parsed.
+    const parseNew = (s) => {
+        let idx;
+        while ((idx = s.buf.indexOf('\n\n', s.pos)) >= 0) {
+            const block = s.buf.slice(s.pos, idx);
+            const ev = /^event: (.+)$/m.exec(block)?.[1];
+            const data = /^data: (.+)$/m.exec(block)?.[1];
+            if (ev && data) { try { s.frames.push({ event: ev, data: JSON.parse(data) }); } catch { /* partial block */ } }
+            s.pos = idx + 2;
+        }
+    };
+    const until = async (s, pred, ms = 60000) => {
+        const end = Date.now() + ms;
+        while (Date.now() < end && !pred(s)) {
+            const { done, value } = await s.reader.read();
+            if (done) break;
+            s.buf += s.decoder.decode(value, { stream: true });
+            parseNew(s);
+        }
+        return pred(s);
+    };
+    const drain = async (s, ms) => {
+        const end = Date.now() + ms;
+        while (Date.now() < end) {
+            const { done, value } = await Promise.race([s.reader.read(), new Promise((r) => setTimeout(() => r({ done: false, value: null }), 300))]);
+            if (done) break;
+            if (value) { s.buf += s.decoder.decode(value, { stream: true }); parseNew(s); }
+        }
+    };
+    const refs = (s) => s.frames.flatMap((f) => f.event === 'messages' ? f.data.messages.map((m) => m.ref) : []);
+    const texts = (s) => s.frames.flatMap((f) => f.event === 'messages' ? f.data.messages.map((m) => m.text) : []);
+    const inRange = (r, lo, hi) => { const n = Number(r.slice(1)); return r.startsWith('c') && n >= lo && n < hi; };
+
+    // Complete-cursor validation is identical on HEAD and GET, before any headers/frames:
+    // garbage and an incomplete {t,n,s} cursor (no ref) both refuse; a clean HEAD is 200.
+    const headBad = await fetch(`${h.base}/api/v1/archive/messages/stream?scope=global&cursor=garbage`, { method: 'HEAD', headers: { 'x-forwarded-for': 'stream-head-1' } });
+    assert.strictEqual(headBad.status, 400, 'HEAD with a garbage cursor refuses before headers');
+    const incomplete = Buffer.from(JSON.stringify({ t: '2026-10-26T10:00:00.000Z', n: 9001, s: 'chat' }), 'utf8').toString('base64url');
+    const headInc = await fetch(`${h.base}/api/v1/archive/messages/stream?scope=global&cursor=${incomplete}`, { method: 'HEAD', headers: { 'x-forwarded-for': 'stream-head-2' } });
+    assert.strictEqual(headInc.status, 400, 'HEAD with an incomplete cursor refuses');
+    const getInc = await req(`/api/v1/archive/messages/stream?scope=global&cursor=${incomplete}`, { 'x-forwarded-for': 'stream-head-3' });
+    assert.deepStrictEqual([getInc.status, getInc.body.ok, getInc.body.error], [400, false, 'cursor is invalid'], 'GET with an incomplete cursor refuses the same way');
+    const headOk = await fetch(`${h.base}/api/v1/archive/messages/stream?scope=global`, { method: 'HEAD', headers: { 'x-forwarded-for': 'stream-head-4' } });
+    assert.strictEqual(headOk.status, 200, 'a clean HEAD still answers');
+
+    // Reconnect: a late row archived while disconnected is found by the resumed walk (the
+    // cursor carries the floor), and the seed is not replayed.
+    const first = await connect('scope=global');
+    assert.ok(await until(first, (x) => x.frames.some((f) => f.event === 'messages' && f.data.cursor)));
+    const cursor = first.frames.find((f) => f.event === 'messages' && f.data.cursor).data.cursor;
+    first.ac.abort();
+    await first.reader.cancel().catch(() => {});
+    await insert(32001, 'reconnectlate line', T(52));
+    const second = await connect(`scope=global&cursor=${encodeURIComponent(cursor)}`);
+    assert.ok(await until(second, (x) => texts(x).includes('reconnectlate line')), 'late row archived while away is delivered on reconnect');
+    assert.ok(!texts(second).includes('orchid visible global'), 'reconnect does not replay the seed');
+    second.ac.abort();
+    await second.reader.cancel().catch(() => {});
+
+    // Backpressure: stop reading while a burst lands, then drain — every row exactly once
+    // (write(false) must not re-send its chunk on drain).
+    const s = await connect('scope=global');
+    assert.ok(await until(s, (x) => x.frames.some((f) => f.event === 'messages' && f.data.messages.length)), 'seed arrives');
+    await bulk(20000, 400, '2026-10-26T12:00:00.000Z', 'bp');
+    await new Promise((r) => setTimeout(r, 3000)); // paused: server buffers hit backpressure
+    assert.ok(await until(s, (x) => refs(x).filter((r) => inRange(r, 20000, 20400)).length === 400, 90000), 'the whole burst arrives after the pause');
+    assert.strictEqual(new Set(refs(s)).size, refs(s).length, 'no frame is ever sent twice across a drain');
+
+    // Mixed stored formats: an offset-format late row (13:20+02:00 = 11:20Z, behind the
+    // 12:00 cursor but above the seed floor) reconciles — raw text order would have dropped
+    // it above the cursor.
+    await insert(20700, 'offsetlate line', '2026-10-26T13:20:00+02:00');
+    assert.ok(await until(s, (x) => x.frames.some((f) => f.event === 'messages' && f.data.late === true && f.data.messages.some((m) => m.text === 'offsetlate line'))), 'offset-format late row reconciles');
+    s.ac.abort();
+    await s.reader.cancel().catch(() => {});
+
+    // Empty seed sets its floor on the first delivered row: a later row archived behind the
+    // cursor (but after that first row) still reconciles.
+    await db2.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id, channel_slug) VALUES (9205, 'latefloor-room', 'Late Floor', 'community', 'public', 9101, NULL, NULL)");
+    const roomInsert = (id, text, ts) => db2.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (?, 9205, 9101, ?, ?, ?, 0)', [id, SA, text, ts]);
+    const rs = await connect('scope=room&roomSlug=latefloor-room');
+    await new Promise((r) => setTimeout(r, 1500)); // empty seed: no frames, no floor yet
+    await roomInsert(9401, 'floorfirst line', T(57));
+    assert.ok(await until(rs, (x) => texts(x).includes('floorfirst line')), 'first row after an empty seed streams forward');
+    await roomInsert(9402, 'floorsecond line', T(59));
+    assert.ok(await until(rs, (x) => texts(x).includes('floorsecond line')), 'second row streams forward past the floor');
+    await roomInsert(9403, 'floorlate line', T(58));
+    assert.ok(await until(rs, (x) => x.frames.some((f) => f.event === 'messages' && f.data.late === true && f.data.messages.some((m) => m.text === 'floorlate line'))), 'late row behind the empty-seed cursor reconciles');
+    rs.ac.abort();
+    await rs.reader.cancel().catch(() => {});
+
+    // Seen-cap bound: past the cap (1000 in this boot; 10000 in production) the dedupe memory
+    // evicts, but the walk must never resurrect already-delivered rows (watermark holds the line).
+    const ds = await connect('scope=global');
+    assert.ok(await until(ds, (x) => x.frames.some((f) => f.event === 'messages' && f.data.messages.length)), 'deluge seed arrives');
+    await bulk(21000, 1050, '2026-10-26T12:30:00.000Z', 'deluge');
+    assert.ok(await until(ds, (x) => refs(x).filter((r) => inRange(r, 21000, 22050)).length === 1050, 180000), `the whole deluge arrives (saw ${refs(ds).filter((r) => inRange(r, 21000, 22050)).length}/1050)`);
+    await drain(ds, 3500);
+    const allRefs = refs(ds);
+    assert.strictEqual(new Set(allRefs).size, allRefs.length, 'past the seen cap, nothing replays');
+    ds.ac.abort();
+    await ds.reader.cancel().catch(() => {});
 });
 
 t('messages/stream: the 64-connection cap refuses the 65th and frees slots only after reads settle', async () => {
