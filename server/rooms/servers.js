@@ -76,6 +76,10 @@ const cleanName = (v, min, max) => {
     return n.length >= min && n.length <= max ? n : null;
 };
 const randomCode = (n) => Array.from(crypto.randomBytes(n), (b) => INVITE_ALPHABET[b % INVITE_ALPHABET.length]).join('');
+// Shared thread ids (common.thread-reference@1, plan-connected-content-1219): minted once at
+// channel creation, never a service-local integer. 26 Crockford-base32 chars after the prefix.
+const THREAD_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const mintThreadId = () => `thr_${Array.from(crypto.randomBytes(26), (b) => THREAD_ALPHABET[b % 32]).join('')}`;
 
 async function bySlug(slug) { return await db.get('SELECT * FROM chat_servers WHERE slug = ? AND archived_at IS NULL', [String(slug || '').toLowerCase()]) || null; }
 async function byId(id) { return await db.get('SELECT * FROM chat_servers WHERE id = ? AND archived_at IS NULL', [Number(id)]) || null; }
@@ -136,6 +140,11 @@ function publicServer(s, extra = {}) {
 function publicChannel(r, extra = {}) {
     return {
         slug: r.channel_slug, room: r.slug, name: r.name, topic: r.topic || null, kind: r.forum_space ? 'forum' : r.stage_channel ? 'stage' : r.kind === 'call' ? 'voice' : 'text',
+        thread: r.thread_id ? {
+            id: r.thread_id, kind: 'channel',
+            owner: { service: 'chat', type: 'channel', id: r.channel_slug },
+            views: r.forum_space ? ['channel', 'forum'] : ['channel'],
+        } : null,
         position: Number(r.position) || 0, message_count: Number(r.message_count) || 0, last_message_at: r.last_message_at || null,
         category: r.category || null,
         ...(r.kind === 'call' ? { call_channel: `room-${r.slug}`, join_role: r.stage_channel ? 'participant' : rooms.joinRoleOf(r) } : {}), ...extra,
@@ -180,9 +189,15 @@ async function insertChannel(server, user, { name, kind, topic = null, position 
     const pos = position != null ? position : Number((await db.get('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM rooms WHERE server_id = ? AND kind = ?', [server.id, roomKind]) || {}).p) || 0;
     const t = topic ? String(topic).replace(/\s+/g, ' ').trim().slice(0, 200) || null : null;
     // The server owns its channels: owner_subject stays empty, so a person's own-room tools never act on one.
-    const r = await db.run(`INSERT INTO rooms (slug, name, topic, kind, visibility, owner_id, owner_subject, join_role, server_id, channel_slug, position, forum_space, stage_channel)
-                            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
-    [roomSlug, n, t, roomKind, server.visibility, server.owner_id, roomKind === 'call' ? (kind === 'stage' ? 'participant' : 'speaker') : null, server.id, cs, pos, kind === 'forum' ? String(community_space).toLowerCase() : null, kind === 'stage']);
+    // Text and forum channels are threads (plan-connected-content-1219): mint the shared id here,
+    // once, so every view and service names the same conversation. Voice/stage channels carry none.
+    let threadId = null;
+    if (kind === 'text' || kind === 'forum') {
+        do { threadId = mintThreadId(); } while (await db.get('SELECT 1 FROM rooms WHERE thread_id = ?', [threadId]));
+    }
+    const r = await db.run(`INSERT INTO rooms (slug, name, topic, kind, visibility, owner_id, owner_subject, join_role, server_id, channel_slug, position, forum_space, stage_channel, thread_id)
+                            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+    [roomSlug, n, t, roomKind, server.visibility, server.owner_id, roomKind === 'call' ? (kind === 'stage' ? 'participant' : 'speaker') : null, server.id, cs, pos, kind === 'forum' ? String(community_space).toLowerCase() : null, kind === 'stage', threadId]);
     if (kind === 'stage') await db.run('INSERT INTO chat_stage_sessions (room_id, topic) VALUES (?, ?)', [r.lastInsertRowid, t]);
     return await db.get('SELECT * FROM rooms WHERE id = ?', [r.lastInsertRowid]);
 }

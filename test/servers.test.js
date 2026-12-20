@@ -117,8 +117,12 @@ t('channels: admins add, rename, move and delete them; a server keeps one text c
         assert.strictEqual((await api('POST', '/saturday-raiders/channels', bob, { name: 'Town hall', kind: 'stage' })).body.code, 'servers.stage_disabled', 'the owner can turn stage channels off');
     } finally { settings.activate(previous); }
     let r = await api('POST', '/saturday-raiders/channels', bob, { name: 'Announcements', topic: 'News' });
+    assert.match(r.body.channel.thread.id, /^thr_[0-9A-HJKMNP-TV-Z]{26}$/, 'a text channel is minted its shared thread id (common.thread-reference@1)');
+    assert.deepStrictEqual(r.body.channel.thread.owner, { service: 'chat', type: 'channel', id: 'announcements' });
+    assert.deepStrictEqual(r.body.channel.thread.views, ['channel']);
     assert.deepStrictEqual([r.status, r.body.channel.slug, r.body.channel.kind], [201, 'announcements', 'text']);
     r = await api('POST', '/saturday-raiders/channels', bob, { name: 'Settings', kind: 'voice' });
+    assert.strictEqual(r.body.channel.thread, null, 'a voice channel carries no thread');
     assert.strictEqual(r.body.channel.slug, 'settings-voice', 'a channel never takes a page\'s address');
     await api('PATCH', '/saturday-raiders/channels/announcements', bob, { move: 'up' });
     assert.deepStrictEqual((await api('GET', '/saturday-raiders', bob)).body.channels.filter((c) => c.kind === 'text').map((c) => c.slug), ['announcements', 'general']);
