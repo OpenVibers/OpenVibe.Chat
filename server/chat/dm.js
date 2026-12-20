@@ -135,7 +135,7 @@ async function getConversations(userId) {
             (SELECT dm.message FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1) AS last_message,
             (SELECT dm.sender_id FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1) AS last_sender_id,
             (SELECT dm.created_at FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1) AS last_message_at,
-            (SELECT COUNT(*) FROM dm_messages dm WHERE dm.conversation_id = c.id AND dm.id > p.last_read_message_id AND dm.sender_id != ?) AS unread_count
+            (SELECT COUNT(*) FROM dm_messages dm WHERE dm.conversation_id = c.id AND dm.sender_id != ? AND dm.id > CASE WHEN p.last_read_at > p.read_cursor_at THEN GREATEST(p.last_read_message_id, COALESCE((SELECT MAX(m2.id) FROM dm_messages m2 WHERE m2.conversation_id = c.id AND m2.created_at <= p.last_read_at), 0)) ELSE p.last_read_message_id END) AS unread_count
         FROM dm_conversations c
         JOIN dm_participants p ON p.conversation_id = c.id AND p.user_id = ?
         ORDER BY
@@ -390,21 +390,36 @@ async function getMessagesPage(conversationId, { before = null, limit = 50 } = {
 }
 
 /**
- * Mark a conversation as read for a user (set last_read_at to now). Receipts (seen_at) are scoped to the message ids
- * delivered to this reader: an undelivered older page, a poll and a bare mark-read call never mark unseen messages seen.
+ * Mark a conversation as read for a user, in one of two shapes:
+ *   - explicit mark-all (deliveredIds null: opening the conversation, or the sender auto-mark on send):
+ *     both cursors advance to the newest message. The timestamp keeps pre-id-cursor readers honest
+ *     through a rollback; the id cursor keeps same-second replies counting after the rollout.
+ *   - partial acknowledgement (deliveredIds array: seen receipts for handed-over messages): the id
+ *     cursor advances only to the newest delivered message in this conversation — never past a message
+ *     this client was not handed, so a delayed or retried ack cannot clear a message that arrived after
+ *     the ack was composed. The timestamp cursor stays put: a partial ack is not a read of the room.
+ * Receipts (seen_at) are scoped to the delivered ids either way: an undelivered older page, a poll and
+ * a bare mark-read call never mark unseen messages seen.
  */
 async function markRead(conversationId, userId, deliveredIds = null) {
-    // The id marker advances with the timestamp: unread counts by id, because ov_now() has only one-second
-    // precision and a reply inside the same second as the last read would compare equal and never count.
-    await db.run(
-        `UPDATE dm_participants SET last_read_at = ov_now(), last_read_message_id = COALESCE((SELECT MAX(id) FROM dm_messages WHERE conversation_id = ?), 0) WHERE conversation_id = ? AND user_id = ?`,
-        [conversationId, conversationId, userId]
-    );
-    // A message becomes seen when someone other than its sender is actually delivered it; no actor is stored.
     const ids = Array.isArray(deliveredIds)
         ? [...new Set(deliveredIds.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))].slice(0, 500)
-        : [];
-    if (!ids.length) return [];
+        : null;
+    if (ids) {
+        if (ids.length) {
+            await db.run(
+                `UPDATE dm_participants SET last_read_message_id = GREATEST(last_read_message_id, COALESCE((SELECT MAX(m.id) FROM dm_messages m WHERE m.conversation_id = ? AND m.id IN (${ids.map(() => '?').join(',')})), 0)), read_cursor_at = ov_now() WHERE conversation_id = ? AND user_id = ?`,
+                [conversationId, ...ids, conversationId, userId]
+            );
+        }
+    } else {
+        await db.run(
+            `UPDATE dm_participants SET last_read_at = ov_now(), read_cursor_at = ov_now(), last_read_message_id = COALESCE((SELECT MAX(id) FROM dm_messages WHERE conversation_id = ?), 0) WHERE conversation_id = ? AND user_id = ?`,
+            [conversationId, conversationId, userId]
+        );
+    }
+    if (!ids || !ids.length) return [];
+    // A message becomes seen when someone other than its sender is actually delivered it; no actor is stored.
     await db.run(
         `UPDATE dm_messages SET seen_at = ov_now()
          WHERE conversation_id = ? AND sender_id != ? AND seen_at IS NULL AND id IN (${ids.map(() => '?').join(',')})`,
@@ -438,6 +453,13 @@ async function conversationStats(conversationId) {
 
 /**
  * Get total unread message count across all conversations for a user.
+ *
+ * The effective read cursor reconciles the two writers: when the timestamp cursor is ahead of the
+ * id cursor's own write stamp (read_cursor_at), an old-version writer moved it during rollout or
+ * rollback, so the cursor also credits every message at-or-before that timestamp. Otherwise the id
+ * cursor stands alone — a same-second reply after the reader's own send must count unread, which a
+ * blind max(timestamp-derived, id) would swallow. Partial acks advance only the id cursor (and its
+ * stamp), never the timestamp, so they cannot pull the reconciled side past an undelivered message.
  */
 async function getTotalUnread(userId) {
     const row = await db.get(`
@@ -445,7 +467,7 @@ async function getTotalUnread(userId) {
             SELECT COUNT(*) as unread
             FROM dm_messages m
             JOIN dm_participants p ON p.conversation_id = m.conversation_id AND p.user_id = ?
-            WHERE m.id > p.last_read_message_id AND m.sender_id != ?
+            WHERE m.sender_id != ? AND m.id > CASE WHEN p.last_read_at > p.read_cursor_at THEN GREATEST(p.last_read_message_id, COALESCE((SELECT MAX(m2.id) FROM dm_messages m2 WHERE m2.conversation_id = m.conversation_id AND m2.created_at <= p.last_read_at), 0)) ELSE p.last_read_message_id END
         ) AS per_conversation
     `, [userId, userId]);
     return row?.total || 0;
