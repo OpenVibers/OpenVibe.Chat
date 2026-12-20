@@ -1,4 +1,4 @@
-/* channel-embed.js — the live half of /embed/channel/:username (M8-PIPCHAT): join the channel's room on
+/* channel-embed.js — the live half of /channel/:username (M8-PIPCHAT): join the channel's room on
    /ws/chat the way Live's client does (join by channel name, chat-server.js), append what arrives, and send
    the shared composer's words into the same room. The page without this file is the server-rendered history,
    read-only when signed out. User text is always set with textContent, never parsed as HTML. */

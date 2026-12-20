@@ -1957,7 +1957,7 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
     // (page()'s embedded branch above). The room is the channel room Live's client joins on /ws/chat by
     // streamer (`join {channel}` — chat-server.js), so the player and the channel popout share one room.
     // Signed out it is read-only: history without a composer.
-    router.get('/embed/channel/:username', async (req, res, next) => {
+    router.get('/channel/:username', async (req, res, next) => {
         try {
             const username = String(req.params.username || '');
             if (!/^[A-Za-z0-9._-]{1,80}$/.test(username)) return res.status(404).type('text').send('No such channel');
