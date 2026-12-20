@@ -1178,9 +1178,18 @@
   var reads = { seen: function () {} };
 
   // ── Who is here (12-16, the owner on Global: "you cant view who is live in the chat room like you could in old global
-  // … add users list type shit"): the header's button shows up to three faces and how many are here; it opens the list,
+  // … add users list type shit"): the header's button shows a live-first facepile and count; it opens the list,
   // who is live first (with the way to their stream), then everyone else here, then the guests. The chat server builds
   // it per viewer (getUserList: a stranger's state is never disclosed, someone hidden from user lists is only counted).
+  function hereGlyph(name) {
+    var icon = el('i'); icon.setAttribute('data-ov-icon', name); icon.setAttribute('aria-hidden', 'true');
+    return icon;
+  }
+  function hereClose(onClose) {
+    var button = el('button', 'oc-here-x'); button.type = 'button'; button.setAttribute('aria-label', 'Close');
+    button.appendChild(hereGlyph('close')); button.addEventListener('click', onClose);
+    return button;
+  }
   function hereList() {
     var btn = document.getElementById('oc-here');
     if (!btn) return { update: function () {}, ask: function () {} };
@@ -1193,6 +1202,13 @@
       var s = presenceState(u.presence);
       if (s) { f.dataset.state = s; f.style.setProperty('--ovp', PRESENCE[s].color); }
       return f;
+    }
+    // 12-19 (the owner, on Maticus asking where the Global guest list went: "displays the avatars stacked up of the
+    // people/anons that are online in the room, so that users don't get confused"): guests get a face in the pile too.
+    function guestFace() {
+      var g = el('span', 'oc-here-face oc-here-guest');
+      g.appendChild(hereGlyph('user'));
+      return g;
     }
     function row(u) {
       var li = el('li', 'oc-here-row');
@@ -1229,13 +1245,57 @@
     function open() {
       pop = el('div', 'oc-here-pop'); pop.id = 'oc-here-pop'; pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', "Who's here");
       var head = el('div', 'oc-here-top'); head.appendChild(el('strong', null, "Who's here"));
-      var x = el('button', 'oc-here-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', function () { close(); btn.focus(); });
+      var x = hereClose(function () { close(); btn.focus(); });
       head.appendChild(x); pop.appendChild(head); pop.appendChild(el('div', 'oc-here-body'));
       btn.parentNode.appendChild(pop);
       btn.setAttribute('aria-expanded', 'true');
       draw(); ask();
     }
     btn.addEventListener('click', function () { if (pop) close(); else open(); });
+    // One face on the narrowest screens, up to three on other phones, four on wide screens.
+    var narrow = window.matchMedia && window.matchMedia('(max-width: 375px)');
+    var phone = window.matchMedia && window.matchMedia('(max-width: 520px)');
+    var toolbar = btn.closest('.oc-global-toolbar');
+    var identity = toolbar && toolbar.querySelector('.oc-global-identity');
+    var title = identity && identity.querySelector('.oc-chan-title');
+    var tools = toolbar && toolbar.querySelector('.oc-chan-tools');
+    function paintPile() {
+      if (!last) return;
+      var users = Array.isArray(last.logged) ? last.logged : [];
+      var guests = Number(last.anonCount) || 0; // Hidden people count toward +N, not toward the guest glyph.
+      var total = users.length + guests + (Number(last.hiddenCount) || 0);
+      var mineSubject = self && self.dataset.ocSelfSubject;
+      var rank = function (u) { return presenceState(u.presence) === 'live' ? 0 : (mineSubject && u.subject === mineSubject ? 2 : 1); };
+      var order = users.slice().sort(function (a, b) { return rank(a) - rank(b); });
+      var roomFor = narrow && narrow.matches ? 1 : phone && phone.matches ? 3 : 4;
+      var faces = btn.querySelector('.oc-here-faces');
+      do {
+        faces.textContent = '';
+        var people = order.slice(0, roomFor);
+        people.forEach(function (u) { faces.appendChild(face(u)); });
+        var guestShown = guests > 0 && people.length < roomFor ? 1 : 0;
+        if (guestShown) faces.appendChild(guestFace());
+        var more = total - people.length - guestShown;
+        if (more > 0) faces.appendChild(el('span', 'oc-here-face oc-here-more-n', more > 99 ? '99+' : '+' + more));
+        btn.classList.toggle('has-pile', faces.childNodes.length > 0);
+        // Keep the actual unshrunk title and dot together. If the tools wrap, give back one face
+        // at a time; the overflow chip and the full accessible roster still count everyone.
+        if (!(phone && phone.matches && identity && tools && tools.getBoundingClientRect().top >= identity.getBoundingClientRect().bottom)) break;
+      } while (--roomFor > 0);
+    }
+    [narrow, phone].filter(Boolean).forEach(function (m) {
+      if (m.addEventListener) m.addEventListener('change', paintPile); else if (m.addListener) m.addListener(paintPile);
+    });
+    if (toolbar && title && window.ResizeObserver) {
+      var headerWidth, titleWidth;
+      var fit = new ResizeObserver(function () {
+        var width = toolbar.clientWidth, textWidth = title.getBoundingClientRect().width;
+        if (width === headerWidth && textWidth === titleWidth) return;
+        headerWidth = width; titleWidth = textWidth;
+        paintPile();
+      });
+      fit.observe(toolbar); fit.observe(title);
+    }
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && pop) { close(); btn.focus(); } });
     document.addEventListener('click', function (e) { if (pop && !pop.contains(e.target) && !btn.contains(e.target)) close(); });
     return {
@@ -1245,7 +1305,6 @@
         last = list;
         var users = Array.isArray(list.logged) ? list.logged : [];
         var n = users.length + (Number(list.anonCount) || 0) + (Number(list.hiddenCount) || 0);
-        var faces = btn.querySelector('.oc-here-faces'); faces.textContent = '';
         var ownState = null;
         if (self) {
           var mark = self.querySelector('.oc-av');
@@ -1253,14 +1312,14 @@
           ownState = mine ? presenceState(mine.presence) : null;
           if (ownState) { mark.dataset.state = ownState; mark.style.setProperty('--ovp', PRESENCE[ownState].color); }
           else { delete mark.dataset.state; mark.style.removeProperty('--ovp'); }
-        } else {
-          users.slice(0, btn.closest('.oc-global-toolbar') ? 1 : 3).forEach(function (u) { faces.appendChild(face(u)); });
         }
+        btn.classList.add('has-roster');
+        btn.hidden = false;
+        paintPile();
         var liveN = users.filter(function (u) { return presenceState(u.presence) === 'live'; }).length;
         btn.querySelector('.oc-here-n').textContent = n + ' here' + (liveN ? ' \u00b7 ' + liveN + ' live' : '');
         btn.setAttribute('aria-label', n + ' here' + (liveN ? ', ' + liveN + ' live' : '') + ": who's here" + (ownState ? ', your presence: ' + PRESENCE[ownState].a11y : ''));
         btn.classList.toggle('has-live', liveN > 0);
-        btn.hidden = false;
         draw();
       },
     };
@@ -1398,7 +1457,7 @@
       var top = el('div', 'oc-find-top');
       var input = el('input', 'oc-find-input'); input.type = 'search'; input.placeholder = 'Search Global'; input.setAttribute('aria-label', 'Search Global'); input.maxLength = 80;
       input.addEventListener('input', function () { clearTimeout(timer); var q = input.value.trim(); timer = setTimeout(function () { var b = pop && pop.querySelector('.oc-find-more'); if (b) b.remove(); search(q); }, 250); });
-      var x = el('button', 'oc-here-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', function () { close(); btn.focus(); });
+      var x = hereClose(function () { close(); btn.focus(); });
       top.appendChild(input); top.appendChild(x); pop.appendChild(top);
       var st = el('p', 'oc-find-state'); st.setAttribute('role', 'status'); st.hidden = true; pop.appendChild(st);
       var wrap = el('div', 'oc-find-body'); wrap.appendChild(el('ol', 'oc-find-list')); pop.appendChild(wrap);
