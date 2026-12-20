@@ -210,7 +210,7 @@ t('the rest of chat is inside the shell too: Global chat, Rooms, a room, setting
     assert.match(r.text, /class="oc-app"/, 'the shell on Global chat');
     assert.match(r.text, /class="oc-rail-icon oc-rail-global is-active" href="\/"/, 'Global chat on the rail');
     assert.match(r.text, /<div class="oc-app" data-oc-app data-oc-panel="main">/, 'the Global feed is the default panel');
-    assert.match(r.text, /<aside class="oc-side" aria-label="Global chat navigation"><div id="oc-global-nav">/, 'the optional sidebar contains Global navigation');
+    assert.match(r.text, /<aside class="oc-side"(?: data-ov-scroll="overlay")? aria-label="Global chat navigation"><div id="oc-global-nav">/, 'the optional sidebar contains Global navigation');
     assert.match(r.text, /id="oc-feed"/, 'the global feed');
     assert.match(r.text, /id="oc-compose"/, 'and the composer');
 

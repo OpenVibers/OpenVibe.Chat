@@ -27,8 +27,10 @@ assert.match(html, /<script src="[^"]*ov-scroll\.js\?[^\"]*" defer><\/script>/, 
 // and the inserted rail never opens the flex column's gap above the first rail icon — 8px on
 // desktop, 10px on a phone, including when the rail was scanned while hidden.
 const css = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', 'chat-shell.css'), 'utf8');
-assert.match(css, /\.oc-app \.ovs-track \{ pointer-events: none; \}/, 'a faded overlay track takes no pointer events');
-assert.match(css, /\.oc-app \.ovs-overlay:hover > \.ovs-rail \.ovs-track,[^}]*pointer-events: auto;/, 'a shown overlay track (hover/moving/dragging) takes pointer events');
+assert.match(css, /\.oc-app \.ovs-track \{ pointer-events: none; \}/, 'the overlay track itself never takes pointer events');
+assert.match(css, /\.oc-app \.ovs-thumb \{ pointer-events: none; \}/, 'a faded overlay thumb takes no pointer events');
+assert.match(css, /\.oc-app \.ovs-overlay:hover > \.ovs-rail \.ovs-thumb,[^}]*pointer-events: auto;/, 'a shown overlay thumb (hover/moving/dragging) takes pointer events');
+assert.doesNotMatch(css, /\.ovs-track[^}]*pointer-events:\s*auto/, 'no Chat rule ever hands the track pointer events — edge links always win');
 assert.match(css, /\.oc-rail > \.ovs-rail \{ margin-bottom: -8px; \}/, 'the inserted rail cancels the desktop rail gap');
 assert.match(css, /\.oc-app > \.oc-rail > \.ovs-rail \{ margin-bottom: -10px; \}/, 'the inserted rail cancels the phone rail gap');
 
