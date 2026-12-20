@@ -7,21 +7,22 @@ const path = require('node:path');
 const chrome = require('openvibe-shared/browser-harness');
 const { globalMessage } = require('../server/web/pages');
 const WEB = path.join(__dirname, '..', 'public', 'web');
-const SHARED = process.env.OV_PERSON_CARD_SHARED_DIR || path.dirname(require.resolve('openvibe-shared/package.json'));
-const files = fs.readFileSync(path.join(SHARED, 'ov-user.js'), 'utf8');
-if (process.env.OV_SKIP_BROWSER === '1' || !chrome.findChrome() || !/function show\(username, at, options/.test(files)) {
-    console.log('global-person-card-shared-chrome: skipped (needs Chrome and the Shared universal card; OV_PERSON_CARD_SHARED_DIR before release)');
+const SHARED = path.dirname(require.resolve('openvibe-shared/package.json'));
+if (process.env.OV_SKIP_BROWSER === '1' || !chrome.findChrome()) {
+    console.log('global-person-card-shared-chrome: skipped (needs Chrome)');
     process.exit(0);
 }
 const person = n => 'usr_' + String(n).padStart(26, '0');
 const VIEWER = person(1), BOB = person(2), RELAY = person(3);
+// A displayed message can be older than a username change. The card must use its retained subject.
+const FORMER_HANDLE = 'old_bob';
 const stamp = new Date().toISOString();
 const author = (id, user, subject, username, rest = {}) => ({
     id, user_id: user, subject, username, display_name: username, timestamp: stamp, message: 'A fixture line', ...rest
 });
 const rows = [
     author(9, 1, VIEWER, 'Viewer'),
-    author(10, 2, BOB, 'Bob', {
+    author(10, 2, BOB, FORMER_HANDLE, {
         stream_id: 901, stream_channel: 'fixture', stream_channel_name: 'Fixture room', source_stream_title: 'The show',
         stream_channel_subject: RELAY, channel_user_id: 2, source_is_live: true,
     }),
@@ -29,7 +30,7 @@ const rows = [
 ];
 const sharedFiles = new Set(['ov-user.js', 'ov-user.css', 'user-card.js', 'ov-window.js', 'ov-window.css', 'ov-float.js', 'ov-float.css', 'ov-glyphs.js', 'ov-glyphs.css']);
 const webFiles = new Set(['chat.js', 'chat-shell.js', 'chat.css', 'chat-shell.css', 'chat-history.js']);
-const reads = [];
+const reads = [], subjectReads = [];
 function page(view, theme, viewer) {
     const account = viewer !== 'guest';
     const role = viewer === 'mod' ? 'mod' : 'member';
@@ -85,6 +86,7 @@ const server = http.createServer((req, res) => {
     const pinned = /^\/api\/users\/(usr_\w+)\/card$/.exec(url.pathname);
     if (pinned && [VIEWER, BOB].includes(pinned[1])) {
         const subject = pinned[1];
+        subjectReads.push(subject);
         res.setHeader('Content-Type', 'application/json');
         return res.end(JSON.stringify({ user: { username: subject === BOB ? 'bob' : 'viewer', subject_id: subject } }));
     }
@@ -93,8 +95,9 @@ const server = http.createServer((req, res) => {
         const who = lookup[1].toLowerCase(), token = req.headers.authorization || '';
         reads.push([who, token]);
         const actions = token && who === 'bob' ? [
-            { id: 'message', label: 'Message', href: 'https://openvibe.chat/messages/new?to=bob' },
-            { id: 'call', label: 'Call', href: 'https://openvibe.chat/messages/new?to=bob&call=1' },
+            // Network #1528: links carry both display handle and the stable subject.
+            { id: 'message', label: 'Message', href: 'https://openvibe.chat/messages/new?to=bob&subject=' + BOB },
+            { id: 'call', label: 'Call', href: 'https://openvibe.chat/messages/new?to=bob&subject=' + BOB + '&call=1' },
             { id: 'add-friend', label: 'Add friend', method: 'POST', path: '/api/v1/me/friends/' + BOB },
             ...(token === 'Bearer mod-fixture' ? [{ id: 'staff-person', label: 'In admin', href: 'https://openvibe.network/admin#users?search=bob' }] : []),
         ] : [];
@@ -120,7 +123,8 @@ const snapshot = inChat(`(() => {
     return {
         frame: [w.innerWidth, w.innerHeight], inside: box.left >= 0 && box.top >= 0 && box.right <= w.innerWidth && box.bottom <= w.innerHeight + 1,
         sheet: panel.classList.contains('is-sheet'), reach, outsideRoom: panel.parentNode === d.body,
-        site: site.map(x => x.textContent), network: network.map(x => x.textContent), where: panel.querySelector('.ovu-where')?.textContent,
+        name: panel.querySelector('.ovu-name')?.textContent, site: site.map(x => x.textContent), network: network.map(x => x.textContent),
+        networkLinks: network.filter(x => x.tagName === 'A').map(x => [x.textContent, x.getAttribute('href')]), where: panel.querySelector('.ovu-where')?.textContent,
         mentionGlyph: !!panel.querySelector('.ovu-here [data-ov-icon="at"] svg'),
         legacy: d.querySelectorAll('.oc-pcard,#openvibe-usercard-overlay').length,
         cardCount: d.querySelectorAll(${JSON.stringify(selector)}).length,
@@ -175,6 +179,7 @@ const snapshot = inChat(`(() => {
                     });
                     if (process.env.OV_PERSON_CARD_TRACE) console.log('  measured');
                     assert.deepEqual(state.frame, [width, 260]);
+                    assert.equal(state.name, 'Bob', "the old message handle cannot redirect the subject's card");
                     assert.equal(state.sheet, width === 390);
                     assert.deepEqual(state.site, site);
                     assert.equal(state.mentionGlyph, site.includes('Mention'));
@@ -183,6 +188,14 @@ const snapshot = inChat(`(() => {
                     assert.ok(state.outsideRoom);
                     if (view === 'global') assert.equal(state.where, 'in Fixture room');
                     assert.deepEqual(state.network, viewer === 'guest' ? [] : ['Message', 'Call', 'Add friend', ...(viewer === 'mod' ? ['In admin'] : [])]);
+                    if (viewer !== 'guest') {
+                        const links = new Map(state.networkLinks);
+                        const message = new URL(links.get('Message')), call = new URL(links.get('Call'));
+                        assert.equal(message.origin + message.pathname, 'https://openvibe.chat/messages/new');
+                        assert.equal(call.origin + call.pathname, message.origin + message.pathname);
+                        assert.deepEqual([...message.searchParams.entries()], [['to', 'bob'], ['subject', BOB]]);
+                        assert.deepEqual([...call.searchParams.entries()], [['to', 'bob'], ['subject', BOB], ['call', '1']]);
+                    }
                     if (view !== 'global' && viewer === 'mod') {
                         await readFrame(inChat(`[...d.querySelectorAll('.ovu-here button')].find(b => b.textContent === 'Delete their recent messages').click()`));
                         assert.equal(await readFrame(inChat("d.querySelector('dialog.oc-person-action[open] p')?.textContent")), 'Delete 10 shown messages by @bob from the last five minutes in this room?');
@@ -203,6 +216,8 @@ const snapshot = inChat(`(() => {
                 }
             } finally { await pg.close(); await ctx.dispose(); }
         }
+        assert.ok(subjectReads.includes(BOB), 'the rendered stable subject was resolved');
+        assert.ok(!reads.some(([who]) => who === FORMER_HANDLE), 'the stale handle was never looked up');
         assert.ok(reads.some(([who, token]) => who === 'bob' && token === 'Bearer mod-fixture'));
         assert.ok(reads.some(([who, token]) => who === 'bob' && token === 'Bearer user-fixture'));
         assert.ok(reads.some(([who, token]) => who === 'bob' && !token));

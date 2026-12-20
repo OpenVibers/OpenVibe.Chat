@@ -126,6 +126,7 @@ const measure = '(' + function () {
         head: box(head), title: box(title), titleText: { left: titleText.left, right: titleText.right, width: titleText.width, lines: range.getClientRects().length },
         identity: box(identity), hereWidth: box(here).width, tracking: parseFloat(getComputedStyle(title).letterSpacing) || 0,
         toolbar: !!head?.classList.contains('oc-global-toolbar'), dot: box(head?.querySelector('#oc-live')),
+        personCardScripts: [...document.scripts].filter(s => /\/shared\/(?:ov-user|user-card|ov-glyphs)\.js(?:\?|$)/.test(s.src)).map(s => new URL(s.src).pathname),
         controls: ['.oc-global-nav-toggle', '#oc-find', '#oc-here', '.oc-insight summary', 'a[href="/settings"]'].map((s) => box(head?.querySelector(s))),
         glyphSizes: sizes(head, '.oc-icon-btn > svg').map(r => [r.width, r.height]),
         pile, label: label.textContent, labelWidth: box(label).width, a11y: here.getAttribute('aria-label'),
@@ -140,6 +141,7 @@ const measure = '(' + function () {
 function assertTitle(f, key) {
     const geometry = JSON.stringify({ text: f.titleText, title: f.title, dot: f.dot, whoWidth: f.hereWidth, overflow: f.overflow });
     assert.equal(f.titleText.lines, 1, key + ' title stays on one line: ' + geometry);
+    assert.deepEqual(f.personCardScripts, ['/shared/user-card.js', '/shared/ov-user.js', '/shared/ov-glyphs.js'], key + ' card and glyph scripts each load once');
     assert.ok(f.titleText.width > 70 && f.titleText.right <= f.title.right + 1, key + ' Global chat title is uncut: ' + geometry);
     assert.ok(f.dot.width > 0 && f.dot.x >= f.titleText.right, key + ' online dot is separate from the title: ' + geometry);
     assert.ok(f.overflow <= 1, key + ' no sideways overflow: ' + geometry);

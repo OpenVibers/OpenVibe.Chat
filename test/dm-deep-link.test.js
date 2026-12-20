@@ -54,7 +54,7 @@ t('an external Call link retains intent across sign-in but only a Chat confirmat
     const dm = require('../server/chat/dm');
     const callServer = require('../server/calls/call-server');
     const lifecycle = require('../server/calls/lifecycle');
-    const url = '/messages/new?to=bob&call=1';
+    const url = `/messages/new?to=bob&subject=${bob.subject_id}&call=1`;
     assert.strictEqual((await web(url)).location, `/auth/login?next=${encodeURIComponent(url)}`);
     assert.equal(await dm.findDirectConversation(ann.id, bob.id), null);
     for (let reload = 0; reload < 2; reload++) {
@@ -65,6 +65,12 @@ t('an external Call link retains intent across sign-in but only a Chat confirmat
         assert.match(page.text, /name="intent" value="call".*Start call/);
         assert.equal(await dm.findDirectConversation(ann.id, bob.id), null, 'reading this page never creates the DM');
     }
+    const withoutOrigin = await fetch(h.base + '/messages/new', {
+        method: 'POST', redirect: 'manual', headers: { cookie: `ov_token=${ann.token}` },
+        body: new URLSearchParams({ intent: 'call', subject_id: bob.subject_id }),
+    });
+    assert.equal(withoutOrigin.status, 403, 'the signed-in Call flow needs Chat-origin confirmation');
+    assert.equal(await dm.findDirectConversation(ann.id, bob.id), null);
     const post = await fetch(h.base + '/messages/new', {
         method: 'POST', redirect: 'manual', headers: { origin: SITE, cookie: `ov_token=${ann.token}` },
         body: new URLSearchParams({ intent: 'call', subject_id: bob.subject_id }),
@@ -90,6 +96,14 @@ t('a stable-subject Message landing passes the subject to the existing compose f
     assert.equal(page.status, 200);
     assert.ok(page.text.includes(`name="subject_id" value="${bob.subject_id}"`));
     assert.doesNotMatch(page.text, /name="intent" value="call"/);
+});
+
+t('a link whose current handle no longer matches the stable subject is not opened', async () => {
+    for (const q of ['', '&call=1']) {
+        const r = await web(`/messages/new?to=bob&subject=${ann.subject_id}${q}`, ann);
+        assert.strictEqual(r.status, 303);
+        assert.strictEqual(r.location, '/messages?error=Recipient%20unavailable');
+    }
 });
 
 t.run();
