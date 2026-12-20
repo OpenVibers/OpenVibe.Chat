@@ -701,6 +701,8 @@ html:is(.oc-shell-server, .oc-shell-channel) .oc-embedded :is(.oc-global-nav-tog
 /* The narrowest phones (12-19, review of Chat #949: at 360 px "Saved broadcast · 09:02" still took three lines at 12 px):
    the time steps onto its own line under the label, two short lines that fit the compact row. */
 @media (max-width: 380px) {
+    /* review of #949: the 12 px label needs 98 px and had 96: the row's two gaps give 2 px each */
+    .oc-feed.is-grouped > .oc-ev-row > .oc-ev { gap: 6px; }
     .oc-feed.is-grouped > .oc-ev-row .oc-ev-at { display: block; margin-left: 0; }
     .oc-feed.is-grouped > .oc-ev-row .oc-ev-at::before { content: none; }
 }
