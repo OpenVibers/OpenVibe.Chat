@@ -36,12 +36,38 @@
     }
     if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
   }
+  // A name with the effect its person wears (m.nameFX from Live's decor; openvibe-shared items.css draws it),
+  // as public/web/chat.js wearing() does: community badge image first, then the hat, then the name.
+  function wearing(m, text) {
+    var frag = document.createDocumentFragment();
+    var bf = m && m.badgeFX;
+    if (bf && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(bf.mediaId || ''))) {
+      var img = document.createElement('img');
+      img.className = 'ov-badge'; img.src = 'https://openvibe.media/o/' + bf.mediaId; img.alt = ''; img.width = 16; img.height = 16;
+      img.setAttribute('loading', 'lazy'); img.setAttribute('aria-hidden', 'true');
+      frag.appendChild(img);
+    }
+    var h = m && m.hatFX;
+    var glyph = h && typeof h.hatChar === 'string' ? h.hatChar.slice(0, 8) : '';
+    if (glyph) {
+      var hat = el('span', 'ov-hat' + (['float', 'pulse', 'warp'].indexOf(h.animated) >= 0 ? ' ov-hat-' + h.animated : ''), glyph);
+      hat.setAttribute('aria-hidden', 'true');
+      frag.appendChild(hat);
+    }
+    var cls = m && m.nameFX && /^name-fx-[a-z]{2,24}$/.test(String(m.nameFX.cssClass || '')) ? m.nameFX.cssClass : null;
+    frag.appendChild(cls ? el('span', 'ov-fx ' + cls, text) : document.createTextNode(text));
+    return frag;
+  }
+
   function render(m) {
     if (!m || thread.querySelector('[data-id="' + m.id + '"]')) return;
     var empty = document.getElementById('re-empty'); if (empty) empty.remove();
     var stick = nearBottom();
     var li = el('li', 're-msg' + (m.ai_member_id != null ? ' re-ai' : '')); li.dataset.id = String(m.id);
-    li.appendChild(el('b', null, m.display_name || m.username || 'someone'));
+    var who = el('b', null);
+    if (m.ai_member_id != null) who.textContent = m.display_name || m.username || 'someone';
+    else who.appendChild(wearing(m, m.display_name || m.username || 'someone'));
+    li.appendChild(who);
     if (m.ai_member_id != null) li.appendChild(el('span', 're-badge', 'AI'));
     li.appendChild(document.createTextNode(' '));
     var t = el('span', 're-text'); textNodes(t, String(m.message || '')); li.appendChild(t);

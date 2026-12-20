@@ -12,7 +12,7 @@ const { boot, suite } = require('./helpers');
 
 const t = suite('room embed');
 const SITE = 'https://openvibe.chat';
-let h, ann, bob;
+let h, ann, bob, cat;
 const page = (path, u, opts = {}) => fetch(`${h.base}${path}`, { redirect: 'manual', ...opts, headers: { ...(u ? { cookie: `ov_token=${u.token}` } : {}), ...(opts.headers || {}) } })
     .then(async (r) => ({ status: r.status, text: await r.text(), headers: r.headers }));
 const ticket = () => crypto.randomBytes(32).toString('base64url');
@@ -23,7 +23,11 @@ t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: SITE } });
     ann = h.addUser('ann', { subject: ids.newId('user') });
     bob = h.addUser('bob', { subject: ids.newId('user') });
-    for (const u of [ann, bob]) await h.ctx.upsertUser(h.live.users.get(u.id));
+    cat = h.addUser('cat', { subject: ids.newId('user') });
+    for (const u of [ann, bob, cat]) await h.ctx.upsertUser(h.live.users.get(u.id));
+    // Decor is set before anyone posts: the cosmetic cache warms on the first post and would hold {} otherwise.
+    h.live.decor.set(Number(ann.id), { cosmetic: { nameFX: { itemId: 'fx_rainbow', cssClass: 'name-fx-rainbow' }, hatFX: { itemId: 'hat_crown', hatChar: '👑', animated: 'pulse' }, badgeFX: { mediaId: 'med_01JZ00000000000000000000B1' } }, tag: null });
+    h.live.decor.set(Number(cat.id), { cosmetic: { nameFX: { itemId: 'x', cssClass: 'evil" onload="x' }, hatFX: { itemId: 'y', hatChar: '<b>' } }, tag: null });
     assert.strictEqual((await h.http('POST', '/api/chat/rooms', { token: ann.token, body: { name: 'Pixel Fans', slug: 'pixel-fans' } })).status, 201);
     assert.strictEqual((await h.http('POST', '/api/chat/rooms', { token: ann.token, body: { name: 'Secret Club', slug: 'secret-club', visibility: 'private' } })).status, 201);
     await h.http('POST', '/api/chat/rooms/pixel-fans/messages', { token: ann.token, body: { message: 'Welcome! New lamps on https://pixellamp.example/new' } });
@@ -40,6 +44,20 @@ t('only a public room embeds, on any site, with its latest messages', async () =
     const vibe = (await h.http('POST', '/api/chat/vibe', { token: ann.token, body: { message: 'hi' } })).body;
     if (vibe && vibe.room) assert.strictEqual((await page(`/embed/room/${vibe.room.slug}`)).status, 404, 'a Vibe chat is private');
     assert.strictEqual((await page('/embed/room/no-such-room')).status, 404);
+});
+
+t('names in the frame wear their decor: name effect, hat and community badge, with items.css loaded', async () => {
+    assert.strictEqual((await h.http('POST', '/api/chat/rooms/pixel-fans/join', { token: cat.token })).status, 200);
+    assert.strictEqual((await h.http('POST', '/api/chat/rooms/pixel-fans/messages', { token: ann.token, body: { message: 'decorated hello' } })).status, 201);
+    assert.strictEqual((await h.http('POST', '/api/chat/rooms/pixel-fans/messages', { token: cat.token, body: { message: 'plain hello' } })).status, 201);
+    const r = await page('/embed/room/pixel-fans');
+    assert.strictEqual(r.status, 200);
+    assert.ok(r.text.includes('/shared/items.css'), 'the frame loads the shared items.css that draws name effects');
+    assert.ok(r.text.includes('class="ov-fx name-fx-rainbow"'), 'Ann\'s name carries her effect');
+    assert.ok(r.text.includes('ov-hat ov-hat-pulse') && r.text.includes('👑'), 'her hat stands before her name');
+    assert.ok(r.text.includes('src="https://openvibe.media/o/med_01JZ00000000000000000000B1"'), 'her community badge image leads');
+    assert.ok(!r.text.includes('evil" onload="x'), 'Bob\'s malformed effect class is refused, never printed raw');
+    assert.ok(!r.text.includes('<span class="ov-hat" aria-hidden="true"><b></span>'), 'his markup hat glyph is escaped text, not an element');
 });
 
 t('signing in from the frame: the window keeps the ticket out of every address, binds it, the frame collects the token once', async () => {
