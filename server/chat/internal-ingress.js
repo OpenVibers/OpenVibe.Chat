@@ -9,6 +9,8 @@ const ctx = require('../live-context');
 const dm = require('./dm');
 const serviceAuth = require('../net/service-auth');
 const streamEvents = require('./stream-events');
+const { createRelayClaims, CLAIM_CODE_RE } = require('../archive/claims');
+const relayClaims = createRelayClaims(db);
 
 const locks = new Map();
 const int = (v) => Number.isSafeInteger(v) && v > 0;
@@ -131,6 +133,17 @@ function validateMessage(b) {
     }
 }
 
+// A relayed name's claim proof (plan-public-chat piece 6): the claimant posts their one-time
+// code in their own platform chat; relay ingest suppresses that one message everywhere (no chat
+// copy, no archive row — a hidden row would still publish in /logs). Non-relay messages and
+// non-proofs pass untouched; the check is two lookups only when the code pattern is present.
+async function isClaimProof(platform, username, text) {
+    if (!platform || !text || !CLAIM_CODE_RE.test(text)) return false;
+    const name = String(username || '').replace(/^\[[^\]]+\]\s*/, '');
+    if (await relayClaims.match({ platform, name, codeText: text })) return true;
+    return relayClaims.codeMatchesVerified(platform, name, text);
+}
+
 async function writeMessage(b) {
     if (b.dm) {
         if (await dm.isBlockedEither(b.user_id, b.dm.to_user_id)) { const e = new Error('DM participants are blocked'); e.status = 403; throw e; }
@@ -140,6 +153,7 @@ async function writeMessage(b) {
         if (!message) bad('Invalid message');
         return { id: Number(message.id), conversation_id: Number(conversationId), to_user_id: b.dm.to_user_id };
     }
+    if (b.source_platform && await isClaimProof(b.source_platform, b.username, b.message)) return { suppressed: true };
     if (b.stream_id && !await ctx.ensureStream(b.stream_id)) missing('Stream not found');
     const saved = await db.saveChatMessage({ ...b, is_global: b.is_global ?? (!b.stream_id && !b.channel_user_id) });
     const id = Number(saved.lastInsertRowid);
@@ -150,6 +164,7 @@ async function writeMessage(b) {
 }
 
 async function deliverMessage(chatServer, b, result) {
+    if (result.suppressed) return;
     if (b.dm) {
         // The same message shape as dm-routes: the saved row plus the sender's account fields.
         // A retry after the row was deleted has nothing left to deliver.
@@ -398,7 +413,7 @@ async function writeModeration(b) {
     else if (b.action === 'relay-unhide') result = b.id ? await db.unhideRelayUser(b.id) : await db.unhideRelayUserByIdentity(b.channel_id, b.platform, b.external_username);
     else if (b.action === 'relay-record') result = await db.recordRelayUser(b.platform, b.username);
     // 12-19: every public relay message is logged where it was sent, hidden or banned senders included (relay_log)
-    else if (b.action === 'relay-log') result = await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
+    else if (b.action === 'relay-log') result = await isClaimProof(b.platform, b.username, b.message) ? { changes: 0 } : await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
     else if (b.action === 'tts-voice-override') result = b.params ? await db.setTtsVoiceOverride(b.identity_key, require('./tts-engine').clampVoiceParams(b.params), b.set_by) : await db.deleteTtsVoiceOverride(b.identity_key);
     else if (b.action === 'log') result = await db.logModerationAction(b);
     return { changes: result?.changes || 0, id: result?.lastInsertRowid ? Number(result.lastInsertRowid) : null };

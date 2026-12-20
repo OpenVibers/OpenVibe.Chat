@@ -16,6 +16,7 @@
 const crypto = require('crypto');
 
 const CODE_TTL_MS = 30 * 60 * 1000;
+const RECENT_PROOF_MS = 2 * 60 * 1000;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no easily-confused 0/O/1/I/L
 const CLAIM_CODE_RE = /\bov-claim-([a-z2-9]{4})\b/i;
 const PLATFORMS = { twitch: 'twitch', kick: 'kick', youtube: 'youtube', yt: 'youtube', rs: 'rs', robotstreamer: 'rs' };
@@ -99,7 +100,25 @@ function createRelayClaims(db, { now = () => Date.now(), makeCode = defaultCode 
             expires_at: r.expires_at, created_at: r.created_at }));
     }
 
-    return { issue, match, listForSubject };
+    // Non-consuming companion for relay ingest's second surface: the same proof message arrives
+    // twice (chat copy, then archive log), and match() is one-time. True when this exact code
+    // verified the claim within the last two minutes — ingest can suppress the log row too
+    // without minting a second verification.
+    async function codeMatchesVerified(platform, name, codeText) {
+        const m = CLAIM_CODE_RE.exec(String(codeText || ''));
+        if (!m) return false;
+        const pf = platformOf(platform);
+        const key = nameKeyOf(name);
+        if (!pf || !key) return false;
+        const row = await db.get('SELECT code_hash, verified_at FROM relay_name_claims WHERE platform = ? AND name_key = ?', [pf, key]);
+        if (!row || !row.verified_at) return false;
+        if (now() - new Date(row.verified_at).getTime() > RECENT_PROOF_MS) return false;
+        const a = Buffer.from(String(row.code_hash || ''), 'hex');
+        const b = Buffer.from(sha256(`ov-claim-${m[1].toUpperCase()}`), 'hex');
+        return a.length === b.length && crypto.timingSafeEqual(a, b);
+    }
+
+    return { issue, match, codeMatchesVerified, listForSubject };
 }
 
 module.exports = { createRelayClaims, CLAIM_CODE_RE, CODE_TTL_MS, platformOf, nameKeyOf };
