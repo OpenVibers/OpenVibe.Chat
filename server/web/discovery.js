@@ -109,6 +109,7 @@ function createDiscoveryRoutes({ config }) {
     const router = express.Router();
     const site = String(config.web.baseUrl).replace(/\/+$/, '');
     const abs = (p) => `${site}${p}`;
+    const archiveOn = !!(config && config.archivePages && config.archivePages.enabled);
     const commandLine = () => `## Command line
 
 Public rooms, servers, API paths and Markdown with curl and jq:
@@ -118,7 +119,15 @@ curl -fsS "${site}/api/chat/rooms" | jq '.public | map({slug, name})'
 curl -fsS "${site}/api/chat/servers" | jq '.public | map({slug, name})'
 curl -fsS "${site}/openapi.json" | jq '.paths | keys | length'
 curl -fsS -H "Accept: text/markdown" "${site}/" | head -20
-\`\`\``;
+\`\`\`${archiveOn ? `
+
+Public chat archive (public messages only; removed, private and opted-out messages are never returned):
+
+\`\`\`sh
+curl -fsS "${site}/api/v1/archive/search?q=openvibe&limit=20" | jq '.messages[:3] | map({ref, permalink: "${site}/logs/m/" + .ref})'
+curl -fsS "${site}/api/v1/archive/search?q=hello&scope=relay&platform=twitch&limit=20" | jq '.nextCursor'
+curl -fsS "${site}/logs/sitemap.xml" | head -20
+\`\`\`` : ''}`;
 
     // The prefetch rules the Speculation-Rules header names on Chat's pages (server/web/layout.js, plan 7.2).
     router.get('/speculation-rules.json', (req, res) => {
@@ -138,13 +147,26 @@ curl -fsS -H "Accept: text/markdown" "${site}/" | head -20
     });
 
     router.get('/llms.txt', (req, res) => {
+        const archiveSection = { title: 'Public chat archive', links: [
+            { title: 'Chat logs archive', url: abs('/logs'), note: 'every public message on OpenVibe.Chat — global chat and public rooms — readable without JavaScript, searchable and crawlable; direct messages, private rooms and removed messages are never in it' },
+            { title: 'Search the archive', url: abs('/logs/search'), note: 'whole-word search of public messages with filters for place, platform, author and time; the public JSON API is GET /api/v1/archive/search' },
+            { title: 'A person\'s public messages', url: abs('/logs/u'), note: 'a person, relayed name or guest label, newest first, with permalinks to each message' },
+        ] };
+        const optional = [
+            { title: 'What shipped on OpenVibe.Chat and Party', url: abs('/updates') },
+            { title: 'Sitemap', url: abs('/sitemap.xml'), note: 'the public pages above' },
+            ...(archiveOn ? [{ title: 'Public archive sitemap', url: abs('/logs/sitemap.xml'), note: 'the archive day pages in the public chat archive' }] : []),
+            { title: 'robots.txt', url: abs('/robots.txt') },
+            { title: 'Full text for language models', url: abs('/llms-full.txt') },
+        ];
         const llms = seo.llmsTxt({
             name: 'OpenVibe.Chat',
             // AGT-5: own pages link their Markdown twins (openvibe-shared 4.108.0). ## Optional is what an agent may skip.
             markdown: true,
             base: site,
             summary: 'OpenVibe.Chat: Vibe, OpenVibe\'s free assistant, global chat for the whole OpenVibe network, the chat of every stream on OpenVibe.Live, servers with text and voice channels, rooms, direct messages, calls and AI members.',
-            details: 'One OpenVibe account works here and on every other OpenVibe site. Anyone can read the global chat and the public rooms without an account; posting needs a signed-in person. The global chat and the public room pages are readable as plain HTML without JavaScript and update live over the site\'s own WebSocket. Direct messages, room settings and per-person API routes are never listed here.',
+            details: 'One OpenVibe account works here and on every other OpenVibe site. Anyone can read the global chat and the public rooms without an account; posting needs a signed-in person. The global chat and the public room pages are readable as plain HTML without JavaScript and update live over the site\'s own WebSocket. Direct messages, room settings and per-person API routes are never listed here.'
+                + (archiveOn ? ' Public chat is archived: public messages are searchable, crawlable and available through the public archive API; direct messages, private rooms, removed messages and opted-out messages are never included, and a person can hide their own public messages in settings.' : ''),
             sections: [
                 { title: 'Start here', links: [
                     { title: 'Actor', url: abs('/vibe'), note: 'Your agent: searches the web and OpenVibe, reads pages and pictures, remembers what it is asked to, sets up recurring work; chats are private to the signed-in person' },
@@ -152,6 +174,7 @@ curl -fsS -H "Accept: text/markdown" "${site}/" | head -20
                     { title: 'Rooms', url: abs('/rooms'), note: 'every public room, with its topic and activity' },
                     { title: 'Servers', url: abs('/servers'), note: 'public servers: groups with text and voice channels, roles and invites' },
                 ] },
+                ...(archiveOn ? [archiveSection] : []),
                 { title: 'Build with it', links: [
                     { title: 'Developers', url: abs('/developers'), note: 'a support inbox or a room on any website with one tag, the visitor API, openvibe-sdk/chat, feeds from Claude Code, signed webhooks, the limits' },
                 ] },
@@ -162,12 +185,7 @@ curl -fsS -H "Accept: text/markdown" "${site}/" | head -20
                     { title: 'The OpenVibe network for agents', url: 'https://openvibe.network/agents', note: 'every site and tool, MCP tools and CLI recipes' },
                 ] },
             ],
-            optional: [
-                { title: 'What shipped on OpenVibe.Chat and Party', url: abs('/updates') },
-                { title: 'Sitemap', url: abs('/sitemap.xml'), note: 'the public pages above' },
-                { title: 'robots.txt', url: abs('/robots.txt') },
-                { title: 'Full text for language models', url: abs('/llms-full.txt') },
-            ],
+            optional,
         });
         const body = llms.includes('\n## Optional\n')
             ? llms.replace('\n## Optional\n', `\n${commandLine()}\n\n## Optional\n`)
