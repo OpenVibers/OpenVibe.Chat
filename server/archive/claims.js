@@ -1,0 +1,105 @@
+'use strict';
+/**
+ * Relay name claims: issuance and proof-matching (plan-public-chat-1218 piece 6, steps 1-2).
+ *
+ * A relayed person (RobotStreamer, Kick, ...) has no OpenVibe account, so the archive needs proof a
+ * removal/opt-out request comes from whoever controls that name. The proof travels the same way their
+ * chat does: signed in to OpenVibe they claim the name here and get a one-time code (`ov-claim-7K2Q`,
+ * 30 minutes); posting it in any chat on that platform that OpenVibe relays is the proof — nobody else
+ * can post as that name. The relay ingest (next slice) matches CLAIM_CODE_RE against relayed messages,
+ * hides the code message, and calls match() here.
+ *
+ * This module is the claim lifecycle only (issue / match / list). HTTP endpoints, the settings UI and
+ * the ingest hook are the following slices; the archive-layer opt-out coverage of a claimed name rides
+ * on the subject link verified here.
+ */
+const crypto = require('crypto');
+
+const CODE_TTL_MS = 30 * 60 * 1000;
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no easily-confused 0/O/1/I/L
+const CLAIM_CODE_RE = /\bov-claim-([a-z2-9]{4})\b/i;
+const PLATFORMS = { twitch: 'twitch', kick: 'kick', youtube: 'youtube', yt: 'youtube', rs: 'rs', robotstreamer: 'rs' };
+
+function claimError(status, code, message) {
+    const err = new Error(message);
+    err.status = status;
+    err.code = code;
+    return err;
+}
+
+function platformOf(raw) {
+    return PLATFORMS[String(raw || '').trim().toLowerCase()] || null;
+}
+
+function nameKeyOf(name) {
+    return String(name || '').trim().toLowerCase();
+}
+
+function defaultCode() {
+    let out = '';
+    for (let i = 0; i < 4; i++) out += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
+    return `ov-claim-${out}`;
+}
+
+const sha256 = (s) => crypto.createHash('sha256').update(String(s), 'utf8').digest('hex');
+
+function createRelayClaims(db, { now = () => Date.now(), makeCode = defaultCode } = {}) {
+    const iso = (ms) => new Date(ms).toISOString();
+
+    /** Start (or restart, same subject) a claim. Returns { code, expiresAt } once — the code is never
+     *  stored, only its hash. A different subject (or anyone, once verified) gets 409 claim_taken. */
+    async function issue({ subjectId, platform, name } = {}) {
+        const subject = String(subjectId || '');
+        if (!subject) throw claimError(400, 'archive.claim_subject', 'A signed-in subject is required to claim a relayed name.');
+        const pf = platformOf(platform);
+        if (!pf) throw claimError(422, 'archive.claim_platform', 'platform must be twitch, kick, youtube or robotstreamer.');
+        const key = nameKeyOf(name);
+        if (!key) throw claimError(422, 'archive.claim_name', 'The relayed name is required.');
+        const at = now();
+        const existing = await db.get('SELECT * FROM relay_name_claims WHERE platform = ? AND name_key = ?', [pf, key]);
+        if (existing) {
+            if (existing.verified_at) {
+                if (existing.subject_id === subject) return { alreadyVerified: true, platform: pf, name: key };
+                throw claimError(409, 'archive.claim_taken', 'That relayed name is already claimed.');
+            }
+            if (existing.subject_id !== subject && Date.parse(existing.expires_at) > at) {
+                throw claimError(409, 'archive.claim_taken', 'That relayed name already has a claim in progress.');
+            }
+        }
+        const code = makeCode();
+        const expires = iso(at + CODE_TTL_MS);
+        await db.run(`INSERT INTO relay_name_claims (platform, name_key, subject_id, code_hash, created_at, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (platform, name_key) DO UPDATE SET subject_id = EXCLUDED.subject_id, code_hash = EXCLUDED.code_hash,
+                created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at, verified_at = NULL`,
+            [pf, key, subject, sha256(code), iso(at), expires]);
+        return { code, expiresAt: expires, platform: pf, name: key };
+    }
+
+    /** The relay saw `codeText` arrive from `name` on `platform`. True exactly once, for the live code. */
+    async function match({ platform, name, codeText } = {}) {
+        const pf = platformOf(platform);
+        const key = nameKeyOf(name);
+        const m = CLAIM_CODE_RE.exec(String(codeText || ''));
+        if (!pf || !key || !m) return false;
+        const code = `ov-claim-${m[1].toUpperCase()}`;
+        const row = await db.get('SELECT * FROM relay_name_claims WHERE platform = ? AND name_key = ? AND verified_at IS NULL', [pf, key]);
+        if (!row || Date.parse(row.expires_at) <= now()) return false;
+        const a = Buffer.from(sha256(code), 'utf8');
+        const b = Buffer.from(String(row.code_hash || ''), 'utf8');
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+        await db.run('UPDATE relay_name_claims SET verified_at = ? WHERE id = ? AND verified_at IS NULL', [iso(now()), row.id]);
+        return true;
+    }
+
+    /** The claimant's own claims (for the settings list). */
+    async function listForSubject(subjectId) {
+        const rows = await db.all('SELECT platform, name_key, verified_at, expires_at, created_at FROM relay_name_claims WHERE subject_id = ? ORDER BY created_at DESC', [String(subjectId || '')]);
+        return (rows || []).map((r) => ({ platform: r.platform, name: r.name_key, verified: Boolean(r.verified_at),
+            expires_at: r.expires_at, created_at: r.created_at }));
+    }
+
+    return { issue, match, listForSubject };
+}
+
+module.exports = { createRelayClaims, CLAIM_CODE_RE, CODE_TTL_MS, platformOf, nameKeyOf };
