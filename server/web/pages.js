@@ -1097,7 +1097,8 @@ ${box('archive_visible', 'Show my public chat messages in the public archive', !
 <p class="oc-set-save"><button type="submit">Save archive setting</button></p>
 </form>`}
 </section>
-${await aiKeySection(actor, req.query || {})}`,
+${await aiKeySection(actor, req.query || {})}
+${await relayClaimsSection(actor, req.query || {})}`,
                 mainLabel: 'Settings',
                 page: true,
             }),
@@ -1169,6 +1170,44 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
             else await db.run('INSERT INTO archive_opt_outs (subject_id) VALUES (?) ON CONFLICT (subject_id) DO NOTHING', [sid]);
             return res.redirect(303, '/settings?saved=1#oc-set-data');
         } catch (err) { return res.redirect(303, `/settings?error=${encodeURIComponent(err.message || 'Could not save that setting right now')}#oc-set-data`); }
+    });
+
+    // Relayed-name claims (plan-public-chat-1218 piece 6): prove a relayed name (RobotStreamer, Kick, Twitch,
+    // YouTube) is yours by posting a one-time code in that platform's own chat, where the relay matches it.
+    // The code is shown exactly once (it is only ever stored hashed); issuing rides the same service + limits
+    // as the archive API's POST /claims.
+    const relayClaims = require('../archive/claims').createRelayClaims(db);
+    const CLAIM_PLATFORMS = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', rs: 'RobotStreamer' };
+    async function relayClaimsSection(actor, q = {}) {
+        const sid = actor.user.subject_id;
+        if (!sid) return '';
+        let mine = null;
+        try { mine = await relayClaims.listForSubject(sid); } catch { mine = null; }
+        const code = /^ov-claim-[A-Z2-9]{4}$/.test(String(q.claim_code || '')) ? String(q.claim_code) : null;
+        const open = code || q.claim_verified ? ' open' : '';
+        const rows = (mine || []).map((c) => `<li><strong>${esc(c.name)}</strong> <span class="oc-muted">on ${esc(CLAIM_PLATFORMS[c.platform] || c.platform)}</span> — ${c.verified ? 'verified as yours' : `waiting for your code post (expires ${esc(c.expires_at || '')})`}</li>`).join('');
+        const options = Object.entries(CLAIM_PLATFORMS).map(([v, label]) => `<option value="${v}">${label}</option>`).join('');
+        return `<details class="oc-card oc-fold oc-claims" id="oc-set-claims"${open}><summary><span>Relayed names you claim${mine ? ` <span class="oc-muted">· ${mine.length}</span>` : ''}</span>${IC.chevron}</summary>
+<p class="oc-muted">Chat on RobotStreamer, Kick, Twitch and YouTube is relayed here under the name it used there, with no OpenVibe account behind it. If one of those names is you, claim it: you get a one-time code to post in that chat yourself — posting as the name is the proof — and once it verifies, the name follows your account here (your archive opt-out and removal requests cover it). Nobody else can claim it over you.</p>
+${code ? notice('ok', `Your code is <code>${esc(code)}</code>. Post it in your chat on that platform within 30 minutes. It is shown once — if you lose it, ask for a new one.`) : ''}
+${q.claim_verified ? notice('ok', 'That relayed name is already verified as yours.') : ''}
+${mine === null ? notice('error', 'Your relayed-name claims cannot be shown right now.') : `<p>${mine.length ? `<ul>${rows}</ul>` : '<span class="oc-muted">No relayed names claimed yet.</span>'}</p>
+<form class="oc-form" method="post" action="/settings/claims">
+<label>Platform <select name="platform">${options}</select></label>
+<label>The name exactly as it chats there <input name="name" required maxlength="120" autocomplete="off" spellcheck="false" placeholder="their name on that platform"></label>
+<p><button type="submit">Get my code</button></p>
+</form>`}</details>`;
+    }
+    router.post('/settings/claims', formLimit, sameSite, async (req, res) => {
+        const actor = await needUser(req, res); if (!actor) return;
+        const sid = actor.user.subject_id;
+        if (!sid) return res.redirect(303, `/settings?error=${encodeURIComponent('Claiming a relayed name needs your Network subject id, which this account does not have')}#oc-set-claims`);
+        const b = req.body || {};
+        try {
+            const out = await relayClaims.issue({ subjectId: sid, platform: b.platform, name: b.name });
+            if (out.alreadyVerified) return res.redirect(303, '/settings?claim_verified=1#oc-set-claims');
+            return res.redirect(303, `/settings?claim_code=${encodeURIComponent(out.code)}#oc-set-claims`);
+        } catch (err) { return res.redirect(303, `/settings?error=${encodeURIComponent(err.message || 'Could not start that claim right now')}#oc-set-claims`); }
     });
 
     router.post('/settings', formLimit, sameSite, async (req, res) => {

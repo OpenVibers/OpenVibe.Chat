@@ -269,6 +269,7 @@ function createLogRoutes({ config }) {
             description: `${esc(who)} has ${person.counts.total} public archived message${person.counts.total === 1 ? '' : 's'} on OpenVibe.Chat.`,
             body: `<main class="ov-logs"><h1>${esc(who)}${badge} <span class="ov-logs-sub">${esc(kindNote)}</span></h1>`
                 + `<p class="ov-logs-sub">${person.counts.total} public archived message${person.counts.total === 1 ? '' : 's'}${person.kind === 'relay' && !platform ? ' — pass ?platform= to narrow to one relay platform' : ''}.</p>`
+                + (person.platform ? '<p class="ov-logs-sub">Is this you? <a href="/settings#oc-set-claims">Claim this relayed name</a> — post a one-time code in that chat to prove you control it, and the name follows your account (opt-out and removals included).</p>' : '')
                 + (page.messages.length ? messageList(page.messages) : '<p>Nothing public is archived for this name.</p>')
                 + (page.nextCursor ? `<nav class="ov-logs-nav"><a href="?cursor=${encodeURIComponent(page.nextCursor)}${platform ? `&platform=${encodeURIComponent(platform)}` : ''}">Older messages →</a></nav>` : '')
                 + '</main>',
