@@ -12,6 +12,10 @@
  * credential that expires (TURN REST API: username `<expiry>:<tag>`, credential base64 HMAC-SHA1 of the
  * username); otherwise the static TURN_USERNAME / TURN_CREDENTIAL pair; a turn: URL with neither is left
  * out (a browser refuses such an entry outright). Nothing here asks another service.
+ *
+ * TURN_TLS_URL names the same relay over TLS (a turns: URL), next to a plain turn: TURN_URL. Networks that
+ * block the plain TURN port often still allow TLS, so that entry keeps a relay-only call possible there; it
+ * joins the list with the same credential and never replaces the plain entry.
  */
 const crypto = require('crypto');
 const express = require('express');
@@ -28,9 +32,18 @@ function normalizeTurnUrl(raw) {
     return `${m[1].toLowerCase()}:${m[2]}${m[3] || ''}`;
 }
 
+/** turns:host[:port][?query] — the TURN-over-TLS sibling; '' when it is not a usable turns: URL. */
+function normalizeTurnsUrl(raw) {
+    const v = String(raw || '').trim();
+    const m = /^(turns):(?:\/\/)?([^/?#@\s]+)([?][^#\s]*)?$/i.exec(v);
+    if (!m) return '';
+    return `${m[1].toLowerCase()}:${m[2]}${m[3] || ''}`;
+}
+
 function turnConfig(env = process.env) {
     return {
         url: normalizeTurnUrl(env.TURN_URL),
+        tlsUrl: normalizeTurnsUrl(env.TURN_TLS_URL),
         secret: String(env.TURN_AUTH_SECRET || '').trim(),
         username: String(env.TURN_USERNAME || '').trim(),
         credential: String(env.TURN_CREDENTIAL || '').trim(),
@@ -62,6 +75,12 @@ function iceServers(tag = 'anon', cfg = turnConfig(), now = Date.now(), ttlSecon
             query.set('transport', 'tcp');
             const tcp = `${base}?${query}`;
             for (const urls of configuredTcp ? [cfg.url] : [cfg.url, tcp]) servers.push({ urls, username: c.username, credential: c.credential });
+            // The same relay over TLS, when one is configured: a turns: URL, never a turn: one, and never a
+            // second copy of an address the list already carries.
+            const tls = normalizeTurnsUrl(cfg.tlsUrl);
+            if (tls && !/^turns:/i.test(cfg.url) && !servers.some((s) => s.urls === tls)) {
+                servers.push({ urls: tls, username: c.username, credential: c.credential });
+            }
             ephemeral = c.ephemeral;
         }
     }
@@ -78,4 +97,4 @@ function createIceRoutes() {
     return router;
 }
 
-module.exports = { createIceRoutes, iceServers, turnCredentials, normalizeTurnUrl, turnConfig, TTL_SECONDS };
+module.exports = { createIceRoutes, iceServers, turnCredentials, normalizeTurnUrl, normalizeTurnsUrl, turnConfig, TTL_SECONDS };
