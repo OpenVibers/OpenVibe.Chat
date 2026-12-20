@@ -134,15 +134,141 @@ function resetOwnershipCache() { _ownersSynced.clear(); }
 
 // Startup backfill bounds: a large deployment could have tens of thousands of chat refs; page the keyset reads
 // (servers, rooms and standalone rooms) and flush to Media in 200-ref batches so memory stays bounded, with an
-// explicit overall ceiling on one startup pass. Remaining refs are picked up by the next deployment/startup.
+// explicit overall ceiling on one startup pass. The position after the last successfully flushed batch is persisted
+// in chat_meta (cursor), so the next startup resumes at the tail instead of repeating the first maxRefs forever; a
+// complete pass resets the cursor to the start for the next cycle.
 const BACKFILL_PAGE_SIZE = 200;
 const BACKFILL_MAX_REFS = 20000;
+const BACKFILL_CURSOR_KEY = 'views.chat_ownership.backfill_cursor';
+
+function freshBackfillCursor() {
+    return { phase: 'servers', nextServerId: 0, currentServerId: null, currentRoomId: -1, pendingChannel: false, standaloneAfterId: -1 };
+}
+
+function normalizeBackfillCursor(raw) {
+    const fresh = freshBackfillCursor();
+    if (!raw || typeof raw !== 'object') return fresh;
+    const n = (v, fallback) => {
+        const x = Number(v);
+        return Number.isSafeInteger(x) && x >= -1 ? x : fallback;
+    };
+    const phase = raw.phase === 'standalone' ? 'standalone' : 'servers';
+    const currentServerId = raw.currentServerId != null && Number.isSafeInteger(Number(raw.currentServerId)) && Number(raw.currentServerId) > 0
+        ? Number(raw.currentServerId) : null;
+    return {
+        phase: currentServerId != null ? 'servers' : phase,
+        nextServerId: n(raw.nextServerId, 0),
+        currentServerId,
+        currentRoomId: n(raw.currentRoomId, -1),
+        pendingChannel: raw.pendingChannel === true,
+        standaloneAfterId: n(raw.standaloneAfterId, -1),
+    };
+}
+
+async function loadBackfillCursor(db) {
+    try {
+        if (typeof db.getMeta !== 'function') return freshBackfillCursor();
+        const raw = await db.getMeta(BACKFILL_CURSOR_KEY);
+        return raw ? normalizeBackfillCursor(JSON.parse(raw)) : freshBackfillCursor();
+    } catch { return freshBackfillCursor(); }
+}
+
+async function saveBackfillCursor(db, cursor) {
+    try {
+        if (typeof db.setMeta === 'function') await db.setMeta(BACKFILL_CURSOR_KEY, JSON.stringify(cursor));
+    } catch { /* best effort: the in-memory pass still completes bounded */ }
+}
+
+/**
+ * Async generator over public server/room/channel refs then standalone public rooms, keyset-paged with cursor state
+ * after each ref so the caller can persist progress after each confirmed Media batch and resume at the exact tail.
+ */
+async function* backfillItems(db, startCursor, pageSize) {
+    const start = normalizeBackfillCursor(startCursor);
+    let phase = start.phase;
+    let nextServerId = start.nextServerId;
+    let standaloneAfterId = phase === 'standalone' ? start.standaloneAfterId : -1;
+    let currentServer = null;
+    let currentRoomId = start.currentRoomId;
+    let pendingChannel = start.pendingChannel;
+    let serverQueue = [];
+    let roomQueue = [];
+    let standaloneQueue = [];
+    if (phase === 'servers' && start.currentServerId != null) {
+        const row = await db.get("SELECT id, slug, owner_subject FROM chat_servers WHERE id = ? AND visibility = 'public' AND archived_at IS NULL", [start.currentServerId]);
+        if (row) currentServer = row;
+        else { nextServerId = start.currentServerId; currentRoomId = -1; pendingChannel = false; }
+    }
+    for (;;) {
+        if (phase === 'servers') {
+            if (!currentServer) {
+                if (!serverQueue.length) {
+                    serverQueue = await db.all("SELECT id, slug, owner_subject FROM chat_servers WHERE visibility = 'public' AND archived_at IS NULL AND id > ? ORDER BY id LIMIT ?", [nextServerId, pageSize]);
+                    if (!serverQueue.length) {
+                        phase = 'standalone';
+                        standaloneAfterId = -1;
+                        continue;
+                    }
+                }
+                currentServer = serverQueue.shift();
+                currentRoomId = -1;
+                pendingChannel = false;
+                roomQueue = [];
+                nextServerId = currentServer.id;
+                yield {
+                    ref: { kind: 'server', id: String(currentServer.slug), owner: currentServer.owner_subject || null },
+                    cursor: { phase: 'servers', nextServerId: currentServer.id, currentServerId: currentServer.id, currentRoomId: -1, pendingChannel: false, standaloneAfterId: -1 },
+                };
+                continue;
+            }
+            if (pendingChannel) {
+                const room = await db.get('SELECT id, channel_slug FROM rooms WHERE id = ? AND server_id = ? AND archived_at IS NULL', [currentRoomId, currentServer.id]);
+                pendingChannel = false;
+                if (room && room.channel_slug) {
+                    yield {
+                        ref: { kind: 'channel', id: `${currentServer.slug}/${room.channel_slug}`, owner: currentServer.owner_subject || null },
+                        cursor: { phase: 'servers', nextServerId: currentServer.id, currentServerId: currentServer.id, currentRoomId, pendingChannel: false, standaloneAfterId: -1 },
+                    };
+                }
+                continue;
+            }
+            if (!roomQueue.length) {
+                roomQueue = await db.all('SELECT id, channel_slug FROM rooms WHERE server_id = ? AND archived_at IS NULL AND id > ? ORDER BY id LIMIT ?', [currentServer.id, currentRoomId, pageSize]);
+                if (!roomQueue.length) {
+                    nextServerId = currentServer.id;
+                    currentServer = null;
+                    currentRoomId = -1;
+                    pendingChannel = false;
+                    continue;
+                }
+            }
+            const room = roomQueue.shift();
+            currentRoomId = room.id;
+            pendingChannel = Boolean(room.channel_slug);
+            yield {
+                ref: { kind: 'room', id: String(room.id), owner: currentServer.owner_subject || null },
+                cursor: { phase: 'servers', nextServerId: currentServer.id, currentServerId: currentServer.id, currentRoomId, pendingChannel, standaloneAfterId: -1 },
+            };
+            continue;
+        }
+        if (!standaloneQueue.length) {
+            standaloneQueue = await db.all("SELECT id, owner_subject FROM rooms WHERE server_id IS NULL AND visibility = 'public' AND archived_at IS NULL AND assistant = 0 AND id > ? ORDER BY id LIMIT ?", [standaloneAfterId, pageSize]);
+            if (!standaloneQueue.length) return;
+        }
+        const room = standaloneQueue.shift();
+        standaloneAfterId = room.id;
+        yield {
+            ref: { kind: 'room', id: String(room.id), owner: room.owner_subject || null },
+            cursor: { phase: 'standalone', nextServerId: 0, currentServerId: null, currentRoomId: -1, pendingChannel: false, standaloneAfterId: room.id },
+        };
+    }
+}
 
 /**
  * Backfill trusted ownership in Media for existing public Chat servers, their channel rooms, and standalone
  * public rooms. Best effort, keyset-paged and batched at Media's 200-ref limit; stops after maxRefs refs
- * (default BACKFILL_MAX_REFS) and reports `capped: true` when the ceiling was hit.
- * Returns { refs, batches, ok, capped }.
+ * (default BACKFILL_MAX_REFS), persists the cursor after each confirmed batch so the next startup resumes at the
+ * tail, and resets the cursor when a full pass completes. Returns { refs, batches, ok, capped }.
  */
 async function backfillOwnership(opts = {}) {
     const db = require('../db/database');
@@ -152,58 +278,27 @@ async function backfillOwnership(opts = {}) {
     const maxRefs = Number.isFinite(maxRaw) && maxRaw > 0 ? Math.min(100000, maxRaw) : BACKFILL_MAX_REFS;
     let refs = 0, batches = 0, ok = true, capped = false;
     const pending = [];
-    const push = (r) => {
-        if (refs >= maxRefs) { capped = true; return false; }
-        pending.push(r);
-        refs++;
-        return true;
-    };
+    const startCursor = opts.resetCursor ? freshBackfillCursor() : await loadBackfillCursor(db);
+    let committedCursor = startCursor;
     const flush = async (all = false) => {
         while (pending.length >= 200 || (all && pending.length)) {
             const chunk = pending.splice(0, 200);
             batches++;
-            const good = await syncOwnership(chunk, opts);
-            if (!good) ok = false;
+            const good = await syncOwnership(chunk.map((x) => x.ref), opts);
+            if (!good) { ok = false; return false; }
+            committedCursor = chunk[chunk.length - 1].cursor;
+            await saveBackfillCursor(db, committedCursor);
         }
+        return true;
     };
-    let lastServerId = -1;
-    while (!capped) {
-        const servers = await db.all("SELECT id, slug, owner_subject FROM chat_servers WHERE visibility = 'public' AND archived_at IS NULL AND id > ? ORDER BY id LIMIT ?", [lastServerId, pageSize]);
-        if (!servers.length) break;
-        for (const s of servers) {
-            lastServerId = s.id;
-            const owner = s.owner_subject || null;
-            if (!push({ kind: 'server', id: String(s.slug), owner })) break;
-            let lastRoomId = -1;
-            while (!capped) {
-                const rooms = await db.all('SELECT id, channel_slug FROM rooms WHERE server_id = ? AND archived_at IS NULL AND id > ? ORDER BY id LIMIT ?', [s.id, lastRoomId, pageSize]);
-                if (!rooms.length) break;
-                for (const r of rooms) {
-                    lastRoomId = r.id;
-                    if (!push({ kind: 'room', id: String(r.id), owner })) break;
-                    if (r.channel_slug && !push({ kind: 'channel', id: `${s.slug}/${r.channel_slug}`, owner })) break;
-                }
-                if (capped) break;
-                await flush();
-            }
-            if (capped) break;
-        }
-        await flush();
+    for await (const item of backfillItems(db, startCursor, pageSize)) {
+        if (refs >= maxRefs) { capped = true; break; }
+        pending.push(item);
+        refs++;
+        if (pending.length >= 200 && !await flush()) break;
     }
-    if (!capped) {
-        let lastRoomId = -1;
-        while (!capped) {
-            const standalone = await db.all("SELECT id, owner_subject FROM rooms WHERE server_id IS NULL AND visibility = 'public' AND archived_at IS NULL AND assistant = 0 AND id > ? ORDER BY id LIMIT ?", [lastRoomId, pageSize]);
-            if (!standalone.length) break;
-            for (const r of standalone) {
-                lastRoomId = r.id;
-                if (!push({ kind: 'room', id: String(r.id), owner: r.owner_subject || null })) break;
-            }
-            if (capped) break;
-            await flush();
-        }
-    }
-    await flush(true);
+    if (ok) await flush(true);
+    if (ok && !capped) await saveBackfillCursor(db, freshBackfillCursor());
     return { refs, batches, ok, capped };
 }
 

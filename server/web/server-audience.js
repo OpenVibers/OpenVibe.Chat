@@ -132,10 +132,10 @@ async function audienceCounts(rooms) {
     const overlapAll = await db.all(`SELECT COUNT(DISTINCT o.person) AS n
         FROM room_audience_opens o
         JOIN (
-            SELECT DISTINCT room_id, ${CHAT_PERSON_SQL} AS person
+            SELECT DISTINCT ${CHAT_PERSON_SQL} AS person
             FROM room_messages
             WHERE room_id IN (${idPh}) AND ${CHAT_ELIGIBLE_SQL}
-        ) m ON CAST(m.room_id AS text) = o.room_key AND m.person = o.person
+        ) m ON m.person = o.person
         WHERE o.room_key IN (${keyPh})`, [...ids, ...keys]);
 
     for (const row of chatRows) {

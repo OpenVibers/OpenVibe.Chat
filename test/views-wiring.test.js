@@ -245,6 +245,42 @@ t('backfillOwnership sends existing public servers, rooms, channels and standalo
     assert.ok(capped.batches >= 1 && calls.flatMap((c) => c.body.refs).length === 2, 'only the bounded refs were sent');
 });
 
+t('backfillOwnership persists a resumable cursor across capped startups instead of repeating the first refs', async () => {
+    const { backfillOwnership, resetOwnershipCache } = require('../server/web/server-views');
+    const db = require('../server/db/database');
+    resetOwnershipCache();
+    const sent = [];
+    const fetchImpl = async (url, init = {}) => {
+        sent.push(...JSON.parse(init.body || '{}').refs || []);
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    };
+    const opts = { fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer chat-service-token' }), mediaUrl: 'http://media.test/' };
+    const first = await backfillOwnership({ ...opts, resetCursor: true, maxRefs: 1, pageSize: 1 });
+    assert.strictEqual(first.capped, true);
+    assert.strictEqual(sent.length, 1);
+    const firstRef = sent[0];
+    const savedRaw = await db.getMeta('views.chat_ownership.backfill_cursor');
+    const saved = JSON.parse(savedRaw);
+    assert.ok(saved && saved.phase === 'servers' && saved.currentServerId != null, 'the cursor after the first confirmed batch is persisted in chat_meta');
+    sent.length = 0;
+    const second = await backfillOwnership({ ...opts, maxRefs: 1, pageSize: 1 });
+    assert.strictEqual(second.capped, true);
+    assert.strictEqual(sent.length, 1);
+    assert.notDeepStrictEqual(sent[0], firstRef, 'the next startup resumes at the tail instead of repeating the first ref');
+    assert.notStrictEqual(sent[0].kind + ':' + sent[0].id, firstRef.kind + ':' + firstRef.id);
+    // Finish the remaining refs so the cursor resets for the next full cycle.
+    let out = second;
+    for (let guard = 0; out.capped && guard < 20; guard++) {
+        sent.length = 0;
+        out = await backfillOwnership({ ...opts, maxRefs: 1000, pageSize: 1000 });
+    }
+    assert.strictEqual(out.ok, true);
+    assert.strictEqual(out.capped, false);
+    assert.deepStrictEqual(JSON.parse(await db.getMeta('views.chat_ownership.backfill_cursor')), {
+        phase: 'servers', nextServerId: 0, currentServerId: null, currentRoomId: -1, pendingChannel: false, standaloneAfterId: -1,
+    }, 'a full pass resets the cursor for the next startup cycle');
+});
+
 t('cleanup', async () => {
     if (media) await new Promise((r) => media.close(r));
 });

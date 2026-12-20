@@ -214,6 +214,29 @@ t('large all-time history is counted with bounded SQL aggregate rows', async () 
     assert.deepStrictEqual(o, { id: other.id, slug: other.slug, channel: other.channel_slug || null, name: other.name, kind: other.kind, opened: 300, chatted: 100, onlyRead: 200, hidden: false, line: 'All time: 300 opened, 100 chatted, 200 only read' });
 });
 
+t('server-wide overlap counts a person who opened one room and chatted in another', async () => {
+    const created = await h.http('POST', '/api/chat/servers', { token: ann.token, body: { name: 'Cross Room' } });
+    assert.strictEqual(created.status, 201, created.text);
+    const slug = created.body.server.slug;
+    const rooms = await h.db.all("SELECT r.id, r.channel_slug FROM rooms r JOIN chat_servers s ON s.id = r.server_id WHERE s.slug = ? ORDER BY r.id", [slug]);
+    const general = rooms.find((x) => x.channel_slug === 'general');
+    const other = rooms.find((x) => x.id !== general.id);
+    const today = new Date().toISOString().slice(0, 10);
+    await h.db.run(`INSERT INTO room_audience_opens (room_key, day, person)
+        SELECT CAST(? AS text), ?, 'u:cross-' || g FROM generate_series(1, 10) AS g ON CONFLICT DO NOTHING`, [String(general.id), today]);
+    await h.db.run(`INSERT INTO room_messages (room_id, user_id, subject_id, message, is_deleted, ai_member_id)
+        SELECT CAST(? AS bigint), 7000 + g, 'cross-' || g, 'cross room line ' || g, 0, NULL FROM generate_series(1, 10) AS g`, [other.id]);
+    const page = await getPage(`/s/${slug}/settings`, ann);
+    assert.strictEqual(page.status, 200);
+    assert.deepStrictEqual(page.page.views.audience.server, {
+        opened: 10, chatted: 10, onlyRead: null, hidden: false, line: 'All time: 10 opened, 10 chatted',
+    }, 'people who opened room A and chatted in room B count as the server-wide overlap (no inflated only-read)');
+    const generalView = page.page.views.audience.rooms.find((r) => r.id === general.id);
+    assert.strictEqual(generalView.line, 'All time: 10 opened', 'per-room overlap still joins the same room');
+    const otherView = page.page.views.audience.rooms.find((r) => r.id === other.id);
+    assert.strictEqual(otherView.line, 'All time: 10 chatted', 'the room where they chatted has no local openers');
+});
+
 t('non-owners never get it and never make Media calls', async () => {
     // Make bob a moderator so he can open settings, but he is not the owner.
     assert.strictEqual((await h.http('POST', '/api/chat/servers/counts-test/join', { token: bob.token })).status, 200);
