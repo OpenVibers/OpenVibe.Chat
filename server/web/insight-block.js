@@ -45,4 +45,32 @@ function insightTicker(insight) {
     return `<button type="button" class="oc-ticker" data-oc-ticker aria-label="AI overview: ${esc(o.text).slice(0, 200)}" style="--oc-tick-dur:${dur}s">${IC.pulse}<span class="oc-ticker-win"><span class="oc-ticker-run">${esc(line)}</span></span></button>`;
 }
 
-module.exports = { insightBlock, insightTicker };
+
+/** The AI day timeline (plan-chat-overhaul §3): today's global timeline events
+ *  (chat_timeline_events rows) as one chronological strip under Global's head —
+ *  the "what happened today" row Live's /chat used to carry. Server-rendered
+ *  from the stored events (no extra AI call); empty when the day is quiet.
+ *  Rows outside the UTC day or with an unparseable ts never render. */
+function dayStrip(events, now = new Date()) {
+    const dayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const day = new Date(dayStart).toISOString().slice(0, 10);
+    const rows = (Array.isArray(events) ? events : [])
+        .map((e) => {
+            const at = e && e.ts instanceof Date ? e.ts : new Date(e && e.ts);
+            return { at, label: String((e && e.label) || ''), detail: String((e && e.detail) || '').slice(0, 90) };
+        })
+        .filter((r) => Number.isFinite(r.at.getTime()) && r.at.getTime() >= dayStart && r.at.getTime() < dayStart + 86400000 && r.label)
+        .sort((a, b) => a.at - b.at)
+        .slice(0, 24);
+    if (!rows.length) return '';
+    const items = rows.map((r) => {
+        const hhmm = r.at.toISOString().slice(11, 16);
+        return '<li><time datetime="' + r.at.toISOString() + '">' + hhmm + '</time> <span>' + esc(r.label) + '</span>'
+            + (r.detail ? ' <span class="oc-muted">' + esc(r.detail) + '</span>' : '') + '</li>';
+    }).join('');
+    return '<nav class="oc-global-dayline" aria-label="Today in Global chat: AI timeline">'
+        + '<span class="oc-global-dayline-label">Today</span><ol>' + items + '</ol>'
+        + '<a href="/logs/global/' + day + '">Full day</a></nav>';
+}
+
+module.exports = { insightBlock, insightTicker, dayStrip };

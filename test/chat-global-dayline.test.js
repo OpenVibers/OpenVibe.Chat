@@ -1,0 +1,56 @@
+'use strict';
+/**
+ * The AI day timeline strip in Global's header (plan-chat-overhaul §3):
+ * dayStrip() renders today's global timeline events server-side; pages.js
+ * feeds it one scoped read (since UTC midnight) into BOTH Global render
+ * paths (app shell + public page). Pure renderer checks here; the wiring is
+ * asserted against the shipped pages.js source.
+ */
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { dayStrip } = require('../server/web/insight-block');
+
+const NOW = new Date('2026-12-19T15:04:00Z');
+const ev = (ts, label, detail) => ({ ts, label, detail: detail || '', kind: 'moment', message_id: 7 });
+
+assert.equal(dayStrip([], NOW), '', 'no events: no strip');
+assert.equal(dayStrip(null, NOW), '', 'null events: no strip');
+assert.equal(dayStrip([ev('2026-12-18T23:59:00Z', 'Yesterday')], NOW), '', 'yesterday never renders');
+assert.equal(dayStrip([ev('not-a-date', 'Broken')], NOW), '', 'unparseable ts never renders');
+assert.equal(dayStrip([ev('2026-12-19T01:00:00Z', '')], NOW), '', 'label-less events never render');
+
+const html = dayStrip([
+    ev('2026-12-19T14:02:00Z', 'Deploy went out', 'v2 shipped'),
+    ev('2026-12-19T09:15:00Z', 'Morning rush'),
+    ev('2026-12-19T00:00:00Z', 'Midnight boundary'),
+    ev(new Date('2026-12-19T11:00:00Z'), 'Date objects too'),
+], NOW);
+assert.match(html, /class="oc-global-dayline"/);
+assert.match(html, /href="\/logs\/global\/2026-12-19"/, 'Full day lands on the archive day page for the UTC day');
+assert.ok(html.indexOf('09:15') < html.indexOf('14:02'), 'chronological order (input was newest-first)');
+assert.match(html, /<time datetime="2026-12-19T09:15:00\.000Z">09:15<\/time>/);
+assert.match(html, /Midnight boundary/, 'the UTC-midnight instant itself belongs to today');
+assert.match(html, /v2 shipped/, 'detail rides along muted');
+assert.match(html, /Date objects too/, 'Date-typed ts from the driver renders');
+
+const evil = dayStrip([ev('2026-12-19T10:00:00Z', '<script>alert(1)</script>', '<img src=x>')], NOW);
+assert.ok(!evil.includes('<script>'), 'labels are escaped');
+assert.ok(!evil.includes('<img'), 'details are escaped');
+assert.match(evil, /&lt;script&gt;/);
+
+const many = dayStrip(Array.from({ length: 30 }, (_, i) => ev(`2026-12-19T${String(i).padStart(2, '0')}:00:00Z`, `e${i}`)), NOW);
+assert.equal((many.match(/<li>/g) || []).length, 24, 'the strip caps at 24 moments');
+assert.ok(!many.includes('>e24<'), 'the cap keeps the earliest 24, not the latest');
+
+const long = dayStrip([ev('2026-12-19T10:00:00Z', 'L', 'x'.repeat(200))], NOW);
+assert.ok(long.includes('x'.repeat(90)) && !long.includes('x'.repeat(91)), 'detail truncates at 90 chars');
+
+// Wiring: one scoped read, both Global paths render it after the ticker.
+const pages = fs.readFileSync(path.join(__dirname, '../server/web/pages.js'), 'utf8');
+assert.match(pages, /getChatTimelineEvents\(\{ scope: 'global', since: dayStartMs, limit: 60 \}\)/, 'scoped read since UTC midnight');
+assert.match(pages, /const \{ insightBlock, insightTicker, dayStrip \}/, 'dayStrip imported');
+assert.equal((pages.match(/\$\{dayLineHtml\}/g) || []).length, 2, 'both Global render paths (shell + public) include the strip');
+assert.ok((pages.match(/insightTicker\(insight\) : ''\}\$\{dayLineHtml\}/g) || []).length === 2, 'the strip sits directly after the ticker in both paths');
+
+console.log('chat-global-dayline: all checks passed');
