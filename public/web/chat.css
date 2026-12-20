@@ -1436,3 +1436,9 @@ html[data-ov-motion="off"] .oc-toast { animation: none; }
 .oc-here-more-n { font-size: max(.75rem, 12px); font-weight: 800; letter-spacing: -.02em; color: var(--oc-text); background: color-mix(in srgb, var(--oc-accent) 24%, var(--oc-panel, var(--oc-bg))); }
 .oc-global-toolbar .oc-here-n { font-size: 13px; font-weight: 700; white-space: nowrap; color: var(--oc-text); }
 .oc-chan-tools .oc-icon-btn > svg { width: 22px; height: 22px; }
+
+/* 12 px labels that still fit the grouped (compact) rows (12-19, review of #949: at 390 px the saved-broadcast kicker and
+   its time wrapped past the compact height, three rows at 360, and a long duration badge clipped on the 64 px picture):
+   the size stays 12 px; the wide letter-spacing and the badge's inset give way instead. */
+.oc-feed.is-grouped > .oc-ev-row .oc-ev-kick { letter-spacing: .01em; line-height: 1.35; }
+.oc-feed.is-grouped > .oc-ev-row .oc-ev-len { right: 3px; bottom: 3px; padding: 1px 3px; letter-spacing: -.02em; white-space: nowrap; max-width: calc(100% - 6px); }
