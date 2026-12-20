@@ -235,6 +235,14 @@ t('backfillOwnership sends existing public servers, rooms, channels and standalo
     await backfillOwnership({ fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer chat-service-token' }), mediaUrl: 'http://media.test/' });
     const cleared = calls.flatMap((c) => c.body.refs).find((r) => r.kind === 'server' && r.id === 'views-test');
     assert.deepStrictEqual(cleared, { kind: 'server', id: 'views-test', owner: null }, 'cleared owner is forwarded as null to revoke attribution');
+
+    // The startup backfill is keyset-paged and has a bounded overall ceiling (no unbounded all-rows array).
+    resetOwnershipCache();
+    calls.length = 0;
+    const capped = await backfillOwnership({ fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer chat-service-token' }), mediaUrl: 'http://media.test/', maxRefs: 2, pageSize: 1 });
+    assert.strictEqual(capped.refs, 2, 'maxRefs bounds the whole backfill');
+    assert.strictEqual(capped.capped, true, 'hitting the ceiling is reported');
+    assert.ok(capped.batches >= 1 && calls.flatMap((c) => c.body.refs).length === 2, 'only the bounded refs were sent');
 });
 
 t('cleanup', async () => {

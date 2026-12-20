@@ -132,32 +132,79 @@ async function syncOwnership(refs, opts = {}) {
 
 function resetOwnershipCache() { _ownersSynced.clear(); }
 
+// Startup backfill bounds: a large deployment could have tens of thousands of chat refs; page the keyset reads
+// (servers, rooms and standalone rooms) and flush to Media in 200-ref batches so memory stays bounded, with an
+// explicit overall ceiling on one startup pass. Remaining refs are picked up by the next deployment/startup.
+const BACKFILL_PAGE_SIZE = 200;
+const BACKFILL_MAX_REFS = 20000;
+
 /**
- * Backfill trusted ownership in Media for every existing public Chat server, its channel rooms, and standalone
- * public rooms. Best effort, batched at Media's 200-ref limit; returns { refs, batches, ok }.
+ * Backfill trusted ownership in Media for existing public Chat servers, their channel rooms, and standalone
+ * public rooms. Best effort, keyset-paged and batched at Media's 200-ref limit; stops after maxRefs refs
+ * (default BACKFILL_MAX_REFS) and reports `capped: true` when the ceiling was hit.
+ * Returns { refs, batches, ok, capped }.
  */
 async function backfillOwnership(opts = {}) {
     const db = require('../db/database');
-    const servers = await db.all("SELECT id, slug, owner_subject FROM chat_servers WHERE visibility = 'public' AND archived_at IS NULL ORDER BY id");
-    const refs = [];
-    for (const s of servers) {
-        const owner = s.owner_subject || null;
-        refs.push({ kind: 'server', id: String(s.slug), owner });
-        const rooms = await db.all('SELECT id, channel_slug FROM rooms WHERE server_id = ? AND archived_at IS NULL ORDER BY id', [s.id]);
-        for (const r of rooms) {
-            refs.push({ kind: 'room', id: String(r.id), owner });
-            if (r.channel_slug) refs.push({ kind: 'channel', id: `${s.slug}/${r.channel_slug}`, owner });
+    const pageSizeRaw = parseInt(opts.pageSize, 10);
+    const pageSize = Number.isFinite(pageSizeRaw) && pageSizeRaw > 0 ? Math.min(1000, pageSizeRaw) : BACKFILL_PAGE_SIZE;
+    const maxRaw = parseInt(opts.maxRefs, 10);
+    const maxRefs = Number.isFinite(maxRaw) && maxRaw > 0 ? Math.min(100000, maxRaw) : BACKFILL_MAX_REFS;
+    let refs = 0, batches = 0, ok = true, capped = false;
+    const pending = [];
+    const push = (r) => {
+        if (refs >= maxRefs) { capped = true; return false; }
+        pending.push(r);
+        refs++;
+        return true;
+    };
+    const flush = async (all = false) => {
+        while (pending.length >= 200 || (all && pending.length)) {
+            const chunk = pending.splice(0, 200);
+            batches++;
+            const good = await syncOwnership(chunk, opts);
+            if (!good) ok = false;
+        }
+    };
+    let lastServerId = -1;
+    while (!capped) {
+        const servers = await db.all("SELECT id, slug, owner_subject FROM chat_servers WHERE visibility = 'public' AND archived_at IS NULL AND id > ? ORDER BY id LIMIT ?", [lastServerId, pageSize]);
+        if (!servers.length) break;
+        for (const s of servers) {
+            lastServerId = s.id;
+            const owner = s.owner_subject || null;
+            if (!push({ kind: 'server', id: String(s.slug), owner })) break;
+            let lastRoomId = -1;
+            while (!capped) {
+                const rooms = await db.all('SELECT id, channel_slug FROM rooms WHERE server_id = ? AND archived_at IS NULL AND id > ? ORDER BY id LIMIT ?', [s.id, lastRoomId, pageSize]);
+                if (!rooms.length) break;
+                for (const r of rooms) {
+                    lastRoomId = r.id;
+                    if (!push({ kind: 'room', id: String(r.id), owner })) break;
+                    if (r.channel_slug && !push({ kind: 'channel', id: `${s.slug}/${r.channel_slug}`, owner })) break;
+                }
+                if (capped) break;
+                await flush();
+            }
+            if (capped) break;
+        }
+        await flush();
+    }
+    if (!capped) {
+        let lastRoomId = -1;
+        while (!capped) {
+            const standalone = await db.all("SELECT id, owner_subject FROM rooms WHERE server_id IS NULL AND visibility = 'public' AND archived_at IS NULL AND assistant = 0 AND id > ? ORDER BY id LIMIT ?", [lastRoomId, pageSize]);
+            if (!standalone.length) break;
+            for (const r of standalone) {
+                lastRoomId = r.id;
+                if (!push({ kind: 'room', id: String(r.id), owner: r.owner_subject || null })) break;
+            }
+            if (capped) break;
+            await flush();
         }
     }
-    const standalone = await db.all("SELECT id, owner_subject FROM rooms WHERE server_id IS NULL AND visibility = 'public' AND archived_at IS NULL AND assistant = 0 ORDER BY id");
-    for (const r of standalone) refs.push({ kind: 'room', id: String(r.id), owner: r.owner_subject || null });
-    let batches = 0, ok = true;
-    for (let i = 0; i < refs.length; i += 200) {
-        batches++;
-        const good = await syncOwnership(refs.slice(i, i + 200), opts);
-        if (!good) ok = false;
-    }
-    return { refs: refs.length, batches, ok };
+    await flush(true);
+    return { refs, batches, ok, capped };
 }
 
 module.exports = { countsForServer, countsForRooms, syncOwnership, backfillOwnership, resetOwnershipCache };
