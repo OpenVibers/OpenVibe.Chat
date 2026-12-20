@@ -82,6 +82,14 @@ t('history obeys the reader’s network blocks and moderation deletions (the cha
     assert.ok(!anon.text.includes('deleted moderation line'), 'but deleted lines show for nobody');
 });
 
+t('Chat pages may frame Chat itself (the party host’s frame-src)', async () => {
+    // On openvibe.party (Chat’s other host, the party pages) 'self' is not the chat origin: the shared
+    // mini-player's chat frame needs openvibe.chat named in frame-src (Shared #933 review).
+    const home = await req('GET', '/');
+    const csp = home.headers.get('content-security-policy') || '';
+    assert.ok(/frame-src [^;]*https:\/\/openvibe\.chat/.test(csp), `frame-src names the Chat embed (${csp.slice(0, 200)})`);
+});
+
 t('a cold but valid channel resolves instead of 404ing', async () => {
     const page = await req('GET', '/channel/coldstar', cookie(alice));
     assert.strictEqual(page.status, 200, 'the regular resolver asks Live on a projection miss');
