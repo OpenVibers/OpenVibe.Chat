@@ -84,4 +84,52 @@ async function countsForRooms(rooms, tokenOrOpts, maybeOpts = {}) {
     } catch { return null; }
 }
 
-module.exports = { countsForServer, countsForRooms };
+
+// Trusted ownership: Chat tells Media's view store who owns a chat server/room ref (only Chat's service
+// principal may call it). A small TTL cache avoids repeating the binding on every page render.
+const OWNER_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+const OWNER_TTL_MS = 5 * 60_000;
+const _ownersSynced = new Map();
+
+/**
+ * Bind the trusted owner of chat view refs in Media ({ kind: 'server'|'channel'|'room', id, owner }). Best effort:
+ * returns true when Media accepted it (or every ref was still fresh in cache), false otherwise. Never throws.
+ */
+async function syncOwnership(refs, opts = {}) {
+    const list = (Array.isArray(refs) ? refs : []).map((r) => ({
+        kind: String((r && r.kind) || ''),
+        id: r && r.id != null ? String(r.id) : '',
+        owner: r && r.owner ? String(r.owner) : null,
+    })).filter((r) => ['server', 'channel', 'room'].includes(r.kind) && r.id && r.id.length <= 200 && (!r.owner || OWNER_RE.test(r.owner)));
+    if (!list.length) return false;
+    const now = Date.now();
+    const fresh = list.filter((r) => {
+        const key = `${r.kind}:${r.id}:${r.owner || ''}`;
+        const at = _ownersSynced.get(key);
+        return !(at && now - at < OWNER_TTL_MS);
+    });
+    if (!fresh.length) return true;
+    const fetchImpl = opts.fetchImpl || globalThis.fetch;
+    const timeoutMs = opts.timeoutMs || 1000;
+    try {
+        const auth = await authHeadersFor(opts);
+        if (!auth) return false;
+        const base = String(opts.mediaUrl || (config.media && config.media.baseUrl) || 'http://127.0.0.1:4100').replace(/\/+$/, '');
+        const res = await fetchImpl(`${base}/internal/views/chat-ownership`, {
+            method: 'POST',
+            headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...auth },
+            body: JSON.stringify({ refs: fresh }),
+            signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!res || !res.ok) return false;
+        for (const r of fresh) {
+            if (_ownersSynced.size > 5000) _ownersSynced.clear();
+            _ownersSynced.set(`${r.kind}:${r.id}:${r.owner || ''}`, now);
+        }
+        return true;
+    } catch { return false; }
+}
+
+function resetOwnershipCache() { _ownersSynced.clear(); }
+
+module.exports = { countsForServer, countsForRooms, syncOwnership, resetOwnershipCache };

@@ -214,6 +214,13 @@ ${sheet}`,
         const publicServer = server.visibility === 'public';
         const openRef = publicServer ? { service: 'chat', kind: 'room', id: String(room.id), site: 'chat' } : null;
         const serverRef = publicServer ? { service: 'chat', kind: 'server', id: String(server.slug), site: 'chat' } : null;
+        // Bind the trusted owner in Media before the browser beacon can arrive; the page never supplies a creator.
+        if (publicServer) {
+            await require('./server-views').syncOwnership([
+                { kind: 'server', id: server.slug, owner: server.owner_subject || null },
+                { kind: 'room', id: String(room.id), owner: server.owner_subject || null },
+            ]).catch(() => {});
+        }
         if (room.forum_space) {
             const forum = require('../rooms/community-forum');
             const bearer = /^Bearer\s+(.+)$/i.exec(String(req.get('authorization') || ''));

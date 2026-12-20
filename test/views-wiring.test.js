@@ -78,6 +78,40 @@ t('static wiring: guarded OpenVibeViews.open, refs in page JSON, no service toke
     const helper = read('server/web/server-views.js');
     assert.ok(helper.includes('service-auth') && helper.includes("headers('openvibe.media'"), 'public owner counts use Chat\'s service principal after the owner check');
     assert.ok(helper.includes('/api/v1/views/counts') && helper.includes("set('real', '1')") && helper.includes("set('service', 'chat')") && helper.includes("set('kind', 'server')"));
+    assert.ok(helper.includes('/internal/views/chat-ownership') && helper.includes('syncOwnership'), 'Chat binds trusted chat view ownership through Media\'s service-only route');
+    assert.ok(serverPages.includes('syncOwnership') && !serverPages.includes('creator:'), 'server pages send trusted ownership to Media, never a browser creator');
+});
+
+t('syncOwnership binds trusted chat refs through Chat\'s service principal and caches them', async () => {
+    const { syncOwnership, resetOwnershipCache } = require('../server/web/server-views');
+    resetOwnershipCache();
+    const calls = [];
+    const fetchImpl = async (url, init = {}) => {
+        calls.push({ url: String(url), method: init.method, headers: init.headers || {}, body: JSON.parse(init.body || '{}') });
+        return { ok: true, status: 200, json: async () => ({ ok: true, updated: 2 }) };
+    };
+    const owner = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPQ';
+    const ok = await syncOwnership([
+        { kind: 'server', id: 'raiders', owner },
+        { kind: 'room', id: '42', owner },
+        { kind: 'channel', id: 'raiders/general', owner },
+        { kind: 'dm', id: 'never', owner },
+        { kind: 'room', id: '43', owner: 'not-a-subject' },
+    ], { fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer chat-service-token' }), mediaUrl: 'http://media.test/' });
+    assert.strictEqual(ok, true);
+    assert.strictEqual(calls.length, 1, 'one batch call for the valid refs');
+    assert.strictEqual(calls[0].method, 'POST');
+    assert.strictEqual(calls[0].url, 'http://media.test/internal/views/chat-ownership');
+    assert.strictEqual(calls[0].headers.Authorization, 'Bearer chat-service-token');
+    assert.deepStrictEqual(calls[0].body.refs, [
+        { kind: 'server', id: 'raiders', owner },
+        { kind: 'room', id: '42', owner },
+        { kind: 'channel', id: 'raiders/general', owner },
+    ], 'only valid chat kinds/owners are bound; DMs and bad owners are never sent');
+    assert.strictEqual(await syncOwnership([{ kind: 'room', id: '42', owner }], { fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer x' }), mediaUrl: 'http://media.test/' }), true, 'fresh cached owner is reused');
+    assert.strictEqual(calls.length, 1, 'no repeat call inside the cache window');
+    assert.strictEqual(await syncOwnership([{ kind: 'room', id: '44', owner }], { fetchImpl: async () => ({ ok: false, status: 500 }), authHeaders: async () => ({ Authorization: 'Bearer x' }), mediaUrl: 'http://media.test/' }), false, 'failure is reported without throwing');
+    resetOwnershipCache();
 });
 
 t('countsForServer reads Media /counts?real=1 with the owner token and stays null on failure', async () => {

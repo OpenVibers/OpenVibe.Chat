@@ -1436,6 +1436,7 @@ ${people}
         // A person's own Vibe chat opens in the Vibe app (its links in task pages and messages name /r/<slug>).
         if (me && Number(room.assistant) === 1 && await require('../rooms/vibe').ownChat(room.slug, me)) return res.redirect(302, `/vibe/${encodeURIComponent(room.slug)}`);
         if (Number(room.assistant) !== 1) await require('../rooms/audience').noteOpen(req, String(room.id), me);
+        if (room.visibility === 'public') await require('./server-views').syncOwnership([{ kind: 'room', id: String(room.id), owner: room.owner_subject || null }]).catch(() => {});
         const roomPage = await rooms.historyPage(room, { limit: 50 });
         const msgs = roomPage.messages.slice().reverse();
         if (me && can.role) await rooms.markRead(room, me);
