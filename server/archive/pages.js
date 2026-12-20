@@ -92,12 +92,12 @@ function tzOf(req) {
 }
 const tzQuery = (tz) => (tz ? `?tz=${encodeURIComponent(tz)}` : '');
 
-function authorHtml(m) {
+function authorHtml(m, tz = null) {
     const a = m.author || {};
     const name = esc(a.name || 'guest');
     if (a.kind === 'relay') {
         const plat = PLATFORM_NAMES[String(a.platform || '').toLowerCase()] || a.platform || '';
-        const href = `/logs/u/${encodeURIComponent(a.name || '')}?platform=${encodeURIComponent(a.platform || '')}`;
+        const href = `/logs/u/${encodeURIComponent(a.name || '')}?platform=${encodeURIComponent(a.platform || '')}${tz ? `&tz=${encodeURIComponent(tz)}` : ''}`;
         return `<a href="${esc(href)}">${name}</a>${plat ? `<span class="ov-logs-badge">${esc(plat)}</span>` : ''}`;
     }
     if (a.kind === 'account') {
@@ -105,7 +105,7 @@ function authorHtml(m) {
         // the same person page. Legacy rows without a subject have no durable identity —
         // a name link could open the wrong person's history, so the name renders plain.
         if (!a.subjectId) return name;
-        return `<a href="/logs/u/${encodeURIComponent(a.subjectId)}">${name}</a>`;
+        return `<a href="/logs/u/${encodeURIComponent(a.subjectId)}${tzQuery(tz)}">${name}</a>`;
     }
     return name; // anon reads 'guest'; deleted reads 'deleted account' — plain, no lookup route
 }
@@ -127,23 +127,23 @@ function markedText(text, q) {
 }
 
 // 12-19: a message logged from an outside platform says where it was sent (the platform's channel) and links that day
-function whereHtml(m) {
+function whereHtml(m, tz = null) {
     const rc = m && m.relayChannel;
     if (!rc || !rc.platform) return '';
     const plat = PLATFORM_NAMES[String(rc.platform).toLowerCase()] || rc.platform;
     const day = String(m.timestamp || '').slice(0, 10);
     if (!rc.id) return `<span class="ov-logs-where">on ${esc(plat)}</span> `;
-    const href = `/logs/relay/${encodeURIComponent(rc.platform)}/${encodeURIComponent(rc.id)}/${encodeURIComponent(day)}`;
+    const href = `/logs/relay/${encodeURIComponent(rc.platform)}/${encodeURIComponent(rc.id)}/${encodeURIComponent(day)}${tzQuery(tz)}`;
     return `<span class="ov-logs-where">in <a href="${esc(href)}">${esc(rc.name || rc.id)}</a> on ${esc(plat)}</span> `;
 }
 
 function messageLi(m, { q = '', target = false, tz = null } = {}) {
     return `<li${target ? ' class="ov-logs-target" id="target"' : ` id="${esc(m.ref)}"`}>`
         + `<time datetime="${esc(isoOf(m.timestamp))}">${esc(clockOf(m.timestamp, tz))}</time>`
-        + `<span class="ov-logs-author">${authorHtml(m)}</span> ` + whereHtml(m)
+        + `<span class="ov-logs-author">${authorHtml(m, tz)}</span> ` + whereHtml(m, tz)
         + `<span class="ov-logs-text">${markedText(m.text, q)}</span> `
-        + `<a href="/logs/m/${esc(m.ref)}" aria-label="Permalink">#</a>`
-        + `<a class="ov-logs-remove-link" href="/logs/m/${esc(m.ref)}#request-removal">Request removal</a></li>`;
+        + `<a href="/logs/m/${esc(m.ref)}${tzQuery(tz)}" aria-label="Permalink">#</a>`
+        + `<a class="ov-logs-remove-link" href="/logs/m/${esc(m.ref)}${tzQuery(tz)}#request-removal">Request removal</a></li>`;
 }
 const messageList = (rows, opts) => `<ul class="ov-logs-list">${rows.map((m) => messageLi(m, opts)).join('')}</ul>`;
 
@@ -221,6 +221,8 @@ function createLogRoutes({ config }) {
     }
 
     router.get('/logs', wrap(async (req, res) => {
+        const tz = tzOf(req);
+        const tzField = tz ? `<input type="hidden" name="tz" value="${esc(tz)}">` : '';
         const days = [];
         for (let i = 0; i < 14; i++) {
             const day = shiftDay(todayUtc(), -i);
@@ -233,17 +235,17 @@ function createLogRoutes({ config }) {
             description: 'The public OpenVibe.Chat archive: global chat and public rooms, searchable and crawlable. Private messages and removed messages are never here.',
             body: `<main class="ov-logs"><h1>Chat logs</h1>`
                 + `<p class="ov-logs-sub">Every public message on OpenVibe.Chat — global chat and public rooms — readable and searchable. Direct messages, private rooms and removed messages are never in the archive. A person can take their own messages out in settings.</p>`
-                + `<form class="ov-logs-form" method="get" action="/logs/search" role="search">`
+                + `<form class="ov-logs-form" method="get" action="/logs/search" role="search">${tzField}`
                 + `<label>Search the archive <input type="search" name="q" required></label>`
                 + `<label>From (person or relay name) <input type="text" name="from"></label>`
                 + `<label>Platform <select name="platform"><option value="">Any</option><option value="youtube">YouTube</option><option value="kick">Kick</option><option value="twitch">Twitch</option><option value="rs">RobotStreamer</option></select></label>`
                 + `<button type="submit">Search</button></form>`
-                + `<form class="ov-logs-form" method="get" action="/logs/u">`
+                + `<form class="ov-logs-form" method="get" action="/logs/u">${tzField}`
                 + `<label>A person's archived messages <input type="text" name="name" required></label>`
                 + `<button type="submit">Open</button></form>`
                 + `<h2>Recent days in global chat</h2>`
-                + (days.length ? `<p class="ov-logs-days">${days.map((d) => `<a href="/logs/global/${d}">${d}</a>`).join('<br>')}</p>` : '<p>No global messages are archived yet.</p>')
-                + Object.entries(relayDays).map(([plat, ds]) => `<h2>Recent days on ${esc(PLATFORM_NAMES[plat])}</h2><p class="ov-logs-days">${ds.map((d) => `<a href="/logs/relay/${plat}/${d}">${d}</a>`).join('<br>')}</p>`).join('')
+                + (days.length ? `<p class="ov-logs-days">${days.map((d) => `<a href="/logs/global/${d}${tzQuery(tz)}">${d}</a>`).join('<br>')}</p>` : '<p>No global messages are archived yet.</p>')
+                + Object.entries(relayDays).map(([plat, ds]) => `<h2>Recent days on ${esc(PLATFORM_NAMES[plat])}</h2><p class="ov-logs-days">${ds.map((d) => `<a href="/logs/relay/${plat}/${d}${tzQuery(tz)}">${d}</a>`).join('<br>')}</p>`).join('')
                 + `<p>Stream channel chat joins the archive once Live can confirm which streams are public; until then channel days stay out rather than guess.</p>`
                 + '</main>',
         });
@@ -270,7 +272,9 @@ function createLogRoutes({ config }) {
         const name = String(req.query.name || '').trim();
         if (!name) return res.redirect('/logs');
         const platform = String(req.query.platform || '').trim();
-        return res.redirect(`/logs/u/${encodeURIComponent(name)}${platform ? `?platform=${encodeURIComponent(platform)}` : ''}`);
+        const tz = tzOf(req);
+        const qs = [platform ? `platform=${encodeURIComponent(platform)}` : '', tz ? `tz=${encodeURIComponent(tz)}` : ''].filter(Boolean).join('&');
+        return res.redirect(`/logs/u/${encodeURIComponent(name)}${qs ? `?${qs}` : ''}`);
     });
 
     router.get('/logs/u/:name', wrap(async (req, res) => {
@@ -288,7 +292,7 @@ function createLogRoutes({ config }) {
             body: `<main class="ov-logs"><h1>${esc(who)}${badge} <span class="ov-logs-sub">${esc(kindNote)}</span></h1>`
                 + `<p class="ov-logs-sub">${person.counts.total} public archived message${person.counts.total === 1 ? '' : 's'}${person.kind === 'relay' && !platform ? ' — pass ?platform= to narrow to one relay platform' : ''}.</p>`
                 + (page.messages.length ? messageList(page.messages, { tz: tzOf(req) }) : '<p>Nothing public is archived for this name.</p>')
-                + (page.nextCursor ? `<nav class="ov-logs-nav"><a href="?cursor=${encodeURIComponent(page.nextCursor)}${platform ? `&platform=${encodeURIComponent(platform)}` : ''}">Older messages →</a></nav>` : '')
+                + (page.nextCursor ? `<nav class="ov-logs-nav"><a href="?cursor=${encodeURIComponent(page.nextCursor)}${platform ? `&platform=${encodeURIComponent(platform)}` : ''}${tzOf(req) ? `&tz=${encodeURIComponent(tzOf(req))}` : ''}">Older messages →</a></nav>` : '')
                 + '</main>',
         });
     }));
@@ -303,9 +307,10 @@ function createLogRoutes({ config }) {
             : req.query.removal === 'error'
                 ? '<p class="ov-logs-note" role="status">Could not send that request. Check the reason and note, then try again.</p>'
                 : '';
+        const tz = tzOf(req);
         const removalForm = `<section class="ov-logs-removal" id="request-removal"><h2>Request removal</h2>`
             + `<p class="ov-logs-sub">Ask a moderator to remove this public message from the archive. Guests and relayed names can use this too: say why it should come down.</p>`
-            + `<form class="ov-logs-form" method="post" action="/logs/m/${esc(m.ref)}/request-removal">`
+            + `<form class="ov-logs-form" method="post" action="/logs/m/${esc(m.ref)}/request-removal">${tz ? `<input type="hidden" name="tz" value="${esc(tz)}">` : ''}`
             + `<label>Reason <select name="reason"><option value="mine">It is mine</option><option value="about_me">It is about me</option><option value="private">It contains private information</option><option value="illegal">It is illegal</option></select></label>`
             + `<label>Note (optional) <input type="text" name="note" maxlength="500"></label>`
             + `<button type="submit">Send removal request</button></form></section>`;
@@ -318,7 +323,7 @@ function createLogRoutes({ config }) {
                 author: { '@type': 'Person', name: m.author.name || 'guest' },
             }],
             body: `<main class="ov-logs"><h1>Message ${esc(m.ref)}</h1>`
-                + `<p class="ov-logs-sub">A public ${where}, ${esc(isoOf(m.timestamp))} UTC, with ten messages either side.</p>`
+                + `<p class="ov-logs-sub">A public ${where}, ${tz ? `${esc(clockOf(m.timestamp, tz))} ${esc(tz)}` : `${esc(isoOf(m.timestamp))} UTC`}, with ten messages either side.</p>`
                 + note
                 + `<ul class="ov-logs-list">${found.before.map((b) => messageLi(b, { tz: tzOf(req) })).join('')}${messageLi(m, { target: true, tz: tzOf(req) })}${found.after.map((a) => messageLi(a, { tz: tzOf(req) })).join('')}</ul>`
                 + removalForm
@@ -338,8 +343,10 @@ function createLogRoutes({ config }) {
         const out = await removal.request({ ref, reason: b.reason, note: b.note, subject });
         if (out.notFound) return notFound(req, res, 'That message');
         const shownRef = out.ref || ref;
-        if (!out.ok) return res.redirect(303, `/logs/m/${encodeURIComponent(shownRef)}?removal=error#request-removal`);
-        return res.redirect(303, `/logs/m/${encodeURIComponent(shownRef)}?removal=requested#request-removal`);
+        const tz = tzOf({ query: { tz: b.tz } });
+        const tzQs = tz ? `&tz=${encodeURIComponent(tz)}` : '';
+        if (!out.ok) return res.redirect(303, `/logs/m/${encodeURIComponent(shownRef)}?removal=error${tzQs}#request-removal`);
+        return res.redirect(303, `/logs/m/${encodeURIComponent(shownRef)}?removal=requested${tzQs}#request-removal`);
     }));
 
     router.get('/logs/search', wrap(async (req, res) => {
@@ -352,17 +359,19 @@ function createLogRoutes({ config }) {
         const page = q.trim()
             ? await archive.search({ q, scope, person: from, platform, after, before, order: 'desc', limit: 50, cursor: req.query.cursor || undefined })
             : { messages: [], nextCursor: null };
+        const tz = tzOf(req);
+        const tzParam = tz ? { tz } : {};
         const chip = (label, params) => `<a href="/logs/search?${new URLSearchParams(params).toString()}">${esc(label)}</a>`;
-        const crumbs = [chip('anywhere', { q, ...(from ? { from } : {}), ...(platform ? { platform } : {}) })];
-        if (scope !== 'global') crumbs.push(chip('global only', { q, in: 'global', ...(from ? { from } : {}), ...(platform ? { platform } : {}) }));
-        if (scope !== 'room') crumbs.push(chip('rooms only', { q, in: 'room', ...(from ? { from } : {}), ...(platform ? { platform } : {}) }));
+        const crumbs = [chip('anywhere', { q, ...(from ? { from } : {}), ...(platform ? { platform } : {}), ...tzParam })];
+        if (scope !== 'global') crumbs.push(chip('global only', { q, in: 'global', ...(from ? { from } : {}), ...(platform ? { platform } : {}), ...tzParam }));
+        if (scope !== 'room') crumbs.push(chip('rooms only', { q, in: 'room', ...(from ? { from } : {}), ...(platform ? { platform } : {}), ...tzParam }));
         const more = page.nextCursor
-            ? `<nav class="ov-logs-nav"><a href="?${new URLSearchParams({ q, ...(scope ? { in: scope } : {}), ...(from ? { from } : {}), ...(platform ? { platform } : {}), ...(after ? { after } : {}), ...(before ? { before } : {}), cursor: page.nextCursor }).toString()}">More results →</a></nav>` : '';
+            ? `<nav class="ov-logs-nav"><a href="?${new URLSearchParams({ q, ...(scope ? { in: scope } : {}), ...(from ? { from } : {}), ...(platform ? { platform } : {}), ...(after ? { after } : {}), ...(before ? { before } : {}), ...tzParam, cursor: page.nextCursor }).toString()}">More results →</a></nav>` : '';
         return send(req, res, {
             title: q.trim() ? `Search: ${q.trim()}` : 'Search the chat archive', path: '/logs/search', robots: 'noindex, follow',
             description: 'Search the public OpenVibe.Chat archive. Removed, private and opted-out messages never appear.',
             body: `<main class="ov-logs"><h1>Search the archive</h1>`
-                + `<form class="ov-logs-form" method="get" action="/logs/search" role="search">`
+                + `<form class="ov-logs-form" method="get" action="/logs/search" role="search">${tz ? `<input type="hidden" name="tz" value="${esc(tz)}">` : ''}`
                 + `<label>Words <input type="search" name="q" value="${esc(q)}" required></label>`
                 + `<label>In <select name="in"><option value="">Everywhere</option><option value="global"${scope === 'global' ? ' selected' : ''}>Global chat</option><option value="room"${scope === 'room' ? ' selected' : ''}>Rooms</option></select></label>`
                 + `<label>From <input type="text" name="from" value="${esc(from || '')}"></label>`
