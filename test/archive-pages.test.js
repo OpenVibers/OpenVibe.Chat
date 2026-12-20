@@ -7,14 +7,13 @@
  */
 const assert = require('assert');
 const { boot, suite } = require('./helpers');
-const { fastHttp } = require('./security-crawl');
 
 const t = suite('archive-pages');
 const SITE = 'https://openvibe.chat';
-let h, fast;
+let h;
 const req = async (path) => {
-    const r = await fast('GET', path, { followRedirects: false });
-    return { status: r.status, type: r.headers['content-type'] || '', cache: r.headers['cache-control'] || '', loc: r.headers.location || '', text: r.text };
+    const r = await fetch(`${h.base}${path}`, { redirect: 'manual' });
+    return { status: r.status, type: r.headers.get('content-type') || '', cache: r.headers.get('cache-control') || '', loc: r.headers.get('location') || '', text: await r.text() };
 };
 
 const SA = 'usr_' + 'A'.repeat(26), SB = 'usr_' + 'B'.repeat(26), SC = 'usr_' + 'C'.repeat(26);
@@ -24,7 +23,6 @@ const TODAY = new Date().toISOString().slice(0, 10);
 
 t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1' } }); // gate on: the pages stay off in production until the opt-out control exists
-    fast = fastHttp(h);
     assert.strictEqual(typeof require('../server/archive/pages').createLogRoutes, 'function');
     const db = require('../server/db/database');
     for (const [id, username, display, subject] of [[9101, 'zedalpha', 'Zed Alpha', SA], [9102, 'zedbob', 'Zed Bob', SB], [9103, 'zedcarol', 'Zed Carol', SC]]) {
@@ -229,12 +227,17 @@ t('staff workspace, assistant rooms and archived servers never render; server ch
 });
 
 t('the archive limiter is scoped to /logs: other traffic does not spend it', async () => {
-    await Promise.all(Array.from({ length: 140 }, () => fast('GET', '/no-such-page-xyz', { followRedirects: false })));
+    for (let i = 0; i < 140; i++) await (await fetch(`${h.base}/no-such-page-xyz`, { redirect: 'manual' })).text();
     const r = await req('/logs');
     assert.strictEqual(r.status, 200, 'archive still answers after a burst elsewhere');
 });
 
 t('refused caller: the per-address limit answers 429 (last, it consumes the budget)', async () => {
-    const burst = await Promise.all(Array.from({ length: 220 }, () => fast('GET', '/logs', { followRedirects: false })));
-    assert.ok(burst.some((r) => r.status === 429), 'burst past the per-address limit is refused with 429');
+    let saw429 = false;
+    for (let i = 0; i < 220 && !saw429; i++) {
+        const r = await fetch(`${h.base}/logs`, { redirect: 'manual' });
+        await r.text();
+        if (r.status === 429) saw429 = true;
+    }
+    assert.ok(saw429, 'burst past the per-address limit is refused with 429');
 });
