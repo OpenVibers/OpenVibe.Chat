@@ -15,7 +15,7 @@
  *   GET /logs/u?name=                           form entry point, redirects to /logs/u/:name
  *   GET /logs/m/:ref                            one message with context, the permalink
  *   GET /logs/search?q=&in=&from=&platform=&after=&before=
- *   GET /logs/sitemap.xml                       global day pages that have visible messages (62 days)
+ *   GET /logs/sitemap.xml                       global, room, channel and relay day pages with visible messages (62 days)
  *
  * Rate-limited per address, scoped to /logs only. Nothing is shared-cacheable: day pages
  * render the signed-in viewer's identity in the site chrome, and a removed message must
@@ -364,11 +364,11 @@ function createLogRoutes({ config }) {
     router.get('/logs/sitemap.xml', wrap(async (req, res) => {
         if (!sitemapCache.xml || Date.now() - sitemapCache.at > 3600 * 1000) {
             const urls = [{ loc: `${site}/logs`, changefreq: 'daily', priority: 0.8 }];
-            for (let i = 0; i < 62; i++) {
-                const day = shiftDay(todayUtc(), -i);
-                const probe = await archive.messages({ scope: 'global', ...dayBounds(day), limit: 1 });
-                if (probe.messages.length) urls.push({ loc: `${site}/logs/global/${day}`, lastmod: day, changefreq: 'never', priority: 0.7 });
-            }
+            const days = await archive.publicDays({ since: shiftDay(todayUtc(), -61) });
+            for (const day of days.global) urls.push({ loc: `${site}/logs/global/${day}`, lastmod: day, changefreq: 'never', priority: 0.7 });
+            for (const r of days.rooms) urls.push({ loc: `${site}/logs/rooms/${encodeURIComponent(r.room)}/${r.day}`, lastmod: r.day, changefreq: 'never', priority: 0.5 });
+            for (const c of days.channels) urls.push({ loc: `${site}/logs/rooms/${encodeURIComponent(c.server)}/${encodeURIComponent(c.channel)}/${c.day}`, lastmod: c.day, changefreq: 'never', priority: 0.5 });
+            for (const l of days.relays) urls.push({ loc: `${site}/logs/relay/${encodeURIComponent(l.platform)}/${l.day}`, lastmod: l.day, changefreq: 'never', priority: 0.5 });
             sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls) };
         }
         res.type('application/xml').set('Cache-Control', cachePolicy.htmlHeaders({ maxAge: 3600 })).send(sitemapCache.xml);

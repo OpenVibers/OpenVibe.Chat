@@ -424,7 +424,42 @@ function createChatArchive(db) {
         return out;
     }
 
-    return { messages, search, message, person, personPage, relayDays };
+    // Every UTC day page with visible public messages since `since`, for the crawlable sitemap: global
+    // days, standalone public rooms, public server channels (by server + channel slug) and relay days.
+    // The same public predicates as messages() decide what is listed; nothing private or removed appears.
+    async function publicDays({ since } = {}) {
+        const from = String(since || '2000-01-01');
+        const after = `${from}T00:00:00.000Z`;
+        const globalRows = await db.all(
+            `SELECT substr(cm.timestamp, 1, 10) AS day FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id
+             WHERE ${CHAT_PUBLIC} AND ${CHAT_SCOPED} AND ov_ts(cm.timestamp) >= ov_ts(?)
+             GROUP BY 1 ORDER BY 1 DESC`, [after]);
+        const roomRows = await db.all(
+            `SELECT substr(rm.created_at, 1, 10) AS day, r.slug AS room_slug, r.server_id AS server_id,
+                    r.channel_slug AS channel_slug, s.slug AS server_slug
+             FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id
+             LEFT JOIN ctx_users cu ON cu.id = rm.user_id
+             WHERE ${ROOM_PUBLIC} AND ov_ts(rm.created_at) >= ov_ts(?)
+             GROUP BY 1, 2, 3, 4, 5 ORDER BY 1 DESC, 2 ASC, 4 ASC`, [after]);
+        const relayRows = await db.all(
+            `SELECT rl.platform AS platform, substr(rl.sent_at, 1, 10) AS day FROM relay_log rl
+             WHERE ${LOG_PUBLIC} AND ov_ts(rl.sent_at) >= ov_ts(?)
+             GROUP BY 1, 2 ORDER BY 2 DESC, 1 ASC`, [after]);
+        const rooms = [], channels = [];
+        for (const r of roomRows) {
+            if (!r.day) continue;
+            if (r.server_id == null) rooms.push({ room: r.room_slug, day: r.day });
+            else if (r.server_slug && r.channel_slug) channels.push({ server: r.server_slug, channel: r.channel_slug, day: r.day });
+        }
+        return {
+            global: globalRows.map((r) => r.day).filter(Boolean),
+            rooms,
+            channels,
+            relays: relayRows.filter((r) => r.platform && r.day).map((r) => ({ platform: r.platform, day: r.day })),
+        };
+    }
+
+    return { messages, search, message, person, personPage, relayDays, publicDays };
 }
 
 module.exports = { createChatArchive };

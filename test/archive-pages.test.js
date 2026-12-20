@@ -57,6 +57,7 @@ t('boot', async () => {
     await rm([9004, 9204, 9101, SA, 'assistantsecret part', T(9), 0]);
     await rm([9005, 9205, 9101, SA, 'archivedsecret part', T(10), 0]);
     await rm([9006, 9206, 9101, SA, 'channelorchid visible', T(11), 0]);
+    await db.logRelayMessage({ platform: 'rs', channel: '9747', channelName: 'Desktop', username: 'LogFan', message: 'relayorchid visible', sentAt: `${DAY}T10:20:00Z` });
     // A renamed account: snapshot name is the OLD username; the stable subject must win the link.
     const SD = 'usr_' + 'D'.repeat(26);
     await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9104, ?, ?, ?)', ['zedrenamed', 'Zed Renamed', SD]);
@@ -203,6 +204,12 @@ t('sitemap: only days with visible messages; index and robots point at it', asyn
     assert.strictEqual(sm.status, 200);
     assert.ok(sm.text.includes(`${SITE}/logs/global/${TODAY}`), 'today (has visible messages) is listed');
     assert.ok(!sm.text.includes('/logs/global/2026-10-20'), 'a day whose only messages are opted out is not listed');
+    assert.ok(sm.text.includes(`${SITE}/logs/rooms/orchid-room/${DAY}`), 'a public standalone room day is listed');
+    assert.ok(sm.text.includes(`${SITE}/logs/rooms/chan-lab/general-chan/${DAY}`), 'a public server channel day is listed by server and channel slug');
+    assert.ok(sm.text.includes(`${SITE}/logs/relay/rs/${DAY}`), 'a relay day with visible messages is listed');
+    for (const hidden of ['orchid-private', 'staff', 'vibe-private', 'arch-lab/arch-general', 'chan-lab/chan-internal-slug']) {
+        assert.ok(!sm.text.includes(`/logs/rooms/${hidden}/`), `${hidden} is not a public day page`);
+    }
     const robots = await req('/robots.txt');
     assert.ok(robots.text.includes('/logs/sitemap.xml'), 'robots names the logs sitemap');
     assert.ok(robots.text.includes('/logs/'), 'robots allows crawling /logs/');
