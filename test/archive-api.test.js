@@ -308,12 +308,19 @@ t('validation: bad scope, order and limit answer the error envelope, not a hang'
 });
 
 t('status: counts-free range of the public archive; unknown params refuse', async () => {
+    // Relay rows older and newer than every chat/room row must not widen the
+    // range: /status answers the default listing scope, and the relay log
+    // joins a listing only on explicit scope=relay.
+    const db = require('../server/db/database');
+    await db.logRelayMessage({ platform: 'rs', channel: 'desk-fixture', username: 'StatusBound', message: 'status bound relay older', sentAt: `${DAY}T08:00:00.000Z` });
+    await db.logRelayMessage({ platform: 'rs', channel: 'desk-fixture', username: 'StatusBound', message: 'status bound relay newer', sentAt: `${DAY}T23:59:00.000Z` });
     const r = await req('/api/v1/archive/status');
     assert.strictEqual(r.status, 200, r.text);
     assert.strictEqual(r.body.ok, true);
     assert.strictEqual(r.body.enabled, true);
     assert.ok(String(r.body.oldest_at).startsWith('2026-10-26T10:00:00'), `oldest visible line opens the range (got ${r.body.oldest_at})`);
     assert.ok(String(r.body.newest_at) >= '2026-10-26T10:05:00', `newest visible line closes it (got ${r.body.newest_at})`);
+    assert.ok(String(r.body.newest_at) < '2026-10-26T23:00:00', `relay rows never widen the default-scope range (got ${r.body.newest_at})`);
     assert.ok(!('messages_24h' in r.body), 'no invented counts: status is the range, nothing per person');
     const bad = await req('/api/v1/archive/status?bogus=1');
     assert.strictEqual(bad.status, 400);
@@ -529,4 +536,25 @@ t('tiers: anonymous reads stop at the per-address limit (envelope 429); a token 
     assert.deepStrictEqual([tierRefused.body.ok, typeof tierRefused.body.error], [false, 'string'], 'tier refusal uses the contracts envelope');
     assert.ok(tierRefused.headers.get('retry-after'), 'Retry-After is preserved');
     assert.match(tierRefused.headers.get('cache-control') || '', /no-store/, 'no-store is set before the limiters run');
+});
+
+t('status bounds: relay-only archive reads empty, one visible row bounds itself', async () => {
+    // Last test in the file: it clears the chat/room fixtures on purpose.
+    const db = require('../server/db/database');
+    await db.run('DELETE FROM chat_messages');
+    await db.run('DELETE FROM room_messages');
+    const st = async (ip) => {
+        const r = await req('/api/v1/archive/status', { 'x-forwarded-for': ip });
+        assert.strictEqual(r.status, 200, r.text);
+        return r.body;
+    };
+    const onlyRelay = await st('status-bounds-1');
+    assert.deepStrictEqual([onlyRelay.oldest_at, onlyRelay.newest_at], [null, null], 'relay-only archive: both bounds null, never widened to the log');
+    const empty = await req('/api/v1/archive/messages?limit=5', { 'x-forwarded-for': 'status-bounds-2' });
+    assert.strictEqual(empty.body.messages.length, 0, '<secret:10> reads empty too');
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [9001, null, 9101, null, 'zedalpha', 'status bounds single line', 'chat', 1, 0, 0, null, SA, null, `${DAY}T12:00:00.000Z`, null]);
+    const single = await st('status-bounds-3');
+    assert.ok(String(single.oldest_at).startsWith('2026-10-26T12:00:00'), `single row opens the range (got ${single.oldest_at})`);
+    assert.strictEqual(single.oldest_at, single.newest_at, 'single visible row: both bounds equal its timestamp, one snapshot');
 });
