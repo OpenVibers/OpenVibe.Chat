@@ -1483,7 +1483,7 @@ ${people}
             footer: 'none', shell: true, upload: pictures.enabled(), player: true, scripts: [...(ais.length ? ['vibe-md.js'] : []), ...(pictures.enabled() ? ['picture-upload.js'] : [])],
             description,
             page: { view: 'room', room: room.slug, kind: room.kind, pics: pictures.enabled() ? pictures.publicUrl() : null, ai: ais.map((a) => a.handle), latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: roomPage.more, me: me ? me.id : null, moderate: can.moderate, post: can.post, role: can.role,
-                openRef: { service: 'chat', kind: 'room', id: String(room.id), site: 'chat', ...(typeof room.owner_subject === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(room.owner_subject) ? { creator: room.owner_subject } : {}) },
+                openRef: { service: 'chat', kind: 'room', id: String(room.id), site: 'chat' },
                 ...(callReady ? { call: { channel: `room-${room.slug}`, join: can.join, talk: can.talk } } : {}) },
             body: shell.shell({
                 rail: shell.rail({ dmUnread, servers: shell.railServers(mineServers) }),

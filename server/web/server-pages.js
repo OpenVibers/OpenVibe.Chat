@@ -1,7 +1,4 @@
 'use strict';
-const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
-/** The server owner's subject as the ref's creator, so Media answers the owner's token with real numbers. */
-function ownerCreator(ownerSubject) { return SUBJECT_RE.test(String(ownerSubject || '')) ? { creator: ownerSubject } : {}; }
 /**
  * Servers on openvibe.chat (server/rooms/servers.js), mounted by pages.js:
  *
@@ -211,12 +208,12 @@ ${sheet}`,
         const room = await rooms.bySlug(pick.room);
         const rcan = await rooms.access(room, me);
         if (room && Number(room.assistant) !== 1) await require('../rooms/audience').noteOpen(req, String(room.id), me);
-        // View counts (12-16, Task 20; server ref 12-19): every server channel page (text, voice or forum) opens its
-        // room and the whole server, with the server owner's subject as creator when known. The owner's settings
-        // audience reads Media's distinct people for the server and each room.
-        const viewOwner = ownerCreator(server.owner_subject);
-        const openRef = { service: 'chat', kind: 'room', id: String(room.id), site: 'chat', ...viewOwner };
-        const serverRef = { service: 'chat', kind: 'server', id: String(server.slug), site: 'chat', ...viewOwner };
+        // Only public servers send audience beacons to Media; private (invite-only) servers keep their counts in
+        // Chat's own room_audience_opens rows, and ownership is checked server-side on the settings route. The
+        // browser never asserts a creator; Media ignores client-supplied chat ownership.
+        const publicServer = server.visibility === 'public';
+        const openRef = publicServer ? { service: 'chat', kind: 'room', id: String(room.id), site: 'chat' } : null;
+        const serverRef = publicServer ? { service: 'chat', kind: 'server', id: String(server.slug), site: 'chat' } : null;
         if (room.forum_space) {
             const forum = require('../rooms/community-forum');
             const bearer = /^Bearer\s+(.+)$/i.exec(String(req.get('authorization') || ''));
@@ -273,7 +270,7 @@ ${sheet}`,
                     phoneRail: false,   // a forum is read like a conversation: the whole width on a phone
                     members: shell.membersColumn({ groups: [] }), membersLabel: `People in ${server.name}`,
                 });
-                return await page(req, res, 200, { actor, shell: true, footer: 'none', title: `${post ? post.title : 'Forum'} · ${server.name}`, path: req.path, active: 'servers', robots: 'noindex,follow', script: true, description: server.description || `${server.name} forum on OpenVibe.Chat.`, page: { openRef, serverRef }, body: shellBody });
+                return await page(req, res, 200, { actor, shell: true, footer: 'none', title: `${post ? post.title : 'Forum'} · ${server.name}`, path: req.path, active: 'servers', robots: 'noindex,follow', script: true, description: server.description || `${server.name} forum on OpenVibe.Chat.`, page: publicServer ? { openRef, serverRef } : {}, body: shellBody });
             } catch (err) {
                 return await page(req, res, err.status || 503, { actor, shell: true, title: 'Forum unavailable', path: req.path, active: 'servers', robots: 'noindex', body: `<h1>Forum unavailable</h1><p>${esc(err.message)}</p><p><a href="/s/${esc(server.slug)}">${esc(server.name)}</a></p>` });
             }
@@ -350,7 +347,7 @@ ${sheet}`,
             robots: server.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true, callScript: callReady,
             description: server.description || `${server.name}, a server on OpenVibe.Chat with ${server.member_count} member${Number(server.member_count) === 1 ? '' : 's'}.`,
             page: {
-                openRef, serverRef,
+                ...(publicServer ? { openRef, serverRef } : {}),
                 view: 'room', room: room.slug, back: `/s/${server.slug}`, kind: room.kind, pics: require('../rooms/pictures').enabled() ? require('../rooms/pictures').publicUrl() : null, ai: ais.map((a) => a.handle), latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: roomPage.more,
                 me: me ? me.id : null, moderate: rcan.moderate, post: rcan.post, role: rcan.role,
                 commandServer: config.slashCommands.enabled ? server.slug : null,
@@ -539,10 +536,14 @@ ${roles.length ? `<fieldset class="oc-set oc-role-set"><legend id="oc-onboard-ro
         let serverViews = null, roomViews = null, audience = null;
         if (can.owner && actor && actor.token) {
             const audienceRooms = await require('./server-audience').roomsOfServer(server);
-            [serverViews, roomViews] = await Promise.all([
-                require('./server-views').countsForServer(server, actor.token),
-                require('./server-views').countsForRooms(audienceRooms, actor.token),
-            ]);
+            // Private servers keep their whole audience in Chat (nothing sent to Media); public servers read the
+            // Media rollups with Chat's own service principal after the server-side owner check above.
+            if (server.visibility === 'public') {
+                [serverViews, roomViews] = await Promise.all([
+                    require('./server-views').countsForServer(server),
+                    require('./server-views').countsForRooms(audienceRooms),
+                ]);
+            }
             audience = await require('./server-audience').audienceForServer(audienceRooms, { serverViews, roomViews });
         }
         const saved = req.query.saved ? notice('ok', 'Saved.') : '';
@@ -602,7 +603,7 @@ ${audience.rooms.map((r) => `<li><strong>${esc(r.kind === 'call' ? r.name : '#' 
 </ul></section>` : '';
         await page(req, res, 200, {
             actor, title: `${server.name}: settings`, path: `/s/${server.slug}/settings`, active: 'servers', robots: 'noindex, nofollow', shell: true, footer: 'none', upload: config.emotes.serverEmojiEnabled, scripts: config.emotes.serverEmojiEnabled ? ['server-emojis.js'] : [],
-            page: { view: 'settings', views: { server: serverViews, audience } },
+            page: { view: 'settings', views: { server: audience && audience.server && audience.server.opened == null ? null : serverViews, audience } },
             body: shell.shell({
                 rail: shell.rail({ dmUnread, servers: railServers.map((sv) => ({ slug: sv.slug, name: sv.name, unread: sv.unread, active: sv.slug === server.slug })) }),
                 side: shell.sideServer({

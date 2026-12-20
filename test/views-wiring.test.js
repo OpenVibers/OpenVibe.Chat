@@ -71,10 +71,12 @@ t('static wiring: guarded OpenVibeViews.open, refs in page JSON, no service toke
     const serverPages = read('server/web/server-pages.js');
     assert.ok(serverPages.includes("kind: 'room', id: String(room.id), site: 'chat'"), 'a server channel is counted as its room');
     assert.ok(serverPages.includes("kind: 'server', id: String(server.slug), site: 'chat'"), 'and the whole server by its slug');
-    assert.ok(serverPages.includes('ownerCreator(server.owner_subject)'), 'the refs carry the server owner creator');
-    assert.ok(serverPages.includes('can.owner && actor && actor.token') && serverPages.includes('countsForServer(server, actor.token)'), 'the owner settings call uses the owner token');
-    assert.ok(!serverPages.includes('countsForServer(server, req.cookies') && !/serviceToken/i.test(read('server/web/server-views.js')), 'never a service token');
+    assert.ok(serverPages.includes("const publicServer = server.visibility === 'public'"), 'only public servers send Media audience beacons');
+    assert.ok(!serverPages.includes('ownerCreator') && !serverPages.includes('creator:'), 'Chat never asserts a client-side creator; ownership is derived server-side');
+    assert.ok(serverPages.includes('can.owner && actor && actor.token') && serverPages.includes('countsForServer(server)'), 'the owner settings call runs after the server-side owner check');
+    assert.ok(serverPages.includes("if (server.visibility === 'public')") && !serverPages.includes('countsForServer(server, actor.token)'), 'private servers keep counts in Chat and make no Media call');
     const helper = read('server/web/server-views.js');
+    assert.ok(helper.includes('service-auth') && helper.includes("headers('openvibe.media'"), 'public owner counts use Chat\'s service principal after the owner check');
     assert.ok(helper.includes('/api/v1/views/counts') && helper.includes("set('real', '1')") && helper.includes("set('service', 'chat')") && helper.includes("set('kind', 'server')"));
 });
 
@@ -113,8 +115,8 @@ t('the pages carry their refs; the owner settings page carries Media\'s real num
     assert.strictEqual(created.status, 201, created.text);
 
     const channelRoom = await h.db.get("SELECT r.id FROM rooms r JOIN chat_servers s ON s.id = r.server_id WHERE s.slug = 'views-test' AND r.channel_slug = 'general'");
-    const expectedRef = `"openRef":{"service":"chat","kind":"room","id":"${channelRoom.id}","site":"chat","creator":"${ann.subject_id}"}`;
-    const expectedServerRef = `"serverRef":{"service":"chat","kind":"server","id":"views-test","site":"chat","creator":"${ann.subject_id}"}`;
+    const expectedRef = `"openRef":{"service":"chat","kind":"room","id":"${channelRoom.id}","site":"chat"}`;
+    const expectedServerRef = `"serverRef":{"service":"chat","kind":"server","id":"views-test","site":"chat"}`;
     const serverPage = await getPage('/s/views-test', null);
     assert.strictEqual(serverPage.status, 200);
     assert.ok(serverPage.text.includes(expectedRef), 'server page ref is its channel room');
@@ -135,7 +137,7 @@ t('the pages carry their refs; the owner settings page carries Media\'s real num
         const room = await servers.createChannel(srv, { id: ann.id, subject_id: ann.subject_id, username: ann.username }, { name: 'Forum', kind: 'forum', community_space: 'views-forum' });
         const forumPage = await getPage(`/s/views-test/${room.channel_slug}`, null);
         assert.strictEqual(forumPage.status, 200);
-        assert.ok(forumPage.text.includes(`"openRef":{"service":"chat","kind":"room","id":"${room.id}","site":"chat","creator":"${ann.subject_id}"}`), 'forum page opens its room');
+        assert.ok(forumPage.text.includes(`"openRef":{"service":"chat","kind":"room","id":"${room.id}","site":"chat"}`), 'forum page opens its room');
         assert.ok(forumPage.text.includes(expectedServerRef), 'forum page opens the whole server');
     } finally { forum.list = keepForum; }
 
@@ -152,8 +154,10 @@ t('the pages carry their refs; the owner settings page carries Media\'s real num
     const roomUrl = new URL(roomsCall.url, 'http://chat.test');
     assert.deepStrictEqual([roomUrl.pathname, roomUrl.searchParams.get('service'), roomUrl.searchParams.get('kind'), roomUrl.searchParams.get('real')], ['/api/v1/views/counts', 'chat', 'room', '1']);
     assert.ok(roomUrl.searchParams.get('ids').split(',').length >= 1, 'asks for its rooms by id');
-    assert.strictEqual(serverCall.auth, `Bearer ${ann.token}`, 'the server call uses the owner\'s own token');
-    assert.strictEqual(roomsCall.auth, `Bearer ${ann.token}`, 'the room call uses the owner\'s own token');
+    assert.match(serverCall.auth, /^Bearer \S+$/, 'the server call uses Chat\'s service principal');
+    assert.notStrictEqual(serverCall.auth, `Bearer ${ann.token}`, 'not the owner\'s raw token');
+    assert.match(roomsCall.auth, /^Bearer \S+$/, 'the room call uses Chat\'s service principal');
+    assert.notStrictEqual(roomsCall.auth, `Bearer ${ann.token}`, 'not the owner\'s raw token');
 
     // Someone who is not the owner never makes the Media call.
     asked = [];

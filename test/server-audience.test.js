@@ -56,14 +56,17 @@ t('boot and seed a server with rooms, chatters and a Media stub', async () => {
 
 t('summaries: counts, the 5-person floor, and chatters exceeding opens', async () => {
     const { summarizeAudience } = require('../server/web/server-audience');
-    assert.deepStrictEqual(summarizeAudience(12, 5), { opened: 12, chatted: 5, onlyRead: 7, hidden: false, line: 'All time: 12 opened, 5 chatted, 7 only read' });
+    assert.deepStrictEqual(summarizeAudience(12, 5, 5), { opened: 12, chatted: 5, onlyRead: 7, hidden: false, line: 'All time: 12 opened, 5 chatted, 7 only read' });
+    assert.deepStrictEqual(summarizeAudience(12, 5, 2), { opened: 12, chatted: 5, onlyRead: 10, hidden: false, line: 'All time: 12 opened, 5 chatted, 10 only read' }, 'only read uses the real overlap, never opened minus chatters');
+    assert.deepStrictEqual(summarizeAudience(12, 5), { opened: 12, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 12 opened, 5 chatted' }, 'an unknown overlap never invents an only-read count');
     assert.deepStrictEqual(summarizeAudience(4, 2), { opened: null, chatted: null, onlyRead: null, hidden: true, line: 'All time: Fewer than 5 people' });
     assert.strictEqual(summarizeAudience(0, 0).line, 'All time: Fewer than 5 people');
     const relay = summarizeAudience(3, 6);
     assert.deepStrictEqual(relay, { opened: null, chatted: 6, onlyRead: null, hidden: false, line: 'All time: 6 chatted' }, 'when Media opens are below chatters, say M chatted alone');
     assert.ok(!/only read/.test(relay.line) && !/-/.test(relay.line), 'never a negative only-read');
-    assert.strictEqual(summarizeAudience(6, 6).line, 'All time: 6 opened, 6 chatted, 0 only read');
+    assert.strictEqual(summarizeAudience(6, 6, 6).line, 'All time: 6 opened, 6 chatted, 0 only read');
     assert.strictEqual(summarizeAudience(null, 8).line, 'All time: 8 chatted');
+    assert.ok(!JSON.stringify(summarizeAudience(4, 2)).includes('4'), 'raw sub-five counts are never included while the cohort is suppressed');
 });
 
 t('owner sees N opened, M chatted, K only read per room and whole server; distinct and deduped', async () => {
@@ -97,6 +100,15 @@ t('owner sees N opened, M chatted, K only read per room and whole server; distin
     for (let i = 0; i < 6; i++) await say(relay.general.id, 4001 + i, ids.newId('user'), `relay line ${i}`);
     roomPeople[relay.general.id] = 2;
     serverPeople['relay-test'] = 2;
+    // Chat's own opener rollup: 12 distinct people across counts-test, 5 of whom also chatted (exact overlap).
+    const today = new Date().toISOString().slice(0, 10);
+    const open = async (roomId, persons) => { for (const person of persons) await h.db.run('INSERT INTO room_audience_opens (room_key, day, person) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', [String(roomId), today, person]); };
+    const openPersons = [
+        ...subj.slice(0, 5).map((x) => `u:${x}`),
+        'u:extra-1', 'u:extra-2', 'u:extra-3', 'u:extra-4', 'u:extra-5', 'u:extra-6', 'u:extra-7',
+    ];
+    await open(counts.general.id, [...openPersons.slice(0, 7)]);
+    await open(lounge.id, [`u:${subj[0]}`, ...openPersons.slice(7)]);
 
     asked.length = 0;
     const page = await getPage('/s/counts-test/settings', ann);
@@ -112,8 +124,10 @@ t('owner sees N opened, M chatted, K only read per room and whole server; distin
     const serverCall = asked.find((x) => x.url.includes('kind=server'));
     const roomCall = asked.find((x) => x.url.includes('kind=room'));
     assert.ok(serverCall && roomCall && asked.length === 2, 'two Media calls, both with the owner token');
-    assert.strictEqual(serverCall.auth, `Bearer ${ann.token}`);
-    assert.strictEqual(roomCall.auth, `Bearer ${ann.token}`);
+    assert.match(serverCall.auth, /^Bearer \S+$/);
+    assert.notStrictEqual(serverCall.auth, `Bearer ${ann.token}`, 'ownership is derived server-side; the browser token is not sent to Media');
+    assert.match(roomCall.auth, /^Bearer \S+$/);
+    assert.notStrictEqual(roomCall.auth, `Bearer ${ann.token}`);
 });
 
 t('floor and relay honesty on the owner page', async () => {
