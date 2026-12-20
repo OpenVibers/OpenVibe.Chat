@@ -149,14 +149,15 @@ function createChatArchive(db) {
         const want = platformOf(v);
         if (want) { parts.push(`${sourcePlatform} = ?`); params.push(want); } else parts.push('1 = 0');
     };
-    // Room visibility mirrors normal Chat for an anonymous reader (server/rooms): the room
-    // itself public and unarchived, never an assistant (Vibe) room, never the staff room
-    // (workspace + slug 'staff' — staff's own, nobody else reads it), and a server channel
-    // only under a public, unarchived server.
+    // Room rules for an anonymous reader (server/rooms): never an assistant (Vibe) room,
+    // never the staff room (workspace + slug 'staff' — staff's own, nobody else reads it).
     // postAsAi stores the reserved user id 0 plus ai_member_id, not a person's subject.
-    const ROOM_PUBLIC = `rm.is_deleted = 0 AND rm.archive_removed_at IS NULL AND r.visibility = 'public' AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
+    // Visibility is the visibility at send time (rm.was_public, snapshotted by trigger at insert,
+    // migration 0104): a room made public later must not expose its private past, and one made
+    // private later keeps what was said while public archived. The remaining room clauses only
+    // ever narrow (archived rooms/servers, kind, assistant, the staff room), so they stay current.
+    const ROOM_PUBLIC = `rm.is_deleted = 0 AND rm.archive_removed_at IS NULL AND rm.was_public = 1 AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
         AND COALESCE(r.assistant, 0) = 0 AND NOT (COALESCE(r.workspace, 0) = 1 AND r.slug = 'staff')
-        AND (r.server_id IS NULL OR (s.visibility = 'public' AND s.archived_at IS NULL))
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(rm.subject_id, cu.subject_id))
         AND (rm.user_id IS NULL OR (rm.user_id = 0 AND rm.ai_member_id IS NOT NULL) OR COALESCE(rm.subject_id, cu.subject_id) IS NOT NULL)`;
 
