@@ -18,7 +18,7 @@
 const assert = require('assert');
 const { boot, suite } = require('./helpers');
 const { ids } = require('openvibe-contracts');
-const { getPaths, crawl, noNetwork, fastHttp } = require('./security-crawl');
+const { getPaths, crawl, noNetwork, fastHttp, assertCoverage } = require('./security-crawl');
 
 noNetwork();
 
@@ -95,9 +95,11 @@ t('every GET route and page: nothing of the private rooms or the DM reaches anon
             `/r/${seeded.slug}?${q}`, `/messages/${seeded.conv}?${q}`, `/rooms?${q}`, `/api/chat/rooms?${q}`, `/api/chat/global/history?${q}`, `/settings?${q}`],
     });
     const everything = { roomName: SECRET.roomName, roomWords: SECRET.roomWords, callWords: SECRET.callWords, dmWords: SECRET.dmWords, topic: SECRET.topic };
-    const r = await crawl(h, paths, { anonymous: null, stranger: cat, blocked: dan, staff: mod }, (who) => (who === 'staff' ? { dmWords: SECRET.dmWords } : everything));
-    process.stdout.write(`    (${paths.length} paths × 4 people; answers ${JSON.stringify(r.statuses)})\n`);
-    assert.ok(r.answered >= paths.length * 3, `${r.answered} answers`);
+    const actors = { anonymous: null, stranger: cat, blocked: dan, staff: mod };
+    const expected = paths.length * Object.keys(actors).length;
+    const r = await crawl(h, paths, actors, (who) => (who === 'staff' ? { dmWords: SECRET.dmWords } : everything));
+    process.stdout.write(`    (${paths.length} paths × 4 people; ${r.answered}/${expected} answers ${JSON.stringify(r.statuses)})\n`);
+    assertCoverage(r, expected, 'private GET matrix');
     assert.deepStrictEqual(r.found, []);
 });
 

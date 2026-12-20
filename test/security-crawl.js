@@ -75,7 +75,11 @@ function leaks(res, needles) {
     const found = [];
     const wanted = Object.entries(needles).filter(([, value]) => value);
     if (!wanted.length) return found;
-    const headerText = [...(res.headers && typeof res.headers.entries === 'function' ? res.headers.entries() : Object.entries(res.headers || {}))].map(([k, v]) => `${k}: ${v}`).join('\n');
+    // Node normalizes or drops some repeated response headers. Inspect every header received on the wire when known.
+    const entries = Array.isArray(res.rawHeaders)
+        ? res.rawHeaders.flatMap((key, i, list) => i % 2 === 0 ? [[key, list[i + 1]]] : [])
+        : [...(res.headers && typeof res.headers.entries === 'function' ? res.headers.entries() : Object.entries(res.headers || {}))];
+    const headerText = entries.map(([k, v]) => `${k}: ${v}`).join('\n');
     const body = res.text || '';
     // One cheap prefilter scan when all sentinels share a distinctive prefix; a hit still checks
     // each value below so the reported label and place are exact.
@@ -109,7 +113,10 @@ function fastHttp(h) {
         }, (res) => {
             const chunks = [];
             res.on('data', (c) => chunks.push(c));
+            res.on('error', reject);
+            res.on('aborted', () => reject(new Error('incomplete crawl response')));
             res.on('end', () => {
+                if (!res.complete) return reject(new Error('incomplete crawl response'));
                 const text = Buffer.concat(chunks).toString();
                 let json = null; try { json = JSON.parse(text); } catch { /* */ }
                 const location = res.headers.location;
@@ -120,7 +127,7 @@ function fastHttp(h) {
                     resolve(send(nextMethod, next.pathname + next.search, headers, nextRaw, undefined, nextMethod === 'GET' ? false : jsonBody, useAgent));
                     return;
                 }
-                resolve({ status: res.statusCode, body: json, text, headers: res.headers });
+                resolve({ status: res.statusCode, body: json, text, headers: res.headers, rawHeaders: res.rawHeaders });
             });
         });
         req.on('error', reject);
@@ -144,13 +151,40 @@ function fastHttp(h) {
 }
 
 /**
- * GET every path as every person ({ who: { token } }) through h.http. `needlesFor(who)` names what
- * that person must never see. Resolves { found, answered, statuses }.
+ * Count only complete HTTP answers; a refusal is an answer, a failed/truncated transport is not.
+ * Use labels made from the fixture's role, method and path, never request headers or token values.
  */
+function coverage() {
+    const counts = { asked: 0, answered: 0, missed: [], statuses: {} };
+    async function observe(label, send) {
+        counts.asked++;
+        let res;
+        try { res = await send(); } catch { /* no readable response */ }
+        const complete = res && Number.isInteger(res.status) && res.status >= 100 && res.status <= 599
+            && typeof res.text === 'string' && res.headers && typeof res.headers === 'object';
+        const cls = complete ? `${String(res.status)[0]}xx` : 'none';
+        counts.statuses[cls] = (counts.statuses[cls] || 0) + 1;
+        if (!complete) {
+            counts.missed.push(label);
+            return null;
+        }
+        counts.answered++;
+        return res;
+    }
+    return { counts, observe };
+}
+
+function assertCoverage({ asked, answered, missed }, expected, label) {
+    const { strictEqual } = require('node:assert/strict');
+    strictEqual(asked, expected, `${label}: asked ${asked}/${expected}`);
+    strictEqual(answered, expected, `${label}: answered ${answered}/${expected}; missed ${missed.slice().sort().slice(0, 16).join(', ')}`);
+    strictEqual(missed.length, 0, `${label}: a missing reply is not coverage`);
+}
+
+/** GET every existing fixture path as every person ({ who: { token } }), through the injected test transport. */
 async function crawl(h, paths, people, needlesFor, { concurrency = 16, request = h.http } = {}) {
     const found = [];
-    const statuses = {};
-    let answered = 0;
+    const { counts, observe } = coverage();
     let n = 0;
     for (const [who, auth] of Object.entries(people)) {
         const needles = needlesFor(who);
@@ -159,16 +193,13 @@ async function crawl(h, paths, people, needlesFor, { concurrency = 16, request =
         await Promise.all(Array.from({ length: concurrency }, async () => {
             while (queue.length) {
                 const p = queue.shift();
-                let r;
-                try { r = await h.http('GET', p, { token: auth && auth.token, headers: { 'cf-connecting-ip': ip, 'x-forwarded-for': ip, ...(auth && auth.token ? { cookie: `ov_token=${auth.token}` } : {}) } }); } catch (e) { r = { status: 0, text: '', headers: {} }; }
-                if (r.status) answered++;
-                const cls = r.status ? `${String(r.status)[0]}xx` : 'none';
-                statuses[cls] = (statuses[cls] || 0) + 1;
-                for (const l of leaks(r, needles)) found.push(`${who}: GET ${p} → ${r.status} carries ${l.label} in its ${l.where}`);
+                const r = await observe(`${who}: GET ${p}`, () => request('GET', p, { token: auth && auth.token,
+                    headers: { 'cf-connecting-ip': ip, 'x-forwarded-for': ip, ...(auth && auth.token ? { cookie: `ov_token=${auth.token}` } : {}) } }));
+                if (r) for (const l of leaks(r, needles)) found.push(`${who}: GET ${p} → ${r.status} carries ${l.label} in its ${l.where}`);
             }
         }));
     }
-    return { found, answered, statuses };
+    return { found, ...counts };
 }
 
 /**
@@ -185,4 +216,4 @@ function noNetwork() {
     };
 }
 
-module.exports = { listRoutes, expand, getPaths, leaks, crawl, fastHttp, noNetwork };
+module.exports = { listRoutes, expand, getPaths, leaks, crawl, fastHttp, noNetwork, coverage, assertCoverage };

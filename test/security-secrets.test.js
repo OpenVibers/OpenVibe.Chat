@@ -12,12 +12,13 @@
  * the stored provider keys are shown to the site owner only (the TTS settings page, where they are
  * edited). The events outbox and the log lines written meanwhile may not contain them either.
  *
- *   node test/security-secrets.test.js
+ *   node --import ./test/helpers/pg-preload.mjs test/security-secrets.test.js
  */
 const assert = require('assert');
-const { boot, suite } = require('./helpers');
+const { sign } = require('node:crypto');
+const { b64url, boot, suite } = require('./helpers');
 const { ids } = require('openvibe-contracts');
-const { getPaths, crawl, listRoutes, expand, leaks, noNetwork, fastHttp } = require('./security-crawl');
+const { getPaths, crawl, listRoutes, expand, leaks, noNetwork, fastHttp, coverage, assertCoverage } = require('./security-crawl');
 
 noNetwork();
 
@@ -44,7 +45,17 @@ t('boot with a sentinel in every secret', async () => {
     request = fastHttp(h); h.http = request;
     Object.assign(h.live.settings, SETTINGS, { tts_enabled: true, tts_provider: 'google' });
     await h.ctx.ensureSettings(true);
-    const mk = async (name, opts = {}) => { const u = h.addUser(name, { subject: ids.newId('user'), ...opts }); await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); return u; };
+    const mk = async (name, opts = {}) => {
+        const u = h.addUser(name, { subject: ids.newId('user'), ...opts });
+        await h.ctx.upsertUser(h.live.users.get(u.id));
+        h.netModules.subjects.add(u.subject_id);
+        // Exercise Chat's verified browser session, not the opaque legacy token that needs stub Live introspection.
+        const iat = Math.floor(Date.now() / 1000);
+        const claims = { iss: h.ISS, sub: String(u.id + 7000), subject_id: u.subject_id, username: u.username,
+            role: u.role, iat, exp: iat + 3600 };
+        const input = `${b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))}.${b64url(JSON.stringify(claims))}`;
+        return { ...u, token: `${input}.${b64url(sign('RSA-SHA256', Buffer.from(input), h.keys.privateKey))}` };
+    };
     people = {
         anonymous: null, viewer: await mk('viewer'), streamer: await mk('streamer', { role: 'streamer' }), 'global mod': await mk('staffmod', { role: 'global_mod' }),
         admin: await mk('admin', { role: 'admin' }), 'site owner': await mk('owner', { role: 'admin', is_owner: 1 }),
@@ -52,21 +63,30 @@ t('boot with a sentinel in every secret', async () => {
     const channelId = h.addChannel(people.streamer.id);
     Object.defineProperty(people, 'stream', { value: h.addStream(people.streamer.id, channelId, { title: 'Live now', is_live: 1 }), enumerable: false });
     Object.defineProperty(people, 'channel', { value: channelId, enumerable: false });
+    await h.ctx.ensureStream(people.stream); // Project the fixture's channel before real moderation reads.
 });
 
 t('control: the site owner\'s TTS settings show the stored key (so a crawl that finds none means something)', async () => {
+    const authReads = () => h.live.requests.filter(p => p === '/internal/chat-context/auth').length;
+    const before = authReads();
     const r = await h.http('GET', '/api/tts/admin/settings', { token: people['site owner'].token });
     assert.strictEqual(r.status, 200, r.text);
     assert.ok(r.text.includes(SETTINGS.tts_google_api_key), 'the owner edits them here');
     const a = await h.http('GET', '/api/tts/admin/settings', { token: people.admin.token });
     assert.strictEqual(a.status, 200);
     assert.ok(!a.text.includes(SETTINGS.tts_google_api_key), 'an admin who is not the owner gets them masked');
+    const moderation = `/api/chat/channels/${people.channel}/moderation`;
+    for (const [role, status] of [['streamer', 200], ['global mod', 200], ['viewer', 403], ['anonymous', 401]]) {
+        const m = await h.http('GET', moderation, { token: people[role] && people[role].token });
+        assert.strictEqual(m.status, status, `${role} moderation control: ${m.text}`);
+    }
+    assert.strictEqual(authReads(), before, 'the browser identities authenticate as verified Chat sessions');
 });
 
 t('every GET route, page and probe, as six people: no environment secret to anyone, no stored key to anyone but the owner', async () => {
     const orig = {};
     for (const m of ['log', 'info', 'warn', 'error']) { orig[m] = console[m]; console[m] = (...a) => { logs.push(a.map(String).join(' ')); }; }
-    let r;
+    let r, expected;
     try {
         const nonsense = ['-1', '99999999999', "'\"<x>", 'x'.repeat(300)];
         const values = () => [people.stream, people.streamer.id, 'streamer', 1, ...nonsense];
@@ -76,48 +96,54 @@ t('every GET route, page and probe, as six people: no environment secret to anyo
             `/api/chat/${people.stream}/history?limit=50`, `/api/chat/channels/${people.channel}/moderation`, '/api/chat/admin/logs', '/api/chat/me/export', `/api/chat/channel/${people.streamer.id}/history`];
         const paths = getPaths(h.server, values, { query: 'q=x&provider=tenor&limit=-1&before=%27', extra: probes });
         const all = { ...ENV, ...SETTINGS };
+        expected = paths.length * Object.keys(people).length;
         r = await crawl(h, paths, people, (who) => (who === 'site owner' ? ENV : all));
-        process.stdout.write(`    (${paths.length} paths × 6 people; answers ${JSON.stringify(r.statuses)})\n`);
+        process.stdout.write(`    (${paths.length} paths × 6 people; ${r.answered}/${expected} answers ${JSON.stringify(r.statuses)})\n`);
     } finally { Object.assign(console, orig); }
-    assert.ok(r.answered > 0);
+    assertCoverage(r, expected, 'secret GET matrix');
     assert.deepStrictEqual(r.found, []);
 });
 
 t('every write route with a broken body, anonymous and as an admin: the error names no secret', async () => {
     const found = [];
-    const routes = [];
-    for (const route of listRoutes(h.server)) {
-        const method = route.methods.find((m) => ['post', 'put', 'patch', 'delete'].includes(m));
-        if (!method) continue;
-        for (const p of expand(route.path, () => [people.streamer.id]).slice(0, 1)) routes.push({ method, p });
-    }
+    const { counts, observe } = coverage();
+    const routes = listRoutes(h.server).flatMap(route => route.methods.filter(method => ['post', 'put', 'patch', 'delete'].includes(method))
+        .flatMap(method => expand(route.path, () => [people.streamer.id]).map(p => ({ method, p }))));
+    const roles = { anonymous: null, admin: people.admin };
     const jobs = [];
-    for (const { method, p } of routes) for (const who of [null, people.admin]) jobs.push({ method, p, who });
+    for (const { method, p } of routes) for (const [role, who] of Object.entries(roles)) jobs.push({ method, p, role, who });
+    assert.ok(routes.length, 'write routes listed');
     const orig = {};
     for (const m of ['log', 'info', 'warn', 'error']) { orig[m] = console[m]; console[m] = (...a) => { logs.push(a.map(String).join(' ')); }; }
     try {
         let next = 0;
         await Promise.all(Array.from({ length: 8 }, async () => {
             while (next < jobs.length) {
-                const { method, p, who } = jobs[next++];
-                const res = await h.http(method.toUpperCase(), p, { token: who && who.token, headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.200' }, raw: '{"broken": ' });
-                for (const l of leaks(res, { ...ENV, ...SETTINGS })) found.push(`${who ? 'admin' : 'anonymous'}: ${method} ${p} → ${res.status} carries ${l.label}`);
+                const { method, p, role, who } = jobs[next++];
+                const res = await observe(`${role}: ${method.toUpperCase()} ${p}`, () => h.http(method.toUpperCase(), p, { token: who && who.token,
+                    headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.200' }, raw: '{"broken": ' }));
+                if (res) for (const l of leaks(res, { ...ENV, ...SETTINGS })) found.push(`${role}: ${method} ${p} → ${res.status} carries ${l.label}`);
             }
         }));
     } finally { Object.assign(console, orig); }
+    const expected = routes.length * Object.keys(roles).length;
+    process.stdout.write(`    (${routes.length} write pairs × 2 people; ${counts.answered}/${expected} answers ${JSON.stringify(counts.statuses)})\n`);
+    assertCoverage(counts, expected, 'secret write matrix');
     assert.deepStrictEqual(found, []);
 });
 
 t('internal routes with a wrong, missing or other-audience service token, and the events webhook with a forged signature, echo nothing', async () => {
     const found = [];
+    const { counts, observe } = coverage();
     const internal = listRoutes(h.server).filter((r) => r.path.startsWith('/internal'));
     assert.ok(internal.length > 0, 'internal routes listed');
-    const tokens = [null, 'not-a-token', h.serviceToken(['chat.context.read'], { aud: 'openvibe.somewhere-else' })];
+    const tokens = { missing: null, invalid: 'not-a-token',
+        'wrong audience': h.serviceToken(['chat.context.read'], { aud: 'openvibe.somewhere-else' }) };
     const jobs = [];
     for (const route of internal) {
         for (const p of expand(route.path, () => [1])) {
             for (const method of route.methods.filter((m) => m !== '_all').concat(route.methods.includes('_all') ? ['post', 'get'] : [])) {
-                for (const tok of tokens) jobs.push({ method, p, tok });
+                for (const [kind, tok] of Object.entries(tokens)) jobs.push({ method, p, kind, tok });
             }
         }
     }
@@ -127,13 +153,19 @@ t('internal routes with a wrong, missing or other-audience service token, and th
         let next = 0;
         await Promise.all(Array.from({ length: 12 }, async () => {
             while (next < jobs.length) {
-                const { method, p, tok } = jobs[next++];
-                const res = await h.http(method.toUpperCase(), p, { headers: { ...(tok ? { authorization: `Bearer ${tok}` } : {}), 'content-type': 'application/json', 'openvibe-signature': 't=1,v1=00', 'x-openvibe-signature': 'sha256=00' }, raw: method === 'get' ? undefined : '{"event_id":"evt_x"}' });
-                for (const l of leaks(res, { ...ENV, ...SETTINGS })) found.push(`${method} ${p} → ${res.status} carries ${l.label}`);
-                if (!tok) assert.ok(res.status >= 400, `${method} ${p} answered ${res.status} without a token`);
+                const { method, p, kind, tok } = jobs[next++];
+                const res = await observe(`${kind}: ${method.toUpperCase()} ${p}`, () => h.http(method.toUpperCase(), p, {
+                    headers: { ...(tok ? { authorization: `Bearer ${tok}` } : {}), 'content-type': 'application/json', 'openvibe-signature': 't=1,v1=00', 'x-openvibe-signature': 'sha256=00' },
+                    raw: method === 'get' ? undefined : '{"event_id":"evt_x"}' }));
+                if (res) {
+                    for (const l of leaks(res, { ...ENV, ...SETTINGS })) found.push(`${method} ${p} → ${res.status} carries ${l.label}`);
+                    if (!tok) assert.ok(res.status >= 400, `${method} ${p} answered ${res.status} without a token`);
+                }
             }
         }));
     } finally { Object.assign(console, orig); }
+    process.stdout.write(`    (internal fixture: ${counts.answered}/${jobs.length} answers ${JSON.stringify(counts.statuses)})\n`);
+    assertCoverage(counts, jobs.length, 'secret internal matrix');
     assert.deepStrictEqual(found, []);
 });
 
