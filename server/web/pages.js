@@ -939,8 +939,7 @@ ${dmCallConfirm.render(other, { dismiss: clean })}<ol class="oc-feed oc-room-fee
         const view = savedView?.view || viewDefaults[viewKind] || (viewKind === 'one_to_one' ? 'bubbles' : 'room');
         try { await dm.markRead(id, me.id, msgs.map((m) => m.id)); } catch { /* best effort */ }
         try { await dm.noteConversationOpen(id); } catch { /* best effort */ }
-        const dmStats = await dm.conversationStats(id).catch(() => null);
-        const dmStatsLine = dmStats ? `<p class="oc-muted oc-dm-stats" id="oc-dm-stats">Opens: ${dmStats.opens} · Seen: ${dmStats.seen}</p>` : '';
+        // Polish C1: no opens/seen line under the header (the counts stay in the stats API for participants).
         const error = req.query.error ? notice('error', String(req.query.error).slice(0, 200)) : '';
         // A 1:1 conversation: block or unblock the other person here; a block (either way) closes the composer.
         const other = conv && !conv.is_group && others.length === 1 ? others[0] : null;
@@ -999,7 +998,7 @@ ${dmCallConfirm.render(other, { dismiss: clean })}<ol class="oc-feed oc-room-fee
                 rail: shell.rail({ home: true, dmUnread, servers: shell.railServers(mineServers) }),
                 side: shell.sideHome({ dms, friends: contacts.friends, requests: contacts.requests, you: { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } }),
                 sideLabel: 'Home',
-                main: `${ui.head({ title: other ? `<span${nameAttr({ subject: other.subject_id }, other.username)}>${esc(other.display_name || other.username)}</span>` : esc(title), sub: `<span id="oc-dm-status">${subLine}</span>`, avatar, back: { href: '/messages', label: 'All chats', list: true }, actions: [callForm, tools].filter(Boolean), cls: 'oc-dm-head' })}${callPrompt}${dmStatsLine}${error}
+                main: `${ui.head({ title: other ? `<span${nameAttr({ subject: other.subject_id }, other.username)}>${esc(other.display_name || other.username)}</span>` : esc(title), sub: `<span id="oc-dm-status">${subLine}</span>`, avatar, back: { href: '/messages', label: 'All chats', list: true }, actions: [callForm, tools].filter(Boolean), cls: 'oc-dm-head' })}${callPrompt}${error}
 <ol class="oc-feed oc-room-feed${view === 'bubbles' ? ' oc-bubbles' : ''}" id="oc-feed" aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${msgs.map((m) => dmMessage(m, me, view)).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
 ${composer}`,
                 mainLabel: title,
