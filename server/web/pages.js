@@ -1166,6 +1166,7 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
         try {
             if ((req.body || {}).archive_visible === '1') await db.run('DELETE FROM archive_opt_outs WHERE subject_id = ?', [sid]);
             else await db.run('INSERT INTO archive_opt_outs (subject_id) VALUES (?) ON CONFLICT (subject_id) DO NOTHING', [sid]);
+            require('../archive/archive').bumpVisibilityEpoch(); // sitemap: an opt-out can empty a day at once
             return res.redirect(303, '/settings?saved=1#oc-set-data');
         } catch (err) { return res.redirect(303, `/settings?error=${encodeURIComponent(err.message || 'Could not save that setting right now')}#oc-set-data`); }
     });

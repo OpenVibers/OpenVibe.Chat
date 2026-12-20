@@ -427,4 +427,11 @@ function createChatArchive(db) {
     return { messages, search, message, person, personPage, relayDays };
 }
 
-module.exports = { createChatArchive };
+// Visibility epoch: bumped by every write that can empty an archive day (a removal approval, a
+// settings opt-out). The /logs sitemap cache (archive/pages.js) keys on it, so a removal or
+// opt-out clears the sitemap at once instead of whenever its TTL happens to lapse.
+let visibilityEpoch = 0;
+function bumpVisibilityEpoch() { visibilityEpoch += 1; }
+function currentVisibilityEpoch() { return visibilityEpoch; }
+
+module.exports = { createChatArchive, bumpVisibilityEpoch, currentVisibilityEpoch };

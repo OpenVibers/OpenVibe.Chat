@@ -95,7 +95,11 @@ t('every GET route and page: nothing of the private rooms or the DM reaches anon
             `/r/${seeded.slug}?${q}`, `/messages/${seeded.conv}?${q}`, `/rooms?${q}`, `/api/chat/rooms?${q}`, `/api/chat/global/history?${q}`, `/settings?${q}`],
     });
     const everything = { roomName: SECRET.roomName, roomWords: SECRET.roomWords, callWords: SECRET.callWords, dmWords: SECRET.dmWords, topic: SECRET.topic };
-    const r = await crawl(h, paths, { anonymous: null, stranger: cat, blocked: dan, staff: mod }, (who) => (who === 'staff' ? { dmWords: SECRET.dmWords } : everything));
+    // Pages echo the submitted q back into their search input (and pagination hrefs): that is the
+    // asker's own words reflected, not a stored private result. Scrub exactly those reflections so
+    // the crawl still catches the secret words anywhere else on the page.
+    const scrubReflected = (body) => body.split(`value="${SECRET.roomWords}"`).join('value=""').split(`q=${SECRET.roomWords}`).join('q=').split(`Search: ${SECRET.roomWords}`).join('Search:');
+    const r = await crawl(h, paths, { anonymous: null, stranger: cat, blocked: dan, staff: mod }, (who) => (who === 'staff' ? { dmWords: SECRET.dmWords } : everything), { scrub: scrubReflected });
     process.stdout.write(`    (${paths.length} paths × 4 people; answers ${JSON.stringify(r.statuses)})\n`);
     assert.ok(r.answered >= paths.length * 3, `${r.answered} answers`);
     assert.deepStrictEqual(r.found, []);
