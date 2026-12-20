@@ -27,7 +27,8 @@
  * Live passes as channelUserId to isFirstChatInChannel and channel_owner_id to
  * getChannelSoundByCommand (both stream.user_id), not Chat's ctx_channels.id.
  *
- * Every parameter is validated (unknown ones are 400) and bound; deleted messages are never read.
+ * Every parameter is validated (unknown ones are 400) and bound; deleted, moderation-filtered and expired
+ * messages are never read, and hidden relay identities are dropped by relay-visibility.filter.
  * Times in requests are epoch ms; chat_messages.timestamp is UTC 'YYYY-MM-DD HH:MM:SS' text, so a
  * window compares text and keeps the timestamp indexes.
  */
@@ -36,6 +37,7 @@
 const express = require('express');
 const db = require('../db/database');
 const dm = require('./dm');
+const relayVisibility = require('./relay-visibility');
 const serviceAuth = require('../net/service-auth');
 
 const MESSAGE_TYPES = ['chat', 'system', 'donation', 'command', 'tts', 'channel-sound', 'soundboard', 'clip'];
@@ -181,15 +183,40 @@ function messageRow(r) {
     };
 }
 
+// Public-history visibility: deleted, moderation-filtered and expired rows never leave the read API.
+const MESSAGE_VISIBILITY = [
+    'is_deleted = 0',
+    'COALESCE(is_filtered, 0) = 0',
+    "(auto_delete_at IS NULL OR datetime(auto_delete_at) > datetime('now'))",
+];
+const MAX_ID_SCAN = 100;
+
+/** Highest visible id matching the query (same visibility SQL, hidden relay identities excluded too). */
+async function visibleMaxId(where, params) {
+    const select = 'SELECT id, stream_id, channel_user_id, username, source_platform FROM chat_messages';
+    const first = await db.all(`${select} WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT 1`, params);
+    if (!first.length) return null;
+    if ((await relayVisibility.filter(first)).length) return num(first[0].id);
+    let cursor = Number(first[0].id);
+    for (;;) {
+        const rows = await db.all(`${select} WHERE ${where.join(' AND ')} AND id < ? ORDER BY id DESC LIMIT ?`,
+            [...params, cursor, MAX_ID_SCAN]);
+        if (!rows.length) return null;
+        const visible = await relayVisibility.filter(rows);
+        if (visible.length) return num(visible[0].id);
+        if (rows.length < MAX_ID_SCAN) return null;
+        cursor = Number(rows[rows.length - 1].id);
+    }
+}
+
 async function messages(req) {
     const q = query(req, { ...MESSAGE_FILTERS, after_id: 'id', before_id: 'id', limit: 'id', tail: 'flag', types: 'types' });
     const filters = Object.keys(MESSAGE_FILTERS).filter((k) => q[k] != null);
     if (filters.length !== 1) bad('Give exactly one of channel_user_id, stream_id, user_id, anon_id, username or id');
-    const where = [`${filters[0]} = ?`, 'is_deleted = 0'];
+    const where = [`${filters[0]} = ?`, ...MESSAGE_VISIBILITY];
     const params = [q[filters[0]]];
     if (q.types) { where.push(`message_type IN (${q.types.map(() => '?').join(', ')})`); params.push(...q.types); }
-    const max = await db.get(`SELECT MAX(id) AS max_id FROM chat_messages WHERE ${where.join(' AND ')}`, params);
-    const max_id = num(max && max.max_id);
+    const max_id = await visibleMaxId(where, params);
     if (q.tail) return { messages: [], max_id };
     const page = [...where];
     const pageParams = [...params];
@@ -200,7 +227,7 @@ async function messages(req) {
     const rows = await db.all(
         `SELECT ${MESSAGE_COLUMNS} FROM chat_messages WHERE ${page.join(' AND ')} ORDER BY id ${order} LIMIT ?`,
         [...pageParams, limit(q.limit, 100, MAX_MESSAGES)]);
-    return { messages: (await require('./relay-visibility').filter(rows)).map(messageRow), max_id };
+    return { messages: (await relayVisibility.filter(rows)).map(messageRow), max_id };
 }
 
 // ── N2b: DM block state ──
