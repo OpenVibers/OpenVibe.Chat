@@ -318,16 +318,44 @@ const MSG_SELECT = `SELECT m.id, m.room_id, m.user_id, m.message, m.created_at, 
         u.profile_color, u.role AS user_role
     FROM room_messages m LEFT JOIN ctx_users u ON u.id = m.user_id AND m.ai_member_id IS NULL
     LEFT JOIN room_ai_members a ON a.id = m.ai_member_id`;
-async function messageById(id) { return await db.get(`${MSG_SELECT} WHERE m.id = ?`, [id]) || null; }
+/**
+ * Attach each human author's CURRENT cosmetics (name/hat/community-badge effects) to room rows, so every
+ * producer — initial history, the HTTP catch-up and the live socket broadcast (post/postAsAi return
+ * messageById rows) — renders a person the same way, in rooms and in the embed frame alike. AI members
+ * and unequipped names stay plain. Decor is Live's: cached per author, and never waits longer than
+ * DECOR_WAIT_MS (the same budget chat/routes.js uses) — a slow Live renders plain names, not a stall.
+ */
+const DECOR_WAIT_MS = 1500;
+async function decorateRows(rows) {
+    const list = (Array.isArray(rows) ? rows : [rows]).filter(Boolean);
+    const ids = [...new Set(list.map((r) => r.user_id).filter(Boolean))];
+    if (ids.length) {
+        let timer;
+        try { await Promise.race([ctx.ensureDecor(ids), new Promise((r) => { timer = setTimeout(r, DECOR_WAIT_MS); if (timer.unref) timer.unref(); })]); } catch { /* plain names still render */ } finally { clearTimeout(timer); }
+    }
+    for (const r of list) {
+        if (!r.user_id || r.ai_member_id != null) continue;
+        const prof = ctx.getCosmeticProfile(r.user_id) || {};
+        if (prof.nameFX) r.nameFX = prof.nameFX;
+        if (prof.hatFX) r.hatFX = prof.hatFX;
+        if (prof.badgeFX) r.badgeFX = prof.badgeFX;
+    }
+    return rows;
+}
+
+async function messageById(id) {
+    const row = await db.get(`${MSG_SELECT} WHERE m.id = ?`, [id]) || null;
+    return row ? await decorateRows(row) : null;
+}
 
 /** Messages oldest → newest: the newest page, one before `before`, or everything after `after`. */
 async function history(room, { before = null, after = null, limit = 60 } = {}) {
     const lim = Math.min(200, Math.max(1, Number(limit) || 60));
-    if (after != null) return await db.all(`${MSG_SELECT} WHERE m.room_id = ? AND m.id > ? AND m.is_deleted = 0 ORDER BY m.id ASC LIMIT ?`, [room.id, Number(after) || 0, lim]);
+    if (after != null) return await decorateRows(await db.all(`${MSG_SELECT} WHERE m.room_id = ? AND m.id > ? AND m.is_deleted = 0 ORDER BY m.id ASC LIMIT ?`, [room.id, Number(after) || 0, lim]));
     const rows = before != null
         ? await db.all(`${MSG_SELECT} WHERE m.room_id = ? AND m.id < ? AND m.is_deleted = 0 ORDER BY m.id DESC LIMIT ?`, [room.id, Number(before) || 0, lim])
         : await db.all(`${MSG_SELECT} WHERE m.room_id = ? AND m.is_deleted = 0 ORDER BY m.id DESC LIMIT ?`, [room.id, lim]);
-    return rows.reverse();
+    return await decorateRows(rows.reverse());
 }
 
 async function markRead(room, user, lastId) {

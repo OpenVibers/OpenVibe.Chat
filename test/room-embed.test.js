@@ -99,6 +99,32 @@ t('with the token the socket joins as them: a newcomer joins, posts, and everyon
     reader.close(); writer.close();
 });
 
+t('live and reconnect delivery wear the same decor: the socket broadcast and the HTTP backfill, unequipped names plain', async () => {
+    const reader = await h.ws({});
+    reader.sendJson({ type: 'join_room', room: 'pixel-fans' });
+    await reader.next((m) => m.type === 'room_joined');
+    const writer = await h.ws({});
+    writer.sendJson({ type: 'join_room', room: 'pixel-fans', token: ann.token });
+    await writer.next((m) => m.type === 'room_joined' && m.can.post);
+    writer.sendJson({ type: 'room_message', message: 'live decor line' });
+    const got = await reader.next((m) => m.type === 'room_message' && m.message.message === 'live decor line');
+    assert.ok(got.message.nameFX && got.message.nameFX.cssClass === 'name-fx-rainbow', 'the live broadcast carries her name effect');
+    assert.ok(got.message.hatFX && got.message.hatFX.hatChar === '👑', 'and her hat');
+    assert.ok(got.message.badgeFX && got.message.badgeFX.mediaId === 'med_01JZ00000000000000000000B1', 'and her community badge');
+    reader.close(); writer.close();
+    // Reconnect backfill over HTTP — the embed frame's catch-up fetch after a socket drop.
+    const back = await h.http('GET', '/api/chat/rooms/pixel-fans/messages?after=0');
+    assert.strictEqual(back.status, 200);
+    const live = back.body.messages.find((m) => m.message === 'live decor line');
+    assert.ok(live && live.nameFX && live.nameFX.cssClass === 'name-fx-rainbow' && live.hatFX && live.badgeFX, 'the backfill carries the same decor');
+    assert.strictEqual((await h.http('POST', '/api/chat/rooms/pixel-fans/join', { token: bob.token })).status, 200);
+    assert.strictEqual((await h.http('POST', '/api/chat/rooms/pixel-fans/messages', { token: bob.token, body: { message: 'bob plain line' } })).status, 201);
+    const back2 = await h.http('GET', '/api/chat/rooms/pixel-fans/messages?after=0');
+    const plain = back2.body.messages.find((m) => m.message === 'bob plain line');
+    assert.ok(plain && !plain.nameFX && !plain.hatFX && !plain.badgeFX, 'an unequipped name stays plain');
+});
+
+
 t('the tag: widget.js knows rooms (bubble or inline), and the owner\'s settings give it', async () => {
     const js = await (await fetch(`${h.base}/widget.js`)).text();
     assert.ok(js.includes("'/embed/room/'") && js.includes('data-target'));
