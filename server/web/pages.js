@@ -1951,6 +1951,45 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
     require('./inbox-pages').mountInboxPages(router, { page, viewerOf, needUser, sameSite, formLimit, notice, config });
     require('./room-embed-pages').mountRoomEmbedPages(router, { viewerOf, sameSite, config });
     require('./app-embed-pages').mountAppEmbedPages(router, { viewerOf, config });
+    // ── A Live channel's chat room, built to be framed (M8-PIPCHAT): the shared mini-player (overlay.js)
+    // opens this page in its side sheet on any OpenVibe site, through ov-chat-embed's bootstrap, which signs
+    // the frame in with the framing site's Network token and points frame-ancestors at that site alone
+    // (page()'s embedded branch above). The room is the channel room Live's client joins on /ws/chat by
+    // streamer (`join {channel}` — chat-server.js), so the player and the channel popout share one room.
+    // Signed out it is read-only: history without a composer.
+    router.get('/embed/channel/:username', async (req, res, next) => {
+        try {
+            const username = String(req.params.username || '');
+            if (!/^[A-Za-z0-9._-]{1,80}$/.test(username)) return res.status(404).type('text').send('No such channel');
+            const owner = await db.get('SELECT id, username, display_name, avatar_url, subject_id FROM ctx_users WHERE LOWER(username) = LOWER(?)', [username]).catch(() => null);
+            if (!owner) return res.status(404).type('text').send('No such channel');
+            const actor = await viewerOf(req).catch(() => null);
+            const me = actor && actor.kind === 'user' ? actor.user : null;
+            const [{ messages }, liveRow] = await Promise.all([
+                historyStore.page(`channel:${owner.id}`, { limit: 50 }).catch(() => ({ messages: [] })),
+                db.get('SELECT is_live FROM ctx_streams WHERE user_id = ? ORDER BY id DESC LIMIT 1', [owner.id]).catch(() => null),
+            ]);
+            const rows = (messages || []).slice().reverse();
+            const name = owner.display_name || owner.username;
+            const avatar = ui.initials(name, null, { large: true, avatarUrl: owner.avatar_url || '' });
+            const composer = me
+                ? shell.composer({ action: req.path, label: `Message ${name}`, placeholder: `Message ${name}…` })
+                : `<p class="oc-muted oc-channel-signin">Sign in to chat in ${esc(name)}'s channel. <a href="/auth/login?next=${encodeURIComponent(req.path)}">Sign in</a></p>`;
+            await page(req, res, 200, {
+                actor, shell: true, title: `${name} — channel chat`, path: req.path, robots: 'noindex, nofollow', script: false, footer: 'none', scripts: ['channel-embed.js'],
+                page: { view: 'channel', channel: owner.username, channelUserId: owner.id, me: me ? me.id : null },
+                body: shell.shell({
+                    side: shell.sideHome({ dms: [], friends: null, requests: null, you: me ? { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } : null }),
+                    sideLabel: 'Home',
+                    main: `${ui.head({ title: `<span${nameAttr({ subject: owner.subject_id }, owner.username)}>${esc(name)}</span>`, sub: liveRow && liveRow.is_live ? '<span id="oc-channel-status">Live now</span>' : `<span id="oc-channel-status">@${esc(owner.username)}</span>`, avatar, cls: 'oc-dm-head' })}
+<ol class="oc-feed oc-room-feed" id="oc-feed" aria-live="polite" aria-label="Channel chat"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${rows.map((m) => globalMessage(m)).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
+<p class="oc-muted oc-channel-note" id="oc-channel-note" hidden></p>
+${composer}`,
+                    mainLabel: `${name} channel chat`,
+                }),
+            });
+        } catch (err) { next(err); }
+    });
     require('./developer-pages').mountDeveloperPages(router, { page, config });
     require('./feed-pages').mountFeedPages(router, { page, needUser, sameSite, formLimit, notice, config });
     require('./server-pages').mountServerPages(router, { page, needUser, viewerOf, sameSite, formLimit, notice, roomMessage, callPanel, applyRoomChange, pictureComposer, config });
