@@ -60,14 +60,27 @@ function createRemovalRequests({ database = require('../db/database'), archive =
         return { ok: true, id: Number(existing.id), ref: canonical.ref, duplicate: true, status: existing.status };
     }
 
-    async function list({ status = 'open', limit = 50 } = {}) {
+    async function list({ status = 'open', limit = 50, cursor = null } = {}) {
         if (!STATUSES.includes(status)) return { ok: false, error: 'status' };
         const n = Number(limit);
         if (!Number.isSafeInteger(n) || n < 1 || n > 100) return { ok: false, error: 'limit' };
-        const rows = await database.all(`SELECT id, ref, source, reason, note, requester_subject, status, created_at,
-                decided_at, decided_by, decision_note
-            FROM archive_removal_requests WHERE status = ? ORDER BY id ASC LIMIT ?`, [status, n]);
-        return { ok: true, requests: rows.map((r) => ({ ...r, id: Number(r.id) })) };
+        let after = null;
+        if (cursor != null && cursor !== '') {
+            if (typeof cursor !== 'string' || !/^\d{1,16}$/.test(cursor) || !Number.isSafeInteger(Number(cursor)) || Number(cursor) < 1) {
+                return { ok: false, error: 'cursor' };
+            }
+            after = Number(cursor);
+        }
+        const rows = after == null
+            ? await database.all(`SELECT id, ref, source, reason, note, requester_subject, status, created_at,
+                    decided_at, decided_by, decision_note
+                FROM archive_removal_requests WHERE status = ? ORDER BY id ASC LIMIT ?`, [status, n + 1])
+            : await database.all(`SELECT id, ref, source, reason, note, requester_subject, status, created_at,
+                    decided_at, decided_by, decision_note
+                FROM archive_removal_requests WHERE status = ? AND id > ? ORDER BY id ASC LIMIT ?`, [status, after, n + 1]);
+        const more = rows.length > n;
+        const page = rows.slice(0, n).map((r) => ({ ...r, id: Number(r.id) }));
+        return { ok: true, requests: page, next_cursor: more && page.length ? String(page[page.length - 1].id) : null };
     }
 
     async function decide(id, decision, { by = null, note = null } = {}) {
