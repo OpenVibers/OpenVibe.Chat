@@ -60,8 +60,8 @@ h1 { font-size: 1.6rem; line-height: 1.25; margin: .3em 0 .2em; }
 .oc-relay-name:hover { color: var(--oc-text); text-decoration: underline; }
 .oc-relay-name:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
 /* Where a Global line was said (12-16): a chip, a screen glyph and the channel, so it reads as a place, not a mention. */
-.oc-where { display: inline-flex; align-items: center; gap: 6px; max-width: min(100%, 300px); margin-left: 4px; padding: 2px 10px 2px 2px;
-  border-radius: 999px; vertical-align: .06em; font-size: .74em; font-weight: 600; line-height: 1.45; white-space: nowrap; color: var(--oc-muted);
+.oc-where { display: inline-flex; align-items: center; gap: 6px; max-width: min(100%, 300px); margin-left: 4px; padding: 7px 10px 7px 2px; min-height: 36px; box-sizing: border-box;
+  border-radius: 999px; vertical-align: .06em; font-size: max(.75rem,.74em); font-weight: 600; line-height: 1.45; white-space: nowrap; color: var(--oc-muted);
   text-decoration: none; background: color-mix(in srgb, var(--oc-accent) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--oc-accent) 22%, transparent);
   transition: color .15s, background .15s, box-shadow .15s, transform .15s; }
 .oc-where-ic { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: var(--oc-accent);
@@ -98,6 +98,7 @@ html[data-ov-motion=off] .oc-where:hover { transform: none; }
 .oc-compose textarea { flex: 1; min-height: 44px; resize: vertical; }
 input, select, textarea { font: inherit; color: var(--oc-text); background: var(--oc-panel); border: 1px solid var(--oc-line); border-radius: 10px; padding: 8px 10px; max-width: 100%; }
 button, .oc-button { display: inline-block; background: var(--accent-strong, var(--oc-accent)); color: var(--on-accent-strong, var(--oc-on-accent)); border: 0; border-radius: 10px; padding: 9px 16px; font: inherit; font-weight: 700; cursor: pointer; text-decoration: none; }
+.oc-button { min-height: 44px; box-sizing: border-box; }
 button[disabled] { opacity: .6; cursor: default; }
 .oc-signin { margin: 12px 0; }
 .oc-new { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0 16px; }
@@ -772,7 +773,7 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-find:focus-within { border-color: var(--oc-accent); }
 .oc-find > .oc-i { color: var(--oc-muted); }
 .oc-find input { flex: 1; min-width: 0; border: 0; background: transparent; padding: 8px 0; outline: none; }
-.oc-find .oc-send { width: 38px; height: 38px; }
+.oc-find .oc-send { width: 44px; height: 44px; }
 .oc-card { margin: 0 0 10px; padding: 0; border: 1px solid var(--oc-line); border-radius: 14px; background: var(--oc-panel); }
 .oc-card > summary { display: flex; align-items: center; gap: 10px; padding: 12px 14px; cursor: pointer; list-style: none; font-weight: 650; }
 .oc-card > summary::-webkit-details-marker { display: none; }
@@ -1131,7 +1132,7 @@ html[data-ov-motion="off"] .oc-msg.oc-was-new { transition: none; }
 
 /* The overview as a scrolling line under a room's head (12-12): muted, one line, fades at its ends; pauses under the pointer;
    still (and cut with …) where motion is off. A tap opens the overview. */
-.oc-ticker { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 12px; cursor: pointer;
+.oc-ticker { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 4px 12px; cursor: pointer;
   border-bottom: 1px solid var(--oc-line, rgba(148,163,184,.16)); color: var(--oc-muted, #94a3b8); font-size: .82rem; }
 .oc-ticker > svg { flex: none; width: 18px; height: 18px; color: var(--oc-accent, #2dd4bf); }
 .oc-ticker-win { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; -webkit-mask-image: linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 24px), transparent); }
@@ -1153,7 +1154,7 @@ html.oc-embed-blend, html.oc-embed-blend body { background: transparent !importa
 html.oc-embed-blend .oc-embedded .oc-room--fill .oc-feed { background: color-mix(in srgb, var(--oc-panel) 52%, transparent); border-color: color-mix(in srgb, var(--oc-line) 55%, transparent); border-radius: 16px; }
 
 /* Who is here, on Global (12-16): the header's button (faces and a count) and its list, who is live first. */
-.oc-here-btn { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 3px 12px 3px 4px; border-radius: 999px; border: 1px solid var(--oc-line);
+.oc-here-btn { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 3px 12px 3px 4px; border-radius: 999px; border: 1px solid var(--oc-line);
   background: color-mix(in srgb, var(--oc-panel) 70%, transparent); color: var(--oc-text); font: inherit; font-size: .82rem; font-weight: 700; cursor: pointer; white-space: nowrap;
   transition: border-color .15s, background .15s; }
 .oc-here-btn:hover, .oc-here-btn[aria-expanded="true"] { border-color: color-mix(in srgb, var(--oc-accent) 55%, var(--oc-line)); background: color-mix(in srgb, var(--oc-accent) 10%, var(--oc-panel)); }
