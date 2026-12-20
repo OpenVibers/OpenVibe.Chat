@@ -29,7 +29,7 @@ const WORKERS = 4;
 const PART = process.env.OV_M3_PART === undefined ? null : Number(process.env.OV_M3_PART);
 const OF = Number(process.env.OV_M3_OF || WORKERS);
 const slice = (list) => list.filter((_, i) => i % OF === PART);
-let crawlResult = null, crawlTotalPaths = 0;
+let crawlResult = null, crawlTotalPaths = 0, crawlPaths = null;
 
 noNetwork();
 
@@ -108,6 +108,7 @@ t('every GET route and page: nothing of the private rooms or the DM reaches anon
     });
     const everything = { roomName: SECRET.roomName, roomWords: SECRET.roomWords, callWords: SECRET.callWords, dmWords: SECRET.dmWords, topic: SECRET.topic };
     crawlTotalPaths = paths.length;
+    crawlPaths = paths;
     const allPeople = { anonymous: null, stranger: cat, blocked: dan, staff: mod };
     const myPeople = Object.fromEntries(Object.entries(allPeople).filter((_, i) => i % OF === PART));
     const r = await crawl(h, paths, myPeople, (who) => (who === 'staff' ? { dmWords: SECRET.dmWords } : everything));
@@ -190,24 +191,30 @@ t('a stranger\'s every write to the private room or the DM is refused and change
 });
 
 t.run(async () => {
-    if (process.send && crawlResult) await new Promise((resolve) => process.send({ answered: crawlResult.answered, statuses: crawlResult.statuses, totalPaths: crawlTotalPaths }, () => { process.disconnect(); resolve(); }));
+    if (process.send && crawlResult) await new Promise((resolve) => process.send({ answered: crawlResult.answered, statuses: crawlResult.statuses, totalPaths: crawlTotalPaths, paths: crawlPaths || [] }, () => { process.disconnect(); resolve(); }));
     if (request) request.close(); if (h) await h.close();
 });
 } else {
     // Parent: fork the workers, wait for every one to settle, merge crawl summaries and re-assert totals.
+    const children = [];
     const jobs = Array.from({ length: OF }, (_, i) => new Promise((resolve, reject) => {
         const child = fork(__filename, [], { env: { ...process.env, OV_M3_PART: String(i), OV_M3_OF: String(OF) } });
+        children.push(child);
         let msg = null, done = false;
         const finish = (fn, v) => { if (!done) { done = true; clearTimeout(timer); fn(v); } };
-        const timer = setTimeout(() => { child.kill('SIGKILL'); finish(reject, new Error(`crawl worker ${i} timed out`)); }, 280000);
+        const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* */ } finish(reject, new Error(`crawl worker ${i} timed out`)); }, 280000);
         child.on('message', (m) => { msg = m; });
         child.on('exit', (code) => {
-            if (code !== 0) finish(reject, new Error(`crawl worker ${i} exited ${code}`));
+            if (code !== 0 && code !== null) finish(reject, new Error(`crawl worker ${i} exited ${code}`));
             else if (msg) finish(resolve, msg);
-            else finish(reject, new Error(`crawl worker ${i} exited 0 without a summary`));
+            else if (code === 0) finish(reject, new Error(`crawl worker ${i} exited 0 without a summary`));
         });
         child.on('error', (e) => finish(reject, e));
     }));
+    const cleanup = () => { for (const c of children) { try { c.kill('SIGKILL'); } catch { /* */ } } };
+    process.on('exit', cleanup);
+    process.on('SIGTERM', () => { cleanup(); process.exit(1); });
+    process.on('SIGINT', () => { cleanup(); process.exit(1); });
     Promise.allSettled(jobs).then((settled) => {
         try {
             const bad = settled.find((x) => x.status === 'rejected');
@@ -215,6 +222,9 @@ t.run(async () => {
             const parts = settled.map((x) => x.value);
             const totalPaths = parts[0].totalPaths;
             for (const part of parts) assert.strictEqual(part.totalPaths, totalPaths, 'workers agree on the full path list');
+            // Compare the path inventory itself, not just its size.
+            const basePaths = JSON.stringify(parts[0].paths || []);
+            for (const part of parts) assert.strictEqual(JSON.stringify(part.paths || []), basePaths, 'workers agree on the path inventory');
             const statuses = {};
             let answered = 0;
             for (const part of parts) {
@@ -224,7 +234,8 @@ t.run(async () => {
             process.stdout.write(`    (${totalPaths} paths × 4 people; answers ${JSON.stringify(statuses)})\n`);
             assert.ok(answered >= totalPaths * 3, `${answered} answers for ${totalPaths * 4} requests`);
             console.log('security: private rooms and DMs: 7 checks passed (4 workers)');
+            cleanup();
             process.exit(0);
-        } catch (e) { console.error(e); process.exit(1); }
+        } catch (e) { cleanup(); console.error(e); process.exit(1); }
     });
 }
