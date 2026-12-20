@@ -135,7 +135,7 @@ async function getConversations(userId) {
             (SELECT dm.message FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1) AS last_message,
             (SELECT dm.sender_id FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1) AS last_sender_id,
             (SELECT dm.created_at FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1) AS last_message_at,
-            (SELECT COUNT(*) FROM dm_messages dm WHERE dm.conversation_id = c.id AND dm.created_at > p.last_read_at AND dm.sender_id != ?) AS unread_count
+            (SELECT COUNT(*) FROM dm_messages dm WHERE dm.conversation_id = c.id AND dm.id > p.last_read_message_id AND dm.sender_id != ?) AS unread_count
         FROM dm_conversations c
         JOIN dm_participants p ON p.conversation_id = c.id AND p.user_id = ?
         ORDER BY
@@ -394,9 +394,11 @@ async function getMessagesPage(conversationId, { before = null, limit = 50 } = {
  * delivered to this reader: an undelivered older page, a poll and a bare mark-read call never mark unseen messages seen.
  */
 async function markRead(conversationId, userId, deliveredIds = null) {
+    // The id marker advances with the timestamp: unread counts by id, because ov_now() has only one-second
+    // precision and a reply inside the same second as the last read would compare equal and never count.
     await db.run(
-        `UPDATE dm_participants SET last_read_at = ov_now() WHERE conversation_id = ? AND user_id = ?`,
-        [conversationId, userId]
+        `UPDATE dm_participants SET last_read_at = ov_now(), last_read_message_id = COALESCE((SELECT MAX(id) FROM dm_messages WHERE conversation_id = ?), 0) WHERE conversation_id = ? AND user_id = ?`,
+        [conversationId, conversationId, userId]
     );
     // A message becomes seen when someone other than its sender is actually delivered it; no actor is stored.
     const ids = Array.isArray(deliveredIds)
@@ -443,7 +445,7 @@ async function getTotalUnread(userId) {
             SELECT COUNT(*) as unread
             FROM dm_messages m
             JOIN dm_participants p ON p.conversation_id = m.conversation_id AND p.user_id = ?
-            WHERE m.created_at > p.last_read_at AND m.sender_id != ?
+            WHERE m.id > p.last_read_message_id AND m.sender_id != ?
         ) AS per_conversation
     `, [userId, userId]);
     return row?.total || 0;
