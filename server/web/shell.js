@@ -82,7 +82,7 @@ function rail(o = {}) {
     const dot = (n) => (n ? `<span class="oc-rail-dot" aria-label="${n} unread">${n > 99 ? '99+' : n}</span>` : '');
     const place = (cls, href, name, inner, on, extra = '') => `<a class="oc-rail-icon ${cls}${on ? ' is-active' : ''}" href="${href}"${on ? ' aria-current="page"' : ''}><span class="oc-rail-tile" aria-hidden="true">${inner}</span><span class="oc-rail-label">${esc(name)}</span>${extra}</a>`;
     const server = (s) => `<a class="oc-rail-icon oc-rail-server${s.active ? ' is-active' : ''}" href="/s/${esc(s.slug)}" style="--oc-hue:${ui.hueOf(s.slug)}"${s.active ? ' aria-current="page"' : ''}${serverData(s)}><span class="oc-rail-tile" aria-hidden="true">${esc(ui.serverLetters(s.name))}</span><span class="oc-rail-label">${esc(s.name)}</span>${s.active ? `<span class="oc-rail-more" aria-hidden="true">${IC.chevron}</span>` : ''}${dot(s.unread)}</a>`;
-    return `<nav class="oc-rail" aria-label="Chat destinations">
+    return `<nav class="oc-rail" data-ov-scroll="overlay" aria-label="Chat destinations">
 ${place('oc-rail-home', o.anon ? '/auth/login?next=%2Fmessages' : '/messages', 'Home', IC.chat, o.home, dot(o.dmUnread))}
 ${place('oc-rail-global', '/', 'Global', IC.globe, o.global)}
 ${place('oc-rail-vibe', '/vibe', 'Vibe', IC.spark, o.vibe)}
@@ -291,9 +291,9 @@ ${o.back ? iconBtn(o.back.href, o.back.label, IC.back) : ''}
 function shell(o = {}) {
     return `<div class="oc-app" data-oc-app data-oc-panel="${o.panel === 'side' ? 'side' : 'main'}"${o.phoneRail === false ? ' data-oc-norail' : ''}>
 ${o.rail || ''}
-${o.side ? `<aside class="oc-side" aria-label="${esc(o.sideLabel || 'Chat')}">${o.side}</aside>` : ''}
-<section class="oc-col oc-col-main" aria-label="${esc(o.mainLabel || 'Conversation')}">${o.page ? `<div class="oc-page">${o.main || ''}</div>` : (o.main || '')}</section>
-${o.members ? `<aside class="oc-col oc-col-members" aria-label="${esc(o.membersLabel || 'People')}">${o.members}</aside>` : ''}
+${o.side ? `<aside class="oc-side" data-ov-scroll="overlay" aria-label="${esc(o.sideLabel || 'Chat')}">${o.side}</aside>` : ''}
+<section class="oc-col oc-col-main" aria-label="${esc(o.mainLabel || 'Conversation')}">${o.page ? `<div class="oc-page" data-ov-scroll="overlay">${o.main || ''}</div>` : (o.main || '')}</section>
+${o.members ? `<aside class="oc-col oc-col-members" data-ov-scroll="overlay" aria-label="${esc(o.membersLabel || 'People')}">${o.members}</aside>` : ''}
 </div>`;
 }
 
