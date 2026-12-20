@@ -27,6 +27,8 @@ const seo = require('openvibe-shared/seo');
 const cachePolicy = require('openvibe-shared/cache-policy');
 const { renderPage, esc } = require('../web/layout');
 const { createChatArchive } = require('./archive');
+const OVTerms = require('openvibe-shared/ov-terms');
+const { createTermsLinker } = require('./terms-linker');
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PLATFORM_NAMES = { youtube: 'YouTube', kick: 'Kick', twitch: 'Twitch', rs: 'RobotStreamer' };
@@ -45,6 +47,7 @@ const CSS = `.ov-logs{max-width:44rem;margin:0 auto;padding:1rem 1rem 3rem}
 .ov-logs-form{display:flex;gap:.5rem;flex-wrap:wrap;margin:1rem 0}
 .ov-logs-form label{display:flex;flex-direction:column;gap:.25rem;font-size:.9rem}
 .ov-logs mark{background:color-mix(in srgb,#f5c542 45%,transparent);color:inherit;padding:0 .1em}
+.ov-logs .ov-term{color:inherit;text-decoration:underline;text-decoration-style:dotted;text-underline-offset:2px}
 .ov-logs-remove-link{display:inline-block;margin-left:.55rem;font-size:.78em;opacity:.72}
 .ov-logs-removal{margin-top:1.5rem;border-top:1px solid color-mix(in srgb,currentColor 18%,transparent);padding-top:.8rem}
 .ov-logs-note{padding:.55rem .7rem;border:1px solid color-mix(in srgb,currentColor 25%,transparent);border-radius:6px}
@@ -120,22 +123,41 @@ function whereHtml(m) {
     return `<span class="ov-logs-where">in <a href="${esc(href)}">${esc(rc.name || rc.id)}</a> on ${esc(plat)}</span> `;
 }
 
-function messageLi(m, { q = '', target = false } = {}) {
+function linkedTextHtml(text, { q = '', matcher = null, self = null, mentions = null } = {}) {
+    const src = String(text == null ? '' : text);
+    if (!matcher || !matcher.size) return markedText(src, q);
+    let parts;
+    try { parts = OVTerms.linkText(src, { matcher, self }); } catch { return markedText(src, q); }
+    let html = '';
+    for (const part of parts) {
+        const inner = markedText(part.text, q);
+        if (part.term && part.term.url) {
+            html += `<a class="ov-term" href="${esc(part.term.url)}" data-ov-term="${esc(part.term.id)}" data-ov-tip="${esc(part.term.label)}"${part.term.summary ? ` data-ov-tip-sub="${esc(part.term.summary)}"` : ''}>${inner}</a>`;
+            if (mentions && !mentions.has(part.term.id)) mentions.set(part.term.id, part.term);
+        } else html += inner;
+    }
+    return html;
+}
+
+function messageLi(m, { q = '', target = false, matcher = null, self = null, mentions = null } = {}) {
     return `<li${target ? ' class="ov-logs-target" id="target"' : ` id="${esc(m.ref)}"`}>`
         + `<time datetime="${esc(isoOf(m.timestamp))}">${esc(clockOf(m.timestamp))}</time>`
         + `<span class="ov-logs-author">${authorHtml(m)}</span> ` + whereHtml(m)
-        + `<span class="ov-logs-text">${markedText(m.text, q)}</span> `
+        + `<span class="ov-logs-text">${linkedTextHtml(m.text, { q, matcher, self, mentions })}</span> `
         + `<a href="/logs/m/${esc(m.ref)}" aria-label="Permalink">#</a>`
         + `<a class="ov-logs-remove-link" href="/logs/m/${esc(m.ref)}#request-removal">Request removal</a></li>`;
 }
 const messageList = (rows, opts) => `<ul class="ov-logs-list">${rows.map((m) => messageLi(m, opts)).join('')}</ul>`;
 
-function createLogRoutes({ config }) {
+function createLogRoutes({ config, terms = null }) {
     const archive = createChatArchive(require('../db/database'));
     const removal = require('./removal').createRemovalRequests({ archive });
     const { viewerOf } = require('../web/pages');
     const { contentSecurityPolicy, inlineScriptHashes } = require('../web/layout');
     const site = String(config.web.baseUrl).replace(/\/+$/, '');
+    const linker = terms || createTermsLinker({ config });
+    const SELF = [site, 'https://openvibe.chat', 'chat'];
+    const matcherNow = async () => { try { return await linker.matcher(); } catch { return null; } };
     const router = express.Router();
 
     router.use('/logs', rateLimit({
@@ -176,6 +198,9 @@ function createLogRoutes({ config }) {
         const day = req.params.day;
         if (!validDay(day)) return notFound(req, res, 'That date');
         const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: 200, cursor: req.query.cursor || undefined });
+        const matcher = await matcherNow();
+        const mentions = new Map();
+        const listHtml = page.messages.length ? messageList(page.messages, { matcher, self: SELF, mentions }) : '<p>No public archived messages this day.</p>';
         const cache = 'no-store'; // viewer chrome + instant removal: never shared-cacheable (see header)
         const comments = page.messages.slice(0, 50).map((m) => ({
             '@type': 'Comment', text: m.text, datePublished: isoOf(m.timestamp),
@@ -193,10 +218,11 @@ function createLogRoutes({ config }) {
                 datePublished: `${day}T00:00:00.000Z`, inLanguage: 'en',
                 author: { '@type': 'Organization', name: 'OpenVibe.Chat', url: site },
                 ...(comments.length ? { comment: comments } : {}),
+                ...(mentions.size ? { mentions: OVTerms.jsonLd([...mentions.values()]) } : {}),
             }],
             body: `<main class="ov-logs"><h1>${esc(heading)} — ${esc(day)}</h1>`
                 + `<p class="ov-logs-sub">Public archive, oldest first. Times are UTC.</p>`
-                + (page.messages.length ? messageList(page.messages) : '<p>No public archived messages this day.</p>')
+                + listHtml
                 + dayNav(base, day, page.nextCursor)
                 + '</main>',
         });
@@ -260,6 +286,8 @@ function createLogRoutes({ config }) {
         const platform = String(req.query.platform || '').trim() || null;
         const { person, messages: rows, nextCursor } = await archive.personPage(name, { platform, limit: 100, cursor: req.query.cursor || undefined });
         const page = { messages: rows, nextCursor };
+        const matcher = await matcherNow();
+        const listHtml = page.messages.length ? messageList(page.messages, { matcher, self: SELF }) : '<p>Nothing public is archived for this name.</p>';
         const badge = person.platform ? `<span class="ov-logs-badge">${esc(PLATFORM_NAMES[String(person.platform).toLowerCase()] || person.platform)}</span>` : '';
         const kindNote = person.kind === 'deleted' ? ' (account deleted)' : person.kind === 'unknown' ? '' : '';
         const who = person.displayName || name;
@@ -269,7 +297,7 @@ function createLogRoutes({ config }) {
             description: `${esc(who)} has ${person.counts.total} public archived message${person.counts.total === 1 ? '' : 's'} on OpenVibe.Chat.`,
             body: `<main class="ov-logs"><h1>${esc(who)}${badge} <span class="ov-logs-sub">${esc(kindNote)}</span></h1>`
                 + `<p class="ov-logs-sub">${person.counts.total} public archived message${person.counts.total === 1 ? '' : 's'}${person.kind === 'relay' && !platform ? ' — pass ?platform= to narrow to one relay platform' : ''}.</p>`
-                + (page.messages.length ? messageList(page.messages) : '<p>Nothing public is archived for this name.</p>')
+                + listHtml
                 + (page.nextCursor ? `<nav class="ov-logs-nav"><a href="?cursor=${encodeURIComponent(page.nextCursor)}${platform ? `&platform=${encodeURIComponent(platform)}` : ''}">Older messages →</a></nav>` : '')
                 + '</main>',
         });
@@ -279,6 +307,11 @@ function createLogRoutes({ config }) {
         const found = await archive.message(req.params.ref, { context: 10 });
         if (!found) return notFound(req, res, 'That message');
         const m = found.message;
+        const matcher = await matcherNow();
+        const mentions = new Map();
+        const beforeHtml = found.before.map((b) => messageLi(b, { matcher, self: SELF, mentions })).join('');
+        const targetHtml = messageLi(m, { target: true, matcher, self: SELF, mentions });
+        const afterHtml = found.after.map((a) => messageLi(a, { matcher, self: SELF, mentions })).join('');
         const where = m.source === 'room' ? 'room message' : m.scope === 'global' ? 'global chat message' : 'channel chat message';
         const note = req.query.removal === 'requested'
             ? '<p class="ov-logs-note" role="status">Removal request received. A moderator will review it.</p>'
@@ -298,11 +331,12 @@ function createLogRoutes({ config }) {
                 '@context': 'https://schema.org', '@type': 'Comment', text: m.text,
                 datePublished: isoOf(m.timestamp), url: `${site}/logs/m/${m.ref}`,
                 author: { '@type': 'Person', name: m.author.name || 'guest' },
+                ...(mentions.size ? { mentions: OVTerms.jsonLd([...mentions.values()]) } : {}),
             }],
             body: `<main class="ov-logs"><h1>Message ${esc(m.ref)}</h1>`
                 + `<p class="ov-logs-sub">A public ${where}, ${esc(isoOf(m.timestamp))} UTC, with ten messages either side.</p>`
                 + note
-                + `<ul class="ov-logs-list">${found.before.map((b) => messageLi(b)).join('')}${messageLi(m, { target: true })}${found.after.map((a) => messageLi(a)).join('')}</ul>`
+                + `<ul class="ov-logs-list">${beforeHtml}${targetHtml}${afterHtml}</ul>`
                 + removalForm
                 + '</main>',
         });
@@ -334,6 +368,10 @@ function createLogRoutes({ config }) {
         const page = q.trim()
             ? await archive.search({ q, scope, person: from, platform, after, before, order: 'desc', limit: 50, cursor: req.query.cursor || undefined })
             : { messages: [], nextCursor: null };
+        const matcher = await matcherNow();
+        const resultsHtml = q.trim()
+            ? (page.messages.length ? messageList(page.messages, { q, matcher, self: SELF }) : '<p>No public archived messages match. Removed, private and opted-out messages never appear here.</p>')
+            : '<p>Type words to search every public message in the archive.</p>';
         const chip = (label, params) => `<a href="/logs/search?${new URLSearchParams(params).toString()}">${esc(label)}</a>`;
         const crumbs = [chip('anywhere', { q, ...(from ? { from } : {}), ...(platform ? { platform } : {}) })];
         if (scope !== 'global') crumbs.push(chip('global only', { q, in: 'global', ...(from ? { from } : {}), ...(platform ? { platform } : {}) }));
@@ -353,9 +391,7 @@ function createLogRoutes({ config }) {
                 + `<label>Before (ISO date) <input type="text" name="before" value="${esc(before || '')}" placeholder="2026-12-31"></label>`
                 + `<button type="submit">Search</button></form>`
                 + (q.trim() ? `<p class="ov-logs-nav">${crumbs.join(' · ')}</p>` : '')
-                + (q.trim()
-                    ? (page.messages.length ? messageList(page.messages, { q }) : '<p>No public archived messages match. Removed, private and opted-out messages never appear here.</p>')
-                    : '<p>Type words to search every public message in the archive.</p>')
+                + resultsHtml
                 + more + '</main>',
         });
     }));

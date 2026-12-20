@@ -123,6 +123,8 @@ async function boot({ env = {} } = {}) {
     }
     // Presence for the Network endpoint Chat reads (network.presence.read). Tests set rows here; the
     // visibility rule itself is Network's and is tested there, so the stub answers the subjects asked for.
+    // The public term registry (plan-link-graph-1218): GET /api/v1/terms is open (no token).
+    const netTerms = { doc: { version: 'test-1', terms: [] }, calls: 0, down: false };
     const netPresence = { rows: new Map(), calls: [] };
     // The consent check (network.consent@1, capability network.consent.read): Chat's room insight asks
     // which authors allowed ai.train on kind chat. Tests put subjects in h.consent.allowed; h.consent.down
@@ -219,6 +221,11 @@ async function boot({ env = {} } = {}) {
             tokenRequests.push({ audience: f.get('audience'), scope: f.get('scope'), client: f.get('client_id') });
             const cap = String(f.get('scope') || '').split(/\s+/).filter(Boolean);
             return res.end(JSON.stringify({ access_token: serviceToken(cap.length ? cap : ['live.chat_context.read', 'live.chat_effects.write'], { aud: f.get('audience'), sub: 'svc:chat' }), expires_in: 300 }));
+        }
+        if (req.url === '/api/v1/terms' && req.method === 'GET') {
+            netTerms.calls++;
+            if (netTerms.down) { req.socket.destroy(); return; }
+            return res.end(JSON.stringify(netTerms.doc));
         }
         if (req.url === '/api/.well-known/jwks') return res.end(JSON.stringify({ public_key: keys.publicKey }));
         if (req.url === '/api/notifications/unread-count') {
@@ -429,10 +436,12 @@ async function boot({ env = {} } = {}) {
     });
 
     const h = {
-        tmp, keys, live, network, liveServer, tokenRequests, serviceToken, ISS, netModules, netPresence,
+        tmp, keys, live, network, liveServer, tokenRequests, serviceToken, ISS, netModules, netPresence, netTerms,
         consent: netConsent,
         /** What the Network answers for a person's unread count (null: it does not answer). */
         setNetUnread(n) { netUnread = n; },
+        /** The term registry the stub Network serves at GET /api/v1/terms. */
+        setTerms(doc) { netTerms.doc = doc; },
         netIdentity,
         netFriends,
         userSeq: 0,
