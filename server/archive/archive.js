@@ -424,7 +424,15 @@ function createChatArchive(db) {
         return out;
     }
 
-    return { messages, search, message, person, personPage, relayDays };
+    // The keyset cursor naming one shaped message's position (see list()), for resumable
+    // stream clients that hold no archive internals of their own.
+    function keysetCursor(message) {
+        if (!message || !message.ref || !message.timestamp || !message.source) return null;
+        const parsed = parseRef(message.ref);
+        return parsed ? encodeCursor({ ts: message.timestamp, ref: message.ref, n: parsed.id, s: message.source }) : null;
+    }
+
+    return { messages, search, message, person, personPage, relayDays, keysetCursor };
 }
 
 module.exports = { createChatArchive };

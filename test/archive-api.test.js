@@ -351,6 +351,128 @@ t('messages/stream: SSE frames carry new public messages oldest-first; exclusion
     await reader.cancel().catch(() => {});
 });
 
+t('messages/stream: tied bursts deliver fully once, late arrivals reconcile, withdrawals never replay', async () => {
+    const db2 = require('../server/db/database');
+    const insert = (id, text, ts) => db2.run('INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [id, null, 9101, null, 'zedalpha', text, 'chat', 1, 0, 0, null, SA, null, ts, null]);
+    const parseFrames = (text) => {
+        const frames = [];
+        for (const block of text.split('\n\n')) {
+            const ev = /^event: (.+)$/m.exec(block)?.[1];
+            const data = /^data: (.+)$/m.exec(block)?.[1];
+            if (ev && data) { try { frames.push({ event: ev, data: JSON.parse(data) }); } catch { /* partial block */ } }
+        }
+        return frames;
+    };
+    const connect = async (qs) => {
+        const ac = new AbortController();
+        const r = await fetch(`${h.base}/api/v1/archive/messages/stream?${qs}`, { signal: ac.signal, headers: { 'x-forwarded-for': `streamfix-${Math.random()}` } });
+        assert.strictEqual(r.status, 200, qs);
+        return { ac, reader: r.body.getReader(), decoder: new TextDecoder(), buf: '', frames: [] };
+    };
+    const until = async (s, pred, ms = 40000) => {
+        const end = Date.now() + ms;
+        while (Date.now() < end && !pred(s)) {
+            const { done, value } = await s.reader.read();
+            if (done) break;
+            s.buf += s.decoder.decode(value, { stream: true });
+            s.frames = parseFrames(s.buf);
+        }
+        return pred(s);
+    };
+    const refs = (s) => s.frames.flatMap((f) => f.event === 'messages' ? f.data.messages.map((m) => m.ref) : []);
+    const texts = (s) => s.frames.flatMap((f) => f.event === 'messages' ? f.data.messages.map((m) => m.text) : []);
+
+    {
+        const s = await connect('scope=global');
+        assert.ok(await until(s, (x) => texts(x).includes('orchid visible global')), 'seed frame arrives');
+        // Tied burst: 60 rows at one timestamp — a newest-50 window drops the oldest 10 forever.
+        for (let i = 0; i < 60; i++) await insert(9200 + i, `bursttie${String(i).padStart(2, '0')}`, T(50));
+        assert.ok(await until(s, (x) => refs(x).filter((r) => r.startsWith('c92') && Number(r.slice(1)) >= 9200 && Number(r.slice(1)) < 9260).length === 60), 'all 60 tied-burst rows arrive');
+        const burst = refs(s).filter((r) => { const n = Number(r.slice(1)); return r.startsWith('c92') && n >= 9200 && n < 9260; });
+        assert.deepStrictEqual(burst, Array.from({ length: 60 }, (_, i) => `c${9200 + i}`), 'tied rows arrive once each, in keyset order');
+        // Late arrival behind the cursor reconciles as a late frame.
+        await insert(9260, 'lateburst line', T(45));
+        assert.ok(await until(s, (x) => x.frames.some((f) => f.event === 'messages' && f.data.late === true && f.data.messages.some((m) => m.text === 'lateburst line'))), 'late arrival reconciles');
+        // Withdrawal after delivery: never replays, later rows still flow.
+        await insert(9261, 'withdrawme line', T(51));
+        assert.ok(await until(s, (x) => texts(x).includes('withdrawme line')), 'row streams before withdrawal');
+        await db2.run('UPDATE chat_messages SET is_deleted = 1 WHERE id = 9261');
+        await insert(9262, 'afterwithdraw line', T(52));
+        assert.ok(await until(s, (x) => texts(x).includes('afterwithdraw line')), 'stream continues after a withdrawal');
+        await new Promise((r) => setTimeout(r, 2500));
+        while (true) { const { done, value } = await Promise.race([s.reader.read(), new Promise((r) => setTimeout(() => r({ done: false, value: null }), 300))]); if (done || !value) break; s.buf += s.decoder.decode(value, { stream: true }); }
+        s.frames = parseFrames(s.buf);
+        const all = refs(s);
+        assert.strictEqual(new Set(all).size, all.length, 'no row is ever replayed');
+        assert.strictEqual(all.filter((r) => r === 'c9261').length, 1, 'withdrawn row appears only from before its withdrawal');
+        s.ac.abort();
+        await s.reader.cancel().catch(() => {});
+    }
+
+    // Reconnect resumes from the frame cursor without replaying the seed.
+    const first = await connect('scope=global');
+    assert.ok(await until(first, (x) => x.frames.some((f) => f.event === 'messages' && f.data.cursor)));
+    const cursor = first.frames.find((f) => f.event === 'messages' && f.data.cursor).data.cursor;
+    first.ac.abort();
+    await first.reader.cancel().catch(() => {});
+    for (let i = 0; i < 3; i++) await insert(9270 + i, `resumed${i} line`, T(55));
+    const second = await connect(`scope=global&cursor=${encodeURIComponent(cursor)}`);
+    assert.ok(await until(second, (x) => texts(x).includes('resumed2 line')), 'resumed stream reaches the new rows');
+    const resumedTexts = texts(second).filter((x) => x.startsWith('resumed'));
+    assert.deepStrictEqual(resumedTexts, ['resumed0 line', 'resumed1 line', 'resumed2 line']);
+    assert.ok(!texts(second).includes('orchid visible global'), 'resume does not replay the seed page');
+    second.ac.abort();
+    await second.reader.cancel().catch(() => {});
+    const badCursor = await req('/api/v1/archive/messages/stream?scope=global&cursor=garbage', { 'x-forwarded-for': 'stream-badcursor-1' });
+    assert.deepStrictEqual([badCursor.status, badCursor.body.ok, badCursor.body.error], [400, false, 'cursor is invalid']);
+});
+
+t('messages/stream: the 64-connection cap refuses the 65th and frees slots only after reads settle', async () => {
+    const held = [];
+    // A person filter matching nobody keeps each held connection's polls cheap (empty branches).
+    const qs = 'person=definitely-no-such-user-xyz';
+    const connectHeld = async (i) => {
+        for (let attempt = 0; attempt < 4; attempt++) {
+            const ac = new AbortController();
+            try {
+                const r = await fetch(`${h.base}/api/v1/archive/messages/stream?${qs}`, { signal: ac.signal, headers: { 'x-forwarded-for': `streamcap-${i}` } });
+                assert.strictEqual(r.status, 200, `connection ${i}`);
+                held.push({ ac, reader: r.body.getReader() });
+                return;
+            } catch (e) {
+                ac.abort();
+                if (attempt === 3) throw e;
+                await new Promise((resolve) => setTimeout(resolve, 300)); // transient connect failure under load: retry the same slot
+            }
+        }
+    };
+    try {
+        for (let base = 0; base < 64; base += 16) {
+            await Promise.all(Array.from({ length: 16 }, (_, j) => connectHeld(base + j)));
+        }
+        let refused = null;
+        for (let attempt = 0; attempt < 6 && !refused; attempt++) {
+            try { refused = await fetch(`${h.base}/api/v1/archive/messages/stream?${qs}`, { headers: { 'x-forwarded-for': 'streamcap-65' } }); }
+            catch { await new Promise((resolve) => setTimeout(resolve, 400)); }
+        }
+        assert.ok(refused, 'the 65th connection gets an answer');
+        assert.strictEqual(refused.status, 503);
+        assert.strictEqual((await refused.json()).error, 'Archive stream is full right now');
+        for (const c of held) c.ac.abort();
+        const deadline = Date.now() + 30000;
+        let reopened = false;
+        while (Date.now() < deadline && !reopened) {
+            const r = await fetch(`${h.base}/api/v1/archive/messages/stream?${qs}`, { headers: { 'x-forwarded-for': 'streamcap-reopen' } }).catch(() => null);
+            if (r && r.status === 200) { reopened = true; r.body.cancel().catch(() => {}); }
+            else await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+        assert.ok(reopened, 'slots free up after disconnects settle');
+    } finally {
+        for (const c of held) { c.ac.abort(); c.reader?.cancel().catch(() => {}); }
+    }
+});
+
 t('shared refusals: CORS and ban answers for this path carry the envelope and no-store', async () => {
     const cors = await req('/api/v1/archive/messages?limit=1', { origin: 'https://evil.example' });
     assert.strictEqual(cors.status, 403, cors.text);
@@ -363,9 +485,12 @@ t('shared refusals: CORS and ban answers for this path carry the envelope and no
 });
 
 t('tiers: anonymous reads stop at the per-address limit (envelope 429); a token keeps its own tier and its refusals use the envelope; a banned token gains no tier', async () => {
-    // Runs last: it spends this boot's anonymous per-address budget.
+    // Runs last: it spends this boot's anonymous per-address budget. The loop bound is
+    // relative: slow earlier tests age early reads out of the 60s window, so trip the limit
+    // with a fresh burst of rapid reads instead of counting from boot.
     let refused = null;
-    for (let i = anonCount; i < 70 && !refused; i++) {
+    const burstStart = anonCount;
+    for (let i = burstStart; i < burstStart + 70 && !refused; i++) {
         const r = await req('/api/v1/archive/messages?limit=1');
         if (r.status === 429) refused = r;
         else assert.strictEqual(r.status, 200, `anon read ${i}`);
