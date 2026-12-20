@@ -4,6 +4,7 @@
  * GET  /api/dm/conversations          — list conversations
  * POST /api/dm/conversations          — create or get 1-on-1 / group
  * GET  /api/dm/conversations/:id      — get conversation details + participants
+ * GET  /api/dm/conversations/:id/stats   — participants only: opens and seen (never people counts)
  * GET  /api/dm/conversations/:id/messages — paginated messages
  * POST /api/dm/conversations/:id/messages — send a message
  * POST /api/dm/conversations/:id/read — mark conversation read
@@ -18,8 +19,11 @@ const router = express.Router();
 const { requireAuth } = require('../auth/auth');
 const { limits } = require('../net/actor-limits');
 const dm = require('./dm');
+const contacts = require('./contacts');
 const ctx = require('../live-context');
 const prefStores = require('../prefs/stores');
+const database = require('../db/database');
+const presence = require('../presence');
 const { idParam } = require('./route-params');
 
 /**
@@ -33,12 +37,42 @@ async function dmSettingsOf(target) {
 
 // Chat-internal columns (the Network subject next to Live's ids) are not part of Live's API.
 function publicMessage(m) {
-    if (m) delete m.sender_subject_id;
+    if (m) {
+        if (m.subject == null && m.sender_subject_id) m.subject = m.sender_subject_id;
+        delete m.sender_subject_id;
+        delete m.edit_history;
+        delete m.seen_at;   // receipts are aggregate-only (GET .../stats), never per-message fields
+    }
     return m;
+}
+
+/** Attach the Network presence view to every person in these conversations (one read, cached 30 s). */
+async function withPresence(viewerSubject, conversations) {
+    await presence.attachTo(viewerSubject, conversations.flatMap((c) => (Array.isArray(c && c.participants) ? c.participants : [])));
+    return conversations;
 }
 
 // All DM routes require authentication
 router.use(requireAuth);
+
+// A view choice is private to the signed-in participant and this conversation.
+router.get('/conversations/:id/view', async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || !await dm.isParticipant(id, req.user.id)) return res.status(404).json({ error: 'Conversation not found' });
+    const saved = await database.get('SELECT view FROM dm_view_preferences WHERE user_id = ? AND conversation_id = ?', [req.user.id, id]);
+    const participants = await dm.getParticipants(id);
+    const defaults = await prefStores.settingsOf(prefStores.preferences, req.user.subject_id);
+    const kind = participants.length <= 2 ? 'one_to_one' : 'group';
+    const view = saved?.view || (defaults.view_defaults && defaults.view_defaults[kind]) || (kind === 'one_to_one' ? 'bubbles' : 'room');
+    res.set('Cache-Control', 'private, no-store').json({ conversation_id: id, view });
+});
+router.put('/conversations/:id/view', async (req, res) => {
+    const id = Number(req.params.id), view = req.body && req.body.view;
+    if (!Number.isSafeInteger(id) || !await dm.isParticipant(id, req.user.id)) return res.status(404).json({ error: 'Conversation not found' });
+    if (view !== 'bubbles' && view !== 'room') return res.status(400).json({ error: 'view must be bubbles or room' });
+    await database.run('INSERT INTO dm_view_preferences (user_id, conversation_id, view, updated_at) VALUES (?, ?, ?, ov_now()) ON CONFLICT (user_id, conversation_id) DO UPDATE SET view = EXCLUDED.view, updated_at = ov_now()', [req.user.id, id, view]);
+    res.set('Cache-Control', 'private, no-store').json({ conversation_id: id, view });
+});
 
 // Ids are validated before the handler (and its queries) see them, one rule per param name.
 router.param('id', idParam('invalid conversation id'));
@@ -91,6 +125,7 @@ router.get('/conversations', async (req, res) => {
         for (const conv of conversations) {
             conv.participants = await dm.getParticipants(conv.id);
         }
+        await withPresence(req.user.subject_id, conversations);
         res.json({ conversations });
     } catch (err) {
         console.error('[DM] List conversations error:', err.message);
@@ -101,7 +136,21 @@ router.get('/conversations', async (req, res) => {
 // Create or get a conversation
 router.post('/conversations', startLimit, async (req, res) => {
     try {
-        const { user_ids, name } = req.body;
+        const { name } = req.body;
+        let user_ids = req.body.user_ids;
+        const refs = require('./references');
+        const has = key => Object.prototype.hasOwnProperty.call(req.body, key);
+        if (['user_ids', 'usernames', 'subject_ids'].filter(has).length !== 1) {
+            return res.status(400).json({ error: 'Supply exactly one recipient list' });
+        }
+        let expected;
+        if (has('subject_ids') || has('usernames')) {
+            const resolved = has('subject_ids') ? await refs.forSubjects(req.body.subject_ids)
+                : await refs.forNames(req.body.usernames, req.user.subject_id);
+            if (!resolved?.length) return res.status(400).json({ error: 'Recipient unavailable' });
+            expected = new Map(resolved.map(r => [Number(r.id), r.subject_id]));
+            user_ids = [...expected.keys()];
+        }
         if (!user_ids || !Array.isArray(user_ids) || user_ids.length === 0) {
             return res.status(400).json({ error: 'user_ids array required' });
         }
@@ -129,7 +178,7 @@ router.post('/conversations', startLimit, async (req, res) => {
         for (const uid of participantIds) {
             if (uid === req.user.id) continue;
             const target = await ctx.getUserById(uid);
-            if (!target) return res.status(400).json({ error: 'User not found' });
+            if (!target || (expected && expected.get(uid) !== target.subject_id)) return res.status(400).json({ error: 'User not found' });
             if (target.is_banned) return res.status(400).json({ error: 'Cannot message banned users' });
             if (await dm.isBlockedEither(req.user.id, uid)) {
                 return res.status(403).json({ error: 'Cannot start a conversation with this user' });
@@ -144,17 +193,24 @@ router.post('/conversations', startLimit, async (req, res) => {
             }
         }
 
-        let conversationId;
-        if (participantIds.length === 2) {
-            const otherId = participantIds.find(id => id !== req.user.id);
-            conversationId = await dm.getOrCreateDirect(req.user.id, otherId);
-        } else {
+        const conversationId = await database.tx(async () => {
+            // Check the immutable mappings again inside the same transaction that
+            // inserts the conversation and every participant. No outbound requests here.
+            if (expected) {
+                const rows = await database.all('SELECT id, subject_id FROM ctx_users WHERE subject_id = ANY(?) ORDER BY id FOR SHARE', [[...expected.values()]]);
+                if (rows.length !== expected.size || rows.some(r => expected.get(Number(r.id)) !== r.subject_id)) return null;
+            }
+            if (participantIds.length === 2) {
+                const otherId = participantIds.find(id => id !== req.user.id);
+                return dm.getOrCreateDirect(req.user.id, otherId);
+            }
             const safeName = name ? String(name).replace(/<[^>]*>/g, '').replace(/[\\`'"<>(){};:/\[\]]/g, '').replace(/\s+/g, ' ').trim().slice(0, 100) : null;
-            conversationId = await dm.createConversation(req.user.id, participantIds, safeName);
-        }
-
+            return dm.createConversation(req.user.id, participantIds, safeName);
+        });
+        if (!conversationId) return res.status(409).json({ error: 'Recipient unavailable' });
         const conversation = await dm.getConversation(conversationId);
         conversation.participants = await dm.getParticipants(conversationId);
+        await withPresence(req.user.subject_id, [conversation]);
         res.json({ conversation });
     } catch (err) {
         console.error('[DM] Create conversation error:', err.message);
@@ -172,10 +228,26 @@ router.get('/conversations/:id', async (req, res) => {
         const conversation = await dm.getConversation(convId);
         if (!conversation) return res.status(404).json({ error: 'Not found' });
         conversation.participants = await dm.getParticipants(convId);
+        await withPresence(req.user.subject_id, [conversation]);
         res.json({ conversation });
     } catch (err) {
         console.error('[DM] Get conversation error:', err.message);
         res.status(500).json({ error: 'Failed to load conversation' });
+    }
+});
+
+// A conversation's numbers for its participants only (views plan step 5): opens and seen messages, never people counts.
+router.get('/conversations/:id/stats', async (req, res) => {
+    try {
+        const convId = parseInt(req.params.id, 10);
+        if (!Number.isSafeInteger(convId) || !await dm.isParticipant(convId, req.user.id)) {
+            return res.status(403).json({ error: 'Not a participant' });
+        }
+        const stats = await dm.conversationStats(convId);
+        res.set('Cache-Control', 'private, no-store').json(stats);
+    } catch (err) {
+        console.error('[DM] Conversation stats error:', err.message);
+        res.status(500).json({ error: 'Failed to load conversation stats' });
     }
 });
 
@@ -187,10 +259,13 @@ router.get('/conversations/:id/messages', async (req, res) => {
             return res.status(403).json({ error: 'Not a participant' });
         }
         const limit = Math.min(parseInt(req.query.limit) || 50, 100);
-        const before = parseInt(req.query.before) || null;
         const after = parseInt(req.query.after) || null;
-        const messages = (await dm.getMessages(convId, limit, before, after)).map(publicMessage);
-        res.json({ messages });
+        if (after != null) {
+            const messages = (await dm.getMessages(convId, limit, null, after)).map(publicMessage);
+            return res.json({ messages });
+        }
+        const page = await dm.getMessagesPage(convId, { limit, before: req.query.before ?? null });
+        res.json({ ...page, messages: page.messages.map(publicMessage) });
     } catch (err) {
         console.error('[DM] Get messages error:', err.message);
         res.status(500).json({ error: 'Failed to load messages' });
@@ -221,11 +296,19 @@ router.post('/conversations/:id/messages', sendLimit, async (req, res) => {
         }
 
         const { message } = req.body;
-        if (!message || typeof message !== 'string' || !message.trim()) {
+        // The files the shared composer put in Media (att_ ids, 11-15): a file alone is a message.
+        let attachments = [];
+        try { attachments = require('../rooms/attachments').namedAttachments(req.body && req.body.attachments); }
+        catch (err) { return res.status(err.status || 400).json({ error: err.message, code: err.code || 'dm.attachment_invalid' }); }
+        const words = typeof message === 'string' ? message : '';
+        if (!words.trim() && !attachments.length) {
             return res.status(400).json({ error: 'Message required' });
         }
 
-        const msg = publicMessage(await dm.sendMessage(convId, req.user.id, message));
+        let sent;
+        try { sent = await dm.sendMessage(convId, req.user.id, words, { reply_to_id: req.body && req.body.reply_to_id, attachments }); }
+        catch (err) { if (err && err.status) return res.status(err.status).json({ error: err.message, code: err.code }); throw err; }
+        const msg = publicMessage(sent);
         if (!msg) return res.status(400).json({ error: 'Failed to send' });
 
         // Attach sender info
@@ -235,31 +318,36 @@ router.post('/conversations/:id/messages', sendLimit, async (req, res) => {
         msg.avatar_url = sender?.avatar_url;
         msg.profile_color = sender?.profile_color;
 
-        // Real-time delivery via chat WebSocket
+        // Real-time delivery via chat WebSocket. A recipient in DND (Network presence) gets the message
+        // with `silent: true` and no Network push: Chat's own ping respects their chosen state.
         try {
             const chatServer = require('./chat-server');
             const participants = await dm.getParticipants(convId);
-            for (const p of participants) {
-                if (p.id === req.user.id) continue; // skip sender
+            const others = participants.filter(p => p.id !== req.user.id);
+            // One Network read per recipient, in parallel; cached 30 s each. A group is at most 20 people.
+            const own = await Promise.all(others.map((p) => (p.subject_id ? presence.self(p.subject_id) : null)));
+            const dnd = new Set(others.filter((p, i) => own[i] && own[i].state === 'dnd').map((p) => p.id));
+            for (const p of others) {
                 await chatServer.sendDm(p.id, {
                     type: 'dm',
                     conversation_id: convId,
                     message: msg,
+                    ...(dnd.has(p.id) ? { silent: true } : {}),
                 });
             }
-        } catch { /* non-critical */ }
-
-        // Push notifications to other participants (for when they're offline) — Live's
-        // utils/notify pushes them to the Network; the preview stays generic there.
-        try {
-            const participants = await dm.getParticipants(convId);
-            const otherIds = participants.filter(p => p.id !== req.user.id).map(p => p.id);
-            if (otherIds.length) {
-                ctx.effects.notifyDm({ recipient_ids: otherIds, sender_id: req.user.id, conversation_id: convId });
+            // Push notifications to other participants (for when they're offline) — Live's
+            // utils/notify pushes them to the Network; the preview stays generic there.
+            const notifyIds = others.filter(p => !dnd.has(p.id)).map(p => p.id);
+            if (notifyIds.length) {
+                ctx.effects.notifyDm({ recipient_ids: notifyIds, sender_id: req.user.id, conversation_id: convId });
             }
         } catch { /* non-critical */ }
 
         res.json({ message: msg });
+        // @vibe in the message: Vibe answers in the conversation, after the person's message is back (dm-vibe.js).
+        if (require('./dm-vibe').mentions(words)) {
+            setImmediate(() => require('./dm-vibe').answer(conv || { id: convId }, sent, req.user).catch((err) => console.warn('[DM Vibe]', err && err.message)));
+        }
     } catch (err) {
         console.error('[DM] Send message error:', err.message);
         res.status(500).json({ error: 'Failed to send message' });
@@ -273,14 +361,17 @@ router.post('/conversations/:id/read', readLimit, async (req, res) => {
         if (!await dm.isParticipant(convId, req.user.id)) {
             return res.status(403).json({ error: 'Not a participant' });
         }
-        await dm.markRead(convId, req.user.id);
+        const rawIds = req.body && (req.body.message_ids !== undefined ? req.body.message_ids : req.body.ids);
+        const hasDeliveredIds = Array.isArray(rawIds);
+        const accepted = await dm.markRead(convId, req.user.id, hasDeliveredIds ? rawIds : null);
 
         // Clear matching DM notifications on the Network (through Live's utils/notify)
         try {
             ctx.effects.markDmRead(req.user.id, convId);
         } catch { /* non-critical */ }
 
-        res.json({ ok: true });
+        // A bare mark-read call keeps its legacy `{ ok: true }` response; a delivered-id call returns the ids accepted.
+        res.json(hasDeliveredIds ? { ok: true, accepted: Array.isArray(accepted) ? accepted : [] } : { ok: true });
     } catch (err) {
         console.error('[DM] Mark read error:', err.message);
         res.status(500).json({ error: 'Failed' });
@@ -408,6 +499,62 @@ router.get('/users/search', async (req, res) => {
     }
 });
 
+// ── Friends and requests (the side column on Home) ─────────────
+
+// The people you talk to: your friends and the requests that wait for you.
+router.get('/contacts', async (req, res) => {
+    try {
+        // Chat's own contacts, with the person's Network friends merged in (contacts.js).
+        const list = await contacts.of(req.user.id);
+        res.set('Cache-Control', 'private, no-store').json(list);
+    } catch (err) {
+        console.error('[Contacts] List error:', err.message);
+        res.status(500).json({ error: 'Failed' });
+    }
+});
+
+// Ask someone to be a friend (or accept them, when they asked first).
+router.post('/contacts', manageLimit, async (req, res) => {
+    try {
+        const username = String((req.body && req.body.username) || '').trim();
+        if (!/^[A-Za-z0-9_]{3,24}$/.test(username)) return res.status(400).json({ error: 'That is not a username' });
+        const target = await require('./references').one(username);
+        if (!target) return res.status(404).json({ error: 'Nobody on OpenVibe goes by that name' });
+        if (Number(target.id) === Number(req.user.id)) return res.status(400).json({ error: 'That is you' });
+        if (await dm.hasBlocked(req.user.id, target.id) || await dm.hasBlocked(target.id, req.user.id)) {
+            return res.status(403).json({ error: 'You cannot add this person' });
+        }
+        const status = await contacts.add(req.user.id, target.id);
+        res.json({ ok: true, status });
+    } catch (err) {
+        console.error('[Contacts] Add error:', err.message);
+        res.status(500).json({ error: 'Failed' });
+    }
+});
+
+// Accept a request.
+router.post('/contacts/:userId/accept', manageLimit, async (req, res) => {
+    try {
+        const ok = await contacts.accept(req.user.id, Number(req.params.userId));
+        if (!ok) return res.status(404).json({ error: 'No request from that person' });
+        res.json({ ok: true });
+    } catch (err) {
+        console.error('[Contacts] Accept error:', err.message);
+        res.status(500).json({ error: 'Failed' });
+    }
+});
+
+// Drop a friend or a request.
+router.delete('/contacts/:userId', manageLimit, async (req, res) => {
+    try {
+        await contacts.remove(req.user.id, Number(req.params.userId));
+        res.json({ ok: true });
+    } catch (err) {
+        console.error('[Contacts] Remove error:', err.message);
+        res.status(500).json({ error: 'Failed' });
+    }
+});
+
 // ── Block & message management ───────────────────────────────
 
 // Block a user
@@ -472,6 +619,25 @@ router.delete('/conversations/:id/messages/:msgId', deleteLimit, async (req, res
         console.error('[DM] Delete message error:', err.message);
         res.status(500).json({ error: 'Failed to delete message' });
     }
+});
+
+router.patch('/conversations/:id/messages/:msgId', sendLimit, async (req, res) => {
+    const convId = Number(req.params.id), msgId = Number(req.params.msgId);
+    if (!await dm.isParticipant(convId, req.user.id)) return res.status(403).json({ error: 'Not a participant' });
+    try {
+        const message = publicMessage(await dm.editMessage(convId, msgId, req.user.id, req.body && req.body.message));
+        if (!message) return res.status(404).json({ error: 'No such message' });
+        const participants = await dm.getParticipants(convId);
+        for (const p of participants) await require('./chat-server').sendDm(p.id, { type: 'dm_edited', conversation_id: convId, message });
+        return res.json({ message });
+    } catch (err) { return res.status(err.status || 500).json({ error: err.status ? err.message : 'Failed to edit message' }); }
+});
+
+router.get('/conversations/:id/messages/:msgId/edits', async (req, res) => {
+    if (!['admin', 'global_mod'].includes(req.user.role)) return res.status(403).json({ error: 'Moderators only' });
+    const row = await database.get('SELECT edit_history FROM dm_messages WHERE id = ? AND conversation_id = ?', [Number(req.params.msgId), Number(req.params.id)]);
+    if (!row) return res.status(404).json({ error: 'No such message' });
+    return res.set('Cache-Control', 'private, no-store').json({ versions: row.edit_history || [] });
 });
 
 module.exports = router;

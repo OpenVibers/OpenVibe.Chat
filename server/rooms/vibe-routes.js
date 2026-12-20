@@ -8,8 +8,8 @@
  *   POST   /picture    the body is a picture (Content-Type image/*), an optional question in X-Caption (URI-encoded) →
  *                      201 { room, message, picture }: a new chat that starts with it (it goes to OpenVibe.Pics as the
  *                      person, like a room's picture), and Vibe answers seeing it
- *   GET    /:slug/how  { how: { <message id>: { lines, sources, actor_url } } }: "How Vibe did this" for the agent tasks
- *                      answered in the chat (server/rooms/how.js)
+ *   GET    /:slug/how  { how: { <message id>: { lines, sources, citations?, actor_url } } }: "How Vibe did this" for the
+ *                      agent tasks answered in the chat, with the search results' URLs/providers/dates (server/rooms/how.js)
  *   PATCH  /:slug      { name } → { room }
  *   DELETE /:slug      204: the chat and its messages are deleted
  *   POST   /:slug/retry  202 { removed }: Vibe's last answer goes and it answers the person's last message anew (409
@@ -32,18 +32,51 @@ const rooms = require('./rooms');
 const vibe = require('./vibe');
 const how = require('./how');
 const memory = require('./vibe-memory');
+const media = require('../media/client');
+const canvasStore = require('./vibe-canvas');
 
 const router = express.Router();
 const startLimit = limits('chat.vibe.start', { minute: 10, hour: 120 });
 const manageLimit = limits('chat.vibe.manage', { minute: 30, hour: 300 });
 
 function send(res, err) {
-    if (err instanceof vibe.VibeError || err instanceof rooms.RoomError) return res.status(err.status).json({ error: err.message, code: err.code });
+    if (err instanceof vibe.VibeError || err instanceof rooms.RoomError || (err && err.status && err.code)) return res.status(err.status).json({ error: err.message, code: err.code });
     console.error('[Vibe]', err && err.message);
     return res.status(500).json({ error: 'Something went wrong' });
 }
 /** Vibe speaks for nobody but the person signed in: API tokens get the rooms API instead. */
 const personOnly = (req, res, next) => (req.authSource === 'api_token' ? res.status(403).json({ error: 'Chat with Vibe with your own sign-in', code: 'vibe.person_only' }) : next());
+
+async function canvasRoom(req, res) {
+    if (!config.ai.vibeCanvas) { res.status(404).json({ error: 'Canvas is not enabled', code: 'vibe.canvas_disabled' }); return null; }
+    const room = await vibe.ownChat(req.params.slug, req.user);
+    if (!room) { res.status(404).json({ error: 'No such chat', code: 'rooms.not_found' }); return null; }
+    return room;
+}
+router.get('/:slug/canvases', requireAuth, personOnly, async (req, res) => {
+    try { const room = await canvasRoom(req, res); if (room) res.json({ canvases: await canvasStore.list(room) }); }
+    catch (err) { send(res, err); }
+});
+router.post('/:slug/canvases', requireAuth, personOnly, startLimit, async (req, res) => {
+    try { const room = await canvasRoom(req, res); if (room) res.status(201).json({ canvas: await canvasStore.write(room, req.user, req.body || {}) }); }
+    catch (err) { send(res, err); }
+});
+router.get('/:slug/canvas/:id/export', requireAuth, personOnly, async (req, res) => {
+    try {
+        const room = await canvasRoom(req, res); if (!room) return;
+        const doc = await canvasStore.get(room, req.params.id);
+        const file = `${doc.title.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'canvas'}${doc.kind === 'code' ? '.txt' : '.md'}`;
+        res.set('Content-Disposition', `attachment; filename="${file}"`).type('text/plain; charset=utf-8').send(doc.content);
+    } catch (err) { send(res, err); }
+});
+router.get('/:slug/canvas/:id', requireAuth, personOnly, async (req, res) => {
+    try { const room = await canvasRoom(req, res); if (room) res.json({ canvas: await canvasStore.get(room, req.params.id), versions: await canvasStore.versions(room, req.params.id) }); }
+    catch (err) { send(res, err); }
+});
+router.put('/:slug/canvas/:id', requireAuth, personOnly, startLimit, async (req, res) => {
+    try { const room = await canvasRoom(req, res); if (room) res.json({ canvas: await canvasStore.write(room, req.user, req.body || {}, req.params.id) }); }
+    catch (err) { send(res, err); }
+});
 
 router.get('/', requireAuth, personOnly, async (req, res) => {
     try {
@@ -55,11 +88,29 @@ router.get('/', requireAuth, personOnly, async (req, res) => {
     } catch (err) { send(res, err); }
 });
 
+// A file for the composer's tray: the body is the file (any Content-Type), its name URI-encoded in
+// X-Filename. It goes to Media as the person (unlisted, theirs), and the message carries its reference.
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const fileLimit = limits('chat.vibe.file', { minute: 30, hour: 600 });
+router.post('/files', requireAuth, personOnly, fileLimit, (req, res, next) => express.raw({ type: () => true, limit: MAX_FILE_BYTES + 1 })(req, res, (err) => {
+    if (err && err.type === 'entity.too.large') return res.status(413).json({ error: 'A file can be up to 10 MB', code: 'vibe.file_too_large' });
+    return next(err);
+}), async (req, res) => {
+    try {
+        if (!req.user.subject_id) return res.status(403).json({ error: 'Sign in with an OpenVibe account to attach files', code: 'vibe.file_subject' });
+        if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(422).json({ error: 'Choose a file first', code: 'vibe.file_empty' });
+        const filename = (() => { try { return decodeURIComponent(String(req.get('x-filename') || '')).slice(0, 255); } catch { return String(req.get('x-filename') || '').slice(0, 255); } })() || 'file';
+        const mimeType = String(req.get('content-type') || 'application/octet-stream').split(';')[0].trim().toLowerCase().slice(0, 255) || 'application/octet-stream';
+        const file = await media.uploadFile(req.body, { filename, mimeType, subject: req.user.subject_id });
+        res.status(201).json({ file });
+    } catch (err) { send(res, err); }
+});
+
 const modeOf = (b) => (b && b.mode && b.mode !== 'chat' ? String(b.mode) : null);
 router.post('/', requireAuth, personOnly, startLimit, async (req, res) => {
     try {
         const b = req.body || {};
-        const out = modeOf(b) ? await vibe.startWork(req.user, b.message, modeOf(b)) : await vibe.start(req.user, b.message);
+        const out = modeOf(b) ? await vibe.startWork(req.user, b.message, modeOf(b)) : await vibe.start(req.user, b.message, { timezone: b.timezone, site: 'openvibe.chat', files: b.files });
         res.status(201).json(out);
     } catch (err) { send(res, err); }
 });
@@ -92,6 +143,18 @@ router.post('/picture', requireAuth, personOnly, pictureLimit, (req, res, next) 
 });
 
 // Memory, registered before /:slug (a chat's slug always starts with v-, so the two never meet).
+// Which model Vibe thinks with: OpenVibe's, or the person's own AI key or computer (Settings, "Your AI key"). { own }
+router.get('/engine', requireAuth, personOnly, async (req, res) => {
+    try { res.set('Cache-Control', cache.htmlHeaders({ private: true })).json(await vibe.engineOf(req.user)); } catch (err) { send(res, err); }
+});
+router.put('/engine', requireAuth, personOnly, manageLimit, async (req, res) => {
+    try {
+        const own = req.body && req.body.own;
+        if (typeof own !== 'boolean') return res.status(422).json({ error: 'Send { "own": true } or { "own": false }', code: 'vibe.engine' });
+        res.json(await vibe.setEngine(req.user, own));
+    } catch (err) { send(res, err); }
+});
+
 router.get('/memory', requireAuth, personOnly, async (req, res) => {
     try {
         res.set('Cache-Control', cache.htmlHeaders({ private: true })).json({ on: await memory.isOn(req.user), notes: await memory.list(req.user), max: memory.MAX_NOTES });

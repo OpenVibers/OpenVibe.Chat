@@ -6,7 +6,7 @@
  */
 
 const assert = require('assert');
-const { validate, catalog } = require('openvibe-contracts');
+const { ids: subjectIds, validate, catalog } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
 
 const t = suite('chat-internal-reads');
@@ -53,10 +53,10 @@ async function line(name, { ms, user = null, anon = null, username, type = 'chat
 
 t('boot', async () => {
     h = await boot();
-    streamer = h.addUser('reads-streamer', { role: 'streamer' });
-    viewer = h.addUser('reads-viewer', { display_name: 'Reads Viewer' });
-    other = h.addUser('reads-other');
-    host = h.addUser('reads-host', { role: 'streamer' });
+    streamer = h.addUser('reads_streamer', { subject: subjectIds.newId('user'), role: 'streamer' });
+    viewer = h.addUser('reads_viewer', { subject: subjectIds.newId('user'), display_name: 'Reads_Viewer' });
+    other = h.addUser('reads_other', { subject: subjectIds.newId('user') });
+    host = h.addUser('reads_host', { subject: subjectIds.newId('user'), role: 'streamer' });
     channelId = h.addChannel(streamer.id);
     streamId = h.addStream(streamer.id, channelId);
     otherStreamId = h.addStream(other.id, h.addChannel(other.id));
@@ -83,6 +83,7 @@ t('each route needs its own capability, a service token for Chat and loopback', 
         ['GET', `/dm/block-state?a=${viewer.id}&b=${other.id}`, 'chat.messages.read'],
         ['GET', `/timeline?stream_id=${streamId}&since=${T}&until=${T + 600e3}&bucket_ms=60000`, 'chat.analysis.read'],
         ['GET', `/first-chat?channel_id=${streamer.id}&identity=user:${viewer.id}`, 'chat.analysis.read'],
+        ['GET', `/first-chats?since=${T}&until=${T + 600e3}`, 'chat.analysis.read'],
         ['GET', `/moderation/pending-ip?channel_id=${channelId}`, 'chat.moderation.queue.read'],
         ['GET', `/moderation/relay-users?channel_id=${channelId}`, 'chat.moderation.queue.read'],
         ['GET', '/moderation/relay-users/1', 'chat.moderation.queue.read'],
@@ -116,7 +117,7 @@ t('N1 stats: site, user, stream and channel-top over non-deleted lines in the wi
     assert.deepStrictEqual(await stats({ kind: 'stream', stream_id: streamId, since: T + 60e3, until: T + 120e3 }), { ok: true, messages: 2, chatters: 2, sounds: 0 });
 
     const top = (await stats({ kind: 'channel-top', stream_id: streamId, ...win })).top_chatters;
-    assert.deepStrictEqual(top[0], { user_id: viewer.id, username: viewer.username, display_name: 'Reads Viewer', avatar_url: null, profile_color: '#8b5cf6', count: 4 });
+    assert.deepStrictEqual(top[0], { user_id: viewer.id, username: viewer.username, display_name: 'Reads_Viewer', avatar_url: null, profile_color: '#8b5cf6', count: 4 });
     assert.deepStrictEqual(top.slice(1).map((c) => [c.user_id, c.username, c.count]).sort(),
         [[null, 'anon77', 1], [null, 'twitch:fan', 1], [other.id, other.username, 1]].sort());
     assert.deepStrictEqual((await stats({ kind: 'channel-top', channel_user_id: streamer.id, limit: 2, ...win })).top_chatters.map((c) => c.count), [4, 1]);
@@ -191,17 +192,29 @@ t('N2b dm block state: whether either user blocked the other', async () => {
 
 t('N3 timeline: buckets from since, oldest first, empty ones left out', async () => {
     const tl = (q, status) => read(`/timeline?${q}`, 'chat.analysis.read', 'chat.timeline-result@1', status);
+    // people: the different chatters (C08). The first minute is one viewer twice; the third is an anonymous viewer, a
+    // relayed Twitch name and the viewer again, and the system line is nobody.
     assert.deepStrictEqual(await tl(`stream_id=${streamId}&since=${T}&until=${T + 600e3}&bucket_ms=60000`), {
-        ok: true, buckets: [{ t: T, count: 2 }, { t: T + 60e3, count: 2 }, { t: T + 120e3, count: 4 }], max_id: ids.sys,
+        ok: true, buckets: [{ t: T, count: 2, people: 1 }, { t: T + 60e3, count: 2, people: 2 }, { t: T + 120e3, count: 4, people: 3 }], max_id: ids.sys,
     });
     assert.deepStrictEqual(await tl(`channel_user_id=${streamer.id}&since=${T + 30e3}&until=${T + 90e3}&bucket_ms=30000`), {
-        ok: true, buckets: [{ t: T + 30e3, count: 1 }, { t: T + 60e3, count: 2 }], max_id: ids.v3,
+        ok: true, buckets: [{ t: T + 30e3, count: 1, people: 1 }, { t: T + 60e3, count: 2, people: 2 }], max_id: ids.v3,
     });
     assert.deepStrictEqual(await tl(`stream_id=${streamId}&since=${T + 900e3}&until=${T + 960e3}&bucket_ms=60000`), { ok: true, buckets: [], max_id: null });
     for (const q of [`since=${T}&bucket_ms=60000`, `stream_id=${streamId}&channel_user_id=${streamer.id}&since=${T}&bucket_ms=60000`,
         `stream_id=${streamId}&bucket_ms=60000`, `stream_id=${streamId}&since=${T}`, `stream_id=${streamId}&since=${T}&until=${T + 600e3}&bucket_ms=500`,
         `stream_id=${streamId}&since=${T}&until=${T}&bucket_ms=60000`, `stream_id=${streamId}&since=0&until=${T}&bucket_ms=1000`])
         check('chat.timeline-result@1', await tl(q, 400));
+});
+
+t('N3 timeline: Live\'s AI viewers (source_platform ai) are not chat activity', async () => {
+    const tl = (q) => read(`/timeline?${q}`, 'chat.analysis.read', 'chat.timeline-result@1');
+    const before = await tl(`stream_id=${streamId}&since=${T}&until=${T + 600e3}&bucket_ms=60000`);
+    await line('ai1', { ms: T + 70e3, username: 'Sora (AI)', platform: 'ai' });
+    await line('ai2', { ms: T + 75e3, username: 'Kai (AI)', platform: 'ai' });
+    const after = await tl(`stream_id=${streamId}&since=${T}&until=${T + 600e3}&bucket_ms=60000`);
+    assert.deepStrictEqual(after.buckets, before.buckets, 'the AI\'s chatter makes no spike');
+    await h.db.run('DELETE FROM chat_messages WHERE id = ANY(?::bigint[])', [[ids.ai1, ids.ai2]]);
 });
 
 t('N1c first chat: whether this identity has ever chatted in the channel', async () => {
@@ -220,6 +233,41 @@ t('N1c first chat: whether this identity has ever chatted in the channel', async
     for (const q of ['', `channel_id=${streamer.id}`, 'identity=user:1', `channel_id=abc&identity=user:1`, `channel_id=0&identity=user:1`,
         `channel_id=${streamer.id}&identity=123`, `channel_id=${streamer.id}&identity=user:`, `channel_id=${streamer.id}&identity=user:${'a'.repeat(200)}`,
         `channel_id=${streamer.id}&identity=user:1&extra=1`]) await fc(q, 400);
+});
+
+t('N1d first chats count: distinct people whose first chat in a channel falls in the window', async () => {
+    const D = 86400000;
+    const first = (key, channel, day) => h.db.run(
+        `INSERT INTO stream_first_chats (chatter_key, channel_user_id, first_chat_at) VALUES (?, ?, ?)`,
+        [key, channel, at(day * D)]);
+    await first(`user:${viewer.id}`, streamer.id, 1);
+    await first(`user:${viewer.id}`, other.id, 2);          // the same person in a second channel: still one person
+    await first('anon:anonNew', streamer.id, 3);
+    await first('ext:[Twitch] newfan', host.id, 6);
+    await first('anon:edge', streamer.id, 7);               // exactly on the boundary: the later window's, not the earlier one's
+    await first(`user:${other.id}`, streamer.id, 8);
+    await first('anon:anonOld', streamer.id, 13);
+    await first('anon:regular', streamer.id, -30);         // chatted here a month before the window...
+    await first('anon:regular', host.id, 4);               // ...and finds a new channel inside it: not a first-timer
+    const count = async (since, until, status = 200) => {
+        const q = until == null ? `since=${since}` : `since=${since}&until=${until}`;
+        const r = await h.http('GET', `/internal/chat/first-chats?${q}`, { token: token('chat.analysis.read') });
+        assert.strictEqual(r.status, status, `${q}: ${r.text}`);
+        return r.body;
+    };
+    assert.deepStrictEqual(await count(T, T + 7 * D), { ok: true, firsts: 3, channel_firsts: 5 },
+        'the viewer (once), the anonymous guest and the relayed name are firsts; the regular finding a new channel is only a channel_first');
+    assert.deepStrictEqual(await count(T + 7 * D, T + 14 * D), { ok: true, firsts: 3, channel_firsts: 3 }, 'the boundary guest, the other user and the older anonymous guest');
+    // A banned signed-in chatter is left out (the ctx_users projection carries Live's is_banned); Chat has no
+    // test-account flag to leave those out by, and says so in server/chat/internal-reads.js.
+    await h.db.run('UPDATE ctx_users SET is_banned = 1 WHERE id = ?', [other.id]);
+    assert.deepStrictEqual(await count(T + 7 * D, T + 14 * D), { ok: true, firsts: 2, channel_firsts: 2 }, 'the banned chatter drops out of both');
+    await h.db.run('UPDATE ctx_users SET is_banned = 0 WHERE id = ?', [other.id]);
+    check('chat.first-chats-result@1', await count(T, T + 7 * D));
+    for (const [since, until] of [[null, T], [T, T], [T + 1, T], ['abc', T + D], [T, T + 401 * D]])
+        await count(since, until, 400);
+    const bad = await h.http('GET', `/internal/chat/first-chats?since=${T}&extra=1`, { token: token('chat.analysis.read') });
+    assert.strictEqual(bad.status, 400, 'an unknown parameter is refused');
 });
 
 t('N4 moderation queues: pending IP messages, hidden relay users, TTS overrides', async () => {
@@ -251,8 +299,16 @@ t('N4 moderation queues: pending IP messages, hidden relay users, TTS overrides'
 
     await run(`INSERT INTO tts_voice_overrides (identity_key, voice, pitch, speed, gap, set_by) VALUES ('user:42', 'brian', 2, -1, 3, ?)`, [streamer.id]);
     const override = (await q('tts-override?identity_key=%20USER:42%20')).tts_override;
-    assert.deepStrictEqual({ ...override, updated_at: null }, { identity_key: 'user:42', voice: 'brian', pitch: 2, speed: -1, gap: 3, set_by: streamer.id, updated_at: null });
+    assert.deepStrictEqual({ ...override, updated_at: null }, { identity_key: 'user:42', voice: 'brian', pitch: 2, speed: -1, gap: 3, voice_id: null, rate: 1, semitones: 0, set_by: streamer.id, updated_at: null });
     assert.deepStrictEqual(await q('tts-override?identity_key=user:43'), { ok: true, tts_override: null });
+    // The admin voice editor's data (12-02): the voice now, every catalog voice and the bounds.
+    const raw = await h.http('GET', '/internal/chat/moderation/tts-voice?identity_key=user:43', { token: token('chat.moderation.queue.read') });
+    assert.strictEqual(raw.status, 200, raw.text);
+    const editor = raw.body;
+    assert.strictEqual(editor.is_override, false);
+    assert.ok(editor.catalog.length > 20 && editor.catalog.every((v) => v.id && v.name && v.engine), 'every catalog voice');
+    assert.deepStrictEqual(editor.bounds.rate, [0.5, 2]);
+    assert.strictEqual(editor.params.rate, 1);
 
     for (const path of ['pending-ip', 'pending-ip?channel_id=x', 'relay-users', 'relay-users/abc', 'relay-users/0', 'tts-override', 'tts-override?identity_key=%20', `pending-ip?channel_id=${channelId}&status=denied`])
         check('chat.moderation-queue-result@1', await q(path, 400));

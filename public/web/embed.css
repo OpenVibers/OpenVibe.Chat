@@ -2,6 +2,9 @@
    dark by the visitor's own preference; the inbox's colour (--accent, set on <body>) marks its buttons and their bubbles. */
 :root { --bg: #ffffff; --panel: #f4f6fa; --text: #101828; --muted: #5b6577; --line: #e3e7ef; --mine: #eef2fb; color-scheme: light; }
 @media (prefers-color-scheme: dark) { :root { --bg: #0b1020; --panel: #121a2c; --text: #e8edf6; --muted: #98a6bd; --line: #223049; --mine: #1a2440; color-scheme: dark; } }
+/* The kit's picker and progress (openvibe-shared ov-upload.css) read the network's colour names: give them the widget's,
+   so their words are readable on a light page as well as a dark one. */
+:root { --text-primary: var(--text); --text-secondary: var(--muted); --text-muted: var(--muted); --border: var(--line); }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
 body { background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
@@ -17,21 +20,29 @@ a { color: var(--accent); }
 .em-x:focus-visible { outline: 2px solid currentColor; }
 .em-thread { list-style: none; margin: 0; padding: 14px 12px; flex: 1; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 10px; overscroll-behavior: contain; }
 .em-msg { display: flex; flex-direction: column; max-width: 86%; }
-.em-msg small { font-size: .72rem; color: var(--muted); margin: 0 4px 2px; }
+.em-msg small { font-size: .75rem; color: var(--muted); margin: 0 4px 2px; }
 .em-them { justify-self: start; }
 .em-me { justify-self: end; align-items: flex-end; }
 .em-bubble { padding: 9px 13px; border-radius: 16px 16px 16px 5px; background: var(--panel); overflow-wrap: anywhere; }
 .em-me .em-bubble { border-radius: 16px 16px 5px 16px; background: var(--accent); color: var(--on-accent, #fff); }
+/* 12-12: the same readable bubble as the chat's own (chat.css): the accent's lightness capped, white words on it. */
+.em-me .em-bubble { background: color-mix(in oklab, var(--accent, #5879f6) 50%, #031018); color: #fff; }
+@supports (color: oklch(from red l c h)) { .em-me .em-bubble { background: linear-gradient(160deg, oklch(from var(--accent, #5879f6) min(l, 0.51) c h), oklch(from var(--accent, #5879f6) min(l, 0.45) c h)); } }
 .em-bubble p { margin: 0 0 .5em; } .em-bubble p:last-child { margin: 0; }
 .em-bubble ul, .em-bubble ol { margin: .2em 0 .5em; padding-left: 1.2em; }
 .em-bubble code { font: .88em ui-monospace, Menlo, Consolas, monospace; background: rgba(127, 127, 127, .15); padding: .1em .3em; border-radius: 5px; }
 .em-bubble pre { white-space: pre-wrap; background: rgba(127, 127, 127, .12); padding: 8px 10px; border-radius: 10px; }
+.em-bubble .md-table { overflow-x: auto; margin: .3em 0 .6em; border: 1px solid rgba(127, 127, 127, .3); border-radius: 8px; }
+.em-bubble .md-table table { border-collapse: collapse; width: 100%; font-size: .92em; }
+.em-bubble .md-table th, .em-bubble .md-table td { padding: 5px 8px; border-bottom: 1px solid rgba(127, 127, 127, .25); text-align: left; vertical-align: top; }
+.em-bubble .md-table thead th { background: rgba(127, 127, 127, .12); }
+.em-bubble .md-table .al-c { text-align: center; }
+.em-bubble .md-table .al-r { text-align: right; }
 .em-system { justify-self: center; max-width: 92%; text-align: center; font-size: .8rem; color: var(--muted); }
 .em-typing .em-bubble { color: var(--muted); }
 .em-dots { display: inline-flex; gap: 4px; } .em-dots i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .4; animation: emDot 1.2s infinite; }
 .em-dots i:nth-child(2) { animation-delay: .15s; } .em-dots i:nth-child(3) { animation-delay: .3s; }
 @keyframes emDot { 40% { opacity: 1; transform: translateY(-2px); } }
-@media (prefers-reduced-motion: reduce) { .em-dots i { animation: none; } }
 .em-handoff { padding: 0 12px; }
 .em-handoff button { all: unset; cursor: pointer; font-size: .82rem; color: var(--accent); padding: 4px 6px; border-radius: 8px; }
 .em-handoff button[hidden] { display: none; }
@@ -47,9 +58,9 @@ a { color: var(--accent); }
 .em-composer button.em-attach { background: transparent; color: var(--muted); margin-left: -6px; }   /* a picture: quiet, beside the box */
 .em-composer button.em-attach:hover { color: var(--accent); }
 .em-composer button[hidden] { display: none; }
-.em-foot { margin: 0 0 8px; text-align: center; font-size: .72rem; color: var(--muted); }
+.em-foot { margin: 0 0 8px; text-align: center; font-size: .75rem; color: var(--muted); }
 .em-foot a { color: inherit; }
-.em-error { margin: 0 12px; font-size: .82rem; color: #ef4444; }
+.em-error { margin: 0 12px; font-size: .82rem; color: var(--danger-text, #ef4444); }
 .em-rate { justify-self: center; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; font-size: .85rem; color: var(--muted); }
 .em-rate > button { all: unset; cursor: pointer; font-size: 1.2rem; width: 38px; height: 34px; display: grid; place-items: center; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); }
 .em-rate > button:hover { border-color: var(--accent); }
@@ -62,7 +73,7 @@ a { color: var(--accent); }
 .re-msg { padding: 3px 2px; line-height: 1.45; overflow-wrap: anywhere; }
 .re-msg b { font-weight: 700; margin-right: 2px; }
 .re-ai b { color: var(--accent); }
-.re-badge { display: inline-block; font-size: .65rem; font-weight: 700; padding: 0 5px; margin-left: 4px; border-radius: 6px; background: var(--panel); color: var(--muted); vertical-align: 1px; }
+.re-badge { display: inline-block; font-size: .75rem; font-weight: 700; padding: 0 5px; margin-left: 4px; border-radius: 6px; background: var(--panel); color: var(--muted); vertical-align: 1px; }
 .re-dock { padding: 6px 12px 4px; }
 .re-dock:empty { display: none; }
 .re-signin { all: unset; box-sizing: border-box; cursor: pointer; display: block; width: 100%; text-align: center; padding: 10px 14px; border-radius: 14px; background: var(--accent); color: var(--on-accent, #fff); font-weight: 600; }
@@ -82,3 +93,36 @@ a { color: var(--accent); }
 .em-me .em-pics { justify-content: flex-end; }
 .em-pic { display: block; line-height: 0; border-radius: 12px; }
 .em-pic img { display: block; width: 240px; max-width: 100%; height: auto; max-height: 200px; border-radius: 12px; border: 1px solid var(--line); object-fit: cover; }   /* a definite width: the link is as wide as the picture, so it lines up under its bubble */
+
+/* The shared picker in a sheet: the panel's own colours, the kit's card and meter inside. */
+/* Send a picture: a sheet from the bottom of the widget (it has no kit of its own): a head with a full-size close
+   button, the picker under it, room for the home bar. */
+dialog.em-upload { width: 100%; max-width: 100%; max-height: 85%; margin: auto 0 0; padding: 0; box-sizing: border-box; border: 0; border-top: 1px solid var(--line); border-radius: 16px 16px 0 0; background: var(--bg); color: var(--text); overflow: hidden; }
+dialog.em-upload[open] { display: flex; flex-direction: column; }
+dialog.em-upload::backdrop { background: rgba(0, 0, 0, .5); }
+.em-upload-head { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 16px; border-bottom: 1px solid var(--line); }
+.em-upload-head h2 { flex: 1; margin: 0; font-size: 1rem; }
+.em-upload-head button { display: inline-grid; place-items: center; width: 44px; height: 44px; flex: none; border: 0; border-radius: 12px; background: transparent; color: inherit; cursor: pointer; }
+.em-upload-head button:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.em-upload-body { padding: 14px 16px calc(16px + env(safe-area-inset-bottom, 0px)); overflow-y: auto; }
+[data-em-progress] { margin-top: 8px; }
+
+/* The agent's poll in a Co-pilot room (plan 7.10): a card above the messages; each option a bar of its share. */
+.re-poll { margin: 10px 12px 0; padding: 10px 12px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); }
+.re-poll-head { margin: 0 0 8px; display: grid; gap: 2px; }
+.re-poll-head b { font-size: .95rem; line-height: 1.3; }
+.re-poll-tag { font-size: .72rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+.re-poll-options { display: grid; gap: 6px; }
+.re-poll-option { all: unset; box-sizing: border-box; position: relative; overflow: hidden; display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); cursor: pointer; font-size: .88rem; }
+.re-poll-option::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--pct, 0%); background: color-mix(in srgb, var(--accent) 16%, transparent); transition: width .3s ease; }
+.re-poll-option > * { position: relative; }
+.re-poll-option:hover:not(:disabled) { border-color: var(--accent); }
+.re-poll-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.re-poll-option:disabled { cursor: default; }
+.re-poll-option.is-mine, .re-poll-option.is-winner { border-color: var(--accent); }
+.re-poll-option.is-mine .re-poll-key, .re-poll-option.is-winner .re-poll-key { background: var(--accent); color: var(--on-accent, #fff); }
+.re-poll-key { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: .75rem; font-weight: 800; background: var(--line); }
+.re-poll-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.re-poll-count { flex: none; font-variant-numeric: tabular-nums; color: var(--muted); font-size: .8rem; }
+.re-poll-foot { margin: 8px 0 0; font-size: .75rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .re-poll-option::before { transition: none; } }

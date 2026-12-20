@@ -1,0 +1,254 @@
+/* openvibe.party (Party watch v1, Opus's design). Desktop: the stage at 16:9 on the left, a rail on the right with the
+   people over the room's chat. Phone: the stage full width, one row of faces, the chat filling the rest. No tabs.
+   Colours follow the network theme (theme-loader.js) through Chat's tokens, with dark defaults. */
+main[data-party] { max-width: none; padding: 0; }
+main[data-party] .oc-party {
+  --pt-bg: var(--oc-bg, var(--bg-primary, #0a0f1c));
+  --pt-panel: var(--oc-panel, var(--bg-secondary, #111a2c));
+  --pt-panel-2: var(--oc-panel-2, var(--bg-tertiary, #16213a));
+  --pt-text: var(--oc-text, var(--text-primary, #e6edf7));
+  --pt-muted: var(--oc-muted, var(--text-secondary, #9fb0c8));
+  --pt-line: var(--oc-line, var(--border-color, rgba(255, 255, 255, .12)));
+  --pt-accent: var(--oc-accent, var(--accent, #60a5fa));
+  --pt-on-accent: var(--oc-on-accent, var(--on-accent, #0a0f1c));
+  --pt-nav: var(--ovnav-h, 60px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 360px);
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-areas: "stage people" "stage chat";
+  gap: 16px;
+  box-sizing: border-box;
+  height: calc(100dvh - var(--pt-nav));
+  max-width: 1640px;
+  margin: 0 auto;
+  padding: 16px max(16px, env(safe-area-inset-right, 0px)) 16px max(16px, env(safe-area-inset-left, 0px));
+  color: var(--pt-text);
+}
+main[data-party] * { box-sizing: border-box; }
+main[data-party] [hidden] { display: none !important; }
+
+/* ── The stage ── */
+.oc-party .oc-party-head h1 { margin: 0; font-size: 1.15rem; font-weight: 800; letter-spacing: -.01em; line-height: 1.25; overflow-wrap: anywhere; flex: 1 1 auto; min-width: 0; }
+.oc-party .oc-party-head p { margin: 0; flex-basis: 100%; order: 3; font-size: 13px; }
+.oc-party .oc-party-head p .pt-from { font-size: inherit; }
+[data-party-stage] { grid-area: stage; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.pt-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
+.pt-title { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 1.15rem; font-weight: 800; letter-spacing: -.01em; line-height: 1.25; overflow-wrap: anywhere; text-wrap: balance; }
+.pt-from { flex: none; color: var(--pt-muted); font-size: 13.5px; text-decoration: none; }
+.pt-from:hover, .pt-from:focus-visible { color: var(--pt-text); text-decoration: underline; }
+.pt-from .pt-open { margin-left: 5px; vertical-align: -2px; }
+[data-party-invite] { flex: none; }
+.pt-invite { min-height: 40px; padding: 0 18px; border: 0; border-radius: 999px; background: var(--pt-accent); color: var(--pt-on-accent); font: inherit; font-size: 14px; font-weight: 750; cursor: pointer; }
+.pt-invite:hover { filter: brightness(1.08); }
+
+.pt-frame {
+  position: relative; overflow: hidden; border-radius: 16px; background: #000;
+  aspect-ratio: 16 / 9; width: min(100%, calc((100dvh - var(--pt-nav) - 200px) * 16 / 9)); max-width: 100%; align-self: center;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, .35);
+}
+.pt-frame video { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.pt-frame.is-desktop { width: 100%; aspect-ratio: 16 / 9; }
+.pt-frame.is-desktop.is-listening { aspect-ratio: auto; height: min(44vh, 360px); min-height: 230px; }
+.pt-desktop-mode { display: flex; justify-content: flex-end; align-items: center; min-height: 32px; color: var(--pt-muted); font-size: .85rem; }
+.pt-desktop-layout { border: 1px solid var(--pt-line); border-radius: 999px; color: inherit; background: var(--pt-panel); padding: 5px 12px; cursor: pointer; }
+.pt-frame.is-desktop .pt-desktop { display: block; width: 100%; height: 100%; border: 0; background: #000; }
+.pt-frame.is-desktop .pt-veil { z-index: 1; }
+.pt-provider { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pt-provider iframe { width: 100%; height: 100%; border: 0; }
+.pt-provider-refusal { margin: 0; padding: 10px 14px; color: var(--pt-muted); }
+.pt-provider-refusal[hidden] { display: none; }
+.pt-frame.is-radio {
+  aspect-ratio: auto; width: 100%; display: grid; gap: 14px; padding: 18px;
+  background: var(--pt-panel); border: 1px solid var(--pt-line); box-shadow: none;
+}
+.pt-frame.is-radio audio { display: block; width: 100%; height: 44px; }
+.pt-frame.is-radio .pt-veil, .pt-frame.is-radio.is-guest .pt-veil {
+  position: static; inset: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 0;
+  background: none; color: var(--pt-muted); font-size: 14px; font-weight: 650; text-align: left; pointer-events: auto;
+}
+.pt-frame.is-radio.is-guest .pt-veil { flex-direction: row; justify-content: space-between; }
+.pt-frame.is-radio .pt-veil:empty, .pt-frame.is-radio .pt-veil[hidden],
+.pt-frame.is-radio.is-empty audio, .pt-frame.is-radio.is-empty .pt-veil { display: none; }
+.pt-frame.is-radio .pt-veil-line { max-width: none; }
+.pt-frame.is-radio .pt-drift { left: auto; right: 12px; }
+.pt-np { display: flex; gap: 16px; align-items: center; min-width: 0; }
+.pt-np-cover {
+  flex: none; width: 104px; height: 104px; border-radius: 14px; display: grid; place-items: center;
+  font-size: 44px; font-weight: 800; color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, .25);
+  background: linear-gradient(135deg, hsl(var(--np-h, 260) 68% 56%), hsl(calc(var(--np-h, 260) + 48) 64% 34%));
+}
+.pt-np-text { min-width: 0; }
+.pt-np-text .pt-h { margin-bottom: 4px; }
+.pt-np-title { display: block; font-size: clamp(20px, 2.4vw, 30px); line-height: 1.15; overflow-wrap: anywhere; }
+.pt-np-artist { margin: 4px 0 0; font-size: 15px; }
+.pt-np-proof { margin: 6px 0 0; font-size: 13px; color: var(--pt-muted); }
+.pt-np-proof a { color: var(--pt-accent); }
+.pt-radio { padding: 18px; border-radius: 16px; border: 1px solid var(--pt-line); background: var(--pt-panel); }
+.pt-radio .pt-h:not(:first-child) { margin-top: 18px; }
+.pt-radio-title { font-size: clamp(20px, 2vw, 28px); }
+.pt-radio-meta { margin: 6px 0; font-size: 14px; color: var(--pt-muted); }
+.pt-radio a { color: var(--pt-accent); }
+.pt-radio-queue { margin: 0; padding-left: 22px; font-size: 14px; line-height: 1.7; }
+.pt-radio-track { font-weight: 700; }
+.pt-radio-by, .pt-radio-lic { color: var(--pt-muted); font-size: 13px; }
+.pt-radio-empty { margin: 0; font-size: 14px; color: var(--pt-muted); }
+.pt-radio-add { margin-top: 14px; }
+.pt-ghost { min-height: 40px; padding: 0 16px; border: 1px solid var(--pt-line); border-radius: 999px; background: none; color: var(--pt-text); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+.pt-ghost:hover { border-color: var(--pt-accent); }
+.pt-radio-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 16px; }
+.pt-radio-add { display: flex; gap: 8px; flex: 1 1 280px; }
+.pt-radio-add select { min-width: 0; flex: 1; min-height: 44px; border-radius: 9px; padding: 0 10px; background: var(--pt-bg); color: var(--pt-text); border: 1px solid var(--pt-line); }
+.pt-radio-permission { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; }
+.pt-radio-permission input { width: 18px; height: 18px; vertical-align: middle; }
+/* Honest states over the picture: waiting for the host, joining, reconnecting. */
+.pt-veil {
+  position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, .35), rgba(0, 0, 0, .72));
+  color: #fff; font-size: clamp(15px, 2.2vw, 20px); font-weight: 700; text-wrap: balance; pointer-events: none;
+}
+.pt-drift {
+  position: absolute; top: 12px; left: 12px; padding: 4px 10px; border-radius: 999px;
+  background: rgba(0, 0, 0, .66); color: #fff; font-size: 12.5px; font-weight: 700; pointer-events: none;
+}
+.pt-floats { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+/* A guest (the link's holder, not signed in): the invitation and one move over the picture. */
+.pt-frame.is-guest .pt-veil { pointer-events: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; background: rgba(4, 8, 18, .72); }
+.pt-veil-line { max-width: 28ch; }
+.pt-join { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 22px; border-radius: 999px; background: var(--pt-accent); color: var(--pt-on-accent); font-size: 15px; font-weight: 800; text-decoration: none; }
+.pt-join:hover { filter: brightness(1.08); }
+.pt-guest-note { margin: 0; color: var(--pt-muted); font-size: 14px; line-height: 1.5; }
+.pt-guest-note a { font-weight: 700; }
+main[data-party].is-guest [data-party-chat] { min-height: 0; flex: 0 0 auto; align-self: start; }
+.pt-float { position: absolute; bottom: 12px; font-size: 30px; animation: pt-rise 2.4s cubic-bezier(.2, .7, .3, 1) forwards; }
+@keyframes pt-rise { 0% { transform: translateY(0) scale(.7); opacity: 0; } 12% { opacity: 1; transform: translateY(-14px) scale(1.05); } 100% { transform: translateY(-190px) scale(1); opacity: 0; } }
+@keyframes pt-fade { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
+html[data-ov-motion=reduced] .pt-float { animation: pt-fade 1.6s ease forwards; }
+
+/* The bar under the picture: the remote pill and the reactions. */
+.pt-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+[data-party-remote] { min-width: 0; }
+.pt-remote {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 44px; padding: 5px 6px 5px 12px;
+  border-radius: 999px; background: var(--pt-panel); border: 1px solid var(--pt-line);
+}
+.pt-remote.is-menu { border-radius: 18px; }
+.pt-remote-ic { display: grid; place-items: center; color: var(--pt-accent); }
+.pt-remote-text { font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.pt-remote-btn {
+  min-height: 34px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--pt-accent); color: var(--pt-on-accent);
+  font: inherit; font-size: 13.5px; font-weight: 750; cursor: pointer;
+}
+.pt-remote-btn.is-quiet { background: transparent; color: var(--pt-text); box-shadow: inset 0 0 0 1px var(--pt-line); }
+.pt-remote-btn:hover { filter: brightness(1.08); }
+.pt-remote-btn.is-quiet:hover { background: var(--pt-panel-2); filter: none; }
+.pt-react { display: flex; gap: 4px; }
+.pt-react-btn {
+  width: 44px; height: 44px; border: 0; border-radius: 50%; background: var(--pt-panel); font-size: 20px; line-height: 1;
+  cursor: pointer; transition: transform .12s ease, background .12s ease;
+}
+.pt-react-btn:hover { background: var(--pt-panel-2); transform: translateY(-2px); }
+.pt-react-btn:active { transform: scale(.92); }
+.pt-flash { margin: 0; padding: 8px 12px; border-radius: 10px; background: var(--pt-panel-2); color: var(--pt-text); font-size: 14px; }
+
+/* ── The people ── */
+.pt-h { margin: 0 0 8px; font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--pt-muted); }
+[data-party-people] { grid-area: people; min-width: 0; padding: 14px; border-radius: 16px; background: var(--pt-panel); border: 1px solid var(--pt-line); }
+.pt-faces { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 10px 14px; }
+.pt-face { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pt-avatar {
+  flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center;
+  background: hsl(var(--h, 210) 55% 42%); color: #fff; font-size: 13px; font-weight: 800;
+  box-shadow: 0 0 0 2px var(--pt-panel);
+}
+.pt-face.has-remote .pt-avatar { box-shadow: 0 0 0 2px var(--pt-panel), 0 0 0 4px var(--pt-accent); }
+.pt-face.is-away { opacity: .5; }
+.pt-face-name { font-size: 14px; font-weight: 650; max-width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pt-face-tag { padding: 1px 8px; border-radius: 999px; background: color-mix(in srgb, var(--pt-accent) 18%, transparent); color: var(--pt-accent); font-size: 12px; font-weight: 750; }
+.pt-face-tag.is-quiet { background: var(--pt-panel-2); color: var(--pt-muted); }
+
+/* ── The chat ── */
+[data-party-chat] {
+  grid-area: chat; min-width: 0; min-height: 0; display: flex; flex-direction: column;
+  padding: 14px; border-radius: 16px; background: var(--pt-panel); border: 1px solid var(--pt-line);
+}
+.pt-thread { list-style: none; margin: 0; padding: 0 2px 8px 0; flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; overscroll-behavior: contain; }
+.pt-empty { margin: auto 0; color: var(--pt-muted); font-size: 14px; text-align: center; }
+.pt-msg { font-size: 14.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.pt-msg-who { margin-right: 6px; font-weight: 750; }
+.pt-msg.is-react .pt-msg-text { font-size: 20px; }
+.pt-say { display: flex; gap: 8px; padding-top: 8px; border-top: 1px solid var(--pt-line); }
+.pt-say-input {
+  flex: 1 1 auto; min-width: 0; height: 44px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--pt-line);
+  background: var(--pt-bg); color: var(--pt-text); font: inherit; font-size: 15px;
+}
+.pt-say-btn { flex: none; height: 44px; padding: 0 18px; border: 0; border-radius: 999px; background: var(--pt-accent); color: var(--pt-on-accent); font: inherit; font-weight: 750; cursor: pointer; }
+
+/* ── Phones and narrow windows: one column, no tabs ── */
+@media (max-width: 900px) {
+  main[data-party] .oc-party {
+    display: flex; flex-direction: column; gap: 10px; height: auto; min-height: calc(100dvh - var(--pt-nav));
+    padding: 0 0 max(12px, env(safe-area-inset-bottom, 0px));
+  }
+  [data-party-stage] { gap: 8px; }
+  .pt-head { order: 3; padding: 0 max(14px, env(safe-area-inset-left, 0px)); }
+  .pt-frame { order: 1; width: 100%; border-radius: 0; box-shadow: none; position: sticky; top: var(--pt-nav); z-index: 2; }
+  .pt-frame.is-radio { padding: 12px 14px; gap: 10px; border-radius: 0; border-left: 0; border-right: 0; }
+  .pt-np { gap: 12px; }
+  .pt-np-cover { width: 64px; height: 64px; font-size: 28px; border-radius: 12px; }
+  .pt-np-title { font-size: 19px; }
+  .pt-np-artist { font-size: 14px; }
+  .pt-radio { order: 4; margin: 0 12px; }
+  .pt-bar { order: 2; padding: 0 max(12px, env(safe-area-inset-left, 0px)); }
+  .pt-flash { order: 4; margin: 0 14px; }
+  .pt-title { font-size: 1.05rem; }
+  [data-party-people] { margin: 0 12px; padding: 10px 12px; }
+  [data-party-people] .pt-h { margin-bottom: 6px; }
+  /* One row of compact faces: the avatar over the first name, so five or six fit; the ring marks the remote. */
+  .pt-faces { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 5px 4px 2px; margin: -5px -4px 0; gap: 6px; }
+  .pt-faces::-webkit-scrollbar { display: none; }
+  .pt-face { flex: none; flex-direction: column; gap: 4px; width: 60px; }
+  .pt-face-name { max-width: 60px; font-size: 12px; text-align: center; }
+  .pt-face-tag { display: none; }
+  .pt-avatar { width: 40px; height: 40px; font-size: 14px; }
+  [data-party-chat] { flex: 1 1 auto; margin: 0 12px; min-height: 320px; }
+  .pt-thread { max-height: 52dvh; }
+}
+@media (max-width: 420px) {
+  .pt-react-btn { width: 40px; height: 44px; font-size: 19px; }
+  .pt-remote { flex: 1 1 100%; }
+}
+
+/* ── Listening together (openvibe.party): the room plays OpenVibe Radio beside the video or desktop ──
+   Plain markup on purpose: layout, type and the player's face are the design pass's. */
+.pt-music {
+  order: 3; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px;
+  border: 1px solid var(--pt-line); border-radius: 14px; background: var(--pt-panel);
+}
+.pt-music[hidden] { display: none !important; }
+.pt-music .pt-h { margin: 0; }
+.pt-music-note { margin: 0; color: var(--pt-muted); font-size: 13.5px; line-height: 1.45; }
+.pt-music-now { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; min-width: 0; }
+.pt-music-copy { flex: 1 1 240px; min-width: 0; }
+.pt-music-title { margin: 2px 0 0; font-size: 16px; line-height: 1.3; overflow-wrap: anywhere; }
+.pt-music-by, .pt-music-proof { margin: 2px 0 0; color: var(--pt-muted); font-size: 13px; }
+.pt-music-proof a { color: var(--pt-accent); }
+.pt-music-audio { display: none; }
+.pt-music-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.pt-music-volume { display: inline-flex; align-items: center; gap: 8px; color: var(--pt-muted); font-size: 13.5px; }
+.pt-music-volume input { width: 140px; accent-color: var(--pt-accent); }
+.pt-music-start { display: flex; gap: 8px; flex-wrap: wrap; }
+.pt-music-start select {
+  flex: 1 1 220px; min-width: 0; min-height: 40px; padding: 0 10px; border-radius: 9px;
+  border: 1px solid var(--pt-line); background: var(--pt-bg); color: var(--pt-text); font: inherit;
+}
+@media (max-width: 900px) {
+  .pt-music { margin: 0 12px; order: 3; }
+}
+
+/* Leave, and End for the host (12-08). */
+.pt-exit { display: flex; gap: 8px; align-items: center; margin-left: auto; }
+.pt-exit a, .pt-exit button { min-height: 44px; padding: 0 14px; border-radius: 12px; display: inline-flex; align-items: center; font: inherit; font-size: .9rem; border: 1px solid var(--ovk-line, var(--border)); background: transparent; color: var(--text-secondary, inherit); text-decoration: none; cursor: pointer; }
+.pt-exit .pt-end { color: var(--danger-text, var(--danger, #e5484d)); }
+
+/* An ended party says so (12-08). */
+.oc-party-ended { margin: 4px 0 0; padding: 8px 12px; border-radius: 10px; background: var(--oc-panel-2, var(--bg-elevated)); color: var(--oc-text, inherit); }

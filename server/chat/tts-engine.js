@@ -19,6 +19,8 @@ const os = require('os');
 const db = require('../db/database');
 // Site settings are Live's (site_settings); read through the Live context projection.
 const ctx = require('../live-context');
+// Owner settings (chat.voices): the admin panel's value wins, the env is the fallback, the Live site setting last.
+const owner = require('../settings');
 
 // ── Voice Catalog ─────────────────────────────────────────────
 // Every voice available on the platform — combines RS-Companion's
@@ -153,18 +155,32 @@ let _settingsCache = null;
 let _settingsCacheTime = 0;
 const SETTINGS_CACHE_TTL = 30_000; // 30s
 
+/** How much of a message TTS reads when nothing chose another length: all of it (the owner, 2026-12-03: "it doesnt
+ *  read out their full tts message when its long it gets cut off"). */
+const DEFAULT_TTS_MAX_LENGTH = 1000;
+
 function getTTSSettings() {
     const now = Date.now();
     if (_settingsCache && (now - _settingsCacheTime) < SETTINGS_CACHE_TTL) return _settingsCache;
     _settingsCache = {
         enabled:               ctx.getSetting('tts_enabled') !== false,
+        // Exchange TTS: cloud voices synthesize through AI's POST /v1/audio/speech instead of the
+        // providers directly (M26 step 3 — the shared speech system; an Exchange failure falls back
+        // to local espeak, never direct). Unset means ON when Chat can sign for AI (its service
+        // clientSecret); the owner's switch (chat.voices tts_through_exchange) and the old
+        // tts_exchange site setting still win when set, either way.
+        exchange:              (() => { const v = owner.value('tts_through_exchange', 'CHAT_TTS_EXCHANGE', ctx.getSetting('tts_exchange')); if (v === undefined || v === null || v === '') { try { return !!require('../config').oauth.clientSecret; } catch { return false; } } return v === true || v === 'true' || v === 1 || v === '1'; })(),
+        // Characters a month Chat may send to Google itself (12-10, the owner's $10 Google Cloud cap; tts-meter.js).
+        googleMonthlyChars:    (() => { const n = Number(owner.value('google_tts_monthly_chars', 'CHAT_GOOGLE_TTS_MONTHLY_CHARS', 1000000)); return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 1000000; })(),
         provider:              ctx.getSetting('tts_provider') || 'espeak-ng',
         googleApiKey:          ctx.getSetting('tts_google_api_key') || '',
-        googleServiceAccount:  ctx.getSetting('tts_google_service_account') || '',
-        awsAccessKeyId:        ctx.getSetting('tts_aws_access_key_id') || '',
-        awsSecretAccessKey:    ctx.getSetting('tts_aws_secret_access_key') || '',
-        awsRegion:             ctx.getSetting('tts_aws_region') || 'us-east-1',
-        maxLength:             ctx.getSetting('tts_max_length') || 200,
+        googleServiceAccount:  owner.value('google_cloud_service_account_json', 'CHAT_GOOGLE_SERVICE_ACCOUNT_JSON', ctx.getSetting('tts_google_service_account') || ''),
+        awsAccessKeyId:        owner.value('amazon_polly_access_key_id', 'CHAT_POLLY_ACCESS_KEY_ID', ctx.getSetting('tts_aws_access_key_id') || ''),
+        awsSecretAccessKey:    owner.value('amazon_polly_secret_access_key', 'CHAT_POLLY_SECRET_ACCESS_KEY', ctx.getSetting('tts_aws_secret_access_key') || ''),
+        awsRegion:             owner.value('amazon_polly_region', 'CHAT_POLLY_REGION', ctx.getSetting('tts_aws_region') || 'us-east-1'),
+        // A whole message is read: 1000 characters, the most a channel's setting takes, is longer than a chat message by
+        // default (500).
+        maxLength:             ctx.getSetting('tts_max_length') || DEFAULT_TTS_MAX_LENGTH,
         maxQueuePerUser:       ctx.getSetting('tts_max_queue_per_user') || 3,
         maxQueueGlobal:        ctx.getSetting('tts_max_queue_global') || 20,
         defaultVoice:          ctx.getSetting('tts_default_voice') || 'gary',
@@ -190,19 +206,88 @@ const PER_USER_BASE_VOICES = [
  * @param {string} identityKey
  * @returns {{ voice: string, pitch: number, speed: number, gap: number }}
  */
-// Espeak-safe bounds for admin-tunable voice params.
-const VOICE_BOUNDS = { pitch: [0, 99], speed: [80, 450], gap: [0, 20] };
+// Espeak-safe bounds for admin-tunable voice params; rate and semitones shape any voice after it speaks (12-02).
+const VOICE_BOUNDS = { pitch: [0, 99], speed: [80, 450], gap: [0, 20], rate: [0.5, 2], semitones: [-12, 12] };
 function _clampVoiceParams(p) {
+    p = p || {};
     const voices = new Set(PER_USER_BASE_VOICES);
     const voice = (typeof p.voice === 'string' && /^[a-z0-9+._-]{1,24}$/i.test(p.voice)) ? p.voice : 'en';
     const clamp = (v, [lo, hi], d) => { v = Math.round(Number(v)); return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d; };
+    const clampF = (v, [lo, hi], d, step) => { v = Number(v); return Number.isFinite(v) ? Math.round(Math.max(lo, Math.min(hi, v)) / step) * step : d; };
+    // A catalog voice (VOICE_CATALOG: Google, Polly, the character voices) instead of a plain espeak voice.
+    const voiceId = typeof p.voice_id === 'string' && Object.prototype.hasOwnProperty.call(VOICE_CATALOG, p.voice_id) ? p.voice_id : null;
     return {
         voice: voice, // allow any valid-looking espeak voice string (incl. catalog voices like en+f3)
         pitch: clamp(p.pitch, VOICE_BOUNDS.pitch, 50),
         speed: clamp(p.speed, VOICE_BOUNDS.speed, 165),
         gap: clamp(p.gap, VOICE_BOUNDS.gap, 0),
+        voice_id: voiceId,
+        rate: Math.round(clampF(p.rate, VOICE_BOUNDS.rate, 1, 0.05) * 100) / 100,
+        semitones: clampF(p.semitones, VOICE_BOUNDS.semitones, 0, 1),
         _voiceInList: voices.has(voice),
     };
+}
+
+/**
+ * Tempo and pitch on any clip (12-02, Maticus "was trying to change his voice and slow it down"): ffmpeg's rubberband,
+ * or atempo and asetrate where it has no rubberband. A clip with rate 1 and 0 semitones is returned as it is.
+ */
+let _rubberband = null;
+function _hasRubberband() {
+    if (_rubberband !== null) return _rubberband;
+    try { _rubberband = /\brubberband\b/.test(require('child_process').execFileSync('ffmpeg', ['-hide_banner', '-filters'], { encoding: 'utf8', timeout: 5000 })); } catch { _rubberband = false; }
+    return _rubberband;
+}
+function adjustAudio(result, { rate = 1, semitones = 0 } = {}) {
+    if (!result || !result.audio || (Math.abs(rate - 1) < 0.01 && Math.abs(semitones) < 0.01)) return Promise.resolve(result);
+    const factor = Math.pow(2, semitones / 12);
+    const filter = _hasRubberband()
+        ? `rubberband=tempo=${rate.toFixed(3)}:pitch=${factor.toFixed(4)}`
+        : `asetrate=48000*${factor.toFixed(4)},aresample=48000,atempo=${Math.max(0.5, Math.min(2, rate / factor)).toFixed(3)}`;
+    return new Promise((resolve) => {
+        const ff = require('child_process').spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-af', filter, '-f', 'mp3', '-b:a', '96k', 'pipe:1']);
+        const out = [];
+        const timer = setTimeout(() => { try { ff.kill('SIGKILL'); } catch { /* gone */ } }, 20000);
+        ff.stdout.on('data', (c) => out.push(c));
+        ff.on('error', () => { clearTimeout(timer); resolve(result); });
+        ff.on('close', (code) => {
+            clearTimeout(timer);
+            const buf = Buffer.concat(out);
+            if (code !== 0 || !buf.length) return resolve(result);   // the clip as made, never silence
+            resolve({ ...result, audio: buf.toString('base64'), mimeType: 'audio/mpeg' });
+        });
+        ff.stdin.on('error', () => { /* ffmpeg gave up early */ });
+        ff.stdin.end(Buffer.from(result.audio, 'base64'));
+    });
+}
+
+/** The admin-set voice for an identity, clamped, or null. */
+async function overrideFor(identityKey) {
+    const key = String(identityKey || '').trim().toLowerCase();
+    if (!key) return null;
+    try { const ov = await db.getTtsVoiceOverride(key); return ov && (ov.voice || ov.voice_id) ? _clampVoiceParams(ov) : null; } catch { return null; }
+}
+/**
+ * Speak with an admin-set voice: a catalog voice (as equipped) or an espeak voice with its pitch and speed, then the
+ * rate and semitones on top. It wins over an equipped voice and the per-user voice (chat-server _makeTtsAudio).
+ */
+async function synthesizeWithOverride(text, ov, username, maxLengthOverride, personId = null) {
+    const settings = getTTSSettings();
+    if (!settings.enabled) return null;
+    const p = _clampVoiceParams(ov);
+    let result;
+    if (p.voice_id) result = await synthesize(text, p.voice_id, username, maxLengthOverride, personId);
+    else {
+        const effMax = Math.min(1200, Math.max(1, Number(maxLengthOverride) || settings.maxLength));
+        const cleanText = sanitize(text, effMax, username);
+        if (!cleanText) return null;
+        result = await _synthesizeWithDef(cleanText, { engine: 'espeak-ng', params: p, name: `Voice-${p.voice}` }, `override:${p.voice}`);
+    }
+    return await adjustAudio(result, p);
+}
+/** Every catalog voice the editor offers: id, name, mark, engine and rarity (no credentials, no provider ids). */
+function voiceCatalogList() {
+    return Object.entries(VOICE_CATALOG).map(([id, v]) => ({ id, name: v.name, emoji: v.emoji || '', engine: v.engine, rarity: v.rarity || null }));
 }
 // The pure hash-derived (auto-assigned) voice — no override lookup.
 function autoUserVoiceParams(identityKey) {
@@ -318,12 +403,18 @@ function _getGoogleAccessToken(sa) {
     });
 }
 
-function synthesizeGoogleCloud(text, voiceDef) {
+function synthesizeGoogleCloud(text, voiceDef, override) {
     return new Promise(async (resolve, reject) => {
-        const settings = getTTSSettings();
+        const settings = override || getTTSSettings();
         const sa = _getGoogleServiceAccount(settings);
         const apiKey = settings.googleApiKey;
         if (!sa && !apiKey) return reject(new Error('Google Cloud TTS not configured'));
+        // Every direct Google call (a Google voice, a Polly voice's Google stand-in, an admin test) reserves its
+        // characters first; past the month's cap it is refused and the caller speaks with the free local voice.
+        const cap = settings.googleMonthlyChars != null ? settings.googleMonthlyChars : 1000000;
+        if (!(await require('./tts-meter').take('google-cloud', String(text || '').length, cap))) {
+            return reject(new Error('the monthly Google voice allowance is used up'));
+        }
 
         const cv = voiceDef.cloudVoice;
         const requestBody = JSON.stringify({
@@ -364,8 +455,8 @@ function synthesizeGoogleCloud(text, voiceDef) {
 }
 
 // ── Amazon Polly ──────────────────────────────────────────────
-function _awsSign({ method, service, region, path: urlPath, body, headers: extraHeaders }) {
-    const settings = getTTSSettings();
+function _awsSign({ method, service, region, path: urlPath, body, headers: extraHeaders, settings: creds }) {
+    const settings = creds || getTTSSettings();
     const accessKey = settings.awsAccessKeyId;
     const secretKey = settings.awsSecretAccessKey;
     if (!accessKey || !secretKey) throw new Error('AWS credentials not configured');
@@ -399,9 +490,9 @@ function _awsSign({ method, service, region, path: urlPath, body, headers: extra
     return { host, headers };
 }
 
-function synthesizePolly(text, voiceDef) {
+function synthesizePolly(text, voiceDef, override) {
     return new Promise((resolve, reject) => {
-        const settings = getTTSSettings();
+        const settings = override || getTTSSettings();
         const pv = voiceDef.pollyVoice;
 
         let bodyObj = {
@@ -418,7 +509,7 @@ function synthesizePolly(text, voiceDef) {
         try {
             signed = _awsSign({
                 method: 'POST', service: 'polly', region: settings.awsRegion,
-                path: '/v1/speech', body,
+                path: '/v1/speech', body, settings,
             });
         } catch (e) { return reject(e); }
 
@@ -518,11 +609,102 @@ function replaceUrlsForTTS(text, username) {
     );
 }
 
+/**
+ * Emotes are read by their name only (the owner, 2026-11-06): Kick's [emote:123456:Name] and [emoji:Name], Discord's
+ * <:name:123> and <a:name:123>, and :shortcode: all become "Name" (underscores read as spaces), and the same word said
+ * three or more times in a row (emote spam) is read once. Runs before the <> strip, which would otherwise leave
+ * Discord's ":name:123" to be read out.
+ */
+function speakableEmotes(text) {
+    const name = (n) => ' ' + String(n).replace(/_+/g, ' ').trim() + ' ';
+    let t = String(text == null ? '' : text)
+        .replace(/\[(?:emote|emoji):(?:\d+:)?([A-Za-z0-9_]{1,64})\]/g, (_m, n) => name(n))
+        .replace(/<a?:([A-Za-z0-9_]{1,64}):\d+>/g, (_m, n) => name(n))
+        .replace(/(^|\s):([A-Za-z0-9_+-]{2,32}):(?=\s|$)/g, (_m, pre, n) => pre + name(n));
+    // Runs of the same word: one or two stay as they are ("no no"); three or more are read once.
+    const words = t.split(/\s+/).filter(Boolean);
+    const out = [];
+    for (let i = 0; i < words.length;) {
+        let j = i;
+        while (j + 1 < words.length && words[j + 1].toLowerCase() === words[i].toLowerCase()) j++;
+        const run = j - i + 1;
+        out.push(words[i]);
+        if (run === 2) out.push(words[i + 1]);
+        i = j + 1;
+    }
+    return out.join(' ');
+}
+
+/**
+ * Markdown read as words, not symbols (12-02, the owner: TTS "reads out the asterisks … it should … filter those from
+ * tts so it doesnt read out a bunch of dumbass asterisks. same with other markdown like italic"): **bold**, *italic*,
+ * __bold__, _italic_, ~~struck~~, `code`, a heading's # and a quote's > lose their marks and keep their words. A lone
+ * asterisk or underscore inside a word (snake_case, 5*3) stays.
+ */
+function stripMarkdown(text) {
+    // Nested marks (*a *b* c*) come off from the inside out: a pass more while anything changed.
+    let s = String(text || '');
+    for (let i = 0; i < 3; i++) { const next = stripMarkdownOnce(s); if (next === s) break; s = next; }
+    return s;
+}
+function stripMarkdownOnce(text) {
+    return String(text || '')
+        .replace(/```([\s\S]*?)```/g, '$1')
+        .replace(/`([^`\n]+)`/g, '$1')
+        .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, '$2')
+        .replace(/(^|[^\w*])\*(?=\S)([^*\n]*?\S)\*(?!\w)/g, '$1$2')
+        .replace(/(^|[^\w_])_(?=\S)([^_\n]*?\S)_(?!\w)/g, '$1$2')
+        .replace(/~~(?=\S)([\s\S]*?\S)~~/g, '$1')
+        .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+        .replace(/^\s{0,3}>\s?/gm, '')
+        .replace(/\*{2,}|_{3,}|~{2,}/g, '');
+}
+
 function sanitize(text, maxLen, username) {
-    let clean = String(text || '').replace(/[<>]/g, '').replace(/[\x00-\x1f]/g, ' ').trim();
+    let clean = speakableEmotes(stripMarkdown(text)).replace(/[<>]/g, '').replace(/[\x00-\x1f]/g, ' ').trim();
     clean = replaceUrlsForTTS(clean, username);
-    if (maxLen && clean.length > maxLen) clean = clean.slice(0, maxLen);
+    if (maxLen && clean.length > maxLen) clean = cutAtWord(clean, maxLen);
     return clean;
+}
+
+/** The first maxLen characters, ending at the last whole word when one ends in the last 40 % (a line cut short is never
+ *  read to the middle of a word). */
+function cutAtWord(text, maxLen) {
+    let cut = text.slice(0, maxLen);
+    if (/\S/.test(text[maxLen] || '')) {
+        const space = cut.search(/\s\S*$/);
+        if (space >= maxLen * 0.6) cut = cut.slice(0, space);
+    }
+    return cut.trim();
+}
+
+// ── Exchange TTS (the shared speech system, on by default when AI is configured) ──
+// Cloud voices synthesize through AI's POST /v1/audio/speech instead of the providers directly:
+// Chat's voice id travels as the Exchange voice, one to one, so nobody hears a difference, and
+// the chatter the line is for travels as on_behalf_of so the shared caps (and the bill) bind to
+// the person, not to Chat. No provider host is called on this path (a failure falls back to
+// local espeak, never direct). Espeak and browser voices stay local — they cost nothing.
+const USER_SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+async function synthesizeViaExchange(text, voiceDef, voiceId, personId = null) {
+    // Paid synthesis binds to the chatter: without a verified subject the caller must not spend
+    // through Exchange at all (it would bill Chat's service token, unbounded by the monthly meter).
+    if (!personId || !USER_SUBJECT_RE.test(String(personId))) throw new Error('exchange TTS needs the chatter subject');
+    const client = require('../ai/client');
+    const token = await client.bearer();
+    const { ai } = require('../config');
+    const res = await fetch(`${String(ai.internalUrl).replace(/\/+$/, '')}/v1/audio/speech`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'audio/mpeg, audio/ogg, audio/wav' },
+        // The voice id travels unchanged: Chat's voice ids map one to one onto Exchange voices.
+        body: JSON.stringify({ model: 'tts-1', input: text, voice: voiceId, response_format: 'mp3',
+            on_behalf_of: { type: 'user', id: String(personId) } }),
+        signal: AbortSignal.timeout(60000),
+    });
+    if (!res.ok) throw new Error(`exchange TTS answered ${res.status}`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length) throw new Error('exchange TTS returned no audio');
+    return { audio: buf.toString('base64'), mimeType: res.headers.get('content-type') || 'audio/mpeg',
+        engine: voiceDef.engine, voiceName: (voiceDef.cloudVoice && voiceDef.cloudVoice.name) || (voiceDef.pollyVoice && voiceDef.pollyVoice.voiceId) || 'exchange' };
 }
 
 // ── Main synthesis function ───────────────────────────────────
@@ -534,7 +716,7 @@ function sanitize(text, maxLen, username) {
  * @returns {Promise<{audio: string, mimeType: string, engine: string, voiceName: string, voiceId: string} | null>}
  *   Returns null if TTS is disabled or voice is browser-only
  */
-async function synthesize(text, voiceId, username, maxLengthOverride) {
+async function synthesize(text, voiceId, username, maxLengthOverride, personId = null) {
     const settings = getTTSSettings();
     if (!settings.enabled) return null;
 
@@ -548,13 +730,13 @@ async function synthesize(text, voiceId, username, maxLengthOverride) {
     if (!voiceDef) {
         // Fallback to default
         const fallback = VOICE_CATALOG[settings.defaultVoice] || VOICE_CATALOG.gary;
-        return await _synthesizeWithDef(cleanText, fallback, settings.defaultVoice);
+        return await _synthesizeWithDef(cleanText, fallback, settings.defaultVoice, personId);
     }
 
-    return await _synthesizeWithDef(cleanText, voiceDef, vid);
+    return await _synthesizeWithDef(cleanText, voiceDef, vid, personId);
 }
 
-async function _synthesizeWithDef(text, voiceDef, voiceId) {
+async function _synthesizeWithDef(text, voiceDef, voiceId, personId = null) {
     const settings = getTTSSettings();
 
     // "Browser" voices were designed for client-side Web Speech synthesis, but this
@@ -577,6 +759,20 @@ async function _synthesizeWithDef(text, voiceDef, voiceId) {
         } catch (err) {
             console.error(`[TTS] Browser-voice espeak render failed (${voiceId}):`, err.message);
             return null;
+        }
+    }
+
+    // Behind tts_exchange a cloud voice never touches a provider host: it speaks through Exchange,
+    // and an Exchange failure falls back to local espeak, never to the providers directly. Without a
+    // verified chatter subject there is no Exchange spend at all: the local fallback speaks instead
+    // (batch 7 review). With tts_exchange off, the metered direct providers below keep their path.
+    if (settings.exchange && (voiceDef.engine === 'google-cloud' || voiceDef.engine === 'amazon-polly')) {
+        if (!personId || !USER_SUBJECT_RE.test(String(personId))) return _espeakFallback(text, voiceId);
+        try {
+            return { ...(await synthesizeViaExchange(text, voiceDef, voiceId, personId)), voiceId };
+        } catch (err) {
+            console.error(`[TTS] Exchange synthesis failed (${voiceId}):`, err.message);
+            return _espeakFallback(text, voiceId);
         }
     }
 
@@ -670,12 +866,22 @@ function getAvailableVoices() {
     return voices;
 }
 
+// Synthesize one short line for the owner-settings test (server/settings.js): explicit credentials, no cache.
+async function testSynthesize(provider, creds = {}) {
+    if (provider === 'amazon-polly') {
+        return await synthesizePolly('OpenVibe voice test', VOICE_CATALOG.pl_joanna_std, creds);
+    }
+    if (provider === 'google-cloud') {
+        return await synthesizeGoogleCloud('OpenVibe voice test', VOICE_CATALOG.gc_smooth_operator, creds);
+    }
+    throw new Error(`no such voice provider: ${provider}`);
+}
+
 // ── Exports ───────────────────────────────────────────────────
 // Synthesize an arbitrary espeak param set (admin voice preview).
 async function synthesizeWithParams(text, params) {
-    const p = _clampVoiceParams(params || {});
-    const voiceDef = { engine: 'espeak-ng', params: p, name: `Voice-${p.voice}` };
-    return await _synthesizeWithDef(sanitize(text, getTTSSettings().maxLength, null), voiceDef, `preview:${p.voice}`);
+    // The editor's preview: exactly what a message would sound like with these settings.
+    return await synthesizeWithOverride(text, params || {}, null);
 }
 
 module.exports = {
@@ -684,12 +890,19 @@ module.exports = {
     synthesize,
     synthesizeUserVoice,
     synthesizeWithParams,
+    synthesizeWithOverride,
+    overrideFor,
+    adjustAudio,
+    voiceCatalogList,
+    testSynthesize,
     deriveUserVoiceParams,
     autoUserVoiceParams,
     clampVoiceParams: _clampVoiceParams,
     PER_USER_BASE_VOICES,
     VOICE_BOUNDS,
     sanitize,
+    stripMarkdown,
+    speakableEmotes,
     getTTSSettings,
     invalidateSettingsCache,
     getQueueLimits,

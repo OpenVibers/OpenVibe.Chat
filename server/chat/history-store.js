@@ -3,7 +3,7 @@
  *
  * Rooms:  'global' | 'channel:<userId>'        (the stream route keeps its own scope logic)
  * Reads:
- *   page(room, { limit, before })      newest `limit` rows, oldest→newest — the first paint
+ *   page(room, { limit, before })      newest `limit` rows, newest→oldest — the first paint
  *   delta(room, { afterId, limit })    rows with id > afterId, oldest→newest — reopen, reconnect,
  *                                      tab focus. Cheap: a primary-key range scan, no reverse.
  *                                      Plus `deleted_ids` (deletedIds below): the rows at or under
@@ -18,15 +18,20 @@
  * once per socket). Swapping in a ring buffer or Redis later means replacing `readPage` /
  * `readDelta` and calling `invalidate(room)` from the write path — nothing in the routes changes.
  */
+const relayVisibility = require('./relay-visibility');
 const db = require('../db/database');
+const linkCards = require('./link-cards');
+const linkPreviews = require('./link-previews');
 
 const PAGE_MEMO_MS = 2000;
 const MAX_LIMIT = 500;
 
 const GLOBAL_TYPES = "('chat', 'system', 'channel-sound', 'soundboard', 'donation')";
 const GLOBAL_SELECT = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.display_name,
-              u.username AS core_username,
+              u.username AS core_username, COALESCE(cm.subject_id, u.subject_id) AS subject,
               COALESCE(su.username, cu.username) AS stream_channel,
+              COALESCE(su.subject_id, cu.subject_id) AS stream_channel_subject,
+              COALESCE(su.display_name, cu.display_name, su.username, cu.username) AS stream_channel_name,
               s.is_live AS source_is_live,
               s.managed_stream_id AS source_managed_id,
               COALESCE(ms.title, s.title) AS source_stream_title,
@@ -41,7 +46,7 @@ const GLOBAL_SELECT = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.dis
          AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > datetime('now'))`;
 
 const CHANNEL_SELECT = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.display_name,
-              u.username AS core_username,
+              u.username AS core_username, COALESCE(cm.subject_id, u.subject_id) AS subject,
               s.title AS source_stream_title, s.managed_stream_id AS source_managed_id,
               s.is_live AS source_is_live, ms.slug AS source_slug,
               COALESCE(bu.username, cu.username) AS source_channel
@@ -97,11 +102,12 @@ function memoSet(key, value) {
 async function readPage(r, { limit, before, channelUsername }) {
     const { sql, params } = baseSql(r, { channelUsername });
     let q = sql;
-    if (before) { q += ' AND cm.timestamp < ?'; params.push(before); }
+    if (before) { q += ' AND cm.id < ?'; params.push(before); }
     // The page order is the primary key alone (plan T3 decision 2): ids are monotonic in insert order,
     // so this is the same order as before, and idx_chat_page_live serves it without a sort on PostgreSQL.
-    q += ' ORDER BY cm.id DESC LIMIT ?'; params.push(limit);
-    return (await db.all(q, params)).reverse();
+    q += ' ORDER BY cm.id DESC LIMIT ?'; params.push(limit + 1);
+    const rows = await db.all(q, params);
+    return { rows: rows.slice(0, limit), more: rows.length > limit };
 }
 
 async function readDelta(r, { afterId, limit, channelUsername }) {
@@ -113,8 +119,8 @@ async function readDelta(r, { afterId, limit, channelUsername }) {
 }
 
 /**
- * Newest rows of a room, oldest→newest.
- * @returns {{ messages: object[], latest_id: number }}
+ * Newest rows of a room, newest→oldest. `before` is an exclusive message id cursor.
+ * @returns {{ messages: object[], latest_id: number, more: boolean }}
  */
 async function page(room, { limit, before, channelUsername, decorate } = {}) {
     const r = parseRoom(room);
@@ -122,13 +128,20 @@ async function page(room, { limit, before, channelUsername, decorate } = {}) {
     // The newest row id is part of the memo key, so a memoised page can never miss a message:
     // one primary-key lookup instead of the five-table join for every repeat reader in the window.
     const key = !before ? `${room}|${lim}|${channelUsername || ''}|${await tipId()}` : null;
-    let rows = key ? memoGet(key) : null;
-    if (!rows) {
-        rows = await readPage(r, { limit: lim, before, channelUsername });
-        if (key) memoSet(key, rows);
+    let page = key ? memoGet(key) : null;
+    if (!page) {
+        page = await readPage(r, { limit: lim, before, channelUsername });
+        if (key) memoSet(key, page);
     }
-    const messages = decorate ? decorate(rows.map((x) => ({ ...x }))) : rows;
-    return { messages, latest_id: latestIdOf(rows) };
+    // Copies: the page memo holds the rows, and a refreshed card must not change what the next reader sees.
+    const rows = page.rows;
+    const visible = (await relayVisibility.filter(rows)).map((x) => ({ ...x }));
+    const messages = decorate ? decorate(visible) : visible;
+    if (r.kind === 'global') await require('./global-attachments').hydrate(messages);
+    await linkCards.hydrate(messages, 'chat_messages');
+    await linkPreviews.attach(messages, 'chat');
+    for (const message of messages) delete message.edit_history;
+    return { messages, latest_id: latestIdOf(rows), more: page.more };
 }
 
 /**
@@ -143,7 +156,12 @@ async function delta(room, { afterId, limit, channelUsername, decorate } = {}) {
     let rows = await readDelta(r, { afterId: after, limit: lim, channelUsername });
     const complete = rows.length <= lim;
     if (!complete) rows = rows.slice(0, lim);
-    const messages = decorate ? decorate(rows.map((x) => ({ ...x }))) : rows;
+    const visible = (await relayVisibility.filter(rows)).map((x) => ({ ...x }));
+    const messages = decorate ? decorate(visible) : visible;
+    if (r.kind === 'global') await require('./global-attachments').hydrate(messages);
+    await linkCards.hydrate(messages, 'chat_messages');
+    await linkPreviews.attach(messages, 'chat');
+    for (const message of messages) delete message.edit_history;
     return { messages, latest_id: latestIdOf(rows) || after, complete, deleted_ids: await deletedIds(room, after) };
 }
 
@@ -177,4 +195,21 @@ function invalidate(room) {
     for (const k of memo.keys()) if (k.startsWith(`${room}|`)) memo.delete(k);
 }
 
-module.exports = { page, delta, deletedIds, invalidate, clampLimit, PAGE_MEMO_MS, DELETED_WINDOW };
+// ── search (12-16, Global's search: "timeline features, search"): the lines that say q, newest first, in the latest
+// SEARCH_WINDOW messages only (a primary-key range, so a rare word never scans the whole table).
+const SEARCH_WINDOW = 200000;
+const likeOf = (q) => `%${String(q).replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+async function search(room, { q, before, limit = 30 } = {}) {
+    const r = parseRoom(room);
+    const { sql, params } = baseSql(r);
+    const tip = await tipId();
+    let s = `${sql} AND cm.message_type = 'chat' AND cm.message ILIKE ? ESCAPE '\\' AND cm.id > ?`;
+    params.push(likeOf(q), Math.max(0, tip - SEARCH_WINDOW));
+    if (before) { s += ' AND cm.id < ?'; params.push(before); }
+    const n = Math.min(Math.max(1, parseInt(limit, 10) || 30), 50);
+    s += ' ORDER BY cm.id DESC LIMIT ?'; params.push(n + 1);
+    const rows = await db.all(s, params);
+    return { messages: await relayVisibility.filter(rows.slice(0, n)), more: rows.length > n };
+}
+
+module.exports = { page, delta, deletedIds, invalidate, clampLimit, search, likeOf, SEARCH_WINDOW, PAGE_MEMO_MS, DELETED_WINDOW };

@@ -176,8 +176,8 @@ t('call rooms: the room decides who is in the call and who talks', async () => {
     assert.deepStrictEqual([joined.roomRole, joined.canTalk, joined.forceMuted], ['participant', false, true], 'everyone sees who may talk');
 
     // Signalling works both ways; a listener's own unmute is ignored.
-    parWs.sendJson({ type: 'offer', targetPeerId: ownWs.welcome.peerId, sdp: { type: 'offer', sdp: 'v=0 listener' } });
-    assert.strictEqual((await ownWs.next((m) => m.type === 'offer')).sdp.sdp, 'v=0 listener');
+    parWs.sendJson({ type: 'offer', targetPeerId: ownWs.welcome.peerId, sdp: { type: 'offer', sdp: 'v=0\r\ns=-\r\n' } });
+    assert.strictEqual((await ownWs.next((m) => m.type === 'offer')).sdp.sdp, 'v=0\r\ns=-\r\n');
     parWs.sendJson({ type: 'mute', muted: false });
     assert.ok(await ownWs.none((m) => m.type === 'peer-muted' && m.peerId === parWs.welcome.peerId), 'a listener stays muted');
 
@@ -297,6 +297,12 @@ t('the site: kinds on the rooms page, the call panel, roles and attachments in s
     assert.match(r.text, /id="oc-call-join" hidden>Listen in</);
     assert.match(r.text, /you are a participant/);
 
+    // Room pages carry a real description: the room's own line when it has one, else its name and size.
+    assert.match((await page('/r/tea-talk', null)).text, /<meta name="description" content="Tea Talk: a public room on OpenVibe\.Chat with \d+ member/);
+    const topic = 'Tea, biscuits and the small talk that makes a Tuesday afternoon go faster.';
+    assert.strictEqual((await api('PATCH', '/tea-talk', own, { topic })).status, 200);
+    assert.ok((await page('/r/tea-talk', null)).text.includes(`<meta name="description" content="${topic}">`), 'the room\'s own topic is the description');
+
     r = await page('/r/open-stage/settings', own);
     for (const role of ['moderator', 'speaker', 'participant', 'viewer', 'blocked']) assert.ok(r.text.includes(`>${role}</option>`), role);
     assert.ok(!r.text.includes('>member</option>'), 'call rooms have no members, they have participants');
@@ -305,9 +311,9 @@ t('the site: kinds on the rooms page, the call panel, roles and attachments in s
     assert.match(r.text, /· seen <time/, 'moderators see when people were last here');
     await api('POST', '/tea-talk/attachments', own, { service: 'community', resource: 'general', title: 'General <b>' });
     r = await page('/r/tea-talk/settings', own);
-    assert.match(r.text, /<a href="https:\/\/openvibe\.community\/s\/general">General &lt;b&gt;<\/a>/);
+    assert.match(r.text, /<a href="https:\/\/openvibe\.community\/forum\/general">General &lt;b&gt;<\/a>/);
     assert.match(r.text, /action="\/r\/tea-talk\/attachments\/community\/general\/detach"/);
-    assert.ok(!(await page('/r/tea-talk', own)).text.includes('openvibe.community/s/general'), 'the room page itself makes no claim about the space');
+    assert.ok(!(await page('/r/tea-talk', own)).text.includes('openvibe.community/forum/general'), 'the room page itself makes no claim about the space');
 
     r = await page('/r/openvibe-news', out);
     assert.match(r.text, /Announcements from OpenVibe staff/);
@@ -354,20 +360,27 @@ t('join_room: a token re-authenticates an anonymous socket, never switches a sig
     ws.close(); anon.close();
 });
 
-t('ICE servers for calls: STUN, and TURN only with credentials (short-lived with TURN_AUTH_SECRET)', async () => {
+t('ICE servers for calls: TURN only, with credentials (short-lived with TURN_AUTH_SECRET), never STUN', async () => {
     const crypto = require('crypto');
     const turn = require('../server/net/turn');
-    assert.deepStrictEqual((await h.http('GET', '/api/chat/ice-servers')).body.iceServers, [{ urls: 'stun:stun.l.google.com:19302' }], 'no TURN configured: STUN only');
+    assert.deepStrictEqual((await h.http('GET', '/api/chat/ice-servers')).body.iceServers, [], 'no TURN configured: nothing (calls refuse to start rather than connect directly)');
     const at = Date.UTC(2026, 8, 26, 12);
     const eph = turn.iceServers('u7', turn.turnConfig({ TURN_URL: 'turn:turn.example.org:3478', TURN_AUTH_SECRET: 's3cret' }), at);
     const user = `${Math.floor(at / 1000) + turn.TTL_SECONDS}:u7`;
-    assert.deepStrictEqual(eph.iceServers.slice(1), [
+    assert.deepStrictEqual(eph.iceServers, [
         { urls: 'turn:turn.example.org:3478', username: user, credential: crypto.createHmac('sha1', 's3cret').update(user).digest('base64') },
         { urls: 'turn:turn.example.org:3478?transport=tcp', username: user, credential: crypto.createHmac('sha1', 's3cret').update(user).digest('base64') },
     ]);
     assert.strictEqual(eph.ephemeral, true);
-    assert.strictEqual(turn.iceServers('anon', turn.turnConfig({ TURN_URL: 'turn://turn.example.org' })).iceServers.length, 1, 'a turn: URL without credentials is left out');
-    assert.strictEqual(turn.iceServers('anon', turn.turnConfig({ TURN_URL: 'turn:turn.example.org', TURN_USERNAME: 'u', TURN_CREDENTIAL: 'p' })).iceServers[1].username, 'u');
+    const urls = (TURN_URL) => turn.iceServers('u7', turn.turnConfig({ TURN_URL, TURN_AUTH_SECRET: 'fixture' }), at).iceServers.map(s => s.urls);
+    assert.deepStrictEqual(urls('turn:turn.example.org:3478?transport=udp'), [
+        'turn:turn.example.org:3478?transport=udp', 'turn:turn.example.org:3478?transport=tcp',
+    ], 'UDP and TCP alternatives carry exactly one transport selector');
+    assert.deepStrictEqual(urls('turns:turn.example.org:5349?transport=tcp'), [
+        'turns:turn.example.org:5349?transport=tcp',
+    ], 'an explicit TCP relay is not advertised twice');
+    assert.strictEqual(turn.iceServers('anon', turn.turnConfig({ TURN_URL: 'turn://turn.example.org' })).iceServers.length, 0, 'a turn: URL without credentials is left out');
+    assert.strictEqual(turn.iceServers('anon', turn.turnConfig({ TURN_URL: 'turn:turn.example.org', TURN_USERNAME: 'u', TURN_CREDENTIAL: 'p' })).iceServers[0].username, 'u');
     assert.strictEqual(turn.normalizeTurnUrl('turn:user:pw@evil.example'), '', 'no credentials inside the URL');
     assert.strictEqual(turn.normalizeTurnUrl('https://turn.example.org'), '');
 });

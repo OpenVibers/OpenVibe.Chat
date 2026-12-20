@@ -122,6 +122,11 @@ router.get('/admin/settings', requireAuth, requireAdmin, async (req, res) => {
             }
             settings._secretsRedacted = true;
         }
+        // This month's Google characters against the owner's cap (tts-meter.js), for the admin panel and Setup.
+        try {
+            const u = await require('./tts-meter').used('google-cloud');
+            settings.googleUsage = { month: u.month, chars: u.chars, cap: settings.googleMonthlyChars };
+        } catch { settings.googleUsage = null; }
         res.json({ settings });
     } catch (e) {
         res.status(500).json({ error: e.message });

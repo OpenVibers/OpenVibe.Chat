@@ -4,7 +4,7 @@
  * Every piece of data Chat does not own (accounts and roles, streams and live state, channels,
  * channel moderation policy, bans and IP rules, follows, cosmetics and tags, site settings,
  * anon numbers) and every side effect chat triggers in Live (coins, AI viewers, arena, media
- * queue, hardware, pastes, translation, PowerChat, notifications, viewer counts, IP log) goes
+ * queue, hardware, Bench votes, pastes, translation, PowerChat, notifications, viewer counts, IP log) goes
  * through this module. Nothing else in Chat talks to Live.
  *
  * Transport: Live's internal endpoints, service token from OpenVibe.Network for audience
@@ -12,7 +12,8 @@
  *     GET/POST /internal/chat-context/*   capability live.chat_context.read
  *     POST     /internal/chat-effects/*   capability live.chat_effects.write
  *
- * Hot path rule: nothing a chat message touches makes a network call. Reads are answered from
+ * Plain chat lines do not wait on a network call. New structured mentions make one
+ * bounded Network attestation (references.js); message text stays here. Reads use
  *   - SQLite projections (ctx_users, ctx_streams, ctx_managed_streams, ctx_channels), kept
  *     complete by paged syncs and fetched on a miss, so history SQL can join them; and
  *   - in-memory caches with a TTL that serve a stale value while refreshing in the background
@@ -92,7 +93,7 @@ function defaultModerationSettings(channelId) {
         caps_percentage_limit: 0,
         aggressive_filter: 0,
         max_message_length: 500,
-        tts_max_length: 200,
+        tts_max_length: 1000,   // a whole message is read aloud (2026-12-03; migration 0088)
         slur_filter_enabled: 0,
         slur_filter_use_builtin: 1,
         slur_filter_terms: '',
@@ -162,6 +163,37 @@ const effect = async (name, body) => { stats.effects++; return await call('POST'
 /** Fire-and-forget effect: logged, never thrown. */
 function fire(name, body) { effect(name, body).catch((err) => console.warn(`[LiveContext] ${name}: ${err.message}`)); }
 
+// The channel's chat TTS on its robot's speaker (12-02, the owner: "i also plugged in a usb speaker. make it so tts gets
+// read outloud off that … the speech should come from openvibe.live site since users equip their voices"): each clip as
+// it plays to the room goes to Live, which sends it to the robot the channel is bound to (Live's
+// /internal/chat-effects/robot-speech, Bot's POST /robots/:id/speech). A channel whose answer was no (no robot, no
+// speaker, not the owner's robot) is not asked again for two minutes, an offline robot for twenty seconds, so most
+// channels send nothing. Never throws, never awaited by the room. `{ skip: true }` (a Mod's /skiptts or /cleartts)
+// stops the clip on the robot as well.
+const ROBOT_SPEECH_MAX_B64 = 700 * 1024;
+const robotSpeechQuiet = new Map();   // channel owner id → until when its clips stay here
+function robotSpeech(channelUserId, frame) {
+    const owner = Number(channelUserId);
+    const until = robotSpeechQuiet.get(owner);
+    if (!owner || !frame || (until && until > Date.now())) return Promise.resolve(null);
+    if (frame.skip === true) {
+        return effect('robot-speech', { streamer_user_id: owner, skip: true })
+            .catch((err) => { console.warn(`[LiveContext] robot-speech skip: ${err.message}`); return null; });
+    }
+    if (typeof frame.audio !== 'string' || !frame.audio || frame.audio.length > ROBOT_SPEECH_MAX_B64) return Promise.resolve(null);
+    return effect('robot-speech', {
+        streamer_user_id: owner, audio: frame.audio, mime: frame.mimeType || 'audio/mpeg', text: String(frame.message || '').slice(0, 200),
+        username: frame.username || null, tts_key: frame.ttsKey || null,
+    }).then((r) => {
+        if (r && r.ok === false) {
+            const brief = r.reason === 'robot_unavailable' || r.reason === 'bot.device_offline';
+            robotSpeechQuiet.set(owner, Date.now() + (brief ? 20 * 1000 : 2 * 60 * 1000));
+            if (robotSpeechQuiet.size > 5000) robotSpeechQuiet.delete(robotSpeechQuiet.keys().next().value);
+        } else robotSpeechQuiet.delete(owner);
+        return r;
+    }).catch((err) => { console.warn(`[LiveContext] robot-speech: ${err.message}`); return null; });
+}
+
 // ── TTL cache with stale-while-revalidate ─────────────────────────────────────────────────────
 
 class Swr {
@@ -203,7 +235,7 @@ class Swr {
 
 // ── Projections (SQLite) ────────────────────────────────────────────────────────────────────
 
-const USER_COLS = ['id', 'username', 'display_name', 'avatar_url', 'profile_color', 'role', 'is_banned', 'ban_reason', 'is_owner', 'created_at', 'subject_id'];
+const USER_COLS = ['id', 'username', 'display_name', 'avatar_url', 'profile_color', 'role', 'is_banned', 'ban_reason', 'is_owner', 'created_at', 'subject_id', 'identity_revision'];
 const STREAM_COLS = ['id', 'user_id', 'channel_id', 'managed_stream_id', 'title', 'is_live', 'started_at', 'ended_at', 'created_at'];
 const MS_COLS = ['id', 'user_id', 'slug', 'title', 'sort_order', 'created_at'];
 const CHANNEL_COLS = ['id', 'user_id', 'title', 'emote_sources'];
@@ -222,17 +254,71 @@ function emoteSources(raw) {
 
 async function upsertRows(table, cols, rows) {
     if (!rows || !rows.length) return 0;
+    // One monotonic guard for the handle/display_name/identity_revision triple: a strictly newer
+    // revision replaces the pair, initial subject linking adopts the first linked pair whole, and
+    // a linked user's handle never moves on an unversioned background response. The same guard
+    // drives all three columns so the pair can never be split, and an older unversioned snapshot
+    // or equal-revision snapshot can never roll a newer pair back.
+    const pairGuard = `((excluded.identity_revision IS NOT NULL
+            AND (ctx_users.identity_revision IS NULL OR excluded.identity_revision > ctx_users.identity_revision))
+        OR (ctx_users.identity_revision IS NULL AND excluded.identity_revision IS NULL
+            AND excluded.display_name IS NOT NULL AND excluded.display_name <> ''
+            AND ctx_users.subject_id IS NULL AND excluded.subject_id IS NOT NULL))`;
+    // At the same or missing revision, only an exact handle-equal (missing) stored label on a linked
+    // account may be repaired by a genuinely different incoming label for the same subject and
+    // username (02:17 / 05:37); a chosen label like Tessy is never replaced by a flattened tessy.
+    // Subject-less local accounts (Live owns their names) keep their case/capitalization updates.
+    const labelRepair = `(excluded.identity_revision IS NOT DISTINCT FROM ctx_users.identity_revision
+        AND excluded.display_name IS NOT NULL AND excluded.display_name <> ''
+        AND excluded.username = ctx_users.username
+        AND (
+            (ctx_users.subject_id IS NOT NULL AND ctx_users.subject_id = excluded.subject_id
+                AND (ctx_users.display_name IS NULL OR ctx_users.display_name = ctx_users.username)
+                AND excluded.display_name <> excluded.username)
+            OR (ctx_users.subject_id IS NULL AND excluded.subject_id IS NULL
+                AND (ctx_users.display_name IS NULL OR lower(ctx_users.display_name) = lower(ctx_users.username))
+                AND excluded.display_name <> excluded.username)
+        ))`;
+    const updates = cols.filter(c => c !== 'id').map(c => {
+        if (table === 'ctx_users') {
+            if (c === 'subject_id') return 'subject_id = COALESCE(ctx_users.subject_id, excluded.subject_id)';
+            if (c === 'display_name') {
+                return `display_name = CASE WHEN ${pairGuard} THEN excluded.display_name
+                    WHEN ${labelRepair} THEN excluded.display_name
+                    ELSE ctx_users.display_name END`;
+            }
+            if (['username', 'identity_revision'].includes(c)) {
+                return `${c} = CASE WHEN ${pairGuard} THEN excluded.${c} ELSE ctx_users.${c} END`;
+            }
+        }
+        return `${c} = excluded.${c}`;
+    });
+    const sameSubject = table === 'ctx_users'
+        ? ' WHERE ctx_users.subject_id IS NULL OR ctx_users.subject_id = excluded.subject_id' : '';
     const sql = `INSERT INTO ${table} (${cols.join(', ')}, synced_at) VALUES (${cols.map(() => '?').join(', ')}, ?)
-        ON CONFLICT(id) DO UPDATE SET ${cols.filter((c) => c !== 'id').map((c) => `${c} = excluded.${c}`).join(', ')}, synced_at = excluded.synced_at`;
+        ON CONFLICT(id) DO UPDATE SET ${updates.join(', ')}, synced_at = excluded.synced_at${sameSubject}`;
     const st = db.getDb().prepare(sql);
     const now = Date.now();
     await db.tx(async () => {
-        for (const r of rows) {
+        for (let r of rows) {
             if (!r || r.id == null) continue;
+            if (table === 'ctx_users') {
+                if (r.subject_id && !require('./chat/references').isSubject(r.subject_id)) continue;
+                r = { ...r, identity_revision: nameRevision(r) };
+                // Keep Live's real display name (relay chips and rosters show it);
+                // the identity_revision CASE in the SQL above keeps the
+                // username/display_name pair atomic against stale syncs.
+                if (typeof r.display_name !== 'string' || !r.display_name.trim()) r = { ...r, display_name: r.username };
+            }
             await st.run(...cols.map((c) => (r[c] === undefined ? null : (typeof r[c] === 'boolean' ? (r[c] ? 1 : 0) : r[c]))), now);
         }
     });
     return rows.length;
+}
+
+function nameRevision(row) {
+    const n = row.identity_revision;
+    return row.subject_id && Number.isInteger(n) && n > 0 && n <= 2147483647 ? n : null;
 }
 
 /** Store a user as Live sent it (only the projection columns are kept). */
@@ -257,6 +343,85 @@ async function ensureUsers(ids) {
     const data = await read('/users/lookup', { ids: missing.slice(0, 500) });
     return await upsertRows('ctx_users', USER_COLS, data.users || []);
 }
+/** Refresh an existing projection on a Live user-change hint; a cached row is not a hit here. */
+async function refreshUser(userId) {
+    const id = Number(userId);
+    if (!Number.isSafeInteger(id) || id <= 0) return null;
+    const old = await db.get(`${userSelect} WHERE id = ?`, [id]);
+    const data = await read('/users/lookup', { ids: [id] });
+    const rows = data.users;
+    if (!Array.isArray(rows) || rows.length !== 1 || Number(rows[0]?.id) !== id) return null;
+    const row = rows[0];
+    if (old?.subject_id && row.subject_id !== old.subject_id) return null;
+    await upsertUser(row);
+    const fresh = await db.get(`${userSelect} WHERE id = ?`, [id]);
+    return fresh && (fresh.subject_id || null) === (row.subject_id || null) ? fresh : null;
+}
+/** One-time repair: compare existing subject-bound names with Live, with no inserts or history rewrites. */
+async function reconcileUserNames({ apply = false } = {}) {
+    const counts = { checked: 0, stale: 0, repaired: 0, unresolved: 0, concurrent: 0 };
+    const subjectOk = require('./chat/references').isSubject;
+    let after = 0;
+    for (;;) {
+        const locals = await db.all('SELECT id, subject_id, username, display_name, identity_revision FROM ctx_users WHERE id > ? AND subject_id IS NOT NULL ORDER BY id LIMIT 300', [after]);
+        if (!locals.length) return counts;
+        after = locals[locals.length - 1].id;
+        const remote = await read('/users/lookup', { ids: locals.map(row => Number(row.id)) });
+        if (!Array.isArray(remote?.users)) throw new Error('Invalid Live user lookup response');
+        const byId = new Map();
+        for (const row of remote.users) {
+            const id = Number(row?.id);
+            byId.set(id, byId.has(id) ? null : row);
+        }
+        for (const old of locals) {
+            counts.checked++;
+            const row = byId.get(Number(old.id));
+            if (!row || !subjectOk(old.subject_id) || row.subject_id !== old.subject_id
+                || typeof row.username !== 'string' || !/^[A-Za-z0-9_]{3,24}$/.test(row.username)) {
+                counts.unresolved++;
+                continue;
+            }
+            const shown = typeof row.display_name === 'string' && row.display_name.trim() ? row.display_name : row.username;
+            const rev = nameRevision(row);
+            if (old.identity_revision != null && (rev == null || rev <= Number(old.identity_revision))) {
+                // Same verified subject (checked above) at the same revision: only a
+                // flattened display label may be repaired, with the username unchanged
+                // (02:17); anything else at this revision stays unresolved.
+                const labelOnly = rev != null && rev === Number(old.identity_revision)
+                    && row.username === old.username && shown !== old.display_name
+                    && old.display_name === old.username && shown !== row.username;
+                if (!labelOnly) {
+                    if (row.username !== old.username || shown !== old.display_name) counts.unresolved++;
+                    continue;
+                }
+            }
+            if (rev == null && old.identity_revision == null) {
+                // Both revisions missing (05:37): flattened/blank input never
+                // replaces a real label; only a flattened/absent existing label
+                // may take a real incoming one, username unchanged.
+                // A REAL incoming label may instead take the whole pair atomically
+                // (07:06): a mixed row (new handle, stranded old label) repairs to
+                // the incoming pair instead of staying mixed forever.
+                const storedFlattened = old.display_name == null || old.display_name === old.username;
+                const labelOnly = row.username === old.username && storedFlattened && shown !== row.username;
+                const pairRepair = !storedFlattened && shown !== row.username;
+                if (!labelOnly && !pairRepair) {
+                    if (row.username !== old.username || shown !== old.display_name) counts.unresolved++;
+                    continue;
+                }
+            }
+            if (row.username === old.username && shown === old.display_name && rev === old.identity_revision) continue;
+            counts.stale++;
+            if (!apply) continue;
+            const updated = await db.run(`UPDATE ctx_users SET username = ?, display_name = ?, identity_revision = ?
+                WHERE id = ? AND subject_id = ? AND username IS NOT DISTINCT FROM ? AND display_name IS NOT DISTINCT FROM ?
+                  AND identity_revision IS NOT DISTINCT FROM ?`,
+            [row.username, shown, rev, old.id, old.subject_id, old.username, old.display_name, old.identity_revision]);
+            if (updated.changes === 1) counts.repaired++;
+            else counts.concurrent++;
+        }
+    }
+}
 /** Look a user up by login (then display name) in the projection, asking Live on a miss. */
 async function ensureUserByUsername(name) {
     const local = await getUserByUsername(name);
@@ -269,6 +434,7 @@ async function ensureUserByUsername(name) {
 }
 
 const STREAM_SELECT = `SELECT s.*, u.username, u.display_name, u.avatar_url, u.profile_color,
+        u.subject_id AS channel_owner_subject,
         ms.slug AS managed_stream_slug, ms.title AS managed_stream_title
     FROM ctx_streams s
     LEFT JOIN ctx_users u ON s.user_id = u.id
@@ -684,8 +850,15 @@ async function authenticate(token) {
     if (hit && hit.until > now) return hit.user ? { ...hit.user } : null;
     if (_authPending.has(key)) return _authPending.get(key).then((u) => (u ? { ...u } : null));
     const p = read('/auth', { token }).then(async (data) => {
-        const user = data && data.user ? data.user : null;
-        if (user) await upsertUser(user);
+        let user = data?.user || null;
+        if (user) {
+            await upsertUser(user);
+            // A projection rejecting a changed/malformed subject must not leak
+            // the rejected actor into the auth cache. Keep verified API scopes.
+            const row = await getUserById(user.id);
+            if (!row || (row.subject_id || null) !== (user.subject_id || null)) user = null;
+            else user = { ...user, username: row.username, display_name: row.display_name, identity_revision: row.identity_revision };
+        }
         const exp = data && data.expires_at ? Date.parse(data.expires_at) : null;
         const ttl = user ? TTL.auth : TTL.authNegative;
         const until = Math.min(now + ttl, exp && Number.isFinite(exp) ? exp : Infinity);
@@ -695,7 +868,7 @@ async function authenticate(token) {
     }).catch((err) => {
         // Live down: a recently verified token keeps working for its remaining lifetime.
         console.warn('[LiveContext] auth:', err.message);
-        return hit && hit.user ? hit.user : null;
+        return hit && hit.user && hit.until > Date.now() ? hit.user : null;
     }).finally(() => _authPending.delete(key));
     _authPending.set(key, p);
     const user = await p;
@@ -761,6 +934,13 @@ async function syncTable(kind, table, cols, { full = false } = {}) {
     }
     return total;
 }
+// Everyone who wants to know a stream went live here (the chat server moves sockets left on the channel's ended
+// stream onto it). Called once per stream in this process, when Live's active list first has it live (the table
+// sync may have stored it live already, so the stored flag cannot tell).
+const _liveListeners = new Set();
+const _announcedLive = new Set();
+function onStreamLive(fn) { _liveListeners.add(fn); return () => _liveListeners.delete(fn); }
+
 async function syncActiveStreams() {
     const data = await read('/streams/active');
     await upsertRows('ctx_streams', STREAM_COLS, data.rows || []);
@@ -769,6 +949,14 @@ async function syncActiveStreams() {
     const liveNow = new Set((data.rows || []).filter((r) => r.is_live).map((r) => Number(r.id)));
     for (const r of await db.all('SELECT id FROM ctx_streams WHERE is_live = 1')) {
         if (!liveNow.has(Number(r.id))) await db.run('UPDATE ctx_streams SET is_live = 0 WHERE id = ?', [r.id]);
+    }
+    for (const id of _announcedLive) if (!liveNow.has(id)) _announcedLive.delete(id);
+    for (const r of data.rows || []) {
+        if (!r.is_live || _announcedLive.has(Number(r.id))) continue;
+        _announcedLive.add(Number(r.id));
+        for (const fn of _liveListeners) {
+            try { await fn(r); } catch (err) { console.warn('[LiveContext] stream live listener:', err.message); }
+        }
     }
 }
 
@@ -929,6 +1117,9 @@ const effects = {
     hardwareCommand: async (streamerUserId, command, fromUser, { subject = null, userId = null } = {}) => await effect('hardware', {
         streamer_user_id: streamerUserId, command, from_user: fromUser, ...(subject ? { from_subject: subject } : {}), ...(userId ? { from_user_id: userId } : {}),
     }),
+    // A TTS clip for the channel's robot speaker, as it plays (robotSpeech above).
+    robotSpeech,
+    benchVote: (streamId, userId, choice) => effect('bench-vote', { stream_id: streamId, viewer_user_id: userId, choice }),
     createPaste: (body) => effect('paste', body).then((r) => r.paste),
     translate: (text, channelUserId) => effect('translate', { text, channel_user_id: channelUserId }).then((r) => r.translation || null),
     notifyDm: (body) => fire('notify/dm', body),
@@ -947,7 +1138,7 @@ module.exports = {
     // lifecycle
     start, stop, sync, tick, warm, syncStatus,
     // identity + users
-    authenticate, authFailureReason, upsertUser, invalidateUser, subjectFor,
+    authenticate, authFailureReason, upsertUser, refreshUser, reconcileUserNames, invalidateUser, subjectFor,
     getUserById, getUserByUsername, getUserBySubject, getUserByDisplayName, ensureUsers, ensureUserByUsername,
     // streams + channels
     getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot,
@@ -955,7 +1146,7 @@ module.exports = {
     emoteSources, setChannelEmoteSources,
     // policy
     getChannelModerationSettings, isChannelModerator, channelLanguage, getChannelAlertSoundsByUser, ensurePolicy, invalidateChannel,
-    reloadPolicy, onChannelSettings, defaultModerationSettings,
+    reloadPolicy, onChannelSettings, onStreamLive, defaultModerationSettings,
     // subscriptions (sub-only chat)
     isSubscriber, subscriberState, ensureSubscriber,
     // bans, follows, approvals, decor

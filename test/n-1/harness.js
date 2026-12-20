@@ -611,23 +611,63 @@ function wsHandled(files) {
  * One scripted socket session: connect to `url`, send each message in turn and wait until the server
  * has been quiet for `quietMs`. → every message received (parsed JSON objects)
  */
-async function wsSession({ url, headers = {}, messages, quietMs = 250, maxMs = 3000 }) {
+async function wsSession({ url, headers = {}, messages, quietMs = 250, maxMs = 3000, awaitEach = false, barrier = false }) {
     const WebSocket = require('ws');
     const ws = new WebSocket(url, { headers });
     const got = [];
     let last = Date.now();
-    ws.on('message', (d) => { try { const m = JSON.parse(String(d)); if (m && typeof m === 'object') got.push(m); } catch { /* not JSON */ } last = Date.now(); });
-    await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); ws.once('unexpected-response', (req, res) => reject(new Error(`upgrade refused: ${res.statusCode}`))); });
-    const settle = async () => {
-        const start = Date.now();
+    let barrierDone = null;
+    ws.on('message', (d) => {
+        try {
+            const m = JSON.parse(String(d));
+            if (!m || typeof m !== 'object') return;
+            if (barrier && m.type === '__test_barrier') { if (barrierDone) barrierDone(); return; }
+            got.push(m);
+        } catch { /* not JSON */ }
         last = Date.now();
-        while (Date.now() - last < quietMs && Date.now() - start < maxMs) await new Promise((r) => setTimeout(r, 25));
-    };
-    await settle();
-    for (const m of messages) {
-        if (ws.readyState !== 1) break;
-        ws.send(JSON.stringify(m));
+    });
+    await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); ws.once('unexpected-response', (req, res) => reject(new Error(`upgrade refused: ${res.statusCode}`))); });
+    if (barrier) {
+        // The current release under test answers this test-only probe after every message queued
+        // before it on the socket has been handled (ChatServer, only when NODE_ENV === 'test');
+        // frames those handlers sent arrive first, so no wall-clock quiet wait is needed.
+        for (const m of messages) {
+            if (ws.readyState !== 1) break;
+            ws.send(JSON.stringify(m));
+        }
+        await new Promise((resolve) => {
+            const timer = setTimeout(() => { barrierDone = null; resolve(); }, maxMs);
+            barrierDone = () => { clearTimeout(timer); barrierDone = null; resolve(); };
+            if (ws.readyState === 1) ws.send(JSON.stringify({ type: '__test_barrier_probe', id: `n1-${Date.now()}-${Math.random()}` }));
+            else { clearTimeout(timer); barrierDone = null; resolve(); }
+        });
+        // A few frames follow a handled message from untracked work (a Live effect's answer, a
+        // deferred users list): watch a short quiet period after the barrier instead of 250 ms per send.
+        const settleStart = Date.now();
+        last = Date.now();
+        while (Date.now() - last < quietMs && Date.now() - settleStart < maxMs) await new Promise((r) => setTimeout(r, 5));
+    } else {
+        const settle = async (expectReply = false) => {
+            const start = Date.now();
+            const before = got.length;
+            last = Date.now();
+            while (Date.now() - start < maxMs) {
+                if (expectReply && got.length === before) {
+                    // A message that genuinely answers nothing settles after a short fallback.
+                    if (Date.now() - start >= Math.min(maxMs, 250)) break;
+                    await new Promise((r) => setTimeout(r, 5));
+                    continue;
+                }
+                if (Date.now() - last >= quietMs) break;
+                await new Promise((r) => setTimeout(r, awaitEach ? 5 : 25));
+            }
+        };
         await settle();
+        for (const m of messages) {
+            if (ws.readyState !== 1) break;
+            ws.send(JSON.stringify(m));
+            await settle(awaitEach);
+        }
     }
     await new Promise((resolve) => { ws.once('close', resolve); ws.close(); setTimeout(resolve, 500); });
     return got;
@@ -760,32 +800,64 @@ async function pgMigrations(db, dir) {
 /** PREPAREs every statement on db (a missing table or column, or a type that no longer fits, fails). → [{ sql, error }] */
 async function pgPrepareProblems(db, statements) {
     const problems = [];
-    for (const sql of statements) {
-        try {
-            await db.tx(async (t) => { await t.query(`PREPARE n1_check AS ${sql}`); await t.query('DEALLOCATE n1_check'); });
-        } catch (e) { problems.push({ sql, error: e.message }); }
+    if (!statements.length) return problems;
+    if (db.store === 'pglite') {
+        // PGlite is one connection: no transaction is needed to keep PREPARE and DEALLOCATE
+        // together, and the direct statements cost a fraction of a transaction per candidate.
+        for (const sql of statements) {
+            let prepared = false;
+            try {
+                await db.query(`PREPARE n1_check AS ${sql}`);
+                prepared = true;
+                await db.query('DEALLOCATE n1_check');
+            } catch (e) {
+                problems.push({ sql, error: e.message });
+                if (prepared) { try { await db.query('DEALLOCATE n1_check'); } catch { /* */ } }
+            }
+        }
+        return problems;
     }
+    // One transaction on one connection (so PREPARE and DEALLOCATE cannot land on different pooled
+    // connections); a savepoint per statement keeps a failing PREPARE from aborting the rest.
+    await db.tx(async (t) => {
+        for (const sql of statements) {
+            await t.query('SAVEPOINT n1_check');
+            try {
+                await t.query(`PREPARE n1_check AS ${sql}`);
+                await t.query('DEALLOCATE n1_check');
+                await t.query('RELEASE SAVEPOINT n1_check');
+            } catch (e) {
+                problems.push({ sql, error: e.message });
+                await t.query('ROLLBACK TO SAVEPOINT n1_check');
+                await t.query('RELEASE SAVEPOINT n1_check');
+            }
+        }
+    });
     return problems;
 }
 
 /** insertProblems on PostgreSQL: a column now NOT NULL without a default (nor identity, nor generated) that an N-1 INSERT does not name. */
 async function pgInsertProblems(db, statements) {
     const problems = [];
-    const cols = new Map();
-    const required = async (table) => {
-        if (!cols.has(table)) {
-            cols.set(table, (await db.many(`SELECT column_name FROM information_schema.columns
-                WHERE table_schema = current_schema() AND table_name = $1 AND is_nullable = 'NO' AND column_default IS NULL
-                  AND is_identity = 'NO' AND is_generated = 'NEVER'`, [table])).map((r) => r.column_name));
-        }
-        return cols.get(table);
-    };
+    const inserts = [];
     for (const sql of statements) {
         const m = /^\s*INSERT\s+INTO\s+"?(\w+)"?\s*\(([^)]*)\)\s*(VALUES|SELECT)/i.exec(sql);
         if (!m) continue;
-        const named = new Set(m[2].split(',').map((c) => c.trim().replace(/^"|"$/g, '').toLowerCase()));
-        const missing = (await required(m[1])).filter((c) => !named.has(c.toLowerCase()));
-        if (missing.length) problems.push({ sql, error: `${m[1]}.${missing.join(', ')} is NOT NULL without a default, and N-1 does not set it` });
+        inserts.push({ sql, table: m[1], named: new Set(m[2].split(',').map((c) => c.trim().replace(/^"|"$/g, '').toLowerCase())) });
+    }
+    if (!inserts.length) return problems;
+    // One metadata read for every table rather than one query per table.
+    const required = new Map();
+    for (const r of await db.many(`SELECT table_name, column_name FROM information_schema.columns
+        WHERE table_schema = current_schema() AND is_nullable = 'NO' AND column_default IS NULL
+          AND is_identity = 'NO' AND is_generated = 'NEVER'`)) {
+        const list = required.get(r.table_name) || [];
+        list.push(r.column_name);
+        required.set(r.table_name, list);
+    }
+    for (const { sql, table, named } of inserts) {
+        const missing = (required.get(table) || []).filter((c) => !named.has(c.toLowerCase()));
+        if (missing.length) problems.push({ sql, error: `${table}.${missing.join(', ')} is NOT NULL without a default, and N-1 does not set it` });
     }
     return problems;
 }

@@ -15,7 +15,7 @@ const post = (family, body, token = h.serviceToken([CAPS[family]]), headers) =>
 t('boot', async () => {
     h = await boot();
     streamer = h.addUser('ingress-streamer', { role: 'streamer' });
-    viewer = h.addUser('ingress-viewer');
+    viewer = h.addUser('ingress_viewer');
     channelId = h.addChannel(streamer.id);
     streamId = h.addStream(streamer.id, channelId);
     await h.ctx.sync();
@@ -81,6 +81,52 @@ t('relayed and AI lines keep their colour, role and threading', async () => {
     assert.strictEqual(frame.is_global, false);
     assert.strictEqual(frame.auto_delete_at, body.auto_delete_at);
     assert.strictEqual(frame.core_username, 'outside');
+});
+
+t('RobotStreamer bans suppress live messages and every public history surface', async () => {
+    const insert = async (scope, username) => h.db.run(
+        "INSERT INTO hidden_relay_users (channel_id, platform, external_username, action, created_by) VALUES (?, 'rs', ?, 'ban', ?)",
+        [scope, username, streamer.id]);
+    const unrelated = h.addUser('relay-other-channel');
+    const otherChannel = h.addChannel(unrelated.id);
+    await h.ctx.sync();
+    await insert(null, 'relay-sitewide');
+    await insert(channelId, 'relay-channel');
+    await insert(otherChannel, 'relay-allowed');
+
+    const send = async (key, name) => post('messages', {
+        key: `ingress:relay-moderation:${key}`, stream_id: streamId, source_platform: 'rs', mirror: true,
+        username: `[RS] ${name}`, message: `relay fixture ${key}`, frame: { role: 'external' },
+    });
+    const hidden = [await send('sitewide', 'Relay-Sitewide'), await send('channel', 'Relay-Channel')];
+    const allowed = await send('allowed', 'Relay-Allowed');
+    for (const r of [...hidden, allowed]) assert.strictEqual(r.status, 200, r.text);
+    for (const socket of [room, globalRoom]) {
+        await socket.next(m => m.type === 'chat' && m.id === allowed.body.id);
+        for (const r of hidden) assert.ok(!socket.all.some(m => m.type === 'chat' && m.id === r.body.id), 'banned relay is not delivered');
+    }
+    for (const path of [
+        `/${streamId}/history`, `/channel/${streamer.id}/history`, '/global/history',
+        `/${streamId}/replay`, '/global/search?q=relay%20fixture',
+    ]) {
+        const read = async (url) => {
+            const response = await h.http('GET', `/api/chat${url}`);
+            assert.strictEqual(response.status, 200, response.text);
+            return response.body.messages.map(m => m.id);
+        };
+        for (const url of path.endsWith('/history') ? [path, `${path}?after_id=${hidden[0].body.id - 1}`] : [path]) {
+            const ids = await read(url);
+            assert.ok(ids.includes(allowed.body.id), `allowed control in ${url}`);
+            for (const r of hidden) assert.ok(!ids.includes(r.body.id), `banned relay absent from ${url}`);
+        }
+    }
+    // A moderation change must take effect without a new message invalidating the page memo.
+    await insert(null, 'relay-allowed');
+    for (const path of ['/api/chat/global/history', `/api/chat/channel/${streamer.id}/history`]) {
+        const response = await h.http('GET', path);
+        assert.strictEqual(response.status, 200, response.text);
+        assert.ok(!response.body.messages.some(m => m.id === allowed.body.id), `warm page honors new ban in ${path}`);
+    }
 });
 
 t('first-chat records use the keys the welcome checks read; only chat lines use one up', async () => {
@@ -283,9 +329,16 @@ t('moderation handles bulk deletes, pending IP decisions, relay identities and v
     assert.strictEqual((await h.db.get('SELECT COUNT(*) AS n FROM hidden_relay_users WHERE external_username = ?', ['outside'])).n, 1);
     assert.strictEqual((await post('moderation', { key: 'ingress:relay:unhide', action: 'relay-unhide', id: hide.body.id })).status, 200);
     assert.strictEqual((await h.db.get('SELECT COUNT(*) AS n FROM hidden_relay_users WHERE external_username = ?', ['outside'])).n, 0);
-    const voice = await post('moderation', { key: 'ingress:voice:set', action: 'tts-voice-override', identity_key: 'viewer', params: { voice: 'en-US', pitch: 1, speed: 1, gap: 0 }, set_by: streamer.id });
+    // Real numbers (12-02: pitch and speed above 10 were refused, so no admin's voice was ever saved), and any catalog
+    // voice slowed down and lowered.
+    const voice = await post('moderation', { key: 'ingress:voice:set', action: 'tts-voice-override', identity_key: 'viewer', params: { voice: 'en-US', pitch: 99, speed: 120, gap: 0, voice_id: 'gc_wave_daddy', rate: 0.75, semitones: -3 }, set_by: streamer.id });
     assert.strictEqual(voice.status, 200, voice.text);
-    assert.strictEqual((await h.db.getTtsVoiceOverride('viewer')).voice, 'en-US');
+    const saved = await h.db.getTtsVoiceOverride('viewer');
+    assert.deepStrictEqual([saved.voice, saved.pitch, saved.speed, saved.voice_id, saved.rate, saved.semitones], ['en-US', 99, 120, 'gc_wave_daddy', 0.75, -3]);
+    const clamped = await post('moderation', { key: 'ingress:voice:clamp', action: 'tts-voice-override', identity_key: 'viewer', params: { voice: 'en', pitch: 500, speed: 5, voice_id: 'no-such-voice', rate: 9, semitones: -40 }, set_by: streamer.id });
+    assert.strictEqual(clamped.status, 200, clamped.text);
+    const c = await h.db.getTtsVoiceOverride('viewer');
+    assert.deepStrictEqual([c.pitch, c.speed, c.voice_id, c.rate, c.semitones], [99, 80, null, 2, -12], 'clamped to what a voice can do');
     assert.strictEqual((await post('moderation', { key: 'ingress:voice:clear', action: 'tts-voice-override', identity_key: 'viewer' })).status, 200);
     assert.strictEqual(await h.db.getTtsVoiceOverride('viewer'), null);
 });
@@ -294,11 +347,12 @@ t('invalidate accepts typed hints; presence is the connection snapshot; the reti
     const hint = { key: 'ingress:hint:1', user: viewer.id, approvals: channelId, bans: true };
     assert.strictEqual((await post('invalidate', hint)).status, 200);
     assert.strictEqual((await post('invalidate', hint)).status, 200);
+    const capitalized = viewer.username.toUpperCase();
     const changed = await post('invalidate', { key: 'ingress:hint:user-update', user: viewer.id,
-        user_data: { id: viewer.id, username: viewer.username, display_name: 'Renamed Viewer' } });
+        user_data: { id: viewer.id, username: viewer.username, display_name: capitalized } });
     assert.strictEqual(changed.status, 200, changed.text);
-    assert.strictEqual((await room.next((m) => m.type === 'user-updated' && m.user.display_name === 'Renamed Viewer')).user.id, viewer.id);
-    assert.strictEqual((await h.db.get('SELECT username FROM chat_messages WHERE id = ?', [messageId])).username, 'Renamed Viewer');
+    assert.strictEqual((await room.next((m) => m.type === 'user-updated' && m.user.display_name === capitalized)).user.id, viewer.id);
+    assert.strictEqual((await h.db.get('SELECT username FROM chat_messages WHERE id = ?', [messageId])).username, capitalized);
     assert.strictEqual((await post('invalidate', { key: 'ingress:hint:bad', nonsense: true })).status, 400);
     const r = await h.http('GET', '/internal/chat/presence', { token: h.serviceToken(['chat.presence.read']) });
     assert.strictEqual(r.status, 200, r.text);

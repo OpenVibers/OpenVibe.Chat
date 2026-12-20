@@ -30,8 +30,10 @@ deleted messages are never read; `since`/`until` are epoch ms (`until` exclusive
 | `POST /internal/chat/stats` | `chat.stats.read` | `{kind:'site'\|'user'\|'stream'\|'channel-top'\|'site-daily', user_id?, stream_id?, channel_user_id?, since?, until?, limit?}`. `site`/`user`(`user_id`)/`stream`(`stream_id`) → `{messages,chatters}` (+ `sounds`, soundboard plays, for `stream`); `channel-top` (by `stream_id`, `channel_user_id` or all chat; `limit` ≤ 50, default 10) → `{top_chatters:[{user_id,username,display_name,avatar_url,profile_color,count}]}`; `site-daily` (`since` and `until` required, epoch ms, at most 400 UTC days) → `{days:[{day,messages,chatters}]}`, one row per UTC day in `[since,until)` with zero-filled gaps: every non-deleted message across all channels (Live's home `messages` series) and distinct chatters (Live's `active`: `COALESCE(user_id,anon_id,source_platform‖username)`). |
 | `GET /internal/chat/messages` | `chat.messages.read` | Exactly one of `channel_user_id`, `stream_id`, `user_id`, `anon_id`, `username`, `id`; `after_id` (oldest first), `before_id` (newest first; the default), `limit` ≤ 500 (default 100), `types=chat,donation,…`, `tail=1` (no rows) → `{messages,max_id}`; `max_id` is the newest matching id. |
 | `GET /internal/chat/dm/block-state?a&b` | `chat.messages.read` | `{blocked}`: true when either user blocked the other, in Chat's `dm_blocks` or as a Network platform block (`server/chat/dm.js` `isBlockedEither`, the check the DM and call routes use). `a` and `b` are positive Live user ids and must differ; Live asks this before sending a call invite. |
+| `POST /internal/chat/dm/peers` | `chat.dm.peers.read` | `{subject, candidates}` (subjects, at most 100) → `chat.dm-peers-result@1` `{subject, peers}`: the candidates that share a direct or group conversation with `subject`. Subjects only, never a message or a name. Network's presence privacy rule uses it ("people they follow or have a DM with"). This one route answers the contract shape, without the wrapper `ok`. |
 | `GET /internal/chat/timeline` | `chat.analysis.read` | `channel_user_id` or `stream_id`, `since`, `until` (default now), `bucket_ms` ≥ 1000 (≤ 10 000 buckets) → `{buckets:[{t,count}],max_id}`; buckets start at `since`, oldest first, empty ones left out. |
 | `GET /internal/chat/first-chat?channel_id&identity` | `chat.analysis.read` | `{first}`: true when `identity` (`user:<user_id>`, `anon:<anonId>`, `ext:<prefixed username>`; ≤ 160) has never chatted in the channel — Live's `isFirstChatInChannel`, from `stream_first_chats`. `channel_id` is the channel owner's Live user id (`stream_first_chats.channel_user_id`), not `ctx_channels.id`. A registered identity is `user:<user_id>`, the numeric Live user id and **never** the username: Live's own `user:${line.username}` key would read `first:true` forever, so its welcome check must pass `user:${line.user_id}`. |
+| `GET /internal/chat/first-chats?since&until` | `chat.analysis.read` | `{firsts, channel_firsts}`: people whose **earliest** `stream_first_chats.first_chat_at` across every channel falls in `[since, until)` (epoch ms; `until` defaults to now; at most 400 days) — first-time chatters, network-wide (Live's Happening Now, 12-16). Someone who has chatted for months and finds a new channel in the window is not a first. `channel_firsts` is the raw row count in the window (first chats in a channel, new channels for old hands included). Banned signed-in chatters are left out via the `ctx_users` projection; Chat holds no test-account flag, so test accounts are counted. |
 | `GET /internal/chat/moderation/pending-ip?channel_id` | `chat.moderation.queue.read` | `{pending_ip}`: the channel's pending rows, oldest first (`limit` ≤ 500, default 50). |
 | `GET /internal/chat/moderation/relay-users?channel_id` | `chat.moderation.queue.read` | `{relay_users}`: hidden or banned relay names on the channel or everywhere, newest first, with `created_by_username` (`limit` ≤ 500, default 100). |
 | `GET /internal/chat/moderation/relay-users/:id` | `chat.moderation.queue.read` | `{relay_user}`, null when unknown. |
@@ -74,6 +76,17 @@ that target a `user`; Chat sends them to that user's sockets and persists nothin
 `source_platform: 'news'` and `system` (boolean); it targets a `stream` and is never
 saved.
 
+The `overlay-alert` frame is the overlay alert feed: the typed moment a streamer's OBS overlay
+shows ("X followed", "X tipped 5 Vibes: message", "X subscribed", "X raided with 12 viewers",
+"Goal reached"). Its shape is closed — `kind` (`follow`, `tip`, `sub`, `raid`, `goal`), `id`
+(unique per moment, ≤ 160 characters of `A-Za-z0-9:._-`), `at` (a date-time), `who`
+(`{name, avatar}` or null), `amount` (`{value, unit}` with the unit `vibes`, `usd` or `viewers`,
+or null) and `text` (the tipper's words, ≤ 200 characters, or null) — and it targets the
+`channel` the moment belongs to. Chat moderates those words the way a chat line is moderated
+(the blocked-word filter censors them, the channel's own filters drop them) and broadcasts the
+frame to that channel's room. Nothing is persisted, nothing reaches the global room, and the
+frame carries no account, no email and no internals.
+
 Before Live repoints, the separate **OpenVibe.Contracts** repository must register
 `chat.event.publish`, `chat.moderation.write`, and `chat.cache.invalidate` and add them to
 `manifests/services/chat.json`. Network's `principal_grants` and `DEFAULT_GRANTS` must grant
@@ -101,3 +114,23 @@ Await the real message id; use one stable key per operation. Live J4b moves aren
 into the Chat-effects response; Chat sends each returned reply to the socket that ran the command.
 For deploy notices, Live publishes `live.release.deployed` through Events. If Events outbox
 initialization fails, Live must leave `deploy_last_announced` unchanged so the next boot retries.
+
+### Repair an already stale Chat name projection (D27)
+
+Run once as the Chat service account with the deployed Chat environment, while username changes are off.
+Use only the Chat runtime database connection; the script never runs migrations or writes to Live or
+Network. It joins existing Chat rows to Live's current names by both Live user ID and immutable subject.
+
+1. Preview: `node scripts/reconcile-chat-user-names.js` (counts only; no writes).
+2. Apply: `node scripts/reconcile-chat-user-names.js --apply`. Only the name columns and their Network revision change;
+   unmatched identities and rows changed concurrently are skipped, and chat history is untouched.
+3. Preview again and verify zero stale rows. Investigate unresolved or concurrent rows before enabling changes.
+   On a lookup failure, rerun; already applied names are skipped. Rejoin to refresh connections that predate this repair.
+
+A Live user-ID invalidation now forces a targeted refresh for both existing and new projections.
+Future renames use that normal delivery path, including updating already connected matching sockets.
+
+The Live service should publish the signed `identity_revision` before rollout. Chat accepts older Live
+responses for rows that have never had a revision. Once a revision is stored, missing, equal, or older
+revisions cannot overwrite the name pair, even if a full sync completes after an exact lookup.
+Keep username changes off until both services have shipped and existing-tab and next-join checks pass.

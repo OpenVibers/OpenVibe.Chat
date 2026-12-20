@@ -5,11 +5,192 @@
   'use strict';
   var cfg = (window.__OV_PAGE && window.__OV_PAGE.chat) || null;
   if (!cfg) return;
+  // Room view counts (12-16, Task 20): OpenVibeViews is openvibe-shared 4.457.0's views client (layout.js loads it once
+  // the shared pin has it; guarded so this ships before the pin). The page's server passes the ref to open:
+  // chat:room:<room id> with site 'chat' for Global (id 'global'), a server's channel and a public room, with the
+  // room owner's subject as creator when known. A DM never gets a ref here: a DM is private to its two people.
+  (function openRoomView() {
+    var ref = cfg.openRef;
+    if (!ref || !window.OpenVibeViews || typeof window.OpenVibeViews.open !== 'function') return;
+    try { window.OpenVibeViews.open(ref); } catch (e) { /* view counting is optional */ }
+  })();
+  // A post in this room (12-16, views in Chat): the poster is a chatter in it, not a lurker. Guarded like the
+  // open above (older shared pins have no chat()); a DM never reaches here because its page carries no
+  // openRef - a DM is recorded for nobody, ever.
+  function recordChatView() {
+    var ref = cfg.openRef;
+    if (!ref || !window.OpenVibeViews || typeof window.OpenVibeViews.chat !== 'function') return;
+    try { window.OpenVibeViews.chat(ref); } catch (e) { /* view counting is optional */ }
+  }
+  // With this file running, a message's delete button waits for a tap on the message on a touch screen (chat.css).
+  if (document.documentElement && document.documentElement.classList) document.documentElement.classList.add('oc-js');
+  // The icons the server draws (server/web/icons.js), for controls made here: constant markup, never user text.
+  var TRASH = '<svg class="oc-i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>';
+  var SMILE = '<svg class="oc-i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/></svg>';
   var feed = document.getElementById('oc-feed');
+  var aiMark = window.ovChatAiMark;
+  var roomFeed = feed && cfg.view === 'global' && (cfg.roomCards || feed.hasAttribute && feed.hasAttribute('data-room-filter')) &&
+    window.OvGlobalRoomFeed ? window.OvGlobalRoomFeed(feed) : null;
+  function renderGlobal(m) { return roomFeed ? roomFeed.render(m, globalItem) : globalItem(m); }
+  function addAiMark(row, m) {
+    if (aiMark && aiMark.isMessage(m)) {
+      // This HTML contains only the Shared helper's constant badge; no message text.
+      row.insertAdjacentHTML('beforeend', aiMark.html(m));
+      row.dataset.ai = '1';
+    }
+  }
   var form = document.getElementById('oc-compose');
   var input = document.getElementById('oc-input');
+  if (cfg.commandServer && input && form) {
+    var commandMenu = el('div', 'oc-command-menu'); commandMenu.setAttribute('role', 'listbox'); commandMenu.setAttribute('aria-label', 'Commands'); commandMenu.id = 'oc-command-menu'; commandMenu.hidden = true;
+    input.setAttribute('aria-controls', 'oc-command-menu');
+    form.insertBefore(commandMenu, input);
+    var commandTimer = 0;
+    input.addEventListener('input', function () {
+      window.clearTimeout(commandTimer);
+      var found = /^\/([a-z0-9_-]*)$/i.exec(input.value);
+      if (!found) { commandMenu.hidden = true; return; }
+      commandTimer = window.setTimeout(function () {
+        fetch('/api/chat/commands?server=' + encodeURIComponent(cfg.commandServer) + '&q=' + encodeURIComponent(found[1]), { credentials: 'same-origin' })
+          .then(function (r) { return r.ok ? r.json() : { commands: [] }; }).then(function (body) {
+            if (input.value !== '/' + found[1]) return;
+            commandMenu.replaceChildren();
+            (body.commands || []).forEach(function (command, i) {
+              // A row: the command in the accent, what it does under it (Opus, 2026-11-11).
+              var button = el('button', 'oc-cmd');
+              button.type = 'button'; button.setAttribute('role', 'option'); button.id = 'oc-cmd-' + i;
+              button.setAttribute('aria-selected', i === 0 ? 'true' : 'false');
+              button.appendChild(el('b', '', '/' + command.name));
+              if (command.description) button.appendChild(el('span', '', command.description));
+              button.addEventListener('click', function () { input.value = '/' + command.name + ' '; commandMenu.hidden = true; input.removeAttribute('aria-activedescendant'); input.focus(); });
+              commandMenu.appendChild(button);
+            });
+            commandMenu.hidden = !commandMenu.children.length;
+            if (!commandMenu.hidden) input.setAttribute('aria-activedescendant', 'oc-cmd-0');
+          }).catch(function () { commandMenu.hidden = true; });
+      }, 120);
+    });
+    // Up and down move through the commands, Enter or Tab takes the one marked, Escape closes the list.
+    input.addEventListener('keydown', function (event) {
+      if (commandMenu.hidden) return;
+      var rows = Array.prototype.slice.call(commandMenu.querySelectorAll('.oc-cmd'));
+      var at = rows.findIndex(function (r) { return r.getAttribute('aria-selected') === 'true'; });
+      if (event.key === 'Escape') { commandMenu.hidden = true; input.removeAttribute('aria-activedescendant'); return; }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault(); event.stopImmediatePropagation();
+        var next = rows[(at + (event.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length];
+        rows.forEach(function (r) { r.setAttribute('aria-selected', r === next ? 'true' : 'false'); });
+        input.setAttribute('aria-activedescendant', next.id); next.scrollIntoView({ block: 'nearest' });
+        return;
+      }
+      // Taken here, not sent: the composer's own Enter-to-send listener (added after this one) never sees it.
+      if ((event.key === 'Enter' || event.key === 'Tab') && rows[at]) { event.preventDefault(); event.stopImmediatePropagation(); rows[at].click(); }
+    });
+  }
+  var serverEmojis = new Map((Array.isArray(cfg.serverEmojis) ? cfg.serverEmojis : []).map(function (e) { return [String(e.name).toLowerCase(), e]; }));
+  function textWithRoomEmoji(parent, text, mentions) {
+    if (!cfg.serverEmojiSlug) { textWithLinks(parent, text, mentions); return; }
+    var raw = String(text || ''), re = /:([a-z0-9_]{2,32}):/gi, last = 0, m;
+    while ((m = re.exec(raw))) {
+      textWithLinks(parent, raw.slice(last, m.index), mentions);
+      var emoji = serverEmojis.get(m[1].toLowerCase());
+      if (emoji && /^https:\/\//.test(String(emoji.url || ''))) {
+        var img = el('img', 'oc-server-emoji'); img.src = emoji.url; img.alt = m[0]; img.width = 22; img.height = 22; img.loading = 'lazy';
+        img.addEventListener('error', function () { this.replaceWith(document.createTextNode(this.alt)); });
+        parent.appendChild(img);
+      } else parent.appendChild(document.createTextNode(m[0]));
+      last = re.lastIndex;
+    }
+    textWithLinks(parent, raw.slice(last), mentions);
+  }
+  if (cfg.serverEmojiSlug && form && input) {
+    var picker = el('details', 'oc-emoji-picker');
+    var toggle = el('summary', 'oc-emoji-toggle'); toggle.setAttribute('aria-label', 'Choose server emoji'); toggle.title = 'Server emoji';
+    toggle.innerHTML = SMILE; picker.appendChild(toggle);
+    var choices = el('div', 'oc-emoji-choices'); picker.appendChild(choices);
+    function showChoices() {
+      choices.replaceChildren();
+      Array.from(serverEmojis.values()).forEach(function (emoji) {
+        var button = el('button', 'oc-emoji-choice'); button.type = 'button'; button.title = ':' + emoji.name + ':'; button.setAttribute('aria-label', ':' + emoji.name + ':');
+        var img = el('img', 'oc-server-emoji'); img.src = emoji.url; img.alt = ''; img.width = 28; img.height = 28;
+        img.addEventListener('error', function () { this.replaceWith(document.createTextNode(':' + emoji.name + ':')); });
+        button.appendChild(img);
+        button.addEventListener('click', function () {
+          var start = input.selectionStart, end = input.selectionEnd, value = ':' + emoji.name + ':';
+          input.setRangeText(value, start, end, 'end'); input.dispatchEvent(new Event('input', { bubbles: true })); input.focus(); picker.open = false;
+        });
+        choices.appendChild(button);
+      });
+      if (!choices.children.length) choices.appendChild(el('p', 'oc-emoji-none', 'No server emoji yet.'));
+      else {
+        var report = el('a', 'oc-emoji-report', 'Report an emoji');
+        report.href = 'https://openvibe.community/submissions?kind=report#submit';
+        choices.appendChild(report);
+      }
+    }
+    showChoices();
+    picker.addEventListener('toggle', function () {
+      if (!picker.open) return;
+      fetch('/api/chat/servers/' + encodeURIComponent(cfg.serverEmojiSlug) + '/emojis', { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; }).then(function (body) {
+          if (!body || !Array.isArray(body.emojis)) return;
+          serverEmojis = new Map(body.emojis.map(function (e) { return [String(e.name).toLowerCase(), e]; })); showChoices();
+        }).catch(function () {});
+    });
+    form.insertBefore(picker, input);
+  }
   var latest = Number(cfg.latest) || 0;
   var LIVE = 'https://openvibe.live';
+  // A drop-down closes when you tap elsewhere or press Escape (kit-web.js does it where the page loads it).
+  document.addEventListener('click', function (e) {
+    var open = document.querySelectorAll('details.oc-conv-more[open]');
+    for (var i = 0; i < open.length; i++) if (!open[i].contains(e.target)) open[i].removeAttribute('open');
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    var d = document.querySelector('details.oc-conv-more[open]'); if (d) { d.removeAttribute('open'); var s = d.querySelector('summary'); if (s) s.focus(); }
+  });
+  // The overview line under the head opens the whole overview (12-12).
+  document.addEventListener('click', function (e) {
+    var t = e.target && e.target.closest ? e.target.closest('[data-oc-ticker]') : null;
+    if (!t) return;
+    var d = document.querySelector('details.oc-insight');
+    if (d) { d.open = true; var s = d.querySelector('summary'); if (s) s.focus(); }
+  });
+  var viewToggle = document.getElementById('oc-view-toggle');
+  if (viewToggle && cfg.conversation) viewToggle.addEventListener('click', function () {
+    var next = viewToggle.dataset.view === 'bubbles' ? 'room' : 'bubbles';
+    viewToggle.disabled = true;
+    fetch('/api/dm/conversations/' + encodeURIComponent(cfg.conversation) + '/view', {
+      method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ view: next })
+    }).then(function (response) { if (!response.ok) throw new Error('Could not save view'); window.location.reload(); })
+      .catch(function () { viewToggle.disabled = false; });
+  });
+  var peopleSearch = document.getElementById('oc-people-search');
+  var peopleResults = document.getElementById('oc-people-results');
+  if (peopleSearch && peopleResults) {
+    var recentPeopleMarkup = peopleResults.innerHTML;
+    var peopleTimer = 0;
+    peopleSearch.addEventListener('input', function () {
+      window.clearTimeout(peopleTimer);
+      peopleTimer = window.setTimeout(function () {
+        var q = peopleSearch.value.trim();
+        peopleResults.replaceChildren();
+        if (q.length < 2) { peopleResults.innerHTML = recentPeopleMarkup; return; }
+        fetch('/api/dm/users/search?q=' + encodeURIComponent(q), { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : { users: [] }; }).then(function (data) {
+          if (peopleSearch.value.trim() !== q) return;
+          (data.users || []).forEach(function (person) {
+            var li = document.createElement('li'), form = document.createElement('form'), username = String(person.username || '');
+            form.method = 'post'; form.action = '/messages/new';
+            var field = document.createElement('input'); field.type = 'hidden'; field.name = 'subject_id'; field.value = OV_SUBJECT.test(person.subject_id) ? person.subject_id : '';
+            var button = document.createElement('button'); button.type = 'submit'; button.textContent = String(person.display_name || username) + (username ? ' · @' + username : '');
+            form.appendChild(field); form.appendChild(button); li.appendChild(form); peopleResults.appendChild(li);
+          });
+          if (!peopleResults.children.length) { var empty = el('li', 'oc-muted', 'No people found'); peopleResults.appendChild(empty); }
+        }).catch(function () { peopleResults.replaceChildren(); });
+      }, 180);
+    });
+  }
 
   // The session token (the ov_token cookie is JS-readable), presented in each socket's first message.
   function sessionToken() {
@@ -19,6 +200,48 @@
   function nearBottom() { return !feed || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120; }
   function toBottom() { if (feed) feed.scrollTop = feed.scrollHeight; }
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  // The presence dot (openvibe-shared/presence.js .ovp-dot's look). The avatar's accessible name carries the state;
+  // the dot is aria-hidden. Offline and invisible have no dot at all.
+  var PRESENCE = {
+    online: { label: 'Online', a11y: 'online', color: '#22c55e' },
+    away: { label: 'Away', a11y: 'away', color: '#f59e0b' },
+    dnd: { label: 'Do not disturb', a11y: 'do not disturb', color: '#ef4444' },
+    live: { label: 'Live now', a11y: 'live', color: '#ef4444' }
+  };
+  function presenceState(p) { if (!p) return null; var s = p.live ? 'live' : String(p.state || ''); return PRESENCE[s] ? s : null; }
+  function presenceLine(p) { var s = presenceState(p); return s ? PRESENCE[s].label + (p.status_text ? ' \u00b7 ' + String(p.status_text).slice(0, 80) : '') : ''; }
+  // A channel link never carries a section: openvibe.live/@name#about is the channel page (ask 285).
+  function channelHref(href) {
+    if (typeof href !== 'string') return href;
+    var u; try { u = new URL(href, 'https://openvibe.live'); } catch (_) { return href; }
+    if (u.origin !== 'https://openvibe.live' || !/^\/@[A-Za-z0-9_]{3,24}\/?$/.test(u.pathname)) return href;
+    var clean = '/@' + u.pathname.slice(2).replace(/\/$/, '');
+    return /^https:\/\//i.test(href) ? 'https://openvibe.live' + clean : clean;
+  }
+  function presenceHref(p) {
+    var href = p && (p.channel_url || p.url);
+    if (typeof href !== 'string') return null;
+    href = channelHref(href);
+    return (/^https:\/\//i.test(href) || /^\/(?!\/)/.test(href)) ? href : null;
+  }
+  function setPresenceLine(box, p, username) {
+    if (!box) return;
+    var s = presenceState(p);
+    if (!s) { box.textContent = username ? '@' + username : ''; return; }
+    var href = s === 'live' ? presenceHref(p) : null;
+    if (!href) { box.textContent = presenceLine(p); return; }
+    box.textContent = '';
+    var a = el('a', null, PRESENCE[s].label); a.href = href; box.appendChild(a);
+    if (p.status_text) box.appendChild(document.createTextNode(' \u00b7 ' + String(p.status_text).slice(0, 80)));
+  }
+  function paintPresence(av, name, p) {
+    if (!av) return;
+    var old = av.querySelector('.oc-pdot'); if (old) old.remove();
+    var s = presenceState(p);
+    if (!s) { av.removeAttribute('role'); av.removeAttribute('aria-label'); av.setAttribute('aria-hidden', 'true'); return; }
+    av.removeAttribute('aria-hidden'); av.setAttribute('role', 'img'); av.setAttribute('aria-label', String(name || '?') + ', ' + PRESENCE[s].a11y);
+    var dot = el('span', 'oc-pdot'); dot.dataset.state = s; dot.style.setProperty('--ovp', PRESENCE[s].color); dot.setAttribute('aria-hidden', 'true'); av.appendChild(dot);
+  }
   function clock(ts) {
     var d = new Date(ts && String(ts).indexOf('T') < 0 ? String(ts).replace(' ', 'T') + 'Z' : ts);
     var t = el('time', 'oc-time', isNaN(d) ? '' : d.toISOString().slice(11, 16));
@@ -26,16 +249,16 @@
     return t;
   }
   // ||Spoilers||: each hidden part goes in a span.oc-spoiler (pages.js renders the same), shown once selected.
-  function textWithLinks(parent, text) {
+  function textWithLinks(parent, text, mentions) {
     var raw = String(text || ''), sre = /\|\|([\s\S]+?)\|\|/g, last = 0, m;
     while ((m = sre.exec(raw))) {
       if (!m[1].trim()) continue;
-      linksIn(parent, raw.slice(last, m.index));
+      linksIn(parent, raw.slice(last, m.index), mentions);
       var s = el('span', 'oc-spoiler'); s.tabIndex = 0; s.setAttribute('role', 'button'); s.setAttribute('aria-label', 'Spoiler, select to show');
-      linksIn(s, m[1]); parent.appendChild(s);
+      linksIn(s, m[1], mentions); parent.appendChild(s);
       last = m.index + m[0].length;
     }
-    linksIn(parent, raw.slice(last));
+    linksIn(parent, raw.slice(last), mentions);
   }
   function reveal(e) {
     var s = e.target && e.target.closest ? e.target.closest('.oc-spoiler:not(.revealed)') : null;
@@ -44,29 +267,561 @@
     s.classList.add('revealed'); s.removeAttribute('role'); s.removeAttribute('aria-label');
   }
   document.addEventListener('click', reveal, true);
+  // An empty inbox's New message (UI note #168, 12-08: it said "Write a username above" with no field there) opens the
+  // header's picker and puts the cursor in its search.
+  document.addEventListener('click', function (e) {
+    var t = e.target && e.target.closest && e.target.closest('[data-oc-open-new]');
+    if (!t) return;
+    var picker = document.getElementById('oc-new');
+    if (!picker) return;
+    picker.open = true;
+    var find = document.getElementById('oc-people-search');
+    if (find) find.focus();
+  });
   document.addEventListener('keydown', reveal, true);
-  function linksIn(parent, text) {
-    var re = /https?:\/\/[^\s<>"']+/g, last = 0, m;
+  function linksIn(parent, text, mentions) {
+    var re = /https?:\/\/[^\s<>"']+|(?<![\p{L}\p{N}\p{M}_@/])@([A-Za-z0-9_]{3,24})(?![\p{L}\p{N}\p{M}_])/gu, last = 0, m;
     while ((m = re.exec(text))) {
       if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
-      var a = el('a', null, m[0]); a.href = m[0]; a.rel = 'nofollow ugc noopener'; a.target = '_blank';
-      parent.appendChild(a);
+      if (m[1]) {
+        var key = m[1].toLowerCase();
+        var ref = Array.isArray(mentions) && mentions.find(function (r) { return r && r.username === key && OV_SUBJECT.test(r.subject_id); });
+        if (ref) {
+          var person = el('a', 'oc-mention', m[0]);
+          person.href = 'https://openvibe.network/u/' + ref.subject_id;
+          person.setAttribute('data-ov-subject', ref.subject_id);
+          parent.appendChild(person);
+        } else parent.appendChild(document.createTextNode(m[0]));
+      } else {
+        var a = el('a', null, m[0]); a.href = m[0]; a.rel = 'nofollow ugc noopener'; a.target = '_blank';
+        parent.appendChild(a);
+      }
       last = m.index + m[0].length;
     }
     if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
   }
+  // A card's picture that does not load is dropped (server/web/ui.js draws the same markup): the picture goes,
+  // the card stays (its title, its description, its link). A picture that never loaded (it failed before this
+  // file ran) is dropped as well.
+  function dropCardPicture(img) {
+    if (!img) return;
+    var wrap = img.closest ? img.closest('.oc-card-pic') : null;
+    var node = wrap || img;
+    if (node.parentNode) node.parentNode.removeChild(node);
+    else if (node.remove) node.remove();
+  }
+  function watchCardPicture(img) {
+    if (!img || img.__ovCardPic) return;
+    img.__ovCardPic = true;
+    img.addEventListener('error', function () { dropCardPicture(img); });
+    if (img.complete && img.naturalWidth === 0) dropCardPicture(img);
+  }
+  // The server draws the cards too, so every picture on the page is watched, not only the ones made here.
+  if (document.querySelectorAll) {
+    Array.prototype.forEach.call(document.querySelectorAll('img[data-oc-card-pic]'), watchCardPicture);
+  }
+  if (document.addEventListener) {
+    document.addEventListener('error', function (ev) {
+      var t = ev && ev.target;
+      if (t && t.tagName === 'IMG' && t.hasAttribute && t.hasAttribute('data-oc-card-pic')) dropCardPicture(t);
+    }, true);
+  }
+  window.OpenVibeChatCards = { dropPicture: dropCardPicture, watchPicture: watchCardPicture };
+  // A known OpenVibe link's card under its message (server/chat/link-cards.js, server/web/ui.js draws the same):
+  // the picture when there is one, the title, one line and the one move as a button. Every field is data: set with
+  // textContent, and a link or picture only when it is https (openvibe.media for the picture).
+  function httpsHref(v) {
+    try { var u = new URL(String(v)); return u.protocol === 'https:' ? u.href : null; } catch (e) { return null; }
+  }
+  function linkCard(c) {
+    if (!c || typeof c !== 'object' || typeof c.title !== 'string' || !c.title) return null;
+    var url = httpsHref(c.url), action = c.action && httpsHref(c.action.href);
+    var box = el('div', 'oc-card'); box.dataset.kind = typeof c.kind === 'string' ? c.kind : 'link';
+    var img = typeof c.image === 'string' && /^https:\/\/openvibe\.media\/[^\s"'<>]+$/.test(c.image) ? httpsHref(c.image) : null;
+    if (img) {
+      var href = url || img;
+      var a = el('a', 'oc-card-pic'); a.href = href; a.target = '_blank'; a.rel = 'noopener nofollow';
+      var picture = document.createElement('img'); picture.src = img; picture.alt = ''; picture.loading = 'lazy'; picture.decoding = 'async';
+      picture.setAttribute('data-oc-card-pic', '1');
+      a.appendChild(picture); box.appendChild(a);
+      watchCardPicture(picture);
+    }
+    var body = el('div', 'oc-card-body');
+    if (url) {
+      var title = el('a', 'oc-card-title', c.title); title.href = url; title.target = '_blank'; title.rel = 'noopener nofollow';
+      body.appendChild(title);
+    } else body.appendChild(el('span', 'oc-card-title', c.title));
+    if (typeof c.line === 'string' && c.line) body.appendChild(el('p', 'oc-card-line', c.line));
+    if (typeof c.note === 'string' && c.note) body.appendChild(el('p', 'oc-card-note', c.note));
+    if (action && c.action && typeof c.action.label === 'string' && c.action.label) {
+      var go = el('a', 'oc-card-go', c.action.label); go.href = action; go.target = '_blank'; go.rel = 'noopener nofollow';
+      body.appendChild(go);
+    }
+    box.appendChild(body);
+    return box;
+  }
+  // An address preview (server/chat/link-previews.js): the picture when there is one, the title as the link, the
+  // description, and by/LIVE for OpenVibe's own kinds. Every field is data: textContent, and https only for links
+  // and pictures (openvibe.media for the picture).
+  var EMBED_KINDS = ['link', 'video', 'image', 'live', 'picture', 'design', 'post', 'profile', 'game', 'deal'];
+  // The cards of a message can be taken back by its author or by a room moderator (server/rooms/routes.js):
+  // a small × on each card, for those who may, and for nobody else.
+  function mayHideCards(userId) {
+    if (!cfg || cfg.view !== 'room') return false;
+    if (cfg.moderate) return true;
+    return !!(cfg.me && Number(userId) === Number(cfg.me));
+  }
+  function hideButton(messageId, label) {
+    var b = el('button', 'oc-card-hide-btn'); b.type = 'button';
+    b.setAttribute('aria-label', label || 'Hide the preview'); b.title = label || 'Hide the preview';
+    b.textContent = '×';
+    b.addEventListener('click', function () { setHidden(messageId, true); });
+    return b;
+  }
+  function embedCard(e, mayHide, messageId) {
+    if (!e || typeof e !== 'object' || typeof e.title !== 'string' || !e.title) return null;
+    if (e.kind === 'agent-run') {
+      var run = String(e.run_url || ''), events = String(e.events_url || '');
+      if (!/^https:\/\/openvibe\.network\/api\/frame\/(?:codes-runs|agent-runs\/actor)\/tsk_[0-9A-HJKMNP-TV-Z]{26}(?:~[1-9][0-9]*)?$/.test(run) || events !== run + '/events') return null;
+      var host = el('div', 'oc-agent-run'); host.dataset.ovRunUrl = run; host.dataset.ovEventsUrl = events; host.dataset.ovRunTitle = e.title;
+      var link = el('a', '', e.title); link.href = /^https:\/\/openvibe\.(?:actor\/tasks|codes\/run\/tasks)\/tsk_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(e.url || '')) ? e.url : '#'; link.rel = 'noopener'; host.appendChild(link);
+      return host;
+    }
+    // An address preview is Shared's card (ov-linkcard.js), as the server draws it; Chat's own when the script is missing.
+    if (window.OVLinkCard && typeof window.OVLinkCard.make === 'function') {
+      return window.OVLinkCard.make(e, mayHide && messageId ? { onHide: function () { setHidden(messageId, true); }, hideLabel: 'Hide the preview' } : {});
+    }
+    var url = httpsHref(e.url);
+    var box = el('div', 'oc-card'); box.dataset.kind = EMBED_KINDS.indexOf(e.kind) >= 0 ? e.kind : 'link';
+    var img = typeof e.image === 'string' && /^https:\/\/openvibe\.media\/[^\s"'<>]+$/.test(e.image) ? httpsHref(e.image) : null;
+    if (img) {
+      var picLink = el('a', 'oc-card-pic'); picLink.href = url || img; picLink.target = '_blank'; picLink.rel = 'noopener nofollow';
+      var picture = document.createElement('img'); picture.src = img; picture.alt = ''; picture.loading = 'lazy'; picture.decoding = 'async';
+      picture.setAttribute('data-oc-card-pic', '1');
+      picLink.appendChild(picture); box.appendChild(picLink);
+      watchCardPicture(picture);
+    }
+    var body = el('div', 'oc-card-body');
+    if (url) { var title = el('a', 'oc-card-title', e.title); title.href = url; title.target = '_blank'; title.rel = 'noopener nofollow'; body.appendChild(title); }
+    else body.appendChild(el('span', 'oc-card-title', e.title));
+    if (typeof e.price === 'string' && e.price) {
+      var pr = el('p', 'oc-card-line oc-card-price'); pr.appendChild(el('b', '', e.price));
+      if (typeof e.was === 'string' && e.was) { pr.appendChild(document.createTextNode(' ')); pr.appendChild(el('s', '', e.was)); }
+      body.appendChild(pr);
+    }
+    if (typeof e.description === 'string' && e.description) body.appendChild(el('p', 'oc-card-line', e.description));
+    if (typeof e.by === 'string' && e.by) body.appendChild(el('p', 'oc-card-line', 'by ' + e.by));
+    if (e.live === true) { var live = el('p', 'oc-card-note'); live.appendChild(el('span', 'oc-badge oc-badge-mod', 'LIVE')); body.appendChild(live); }
+    box.appendChild(body);
+    if (mayHide && messageId) box.appendChild(hideButton(messageId));
+    return box;
+  }
+  function addCard(li, m) {
+    var mayHide = mayHideCards(li ? li.dataset.user : 0);
+    if (m && Array.isArray(m.embeds) && m.embeds.length) {
+      var mid = Number(m.id || (li && li.dataset.id) || 0);
+      m.embeds.slice(0, 3).forEach(function (e) {
+        var c = embedCard(e, mayHide, mid);
+        if (c) li.appendChild(c);
+      });
+      mountRunCards(li);
+      return;
+    }
+    var c = m && m.card && m.card.kind === 'agent-run' ? embedCard(m.card) : linkCard(m && m.card); if (c) li.appendChild(c);
+    mountRunCards(li);
+  }
+  // A preview that landed after its message: replace the line's cards with the finished list. A message whose
+  // cards were taken back shows the note instead, and the ones who may put them back get the button.
+  function updateEmbeds(id, embeds, hidden) {
+    if (!feed || !Array.isArray(embeds)) return;
+    var li = feed.querySelector('[data-id="' + Number(id) + '"]');
+    if (!li) return;
+    Array.prototype.forEach.call(li.querySelectorAll('.oc-card, .ovlc, .oc-agent-run'), function (c) { c.remove(); });
+    var note = li.querySelector('.oc-card-hidden-note');
+    if (note) note.remove();
+    if (hidden) { li.appendChild(hiddenNote(li, Number(id))); return; }
+    addCard(li, { embeds: embeds, id: Number(id) });
+  }
+  // The note under a message whose cards were taken back.
+  function hiddenNote(li, id) {
+    var box = el('span', 'oc-card-hidden-note');
+    box.appendChild(el('span', '', 'Previews hidden'));
+    if (mayHideCards(li ? li.dataset.user : 0)) {
+      var show = el('button', 'oc-link', 'Show previews'); show.type = 'button';
+      show.addEventListener('click', function () { setHidden(id, false); });
+      box.appendChild(show);
+    }
+    return box;
+  }
+  // Take a message's cards back, or put them back (server/rooms/routes.js).
+  function setHidden(id, hidden) {
+    if (!cfg || !cfg.room) return;
+    var api = '/api/chat/rooms/' + encodeURIComponent(cfg.room) + '/messages/' + Number(id) + '/embeds/hidden';
+    fetch(api, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hidden: !!hidden }) })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (out) { if (out) updateEmbeds(id, out.embeds || [], !!out.hidden); })
+      .catch(function () {});
+  }
+
+  function mountRunCards(root) { if (window.OpenVibeAgentRunCards) window.OpenVibeAgentRunCards.mountAll(root); }
+  // A message's text element for an edit or an "edited" mark (a room line, a DM line, a bubble).
+  function rowText(li) { return li && li.querySelector('.oc-text, .oc-bubble'); }
+  function rowMine(li) {
+    if (!li || !cfg.me) return false;
+    if (cfg.view === 'dm') return li.classList.contains('oc-mine') || li.classList.contains('oc-bubble-mine') || Number(li.dataset.user) === Number(cfg.me);
+    return Number(li.dataset.user) === Number(cfg.me);
+  }
+  function rowMessage(li) {
+    var mark = li && li.querySelector('.oc-edited');
+    var t = rowText(li);
+    return {
+      id: li ? Number(li.dataset.id) || 0 : 0,
+      user_id: li ? Number(li.dataset.user) || 0 : 0,
+      message: t ? String(t.textContent || '').trim() : '',
+      edited_at: mark ? mark.getAttribute('data-edited-at') || null : null,
+    };
+  }
+  // openvibe.design rule 138: one cluster at the row's corner, never in its words (shared messages.js).
+  function offerActions(li, m, mine) {
+    if (!li || !m || !m.id || !window.OVMessages) return;
+    // Global (12-16, Codex's comparison with Live's old global chat: no Reply, no actions on others' lines): Reply and Copy
+    // on every line for someone signed in, Edit on their own.
+    if (cfg.view === 'global' && cfg.me && !li.classList.contains('oc-ev-row')) {
+      window.OVMessages.actions(li, mine ? ['reply', 'edit', 'copy'] : ['reply', 'copy'], { message: m, mine: !!mine, onAction: onMessageAction });
+      li.__ovm = m;
+      return;
+    }
+    if (!mine) return;
+    var ids = ['edit'];
+    if (cfg.view === 'room' || cfg.view === 'dm') ids.push('delete');
+    var old = li.querySelector('.oc-del');
+    if (old) old.hidden = true;
+    window.OVMessages.actions(li, ids, { message: m, mine: true, onAction: onMessageAction });
+    li.__ovm = m;
+  }
+  function applyEdit(id, m) {
+    if (!feed) return;
+    var li = feed.querySelector('[data-id="' + Number(id) + '"]');
+    if (!li) return;
+    var t = rowText(li);
+    if (t) { t.textContent = ''; t.removeAttribute('data-emotes'); if (cfg.view === 'room') textWithRoomEmoji(t, m.message, m.mentions); else { textWithLinks(t, m.message, m.mentions); if (cfg.view === 'global') emotify(t, li.dataset.stream); } }
+    Array.prototype.forEach.call(li.querySelectorAll('.oc-edited, .ovm-edited'), function (x) { x.remove(); });
+    if (t && m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
+    var mm = { id: Number(m.id) || Number(id), user_id: Number(m.user_id) || 0, message: String(m.message || ''), edited_at: m.edited_at || null };
+    li.__ovm = mm;
+    if (rowMine(li)) offerActions(li, mm, true);
+    Array.prototype.forEach.call(li.querySelectorAll('.oc-card'), function (c) { c.remove(); });
+    addCard(li, m);
+    if (roomFeed) roomFeed.refresh();
+  }
+  function editBase() {
+    if (cfg.view === 'dm') return '/api/dm/conversations/' + encodeURIComponent(cfg.conversation);
+    if (cfg.view === 'room') return '/api/chat/rooms/' + encodeURIComponent(cfg.room);
+    return '/api/chat';
+  }
+  function saveEdit(m, body) {
+    if (!m || !m.id) return Promise.resolve(false);
+    return fetch(editBase() + '/messages/' + encodeURIComponent(m.id), {
+      method: 'PATCH', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: body }),
+    }).then(function (r) {
+      return r.json().then(function (d) { if (!r.ok) throw Error(d.error || 'Could not edit'); applyEdit(m.id, d.message); return true; });
+    }).catch(function (err) { showError(err.message); return false; });
+  }
+  // A view whose box is not on mount() gets the same bar and keys in plain markup (Vibe has its own).
+  function plainEdit(li, m) {
+    if (!form || !input) return;
+    var bar = form.querySelector('.oc-edit-bar');
+    if (!bar) {
+      bar = el('div', 'oc-bar oc-edit-bar');
+      bar.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/></svg><b>Editing your message</b><span>Enter saves · Esc cancels</span>';
+      var x = el('button', 'oc-bar-x', '×'); x.type = 'button'; x.setAttribute('aria-label', 'Stop editing');
+      x.addEventListener('click', function () { stopPlainEdit(); });
+      bar.appendChild(x); form.insertBefore(bar, form.firstChild);
+    }
+    var draft = input.value;
+    function stopPlainEdit() { if (bar) bar.remove(); input.value = draft; input.dispatchEvent(new Event('input', { bubbles: true })); form.__plainEdit = null; input.focus(); }
+    function keydown(e) {
+      if (!form.__plainEdit) return;
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); stopPlainEdit(); }
+      else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.stopPropagation(); saveEdit(m, input.value.trim()).then(function (ok) { if (ok) stopPlainEdit(); }); }
+    }
+    input.value = m.message; input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+    form.__plainEdit = { stop: stopPlainEdit };
+    input.addEventListener('keydown', keydown, true);
+    var oldStop = stopPlainEdit;
+    stopPlainEdit = function () { input.removeEventListener('keydown', keydown, true); oldStop(); };
+  }
+  function startEdit(li) {
+    var m = li && (li.__ovm || rowMessage(li));
+    if (!m || !m.id) return;
+    var c = form && form.__ovcComposer;
+    if (c && typeof c.edit === 'function') {
+      c.edit({ text: m.message, onSave: function (next) { return saveEdit(m, next); } });
+      return;
+    }
+    plainEdit(li, m);
+  }
+  function deleteRow(li, m) {
+    var f = li && li.querySelector('.oc-del form');
+    if (f) { if (f.requestSubmit) f.requestSubmit(); else f.submit(); return; }
+    if (cfg.view === 'dm') {
+      fetch('/api/dm/conversations/' + encodeURIComponent(cfg.conversation) + '/messages/' + encodeURIComponent(m.id), { method: 'DELETE', credentials: 'same-origin' })
+        .then(function (r) { if (!r.ok) throw Error('Could not delete this message'); li.remove(); })
+        .catch(function (err) { showError(err.message); });
+      return;
+    }
+    showError('This message cannot be deleted here.');
+  }
+  function onMessageAction(action, m, li) {
+    if (action === 'edit') startEdit(li);
+    else if (action === 'delete') deleteRow(li, m);
+    else if (action === 'reply') startReply(li, m);
+    else if (action === 'copy') copyRow(li);
+  }
+  // ── Replies on Global (the chat server keeps reply_to_id and sends the parent's words with a new line) ──
+  var replying = null;   // { id, name, text }
+  function nameOf(li) { var n = li && li.querySelector('.oc-name'); return n ? String(n.textContent || '').trim() : 'someone'; }
+  function startReply(li, m) {
+    var input = document.getElementById('oc-input') || document.querySelector('#oc-compose textarea, #oc-compose input[type="text"]');
+    var form = input && input.form;
+    if (!form) return;
+    var t = rowText(li);
+    replying = { id: Number(m && m.id) || Number(li.dataset.id) || 0, name: nameOf(li), text: t ? String(t.textContent || '').trim().slice(0, 100) : '' };
+    var bar = document.getElementById('oc-replying');
+    if (!bar) {
+      bar = el('div', 'oc-replying'); bar.id = 'oc-replying'; bar.setAttribute('role', 'status');
+      form.parentNode.insertBefore(bar, form);
+    }
+    bar.textContent = '';
+    var words = el('span', 'oc-replying-words');
+    words.appendChild(document.createTextNode('Replying to '));
+    words.appendChild(el('b', null, replying.name));
+    if (replying.text) words.appendChild(el('span', 'oc-replying-quote', replying.text));
+    bar.appendChild(words);
+    var x = el('button', 'oc-replying-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Do not reply');
+    x.addEventListener('click', function () { stopReply(); input.focus(); });
+    bar.appendChild(x);
+    bar.hidden = false;
+    input.focus();
+  }
+  function stopReply() { replying = null; var bar = document.getElementById('oc-replying'); if (bar) bar.hidden = true; }
+  function copyRow(li) {
+    var t = rowText(li); var words = t ? String(t.textContent || '').trim() : '';
+    if (!words) return;
+    var done = function () { li.classList.add('oc-copied'); setTimeout(function () { li.classList.remove('oc-copied'); }, 1200); };
+    try { navigator.clipboard.writeText(words).then(done, function () {}); } catch (e) { /* no clipboard here */ }
+  }
+  // A reply shows the line it answers: from the message (a new line carries reply_to), or from that line in the feed.
+  function quoteFor(li, ref) {
+    if (!li || li.querySelector('.oc-reply-to')) return;
+    var q = el('button', 'oc-reply-to'); q.type = 'button';
+    q.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v5"/></svg>';
+    q.appendChild(el('b', null, ref.name || 'someone'));
+    q.appendChild(el('span', null, ref.text || 'an earlier message'));
+    q.title = 'Show the message this answers';
+    q.addEventListener('click', function () {
+      var p = feed && feed.querySelector('[data-id="' + Number(ref.id) + '"]');
+      if (!p) return;
+      var card = roomFeed && roomFeed.cardOf(p);
+      if (card) card.querySelector('details').open = true;
+      p.scrollIntoView({ block: 'center', behavior: document.documentElement.getAttribute('data-ov-motion') === 'off' ? 'auto' : 'smooth' });
+      p.classList.remove('oc-flash'); void p.offsetWidth; p.classList.add('oc-flash');
+    });
+    // Above the line, as a reference to what it answers (the line's own words keep their place).
+    li.insertBefore(q, li.firstChild);
+  }
+  function resolveReplies() {
+    if (!feed) return;
+    Array.prototype.forEach.call(feed.querySelectorAll('li[data-reply-to]:not(.oc-has-quote)'), function (li) {
+      var id = Number(li.dataset.replyTo); if (!id) return;
+      var p = feed.querySelector('[data-id="' + id + '"]');
+      li.classList.add('oc-has-quote');
+      var visible = p && !(roomFeed && p.hasAttribute('data-ai'));
+      var pt = visible && rowText(p);
+      quoteFor(li, { id: id, name: visible ? nameOf(p) : '', text: pt ? String(pt.textContent || '').trim().slice(0, 100) : '' });
+    });
+  }
+  // The server draws the first page: give its rows the same cluster and "edited" word as a row that arrives live.
+  function hydrateFeed() {
+    if (!feed || !window.OVMessages) return;
+    if (typeof window.OVMessages.tapToAct === 'function') window.OVMessages.tapToAct(feed);
+    Array.prototype.forEach.call(feed.querySelectorAll('[data-id]'), function (li) {
+      if (li.__ovmHydrated) return; li.__ovmHydrated = true;
+      var m = rowMessage(li); if (!m.id) return;
+      var mark = li.querySelector('.oc-edited'), t = rowText(li);
+      if (mark) {
+        var at = mark.getAttribute('data-edited-at');
+        mark.remove();
+        if (at && t) window.OVMessages.edited(t, at);
+      }
+      if (rowMine(li)) { m.user_id = Number(cfg.me); offerActions(li, m, true); }
+      else if (cfg.view === 'global') offerActions(li, m, false);
+      if (cfg.view === 'global' && t) emotify(t, li.dataset.stream);
+    });
+    if (cfg.view === 'global') resolveReplies();
+  }
+  // The moderators' Earlier versions, in a small sheet (never window.alert).
+  function showEditions(versions) {
+    var d = document.createElement('dialog'); d.className = 'oc-edits-sheet'; d.setAttribute('aria-label', 'Earlier versions');
+    var head = document.createElement('header');
+    var h = document.createElement('b'); h.textContent = 'Earlier versions'; head.appendChild(h);
+    var x = document.createElement('button'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.textContent = '×';
+    x.addEventListener('click', function () { d.close(); }); head.appendChild(x);
+    var list = document.createElement('ol');
+    (Array.isArray(versions) ? versions : []).forEach(function (v) {
+      var li = document.createElement('li'); var time = document.createElement('time');
+      var at = v && v.edited_at ? new Date(String(v.edited_at).replace(' ', 'T') + (/[zZ]|[+-]\d{2}:?\d{2}$/.test(String(v.edited_at)) ? '' : 'Z')) : null;
+      time.textContent = at && !isNaN(at) ? at.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+      var p = document.createElement('p'); p.textContent = String(v && v.message || '');
+      li.append(time, p); list.appendChild(li);
+    });
+    if (!list.children.length) { var p = document.createElement('p'); p.textContent = 'No earlier versions.'; list.appendChild(p); }
+    d.append(head, list);
+    d.addEventListener('click', function (e) { if (e.target === d) d.close(); });
+    document.body.appendChild(d);
+    if (d.showModal) d.showModal(); else d.setAttribute('open', '');
+  }
+  if (feed) feed.addEventListener('click', function (e) {
+    var earlier = e.target.closest && e.target.closest('.oc-edits');
+    if (!earlier || !cfg.room) return;
+    var li = earlier.closest('[data-id]'); if (!li) return;
+    fetch('/api/chat/rooms/' + encodeURIComponent(cfg.room) + '/messages/' + encodeURIComponent(li.dataset.id) + '/edits', { credentials: 'same-origin' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { showEditions(d && d.versions); })
+      .catch(function () { showError('Could not load earlier versions'); });
+  });
+
   // Display only (the server decides who may do what): the same badges the page renders.
   var BADGES = { admin: ['oc-badge oc-badge-staff', 'staff'], global_mod: ['oc-badge oc-badge-mod', 'mod'] };
   function badge(role) { var b = BADGES[role]; return b ? el('span', b[0], b[1]) : null; }
   function removeEmpty() { var e = feed && feed.querySelector('.oc-empty'); if (e) e.remove(); }
+  // ── Global's personal relay hiding and new-lines pill (12-16, Task K) ──
+  // A relayed name ("[RS] someone") has no OpenVibe account. Hiding their lines is this browser's choice, kept per
+  // platform+name in localStorage; hidden lines collapse to a one-line "N hidden line(s)" row that expands on click.
+  var HIDDEN_RELAY_KEY = 'ov-chat-hidden-relays';
+  var hiddenRelays = null, relayToast = null, relayToastTimer = 0, newPillRow = null, newCount = 0;
+  function relayKey(platform, name) { return String(platform || '').toLowerCase() + ':' + String(name || '').trim().toLowerCase(); }
+  function readHiddenRelays() {
+    if (hiddenRelays) return hiddenRelays;
+    try {
+      var raw = window.localStorage.getItem(HIDDEN_RELAY_KEY);
+      var list = raw ? JSON.parse(raw) : [];
+      hiddenRelays = Array.isArray(list) ? list.filter(function (x) { return typeof x === 'string'; }) : [];
+    } catch (e) { hiddenRelays = []; }
+    return hiddenRelays;
+  }
+  function saveHiddenRelays(list) {
+    hiddenRelays = list;
+    try {
+      if (list.length) window.localStorage.setItem(HIDDEN_RELAY_KEY, JSON.stringify(list));
+      else window.localStorage.removeItem(HIDDEN_RELAY_KEY);
+    } catch (e) { /* storage blocked: hidden for this page anyway */ }
+  }
+  function relayIsHidden(key) { return readHiddenRelays().indexOf(key) >= 0; }
+  function setRelayHidden(platform, name, hide) {
+    var key = relayKey(platform, name), list = readHiddenRelays().slice(), at = list.indexOf(key);
+    if (hide && at < 0) list.push(key);
+    if (!hide && at >= 0) list.splice(at, 1);
+    saveHiddenRelays(list);
+    if (feed) Array.prototype.forEach.call(feed.querySelectorAll('.oc-msg[data-relay-id]'), function (li) {
+      if (li.dataset.relayId === key && hide) li.__ovRevealed = false;
+    });
+    rebuildHiddenRows();
+  }
+  function dismissRelayToast() {
+    clearTimeout(relayToastTimer);
+    if (relayToast && relayToast.parentNode) relayToast.parentNode.removeChild(relayToast);
+    relayToast = null;
+  }
+  function showRelayToast(text, undo) {
+    dismissRelayToast();
+    relayToast = el('div', 'oc-toast'); relayToast.setAttribute('role', 'status');
+    relayToast.appendChild(el('span', 'oc-toast-msg', text));
+    var b = el('button', 'oc-toast-act', 'Undo'); b.type = 'button';
+    b.addEventListener('click', function () { dismissRelayToast(); undo(); });
+    relayToast.appendChild(b);
+    document.body.appendChild(relayToast);
+    relayToastTimer = setTimeout(dismissRelayToast, 8000);
+  }
+  function rebuildHiddenRows() {
+    if (!feed || cfg.view !== 'global' || typeof feed.querySelectorAll !== 'function') return;
+    rebuildHiddenIn(feed);
+    if (roomFeed) {
+      Array.prototype.forEach.call(feed.querySelectorAll('.oc-global-room-lines'), rebuildHiddenIn);
+      roomFeed.refresh();
+    }
+  }
+  function rebuildHiddenIn(list) {
+    Array.prototype.forEach.call(list.querySelectorAll(':scope > .oc-hidden-row'), function (n) { n.remove(); });
+    var kids = Array.prototype.slice.call(list.children);
+    for (var i = 0; i < kids.length; i++) {
+      var li = kids[i];
+      if (!li.classList || !li.classList.contains('oc-msg') || !li.dataset.relayId) continue;
+      var hide = relayIsHidden(li.dataset.relayId) && !li.__ovRevealed;
+      li.classList.toggle('oc-hidden-line', hide);
+      if (!hide) continue;
+      var run = [li], j = i + 1;
+      while (j < kids.length) {
+        var n = kids[j];
+        if (n.classList && n.classList.contains('oc-msg') && n.dataset.relayId && relayIsHidden(n.dataset.relayId) && !n.__ovRevealed) {
+          n.classList.add('oc-hidden-line'); run.push(n); j++;
+        } else if (n.classList && (n.classList.contains('oc-hidden-row') || n.id === 'oc-history-state')) { j++; }
+        else break;
+      }
+      var row = el('li', 'oc-hidden-row');
+      var btn = el('button', 'oc-hidden-toggle', run.length + ' hidden ' + (run.length === 1 ? 'line' : 'lines'));
+      btn.type = 'button'; btn.setAttribute('aria-expanded', 'false');
+      btn.addEventListener('click', (function (lines) {
+        return function () {
+          lines.forEach(function (x) { x.__ovRevealed = true; x.classList.remove('oc-hidden-line'); });
+          rebuildHiddenRows();
+        };
+      })(run));
+      row.appendChild(btn);
+      list.insertBefore(row, run[0]);
+      i = j - 1;
+    }
+  }
+  function clearNewPill() {
+    newCount = 0;
+    if (newPillRow && newPillRow.parentNode) newPillRow.parentNode.removeChild(newPillRow);
+    newPillRow = null;
+  }
+  function showNewPill(n) {
+    if (!feed || cfg.view !== 'global' || n <= 0) { clearNewPill(); return; }
+    newCount = n;
+    if (!newPillRow) {
+      newPillRow = el('li', 'oc-new-pill-row');
+      var b = el('button', 'oc-new-pill'); b.type = 'button';
+      b.addEventListener('click', function () { clearNewPill(); toBottom(); });
+      newPillRow.appendChild(b);
+    }
+    newPillRow.querySelector('.oc-new-pill').textContent = n + ' new';
+    feed.appendChild(newPillRow);
+  }
   function append(li, id) {
-    if (!feed) return;
+    if (!feed || !li) return;
     if (id && feed.querySelector('[data-id="' + id + '"]')) return;
     var stick = nearBottom();
     removeEmpty();
-    feed.appendChild(li);
-    while (feed.children.length > 300) feed.removeChild(feed.firstChild);
-    if (stick) toBottom();
+    if (roomFeed) {
+      roomFeed.tail(li);
+      var rows = feed.querySelectorAll('.oc-msg[data-id]');
+      for (var i = 0; i < rows.length - 300; i++) rows[i].remove();
+    } else {
+      feed.appendChild(li);
+      while (feed.children.length > 300) {
+        var oldest = feed.querySelector('[data-id]');
+        if (!oldest) break;
+        oldest.remove();
+      }
+    }
+    if (cfg.view === 'global') {
+      rebuildHiddenRows();
+      if (li.classList.contains('oc-hidden-line')) { if (stick) toBottom(); }
+      else if (stick) { clearNewPill(); toBottom(); }
+      else showNewPill(newCount + 1);
+    } else if (stick) toBottom();
   }
   function showError(text) {
     var p = document.querySelector('.oc-live-error');
@@ -75,14 +830,45 @@
     clearTimeout(showError.t); showError.t = setTimeout(function () { p.remove(); }, 6000);
   }
 
+  // Names wear their items through shared 4.457.0's navbar (12-16, the owner: "users are still missing their
+  // hats/equips/name effects … on user's names everywhere"): the element that holds the name text carries
+  // data-ov-subject="usr_…", never a possibly recycled username. A marked name does not also
+  // draw the old per-message hat/effect (the hat would show twice); the old drawing stays only for a sender that
+  // cannot be marked: anonymous, or a relayed platform name.
+  var OV_SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+  function nameMeta(m, user) {
+    var keys = ['subject', 'subject_id', 'sender_subject_id', 'user_subject', 'actor_subject'];
+    if (m) for (var i = 0; i < keys.length; i++) { var v = m[keys[i]]; if (typeof v === 'string' && OV_SUBJECT.test(v)) return ['data-ov-subject', v]; }
+    return null;
+  }
+  function personName(m, cls) {
+    var meta = nameMeta(m);
+    var linked = !!(meta && m.username);
+    var who = el(linked ? 'a' : 'span', cls);
+    who.appendChild(wearing(m, m.display_name || m.username || 'someone', m.username));
+    if (linked) {
+      who.href = LIVE + '/u/' + meta[1];
+      who.setAttribute('data-subject', meta[1]);
+      who.setAttribute('data-handle', m.username);
+      who.setAttribute('aria-haspopup', 'dialog');
+    }
+    return who;
+  }
   // A name with the effect its person wears (m.nameFX from Live's decor; openvibe-shared items.css draws it).
   // Their hat (m.hatFX) goes just before the name, outside the effect so a gradient cannot hide it.
-  function wearing(m, text) {
+  function wearing(m, text, user) {
+    var meta = nameMeta(m, user);
+    if (meta) {
+      var marked = document.createElement('span');
+      marked.setAttribute(meta[0], meta[1]);
+      marked.appendChild(document.createTextNode(String(text == null ? '' : text)));
+      return marked;
+    }
     var frag = document.createDocumentFragment();
     var bf = m && m.badgeFX;
     if (bf && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(bf.mediaId || ''))) {
       var img = document.createElement('img');
-      img.className = 'ov-badge'; img.src = 'https://openvibe.media/o/' + bf.mediaId; img.alt = ''; img.width = 16; img.height = 16;
+      img.className = 'ov-badge'; img.src = 'https://openvibe.media/o/' + bf.mediaId + '?w=96'; img.alt = ''; img.width = 16; img.height = 16;
       img.setAttribute('loading', 'lazy'); img.setAttribute('aria-hidden', 'true');
       frag.appendChild(img);
     }
@@ -99,74 +885,771 @@
   }
 
   // ── Global chat ──
+  // Where a line was said and from which platform (12-16; pages.js whereChip / platformBadge draw the same for the first
+  // page): a chip with a screen glyph and the channel, and a relayed "[Twitch] someone" as the platform's logo and the
+  // person's name. The logos come from openvibe-shared/brands, loaded the first time one is needed.
+  var WHERE_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="13" rx="2.5"/><path d="M8 21h8"/><path d="m10 9.5 4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"/></svg>';
+  var PLATFORM_NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', facebook: 'Facebook', discord: 'Discord', rs: 'RobotStreamer' };
+  var PLATFORM_ALIAS = { yt: 'youtube', robotstreamer: 'rs' };
+  var PLATFORM_MARK = { rs: 'RS', youtube: 'YT' };
+  var PLATFORM_RE = /^\[(twitch|kick|youtube|yt|tiktok|x|facebook|discord|rs|robotstreamer)\]\s*/i;
+  function platformSlug(raw) { var s = String(raw || '').toLowerCase(); return PLATFORM_ALIAS[s] || s; }
+  function platformOf(name) {
+    var m = PLATFORM_RE.exec(String(name || ''));
+    return m ? { slug: platformSlug(m[1]), rest: String(name).slice(m[0].length) } : null;
+  }
+  var brandsWait = null;
+  function withBrands(fn) {
+    if (window.OVBrands) return fn(window.OVBrands);
+    if (!brandsWait) {
+      brandsWait = [];
+      var s = document.createElement('script'); s.src = '/shared/brands.js'; s.async = true;
+      s.onload = function () { var q = brandsWait || []; brandsWait = null; q.forEach(function (f) { try { f(window.OVBrands); } catch (e) { /* a letter stays */ } }); };
+      document.head.appendChild(s);
+    }
+    if (brandsWait) brandsWait.push(fn);
+  }
+  function platformBadge(slug) {
+    var title = 'From ' + (PLATFORM_NAMES[slug] || slug);
+    var b = el('span', 'oc-plat', PLATFORM_MARK[slug] || (PLATFORM_NAMES[slug] || slug).charAt(0));
+    b.title = title;
+    withBrands(function (B) {
+      var info = B && B.get(slug);
+      if (!info) return;
+      b.style.setProperty('--pc', info.hex);
+      b.innerHTML = B.svg(slug, { size: 12, title: title });
+    });
+    return b;
+  }
+  // Where a Global line was said: the channel's display name, its stream's title, a red pulse when it is live now
+  // (server/web/pages.js whereChip draws the same for the first page).
+  function whereChip(m) {
+    var channel = String(m.stream_channel || m.source_channel);
+    var name = String(m.stream_channel_name || channel).slice(0, 60);
+    var title = String(m.source_stream_title || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    var live = m.source_is_live === true || Number(m.source_is_live) === 1;
+    var a = el('a', 'oc-where' + (live ? ' is-live' : ''));
+    if (OV_SUBJECT.test(m.stream_channel_subject)) a.href = LIVE + '/u/' + m.stream_channel_subject;
+    a.title = 'Said in ' + name + "'s stream" + (title ? ': ' + title : '') + (live ? ' (live now)' : '');
+    var ic = el('span', 'oc-where-ic'); ic.setAttribute('aria-hidden', 'true');
+    if (live) ic.appendChild(el('i', 'oc-where-dot')); else ic.innerHTML = WHERE_ICON;
+    a.appendChild(ic);
+    a.appendChild(el('b', 'oc-where-n', name));
+    if (title) a.appendChild(el('span', 'oc-where-t', title));
+    return a;
+  }
+  // Global's announcements as cards (server/web/event-cards.js draws the same for the first page).
+  var EV_ICON = {
+    live: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/><path d="M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></svg>',
+    vod: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9.5 5 2.5-5 2.5z" fill="currentColor" stroke="none"/></svg>',
+    deploy: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 15c-1.5 1.3-2 4-2 6 2 0 4.7-.5 6-2"/><path d="M9 15 15 9c2-2 5-4 6-6-2 1-4 4-6 6l-6 6"/><path d="M9 15l-3-3 3-1M9 15l3 3 1-3"/></svg>',
+    rundown: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11a2 2 0 0 1 2 2v13a1 1 0 0 0 2 0V8"/><path d="M5 4v15a1 1 0 0 0 1 1h14"/><path d="M8 8h6M8 12h6M8 16h4"/></svg>'
+  };
+  var EV_KICKER = { live: 'Live now', vod: 'Saved broadcast', deploy: 'Updates', rundown: 'The Rundown' };
+  var EV_FROM = { live: ['OpenVibe', 'Live'], vod: ['OpenVibe', 'Live'], deploy: ['OpenVibe', 'Updates'], rundown: ['The Rundown', ''] };
+  var OWN_HOST = /^https:\/\/([a-z0-9-]+\.)*(openvibe\.[a-z]+|openre\.stream)(\/|$)/i;
+  function httpsUrl(u) { return typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/.test(u) ? u : null; }
+  function ownUrl(u) { return httpsUrl(u) && OWN_HOST.test(u) ? u : null; }
+  // A live card's picture: the stream's first frame (Live keeps it 30 days); a line saved with a live frame points there.
+  function liveThumb(u) { var own = ownUrl(u); if (!own) return null; var x = /^(https:\/\/[^/]+)\/api\/thumbnails\/stream-(\d{1,12})-\d+\.jpg$/.exec(own); return x ? x[1] + '/api/thumbnails/first-' + x[2] + '.jpg' : own; }
+  function lengthOf(s) { s = Math.max(0, Math.round(Number(s) || 0)); var h = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60); return h ? h + 'h ' + (mm < 10 ? '0' : '') + mm + 'm' : mm + 'm'; }
+  function eventOf(m) {
+    if (!m || (m.message_type || 'chat') !== 'system') return null;
+    var meta = m.metadata; if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
+    meta = meta || {};
+    // 12-16: the streamer, never the poster (OpenVibe.Live): the metadata's name, else the name the line says (event-cards.js).
+    var said = function (re) { return String(meta.name || (re.exec(String(m.message || '')) || [])[1] || m.display_name || m.username || 'Someone').trim().slice(0, 80); };
+    if (meta.kind === 'live_link' && httpsUrl(meta.url)) return { kind: 'live', url: meta.url, thumb: liveThumb(meta.thumb), title: said(/^\u{1F534}\s*(.{1,80}?) is live\b/u) + ' is live', sub: String(meta.title || m.source_stream_title || '').slice(0, 160), action: 'Watch' };
+    var name = said(/^\u{1F4FC}\s*(.{1,80}?) saved a broadcast\b/u);
+    if (meta.kind === 'vod_link' && httpsUrl(meta.url)) return { kind: 'vod', url: meta.url, thumb: ownUrl(meta.thumbnail_url), title: meta.title ? String(meta.title).slice(0, 160) : 'A saved broadcast', sub: name + ' saved a broadcast', badge: meta.duration ? lengthOf(meta.duration) : '', action: 'Watch' };
+    if (meta.kind === 'deploy' && Array.isArray(meta.commits) && meta.commits.length) {
+      var subjects = meta.commits.map(function (c) { return String((c && c.subject) || '').replace(/\s*\(#\d+\)\s*$/, '').replace(/\s*\((?=[^)]*[\/<>`{}=_])[^)]*\)/g, '').replace(/\s{2,}/g, ' ').trim(); }).filter(Boolean);
+      return { kind: 'deploy', url: 'https://openvibe.network/updates', title: subjects.length + ' update' + (subjects.length === 1 ? '' : 's') + ' shipped', items: subjects.slice(0, 3), more: Math.max(0, subjects.length - 3), action: 'See what shipped' };
+    }
+    var r = /^📰\s*([^:]{1,60}):\s*[“"](.{1,200})[”"]\s*at\s*(https:\/\/\S+)\s*$/.exec(String(m.message || ''));
+    if (r && httpsUrl(r[3])) return { kind: 'rundown', url: r[3], title: r[2], sub: 'From ' + r[1].trim() + "'s stream", action: 'Read' };
+    return null;
+  }
+  function cardFor(ev) {
+    var a = el('a', 'oc-ev oc-ev--' + ev.kind + (ev.thumb ? '' : ' oc-ev--nopic')); a.href = ev.url; a.target = '_blank'; a.rel = 'noopener';
+    if (ev.thumb) {
+      var pic = el('span', 'oc-ev-pic'); var img = el('img'); img.src = ev.thumb; img.alt = ''; img.loading = 'lazy'; img.decoding = 'async'; img.width = 128; img.height = 72; pic.appendChild(img);
+      if (ev.kind === 'live') pic.appendChild(el('span', 'oc-ev-live', 'LIVE'));
+      if (ev.badge) pic.appendChild(el('span', 'oc-ev-len', ev.badge));
+      a.appendChild(pic);
+    } else { var ico = el('span', 'oc-ev-ico'); ico.setAttribute('aria-hidden', 'true'); ico.innerHTML = EV_ICON[ev.kind]; a.appendChild(ico); }
+    var body = el('span', 'oc-ev-body');
+    body.appendChild(el('span', 'oc-ev-kick', EV_KICKER[ev.kind]));
+    body.appendChild(el('span', 'oc-ev-title', ev.title));
+    if (ev.sub) body.appendChild(el('span', 'oc-ev-sub', ev.sub));
+    if (ev.items) { var ul = el('ul', 'oc-ev-items'); ev.items.forEach(function (s) { ul.appendChild(el('li', null, s)); }); if (ev.more) ul.appendChild(el('li', 'oc-ev-more', 'and ' + ev.more + ' more')); body.appendChild(ul); }
+    a.appendChild(body);
+    a.appendChild(el('span', 'oc-ev-go', ev.action));
+    return a;
+  }
+
+  // A card picture that does not load (12-16, UI note #1649: older go-live cards for streams that kept no first frame
+  // and have no recording show a broken picture, /api/thumbnails/first-<id>.jpg answers 404): the picture box goes, the
+  // card gets oc-ev--nopic, and the kind's glyph tile stands where the picture was. One delegated error listener on the
+  // feed, capture phase (a picture's error does not bubble); the CSP allows no inline onerror.
+  function evCardNoPic(img) {
+    var pic = img && img.closest ? img.closest('.oc-ev-pic') : null;
+    var card = pic && pic.closest ? pic.closest('.oc-ev') : null;
+    if (!pic || !card) return;
+    var found = /(?:^|\s)oc-ev--([a-z]+)/.exec(card.className || '');
+    var kind = found ? found[1] : '';
+    card.classList.add('oc-ev--nopic');
+    var ico = document.createElement('span');
+    ico.className = 'oc-ev-ico';
+    ico.setAttribute('aria-hidden', 'true');
+    ico.innerHTML = EV_ICON[kind] || EV_ICON.rundown;
+    pic.replaceWith(ico);
+  }
+  if (feed) {
+    feed.addEventListener('error', function (ev) {
+      var t = ev && ev.target;
+      if (!t || t.tagName !== 'IMG' || !t.closest || !t.closest('.oc-ev-pic')) return;
+      evCardNoPic(t);
+    }, true);
+  }
+  // Task CN: a channel !sound command relayed to Global is the same "played !name" pill as in the channel, never
+  // dropped or shown as raw text. The sound payload rides on the live frame as m.sound and in history under
+  // metadata.sound; old rows carry only metadata.
+  function channelSoundOf(m) {
+    if (!m) return null;
+    if (m.message_type === 'channel-sound') {
+      if (m.sound && typeof m.sound === 'object') return m.sound;
+      var meta = m.metadata;
+      if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
+      return meta && meta.sound && typeof meta.sound === 'object' ? meta.sound : null;
+    }
+    return null;
+  }
+  function channelSoundPill(m) {
+    var snd = channelSoundOf(m);
+    if (!snd) return null;
+    var cmd = String(snd.command || '').replace(/[^a-z0-9_-]/gi, '').slice(0, 40);
+    // Never echo raw user arguments: only the canonical command and the parsed speed/pitch modifiers drawn below.
+    var label = 'played !' + cmd;
+    var pill = el('span', 'channel-sound-pill');
+    var ic = document.createElement('i'); ic.className = 'fa-solid fa-volume-high'; ic.setAttribute('aria-hidden', 'true'); pill.appendChild(ic);
+    pill.appendChild(document.createTextNode(' ' + label));
+    var sp = Number(snd.speed || 1);
+    if (Math.abs(sp - 1) > 0.001) {
+      var bs = el('span', 'channel-sound-mod'); bs.appendChild(el('i', 'fa-solid fa-gauge-high')); bs.appendChild(document.createTextNode(' ' + sp.toFixed(2) + 'x')); pill.appendChild(bs);
+    }
+    var ps = Number(snd.pitchShift || 0);
+    if (Math.abs(ps) > 0.5) {
+      var bp = el('span', 'channel-sound-mod'); bp.appendChild(el('i', 'fa-solid fa-music')); bp.appendChild(document.createTextNode(' ' + (ps > 0 ? '+' : '') + Math.round(ps))); pill.appendChild(bp);
+    }
+    return pill;
+  }
   function globalItem(m) {
-    var li = el('li', 'oc-msg'); li.dataset.id = m.id || '';
+    var ev = eventOf(m);
+    if (ev) {
+      // 12-16: the kind's mark where a person's picture sits, who it is from and when, then the card (event-cards.js rowHtml).
+      var row = el('li', 'oc-msg oc-ev-row oc-ev-row--' + ev.kind); row.dataset.id = m.id || '';
+      var mark = el('span', 'oc-ev-mark'); mark.setAttribute('aria-hidden', 'true'); mark.innerHTML = EV_ICON[ev.kind]; row.appendChild(mark);
+      var f = EV_FROM[ev.kind] || ['OpenVibe', ''];
+      var from = el('span', 'oc-ev-from', f[0]); if (f[1]) { from.appendChild(el('span', 'oc-ev-dot', '.')); from.appendChild(el('span', 'oc-ev-tld', f[1])); }
+      row.appendChild(from); row.appendChild(document.createTextNode(' '));
+      row.appendChild(clock(m.timestamp)); row.appendChild(document.createTextNode(' ')); row.appendChild(cardFor(ev)); return row;
+    }
+    var li = el('li', 'oc-msg'); li.dataset.id = m.id || ''; li.dataset.user = m.user_id || '';
+    // The picture the message names (12-18): Media pictures at 80 px WebP (an item SVG at its raw address never draws).
+    if (typeof m.avatar_url === 'string' && /^https:\/\/[^\s"')]+$/.test(m.avatar_url)) li.dataset.av = /^https:\/\/openvibe\.media\/o\/med_[0-9A-Z]{26}$/.test(m.avatar_url) ? m.avatar_url + '?w=80&fmt=webp' : m.avatar_url;
     li.appendChild(clock(m.timestamp)); li.appendChild(document.createTextNode(' '));
     var handle = m.core_username || (m.user_id ? m.username : null);
     var name = m.display_name || m.username || m.anon_id || 'someone';
+    var sp = platformSlug(m.source_platform);
+    var plat = (PLATFORM_NAMES[sp] ? { slug: sp, rest: name } : null) || platformOf(name) || platformOf(m.username);
+    if (plat && platformOf(name)) name = platformOf(name).rest || 'someone';
+    var isRelay = !handle && !!plat;
+    if (isRelay) {
+      li.dataset.relayId = relayKey(plat.slug, name);
+      // Use the relay's actual handle, never the display name used for its badge/card.
+      var raw = String(m.username || '').trim(), tagged = platformOf(raw);
+      if (tagged && tagged.slug === plat.slug) raw = tagged.rest.trim();
+      else {
+        var label = /^([a-z]+):(.+)$/i.exec(raw);
+        if (label && platformSlug(label[1]) === plat.slug) raw = label[2].trim();
+      }
+      if (raw) li.dataset.authorRelay = relayKey(plat.slug, raw);
+    }
     var who;
-    if (handle) { who = el('a', 'oc-name'); who.appendChild(wearing(m, name)); who.href = LIVE + '/@' + encodeURIComponent(handle); if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color); }
-    else who = el('span', 'oc-name oc-anon', name);
+    if (handle) { who = el('a', 'oc-name'); who.appendChild(wearing(m, name, handle)); if (OV_SUBJECT.test(m.subject)) { who.href = LIVE + '/u/' + m.subject; who.setAttribute('data-subject', m.subject); who.setAttribute('data-handle', handle); } if (/^(https:\/\/|\/[^/])/.test(String(m.avatar_url || ''))) who.setAttribute('data-av', m.avatar_url); if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color); }
+    else if (isRelay) { who = el('button', 'oc-name oc-anon oc-relay-name'); who.type = 'button'; who.setAttribute('data-relay-platform', plat.slug); who.setAttribute('data-relay-name', name); who.setAttribute('aria-haspopup', 'dialog'); who.appendChild(wearing(m, name, null)); }
+    else { who = el('span', 'oc-name oc-anon'); who.appendChild(wearing(m, name, null)); }
+    if (plat) who.insertBefore(platformBadge(plat.slug), who.firstChild);
     li.appendChild(who);
+    addAiMark(li, m);
     var b = badge(m.role); if (b) li.appendChild(b);
+    if (m.stream_channel || m.source_channel) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(m)); }
     li.appendChild(document.createTextNode(' '));
-    var t = el('span', 'oc-text'); textWithLinks(t, m.message); li.appendChild(t);
+    var t = el('span', 'oc-text');
+    var soundPill = channelSoundPill(m);
+    if (soundPill) { li.classList.add('oc-channel-sound'); t.appendChild(soundPill); }
+    else textWithLinks(t, m.message, m.mentions);
+    li.appendChild(t);
+    var sourceStream = m.source_stream_id || m.stream_id;
+    if (sourceStream) li.dataset.stream = sourceStream;
+    if (m.channel_user_id) li.dataset.channelOwner = m.channel_user_id;
+    if (!soundPill) emotify(t, m.stream_id);
+    if (m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
+    var attached = mediaAttachments(m.media_attachments); if (attached) li.appendChild(attached);
+    addCard(li, m);
+    offerActions(li, { id: m.id, user_id: m.user_id, message: m.message, edited_at: m.edited_at }, Number(m.user_id) === Number(cfg.me));
+    if (m.reply_to && m.reply_to.id) {
+      li.classList.add('oc-has-quote'); li.dataset.replyTo = m.reply_to.id;
+      var hiddenAi = roomFeed && aiMark.isMessage(m.reply_to);
+      quoteFor(li, { id: m.reply_to.id, name: hiddenAi ? '' : m.reply_to.username, text: hiddenAi ? '' : m.reply_to.message });
+    }
+    else if (m.reply_to_id) li.dataset.replyTo = m.reply_to_id;
     return li;
   }
   function removeIds(ids) {
     if (!feed || !Array.isArray(ids)) return;
     ids.forEach(function (id) { var x = feed.querySelector('[data-id="' + Number(id) + '"]'); if (x) x.remove(); });
+    if (roomFeed) rebuildHiddenRows();
   }
-  // After a reconnect: what was written meanwhile, and what was deleted meanwhile (deleted_ids).
-  function catchUp() {
-    return fetch('/api/chat/global/history?after_id=' + latest + '&limit=200', { credentials: 'same-origin' })
+  // ── Where you stopped reading Global (the owner, 11-17: "remember where you were in the chat last … save it
+  // locally and on the server … new messages … wherever you last read"): the same mark as the menu's Global on every
+  // OpenVibe site (GET/POST /api/chat/global/read). The room opens at a New messages line when lines came after it; a
+  // line counts as read once it has been on screen a moment (or comes while you are at the end), so the menu's count
+  // follows what you read here.
+  function globalReads() {
+    if (!cfg.me || !feed) return { seen: function () {} };
+    var sent = 0, want = 0, timer = null, dwell = null;
+    var idOf = function (x) { return Number(x && x.dataset && x.dataset.id) || 0; };
+    function flush(leaving) {
+      clearTimeout(timer);
+      if (want <= sent) return;
+      var id = want; var prev = sent; sent = id;
+      fetch('/api/chat/global/read', { method: 'POST', credentials: 'same-origin', keepalive: !!leaving, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id }) })
+        .then(function (r) { if (!r.ok && sent === id) sent = prev; }, function () { if (sent === id) sent = prev; });
+    }
+    function mark(id) { if (id <= want) return; want = id; clearTimeout(timer); timer = setTimeout(function () { flush(false); }, 1200); }
+    /** The newest line whose middle is on screen. */
+    function lastOnScreen() {
+      var box = feed.getBoundingClientRect(), items = feed.querySelectorAll('[data-id]');
+      for (var i = items.length - 1; i >= 0; i--) {
+        var target = roomFeed ? roomFeed.visualAnchor(items[i]) : items[i];
+        var r = target.getBoundingClientRect(), mid = (r.top + r.bottom) / 2;
+        if ((!roomFeed || r.height) && mid < box.bottom && mid > box.top) return idOf(items[i]);
+      }
+      return 0;
+    }
+    function settle() {
+      clearTimeout(dwell);
+      dwell = setTimeout(function () {
+        if (document.hidden) return;
+        var id = lastOnScreen(); if (!id) return;
+        mark(id);
+        if (roomFeed) roomFeed.setRead(id, cfg.me);
+        Array.prototype.forEach.call(feed.querySelectorAll('.oc-new'), function (x) { if (idOf(x) <= id) { x.classList.remove('oc-new'); x.classList.add('oc-was-new'); } });
+      }, 450);
+    }
+    feed.addEventListener('scroll', settle, { passive: true });
+    document.addEventListener('visibilitychange', function () { if (document.hidden) flush(true); else settle(); });
+    window.addEventListener('pagehide', function () { flush(true); });
+    fetch('/api/chat/global/read', { credentials: 'same-origin', cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) {
-        if (!d || !d.messages) return;
-        removeIds(d.deleted_ids);
-        d.messages.forEach(function (m) { if ((m.message_type || 'chat') === 'chat' && !m.is_deleted) append(globalItem(m), m.id); });
-        if (d.latest_id) latest = Math.max(latest, d.latest_id);
-      }).catch(function () {});
+        var last = d ? Number(d.last_read_id) || 0 : 0;
+        if (last > sent) sent = last;
+        var first = null;
+        if (last) Array.prototype.forEach.call(feed.querySelectorAll('[data-id]'), function (x) {
+          if (idOf(x) > last && String(x.dataset.user || '') !== String(cfg.me)) { x.classList.add('oc-new'); if (!first) first = x; }
+        });
+        if (roomFeed) {
+          roomFeed.setRead(last, cfg.me);
+          first = roomFeed.cardOf(first) || first;
+        }
+        if (first && first.previousElementSibling) {
+          var line = el('li', 'oc-new-line'); line.setAttribute('role', 'separator'); line.setAttribute('aria-label', 'New messages below');
+          line.appendChild(el('span', '', 'New messages'));
+          feed.insertBefore(line, first);
+          feed.scrollTop = Math.max(0, feed.scrollTop + line.getBoundingClientRect().top - feed.getBoundingClientRect().top - Math.min(feed.clientHeight * 0.22, 140));
+        }
+        settle();
+      }).catch(function () { settle(); });
+    return { seen: function () { if (nearBottom()) settle(); } };
   }
+  var reads = { seen: function () {} };
+
+  // ── Who is here (12-16, the owner on Global: "you cant view who is live in the chat room like you could in old global
+  // … add users list type shit"): the header's button shows a live-first facepile and count; it opens the list,
+  // who is live first (with the way to their stream), then everyone else here, then the guests. The chat server builds
+  // it per viewer (getUserList: a stranger's state is never disclosed, someone hidden from user lists is only counted).
+  function hereGlyph(name) {
+    var icon = el('i'); icon.setAttribute('data-ov-icon', name); icon.setAttribute('aria-hidden', 'true');
+    return icon;
+  }
+  function hereClose(onClose) {
+    var button = el('button', 'oc-here-x'); button.type = 'button'; button.setAttribute('aria-label', 'Close');
+    button.appendChild(hereGlyph('close')); button.addEventListener('click', onClose);
+    return button;
+  }
+  function hereList() {
+    var btn = document.getElementById('oc-here');
+    if (!btn) return { update: function () {}, ask: function () {} };
+    var pop = null, last = null, ask = function () {};
+    var self = btn.querySelector('.oc-global-self');
+    function face(u) {
+      var f = el('span', 'oc-here-face');
+      if (u.avatar_url && /^https:\/\//.test(String(u.avatar_url))) { var img = el('img'); img.src = u.avatar_url; img.alt = ''; img.loading = 'lazy'; img.width = 28; img.height = 28; f.appendChild(img); }
+      else f.textContent = String(u.display_name || u.username || '?').trim().charAt(0).toUpperCase();
+      var s = presenceState(u.presence);
+      if (s) { f.dataset.state = s; f.style.setProperty('--ovp', PRESENCE[s].color); }
+      return f;
+    }
+    // 12-19 (the owner, on Maticus asking where the Global guest list went: "displays the avatars stacked up of the
+    // people/anons that are online in the room, so that users don't get confused"): guests get a face in the pile too.
+    function guestFace() {
+      var g = el('span', 'oc-here-face oc-here-guest');
+      g.appendChild(hereGlyph('user'));
+      return g;
+    }
+    function row(u) {
+      var li = el('li', 'oc-here-row');
+      var who = el('a', 'oc-here-who'); who.href = LIVE + '/@' + encodeURIComponent(u.username);
+      who.appendChild(face(u));
+      var name = el('span', 'oc-here-name'); name.appendChild(wearing(u, u.display_name || u.username, u.username)); who.appendChild(name);
+      li.appendChild(who);
+      var b = badge(u.role); if (b) li.appendChild(b);
+      var s = presenceState(u.presence);
+      if (s === 'live') { var href = presenceHref(u.presence); var w = el(href ? 'a' : 'span', 'oc-here-watch', 'Live'); if (href) { w.href = href; w.title = 'Watch ' + (u.display_name || u.username); } li.appendChild(w); }
+      return li;
+    }
+    function draw() {
+      if (!pop) return;
+      var body = pop.querySelector('.oc-here-body'); body.textContent = '';
+      if (!last) { body.appendChild(el('p', 'oc-here-more', 'Room activity is not available yet.')); return; }
+      var users = Array.isArray(last.logged) ? last.logged : [];
+      var liveOnes = users.filter(function (u) { return presenceState(u.presence) === 'live'; });
+      var rest = users.filter(function (u) { return presenceState(u.presence) !== 'live'; });
+      function section(title, list) {
+        if (!list.length) return;
+        body.appendChild(el('h3', 'oc-here-h', title + ' \u00b7 ' + list.length));
+        var ul = el('ul', 'oc-here-list'); list.forEach(function (u) { ul.appendChild(row(u)); }); body.appendChild(ul);
+      }
+      section('Live now', liveOnes);
+      section('Here', rest);
+      var extra = [];
+      if (last.anonCount) extra.push(last.anonCount + (last.anonCount === 1 ? ' guest' : ' guests'));
+      if (last.hiddenCount) extra.push(last.hiddenCount + ' keeping their name to themselves');
+      if (extra.length) body.appendChild(el('p', 'oc-here-more', '+ ' + extra.join(' \u00b7 ')));
+      if (!users.length && !extra.length) body.appendChild(el('p', 'oc-here-more', 'Just you for now.'));
+    }
+    function close() { if (!pop) return; pop.remove(); pop = null; btn.setAttribute('aria-expanded', 'false'); }
+    function open() {
+      pop = el('div', 'oc-here-pop'); pop.id = 'oc-here-pop'; pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', "Who's here");
+      var head = el('div', 'oc-here-top'); head.appendChild(el('strong', null, "Who's here"));
+      var x = hereClose(function () { close(); btn.focus(); });
+      head.appendChild(x); pop.appendChild(head); pop.appendChild(el('div', 'oc-here-body'));
+      btn.parentNode.appendChild(pop);
+      btn.setAttribute('aria-expanded', 'true');
+      draw(); ask();
+    }
+    btn.addEventListener('click', function () { if (pop) close(); else open(); });
+    // One face on the narrowest screens, up to three on other phones, four on wide screens.
+    var narrow = window.matchMedia && window.matchMedia('(max-width: 375px)');
+    var phone = window.matchMedia && window.matchMedia('(max-width: 520px)');
+    var toolbar = btn.closest('.oc-global-toolbar');
+    var identity = toolbar && toolbar.querySelector('.oc-global-identity');
+    var title = identity && identity.querySelector('.oc-chan-title');
+    var tools = toolbar && toolbar.querySelector('.oc-chan-tools');
+    function paintPile() {
+      if (!last) return;
+      var users = Array.isArray(last.logged) ? last.logged : [];
+      var guests = Number(last.anonCount) || 0; // Hidden people count toward +N, not toward the guest glyph.
+      var total = users.length + guests + (Number(last.hiddenCount) || 0);
+      var mineSubject = self && self.dataset.ocSelfSubject;
+      var rank = function (u) { return presenceState(u.presence) === 'live' ? 0 : (mineSubject && u.subject === mineSubject ? 2 : 1); };
+      var order = users.slice().sort(function (a, b) { return rank(a) - rank(b); });
+      var roomFor = narrow && narrow.matches ? 1 : phone && phone.matches ? 3 : 4;
+      var faces = btn.querySelector('.oc-here-faces');
+      do {
+        faces.textContent = '';
+        var people = order.slice(0, roomFor);
+        people.forEach(function (u) { faces.appendChild(face(u)); });
+        var guestShown = guests > 0 && people.length < roomFor ? 1 : 0;
+        if (guestShown) faces.appendChild(guestFace());
+        var more = total - people.length - guestShown;
+        if (more > 0) faces.appendChild(el('span', 'oc-here-face oc-here-more-n', more > 99 ? '99+' : '+' + more));
+        btn.classList.toggle('has-pile', faces.childNodes.length > 0);
+        // Keep the actual unshrunk title and dot together. If the tools wrap, give back one face
+        // at a time; the overflow chip and the full accessible roster still count everyone.
+        if (!(phone && phone.matches && identity && tools && tools.getBoundingClientRect().top >= identity.getBoundingClientRect().bottom)) break;
+      } while (--roomFor > 0);
+    }
+    [narrow, phone].filter(Boolean).forEach(function (m) {
+      if (m.addEventListener) m.addEventListener('change', paintPile); else if (m.addListener) m.addListener(paintPile);
+    });
+    if (toolbar && title && window.ResizeObserver) {
+      var headerWidth, titleWidth;
+      var fit = new ResizeObserver(function () {
+        var width = toolbar.clientWidth, textWidth = title.getBoundingClientRect().width;
+        if (width === headerWidth && textWidth === titleWidth) return;
+        headerWidth = width; titleWidth = textWidth;
+        paintPile();
+      });
+      fit.observe(toolbar); fit.observe(title);
+    }
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && pop) { close(); btn.focus(); } });
+    document.addEventListener('click', function (e) { if (pop && !pop.contains(e.target) && !btn.contains(e.target)) close(); });
+    return {
+      ask: function (fn) { ask = fn; },
+      update: function (list) {
+        if (!list || typeof list !== 'object') return;
+        last = list;
+        var users = Array.isArray(list.logged) ? list.logged : [];
+        var n = users.length + (Number(list.anonCount) || 0) + (Number(list.hiddenCount) || 0);
+        var ownState = null;
+        if (self) {
+          var mark = self.querySelector('.oc-av');
+          var mine = users.find(function (u) { return u.subject && u.subject === self.dataset.ocSelfSubject; });
+          ownState = mine ? presenceState(mine.presence) : null;
+          if (ownState) { mark.dataset.state = ownState; mark.style.setProperty('--ovp', PRESENCE[ownState].color); }
+          else { delete mark.dataset.state; mark.style.removeProperty('--ovp'); }
+        }
+        btn.classList.add('has-roster');
+        btn.hidden = false;
+        paintPile();
+        var liveN = users.filter(function (u) { return presenceState(u.presence) === 'live'; }).length;
+        btn.querySelector('.oc-here-n').textContent = n + ' here' + (liveN ? ' \u00b7 ' + liveN + ' live' : '');
+        btn.setAttribute('aria-label', n + ' here' + (liveN ? ', ' + liveN + ' live' : '') + ": who's here" + (ownState ? ', your presence: ' + PRESENCE[ownState].a11y : ''));
+        btn.classList.toggle('has-live', liveN > 0);
+        draw();
+      },
+    };
+  }
+
+  // ── Emotes on Global (12-16, the owner: "it supports all the same emotes shared across all sites"): a line's words that
+  // are emote codes are drawn as the emotes Live's chats draw: its own stream's channel emotes first, then OpenVibe's, the
+  // defaults, 7TV, BTTV and FFZ (GET /api/emotes/all/<stream>, once a stream, cached). Whole words only; never inside a
+  // link or a marked search word; the code stays the image's words.
+  var emoteSets = {};
+  var EMOTE_ORDER = ['channel', 'global', 'defaults', '7tv', 'bttv', 'ffz'];
+  function emoteMap(streamId) {
+    var key = String(Number(streamId) || 0);
+    if (emoteSets[key]) return emoteSets[key];
+    if (key !== '0' && Object.keys(emoteSets).length > 24) return emoteMap(0);
+    emoteSets[key] = fetch('/api/emotes/all/' + key, { credentials: 'same-origin' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        var map = new Map();
+        if (d) EMOTE_ORDER.forEach(function (k) { (Array.isArray(d[k]) ? d[k] : []).forEach(function (e) { if (e && e.code && e.url && !map.has(e.code)) map.set(String(e.code), e); }); });
+        return map;
+      })
+      .catch(function () { return new Map(); });
+    return emoteSets[key];
+  }
+  function emotify(span, streamId) {
+    if (!span || !span.textContent || span.getAttribute('data-emotes') === '1') return;
+    span.setAttribute('data-emotes', '1');
+    emoteMap(streamId).then(function (map) {
+      if (!map.size || !span.isConnected) return;
+      var nodes = [], walker = document.createTreeWalker(span, 4);
+      while (walker.nextNode()) { var tn = walker.currentNode; if (!(tn.parentNode && tn.parentNode.closest && tn.parentNode.closest('a, mark'))) nodes.push(tn); }
+      nodes.forEach(function (n) {
+        var parts = String(n.nodeValue).split(/(\s+)/);
+        if (!parts.some(function (p) { return map.has(p); })) return;
+        var frag = document.createDocumentFragment();
+        parts.forEach(function (p) {
+          var e = map.get(p), u = e ? String(e.url || '') : '';
+          if (!e || !(/^https:\/\//.test(u) || /^\/api\/emotes\//.test(u))) { frag.appendChild(document.createTextNode(p)); return; }
+          var img = document.createElement('img');
+          img.className = 'oc-emote' + (e.animated ? ' is-animated' : ''); img.src = u; img.alt = p; img.title = p;
+          img.loading = 'lazy'; img.decoding = 'async';
+          frag.appendChild(img);
+        });
+        n.parentNode.replaceChild(frag, n);
+      });
+    });
+  }
+
+  // ── Search Global (12-16, the owner: "timeline features, search, etc"): the header's search opens a panel; words as you
+  // type (2 to 80 characters) find the lines that say them, newest first, the words marked; a line in the feed is a tap
+  // away, an older one opens with the lines around it. GET /api/chat/global/search.
+  function findPanel() {
+    var btn = document.getElementById('oc-find');
+    if (!btn) return;
+    btn.hidden = false;
+    var pop = null, timer = 0, seq = 0, lastQ = '';
+    function marked(box, words, q) {
+      var s = String(words || ''), low = s.toLowerCase(), lq = q.toLowerCase(), at = 0, i;
+      while (lq && (i = low.indexOf(lq, at)) >= 0) {
+        if (i > at) box.appendChild(document.createTextNode(s.slice(at, i)));
+        box.appendChild(el('mark', null, s.slice(i, i + q.length)));
+        at = i + q.length;
+      }
+      if (at < s.length) box.appendChild(document.createTextNode(s.slice(at)));
+    }
+    function line(m, q, hit) {
+      var li = el('li', 'oc-find-row' + (hit ? ' is-hit' : ''));
+      var b = el('button', 'oc-find-go'); b.type = 'button';
+      var head = el('span', 'oc-find-head');
+      var findHandle = m.core_username || (m.user_id ? m.username : null);
+      var findName = el('b', null); findName.appendChild(wearing(m, m.display_name || m.username || m.anon_id || 'someone', findHandle)); head.appendChild(findName);
+      if (m.stream_channel) head.appendChild(el('span', 'oc-find-where', m.stream_channel));
+      var t = new Date(m.timestamp); head.appendChild(el('time', null, isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })));
+      b.appendChild(head);
+      var words = el('span', 'oc-find-words'); marked(words, m.message, q || ''); b.appendChild(words);
+      b.addEventListener('click', function () { open(m); });
+      li.appendChild(b);
+      return li;
+    }
+    function list() { return pop && pop.querySelector('.oc-find-list'); }
+    function say(text) { var st = pop && pop.querySelector('.oc-find-state'); if (st) { st.textContent = text || ''; st.hidden = !text; } }
+    function search(q, before) {
+      var my = ++seq; lastQ = q;
+      if (!before) { list().textContent = ''; }
+      if (q.length < 2) { say(q ? 'Two letters or more' : ''); return; }
+      say('Searching');
+      fetch('/api/chat/global/search?q=' + encodeURIComponent(q) + (before ? '&before=' + Number(before) : ''), { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (my !== seq || !pop) return;
+          var ms = d && Array.isArray(d.messages) ? d.messages : [];
+          var ul = list(); var more = pop.querySelector('.oc-find-more'); if (more) more.remove();
+          ms.forEach(function (m) { if (showSearchLine(m)) ul.appendChild(line(m, q, false)); });
+          say(ul.children.length ? '' : 'No line in Global says that');
+          if (d && d.more && ms.length) {
+            var mb = el('button', 'oc-find-more', 'Older'); mb.type = 'button';
+            mb.addEventListener('click', function () { search(q, ms[ms.length - 1].id); });
+            ul.parentNode.appendChild(mb);
+          }
+        }).catch(function () { if (my === seq) say('Search did not answer just now'); });
+    }
+    function showSearchLine(m) {
+      return !roomFeed || !!aiMark.classifyGlobalRoomOrigin(m) && !aiMark.isMessage(m);
+    }
+    // A line: in the feed, go there; older, the lines around it here.
+    function open(m) {
+      var row = feed && feed.querySelector('[data-id="' + Number(m.id) + '"]');
+      if (row) {
+        close();
+        var card = roomFeed && roomFeed.cardOf(row);
+        if (card) card.querySelector('details').open = true;
+        row.scrollIntoView({ block: 'center', behavior: document.documentElement.getAttribute('data-ov-motion') === 'off' ? 'auto' : 'smooth' });
+        row.classList.remove('oc-flash'); void row.offsetWidth; row.classList.add('oc-flash');
+        return;
+      }
+      var ul = list(); ul.textContent = ''; say('Opening');
+      var more = pop.querySelector('.oc-find-more'); if (more) more.remove();
+      fetch('/api/chat/global/history?before=' + (Number(m.id) + 12) + '&limit=24', { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!pop) return;
+          var ms = d && Array.isArray(d.messages) ? d.messages.slice().reverse() : [];
+          var back = el('button', 'oc-find-more', 'Back to the results'); back.type = 'button';
+          back.addEventListener('click', function () { search(lastQ); });
+          ul.parentNode.insertBefore(back, ul);
+          ms.forEach(function (x) { if (showSearchLine(x) && ((x.message_type || 'chat') === 'chat' || x.message_type === 'channel-sound')) ul.appendChild(line(x, Number(x.id) === Number(m.id) ? lastQ : '', Number(x.id) === Number(m.id))); });
+          say('');
+          var hit = ul.querySelector('.is-hit'); if (hit) hit.scrollIntoView({ block: 'center' });
+        }).catch(function () { say('That part of Global did not load'); });
+    }
+    function close() { if (!pop) return; pop.remove(); pop = null; btn.setAttribute('aria-expanded', 'false'); }
+    function show() {
+      pop = el('div', 'oc-find-pop'); pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', 'Search Global');
+      var top = el('div', 'oc-find-top');
+      var input = el('input', 'oc-find-input'); input.type = 'search'; input.placeholder = 'Search Global'; input.setAttribute('aria-label', 'Search Global'); input.maxLength = 80;
+      input.addEventListener('input', function () { clearTimeout(timer); var q = input.value.trim(); timer = setTimeout(function () { var b = pop && pop.querySelector('.oc-find-more'); if (b) b.remove(); search(q); }, 250); });
+      var x = hereClose(function () { close(); btn.focus(); });
+      top.appendChild(input); top.appendChild(x); pop.appendChild(top);
+      var st = el('p', 'oc-find-state'); st.setAttribute('role', 'status'); st.hidden = true; pop.appendChild(st);
+      var wrap = el('div', 'oc-find-body'); wrap.appendChild(el('ol', 'oc-find-list')); pop.appendChild(wrap);
+      btn.parentNode.appendChild(pop);
+      btn.setAttribute('aria-expanded', 'true');
+      input.focus();
+    }
+    btn.addEventListener('click', function () { if (pop) close(); else show(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && pop) { close(); btn.focus(); } });
+    document.addEventListener('click', function (e) { if (pop && !pop.contains(e.target) && !btn.contains(e.target)) close(); });
+  }
+
   function startGlobal() {
+    reads = globalReads();
+    findPanel();
+    var here = hereList(), hereTimer = 0;
     var live = document.getElementById('oc-live');
-    var ws = null, delay = 1000, opened = false;
-    // A workspace room's queue (server/web/workspace-pages.js): its panel reloads when the socket says it changed.
-    var queueBox = document.getElementById('oc-queue'), queueTimer = null;
-    function refreshQueue() {
-      if (!queueBox || queueTimer) return;
-      queueTimer = setTimeout(function () {
-        queueTimer = null;
-        if (queueBox.querySelector('form :focus, details[open] input:not(:placeholder-shown), details[open] textarea:not(:placeholder-shown)')) return;
-        fetch(queueBox.getAttribute('data-queue'), { credentials: 'same-origin', cache: 'no-store' })
-          .then(function (r) { return r.ok ? r.text() : null; })
-          .then(function (html) { if (html) queueBox.innerHTML = html; })
-          .catch(function () {});
-      }, 400);
+    var ws = null, delay = 1000, opened = false, joined = false;
+    var replay = null;
+    var replayLimit = 300;
+    var historyState = document.getElementById('oc-history-state');
+    window.OvChatHistory.attach(feed, historyState, function (before) {
+      return fetch('/api/chat/global/history?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; });
+    }, renderGlobal, cfg.historyMore, roomFeed, rebuildHiddenRows);
+    // A line for Global's feed. Lines said in a stream's chat (people there, and the lines Live relays from Twitch,
+    // Kick and RobotStreamer) reach Global through the server's forwardToGlobal / forwardToGlobalByChannel: the same
+    // frame the stream's room got, still is_global: false, plus where it was said (stream_channel, source_*). The
+    // server sends those only to a pure Global socket, so they belong here. Until 12-16 this read only is_global,
+    // so every stream line was dropped: Maticus heard each one read aloud and saw none until a reload.
+    function forGlobal(m) {
+      return !!m && m.type === 'chat' && !!(m.is_global || m.stream_channel || m.source_channel || m.source_stream_id);
+    }
+    function historyGlobal(m) {
+      return m && !m.is_deleted && ((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || eventOf(m));
+    }
+    function notifyNewLines() {
+      resolveReplies();
+      reads.seen();
+    }
+    function receive(m) {
+      if (forGlobal(m)) {
+        var row = renderGlobal(m);
+        if (!row) return;
+        append(row, m.id);
+        if (m.id) latest = Math.max(latest, Number(m.id));
+        notifyNewLines();
+      } else if (m.type === 'users-list' && m.users) {
+        here.update(m.users);
+      } else if (m.type === 'chat_embeds' && m.id) {
+        updateEmbeds(m.id, m.embeds);
+      } else if (m.type === 'chat_edited' && m.message) {
+        applyEdit(m.id, m.message);
+      } else if (m.type === 'delete-messages' && Array.isArray(m.ids || m.message_ids)) {
+        removeIds(m.ids || m.message_ids);
+      } else if (m.type === 'error' && m.message) {
+        showError(m.message);
+      } else if (m.type === 'auth_revoked') {
+        showError('You were signed out. Sign in again to keep chatting.');
+      }
+    }
+    // On a gap, only completed history pages advance the cursor. Tail frames wait until the
+    // subscription is joined and every page is read; a later join always needs its own snapshot.
+    function getReplay() {
+      return replay || (replay = { socket: [], removed: new Set(), staleFrom: Infinity, retryDelay: 1000 });
+    }
+    function catchUp() {
+      var pending = getReplay();
+      if (pending.inFlight) pending.again = true;
+      else readReplay(pending);
+    }
+    function readReplay(pending) {
+      if (!joined) return;
+      clearTimeout(pending.timer);
+      pending.inFlight = true;
+      pending.again = pending.overflow = pending.discardPage = false;
+      pending.staleFrom = Infinity;
+      var after = latest;
+      var opts = { credentials: 'same-origin', cache: 'no-store' };
+      if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opts.signal = AbortSignal.timeout(5000);
+      fetch('/api/chat/global/history?after_id=' + after + '&limit=100', opts)
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          var next = Number(d && d.latest_id);
+          if (!d || !Array.isArray(d.messages) || !Number.isSafeInteger(next) || next < after ||
+              (d.complete === false && next === after)) throw Error('Global history did not advance');
+          var discard = pending.discardPage || next >= pending.staleFrom;
+          if (!discard) {
+            d.messages.forEach(function (m) {
+              if (historyGlobal(m) && !pending.removed.has(Number(m.id))) append(renderGlobal(m), m.id);
+            });
+            removeIds(d.deleted_ids);
+            latest = next;
+            pending.removed.forEach(function (id) { if (id <= latest) pending.removed.delete(id); });
+            notifyNewLines();
+          }
+          pending.inFlight = false;
+          pending.retryDelay = 1000;
+          if (!joined || pending.again || discard || d.complete === false) {
+            // Chat rows received before another authoritative read will be in that read (unless
+            // removed or filtered). Don't re-append them when the new socket had a gap.
+            pending.socket = pending.socket.filter(function (m) { return !forGlobal(m); });
+            readReplay(pending);
+            return;
+          }
+          replay = null;
+          var committed = latest;
+          pending.socket.forEach(function (m) {
+            if (!forGlobal(m) || (Number(m.id) > committed && !pending.removed.has(Number(m.id)))) receive(m);
+          });
+        }).catch(function () {
+          // Keep the queue and the last committed cursor through a transient history failure.
+          pending.inFlight = false;
+          if (!joined || replay !== pending) return;
+          pending.timer = setTimeout(function () { readReplay(pending); }, pending.retryDelay);
+          pending.retryDelay = Math.min(pending.retryDelay * 2, 30000);
+        });
+    }
+    function receiveOverflow(pending, m) {
+      if (forGlobal(m)) return;
+      var id = Number(m.id);
+      if ((m.type === 'chat_edited' || m.type === 'chat_embeds') &&
+          Number.isSafeInteger(id) && id > latest && !feed.querySelector('[data-id="' + id + '"]')) {
+        // The update was stored before broadcast. If the outstanding snapshot reaches
+        // this unrendered row, it may be stale: reread it before committing any cursor.
+        pending.staleFrom = Math.min(pending.staleFrom, id);
+        return;
+      }
+      receive(m);
+    }
+    function queueReplay(m) {
+      var pending = replay;
+      if (m.type === 'delete-messages') {
+        // Deletes of already-rendered rows are also applied between reads. Tombstones stop a
+        // late snapshot or queued chat frame from putting a row back.
+        receive(m);
+        var ids = m.ids || m.message_ids;
+        if (!Array.isArray(ids)) return;
+        for (var i = 0; i < ids.length; i++) {
+          var id = Number(ids[i]);
+          if (!(id > latest)) continue;
+          if (pending.removed.size >= replayLimit && !pending.removed.has(id)) {
+            // The next read starts after these deletions; the in-flight page is no longer safe.
+            pending.again = pending.discardPage = true;
+            pending.removed.clear();
+          }
+          pending.removed.add(id);
+        }
+        return;
+      }
+      if (!pending.overflow && pending.socket.length < replayLimit) { pending.socket.push(m); return; }
+      // Do not flush chat and jump past an uncommitted page on overflow. The persisted feed
+      // supplies those rows on a further read. Apply edits/previews to rows already on screen.
+      if (!pending.overflow) {
+        pending.socket.forEach(function (row) { receiveOverflow(pending, row); });
+        pending.socket.length = 0;
+        pending.overflow = true;
+      }
+      receiveOverflow(pending, m);
+      pending.again = true;
     }
     function connect() {
-      ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
-      ws.onopen = function () {
+      var socket = ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
+      socket.onopen = function () {
         delay = 1000;
-        ws.send(JSON.stringify({ type: 'join', token: sessionToken() }));
+        socket.send(JSON.stringify({ type: 'join', token: sessionToken() }));
         if (live) live.hidden = false;
-        if (opened) catchUp();
-        opened = true;
+        // Who is here: asked now, again every 30 s while the page is in view, and whenever the list is opened.
+        var askUsers = function () { try { if (ws && ws.readyState === 1 && !document.hidden) ws.send(JSON.stringify({ type: 'get-users' })); } catch (e) { /* the socket closed */ } };
+        here.ask(askUsers);
+        setTimeout(askUsers, 400);
+        if (typeof clearInterval === 'function') clearInterval(hereTimer);
+        if (typeof setInterval === 'function') hereTimer = setInterval(askUsers, 30000);
       };
-      ws.onmessage = function (ev) {
+      socket.onmessage = function (ev) {
+        if (ws !== socket) return;
         var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
-        if (m.type === 'chat' && m.is_global) {
-          if (m.id) latest = Math.max(latest, Number(m.id));
-          append(globalItem(m), m.id);
-        } else if (m.type === 'delete-messages' && Array.isArray(m.ids || m.message_ids)) {
-          removeIds(m.ids || m.message_ids);
-        } else if (m.type === 'error' && m.message) {
-          showError(m.message);
-        } else if (m.type === 'auth_revoked') {
-          showError('You were signed out. Sign in again to keep chatting.');
+        if (!m || typeof m !== 'object') return;
+        if (m.type === 'auth' && !joined) {
+          joined = true;
+          if (opened || replay) catchUp();
+          opened = true;
+          return;
         }
+        var canWait = forGlobal(m) || m.type === 'chat_embeds' || m.type === 'chat_edited' || m.type === 'delete-messages';
+        if (replay && canWait) queueReplay(m);
+        else receive(m);
       };
-      ws.onclose = function () {
+      socket.onclose = function () {
+        if (ws !== socket) return;
+        joined = false;
+        if (opened) clearTimeout(getReplay().timer);
         if (live) live.hidden = true;
         setTimeout(connect, delay); delay = Math.min(delay * 2, 30000);
       };
@@ -175,51 +1658,253 @@
     if (form && input) {
       form.addEventListener('submit', function (e) {
         var text = input.value.trim();
+        var ids = Array.prototype.map.call(form.querySelectorAll('input[type="hidden"][name="attachments"]'), function (h) { return h.value; }).filter(Boolean);
+        if (ids.length) {
+          e.preventDefault();
+          var button = form.querySelector('button[type="submit"]');
+          if (button && button.disabled) return;
+          if (button) button.disabled = true;
+          fetch('/send', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text, attachments: ids, reply_to_id: replying && replying.id }) })
+            .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'That did not send.'); }); })
+            .then(function () {
+              var c = form.__ovcComposer; if (c && typeof c.clearFiles === 'function') c.clearFiles();
+              recordChatView(); stopReply();
+              input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
+              catchUp();
+            }).catch(function (err) { showError(err.message || 'That did not send.'); })
+            .finally(function () { if (button) button.disabled = false; });
+          return;
+        }
         if (!text) { e.preventDefault(); return; }
         if (!ws || ws.readyState !== 1) return;           // not connected: the form posts as without JavaScript
         e.preventDefault();
-        ws.send(JSON.stringify({ type: 'chat', message: text }));
-        input.value = '';
+        ws.send(JSON.stringify(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text }));
+        recordChatView();
+        stopReply();
+        input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true }));
         input.focus();
       });
     }
   }
 
   // ── A conversation ──
+  // 11-29: a message sent or arriving here is drawn as the page drew the rest: bubbles when the page shows bubbles (it was
+  // a "time name text" line until a reload, the owner's screenshot), and Vibe's answer (ai_name) under Vibe's name.
+  function dmBubble(m) {
+    var ai = m.ai_name ? String(m.ai_name) : '';
+    var mine = !ai && Number(m.sender_id) === Number(cfg.me);
+    var li = el('li', 'oc-bubble-row' + (mine ? ' oc-bubble-mine' : '') + (ai ? ' oc-bubble-ai' : '')); li.dataset.id = m.id || '';
+    if (ai) li.dataset.ai = '1'; else li.dataset.user = m.sender_id || '';
+    if (!mine) {
+      var who;
+      if (ai) { who = el('span', 'oc-bubble-author', ai); who.appendChild(document.createTextNode(' ')); who.appendChild(el('span', 'oc-ai-tag', 'AI')); }
+      else who = personName(m, 'oc-bubble-author');
+      li.appendChild(who);
+    }
+    var b = el('div', 'oc-bubble'); textWithLinks(b, m.message, m.mentions); li.appendChild(b);
+    if (!ai) { var files = mediaAttachments(m.attachments); if (files) li.appendChild(files); addCard(li, m); }
+    var tm = clock(m.created_at); tm.className = 'oc-bubble-time'; li.appendChild(tm);
+    if (m.edited_at && window.OVMessages) window.OVMessages.edited(b, m.edited_at);
+    if (!ai) offerActions(li, { id: m.id, user_id: m.sender_id, message: m.message, edited_at: m.edited_at }, mine);
+    return li;
+  }
   function dmItem(m) {
-    var li = el('li', 'oc-msg' + (m.sender_id === cfg.me ? ' oc-mine' : '')); li.dataset.id = m.id || '';
+    var feedEl = document.getElementById('oc-feed');
+    if (feedEl && feedEl.classList.contains('oc-bubbles')) return dmBubble(m);
+    if (m.ai_name) { var row = el('li', 'oc-msg oc-ai'); row.dataset.id = m.id || ''; row.dataset.ai = '1'; row.appendChild(clock(m.created_at)); row.appendChild(document.createTextNode(' ')); var n = el('span', 'oc-name', String(m.ai_name)); n.appendChild(document.createTextNode(' ')); n.appendChild(el('span', 'oc-ai-tag', 'AI')); row.appendChild(n); row.appendChild(document.createTextNode(' ')); var tx = el('span', 'oc-text'); textWithLinks(tx, m.message); row.appendChild(tx); return row; }
+    var li = el('li', 'oc-msg' + (m.sender_id === cfg.me ? ' oc-mine' : '')); li.dataset.id = m.id || ''; li.dataset.user = m.sender_id || '';
     li.appendChild(clock(m.created_at)); li.appendChild(document.createTextNode(' '));
-    li.appendChild(el('span', 'oc-name', m.display_name || m.username));
+    var dmWho = personName(m, 'oc-name'); li.appendChild(dmWho);
     li.appendChild(document.createTextNode(' '));
-    var t = el('span', 'oc-text'); textWithLinks(t, m.message); li.appendChild(t);
+    var t = el('span', 'oc-text'); textWithLinks(t, m.message, m.mentions); li.appendChild(t);
+    if (m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
+    // The files it carries (11-15): drawn as a room's are.
+    var files = mediaAttachments(m.attachments); if (files) li.appendChild(files);
+    addCard(li, m);
+    offerActions(li, { id: m.id, user_id: m.sender_id, message: m.message, edited_at: m.edited_at }, Number(m.sender_id) === Number(cfg.me));
     return li;
   }
   function startDm() {
     var base = '/api/dm/conversations/' + encodeURIComponent(cfg.conversation);
+    var receiptsSent = {}, receiptTimer = 0, receiptRetryTimer = 0, receiptBackoffMs = 1000;
+    var receiptsSuspended = false;   // after 401/403 no receipt is sent until an authenticated conversation read succeeds again
+    var receiptDenialGen = 0;        // bumped on every 401/403; only a read started after the latest denial may resume receipts
+    var RECEIPT_BATCH_MAX = 500;   // the server's markRead limit: chunk to it and mark only accepted ids
+    function hasRetryableReceipts() {
+      return Object.keys(receiptsSent).some(function (k) { return receiptsSent[k] === 'failed' || receiptsSent[k] === 'parked'; });
+    }
+    function scheduleReceiptRetry() {
+      if (receiptRetryTimer || receiptsSuspended) return;
+      var delay = receiptBackoffMs;
+      receiptBackoffMs = Math.min(Math.max(receiptBackoffMs * 2, 1000), 60000);
+      receiptRetryTimer = setTimeout(function () { receiptRetryTimer = 0; flushReceipts(); }, delay);
+    }
+    function sendReceiptBatch(batch) {
+      if (receiptsSuspended) return;
+      batch.forEach(function (id) { receiptsSent[id] = 'pending'; });
+      fetch(base + '/read', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_ids: batch }) })
+        .then(function (r) {
+          if (r.status === 401 || r.status === 403) return { denied: true };
+          if (!r.ok) throw new Error('read failed');
+          if (typeof r.json !== 'function') return { ok: true, accepted: null };
+          return r.json().then(function (d) {
+            return { ok: true, accepted: d && Array.isArray(d.accepted) ? d.accepted.map(Number) : null };
+          }, function () { return { ok: true, accepted: null }; });
+        })
+        .then(function (out) {
+          if (out && out.denied) {
+            // A permission failure suspends receipts for the whole conversation and parks the batch for reauthorization:
+            // an authenticated conversation read (or a fresh session) started after this denial sends the parked ids.
+            receiptDenialGen++;
+            receiptsSuspended = true;
+            if (receiptRetryTimer) { clearTimeout(receiptRetryTimer); receiptRetryTimer = 0; }
+            batch.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'parked'; });
+            return;
+          }
+          // Only ids the server explicitly acknowledged are cleared; missing/unparseable acknowledgements stay retryable.
+          if (!out || !Array.isArray(out.accepted)) {
+            batch.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'failed'; });
+            scheduleReceiptRetry();
+            return;
+          }
+          var acceptedSet = {};
+          out.accepted.forEach(function (id) { acceptedSet[Number(id)] = true; });
+          batch.forEach(function (id) {
+            if (acceptedSet[id]) receiptsSent[id] = true;
+            else if (receiptsSent[id] === 'pending') receiptsSent[id] = 'failed';
+          });
+          if (hasRetryableReceipts()) scheduleReceiptRetry();
+          else receiptBackoffMs = 1000;
+        })
+        .catch(function () {
+          // Retain every observed id until its POST succeeds: a scroll away must not lose a failed receipt. Transient
+          // errors back off (1 s, 2 s, 4 s ... up to a minute) instead of hammering the route every second.
+          batch.forEach(function (id) { if (receiptsSent[id] === 'pending') receiptsSent[id] = 'failed'; });
+          scheduleReceiptRetry();
+        });
+    }
+    function receiptReadDenied() { receiptDenialGen++; receiptsSuspended = true; if (receiptRetryTimer) { clearTimeout(receiptRetryTimer); receiptRetryTimer = 0; } }
+    function receiptAccessConfirmed(gen) {
+      if (gen !== receiptDenialGen || !receiptsSuspended) return;   // a read started before the latest denial is not proof
+      receiptsSuspended = false;
+      receiptBackoffMs = 1000;
+      if (hasRetryableReceipts()) flushReceipts(); else scheduleReceipts();
+    }
+    function markDelivered(ids) {
+      if (receiptsSuspended) return;
+      var seen = {};
+      var delivered = (ids || []).map(Number).filter(function (id) {
+        if (!(id > 0) || seen[id] || (receiptsSent[id] && receiptsSent[id] !== 'failed' && receiptsSent[id] !== 'parked')) return false;
+        seen[id] = true; return true;
+      });
+      for (var i = 0; i < delivered.length; i += RECEIPT_BATCH_MAX) sendReceiptBatch(delivered.slice(i, i + RECEIPT_BATCH_MAX));
+    }
+    function flushReceipts() {
+      if (receiptsSuspended) return;
+      var retry = [];
+      Object.keys(receiptsSent).forEach(function (k) {
+        if (receiptsSent[k] === 'failed' || receiptsSent[k] === 'parked') retry.push(Number(k));
+      });
+      if (retry.length) markDelivered(retry);
+      else receiptBackoffMs = 1000;
+    }
+    // A message is seen only once its row is actually in the visible feed and the browser viewport: history prefetch
+    // and polling can render rows off-screen (scroll restoration keeps them above), and those stay unread until seen.
+    function scheduleReceipts() {
+      clearTimeout(receiptTimer);
+      receiptTimer = setTimeout(function () {
+        if (receiptsSuspended || document.hidden || !feed) return;
+        var box = feed.getBoundingClientRect();
+        var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+        var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+        var top = Math.max(box.top, 0), bottom = Math.min(box.bottom, vh);
+        var left = Math.max(box.left, 0), right = Math.min(box.right, vw);
+        var ids = [];
+        Array.prototype.forEach.call(feed.querySelectorAll('[data-id]'), function (x) {
+          var r = x.getBoundingClientRect(), id = Number(x.dataset.id) || 0;
+          var midY = (r.top + r.bottom) / 2, midX = (r.left + r.right) / 2;
+          if (id && !receiptsSent[id] && r.height > 0 && midY >= top && midY <= bottom && midX >= left && midX <= right) {
+            ids.push(id);
+          }
+        });
+        if (ids.length) markDelivered(ids);
+      }, 150);
+    }
+    feed.addEventListener('scroll', scheduleReceipts, { passive: true });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) scheduleReceipts(); });
+    function connectDm() {
+      var dmSocket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
+      dmSocket.onopen = function () { dmSocket.send(JSON.stringify({ type: 'join', token: sessionToken() })); };
+      dmSocket.onmessage = function (ev) { var m; try { m = JSON.parse(ev.data); } catch (_) { return; } if (Number(m.conversation_id) !== Number(cfg.conversation)) return; if (m.type === 'dm_edited' && m.message) applyEdit(m.message.id, m.message); else if (m.type === 'dm_embeds') updateEmbeds(m.id, m.embeds); };
+      dmSocket.onclose = function () { setTimeout(connectDm, 3000); };
+    }
+    connectDm();
+    window.OvChatHistory.attach(feed, document.getElementById('oc-history-state'), function (before) {
+      var gen = receiptDenialGen;
+      return fetch(base + '/messages?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
+        .then(function (r) {
+          if (r.status === 401 || r.status === 403) { receiptReadDenied(); return null; }
+          if (!r.ok) return null;
+          receiptAccessConfirmed(gen);
+          return r.json();
+        });
+    }, dmItem, cfg.historyMore);
     function poll() {
       if (document.hidden) return;
+      var gen = receiptDenialGen;
       fetch(base + '/messages?after=' + latest + '&limit=100', { credentials: 'same-origin' })
-        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (r) {
+          if (r.status === 401 || r.status === 403) { receiptReadDenied(); return null; }
+          if (!r.ok) return null;
+          receiptAccessConfirmed(gen);
+          return r.json();
+        })
         .then(function (d) {
           if (!d || !d.messages || !d.messages.length) return;
           d.messages.forEach(function (m) { latest = Math.max(latest, Number(m.id) || 0); append(dmItem(m), m.id); });
-          fetch(base + '/read', { method: 'POST', credentials: 'same-origin' }).catch(function () {});
+          scheduleReceipts();
         }).catch(function () {});
     }
     setInterval(poll, 4000);
     document.addEventListener('visibilitychange', poll);
+    scheduleReceipts();
+    // The header's dot and state line refresh every 60 s while the tab is visible (Network's read is cached 30 s).
+    if (cfg.other) {
+      var refreshPresence = function () {
+        if (document.hidden) return;
+        fetch(base, { credentials: 'same-origin' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (d) {
+            var others = d && d.conversation && Array.isArray(d.conversation.participants) ? d.conversation.participants.filter(function (p) { return p.id !== cfg.me; }) : [];
+            var p = others.length === 1 ? others[0] : null;
+            if (!p) return;
+            var name = p.display_name || p.username || '?';
+            paintPresence(document.getElementById('oc-dm-avatar'), name, p.presence);
+            var status = document.getElementById('oc-dm-status');
+            // Offline falls back to @username, unless that is just the name again (12-12).
+            var same = String(p.display_name || '').trim().toLowerCase() === String(p.username || '').trim().toLowerCase();
+            setPresenceLine(status, p.presence, same ? '' : p.username);
+          }).catch(function () {});
+      };
+      setInterval(refreshPresence, 60000);
+      document.addEventListener('visibilitychange', function () { if (!document.hidden) refreshPresence(); });
+    }
     if (form && input) {
       form.addEventListener('submit', function (e) {
         var text = input.value.trim();
-        if (!text) { e.preventDefault(); return; }
+        // The files the composer put in Media (their att_ ids on the form): a file alone is a message.
+        var ids = Array.prototype.map.call(form.querySelectorAll('input[type="hidden"][name="' + (form.getAttribute('data-ovc-ids') || 'attachments') + '"]'), function (h) { return h.value; }).filter(Boolean);
+        if (!text && !ids.length) { e.preventDefault(); return; }
         e.preventDefault();
-        var btn = form.querySelector('button'); if (btn) btn.disabled = true;
-        fetch(base + '/messages', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text }) })
+        var btn = form.querySelector('[data-ovt-send]') || form.querySelector('.oc-send') || form.querySelector('button'); if (btn) btn.disabled = true;
+        fetch(base + '/messages', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text, attachments: ids }) })
           .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
           .then(function (x) {
             if (!x.ok) { showError((x.d && x.d.error) || 'Could not send'); return; }
             if (x.d && x.d.message) { latest = Math.max(latest, Number(x.d.message.id) || 0); append(dmItem(x.d.message), x.d.message.id); }
-            input.value = ''; input.focus();
+            input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
+            var c = form.__ovcComposer; if (c && typeof c.clearFiles === 'function') c.clearFiles();
+            Array.prototype.forEach.call(form.querySelectorAll('input[type="hidden"][name="' + (form.getAttribute('data-ovc-ids') || 'attachments') + '"]'), function (h) { h.remove(); });
           })
           .catch(function () { form.submit(); })
           .then(function () { if (btn) btn.disabled = false; });
@@ -228,6 +1913,85 @@
   }
 
   // ── A room ──
+  // The files a message carries (Media's composer attachments): a video plays in the network's player (Media's
+  // web copy, its poster, its size), a video whose copy is still being made shows its first frame and a link to
+  // the file, a picture shows, a sound gets a bar, a file is a link. Only https on openvibe.media is ever shown.
+  function mediaUrl(v) {
+    try {
+      var u = new URL(String(v || ''));
+      if (u.protocol !== 'https:' || u.port || u.username || u.password) return null;
+      if (u.hostname.toLowerCase() !== 'openvibe.media') return null;
+      if (u.pathname.indexOf('/a/') !== 0) return null;
+      return u.href;
+    } catch (e) { return null; }
+  }
+  function mediaAttachments(list) {
+    var items = Array.isArray(list) ? list : [];
+    if (!items.length) return null;
+    var box = el('div', 'oc-attach');
+    items.forEach(function (a) {
+      var url = mediaUrl(a && a.url);
+      if (!url) return;
+      var poster = mediaUrl(a.poster);
+      var type = String(a.media_type || '');
+      var kind = a.kind || (type.indexOf('video/') === 0 ? 'video' : type.indexOf('image/') === 0 ? 'image' : type.indexOf('audio/') === 0 ? 'audio' : 'file');
+      var title = a.name || (kind === 'video' ? 'Video' : kind === 'image' ? 'Picture' : kind === 'audio' ? 'Sound' : 'Attached file');
+      if (kind === 'video') {
+        var pb = a.playback && a.playback.ready ? mediaUrl(a.playback.url) : null;
+        if (!pb) {
+          var prep = el('a', 'oc-attach-item oc-attach-video is-preparing');
+          prep.href = url; prep.target = '_blank'; prep.rel = 'noopener noreferrer';
+          if (poster) { var first = document.createElement('img'); first.src = poster; first.alt = ''; first.loading = 'lazy'; prep.appendChild(first); }
+          prep.appendChild(el('span', null, 'Getting the video ready to play here. Open the file'));
+          box.appendChild(prep);
+          return;
+        }
+        var fig = el('figure', 'oc-attach-item oc-attach-video');
+        var video = document.createElement('video');
+        video.setAttribute('data-ov-player', ''); video.controls = true; video.preload = 'none'; video.playsInline = true;
+        video.src = pb; if (poster) video.poster = poster;
+        var w = Number(a.width) || 0, h = Number(a.height) || 0;
+        if (w > 0 && h > 0 && w <= 10000 && h <= 10000) { video.width = Math.round(w); video.height = Math.round(h); }
+        video.setAttribute('aria-label', title);
+        fig.appendChild(video);
+        var secs = Number(a.duration_s);
+        if (isFinite(secs) && secs > 0) fig.appendChild(el('figcaption', null, title + ' · ' + Math.floor(secs / 60) + ':' + String(Math.round(secs % 60)).padStart(2, '0')));
+        box.appendChild(fig);
+        // The network's player wraps a video that arrives later (Shared's player.js).
+        if (window.OpenVibePlayer && window.OpenVibePlayer.enhance) { try { window.OpenVibePlayer.enhance(video); } catch (e) { /* the browser's own controls stay */ } }
+        return;
+      }
+      if (kind === 'image') {
+        var link = el('a', 'oc-attach-item oc-attach-image'); link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+        var img = document.createElement('img'); img.src = poster || url; img.alt = title; img.loading = 'lazy'; img.width = 160;
+        link.appendChild(img); box.appendChild(link); return;
+      }
+      if (kind === 'audio') {
+        var afig = el('figure', 'oc-attach-item oc-attach-audio');
+        var audio = document.createElement('audio'); audio.controls = true; audio.preload = 'none'; audio.src = url; audio.setAttribute('aria-label', title);
+        afig.appendChild(audio); afig.appendChild(el('figcaption', null, title)); box.appendChild(afig); return;
+      }
+      var flink = el('a', 'oc-attach-item oc-attach-file', title); flink.href = url; flink.target = '_blank'; flink.rel = 'noopener noreferrer';
+      box.appendChild(flink);
+    });
+    return box.childNodes.length ? box : null;
+  }
+  // The files the box picked: Media stored them and the form carries their ids (one hidden field per file).
+  function pickedFiles(form) {
+    var ids = [];
+    if (!form) return ids;
+    Array.prototype.forEach.call(form.querySelectorAll('input[name="attachments"]'), function (input) {
+      var v = String(input.value || '').trim();
+      if (/^att_[0-9A-HJKMNP-TV-Z]{26}$/.test(v) && ids.indexOf(v) < 0) ids.push(v);
+    });
+    return ids;
+  }
+  // The files the box picked, put back on the tray (they travel with the message).
+  function clearPickedFiles(form) {
+    var c = form && form.__ovcComposer;
+    if (c && typeof c.clearFiles === 'function') { try { c.clearFiles(); } catch (e) { /* the tray stays */ } }
+    Array.prototype.forEach.call((form || document).querySelectorAll('input[name="attachments"]'), function (input) { input.remove(); });
+  }
   function roomItem(m) {
     var ai = m.ai_member_id != null;
     var li = el('li', 'oc-msg' + (ai ? ' oc-msg-ai' : '')); li.dataset.id = m.id || ''; li.dataset.user = m.user_id || '';
@@ -239,20 +2003,33 @@
       var ab = el('span', 'oc-badge oc-ai', 'AI'); ab.title = 'An AI member of this room'; li.appendChild(ab);
       clearThinking();
     } else {
-      var who = el('a', 'oc-name'); who.appendChild(wearing(m, m.display_name || m.username || 'someone'));
-      who.href = LIVE + '/@' + encodeURIComponent(m.username || '');
+      var who = personName(m, 'oc-name');
       if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color);
       li.appendChild(who);
       var b = badge(m.user_role); if (b) li.appendChild(b);
+      addAiMark(li, m);
     }
     li.appendChild(document.createTextNode(' '));
-    var t = el('span', 'oc-text'); textWithLinks(t, m.message); li.appendChild(t);
+    // An AI member writes Markdown: rendered by VibeMarkdown, which escapes every character first (as the server does).
+    var t;
+    if (ai && window.VibeMarkdown) { t = el('div', 'oc-text vb-md'); t.innerHTML = window.VibeMarkdown.render(m.message); }
+    else { t = el('span', 'oc-text'); textWithRoomEmoji(t, m.message, m.mentions); }
+    li.appendChild(t);
+    if (m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
+    if (cfg.moderate && m.edited_at) { var versions = el('button', 'ovk-btn ovk-btn--quiet oc-edits', 'Earlier versions'); versions.type = 'button'; li.appendChild(versions); }
     if (!ai && cfg.pics) { var pw = pictureThumbs(m.message); if (pw) li.appendChild(pw); }
-    if (cfg.moderate || (cfg.me && !ai && m.user_id === cfg.me)) {
+    // The files the message carries: a video plays, a picture shows, a sound gets a bar, a file is a link.
+    var files = mediaAttachments(m.media_attachments); if (files) li.appendChild(files);
+    // Cards that were taken back are not sent with the message: the line says so instead.
+    if (m.embeds_hidden) li.appendChild(hiddenNote(li, Number(m.id) || 0));
+    else addCard(li, m);
+    var mine = !ai && Number(m.user_id) === Number(cfg.me);
+    if (cfg.moderate || mine) {
       var f = el('form', 'oc-del'); f.method = 'post'; f.action = '/r/' + encodeURIComponent(cfg.room) + '/delete/' + m.id;
-      var x = el('button', null, '×'); x.type = 'submit'; x.title = 'Delete this message'; x.setAttribute('aria-label', 'Delete this message');
+      var x = el('button'); x.type = 'submit'; x.title = 'Delete this message'; x.setAttribute('aria-label', 'Delete this message'); x.innerHTML = TRASH;
       f.appendChild(x); li.appendChild(f);
     }
+    offerActions(li, { id: m.id, user_id: m.user_id, message: m.message, edited_at: m.edited_at }, mine);
     return li;
   }
   // OpenVibe.Pics pictures a message links (server/rooms/pictures.js): thumbnails linked to the picture's page.
@@ -305,6 +2082,25 @@
     var live = document.getElementById('oc-live');
     var ws = null, delay = 1000, opened = false;
     var api = '/api/chat/rooms/' + encodeURIComponent(cfg.room);
+    // A workspace room's queue (server/web/workspace-pages.js): its panel reloads when the socket says it changed.
+    // (11-28: this lived in startGlobal, which never calls it, so a room's room_task message threw "refreshQueue is not
+    // defined" and the queue never reloaded.)
+    var queueBox = document.getElementById('oc-queue'), queueTimer = null;
+    function refreshQueue() {
+      if (!queueBox || queueTimer) return;
+      queueTimer = setTimeout(function () {
+        queueTimer = null;
+        if (queueBox.querySelector('form :focus, details[open] input:not(:placeholder-shown), details[open] textarea:not(:placeholder-shown)')) return;
+        fetch(queueBox.getAttribute('data-queue'), { credentials: 'same-origin', cache: 'no-store' })
+          .then(function (r) { return r.ok ? r.text() : null; })
+          .then(function (html) { if (html) queueBox.innerHTML = html; })
+          .catch(function () {});
+      }, 400);
+    }
+    window.OvChatHistory.attach(feed, document.getElementById('oc-history-state'), function (before) {
+      return fetch(api + '/messages?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; });
+    }, roomItem, cfg.historyMore);
     function catchUpRoom() {
       return fetch(api + '/messages?after=' + latest + '&limit=200', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; })
@@ -325,6 +2121,10 @@
           refreshQueue();
         } else if (m.type === 'room_ai_typing' && m.room === cfg.room) {
           showThinking(m.name);
+        } else if (m.type === 'room_message_embeds' && m.room === cfg.room) {
+          updateEmbeds(m.id, m.embeds, !!m.hidden);
+        } else if (m.type === 'room_message_edited' && m.room === cfg.room && m.message) {
+          applyEdit(m.message.id, m.message);
         } else if (m.type === 'room_message_deleted' && m.room === cfg.room) {
           var x = feed.querySelector('[data-id="' + m.id + '"]'); if (x) x.remove();
         } else if (m.type === 'room_error' && m.message) {
@@ -344,11 +2144,15 @@
     if (form && input) {
       form.addEventListener('submit', function (e) {
         var text = input.value.trim();
-        if (!text) { e.preventDefault(); return; }
+        // The files the box picked travel with the message (the room's server checks them with Media).
+        var files = pickedFiles(form);
+        if (!text && !files.length) { e.preventDefault(); return; }
         if (!ws || ws.readyState !== 1) return;
         e.preventDefault();
-        ws.send(JSON.stringify({ type: 'room_message', message: text }));
-        input.value = ''; input.focus();
+        ws.send(JSON.stringify({ type: 'room_message', message: text, attachments: files }));
+        recordChatView();
+        input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
+        clearPickedFiles(form);
       });
     }
     if (feed) feed.addEventListener('submit', function (e) {
@@ -362,18 +2166,43 @@
   }
 
   // ── The inbox: conversations and unread counts, refreshed while the page is open ──
+  // When a message was, at a glance (server/web/ui.js when()): 14:05 today, Yesterday, a weekday this week, Oct 20, or the date.
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  var WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  function whenText(d) {
+    var now = new Date(), DAY = 86400000;
+    var startToday = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()), t = d.getTime();
+    if (t >= startToday) return d.toISOString().slice(11, 16);
+    if (t >= startToday - DAY) return 'Yesterday';
+    if (t >= startToday - 6 * DAY) return WEEKDAYS[d.getUTCDay()];
+    if (d.getUTCFullYear() === now.getUTCFullYear()) return MONTHS[d.getUTCMonth()] + ' ' + d.getUTCDate();
+    return d.toISOString().slice(0, 10);
+  }
+  // A person's initials in a round mark, its colour from the name (server/web/ui.js initials()).
+  function initialsMark(name, personPresence) {
+    var words = String(name || '?').replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/).filter(Boolean);
+    var letters = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || '?').slice(0, 2)).toUpperCase();
+    var h = 0;
+    for (var ch of String(name || '')) h = (h * 31 + ch.codePointAt(0)) % 360;
+    var m = el('span', 'oc-av', letters); m.style.setProperty('--av', String(h)); paintPresence(m, name, personPresence);
+    return m;
+  }
   function convItem(c, me) {
-    var li = el('li', 'oc-conv' + (c.unread_count ? ' oc-unread' : ''));
+    var unread = Number(c.unread_count) || 0;
+    var li = el('li', 'oc-row' + (unread ? ' oc-unread' : ''));
     var a = el('a'); a.href = '/messages/' + encodeURIComponent(c.id);
     var others = (c.participants || []).filter(function (p) { return p.id !== me; });
-    a.appendChild(el('strong', null, c.name || others.map(function (p) { return p.display_name || p.username; }).join(', ') || 'Just you'));
-    if (c.unread_count) { a.appendChild(document.createTextNode(' ')); a.appendChild(el('span', 'oc-badge', c.unread_count + ' new')); }
-    a.appendChild(el('span', 'oc-muted oc-last', c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet'));
-    li.appendChild(a);
+    var title = c.name || others.map(function (p) { return p.display_name || p.username; }).join(', ') || 'Just you';
+    var person = others.length === 1 ? others[0] : null;
+    a.appendChild(initialsMark(title, person && person.presence));
+    var main = el('span', 'oc-row-main'), top = el('span', 'oc-row-top'), sub = el('span', 'oc-row-sub', c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet');
+    top.appendChild(el('strong', null, title));
     if (c.last_message_at) {
       var d = new Date(String(c.last_message_at).indexOf('T') < 0 ? String(c.last_message_at).replace(' ', 'T') + 'Z' : c.last_message_at);
-      if (!isNaN(d)) { var t = el('time', 'oc-time', d.toISOString().slice(0, 10)); t.dateTime = d.toISOString(); li.appendChild(t); }
+      if (!isNaN(d)) { var t = el('time', null, whenText(d)); t.dateTime = d.toISOString(); top.appendChild(t); }
     }
+    if (unread) { var dot = el('span', 'oc-dot', unread > 9 ? '9+' : String(unread)); dot.setAttribute('aria-label', unread + ' new'); sub.appendChild(dot); }
+    main.appendChild(top); main.appendChild(sub); a.appendChild(main); li.appendChild(a);
     return li;
   }
   function startInbox() {
@@ -389,7 +2218,13 @@
           var unread = 0;
           list.textContent = '';
           d.conversations.forEach(function (c) { unread += Number(c.unread_count) || 0; list.appendChild(convItem(c, me)); });
-          if (!d.conversations.length) list.appendChild(el('li', 'oc-muted', 'No conversations yet.'));
+          if (!d.conversations.length) {
+            var none = el('li', 'oc-row-empty');
+            none.appendChild(el('span', 'oc-muted', 'No conversations yet. '));
+            var start = el('button', 'oc-button', 'New message'); start.type = 'button'; start.setAttribute('data-oc-open-new', '');
+            none.appendChild(start);
+            list.appendChild(none);
+          }
           if (status) status.textContent = unread ? unread + ' unread' : 'All caught up';
         }).catch(function () {});
     }
@@ -403,6 +2238,182 @@
   // A server's channel list folds away on a phone: the channel's own header says where you are.
   var chans = document.querySelector ? document.querySelector('.oc-srv-channels') : null;
   if (chans && window.matchMedia && window.matchMedia('(max-width: 760px)').matches) chans.open = false;
+  // A tap on a message (not on its links or buttons) shows its delete button on a touch screen; another hides it.
+  if (feed) feed.addEventListener('click', function (e) {
+    if (!e.target.closest || e.target.closest('a, button, input, summary, .oc-spoiler')) return;
+    var li = e.target.closest('.oc-msg');
+    if (!li || !li.querySelector('.oc-del')) return;
+    var on = !li.classList.contains('oc-sel');
+    Array.prototype.forEach.call(feed.querySelectorAll('.oc-sel'), function (x) { x.classList.remove('oc-sel'); });
+    if (on) li.classList.add('oc-sel');
+  });
+  // Copy buttons (a task's result): shown only where the clipboard works.
+  if (navigator.clipboard && document.querySelectorAll) {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-oc-copy]'), function (b) {
+      var target = document.querySelector(b.getAttribute('data-oc-copy'));
+      if (!target) return;
+      b.hidden = false;
+      b.addEventListener('click', function () {
+        navigator.clipboard.writeText(target.innerText || target.textContent || '').then(function () {
+          b.classList.add('is-done'); b.setAttribute('aria-label', 'Copied'); b.title = 'Copied';
+          setTimeout(function () { b.classList.remove('is-done'); b.setAttribute('aria-label', 'Copy the result'); b.title = 'Copy'; }, 1800);
+        }, function () {});
+      });
+    });
+  }
+  // Server-rendered cards whose picture failed before this deferred script ran: fix them at once, as the listener would.
+  if (document.querySelectorAll) {
+    Array.prototype.forEach.call(document.querySelectorAll('.oc-ev-pic img'), function (img) {
+      if (img.complete && img.naturalWidth === 0) evCardNoPic(img);
+    });
+  }
+  // A name in Global opens a card about the person (12-16, Maticus: "the click on name is still cut off and very
+  // limited"). Global took over from Live's global chat, where a name opened a card; here it only followed its link,
+  // and inside Live's /chat frame that loaded a whole Live page into the chat. The card is fixed to the window, so no
+  // scroll box clips it: under the name (above it when there is no room below) on a wide screen, a sheet from the
+  // bottom on a phone. A click with a modifier key, or the middle button, still opens the profile.
+  if (feed && ['global', 'room', 'dm'].includes(cfg.view)) (function () {
+    var card = null, from = null;
+    function close() {
+      if (!card) return;
+      card.remove(); card = null;
+      document.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('pointerdown', onOutside, true);
+      window.removeEventListener('resize', close);
+      feed.removeEventListener('scroll', close);
+      if (from && from.focus) { try { from.focus({ preventScroll: true }); } catch (e) { /* gone */ } }
+      from = null;
+    }
+    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); close(); } }
+    function onOutside(e) { if (card && !card.contains(e.target) && !(from && from.contains(e.target))) close(); }
+    function act(tag, cls, text) { var b = el(tag, 'oc-pcard-act ' + cls); b.appendChild(el('span', null, text)); return b; }
+    function place(a) {
+      if (window.matchMedia && window.matchMedia('(max-width: 640px)').matches) { card.classList.add('is-sheet'); return; }
+      var r = a.getBoundingClientRect(), w = card.offsetWidth, h = card.offsetHeight, gap = 6, m = 8;
+      var top = r.bottom + gap;
+      if (top + h > window.innerHeight - m) top = Math.max(m, r.top - gap - h);
+      var left = Math.min(Math.max(m, r.left), Math.max(m, window.innerWidth - w - m));
+      card.style.top = Math.round(top) + 'px'; card.style.left = Math.round(left) + 'px';
+    }
+    function open(a) {
+      close();
+      var handle = a.getAttribute('data-handle'), subject = a.getAttribute('data-subject'); if (!handle || !OV_SUBJECT.test(subject)) return;
+      var li = a.closest('.oc-msg, .oc-bubble-row');
+      var shown = String((a.querySelector('.oc-name-text') || a).textContent || '').trim() || handle;
+      from = a;
+      card = el('div', 'oc-pcard'); card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', shown);
+      var nc = a.style.getPropertyValue('--nc'); if (nc && nc !== 'inherit') card.style.setProperty('--nc', nc);
+      var head = el('div', 'oc-pcard-head');
+      var av = el('span', 'oc-pcard-av'); av.setAttribute('aria-hidden', 'true');
+      var initial = function () { av.textContent = shown.charAt(0).toUpperCase(); };
+      // The line's own picture (the feed's --av-img, a Network avatar at 80 px), larger; else the one the message named.
+      var face = /url\(["']?([^"')]+)["']?\)/.exec((li && li.style.getPropertyValue('--av-img')) || '');
+      var src = (face && /^(https:\/\/|\/[^/])/.test(face[1]) ? face[1].replace(/([?&]s=)\d+/, '$1160') : '') || a.getAttribute('data-av');
+      if (src) { var img = document.createElement('img'); img.alt = ''; img.decoding = 'async'; img.addEventListener('error', function () { img.remove(); initial(); }); img.src = src; av.appendChild(img); } else initial();
+      var id = el('div', 'oc-pcard-id');
+      var nm = el('span', 'oc-pcard-name'); Array.prototype.forEach.call(a.childNodes, function (n) { nm.appendChild(n.cloneNode(true)); });
+      id.appendChild(nm);
+      var sub = el('span', 'oc-pcard-handle', '@' + handle);
+      var role = li && li.querySelector('.oc-badge'); if (role) { sub.appendChild(document.createTextNode(' ')); sub.appendChild(role.cloneNode(true)); }
+      id.appendChild(sub);
+      var x = el('button', 'oc-pcard-x'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', close);
+      head.append(av, id, x);
+      card.appendChild(head);
+      var where = li && li.querySelector('.oc-where'); if (where) { var w = el('p', 'oc-pcard-where'); w.appendChild(where.cloneNode(true)); card.appendChild(w); }
+      var acts = el('div', 'oc-pcard-acts');
+      var profile = act('a', 'oc-pcard-profile', 'Profile'); profile.href = LIVE + '/u/' + subject; profile.target = '_blank'; profile.rel = 'noopener';
+      acts.appendChild(profile);
+      var mine = cfg.me && li && Number(li.dataset.user) === Number(cfg.me);
+      if (cfg.me && !mine && cfg.view !== 'dm') {
+        var f = el('form', 'oc-pcard-dm'); f.method = 'post'; f.action = '/messages/new';
+        var field = el('input'); field.type = 'hidden'; field.name = 'subject_id'; field.value = subject;
+        var send = act('button', 'oc-pcard-message', 'Message'); send.type = 'submit';
+        f.append(field, send); acts.appendChild(f);
+      }
+      if (input && form && !mine && cfg.view !== 'dm') {
+        var at = act('button', 'oc-pcard-mention', 'Mention'); at.type = 'button';
+        at.addEventListener('click', function () {
+          var v = input.value, tag = '@' + handle + ' ';
+          input.value = v && !/\s$/.test(v) ? v + ' ' + tag : v + tag;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          close(); input.focus();
+        });
+        acts.appendChild(at);
+      }
+      card.appendChild(acts);
+      document.body.appendChild(card);
+      place(a);
+      document.addEventListener('keydown', onKey, true);
+      document.addEventListener('pointerdown', onOutside, true);
+      window.addEventListener('resize', close);
+      feed.addEventListener('scroll', close, { passive: true });
+      profile.focus({ preventScroll: true });
+    }
+    // A relayed name has no account: its card shows the platform mark and name, where the line was said, and the
+    // one personal action, hiding this person's lines in this browser.
+    function openRelay(a) {
+      close();
+      var plat = a.getAttribute('data-relay-platform') || '';
+      var shown = a.getAttribute('data-relay-name') || '';
+      if (!plat || !shown) return;
+      var li = a.closest('.oc-msg, .oc-bubble-row');
+      from = a;
+      card = el('div', 'oc-pcard oc-pcard--relay'); card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', shown);
+      var head = el('div', 'oc-pcard-head');
+      var av = el('span', 'oc-pcard-av oc-pcard-av--relay'); av.setAttribute('aria-hidden', 'true');
+      av.appendChild(platformBadge(plat));
+      var id = el('div', 'oc-pcard-id');
+      id.appendChild(el('span', 'oc-pcard-name', shown));
+      id.appendChild(el('span', 'oc-pcard-handle', PLATFORM_NAMES[plat] || plat));
+      var x = el('button', 'oc-pcard-x'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', close);
+      head.append(av, id, x);
+      card.appendChild(head);
+      var where = li && li.querySelector('.oc-where');
+      if (where) {
+        var w = el('p', 'oc-pcard-where');
+        w.appendChild(document.createTextNode('Said in '));
+        w.appendChild(where.cloneNode(true));
+        card.appendChild(w);
+      }
+      var acts = el('div', 'oc-pcard-acts');
+      var hide = act('button', 'oc-pcard-hide', 'Hide their lines'); hide.type = 'button';
+      hide.addEventListener('click', function () {
+        from = null; close();
+        setRelayHidden(plat, shown, true);
+        showRelayToast('Hidden lines from ' + shown, function () { setRelayHidden(plat, shown, false); });
+      });
+      acts.appendChild(hide);
+      card.appendChild(acts);
+      document.body.appendChild(card);
+      place(a);
+      document.addEventListener('keydown', onKey, true);
+      document.addEventListener('pointerdown', onOutside, true);
+      window.addEventListener('resize', close);
+      feed.addEventListener('scroll', close, { passive: true });
+      hide.focus({ preventScroll: true });
+    }
+    feed.addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('a[data-subject][data-handle], button.oc-relay-name');
+      if (!a || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      if (card && from === a) { close(); return; }
+      if (a.tagName === 'BUTTON') openRelay(a); else open(a);
+    });
+    if (cfg.view !== 'global') return;
+    rebuildHiddenRows();
+    feed.addEventListener('scroll', function () { if (newCount && nearBottom()) clearNewPill(); }, { passive: true });
+    // Older lines loaded into the feed (chat-history.js) are collapsed too.
+    if (window.MutationObserver) new MutationObserver(function (list) {
+      var added = list.some(function (m) {
+        return Array.prototype.some.call(m.addedNodes, function (n) {
+          return n.nodeType === 1 && ((n.matches && n.matches('.oc-msg[data-relay-id]')) || (n.querySelector && n.querySelector('.oc-msg[data-relay-id]')));
+        });
+      });
+      if (added) rebuildHiddenRows();
+    }).observe(feed, { childList: true, subtree: true });
+  })();
+
+  hydrateFeed();
   toBottom();
   if (cfg.view === 'global') startGlobal();
   else if (cfg.view === 'dm') startDm();

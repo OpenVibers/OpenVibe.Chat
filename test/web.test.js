@@ -19,6 +19,7 @@ const req = async (method, path, { headers = {}, raw } = {}) => {
     return { status: r.status, headers: r.headers, text: await r.text() };
 };
 const form = (u, fields, extra = {}) => ({ headers: { ...cookie(u), 'content-type': 'application/x-www-form-urlencoded', origin: SITE, ...extra }, raw: new URLSearchParams(fields).toString() });
+const view = (subject, state, extra = {}) => ({ subject, state, status_text: extra.status_text || null, emoji: null, live: !!extra.live, updated_at: '2026-11-07T09:00:00.000Z' });
 
 t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: SITE } });
@@ -37,14 +38,41 @@ t('global chat reads without JavaScript; signing in shows the composer', async (
     assert.match(r.text, /Sign in with OpenVibe/);
     assert.match(r.text, /<meta name="robots" content="index, follow">/);
     assert.match(r.text, /\/shared\/navbar\.js\?v=/, 'the Frame from this site\'s own /shared/');
-    // A Content-Security-Policy with a per-response nonce, carried by every inline script and only by them.
+    // The first HTML carries the site's navigation for a crawler, not only the scripts that draw it.
+    const serverNav = /<div id="navbar-mount"><nav class="openvibe-navbar"[^>]*data-ov-server-nav="true"[\s\S]*?<\/nav><\/div>/.exec(r.text);
+    assert.ok(serverNav, 'the first HTML has the server navigation');
+    assert.match(serverNav[0], /href="\/rooms"[^>]*>Rooms</, 'and its places');
+    // A Content-Security-Policy naming every inline script by its hash (plan 7.2, 12-09: a nonce made every response
+    // new, so the page's ETag never held), and the navbar's prefetch rules from the Speculation-Rules header.
     const csp = r.headers.get('content-security-policy') || '';
-    const nonce = (/'nonce-([^']+)'/.exec(csp) || [])[1];
-    assert.ok(nonce && /script-src 'self' 'nonce-/.test(csp) && !/script-src[^;]*'unsafe-inline'/.test(csp), csp);
+    const scriptSrc = csp.split(';').find((d) => /script-src/.test(d)) || '';
+    assert.ok(/script-src 'self' 'sha256-/.test(scriptSrc) && !/'nonce-|'unsafe-inline'|'inline-speculation-rules'/.test(scriptSrc), csp);
     assert.ok(/object-src 'none'/.test(csp) && /frame-ancestors 'self'/.test(csp) && /base-uri 'self'/.test(csp));
-    assert.ok(!/<script>/.test(r.text), 'no inline script without the nonce');
-    assert.ok(r.text.includes(`<script nonce="${nonce}">`), 'inline scripts carry this response\'s nonce');
-    assert.notStrictEqual((/'nonce-([^']+)'/.exec((await req('GET', '/')).headers.get('content-security-policy')) || [])[1], nonce, 'a new nonce per response');
+    const inline = [...r.text.matchAll(/<script(\s[^>]*)?>([\s\S]*?)<\/script>/gi)].filter((m) => !/\ssrc=/.test(m[1] || '') && !/type="application\/ld\+json"/.test(m[1] || ''));
+    assert.ok(inline.length >= 1, 'the page has inline scripts to name');
+    const named = inline.map((m) => `'sha256-${require('crypto').createHash('sha256').update(m[2], 'utf8').digest('base64')}'`);
+    assert.deepStrictEqual(named.filter((h) => !scriptSrc.includes(h)), [], 'the policy names every inline script');
+    assert.ok(!/ nonce="/.test(r.text), 'no nonce left in the page');
+    const again = await req('GET', '/');
+    assert.strictEqual(again.headers.get('content-security-policy'), csp, 'the same page, the same policy');
+    // 12-09 (Codex's recheck): the browser keeps the page (private: never Cloudflare) and asks again every time, so an
+    // unchanged page is a 304; a signed-in person's own pages are never kept.
+    assert.strictEqual(r.headers.get('cache-control'), 'private, no-cache', 'a guest\'s page revalidates');
+    const etag = r.headers.get('etag');
+    assert.ok(etag && etag === again.headers.get('etag'), 'the same page, the same ETag');
+    // As a browser revalidates (max-age=0); fetch() would otherwise add its own Cache-Control: no-cache, which asks for
+    // the whole page.
+    assert.strictEqual((await req('GET', '/', { headers: { 'if-none-match': etag, 'cache-control': 'max-age=0' } })).status, 304, 'an unchanged page is a 304');
+    assert.strictEqual((await req('GET', '/', { headers: cookie(alice) })).headers.get('cache-control'), 'private, no-cache', 'the global room, signed in');
+    assert.strictEqual((await req('GET', '/settings', { headers: cookie(alice) })).headers.get('cache-control'), 'private, no-store', 'your own settings are never kept');
+    assert.strictEqual((await req('GET', '/messages', { headers: cookie(alice) })).headers.get('cache-control'), 'private, no-store', 'nor your messages');
+    assert.strictEqual(r.headers.get('speculation-rules'), '"/speculation-rules.json"', 'the prefetch rules by header');
+    assert.match(r.text, /"speculate":false/, 'and the navbar adds none inline');
+    const rules = await req('GET', '/speculation-rules.json');
+    assert.strictEqual(rules.status, 200);
+    assert.match(rules.headers.get('content-type') || '', /^application\/speculationrules\+json/);
+    const ruleSet = JSON.parse(rules.text);
+    assert.ok(ruleSet.prefetch.length === 2 && ruleSet.prerender.length === 1 && ruleSet.prefetch.every((x) => x.source === 'document'), rules.text);
     const card = /<meta property="og:image" content="([^"]+)">/.exec(r.text);
     assert.ok(card && /\/shared\/social\/chat\.jpg\?v=/.test(card[1]), 'global chat shares the site card');
     const img = await req('GET', new URL(card[1]).pathname + new URL(card[1]).search);
@@ -53,6 +81,7 @@ t('global chat reads without JavaScript; signing in shows the composer', async (
     assert.ok(!/id="oc-compose"/.test(r.text), 'no composer for a guest');
     const me = await req('GET', '/', { headers: cookie(alice) });
     assert.match(me.text, /id="oc-compose"/);
+    assert.match(me.text, /data-ov-guide="chat.message"/, 'public composer exposes its quest control');
     // Under the room, what openvibe.chat does: six cards, each a place to go, with the showcase stylesheet. A guest's
     // messages and settings cards go through sign-in; a signed-in person's go straight there.
     const what = (/<section class="sc-sec" id="what-chat-does"[\s\S]*?<\/section>/.exec(r.text) || [''])[0];
@@ -80,8 +109,27 @@ t('the composer posts without JavaScript, through the API\'s checks; other origi
     assert.match(r.headers.get('location'), /^\/auth\/login\?next=/, 'signed out: sign in first');
 });
 
+t('SEO-7: a gated page answers on this origin with noindex, a public page keeps its own canonical', async () => {
+    // /inbox is in the menus: it answers 200 with a line on what it is (signin-pages.test.js); still a gated page.
+    const gated = await req('GET', '/inbox');
+    assert.strictEqual(gated.status, 200);
+    assert.match(gated.text, /<meta name="robots" content="noindex, nofollow">/);
+    assert.match(gated.text, /href="\/auth\/login\?next=%2Finbox"/, 'one click from signing in');
+    // The rule: a gated page never names another origin as its canonical. It used to be a redirect whose
+    // destination carried openvibe.network/login as the canonical, so a crawler read that as this page's.
+    const canon = (/<link rel="canonical" href="([^"]+)"/.exec(gated.text) || [])[1];
+    assert.ok(!canon || new URL(canon).origin !== 'https://openvibe.network', `canonical ${canon}`);
+    const pub = await req('GET', '/');
+    assert.strictEqual(pub.status, 200);
+    assert.match(pub.text, /<meta name="robots" content="index, follow">/);
+    const pubCanon = (/<link rel="canonical" href="([^"]+)"/.exec(pub.text) || [])[1];
+    assert.ok(pubCanon && pubCanon.endsWith('/') && !pubCanon.includes('openvibe.network'), `public canonical ${pubCanon}`);
+});
+
 t('messages: start a conversation by username, reply without JavaScript, participants only', async () => {
-    assert.match((await req('GET', '/messages')).headers.get('location'), /^\/auth\/login\?next=%2Fmessages/);
+    const gate = await req('GET', '/messages');
+    assert.strictEqual(gate.status, 401, 'signed out: a gate page here, noindex (SEO-7)');
+    assert.match(gate.text, /href="\/auth\/login\?next=%2Fmessages"/);
     let r = await req('POST', '/messages/new', form(alice, { username: 'bob' }));
     assert.strictEqual(r.status, 303);
     const m = /^\/messages\/(\d+)$/.exec(r.headers.get('location'));
@@ -105,18 +153,43 @@ t('settings save to the chat.preferences record', async () => {
     let r = await req('GET', '/settings', { headers: cookie(alice) });
     assert.strictEqual(r.status, 200);
     assert.match(r.text, /name="timestamps"/);
-    r = await req('POST', '/settings', form(alice, { timestamps: '1', compact: '1', font_size: 'large' }));
+    const agentsSwitch = (text) => /name="agents_skip_me" value="1"( checked)?>/.exec(text)[1] === ' checked';
+    assert.match(r.text, /Agents don't read my messages/);
+    assert.strictEqual(agentsSwitch(r.text), false, 'off until the person turns it on: agents may read by default');
+    assert.match(r.text, /name="dm_link_previews" value="1" checked/, 'link previews in DMs are on by default');
+    r = await req('POST', '/settings', form(alice, { timestamps: '1', compact: '1', font_size: 'large', agents_form: '2', agents_skip_me: '1' }));
     assert.strictEqual(r.headers.get('location'), '/settings?saved=1');
     const rec = h.netModules.records.get(h.netModules.key('chat.preferences', alice.subject_id));
-    assert.deepStrictEqual(rec && rec.data, { timestamps: true, compact: true, show_badges: false, font_scale: 1.18 });
+    assert.deepStrictEqual(rec && rec.data, { timestamps: true, compact: true, show_badges: false, font_scale: 1.18, agents_read_messages: false });
+    assert.strictEqual(agentsSwitch((await req('GET', '/settings', { headers: cookie(alice) })).text), true, 'on means agents do not read');
+    await req('POST', '/settings', form(alice, { timestamps: '1', compact: '1', font_size: 'large' }));
+    assert.strictEqual(h.netModules.records.get(h.netModules.key('chat.preferences', alice.subject_id)).data.agents_read_messages, false, 'a page from before the fix does not let agents in');
+    await req('POST', '/settings', form(alice, { timestamps: '1', compact: '1', font_size: 'large', agents_form: '2' }));
+    assert.notStrictEqual(h.netModules.records.get(h.netModules.key('chat.preferences', alice.subject_id)).data.agents_read_messages, false, 'off lets them read again');
+    await req('POST', '/settings', form(alice, { timestamps: '1', compact: '1', font_size: 'large', agents_form: '2', agents_skip_me: '1' }));
     const page = await req('GET', '/', { headers: cookie(alice) });
     assert.match(page.text, /<body class="oc-compact oc-times oc-nobadges" style="--oc-scale:1.18">/, 'the site follows them too');
+});
+
+t('the direct-message link preview switch is on by default, saves off, and shows its state', async () => {
+    const settings = require('../server/chat/dm-preview-settings');
+    await settings.setEnabled(alice.id, true);
+    assert.strictEqual(await settings.enabledFor(alice.id), true);
+    let r = await req('GET', '/settings', { headers: cookie(alice) });
+    assert.match(r.text, /name="dm_link_previews" value="1" checked/, 'the switch is on on the page');
+    r = await req('POST', '/settings', form(alice, { timestamps: '1' }));
+    assert.strictEqual(r.headers.get('location'), '/settings?saved=1');
+    assert.strictEqual(await settings.enabledFor(alice.id), false, 'absent from the form means off');
+    r = await req('GET', '/settings', { headers: cookie(alice) });
+    assert.ok(!/name="dm_link_previews" value="1" checked/.test(r.text), 'the page shows it off');
+    r = await req('POST', '/settings', form(alice, { timestamps: '1', dm_link_previews: '1' }));
+    assert.strictEqual(await settings.enabledFor(alice.id), true, 'and on again');
 });
 
 t('rooms: start one, post and join without JavaScript, private rooms stay private, owners manage', async () => {
     let r = await req('GET', '/rooms');
     assert.strictEqual(r.status, 200);
-    assert.match(r.text, /Sign in with OpenVibe<\/a> to start or join a room/);
+    assert.match(r.text, /Sign in to start or join a room/);
     r = await req('POST', '/rooms/new', form(alice, { name: 'Coffee Talk', topic: 'Beans and brews' }));
     assert.deepStrictEqual([r.status, r.headers.get('location')], [303, '/r/coffee-talk']);
     r = await req('POST', '/r/coffee-talk', form(alice, { message: 'first cup <b>hot</b>' }));
@@ -143,6 +216,16 @@ t('rooms: start one, post and join without JavaScript, private rooms stay privat
     r = await req('POST', '/r/inner-circle/members', form(alice, { username: 'bob', role: 'member' }));
     assert.strictEqual(r.headers.get('location'), '/r/inner-circle/settings?saved=1');
     assert.strictEqual((await req('GET', '/r/inner-circle', { headers: cookie(bob) })).status, 200, 'invited');
+    // UI note #642 (12-12): two rooms of one name used to read the same twice; a room whose topic is only its name says who is
+    // in it and when it moved instead.
+    r = await req('POST', '/rooms/new', form(alice, { name: 'Inner Circle Two', private: '1' }));
+    const twin = String(r.headers.get('location') || '').replace('/r/', '');
+    assert.ok(twin && twin !== 'inner-circle', 'a second room: ' + twin);
+    r = await req('POST', `/r/${twin}/settings`, form(alice, { name: 'Inner Circle', topic: 'Inner Circle', visibility: 'private', slow_seconds: '0' }));
+    const mineList = (await req('GET', '/rooms', { headers: cookie(alice) })).text;
+    const subOf = (slug) => { const m = new RegExp(`<li class="oc-row[^"]*"><a href="/r/${slug}">[\\s\\S]*?<span class="oc-row-sub">([^<]*)`).exec(mineList); return m ? m[1] : null; };
+    assert.strictEqual(subOf('inner-circle'), '2 members · started today', 'who is in it, not the name again');
+    assert.strictEqual(subOf(twin), '1 member · started today', 'so the two can be told apart');
     assert.strictEqual((await req('GET', '/r/inner-circle/settings', { headers: cookie(bob) })).headers.get('location'), '/r/inner-circle', 'members are not managers');
     const settings = await req('GET', '/r/inner-circle/settings', { headers: cookie(alice) });
     assert.match(settings.text, /Room settings/);
@@ -152,6 +235,27 @@ t('rooms: start one, post and join without JavaScript, private rooms stay privat
 
     const sitemap = (await req('GET', '/sitemap.xml')).text;
     assert.ok(sitemap.includes('/r/coffee-talk') && !sitemap.includes('inner-circle'), 'public rooms only');
+});
+
+t('a room member list draws presence: online first, then away, a count line and no dot for offline', async () => {
+    const presence = require('../server/presence');
+    let r = await req('POST', '/r/coffee-talk/members', form(alice, { username: 'carol', role: 'member' }));
+    assert.strictEqual(r.headers.get('location'), '/r/coffee-talk/settings?saved=1');
+    h.netPresence.rows.set(bob.subject_id, view(bob.subject_id, 'online'));
+    h.netPresence.rows.set(carol.subject_id, view(carol.subject_id, 'away'));
+    presence.clearCache();
+    const settings = await req('GET', '/r/coffee-talk/settings', { headers: cookie(alice) });
+    assert.strictEqual(settings.status, 200);
+    assert.match(settings.text, /<p class="oc-muted oc-members-online">1 online<\/p>/);
+    const list = (/<ul class="oc-list oc-list-flush">([\s\S]*?)<\/ul>/.exec(settings.text) || [])[1] || '';
+    const order = ['Bob', 'Carol', 'Alice'].map((name) => list.search(new RegExp(`<strong(?: data-ov-(?:subject|user)="[^"]*")?>${name}</strong>`)));
+    assert.ok(order.every((i) => i > 0) && order[0] < order[1] && order[1] < order[2], `online, then away, then offline: ${order}`);
+    assert.match(list, /aria-label="Bob, online"/);
+    assert.match(list, /aria-label="Carol, away"/);
+    assert.match(list, /<span class="oc-pdot" data-state="online"/);
+    assert.match(list, /<span class="oc-pdot" data-state="away"/);
+    assert.doesNotMatch(list, /aria-label="Alice, /, 'offline is the absence of a dot');
+    assert.doesNotMatch(list, /data-state="(offline|invisible)"/);
 });
 
 t('the session probe: a guest is signed out (200 { user: null }), a bad credential is 401', async () => {
@@ -171,6 +275,15 @@ t('sign-in, the Frame, robots, sitemap and /updates', async () => {
     assert.strictEqual(r.status, 302);
     const u = new URL(r.headers.get('location'));
     assert.deepStrictEqual([u.pathname, u.searchParams.get('client_id'), u.searchParams.get('redirect_uri')], ['/oauth/authorize', 'chat', `${SITE}/auth/callback`]);
+    assert.strictEqual(u.searchParams.get('code_challenge_method'), 'S256');
+    assert.match(u.searchParams.get('code_challenge'), /^[A-Za-z0-9_-]{43}$/, 'PKCE S256 from openvibe-sdk/sso');
+    assert.match(r.headers.getSetCookie().join('; '), /ov_oauth_verifier=[^;]+; .*Path=\/auth/i, 'the verifier stays in its own flow cookie');
+    // GET /auth/health: no refusal from the Network here, so not a 503.
+    const health = await req('GET', '/auth/health');
+    assert.strictEqual(health.status, 200);
+    const reported = JSON.parse(health.text);
+    assert.strictEqual(reported.ok, true);
+    assert.ok(['ok', 'unknown'].includes(reported.client), reported.client);
     assert.strictEqual((await req('GET', '/shared/navbar.js')).status, 200);
     assert.strictEqual((await req('GET', '/web/chat.css')).status, 200);
     assert.match((await req('GET', '/robots.txt')).text, /Disallow: \/messages/);
@@ -192,9 +305,9 @@ t('unknown pages: a browser gets the site\'s HTML 404 page, the API and other cl
     const r = await req('GET', '/__ovcheck-404', { headers: html });
     assert.strictEqual(r.status, 404);
     assert.match(r.headers.get('content-type'), /^text\/html/);
-    assert.match(r.text, /<h1>Page not found<\/h1>/);
+    assert.match(r.text, /<h1 id="ovk-gone-h" class="ovk-gone-title">Page not found<\/h1>/, 'the shared not-found card (12-13)');
     assert.match(r.text, /<meta name="robots" content="noindex">/);
-    assert.match(r.text, /<code>\/__ovcheck-404<\/code>/);
+    assert.ok(r.text.includes('There is no page at /__ovcheck-404.'), 'it names the address');
     assert.ok(!/og:image/.test(r.text), 'a noindex page advertises no card');
     assert.match(r.text, /\/shared\/navbar\.js\?v=/, 'inside the Frame, like every page');
     const x = await req('GET', '/%3Cscript%3Ex', { headers: html });
@@ -215,16 +328,18 @@ t('unknown pages: a browser gets the site\'s HTML 404 page, the API and other cl
 const runClient = (file, page, docCookie) => {
     const sockets = [];
     const listeners = {};
-    const element = (id) => ({ hidden: false, textContent: '', appendChild() {}, setAttribute() {}, removeAttribute() {}, querySelector: () => null, addEventListener: (ev, fn) => { listeners[`${id}:${ev}`] = fn; } });
+    const element = (id) => ({ hidden: false, textContent: '', appendChild() {}, setAttribute() {}, removeAttribute() {}, querySelector: () => null, closest: () => null, addEventListener: (ev, fn) => { listeners[`${id}:${ev}`] = fn; } });
     function WebSocket(url) { this.url = url; this.readyState = 1; this.sent = []; sockets.push(this); }
     WebSocket.prototype.send = function (d) { this.sent.push(JSON.parse(d)); };
     WebSocket.prototype.close = function () {};
-    require('vm').runInNewContext(require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', file), 'utf8'), {
+    const context = {
         window: { __OV_PAGE: { chat: page }, RTCPeerConnection: function () {}, WebSocket, addEventListener() {} },
         WebSocket, navigator: {}, location: { protocol: 'https:', host: 'openvibe.chat' },
         document: { cookie: docCookie, hidden: false, getElementById: element, createElement: () => element(null), addEventListener() {} },
-        fetch: async () => ({ ok: false }), setTimeout: () => 0, setInterval: () => 0,
-    });
+        fetch: async (url) => (/ice-servers/.test(String(url)) ? { ok: true, json: async () => ({ iceServers: [{ urls: 'turn:relay.test:3478', username: 'u', credential: 'c' }] }) } : { ok: false }), setTimeout: () => 0, setInterval: () => 0,   // relay-only calls need a TURN server (12-18)
+    };
+    if (file === 'chat.js') require('vm').runInNewContext(require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', 'chat-history.js'), 'utf8'), context);
+    require('vm').runInNewContext(require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', file), 'utf8'), context);
     return { sockets, listeners };
 };
 
@@ -257,9 +372,12 @@ t('what people wear: a name effect from Live\'s decor is drawn on the name, with
     assert.strictEqual((await req('POST', '/send', form(dave, { message: 'wearing my rainbow' }))).status, 303);
     assert.strictEqual((await req('POST', '/send', form(erin, { message: 'and mine' }))).status, 303);
     const r = await req('GET', '/');
-    assert.match(r.text, /<img class="ov-badge" src="https:\/\/openvibe\.media\/o\/med_01JZ00000000000000000000B1"[^>]*><span class="ov-hat ov-hat-pulse" aria-hidden="true">👑<\/span><span class="ov-fx name-fx-rainbow">Dave<\/span>/, 'dave\'s community badge, his crown, then his name in its effect');
-    assert.match(r.text, /<span class="ov-hat" aria-hidden="true">&lt;b&gt;<\/span>Erin/, 'a hat is text, and an unknown motion is no class');
-    assert.ok(!/onload=/.test(r.text) && !/ov-fx[^"]*">Erin/i.test(r.text) && /Erin/.test(r.text), 'a token of the wrong shape is never a class');
+    // 12-16: the name is marked for openvibe-shared 4.457.0's navbar, which draws what the person wears; the old
+    // per-message badge, hat and name effect are not drawn beside a marked name (the hat would show twice).
+    assert.ok(r.text.includes(`<span class="oc-name-text" data-ov-subject="${dave.subject_id}">Dave</span>`), 'dave\'s name is marked with his subject');
+    assert.ok(r.text.includes(`<span class="oc-name-text" data-ov-subject="${erin.subject_id}">Erin</span>`), 'erin\'s name is marked too');
+    assert.ok(!/med_01JZ00000000000000000000B1|ov-hat|ov-fx|👑/.test(r.text), 'no old hat, badge or name effect beside a marked name');
+    assert.ok(!/onload=/.test(r.text), 'a token of the wrong shape is never a class');
     assert.match(r.text, /<link rel="stylesheet" href="\/shared\/items\.css\?v=[A-Za-z0-9_-]+">/);
     assert.strictEqual((await req('GET', '/shared/items.css')).status, 200);
     const { nameFxClass } = require('../server/web/pages');
@@ -315,6 +433,19 @@ t('the front page shows real activity: this week\'s numbers, the busiest stream 
     const shown = [...r.text.matchAll(/<summary>([^<]*)<\/summary>/g)].map((m) => m[1].replace(/&#39;/g, "'"));
     assert.deepStrictEqual(faq.mainEntity.map((q) => q.name), shown, 'every question in the FAQPage is on the page');
     assert.match(r.text, /<meta name="description" content="[^"]{50,160}">/);
+});
+
+t('an address nothing answers: a browser gets the shared not-found card, a client not asking for HTML still gets JSON (12-13)', async () => {
+    const page = await req('GET', '/ov-not-a-page-1213', { headers: { accept: 'text/html,application/xhtml+xml' } });
+    assert.strictEqual(page.status, 404);
+    assert.match(page.headers.get('content-type') || '', /text\/html/);
+    assert.match(page.text, /<section class="ovk-gone[^"]*" aria-labelledby="ovk-gone-h">/, 'kit.gone');
+    for (const href of ['/', '/rooms', '/messages']) assert.match(page.text, new RegExp(`class="ovk-btn[^"]*"[^>]*href="${href.replace(/\//g, '\\/')}"|href="${href.replace(/\//g, '\\/')}"[^>]*class="ovk-btn`), `a way on to ${href}`);
+    assert.match(page.text, /kit\.css/, 'the kit\'s stylesheet');
+    assert.match(page.text, /<meta name="robots" content="noindex/, 'noindex');
+    const api = await req('GET', '/ov-not-a-page-1213');
+    assert.strictEqual(api.status, 404);
+    assert.deepStrictEqual(JSON.parse(api.text), { error: 'Not found' }, 'no Accept: the JSON 404 as before');
 });
 
 t.run(async () => { if (h && h.close) await h.close(); });

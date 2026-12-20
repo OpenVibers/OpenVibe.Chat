@@ -26,6 +26,25 @@ const IPS = { a: '198.51.100.101', b: '198.51.100.102', mod: '198.51.100.103', s
 const results = [];
 let blockRev = 0;
 
+// The scenarios pace chat lines and wait out slow mode, timeouts and purges on the wall clock.
+// Run them against a test clock instead: ChatServer's rate/slow-mode decisions and PostgreSQL's
+// ov_now() (PGlite reads JS Date.now) both follow it, so every assertion sees the same elapsed
+// time without the sleep. Test-only: installed in this process, production ignores it.
+let clockOffset = 0;
+let RealDate = null;
+const advance = (ms) => { clockOffset += Math.max(0, Number(ms) || 0); };
+function installTestClock() {
+    if (RealDate) return;
+    RealDate = Date;
+    const nowMs = () => RealDate.now() + clockOffset;
+    class TestDate extends RealDate {
+        constructor(...args) { if (args.length === 0) super(nowMs()); else super(...args); }
+        static now() { return nowMs(); }
+    }
+    globalThis.Date = TestDate;
+}
+const fakeSleep = async (ms) => { advance(ms); await new Promise((r) => setImmediate(r)); };
+
 /** 8 kHz 8-bit mono WAV of `seconds`. */
 function wav(seconds) {
     const n = Math.floor(8000 * seconds);
@@ -37,10 +56,17 @@ function wav(seconds) {
     return b;
 }
 
+// "Nobody got it" is settled by the socket work barriers (the senders' frames are handled and
+// tracked effects drained), not by waiting out a wall-clock quiet period.
+const wrapSocket = (ws) => {
+    ws.none = (pred) => ws.quiet(pred);
+    return ws;
+};
+
 // Each role's sockets come from its own address (through nginx: CF-Connecting-IP).
 const driver = {
     address: (role) => IPS[role],
-    connect: ({ role, stream }) => h.ws({ ip: IPS[role], stream }),
+    connect: ({ role, stream }) => h.ws({ ip: IPS[role], stream }).then(wrapSocket),
     http: (method, path, { token, body } = {}) => h.http(method, path, { token, body }),
     // A network block, as the Events consumer applies network.block.changed.
     block: async (blocker, blocked, active) => {
@@ -49,8 +75,22 @@ const driver = {
     },
 };
 
+function makeParity(opts) {
+    const inst = new parity.Parity(opts);
+    // Same pacing/flood rules as scripts/parity.js, on the test clock: one PACE_MS per line and
+    // slow-mode/timeout waits advance the clock instead of blocking the run.
+    inst.sleep = fakeSleep;
+    inst.say = async (ws, message) => {
+        advance(parity.PACE_MS);
+        ws.sendJson({ type: 'chat', message });
+        inst.lastSend.set(ws.rateKey, Date.now());
+    };
+    return inst;
+}
+
 t('boot: a channel with a moderator, a live stream, a channel sound, TTS that synthesizes', async () => {
     h = await boot();
+    installTestClock();
     streamer = h.addUser('streamer', { role: 'streamer', subject: 'usr_01J9PAR1TY00000000000000S1' });
     mod = h.addUser('moddy', { subject: 'usr_01J9PAR1TY00000000000000M1' });
     alice = h.addUser('alice', { subject: 'usr_01J9PAR1TY00000000000000A1' });
@@ -72,7 +112,7 @@ t('boot: a channel with a moderator, a live stream, a channel sound, TTS that sy
     fd.append('sound', new Blob([wav(0.4)], { type: 'audio/wav' }), 'honk.wav');
     const up = await fetch(`${h.base}/api/sounds`, { method: 'POST', headers: { Authorization: `Bearer ${streamer.token}` }, body: fd });
     assert.strictEqual(up.status, 200, await up.text());
-    p = new parity.Parity({
+    p = makeParity({
         driver, streamId, sound: 'honk',
         tokens: { a: alice.token, b: bob.token, mod: mod.token, streamer: streamer.token },
         testAccounts: ['alice', 'bob', 'moddy', 'streamer'],
@@ -109,7 +149,7 @@ t('dm: delivery keeps the participant rule (chatServer.sendDm checks dm.isPartic
 t('ban from Live’s context menu (/api/mod/stream-ban → disconnectUser): the socket is closed, the user list drops them, they cannot talk', async () => {
     const watcher = await p.join('a');
     const daveTokens = { ...p.tokens, dave: dave.token };
-    const q = new parity.Parity({ driver, tokens: daveTokens, streamId });
+    const q = makeParity({ driver, tokens: daveTokens, streamId });
     q.ownerId = streamer.id;
     const daveWs = await q.join('dave');
     const listed = (m) => m.type === 'users-list' && m.users.logged.some((u) => u.username === 'dave');
@@ -160,7 +200,7 @@ t('reconnect in global chat (Live’s floating widget, openvibe.chat): Live’s 
 });
 
 t('sub-only fails closed: while Live cannot say whether someone subscribes they are told sub-only is on; the streamer, moderators and a known subscriber talk', async () => {
-    const q = new parity.Parity({ driver, tokens: { ...p.tokens, dave: dave.token }, streamId });
+    const q = makeParity({ driver, tokens: { ...p.tokens, dave: dave.token }, streamId });
     q.ownerId = streamer.id;
     const modWs = await q.join('mod'); const a = await q.join('a');
     await q.say(modWs, '/subonly');

@@ -90,6 +90,19 @@ t('the state machine and clip lengths', async () => {
     assert.strictEqual(aq.estimatePlayMs({ seconds: 600 }), 60000, 'capped');
 });
 
+t('a line read in the streamer\'s other live stream is heard where the line is shown (the channel room)', async () => {
+    // 12-01: the robot stream and a second stream carrying the RobotStreamer bridge; the bridge's lines showed in the
+    // robot stream's chat, their audio went only to the other stream's room.
+    stubSynth();
+    synthPlan = [0.2];
+    const other = h.addStream(streamer.id, channelId, { title: 'Second slot' });
+    await h.ctx.sync();
+    await h.chatServer.synthesizeAndBroadcastTTS(other, '[RS] anon1', 'from the other stream', null, 'rs', 'rs:[RS] anon1', null, 'm-other-1');
+    const heard = await listener.next((m) => m.type === 'tts-audio' && m.message === 'from the other stream', 4000);
+    assert.strictEqual(heard.source_platform, 'rs');
+    await until(async () => { const r = await byLabel('from the other stream'); return r && r.state === 'played'; }, 4000);
+});
+
 let first, second, third;
 t('TTS of chat messages: queued rows, delivered one at a time, each frame carries request_id', async () => {
     stubSynth();

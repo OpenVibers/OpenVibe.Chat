@@ -1,0 +1,171 @@
+'use strict';
+/**
+ * Server owners' audience (views plan step 5, 12-16): beside OpenVibe.Media's real "people who opened", Chat counts
+ * the distinct people who posted in its own room_messages table, per room and for the whole server — "All time:
+ * N opened, M chatted, K only read". Below 5 people it says "All time: Fewer than 5 people" (Report's floor); when
+ * Media's opens are below the chatters (people chatting through a relay never open the page) it says "All time:
+ * M chatted" alone, never a negative "only read". Only the server owner sees it; moderators/admins and other roles
+ * never ask Media.
+ */
+const assert = require('assert');
+const http = require('http');
+const { ids } = require('openvibe-contracts');
+const { boot, suite } = require('./helpers');
+
+const t = suite('server-audience');
+let h, ann, bob, stranger, media, mediaBase;
+const asked = [];
+const serverPeople = {};
+const roomPeople = {};
+
+const getPage = async (urlPath, u) => {
+    const r = await fetch(`${h.base}${urlPath}`, { headers: u ? { cookie: `ov_token=${u.token}` } : {}, redirect: 'manual' });
+    const text = await r.text();
+    let page = null;
+    const m = /window\.__OV_PAGE = (\{.*?\});\n/.exec(text);
+    if (m) { try { page = JSON.parse(m[1].replace(/\\u003c/g, '<')).chat; } catch { /* not JSON */ } }
+    return { status: r.status, text, location: r.headers.get('location'), page };
+};
+
+t('boot and seed a server with rooms, chatters and a Media stub', async () => {
+    h = await boot();
+    ann = h.addUser('saowner', { subject: ids.newId('user') });
+    bob = h.addUser('samod', { subject: ids.newId('user') });
+    stranger = h.addUser('sastranger', { subject: ids.newId('user') });
+    for (const u of [ann, bob, stranger]) { await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); }
+    media = http.createServer((req, res) => {
+        asked.push({ url: req.url, auth: req.headers.authorization || '' });
+        const url = new URL(req.url, 'http://media.test');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        const kind = url.searchParams.get('kind');
+        if (kind === 'room') {
+            const counts = {};
+            for (const id of String(url.searchParams.get('ids') || '').split(',').filter(Boolean)) {
+                counts[`chat:room:${id}`] = { views: 10, real: { people: roomPeople[id] || 0 } };
+            }
+            res.end(JSON.stringify({ counts }));
+            return;
+        }
+        const slug = url.searchParams.get('id');
+        res.end(JSON.stringify({ ref: { service: 'chat', kind: 'server', id: slug }, counts: { views: 100, real: { people: serverPeople[slug] || 0 } } }));
+    });
+    await new Promise((r) => media.listen(0, '127.0.0.1', r));
+    mediaBase = `http://127.0.0.1:${media.address().port}`;
+    require('../server/config').media.baseUrl = mediaBase;
+});
+
+t('summaries: counts, the 5-person floor, and chatters exceeding opens', async () => {
+    const { summarizeAudience } = require('../server/web/server-audience');
+    assert.deepStrictEqual(summarizeAudience(12, 5), { opened: 12, chatted: 5, onlyRead: 7, hidden: false, line: 'All time: 12 opened, 5 chatted, 7 only read' });
+    assert.deepStrictEqual(summarizeAudience(4, 2), { opened: null, chatted: null, onlyRead: null, hidden: true, line: 'All time: Fewer than 5 people' });
+    assert.strictEqual(summarizeAudience(0, 0).line, 'All time: Fewer than 5 people');
+    const relay = summarizeAudience(3, 6);
+    assert.deepStrictEqual(relay, { opened: null, chatted: 6, onlyRead: null, hidden: false, line: 'All time: 6 chatted' }, 'when Media opens are below chatters, say M chatted alone');
+    assert.ok(!/only read/.test(relay.line) && !/-/.test(relay.line), 'never a negative only-read');
+    assert.strictEqual(summarizeAudience(6, 6).line, 'All time: 6 opened, 6 chatted, 0 only read');
+    assert.strictEqual(summarizeAudience(null, 8).line, 'All time: 8 chatted');
+});
+
+t('owner sees N opened, M chatted, K only read per room and whole server; distinct and deduped', async () => {
+    const make = async (name) => {
+        const r = await h.http('POST', '/api/chat/servers', { token: ann.token, body: { name } });
+        assert.strictEqual(r.status, 201, r.text);
+        const server = r.body.server;
+        const rooms = await h.db.all("SELECT r.id, r.slug, r.channel_slug, r.name, r.kind FROM rooms r JOIN chat_servers s ON s.id = r.server_id WHERE s.slug = ? ORDER BY r.id", [server.slug]);
+        return { server, rooms, general: rooms.find((x) => x.channel_slug === 'general') };
+    };
+    const counts = await make('Counts Test');
+    const floor = await make('Floor Test');
+    const relay = await make('Relay Test');
+
+    // counts-test: 5 distinct people post in #general; person 1 also posts in Lounge; deleted and AI lines do not count.
+    const subj = Array.from({ length: 6 }, () => ids.newId('user'));
+    const say = (roomId, userId, subject, message, extra = {}) => h.db.run(
+        `INSERT INTO room_messages (room_id, user_id, subject_id, message, is_deleted, ai_member_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ov_now())`, [roomId, userId, subject, message, extra.deleted ? 1 : 0, extra.ai || null]);
+    for (let i = 0; i < 5; i++) await say(counts.general.id, 3001 + i, subj[i], `line ${i}`);
+    await say(counts.general.id, 3001, subj[0], 'another line');
+    await say(counts.general.id, 3006, subj[5], 'deleted line', { deleted: true });
+    await say(counts.general.id, 0, null, 'AI line', { ai: 42 });
+    const lounge = counts.rooms.find((x) => x.channel_slug !== 'general');
+    await say(lounge.id, 3001, subj[0], 'voice room line');
+    roomPeople[counts.general.id] = 7;
+    roomPeople[lounge.id] = 6;
+    serverPeople['counts-test'] = 12;
+    roomPeople[floor.general.id] = 4;
+    serverPeople['floor-test'] = 4;
+    for (let i = 0; i < 6; i++) await say(relay.general.id, 4001 + i, ids.newId('user'), `relay line ${i}`);
+    roomPeople[relay.general.id] = 2;
+    serverPeople['relay-test'] = 2;
+
+    asked.length = 0;
+    const page = await getPage('/s/counts-test/settings', ann);
+    assert.strictEqual(page.status, 200);
+    assert.ok(page.text.includes('id="oc-audience"') && page.text.includes('>Audience</h2>'), 'the owner sees the audience section');
+    assert.ok(page.text.includes('All time: 12 opened, 5 chatted, 7 only read'), 'whole server: opened, chatted, only read');
+    assert.ok(page.text.includes('All time: 7 opened, 5 chatted, 2 only read'), 'per room: general');
+    assert.ok(page.text.includes('All time: 6 opened, 1 chatted, 5 only read'), 'per room: the other channel');
+    assert.deepStrictEqual(page.page.views.audience.server, { opened: 12, chatted: 5, onlyRead: 7, hidden: false, line: 'All time: 12 opened, 5 chatted, 7 only read' });
+    const general = page.page.views.audience.rooms.find((r) => r.id === counts.general.id);
+    assert.deepStrictEqual(general, { id: counts.general.id, slug: counts.general.slug, channel: 'general', name: 'general', kind: 'community', opened: 7, chatted: 5, onlyRead: 2, hidden: false, line: 'All time: 7 opened, 5 chatted, 2 only read' });
+    assert.strictEqual(page.page.views.audience.server.chatted, 5, 'the person in two rooms counts once for the server');
+    const serverCall = asked.find((x) => x.url.includes('kind=server'));
+    const roomCall = asked.find((x) => x.url.includes('kind=room'));
+    assert.ok(serverCall && roomCall && asked.length === 2, 'two Media calls, both with the owner token');
+    assert.strictEqual(serverCall.auth, `Bearer ${ann.token}`);
+    assert.strictEqual(roomCall.auth, `Bearer ${ann.token}`);
+});
+
+t('floor and relay honesty on the owner page', async () => {
+    const floor = await getPage('/s/floor-test/settings', ann);
+    assert.strictEqual(floor.status, 200);
+    assert.ok(floor.text.includes('All time: Fewer than 5 people'), 'below 5 people shows the floor');
+    assert.ok(!/\b4 opened\b/.test(floor.text), 'the exact small counts are not shown');
+    assert.strictEqual(floor.page.views.audience.server.hidden, true);
+
+    const relay = await getPage('/s/relay-test/settings', ann);
+    assert.strictEqual(relay.status, 200);
+    assert.ok(relay.text.includes('All time: 6 chatted'), 'chatters exceed Media opens: say M chatted alone');
+    assert.ok(!relay.text.includes('only read'), 'no only-read line when opens are below chatters');
+    assert.strictEqual(relay.page.views.audience.server.line, 'All time: 6 chatted');
+    assert.strictEqual(relay.page.views.audience.server.onlyRead, null);
+});
+
+t('non-owners never get it and never make Media calls', async () => {
+    // Make bob a moderator so he can open settings, but he is not the owner.
+    assert.strictEqual((await h.http('POST', '/api/chat/servers/counts-test/join', { token: bob.token })).status, 200);
+    assert.strictEqual((await h.http('POST', '/api/chat/servers/counts-test/members', { token: ann.token, body: { username: 'samod', role: 'mod' } })).status, 200);
+    asked.length = 0;
+    const mod = await getPage('/s/counts-test/settings', bob);
+    assert.strictEqual(mod.status, 200, 'a moderator reaches settings');
+    assert.ok(!mod.text.includes('oc-audience') && !mod.text.includes('12 opened, 5 chatted'), 'but sees no owner audience');
+    assert.strictEqual(mod.page.views.server, null);
+    assert.strictEqual(mod.page.views.audience, null);
+    assert.strictEqual(asked.length, 0, 'a moderator never asks Media for real numbers');
+
+    const other = await getPage('/s/counts-test/settings', stranger);
+    assert.strictEqual(other.status, 303, 'a stranger is redirected');
+    assert.strictEqual(asked.length, 0);
+    const anon = await getPage('/s/counts-test/settings', null);
+    assert.strictEqual(anon.status, 303);
+});
+
+t('countsForRooms: one batch read for the rooms, real=1, owner token, null on failure', async () => {
+    const { countsForRooms } = require('../server/web/server-views');
+    const calls = [];
+    const fetchImpl = async (url, init = {}) => {
+        calls.push({ url: String(url), headers: init.headers || {} });
+        return { ok: true, status: 200, json: async () => ({ counts: { 'chat:room:11': { views: 2, real: { people: 3 } }, 'chat:room:12': { views: 1, real: { people: 0 } } } }) };
+    };
+    const got = await countsForRooms([{ id: 11 }, { id: 12 }], 'owner-jwt', { fetchImpl, mediaUrl: 'http://media.test/' });
+    assert.deepStrictEqual(got, { 11: { views: 2, real: { people: 3 } }, 12: { views: 1, real: { people: 0 } } });
+    const u = new URL(calls[0].url);
+    assert.strictEqual(u.origin + u.pathname, 'http://media.test/api/v1/views/counts');
+    assert.deepStrictEqual([u.searchParams.get('service'), u.searchParams.get('kind'), u.searchParams.get('ids'), u.searchParams.get('real')], ['chat', 'room', '11,12', '1']);
+    assert.strictEqual(calls[0].headers.Authorization, 'Bearer owner-jwt');
+    assert.strictEqual(await countsForRooms([{ id: 11 }], 'owner-jwt', { fetchImpl: async () => ({ ok: false, status: 500 }) }), null);
+    assert.strictEqual(await countsForRooms([{ id: 11 }], '', { fetchImpl }), null);
+    assert.strictEqual(await countsForRooms([], 'owner-jwt', { fetchImpl }), null);
+});
+
+t.run(async () => { if (media) await new Promise((r) => media.close(r)); if (h && h.close) await h.close(); });

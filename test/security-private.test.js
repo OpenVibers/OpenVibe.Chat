@@ -18,12 +18,12 @@
 const assert = require('assert');
 const { boot, suite } = require('./helpers');
 const { ids } = require('openvibe-contracts');
-const { getPaths, crawl, noNetwork } = require('./security-crawl');
+const { getPaths, crawl, noNetwork, fastHttp } = require('./security-crawl');
 
 noNetwork();
 
 const t = suite('security: private rooms and DMs');
-let h, ann, bob, cat, dan, mod;
+let h, ann, bob, cat, dan, mod, request;
 const rooms = (method, path, u, body) => h.http(method, `/api/chat/rooms${path}`, { token: u && u.token, body });
 const dms = (method, path, u, body) => h.http(method, `/api/dm${path}`, { token: u && u.token, body });
 const SECRET = { roomName: 'Hidden Den', roomWords: 'whisper-in-the-den', callWords: 'backstage-secret-line', dmWords: 'dm-secret-words', topic: 'den-topic-words' };
@@ -33,6 +33,7 @@ t('boot and seed: a private room, a private call room, a DM', async () => {
     // The crawl GETs every route as the same few people, far past one person's per-actor read budget
     // (server/net/actor-limits.js); this suite reads privacy, test/actor-limits.test.js the limits.
     h = await boot({ env: { CHAT_WEB_URL: 'https://openvibe.chat', CHAT_LIMITS_MINUTE: '100000', CHAT_LIMITS_HOUR: '100000' } });
+    request = fastHttp(h); h.http = request;
     ann = h.addUser('ann', { subject: ids.newId('user') });
     bob = h.addUser('bob', { subject: ids.newId('user') });
     cat = h.addUser('cat', { subject: ids.newId('user') });
@@ -85,11 +86,13 @@ t('every GET route and page: nothing of the private rooms or the DM reaches anon
         if (/userId|user_id/.test(name)) return [ann.id, bob.id];
         return [seeded.msg, seeded.conv, seeded.callMsg, seeded.dmMsg, ann.id, 1];
     };
+    const q = `q=${SECRET.roomWords}&room=${seeded.slug}&conversation=${seeded.conv}&user=ann&before=999999&after=0`;
     const paths = getPaths(h.server, values, {
         query: `q=${SECRET.roomWords}&room=${seeded.slug}&conversation=${seeded.conv}&user=ann&before=999999&after=0`,
         extra: ['/', '/rooms', `/r/${seeded.slug}`, `/r/${seeded.call}`, `/r/${seeded.slug}/settings`, `/messages/${seeded.conv}`, '/messages',
             '/sitemap.xml', '/robots.txt', '/updates', `/api/chat/search?q=${SECRET.roomWords}`, `/api/chat/search?q=${SECRET.dmWords}`,
-            '/api/chat/rooms?q=Hidden', '/api/chat/rooms?visibility=private', '/api/chat/global/history', '/api/chat/online'],
+            '/api/chat/rooms?q=Hidden', '/api/chat/rooms?visibility=private', '/api/chat/global/history', '/api/chat/online',
+            `/r/${seeded.slug}?${q}`, `/messages/${seeded.conv}?${q}`, `/rooms?${q}`, `/api/chat/rooms?${q}`, `/api/chat/global/history?${q}`, `/settings?${q}`],
     });
     const everything = { roomName: SECRET.roomName, roomWords: SECRET.roomWords, callWords: SECRET.callWords, dmWords: SECRET.dmWords, topic: SECRET.topic };
     const r = await crawl(h, paths, { anonymous: null, stranger: cat, blocked: dan, staff: mod }, (who) => (who === 'staff' ? { dmWords: SECRET.dmWords } : everything));
@@ -113,7 +116,7 @@ t('WebSocket: a stranger cannot join the private room, and hears nothing posted 
     bobWs.send(JSON.stringify({ type: 'room_message', message: 'live-private-words' }));
     await bobWs.next((m) => m.type === 'room_message' && m.message && m.message.message === 'live-private-words');
     await dms('POST', `/conversations/${seeded.conv}/messages`, ann, { message: 'live-dm-words' });
-    await h.sleep(300);
+    await h.settle(strangerWs);
     const heard = JSON.stringify(strangerWs.all);
     assert.ok(!strangerWs.all.some((m) => m.type === 'room_joined' && (m.room === seeded.slug || m.room === seeded.call)), 'joined a private room');
     for (const w of ['live-private-words', 'live-dm-words', SECRET.roomWords, SECRET.callWords, SECRET.dmWords, SECRET.roomName]) assert.ok(!heard.includes(w), `the stranger's socket heard "${w}"`);
@@ -170,4 +173,4 @@ t('a stranger\'s every write to the private room or the DM is refused and change
     assert.strictEqual(await snap(), before);
 });
 
-t.run(() => h && h.close());
+t.run(async () => { if (request) request.close(); if (h) await h.close(); });

@@ -1,0 +1,243 @@
+'use strict';
+/**
+ * The crawlable archive pages (server/archive/pages.js, plan-public-chat-1218 piece 2):
+ * every page reads through the archive layer, so the rules hold here too — removed,
+ * opted-out, hidden-relay, stream-scoped and private-room messages never render, on
+ * day pages, person pages, permalinks, search or the sitemap.
+ */
+const assert = require('assert');
+const { boot, suite } = require('./helpers');
+
+const t = suite('archive-pages');
+const SITE = 'https://openvibe.chat';
+let h;
+const req = async (path) => {
+    const r = await fetch(`${h.base}${path}`, { redirect: 'manual' });
+    return { status: r.status, type: r.headers.get('content-type') || '', cache: r.headers.get('cache-control') || '', loc: r.headers.get('location') || '', text: await r.text() };
+};
+
+const SA = 'usr_' + 'A'.repeat(26), SB = 'usr_' + 'B'.repeat(26), SC = 'usr_' + 'C'.repeat(26);
+const DAY = '2026-10-26';
+const T = (min) => `${DAY}T10:${String(min).padStart(2, '0')}:00.000Z`;
+const TODAY = new Date().toISOString().slice(0, 10);
+
+t('boot', async () => {
+    h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1' } }); // gate on: the pages stay off in production until the opt-out control exists
+    assert.strictEqual(typeof require('../server/archive/pages').createLogRoutes, 'function');
+    const db = require('../server/db/database');
+    for (const [id, username, display, subject] of [[9101, 'zedalpha', 'Zed Alpha', SA], [9102, 'zedbob', 'Zed Bob', SB], [9103, 'zedcarol', 'Zed Carol', SC]]) {
+        await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', [id, username, display, subject]);
+    }
+    await db.run('INSERT INTO archive_opt_outs (subject_id) VALUES (?)', [SC]);
+    await db.run('INSERT INTO ctx_streams (id, user_id, channel_id) VALUES (9501, 9102, NULL)');
+    await db.run("INSERT INTO hidden_relay_users (channel_id, platform, external_username) VALUES (NULL, 'youtube', 'HideFan')");
+    await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id) VALUES (9201, 'orchid-room', 'orchid-room', 'community', 'public', 9101, NULL), (9202, 'orchid-private', 'orchid-private', 'community', 'private', 9101, NULL)");
+    const cm = (row) => db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, row);
+    await cm([9001, null, 9101, null, 'zedalpha', 'orchid visible global', 'chat', 1, 0, 0, null, SA, null, T(0), null]);
+    await cm([9002, null, 9101, null, 'zedalpha', 'deletedorchid token', 'chat', 1, 1, 0, null, SA, null, T(1), null]);
+    await cm([9003, null, 9103, null, 'zedcarol', 'optoutorchid token', 'chat', 1, 0, 0, null, SC, null, T(2), null]);
+    await cm([9004, null, null, null, 'HideFan', 'hiddenorchid part', 'chat', 1, 0, 0, 'youtube', null, null, T(3), null]);
+    await cm([9005, null, null, null, 'KickFan', 'kickorchid part', 'chat', 1, 0, 0, 'kick', null, null, T(4), null]);
+    await cm([9006, null, 9101, null, 'zedalpha', 'todayorchid global', 'chat', 1, 0, 0, null, SA, null, `${TODAY}T09:00:00.000Z`, null]);
+    await cm([9007, null, 9103, null, 'zedcarol', 'optoutonlyday token', 'chat', 1, 0, 0, null, SC, null, '2026-10-20T10:00:00.000Z', null]);
+    await cm([9008, 9501, 9102, null, 'zedbob', 'streamorchid part', 'chat', 0, 0, 0, null, SB, null, T(5), 9102]);
+    const rm = (row) => db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (?, ?, ?, ?, ?, ?, ?)', row);
+    await rm([9001, 9201, 9101, SA, 'roomorchid visible', T(6), 0]);
+    await rm([9002, 9202, 9101, SA, 'roomorchid private', T(7), 0]);
+    // Normal-Chat anonymous exclusions the archive must mirror: the staff workspace room,
+    // assistant (Vibe) rooms, and channels of archived servers never render.
+    // Boot seeds the real staff room; make it (artificially) public to prove the archive still excludes it.
+    await db.run("UPDATE rooms SET visibility = 'public', workspace = 1 WHERE slug = 'staff'");
+    const staffRoom = await db.get("SELECT id FROM rooms WHERE slug = 'staff'");
+    await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id, assistant) VALUES (9204, 'vibe-private', 'Vibe Private', 'community', 'public', 9101, NULL, 1)");
+    await db.run("INSERT INTO chat_servers (id, slug, name, visibility, owner_id, archived_at) VALUES (303, 'arch-lab', 'Arch Lab', 'public', 9101, '2026-10-01T00:00:00.000Z'), (304, 'chan-lab', 'Chan Lab', 'public', 9101, NULL)");
+    await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id, channel_slug) VALUES (9205, 'arch-chan-int', 'Arch Chan', 'community', 'public', 9101, 303, 'arch-general'), (9206, 'chan-internal-slug', 'Chan Room', 'community', 'public', 9101, 304, 'general-chan')");
+    await rm([9003, staffRoom.id, 9101, SA, 'staffroomsecret part', T(8), 0]);
+    await rm([9004, 9204, 9101, SA, 'assistantsecret part', T(9), 0]);
+    await rm([9005, 9205, 9101, SA, 'archivedsecret part', T(10), 0]);
+    await rm([9006, 9206, 9101, SA, 'channelorchid visible', T(11), 0]);
+    // A renamed account: snapshot name is the OLD username; the stable subject must win the link.
+    const SD = 'usr_' + 'D'.repeat(26);
+    await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9104, ?, ?, ?)', ['zedrenamed', 'Zed Renamed', SD]);
+    await cm([9009, null, 9104, null, 'oldname-zed', 'renamedorchid visible', 'chat', 1, 0, 0, null, SD, null, T(12), null]);
+    globalThis.__SD = SD;
+    // Legacy native account with no subject: no durable identity to opt out, so it stays out.
+    await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9105, ?, ?, NULL)', ['legacyzed', 'Legacy Zed']);
+    await cm([9010, null, 9105, null, 'legacyzed', 'legacyorchid visible', 'chat', 1, 0, 0, null, null, null, T(13), null]);
+});
+
+t('/logs index: search forms and the recent global day', async () => {
+    const r = await req('/logs');
+    assert.strictEqual(r.status, 200);
+    assert.ok(r.text.includes('action="/logs/search"'), 'search form');
+    assert.ok(r.text.includes('action="/logs/u"'), 'person form');
+    assert.ok(r.text.includes(`/logs/global/${TODAY}`), 'today listed (it has a visible message)');
+    assert.ok(!r.text.includes('deletedorchid') && !r.text.includes('optoutorchid'), 'index leaks nothing');
+});
+
+t('global day page: visible only, canonical, JSON-LD, never shared-cacheable', async () => {
+    const r = await req(`/logs/global/${DAY}`);
+    assert.strictEqual(r.status, 200);
+    assert.ok(r.text.includes('orchid visible global'), 'visible message renders');
+    assert.ok(r.text.includes('kickorchid part'), 'relay message renders');
+    for (const banned of ['deletedorchid', 'optoutorchid', 'hiddenorchid', 'streamorchid', 'HideFan']) {
+        assert.ok(!r.text.includes(banned), `${banned} never renders`);
+    }
+    assert.ok(r.text.includes(`rel="canonical" href="${SITE}/logs/global/${DAY}"`), 'canonical names the day page');
+    assert.ok(r.text.includes('"@type":"DiscussionForumPosting"') || r.text.includes('"@type": "DiscussionForumPosting"'), 'DiscussionForumPosting JSON-LD');
+    assert.ok(r.text.includes('/logs/m/c9001'), 'permalinks present');
+    assert.ok(r.text.includes(`/logs/u/${globalThis.__SD}`), 'renamed account links by stable subject, not snapshot name');
+    assert.ok(!r.text.includes('legacyorchid') && !r.text.includes('legacyzed'), 'legacy native messages without an opt-out identity are withheld');
+    assert.ok(r.text.includes(`/logs/global/2026-10-25`) && r.text.includes(`/logs/global/2026-10-27`), 'prev/next day links');
+    assert.ok(r.cache.includes('no-store') && !r.cache.includes('public'), 'past day is no-store: viewer chrome must not be shared-cached and removals leave at once');
+});
+
+t('browser navigation (Accept: text/html) reaches the archive, not the site 404 card', async () => {
+    const r = await fetch(`${h.base}/logs/global/${DAY}`, { headers: { Accept: 'text/html,application/xhtml+xml' } });
+    assert.strictEqual(r.status, 200);
+    assert.ok((await r.text()).includes('orchid visible global'), 'a real browser gets the day page');
+});
+
+t('invalid days 404; channel day page stays empty until Live confirms publicity', async () => {
+    for (const p of ['/logs/global/2026-02-31', '/logs/global/nope', '/logs/global/2026-1-1']) {
+        assert.strictEqual((await req(p)).status, 404, p);
+    }
+    const ch = await req(`/logs/@zedbob/${DAY}`);
+    assert.strictEqual(ch.status, 200);
+    assert.ok(!ch.text.includes('streamorchid'), 'unverified stream chat never renders, even on its channel page');
+});
+
+t('room day pages: public room renders, private room never does', async () => {
+    const pub = await req(`/logs/rooms/orchid-room/${DAY}`);
+    assert.strictEqual(pub.status, 200);
+    assert.ok(pub.text.includes('roomorchid visible'), 'public room message renders');
+    const priv = await req(`/logs/rooms/orchid-private/${DAY}`);
+    assert.ok(!priv.text.includes('roomorchid private'), 'private room message never renders');
+});
+
+t('person pages: counts follow the rules; opted-out reads empty', async () => {
+    const alice = await req('/logs/u/zedalpha');
+    assert.strictEqual(alice.status, 200);
+    assert.ok(alice.text.includes('orchid visible global') && alice.text.includes('todayorchid global'), "the person's visible messages render");
+    assert.ok(!alice.text.includes('deletedorchid'), 'her deleted message does not');
+    const carol = await req('/logs/u/zedcarol');
+    assert.strictEqual(carol.status, 200);
+    assert.ok(!carol.text.includes('optoutorchid') && !carol.text.includes('optoutonlyday'), 'opted-out person: nothing renders');
+    assert.ok(carol.text.includes('noindex'), 'empty person page is not indexed');
+    const kick = await req('/logs/u/KickFan?platform=kick');
+    assert.ok(kick.text.includes('kickorchid part'), 'relay person page renders with its platform');
+    const form = await req('/logs/u?name=zedalpha');
+    assert.strictEqual(form.status, 302);
+    assert.strictEqual(form.loc, '/logs/u/zedalpha', 'form entry redirects to the canonical person URL');
+});
+
+t('person and author-filtered search ignore a directory-only alias and excluded stream evidence', async () => {
+    const db = require('../server/db/database');
+    for (const user of [
+        [9110, 'pages-display', 'PageAlias', 'usr_' + 'G'.repeat(26)],
+        [9111, 'pagealias', 'Directory Row', 'usr_' + 'H'.repeat(26)],
+        [9112, 'stream-display', 'PageAlias', 'usr_' + 'J'.repeat(26)],
+    ]) await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', user);
+    await db.run('INSERT INTO ctx_streams (id, user_id, channel_id) VALUES (9512, 9112, NULL)');
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, username, message, message_type, is_global, is_deleted, is_filtered, subject_id, timestamp)
+        VALUES (9910, NULL, 9110, 'pages-display', 'lookupfixture visible', 'chat', 1, 0, 0, ?, ?),
+               (9912, 9512, 9112, 'stream-display', 'lookupfixture stream', 'chat', 0, 0, 0, ?, ?)`,
+        ['usr_' + 'G'.repeat(26), T(41), 'usr_' + 'J'.repeat(26), T(42)]);
+    for (const url of ['/logs/u/PageAlias', '/logs/search?q=lookupfixture&from=PageAlias']) {
+        const r = await req(url);
+        assert.equal(r.status, 200, url);
+        assert.ok(r.text.includes('<a href="/logs/m/c9910"') || r.text.includes('/logs/m/c9910'), 'the visible matching author still appears');
+        assert.ok(!r.text.includes('/logs/m/c9912'), 'a stream outside the archive does not qualify');
+    }
+});
+
+t('person and author-filtered search resolve an all-digit public username', async () => {
+    const db = require('../server/db/database');
+    const subject = 'usr_' + 'N'.repeat(26);
+    await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', [9113, '9101', 'Archive Number', subject]);
+    await db.run(`INSERT INTO chat_messages (id, user_id, username, subject_id, message, message_type, is_global, is_deleted, is_filtered, timestamp)
+        VALUES (9913, 9113, '9101', ?, 'numberfixture visible', 'chat', 1, 0, 0, ?)`, [subject, T(43)]);
+    for (const path of ['/logs/u/9101', '/logs/search?q=numberfixture&from=9101', '/logs/u/Archive%20Number', '/logs/u/' + subject]) {
+        const r = await req(path);
+        assert.strictEqual(r.status, 200, path);
+        assert.ok(r.text.includes('/logs/m/c9913'), path);
+        assert.ok(!r.text.includes('/logs/m/c9001'), 'a different author with that database ID does not match');
+    }
+    const unknown = await req('/logs/u/9113');
+    assert.strictEqual(unknown.status, 200);
+    assert.ok(unknown.text.includes('noindex') && !unknown.text.includes('/logs/m/c9913'), 'database IDs are not public names');
+});
+
+t('permalink: target marked with context; deleted and garbage refs 404', async () => {
+    const r = await req('/logs/m/c9001');
+    assert.strictEqual(r.status, 200);
+    assert.ok(r.text.includes('id="target"'), 'target message marked');
+    assert.ok(r.text.includes('orchid visible global'), 'target text renders');
+    assert.strictEqual((await req('/logs/m/c9002')).status, 404, 'a deleted message has no permalink');
+    assert.strictEqual((await req('/logs/m/c9003')).status, 404, 'an opted-out message has no permalink');
+    assert.strictEqual((await req('/logs/m/c9010')).status, 404, 'a subjectless native message has no permalink');
+    assert.strictEqual((await req('/logs/m/nope')).status, 404, 'garbage ref');
+    assert.strictEqual((await req('/logs/m/r9002')).status, 404, 'a private-room message has no permalink');
+});
+
+t('search: marked matches under the same rules; removed-only words find nothing', async () => {
+    const hit = await req('/logs/search?q=orchid&in=global');
+    assert.strictEqual(hit.status, 200);
+    assert.ok(hit.text.includes('<mark>orchid</mark>'), 'match is marked');
+    assert.ok(hit.text.includes('<mark>orchid</mark> visible global'), 'visible matches render (marked; FTS matches whole words, so todayorchid is a different word)');
+    assert.ok(!hit.text.includes('deletedorchid') && !hit.text.includes('optoutorchid') && !hit.text.includes('hiddenorchid'), 'removed/opted-out/hidden matches never render');
+    assert.ok(hit.text.includes('noindex'), 'search pages are not indexed');
+    const miss = await req('/logs/search?q=deletedorchid');
+    assert.ok(miss.text.includes('No public archived messages match'), 'a word only in a deleted message finds nothing');
+    const legacy = await req('/logs/search?q=legacyorchid');
+    assert.ok(legacy.text.includes('No public archived messages match'), 'a subjectless native message cannot be found through search');
+    const relay = await req('/logs/search?q=kickorchid&platform=kick');
+    assert.ok(relay.text.includes('<mark>kickorchid</mark> part'), 'platform filter narrows to the relay rows');
+    const wrongPlat = await req('/logs/search?q=kickorchid&platform=youtube');
+    assert.ok(wrongPlat.text.includes('No public archived messages match'), 'wrong platform finds nothing, never everything');
+});
+
+t('sitemap: only days with visible messages; index and robots point at it', async () => {
+    const sm = await req('/logs/sitemap.xml');
+    assert.strictEqual(sm.status, 200);
+    assert.ok(sm.text.includes(`${SITE}/logs/global/${TODAY}`), 'today (has visible messages) is listed');
+    assert.ok(!sm.text.includes('/logs/global/2026-10-20'), 'a day whose only messages are opted out is not listed');
+    const robots = await req('/robots.txt');
+    assert.ok(robots.text.includes('/logs/sitemap.xml'), 'robots names the logs sitemap');
+    assert.ok(robots.text.includes('/logs/'), 'robots allows crawling /logs/');
+});
+
+t('staff workspace, assistant rooms and archived servers never render; server channels resolve by channel slug', async () => {
+    const staff = await req(`/logs/rooms/staff/${DAY}`);
+    assert.ok(!staff.text.includes('staffroomsecret'), 'the staff workspace room is staff-only, even marked public');
+    const vibe = await req(`/logs/rooms/vibe-private/${DAY}`);
+    assert.ok(!vibe.text.includes('assistantsecret'), 'assistant rooms are never public archive surfaces');
+    const arch = await req(`/logs/rooms/arch-lab/arch-general/${DAY}`);
+    assert.ok(!arch.text.includes('archivedsecret'), 'an archived server\'s channels stay out');
+    const chan = await req(`/logs/rooms/chan-lab/general-chan/${DAY}`);
+    assert.strictEqual(chan.status, 200);
+    assert.ok(chan.text.includes('channelorchid visible'), 'a server channel resolves by its actual channel slug');
+    const byInternal = await req(`/logs/rooms/chan-lab/chan-internal-slug/${DAY}`);
+    assert.ok(!byInternal.text.includes('channelorchid visible'), 'the internal room slug is not the channel slug');
+    const standalone = await req(`/logs/rooms/chan-internal-slug/${DAY}`);
+    assert.ok(!standalone.text.includes('channelorchid visible'), 'standalone room route never matches a server channel');
+    const search = await req('/logs/search?q=staffroomsecret');
+    assert.ok(search.text.includes('No public archived messages match'), 'staff room text is unsearchable too');
+});
+
+t('the archive limiter is scoped to /logs: other traffic does not spend it', async () => {
+    for (let i = 0; i < 140; i++) await (await fetch(`${h.base}/no-such-page-xyz`, { redirect: 'manual' })).text();
+    const r = await req('/logs');
+    assert.strictEqual(r.status, 200, 'archive still answers after a burst elsewhere');
+});
+
+t('refused caller: the per-address limit answers 429 (last, it consumes the budget)', async () => {
+    let saw429 = false;
+    for (let i = 0; i < 220 && !saw429; i++) {
+        const r = await fetch(`${h.base}/logs`, { redirect: 'manual' });
+        await r.text();
+        if (r.status === 429) saw429 = true;
+    }
+    assert.ok(saw429, 'burst past the per-address limit is refused with 429');
+});

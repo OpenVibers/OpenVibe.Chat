@@ -7,8 +7,11 @@
  *                                                                                   kind site-daily → chat.site-daily-result@1 { days }
  *   GET  /internal/chat/messages                      chat.messages.read          → chat.messages-page@1
  *   GET  /internal/chat/dm/block-state                chat.messages.read          → { blocked }
+ *   POST /internal/chat/dm/peers                      chat.dm.peers.read          chat.dm-peers-result@1
+ *                                                                                   { subject, candidates } → { subject, peers }
  *   GET  /internal/chat/timeline                      chat.analysis.read          → chat.timeline-result@1
  *   GET  /internal/chat/first-chat                    chat.analysis.read          → chat.first-chat-result@1 { first }
+ *   GET  /internal/chat/first-chats                   chat.analysis.read          → { firsts, channel_firsts }
  *   GET  /internal/chat/moderation/pending-ip         chat.moderation.queue.read  → chat.moderation-queue-result@1 { pending_ip }
  *   GET  /internal/chat/moderation/relay-users        chat.moderation.queue.read  → { relay_users }
  *   GET  /internal/chat/moderation/relay-users/:id    chat.moderation.queue.read  → { relay_user }
@@ -197,7 +200,7 @@ async function messages(req) {
     const rows = await db.all(
         `SELECT ${MESSAGE_COLUMNS} FROM chat_messages WHERE ${page.join(' AND ')} ORDER BY id ${order} LIMIT ?`,
         [...pageParams, limit(q.limit, 100, MAX_MESSAGES)]);
-    return { messages: rows.map(messageRow), max_id };
+    return { messages: (await require('./relay-visibility').filter(rows)).map(messageRow), max_id };
 }
 
 // ── N2b: DM block state ──
@@ -209,7 +212,27 @@ async function dmBlockState(req) {
     return { blocked: await dm.isBlockedEither(q.a, q.b) };
 }
 
+/** Network's presence privacy rule: which candidates share a conversation with `subject`. */
+async function dmPeers(req) {
+    const b = req.body;
+    if (!b || typeof b !== 'object' || Array.isArray(b) || Object.keys(b).some((k) => !['subject', 'candidates'].includes(k))) bad('Invalid fields');
+    if (typeof b.subject !== 'string' || !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(b.subject)) bad('Invalid subject');
+    if (!Array.isArray(b.candidates) || b.candidates.length > 100) bad('candidates must be an array of at most 100 subjects');
+    const candidates = [...new Set(b.candidates)];
+    if (!candidates.every((c) => typeof c === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(c))) bad('Invalid candidates');
+    if (candidates.includes(b.subject)) bad('a person is not their own peer');
+    if (!candidates.length) return { subject: b.subject, peers: [] };
+    // A shared conversation is a DM relationship, direct or group (a group is at most 20 people).
+    const rows = await db.all(`SELECT DISTINCT p2.subject_id AS peer
+        FROM dm_participants p1
+        JOIN dm_participants p2 ON p2.conversation_id = p1.conversation_id
+        WHERE p1.subject_id = ? AND p2.subject_id <> ? AND p2.subject_id = ANY(?)`, [b.subject, b.subject, candidates]);
+    return { subject: b.subject, peers: rows.map((r) => r.peer).filter(Boolean) };
+}
+
 // ── N3: timeline ──
+// People's chat only: Live's AI viewers (source_platform 'ai') are left out, so their chatter never makes a "spike" the
+// AI then clips (item 151, C07: AI clips are excluded from human signals).
 async function timeline(req) {
     const q = query(req, { channel_user_id: 'id', stream_id: 'id', since: 'ms', until: 'ms', bucket_ms: 'id' });
     if ((q.channel_user_id == null) === (q.stream_id == null)) bad('Give channel_user_id or stream_id');
@@ -219,17 +242,45 @@ async function timeline(req) {
     if (q.bucket_ms < 1000 || (until - q.since) / q.bucket_ms > MAX_BUCKETS) bad('Invalid bucket_ms');
     const col = q.channel_user_id != null ? 'channel_user_id' : 'stream_id';
     // Buckets start at since: bucket n covers [since + n·bucket_ms, since + (n+1)·bucket_ms).
+    // people: the different chatters in the bucket (CHATTER: a user, an anonymous viewer or a relayed name, once each).
+    // Live's VOD clip cutter reads 12+ messages from 3+ people as a reacted room (item 151, C08).
     const rows = await db.all(
-        `SELECT n, COUNT(*) AS count, MAX(id) AS max_id FROM (
-            SELECT id, floor((extract(epoch FROM ov_ts(timestamp)) * 1000 - ?) / ?)::bigint AS n
+        `SELECT n, COUNT(*) AS count, COUNT(DISTINCT chatter) AS people, MAX(id) AS max_id FROM (
+            SELECT id, ${CHATTER} AS chatter, floor((extract(epoch FROM ov_ts(timestamp)) * 1000 - ?) / ?)::bigint AS n
             FROM chat_messages
-            WHERE ${col} = ? AND is_deleted = 0 AND timestamp >= ? AND timestamp < ?) m
+            WHERE ${col} = ? AND is_deleted = 0 AND timestamp >= ? AND timestamp < ?
+              AND COALESCE(source_platform, '') <> 'ai') m
          WHERE n IS NOT NULL AND n >= 0 GROUP BY n ORDER BY n`,
         [q.since, q.bucket_ms, q[col], sqlTime(q.since), sqlTime(until)]);
     return {
-        buckets: rows.map((r) => ({ t: q.since + Number(r.n) * q.bucket_ms, count: Number(r.count) })),
+        buckets: rows.map((r) => ({ t: q.since + Number(r.n) * q.bucket_ms, count: Number(r.count), ...(Number(r.people) > 0 ? { people: Number(r.people) } : {}) })),
         max_id: rows.length ? Math.max(...rows.map((r) => Number(r.max_id))) : null,
     };
+}
+
+/** How many people chatted for the first time in [since, until) (12-16, the owner on Live's Happening Now:
+ *  first-time chatters). A person counts only when their EARLIEST first_chat_at across every channel falls in
+ *  the window — someone who has chatted for months and finds a new channel this week is not a first-time
+ *  chatter, however new that channel is to them. `channel_firsts` is the plainer row count behind it (first
+ *  chats in a channel, old hands finding new channels included). Banned signed-in chatters are left out through
+ *  the ctx_users projection (which carries Live's is_banned); Chat holds no is_test flag (USER_COLS in
+ *  live-context.js), so test accounts cannot be left out here — an honest count of the records Chat has, said
+ *  so in the answer's callers. */
+async function firstChats(req) {
+    const q = query(req, { since: 'ms', until: 'ms' });
+    if (q.since == null) bad('since is required');
+    const until = q.until == null ? Date.now() : q.until;
+    if (until <= q.since) bad('until must be after since');
+    if (dayCount(q.since, until) > MAX_SERIES_DAYS) bad('Invalid window');
+    const notBanned = `NOT EXISTS (SELECT 1 FROM ctx_users u WHERE COALESCE(u.is_banned, 0) <> 0 AND s.chatter_key = 'user:' || u.id::text)`;
+    const row = await db.get(
+        `SELECT (SELECT COUNT(*) FROM (SELECT s.chatter_key FROM stream_first_chats s
+                        WHERE ${notBanned}
+                        GROUP BY s.chatter_key HAVING MIN(s.first_chat_at) >= ? AND MIN(s.first_chat_at) < ?) people) AS firsts,
+                (SELECT COUNT(*) FROM stream_first_chats s
+                 WHERE s.first_chat_at >= ? AND s.first_chat_at < ? AND ${notBanned}) AS channel_firsts`,
+        [sqlTime(q.since), sqlTime(until), sqlTime(q.since), sqlTime(until)]);
+    return { firsts: Number(row && row.firsts) || 0, channel_firsts: Number(row && row.channel_firsts) || 0 };
 }
 
 /** Live's welcome check: has this identity ever chatted in this channel (stream_first_chats)? */
@@ -295,9 +346,46 @@ async function ttsOverride(req) {
     return {
         tts_override: r ? {
             identity_key: String(r.identity_key), voice: text(r.voice), pitch: num(r.pitch), speed: num(r.speed),
-            gap: num(r.gap) || 0, set_by: num(r.set_by), updated_at: text(r.updated_at),
+            gap: num(r.gap) || 0, voice_id: r.voice_id ? text(r.voice_id) : null, rate: r.rate == null ? 1 : Number(r.rate),
+            semitones: r.semitones == null ? 0 : Number(r.semitones), set_by: num(r.set_by), updated_at: text(r.updated_at),
         } : null,
     };
+}
+
+/**
+ * The admin voice editor's data (12-02): the person's voice now (the admin's, or the one assigned to them), every
+ * catalog voice, the plain voices and the bounds, so Live's editor offers all of it and Chat clamps what is saved.
+ */
+async function ttsVoiceEditor(req) {
+    const q = query(req, { identity_key: 120 });
+    const key = String(q.identity_key || '').trim().toLowerCase();
+    if (!key) bad('identity_key is required');
+    const tts = require('./tts-engine');
+    const override = await tts.overrideFor(key);
+    const auto = tts.autoUserVoiceParams(key);
+    const strip = (p) => { const { _voiceInList, ...rest } = p; return rest; };
+    return {
+        identity_key: key, is_override: !!override,
+        params: strip(override || tts.clampVoiceParams(auto)), auto: strip(tts.clampVoiceParams(auto)),
+        voices: tts.PER_USER_BASE_VOICES, catalog: tts.voiceCatalogList(), bounds: tts.VOICE_BOUNDS,
+    };
+}
+/** A preview clip of a voice as the editor has it set, nothing saved: { audio, mimeType }. */
+async function ttsPreview(req) {
+    const b = req.body || {};
+    const text = String(b.text || 'Hey there, this is how I sound on the site!').slice(0, 160);
+    const r = await require('./tts-engine').synthesizeWithParams(text, b.params || {});
+    if (!r || !r.audio) bad('That voice could not speak right now');
+    return { audio: r.audio, mimeType: r.mimeType || 'audio/mpeg' };
+}
+
+/** S7: how many listed watch parties a public agent stream has. A count only: no host, member or name. */
+async function partyCount(req) {
+    const q = query(req, { agent_stream: 40 });
+    const streamId = String(q.agent_stream || '');
+    if (!/^ags_[0-9A-HJKMNP-TV-Z]{26}$/.test(streamId)) bad('Invalid agent_stream');
+    const row = await db.get('SELECT COUNT(*) AS n FROM room_parties p JOIN rooms r ON r.id = p.room_id WHERE p.agent_stream_id = ? AND p.listed IS TRUE AND p.ended_at IS NULL AND r.archived_at IS NULL', [streamId]);
+    return { ok: true, count: Number(row && row.n) || 0 };
 }
 
 // ── N5: channel sounds ──
@@ -355,17 +443,51 @@ async function soundByCommand(req) {
     return { sound: soundRow(row) };
 }
 
+async function archiveRemovalRequests(req) {
+    const raw = req.query || {};
+    if (Object.keys(raw).some((k) => !['status', 'limit', 'cursor'].includes(k))) bad('Invalid parameter');
+    const status = raw.status === undefined ? 'open' : String(raw.status);
+    if (!['open', 'removed', 'declined'].includes(status)) bad('Invalid status');
+    let limit = 50;
+    if (raw.limit !== undefined) {
+        if (typeof raw.limit !== 'string' || !/^\d{1,3}$/.test(raw.limit)) bad('Invalid limit');
+        limit = Number(raw.limit);
+        if (limit < 1 || limit > 100) bad('Invalid limit');
+    }
+    let cursor = null;
+    if (raw.cursor !== undefined) {
+        if (typeof raw.cursor !== 'string' || !/^\d{1,16}$/.test(raw.cursor) || Number(raw.cursor) < 1 || !Number.isSafeInteger(Number(raw.cursor))) bad('Invalid cursor');
+        cursor = raw.cursor;
+    }
+    const out = await require('../archive/removal').createRemovalRequests({ database: db }).list({ status, limit, cursor });
+    if (!out.ok) bad(out.error === 'cursor' ? 'Invalid cursor' : 'Invalid request');
+    return { requests: out.requests, next_cursor: out.next_cursor || null };
+}
+
 const router = express.Router();
 router.post('/stats', serviceAuth.guard('chat.stats.read'), route('stats', stats));
 router.get('/messages', serviceAuth.guard('chat.messages.read'), route('messages', messages));
 router.get('/dm/block-state', serviceAuth.guard('chat.messages.read'), route('dm-block-state', dmBlockState));
+router.post('/dm/peers', serviceAuth.guard('chat.dm.peers.read'), async (req, res) => {
+    try { res.json(await dmPeers(req)); }
+    catch (err) {
+        if (err.status) return res.status(err.status).json({ error: err.message });
+        console.error('[ChatReads] dm-peers:', err);
+        res.status(503).json({ error: 'Chat read unavailable' });
+    }
+});
 router.get('/timeline', serviceAuth.guard('chat.analysis.read'), route('timeline', timeline));
 router.get('/first-chat', serviceAuth.guard('chat.analysis.read'), route('first-chat', firstChat));
+router.get('/first-chats', serviceAuth.guard('chat.analysis.read'), route('first-chats', firstChats));
 const queue = serviceAuth.guard('chat.moderation.queue.read');
 router.get('/moderation/pending-ip', queue, route('pending-ip', pendingIp));
 router.get('/moderation/relay-users', queue, route('relay-users', relayUsers));
 router.get('/moderation/relay-users/:id', queue, route('relay-user', relayUser));
 router.get('/moderation/tts-override', queue, route('tts-override', ttsOverride));
+router.get('/moderation/archive-removal-requests', queue, route('archive-removal-requests', archiveRemovalRequests));
+router.get('/moderation/tts-voice', queue, route('tts-voice', ttsVoiceEditor));
+router.post('/moderation/tts-preview', queue, express.json({ limit: '8kb' }), route('tts-preview', ttsPreview));
+router.get('/parties/count', serviceAuth.guard('chat.messages.read'), route('party-count', partyCount));
 router.get('/sounds', serviceAuth.guard('chat.sounds.read'), route('sounds', sounds));
 router.get('/sounds/count', serviceAuth.guard('chat.sounds.read'), route('sound-count', soundCount));
 router.get('/sounds/by-command', serviceAuth.guard('chat.sounds.read'), route('sound-by-command', soundByCommand));

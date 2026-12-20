@@ -19,6 +19,12 @@
 const db = require('../db/database');
 const outbox = require('../events/service-outbox');
 const networkBlocks = require('./network-blocks');
+const linkCards = require('./link-cards');
+const linkPreviews = require('./link-previews');
+const previewSettings = require('./dm-preview-settings');
+const messageAttachments = require('../rooms/attachments');
+const mediaAttachments = require('../media/attachments');
+const dmFiles = messageAttachments.tableHelpers('dm_message_attachments');
 
 // ── Schema & Migrations ──────────────────────────────────────
 
@@ -142,7 +148,7 @@ async function getConversations(userId) {
  */
 async function getParticipants(conversationId) {
     return await db.all(`
-        SELECT u.id, u.username, u.display_name, u.avatar_url, u.profile_color
+        SELECT u.id, COALESCE(p.subject_id, u.subject_id) AS subject_id, u.username, u.display_name, u.avatar_url, u.profile_color
         FROM dm_participants p
         JOIN ctx_users u ON u.id = p.user_id
         WHERE p.conversation_id = ?
@@ -161,15 +167,61 @@ async function getConversation(conversationId) {
 /**
  * Send a message in a conversation. Returns the message row.
  */
-async function sendMessage(conversationId, senderId, text) {
-    if (!text || !text.trim()) return null;
-    const trimmed = text.trim().slice(0, 2000); // max 2000 chars
+/** The files a direct message names, checked with Media as the sender (11-15): each one there, the sender's, a kind
+ *  Media keeps (anything but a program). Another person's file is a 404, exactly like one that is not there. */
+async function checkedFiles(attachments, subject) {
+    const list = Array.isArray(attachments) ? attachments : [];
+    if (!list.length) return [];
+    const fail = (status, code, message) => { throw Object.assign(new Error(message), { status, code }); };
+    if (list.length > messageAttachments.MAX_ATTACHMENTS) fail(400, 'dm.attachments_too_many', `At most ${messageAttachments.MAX_ATTACHMENTS} files can go with a message`);
+    if (!subject) fail(400, 'dm.attachment_invalid', 'A file can only be attached by the person who uploaded it');
+    const out = [];
+    for (const raw of list) {
+        let ref;
+        try { ref = messageAttachments.composerReference(raw); } catch (err) { fail(400, 'dm.attachment_invalid', err.message); }
+        let att;
+        try { att = await mediaAttachments.attachment(ref.media_attachment_id, subject); }
+        catch (err) { if (err && err.status === 404) fail(404, 'dm.attachment_not_found', 'One of the attached files is not there'); fail(502, 'dm.attachment_unavailable', 'One of the attached files could not be checked'); }
+        const kind = messageAttachments.anyKind(att && att.kind);
+        if (!kind) fail(415, 'dm.attachment_type', 'That kind of file cannot be sent');
+        out.push({ ...att, id: ref.media_attachment_id, kind, owner_subject: subject });
+    }
+    return out;
+}
+/** Each message's files, as a reader draws them (attachments: [] when it has none). */
+async function withFiles(rows) {
+    const list = (Array.isArray(rows) ? rows : [rows]).filter(Boolean);
+    if (!list.length) return rows;
+    const map = await dmFiles.rowsFor(list.map((r) => r.id));
+    for (const r of list) r.attachments = (map.get(Number(r.id)) || []).map(messageAttachments.publicReference).filter(Boolean);
+    return rows;
+}
+
+async function sendMessage(conversationId, senderId, text, { reply_to_id = null, attachments = [] } = {}) {
+    // A message may be a file with no words (a picture alone is a message, as on any social app).
+    const hasFiles = Array.isArray(attachments) && attachments.length > 0;
+    if ((!text || !text.trim()) && !hasFiles) return null;
+    const trimmed = String(text || '').trim().slice(0, 2000); // max 2000 chars
     const senderSubject = await db.subjectFor(senderId);
-    return await db.tx(async () => {
+    const files = await checkedFiles(attachments, senderSubject);
+    // What this answers: it must be a message of this same conversation.
+    const replyToId = Number(reply_to_id) || null;
+    const replyTo = replyToId
+        ? await db.get('SELECT id, sender_id, message FROM dm_messages WHERE id = ? AND conversation_id = ?', [replyToId, conversationId])
+        : null;
+    if (replyToId && !replyTo) return null;
+    // A known OpenVibe link's card is resolved when the message is sent, with a second's budget (link-cards.js).
+    const refs = require('./references');
+    const [{ card, pending }, recipients] = await Promise.all([
+        linkCards.forSend(trimmed), refs.bind(trimmed, senderId, { conversationId }),
+    ]);
+    const row = await db.tx(async () => {
         const result = await db.run(
-            `INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)`,
-            [conversationId, senderId, trimmed, senderSubject]
+            `INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id, card, reply_to_id, mentions) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb)`,
+            [conversationId, senderId, trimmed, senderSubject, linkCards.toJson(card), replyToId, recipients.length ? JSON.stringify(refs.publicRefs(recipients)) : null]
         );
+        // What Media answered about the files, kept beside the message (the bytes live in Media).
+        if (files.length) await dmFiles.createRows(Number(result.lastInsertRowid), files);
         // Touch conversation updated_at
         await db.run(`UPDATE dm_conversations SET updated_at = ov_now() WHERE id = ?`, [conversationId]);
         // Auto-mark read for sender
@@ -191,51 +243,195 @@ async function sendMessage(conversationId, senderId, text) {
         });
         return await db.get(`SELECT * FROM dm_messages WHERE id = ?`, [result.lastInsertRowid]);
     });
+    // The files live as long as the message: Media keeps them with it. One that cannot be kept takes the message with
+    // it, so a conversation never shows a file that is already gone.
+    if (row) {
+        for (const att of files) {
+            let kept = false;
+            try { kept = await mediaAttachments.keepAttachment(att.id, senderSubject, `dm:${row.id}`); }
+            catch (err) { console.warn(`[Chat] could not keep the DM attachment ${att.id}: ${err.message}`); }
+            if (kept) continue;
+            await db.run('DELETE FROM dm_messages WHERE id = ?', [row.id]);
+            throw Object.assign(new Error('One of the attached files could not be kept with the message'), { status: 502, code: 'dm.attachment_keep_failed' });
+        }
+        await withFiles(row);
+    }
+    if (row) {
+        row.card = card;
+        row.embeds = [];                 // the job fills them; the send answer starts empty, as a room's does
+        if (pending && trimmed) linkCards.fillLater('dm_messages', row.id, pending, trimmed);
+        // Address previews run after the line is out (server/chat/link-previews.js), and only when every person in
+        // the conversation left link previews on (part 4 privacy: one side off fetches nothing).
+        if (await previewSettings.allowedIn(conversationId)) {
+            linkPreviews.schedule({ scope: 'dm', messageId: row.id, text: trimmed });
+        }
+        // Activity: @mentions in the conversation, and the person whose message this answers (server/chat/activity.js).
+        const activity = require('./activity');
+        const sender = senderId ? await require('../live-context').getUserById(senderId) : null;
+        if (sender) {
+            await activity.mentionsInDm({ conversationId, message: row, actor: sender, recipients });
+            if (replyTo) await activity.replyInDm({ conversationId, message: row, parent: replyTo, actor: sender });
+        }
+    }
+    return row;
+}
+
+/**
+ * Vibe's answer in a conversation (dm-vibe.js, 2026-11-29): a row named by ai_name, sent on behalf of the participant who
+ * asked (sender_id: the row needs one). No outbox event and no push: the asker is there, and the others see it with the
+ * conversation.
+ */
+async function sendAiMessage(conversationId, askerId, text, { name = 'Vibe' } = {}) {
+    const words = String(text || '').trim().slice(0, 4000);
+    if (!words) return null;
+    const subject = await db.subjectFor(askerId);
+    return await db.tx(async () => {
+        const result = await db.run(`INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id, ai_name) VALUES (?, ?, ?, ?, ?)`,
+            [conversationId, askerId, words, subject, String(name || 'Vibe').slice(0, 40)]);
+        await db.run(`UPDATE dm_conversations SET updated_at = ov_now() WHERE id = ?`, [conversationId]);
+        return await db.get(`SELECT * FROM dm_messages WHERE id = ?`, [result.lastInsertRowid]);
+    });
+}
+
+async function editMessage(conversationId, messageId, senderId, text, { now = Date.now() } = {}) {
+    if (!await isParticipant(conversationId, senderId)) return null;
+    const msg = await db.get('SELECT * FROM dm_messages WHERE id = ? AND conversation_id = ?', [messageId, conversationId]);
+    if (!msg) return null;
+    if (Number(msg.sender_id) !== Number(senderId)) { const e = new Error('Only the author can edit this'); e.status = 403; throw e; }
+    const sentAt = Date.parse(String(msg.created_at).includes('T') ? msg.created_at : `${String(msg.created_at).replace(' ', 'T')}Z`);
+    if (!Number.isFinite(sentAt) || now - sentAt > 24 * 60 * 60 * 1000) { const e = new Error('Messages can be edited for 24 hours'); e.status = 403; throw e; }
+    const body = String(text || '').trim().slice(0, 2000);
+    if (!body) return null;
+    const { card, pending } = await linkCards.forSend(body);
+    const editedAt = new Date(now).toISOString();
+    const updated = await db.tx(async () => {
+        const mentions = require('../chat/references').keep(msg.mentions, body);
+        const changed = await db.run(`UPDATE dm_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'mentions', mentions, 'edited_at', COALESCE(edited_at, created_at))), message = ?, card = ?, edited_at = ?, mentions = ?::jsonb WHERE id = ?`, [body, linkCards.toJson(card), editedAt, mentions.length ? JSON.stringify(mentions) : null, messageId]);
+        if (!changed.changes) { const e = new Error('No such message'); e.status = 404; throw e; }
+        await linkPreviews.replaceForEdit('dm', Number(messageId));
+        const participants = await db.all('SELECT user_id, subject_id FROM dm_participants WHERE conversation_id = ?', [conversationId]);
+        const senderSubject = await db.subjectFor(senderId);
+        for (const participant of participants) {
+            const subject = participant.subject_id || await db.subjectFor(participant.user_id);
+            if (!subject) continue;
+            await outbox.emit({ event_type: 'chat.dm.edited', visibility: 'subject', subject: { type: 'user', id: subject }, payload: { message_id: Number(messageId), conversation_id: Number(conversationId), text: body, edited_at: editedAt, sender_subject: senderSubject, card: card || null } });
+        }
+        return db.get('SELECT * FROM dm_messages WHERE id = ?', [messageId]);
+    });
+    updated.card = card; updated.edited_at = editedAt;
+    delete updated.edit_history;
+    if (pending) linkCards.fillLater('dm_messages', Number(messageId), pending, body);
+    if (await previewSettings.allowedIn(conversationId)) linkPreviews.schedule({ scope: 'dm', messageId: Number(messageId), text: body, onReady: async (embeds) => {
+        const participants = await getParticipants(conversationId);
+        for (const participant of participants) await require('./chat-server').sendDm(participant.id, { type: 'dm_embeds', conversation_id: Number(conversationId), id: Number(messageId), embeds });
+    } });
+    return updated;
 }
 
 /**
  * Get messages in a conversation (paginated, newest first).
  */
 async function getMessages(conversationId, limit = 50, before = null, after = null) {
+    let rows;
     if (after) {
         // Fetch messages newer than `after` id (for live polling)
-        return await db.all(`
-            SELECT m.*, u.username, u.display_name, u.avatar_url, u.profile_color
+        rows = await db.all(`
+            SELECT m.*, COALESCE(m.sender_subject_id, u.subject_id) AS subject, u.username, u.display_name, u.avatar_url, u.profile_color
             FROM dm_messages m
             JOIN ctx_users u ON u.id = m.sender_id
             WHERE m.conversation_id = ? AND m.id > ?
             ORDER BY m.created_at ASC
             LIMIT ?
         `, [conversationId, after, limit]);
-    }
-    if (before) {
-        return await db.all(`
-            SELECT m.*, u.username, u.display_name, u.avatar_url, u.profile_color
+    } else if (before) {
+        rows = await db.all(`
+            SELECT m.*, COALESCE(m.sender_subject_id, u.subject_id) AS subject, u.username, u.display_name, u.avatar_url, u.profile_color
             FROM dm_messages m
             JOIN ctx_users u ON u.id = m.sender_id
             WHERE m.conversation_id = ? AND m.id < ?
             ORDER BY m.created_at DESC
             LIMIT ?
         `, [conversationId, before, limit]);
+    } else {
+        rows = await db.all(`
+            SELECT m.*, COALESCE(m.sender_subject_id, u.subject_id) AS subject, u.username, u.display_name, u.avatar_url, u.profile_color
+            FROM dm_messages m
+            JOIN ctx_users u ON u.id = m.sender_id
+            WHERE m.conversation_id = ?
+            ORDER BY m.created_at DESC
+            LIMIT ?
+        `, [conversationId, limit]);
     }
-    return await db.all(`
-        SELECT m.*, u.username, u.display_name, u.avatar_url, u.profile_color
-        FROM dm_messages m
-        JOIN ctx_users u ON u.id = m.sender_id
-        WHERE m.conversation_id = ?
-        ORDER BY m.created_at DESC
-        LIMIT ?
-    `, [conversationId, limit]);
+    const messages = await linkCards.hydrate(rows, 'dm_messages');
+    // A preview is shown only while everyone in the conversation has the switch on: turning it off hides what an
+    // earlier message already had (server/chat/dm-preview-settings.js).
+    await linkPreviews.attach(messages, 'dm', { enabled: await previewSettings.allowedIn(conversationId) });
+    for (const message of messages) delete message.edit_history;
+    await withFiles(messages);
+    return messages;
+}
+
+async function getMessagesPage(conversationId, { before = null, limit = 50 } = {}) {
+    const lim = Math.min(100, Math.max(1, Number(limit) || 50));
+    const params = [conversationId];
+    let where = 'm.conversation_id = ?';
+    if (before != null) { where += ' AND m.id < ?'; params.push(Number(before) || 0); }
+    params.push(lim + 1);
+    const rows = await db.all(`SELECT m.*, COALESCE(m.sender_subject_id, u.subject_id) AS subject, u.username, u.display_name, u.avatar_url, u.profile_color
+        FROM dm_messages m JOIN ctx_users u ON u.id = m.sender_id
+        WHERE ${where} ORDER BY m.id DESC LIMIT ?`, params);
+    const more = rows.length > lim;
+    rows.length = Math.min(rows.length, lim);
+    await linkCards.hydrate(rows, 'dm_messages');
+    await linkPreviews.attach(rows, 'dm', { enabled: await previewSettings.allowedIn(conversationId) });
+    for (const row of rows) delete row.edit_history;
+    await withFiles(rows);
+    return { messages: rows, more };
 }
 
 /**
- * Mark a conversation as read for a user (set last_read_at to now).
+ * Mark a conversation as read for a user (set last_read_at to now). Receipts (seen_at) are scoped to the message ids
+ * delivered to this reader: an undelivered older page, a poll and a bare mark-read call never mark unseen messages seen.
  */
-async function markRead(conversationId, userId) {
+async function markRead(conversationId, userId, deliveredIds = null) {
     await db.run(
         `UPDATE dm_participants SET last_read_at = ov_now() WHERE conversation_id = ? AND user_id = ?`,
         [conversationId, userId]
     );
+    // A message becomes seen when someone other than its sender is actually delivered it; no actor is stored.
+    const ids = Array.isArray(deliveredIds)
+        ? [...new Set(deliveredIds.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))].slice(0, 500)
+        : [];
+    if (!ids.length) return [];
+    await db.run(
+        `UPDATE dm_messages SET seen_at = ov_now()
+         WHERE conversation_id = ? AND sender_id != ? AND seen_at IS NULL AND id IN (${ids.map(() => '?').join(',')})`,
+        [conversationId, userId, ...ids]
+    );
+    // The ids this call accepted (the route's server limit is 500): the client marks only these as sent.
+    return ids;
+}
+
+/**
+ * One open of a conversation by a participant (views plan step 5, DMs for participants only): one row per
+ * conversation, no actor stored, never sent to Media or listed in Report.
+ */
+async function noteConversationOpen(conversationId) {
+    await db.run(
+        `INSERT INTO dm_view_counts (conversation_id, opens, updated_at) VALUES (?, 1, ov_now())
+         ON CONFLICT (conversation_id) DO UPDATE SET opens = dm_view_counts.opens + 1, updated_at = ov_now()`,
+        [conversationId]
+    );
+}
+
+/**
+ * A conversation's numbers for its participants only: opens and messages another participant has seen. No people
+ * counts and no actor identifiers are kept or returned.
+ */
+async function conversationStats(conversationId) {
+    const row = await db.get('SELECT opens FROM dm_view_counts WHERE conversation_id = ?', [conversationId]);
+    const seen = await db.get('SELECT COUNT(*) AS c FROM dm_messages WHERE conversation_id = ? AND seen_at IS NOT NULL', [conversationId]);
+    return { conversation_id: Number(conversationId), opens: Number(row && row.opens) || 0, seen: Number(seen && seen.c) || 0 };
 }
 
 /**
@@ -262,7 +458,7 @@ async function searchUsers(query, excludeUserId, limit = 10) {
     networkBlocks.ensureSchema();
     const me = await db.subjectFor(excludeUserId) || '';
     return await db.all(`
-        SELECT id, username, display_name, avatar_url, profile_color
+        SELECT id, username, display_name, avatar_url, profile_color, subject_id
         FROM ctx_users
         WHERE id != ? AND is_banned = 0
           AND id NOT IN (SELECT blocked_id FROM dm_blocks WHERE blocker_id = ?)
@@ -427,6 +623,7 @@ async function isAccountTooNew(userId, minMinutes = 5) {
 
 module.exports = {
     ensureTables,
+    sendAiMessage,
     findDirectConversation,
     createConversation,
     getOrCreateDirect,
@@ -438,8 +635,11 @@ module.exports = {
     getParticipants,
     getConversation,
     sendMessage,
-    getMessages,
+    editMessage,
+    getMessages, getMessagesPage,
     markRead,
+    noteConversationOpen,
+    conversationStats,
     getTotalUnread,
     searchUsers,
     isBlockedEither,

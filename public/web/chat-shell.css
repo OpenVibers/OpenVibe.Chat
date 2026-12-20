@@ -1,0 +1,708 @@
+/* openvibe.chat — the app shell (the plan, 2026-11-09, stage V2): the rail, the side column, the members column and
+   the phone panels. Discord's four columns, our data; the look is Opus's (openvibe.design), this is the structure.
+   One icon button size: 40 px on a computer, 44 px on a phone. One primary style. Labels beside icons where there
+   is room. */
+
+/* In another site's frame there is no bar above it: the app is the frame's whole height, edge to edge (12-12, Live's
+   /chat signed in: a band of nothing under the app, the height of a navbar that is not there; 12-13, the owner's phone in
+   the menu's Chat door: "why black line", the main's 6 px above the head and under the box, the page's darker ground). */
+.oc-embedded .oc-main.oc-main--shell { padding: 0; }
+.oc-embedded .oc-app { height: 100dvh; min-height: 0; }
+.oc-app { display: grid; grid-template-columns: 72px 240px minmax(0, 1fr) 0; height: calc(100dvh - var(--ovnav-h, 56px)); min-height: 420px; background: var(--oc-panel); overflow: hidden; }
+.oc-app.is-members { grid-template-columns: 72px 240px minmax(0, 1fr) 240px; }
+.oc-app > .oc-col-members { overflow: hidden; border-left: 0; }
+.oc-app.is-members > .oc-col-members { overflow-y: auto; border-left: 1px solid var(--oc-line); }
+
+/* ── The rail (72 px on a computer): every place is a tile that carries its name. Home, Global and Vibe, your
+   servers in their own colours (the colour a server has in every list), then New and Explore. A bar beside the tile
+   says where you are: a short one under the pointer, the full one at the open place. The name follows the pointer's
+   tile (chat-shell.js .oc-rail-tip); on a phone it is written beside the tile (below). ── */
+.oc-rail { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 0; background: var(--oc-bg); border-right: 1px solid var(--oc-line); overflow-y: auto; scrollbar-width: none; }
+.oc-rail::-webkit-scrollbar { display: none; }
+.oc-rail-icon { position: relative; flex: 0 0 auto; margin: 0; padding: 0; border: 0; background: none; color: var(--oc-text); font: inherit; text-decoration: none; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.oc-rail-icon { display: grid; place-items: center; width: 72px; height: 48px; }
+.oc-rail-icon[data-oc-server] { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.oc-rail-tile { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; background: var(--oc-panel-2); color: var(--oc-text); font-weight: 800; font-size: .95rem; letter-spacing: .02em; transition: border-radius .18s ease, background-color .18s ease, color .18s ease, transform .16s ease; }
+.oc-rail-tile .oc-i { width: 22px; height: 22px; }
+.oc-rail-icon:hover .oc-rail-tile, .oc-rail-icon:focus-visible .oc-rail-tile, .oc-rail-icon.is-active .oc-rail-tile { border-radius: 16px; }
+.oc-rail-icon:active .oc-rail-tile { transform: scale(.94); }
+.oc-rail-icon:focus-visible { outline: 0; }
+.oc-rail-icon:focus-visible .oc-rail-tile { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
+.oc-rail-icon::before { content: ''; position: absolute; left: 0; top: 50%; width: 4px; height: 0; border-radius: 0 4px 4px 0; background: var(--oc-text); transform: translateY(-50%); transition: height .18s ease; }
+.oc-rail-icon:hover::before, .oc-rail-icon:focus-visible::before { height: 16px; }
+.oc-rail-icon.is-active::before { height: 32px; }
+.oc-rail-home:hover .oc-rail-tile, .oc-rail-global:hover .oc-rail-tile, .oc-rail-vibe:hover .oc-rail-tile, .oc-rail-explore:hover .oc-rail-tile { background: color-mix(in srgb, var(--oc-accent) 24%, var(--oc-panel-2)); }
+.oc-rail-home.is-active .oc-rail-tile, .oc-rail-global.is-active .oc-rail-tile, .oc-rail-vibe.is-active .oc-rail-tile, .oc-rail-explore.is-active .oc-rail-tile { background: var(--oc-accent); color: var(--oc-on-accent); }
+.oc-rail-server .oc-rail-tile { background: hsl(var(--oc-hue, 215) 52% 34%); color: #fff; }
+.oc-rail-server:hover .oc-rail-tile { background: hsl(var(--oc-hue, 215) 56% 40%); }
+.oc-rail-add .oc-rail-tile { color: var(--oc-ok); }
+.oc-rail-add:hover .oc-rail-tile { background: var(--oc-ok-fill); color: #06210f; }
+.oc-rail-explore .oc-rail-tile { color: var(--oc-accent); }
+.oc-rail-explore .oc-rail-tile .oc-i { width: 20px; height: 20px; }
+.oc-rail-divider { width: 32px; height: 2px; flex: 0 0 2px; border-radius: 2px; background: var(--oc-line); }
+.oc-rail-dot { position: absolute; right: 8px; bottom: -3px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--oc-red-fill); color: #1a0505; font-size: .66rem; font-weight: 800; line-height: 18px; text-align: center; box-shadow: 0 0 0 3px var(--oc-bg); }
+.oc-rail-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.oc-rail-more { display: none; }
+.oc-rail-tip { position: fixed; z-index: 60; transform: translate(-4px, -50%); padding: 6px 10px; border-radius: 8px; background: var(--oc-text); color: var(--oc-bg); font-size: .84rem; font-weight: 700; line-height: 1.2; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .12s ease, transform .12s ease; }
+.oc-rail-tip.is-on { opacity: 1; transform: translate(0, -50%); }
+
+/* On a phone the side column opens from the strip: this button, with the word for what it lists. */
+
+/* ── The side column (240 px) ── */
+.oc-side { display: flex; flex-direction: column; min-width: 0; padding: 12px 8px 0; overflow-y: auto; border-right: 1px solid var(--oc-line); background: var(--oc-bg); }
+.oc-side-top { padding: 0 0 10px; }
+.oc-side-find { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 10px; border-radius: 10px; background: var(--oc-panel-2); color: var(--oc-text); text-decoration: none; font-size: .92rem; }
+.oc-side-find:hover { background: var(--oc-panel); }
+.oc-side-top .oc-side-find + .oc-side-find { margin-top: 6px; }
+.oc-side-find .oc-i { width: 18px; height: 18px; color: var(--oc-muted); }
+/* A finger's target (12-09, UI note #388: Find or start a conversation measured 276 x 40). */
+@media (pointer: coarse) { .oc-side-find { min-height: 44px; } }
+.oc-side-sec { margin-bottom: 12px; }
+.oc-side-group { display: flex; align-items: center; gap: 6px; margin: 0; padding: 8px 8px 4px; font-size: .75rem; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; color: var(--oc-muted); }
+.oc-side-group > summary { cursor: pointer; list-style: none; }
+.oc-side-group > summary::-webkit-details-marker { display: none; }
+.oc-side-cat details > summary::after { content: '▾'; margin-left: auto; font-size: .8rem; }
+.oc-side-cat details:not([open]) > summary::after { content: '▸'; }
+.oc-side-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+.oc-side-list .oc-row > a, .oc-side-list .oc-row > span { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 8px; border-radius: 8px; color: var(--oc-text); text-decoration: none; }
+.oc-side-list .oc-row > a:hover { background: var(--oc-panel-2); }
+.oc-side-list .oc-row-main { min-width: 0; }
+.oc-side-list .oc-row-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.oc-side-list .oc-row-top strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-side-list .oc-row-sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .8rem; }
+.oc-side-empty { margin: 0; padding: 2px 8px 6px; font-size: .84rem; }
+.oc-side-head { padding: 0 6px 8px; }
+.oc-side-name { font-size: 1.05rem; line-height: 1.3; margin: 0 0 2px; overflow-wrap: anywhere; }
+.oc-side-head .oc-badge { margin-left: 0; }
+.oc-side-meta { margin: 2px 0 0; font-size: .82rem; }
+.oc-side-desc { margin: 6px 0 0; font-size: .86rem; color: var(--oc-muted); }
+/* 12-12 (the owner's shot of # general, "conflicting buttons"; Codex: in Live's embedded Chat the head was static, so the
+   Server menu was placed against the page and its dots landed on the channel's AI overview button): the menu belongs to
+   the server's header, beside its name, whatever the page around it. */
+.oc-side-head:has(> .oc-side-more) { position: relative; padding-right: 46px; }
+.oc-side-more { position: absolute; right: 0; top: -2px; }
+
+/* Channels: text (#) and voice (a speaker), with the people in each voice channel. */
+.oc-chan { display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 4px 8px; border-radius: 8px; color: var(--oc-muted); text-decoration: none; }
+.oc-chan:hover, .oc-chan:focus-visible { background: var(--oc-panel-2); color: var(--oc-text); }
+.oc-chan.is-active { background: color-mix(in srgb, var(--oc-accent) 18%, transparent); color: var(--oc-text); }
+.oc-chan.is-unread { color: var(--oc-text); font-weight: 700; }
+.oc-chan-hash { width: 16px; text-align: center; font-weight: 700; opacity: .75; }
+.oc-chan-name { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
+.oc-chan .oc-i { width: 16px; height: 16px; }
+.oc-voice-people { list-style: none; margin: 0 0 4px; padding: 0 8px 0 32px; }
+.oc-voice-people li { font-size: .8rem; color: var(--oc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The you-bar at the foot of the side column. */
+/* The you-bar spans the column (the side's 8 px padding was a gap the rows showed through) and casts a soft edge, so the
+   list reads as going under it (12-12, Codex's phone walk, UI note 575: a row cut off above it, no separation); the
+   list's end keeps a little room above it. */
+.oc-you { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 8px; margin: auto -8px 0; padding: 8px 16px calc(8px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--oc-line); background: var(--oc-bg); box-shadow: 0 -14px 20px -16px rgb(0 0 0 / .6); }
+.oc-side > :has(+ .oc-you) { margin-bottom: 8px; }
+.oc-you-id { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--oc-text); text-decoration: none; }
+.oc-you-names { display: grid; min-width: 0; }
+.oc-you-names strong { font-size: .88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-you-names .oc-muted { font-size: .75rem; }
+.oc-you-tools { display: flex; gap: 2px; margin-left: auto; }
+
+/* ── The members column ── */
+.oc-members-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 0; }
+.oc-members-sec { margin-bottom: 10px; }
+.oc-member-row strong { color: color-mix(in oklab, var(--nc, var(--oc-text)) 50%, var(--oc-text)); }
+
+/* The shell fills the page: no gutter, no card. */
+.oc-main--shell { max-width: none; padding: 0; margin: 0; }
+
+/* ── The middle column ── */
+.oc-col-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: color-mix(in srgb, var(--oc-panel-2) 60%, var(--oc-panel)); }
+.oc-chan-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 10px 16px; border-bottom: 1px solid var(--oc-line); }
+.oc-chan-title { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 1.04rem; flex: 1 1 240px; min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+.oc-chan-tools { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.oc-col-main > .oc-notice, .oc-col-main > .oc-ai-here { margin: 10px 18px 0; }
+.oc-col-main > .oc-call { margin: 12px 18px 0; }
+.oc-col-main > .oc-compose, .oc-col-main > .oc-signin, .oc-col-main > form, .oc-col-main > .oc-dock { margin: 0; padding: 12px 18px 16px; border-top: 1px solid var(--oc-line); }
+/* A conversation's head (a DM) sits like a channel's: inside the gutter, a line under it. */
+.oc-col-main > .oc-page-head { margin: 0; padding: 10px 18px; border-bottom: 1px solid var(--oc-line); }
+/* A room's head keeps its buttons inside the column: their -8 px margins (an icon lined up with padded text) need the
+   head's own 8 px (12-09, UI note #387, Codex's 360 px walk: AI overview of this room ran 8 px past the screen's edge,
+   36 of its 44 px reachable; on a computer the same 8 px went off the window). */
+.oc-col-main > .oc-room-head { padding-inline: 8px; }
+.oc-side-join { margin: 0 0 8px; }
+.oc-side-join button, .oc-side-join .oc-button { width: 100%; text-align: center; }
+
+/* One icon button size: 40 px on a computer, 44 px on a phone. */
+.oc-icon-btn { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: transparent; color: var(--oc-muted); text-decoration: none; cursor: pointer; border: 0; }
+.oc-icon-btn:hover { background: var(--oc-panel-2); color: var(--oc-text); }
+.oc-icon-btn .oc-i { width: 60%; height: 60%; }
+
+/* A page in the middle column (Explore, the Messages list): it scrolls on its own, inside the page gutter. */
+.oc-page { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 24px 28px; }
+.oc-page > .oc-page-head:first-child { margin-top: 0; }
+.oc-page > .oc-list { margin-left: -8px; margin-right: -8px; }
+
+/* ── The phone: the columns are panels you swipe between ── */
+@media (max-width: 760px) {
+  /* The shell takes what the navbar and the app bar leave, so a channel fills the screen and its composer sits at the
+     bottom, above the app bar (the body keeps --ovnav-appbar-h of padding for it). */
+  .oc-app { height: calc(100dvh - var(--ovnav-h, 56px) - var(--ovnav-appbar-h, 0px)); min-height: 360px; }
+  .oc-embedded .oc-app { height: 100dvh; min-height: 0; }
+  .oc-page { padding: 14px 16px 20px; }
+  .oc-app.is-members { grid-template-columns: minmax(0, 1fr); }
+  /* Two levels (11-10; the strip of places across the top is gone). The list level: the rail of places down the left,
+     upright, and beside it the list for the place chosen, with the app's bar at the bottom. A conversation: the whole
+     screen under the site's bar, the way back first in its head, the composer at the bottom edge; no rail, no bottom
+     bar. A page that is not a conversation (Explore, Activity, settings) keeps the rail beside it. */
+  .oc-app { grid-template-columns: 68px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .oc-app:not(:has(> .oc-rail)) { grid-template-columns: minmax(0, 1fr); }
+  .oc-app > .oc-rail { flex-direction: column; align-items: center; justify-content: flex-start; gap: 10px; padding: 12px 0 16px; overflow: hidden auto; scrollbar-width: none; border: 0; border-right: 1px solid var(--oc-line); min-width: 0; background: color-mix(in srgb, var(--oc-bg) 70%, #000); }
+  .oc-app > .oc-rail::-webkit-scrollbar { display: none; }
+  .oc-rail-icon { position: relative; display: grid; place-items: center; flex: none; width: 48px; height: 48px; padding: 0; border: 0; border-radius: 0; background: none; }
+  .oc-rail-icon::before { content: none; }
+  .oc-rail-tile, .oc-rail-icon:hover .oc-rail-tile, .oc-rail-icon:focus-visible .oc-rail-tile { width: 48px; height: 48px; border-radius: 50%; font-size: .9rem; transition: border-radius .2s ease, background-color .2s ease, transform .12s ease; }
+  .oc-rail-icon.is-active .oc-rail-tile { border-radius: 16px; }
+  .oc-rail-icon:active .oc-rail-tile { transform: scale(.94); }
+  .oc-rail-icon:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; border-radius: 16px; }
+  .oc-rail-tile .oc-i { width: 22px; height: 22px; }
+  .oc-rail-label, .oc-rail-more { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .oc-rail-icon.is-active::after { content: ""; position: absolute; left: -10px; top: 50%; width: 4px; height: 30px; margin-top: -15px; border-radius: 0 4px 4px 0; background: var(--oc-text); }
+  .oc-rail-dot { position: absolute; right: -2px; bottom: -2px; margin: 0; box-shadow: 0 0 0 3px var(--oc-bg); }
+  .oc-rail-divider { width: 28px; height: 2px; flex: 0 0 2px; border-radius: 2px; }
+  .oc-rail-tip { display: none; }
+  /* A conversation (the middle column has a composer) takes the whole width and the bottom bar's place. */
+  .oc-app:has(> .oc-col-main > :is(.oc-dock, .oc-compose)):not([data-oc-panel="side"]) { grid-template-columns: minmax(0, 1fr); }
+  .oc-app:has(> .oc-col-main > :is(.oc-dock, .oc-compose)):not([data-oc-panel="side"]) > .oc-rail { display: none; }
+  /* A page that keeps the whole width on a phone (Activity): no server rail; the bottom bar is the way around. */
+  .oc-app[data-oc-norail]:not([data-oc-panel="side"]) { grid-template-columns: minmax(0, 1fr); }
+  .oc-app[data-oc-norail]:not([data-oc-panel="side"]) > .oc-rail { display: none; }
+  html:has(.oc-app:not([data-oc-panel="side"]) > .oc-col-main > :is(.oc-dock, .oc-compose)) { --ovnav-appbar-h: 0px !important; }
+  html:has(.oc-app:not([data-oc-panel="side"]) > .oc-col-main > :is(.oc-dock, .oc-compose)) .ovnav-appbar { display: none !important; }
+  /* The messages take all the room between the head and the composer (chat.css capped them at 62% of the screen, for
+     the page that had three bars round it). */
+  .oc-app > .oc-col-main > .oc-feed { flex: 1 1 0; min-height: 0; max-height: none; }
+  /* A room's welcome (the rules, the queue, Sign in or Join) scrolls inside the column, so its last action comes above
+     the app bar (12-09, UI note #386: on /r/food the shell clipped it, Sign in with OpenVibe lost 21 px of 43 under
+     the bar and Join this room 9 px, with no page scroll to reach them). */
+  .oc-app > .oc-col-main > .oc-ws { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  /* Its call to action stays in sight: Sign in, Join or the box sticks to the column's bottom edge as in every other
+     room, and the messages scroll under it (12-09, UI note #432, Codex's recheck: on entry Sign in with OpenVibe showed
+     19 px of 43 and Join this room 30 px, the rest under the column's edge until a swipe). */
+  .oc-app > .oc-col-main > .oc-ws > .oc-ws-main > :is(.oc-signin, .oc-compose, form) { position: sticky; bottom: 0; z-index: 2; margin: 0; padding: 10px 12px; border-top: 1px solid var(--oc-line); background: color-mix(in srgb, var(--oc-panel-2) 60%, var(--oc-panel)); }
+  .oc-app > .oc-col-main > .oc-dock { padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
+  /* Its head: the way back, the name over one line about it, the tools. One row. */
+  .oc-col-main > .oc-chan-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto auto; align-items: center; gap: 0 4px; min-height: 52px; padding: 4px 6px 4px 2px; }
+  .oc-chan-head > .oc-tolist { grid-column: 1; grid-row: 1 / 3; }
+  .oc-chan-head > .oc-chan-title { grid-column: 2; grid-row: 1; align-self: end; margin: 0; font-size: 1.04rem; line-height: 1.2; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; min-width: 0; }
+  .oc-chan-head > .oc-chan-topic { grid-column: 2; grid-row: 2; align-self: start; font-size: .76rem; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* On a phone the line under the name takes two lines rather than losing its end (UI note #651, 12-12: "28 people this we…"
+   between the header controls in Live's /chat). */
+/* As specific as the head's one-line rule above, or that rule wins and the line is cut (12-16, UI note #1292: "Say hello.
+   Everyone on OpenVibe is…" in the official server's #general at 390 px). */
+@media (max-width: 760px) { .oc-chan-head > .oc-chan-topic, .oc-chan-topic { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; } }
+  .oc-chan-head > .oc-chan-title:not(:has(~ .oc-chan-topic)) { grid-row: 1 / 3; align-self: center; }
+  .oc-chan-head > .oc-chan-tools { grid-column: 3; grid-row: 1 / 3; display: inline-flex; align-items: center; gap: 0; margin: 0; }
+  .oc-chan-head .oc-live { font-size: 0; margin-right: 4px; }
+  .oc-chan-head .oc-live::first-letter { font-size: .75rem; }
+  .oc-app .oc-tolist { display: inline-grid; }
+  .oc-app > .oc-side, .oc-app > .oc-col-main, .oc-app > .oc-col-members { min-width: 0; }
+  .oc-app > .oc-side, .oc-app > .oc-col-members { display: none; }
+  .oc-app[data-oc-panel="side"] > .oc-side { display: flex; border-right: 0; }
+  .oc-app[data-oc-panel="members"] > .oc-col-members { display: block; border-left: 0; }
+  .oc-app[data-oc-panel="side"] > .oc-col-main, .oc-app[data-oc-panel="members"] > .oc-col-main { display: none; }
+  .oc-icon-btn { width: 44px; height: 44px; }
+  .oc-col-main > .oc-page-head, .oc-col-main > .oc-chan-head { padding-left: 12px; padding-right: 12px; }
+  .oc-col-main > .oc-compose, .oc-col-main > .oc-dock, .oc-col-main > .oc-signin { padding-left: 12px; padding-right: 12px; }
+  .oc-chan { min-height: 44px; }
+  .oc-side-list .oc-row > a, .oc-side-list .oc-row > span { min-height: 44px; }
+}
+
+/* Home, Vibe and Servers are the bottom bar's on a phone. That bar is drawn by a script, so the strip leaves them out
+   wherever scripts run, from the first paint (a strip that waited to see the bar showed three chips and took them
+   away). Without scripts there is no bottom bar and the strip keeps all of them. */
+
+/* A friend row is a button that opens the conversation; the form posts the username. */
+.oc-side-list .oc-row form { width: 100%; }
+.oc-side-person { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 4px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--oc-text); text-align: left; cursor: pointer; font: inherit; }
+.oc-side-person:hover { background: var(--oc-panel-2); }
+.oc-side-add { display: flex; gap: 6px; margin: 6px 0 0; }
+.oc-side-add input { flex: 1; min-width: 0; min-height: 40px; }
+.oc-side-add button { min-height: 40px; }
+
+/* ── Explore: the cards, the chips and the Start sheet ── */
+.oc-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
+.oc-chip { display: inline-flex; align-items: center; min-height: 36px; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--oc-line); color: var(--oc-muted); text-decoration: none; font-size: .9rem; }
+.oc-chip:hover { border-color: var(--oc-accent); color: var(--oc-text); }
+.oc-chip.is-active { background: color-mix(in srgb, var(--oc-accent) 85%, #000); border-color: color-mix(in srgb, var(--oc-accent) 85%, #000); color: var(--oc-on-accent); font-weight: 700; }
+.oc-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+.oc-card { display: flex; flex-direction: column; gap: 6px; padding: 0 0 14px; border: 1px solid var(--oc-line); border-radius: 14px; background: var(--oc-panel); overflow: hidden; }
+.oc-card-banner { height: 64px; background: linear-gradient(120deg, hsl(var(--oc-hue, 215) 52% 34%), hsl(var(--oc-hue, 215) 52% 22%)); }
+.oc-card .oc-srv-icon { margin: -24px 0 0 14px; border: 3px solid var(--oc-panel); }
+.oc-card h3 { margin: 4px 14px 0; font-size: 1.02rem; }
+.oc-card-line { margin: 0 14px; font-size: .88rem; color: var(--oc-muted); }
+.oc-card-meta { margin: 0 14px; font-size: .8rem; }
+.oc-card form, .oc-card > .oc-button { margin: 6px 14px 0; }
+.oc-card form button { width: 100%; }
+.oc-card > .oc-button { text-align: center; }
+.oc-server-card--new { justify-content: center; border-style: dashed; }
+
+/* Explore's featured row, above the categories; with none featured the row is not in the page. */
+.oc-featured { margin: 4px 0 16px; }
+.oc-featured-cards { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+
+/* The sheet: a template, a name and a picture, public or private. */
+.oc-sheet { margin: 18px 0 0; border: 1px solid var(--oc-line); border-radius: 14px; background: var(--oc-panel); }
+.oc-sheet > summary { display: block; padding: 14px 18px; cursor: pointer; font-weight: 700; list-style: none; }
+.oc-sheet > summary::-webkit-details-marker { display: none; }
+.oc-sheet-form { padding: 0 18px 18px; }
+.oc-sheet-step { border: 0; padding: 0; margin: 0 0 18px; }
+.oc-sheet-step legend { padding: 0 0 8px; font-weight: 700; }
+.oc-templates { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.oc-template { display: block; }
+.oc-template input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.oc-template-body { display: grid; gap: 2px; padding: 10px 12px; border: 1px solid var(--oc-line); border-radius: 12px; cursor: pointer; }
+.oc-template input:checked + .oc-template-body { border-color: var(--oc-accent); background: color-mix(in srgb, var(--oc-accent) 14%, transparent); }
+.oc-template input:focus-visible + .oc-template-body { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
+.oc-template-channels { font-size: .78rem; color: var(--oc-muted); }
+.oc-seg { display: inline-flex; border: 1px solid var(--oc-line); border-radius: 10px; overflow: hidden; }
+.oc-seg label { position: relative; }
+.oc-seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.oc-seg span { display: block; min-width: 96px; min-height: 40px; padding: 8px 16px; text-align: center; cursor: pointer; color: var(--oc-muted); }
+.oc-seg input:checked + span { background: var(--oc-accent); color: var(--oc-on-accent); font-weight: 700; }
+.oc-seg input:focus-visible + span { outline: 2px solid var(--oc-accent); outline-offset: -2px; }
+
+/* The invite link at the end of the Start sheet. */
+.oc-invite-new { margin: 0 18px 14px; padding: 12px 14px; border: 1px solid var(--oc-line); border-radius: 12px; background: var(--oc-panel); }
+.oc-invite-new h2 { margin: 0 0 4px; font-size: 1rem; }
+.oc-invite-url { display: block; overflow-wrap: anywhere; padding: 8px 10px; border-radius: 8px; background: var(--oc-bg); }
+.oc-invite-tools { display: flex; gap: 8px; margin: 10px 0 0; }
+
+/* A server card is not a message attachment card (chat.css .oc-card): no 380 px cap, no feed margins; the banner bleeds. */
+.oc-server-card { max-width: none; margin: 0; background: var(--oc-panel); }
+.oc-server-card > .oc-card-banner { align-self: stretch; margin: 0; }
+
+/* With the shell script running, links open the Start sheet: its own bar is not needed while it is closed. */
+.oc-js .oc-sheet:not([open]) { display: none; }
+.oc-js .oc-sheet[open] > summary { display: none; }
+
+/* The Start sheet's fields: the label above, two columns on a computer, one on a phone. */
+.oc-sheet-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; max-width: 640px; }
+.oc-field { display: grid; gap: 6px; min-width: 0; }
+.oc-field > span { font-weight: 600; font-size: .9rem; }
+.oc-field--wide { grid-column: 1 / -1; }
+.oc-field input:not([type=file]), .oc-field select { width: 100%; min-height: 44px; box-sizing: border-box; }
+.oc-field small { font-size: .8rem; }
+@media (max-width: 760px) { .oc-sheet-fields { grid-template-columns: minmax(0, 1fr); } }
+
+/* Absolutely placed inputs (the template radios) stay inside the page that scrolls, not the document. */
+.oc-page, .oc-template { position: relative; }
+
+/* Onboarding (/s/:slug/welcome): the server's mark and name, its rules numbered one a line, the roles a member may
+   pick as chips in their own colours, and Continue. One column of reading width; on a phone the buttons fill it. */
+.oc-welcome { max-width: 620px; margin: 0 auto; }
+.oc-welcome-head { display: flex; align-items: center; gap: 16px; margin: 6px 0 18px; }
+.oc-welcome-head .oc-srv-icon--big { margin: 0; flex: none; }
+.oc-welcome-head h1 { margin: 0; font-size: clamp(1.35rem, 4.6vw, 1.75rem); line-height: 1.15; overflow-wrap: anywhere; }
+.oc-welcome-head .oc-muted { margin: 4px 0 0; }
+.oc-welcome-kicker { margin: 0 0 2px; font-size: .75rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--oc-muted); }
+.oc-welcome-form { display: grid; gap: 12px; }
+.oc-welcome-form .oc-set { margin: 0; }
+.oc-rules { list-style: none; counter-reset: oc-rule; margin: 0; padding: 4px 14px 12px; display: grid; gap: 2px; }
+.oc-rules li { counter-increment: oc-rule; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; align-items: start; padding: 7px 0; overflow-wrap: anywhere; }
+.oc-rules li + li { border-top: 1px solid var(--oc-line); }
+.oc-rules li::before { content: counter(oc-rule); display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: color-mix(in srgb, var(--oc-accent) 16%, transparent); color: var(--oc-text); font-size: .8rem; font-weight: 800; }
+.oc-rules-text { margin: 0; padding: 4px 14px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+fieldset.oc-role-set { min-width: 0; padding: 0 0 14px; }
+.oc-role-set > legend { float: left; width: 100%; margin: 0; padding: 12px 14px 4px; font-size: .75rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--oc-muted); }
+.oc-role-set > legend + * { clear: left; }
+.oc-set-note { margin: 0; padding: 0 14px 10px; color: var(--oc-muted); font-size: .88rem; }
+.oc-role-picks { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 14px; }
+.oc-role-pick { --oc-role: var(--oc-accent); position: relative; }
+.oc-role-pick input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.oc-role-pick span { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 14px 0 12px; border-radius: 999px; border: 1px solid var(--oc-line); color: var(--oc-text); font-weight: 600; }
+.oc-role-pick i { width: 10px; height: 10px; border-radius: 50%; background: var(--oc-role); flex: none; }
+.oc-role-pick input:checked + span { border-color: var(--oc-role); background: color-mix(in srgb, var(--oc-role) 18%, transparent); }
+.oc-role-pick input:checked + span::after { content: ''; width: 12px; height: 7px; margin: -3px 0 0 2px; border: solid currentColor; border-width: 0 0 2px 2px; transform: rotate(-45deg); }
+.oc-role-pick input:focus-visible + span { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
+.oc-role-pick:hover span { border-color: var(--oc-role); }
+.oc-welcome-go { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
+.oc-welcome-go button { min-height: 44px; padding: 0 22px; }
+.oc-welcome-skip { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border-radius: 10px; color: var(--oc-muted); text-decoration: none; font-weight: 600; }
+.oc-welcome-skip:hover { color: var(--oc-text); background: color-mix(in srgb, var(--oc-text) 7%, transparent); }
+@media (max-width: 560px) {
+  .oc-welcome-head { gap: 12px; }
+  .oc-welcome-head .oc-srv-icon--big { width: 56px; height: 56px; border-radius: 18px; font-size: 1.2rem; }
+  .oc-welcome-go { flex-direction: column; align-items: stretch; }
+  .oc-welcome-go button, .oc-welcome-skip { width: 100%; justify-content: center; }
+}
+
+/* The inbox's conversation on the network's kit: its conversation list is the shell's side column and its thread fills
+   the middle, so the kit's own sidebar and sticky chrome give way to the shell's. */
+.oc-app .oc-side .ovk-sidebar { position: static; height: auto; flex: 1; min-height: 0; border-right: 0; background: transparent; }
+/* (12-12) That is the side column's sidebar (the inbox); Vibe's sidebar inside the main column keeps the kit's own layout:
+   sticky beside the thread on a computer, a drawer on a phone. */
+.oc-app .ovt { height: 100%; min-height: 0; grid-template-columns: minmax(0, 1fr); }
+.oc-app .ovt-main { min-height: 0; height: 100%; }
+.oc-app .ovt-scroll { overflow-y: auto; min-height: 0; }
+.oc-app .ovt-head, .oc-app .ovt-dock { position: static; }
+
+/* ── A server's sheet: what it is, your rank in it, and what you may do with it. Hold a server (or right-click it),
+   tap the open server's chip again, or the three dots on its card. A card in the middle on a computer; on a phone it
+   rises from the bottom edge. ── */
+.oc-ssheet { width: min(380px, calc(100vw - 24px)); max-height: min(560px, calc(100dvh - 24px)); margin: auto; padding: 0; border: 1px solid var(--oc-line); border-radius: 18px; background: var(--oc-panel); color: var(--oc-text); box-shadow: 0 24px 60px rgba(0, 0, 0, .5); overflow-y: auto; }
+.oc-ssheet:focus { outline: 0; }
+.oc-ssheet::backdrop { background: rgba(4, 8, 16, .58); }
+.oc-ssheet[open] { animation: oc-ssheet-in .22s cubic-bezier(.2, .9, .3, 1.12); }
+@keyframes oc-ssheet-in { from { opacity: 0; transform: translateY(calc(14px * var(--ov-move, 1))) scale(.98); } }
+.oc-ssheet [hidden] { display: none !important; }
+.oc-ssheet-head { display: flex; align-items: center; gap: 12px; padding: 16px 10px 14px 16px; }
+.oc-ssheet-head .oc-srv-icon { width: 48px; height: 48px; border-radius: 15px; font-size: 1rem; }
+.oc-ssheet-id { flex: 1; min-width: 0; }
+.oc-ssheet-id h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: 1.1rem; line-height: 1.25; overflow-wrap: anywhere; }
+.oc-ssheet-id h2 .oc-badge { margin: 0; }
+.oc-ssheet-id p { margin: 3px 0 0; font-size: .88rem; }
+.oc-ssheet-close { flex: none; align-self: flex-start; }
+.oc-ssheet-list { display: grid; gap: 2px; padding: 6px 8px 10px; border-top: 1px solid var(--oc-line); }
+.oc-ssheet-list form { margin: 0; }
+.oc-ssheet .oc-pop-item { min-height: 48px; border: 0; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
+.oc-ssheet .oc-pop-item .oc-i { width: 20px; height: 20px; color: var(--oc-muted); }
+.oc-ssheet .oc-pop-item b { display: block; font-weight: 600; }
+.oc-ssheet .oc-pop-item small { display: block; font-size: .8rem; font-weight: 400; color: var(--oc-muted); }
+.oc-ssheet-danger > summary { list-style: none; color: var(--oc-red); }
+.oc-ssheet-danger > summary::-webkit-details-marker { display: none; }
+.oc-ssheet .oc-ssheet-danger > summary .oc-i { color: currentColor; }
+.oc-ssheet-confirm { margin: 2px 0 4px; padding: 12px; border-radius: 12px; background: color-mix(in srgb, var(--oc-red-fill) 11%, transparent); }
+.oc-ssheet-confirm p { margin: 0 0 10px; font-size: .92rem; }
+.oc-ssheet-confirm .oc-ssheet-go { display: flex; gap: 8px; margin: 0; }
+.oc-ssheet-go button { flex: 1; min-height: 44px; }
+@media (max-width: 760px) {
+  .oc-ssheet { width: 100%; max-width: none; max-height: 86dvh; margin: auto 0 0; border-width: 1px 0 0; border-radius: 22px 22px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+  .oc-ssheet[open] { animation: oc-ssheet-up .26s cubic-bezier(.2, .9, .3, 1.06); }
+  .oc-ssheet::before { content: ''; display: block; width: 40px; height: 4px; margin: 8px auto -4px; border-radius: 4px; background: var(--oc-line); }
+}
+@keyframes oc-ssheet-up { from { opacity: .6; transform: translateY(calc(100% * var(--ov-move, 1))); } }
+
+/* A server's card where you are in it: your rank in words, Open, and the three dots for its sheet. */
+.oc-card-yours { color: var(--oc-text); font-weight: 700; }
+.oc-card > .oc-card-go { display: flex; gap: 8px; margin: 6px 14px 0; }
+.oc-card-go > .oc-button { flex: 1; text-align: center; }
+.oc-card-go > .oc-card-more { flex: none; border: 1px solid var(--oc-line); border-radius: 10px; color: var(--oc-text); }
+
+/* ── Activity: what is waiting for you, by kind; nothing waiting is said as that ── */
+/* Activity (2026-11-15 redo): one column, what needs you first, then everything that happened. */
+.oc-act { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 6px; }
+.oc-act > .oc-page-head { margin-bottom: 4px; }
+.oc-act-waiting { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px 4px; border: 1px solid var(--oc-line); border-radius: 18px; background: var(--oc-panel); }
+.oc-act-waiting .oc-act-sec { margin: 0 0 6px; }
+.oc-act-waiting .oc-list-head { margin: 6px 4px; font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; color: var(--oc-muted, var(--oc-text)); }
+.oc-act-answer { display: inline-flex; gap: 6px; flex: none; }
+.oc-act-answer button { min-height: 40px; padding: 0 14px; border-radius: 999px; }
+.oc-act-what > .oc-list-head { margin: 10px 0 8px; }
+.oc-act-what .oc-notif-list { margin: 0 -4px; }
+.oc-act-none { display: flex; align-items: center; gap: 10px; margin: 6px 0; padding: 14px 16px; border-radius: 16px; background: var(--oc-panel); color: var(--oc-muted, var(--oc-text)); }
+.oc-act-none > span { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 50%; background: color-mix(in srgb, var(--oc-ok, #22c55e) 22%, transparent); color: var(--oc-ok, #22c55e); font-weight: 800; }
+.oc-act-sec { margin: 0 0 18px; }
+.oc-act-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; }
+.oc-act-who { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
+.oc-act-row button { min-height: 40px; flex: none; }
+.oc-act-servers, .oc-act-chans { list-style: none; margin: 0; padding: 0; }
+.oc-act-servers { display: grid; gap: 10px; }
+.oc-act-server { padding: 6px; border: 1px solid var(--oc-line); border-radius: 14px; background: var(--oc-panel); }
+.oc-act-server-head { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 4px 8px; border-radius: 10px; color: var(--oc-text); text-decoration: none; }
+.oc-act-server-head:hover { background: var(--oc-panel-2); }
+.oc-act-server-head strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-act-chans { display: grid; gap: 1px; }
+.oc-act-server .oc-act-chans { padding-left: 42px; }
+.oc-act-clear { display: grid; justify-items: center; gap: 6px; max-width: 420px; margin: 9vh auto 0; text-align: center; }
+.oc-act-clear-mark { display: grid; place-items: center; width: 64px; height: 64px; border-radius: 50%; background: color-mix(in srgb, var(--oc-ok-fill) 16%, transparent); color: var(--oc-ok); animation: oc-act-pop .42s cubic-bezier(.2, .9, .3, 1.4) both; }
+.oc-act-clear-mark .oc-i { width: 30px; height: 30px; stroke-width: 2.4; }
+.oc-act-clear h2 { margin: 8px 0 0; font-size: 1.2rem; }
+.oc-act-clear p { margin: 0; }
+.oc-act-clear .oc-act-clear-go { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 12px; }
+.oc-act-clear-go .oc-button { min-height: 44px; display: inline-flex; align-items: center; }
+@keyframes oc-act-pop { from { opacity: 0; transform: scale(calc(1 - .4 * var(--ov-move, 1))); } }
+
+/* The way to the list is a phone's; on a computer the list is beside the conversation. */
+.oc-tolist { display: none; }
+
+/* ── Messages, grouped by who said them ────────────────────────────────────────────────────────────────────────────
+   A run of messages from one person within a few minutes is one group: their mark, their name, where it was sent from
+   and the time once; the next lines are just the words (their time shows on a press). A line says when the day changes. */
+.oc-feed.is-grouped { padding: 4px 0 10px; }
+.oc-feed.is-grouped > .oc-msg { position: relative; display: block; margin: 0; padding: 1px 14px 1px 62px; line-height: 1.42; border: 0; }
+.oc-feed.is-grouped > .oc-msg.is-first { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; margin-top: 10px; }
+/* The person's picture over their letter (11-14); a picture that does not load leaves the letter. */
+.oc-feed.is-grouped > .oc-msg.is-first[style*="--av-img"]::before { background-image: var(--av-img); background-size: cover; background-position: center; color: transparent; }
+.oc-feed.is-grouped > .oc-msg.is-first::before { content: attr(data-initial); position: absolute; left: 14px; top: 1px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; font-size: .92rem; font-weight: 800; color: var(--oc-text); background: color-mix(in srgb, var(--nc, var(--oc-accent)) 34%, var(--oc-panel-2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nc, var(--oc-accent)) 50%, transparent); }
+.oc-feed.is-grouped > .oc-msg.is-first > .oc-name { order: 1; font-weight: 750; }
+/* A role badge (STAFF, MOD) and what a person wears as a badge come after their name (12-16, the owner: "tags like STAFF
+   should come after the users name"): without an order they went first, before the name. */
+.oc-feed.is-grouped > .oc-msg.is-first > :is(.oc-badge, .ov-badge) { order: 1; }
+/* Where it was sent from sits at the line's right end, after the time (12-13, the owner: "@ tags should go to right"). */
+.oc-feed.is-grouped > .oc-msg.is-first > .oc-where { order: 3; margin-left: auto; font-size: .75rem; }
+.oc-feed.is-grouped > .oc-msg.is-first > .oc-time { order: 2; font-size: .75rem; color: var(--oc-muted); }
+.oc-feed.is-grouped > .oc-msg.is-first > .oc-text { order: 4; flex: 1 0 100%; }
+/* What follows the words (an address card, Shared's .ovlc or Chat's own, an agent run, the hidden-cards note) comes after
+   them on its own line: without an order it sat before the name in a run's first message (11-19). */
+.oc-feed.is-grouped > .oc-msg.is-first > :is(.ovlc, .oc-card, .oc-agent-run, .oc-card-hidden-note) { order: 5; flex: 1 0 100%; }
+/* A follow-up line is only its words: the name, where, the role badge and the name's decoration were all said on the first
+   line (11-14, the owner: STAFF repeated on every line of a run). */
+.oc-feed.is-grouped > .oc-msg.is-cont > :is(.oc-name, .oc-where, .oc-badge, .ov-badge) { display: none; }
+.oc-feed.is-grouped > .oc-msg.is-cont > .oc-time { position: absolute; left: 8px; top: 4px; width: 46px; text-align: right; font-size: .75rem; color: var(--oc-muted); opacity: 0; transition: opacity .12s ease; }
+.oc-feed.is-grouped > .oc-msg.is-cont:is(:hover, :active, :focus-within) > .oc-time { opacity: 1; }
+.oc-feed.is-grouped > .oc-msg:is(:hover, :active) { background: color-mix(in srgb, var(--oc-text) 3.5%, transparent); }
+.oc-feed.is-grouped > .oc-msg .oc-text { overflow-wrap: anywhere; }
+.oc-feed.is-grouped > .oc-day { display: flex; align-items: center; gap: 12px; margin: 18px 14px 4px; font-size: .75rem; font-weight: 700; color: var(--oc-muted); list-style: none; }
+.oc-feed.is-grouped > .oc-day::before, .oc-feed.is-grouped > .oc-day::after { content: ""; flex: 1; height: 1px; background: var(--oc-line); }
+.oc-feed.is-grouped > .oc-msg.is-first > .oc-time { display: inline; margin: 0; }
+/* 12-16 (the owner circling the blank rounds beside Global's cards: "broke/blank icons … improve global chat further"):
+   a card's row reads like a person's first line. The kind's own mark sits where a picture would (a live stream's pulses
+   red, a saved broadcast blue, an update green, the Rundown violet), the source is named in the brand's two tones, then
+   the time; the card takes the line under it, and its own icon tile goes (the mark says it). */
+.oc-feed.is-grouped > .oc-ev-row { display: flex; flex-wrap: wrap; align-items: baseline; align-content: flex-start; row-gap: 0; column-gap: 8px; margin-top: 10px; padding-right: 14px; }
+.oc-feed.is-grouped > .oc-msg.oc-ev-row.is-first::before, .oc-feed.is-grouped > .oc-msg.oc-ev-row::before { content: none; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev-mark { display: grid; place-items: center; position: absolute; left: 14px; top: 1px; width: 40px; height: 40px; border-radius: 12px;
+    color: var(--evm); background: color-mix(in srgb, var(--evm) 17%, var(--oc-panel, transparent)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--evm) 32%, transparent); }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev-mark svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.oc-ev-row--live { --evm: #ef4444; } .oc-ev-row--vod { --evm: #60a5fa; } .oc-ev-row--deploy { --evm: #34d399; } .oc-ev-row--rundown { --evm: #e879f9; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev-from { display: inline; order: 1; font-weight: 800; letter-spacing: -.005em; font-family: 'OV Brand', inherit; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev-from .oc-ev-dot { opacity: .5; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev-from .oc-ev-tld { color: color-mix(in srgb, var(--evm) 70%, var(--oc-text)); }
+.oc-feed.is-grouped > .oc-ev-row > .oc-time { order: 2; display: inline; position: static; opacity: 1; width: auto; font-size: .75rem; color: var(--oc-muted); }
+/* The line ends after the time, so the card always starts under it (a card narrower than the row sat beside the name). */
+.oc-feed.is-grouped > .oc-ev-row::after { content: ""; order: 2; flex-basis: 100%; height: 0; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev { order: 3; flex: 1 0 100%; max-width: 560px; margin: 6px 0 2px; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev--nopic { grid-template-columns: minmax(0, 1fr) auto; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev--nopic > .oc-ev-ico { display: none; }
+/* The name line already says Updates or The Rundown: the card does not say it again (a live or saved card keeps its kicker:
+   it says what happened). */
+.oc-feed.is-grouped > .oc-ev-row--deploy .oc-ev-kick, .oc-feed.is-grouped > .oc-ev-row--rundown .oc-ev-kick { display: none; }
+/* Live now: the mark breathes (Calm moves it less; Off keeps it still). */
+.oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { animation: oc-ev-live 2.4s ease-in-out infinite; }
+@keyframes oc-ev-live { 50% { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--evm) 32%, transparent), 0 0 0 calc(5px * var(--ov-move, 1)) color-mix(in srgb, var(--evm) 18%, transparent); } }
+html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { animation: none; }
+/* 12-18 (the owner: "waste of space", "improve layout"): an announcement is one compact row, its kind's tile where a
+   picture sits and the card beside it: a small picture, the kicker with the time, the title, and Watch as a chip on the
+   right at every width (it used to wrap to a line of its own on a phone). No "OpenVibe.Live 08:50" line above it. */
+.oc-feed.is-grouped > .oc-msg.oc-ev-row > :is(.oc-ev-from, .oc-time) { display: none; }
+.oc-feed.is-grouped > .oc-ev-row::after { content: none; }
+.oc-feed.is-grouped > .oc-ev-row { min-height: 40px; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev { grid-template-columns: 96px minmax(0, 1fr) auto; gap: 10px; padding: 7px 8px; margin: 0; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev--nopic { grid-template-columns: minmax(0, 1fr) auto; }
+.oc-feed.is-grouped > .oc-ev-row .oc-ev-pic { width: 96px; border-radius: 8px; }
+.oc-feed.is-grouped > .oc-ev-row .oc-ev-go { grid-column: auto; justify-self: end; padding: 5px 11px; font-size: max(.75rem, 12px); }
+.oc-feed.is-grouped > .oc-ev-row .oc-ev-sub { font-size: .76rem; }
+.oc-ev-at { margin-left: 6px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--oc-muted); white-space: nowrap; }
+.oc-ev-at::before { content: "·"; margin-right: 6px; opacity: .6; }
+@media (max-width: 640px) {
+    .oc-feed.is-grouped > .oc-ev-row > .oc-ev { grid-template-columns: 64px minmax(0, 1fr) auto; gap: 8px; }
+    .oc-feed.is-grouped > .oc-ev-row > .oc-ev--nopic { grid-template-columns: minmax(0, 1fr) auto; }
+    /* The update card's long "See what shipped" control takes a whole row under its readable list on a phone. */
+    .oc-feed.is-grouped > .oc-ev-row > .oc-ev--deploy { grid-template-columns: minmax(0, 1fr); }
+    .oc-feed.is-grouped > .oc-ev-row > .oc-ev--deploy > .oc-ev-go { justify-self: start; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-pic { width: 64px; }
+    /* 12-19 (review of Chat #949): 12 px stays; the spacing gives way so the kicker and its time keep two lines at 360 px */
+    /* 12 px stays; on a phone the grouped label is set in normal case ("Saved broadcast" is ~30 % narrower than in capitals),
+       so it fits on one line at 360 px and the time takes the next */
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-kick { font-size: max(.75rem, 12px); letter-spacing: 0; line-height: 1.35; text-transform: none; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-at { margin-left: 4px; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-at::before { margin-right: 4px; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-go { padding: 4px 9px; }
+}
+/* Where the talk is (12-18): one divider line where it moves to another stream, not a chip on every name. */
+.oc-feed.is-grouped > .oc-msg:not([data-room-announcement]) > .oc-where { display: none; }
+.oc-feed.is-grouped > .oc-where-div { display: flex; align-items: center; gap: 10px; margin: 14px 14px 0; list-style: none; min-width: 0; }
+.oc-feed.is-grouped > .oc-where-div::after { content: ""; flex: 1 1 24px; height: 1px; background: var(--oc-line); }
+.oc-feed.is-grouped > .oc-where-div > .oc-where { margin: 0; max-width: calc(100% - 34px); font-size: .75rem; }
+.oc-where--global { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px; font-size: .75rem; font-weight: 700; color: var(--oc-muted); background: color-mix(in srgb, var(--oc-text) 6%, transparent); }
+/* The platform badge at the end of the name line (the owner, 12-18: "move badges like RS and kick to the right"). */
+.oc-feed.is-grouped > .oc-msg.is-first > .oc-plat.is-end { order: 3; margin-left: auto; align-self: center; }
+.oc-feed.is-grouped > .oc-msg.is-cont > .oc-plat { display: none; }
+.oc-feed.is-grouped > .oc-msg.is-cont > .oc-time { display: block; margin: 0; }
+/* Design rule 201 (the owner, 11-14): a page starts within 12 px of the bar, 8 px on a phone. */
+@media (max-width: 640px) { .oc-page { padding-top: 8px; } }
+/* Home's side column (2026-11-15): conversations first; an empty section is one quiet line, never a box. */
+.oc-side-none { margin: 2px 12px 8px; font-size: .85rem; color: var(--oc-muted, var(--oc-text)); }
+.oc-side-agent { margin: 6px 0 2px; }
+.oc-side-agent .oc-row a { border-radius: 14px; background: color-mix(in srgb, var(--oc-accent) 10%, transparent); }
+.oc-side-agent .oc-row a:hover { background: color-mix(in srgb, var(--oc-accent) 16%, transparent); }
+
+/* A conversation's header (12-12, the owner's phone in the menu's Chat: "make more compact … size and align better"): one
+   row of 52 px, a 32 px face, the name over its state (no line at all when there is nothing to say), and Call and More the
+   same size on the row's centre line. */
+.oc-col-main > .oc-page-head.oc-dm-head { min-height: 52px; padding-top: 4px; padding-bottom: 4px; gap: 8px; }
+.oc-dm-head .oc-av { width: 32px; height: 32px; font-size: .75rem; }
+.oc-dm-head .oc-av .oc-pdot { width: 11px; height: 11px; }
+.oc-dm-head .oc-page-id h1 { font-size: 1rem; line-height: 1.25; }
+.oc-dm-head .oc-page-sub { margin-top: 0; font-size: .78rem; line-height: 1.3; }
+.oc-dm-head .oc-page-sub:has(> #oc-dm-status:empty) { display: none; }
+.oc-dm-head .oc-page-tools { align-items: center; gap: 0; }
+.oc-dm-head .oc-page-tools > form, .oc-dm-head .oc-page-tools > details { display: flex; align-items: center; }
+.oc-page-head.oc-dm-head .oc-page-tools .oc-dm-call .oc-icon-btn, .oc-page-head.oc-dm-head .oc-conv-more > summary {
+    display: inline-grid; place-items: center; width: 40px; min-width: 40px; height: 40px; padding: 0; gap: 0;
+}
+.oc-dm-head .oc-call-label { display: none; }
+.oc-page-head.oc-dm-head .oc-page-tools .oc-icon-btn svg, .oc-page-head.oc-dm-head .oc-conv-more > summary svg { width: 22px; height: 22px; }
+@media (pointer: coarse) {
+    .oc-page-head.oc-dm-head .oc-page-tools .oc-dm-call .oc-icon-btn, .oc-page-head.oc-dm-head .oc-conv-more > summary { width: 44px; min-width: 44px; height: 44px; }
+}
+
+/* ── A page with no side column (12-12: Global chat, "maybe hide when on global"): the rail, then the conversation
+   across the rest; the members column still opens beside it. ── */
+@media (min-width: 761px) {
+  .oc-app:not(:has(> .oc-side)) { grid-template-columns: 72px minmax(0, 1fr) 0; }
+  .oc-app.is-members:not(:has(> .oc-side)) { grid-template-columns: 72px minmax(0, 1fr) 240px; }
+}
+
+/* ── Vibe inside the shell (12-12, the owner: "switching to vibe gets you stuck in it … no back button" and "make the
+   chat gui match how vibe looks … unified"): the rail on the left as on every Chat page; Vibe's own list (Shared's kit
+   sidebar) sits where the side column sits, the same width and ground, and its thread fills the rest. ── */
+.vb-wrap > .oc-app { height: calc(100dvh - var(--ovnav-h, 56px)); }
+@media (min-width: 761px) { .oc-app:has(> .oc-col-main .vbk) { grid-template-columns: 72px minmax(0, 1fr); } }
+.oc-app > .oc-col-main:has(.vbk) { display: flex; min-height: 0; overflow: hidden; }
+.oc-col-main .vbk { flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; }
+.oc-col-main .vbk .ovk-sidebar { background: var(--oc-bg); border-right: 1px solid var(--oc-line); }
+/* Vibe's thread header reads as Chat's channel header: the panel's ground with one line under it; on the empty start
+   screen there is no header band at all. */
+.oc-col-main .vbk .ovt-head { background: var(--oc-panel); border-bottom: 1px solid var(--oc-line); }
+.oc-col-main .vbk .ovt.is-start .ovt-head { background: transparent; border-bottom-color: transparent; }
+@media (max-width: 760px) {
+  .vb-wrap > .oc-app { height: calc(100dvh - var(--ovnav-h, 56px) - var(--ovnav-appbar-h, 0px)); }
+}
+
+/* ── A forum channel (12-12, the owner: "broken af feature and layout"): Shared's kit draws it; this lays it out.
+   The order and the search on one bar, the tags as chips, the posts as rows, the new post as a card that opens. ── */
+.oc-forum { display: grid; gap: 12px; padding: 14px 18px 24px; overflow-y: auto; min-height: 0; align-content: start; }
+.oc-forum-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.oc-forum-bar .ovk-tabs { margin: 0; }
+.oc-forum-bar-end { display: flex; align-items: center; gap: 8px; flex: 1 1 260px; max-width: 420px; min-width: 0; }
+.oc-forum-bar-end .ovk-find { flex: 1 1 auto; min-width: 0; margin: 0; }
+.oc-forum-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.oc-forum-tag { display: inline-flex; align-items: center; min-height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--oc-line);
+  color: var(--oc-text); font-size: .86rem; font-weight: 600; text-decoration: none; transition: background-color .15s ease, border-color .15s ease; }
+.oc-forum-tag:hover { border-color: color-mix(in srgb, var(--oc-accent) 45%, transparent); }
+.oc-forum-tag[aria-current="page"] { background: color-mix(in srgb, var(--oc-accent) 18%, transparent); border-color: color-mix(in srgb, var(--oc-accent) 55%, transparent); color: var(--oc-accent); }
+.oc-forum-list { margin: 0; }
+.oc-forum-replies { display: inline-flex; align-items: center; gap: 4px; min-width: 44px; justify-content: flex-end; color: var(--oc-muted); font-size: .86rem; }
+.oc-forum-replies .oc-i, .oc-forum-replies svg { width: 16px; height: 16px; }
+.oc-forum-replies b { color: var(--oc-text); font-weight: 700; }
+.oc-forum-form { display: grid; gap: 10px; margin: 0; }
+.oc-forum-form label { display: grid; gap: 6px; font-weight: 600; }
+.oc-forum-form input, .oc-forum-form textarea, .oc-forum-form select { width: 100%; box-sizing: border-box; }
+.oc-forum-form-end { display: flex; justify-content: flex-end; margin: 0; }
+.oc-forum-thread { display: grid; gap: 12px; }
+.oc-forum-back { display: inline-flex; align-items: center; gap: 6px; width: fit-content; min-height: 36px; color: var(--oc-muted); text-decoration: none; font-weight: 600; }
+.oc-forum-back:hover { color: var(--oc-text); }
+.oc-forum-back svg, .oc-forum-back .oc-i { width: 18px; height: 18px; }
+.oc-forum-thread-head h2 { margin: 0 0 6px; font-size: 1.3rem; line-height: 1.3; text-wrap: balance; }
+.oc-forum-by { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; color: var(--oc-muted); font-size: .88rem; }
+.oc-forum-by strong { color: var(--oc-text); }
+.oc-forum-post { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 10px; padding: 12px; border-radius: 14px; background: color-mix(in srgb, var(--oc-text) 4%, transparent); }
+.oc-forum-post-main { min-width: 0; display: grid; gap: 4px; }
+.oc-forum-body { overflow-wrap: anywhere; line-height: 1.55; }
+.oc-forum-body > :first-child { margin-top: 0; } .oc-forum-body > :last-child { margin-bottom: 0; }
+.oc-forum-elsewhere { margin: 0; font-size: .86rem; }
+@media (max-width: 760px) { .oc-forum { padding: 12px 12px 20px; } .oc-forum-bar-end { max-width: none; flex-basis: 100%; } }
+/* A post's title wraps to two lines instead of "Show …" (the phone gave it a few words). */
+.oc-forum-list .ovk-row-top { flex-wrap: wrap; row-gap: 2px; }
+.oc-forum-list .ovk-row-top strong { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+
+/* Send in Chat (12-12): the thing, the message, who to send it to, Send. */
+.oc-share { display: grid; gap: 14px; max-width: 640px; }
+.oc-share-thing { display: grid; gap: 2px; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--oc-line); text-decoration: none; color: var(--oc-text); background: color-mix(in srgb, var(--oc-accent) 6%, transparent); }
+.oc-share-thing small { color: var(--oc-muted); }
+.oc-share-form { display: grid; gap: 12px; }
+.oc-share-form label { display: grid; gap: 6px; font-weight: 600; }
+.oc-share-who { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
+.oc-share-who legend { font-weight: 700; margin-bottom: 4px; }
+.oc-share-to label { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 400; padding: 6px 0; }
+.oc-share-to input[type=radio], .oc-share-new input[type=radio] { width: 18px; height: 18px; accent-color: var(--oc-accent); flex: none; }
+.oc-share-new { display: flex !important; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; }
+.oc-share-new input[name=username] { flex: 1 1 160px; min-width: 0; }
+.oc-share-go { display: flex; justify-content: flex-end; margin: 0; }
+
+/* In a host's page with its look (embed-app.js, 12-16): no ground of its own; the rail and the list are a tint of the
+   host's, their edges hairlines, so the app sits in the host's page instead of a box inside it. */
+html.oc-embed-blend .oc-embedded .oc-app { background: transparent; }
+html.oc-embed-blend .oc-embedded :is(.oc-rail, .oc-side) { background: color-mix(in srgb, var(--oc-bg) 42%, transparent); border-right-color: color-mix(in srgb, var(--oc-line) 55%, transparent); }
+
+/* How much of the app a host shows (12-16, embed-app.js 'ov-chat-theme' shell): 'server' leaves out the rail (one
+   server's channels and the conversation), 'channel' the rail and the list too (one channel is the whole page). */
+html.oc-shell-server .oc-embedded .oc-app > .oc-rail,
+html.oc-shell-channel .oc-embedded .oc-app > .oc-rail,
+html.oc-shell-channel .oc-embedded .oc-app > .oc-side { display: none; }
+@media (min-width: 761px) {
+  html.oc-shell-server .oc-embedded .oc-app { grid-template-columns: 240px minmax(0, 1fr) 0; }
+  html.oc-shell-server .oc-embedded .oc-app.is-members { grid-template-columns: 240px minmax(0, 1fr) 240px; }
+  html.oc-shell-server .oc-embedded .oc-app:not(:has(> .oc-side)),
+  html.oc-shell-channel .oc-embedded .oc-app { grid-template-columns: minmax(0, 1fr) 0; }
+  html.oc-shell-server .oc-embedded .oc-app.is-members:not(:has(> .oc-side)),
+  html.oc-shell-channel .oc-embedded .oc-app.is-members { grid-template-columns: minmax(0, 1fr) 240px; }
+}
+@media (max-width: 760px) {
+  html.oc-shell-server .oc-embedded .oc-app, html.oc-shell-channel .oc-embedded .oc-app { grid-template-columns: minmax(0, 1fr); }
+  html.oc-shell-channel .oc-embedded .oc-tolist { display: none; }
+}
+
+/* UI note #1134: a room's name in the Your rooms list ends in an ellipsis when it is longer than the column, and says
+   itself in full on a long press (title). #1506: a server channel's head keeps its people and activity buttons together
+   beside the name on a phone; the topic wraps in its own row under them. */
+.oc-side-list .oc-row-top strong, .oc-side-list .oc-row-main > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 760px) {
+  .oc-col-main > .oc-chan-head > .oc-chan-tools { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 2px; }
+}
+
+/* The Global toolbar stays together in the app and in Live's narrow embed, without a second title row. */
+.oc-col-main > .oc-global-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 54px;
+  padding: 4px clamp(6px, 1vw, 16px); background: color-mix(in srgb, var(--oc-panel) 74%, transparent);
+}
+.oc-global-toolbar > .oc-global-identity { display: flex; flex: 1; min-width: max-content; align-items: center; gap: 7px; }
+.oc-global-toolbar .oc-chan-title { display: block; flex: none; font-size: clamp(.89rem, 3.9vw, 1.05rem); overflow-wrap: normal; white-space: nowrap; }
+.oc-global-toolbar .oc-global-live { width: 8px; height: 8px; margin: 0; border-radius: 50%; flex: none; background: var(--oc-ok-fill, #22c55e); }
+.oc-col-main > .oc-global-toolbar > .oc-chan-tools { display: flex; flex: none; gap: 0; margin: 0; }
+.oc-global-toolbar .oc-icon-btn { flex: 0 0 auto; width: 44px; height: 44px; }
+.oc-global-toolbar .oc-icon-btn > svg { width: 22px; height: 22px; }
+.oc-global-toolbar .oc-here-btn { display: inline-flex; width: auto; min-width: 44px; height: 44px; padding: 0 6px; justify-content: center; }
+/* Keep the real Shared composer and the no-script form's controls equally easy to tap in Global. */
+.oc-global-toolbar ~ .oc-dock :is(.oc-compose-add, .oc-emoji-toggle, .oc-send, .ovt-c-tools > .ovt-btn, .ovt-send) {
+  width: 44px; min-width: 44px; height: 44px; min-height: 44px; transform: none;
+}
+.oc-global-toolbar ~ .oc-dock textarea::placeholder { color: var(--oc-muted); opacity: 1; }
+/* Keep the feed's start/status in its message gutter. */
+.oc-global-toolbar ~ .oc-feed > #oc-history-state { padding: 4px 14px; color: var(--oc-muted); font-size: max(.8rem, 12px); }
+@media (max-width: 520px) {
+  .oc-global-toolbar > .oc-global-identity { gap: 5px; }
+  .oc-global-toolbar .oc-here-btn { padding-inline: 5px; }
+  .oc-global-toolbar .oc-here-btn .oc-here-faces .oc-here-face { width: 24px; height: 24px; }
+}
+@media (max-width: 375px) {
+  .oc-global-toolbar .oc-here-btn .oc-here-faces .oc-here-face { width: 22px; height: 22px; }
+}
+.oc-global-toolbar .oc-global-self { display: inline-grid; place-items: center; }
+.oc-global-toolbar :is(.oc-global-self .oc-av, .oc-here-faces .oc-here-face) { width: 28px; height: 28px; }
+.oc-global-toolbar :is(.oc-global-self .oc-av, .oc-here-faces .oc-here-face)[data-state] {
+  box-shadow: 0 0 0 2px var(--oc-panel), 0 0 0 4px var(--ovp);
+}
+.oc-global-toolbar .oc-here-face::after, .oc-global-toolbar .oc-here-btn:not(.has-roster):has(.oc-global-self) .oc-global-people { display: none; }
+.oc-global-toolbar .oc-global-self:empty { display: none; }
+.oc-app:not([data-oc-panel="side"]) > .oc-side:has(> #oc-global-nav) { display: none; }
+/* A host which intentionally asks for only one channel/server still does not expose app navigation. */
+html:is(.oc-shell-server, .oc-shell-channel) .oc-embedded .oc-app:has(> .oc-col-main > .oc-global-toolbar) { grid-template-columns: minmax(0, 1fr); }
+html:is(.oc-shell-server, .oc-shell-channel) .oc-embedded :is(.oc-global-nav-toggle, .oc-side:has(> #oc-global-nav)) { display: none; }
+#oc-global-nav { padding: 12px; }
+.oc-global-nav-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.oc-global-nav-head h2 { font-size: 1.05rem; margin: 0; }
+@media (min-width: 761px) {
+  .oc-app:has(> .oc-col-main > .oc-global-toolbar):not([data-oc-panel="side"]) { grid-template-columns: 72px minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .oc-app:has(> .oc-col-main > .oc-global-toolbar):not([data-oc-panel="side"]) { grid-template-columns: minmax(0, 1fr); }
+  .oc-app:has(> .oc-col-main > .oc-global-toolbar):not([data-oc-panel="side"]) > .oc-rail { display: none; }
+}
+/* The narrowest phones (12-19, review of Chat #949: at 360 px "Saved broadcast · 09:02" still took three lines at 12 px):
+   the time steps onto its own line under the label, two short lines that fit the compact row. */
+@media (max-width: 380px) {
+    /* review of #949: the 12 px label needs 98 px and had 96: the row's two gaps give 2 px each */
+    .oc-feed.is-grouped > .oc-ev-row > .oc-ev { gap: 6px; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-at { display: block; margin-left: 0; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-at::before { content: none; }
+}

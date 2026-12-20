@@ -13,6 +13,7 @@ const https = require('https');
 const { EventEmitter } = require('events');
 
 const ctx = require('../server/live-context');
+const db = require('../server/db/database');
 const SETTINGS = { tts_enabled: 'true', tts_google_api_key: 'test-google-key', tts_aws_access_key_id: 'AKIATESTTESTTESTTEST', tts_aws_secret_access_key: 'secret', tts_aws_region: 'us-east-1', tts_default_voice: 'gary' };
 ctx.getSetting = (k) => (Object.prototype.hasOwnProperty.call(SETTINGS, k) ? SETTINGS[k] : null);
 
@@ -48,6 +49,7 @@ const tts = require('../server/chat/tts-engine');
 const voiceOf = (r) => Buffer.from(String(r.audio), 'base64').toString().replace('mp3 of ', '');
 
 (async () => {
+    await db.initDb();
     const C = tts.VOICE_CATALOG;
     assert.ok(C.voice_vegas && C.voice_vegas.engine === 'google-cloud', 'voice_vegas is in the catalog');
     assert.ok(C.vs_mine_dwarf_lord && C.vs_mine_dwarf_lord.engine === 'espeak-ng', 'the Dwarf Lord is in the catalog');

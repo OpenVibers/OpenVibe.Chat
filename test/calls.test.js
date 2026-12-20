@@ -150,20 +150,24 @@ t('public lobby: join, peer-joined, participant info, the list pushed to chat so
 t('signalling: offer / answer / ice-candidate relayed between two signed-in sockets; state frames', async () => {
     const a = await join({ channelId: 'public', token: ann.token, ip: '198.51.100.1' });
     const b = await join({ channelId: 'public', token: bob.token, ip: '198.51.100.2' });
+    assert.strictEqual(a.welcome.relay_only, true, 'the caller attests enforced relay-only signaling');
+    assert.strictEqual(b.welcome.relay_only, true, 'the callee receives the same additive boolean');
     const A = a.welcome.peerId;
     const B = b.welcome.peerId;
-    const sdp = { type: 'offer', sdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
+    const sdp = { type: 'offer', sdp: 'v=0\r\no=- 1 2 IN IP4 192.0.2.8\r\n' };
+    const relayedSdp = { type: 'offer', sdp: 'v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\n' };
     a.sendJson({ type: 'offer', targetPeerId: B, sdp });
-    assert.deepStrictEqual(await b.next((m) => m.type === 'offer'), { type: 'offer', fromPeerId: A, sdp, __taken: true });
+    assert.deepStrictEqual(await b.next((m) => m.type === 'offer'), { type: 'offer', fromPeerId: A, sdp: relayedSdp, __taken: true });
     b.sendJson({ type: 'answer', targetPeerId: A, sdp: { type: 'answer', sdp: 'v=0\r\n' } });
     assert.strictEqual((await a.next((m) => m.type === 'answer')).fromPeerId, B);
-    const candidate = { candidate: 'candidate:1 1 udp 2122260223 10.0.0.1 54321 typ host', sdpMid: '0', sdpMLineIndex: 0 };
+    const candidate = { candidate: 'candidate:1 1 udp 1677734911 198.51.100.3 54321 typ relay', sdpMid: '0', sdpMLineIndex: 0 };
     a.sendJson({ type: 'ice-candidate', targetPeerId: B, candidate });
     const ice = await b.next((m) => m.type === 'ice-candidate');
     assert.deepStrictEqual([ice.fromPeerId, ice.candidate], [A, candidate]);
     a.sendJson({ type: 'offer', targetPeerId: B, sdp: { type: 'offer', sdp: 'x'.repeat(16385) } });
     a.sendJson({ type: 'ice-candidate', targetPeerId: B, candidate: { candidate: 7 } });
-    assert.ok(await b.none((m) => (m.type === 'offer' || m.type === 'ice-candidate') && !m.__taken), 'oversized or malformed signalling is dropped');
+    a.sendJson({ type: 'ice-candidate', targetPeerId: B, candidate: { candidate: 'candidate:2 1 udp 2122260223 192.0.2.8 54321 typ host', sdpMid: '0', sdpMLineIndex: 0 } });
+    assert.ok(await b.none((m) => (m.type === 'offer' || m.type === 'ice-candidate') && !m.__taken), 'oversized, malformed or direct signaling is dropped');
 
     a.sendJson({ type: 'mute', muted: true });
     assert.deepStrictEqual(await b.next((m) => m.type === 'peer-muted'), { type: 'peer-muted', peerId: A, muted: true, __taken: true });

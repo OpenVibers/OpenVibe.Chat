@@ -104,7 +104,7 @@ router.post('/:channelId/mods', requireAuth, async (req, res) => {
         const { username } = req.body;
         if (!username) return res.status(400).json({ error: 'Username is required' });
 
-        const targetUser = await ctx.ensureUserByUsername(username);
+        const targetUser = await require('./references').one(username);
         if (!targetUser) return res.status(404).json({ error: 'User not found' });
         if (targetUser.id === channel.user_id) {
             return res.status(400).json({ error: 'Channel owner is already a moderator' });
@@ -181,7 +181,7 @@ router.put('/:channelId/moderation', requireAuth, requireChannelAccess, async (r
             caps_percentage_limit: req.body.caps_percentage_limit !== undefined ? Math.min(100, Math.max(0, parseInt(req.body.caps_percentage_limit) || 70)) : undefined,
             max_message_length: req.body.max_message_length !== undefined
                 ? Math.min(permissions.isAdmin(req.user) ? 6000 : 4000, Math.max(1, parseInt(req.body.max_message_length) || 500)) : undefined,
-            tts_max_length: req.body.tts_max_length !== undefined ? Math.min(1200, Math.max(10, parseInt(req.body.tts_max_length) || 200)) : undefined,
+            tts_max_length: req.body.tts_max_length !== undefined ? Math.min(1200, Math.max(10, parseInt(req.body.tts_max_length) || 1000)) : undefined,
             slur_filter_enabled: req.body.slur_filter_enabled !== undefined ? parseBoolean(req.body.slur_filter_enabled, false) : undefined,
             slur_filter_use_builtin: req.body.slur_filter_use_builtin !== undefined ? parseBoolean(req.body.slur_filter_use_builtin, true) : undefined,
             slur_filter_terms: req.body.slur_filter_terms !== undefined ? String(req.body.slur_filter_terms || '').slice(0, 4000) : undefined,
@@ -286,6 +286,7 @@ router.post('/:channelId/moderation/messages/:messageId/delete', requireAuth, re
 
         await db.deleteChatMessage(messageId, req.user.id);
 
+        require('./history-store').invalidate();   // the first-paint memo (12-13)
         const delPayload = { type: 'delete-messages', ids: [messageId] };
         const chanUid = message.channel_user_id || (message.stream_id ? (await ctx.getStreamById(message.stream_id) || {}).user_id || null : null);
         try {

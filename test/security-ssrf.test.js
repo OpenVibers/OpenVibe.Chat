@@ -18,8 +18,10 @@
 const assert = require('assert');
 const dns = require('dns');
 const fs = require('fs');
-const net = require('net');
+const https = require('https');
 const path = require('path');
+const { EventEmitter } = require('node:events');
+const { Readable } = require('node:stream');
 
 // DNS for the test's 101soundboards names, installed before anything captures dns.lookup.
 const PUBLIC_IP = '93.184.216.34';
@@ -49,13 +51,33 @@ dns.promises.lookup = async function (host, opts) {
     if (!a) return realPromiseLookup.call(this, host, opts);
     return opts && opts.all ? a : a[0];
 };
-// Every connection attempt, by address (the download must never try an internal one).
+// Substitute the transport, not the application lookup. Run the lookup the caller supplied,
+// record only the addresses it authorizes, and use an in-memory response; never open a socket.
 const connects = [];
-const realConnect = net.Socket.prototype.connect;
-net.Socket.prototype.connect = function (...args) {
-    const o = Array.isArray(args[0]) ? args[0][0] : args[0];
-    if (o && typeof o === 'object' && o.host) connects.push(`${o.host}:${o.port}`);
-    return realConnect.apply(this, args);
+const realGet = https.get;
+https.get = function (url, opts, onResponse) {
+    const request = new EventEmitter();
+    request.setTimeout = () => request;
+    request.destroy = () => request;
+    const host = new URL(url).hostname;
+    queueMicrotask(() => {
+        if (!FAKE[host] || typeof opts?.lookup !== 'function') {
+            request.emit('error', new Error('unstubbed HTTPS request in soundboard test'));
+            return;
+        }
+        opts.lookup(host, { all: true }, (error, records) => {
+            if (error) {
+                request.emit('error', error);
+                return;
+            }
+            connects.push(...records.map(({ address }) => address));
+            const response = Readable.from([Buffer.from('test audio')]);
+            response.statusCode = 200;
+            response.headers = { 'content-type': 'audio/mpeg' };
+            onResponse(response);
+        });
+    });
+    return request;
 };
 
 const { boot, suite } = require('./helpers');
@@ -113,15 +135,28 @@ t('DNS rebinding: public at the check, loopback at the download — refused wher
 
 t('ratchet: every file that makes an outbound request itself is reviewed', () => {
     const REVIEWED = {
+        'server/ai/client.js': 'AI internal API (configured), fixed paths: runs and the Exchange catalogue',
+        'server/persona/index.js': 'a Vibe persona\'s picture address from the image provider (not a person\'s): https only, every hop through openvibe-shared/egress (assertPublicUrl and safeLookup), two redirects at most, 20 s, 2 MB',
+        'server/rooms/vibe-import.js': 'Exchange internal API (configured), a fixed path: the signed-in person\'s chat export',
+        'server/rooms/vibe-compare.js': 'Bench (configured), fixed paths: the compare round and its vote',
+        'server/rooms/community-forum.js': 'Community API (configured internal URL), fixed space/thread endpoints; slugs and ids are validated and request paths are not user URLs',
         'server/net/service-auth.js': 'Network JWKS (configured)',
+        'server/chat/activity-notify.js': 'Network internal API (configured), a fixed path: the person\'s own unread count (/api/notifications/unread-count) with their own Bearer',
         'server/chat/account-data.js': 'Network internal API (configured), fixed paths: export parts and deletion confirmations',
+        'server/chat/agent-room-view.js': 'Live internal API (configured), fixed chat-access path with an encoded stream id and optional link key; configured timeout (4 s default), fail-closed',
         'server/prefs/network-modules.js': 'Network user modules (configured)',
+        'server/presence.js': 'Network internal presence (configured internal URL), fixed /internal/presence path, the subject list in the query, a service token, 1.5 s, held 30 s',
+        'server/net/consent.js': 'Network internal consent check (configured internal URL), fixed /internal/consent/check path, up to 500 subject ids in the body (never a URL), a service token, 5 s, fail-closed',
         'server/chat/routes.js': 'GIF providers (fixed hosts)',
         'server/chat/emotes-routes.js': 'FFZ / BTTV / 7TV emote providers (fixed hosts, hardcoded URLs)',
         'server/chat/soundboard-service.js': '101soundboards (host allowlist; audio via safeLookup)',
         'server/chat/tts-engine.js': 'Google / AWS TTS (fixed hosts)',
         'server/inbox/webhooks.js': "an inbox owner's webhook addresses: https only, assertPublicUrl when saved and safeLookup on every delivery, no redirects followed",
         'server/inbox/actions.js': "an inbox owner's action addresses: https only, assertPublicUrl when saved and safeLookup on every call, no redirects followed, 8 s",
+        'server/web/party-pages.js': 'OpenVibe.Video (fixed: https://openvibe.video, or a test\'s CHAT_PARTY_VIDEO_URL), fixed /api/v1/video/watchable paths; a pasted link is only a query parameter, never fetched; redirects refused, 2.5 s, cached a minute',
+        'server/rooms/radio.js': 'OpenVibe.Download Radio catalogue (fixed https origin, or a test\'s CHAT_RADIO_URL); track ids match rad_ ULIDs, redirects refused, 2.5 s',
+        'server/chat/link-cards.js': 'OpenVibe.Video and OpenVibe.Actor (fixed https origins, or a test\'s CHAT_LINK_VIDEO_URL / CHAT_LINK_ACTOR_URL), fixed paths (a watchable lookup, /voices/<id>.json, /skills/<slug>.json); a pasted link is a query parameter or a path segment only, never fetched; redirects refused, 2.5 s, cached a minute',
+        'server/chat/link-previews.js': 'an address a person wrote: https only, assertPublicUrl on every hop and safeLookup on the connection, at most two redirects each judged, 4 s and 512 KiB caps, no cookies; YouTube/Vimeo oEmbed on fixed origins; OpenVibe\'s own sites resolve through fixed public APIs and are never page-fetched',
         'server/web/room-embed-pages.js': 'not the server: the sign-in window\'s own script posts to /embed/bind on this same site',
     };
     const root = path.join(__dirname, '..');
@@ -140,4 +175,9 @@ t('ratchet: every file that makes an outbound request itself is reviewed', () =>
     assert.deepStrictEqual(found.filter((f) => !REVIEWED[f]).sort(), [], 'a new outbound request site: a user-chosen URL goes through openvibe-shared/egress; then add the file here with the reason');
 });
 
-t.run(() => h && h.close());
+t.run(async () => {
+    https.get = realGet;
+    dns.lookup = realLookup;
+    dns.promises.lookup = realPromiseLookup;
+    if (h) await h.close();
+});

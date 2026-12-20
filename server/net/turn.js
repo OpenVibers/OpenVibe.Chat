@@ -5,7 +5,9 @@
  *
  *   GET /api/chat/ice-servers → { iceServers: [{ urls }, { urls, username, credential }…] }
  *
- * One STUN server, plus the TURN server when TURN_URL is set and can be authenticated. With
+ * The TURN server when TURN_URL is set and can be authenticated, and nothing else: no STUN (12-18, the owner: "it
+ * shouldn't show any IPs": calls are relay-only, and a public STUN server such as Google's learns every caller's
+ * address). With
  * TURN_AUTH_SECRET (coturn `use-auth-secret` with the same `static-auth-secret`) every list carries a
  * credential that expires (TURN REST API: username `<expiry>:<tag>`, credential base64 HMAC-SHA1 of the
  * username); otherwise the static TURN_USERNAME / TURN_CREDENTIAL pair; a turn: URL with neither is left
@@ -16,7 +18,6 @@ const express = require('express');
 const cache = require('openvibe-shared/cache-policy');
 
 const TTL_SECONDS = 3600;
-const STUN = { urls: 'stun:stun.l.google.com:19302' };
 
 /** turn:host[:port][?query] or turns:…, no credentials in it; '' when unusable. */
 function normalizeTurnUrl(raw) {
@@ -36,9 +37,9 @@ function turnConfig(env = process.env) {
     };
 }
 
-function turnCredentials(tag = 'anon', cfg = turnConfig(), now = Date.now()) {
+function turnCredentials(tag = 'anon', cfg = turnConfig(), now = Date.now(), ttlSeconds = TTL_SECONDS) {
     if (cfg.secret) {
-        const username = `${Math.floor(now / 1000) + TTL_SECONDS}:${String(tag).replace(/[^A-Za-z0-9_-]/g, '')}`;
+        const username = `${Math.floor(now / 1000) + ttlSeconds}:${String(tag).replace(/[^A-Za-z0-9_-]/g, '')}`;
         return { username, credential: crypto.createHmac('sha1', cfg.secret).update(username).digest('base64'), ephemeral: true };
     }
     if (cfg.username && cfg.credential) return { username: cfg.username, credential: cfg.credential, ephemeral: false };
@@ -46,14 +47,21 @@ function turnCredentials(tag = 'anon', cfg = turnConfig(), now = Date.now()) {
 }
 
 /** The list for a viewer (tag: u<id> or anon). */
-function iceServers(tag = 'anon', cfg = turnConfig(), now = Date.now()) {
-    const servers = [STUN];
+function iceServers(tag = 'anon', cfg = turnConfig(), now = Date.now(), ttlSeconds = TTL_SECONDS) {
+    const servers = [];
     let ephemeral = false;
     if (cfg.url) {
-        const c = turnCredentials(tag, cfg, now);
+        const c = turnCredentials(tag, cfg, now, ttlSeconds);
         if (c) {
-            const tcp = cfg.url.includes('?') ? `${cfg.url}&transport=tcp` : `${cfg.url}?transport=tcp`;
-            servers.push({ urls: cfg.url, username: c.username, credential: c.credential }, { urls: tcp, username: c.username, credential: c.credential });
+            // The fallback replaces an explicit UDP transport rather than adding a second
+            // transport parameter (Chromium rejects invalid TURN URIs before it can connect).
+            const split = cfg.url.indexOf('?');
+            const base = split < 0 ? cfg.url : cfg.url.slice(0, split);
+            const query = new URLSearchParams(split < 0 ? '' : cfg.url.slice(split + 1));
+            const configuredTcp = query.getAll('transport').length === 1 && query.get('transport').toLowerCase() === 'tcp';
+            query.set('transport', 'tcp');
+            const tcp = `${base}?${query}`;
+            for (const urls of configuredTcp ? [cfg.url] : [cfg.url, tcp]) servers.push({ urls, username: c.username, credential: c.credential });
             ephemeral = c.ephemeral;
         }
     }

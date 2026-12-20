@@ -42,7 +42,10 @@ const CORE_SLUR_CATEGORIES = [
         label: 'N-word and variants',
         patterns: [
             // Base + plural forms: ****a, ****as, ****az, ****er, ****ers, ****az
-            '\\bn+i+g+g+(?:a+[sz]?|e+r+[sz]?)\\b',
+            // ...and every inflection of the -er form (-ers, -ering, -erin, -ered, -erish) and -ah/-uh: a line that used one
+            // passed both a channel's nudge and the global feed (2026-10-25). Real words that share the first letters
+            // (niggle, niggard) are not matched: neither continues with a or er.
+            '\\bn+i+g+g+(?:a+[hsz]?|u+h+|e+r+(?:[sz]|i+n+g*[sz]?|e+d+|i+s+h+)?)\\b',
             // Alternate root family: nick, knick, etc.
             '\\b[kn]*n+h?i+c?k+e+r+s?\\b',
         ],
@@ -90,6 +93,29 @@ for (const cat of CORE_SLUR_CATEGORIES) {
 }
 
 // ── Normalization helpers ────────────────────────────────────────────────────
+
+/**
+ * The channel's configured slur-filter terms: one per line or comma, lowercased, at most 200.
+ * (chat-server.js reads them the same way; the overlay feed reads them here.)
+ */
+function parseSlurFilterTerms(rawTerms) {
+    return String(rawTerms || '')
+        .split(/[\n,]/)
+        .map((t) => t.trim().toLowerCase())
+        .filter(Boolean)
+        .slice(0, 200);
+}
+
+/**
+ * The channel's configured slur-filter regexes: one per line, at most 300.
+ */
+function parseRegexLines(rawRegexes) {
+    return String(rawRegexes || '')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .slice(0, 300);
+}
 
 /**
  * Heavy normalization: strip everything to just unambiguous letters.
@@ -334,6 +360,8 @@ module.exports = {
     CORE_SLUR_CATEGORIES,
     FRIENDLY_FILTER_CATEGORIES,
     friendlyFilterCategory,
+    parseSlurFilterTerms,
+    parseRegexLines,
     normalizeSlurText,
     normalizeSlurPatternText,
     containsCoreSlur,

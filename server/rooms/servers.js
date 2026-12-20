@@ -40,15 +40,33 @@ const RESERVED = new Set(['new', 'servers', 'settings', 'join', 'invite', 'invit
 const OFFICIAL_SLUG = 'openvibe';
 const ROLES = ['owner', 'admin', 'mod', 'member', 'blocked'];
 const RANK = { owner: 0, admin: 1, mod: 2, member: 3, blocked: 4 };
-const CHANNEL_KINDS = { text: 'community', voice: 'call' };
+const CHANNEL_KINDS = { text: 'community', voice: 'call', forum: 'community', stage: 'call' };
 /** Channel names the server's own pages use (/s/<server>/settings …). */
 const CHANNEL_RESERVED = new Set(['settings', 'join', 'leave', 'channels', 'invites', 'members', 'delete']);
 const MAX_SERVERS_PER_OWNER = 5;
 const MAX_CHANNELS = 50;
 const MAX_INVITES = 25;
+const MAX_RULES = 4000;
+const MAX_SELF_ROLES = 10;
 const INVITE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
 
 const isStaff = (user) => rooms.isStaff(user);
+
+/** A JSON text column of names ({ name, color } for a server's roles, plain names for a member's picks). */
+function parseList(v) {
+    try { const a = JSON.parse(v || '[]'); return Array.isArray(a) ? a : []; } catch { return []; }
+}
+/** The roles a server offers its members: [{ name, color }], names unique, at most MAX_SELF_ROLES. */
+function selfRolesOf(server) {
+    return parseList(server && server.self_roles)
+        .map((r) => ({ name: String((r && r.name) || '').slice(0, 24), color: /^#[0-9a-f]{3,8}$/i.test(String((r && r.color) || '')) ? r.color : null }))
+        .filter((r) => r.name)
+        .slice(0, MAX_SELF_ROLES);
+}
+/** Does a server ask anyone joining to read its rules or pick roles? */
+function hasOnboarding(server) {
+    return !!(server && typeof server.rules === 'string' && server.rules.trim()) || selfRolesOf(server).length > 0;
+}
 
 function slugify(name) {
     return String(name || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32).replace(/-+$/g, '');
@@ -92,9 +110,12 @@ async function channelAccess(room, user) {
     const a = await access(server, user);
     const srole = a.role;
     // Server owner → room owner; admins and moderators → room moderators; members → the channel's member role.
-    const vrole = !a.member ? null : srole === 'owner' ? 'owner' : RANK[srole] <= RANK.mod ? 'mod' : kind === 'call' ? rooms.joinRoleOf(room) : 'member';
+    let stageSpeaker = false;
+    if (room.stage_channel && user && a.member) stageSpeaker = !!await db.get('SELECT 1 FROM chat_stage_speakers WHERE room_id = ? AND user_id = ?', [room.id, user.id]);
+    const vrole = !a.member ? null : srole === 'owner' ? 'owner' : RANK[srole] <= RANK.mod ? 'mod' : kind === 'call' ? (room.stage_channel ? (stageSpeaker ? 'speaker' : 'participant') : rooms.joinRoleOf(room)) : 'member';
     const banned = rooms.siteBanned(user);
-    const post = !!user && a.read && !banned && a.member && rooms.POSTERS[kind].has(vrole);
+    const timedOut = !!user && !!await db.get('SELECT 1 FROM chat_server_timeouts WHERE server_id = ? AND user_id = ? AND expires_at > now()', [server.id, user.id]);
+    const post = !!user && a.read && !banned && !timedOut && a.member && rooms.POSTERS[kind].has(vrole);
     const join = kind === 'call' && a.read;
     const talk = join && !!user && !banned && ((a.member && rooms.TALKERS.has(vrole)) || a.staff);
     return { role: vrole, kind, read: a.read, post, join, talk, moderate: a.moderate, manage: a.manage, server: server.slug, server_role: srole };
@@ -104,16 +125,20 @@ function publicServer(s, extra = {}) {
     if (!s) return null;
     return {
         id: Number(s.id), slug: s.slug, name: s.name, description: s.description || null, visibility: s.visibility,
-        official: s.slug === OFFICIAL_SLUG, members: Number(s.member_count) || 0, created_at: s.created_at, ...extra,
+        official: s.slug === OFFICIAL_SLUG, members: Number(s.member_count) || 0, created_at: s.created_at,
+        category: s.category || null, picture_url: s.picture_url || null, template: s.template || null, ...extra,
+        rules: typeof s.rules === 'string' && s.rules.trim() ? s.rules : null, self_roles: selfRolesOf(s),
+        featured: !!s.featured_at,
     };
 }
 
 /** A channel as the server shows it. */
 function publicChannel(r, extra = {}) {
     return {
-        slug: r.channel_slug, room: r.slug, name: r.name, topic: r.topic || null, kind: r.kind === 'call' ? 'voice' : 'text',
+        slug: r.channel_slug, room: r.slug, name: r.name, topic: r.topic || null, kind: r.forum_space ? 'forum' : r.stage_channel ? 'stage' : r.kind === 'call' ? 'voice' : 'text',
         position: Number(r.position) || 0, message_count: Number(r.message_count) || 0, last_message_at: r.last_message_at || null,
-        ...(r.kind === 'call' ? { call_channel: `room-${r.slug}`, join_role: rooms.joinRoleOf(r) } : {}), ...extra,
+        category: r.category || null,
+        ...(r.kind === 'call' ? { call_channel: `room-${r.slug}`, join_role: r.stage_channel ? 'participant' : rooms.joinRoleOf(r) } : {}), ...extra,
     };
 }
 
@@ -136,12 +161,15 @@ async function channelBySlug(server, channelSlug) {
     return await db.get('SELECT * FROM rooms WHERE server_id = ? AND channel_slug = ? AND archived_at IS NULL', [server.id, String(channelSlug || '').toLowerCase()]) || null;
 }
 
-async function insertChannel(server, user, { name, kind, topic = null, position = null }) {
+async function insertChannel(server, user, { name, kind, topic = null, position = null, community_space = null }) {
     const n = cleanName(name, 1, 40);
     if (!n) fail(422, 'servers.channel_name', 'Channel names are 1 to 40 characters');
     if (wordFilter.check(n).safe === false) fail(422, 'servers.channel_name_filtered', 'That channel name is not allowed');
     const roomKind = CHANNEL_KINDS[kind];
-    if (!roomKind) fail(422, 'servers.channel_kind', 'A channel is text or voice');
+    if (!roomKind) fail(422, 'servers.channel_kind', 'A channel is text, voice, forum or stage');
+    if (kind === 'forum' && require('../settings').value('forum_channels_enabled', null, true) !== true) fail(403, 'servers.forum_disabled', 'Forum channels are not enabled');
+    if (kind === 'forum' && !require('./community-forum').slugOf(community_space)) fail(422, 'servers.forum_space', 'Connect a valid Community forum address');
+    if (kind === 'stage' && require('../settings').value('stage_channels_enabled', null, true) !== true) fail(403, 'servers.stage_disabled', 'Stage channels are not enabled');
     const count = Number((await db.get('SELECT COUNT(*) AS n FROM rooms WHERE server_id = ? AND archived_at IS NULL', [server.id]) || {}).n) || 0;
     if (count >= MAX_CHANNELS) fail(429, 'servers.too_many_channels', `A server has up to ${MAX_CHANNELS} channels`);
     let cs = slugify(n) || (kind === 'voice' ? 'voice' : 'chat');
@@ -152,13 +180,14 @@ async function insertChannel(server, user, { name, kind, topic = null, position 
     const pos = position != null ? position : Number((await db.get('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM rooms WHERE server_id = ? AND kind = ?', [server.id, roomKind]) || {}).p) || 0;
     const t = topic ? String(topic).replace(/\s+/g, ' ').trim().slice(0, 200) || null : null;
     // The server owns its channels: owner_subject stays empty, so a person's own-room tools never act on one.
-    const r = await db.run(`INSERT INTO rooms (slug, name, topic, kind, visibility, owner_id, owner_subject, join_role, server_id, channel_slug, position)
-                            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
-    [roomSlug, n, t, roomKind, server.visibility, server.owner_id, roomKind === 'call' ? 'speaker' : null, server.id, cs, pos]);
+    const r = await db.run(`INSERT INTO rooms (slug, name, topic, kind, visibility, owner_id, owner_subject, join_role, server_id, channel_slug, position, forum_space, stage_channel)
+                            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
+    [roomSlug, n, t, roomKind, server.visibility, server.owner_id, roomKind === 'call' ? (kind === 'stage' ? 'participant' : 'speaker') : null, server.id, cs, pos, kind === 'forum' ? String(community_space).toLowerCase() : null, kind === 'stage']);
+    if (kind === 'stage') await db.run('INSERT INTO chat_stage_sessions (room_id, topic) VALUES (?, ?)', [r.lastInsertRowid, t]);
     return await db.get('SELECT * FROM rooms WHERE id = ?', [r.lastInsertRowid]);
 }
 
-async function create(user, { name, slug, description, visibility = 'public' } = {}) {
+async function create(user, { name, slug, description, visibility = 'public', category = null, picture_url = null, template = null } = {}) {
     if (!user) fail(401, 'servers.sign_in', 'Sign in to create a server');
     if (rooms.siteBanned(user)) fail(403, 'servers.banned', 'Your account is banned from chat');
     const n = cleanName(name, 2, 40);
@@ -172,13 +201,18 @@ async function create(user, { name, slug, description, visibility = 'public' } =
     const owned = Number((await db.get('SELECT COUNT(*) AS n FROM chat_servers WHERE owner_id = ? AND archived_at IS NULL', [user.id]) || {}).n) || 0;
     if (owned >= MAX_SERVERS_PER_OWNER && !isStaff(user)) fail(429, 'servers.too_many', `You can own up to ${MAX_SERVERS_PER_OWNER} servers`);
     if (await db.get('SELECT 1 FROM chat_servers WHERE slug = ?', [s])) fail(409, 'servers.taken', 'That server address is taken');
+    // The template decides the channels a new server starts with (server/rooms/server-templates.js); a blank
+    // server keeps #general and the Lounge.
+    const tpl = require('./server-templates').byId(template);
+    const cat = require('./server-templates').category(category);
+    const pic = picture_url ? String(picture_url).slice(0, 500) : null;
     const id = await db.tx(async () => {
-        const r = await db.run('INSERT INTO chat_servers (slug, name, description, visibility, owner_id, owner_subject, member_count) VALUES (?, ?, ?, ?, ?, ?, 1)',
-            [s, n, d, visibility, user.id, user.subject_id || null]);
+        const r = await db.run('INSERT INTO chat_servers (slug, name, description, visibility, owner_id, owner_subject, member_count, category, picture_url, template) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)',
+            [s, n, d, visibility, user.id, user.subject_id || null, cat, pic, tpl ? tpl.id : null]);
         const server = await db.get('SELECT * FROM chat_servers WHERE id = ?', [r.lastInsertRowid]);
         await db.run("INSERT INTO chat_server_members (server_id, user_id, role) VALUES (?, ?, 'owner')", [server.id, user.id]);
-        await insertChannel(server, user, { name: 'general', kind: 'text', topic: 'Say hello', position: 0 });
-        await insertChannel(server, user, { name: 'Lounge', kind: 'voice', position: 0 });
+        const channels = (tpl ? tpl.channels : [{ name: 'general', kind: 'text', topic: 'Say hello' }, { name: 'Lounge', kind: 'voice' }]);
+        for (const [i, c] of channels.entries()) await insertChannel(server, user, { name: c.name, kind: c.kind, topic: c.topic || (i === 0 ? 'Say hello' : null), position: i });
         await db.run("INSERT INTO room_members (room_id, user_id, role, last_read_id, last_seen_at) SELECT id, ?, 'member', 0, ov_now() FROM rooms WHERE server_id = ?", [user.id, server.id]);
         return Number(server.id);
     });
@@ -297,24 +331,80 @@ async function setRole(server, actor, targetUserId, role) {
             : role === 'none' && current ? 'server_kick'
                 : role !== current ? `server_role_${role}` : null;
     if (action) await db.logModerationAction({ scope_type: 'server', scope_id: server.slug, actor_user_id: actor.id, target_user_id: target.id, action_type: action, details: { from: current, to: role } });
+    if (current !== role && current !== 'blocked' && role !== 'blocked' && role !== 'none' && target.id !== actor.id) {
+        await require('../chat/activity').roleGiven({ targetUserId: target.id, actor, role, serverId: server.id });
+    }
     return role === 'none' ? null : role;
 }
 
-/** The server's people by rank (blocked last, only for moderators). */
-async function members(server, { blocked = false, limit = 1000 } = {}) {
-    const order = `CASE m.role ${Object.entries(RANK).map(([r, n]) => `WHEN '${r}' THEN ${n}`).join(' ')} ELSE 9 END`;
-    return await db.all(`SELECT m.user_id, m.role, m.joined_at, u.username, u.display_name, u.profile_color FROM chat_server_members m
-        LEFT JOIN ctx_users u ON u.id = m.user_id WHERE m.server_id = ? ${blocked ? '' : "AND m.role != 'blocked'"}
-        ORDER BY ${order}, lower(u.username) LIMIT ?`, [server.id, Math.min(5000, Math.max(1, Number(limit) || 1000))]);
+/** The public servers staff have featured, newest first (Explore's row above the categories). */
+async function featured({ limit = 12 } = {}) {
+    const lim = Math.min(50, Math.max(1, Number(limit) || 12));
+    return (await db.all(`SELECT * FROM chat_servers WHERE visibility = 'public' AND archived_at IS NULL AND featured_at IS NOT NULL
+        ORDER BY featured_at DESC, member_count DESC, id DESC LIMIT ?`, [lim])).map((s) => publicServer(s));
 }
 
-async function update(server, actor, { name, description, visibility } = {}) {
+/** Feature or unfeature a server on Explore. OpenVibe staff only (the plan, 2026-11-09, stage V3). */
+async function setFeatured(server, actor, on) {
+    if (!isStaff(actor)) fail(403, 'servers.staff', 'Only OpenVibe staff feature a server');
+    if (on) await db.run('UPDATE chat_servers SET featured_at = COALESCE(featured_at, ov_now()), updated_at = ov_now() WHERE id = ?', [server.id]);
+    else await db.run('UPDATE chat_servers SET featured_at = NULL, updated_at = ov_now() WHERE id = ?', [server.id]);
+    return await byId(server.id);
+}
+
+/** The server's people by rank (blocked last, only for moderators). A member's picked roles ride along. */
+async function members(server, { blocked = false, limit = 1000, subjects = false } = {}) {
+    const order = `CASE m.role ${Object.entries(RANK).map(([r, n]) => `WHEN '${r}' THEN ${n}`).join(' ')} ELSE 9 END`;
+    const rows = await db.all(`SELECT m.user_id, m.role, m.roles, m.joined_at, u.username, u.display_name, u.profile_color, u.subject_id, u.avatar_url FROM chat_server_members m
+        LEFT JOIN ctx_users u ON u.id = m.user_id WHERE m.server_id = ? ${blocked ? '' : "AND m.role != 'blocked'"}
+        ORDER BY ${order}, lower(u.username) LIMIT ?`, [server.id, Math.min(5000, Math.max(1, Number(limit) || 1000))]);
+    return rows.map((p) => ({ ...p, roles: parseList(p.roles).map(String).filter(Boolean) }));
+}
+
+/** The roles one member picked in this server (empty when none). */
+async function memberRoles(server, userId) {
+    const row = await db.get('SELECT roles FROM chat_server_members WHERE server_id = ? AND user_id = ?', [server.id, Number(userId)]);
+    return row ? parseList(row.roles).map(String).filter(Boolean) : [];
+}
+
+/** A member picks their own roles: only names the server offers, and only while they are in it. */
+async function setMemberRoles(server, user, names) {
+    if (!user) fail(401, 'servers.sign_in', 'Sign in to pick your roles');
+    const role = await roleIn(server.id, user.id);
+    if (!role || role === 'blocked') fail(403, 'servers.member', 'Join the server first');
+    const offered = new Set(selfRolesOf(server).map((r) => r.name));
+    const picked = [...new Set((Array.isArray(names) ? names : [names]).map((n) => String(n || '').slice(0, 24)).filter((n) => offered.has(n)))];
+    await db.run('UPDATE chat_server_members SET roles = ? WHERE server_id = ? AND user_id = ?', [JSON.stringify(picked), server.id, user.id]);
+    return picked;
+}
+
+async function update(server, actor, { name, description, visibility, rules, self_roles } = {}) {
     if (!(await access(server, actor)).manage) fail(403, 'servers.not_admin', 'Only the server\'s owner and admins change it');
-    const next = { name: server.name, description: server.description, visibility: server.visibility };
+    const next = { name: server.name, description: server.description, visibility: server.visibility, rules: server.rules || null, self_roles: selfRolesOf(server) };
     if (name != null) { const n = cleanName(name, 2, 40); if (!n || wordFilter.check(n).safe === false) fail(422, 'servers.name', 'Server names are 2 to 40 characters'); next.name = n; }
     if (description != null) next.description = String(description).replace(/\s+/g, ' ').trim().slice(0, 300) || null;
     if (visibility != null) { if (!['public', 'private'].includes(visibility)) fail(422, 'servers.visibility', 'A server is public or private'); next.visibility = visibility; }
-    await db.run('UPDATE chat_servers SET name = ?, description = ?, visibility = ?, updated_at = ov_now() WHERE id = ?', [next.name, next.description, next.visibility, server.id]);
+    if (rules != null) {
+        const r = String(rules).replace(/\r\n?/g, '\n').trim();
+        if (r.length > MAX_RULES) fail(422, 'servers.rules', `The rules are up to ${MAX_RULES} characters`);
+        next.rules = r || null;
+    }
+    if (self_roles != null) {
+        if (!Array.isArray(self_roles)) fail(422, 'servers.roles', 'The roles are a list');
+        if (self_roles.length > MAX_SELF_ROLES) fail(422, 'servers.roles', `A server offers up to ${MAX_SELF_ROLES} roles`);
+        const seen = new Set();
+        next.self_roles = [];
+        for (const raw of self_roles) {
+            const n = String((raw && raw.name) || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 24);
+            if (!n || seen.has(n.toLowerCase())) continue;
+            if (ROLES.includes(n.toLowerCase())) fail(422, 'servers.roles', `“${n}” is a server permission, not a role to pick`);
+            if (wordFilter.check(n).safe === false) fail(422, 'servers.roles', `“${n}” is not allowed`);
+            seen.add(n.toLowerCase());
+            next.self_roles.push({ name: n, color: /^#[0-9a-f]{3,8}$/i.test(String((raw && raw.color) || '')) ? raw.color : null });
+        }
+    }
+    await db.run('UPDATE chat_servers SET name = ?, description = ?, visibility = ?, rules = ?, self_roles = ?, updated_at = ov_now() WHERE id = ?',
+        [next.name, next.description, next.visibility, next.rules, JSON.stringify(next.self_roles), server.id]);
     // The channels follow the server: going private redacts what public channels had published (rooms.update).
     if (next.visibility !== server.visibility) {
         for (const r of await db.all('SELECT * FROM rooms WHERE server_id = ? AND archived_at IS NULL', [server.id])) {
@@ -324,9 +414,9 @@ async function update(server, actor, { name, description, visibility } = {}) {
     return await byId(server.id);
 }
 
-async function createChannel(server, actor, { name, kind = 'text', topic = null } = {}) {
+async function createChannel(server, actor, { name, kind = 'text', topic = null, community_space = null } = {}) {
     if (!(await access(server, actor)).manage) fail(403, 'servers.not_admin', 'Only the server\'s owner and admins add channels');
-    const room = await insertChannel(server, actor, { name, kind, topic });
+    const room = await insertChannel(server, actor, { name, kind, topic, community_space });
     // Every member reads the new channel from its first message on.
     await db.run(`INSERT INTO room_members (room_id, user_id, role, last_read_id, last_seen_at)
                   SELECT ?, user_id, 'member', 0, NULL FROM chat_server_members WHERE server_id = ? AND role != 'blocked'
@@ -389,6 +479,24 @@ async function createInvite(server, actor, { max_uses = null, expires_hours = nu
         [code, server.id, actor.id, actor.subject_id || null, uses, expires]);
     return publicInvite(await db.get('SELECT * FROM chat_server_invites WHERE code = ?', [code]));
 }
+/**
+ * Invite one person (not just a link anyone may use): a single-use invite, and an activity row for them so the
+ * invite is waiting in their Activity. Managers, and mods in a public server, as createInvite; the person must not
+ * already be in the server.
+ */
+async function invitePerson(server, actor, targetUserId) {
+    const a = await access(server, actor);
+    if (!(a.manage || (a.moderate && server.visibility === 'public'))) fail(403, 'servers.not_admin', 'Only the server\'s owner and admins invite people');
+    const target = await ctx.getUserById(Number(targetUserId));
+    if (!target) fail(404, 'servers.no_user', 'No such person');
+    const current = await roleIn(server.id, target.id);
+    if (current === 'blocked') fail(403, 'servers.blocked', 'They are banned from this server');
+    if (current) fail(409, 'servers.already_member', 'They are already in this server');
+    const invite = await createInvite(server, actor, { max_uses: 1, expires_hours: 168 });
+    await require('../chat/activity').serverInvite({ userId: target.id, actor, server, code: invite.code });
+    return invite;
+}
+
 async function invites(server) {
     return (await db.all('SELECT * FROM chat_server_invites WHERE server_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 100', [server.id])).map(publicInvite);
 }
@@ -415,6 +523,8 @@ async function archive(server, actor) {
 module.exports = {
     bySlug, byId, roleIn, access, channelAccess, publicServer, publicChannel, channels, channelBySlug,
     create, list, join, leave, setRole, members, update, createChannel, updateChannel, deleteChannel,
-    createInvite, invites, revokeInvite, inviteByCode, archive,
-    SLUG_RE, ROLES, RANK, MAX_SERVERS_PER_OWNER, MAX_CHANNELS, OFFICIAL_SLUG,
+    createInvite, invitePerson, invites, revokeInvite, inviteByCode, archive,
+    selfRolesOf, hasOnboarding, memberRoles, setMemberRoles,
+    featured, setFeatured,
+    SLUG_RE, ROLES, RANK, MAX_SERVERS_PER_OWNER, MAX_CHANNELS, OFFICIAL_SLUG, MAX_RULES, MAX_SELF_ROLES,
 };

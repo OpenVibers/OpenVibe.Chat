@@ -21,6 +21,8 @@ const MIGRATIONS = path.join(__dirname, '..', '..', 'migrations');
 const DEV_PGLITE = path.join(__dirname, '..', '..', 'data', 'pglite');
 
 let db = null;
+let _dbReady = false;
+let _initPromise = null;
 let _idTables = null;   // tables with an `id` column: an INSERT into one returns it (lastInsertRowid)
 const _stmts = new Map();
 
@@ -65,25 +67,38 @@ function quiet(log) { return { log() {}, info() {}, warn: (...a) => log.warn(...
 
 /** Open the process-wide database once, at boot (server/index.js, scripts). */
 async function initDb(cfg = config, opts) {
-    if (!db && globalThis.__ovChatTestDb) db = globalThis.__ovChatTestDb;   // tests (test/helpers/pg-preload.mjs)
-    if (!db) db = await openDb(cfg, opts);
-    if (!_idTables) {
-        const rows = await db.many(`SELECT table_name FROM information_schema.columns
-                                    WHERE table_schema = current_schema() AND column_name = 'id'`);
-        _idTables = new Set(rows.map((r) => r.table_name));
-    }
-    return db;
+    if (_dbReady && db && _idTables) return db;
+    if (_initPromise) return _initPromise;
+    const opening = (async () => {
+        let opened = db;
+        if (!opened && (globalThis.__ovChatTestDbReady || globalThis.__ovChatTestDb)) {
+            const ready = globalThis.__ovChatTestDbReady;   // tests (test/helpers/pg-preload.mjs)
+            if (typeof ready === 'function') await ready();
+            opened = globalThis.__ovChatTestDb;
+        }
+        if (!opened) opened = await openDb(cfg, opts);
+        if (!_idTables) {
+            const rows = await opened.many(`SELECT table_name FROM information_schema.columns
+                                            WHERE table_schema = current_schema() AND column_name = 'id'`);
+            _idTables = new Set(rows.map((r) => r.table_name));
+        }
+        db = opened;
+        _dbReady = true;
+        return db;
+    })();
+    _initPromise = opening;
+    try { return await opening; }
+    finally { if (_initPromise === opening) _initPromise = null; }
 }
 
 /** The process-wide database (openvibe-sdk/db) initDb() opened. */
 function getDb() {
-    if (!db && globalThis.__ovChatTestDb) db = globalThis.__ovChatTestDb;
-    if (!db) throw new Error('the database is not open: await initDb() at boot');
+    if (!_dbReady || !db) throw new Error('the database is not open: await initDb() at boot');
     return db;
 }
 
 /** Tests and tools: use this handle as the process-wide database (null forgets it). */
-function setDb(handle) { db = handle; _stmts.clear(); }
+function setDb(handle) { db = handle; _dbReady = !!handle; _idTables = null; _stmts.clear(); _initPromise = null; }
 
 // An INSERT into a table with an `id` column returns it, preserving the run() result shape.
 const INSERT_INTO = /^\s*INSERT\s+INTO\s+([a-z_]+)/i;
@@ -118,8 +133,8 @@ async function all(sql, params = []) {
 }
 
 /** fn runs in one transaction; db calls inside it join it (openvibe-sdk/db ambient transactions). */
-async function transaction(fn) {
-    return await getDb().tx(async () => await fn());
+async function transaction(fn, opts) {
+    return await getDb().tx(async () => await fn(), opts);
 }
 
 async function close() {
@@ -177,13 +192,15 @@ function firstChatKey({ message_type, source_platform, user_id, anon_id, usernam
     return anon_id ? `anon:${anon_id}` : null;
 }
 
-async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, reply_to_id, source_platform, auto_delete_at, metadata, first_chat_key }) {
+async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, reply_to_id, source_platform, auto_delete_at, metadata, card, first_chat_key, mentions, globalFiles }) {
     // channel_user_id = the broadcaster's user id — set for all channel/stream
     // messages so a streamer's chat history survives across sessions AND offline
     // periods (independent of the live-session stream row's lifetime).
     let chanUid = channel_user_id || null;
     if (!chanUid && stream_id) { try { chanUid = (await _ctx().getStreamById(stream_id))?.user_id || null; } catch { /* ignore */ } }
     const metaStr = metadata == null ? null : (typeof metadata === 'string' ? metadata : JSON.stringify(metadata));
+    // The link card resolved when the message was sent (server/chat/link-cards.js), as JSON text.
+    const cardStr = card == null ? null : (typeof card === 'string' ? card : JSON.stringify(card));
     const subject = await subjectFor(user_id);
     // Every save path records the chatter's first chat in the resolved channel here, so a
     // channel-only line (a PowerChat or offline room with no stream) counts too. Only chat lines
@@ -191,10 +208,11 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
     const chatterKey = firstChatKey({ message_type, source_platform, user_id, anon_id, username, first_chat_key });
     return await transaction(async () => {
         const res = await run(
-            `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, reply_to_id, source_platform, auto_delete_at, metadata, subject_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, reply_to_id || null, source_platform || null, auto_delete_at || null, metaStr, subject]
+            `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, reply_to_id, source_platform, auto_delete_at, metadata, subject_id, card, mentions)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)`,
+            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, reply_to_id || null, source_platform || null, auto_delete_at || null, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null]
         );
+        if (globalFiles?.length) res.media_attachments = await require('../chat/global-attachments').persist(Number(res.lastInsertRowid), globalFiles, subject);
         res.first_chat = !!(chatterKey && chanUid) && await recordFirstChat(chatterKey, chanUid);
         await _outbox().emit({
             event_type: 'chat.message.created',
@@ -277,7 +295,7 @@ async function getChatReplay(streamId, fromTime, toTime) {
     let sql = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.display_name
                FROM chat_messages cm
                LEFT JOIN ctx_users u ON cm.user_id = u.id
-               WHERE cm.stream_id = ? AND cm.is_deleted = 0 AND cm.message_type = 'chat'
+               WHERE cm.stream_id = ? AND cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0 AND cm.message_type = 'chat'
                  AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())`;
     const params = [streamId];
     if (fromTime) { sql += ` AND cm.timestamp >= ?`; params.push(fromTime); }
@@ -509,6 +527,24 @@ async function recordRelayUser(platform, username) {
                 display_name = excluded.display_name`,
             [String(platform).toLowerCase(), key, String(username)]);
     } catch { /* non-critical */ }
+}
+// Log one public message sent on an outside platform (relay_log, migration 0099), whoever sent it: hidden or banned on
+// OpenVibe still logs (the owner, 12-19). Two listeners can see the same message (the always-on RobotStreamer
+// listener and a stream's own bridge): the same platform, channel, sender and text within 5 seconds is one message.
+const RELAY_LOG_PLATFORMS = new Set(['rs', 'twitch', 'kick', 'youtube']);
+async function logRelayMessage({ platform, channel = null, channelName = null, username, message, avatarUrl = null, sentAt = null, viaStreamId = null, hidden = false } = {}) {
+    const p = String(platform || '').trim().toLowerCase().replace(/^robotstreamer$/, 'rs').replace(/^yt$/, 'youtube');
+    const name = String(username || '').replace(/^\s*\[[A-Za-z]+\]\s*/, '').trim().slice(0, 80);
+    const text = String(message == null ? '' : message).slice(0, 4000);
+    if (!RELAY_LOG_PLATFORMS.has(p) || !name || !text.trim()) return { changes: 0 };
+    const ch = channel == null || channel === '' ? null : String(channel).slice(0, 120);
+    const at = sentAt && !Number.isNaN(Date.parse(sentAt)) ? new Date(sentAt).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '').replace('Z', '') : null;
+    return await run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, message, avatar_url, sent_at, via_stream_id, hidden_on_openvibe)
+        SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ov_now()), ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM relay_log l WHERE l.platform = ? AND l.external_channel IS NOT DISTINCT FROM ? AND l.username_key = ?
+            AND l.message = ? AND abs(extract(epoch FROM ov_ts(l.sent_at) - ov_ts(COALESCE(?, ov_now())))) < 5)`,
+        [p, ch, channelName ? String(channelName).slice(0, 120) : null, name, name.toLowerCase(), text, avatarUrl ? String(avatarUrl).slice(0, 500) : null, at,
+            viaStreamId == null ? null : Number(viaStreamId), !!hidden, p, ch, name.toLowerCase(), text, at]);
 }
 async function getRelayUser(platform, username) {
     if (!platform || !username) return null;
@@ -752,19 +788,22 @@ async function getTtsVoiceOverride(identityKey) {
     try {
         const k = String(identityKey || '').trim().toLowerCase();
         if (!k) return null;
-        const r = await get('SELECT voice, pitch, speed, gap FROM tts_voice_overrides WHERE identity_key = ?', [k]);
+        const r = await get('SELECT voice, pitch, speed, gap, voice_id, rate, semitones FROM tts_voice_overrides WHERE identity_key = ?', [k]);
         if (!r) return null;
-        return { voice: r.voice, pitch: r.pitch, speed: r.speed, gap: r.gap || 0 };
+        return { voice: r.voice, pitch: r.pitch, speed: r.speed, gap: r.gap || 0, voice_id: r.voice_id || null,
+            rate: r.rate == null ? 1 : Number(r.rate), semitones: r.semitones == null ? 0 : Number(r.semitones) };
     } catch { return null; }
 }
 async function setTtsVoiceOverride(identityKey, params, setBy) {
     const k = String(identityKey || '').trim().toLowerCase();
     if (!k) return false;
-    await run(`INSERT INTO tts_voice_overrides (identity_key, voice, pitch, speed, gap, set_by, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ov_now())
+    await run(`INSERT INTO tts_voice_overrides (identity_key, voice, pitch, speed, gap, voice_id, rate, semitones, set_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ov_now())
          ON CONFLICT(identity_key) DO UPDATE SET voice=excluded.voice, pitch=excluded.pitch,
-             speed=excluded.speed, gap=excluded.gap, set_by=excluded.set_by, updated_at=ov_now()`,
-        [k, params.voice, params.pitch, params.speed, params.gap || 0, setBy || null]);
+             speed=excluded.speed, gap=excluded.gap, voice_id=excluded.voice_id, rate=excluded.rate,
+             semitones=excluded.semitones, set_by=excluded.set_by, updated_at=ov_now()`,
+        [k, params.voice, params.pitch, params.speed, params.gap || 0, params.voice_id || null,
+            params.rate == null ? 1 : params.rate, params.semitones == null ? 0 : params.semitones, setBy || null]);
     return true;
 }
 async function deleteTtsVoiceOverride(identityKey) {
@@ -894,6 +933,7 @@ async function getChannelEmotes(userId) {
            LEFT JOIN ctx_users u ON e.user_id = u.id
            LEFT JOIN ctx_users up ON e.user_id = up.id
           WHERE ((e.channel_owner_id = ?) OR (e.channel_owner_id IS NULL AND e.user_id = ?))
+            AND e.server_id IS NULL
             AND e.is_approved = 1
           ORDER BY code`,
         [userId, userId]
@@ -903,7 +943,7 @@ async function getChannelEmotes(userId) {
 /** How many emotes a channel holds (Live's countChannelEmotes; ownerId is the streamer's user id). */
 async function countChannelEmotes(ownerId) {
     return (await get(
-        'SELECT COUNT(*) as count FROM emotes WHERE (channel_owner_id = ?) OR (channel_owner_id IS NULL AND user_id = ?)',
+        'SELECT COUNT(*) as count FROM emotes WHERE ((channel_owner_id = ?) OR (channel_owner_id IS NULL AND user_id = ?)) AND server_id IS NULL',
         [ownerId, ownerId]
     ))?.count || 0;
 }
@@ -913,6 +953,7 @@ async function getChannelEmoteByCode(ownerId, code) {
     return await get(
         `SELECT * FROM emotes
           WHERE code = ? AND ((channel_owner_id = ?) OR (channel_owner_id IS NULL AND user_id = ?))
+            AND server_id IS NULL
           LIMIT 1`,
         [code, ownerId, ownerId]
     );
@@ -925,7 +966,7 @@ async function getEmoteById(id) {
 
 /** A user's own emotes (Live's getEmotesByUser). */
 async function getEmotesByUser(userId) {
-    return await all('SELECT * FROM emotes WHERE user_id = ? ORDER BY code', [userId]);
+    return await all('SELECT * FROM emotes WHERE user_id = ? AND server_id IS NULL ORDER BY code', [userId]);
 }
 
 /** Moderation actions with actor/target names (Live's getModerationActions). */
@@ -1126,7 +1167,7 @@ async function upsertChannelModerationSettings(channelId, fields) {
         }
         // tts_max_length and sub_only, as Live: after the UPDATE or the fresh INSERT.
         if (fields.tts_max_length !== undefined) {
-            await run('UPDATE channel_moderation_settings SET tts_max_length = ? WHERE channel_id = ?', [Math.min(1000, Math.max(10, Number(fields.tts_max_length) || 200)), channelId]);
+            await run('UPDATE channel_moderation_settings SET tts_max_length = ? WHERE channel_id = ?', [Math.min(1000, Math.max(10, Number(fields.tts_max_length) || 1000)), channelId]);
         }
         if (fields.sub_only !== undefined) await run('UPDATE channel_moderation_settings SET sub_only = ? WHERE channel_id = ?', [fields.sub_only ? 1 : 0, channelId]);
         const row = await get('SELECT * FROM channel_moderation_settings WHERE channel_id = ?', [channelId]);
@@ -1213,13 +1254,14 @@ async function upsertChatAiSummary(sfx) {
         scope, subject_id = 0, window, overview = '', memory_json = '', timeline_json = '[]',
         message_count = 0, window_message_count = 0, last_message_id = 0,
         window_label = '', window_start = null, window_end = null,
+        people = 0, topics_json = '[]',
     } = sfx || {};
     return await transaction(async () => {
         const res = await run(
             `INSERT INTO chat_ai_summaries
                 (scope, subject_id, "window", overview, memory_json, timeline_json, message_count,
-                 window_message_count, last_message_id, window_label, window_start, window_end, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ov_now())
+                 window_message_count, last_message_id, window_label, window_start, window_end, people, topics_json, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ov_now())
              ON CONFLICT(scope, subject_id, "window") DO UPDATE SET
                 overview = excluded.overview,
                 memory_json = excluded.memory_json,
@@ -1230,9 +1272,11 @@ async function upsertChatAiSummary(sfx) {
                 window_label = excluded.window_label,
                 window_start = excluded.window_start,
                 window_end = excluded.window_end,
+                people = excluded.people,
+                topics_json = excluded.topics_json,
                 updated_at = ov_now()`,
             [scope, subject_id || 0, window, overview, memory_json, timeline_json, message_count,
-                window_message_count, last_message_id, window_label, window_start, window_end]
+                window_message_count, last_message_id, window_label, window_start, window_end, people, topics_json]
         );
         return _writeResult(res, 'chat_ai_summaries', [await get('SELECT * FROM chat_ai_summaries WHERE scope = ? AND subject_id = ? AND "window" = ?', [scope, subject_id || 0, window])]);
     });
@@ -1246,14 +1290,37 @@ async function addChatTimelineEvents(scope, subjectId, events) {
         for (const e of events) {
             if (!e || !e.label || !e.ts) continue;
             try {
-                const res = await run('INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
-                    [scope || 'global', subjectId || 0, e.ts, String(e.label).slice(0, 120), String(e.detail || '').slice(0, 400)]);
+                const res = await run('INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind, message_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+                    [scope || 'global', subjectId || 0, e.ts, String(e.label).slice(0, 120), String(e.detail || '').slice(0, 400),
+                        String(e.kind || 'moment').slice(0, 20), e.message_id == null ? null : Number(e.message_id)]);
                 if (res.changes) ids.push(Number(res.lastInsertRowid));
                 n++;   // Live counts every event it tried, the duplicates included
             } catch { /* */ }
         }
         return _writeResult(n, 'chat_timeline_events', (await Promise.all(ids.map(async (id) => await get('SELECT * FROM chat_timeline_events WHERE id = ?', [id])))));
     });
+}
+
+// ── Stream timeline events (Task AA): broadcast facts in the existing chat_timeline_events log ──
+// scope 'stream' + subject_id = Live stream id; label = kind; detail = validated JSON facts.
+async function recordStreamEvent(streamId, { ts, kind, detail }) {
+    const sid = Number(streamId);
+    const existing = await get("SELECT id FROM chat_timeline_events WHERE scope = 'stream' AND subject_id = ? AND ts = ? AND label = ?", [sid, ts, kind]);
+    if (existing) return Number(existing.id);
+    const res = await run("INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind) VALUES ('stream', ?, ?, ?, ?, 'stream-event') ON CONFLICT DO NOTHING", [sid, ts, kind, detail]);
+    if (res.changes) return Number(res.lastInsertRowid);
+    const row = await get("SELECT id FROM chat_timeline_events WHERE scope = 'stream' AND subject_id = ? AND ts = ? AND label = ?", [sid, ts, kind]);
+    return row ? Number(row.id) : null;
+}
+async function getStreamEvents(streamId, options = {}) {
+    const opts = typeof options === 'number' ? { limit: options } : (options || {});
+    const conds = ["scope = 'stream'", 'subject_id = ?'];
+    const params = [Number(streamId)];
+    if (opts.from) { conds.push('ts >= ?'); params.push(String(opts.from)); }
+    if (opts.to) { conds.push('ts <= ?'); params.push(String(opts.to)); }
+    const limit = Math.max(1, Math.min(1000, Number(opts.limit) || 500));
+    params.push(limit);
+    return await all(`SELECT id, subject_id AS stream_id, ts, label, detail FROM chat_timeline_events WHERE ${conds.join(' AND ')} ORDER BY ts ASC, id ASC LIMIT ?`, params);
 }
 
 // ── Chat AI reads (the job and its routes) ────────────────────
@@ -1271,6 +1338,15 @@ async function getChatAiSummaries(scope, subjectId) {
     return await all('SELECT * FROM chat_ai_summaries WHERE scope = ? AND subject_id = ? ORDER BY "window"',
         [scope, subjectId || 0]);
 }
+async function deleteChatAiSubjectMemory(subjectId) {
+    const id = Number(subjectId);
+    if (!Number.isSafeInteger(id) || id <= 0) return false;
+    return await transaction(async () => {
+        await run("DELETE FROM chat_ai_summaries WHERE scope = 'user' AND subject_id = ?", [id]);
+        await run("DELETE FROM chat_timeline_events WHERE scope = 'user' AND subject_id = ?", [id]);
+        return true;
+    });
+}
 // Paginated + searchable timeline browse. `before` = epoch ms (exclusive upper bound); `q`
 // filters label/detail; `since` = epoch ms lower bound (for period jumps). Newest first.
 async function getChatTimelineEvents({ scope = 'global', subjectId = 0, before = null, since = null, q = null, limit = 25 } = {}) {
@@ -1281,7 +1357,7 @@ async function getChatTimelineEvents({ scope = 'global', subjectId = 0, before =
     if (q && String(q).trim()) { const like = '%' + String(q).trim().slice(0, 60) + '%'; conds.push('(label ILIKE ? OR detail ILIKE ?)'); params.push(like, like); }
     params.push(Math.min(60, Math.max(1, limit)));
     try {
-        return await all(`SELECT id, ts, label, detail FROM chat_timeline_events WHERE ${conds.join(' AND ')} ORDER BY ts DESC, id DESC LIMIT ?`, params) || [];
+        return await all(`SELECT id, ts, label, detail, kind, message_id FROM chat_timeline_events WHERE ${conds.join(' AND ')} ORDER BY ts DESC, id DESC LIMIT ?`, params) || [];
     } catch { return []; }
 }
 
@@ -1296,8 +1372,8 @@ async function countChatMessagesSince(afterId, userId = null) {
     return (await get(sql, params))?.c || 0;
 }
 // Fetch analyzable messages for AI batching (with the channel/broadcaster label).
-async function getChatMessagesForAi({ afterId = null, sinceTs = null, userId = null, limit = 400, order = 'asc' } = {}) {
-    let sql = `SELECT cm.id, cm.user_id, cm.username, cm.message, cm.message_type, cm.timestamp,
+async function getChatMessagesForAi({ afterId = null, sinceTs = null, userId = null, channelUserId = null, limit = 400, order = 'asc' } = {}) {
+    let sql = `SELECT cm.id, cm.user_id, cm.subject_id, cm.username, cm.message, cm.message_type, cm.timestamp,
                       cm.stream_id, cm.channel_user_id, cm.is_global,
                       ch.username AS channel_username, ch.display_name AS channel_display
                FROM chat_messages cm
@@ -1307,6 +1383,7 @@ async function getChatMessagesForAi({ afterId = null, sinceTs = null, userId = n
     if (afterId != null) { sql += ' AND cm.id > ?'; params.push(afterId); }
     if (sinceTs != null) { sql += ' AND cm.timestamp >= ?'; params.push(sinceTs); }
     if (userId) { sql += ' AND cm.user_id = ?'; params.push(userId); }
+    if (channelUserId != null) { sql += ' AND cm.channel_user_id = ? AND cm.is_global = 0'; params.push(Number(channelUserId)); }
     sql += ` ORDER BY cm.id ${order === 'desc' ? 'DESC' : 'ASC'} LIMIT ?`;
     params.push(Math.max(1, Math.min(2000, limit)));
     const rows = await all(sql, params);
@@ -1320,6 +1397,62 @@ async function getNthRecentChatTs(n, userId = null) {
     sql += ' ORDER BY cm.id DESC LIMIT 1 OFFSET ?';
     params.push(Math.max(0, (n | 0) - 1));
     return (await get(sql, params))?.ts || null;
+}
+
+// ── Room insight (plan 2026-11-10, part 2): rooms, server channels and Live channels ─────────────
+// The newest messages of one room (oldest first), with the author's subject so the job can ask Network
+// whether AI may read them. AI members' own answers are not people's messages: left out.
+async function getRoomMessagesForAi({ roomId, limit = 120 } = {}) {
+    const rows = await all(`SELECT m.id, m.room_id, m.user_id, m.subject_id, m.message, m.created_at,
+                                   u.username, u.display_name
+                            FROM room_messages m LEFT JOIN ctx_users u ON u.id = m.user_id
+                            WHERE m.room_id = ? AND m.is_deleted = 0 AND m.ai_member_id IS NULL AND m.agent_stream = false
+                            ORDER BY m.id DESC LIMIT ?`,
+        [Number(roomId), Math.max(1, Math.min(400, Number(limit) || 120))]);
+    return (rows || []).reverse();
+}
+
+// Rooms with enough new chat (or a stale summary) to refresh. A server's channels are rooms too.
+async function getRoomsNeedingInsight({ threshold = 20, staleCutoffIso, sinceTs, limit = 2 } = {}) {
+    return await all(`
+        SELECT r.id, r.slug, r.name, r.visibility, MAX(m.id) AS max_id,
+               CAST(SUM(CASE WHEN m.id > COALESCE(s.last_message_id, 0) THEN 1 ELSE 0 END) AS BIGINT) AS new_msgs
+        FROM rooms r
+        JOIN room_messages m ON m.room_id = r.id AND m.is_deleted = 0 AND m.ai_member_id IS NULL AND m.agent_stream = false
+        LEFT JOIN chat_ai_summaries s
+          ON s.scope = 'room' AND s.subject_id = r.id AND s."window" = 'rolling'
+        WHERE r.archived_at IS NULL AND r.assistant = 0
+          AND COALESCE(r.ai_insight, CASE WHEN r.visibility = 'public' THEN 1 ELSE 0 END) = 1
+          AND m.created_at >= ?
+        GROUP BY r.id, r.slug, r.name, r.visibility, s.last_message_id, s.updated_at
+        HAVING SUM(CASE WHEN m.id > COALESCE(s.last_message_id, 0) THEN 1 ELSE 0 END) > 0
+           AND ( SUM(CASE WHEN m.id > COALESCE(s.last_message_id, 0) THEN 1 ELSE 0 END) >= ?
+                 OR s.last_message_id IS NULL OR s.updated_at IS NULL OR s.updated_at < ? )
+        ORDER BY new_msgs DESC, r.id
+        LIMIT ?`, [sinceTs, threshold, staleCutoffIso, Math.max(1, limit)]);
+}
+
+// The newest messages of one Live channel chat, oldest first.
+async function getChannelMessagesForAi({ channelUserId, limit = 120 } = {}) {
+    return await getChatMessagesForAi({ channelUserId, limit, order: 'desc' });
+}
+
+// Live channels with enough new chat (or a stale summary) to refresh.
+async function getChannelsNeedingInsight({ threshold = 30, staleCutoffIso, sinceTs, limit = 1 } = {}) {
+    return await all(`
+        SELECT cm.channel_user_id AS channel_id, MAX(cm.id) AS max_id,
+               CAST(SUM(CASE WHEN cm.id > COALESCE(s.last_message_id, 0) THEN 1 ELSE 0 END) AS BIGINT) AS new_msgs
+        FROM chat_messages cm
+        LEFT JOIN chat_ai_summaries s
+          ON s.scope = 'channel' AND s.subject_id = cm.channel_user_id AND s."window" = 'rolling'
+        WHERE cm.channel_user_id IS NOT NULL AND cm.is_global = 0 AND ${_CHAT_AI_WHERE}
+          AND cm.timestamp >= ?
+        GROUP BY cm.channel_user_id, s.last_message_id, s.updated_at
+        HAVING SUM(CASE WHEN cm.id > COALESCE(s.last_message_id, 0) THEN 1 ELSE 0 END) > 0
+           AND ( SUM(CASE WHEN cm.id > COALESCE(s.last_message_id, 0) THEN 1 ELSE 0 END) >= ?
+                 OR s.last_message_id IS NULL OR s.updated_at IS NULL OR s.updated_at < ? )
+        ORDER BY new_msgs DESC, channel_id
+        LIMIT ?`, [sinceTs, threshold, staleCutoffIso, Math.max(1, limit)]);
 }
 
 // Users with enough new chat activity (or a stale summary) to warrant an AI refresh.
@@ -1443,6 +1576,7 @@ module.exports = {
     renameUserChatMessages,
     // relay + anon chatters
     recordRelayUser,
+    logRelayMessage,
     getRelayUser,
     getRelayUserChatHistory,
     hideRelayUser,
@@ -1504,11 +1638,18 @@ module.exports = {
     // chat AI (Live's server/ai/chat-ai.js, moved): the job's selection/read helpers and the routes' reads
     getChatAiSummary,
     getChatAiSummaries,
+    deleteChatAiSubjectMemory,
     getChatTimelineEvents,
+    recordStreamEvent,
+    getStreamEvents,
     getMaxChatMessageId,
     countChatMessagesSince,
     getChatMessagesForAi,
     getNthRecentChatTs,
+    getRoomMessagesForAi,
+    getRoomsNeedingInsight,
+    getChannelMessagesForAi,
+    getChannelsNeedingInsight,
     getUsersNeedingChatAi,
     getRelayChatMessagesForAi,
     getRelayUsersNeedingChatAi,

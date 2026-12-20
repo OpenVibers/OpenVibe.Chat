@@ -35,7 +35,32 @@ function readBody(req) {
 
 function sqliteNow(offsetMs = 0) { return new Date(Date.now() + offsetMs).toISOString().replace('T', ' ').slice(0, 19); }
 
+// A recipient's probe cannot order work originating on another socket. First fence
+// input on every dirty sender, then drain tracked effects that those handlers
+// started, and only then probe the specific receivers the assertion will read.
+async function settleSocketWork(sockets, waitIdle, recipients = [], idleMs = 2000) {
+    const senders = [...sockets].filter((socket) => socket.readyState === 1 && socket._dirty);
+    await Promise.all(senders.map((socket) => socket._barrier()));
+    let timer;
+    try {
+        await Promise.race([
+            Promise.resolve().then(waitIdle),
+            new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('timed out waiting for tracked chat effects')), idleMs);
+            }),
+        ]);
+    } finally { clearTimeout(timer); }
+    await Promise.all([...new Set(recipients)].map((socket) => socket._barrier()));
+}
+
 async function boot({ env = {} } = {}) {
+    // Start the test database (template copy + PGlite open) first: its async startup overlaps the
+    // synchronous stub/server module setup below instead of waiting for boot's first await.
+    if (typeof globalThis.__ovChatTestDbReady === 'function') {
+        const opening = globalThis.__ovChatTestDbReady();
+        opening.catch(() => { /* initDb() reports the real failure when it awaits this */ });
+        await Promise.resolve();
+    }
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-chat-test-'));
     const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
     fs.writeFileSync(path.join(tmp, 'network.pem'), keys.publicKey);
@@ -96,9 +121,97 @@ async function boot({ env = {} } = {}) {
         netModules.set(ns, subject, data, `svc:${String(v.claims.sub).replace(/^svc:/, '')}`);
         return send(cur ? 200 : 201, moduleRecord(ns, subject, netModules.records.get(k)));
     }
+    // Presence for the Network endpoint Chat reads (network.presence.read). Tests set rows here; the
+    // visibility rule itself is Network's and is tested there, so the stub answers the subjects asked for.
+    const netPresence = { rows: new Map(), calls: [] };
+    // The consent check (network.consent@1, capability network.consent.read): Chat's room insight asks
+    // which authors allowed ai.train on kind chat. Tests put subjects in h.consent.allowed; h.consent.down
+    // makes the call fail, which must leave everyone out (fail closed).
+    const netConsent = { allowed: new Set(), calls: [], down: false };
+    // The Network's unread count for a person (the menu's bell, and the Activity dot): null means the Network does
+    // not answer it, so Chat falls back to its own count.
+    let netUnread = null;
+    // The Network's identity and its notifications (Chat's activity reaches the person through them): a subject
+    // resolves to a Network user id, and a mark-read is recorded.
+    const netIdentity = { ids: new Map(), calls: [], markReads: [] };
+    // The person's friends on the Network (plan §AB.51): subject -> the subjects they are mutual
+    // friends with, and the names Network gives for a subject (identity resolve).
+    const netFriends = { circle: new Map(), names: new Map(), calls: [], down: false };
+    netIdentity.userId = (subject) => {
+        const key = String(subject || '');
+        if (!netIdentity.ids.has(key)) netIdentity.ids.set(key, 4000 + netIdentity.ids.size + 1);
+        return netIdentity.ids.get(key);
+    };
+    const serviceAuth2 = (auth) => {
+        if (!String(auth || '').startsWith('Bearer ')) return { ok: false, code: 'token.missing' };
+        return serviceAuth.verifyServiceToken(auth.slice(7), { publicKey: keys.publicKey, issuer: ISS, audience: 'openvibe.network' });
+    };
     const network = http.createServer(async (req, res) => {
         const raw = await new Promise((r) => { let s = ''; req.on('data', (c) => { s += c; }); req.on('end', () => r(s)); });
         res.setHeader('Content-Type', 'application/json');
+        if (req.url.startsWith('/internal/presence')) {
+            const url = new URL(req.url, ISS);
+            const auth = String(req.headers.authorization || '');
+            const v = auth.startsWith('Bearer ') ? serviceAuth.verifyServiceToken(auth.slice(7), { publicKey: keys.publicKey, issuer: ISS, audience: 'openvibe.network' }) : { ok: false, code: 'token.missing' };
+            if (!v.ok) { res.statusCode = 401; return res.end(JSON.stringify({ error: v.code })); }
+            if (!(v.claims.cap || []).includes('network.presence.read')) { res.statusCode = 403; return res.end(JSON.stringify({ error: 'capability.denied' })); }
+            const forSubject = url.searchParams.get('for');
+            const subjects = String(url.searchParams.get('subjects') || '').split(',').filter(Boolean);
+            netPresence.calls.push({ for: forSubject, subjects });
+            return res.end(JSON.stringify({ presence: subjects.map((s) => netPresence.rows.get(s)).filter(Boolean) }));
+        }
+        if (req.url === '/internal/consent/check') {
+            const auth = String(req.headers.authorization || '');
+            const v = auth.startsWith('Bearer ') ? serviceAuth.verifyServiceToken(auth.slice(7), { publicKey: keys.publicKey, issuer: ISS, audience: 'openvibe.network' }) : { ok: false, code: 'token.missing' };
+            if (!v.ok) { res.statusCode = 401; return res.end(JSON.stringify({ error: v.code })); }
+            if (!(v.claims.cap || []).includes('network.consent.read')) { res.statusCode = 403; return res.end(JSON.stringify({ error: 'capability.denied' })); }
+            if (netConsent.down) { req.socket.destroy(); return; }
+            let body = {}; try { body = JSON.parse(raw || '{}'); } catch { body = {}; }
+            netConsent.calls.push(body);
+            const allowed = {};
+            for (const s of Array.isArray(body.subjects) ? body.subjects : []) allowed[s] = netConsent.allowed.has(s);
+            return res.end(JSON.stringify({ purpose: body.purpose, kind: body.kind, allowed, checked_at: new Date().toISOString() }));
+        }
+        if (req.url === '/internal/identity/resolve' || req.url.startsWith('/internal/identity/resolve?')) {
+            const url = new URL(req.url, ISS);
+            const v = serviceAuth2(req.headers.authorization);
+            if (!v.ok) { res.statusCode = 401; return res.end(JSON.stringify({ error: v.code })); }
+            if (!(v.claims.cap || []).includes('identity.subject.resolve')) { res.statusCode = 403; return res.end(JSON.stringify({ error: 'capability.denied' })); }
+            const subject = url.searchParams.get('subject_id');
+            netIdentity.calls.push(subject);
+            if (!subject) { res.statusCode = 400; return res.end(JSON.stringify({ error: 'subject_id required' })); }
+            return res.end(JSON.stringify({ subject: { type: 'user', id: subject }, network_user_id: netIdentity.userId(subject), username: 'user' }));
+        }
+        if (req.url.startsWith('/internal/friends')) {
+            const url = new URL(req.url, ISS);
+            const v = serviceAuth2(req.headers.authorization);
+            if (!v.ok) { res.statusCode = 401; return res.end(JSON.stringify({ error: v.code })); }
+            if (!(v.claims.cap || []).includes('network.friends.read')) { res.statusCode = 403; return res.end(JSON.stringify({ error: 'capability.denied' })); }
+            if (netFriends.down) { req.socket.destroy(); return; }
+            const subject = url.searchParams.get('subject') || '';
+            netFriends.calls.push(subject);
+            return res.end(JSON.stringify({ subject, friends: netFriends.circle.get(subject) || [] }));
+        }
+        if (req.url === '/internal/identity/resolve-batch') {
+            const v = serviceAuth2(req.headers.authorization);
+            if (!v.ok) { res.statusCode = 401; return res.end(JSON.stringify({ error: v.code })); }
+            if (!(v.claims.cap || []).includes('identity.subject.resolve')) { res.statusCode = 403; return res.end(JSON.stringify({ error: 'capability.denied' })); }
+            let body = {}; try { body = JSON.parse(raw || '{}'); } catch { body = {}; }
+            const results = {};
+            for (const s of (Array.isArray(body.subject_ids) ? body.subject_ids : [])) {
+                const n = netFriends.names.get(s) || {};
+                results[s] = { subject: { type: 'user', id: s }, network_user_id: netIdentity.userId(s), username: n.username || null, display_name: n.display_name || null, avatar_url: n.avatar_url || null };
+            }
+            return res.end(JSON.stringify({ results }));
+        }
+        if (req.url === '/internal/notifications/mark-read') {
+            const v = serviceAuth2(req.headers.authorization);
+            if (!v.ok) { res.statusCode = 401; return res.end(JSON.stringify({ error: v.code })); }
+            if (!(v.claims.cap || []).includes('network.notifications.push')) { res.statusCode = 403; return res.end(JSON.stringify({ error: 'capability.denied' })); }
+            let body = {}; try { body = JSON.parse(raw || '{}'); } catch { body = {}; }
+            netIdentity.markReads.push(body);
+            return res.end(JSON.stringify({ ok: true, marked: 1 }));
+        }
         const mm = /^\/internal\/modules\/([^/?]+)\/([^/?]+)$/.exec(req.url);
         if (mm) return modulesRoute(req, res, raw, decodeURIComponent(mm[1]), decodeURIComponent(mm[2]));
         if (req.url === '/oauth/token') {
@@ -108,6 +221,10 @@ async function boot({ env = {} } = {}) {
             return res.end(JSON.stringify({ access_token: serviceToken(cap.length ? cap : ['live.chat_context.read', 'live.chat_effects.write'], { aud: f.get('audience'), sub: 'svc:chat' }), expires_in: 300 }));
         }
         if (req.url === '/api/.well-known/jwks') return res.end(JSON.stringify({ public_key: keys.publicKey }));
+        if (req.url === '/api/notifications/unread-count') {
+            if (netUnread == null) { res.statusCode = 404; return res.end('{}'); }
+            return res.end(JSON.stringify({ unread: netUnread }));
+        }
         res.statusCode = 404; res.end('{}');
     });
 
@@ -169,7 +286,11 @@ async function boot({ env = {} } = {}) {
                 const u = live.users.get(t.userId);
                 return send(200, { user: { ...u, auth_source: t.apiScopes ? 'api_token' : 'network', ...(t.apiScopes ? { scopes: t.apiScopes } : {}) }, expires_at: new Date(Date.now() + 3600e3).toISOString() });
             }
-            if (q === '/users') return send(200, { rows: pageOf(live.users) });
+            if (q === '/users') {
+                const rows = pageOf(live.users).map((row) => ({ ...row }));
+                if (live.onUserPage) await live.onUserPage(rows, url);
+                return send(200, { rows });
+            }
             if (q === '/users/lookup') {
                 const out = [];
                 for (const id of body.ids || []) if (live.users.has(id)) out.push(live.users.get(id));
@@ -261,7 +382,18 @@ async function boot({ env = {} } = {}) {
                     if (body.op === 'skip') return send(200, { ended: live.mediaState.now_playing, next: live.mediaState.queue[0] || null });
                     return send(400, { error: 'unknown op' });
                 // Live forwards a robot command to the channel's OpenVibe.Bot robot as the viewer: the stub says who it was asked as.
-                case 'hardware': return send(200, { ok: false, reason: 'no_robot', message: `No robot here (asked as ${body.from_subject || 'nobody'}, user ${body.from_user_id || '-'}).` });
+                case 'hardware':
+                    // The robot's line (11-23): Live answers in words, a person signed in or not.
+                    if (body.command === 'button:drive') {
+                        return send(200, body.from_subject ? { ok: true, result: 'join', message: 'You are #2 in line for the robot.' }
+                            : { ok: false, reason: 'login_required', message: 'Sign in to take a turn driving the robot.' });
+                    }
+                    // The robot's stage (12-03): a poll's answer word is the stage's, said in words.
+                    if (body.command === 'button:algae') return send(200, { ok: true, result: 'stage', message: 'You voted Algae wafer.' });
+                    return send(200, { ok: false, reason: 'no_robot', message: `No robot here (asked as ${body.from_subject || 'nobody'}, user ${body.from_user_id || '-'}).` });
+                // A TTS clip for the channel's robot speaker (12-02): a test says what Live answers; no robot by default.
+                case 'robot-speech': return send(200, live.robotSpeech ? live.robotSpeech(body) : { ok: false, reason: 'no_robot' });
+                case 'bench-vote': return send(200, { ok: true, message: 'Your Bench vote is counted.' });
                 case 'ensure-channel': {
                     let ch = [...live.channels.values()].find((c) => c.user_id === body.user_id);
                     if (!ch) { ch = { id: 100 + live.channels.size, user_id: body.user_id, title: 'New Channel' }; live.channels.set(ch.id, ch); }
@@ -297,13 +429,19 @@ async function boot({ env = {} } = {}) {
     });
 
     const h = {
-        tmp, keys, live, network, liveServer, tokenRequests, serviceToken, ISS, netModules,
+        tmp, keys, live, network, liveServer, tokenRequests, serviceToken, ISS, netModules, netPresence,
+        consent: netConsent,
+        /** What the Network answers for a person's unread count (null: it does not answer). */
+        setNetUnread(n) { netUnread = n; },
+        netIdentity,
+        netFriends,
         userSeq: 0,
         /** Add a Live user (projection row) with a browser token; returns { id, token, ...row }. */
         addUser(username, { role = 'user', subject = null, created_at = sqliteNow(-30 * 86400e3), apiScopes = null, is_owner = 0, display_name = null } = {}) {
             const id = 1000 + (++h.userSeq);
             const row = { id, username, display_name: display_name || username.charAt(0).toUpperCase() + username.slice(1), avatar_url: null, profile_color: '#8b5cf6', role, is_banned: 0, ban_reason: null, is_owner, created_at, subject_id: subject };
             live.users.set(id, row);
+            if (subject) netFriends.names.set(subject, { username, display_name: row.display_name });
             const token = `tok-${username}-${crypto.randomBytes(4).toString('hex')}`;
             live.tokens.set(token, { userId: id, apiScopes });
             return { ...row, token };
@@ -344,6 +482,19 @@ async function boot({ env = {} } = {}) {
     h.db = require('../server/db/database');
     h.ctx = require('../server/live-context');
     h.chatServer = require('../server/chat/chat-server');
+    h.clockOffset = 0;
+    h.chatServer._testNow = () => Date.now() + h.clockOffset;
+    h.advance = (ms) => { h.clockOffset += Number(ms) || 0; };
+    h.sockets = new Set();
+    h.settle = (...recipients) => settleSocketWork(h.sockets, () => h.chatServer._testWaitIdle(), recipients);
+    h.tick = async (ms = 1100) => { await h.settle(); h.clockOffset += Number(ms) || 0; };
+    h.waitFor = async (pred, label = 'condition') => {
+        const deadline = Date.now() + 2000;
+        while (!pred()) {
+            if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+            await new Promise((r) => setImmediate(r));
+        }
+    };
 
     h.http = async (method, p, { token, body, headers = {}, raw } = {}) => {
         const res = await fetch(`${h.base}${p}`, {
@@ -365,12 +516,37 @@ async function boot({ env = {} } = {}) {
         const ws = new WebSocket(url, { headers: { 'cf-connecting-ip': ip, origin, ...(bearer || token ? { authorization: `Bearer ${bearer || token}` } : {}), ...(cookie ? { cookie } : {}) } });
         const all = [];
         const waiters = [];
+        const barriers = new Map();
+        let barrierSeq = 0;
+        const finishBarrier = (id, err) => {
+            const b = barriers.get(id);
+            if (!b) return;
+            barriers.delete(id);
+            clearTimeout(b.timer);
+            if (err) b.reject(err); else b.resolve();
+        };
         ws.on('message', (d) => {
             let m; try { m = JSON.parse(d.toString()); } catch { return; }
+            if (m && m.type === '__test_barrier') {
+                finishBarrier(m.id);
+                return;
+            }
             all.push(m);
             for (const w of [...waiters]) if (w.pred(m)) { waiters.splice(waiters.indexOf(w), 1); clearTimeout(w.timer); w.resolve(m); }
         });
         ws.all = all;
+        ws._dirty = false;
+        ws._barrier = () => {
+            if (ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('socket is not open for processing barrier'));
+            return new Promise((resolve, reject) => {
+                const id = ++barrierSeq;
+                const timer = setTimeout(() => finishBarrier(id, new Error('timed out waiting for processing barrier')), 2000);
+                barriers.set(id, { resolve, reject, timer });
+                ws._dirty = false;
+                ws.send(JSON.stringify({ type: '__test_barrier_probe', id }), (err) => { if (err) finishBarrier(id, err); });
+            });
+        };
+        ws.quiet = async (pred) => { await h.settle(ws); return !all.some(pred); };
         ws.next = (pred, ms = 3000) => {
             const hit = all.find((m) => pred(m) && !m.__taken);
             if (hit) { hit.__taken = true; return Promise.resolve(hit); }
@@ -380,9 +556,13 @@ async function boot({ env = {} } = {}) {
                 waiters.push(w);
             });
         };
-        ws.none = async (pred, ms = 300) => { await new Promise((r) => setTimeout(r, ms)); return !all.some(pred); };
-        ws.sendJson = (o) => ws.send(JSON.stringify(o));
-        ws.on('open', () => resolve(ws));
+        ws.none = async (pred, ms) => { await new Promise((r) => setTimeout(r, ms === undefined ? 300 : ms)); return !all.some(pred); };
+        ws.sendJson = (o) => { ws._dirty = true; ws.send(JSON.stringify(o)); };
+        ws.on('open', () => { h.sockets.add(ws); resolve(ws); });
+        ws.on('close', () => {
+            h.sockets.delete(ws);
+            for (const id of barriers.keys()) finishBarrier(id, new Error('socket closed before processing barrier'));
+        });
         ws.on('error', (e) => reject(e));
         ws.on('unexpected-response', (req, res) => reject(new Error(`upgrade refused ${res.statusCode}`)));
     });
@@ -454,7 +634,12 @@ async function boot({ env = {} } = {}) {
 function suite(name) {
     const steps = [];
     const t = (label, fn) => steps.push({ label, fn });
+    let started = false;
+    // A file that never calls t.run() is run anyway: seven did not (presence, activity, sign-in pages …) and counted as passed without
+    // checking anything until 2026-12-06.
+    process.once('beforeExit', () => { if (!started && steps.length) t.run(); });
     t.run = async (cleanup) => {
+        started = true;
         let failed = 0;
         for (const s of steps) {
             try { await s.fn(); process.stdout.write(`  ✓ ${s.label}\n`); } catch (err) { failed++; process.stdout.write(`  ✗ ${s.label}\n${err && err.stack || err}\n`); break; }
@@ -467,4 +652,4 @@ function suite(name) {
     return t;
 }
 
-module.exports = { boot, suite, sqliteNow, b64url };
+module.exports = { boot, suite, sqliteNow, b64url, settleSocketWork };

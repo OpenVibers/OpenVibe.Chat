@@ -8,6 +8,7 @@ const db = require('../db/database');
 const ctx = require('../live-context');
 const dm = require('./dm');
 const serviceAuth = require('../net/service-auth');
+const streamEvents = require('./stream-events');
 
 const locks = new Map();
 const int = (v) => Number.isSafeInteger(v) && v > 0;
@@ -167,6 +168,9 @@ async function deliverMessage(chatServer, b, result) {
         message_type: b.message_type || 'chat', is_global: b.is_global ?? (!result.stream_id && !result.channel_user_id),
         reply_to_id: b.reply_to_id || null, auto_delete_at: b.auto_delete_at || null, metadata: b.metadata || null,
         source_platform: b.source_platform || null, timestamp: new Date().toISOString(), ...(b.frame || {}) };
+    // Bridge-side policy caches can lag a ban. Check Chat's policy once for all fanout,
+    // including the Global mirror and the TTS queue.
+    if (!(await require('./relay-visibility').filter([frame])).length) return;
     if (result.channel_user_id || result.stream_id) await chatServer.broadcastToChannelRoom(result.channel_user_id, result.stream_id, frame);
     else await chatServer.broadcastGlobal(frame);
     if (b.mirror && result.stream_id) {
@@ -178,7 +182,35 @@ async function deliverMessage(chatServer, b, result) {
 
 const TARGETS = new Set(['stream', 'channel', 'owner-streams', 'global', 'all', 'user']);
 const FRAMES = new Set(['chat', 'system', 'donation', 'goal-update', 'goal-reached', 'update', 'voice-channels', 'alert', 'channel-sound', 'server_restart',
-    'media_queue_update', 'media_now_playing', 'redemption', 'vibe-coding', 'vc-call-invite', 'vc-call-response']);
+    'media_queue_update', 'media_now_playing', 'redemption', 'vibe-coding', 'vc-call-invite', 'vc-call-response', 'overlay-alert', 'stream-event']);
+// The overlay alert feed (Live's server/overlay/overlay-alerts.js): one moment per message, in the
+// streamer's own room. The shape is closed — a name, an avatar, an amount and a tipper's words, and
+// nothing else: no account, no email, no internals.
+const OVERLAY_KINDS = ['follow', 'tip', 'sub', 'raid', 'goal'];
+const OVERLAY_UNITS = ['vibes', 'usd', 'viewers'];
+const OVERLAY_FRAME = ['type', 'kind', 'id', 'at', 'who', 'amount', 'text'];
+function validateOverlayFrame(f, target) {
+    fields(f, OVERLAY_FRAME);
+    if (!OVERLAY_KINDS.includes(f.kind)) bad('Invalid overlay alert');
+    if (!str(f.id, 160) || !/^[A-Za-z0-9:._-]+$/.test(f.id)) bad('Invalid overlay alert id');
+    if (!str(f.at, 40) || !Number.isFinite(Date.parse(f.at))) bad('Invalid overlay alert time');
+    if (f.who != null) {
+        if (!obj(f.who)) bad('Invalid overlay alert person');
+        fields(f.who, ['name', 'avatar']);
+        if (!str(f.who.name, 120)) bad('Invalid overlay alert person');
+        // An avatar is a picture, not a script: only a real image URL (or a path on this site).
+        if (f.who.avatar != null && (!str(f.who.avatar, 500) || !/^(?:https?:\/\/|\/)/i.test(f.who.avatar))) bad('Invalid overlay alert avatar');
+    }
+    if (f.amount != null) {
+        if (!obj(f.amount)) bad('Invalid overlay alert amount');
+        fields(f.amount, ['value', 'unit']);
+        if (!Number.isFinite(f.amount.value) || f.amount.value < 0) bad('Invalid overlay alert amount');
+        if (!OVERLAY_UNITS.includes(f.amount.unit)) bad('Invalid overlay alert unit');
+    }
+    if (f.text != null && !str(f.text, 200)) bad('Invalid overlay alert text');
+    // The room is the channel's own: the overlay feed never reaches a global room or another channel.
+    if (target.kind !== 'channel' || !int(target.id)) bad('Overlay alert target must be a channel');
+}
 // Transient call frames for one user's sockets; nothing is persisted.
 const CALL_FRAME = ['type', 'channelId', 'channelName', 'fromUserId', 'fromUsername', 'fromDisplayName', 'fromAvatarUrl', 'createdAt'];
 function validateCallFrame(f) {
@@ -203,6 +235,7 @@ function validateEvent(b) {
         if (b.target.kind !== 'stream') bad('News target must be a stream');
     }
     if (b.frame.type === 'alert' && (!int(b.frame.streamerId) || !optionalId(b.frame.streamId) || !['goal', 'donation'].includes(b.frame.kind))) bad('Invalid alert');
+    if (b.frame.type === 'overlay-alert') validateOverlayFrame(b.frame, b.target);
     if (b.frame.type === 'voice-channels' && (!Array.isArray(b.frame.channels) || b.frame.channels.length > 128)) bad('Invalid voice channels');
     if (b.frame.type === 'channel-sound' && (!int(b.frame.streamId) || !str(b.frame.command, 120) || (b.frame.userId != null && !int(b.frame.userId)) || (b.frame.anonId != null && !str(b.frame.anonId, 80)) || (b.frame.args != null && (!Array.isArray(b.frame.args) || b.frame.args.length > 20 || b.frame.args.some((a) => !str(a, 120)))) || (b.frame.relay != null && (!obj(b.frame.relay) || !str(b.frame.relay.username, 120))))) bad('Invalid channel sound');
     if (b.frame.type === 'alert' && (b.target.kind !== 'channel' || b.target.id !== b.frame.streamerId)) bad('Alert target must be its channel owner');
@@ -214,17 +247,40 @@ function validateEvent(b) {
     if (b.frame.type === 'redemption' && (!str(b.frame.username, 120) || !str(b.frame.reward_title, 200) || !Number.isFinite(b.frame.cost) || (b.frame.user_input != null && typeof b.frame.user_input !== 'string'))) bad('Invalid redemption');
     if (b.frame.type === 'vibe-coding' && (!int(b.frame.managed_stream_id) || !obj(b.frame.event))) bad('Invalid vibe-coding event');
     if (['redemption', 'vibe-coding'].includes(b.frame.type) && b.target.kind !== 'stream') bad('Stream event target must be a stream');
+    if (b.frame.type === 'stream-event') {
+        if (b.target.kind !== 'stream') bad('Stream event target must be a stream');
+        const event = streamEvents.normalizeFrame(b.frame);
+        if (!event) bad('Invalid stream event');
+        b.frame = { type: 'stream-event', ...event };
+    }
     const call = b.frame.type.startsWith('vc-call-');
     if (call) validateCallFrame(b.frame);
     if (call !== (b.target.kind === 'user')) bad('Only call frames target a user');
 }
-async function deliverEvent(chatServer, b) {
+async function writeEvent(b) {
+    if (!b.frame || b.frame.type !== 'stream-event') return {};
+    const streamId = b.target.id;
+    if (!await ctx.ensureStream(streamId)) missing('Stream not found');
+    const event = await streamEvents.record(streamId, b.frame);
+    return { id: event.id, event };
+}
+async function deliverEvent(chatServer, b, saved) {
     const { kind, id } = b.target;
     const f = b.frame;
+    if (f.type === 'stream-event') {
+        const event = saved && saved.event ? saved.event : { ...f, stream_id: id };
+        return chatServer.broadcastToStream(id, { type: 'stream-event', ...event });
+    }
     if (f.type === 'alert') return require('./alert-sounds').playAlertSound(chatServer, f.streamerId, f.streamId || null, f.kind);
+    // The overlay alert feed: the streamer's own room, with the tipper's text moderated (chat/overlay-alerts.js).
+    if (f.type === 'overlay-alert') return require('./overlay-alerts').deliver(chatServer, f, id);
     if (f.type === 'channel-sound') {
         const stream = await ctx.ensureStream(f.streamId);
         if (!stream) missing('Stream not found');
+        if (f.relay && !(await require('./relay-visibility').filter(
+            [{ username: f.relay.username, source_platform: f.relay.sourcePlatform }],
+            { stream, ownerId: stream.user_id, scoped: true },
+        )).length) return;
         const client = { streamId: f.streamId, user: f.userId ? await ctx.getUserById(f.userId) : null, anonId: f.anonId || null };
         return chatServer.triggerChannelSound(null, client, stream, f.command, Array.isArray(f.args) ? f.args : [], f.relay || null);
     }
@@ -269,6 +325,8 @@ const MOD_FIELDS = {
     'relay-hide': ['channel_id', 'platform', 'external_username', 'reason', 'created_by', 'mode'],
     'relay-unhide': ['id', 'channel_id', 'platform', 'external_username'],
     'relay-record': ['platform', 'username'],
+    'relay-log': ['platform', 'channel', 'channel_name', 'username', 'message', 'avatar_url', 'sent_at', 'stream_id', 'hidden'],
+    'archive-removal-decide': ['id', 'decision', 'decided_by', 'note'],
     'tts-voice-override': ['identity_key', 'params', 'set_by'],
     disconnect: ['user_id', 'ip', 'stream_id'],
     log: ['scope_type', 'scope_id', 'actor_user_id', 'target_user_id', 'action_type', 'details'],
@@ -290,7 +348,14 @@ function validateModeration(b) {
     if (b.action.startsWith('relay-') && b.action !== 'relay-unhide' && (!str(b.platform, 80) || !str(b.external_username || b.username, 120))) bad('Invalid relay identity');
     if (b.action === 'relay-hide' && b.mode != null && !['hide', 'ban'].includes(b.mode)) bad('Invalid relay action');
     if (b.action === 'relay-unhide' && !int(b.id) && (!str(b.platform, 80) || !str(b.external_username, 120))) bad('Invalid relay identity');
-    if (b.action === 'tts-voice-override' && (!str(b.identity_key, 120) || (b.params != null && (!obj(b.params) || Object.keys(b.params).some((k) => !['voice', 'pitch', 'speed', 'gap'].includes(k)) || !str(b.params.voice, 80) || ['pitch', 'speed', 'gap'].some((k) => b.params[k] != null && (!Number.isFinite(b.params[k]) || b.params[k] < 0 || b.params[k] > 10)))))) bad('Invalid TTS override');
+    if (b.action === 'archive-removal-decide') {
+        if (!int(b.id) || !['remove', 'decline'].includes(b.decision)) bad('Invalid removal decision');
+        if (b.decided_by != null && !int(b.decided_by) && !str(b.decided_by, 120)) bad('Invalid decided_by');
+        if (b.note != null && !str(b.note, 500)) bad('Invalid note');
+    }
+    // The voice's numbers are clamped by tts-engine (pitch 0-99, speed 80-450 wpm, gap 0-20, rate 0.5-2, semitones -12 to
+    // 12); here only their shape (12-02: this refused every pitch and speed above 10, so no admin's voice was ever saved).
+    if (b.action === 'tts-voice-override' && (!str(b.identity_key, 120) || (b.params != null && (!obj(b.params) || Object.keys(b.params).some((k) => !['voice', 'pitch', 'speed', 'gap', 'voice_id', 'rate', 'semitones', '_voiceInList'].includes(k)) || !str(b.params.voice, 80) || (b.params.voice_id != null && !str(b.params.voice_id, 80)) || ['pitch', 'speed', 'gap', 'rate', 'semitones'].some((k) => b.params[k] != null && !Number.isFinite(b.params[k])))))) bad('Invalid TTS override');
     if (b.action === 'disconnect' && ((!int(b.user_id) && !isIP(b.ip)) || (b.ip != null && !isIP(b.ip)))) bad('Invalid disconnect target');
     if (b.action === 'log' && (!str(b.action_type, 120) || (b.scope_type != null && !['site', 'channel', 'stream', 'room'].includes(b.scope_type)) || (b.scope_id != null && !(b.scope_type === 'room' ? str(b.scope_id, 120) : int(b.scope_id))) || (b.details != null && (!obj(b.details) || JSON.stringify(b.details).length > 8192)))) bad('Invalid moderation log');
 }
@@ -298,6 +363,17 @@ function validateModeration(b) {
 async function writeModeration(b) {
     let rows = [];
     const deletedBy = b.deleted_by == null ? null : String(b.deleted_by);
+    if (b.action === 'archive-removal-decide') {
+        const out = await require('../archive/removal').createRemovalRequests({ database: db })
+            .decide(b.id, b.decision, { by: b.decided_by == null ? null : String(b.decided_by), note: b.note || null });
+        if (!out.ok) {
+            const err = new Error(out.notFound ? 'Removal request not found' : out.state ? `Request already ${out.state}` : 'Invalid removal decision');
+            err.status = out.notFound ? 404 : out.state ? 409 : 400;
+            throw err;
+        }
+        // Archive-only approval: no native chat row is deleted and no native delete broadcast is delivered.
+        return { request: { id: out.id, status: out.status, ref: out.ref }, removed: out.removed || null };
+    }
     if (b.action.startsWith('delete-')) {
         if (b.action === 'delete-message') rows = await db.all('SELECT id, stream_id, channel_user_id FROM chat_messages WHERE id = ? AND is_deleted = 0', [b.id]);
         else if (b.action === 'delete-user-messages') rows = await db.all(`SELECT id, stream_id, channel_user_id FROM chat_messages WHERE user_id = ? AND is_deleted = 0${b.stream_id ? ' AND stream_id = ?' : ''}`, b.stream_id ? [b.user_id, b.stream_id] : [b.user_id]);
@@ -321,7 +397,9 @@ async function writeModeration(b) {
     else if (b.action === 'relay-hide') result = await db.hideRelayUser({ channelId: b.channel_id, platform: b.platform, externalUsername: b.external_username, action: b.mode || 'hide', reason: b.reason, createdBy: b.created_by });
     else if (b.action === 'relay-unhide') result = b.id ? await db.unhideRelayUser(b.id) : await db.unhideRelayUserByIdentity(b.channel_id, b.platform, b.external_username);
     else if (b.action === 'relay-record') result = await db.recordRelayUser(b.platform, b.username);
-    else if (b.action === 'tts-voice-override') result = b.params ? await db.setTtsVoiceOverride(b.identity_key, b.params, b.set_by) : await db.deleteTtsVoiceOverride(b.identity_key);
+    // 12-19: every public relay message is logged where it was sent, hidden or banned senders included (relay_log)
+    else if (b.action === 'relay-log') result = await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
+    else if (b.action === 'tts-voice-override') result = b.params ? await db.setTtsVoiceOverride(b.identity_key, require('./tts-engine').clampVoiceParams(b.params), b.set_by) : await db.deleteTtsVoiceOverride(b.identity_key);
     else if (b.action === 'log') result = await db.logModerationAction(b);
     return { changes: result?.changes || 0, id: result?.lastInsertRowid ? Number(result.lastInsertRowid) : null };
 }
@@ -343,7 +421,7 @@ function validateInvalidate(b) {
 }
 async function deliverInvalidate(chatServer, b) {
     if (b.user_data) await chatServer.sendUserUpdate(b.user, b.user_data);
-    else if (b.user) { ctx.invalidateUser(b.user); await ctx.ensureUsers([b.user]).catch(() => {}); }
+    else if (b.user) await chatServer.refreshUserNames(b.user);
     if (b.channel) await ctx.invalidateChannel(b.channel);
     if (b.approvals) ctx.invalidateApprovals(b.approvals);
     if (b.bans) await ctx.invalidateBans();
@@ -352,7 +430,7 @@ async function deliverInvalidate(chatServer, b) {
 function createInternalIngress({ chatServer }) {
     const r = express.Router();
     r.post('/messages', serviceAuth.guard('chat.message.send'), endpoint('messages', validateMessage, writeMessage, (b, result) => deliverMessage(chatServer, b, result)));
-    r.post('/events', serviceAuth.guard('chat.event.publish'), endpoint('events', validateEvent, async () => ({}), (b) => deliverEvent(chatServer, b)));
+    r.post('/events', serviceAuth.guard('chat.event.publish'), endpoint('events', validateEvent, writeEvent, (b, saved) => deliverEvent(chatServer, b, saved)));
     r.post('/moderation', serviceAuth.guard('chat.moderation.write'), endpoint('moderation', validateModeration, writeModeration, (b, result) => deliverModeration(chatServer, b, result)));
     r.post('/invalidate', serviceAuth.guard('chat.cache.invalidate'), endpoint('invalidate', validateInvalidate, async () => ({}), (b) => deliverInvalidate(chatServer, b)));
     r.get('/presence', serviceAuth.guard('chat.presence.read'), async (req, res) => {

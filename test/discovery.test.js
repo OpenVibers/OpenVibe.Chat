@@ -15,6 +15,8 @@ const req = async (path) => {
     const r = await fetch(`${h.base}${path}`, { redirect: 'manual' });
     return { status: r.status, type: r.headers.get('content-type') || '', cache: r.headers.get('cache-control') || '', text: await r.text() };
 };
+// The Command line section names public API routes; every other artifact still stays free of private paths.
+const withoutCli = (text) => text.replace(/## Command line[\s\S]*?(?=\n## )/, '');
 // Anything that would only exist for one person, or that a crawler must not follow.
 const PRIVATE = [/\/messages/, /\/settings/, /\/auth\//, /\/api\//, /\/internal\//, /\/ws\//, /private-room/, /token/, /secret/i];
 
@@ -42,17 +44,45 @@ t('/llms.txt describes the site, its public pages and its machine-readable endpo
     for (const of_ of [`${SITE}/`, `${SITE}/rooms`, `${SITE}/updates`, `${SITE}/sitemap.xml`]) {
         assert.ok(r.text.includes(of_), `mentions ${of_}`);
     }
-    for (const re of PRIVATE) assert.ok(!re.test(r.text), `no private path in llms.txt (${re})`);
+    for (const re of PRIVATE) assert.ok(!re.test(withoutCli(r.text)), `no private path in llms.txt (${re})`);
+    // AGT-5: every page is linked at its twin; Optional last.
+    assert.ok(r.text.includes(`(${SITE}/index.md)`) && r.text.includes(`(${SITE}/rooms.md)`), 'own pages link their twins');
+    assert.ok(r.text.includes(`(${SITE}/vibe.md)`) && r.text.includes(`(${SITE}/updates.md)`) && r.text.includes(`(${SITE}/developers.md)`), 'Vibe, Developers and Updates have twins now');
+    assert.ok(r.text.includes('\n## Optional\n') && r.text.lastIndexOf('\n## ') === r.text.indexOf('\n## Optional\n'), 'Optional is last');
+});
+
+t('every page that names a twin has one: /vibe, /developers and /updates too (11-03)', async () => {
+    for (const p of ['/vibe', '/developers', '/updates', '/']) {
+        const page = await fetch(`${h.base}${p}`, { headers: { accept: 'text/html' }, redirect: 'manual' });
+        const named = /text\/markdown/.test(page.headers.get('link') || '');
+        const twin = await req(p === '/' ? '/index.md' : `${p}.md`);
+        assert.ok(named, `${p} names a twin`);
+        assert.strictEqual(twin.status, 200, `${p}'s twin answers`);
+        assert.match(twin.type, /^text\/markdown/);
+    }
+});
+
+t('/llms-full.txt carries every public page and what it is, at least 500 characters', async () => {
+    const r = await req('/llms-full.txt');
+    assert.strictEqual(r.status, 200);
+    assert.match(r.type, /^text\/plain/);
+    assert.match(r.cache, /public/, 'cached like llms.txt');
+    assert.match(r.text, /^# OpenVibe\.Chat/, 'llmstxt.org: the name first');
+    assert.ok(r.text.length >= 500, `real content, not a stub (${r.text.length} characters)`);
+    const sitemap = await req('/sitemap.xml');
+    for (const m of sitemap.text.matchAll(/<loc>([^<]+)<\/loc>/g)) assert.ok(r.text.includes(m[1]), `llms-full.txt names ${m[1]}`);
+    for (const p of ['/terms', '/privacy', '/dmca']) assert.ok(r.text.includes(`${SITE}${p}`), `llms-full.txt names ${p}`);
+    for (const re of PRIVATE) assert.ok(!re.test(withoutCli(r.text)), `no private path in llms-full.txt (${re})`);
 });
 
 t('/robots.txt keeps every Disallow and welcomes the search and AI crawlers', async () => {
     const r = await req('/robots.txt');
     assert.strictEqual(r.status, 200);
     assert.match(r.type, /^text\/plain/);
-    for (const d of ['/r/*/settings', '/messages', '/settings', '/auth/', '/api/']) {
+    for (const d of ['/r/*/settings', '/messages', '/settings', '/auth/', '/api/', '/vibe/']) {
         assert.ok(r.text.includes(`Disallow: ${d}`), `still disallows ${d}`);
     }
-    for (const a of ['/', '/updates', '/rooms', '/r/']) assert.ok(r.text.includes(`Allow: ${a}`), `allows ${a}`);
+    for (const a of ['/', '/vibe', '/updates', '/rooms', '/r/']) assert.ok(r.text.includes(`Allow: ${a}`), `allows ${a}`);
     assert.match(r.text, /Sitemap: https:\/\/openvibe\.chat\/sitemap\.xml/);
     assert.match(r.text, /User-agent: GPTBot/);
     assert.match(r.text, /User-agent: ClaudeBot/);
@@ -63,7 +93,7 @@ t('/sitemap.xml is the public pages with a real lastmod, never today', async () 
     assert.strictEqual(r.status, 200);
     assert.match(r.type, /^application\/xml/);
     assert.match(r.text, /^<\?xml version="1\.0" encoding="UTF-8"\?>/);
-    for (const p of ['/', '/rooms', '/updates', '/r/night-owls']) {
+    for (const p of ['/', '/vibe', '/rooms', '/updates', '/r/night-owls']) {
         assert.ok(r.text.includes(`<loc>${SITE}${p === '/' ? '/' : p}</loc>`), `lists ${p}`);
     }
     assert.ok(!r.text.includes('private-room'), 'a private room is not in the sitemap');
@@ -80,6 +110,25 @@ t('/sitemap.xml is the public pages with a real lastmod, never today', async () 
     assert.ok(home.includes('<lastmod>2026-01-02</lastmod>'), 'the home page lastmod is the message\'s own day');
     const room = r.text.split('<url>').find((u) => u.includes(`<loc>${SITE}/r/night-owls</loc>`));
     assert.ok(room.includes('<lastmod>2026-02-03</lastmod>'), 'the room lastmod is its last_message_at');
+});
+
+t('/.well-known/security.txt is RFC 9116, canonical to this site, valid for a year', async () => {
+    const r = await req('/.well-known/security.txt');
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.type, 'text/plain; charset=utf-8');
+    assert.strictEqual(r.cache, 'public, max-age=86400');
+    const fields = new Map();
+    for (const line of r.text.split('\n')) if (line.trim()) {
+        const m = line.match(/^([A-Za-z-]+): (.+)$/);
+        assert.ok(m, `every security.txt line is "Name: value" (got "${line}")`);
+        fields.set(m[1], m[2]);
+    }
+    for (const key of ['Contact', 'Expires', 'Preferred-Languages', 'Canonical', 'Policy']) assert.ok(fields.has(key), `security.txt names ${key}`);
+    assert.strictEqual(fields.get('Contact'), 'mailto:security@openvibe.network');
+    assert.ok(Date.parse(fields.get('Expires')) > Date.now(), 'Expires is in the future');
+    const canonical = new URL(fields.get('Canonical'));
+    assert.strictEqual(canonical.host, new URL(SITE).host, 'Canonical is this site\'s own host');
+    assert.strictEqual(canonical.pathname, '/.well-known/security.txt');
 });
 
 t('the home page carries JSON-LD: WebSite plus the site\'s primary type', async () => {
@@ -112,6 +161,15 @@ t('/terms, /privacy and /dmca are this site\'s own documents (the Frame\'s foote
         assert.match(r.type, /^text\/html/);
         assert.ok(r.text.includes('openvibe.chat'), `${p} names openvibe.chat`);
     }
+});
+
+t('the public archive stays off until the settings opt-out exists: no pages, no sitemap traces', async () => {
+    assert.strictEqual((await req('/logs')).status, 404, '/logs is not mounted while CHAT_ARCHIVE_PAGES is off');
+    assert.strictEqual((await req('/logs/sitemap.xml')).status, 404, 'no archive sitemap while off');
+    const robots = await req('/robots.txt');
+    assert.ok(!robots.text.includes('/logs/sitemap.xml'), 'robots does not name an unmounted sitemap');
+    const sm = await req('/sitemap.xml');
+    assert.ok(!sm.text.includes(`${SITE}/logs`), 'the main sitemap does not list /logs while off');
 });
 
 t.run(async () => { if (h && h.close) await h.close(); });

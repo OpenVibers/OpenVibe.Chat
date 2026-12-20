@@ -30,6 +30,7 @@ const LIMITS = { title: 200, details: 6000, result: 20000, error: 500, url: 2000
 const PER_PERSON_HOUR = 20;
 const PER_ROOM_DAY = 300;
 const POLL_MS = 10_000;
+const ACTOR_TASK = /^tsk_[0-9A-HJKMNP-TV-Z]{26}$/;
 
 class WorkError extends Error { constructor(status, code, message) { super(message); this.status = status; this.code = code; } }
 const fail = (status, code, message) => { throw new WorkError(status, code, message); };
@@ -44,10 +45,10 @@ function shape(t, room) {
     try { sources = JSON.parse(t.sources || '[]'); } catch { sources = []; }
     return {
         id: Number(t.id), title: t.title, details: t.details || '', kind: t.kind, status: t.status, via: t.via,
-        quick: QUICK.has(t.kind),
+        quick: QUICK.has(t.kind), actor_task: t.actor_task || null,
         requested_by: { id: Number(t.requested_by), username: t.requester_username || null, name: t.requester_name || t.requester_username || 'someone' },
         runner: t.runner || null, result: t.result || null, result_url: t.result_url || null, sources: Array.isArray(sources) ? sources : [],
-        error: t.error || null, cost_usd: t.cost_usd == null ? null : Number(t.cost_usd),
+        error: t.error || null, cost_usd: t.cost_usd == null ? null : Number(t.cost_usd), how: t.how || null,
         created_at: t.created_at, started_at: t.started_at || null, finished_at: t.finished_at || null,
         url: `/r/${room.slug}/tasks/${Number(t.id)}`,
     };
@@ -83,6 +84,30 @@ async function get(room, user, id) {
     return shape(t, room);
 }
 
+/**
+ * The newest task in a chat when OpenVibe.Actor holds it: its thread is the conversation whose canvas Chat draws
+ * beside a Vibe chat (plan HO9). A newer task a worker took, or one Actor refused, has no thread, so there is nothing
+ * to draw beside it even when an older Actor task had a canvas.
+ */
+async function newestActor(room, user) {
+    await mustRead(room, user);
+    const t = await db.get(`${TASK_SELECT} WHERE t.room_id = ? ORDER BY t.id DESC LIMIT 1`, [room.id]);
+    if (!t || !t.actor_task || !ACTOR_TASK.test(String(t.actor_task))) return null;
+    return { id: Number(t.id), thread: String(t.actor_task), status: t.status };
+}
+
+/** The agent's step for this task (design 2026-11-07): a title, an outcome and a link, never the person's words. */
+async function announceStep(room, task, { topic = null, status = null, ...rest } = {}) {
+    if (!task) return null;
+    try {
+        return await require('../events/agent-step').emitAgentStep(task, room, { baseUrl: config.web.baseUrl, topic, status, ...rest });
+    } catch (err) {
+        // A step that could not be queued never fails the task it describes; the outbox says why.
+        console.warn('[Workspace] agent step:', err && err.message);
+        return null;
+    }
+}
+
 /** Tell every open page of the room that the queue changed (the panel refreshes itself). */
 function changed(room, task) {
     try { require('../chat/chat-server').broadcastToRoom(room.id, { type: 'room_task', room: room.slug, task: task ? { id: task.id, status: task.status } : null }); } catch { /* sockets are optional */ }
@@ -105,6 +130,33 @@ async function add(room, user, { title, details = '', kind = 'research', via = '
     const id = Number(r.lastInsertRowid);
     if (QUICK.has(k)) await startOnActor(room, await row(room, id), deps);
     const task = shape(await row(room, id), room);
+    await announceStep(room, await row(room, id), { status: task.status });
+    changed(room, task);
+    return task;
+}
+
+/** A server member asked an attached Actor agent. Its owner opted in when attaching it to this channel. */
+async function addAgentMemberRun(room, user, member, message, deps = {}) {
+    if (!require('./ai-members').actorMembersEnabled() || !room.server_id || member.link_service !== 'actor' || !member.created_by_subject)
+        fail(403, 'work.actor_member_disabled', 'Actor agents are not enabled in this channel');
+    const title = oneLine(String(message.message || '').replace(new RegExp(`@${member.handle}\\b`, 'i'), ''), LIMITS.title) || `Ask ${member.name}`;
+    const history = await rooms.history(room, { limit: 16 });
+    const context = history.map((m) => `${oneLine(m.display_name || m.username || 'Member', 40)}: ${oneLine(m.message, 500)}`).join('\n').slice(-6000);
+    const input = `You are answering in the OpenVibe.Chat server channel #${room.name}. ${user.display_name || user.username || 'A member'} asked you. Your answer will be posted for everyone in that channel. Do not include private memory, credentials or account details in the public answer. Recent channel messages:\n${context}\n\nAnswer the latest message directly.`.slice(0, 8000);
+    const inserted = await db.run(`INSERT INTO room_tasks (room_id, title, details, kind, requested_by, requested_subject, via, source_message, runner, actor_member_id)
+        VALUES (?, ?, '', 'answer', ?, ?, 'api', ?, ?, ?)`,
+    [room.id, title, user.id, member.created_by_subject, message.id, `agent:${member.link_resource}`, member.id]);
+    const id = Number(inserted.lastInsertRowid);
+    const agent = require('./vibe-agents');
+    const started = await agent.run(member.created_by_subject, member.link_resource, input, deps);
+    if (!started.task || !ACTOR_TASK.test(String(started.task.id || ''))) {
+        await setStatus(room, id, { status: 'failed', error: oneLine(started.error || 'OpenVibe Actor did not start this agent', LIMITS.error), finished_at: nowText() });
+        await announce(room, await row(room, id), deps).catch(() => {});
+        return shape(await row(room, id), room);
+    }
+    await setStatus(room, id, { actor_task: started.task.id, status: 'running', started_at: nowText() });
+    const task = shape(await row(room, id), room);
+    await announceStep(room, await row(room, id), { status: 'running' });
     changed(room, task);
     return task;
 }
@@ -126,6 +178,7 @@ async function cancel(room, user, id, deps = {}) {
     if (t.actor_task) await actorCall('POST', `/api/v1/tasks/${encodeURIComponent(t.actor_task)}/cancel`, t.requested_subject, null, deps).catch(() => null);
     await setStatus(room, t.id, { status: 'cancelled', finished_at: nowText(), error: `Cancelled by ${user.display_name || user.username || 'someone'}` });
     const task = shape(await row(room, t.id), room);
+    await announceStep(room, await row(room, t.id), { status: 'cancelled', reason: task.error });
     changed(room, task);
     return task;
 }
@@ -162,6 +215,7 @@ async function claim(room, user, id, { runner = null } = {}) {
     const r = await db.run("UPDATE room_tasks SET status = 'running', runner = ?, started_at = ov_now(), updated_at = ov_now() WHERE id = ? AND room_id = ? AND status = 'queued'", [who, t.id, room.id]);
     if (!r.changes) fail(409, 'work.taken', 'Someone took it a moment ago');
     const task = shape(await row(room, t.id), room);
+    await announceStep(room, await row(room, t.id), { status: 'running' });
     changed(room, task);
     return task;
 }
@@ -181,6 +235,7 @@ async function report(room, user, id, { status, result = '', result_url = null, 
         if (!url) fail(422, 'work.url', 'result_url is an https address');
     }
     await setStatus(room, t.id, { status, result: clean(result, LIMITS.result) || null, result_url: url, error: status === 'failed' ? (oneLine(error, LIMITS.error) || 'It did not work out') : null, finished_at: nowText() });
+    await announceStep(room, await row(room, t.id), { status, reason: status === 'failed' ? (oneLine(error, LIMITS.error) || 'It did not work out') : null });
     await announce(room, await row(room, t.id), deps);
     return shape(await row(room, t.id), room);
 }
@@ -227,8 +282,23 @@ async function startOnActor(room, t, deps = {}) {
         const task = await actorCall('POST', '/api/v1/tasks', t.requested_subject, { task: actorText(t), idempotency_key: `chat-room-task-${t.id}` }, deps);
         // A task a worker could take stays taken while Actor holds it, so nobody claims it twice.
         await setStatus(room, t.id, { actor_task: String(task.id), runner: 'actor', status: task.state === 'running' || !QUICK.has(t.kind) ? 'running' : 'queued', started_at: nowText() });
+        await announceStep(room, await row(room, t.id), { status: task.state === 'running' || !QUICK.has(t.kind) ? 'running' : 'queued' });
+        if (Number(room.assistant) === 1 && ACTOR_TASK.test(String(task.id || ''))) {
+            try {
+                const member = await db.get("SELECT * FROM room_ai_members WHERE room_id = ? AND enabled = 1 ORDER BY (handle = 'vibe') DESC, id LIMIT 1", [room.id]);
+                if (member) {
+                    const runUrl = `https://openvibe.network/api/frame/agent-runs/actor/${task.id}`;
+                    const posted = await (deps.rooms || rooms).postAsAi(room, member, `Working on “${t.title}”`, { card: {
+                        kind: 'agent-run', title: t.title, status: 'running', url: `https://openvibe.actor/tasks/${task.id}`,
+                        run_url: runUrl, events_url: `${runUrl}/events`, at: Date.now()
+                    } });
+                    try { require('../chat/chat-server').broadcastToRoom(room.id, { type: 'room_message', room: room.slug, message: posted }); } catch { /* sockets are optional */ }
+                }
+            } catch { /* the task keeps running if its chat card cannot be posted */ }
+        }
     } catch (err) {
         await setStatus(room, t.id, { status: 'failed', runner: 'actor', error: oneLine(err.message, LIMITS.error), finished_at: nowText() });
+        await announceStep(room, await row(room, t.id), { status: 'failed', reason: oneLine(err.message, LIMITS.error) });
         await announce(room, await row(room, t.id), deps).catch(() => {});
     }
 }
@@ -241,11 +311,15 @@ async function poll(deps = {}) {
         if (!room) continue;
         let task;
         try { task = await actorCall('GET', `/api/v1/tasks/${encodeURIComponent(t.actor_task)}`, t.requested_subject, null, deps); } catch (err) {
-            if (err.status === 404) { await setStatus(room, t.id, { status: 'failed', error: 'OpenVibe.Actor no longer has this task', finished_at: nowText() }); await announce(room, await row(room, t.id), deps).catch(() => {}); }
+            if (err.status === 404) { await setStatus(room, t.id, { status: 'failed', error: 'OpenVibe.Actor no longer has this task', finished_at: nowText() }); await announceStep(room, await row(room, t.id), { status: 'failed', reason: 'OpenVibe.Actor no longer has this task' }); await announce(room, await row(room, t.id), deps).catch(() => {}); }
             continue;
         }
         const state = task && task.state;
-        if (state === 'running' && t.status !== 'running') { await setStatus(room, t.id, { status: 'running' }); changed(room, { id: Number(t.id), status: 'running' }); continue; }
+        if (state === 'running' && t.status !== 'running') { await setStatus(room, t.id, { status: 'running' }); await announceStep(room, await row(room, t.id), { status: 'running' }); changed(room, { id: Number(t.id), status: 'running' }); }
+        // The agent handed its person a step on its desk (Desks plan D4): Vibe asks them here, once per hand-off.
+        if (state === 'running' && task.needs_you && task.needs_you.url) await askPerson(room, t, task.needs_you, deps).catch(() => {});
+        // The agent works on a desk of its own (Desks plan): in a Vibe chat, Vibe offers to watch it and take it over, once.
+        if (state === 'running' && task.desk && task.desk.url && Number(room.assistant) === 1) await showDesk(room, t, task.desk, deps).catch(() => {});
         if (!DONE.has(state)) continue;
         const r = task.result || {};
         const sources = (Array.isArray(r.sources) ? r.sources : []).map((s) => (typeof s === 'string' ? s : s && s.url)).filter((u) => /^https?:\/\//.test(String(u || ''))).slice(0, 12);
@@ -257,14 +331,58 @@ async function poll(deps = {}) {
             status: state, result: state === 'succeeded' ? clean(r.answer, LIMITS.result) || null : null, sources: JSON.stringify(sources), how,
             error: state === 'succeeded' ? null : oneLine((task.error && (task.error.detail || task.error.code)) || state, LIMITS.error), cost_usd: cost, finished_at: nowText(),
         });
+        await announceStep(room, await row(room, t.id), { status: state, costUsd: cost, reason: state === 'succeeded' ? null : oneLine((task.error && (task.error.detail || task.error.code)) || state, LIMITS.error) });
         await announce(room, await row(room, t.id), deps).catch(() => {});
     }
+}
+
+// Hand-offs already asked about (actor task | its step's seq), so a poll every few seconds asks once.
+const asked = new Set();
+
+/** Vibe asks the person to take the agent's desk for one step (a sign-in, a CAPTCHA), with the link to it. */
+async function askPerson(room, t, needs, deps = {}) {
+    const key = `${t.actor_task}|${Number(needs.seq)}`;
+    if (asked.has(key) || !/^https:\/\//.test(String(needs.url || ''))) return null;
+    if (asked.size > 2000) asked.clear();
+    asked.add(key);
+    const members = await db.all('SELECT * FROM room_ai_members WHERE room_id = ? AND enabled = 1 ORDER BY (handle = \'vibe\') DESC, id LIMIT 1', [room.id]);
+    const member = members[0];
+    if (!member) return null;
+    const what = oneLine(needs.what, 300) || 'one step only you can do';
+    const text = `🙋 Your agent needs you for "${t.title}": ${what}\n\nOpen its desk, take it over, do it, then let go; it goes on by itself: ${oneLine(needs.url, LIMITS.url)}`;
+    const roomsMod = deps.rooms || rooms;
+    const posted = await roomsMod.postAsAi(room, member, text);
+    try { require('../chat/chat-server').broadcastToRoom(room.id, { type: 'room_message', room: room.slug, message: posted }); } catch { /* sockets are optional */ }
+    return posted;
+}
+
+// Tasks whose desk Vibe already offered (actor task), so a poll every few seconds offers it once.
+const shownDesks = new Set();
+
+/** Vibe offers the person the link to watch the agent's desk live and take it over (Desks plan: Watch, Take over). */
+async function showDesk(room, t, desk, deps = {}) {
+    const key = String(t.actor_task);
+    if (shownDesks.has(key) || !/^https:\/\//.test(String(desk.url || ''))) return null;
+    if (shownDesks.size > 2000) shownDesks.clear();
+    shownDesks.add(key);
+    const members = await db.all('SELECT * FROM room_ai_members WHERE room_id = ? AND enabled = 1 ORDER BY (handle = \'vibe\') DESC, id LIMIT 1', [room.id]);
+    const member = members[0];
+    if (!member) return null;
+    const what = desk.kind === 'browser' ? 'a browser of its own' : 'a desk of its own';
+    const text = `🖥️ Your agent is working on "${t.title}" in ${what}. Watch it live, and take it over whenever you like (it waits while you use it): ${oneLine(desk.url, LIMITS.url)}`;
+    const roomsMod = deps.rooms || rooms;
+    const posted = await roomsMod.postAsAi(room, member, text);
+    try { require('../chat/chat-server').broadcastToRoom(room.id, { type: 'room_message', room: room.slug, message: posted }); } catch { /* sockets are optional */ }
+    return posted;
 }
 
 /** The room hears how a task ended, from its Vibe (or its first AI member), once. */
 async function announce(room, t, deps = {}) {
     if (!t || t.posted_message || !DONE.has(t.status)) { changed(room, t && shape(t, room)); return null; }
-    const members = await db.all('SELECT * FROM room_ai_members WHERE room_id = ? AND enabled = 1 ORDER BY (handle = \'vibe\') DESC, id LIMIT 1', [room.id]);
+    if (String(t.runner || '').startsWith('agent:') && !t.actor_member_id) { changed(room, shape(t, room)); return null; }
+    const members = t.actor_member_id
+        ? await db.all('SELECT * FROM room_ai_members WHERE room_id = ? AND id = ? LIMIT 1', [room.id, t.actor_member_id])
+        : await db.all('SELECT * FROM room_ai_members WHERE room_id = ? AND enabled = 1 ORDER BY (handle = \'vibe\') DESC, id LIMIT 1', [room.id]);
     const member = members[0];
     const who = t.requester_name || t.requester_username || 'someone';
     const asked = Number(room.assistant) === 1 ? '' : ` (asked by ${who})`;   // a Vibe chat has one person in it
@@ -306,4 +424,4 @@ function stop() { if (timer) clearInterval(timer); timer = null; }
 
 function _setTokens(t) { tokens = t; }
 
-module.exports = { KINDS, QUICK, WorkError, list, get, add, cancel, claim, report, runOnComputer, poll, announce, start, stop, shape, _setTokens };
+module.exports = { KINDS, QUICK, WorkError, list, get, newestActor, add, addAgentMemberRun, cancel, claim, report, runOnComputer, poll, announce, start, stop, shape, _setTokens };

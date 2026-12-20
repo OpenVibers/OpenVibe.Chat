@@ -1,7 +1,13 @@
+![OpenVibe.Chat](https://openvibe.chat/shared/social/chat.jpg)
+
 # OpenVibe.Chat
 
-> Group chats with AI members (each on its own model, with tools), servers with text and voice channels, pictures,
-> DMs, calls, Live's stream chat with TTS and audio queues, moderation and presence — one identity, every conversation.
+**Open source chat for communities** — [openvibe.chat](https://openvibe.chat). Servers with text and voice channels, AI members on their own models, DMs, calls, Live's stream chat with TTS, moderation and presence — one identity, every conversation.
+
+**Live site:** https://openvibe.chat · **API docs:** https://openvibe.services · **For AI:** https://openvibe.chat/llms.txt
+**Run it:** `npm ci && npm run dev` (Node 22 or newer) · **Tests:** `npm test`
+
+Part of the [OpenVibe network](https://openvibe.network); [help](https://openvibe.help) and the [developer API](https://openvibe.services).
 
 **Status:** alpha — deployed. Since the cutover on 2026-09-23 at 02:03 UTC,
 Chat is the authority for openvibe.live's chat in every mode: the service runs on `openvibe-ovh`
@@ -32,6 +38,18 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
   DMs (`dm.js`, `/api/dm/*`), chat history (`history-store.js`, `/api/chat/*`), TTS (`tts-engine.js`,
   `/api/tts/*`), 101soundboards and channel sounds (`/api/sounds*`), moderation utils and the word
   filter, the deploy-notice card. Changes are confined to where they touched Live's data.
+- **A channel room can be joined by its name** (2026-10-31): `join` takes `channel: '<username>'` next
+  to `channelUserId`, so a client that only knows the channel's name (the overlay page on
+  `openvibe.live`) sits in that channel's room — live or not — without a stream id. The name is
+  resolved to the channel's owner and cached for a minute. Naming a channel grants nothing: the
+  socket stays anonymous, exactly an anonymous viewer in that room.
+- **For bots on `/ws/chat`** (Maticus, 2026-10-26): a `!word` that is not a channel sound is sent to Live as
+  `button:<word>` for a signed-in viewer, so it presses the channel robot's button of that name, and says nothing when
+  there is none. A token in the socket's address (`?token=`) is never read; the socket gets a `system` frame with
+  `code: "token_in_url"` saying to send an `Authorization: Bearer` header or the join's `token`. When a channel goes
+  live again, sockets still on one of its ended streams (same slot) move to the new stream and get
+  `{ type: "stream_changed", stream_id, previous_stream_id, channel_user_id }`, so a bot stays in the viewer list,
+  TTS and sounds without re-joining (`live-context.onStreamLive`, from the active-streams sync).
 - **The TTS and sound queue** (`audio-queue.js`, table `audio_requests`). TTS, channel `!sounds` and
   101soundboards clips are persisted requests played one at a time per room, across every Chat
   process (a claim holds the room's advisory lock; a partial unique index allows one `playing` row
@@ -109,6 +127,14 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     Routes (Live's paths, parameters, shapes and public visibility, now under `/api/chat/ai/`):
     `GET /global`, `/timeline` (`?before=&since=&q=&limit=`), `/user/:id`, `/anon/:anonId`,
     `/relay/:platform/:username`, `/timeline/:username`.
+  - **Person chat memory** (`server/ai/person-memory.js`) is a separate default-off worker
+    (`CHAT_PERSON_MEMORY_ENABLED=1`). It summarizes new messages into channel day records,
+    folds days into weeks and weeks into months, and keeps an own-view cross-channel rollup.
+    The `chat.person-memory` workflow in OpenVibe.AI routes model calls through Exchange;
+    the worker checks its $0.25 UTC-day spend ledger before calls (maximum 25 calls, 450 output tokens each).
+    `GET /api/v1/people/:username/memory?channel=&level=day|week|month` returns public
+    fields; the person and channel owner see the private fields. A person's `DELETE` erases
+    their records and opts out; `PUT .../preferences` with `{"opted_out":false}` opts back in.
 
 ## How it fits the network
 
@@ -121,12 +147,15 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
 | The six chat tables (moderators, moderation settings, emotes, tags, AI summaries, timeline) | **Chat** (C-04 done) | Chat's own database; Live reads through `GET /internal/moderation/*` (`chat.moderation.read`), 30 s cached |
 | Emote image bytes | **OpenVibe.Media** (namespace `chat`) | `server/media/client.js` (openvibe-sdk `createObjectsClient`), Chat's service token (`media.object.upload` / `.delete`); the row keeps `media_url` + `media_asset_id` |
 | Chat-AI summaries (global / per-chatter insight + timeline) | **OpenVibe.AI** (namespace `chat.*`) | `server/ai/client.js` (openvibe-sdk `createAiClient`), Chat's service token (`ai.run.create` / `ai.run.read`); workflows `chat.global` / `chat.profile`; extractive fallback when AI does not answer |
+| Vibe's search (OpenVibe and the web) | **OpenVibe.Search** (Search Fabric, `GET /api/v1/query`) | `server/rooms/search-fabric.js` (openvibe-sdk/search 0.70), Chat's service token (Network grants `search.query.delegate` on `openvibe.search`), the person in `X-OV-Subject`; each result keeps its provider, date and URL; Search's `/api/v1/search` and Actor's web task are the fallbacks only when the fabric is down |
+| Vibe personas (name, glyph, hue, topic, avatar) | **OpenVibe.AI / Exchange** and **OpenVibe.Media** | `server/persona/index.js`: `ai.complete` with an explicit catalogue model and `chat.persona.image` for a picture, Chat's service token; each run's `usage.cost_usd` is kept in `vibe_persona_spend` under the owner's cap; avatar bytes go to Media (namespace `chat`) |
 | Identity | **OpenVibe.Network** | user tokens are resolved by Live (its account links); service tokens from `/oauth/token` |
 | Events | **OpenVibe.Events** | `service_outbox` (openvibe-sdk outbox) → `POST /api/v1/events` when `EVENTS_URL` and `OV_OAUTH_CLIENT_SECRET` are set (`events.event.publish`); Chat's subscriptions deliver to `POST /internal/events` (`server/events/consumer.js`, `events.subscription.manage`) |
 
 Migration 0008 copies pending `events_outbox` rows into `service_outbox`. The old table stays through the N-1 rollback window; a later contract migration removes it.
 | A person's chat preferences | **OpenVibe.Network** user module `chat.preferences` (Chat owns the namespace) | `server/prefs/` → `GET/PUT/DELETE /internal/modules/chat.preferences/:subject` (`network.modules.read` / `.write`), cached per person |
 | Member badges | **OpenVibe.VIP** (Billing holds the entitlement) | `server/vip/badges.js` → `POST /api/v1/entitlements/check` with `product: 'chat'` (`vip.entitlement.check`), behind the shared product cache |
+| The person's friends (one friend system across every site, plan §AB.51) | **OpenVibe.Network** | `server/chat/network-friends.js` → `GET /internal/friends?subject=…` (`network.friends.read`), Chat's service token; the answer is kept for a minute per person. The friends are in `GET /api/dm/contacts` and in the side column, first, and a DM start by username finds a friend Chat has never talked to |
 
 ### Data
 
@@ -315,11 +344,20 @@ quiet (independent of the insight job's `CHAT_AI_ENABLED`). An AI member linked 
 `CHAT_FOOD_INTERNAL_URL`). API: `GET|POST /api/chat/rooms/:slug/ai-members`, `PATCH|DELETE …/ai-members/:id` (people
 only; members see names and handles, managers the set-up); the settings page manages them without JavaScript. A room
 member can also be added by account subject: `POST /api/chat/rooms/:slug/members { subject: "usr_…" }`. Deleting an
-account keeps the AI members it added (they belong to the room) without its subject on them, and exports them.
+account keeps the ordinary AI members it added (they belong to the room) without its subject on them, and exports them.
+
+**Actor agents in server channels** (`actor_members_enabled` in Chat owner settings, on by default; `CHAT_ACTOR_MEMBERS=1` forces it on): a server manager can attach one of their own
+OpenVibe.Actor agents to a channel from its AI members settings. Anyone who can post in that channel can mention the
+agent; Chat starts the owner's personal agent through `actor.agent.run`, records a durable room task, and follows it
+through the existing workspace poller. The answer returns as that agent's room message. Actor applies the owner's
+budget, daily cap and approvals. The settings form says the answer is public to the channel. Deleting the owner's
+account removes its attached Actor agents; ordinary room AI members remain. Network must grant Chat `actor.agent.run`
+and Actor must allow Chat to read only the personal agent tasks it started.
 
 **Tools** (`server/rooms/ai-tools.js`; the owner's "modular AI conversation… tool calling"). An AI member's answer
 is a few turns of OpenVibe.AI's `chat.member.turn` (a Chat Completions passthrough with tools, AI#96): the model may
-call `search_openvibe` (OpenVibe.Search's public results, `CHAT_SEARCH_URL`), `current_time`, `roll_dice`,
+call `search_openvibe` (OpenVibe.Search's public results through the Search Fabric's network scope, `CHAT_SEARCH_URL`),
+`web_search` for Vibe (the fabric's web scope; Actor only when the fabric is down), `current_time`, `roll_dice`,
 `pick_one`, and for a member linked to a Food household `household_pantry`; Chat runs them (read-only, bounded, results
 at most 4,000 characters) and sends the results back, at most three rounds with four calls each, then a turn that must
 answer in text. If a turn fails (a provider without tools), the member answers with `chat.member.reply` as before.
@@ -337,6 +375,32 @@ Ann's key"). Removing the key (or the account) sends its members back to OpenVib
 API: `GET|PUT|DELETE /api/chat/me/ai-key` (own sign-in only, not API tokens); pages: `/settings#oc-ai-key` and the
 "Thinks with" choice on each AI member. A server's admins give a text channel AI members at `/r/<channel room>/settings`,
 linked from the channel on the server's settings page.
+
+**A model on their own computer** (AI on your own machines; contracts 0.220.0/0.221.0). The key may instead be provider
+`node`: a `machine` (a `dev_` id from openvibe.link/machines, or `any`, the fastest of theirs that is on) and a model,
+with no key and nothing spent. OpenVibe.AI reaches it through OpenVibe.Bot and the person's OpenVibe Link, only where they
+turned on "Let my AI use this computer's models".
+- **The form** shows only the fields the chosen provider takes (`chat.css` `:has()`). It comes prefilled from Bot's
+  "Use these models in OpenVibe.Chat" (`/settings?own=node&machine=dev_…|any&model=…`).
+- **A room** sees "llama3.1:8b on Fran's computer(s)" (`credentials.memberLabel`).
+- **Vibe** thinks with it when the person ticks "Vibe thinks with it too" (`vibe_own_engine`, migration 0035;
+  `GET|PUT /api/chat/vibe/engine`): every Vibe chat of theirs and each new one. There is no daily limit then. The page
+  says "Vibe thinks with … (change)", "How Vibe did this" says which model answered, and a computer that does not answer
+  is named, with what to check. Removing the key ends it.
+
+**Vibe personas** (`server/persona/`, `migrations/0078_vibe_personas.sql`; the owner, 2026-11-12). Each Vibe
+conversation gets a name and a face made from what it is about, and a new one when the topic changes. The shape is
+`persona { name, glyph, hue, image_url|null, topic, made_at }`, on every item of `GET /api/vibe/conversations` and on
+`chat` in `GET /api/vibe/chat` (null until the first answer, and past the cap). The name also names the chat until the
+person renames it. The first is made after the first answer; then every 8 messages (configurable) the cheapest chat
+model answers one word, `YES` or `NO`, to "has the topic changed?". The glyph is one name from
+`openvibe-shared/glyphs`; an invalid answer is retried once and then replaced from the registry. Auto models are the
+cheapest chat and image models in Exchange's catalogue; every call is `ai.complete` (or Chat's
+`chat.persona.image` workflow for a picture) under Chat's own grant, billed to Chat, with its `usage.cost_usd`
+recorded against the owner's monthly cap. Images are off by default and go to OpenVibe.Media. The owner page is
+`/admin/persona` (spend shown, model choices, interval, cap, remake one chat); the same values are the revisioned
+`chat.persona` namespace, and `GET|POST /api/admin/persona` + `POST /api/admin/persona/remake` are owner-sign-in
+only. `docs/vibe-personas.md` has the shape, settings and test notes.
 
 **Servers** (`server/rooms/servers.js`, `server/rooms/server-routes.js`, `server/web/server-pages.js`,
 `migrations/0013_chat_servers.sql`; the owner's Q14: friend groups and couples first, then communities with servers,
@@ -358,6 +422,11 @@ servers run across the top and the channel list folds away. API: `/api/chat/serv
 delete, join `{ invite? }`, leave, members, channels, invites, `GET /invites/:code`). Deleting an account removes its
 memberships; a server it owned stays without an owner while anyone else is in it, and goes with its channels when
 nobody is.
+
+Forum channels are available by default for a server manager who can connect a Community forum they moderate;
+the owner can disable them with `forum_channels_enabled`. Slash commands and custom server emoji are available by
+default and can be disabled with `CHAT_SLASH_COMMANDS_ENABLED=0` and `CHAT_SERVER_EMOJI_ENABLED=0`. Stage channels
+use Chat's voice rooms and are available by default; the owner can disable them with `stage_channels_enabled`.
 
 **Pictures** (`server/rooms/pictures.js`; the owner's "files and pics" for Chat, through OpenVibe.Pics). A person who
 may post sends a picture from the room's or channel's "Add a picture" form (it works without JavaScript; with it, the
@@ -455,10 +524,12 @@ socket, sends on Enter and keeps a draft typed while signed out through the sign
   `public/web/vibe-md.js`, which escapes everything first and links only http(s)), the last 30 messages at 2,000
   characters each, answers up to 8,000 characters (1,500 tokens). Tools: `search_openvibe`, `read_page` (a page's text
   through OpenVibe.Tools' `read` tool, `CHAT_TOOLS_URL`; Tools decides what may be reached), `web_search` (the open
-  web: an OpenVibe.Actor task for the person who asked, `server/rooms/web-search.js`, with Chat's own token and the
-  person in `X-OV-Subject`; Network grants Chat `actor.task.create` and `actor.task.read`; `CHAT_ACTOR_INTERNAL_URL`;
-  it counts against the person's Actor allowance; Vibe added to a room has it too), the time, dice, picks. It says
-  plainly what it cannot do yet (make pictures, use the person's computer, reminders).
+  web through the Search Fabric's web scope: Search's open index, then its paid/free providers, each result with its
+  URL, provider and date; `server/rooms/search-fabric.js`, `server/rooms/web-search.js`; Chat's service token has
+  `search.query.delegate` and names the person in `X-OV-Subject`; `CHAT_SEARCH_URL`; Vibe added to a room has it too),
+  the time, dice, picks. The pre-fabric paths stay only as fallbacks: `/api/v1/search` for the network scope, and an
+  OpenVibe.Actor web task (`CHAT_ACTOR_INTERNAL_URL`; Network grants `actor.task.create`/`actor.task.read`) when the
+  fabric is down. It says plainly what it cannot do yet (make pictures, use the person's computer, reminders).
 - **Pictures** (`pictures.forModel`, `ai-members.js` `picturesFor`): an AI member (Vibe included) sees the
   OpenVibe.Pics pictures a message links, or those of the asker's message just before it (picture first, then the
   question), at most two, fetched from Pics on this host (Host `openvibe.pics`, at most 4 MB each) and sent as image
@@ -471,6 +542,13 @@ socket, sends on Enter and keeps a draft typed while signed out through the sign
 - **API:** `GET /api/chat/vibe` (chats, allowance), `POST /api/chat/vibe { message }` → 201 `{ room, message }`,
   `PATCH /api/chat/vibe/:slug { name }`, `DELETE /api/chat/vibe/:slug`; then the rooms API for messages. People only
   (an API token gets 403).
+- **Model comparison:** `POST /api/vibe/ask { message, models: [id, ...] }` runs one to three AI catalogue models in
+  parallel on the person's own AI allowance and keys (`on_behalf_of`). `GET /api/vibe/chat` groups their answers under
+  the question with model, provider, cost, elapsed time and run id. `POST /api/vibe/pick` keeps one model for follow-ups;
+  `POST /api/vibe/prefer` submits a pairwise preference to Bench. `GET /api/vibe/models` fills the model sheet. Auto
+  still uses Vibe's existing engine and tools. `GET|POST /api/vibe/import` brings unsealed Exchange chats once through
+  its scoped service export; `POST /api/vibe/import/dismiss` hides the notice. The import needs the
+  `exchange.chat.export` grant to Chat's service client.
 
 ### Support inboxes and the website widget (openvibe.chat/inbox)
 
@@ -803,6 +881,7 @@ server/prefs/              chat preferences in the Network user module chat.pref
 server/calls/              moved from Live: the call server (/ws/call), its REST routes, Live's stream hooks (/internal/calls), the calls lifecycle
 server/media/client.js     OpenVibe.Media objects (namespace chat): emote image bytes, with Chat's own service token
 server/ai/                 moved from Live: chat-ai.js (the rolling insight job, off unless CHAT_AI_ENABLED), client.js (OpenVibe.AI runs, namespace chat.*), extractive.js (the fallback summary)
+server/persona/            Vibe personas: settings.js (chat.persona owner settings), index.js (the first name, the topic check, the cap, the avatar)
 server/db/                 database.js (Live's chat functions, same names and arguments; PostgreSQL, migrations/)
 scripts/                   parity, subscribe-events, n-1-record
 docs/                      calls-cutover.md, parity.md, chat-ingress.md, capabilities-proposal/
@@ -845,7 +924,7 @@ Events: `chat.message.created`, `chat.message.deleted`, `chat.dm.created`, `chat
 `chat.call.*`, `chat.tts.queued|played|failed`. Consumed at `POST /internal/events` (signature v2,
 `CHAT_EVENTS_SECRET`, openvibe-sdk inbox): `live.release.deployed`, `network.module.updated`,
 `network.user.token_valid_after`, `vip.membership.changed`, `network.block.changed`,
-`network.subject.merged`, `network.account.export_requested` and `network.account.deleted` (Chat's own
+`network.account.export_requested` and `network.account.deleted` (Chat's own
 subscriptions, created at boot when missing).
 
 Called elsewhere, as the service principal `chat` ([server/net/service-auth.js](server/net/service-auth.js)):
@@ -940,7 +1019,7 @@ left OpenVibe.Sites, and this repository's vhost serves it.
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.213.0
-- openvibe-sdk: v0.64.0
-- openvibe-shared: v4.12.0
+- openvibe-contracts: v0.479.0
+- openvibe-sdk: v0.227.0
+- openvibe-shared: v4.478.0
 <!-- versions:end -->

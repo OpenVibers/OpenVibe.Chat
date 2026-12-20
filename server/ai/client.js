@@ -13,6 +13,13 @@ const config = require('../config');
 let _ai = null;
 let _http = null;
 let _tokens = null;
+let _complete = null;
+let _catalog = null;   // tests: a recorded catalogue, so no model page or persona test touches the network
+// Why the last run answered nothing, when the caller can show it: `ai.resting` today. Cleared by a run that
+// succeeds. A product asks lastProblem() instead of turning "no answer" into an error.
+let _lastProblem = null;
+const problemOf = (run) => (run && run.error && run.error.code === 'ai.resting' ? 'ai.resting' : null);
+function lastProblem() { return _lastProblem; }
 
 /** The HTTP client behind ai() (Chat's token for openvibe.ai), for calls the SDK's AI client has no method for. */
 function http() { ai(); return _http; }
@@ -42,12 +49,25 @@ function enabled() {
 }
 
 /**
+ * Chat's bearer token for AI (its own service token; no CHAT_AI_ENABLED gate — TTS has its own
+ * setting). For calls the SDK's AI client has no method for (the Exchange speech route).
+ */
+async function bearer() {
+    if (!_tokens) ai();
+    return _tokens.getToken();
+}
+
+/**
  * Run a workflow and return its `output` object, or null: disabled, a refusal, a failed run, or a
  * transport error all answer null — exactly Live's ai-service.structured() contract. `force` runs it even with
  * the insight job switched off (CHAT_AI_ENABLED): a room's AI members have their own switch (CHAT_AI_MEMBERS).
  */
+// The workflows Chat runs in the background (the room insight job), which may take longer than a person waits.
+const BACKGROUND = new Set(['chat.global', 'chat.profile']);
+
 async function structured(workflow, input, opts = {}) {
     if (!(opts.force ? config.oauth.clientSecret : enabled())) return null;
+    _lastProblem = null;
     try {
         const { runs } = ai();
         // A person's own provider key (ai.run-request `credential`): the SDK's runs.create does not carry it, so such a
@@ -60,11 +80,22 @@ async function structured(workflow, input, opts = {}) {
                 ...(opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : { idempotencyKey: false }),
             })
             : await runs.create(workflow, input, {
-                wait: config.ai.waitMs,
+                // A summary is background work: ask for a short wait (inside the HTTP client's 30 s), then poll the
+                // run to its end (2026-11-13: chat.global took 12-76 s and Chat gave up at 30 s, so the room's line
+                // was the extractive fallback while AI's answer arrived after it stopped listening).
+                wait: BACKGROUND.has(workflow) ? 20000 : config.ai.waitMs,
                 ...(opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {}),
                 ...(opts.attribution !== undefined ? { attribution: opts.attribution } : {}),
+                // 'private': no offer that trains on or keeps a prompt may answer; none left is a refusal (OpenVibe.AI data_policy).
+                ...(opts.dataPolicy ? { options: { data_policy: opts.dataPolicy } } : {}),
             });
-        const run = body && (body.run || body);
+        let run = body && (body.run || body);
+        if (run && run.id && (run.status === 'queued' || run.status === 'running') && BACKGROUND.has(workflow) && typeof runs.waitFor === 'function') {
+            run = await runs.waitFor(run.id, { intervalMs: 2000, timeoutMs: 150000 });
+        }
+        _lastProblem = problemOf(run);
+        // Meter completed failed runs too: providers can bill even when no output is returned.
+        if (run && !run.synthetic && opts.onRun) await opts.onRun(run);
         if (!run || run.status !== 'succeeded' || run.synthetic) return null;
         return run.output || null;
     } catch (err) {
@@ -82,6 +113,7 @@ async function structured(workflow, input, opts = {}) {
 async function stream(workflow, input, opts = {}, onText = () => {}) {
     if (!(opts.force ? config.oauth.clientSecret : enabled())) return null;
     if (_ai && !_tokens) return structured(workflow, input, opts);
+    _lastProblem = null;
     try {
         if (!_tokens) ai();
         const token = await _tokens.getToken();
@@ -92,7 +124,14 @@ async function stream(workflow, input, opts = {}, onText = () => {}) {
             body: JSON.stringify({ workflow, input, ...(opts.credential ? { credential: opts.credential } : {}), ...(opts.attribution !== undefined ? { attribution: opts.attribution } : {}) }),
             signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
         });
-        if (!res.ok) { console.warn(`[AI] ${workflow}: AI answered ${res.status}`); return null; }
+        if (!res.ok) {
+            if (res.status === 503) {
+                const problem = await res.json().catch(() => null);
+                _lastProblem = problem && problem.code === 'ai.resting' ? 'ai.resting' : null;
+            }
+            console.warn(`[AI] ${workflow}: AI answered ${res.status}`);
+            return null;
+        }
         // Stopped by the person (opts.signal): the run is cancelled at AI, so it spends nothing more.
         const runId = res.headers.get('x-openvibe-run-id');
         if (opts.signal && runId) opts.signal.addEventListener('abort', () => { try { const { runs } = ai(); if (runs && runs.cancel) runs.cancel(runId).catch(() => {}); } catch { /* AI away */ } }, { once: true });
@@ -120,6 +159,7 @@ async function stream(workflow, input, opts = {}, onText = () => {}) {
                 }
             }
         }
+        _lastProblem = problemOf(run);
         if (!run || run.status !== 'succeeded' || run.synthetic) return null;
         return run.output || null;
     } catch (err) {
@@ -128,4 +168,75 @@ async function stream(workflow, input, opts = {}, onText = () => {}) {
     }
 }
 
-module.exports = { structured, stream, enabled, http, _setClient(c) { _ai = c; }, _setHttp(h) { _http = h; }, _setTokens(t) { _tokens = t; }, _reset() { _ai = null; _http = null; _tokens = null; } };
+/**
+ * What a person reads when AI does not answer (12-13: Vibe showed "AI answered 422" and bare codes such as
+ * ai.allowance_spent). AI's own sentence when it sends one, else plain words by code; never a bare status.
+ */
+const AI_WORDS = {
+    'ai.allowance_spent': 'Today\'s free AI is used up. It comes back at midnight UTC, or use your own key.',
+    'quota.exceeded': 'OpenVibe\'s AI has reached its limit for today. Try again later.',
+    'ai.rate_limited': 'Too many requests right now. Wait a minute and try again.',
+    'ai.model_not_found': 'That model is not available right now. Pick another one.',
+    'ai.resting': 'No model can answer right now. Try again in a minute.',
+    'billing.payer_required': 'This model needs Vibes or your own key.',
+    'billing.insufficient_funds': 'Not enough Vibes for this model. Add some or pick a free one.',
+};
+function aiWords(code, detail, status) {
+    if (code && AI_WORDS[code]) return AI_WORDS[code];
+    const said = typeof detail === 'string' ? detail.trim() : '';
+    if (said && said.length <= 240 && !/^[a-z_]+\.[a-z_.]+$/.test(said)) return said;
+    return status ? `The model could not answer (OpenVibe AI: ${status}).` : 'The model could not answer.';
+}
+
+/** An explicit catalogue model, billed by AI to the person named in on_behalf_of. */
+async function complete({ model, messages, subject, temperature = null }) {
+    if (_complete) return _complete({ model, messages, subject, temperature });
+    if (!subject || !model) throw new Error('A person and model are required');
+    if (!_tokens) ai();
+    const token = await _tokens.getToken();
+    const res = await fetch(`${config.ai.internalUrl}/api/v1/runs?wait=${Math.max(0, Math.floor(config.ai.waitMs))}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ workflow: 'ai.complete', input: { model, messages, max_tokens: 2048,
+            ...(temperature == null ? {} : { temperature }) }, on_behalf_of: { type: 'user', id: subject }, options: { cache: 'none' } }),
+        signal: AbortSignal.timeout(config.ai.waitMs + 10000),
+    });
+    const body = await res.json().catch(() => null);
+    const run = body && (body.run || body);
+    if (!res.ok || !run || !['succeeded', 'cached'].includes(run.status)) {
+        const problem = (run && run.error) || body || {};
+        const err = new Error(aiWords(problem.code, problem.detail || problem.message, res.status));
+        err.code = problem.code || null;
+        throw err;
+    }
+    const choice = run.output && run.output.choices && run.output.choices[0];
+    return { text: String((choice && choice.message && choice.message.content) || ''),
+        model: (run.output && run.output.model) || (run.provenance && run.provenance.model) || model,
+        provider: run.provenance && run.provenance.provider || null,
+        cost_usd: run.usage && run.usage.cost_usd != null ? Number(run.usage.cost_usd) : null,
+        ms: run.started_at && run.finished_at ? Math.max(0, Date.parse(run.finished_at) - Date.parse(run.started_at)) : null,
+        run_id: run.id || null };
+}
+
+/**
+ * AI as one person, with their own token (the ov_token cookie): their saved choices (ai.choices.get/set) and the like,
+ * through the SDK's AI client rather than a fetch of Chat's own (12-12: Vibe's model picker).
+ */
+function asPerson(token, { timeoutMs = 6000, origin = null } = {}) {
+    const { createClient } = require('openvibe-sdk');
+    const { createAiClient } = require('openvibe-sdk/ai');
+    // `origin`: the site the person is on, for a write AI allows a site to make for them (their saved model choice,
+    // which AI accepts from a site's own origin; 12-16, the owner's shot: "Use this for every Vibe" answered 403).
+    return createAiClient(createClient({ token, timeoutMs, ...(origin ? { headers: { Origin: origin } } : {}) }), { baseUrl: config.ai.internalUrl });
+}
+
+async function catalog({ kind = null } = {}) {
+    if (_catalog) return _catalog({ kind });
+    const q = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+    const res = await fetch(`${config.ai.internalUrl}/api/v1/exchange/catalog${q}`, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) throw new Error(`AI catalogue answered ${res.status}`);
+    return res.json();
+}
+
+module.exports = { structured, stream, complete, catalog, asPerson, enabled, bearer, http, lastProblem, aiWords, _setClient(c) { _ai = c; }, _setCatalog(c) { _catalog = c; }, _setComplete(c) { _complete = c; }, _setHttp(h) { _http = h; }, _setTokens(t) { _tokens = t; },
+    _setProblem(p) { _lastProblem = p; }, _reset() { _ai = null; _http = null; _tokens = null; _complete = null; _catalog = null; _lastProblem = null; } };

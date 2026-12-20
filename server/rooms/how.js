@@ -7,12 +7,16 @@
  *
  *   forRoom(room) → Map(message id → info) for the room's announced tasks and Vibe's answers that kept their steps
  *   of(task, names) → info { lines: [text], sources: [url], actor_url } or null: plain text, escaped where it is shown
- *   ofMessage(how)  → the same info from a chat answer's room_messages.how { steps, sources }, or null
+ *   ofMessage(how)  → the same info from a chat answer's room_messages.how { steps, sources, citations }, or null
  *   step(acc, tool, args) adds what a tool call did, in plain words, to { steps, sources } (ai-members.js)
- *   html(info)      → the <details class="vb-how"> markup, escaped
+ *   cite(acc, tool, result) keeps a search result's URL, site, provider and dates as a citation (ai-members.js)
+ *   linksOf(info)   → the sources resolved and deduped: { url, site, date }, citations first then plain sources
+ *   chips(info, id) → the answer's only source chips, each the site, the date and the page it opens
+ *   html(info, id)  → the <details class="vb-how"> markup, escaped; it links to those chips instead of repeating them
  */
 const config = require('../config');
 const db = require('../db/database');
+const { sourceOf } = require('./search-fabric');
 
 const NAMES_TTL_MS = 3_600_000;
 let cached = { at: 0, names: new Map() };
@@ -59,6 +63,7 @@ function of(t, agentNames = new Map()) {
 
 // A chat answer's steps (ai-members.js answerWithTools): each tool call in plain words, at most MAX_STEPS.
 const MAX_STEPS = 12;
+const MAX_CITES = 6;
 const quoted = (v, max = 80) => { const s = String(v || '').replace(/\s+/g, ' ').trim(); return s ? `“${s.length > max ? `${s.slice(0, max - 1)}…` : s}”` : ''; };
 const STEP = {
     search_openvibe: (a) => `Searched OpenVibe for ${quoted(a.query)}`,
@@ -80,12 +85,58 @@ function step(acc, tool, raw = null) {
     if (!args || typeof args !== 'object') args = {};
     const line = STEP[tool](args);
     if (acc.steps[acc.steps.length - 1] !== line) acc.steps.push(line);   // the same step twice in a row reads once
-    if (tool === 'read_page' && /^https?:\/\//.test(String(args.url || '')) && acc.sources.length < 6 && !acc.sources.includes(args.url)) acc.sources.push(String(args.url).slice(0, 500));
+    if (tool === 'read_page' && /^https?:\/\//.test(String(args.url || ''))) {
+        const url = String(args.url).slice(0, 500);
+        if (!Array.isArray(acc.sources)) acc.sources = [];
+        if (acc.sources.length < 6 && !acc.sources.includes(url)) acc.sources.push(url);
+        if (!Array.isArray(acc.citations)) acc.citations = [];
+        // A page read has no publication date of its own: the chip shows the date Vibe read it (11-01).
+        if (!acc.citations.some((c) => c && c.url === url) && acc.citations.length < MAX_CITES) {
+            acc.citations.push({ url, site: hostOf(url), title: null, provider: null, published_at: null, retrieved_at: new Date().toISOString() });
+        }
+    }
 }
 function ofMessage(raw) {
     const how = typeof raw === 'string' ? json(raw, null) : raw;
     if (!how || !Array.isArray(how.steps) || !how.steps.length) return null;
-    return { lines: how.steps.map((l) => String(l).slice(0, 200)).slice(0, MAX_STEPS), sources: (Array.isArray(how.sources) ? how.sources : []).filter((u) => /^https?:\/\//.test(String(u || ''))).slice(0, 6), actor_url: null };
+    const citations = (Array.isArray(how.citations) ? how.citations : []).filter((c) => c && /^https?:\/\//.test(String(c.url || ''))).slice(0, MAX_CITES)
+        .map((c) => {
+            const src = sourceOf(c);
+            return { url: String(src.url).slice(0, 500), site: src.site ? String(src.site).slice(0, 253) : hostOf(src.url), title: c.title ? String(c.title).slice(0, 200) : null, provider: c.provider ? String(c.provider).slice(0, 40) : null, ...(src.display_url ? { display_url: String(src.display_url).slice(0, 500) } : {}), published_at: c.published_at ? String(c.published_at).slice(0, 40) : null, retrieved_at: c.retrieved_at ? String(c.retrieved_at).slice(0, 40) : null };
+        });
+    return { lines: how.steps.map((l) => String(l).slice(0, 200)).slice(0, MAX_STEPS), sources: (Array.isArray(how.sources) ? how.sources : []).filter((u) => /^https?:\/\//.test(String(u || ''))).slice(0, 6), ...(citations.length ? { citations } : {}), actor_url: null };
+}
+
+/**
+ * Keep the citations a search tool returned with its answer: each result's URL, provider and dates. The
+ * model already sees them in the tool result; this puts the same links under "How Vibe did this".
+ */
+function cite(acc, tool, raw) {
+    if (!acc || (tool !== 'search_openvibe' && tool !== 'web_search')) return;
+    let result = null;
+    try { result = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return; }
+    if (!result || typeof result !== 'object') return;
+    const list = Array.isArray(result.citations) && result.citations.length ? result.citations
+        : Array.isArray(result.results) ? result.results
+            : Array.isArray(result.sources) ? result.sources.map((url) => ({ url })) : [];
+    if (!Array.isArray(acc.sources)) acc.sources = [];
+    if (!Array.isArray(acc.citations)) acc.citations = [];
+    for (const item of list) {
+        if (!item || acc.sources.length >= MAX_CITES) break;
+        const src = sourceOf(typeof item === 'string' ? { url: item } : item);
+        const url = String(src.url || '').slice(0, 500);
+        if (!/^https?:\/\//.test(url) || acc.sources.includes(url)) continue;
+        acc.sources.push(url);
+        acc.citations.push({
+            url,
+            site: src.site ? String(src.site).slice(0, 253) : hostOf(url),
+            title: item.title ? String(item.title).slice(0, 200) : null,
+            provider: item.provider ? String(item.provider).slice(0, 40) : null,
+            ...(src.display_url ? { display_url: src.display_url } : {}),
+            published_at: item.published_at ? String(item.published_at).slice(0, 40) : null,
+            retrieved_at: item.retrieved_at ? String(item.retrieved_at).slice(0, 40) : null,
+        });
+    }
 }
 
 async function forRoom(room) {
@@ -102,13 +153,53 @@ async function forRoom(room) {
 }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
+const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return String(u); } };
+const shortDate = (ts) => {
+    const at = Date.parse(String(ts || ''));
+    return Number.isFinite(at) ? new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) : null;
+};
 
-function html(info) {
+/**
+ * The answer's sources, resolved and deduped: its citations first, then plain sources (a page it read, an agent task's
+ * links). Each is { url, site, date } and names the host it will open, never a guess (11-01).
+ */
+function linksOf(info) {
+    if (!info) return [];
+    const out = []; const seen = new Set();
+    const add = (c) => {
+        if (!c || out.length >= MAX_CITES) return;
+        const item = typeof c === 'string' ? { url: c } : c;
+        const src = sourceOf(item);
+        if (!/^https?:\/\//.test(src.url) || seen.has(src.url)) return;
+        seen.add(src.url);
+        out.push({
+            url: src.url, site: src.site || hostOf(src.url), title: item.title ? String(item.title).slice(0, 200) : null,
+            provider: item.provider ? String(item.provider).slice(0, 40) : null, date: shortDate(item.published_at || item.retrieved_at),
+            ...(src.display_url ? { display_url: src.display_url } : {}),
+        });
+    };
+    (Array.isArray(info.citations) ? info.citations : []).forEach(add);
+    (Array.isArray(info.sources) ? info.sources : []).forEach(add);
+    return out;
+}
+const anchor = (l) => `<a class="vb-source" href="${esc(l.url)}" rel="nofollow ugc noopener" target="_blank"><span class="vb-source-site">${esc(l.site || hostOf(l.url))}</span>${l.date ? `<span class="vb-source-date">${esc(l.date)}</span>` : ''}</a>`;
+
+const sourcesId = (id) => `vb-sources-${String(id || 'answer').replace(/[^a-zA-Z0-9_-]/g, '')}`;
+
+/** The answer's source chips, shown once: the site name, the date, and the page they open. */
+function chips(info, id = null) {
+    const links = linksOf(info);
+    if (!links.length) return '';
+    return `<ul class="vb-sources" aria-label="Sources"${id ? ` id="${esc(sourcesId(id))}"` : ''}>${links.map((l) => `<li>${anchor(l)}</li>`).join('')}</ul>`;
+}
+
+/** The steps in plain words. The sources are the chips under the answer: this links to them, never a second copy. */
+function html(info, id = null) {
     if (!info) return '';
+    const links = linksOf(info);
     return `<details class="vb-how"><summary>How Vibe did this</summary><ul>${info.lines.map((l) => `<li>${esc(l)}</li>`).join('')}`
-        + `${info.sources.length ? `<li>Sources: ${info.sources.map((u) => `<a href="${esc(u)}" rel="nofollow ugc noopener" target="_blank">${esc(hostOf(u))}</a>`).join(', ')}</li>` : ''}`
+        + `${links.length ? `<li class="vb-how-sources"><a href="#${esc(sourcesId(id))}">Sources (${links.length}) under this answer</a></li>` : ''}`
         + `${info.actor_url ? `<li><a href="${esc(info.actor_url)}">Every step on OpenVibe Agents</a></li>` : ''}</ul></details>`;
 }
 
-module.exports = { names, of, ofMessage, step, forRoom, html, _reset: () => { cached = { at: 0, names: new Map() }; } };
+module.exports = { names, of, ofMessage, step, cite, forRoom, linksOf, chips, html, _reset: () => { cached = { at: 0, names: new Map() }; } };

@@ -22,18 +22,49 @@ async function get(sql, params) { return await db.prepare(sql).get(...(params ||
 
 // Every table Chat owns, including the Chat ingress retry ledger and runtime-created modules.
 const TABLES = [
-    'chat_messages', 'dm_conversations', 'dm_participants', 'dm_messages', 'dm_blocks', 'tts_voice_overrides',
+    'vibe_model_turns', 'vibe_chat_settings', 'vibe_model_preferences', 'vibe_import_notices',   // 0048: multi-model Vibe and the Exchange import
+    'vibe_personas', 'vibe_persona_spend',   // 0078: Vibe personas
+    'chat_messages', 'person_chat_memory', 'person_chat_memory_settings', 'person_chat_memory_spend',
+    'dm_conversations', 'dm_participants', 'dm_messages', 'dm_blocks', 'dm_view_counts', 'tts_voice_overrides',
     'channel_sounds', 'relay_users', 'hidden_relay_users', 'pending_ip_messages', 'stream_first_chats', 'moderation_actions',
+    'relay_log',   // 0099: every public relay message, logged where it was sent
     'channel_moderators', 'channel_moderation_settings', 'emotes', 'user_tags', 'chat_ai_summaries', 'chat_timeline_events',
     'ctx_users', 'ctx_streams', 'ctx_managed_streams', 'ctx_channels', 'ctx_sync', 'events_outbox', 'service_outbox',
     'chat_ingress_applied', 'audio_requests', 'import_hold', 'import_runs', 'chat_meta', 'deploy_releases',
-    'chat_event_inbox', 'calls', 'rooms', 'room_members', 'room_messages', 'room_attachments', 'room_ai_members', 'room_ai_usage', 'room_tasks', 'room_hooks', 'vibe_usage', 'vibe_memory', 'vibe_memory_off', 'inboxes', 'inbox_members', 'inbox_conversations', 'inbox_messages', 'inbox_ai_usage', 'inbox_saved_replies', 'inbox_webhooks', 'inbox_actions', 'inbox_translations', 'feeds', 'feed_sessions', 'feed_events', 'chat_servers', 'chat_server_members', 'chat_server_invites', 'token_revocations', 'chat_control_log',
+    'chat_event_inbox', 'calls', 'rooms', 'room_members', 'global_reads', 'room_messages', 'room_attachments', 'room_ai_members', 'room_ai_usage', 'room_tasks', 'room_hooks', 'vibe_usage', 'vibe_memory', 'vibe_memory_off', 'vibe_own_engine', 'vibe_asks', 'vibe_deliveries', 'vibe_canvases', 'vibe_canvas_versions', 'inboxes', 'inbox_members', 'inbox_conversations', 'inbox_messages', 'inbox_ai_usage', 'inbox_visitor_turns', 'inbox_saved_replies', 'inbox_webhooks', 'inbox_actions', 'inbox_translations', 'feeds', 'feed_sessions', 'feed_events', 'chat_servers', 'chat_server_members', 'chat_server_invites', 'token_revocations', 'chat_control_log',
     'network_blocks', 'account_data_events', 'ticket_conversations', 'ticket_messages', 'telemetry_samples',
+    'dm_contacts', 'dm_view_defaults', 'dm_view_preferences',
+    'chat_app_link_tokens', 'chat_app_settings', 'chat_app_callbacks', 'chat_app_deliveries', 'chat_app_rates',
+    'agent_room_reads', 'agent_room_polls', 'agent_room_poll_votes', 'agent_room_identities', 'agent_room_controls', 'room_parties', 'chat_stage_sessions', 'chat_stage_speakers',
+    'room_sync_clocks', 'room_control_leases',
+    'room_message_reactions', 'room_member_timeouts', 'config_snapshots', 'config_keys', 'chat_activity',
+    'agent_play_requests', 'agent_play_votes', 'agent_play_log',
+    'party_pool_settings', 'party_pool_machines', 'party_pool_holds',   // 0064: OpenVibe's own computers for parties
+    'link_previews', 'link_preview_cache',   // 0065: address previews beside the message, and the address cache
+    'dm_link_preview_settings',              // 0070: a person's link previews in DMs (on unless they say otherwise)
+    'chat_server_timeouts', 'chat_command_polls', 'chat_command_poll_votes', 'chat_command_reminders', 'chat_registered_commands',
+    'archive_opt_outs',                      // 0096: public-archive per-person opt-outs (R1218-1642-1)
+    'archive_removal_requests',              // 0102: public-archive message removal requests
+    'room_memory',                           // 0071: what a room keeps between summaries
+    'room_message_attachments',              // 0081: the files a room message carries (Media's composer attachments)
+    'global_message_attachments',            // 0092: the verified files carried by a Global message
+    'broadcast_card_projections', 'broadcast_card_receipts',   // 0093: broadcast cards and event receipts
+    'room_audience_opens',                   // 0090: who opened a room each day (signed-in subject key or anonymous day hash)
+    'dm_message_attachments',                // 0083: the files a direct message carries (any kind Media keeps)
+    'chat_activity_notifications',            // 0082: the activity rows Chat told the Network about
+    'tts_provider_usage',                     // 0089: paid voices' characters per provider and month (the Google cap)
 ];
 const INDEXES = [
     'idx_chat_ts_deleted', 'idx_chat_page_live', 'idx_chat_channel_user_ts', 'idx_chat_stream_ts', 'idx_emotes_channel_code', 'idx_chat_tl_dedup',
     'idx_calls_open', 'idx_ctx_users_subject', 'idx_ctx_users_username', 'idx_audio_requests_room_state', 'idx_events_outbox_unsent', 'service_outbox_due', 'service_outbox_sent',
     'idx_room_messages_room', 'idx_room_members_user', 'idx_network_blocks_blocked', 'idx_mod_actions_created',
+    'idx_dm_contacts_user', 'idx_rooms_forum_space',
+    'chat_app_link_tokens_by_person', 'chat_app_link_tokens_expiry', 'chat_app_callbacks_by_chat', 'chat_app_callbacks_expiry',
+    'idx_chat_messages_archive_tsv', 'idx_room_messages_archive_tsv',   // 0097/0098: archive full-text search
+    'idx_relay_log_person', 'idx_relay_log_channel', 'idx_relay_log_sent', 'idx_relay_log_tsv',   // 0099: the relay log
+    'idx_archive_removal_ref', 'idx_archive_removal_status',   // 0102: archive removal requests
+    'idx_link_previews_message',
+    'global_message_attachments_id', 'global_message_attachments_message',
 ];
 const MIRRORED = ['chat_messages', 'dm_conversations', 'dm_participants', 'dm_messages', 'dm_blocks', 'tts_voice_overrides',
     'channel_sounds', 'relay_users', 'hidden_relay_users', 'pending_ip_messages', 'stream_first_chats', 'moderation_actions'];

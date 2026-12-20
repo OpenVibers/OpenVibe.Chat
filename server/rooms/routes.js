@@ -12,6 +12,8 @@
  *   GET    /:slug/messages          ?before=<id> | ?after=<id>, &limit
  *   POST   /:slug/messages          { message }
  *   DELETE /:slug/messages/:id      the author, a room moderator or chat staff
+ *   POST   /:slug/messages/:id/embeds/hidden   the author, a moderator: the message's cards are taken back (or put back)
+ *   PATCH  /:slug/link-previews      the owner and the moderators: the room's link previews on or off
  *   POST   /:slug/join | /leave | /read { last_id? }
  *   GET    /:slug/members           (moderators also get last_seen_at)
  *   POST   /:slug/members           owner/mods: { username, role } — one of the kind's roles (rooms.KIND_ROLES) or none
@@ -37,7 +39,11 @@ const cache = require('openvibe-shared/cache-policy');
 const { requireAuth, optionalAuth } = require('../auth/auth');
 const { limits } = require('../net/actor-limits');
 const rooms = require('./rooms');
+const linkPreviews = require('../chat/link-previews');
+const parties = require('./parties');
 const ctx = require('../live-context');
+const db = require('../db/database');
+const activity = require('../chat/activity');
 
 const router = express.Router();
 
@@ -52,11 +58,13 @@ const deleteLimit = limits('chat.room.message.delete', { minute: 60, hour: 600 }
 const manageLimit = limits('chat.room.manage', { minute: 30, hour: 300 });
 // Marking read: once per room opened or caught up.
 const readLimit = limits('chat.room.read_mark', { minute: 60, hour: 1200 });
+// One reaction at a time, changed or taken back: a person taps a few a minute.
+const reactLimit = limits('chat.room.reaction', { minute: 120, hour: 1200 });
 // Attaching links the room to a Community space: an owner sets up a few.
 const attachLimit = limits('chat.room.attach', { minute: 10, hour: 100 });
 
 function send(res, err) {
-    if (err instanceof rooms.RoomError) return res.status(err.status).json({ error: err.message, code: err.code });
+    if (err instanceof rooms.RoomError || err instanceof parties.PartyError) return res.status(err.status).json({ error: err.message, code: err.code });
     console.error('[Rooms]', err && err.message);
     return res.status(500).json({ error: 'Something went wrong' });
 }
@@ -116,6 +124,76 @@ router.post('/', requireAuth, createLimit, async (req, res) => {
     try { res.status(201).json({ room: await rooms.create(req.user, req.body || {}) }); } catch (err) { send(res, err); }
 });
 
+
+// ── Watch parties (Agent Streams S7) ─────────────────────────
+// A party is a private Chat room of kind 'party' on a public agent stream or its VOD. Joining is by the link's
+// secret; the stream's page may count a listed party, and the count never carries a name.
+router.post('/parties', requireAuth, createLimit, async (req, res) => {
+    try {
+        const out = await parties.create(req.user, req.body || {});
+        res.status(201).json({ party: out.party, join_secret: out.join_secret });
+    } catch (err) { send(res, err); }
+});
+
+/** GET /parties/count?agent_stream= — how many listed parties, a number (the stream page's "3 parties watching"). */
+router.get('/parties/count', optionalAuth, async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store');
+        res.json(await parties.count(req.query.agent_stream));
+    } catch (err) { send(res, err); }
+});
+
+router.get('/:slug/party', optionalAuth, async (req, res) => {
+    try {
+        const row = await parties.bySlug(req.params.slug);
+        const party = parties.partyOf(row);
+        if (!row || !party) return res.status(404).json({ error: 'No such room', code: 'rooms.not_found' });
+        const out = await parties.detail(row, party, { user: req.user || null, key: req.query.k });
+        if (!out) return res.status(404).json({ error: 'No such room', code: 'rooms.not_found' });
+        res.set('Cache-Control', cache.htmlHeaders({ private: true })).json({ party: out });
+    } catch (err) { send(res, err); }
+});
+
+/** Join with the link's secret; membership is remembered after it. */
+router.post('/:slug/party/join', requireAuth, manageLimit, async (req, res) => {
+    try {
+        const row = await parties.bySlug(req.params.slug);
+        const party = parties.partyOf(row);
+        if (!row || !party) return res.status(404).json({ error: 'No such room', code: 'rooms.not_found' });
+        res.json(await parties.joinWithLink(row, party, req.user, (req.body || {}).k));
+    } catch (err) { send(res, err); }
+});
+
+/** The host moves the VOD (a live party follows the live edge, so there is no position). */
+router.put('/:slug/party', requireAuth, manageLimit, async (req, res) => {
+    try {
+        const row = await parties.bySlug(req.params.slug);
+        const party = parties.partyOf(row);
+        if (!row || !party) return res.status(404).json({ error: 'No such room', code: 'rooms.not_found' });
+        if (!(await parties.mayView(row, party, req.user, null))) return res.status(404).json({ error: 'No such room', code: 'rooms.not_found' });
+        res.json({ party: await parties.setSync(row, party, req.user, req.body || {}) });
+    } catch (err) { send(res, err); }
+});
+
+// The host's new invite link (parties.newInvite): the key is shown once, here, as it is when the party is made.
+router.post('/:slug/party/invite', requireAuth, manageLimit, async (req, res) => {
+    try {
+        const row = await parties.bySlug(req.params.slug);
+        const party = parties.partyOf(row);
+        if (!row || !party) return res.status(404).json({ error: 'No such room', code: 'rooms.not_found' });
+        res.set('Cache-Control', 'no-store').json(await parties.newInvite(row, party, req.user));
+    } catch (err) { send(res, err); }
+});
+
+router.post('/:slug/party/end', requireAuth, manageLimit, async (req, res) => {
+    try {
+        const row = await parties.bySlug(req.params.slug);
+        const party = parties.partyOf(row);
+        if (!row || !party) return res.status(404).json({ error: 'No such room', code: 'rooms.not_found' });
+        res.json({ party: await parties.end(row, party, req.user) });
+    } catch (err) { send(res, err); }
+});
+
 router.get('/:slug', optionalAuth, async (req, res) => {
     const room = await readable(req, res); if (!room) return;
     const a = await rooms.access(room, req.user || null);
@@ -136,17 +214,66 @@ router.patch('/:slug', requireAuth, manageLimit, async (req, res) => {
 router.get('/:slug/messages', optionalAuth, async (req, res) => {
     const room = await readable(req, res); if (!room) return;
     try {
-        const messages = await rooms.history(room, { before: req.query.before ?? null, after: req.query.after ?? null, limit: req.query.limit });
-        res.set('Cache-Control', cache.htmlHeaders({ private: true })).json({ messages, latest_id: messages.length ? messages[messages.length - 1].id : null });
+        const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+        if (req.query.after != null) {
+            const messages = await rooms.history(room, { after: req.query.after, limit });
+            return res.set('Cache-Control', cache.htmlHeaders({ private: true })).json({ messages, latest_id: messages.length ? messages[messages.length - 1].id : null });
+        }
+        const page = await rooms.historyPage(room, { before: req.query.before ?? null, limit });
+        res.set('Cache-Control', cache.htmlHeaders({ private: true })).json({ ...page, latest_id: page.messages.length ? page.messages[0].id : null });
     } catch (err) { send(res, err); }
 });
 
 router.post('/:slug/messages', requireAuth, postLimit, async (req, res) => {
     const room = await readable(req, res); if (!room) return;
     try {
-        const message = await rooms.post(room, req.user, req.body && req.body.message);
+        const command = await require('../chat/room-slash').parse(room, req.user, req.body && req.body.message);
+        if (command.handled && !command.text) return res.json({ reply: command.reply });
+        const message = await rooms.post(room, req.user, command.handled ? command.text : req.body && req.body.message, {
+            timezone: req.body && req.body.timezone,
+            files: require('./files').attachmentsFromBody(req.body),
+            // The files Media stored for the sender (the room's box): at most four, each one theirs.
+            attachments: require('./attachments').namedAttachments(req.body && req.body.attachments),
+            reply_to_id: req.body && req.body.reply_to_id,
+        });
         chatServer().broadcastToRoom(room.id, { type: 'room_message', room: room.slug, message });
-        res.status(201).json({ message });
+        res.status(201).json({ message, ...(command.poll_id ? { poll_id: command.poll_id } : {}) });
+    } catch (err) { send(res, err); }
+});
+
+router.post('/:slug/polls/:id/vote', requireAuth, postLimit, async (req, res) => {
+    const room = await readable(req, res); if (!room) return;
+    try { res.json(await require('../chat/room-slash').vote(room, req.user, req.params.id, req.body && req.body.option)); }
+    catch (err) { send(res, err); }
+});
+router.get('/:slug/polls/:id', optionalAuth, async (req, res) => {
+    const room = await readable(req, res); if (!room) return;
+    try { res.json({ poll: await require('../chat/room-slash').pollView(room, req.params.id) }); }
+    catch (err) { send(res, err); }
+});
+
+// A reaction on a room message (room_message_reactions, migration 0038): the same one again takes it back. The
+// author's activity gets one row per person and message (server/chat/activity.js reaction).
+router.post('/:slug/messages/:id/react', requireAuth, reactLimit, async (req, res) => {
+    const room = await readable(req, res); if (!room) return;
+    const reaction = String((req.body && req.body.reaction) || '');
+    if (!activity.REACTIONS.includes(reaction)) return res.status(422).json({ error: 'Unknown reaction', code: 'rooms.reaction' });
+    const message = await db.get('SELECT id, user_id, message, is_deleted FROM room_messages WHERE id = ? AND room_id = ?', [Number(req.params.id) || 0, room.id]);
+    if (!message || message.is_deleted) return res.status(404).json({ error: 'No such message', code: 'rooms.no_message' });
+    try {
+        const access = await rooms.access(room, req.user);
+        if (!access.read || !access.role) return res.status(404).json({ error: 'No such room', code: 'rooms.not_found' });
+        const existing = await db.get('SELECT reaction FROM room_message_reactions WHERE message_id = ? AND user_id = ?', [message.id, req.user.id]);
+        if (existing && existing.reaction === reaction) {
+            await db.run('DELETE FROM room_message_reactions WHERE message_id = ? AND user_id = ?', [message.id, req.user.id]);
+            await activity.removeReaction({ message, actor: req.user });
+            return res.json({ ok: true, reaction: null });
+        }
+        await db.run(`INSERT INTO room_message_reactions (message_id, user_id, reaction) VALUES (?, ?, ?)
+                      ON CONFLICT (message_id, user_id) DO UPDATE SET reaction = EXCLUDED.reaction, created_at = now()`,
+        [message.id, req.user.id, reaction]);
+        await activity.reaction({ room, message, actor: req.user, reaction });
+        res.json({ ok: true, reaction });
     } catch (err) { send(res, err); }
 });
 
@@ -171,6 +298,83 @@ router.delete('/:slug/messages/:id', requireAuth, deleteLimit, async (req, res) 
         const id = await rooms.deleteMessage(room, req.user, parseInt(req.params.id, 10));
         chatServer().broadcastToRoom(room.id, { type: 'room_message_deleted', room: room.slug, id });
         res.json({ ok: true, id });
+    } catch (err) { send(res, err); }
+});
+
+router.patch('/:slug/messages/:id', requireAuth, postLimit, async (req, res) => {
+    const room = await readable(req, res); if (!room) return;
+    try {
+        const message = await rooms.editMessage(room, req.user, parseInt(req.params.id, 10), req.body && req.body.message);
+        chatServer().broadcastToRoom(room.id, { type: 'room_message_edited', room: room.slug, message });
+        res.json({ message });
+    } catch (err) { send(res, err); }
+});
+
+router.get('/:slug/messages/:id/edits', requireAuth, async (req, res) => {
+    const room = await readable(req, res); if (!room) return;
+    const can = await rooms.access(room, req.user);
+    if (!can.moderate) return res.status(403).json({ error: 'Moderators only' });
+    const row = await db.get('SELECT edit_history FROM room_messages WHERE id = ? AND room_id = ?', [Number(req.params.id), room.id]);
+    if (!row) return res.status(404).json({ error: 'No such message' });
+    return res.set('Cache-Control', 'private, no-store').json({ versions: row.edit_history || [] });
+});
+
+/**
+ * The cards of a room message, taken back (server/chat/link-previews.js): the message's author, the room's owner
+ * or its moderators decide. The message keeps the flag, so the cards can be put back; while it is set, a read
+ * sends no cards for that message. The room hears it at once (room_message_embeds with hidden: true).
+ */
+router.post('/:slug/messages/:id/embeds/hidden', requireAuth, deleteLimit, async (req, res) => {
+    const room = await readable(req, res); if (!room) return;
+    try {
+        const id = parseInt(req.params.id, 10);
+        const message = await db.get('SELECT id, user_id FROM room_messages WHERE id = ? AND room_id = ?', [id, room.id]);
+        if (!message) throw new rooms.RoomError(404, 'rooms.no_message', 'No such message');
+        const a = await rooms.access(room, req.user);
+        if (Number(message.user_id) !== Number(req.user.id) && !a.moderate) throw new rooms.RoomError(403, 'rooms.embeds', 'Only the author or a room moderator hides a preview');
+        const b = req.body || {};
+        const hidden = b.hidden === undefined ? true
+            : !(b.hidden === false || b.hidden === 0 || b.hidden === '0' || b.hidden === 'false' || b.hidden === 'off' || b.hidden === 'no');
+        const out = await linkPreviews.hide('room', id, hidden);
+        chatServer().broadcastToRoom(room.id, { type: 'room_message_embeds', room: room.slug, id, embeds: out.embeds, hidden: out.hidden });
+        res.json({ ok: true, id, hidden: out.hidden, embeds: out.embeds });
+    } catch (err) { send(res, err); }
+});
+
+/**
+ * The room's link previews switch (server/rooms/rooms.js): its owner and its moderators set it. Off: no new
+ * address in the room is fetched, and the reads show no previews.
+ */
+router.patch('/:slug/link-previews', requireAuth, manageLimit, async (req, res) => {
+    const room = await readable(req, res); if (!room) return;
+    try {
+        const b = req.body || {};
+        const on = b.link_previews === undefined ? true : (b.link_previews === true || b.link_previews === 1 || b.link_previews === '1' || b.link_previews === 'on');
+        res.json({ room: await rooms.setLinkPreviews(room, req.user, on) });
+    } catch (err) { send(res, err); }
+});
+
+/**
+ * A preview on a room message, taken back by its author or a room moderator (server/chat/link-previews.js): with a
+ * position, that one address; without, every preview on the line. The row becomes a tombstone, so a job still
+ * running cannot put it back.
+ */
+router.delete('/:slug/messages/:id/embeds/:position?', requireAuth, deleteLimit, async (req, res) => {
+    const room = await readable(req, res); if (!room) return;
+    try {
+        const id = parseInt(req.params.id, 10);
+        const message = await db.get('SELECT id, user_id FROM room_messages WHERE id = ? AND room_id = ?', [id, room.id]);
+        if (!message) throw new rooms.RoomError(404, 'rooms.no_message', 'No such message');
+        const a = await rooms.access(room, req.user);
+        if (Number(message.user_id) !== Number(req.user.id) && !a.moderate) throw new rooms.RoomError(403, 'rooms.embeds', 'Only the author or a room moderator removes a preview');
+        let position = null;
+        if (req.params.position != null) {
+            position = Number(req.params.position);
+            if (!Number.isInteger(position) || position < 0 || position > 2) throw new rooms.RoomError(422, 'rooms.embed_position', 'A preview is 0, 1 or 2');
+        }
+        const embeds = await linkPreviews.remove('room', id, position, req.user.id);
+        chatServer().broadcastToRoom(room.id, { type: 'room_message_embeds', room: room.slug, id, embeds });
+        res.json({ embeds });
     } catch (err) { send(res, err); }
 });
 
@@ -206,9 +410,7 @@ router.post('/:slug/members', requireAuth, manageLimit, async (req, res) => {
     try {
         const name = String((req.body && req.body.username) || '').trim();
         const subject = String((req.body && req.body.subject) || '').replace(/^user:/, '').trim();
-        let target = null;
-        if (/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(subject)) target = await ctx.getUserBySubject(subject);
-        else if (/^[A-Za-z0-9_]{3,24}$/.test(name)) target = await ctx.getUserByUsername(name) || await ctx.ensureUserByUsername(name).catch(() => null);
+        const target = await require('../chat/references').one(name, Object.hasOwn(req.body || {}, 'subject') ? subject : null);
         if (!target) return res.status(404).json({ error: subject ? 'No such OpenVibe account' : `Nobody called ${name.slice(0, 24)} on OpenVibe`, code: 'rooms.no_user' });
         const role = await rooms.setRole(room, req.user, target.id, String((req.body && req.body.role) || 'member'));
         if (role === 'blocked' || (room.visibility === 'private' && role === 'none')) chatServer().removeFromRoom(room.id, target.id);

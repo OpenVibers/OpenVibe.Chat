@@ -82,7 +82,7 @@ t('a quick task runs on Actor as the person who asked; its result comes back fro
         assert.deepStrictEqual(r.body.task.sources, ['https://example.com/a', 'https://example.com/b'], 'only http(s) links');
         assert.strictEqual(r.body.task.cost_usd, 0.0031);
         const msgs = (await api('GET', '/rooms/staff/messages', staff)).body.messages;
-        const last = msgs[msgs.length - 1];
+        const last = msgs[0];
         assert.ok(last.ai_member_id && /^✅ Done: "Why does the Live home load slowly on phones" \(asked by Mia\)/.test(last.message), last.message);
         assert.match(last.message, /Three large images block the first paint\./);
         assert.match(last.message, new RegExp(`/r/staff/tasks/${task.id}$`));
@@ -108,7 +108,18 @@ t('code work waits for a worker: claim, report, the room hears it', async () => 
     assert.strictEqual(r.status, 200, r.text);
     assert.strictEqual(r.body.task.status, 'succeeded');
     const msgs = (await api('GET', '/rooms/staff/messages', staff)).body.messages;
-    assert.match(msgs[msgs.length - 1].message, /^✅ Done: "Add a dark favicon to Tools"[\s\S]*https:\/\/github\.com\/OpenVibers\/OpenVibe\.Tools\/pull\/1/);
+    assert.match(msgs[0].message, /^✅ Done: "Add a dark favicon to Tools"[\s\S]*https:\/\/github\.com\/OpenVibers\/OpenVibe\.Tools\/pull\/1/);
+    // The agent's step (design 2026-11-07): claim and report are its two changes, one row each. The payload is a
+    // generated title, an outcome and a link: never the task's title (the person's words) or its result.
+    const steps = (await h.db.getDb().prepare('SELECT envelope FROM service_outbox ORDER BY id').all())
+        .map((r) => typeof r.envelope === 'string' ? JSON.parse(r.envelope) : r.envelope)
+        .filter((e) => String(e.event_type || '').startsWith('agent.step.') && e.payload && e.payload.step_id === String(id));
+    assert.deepStrictEqual(steps.map((e) => e.event_type), ['agent.step.started', 'agent.step.started', 'agent.step.ended']);
+    assert.deepStrictEqual(steps.map((e) => e.payload.status), ['waiting', 'running', 'done']);
+    assert.deepStrictEqual(steps[0].subject, { type: 'user', id: staff.subject_id }, 'the person who asked is the step\'s subject, not whoever claimed it');
+    const raw = JSON.stringify(steps);
+    assert.ok(!raw.includes('Add a dark favicon to Tools'), 'the person\'s words never travel');
+    assert.ok(!raw.includes('Added favicon-dark.svg'), 'the result never travels');
 });
 
 t('run on my computer: the asker hands their code task to Actor, which runs it on their own machine', async () => {
@@ -169,7 +180,12 @@ t('the room page shows the queue beside the conversation; the task page has the 
     const cookie = `ov_token=${staff.token}`;
     let r = await h.http('GET', '/r/staff', { headers: { cookie } });
     assert.strictEqual(r.status, 200);
-    assert.match(r.text, /<div class="oc-ws"><div class="oc-ws-main"><ol class="oc-feed"/);
+    // A room is a channel in the app shell since Chat V2 (#441): its feed is the server channel's (oc-srv-feed).
+    assert.match(r.text, /<div class="oc-ws"><div class="oc-ws-main"><ol class="oc-feed oc-srv-feed"/);
+    // The room's header: its controls are icons with names; an AI member's Markdown is rendered, escaped first.
+    assert.match(r.text, /<a class="oc-icon-btn" href="\/r\/staff\/settings" aria-label="Room settings"/);
+    assert.match(r.text, /<div class="oc-text vb-md"><p>✅ Done: &quot;/);
+    assert.doesNotMatch(r.text, /data-variant="(compact|full)"/, 'a room fills the app shell: no footer under the conversation (Chat V2)');
     assert.match(r.text, /<aside class="oc-queue" id="oc-queue"[^>]*data-queue="\/r\/staff\/queue"/);
     assert.match(r.text, /Add a dark favicon to Tools/);
     r = await h.http('GET', '/r/staff/queue', { headers: { cookie } });
@@ -178,7 +194,13 @@ t('the room page shows the queue beside the conversation; the task page has the 
     r = await h.http('GET', `/r/staff/tasks/${id}`, { headers: { cookie } });
     assert.strictEqual(r.status, 200);
     assert.match(r.text, /Three large images block the first paint\./);
-    assert.match(r.text, /run by OpenVibe\.Actor/);
+    assert.match(r.text, /<dt>Done by<\/dt><dd>OpenVibe\.Actor<\/dd>/);
+    assert.match(r.text, /<span class="oc-tp-state oc-tp-succeeded">.*<span>Done<\/span><\/span><span class="oc-tp-kind">.*<span>Research<\/span>/);
+    assert.match(r.text, /<a class="oc-tp-back" href="\/r\/staff">/);
+    assert.match(r.text, /data-variant="compact"/);
+    assert.match(r.text, /<h2 id="oc-ask-h">What was asked<\/h2><div class="vb-md"><p>Look at the last week\.<\/p><\/div>/);
+    assert.match(r.text, /<ol class="oc-tp-sources"><li><a href="https:\/\/example\.com\/a"[^>]*><strong>example\.com<\/strong><span>\/a<\/span>/);
+    assert.doesNotMatch(r.text, /javascript:/, 'only http(s) sources');
     assert.strictEqual((await h.http('GET', `/r/staff/tasks/${id}`, { headers: { cookie: `ov_token=${user.token}` } })).status, 404);
 });
 
@@ -193,6 +215,7 @@ t('a workspace room shows its shared screen to members only; only a Bot screen l
     const page = await h.http('GET', '/r/staff', { headers: { cookie: `ov_token=${staff.token}` } });
     assert.match(page.text, new RegExp(`<iframe src="${link.replace(/\//g, '\\/')}"`));
     assert.match(page.headers.get('content-security-policy'), /frame-src 'self' https:\/\/openvibe\.bot/);
+    assert.match(page.headers.get('content-security-policy'), /frame-src[^;]* https:\/\/openvibe\.network(?:;|$)/, 'Network silent session check is allowed');
     assert.strictEqual((await api('GET', '/rooms/staff', user)).status, 404, 'others never see the link');
     assert.strictEqual((await api('PATCH', '/rooms/staff', staff, { screen_url: '' })).status, 200);
     assert.ok(!(await api('GET', '/rooms/staff', staff)).body.screen, 'cleared');

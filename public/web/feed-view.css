@@ -15,7 +15,7 @@
 .fv-chev { color: var(--fv-muted); transition: transform .15s; }
 .fv-folded .fv-chev { transform: rotate(-90deg); }
 .fv-folded .fv-body { display: none; }
-.fv-body { border-top: 1px solid var(--fv-line); max-height: 260px; overflow-y: auto; padding: 8px 12px 10px; overscroll-behavior: contain; }
+.fv-body { border-top: 1px solid var(--fv-line); max-height: 260px; overflow-y: auto; padding: 8px 12px 10px; overscroll-behavior-y: auto; }
 .fv-turns, .fv-steps { list-style: none; margin: 0; padding: 0; }
 .fv-turn { padding: 4px 0; }
 .fv-turn + .fv-turn { border-top: 1px dashed color-mix(in srgb, var(--fv-line) 70%, transparent); }
@@ -23,6 +23,7 @@
 .fv-prompt, .fv-answer, .fv-step, .fv-count, .fv-more, .fv-working { display: flex; gap: 7px; align-items: baseline; margin: 3px 0; min-width: 0; }
 .fv-prompt { font-weight: 600; }
 .fv-ic { flex: none; width: 1.1em; text-align: center; color: var(--fv-muted); }
+.fv-ic svg { width: 14px; height: 14px; vertical-align: -2px; }
 .fv-prompt .fv-ic { color: var(--fv-accent); }
 .fv-answer .fv-ic { color: var(--fv-ok); }
 .fv-txt { overflow-wrap: anywhere; }
@@ -31,4 +32,3 @@
 .fv-count, .fv-more { color: var(--fv-muted); font-size: .78rem; padding-left: 1.8em; }
 .fv-working { color: var(--fv-muted); font-size: .82rem; padding-left: 1.8em; }
 .fv-empty { margin: 4px 0; color: var(--fv-muted); font-size: .85rem; }
-@media (prefers-reduced-motion: reduce) { .fv-live .fv-dot { animation: none; } .fv-chev { transition: none; } }

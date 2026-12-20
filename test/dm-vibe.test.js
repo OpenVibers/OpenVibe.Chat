@@ -1,0 +1,83 @@
+'use strict';
+/**
+ * @vibe in a direct conversation (2026-11-29; the owner: "it said I could use @vibe from anywhere … but it don't work like
+ * that"; the composer's hint says "@vibe can answer here too"). A participant's message that mentions @vibe gets Vibe's
+ * answer in the conversation, as Vibe's message (ai_name), with the conversation so far as context; the question and
+ * the answer are kept in the asker's "Vibe in your chat with <name>" and count against their allowance; a message
+ * without @vibe (or an e-mail like a@vibe.x) asks nothing; the allowance spent says so. The page draws Vibe's message
+ * under Vibe's name, never as the asker's.
+ */
+const assert = require('assert');
+const { ids } = require('openvibe-contracts');
+const { boot, suite } = require('./helpers');
+
+const t = suite('dm vibe');
+let h, ann, bob, conv, config, vibe, dmVibe;
+const asked = [];
+const send = (u, message) => h.http('POST', `/api/dm/conversations/${conv}/messages`, { token: u.token, body: { message } });
+const rows = () => h.db.all('SELECT id, sender_id, message, ai_name FROM dm_messages WHERE conversation_id = ? ORDER BY id', [conv]);
+const until = async (fn, ms = 5000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v || Date.now() > end) return v; await new Promise((r) => setTimeout(r, 50)); } };
+
+t('boot', async () => {
+    h = await boot({ env: { CHAT_WEB_URL: 'https://openvibe.chat' } });
+    config = require('../server/config');
+    vibe = require('../server/rooms/vibe');
+    dmVibe = require('../server/chat/dm-vibe');
+    ann = h.addUser('ann', { subject: ids.newId('user') });
+    bob = h.addUser('bob', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(ann.id));
+    await h.ctx.upsertUser(h.live.users.get(bob.id));
+    require('../server/ai/client')._setClient({
+        runs: { create: async (workflow, input) => { asked.push(JSON.stringify(input)); return { run: { status: 'succeeded', output: { choices: [{ message: { content: 'The **cube** goes on the map from the [scanner](https://example.org/scan) page.' } }] } } }; } },
+    });
+    const r = await h.http('POST', '/api/dm/conversations', { token: ann.token, body: { user_ids: [bob.id] } });
+    conv = (r.body.conversation || r.body).id;
+    assert.ok(conv, r.text);
+});
+
+t('a message without @vibe asks nothing; an address like a@vibe.x is not a mention', async () => {
+    assert.strictEqual((await send(bob, 'got my first cube on the map just now')).status, 200);
+    assert.strictEqual((await send(ann, 'mail me at ann@vibe.example')).status, 200);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok((await rows()).every((m) => !m.ai_name));
+    assert.ok(!dmVibe.mentions('ann@vibe.example') && dmVibe.mentions('@vibe wtf') && dmVibe.mentions('hey @Vibe, how?'));
+});
+
+t('@vibe: Vibe answers in the conversation, with the conversation as context, kept in the asker\'s Vibe chat', async () => {
+    const before = await vibe.repliesToday({ id: ann.id });
+    const r = await send(ann, '@vibe how do I put a cube on the map?');
+    assert.strictEqual(r.status, 200, r.text);
+    const answer = await until(async () => (await rows()).find((m) => m.ai_name));
+    assert.ok(answer, 'Vibe answered');
+    assert.deepStrictEqual([answer.ai_name, Number(answer.sender_id)], ['Vibe', ann.id], 'Vibe\'s message, sent for the asker');
+    assert.strictEqual(answer.message, 'The cube goes on the map from the scanner (https://example.org/scan) page.', 'plain text, the link kept');
+    assert.ok(asked.some((x) => x.includes('got my first cube on the map just now') && x.includes('how do I put a cube on the map?')), 'the conversation so far went with the question');
+    const room = await h.db.get("SELECT * FROM rooms WHERE owner_id = ? AND assistant_source = ?", [ann.id, `dm:${conv}`]);
+    assert.ok(room && /^Vibe in your chat with /.test(room.name), 'kept in "Vibe in your chat with …"');
+    assert.strictEqual(await vibe.repliesToday({ id: ann.id }), before + 1, 'counted against the asker\'s allowance');
+    // Bob reads it as Vibe's.
+    const page = await h.http('GET', `/api/dm/conversations/${conv}/messages?limit=50`, { token: bob.token });
+    assert.ok(page.body.messages.some((m) => m.ai_name === 'Vibe'));
+});
+
+t('the allowance spent: one line says so', async () => {
+    const was = config.ai.vibeRepliesPerDay;
+    config.ai.vibeRepliesPerDay = 0;
+    try {
+        await send(bob, '@vibe again?');
+        const said = await until(async () => (await rows()).find((m) => m.ai_name && /free answers/.test(m.message)));
+        assert.ok(said, 'says the allowance is spent');
+    } finally { config.ai.vibeRepliesPerDay = was; }
+});
+
+t('the page draws Vibe\'s message as Vibe\'s, bubbles or lines', async () => {
+    const pages = require('../server/web/pages');
+    const html = typeof pages.dmMessage === 'function' ? pages.dmMessage({ id: 9, sender_id: ann.id, ai_name: 'Vibe', message: 'hi', created_at: '2026-11-29 02:21:00' }, { id: ann.id }, 'bubbles') : null;
+    const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8');
+    assert.ok(src.includes('<li class="oc-bubble-row oc-bubble-ai"') && src.includes('<span class="oc-ai-tag">AI</span>'), 'Vibe\'s bubble with its tag');
+    if (html) assert.ok(!html.includes('oc-bubble-mine') && html.includes('Vibe'), 'never the asker\'s own bubble');
+    const client = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', 'chat.js'), 'utf8');
+    assert.ok(client.includes("if (feedEl && feedEl.classList.contains('oc-bubbles')) return dmBubble(m);"), 'a message sent or arriving is a bubble like the rest');
+});
+
+t.run(async () => { require("../server/ai/client")._setClient(null); if (h && h.close) await h.close(); });

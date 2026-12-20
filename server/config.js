@@ -77,15 +77,48 @@ module.exports = {
     // verified visitors to new conversations.
     inbox: { aiRepliesPerDay: Math.max(1, int(process.env.CHAT_INBOX_AI_REPLIES_PER_DAY, 500)), notify: process.env.CHAT_INBOX_NOTIFY !== '0', identityKey: process.env.CHAT_INBOX_IDENTITY_KEY || '',
         postsPerMinute: Math.max(1, int(process.env.CHAT_INBOX_POSTS_PER_MINUTE, 20)),   // a visitor's address, widget writes
-        translationsPerDay: Math.max(0, int(process.env.CHAT_INBOX_TRANSLATIONS_PER_DAY, 300)) },   // new translations an inbox a UTC day
-    // OpenVibe.Actor, for Vibe's web search (server/rooms/web-search.js): tasks for the person, with Chat's own token.
-    actor: { internalUrl: strip(process.env.CHAT_ACTOR_INTERNAL_URL || 'http://127.0.0.1:4950') },
+        translationsPerDay: Math.max(0, int(process.env.CHAT_INBOX_TRANSLATIONS_PER_DAY, 300)),   // new translations an inbox a UTC day
+        // What one inbox turn may cost on OpenVibe.Actor (one-engine slice). The turn is the visitor's when they are
+        // signed in (their allowance pays for it) and Chat's own when they are not (Chat's cap).
+        actorPerTurnUsd: Math.max(0.001, Number(process.env.CHAT_INBOX_ACTOR_PER_TURN_USD) || 0.05),
+        // How many turns one visitor's own widget session may ask for, in an hour and in a UTC day. Inside the
+        // inbox's own daily cap (aiRepliesPerDay), which stays the outer limit: one visitor cannot spend the day.
+        visitorTurnsPerHour: Math.max(1, int(process.env.CHAT_INBOX_VISITOR_TURNS_PER_HOUR, 10)),
+        visitorTurnsPerDay: Math.max(1, int(process.env.CHAT_INBOX_VISITOR_TURNS_PER_DAY, 40)) },
+    // Chat's activity on the Network's notifications (server/chat/activity-notify.js): a mention, a reply, a
+    // reaction, a role, an invite and the rest are one OpenVibe notification each, so the menu's Alerts and
+    // openvibe.chat/activity show one list. The person's Chat switch governs them, as it governs a direct message.
+    // 0 turns it off.
+    activity: { notify: process.env.CHAT_ACTIVITY_NOTIFY !== '0' },
+    // OpenVibe.Actor, the fallback for Vibe's web search when the Search Fabric is down (server/rooms/web-search.js):
+    // tasks for the person, with Chat's own token.
+    actor: { internalUrl: strip(process.env.CHAT_ACTOR_INTERNAL_URL || 'http://127.0.0.1:4950'), members: bool(process.env.CHAT_ACTOR_MEMBERS) },
+    // OpenVibe.Today: a person's own reminders, set by Vibe ("remind me…", plan L48), with Chat's own token.
+    today: { internalUrl: strip(process.env.CHAT_TODAY_INTERNAL_URL || 'http://127.0.0.1:5100') },
 
     // openvibe.chat, the site (server/web/): global chat, messages and settings, served by Chat itself.
     web: {
         baseUrl: strip(process.env.CHAT_WEB_URL || (isProduction ? 'https://openvibe.chat' : 'http://localhost:4400')),
-        // Where a room's Community attachments link (a space is <communityUrl>/s/<slug>).
+        // Where a room's Community attachments link (a space is <communityUrl>/forum/<slug>).
         communityUrl: strip(process.env.OV_COMMUNITY_URL || 'https://openvibe.community'),
+    },
+    // openvibe.party, Watch Together's host (Party watch v1, plan R1): Chat serves it too (server/web/party-pages.js),
+    // with its own host-only session. Its sign-in is a second redirect URI on Chat's OAuth client (a Network seed).
+    party: {
+        host: String(process.env.CHAT_PARTY_HOST || 'openvibe.party').toLowerCase(),
+        baseUrl: strip(process.env.CHAT_PARTY_URL || (isProduction ? 'https://openvibe.party' : `http://localhost:${port}`)),
+        redirectUri: process.env.CHAT_PARTY_OAUTH_REDIRECT_URI || `${strip(process.env.CHAT_PARTY_URL || (isProduction ? 'https://openvibe.party' : `http://localhost:${port}`))}/auth/callback`,
+        scope: 'profile theme',
+        // OpenVibe's own computers for party desktops (server/rooms/party-pool.js). The switch is the owner's, in
+        // party_pool_settings (off until the owner turns it on at openvibe.party/pool); CHAT_PARTY_POOL=1 is the
+        // operator override for a development box. The windows are the idle release and the line's lifetime.
+        pool: {
+            enabled: bool(process.env.CHAT_PARTY_POOL, false),
+            idleMs: int(process.env.CHAT_PARTY_POOL_IDLE_MS, 10 * 60_000),
+            queueMs: int(process.env.CHAT_PARTY_POOL_QUEUE_MS, 30 * 60_000),
+            maxPerActor: int(process.env.CHAT_PARTY_POOL_MAX_PER_ACTOR, 2),
+            maxQueue: int(process.env.CHAT_PARTY_POOL_MAX_QUEUE, 50),
+        },
     },
     // Pictures in rooms and channels (server/rooms/pictures.js): uploaded to OpenVibe.Pics as the person (their own
     // Network token) through MediaHub on this host, and shown inline. Off without CHAT_PICS_INTERNAL_URL.
@@ -95,6 +128,7 @@ module.exports = {
         maxBytes: int(process.env.CHAT_PICS_MAX_BYTES, 20 * 1024 * 1024),
     },
     cookies: { secure: process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE === 'true' : isProduction },
+    slashCommands: { enabled: bool(process.env.CHAT_SLASH_COMMANDS_ENABLED, true) },
 
     // OpenVibe.Live — users, streams, channels, bans and every side effect chat triggers.
     live: {
@@ -168,9 +202,17 @@ module.exports = {
         ringTimeoutMs: int(process.env.CALL_RING_TIMEOUT_MS, 45_000),
     },
 
+    // Public chat archive pages (server/archive/pages.js, plan-public-chat-1218 piece 2):
+    // OFF until users have a settings opt-out write path — the pages promise one, so the
+    // archive and its sitemap stay unmounted until that control exists.
+    archivePages: {
+        enabled: bool(process.env.CHAT_ARCHIVE_PAGES, false),
+    },
+
     // Custom emotes (Live's /api/emotes moved here, plan T3 step 1). Uploaded image bytes go to
     // OpenVibe.Media (media, below); the limits and provider cache TTLs are Live's own values.
     emotes: {
+        serverEmojiEnabled: bool(process.env.CHAT_SERVER_EMOJI_ENABLED, true),
         maxSizeKb: int(process.env.MAX_EMOTE_SIZE_KB, 2048),
         maxPerUser: int(process.env.MAX_EMOTES_PER_USER, 30),
         maxPerChannel: int(process.env.MAX_EMOTES_PER_CHANNEL, 30),
@@ -204,7 +246,8 @@ module.exports = {
         members: process.env.CHAT_AI_MEMBERS !== '0',
         memberRepliesPerDay: Math.max(1, int(process.env.CHAT_AI_MEMBER_REPLIES_PER_DAY, 100)),
         // Tools an AI member may use (server/rooms/ai-tools.js) through OpenVibe.AI's chat.member.turn: on unless
-        // CHAT_AI_MEMBER_TOOLS=0. Network search goes to OpenVibe.Search's public API.
+        // CHAT_AI_MEMBER_TOOLS=0. Search goes to OpenVibe.Search's Search Fabric (network and web scopes); Chat's
+        // service token holds search.query.delegate for the web scope and names the person in X-OV-Subject.
         memberTools: process.env.CHAT_AI_MEMBER_TOOLS !== '0',
         searchUrl: strip(process.env.CHAT_SEARCH_URL || 'https://search.openvibe.network'),
         // read_page goes to OpenVibe.Tools' public run API (its `read` tool).
@@ -212,7 +255,61 @@ module.exports = {
         // Vibe, OpenVibe's assistant (server/rooms/vibe.js): on unless CHAT_VIBE=0 (it also needs AI members on); a person
         // gets this many answers a UTC day across all their Vibe chats.
         vibe: process.env.CHAT_VIBE !== '0',
+        // C3 editable Vibe canvases (versioned Chat artifacts); site owner opt-in.
+        vibeCanvas: bool(process.env.CHAT_VIBE_CANVAS_ENABLED, false),
+        // C3's explicit "do it for me" task modes (Actor-backed Research, Agent and Code); site owner opt-in.
+        vibeDoIt: bool(process.env.CHAT_VIBE_DO_IT_ENABLED, false),
+        // C3 web search in Vibe's composer (the existing Search Fabric tool and cited results); owner enables it explicitly.
+        vibeWebSearch: bool(process.env.CHAT_VIBE_WEB_SEARCH_ENABLED, false),
         vibeRepliesPerDay: Math.max(1, int(process.env.CHAT_VIBE_REPLIES_PER_DAY, 100)),
+    },
+    bench: {
+        url: strip(process.env.OV_BENCH_URL || 'https://bench.openvibe.services'),
+        audience: 'openvibe.bench',
+        scope: 'bench.round.create bench.judgement.cast',
+    },
+    exchange: { internalUrl: strip(process.env.OV_EXCHANGE_INTERNAL_URL || 'http://127.0.0.1:5150') },
+    community: {
+        internalUrl: strip(process.env.OV_COMMUNITY_INTERNAL_URL || 'http://127.0.0.1:4200'),
+        publicUrl: strip(process.env.OV_COMMUNITY_URL || 'https://openvibe.community'),
+        timeoutMs: Math.max(1000, int(process.env.CHAT_COMMUNITY_TIMEOUT_MS, 5000)),
+    },
+
+    // The chat apps (Telegram, Discord, Slack): your OpenVibe agent in each of them (the agent plan of
+    // 2026-10-30, stage A4). Each app is OFF until its own token and its own secret are here: the owner's
+    // settings (the same way AI's provider keys and Watch's secrets are configured). An app without its
+    // token answers nothing and its webhook is never set.
+    chatApps: {
+        telegram: {
+            botToken: process.env.CHAT_TELEGRAM_BOT_TOKEN || '',
+            // The secret token setWebhook's secret_token made (Telegram sends it in
+            // X-Telegram-Bot-Api-Secret-Token; it is checked before a delivery is read).
+            secretToken: process.env.CHAT_TELEGRAM_SECRET_TOKEN || '',
+            username: process.env.CHAT_TELEGRAM_USERNAME || '',
+        },
+        discord: {
+            botToken: process.env.CHAT_DISCORD_BOT_TOKEN || '',
+            // The application's public key (64 hex characters), the one Discord signs its interactions with.
+            publicKey: process.env.CHAT_DISCORD_PUBLIC_KEY || '',
+            applicationId: process.env.CHAT_DISCORD_APPLICATION_ID || '',
+        },
+        slack: {
+            botToken: process.env.CHAT_SLACK_BOT_TOKEN || '',
+            teamId: process.env.CHAT_SLACK_TEAM_ID || '',
+            // The app's signing secret (Slack signs each delivery with it).
+            signingSecret: process.env.CHAT_SLACK_SIGNING_SECRET || '',
+        },
+        // The secret the buttons are signed with (the app's own, never the app's token).
+        callbackSecret: process.env.CHAT_APPS_CALLBACK_SECRET || '',
+        // Where a person confirms a link (the Network's page; the person is signed in there).
+        linkUrl: strip(process.env.CHAT_LINK_CONFIRM_URL || 'https://openvibe.network/chat-apps/link'),
+        // How long a link token and a button live.
+        linkTtlMs: Math.min(600_000, Math.max(60_000, int(process.env.CHAT_LINK_TTL_MS, 10 * 60 * 1000))),
+        callbackTtlMs: Math.max(60_000, int(process.env.CHAT_CALLBACK_TTL_MS, 30 * 60 * 1000)),
+        // A group's own rate: how many answers an hour its members get.
+        ratePerHour: Math.max(1, int(process.env.CHAT_APPS_RATE_PER_HOUR, 20)),
+        // A group's own rate: how many answers an hour one member gets.
+        perUserRatePerHour: Math.max(1, int(process.env.CHAT_APPS_PER_USER_RATE_PER_HOUR, 10)),
     },
 
     // Channel sound clips live on disk. At cutover this is Live's sounds directory: stored rows

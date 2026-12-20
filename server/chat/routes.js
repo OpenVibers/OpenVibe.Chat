@@ -18,9 +18,12 @@ const ctx = require('../live-context');
 const { optionalAuth, requireAuth } = require('../auth/auth');
 const permissions = require('../auth/permissions');
 const historyStore = require('./history-store');
+const streamEvents = require('./stream-events');
+const linkCards = require('./link-cards');
 const networkBlocks = require('./network-blocks');
 const { limits } = require('../net/actor-limits');
 const { positiveInt } = require('./route-params');
+const messageEdits = require('./message-edits');
 
 /**
  * A signed-in reader does not get the lines of people they blocked on the network (one-way; only
@@ -67,7 +70,7 @@ function csvCell(v) {
 
 // Chat-internal columns (the author's Network subject) are not part of Live's API.
 function publicRows(rows) {
-    if (Array.isArray(rows)) for (const r of rows) { if (r) delete r.subject_id; }
+    if (Array.isArray(rows)) for (const r of rows) { if (r) { delete r.subject_id; delete r.edit_history; } }
     return rows;
 }
 
@@ -112,11 +115,23 @@ function enrichMessagesWithCosmetics(messages) {
     return messages;
 }
 
+const relayVisibility = require('./relay-visibility');
+
 const MIN_SELF_DELETE_MINUTES = 3;
 const MAX_SELF_DELETE_MINUTES = 10080;
-const GIF_ALLOWED_PROVIDERS = new Set(['tenor', 'giphy']);
+// KLIPY (12-05): Tenor's API closed on 2026-06-30 and stopped new keys in January, so GIF search answered 503 on every
+// site. KLIPY's key comes from the environment (CHAT_KLIPY_API_KEY) or the setting; it is the default when present.
+const GIF_ALLOWED_PROVIDERS = new Set(['klipy', 'tenor', 'giphy']);
+const klipyKey = () => String(process.env.CHAT_KLIPY_API_KEY || ctx.getSetting('gif_klipy_api_key') || '').trim();
+const defaultGifProvider = () => (klipyKey() ? 'klipy' : ctx.getSetting('gif_tenor_api_key') ? 'tenor' : (ctx.getSetting('gif_giphy_api_key') ? 'giphy' : null));
+/** KLIPY asks for a stable, anonymous id per person (its per-user ranking and limits): a hash, never the id itself. */
+const klipyCustomer = (req) => require('crypto').createHash('sha256').update(`ov-gif:${(req.user && (req.user.id || req.user.sub)) || req.ip || 'guest'}`).digest('hex').slice(0, 32);
 
 function getGifProviderConfig(provider) {
+    if (provider === 'klipy') {
+        const key = klipyKey();
+        return { key, trendingUrl: `https://api.klipy.com/api/v1/${encodeURIComponent(key)}/gifs/trending`, searchUrl: `https://api.klipy.com/api/v1/${encodeURIComponent(key)}/gifs/search` };
+    }
     if (provider === 'giphy') {
         return {
             key: ctx.getSetting('gif_giphy_api_key') || '',
@@ -132,11 +147,29 @@ function getGifProviderConfig(provider) {
 }
 
 function normalizeGifProvider(provider) {
-    const normalized = String(provider || 'tenor').trim().toLowerCase();
-    return GIF_ALLOWED_PROVIDERS.has(normalized) ? normalized : 'tenor';
+    const normalized = String(provider || defaultGifProvider() || 'klipy').trim().toLowerCase();
+    return GIF_ALLOWED_PROVIDERS.has(normalized) ? normalized : (defaultGifProvider() || 'klipy');
 }
 
 function mapGifResults(provider, payload) {
+    if (provider === 'klipy') {
+        const items = Array.isArray(payload?.data?.data) ? payload.data.data : [];
+        return items.map((item) => {
+            const f = item?.file || {};
+            const tiny = f.sm?.gif?.url || f.xs?.gif?.url || f.md?.gif?.url || '';
+            const full = f.md?.gif?.url || f.hd?.gif?.url || tiny;
+            return {
+                id: item?.id != null ? String(item.id) : null,
+                preview_url: tiny,
+                full_url: full,
+                width: f.md?.gif?.width || f.sm?.gif?.width || null,
+                height: f.md?.gif?.height || f.sm?.gif?.height || null,
+                title: item?.title || item?.slug || 'GIF',
+                provider: 'klipy',
+                source_url: item?.slug ? `https://klipy.com/gifs/${item.slug}` : full,
+            };
+        }).filter((item) => item.preview_url && item.full_url);
+    }
     if (provider === 'giphy') {
         const items = Array.isArray(payload?.data) ? payload.data : [];
         return items.map((item) => {
@@ -178,10 +211,11 @@ router.get('/gif/providers', optionalAuth, async (req, res) => {
     await ctx.ensureSettings();
     res.json({
         providers: {
+            klipy: !!klipyKey(),
             tenor: !!ctx.getSetting('gif_tenor_api_key'),
             giphy: !!ctx.getSetting('gif_giphy_api_key'),
         },
-        defaultProvider: ctx.getSetting('gif_tenor_api_key') ? 'tenor' : (ctx.getSetting('gif_giphy_api_key') ? 'giphy' : null),
+        defaultProvider: defaultGifProvider(),
     });
 });
 
@@ -193,7 +227,11 @@ router.get('/gif/trending', optionalAuth, gifLimit, async (req, res) => {
         if (!config.key) return res.status(503).json({ error: `${provider} API key not configured` });
 
         const url = new URL(config.trendingUrl);
-        if (provider === 'giphy') {
+        if (provider === 'klipy') {
+            url.searchParams.set('per_page', '30');
+            url.searchParams.set('customer_id', klipyCustomer(req));
+            url.searchParams.set('content_filter', 'medium');
+        } else if (provider === 'giphy') {
             url.searchParams.set('api_key', config.key);
             url.searchParams.set('limit', '30');
             url.searchParams.set('rating', 'pg-13');
@@ -223,7 +261,12 @@ router.get('/gif/search', optionalAuth, gifLimit, async (req, res) => {
         if (!config.key) return res.status(503).json({ error: `${provider} API key not configured` });
 
         const url = new URL(config.searchUrl);
-        if (provider === 'giphy') {
+        if (provider === 'klipy') {
+            url.searchParams.set('q', query);
+            url.searchParams.set('per_page', '30');
+            url.searchParams.set('customer_id', klipyCustomer(req));
+            url.searchParams.set('content_filter', 'medium');
+        } else if (provider === 'giphy') {
             url.searchParams.set('api_key', config.key);
             url.searchParams.set('q', query);
             url.searchParams.set('limit', '30');
@@ -254,14 +297,14 @@ async function hydrateReplies(messages) {
     if (!replyIds.length) return messages;
     const placeholders = replyIds.map(() => '?').join(',');
     const parents = await db.all(
-        `SELECT id, username, user_id, message
+        `SELECT id, username, user_id, message, source_platform, stream_id, channel_user_id
          FROM chat_messages
          WHERE id IN (${placeholders})
            AND is_deleted = 0
            AND (auto_delete_at IS NULL OR datetime(auto_delete_at) > ov_now())`,
         replyIds
     );
-    const parentMap = new Map(parents.map(p => [p.id, p]));
+    const parentMap = new Map((await relayVisibility.filter(parents)).map(p => [p.id, p]));
     return messages.map(m => {
         if (m.reply_to_id && parentMap.has(m.reply_to_id)) {
             const p = parentMap.get(m.reply_to_id);
@@ -269,6 +312,7 @@ async function hydrateReplies(messages) {
                 id: p.id,
                 username: p.username,
                 user_id: p.user_id,
+                ...(p.source_platform === 'ai' ? { source_platform: 'ai' } : {}),
                 message: p.message.length > 100 ? p.message.slice(0, 100) + '…' : p.message,
             };
         }
@@ -280,11 +324,57 @@ async function hydrateReplies(messages) {
 // The browser posts over /ws/chat and presents its token in the join (the upgrade itself carries none).
 // Every line reaches every global chat socket: a bot posts at most one every 3 s (20 a minute, 300
 // an hour), refusals included; the word and spam filters below still decide each line.
+router.patch('/messages/:id', requireAuth, limits('chat.message.edit', { minute: 30, hour: 300 }), async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) return res.status(404).json({ error: 'No such message' });
+    try {
+        const message = await messageEdits.edit(id, req.user, req.body && req.body.message);
+        const frame = { type: 'chat_edited', id, message };
+        const chatServer = require('./chat-server');
+        if (message.channel_user_id || message.stream_id) await chatServer.broadcastToChannelRoom(message.channel_user_id, message.stream_id, frame);
+        await chatServer.broadcastGlobal(frame);
+        return res.json({ message });
+    } catch (err) { return res.status(err.status || 500).json({ error: err.status ? err.message : 'Failed to edit message' }); }
+});
+
+// Delete one of your own messages (12-13: Codex's "door test" in Global chat could not be taken back; only your whole
+// history could). The author only, signed in; a soft delete as a moderator's is (moderators still see it in the
+// logs), shown gone everywhere the line was, and kept in the moderation log.
+router.delete('/messages/:id', requireAuth, limits('chat.message.delete', { minute: 30, hour: 300 }), async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) return res.status(404).json({ error: 'No such message' });
+    try {
+        const row = await db.get('SELECT id, user_id, stream_id, is_deleted FROM chat_messages WHERE id = ?', [id]);
+        if (!row || row.is_deleted) return res.status(404).json({ error: 'No such message' });
+        if (!row.user_id || Number(row.user_id) !== Number(req.user.id)) return res.status(403).json({ error: 'You can delete only your own messages' });
+        await db.deleteChatMessage(id, req.user.id);
+        const chatServer = require('./chat-server');
+        await chatServer._broadcastDeletedMessages(row.stream_id || null, [id]);
+        try {
+            await db.logModerationAction({ scope_type: row.stream_id ? 'stream' : 'site', scope_id: row.stream_id || undefined, actor_user_id: req.user.id,
+                action_type: 'self_message_delete', details: { message_id: id, stream_id: row.stream_id || null } });
+        } catch { /* the log is not the delete */ }
+        return res.json({ deleted: id });
+    } catch (err) { return res.status(500).json({ error: 'Failed to delete the message' }); }
+});
+
+router.get('/messages/:id/edits', requireAuth, async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) return res.status(404).json({ error: 'No such message' });
+    const row = await db.get('SELECT channel_user_id, stream_id, edit_history FROM chat_messages WHERE id = ?', [id]);
+    if (!row) return res.status(404).json({ error: 'No such message' });
+    const allowed = row.channel_user_id ? await permissions.canModerateChannel(req.user, row.channel_user_id) : row.stream_id ? await permissions.canModerateStream(req.user, row.stream_id) : permissions.isStaff(req.user);
+    if (!allowed) return res.status(403).json({ error: 'Moderators only' });
+    return res.set('Cache-Control', 'private, no-store').json({ versions: row.edit_history || [] });
+});
+
 router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour: 300 }), async (req, res) => {
     try {
-        const text = (req.body.message || '').trim();
+        const text = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+        const globalFiles = require('./global-attachments');
+        const carriesFiles = req.body?.attachments != null && req.body.attachments !== '' && (!Array.isArray(req.body.attachments) || req.body.attachments.length > 0);
         // 6000 = the absolute ceiling any channel/admin can configure (see chat-server handleChatMessage).
-        if (!text || text.length > 6000) {
+        if ((!text && !carriesFiles) || text.length > (carriesFiles ? 500 : 6000)) {
             return res.status(400).json({ error: 'Invalid message' });
         }
 
@@ -294,6 +384,11 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
         }
 
         const chatServer = require('./chat-server');
+        if (carriesFiles && !permissions.can(req.user, 'staff.moderation.bypass')
+            && (require('./global-standard').isWall(text) || require('./moderation-utils').containsCoreSlur(text, []))) {
+            return res.status(400).json({ error: 'The message does not follow the Global Chat rules.' });
+        }
+        const attachments = await globalFiles.resolve(req.body?.attachments, req.user.subject_id);
         // Cosmetics are Live's and only decorate the line: wait for them briefly, never for a slow or
         // hanging Live (openvibe.chat keeps working with Live down).
         await loadDecor([{ user_id: req.user.id }]);
@@ -318,7 +413,7 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
         let replyTo = null;
         if (replyToId) {
             const parent = await db.getChatMessageById(replyToId);
-            if (parent && !parent.is_deleted) {
+            if (parent && (await relayVisibility.filter([parent])).length && !parent.is_deleted) {
                 replyTo = {
                     id: parent.id,
                     username: parent.username,
@@ -332,6 +427,7 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
             type: 'chat',
             username,
             core_username: req.user.username,
+            subject: req.user.subject_id || null,
             user_id: req.user.id,
             anon_id: null,
             role: req.user.role || 'user',
@@ -354,6 +450,14 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
             if (tagProfile) chatMsg.tag = tagProfile;
         } catch { /* non-critical */ }
 
+        // A known OpenVibe link gets its card resolved now, with a second's budget; a slower one fills the row later.
+        const refs = require('./references');
+        const [{ card, pending }, recipients] = await Promise.all([
+            linkCards.forSend(filtered), refs.bind(filtered, req.user.id),
+        ]);
+        if (recipients.length) chatMsg.mentions = refs.publicRefs(recipients);
+        if (card) chatMsg.card = card;
+
         // Save to database
         let savedId = null;
         try {
@@ -367,18 +471,25 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
                 is_global: true,
                 reply_to_id: replyToId,
                 auto_delete_at: autoDeleteAt,
+                mentions: chatMsg.mentions,
+                card,
+                globalFiles: attachments,
             });
+            if (result.media_attachments?.length) chatMsg.media_attachments = result.media_attachments;
             savedId = result.lastInsertRowid;
-        } catch { /* non-critical */ }
+            if (pending && savedId) linkCards.fillLater('chat_messages', Number(savedId), pending, filtered);
+        } catch (err) { if (err.status) throw err; return res.status(503).json({ error: 'Message could not be saved' }); }
 
         // Attach message ID and reply context to broadcast
         if (savedId) chatMsg.id = Number(savedId);
+        await require('./activity').mentionsInChat({ client: { user: req.user }, message: chatMsg, recipients });
         if (replyTo) chatMsg.reply_to = replyTo;
 
         // Broadcast to all global chat clients
         await chatServer.broadcastGlobal(chatMsg);
         res.json({ ok: true });
     } catch (err) {
+        if ([400, 403, 404, 409, 415, 502, 503].includes(err.status)) return res.status(err.status).json({ error: err.message });
         console.error('[Chat] REST send error:', err.message);
         res.status(500).json({ error: 'Failed to send message' });
     }
@@ -509,14 +620,62 @@ router.get('/filters/friendly', (req, res) => {
     res.json({ version: 1, categories: FRIENDLY_FILTER_CATEGORIES.map(({ key, label, patterns }) => ({ key, label, patterns })) });
 });
 
-router.get('/global/history', optionalAuth, async (req, res) => {
+// ── Where the person stopped reading Global (the owner, 11-17: "remember where you were in the chat last … locally
+// and on the server … new messages … wherever you last read") ──
+// GET: the last Global message they read, and how many came after it that they would see (up to 100; their own lines
+// and blocked people's are not news). POST { id }: they read up to there; it only moves forward, never past the newest
+// message, so a stale tab on another device cannot move it back.
+const GLOBAL_UNREAD_MAX = 100;
+const globalReadLimit = limits('chat.global.read', { minute: 120, hour: 2000 });
+async function globalReadOf(userId) {
+    const row = await db.get('SELECT last_read_id FROM global_reads WHERE user_id = ?', [userId]);
+    return row ? Number(row.last_read_id) || 0 : 0;
+}
+router.get('/global/read', requireAuth, async (req, res) => {
     try {
-        const limit = req.query.limit;
+        const last = await globalReadOf(req.user.id);
+        let unread = 0;
+        if (last) {
+            const out = await historyStore.delta('global', { afterId: last, limit: GLOBAL_UNREAD_MAX });
+            const rows = await withoutBlocked(req, res, require('./global-standard').filterFeed(out.messages));
+            unread = rows.filter((m) => m && !m.is_deleted && m.message && Number(m.user_id) !== Number(req.user.id)).length;
+        }
+        res.set('Cache-Control', 'private, no-store');
+        res.json({ last_read_id: last, unread, more: unread >= GLOBAL_UNREAD_MAX });
+    } catch (err) {
+        res.status(500).json({ error: 'Failed to read where you stopped in Global' });
+    }
+});
+router.post('/global/read', requireAuth, globalReadLimit, async (req, res) => {
+    const asked = Number(req.body && req.body.id);
+    if (!Number.isSafeInteger(asked) || asked < 0) return res.status(400).json({ error: 'id is a message id' });
+    try {
+        const tip = await db.get('SELECT MAX(id) AS id FROM chat_messages');
+        const id = Math.min(asked, Number(tip && tip.id) || 0);
+        await db.run(`INSERT INTO global_reads (user_id, last_read_id, updated_at) VALUES (?, ?, now())
+            ON CONFLICT (user_id) DO UPDATE SET last_read_id = GREATEST(global_reads.last_read_id, EXCLUDED.last_read_id),
+                updated_at = CASE WHEN EXCLUDED.last_read_id > global_reads.last_read_id THEN now() ELSE global_reads.updated_at END`, [req.user.id, id]);
+        res.json({ last_read_id: await globalReadOf(req.user.id) });
+    } catch (err) {
+        res.status(500).json({ error: 'Failed to save where you stopped in Global' });
+    }
+});
+
+// A history page's `before` is a message id (exclusive). Anything else was handed to the database as one and answered
+// 500 (11-28: OpenVibe.Meme paged by time, "2026-11-03 17:14:27", and every re-verify failed); it is a 400 now.
+const historyBeforeOk = (b) => b == null || b === '' || /^\d{1,15}$/.test(String(b));
+const refuseBefore = (res) => res.status(400).json({ error: 'before is a message id (a number); use after_id to read forward', code: 'chat.history.before' });
+
+router.get('/global/history', optionalAuth, async (req, res) => {
+    if (!historyBeforeOk(req.query.before)) return refuseBefore(res);
+    try {
+        const askedLimit = parseInt(req.query.limit, 10);
+        const limit = Math.min(Number.isFinite(askedLimit) && askedLimit > 0 ? askedLimit : 50, 100);
         const before = req.query.before;
         const afterId = req.query.after_id;
         const channelUsername = String(req.query.username || '').trim();
         // after_id = cursor read: only what the caller has not seen (oldest→newest, PK range scan).
-        // Anything else = a page: the newest rows, optionally before a timestamp.
+        // Anything else = a page: the newest rows, optionally before an exclusive message id.
         const out = afterId != null
             ? await historyStore.delta('global', { afterId, limit, channelUsername })
             : await historyStore.page('global', { limit, before, channelUsername });
@@ -530,7 +689,27 @@ router.get('/global/history', optionalAuth, async (req, res) => {
     }
 });
 
+// ── Global search (12-16, the owner on Global: "timeline features, search, etc"): anyone may search the public room,
+// 2 to 80 characters, 30 lines a page (before= for older), through the same filters and wear as its history.
+router.get('/global/search', optionalAuth, searchLimit, async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    if (q.length < 2 || q.length > 80) return res.status(400).json({ error: 'Search for 2 to 80 characters' });
+    if (!historyBeforeOk(req.query.before)) return refuseBefore(res);
+    try {
+        const out = await historyStore.search('global', { q, before: req.query.before ? Number(req.query.before) : null, limit: 30 });
+        out.messages = await withoutBlocked(req, res, require('./global-standard').filterFeed(out.messages));
+        await loadDecor(out.messages);
+        out.messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })))));
+        // The words are not echoed back: a body never carries what someone typed (security-private reads every body).
+        res.json(out);
+    } catch (err) {
+        res.status(500).json({ error: 'Search failed' });
+    }
+});
+
 // ── Chat Replay (for VOD/clip playback sync) ────────────────
+// Broadcast timeline events (device/orientation/source/reconnect cards) appear at the same time as
+// the chat lines in replay: `events` is `{ id, kind, ..., timestamp }` in the same time range.
 router.get('/:streamId/replay', optionalAuth, async (req, res) => {
     try {
         const streamId = parseInt(req.params.streamId);
@@ -539,10 +718,30 @@ router.get('/:streamId/replay', optionalAuth, async (req, res) => {
         const from = req.query.from || null;  // ISO timestamp
         const to = req.query.to || null;      // ISO timestamp
 
-        const messages = publicRows(await db.getChatReplay(streamId, from, to));
-        res.json({ messages });
+        // Replay is the same clean public history: filtered/deleted/expired rows are dropped by the query,
+        // hidden relay identities are suppressed by the shared relay filter (failing closed if its policy cannot
+        // be read), and a signed-in reader does not see people they blocked on the network.
+        const stream = await ctx.ensureStream(streamId).catch(() => null);
+        const broadcasterId = stream ? stream.user_id : null;
+        let rows = await relayVisibility.filter(await db.getChatReplay(streamId, from, to), { stream, ownerId: broadcasterId, scoped: true });
+        rows = await withoutBlocked(req, res, rows);
+        const messages = publicRows(rows);
+        res.json({ messages, events: await streamEvents.forStream(streamId, { from, to }) });
     } catch (err) {
         res.status(500).json({ error: 'Failed to get chat replay' });
+    }
+});
+
+// Public broadcast timeline events for a stream (device, orientation, source, reconnect cards).
+router.get('/:streamId/events', optionalAuth, async (req, res) => {
+    try {
+        const streamId = positiveInt(req.params.streamId);
+        if (streamId === null) return res.status(400).json({ error: 'Invalid stream ID' });
+        const from = req.query.from && Number.isFinite(Date.parse(req.query.from)) ? req.query.from : null;
+        const to = req.query.to && Number.isFinite(Date.parse(req.query.to)) ? req.query.to : null;
+        res.json({ stream_id: streamId, events: await streamEvents.forStream(streamId, { from, to }) });
+    } catch (err) {
+        res.status(500).json({ error: 'Failed to get stream events' });
     }
 });
 
@@ -559,7 +758,9 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
         const streamId = positiveInt(req.params.streamId);
         if (streamId === null) return res.status(400).json({ error: 'Invalid stream ID' });
         const limit = Math.min(parseInt(req.query.limit || '500'), 500);
-        const before = req.query.before; // ISO timestamp for pagination
+        // A time cursor: the pages give times as ISO (#542) and the column keeps 'YYYY-MM-DD HH:MM:SS' UTC text.
+        const before = req.query.before != null && req.query.before !== '' ? require('../iso-times').storedTime(String(req.query.before)) : null;
+        if (req.query.before != null && req.query.before !== '' && !before) return res.status(400).json({ error: 'before is a time, like 2026-11-12T10:00:00Z' });
 
         // Resolve which broadcaster this stream belongs to.
         const stream = await ctx.ensureStream(streamId);
@@ -587,7 +788,7 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
                    LEFT JOIN ctx_managed_streams ms ON s.managed_stream_id = ms.id
                    LEFT JOIN ctx_users bu ON s.user_id = bu.id
                    LEFT JOIN ctx_users cu ON cm.channel_user_id = cu.id
-                   WHERE cm.channel_user_id = ? AND cm.is_deleted = 0
+                   WHERE cm.channel_user_id = ? AND cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0
                      AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())`;
             params.push(broadcasterId);
         } else {
@@ -598,7 +799,7 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
                    LEFT JOIN ctx_managed_streams ms ON s.managed_stream_id = ms.id
                    LEFT JOIN ctx_users bu ON s.user_id = bu.id
                    LEFT JOIN ctx_users cu ON cm.channel_user_id = cu.id
-                   WHERE cm.stream_id = ? AND cm.is_deleted = 0
+                   WHERE cm.stream_id = ? AND cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0
                      AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())`;
             params.push(streamId);
         }
@@ -622,6 +823,9 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
         let complete = true;
         if (afterId != null) { complete = rows.length <= limit; rows = rows.slice(0, limit); } else rows.reverse();
         const latest_id = rows.reduce((m, x) => (x.id > m ? x.id : m), 0) || (afterId || 0);
+        // Every consumer gets the same clean public history: filtered, deleted and expired rows
+        // were dropped in SQL; hidden relay identities are dropped here (channel + site-wide).
+        rows = await relayVisibility.filter(rows, { stream, ownerId: broadcasterId, scoped: true });
         rows = await withoutBlocked(req, res, rows);
         await loadDecor(rows);
         const messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(rows)));
@@ -650,6 +854,7 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
             messages, latest_id, complete, ...deleted, liveSlots, channel,
             activeStreamId: streamId,
             activeManagedId: stream ? (stream.managed_stream_id || null) : null,
+            events: await streamEvents.forStream(streamId),
         });
     } catch (err) {
         res.status(500).json({ error: 'Failed to get chat history' });
@@ -659,9 +864,15 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
 // Persistent per-streamer chat history keyed by the broadcaster's USER id — spans
 // every live slot AND offline periods (channel_user_id), so it works when the
 // streamer has no active session. Used by the channel page (online + offline).
-router.get('/channel/:userId/history', optionalAuth, async (req, res) => {
+router.get('/channel/by-subject/:subject_id/history', optionalAuth, channelHistory);
+router.get('/channel/:userId/history', optionalAuth, channelHistory);
+async function channelHistory(req, res) {
+    if (!historyBeforeOk(req.query.before)) return refuseBefore(res);
     try {
-        const userId = parseInt(req.params.userId);
+        const sid = req.params.subject_id;
+        const linked = sid ? await require('./references').one(null, sid) : null;
+        if (sid && !linked) return res.status(404).json({ error: 'Channel not found' });
+        const userId = linked ? linked.id : parseInt(req.params.userId);
         if (!userId) return res.status(400).json({ error: 'Bad user id' });
         const room = `channel:${userId}`;
         const out = req.query.after_id != null
@@ -670,19 +881,20 @@ router.get('/channel/:userId/history', optionalAuth, async (req, res) => {
         out.messages = await withoutBlocked(req, res, out.messages);
         await loadDecor(out.messages);
         out.messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })))));
-        let liveSlots = [], channel = null;
+        let liveSlots = [], channel = null, channelSubject = null;
         try {
-            const owner = await ctx.getUserById(userId);
+            const owner = linked || await ctx.getUserById(userId);
+            channelSubject = owner?.subject_id || null;
             channel = owner ? owner.username : null;
             liveSlots = (await ctx.getManagedStreamsByUserId(userId) || [])
                 .filter(ms => ms.is_currently_live)
                 .map(ms => ({ managed_stream_id: ms.id, slug: ms.slug, title: ms.title, live_session_id: ms.live_session_id }));
         } catch { /* non-critical */ }
-        res.json({ ...out, liveSlots, channel, activeStreamId: null, activeManagedId: null });
+        res.json({ ...out, liveSlots, channel, channel_subject_id: channelSubject, activeStreamId: null, activeManagedId: null });
     } catch (err) {
         res.status(500).json({ error: 'Failed to get channel chat history' });
     }
-});
+}
 
 // ── Online now (ADR-005 amendment 1: presence is ephemeral, in Chat's delivery plane) ──
 // GET /api/chat/online?users=ann,bob → { users: { ann: 'online', bob: 'offline' }, as_of }. Anyone may

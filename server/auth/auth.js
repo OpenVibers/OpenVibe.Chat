@@ -12,6 +12,25 @@
 
 const ctx = require('../live-context');
 const session = require('./network-session');
+const { isExtensionOrigin } = require('./extension-origin');
+const config = require('../config');
+
+/** The Cookie header as an object (raw Node/WebSocket upgrade requests do not go through cookie-parser). */
+function cookiesOf(req) {
+    if (req.cookies && typeof req.cookies === 'object') return req.cookies;
+    const parsed = {};
+    const cookieHeader = req.headers?.cookie;
+    if (!cookieHeader || typeof cookieHeader !== 'string') return parsed;
+    for (const part of cookieHeader.split(';')) {
+        const idx = part.indexOf('=');
+        if (idx === -1) continue;
+        const key = part.slice(0, idx).trim();
+        const value = part.slice(idx + 1).trim();
+        if (!key) continue;
+        try { parsed[key] = decodeURIComponent(value); } catch { parsed[key] = value; }
+    }
+    return parsed;
+}
 
 /**
  * What an hbt_ API token may do over REST, by scope (Live's apiTokenAllows, verbatim).
@@ -44,6 +63,10 @@ function extractTokenFrom(req) {
     if (authHeader && authHeader.startsWith('Bearer ')) {
         return { token: authHeader.slice(7), from: 'header' };
     }
+
+    // An extension page never authenticates with a cookie: only its Bearer counts. The page has host
+    // permissions, so the request works without CORS; a stray ov_token must not act for it.
+    if (isExtensionOrigin(req.headers.origin)) return { token: null, from: null };
 
     // The Network session cookie is shared with the browser.
     if (req.cookies) {
@@ -99,6 +122,22 @@ function banExemptionToken(req) {
 }
 
 /**
+ * A framed Chat page's own socket (12-13). Inside another OpenVibe site's frame (the menu's Chat door) the session is
+ * the partitioned, HttpOnly ov_token cookie that /embed/session set (web/app-embed-pages.js), so the page cannot read
+ * it to send in its join, and the person sat in Global chat as an anon number (the owner's phone, 12-13: "why anon
+ * me"). The upgrade carries that cookie: it signs the socket in when the request also carries ov_embed (a frame Chat
+ * signed in itself) and comes from Chat's own pages (its Origin is one of Chat's sites). Any other site's socket still
+ * brings its bearer or its join token.
+ */
+function embedWsToken(req) {
+    const origin = String(req.headers?.origin || '').replace(/\/+$/, '');
+    const own = [config.web && config.web.baseUrl, config.party && config.party.baseUrl].filter(Boolean);
+    if (!origin || !own.includes(origin)) return null;
+    const c = cookiesOf(req);
+    return c.ov_embed && c.ov_token ? String(c.ov_token) : null;
+}
+
+/**
  * Authenticate a WebSocket connection (resolves to user or null).
  * Supports both openvibe.network JWT and API tokens (hbt_xxx).
  */
@@ -117,9 +156,23 @@ async function authenticateWs(token) {
 function requestUser(req) {
     if (!req._ovAuthUser) {
         const token = extractToken(req);
-        req._ovAuthUser = token ? session.authenticate(token).catch(() => null) : Promise.resolve(null);
+        req._ovAuthUser = token ? session.authenticate(token, { allowDock: isDmPath(req) }).catch(() => null) : Promise.resolve(null);
     }
     return req._ovAuthUser;
+}
+
+/** The DM API path (the only place a Dock token is allowed to go in Chat). */
+function isDmPath(req) {
+    const path = String(req.originalUrl || req.url || '').split('?')[0];
+    return path === '/api/dm' || path.startsWith('/api/dm/');
+}
+
+/** Reads only: DM GET/HEAD, plus marking a conversation read. Sending/creating/renaming are not allowed. */
+function isDmRead(req) {
+    if (!isDmPath(req)) return false;
+    if (req.method === 'GET' || req.method === 'HEAD') return true;
+    const path = String(req.originalUrl || req.url || '').split('?')[0];
+    return req.method === 'POST' && /^\/api\/dm\/conversations\/[^/]+\/read$/.test(path);
 }
 
 /**
@@ -152,8 +205,11 @@ async function requireAuth(req, res, next) {
     if (user.is_banned) {
         return res.status(403).json({ error: 'Account is banned', reason: user.ban_reason });
     }
+    if (user.auth_source === 'dock' && !isDmRead(req)) {
+        return res.status(403).json({ error: 'This extension can only read messages.' });
+    }
     req.user = user;
-    req.authSource = 'network';
+    req.authSource = user.auth_source === 'dock' ? 'dock' : 'network';
     next();
 }
 
@@ -172,9 +228,9 @@ async function optionalAuth(req, res, next) {
                     req.authSource = 'api_token';
                     req.tokenScopes = user.scopes || [];
                 }
-            } else {
+            } else if (user.auth_source !== 'dock' || isDmRead(req)) {
                 req.user = user;
-                req.authSource = 'network';
+                req.authSource = user.auth_source === 'dock' ? 'dock' : 'network';
             }
         }
     }
@@ -194,13 +250,16 @@ async function requireAdmin(req, res, next) {
 }
 
 module.exports = {
+    isDmPath, isDmRead,
     apiTokenAllows,
     extractToken,
     requestUser,
     extractWsToken,
+    embedWsToken,
     banExemptionToken,
     authenticateWs,
     requireAuth,
     optionalAuth,
     requireAdmin,
+    apiTokenAllows,
 };

@@ -109,6 +109,13 @@ t('roles: the owner appoints admins, admins appoint mods, mods remove and ban me
 
 t('channels: admins add, rename, move and delete them; a server keeps one text channel; voice follows the join role', async () => {
     assert.strictEqual((await api('POST', '/saturday-raiders/channels', cat, { name: 'mods only' })).status, 403, 'mods do not add channels');
+    const settings = require('../server/settings');
+    const previous = settings.current();
+    settings.activate({ value: (key, _env, fallback) => ['forum_channels_enabled', 'stage_channels_enabled'].includes(key) ? false : fallback });
+    try {
+        assert.strictEqual((await api('POST', '/saturday-raiders/channels', bob, { name: 'Ideas', kind: 'forum', community_space: 'ideas' })).body.code, 'servers.forum_disabled', 'the owner can turn forum channels off');
+        assert.strictEqual((await api('POST', '/saturday-raiders/channels', bob, { name: 'Town hall', kind: 'stage' })).body.code, 'servers.stage_disabled', 'the owner can turn stage channels off');
+    } finally { settings.activate(previous); }
     let r = await api('POST', '/saturday-raiders/channels', bob, { name: 'Announcements', topic: 'News' });
     assert.deepStrictEqual([r.status, r.body.channel.slug, r.body.channel.kind], [201, 'announcements', 'text']);
     r = await api('POST', '/saturday-raiders/channels', bob, { name: 'Settings', kind: 'voice' });
@@ -124,6 +131,26 @@ t('channels: admins add, rename, move and delete them; a server keeps one text c
     assert.strictEqual((await api('DELETE', '/saturday-raiders/channels/announcements', bob)).status, 204);
     assert.deepStrictEqual([(await api('DELETE', '/saturday-raiders/channels/general', bob)).status, (await api('DELETE', '/saturday-raiders/channels/general', bob)).body.code], [409, 'servers.last_channel']);
     assert.strictEqual((await roomApi('PATCH', `/${general}`, ann, { visibility: 'private' })).body.code, 'rooms.server_channel', 'a channel is as public as its server');
+});
+
+t('stage channels reuse call rooms, hands and moderator invitations change who can talk', async () => {
+    const settings = require('../server/settings');
+    const previous = settings.current();
+    settings.activate({ value: (key, _env, fallback) => key === 'stage_channels_enabled' ? true : fallback });
+    try {
+        const made = await api('POST', '/saturday-raiders/channels', bob, { name: 'Town hall', kind: 'stage', topic: 'Updates' });
+        assert.deepStrictEqual([made.status, made.body.channel.kind], [201, 'stage']);
+        const path = `/saturday-raiders/${made.body.channel.slug}/stage`;
+        assert.strictEqual((await api('POST', `${path}/start`, bob, { topic: 'Weekly news' })).body.stage.topic, 'Weekly news');
+        assert.strictEqual((await roomApi('GET', `/${made.body.channel.room}`, dee)).body.can.talk, false, 'audience starts muted');
+        const hand = await api('POST', `${path}/hand`, dee);
+        assert.strictEqual(hand.body.stage?.raised_hands?.[0]?.user_id, dee.id, `${hand.status} ${hand.text}`);
+        assert.strictEqual((await api('POST', `${path}/invite`, bob, { user_id: dee.id })).body.stage.speakers[0].user_id, dee.id);
+        assert.strictEqual((await roomApi('GET', `/${made.body.channel.room}`, dee)).body.can.talk, true, 'invited speaker can talk');
+        assert.strictEqual((await api('POST', `${path}/move-back`, bob, { user_id: dee.id })).status, 200);
+        assert.strictEqual((await roomApi('GET', `/${made.body.channel.room}`, dee)).body.can.talk, false, 'moving a speaker back mutes them');
+        assert.strictEqual((await api('POST', `${path}/end`, bob)).body.stage.ended_at != null, true);
+    } finally { settings.activate(previous); }
 });
 
 t('private servers: invisible to outsiders, joined through an invite with uses and expiry, revocable', async () => {
@@ -169,12 +196,28 @@ t('the site: directory, a server page, settings by rank, an invite page, /r/<cha
     assert.strictEqual(r.status, 200);
     assert.match(r.text, /Saturday Raiders/);
     assert.doesNotMatch(r.text, /Ann and Bob/, 'private servers are not listed');
+    // 12-08 walk: a guest on a member's private server got "No such server" and no way in. The words cover both cases
+    // (never confirming a private server exists) and a guest is offered the sign-in.
+    const hidden = await page('/s/ann-and-bob', null);
+    const missing = await page('/s/no-server-here', null);
+    assert.strictEqual(hidden.status, 404);
+    assert.match(hidden.text, /It is private, or it does not exist\. <a href="\/auth\/login\?next=%2Fs%2Fann-and-bob">Sign in<\/a> if you are a member\./);
+    const said = (r) => (/<h1>Server not found<\/h1>[\s\S]*?All servers<\/a><\/p>/.exec(r.text) || [''])[0];
+    assert.ok(said(hidden));
+    assert.strictEqual(said(hidden).replace(/ann-and-bob/g, 'X'), said(missing).replace(/no-server-here/g, 'X'), 'private and missing read the same');
+    assert.doesNotMatch((await page('/s/ann-and-bob', dee)).text, /Sign in/, 'a signed-in outsider is not offered a sign-in');
+    assert.doesNotMatch((await page('/s/ann-and-bob?q=echo-me-not', null)).text, /echo-me-not/, 'the query never comes back in the page');
     r = await page('/s/saturday-raiders', dee);
     assert.strictEqual(r.status, 200);
-    assert.match(r.text, /class="oc-srv"/);
+    assert.match(r.text, /class="oc-app"/, 'the app shell');
+    assert.match(r.text, /aria-label="Chat destinations"/);
+    assert.match(r.text, /<span class="oc-rail-label">Home<\/span>/);
+    assert.match(r.text, /<span class="oc-rail-label">Vibe<\/span>/);
+    assert.match(r.text, /class="oc-col oc-col-members"/, 'the members column');
     assert.match(r.text, /aria-current="page"[^>]*>.*general/s);
     assert.match(r.text, /Voice channels/);
-    assert.match(r.text, /<h3 class="oc-srv-group">Owner/);
+    assert.match(r.text, /<h3 class="oc-side-group">Owner/);
+    assert.match(r.text, /class="oc-you"/, 'the you-bar');
     assert.match(r.text, /id="oc-compose"/, 'a member writes');
     assert.doesNotMatch(r.text, /Server settings/, 'a member sees no settings');
     r = await page('/s/saturday-raiders/lounge', null);
@@ -194,7 +237,10 @@ t('the site: directory, a server page, settings by rank, an invite page, /r/<cha
     assert.strictEqual(r.status, 303);
     assert.match((await page('/s/saturday-raiders/general', dee)).text, /from the form/);
     r = await page('/servers/new', cat, { method: 'POST', form: { name: 'Book Club', private: '1' } });
-    assert.deepStrictEqual([r.status, r.location], [303, '/s/book-club']);
+    assert.strictEqual(r.status, 303);
+    assert.match(r.location, /^\/s\/book-club\?invite=[a-z0-9]+$/, 'a new server ends with its invite link');
+    const newCode = new URL(r.location, 'http://x').searchParams.get('invite');
+    assert.match((await page(`/s/book-club?invite=${newCode}`, cat)).text, /Your invite link/);
     const code = (await api('POST', '/book-club/invites', cat, {})).body.invite.code;
     r = await page(`/join/${code}`, dee);
     assert.match(r.text, /You are invited to/);
@@ -230,8 +276,17 @@ t('the official server: only chat staff take /s/openvibe; it is marked official 
     assert.strictEqual(list[0].slug, 'openvibe', 'listed first, whatever its size');
     assert.ok(list.slice(1).every((x) => x.official === false), 'no other server is official');
     assert.strictEqual((await api('POST', '/', staff, { name: 'Explore', slug: 'explore' })).status, 422, 'the other reserved words stay reserved, even for staff');
-    assert.match((await page('/servers', null)).text, /<strong>OpenVibe<\/strong><span class="oc-badge oc-badge-official">official<\/span>/);
-    assert.match((await page('/s/openvibe', null)).text, /oc-srv-name">OpenVibe<\/h1><span class="oc-badge oc-badge-official">official<\/span>/);
+    const explore = (await page('/servers', null)).text;
+    assert.match(explore, /<h3>OpenVibe <span class="oc-badge oc-badge-official">official<\/span>/, 'Explore shows the official server as a card');
+    assert.match(explore, /class="oc-chips"/, 'the categories');
+    assert.match(explore, /Gaming/, 'a category chip');
+    assert.match(explore, /Start a server/, 'the card that starts one');
+    assert.doesNotMatch(explore, /No other public server yet\./, 'that line is never shown');
+    const official = (await page('/s/openvibe', null)).text;
+    assert.match(official, /oc-side-name">OpenVibe<\/h1><span class="oc-badge oc-badge-official">official<\/span>/);
+    const canonical = (/<link rel="canonical" href="([^"]*)"/.exec(official) || [])[1] || '';
+    assert.match(canonical, /\/s\/openvibe$/, 'canonical is the URL served and listed in the sitemap, not the default channel');
+    assert.ok(!canonical.includes('/s/openvibe/general'), 'no canonical to the channel the server happens to default to');
 });
 
 t.run(async () => { if (h && h.close) await h.close(); });

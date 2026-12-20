@@ -1,0 +1,69 @@
+'use strict';
+/**
+ * Vibe in a direct conversation (2026-11-29; the owner: "it said I could use @vibe from anywhere to like add AI to the
+ * chat … but it don't work like that"). The composer's hint says "@vibe can answer here too", and in a DM nothing
+ * answered: @vibe was a room's AI member only. Now a participant's message that mentions @vibe asks Vibe:
+ *
+ *   - with the conversation's last messages as context (only when a participant asks; everyone there sees the answer);
+ *   - kept in the asker's own Vibe chat, "Vibe in your chat with <names>" (one per conversation, marked like the voice
+ *     chats: rooms.assistant_source = 'dm:<id>'), so they can carry on there;
+ *   - counted against the asker's daily allowance, like any of their questions;
+ *   - answered in the conversation as Vibe's message (dm_messages.ai_name, migration 0086), delivered to everyone there.
+ *
+ * Vibe resting or the allowance spent: the conversation gets one short line saying so.
+ */
+const config = require('../config');
+
+const MENTION = /(^|[^\w@])@vibe\b/i;
+const CONTEXT = 20;
+const mentions = (text) => MENTION.test(String(text || ''));
+
+/** Vibe's Markdown as the conversation's plain text: links as "words (address)", no emphasis marks or heading hashes. */
+function plain(md) {
+    return String(md || '')
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '$1 ($2)')
+        .replace(/(\*\*|__)(.+?)\1/g, '$2')
+        .replace(/^#{1,6}\s+/gm, '')
+        .replace(/^\s*[*+]\s+/gm, '- ')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim()
+        .slice(0, 4000);
+}
+
+async function deliver(convId, row, deps) {
+    const dm = deps.dm || require('./dm');
+    try {
+        const chatServer = deps.chatServer || require('./chat-server');
+        for (const p of await dm.getParticipants(convId)) await chatServer.sendDm(p.id, { type: 'dm', conversation_id: convId, message: { ...row, sender_subject_id: undefined } });
+    } catch { /* the page's refresh picks it up */ }
+    return row;
+}
+
+/** After a participant's message: Vibe answers when it is asked. Returns the answer's row, or null. */
+async function answer(conv, message, user, deps = {}) {
+    if (!conv || !message || message.ai_name || !user || !mentions(message.message)) return null;
+    const dm = deps.dm || require('./dm');
+    const vibe = deps.vibe || require('../rooms/vibe');
+    const say = async (text) => deliver(conv.id, await dm.sendAiMessage(conv.id, user.id, text, { name: 'Vibe' }), deps);
+    if (!vibe.enabled()) return say('Vibe is resting right now. Ask again in a little while.');
+    if (await vibe.repliesToday(user) >= config.ai.vibeRepliesPerDay) return say(`You have used today's ${config.ai.vibeRepliesPerDay} free answers. They come back at midnight UTC.`);
+    const people = (await dm.getParticipants(conv.id)).filter((p) => Number(p.id) !== Number(user.id));
+    const names = people.map((p) => p.display_name || p.username).filter(Boolean).slice(0, 3);
+    const label = names.length ? names.join(', ') : 'yourself';
+    // The newest messages come back newest first: oldest first here, as people read them.
+    const history = (await dm.getMessages(conv.id, CONTEXT + 1)).filter((m) => Number(m.id) !== Number(message.id))
+        .sort((a, b) => Number(a.id) - Number(b.id)).slice(-CONTEXT);
+    const lines = history.map((m) => `${m.ai_name || m.display_name || m.username || 'someone'}: ${String(m.message || '').replace(/\s+/g, ' ').slice(0, 500)}`);
+    const asker = user.display_name || user.username || 'someone';
+    const question = `${lines.length ? `My direct conversation with ${label} so far:\n${lines.join('\n')}\n\n` : ''}${asker} asks you there: ${String(message.message).slice(0, 2000)}`;
+    const rooms = deps.rooms || require('../rooms/rooms');
+    const aiMembers = deps.aiMembers || require('../rooms/ai-members');
+    const room = await require('./internal-vibe').chatFor(user, { kind: 'dm', id: String(conv.id), name: label });
+    const posted = await rooms.post(room, user, question.slice(0, 12000), { ai: false });
+    const reply = await aiMembers.afterPost(room, posted, user);
+    const text = plain(reply && reply.message);
+    return say(text || 'I could not answer just now. Try again in a minute.');
+}
+
+module.exports = { answer, mentions, plain };

@@ -35,6 +35,11 @@ const fakeHttp = {
             if (method === 'GET') { if (!store.has(subject)) throw problem(404, 'credential.not_found'); return store.get(subject); }
             if (method === 'DELETE') { if (!store.delete(subject)) throw problem(404, 'credential.not_found'); return null; }
             const prev = store.get(subject);
+            if (json.provider === 'link') {   // a model on the person's own computer: no key (contracts 0.220.0)
+                const row = { owner: 'chat', subject, provider: 'link', machine: json.machine, base_url: null, models: json.models, budget_usd_per_day: null, spent_usd_today: 0 };
+                store.set(subject, row);
+                return row;
+            }
             if (!json.api_key && (!prev || prev.provider !== json.provider || (prev.base_url || null) !== (json.base_url || null))) throw problem(400, 'credential.key_required');
             const row = { owner: 'chat', subject, provider: json.provider, base_url: json.base_url || null, key_hint: json.api_key ? json.api_key.slice(-4) : prev.key_hint, models: json.models, budget_usd_per_day: json.budget_usd_per_day, spent_usd_today: 0.25 };
             store.set(subject, row);
@@ -104,11 +109,11 @@ t('@sage answers through the key (a credentialed run); outside the room\'s daily
         assert.ok(run, 'a run went out');
         assert.deepStrictEqual([run.workflow, run.credential], ['chat.member.reply', { subject: h.live.users.get(ann.id).subject_id }]);
         assert.strictEqual(run.attribution.type, 'room');
-        let last = (await api('GET', '/rooms/model-night/messages', bob)).body.messages.pop();
+        let last = (await api('GET', '/rooms/model-night/messages', bob)).body.messages[0];
         assert.deepStrictEqual([last.display_name, last.message], ['Sage', 'From gpt-4.1-mini: hello Bob']);
         await api('POST', '/rooms/model-night/messages', bob, { message: '@pip hi' });
         await settle();
-        last = (await api('GET', '/rooms/model-night/messages', bob)).body.messages.pop();
+        last = (await api('GET', '/rooms/model-night/messages', bob)).body.messages[0];
         assert.match(last.message, /my limit/, 'OpenVibe\'s model keeps the room\'s cap');
         assert.strictEqual(shared.length, 0);
     } finally { config.ai.memberRepliesPerDay = keep; }
@@ -147,6 +152,93 @@ t('a new model relabels its members; removing the key sends them back to OpenVib
     sage = (await api('GET', '/rooms/model-night/ai-members', ann)).body.ai_members.find((m) => m.handle === 'sage');
     assert.deepStrictEqual([sage.engine, sage.model], ['openvibe', 'OpenVibe']);
     assert.strictEqual((await api('POST', '/rooms/model-night/ai-members', ann, { name: 'Echo', engine: 'own' })).body.code, 'rooms.ai_no_key', 'no key, no own engine');
+});
+
+t('a model on your own computer: the machine and no key; the settings form comes prefilled from openvibe.link', async () => {
+    const MACHINE = 'dev_01M5YGM39VC2RRGDQPRD6D4SHD';
+    const cy = h.addUser('cy', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(cy.id));
+    assert.strictEqual((await api('PUT', '/me/ai-key', cy, { provider: 'link', model: 'llama3.1:8b' })).status, 422, 'it names the computer');
+    assert.strictEqual((await api('PUT', '/me/ai-key', cy, { provider: 'link', machine: 'dev_nope', model: 'llama3.1:8b' })).status, 422);
+    const put = await api('PUT', '/me/ai-key', cy, { provider: 'link', machine: MACHINE, model: 'llama3.1:8b' });
+    assert.strictEqual(put.status, 200, JSON.stringify(put.body));
+    assert.deepStrictEqual([put.body.key.provider, put.body.key.machine, put.body.key.model], ['link', MACHINE, 'llama3.1:8b']);
+    const { label, memberLabel } = require('../server/ai/credentials');
+    assert.strictEqual(label(put.body.key), 'your own computer · llama3.1:8b');
+    assert.strictEqual(memberLabel(put.body.key, 'Cy'), 'llama3.1:8b on Cy\'s computer', 'what a room sees: whose computer, never "your own"');
+    assert.strictEqual(memberLabel({ provider: 'openai', model: 'gpt-4o-mini' }, 'Cy'), 'openai · gpt-4o-mini, Cy\'s key');
+    // From openvibe.link/machines ("Use these models in OpenVibe.Chat"): the form is filled in, nothing is saved yet.
+    const page = await web('GET', `/settings?own=link&machine=${MACHINE}&model=qwen2.5:7b`, cy);
+    const sect = page.text.slice(page.text.indexOf('id="oc-ai-key"'));
+    assert.ok(sect.includes('<option value="link" selected>A model on my own computer</option>'), 'own computer chosen');
+    assert.ok(sect.includes(`data-name="machine"`) && sect.includes(`data-value="${MACHINE}"`) && sect.includes('data-needs="models"'));
+    assert.ok(sect.includes('class="oc-form oc-ai-form"') && sect.includes('class="oc-if-node" data-ov-machines') && sect.includes('<label class="oc-not-node">API key') && sect.includes('<label class="oc-if-openai">Endpoint'), 'each field says which providers take it (chat.css hides the rest)');
+    assert.ok(sect.includes('value="qwen2.5:7b"'), 'the model from the link');
+    assert.ok(sect.includes('Save to let your AI members think with qwen2.5:7b on your own computer.'));
+    assert.ok(sect.includes('your own computer · llama3.1:8b') && sect.includes('nothing spent'), 'what is saved now');
+    // Any of their computers (contracts 0.221.0): the box, the label, what a room sees.
+    const any = await web('POST', '/settings/ai-key', cy, { provider: 'link', machine: '', machine_any: '1', model: 'llama3.1:8b' });
+    assert.strictEqual(any.status, 303);
+    const anyKey = (await api('GET', '/me/ai-key', cy)).body.key;
+    assert.deepStrictEqual([anyKey.machine, label(anyKey), memberLabel(anyKey, 'Cy')], ['any', 'any of your own computers · llama3.1:8b', 'llama3.1:8b on Cy\'s computers']);
+    const anyPage = (await web('GET', '/settings', cy)).text;
+    assert.ok(anyPage.includes('name="machine_any" value="1" checked') && anyPage.includes('on whichever of your computers is on, the fastest first'), 'the box, checked, and the saved line');
+    assert.strictEqual((await api('PUT', '/me/ai-key', cy, { provider: 'link', machine: 'anyone', model: 'llama3.1:8b' })).status, 422);
+    // From openvibe.link when the person has several computers with models: any of them, the box checked.
+    const anyLink = (await web('GET', '/settings?own=link&machine=any&model=qwen2.5:7b', cy)).text;
+    assert.ok(anyLink.includes('think with qwen2.5:7b on whichever of your computers is on') && anyLink.includes('name="machine_any" value="1" checked'), 'any, from the link');
+    const bad = await web('GET', '/settings?own=link&machine=../x&model=<b>', cy);
+    assert.ok(!bad.text.includes('Save to let your AI members'), 'a bad link fills nothing');
+    assert.strictEqual((await api('DELETE', '/me/ai-key', cy)).status, 200);
+});
+
+t('Vibe thinks with your own key or computer when you choose it: every chat of yours, new ones too, until the key goes', async () => {
+    const MACHINE = 'dev_01M5YGM39VC2RRGDQPRD6D4SHD';
+    const di = h.addUser('dia', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(di.id));
+    const vibeApi = (method, path, body) => h.http(method, `/api/chat/vibe${path}`, { token: di.token, body });
+    const memberOf = async (slug) => (await h.db.get('SELECT m.engine, m.engine_subject, m.engine_label FROM room_ai_members m JOIN rooms r ON r.id = m.room_id WHERE r.slug = ?', [slug]));
+    const routes = require('../server/rooms/vibe-routes').stack.filter((l) => l.route && l.route.path === '/engine');
+    assert.deepStrictEqual(routes.map((l) => Object.keys(l.route.methods)[0]).sort(), ['get', 'put'], 'GET and PUT /api/chat/vibe/engine');
+    assert.deepStrictEqual((await vibeApi('GET', '/engine')).body, { own: false, label: null });
+    assert.strictEqual((await vibeApi('PUT', '/engine', { own: true })).status, 409, 'a key or computer first');
+    assert.strictEqual((await vibeApi('PUT', '/engine', { own: 'yes' })).status, 422);
+    const first = await vibeApi('POST', '', { message: 'hello there' });
+    assert.strictEqual(first.status, 201, first.text);
+    assert.strictEqual((await memberOf(first.body.room.slug)).engine, 'openvibe', 'OpenVibe\'s model by default');
+    assert.strictEqual((await api('PUT', '/me/ai-key', di, { provider: 'link', machine: MACHINE, model: 'llama3.1:8b' })).status, 200);
+    const on = await vibeApi('PUT', '/engine', { own: true });
+    assert.deepStrictEqual(on.body, { own: true, label: 'llama3.1:8b on Dia\'s computer' }, on.text);
+    assert.deepStrictEqual(await memberOf(first.body.room.slug), { engine: 'own', engine_subject: h.live.users.get(di.id).subject_id, engine_label: 'llama3.1:8b on Dia\'s computer' }, 'the chats they have');
+    await settle(300);
+    const before = runs.length;
+    const next = await vibeApi('POST', '', { message: 'what is a mutex?' });
+    assert.strictEqual((await memberOf(next.body.room.slug)).engine, 'own', 'and new ones');
+    await settle(400);
+    const mine = runs.slice(before).filter((r) => r.credential && r.credential.subject === h.live.users.get(di.id).subject_id);
+    assert.ok(mine.length >= 1, `Vibe answered with their computer (${runs.length - before} runs)`);
+    const answer = await h.db.get('SELECT m.how FROM room_messages m JOIN rooms r ON r.id = m.room_id WHERE r.slug = ? AND m.user_id = 0 ORDER BY m.id DESC LIMIT 1', [next.body.room.slug]);
+    assert.ok(answer && String(answer.how).includes('Answered with llama3.1:8b on Dia\'s computer'), `"How Vibe did this" names it (${answer && answer.how})`);
+    // Vibe's page says so, with a way to change it, and there is no daily limit then.
+    const vibePage = (await web('GET', `/vibe/${next.body.room.slug}`, di)).text;
+    assert.ok(vibePage.includes('Vibe thinks with llama3.1:8b on your computer (<a href="/settings#oc-ai-key">change</a>)'), 'the composer says what Vibe thinks with');
+    assert.ok(vibePage.includes('data-own="1">No daily limit: Vibe thinks with llama3.1:8b on your computer'), 'the rail, instead of the free answers left');
+    // The settings form says so and keeps it; unchecked, Vibe goes back to OpenVibe's model.
+    const page = await web('GET', '/settings', di);
+    assert.ok(page.text.includes('name="vibe" value="1" checked') && page.text.includes('· Vibe thinks with it'), 'the box, checked');
+    const saved = await web('POST', '/settings/ai-key', di, { provider: 'link', machine: MACHINE, model: 'qwen2.5:7b' });
+    assert.strictEqual(saved.status, 303);
+    assert.deepStrictEqual((await vibeApi('GET', '/engine')).body, { own: false, label: null }, 'unchecked: OpenVibe\'s model');
+    assert.ok((await web('GET', '/vibe', di)).text.includes('answers left today'), 'the free answers left again');
+    assert.strictEqual((await memberOf(first.body.room.slug)).engine, 'openvibe');
+    await web('POST', '/settings/ai-key', di, { provider: 'link', machine: MACHINE, model: 'qwen2.5:7b', vibe: '1' });
+    assert.strictEqual((await memberOf(next.body.room.slug)).engine_label, 'qwen2.5:7b on Dia\'s computer', 'checked: their computer, the new model');
+    // From openvibe.link's link the box comes checked.
+    assert.ok((await web('GET', `/settings?own=link&machine=${MACHINE}&model=phi3`, di)).text.includes('name="vibe" value="1" checked'));
+    // The key goes: so does Vibe's use of it.
+    assert.strictEqual((await api('DELETE', '/me/ai-key', di)).status, 200);
+    assert.strictEqual((await memberOf(first.body.room.slug)).engine, 'openvibe');
+    assert.strictEqual(await h.db.get('SELECT 1 AS x FROM vibe_own_engine WHERE user_id = ?', [di.id]), undefined);
 });
 
 t('a server\'s admins give a text channel AI members; others are sent to the server', async () => {

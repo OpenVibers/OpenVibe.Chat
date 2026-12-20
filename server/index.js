@@ -26,6 +26,7 @@ const { createValkey } = require('openvibe-sdk/valkey');
 const { gracefulStop, telemetry } = require('openvibe-sdk/service');
 const { createPgTelemetrySink, startTelemetryRetention } = require('openvibe-sdk/telemetry');
 const { createApp } = require('./app');
+const settingsLib = require('./settings');
 
 let rejectionsLogged = false;
 
@@ -40,6 +41,37 @@ async function start() {
     console.log(`[Chat] OpenVibe.Chat starting (db ${config.db.url ? 'postgresql' : 'pglite'}, Live ${config.live.internalUrl}, events ${config.events.url || 'off'}, consumer ${config.events.secrets.length ? 'on' : 'off'})`);
     // PostgreSQL (DATABASE_URL; migrations first, as the owner) or, outside production, an embedded PGlite.
     await db.initDb();
+
+    // D11 owner settings (chat.voices): created before the app mounts /internal/config. A failure leaves Chat
+    // serving (the voice keys fall back to the environment and Live's site setting) and says why in the log.
+    let settings = null;
+    try {
+        const made = settingsLib.createSettings({ db: db.getDb(), log: console });
+        await made.ready;
+        settings = settingsLib.activate(made);
+        console.log(`[Chat] owner settings ready (${settings.namespace})`);
+    } catch (err) {
+        console.warn('[Chat] owner settings unavailable, voice keys fall back to the environment:', err && err.message);
+    }
+    // The chat apps' bot accounts (chat.apps, the owner-setup design): config.chatApps reads the panel's values first
+    // and the environment second, every time. A failure leaves the environment's values in place.
+    let chatAppSettings = null;
+    try {
+        chatAppSettings = await require('./chat-apps/owner-settings').createChatAppSettings({ db: db.getDb(), log: console });
+        chatAppSettings.install(config);
+        console.log(`[Chat] owner settings ready (${chatAppSettings.namespace})`);
+    } catch (err) {
+        console.warn('[Chat] chat-app settings unavailable, the chat apps read the environment:', err && err.message);
+    }
+    // Vibe personas' owner settings (chat.persona, server/persona/settings.js): the models, the re-check interval
+    // and the monthly cap. A failure turns personas off (no store, no spending) and says why in the log.
+    let personaSettings = null;
+    try {
+        personaSettings = await require('./persona/settings').createPersonaSettings({ db: db.getDb(), log: console });
+        console.log(`[Chat] owner settings ready (${personaSettings.namespace})`);
+    } catch (err) {
+        console.warn('[Chat] persona settings unavailable, Vibe personas are off:', err && err.message);
+    }
 
     // Shared per-actor rate-limit counters on Valkey (ADR-035); without VALKEY_URL they count in this
     // process, as before. openvibe-sdk/valkey's createValkey returns null when the URL is unset.
@@ -56,7 +88,8 @@ async function start() {
     callServer.init(server);
     const relay = serviceOutbox.configure({ config });
     const events = createEventsConsumer({ chatServer, secrets: config.events.secrets });
-    const { app, handleUpgrade } = createApp({ chatServer, relay, events, callServer });
+    const { app, handleUpgrade } = createApp({ chatServer, relay, events, callServer, settings, chatAppSettings, personaSettings });
+    void app.locals.chatApps.start();
     server.on('request', app);
     server.on('upgrade', (req, socket, head) => { handleUpgrade(req, socket, head).catch(() => { try { socket.destroy(); } catch { /* */ } }); });
     relay.start();
@@ -64,8 +97,14 @@ async function start() {
     // The chat-AI job (Live's server/ai/chat-ai.js, now Chat's): off unless CHAT_AI_ENABLED=1; it
     // writes Chat's own chat_ai_summaries/chat_timeline_events rows directly (C-04 done).
     chatAi.start();
+    require('./ai/person-memory').start();
     // Workspace rooms' queues (server/rooms/workspace.js): the OpenVibe.Actor tasks they started, followed every 10 s.
     require('./rooms/workspace').start();
+    require('./chat/room-slash').start();
+    require('./rooms/audience').start();
+    // OpenVibe's own computers for parties (server/rooms/party-pool.js): release holds that went idle and seat the
+    // line once a minute. The owner switch is read at each placement, so this is safe while it is off.
+    require('./rooms/party-pool').start({ intervalMs: 60_000 });
 
     // Zero-downtime restarts (as OpenVibe.Live): when systemd owns the listener (deploy/systemd/openvibe-chat.socket) it
     // hands it over as file descriptor 3, and connections that arrive during a restart wait in the kernel's accept queue
@@ -103,8 +142,11 @@ async function start() {
             () => events.stop(),
             () => chatAi.stop(),
             () => require('./rooms/workspace').stop(),
+            () => require('./rooms/party-pool').stop(),
+            () => require('./rooms/audience').stop(),
             () => subs.stop(),
             () => { if (valkey) return valkey.close(); },
+            () => app.locals.chatApps.stop(),
             () => chatServer.close(),
             () => callServer.close(),
         ],
