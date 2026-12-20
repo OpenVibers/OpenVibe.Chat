@@ -43,11 +43,11 @@ async function stats(body, status = 200) {
     assert.strictEqual(r.status, status, `${JSON.stringify(body)}: ${r.text}`);
     return check('chat.stats-result@1', r.body);
 }
-async function line(name, { ms, user = null, anon = null, username, type = 'chat', platform = null, deleted = 0, stream = streamId, channel = streamer.id }) {
+async function line(name, { ms, user = null, anon = null, username, type = 'chat', platform = null, deleted = 0, filtered = 0, metadata = null, autoDeleteAt = null, stream = streamId, channel = streamer.id }) {
     const r = await h.db.run(
-        `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, source_platform, is_deleted, timestamp)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [stream, channel, user, anon, username, `line ${name}`, type, platform, deleted, at(ms)]);
+        `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, source_platform, is_deleted, is_filtered, metadata, auto_delete_at, timestamp)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [stream, channel, user, anon, username, `line ${name}`, type, platform, deleted, filtered, metadata, autoDeleteAt, at(ms)]);
     ids[name] = Number(r.lastInsertRowid);
 }
 
@@ -158,6 +158,7 @@ t('N2 messages: one filter, a cursor on id, tail → max_id', async () => {
     assert.deepStrictEqual(newest.messages.find((m) => m.id === ids.r1), {
         id: ids.r1, user_id: null, anon_id: null, username: 'twitch:fan', message: 'line r1', message_type: 'chat', is_global: 0,
         stream_id: streamId, channel_user_id: streamer.id, source_platform: 'twitch', reply_to_id: null, timestamp: at(135e3),
+        metadata: null, is_deleted: 0, is_filtered: 0, auto_delete_at: null,
     });
     assert.deepStrictEqual((await page(`stream_id=${streamId}&after_id=${ids.v1}&limit=2`)).messages.map((m) => m.id), [ids.v2, ids.o1]);
     assert.deepStrictEqual((await page(`channel_user_id=${streamer.id}&before_id=${ids.o1}`)).messages.map((m) => m.id), [ids.v2, ids.v1]);
@@ -172,6 +173,46 @@ t('N2 messages: one filter, a cursor on id, tail → max_id', async () => {
     for (const q of ['', `stream_id=${streamId}&user_id=${viewer.id}`, 'stream_id=abc', 'stream_id=0', `stream_id=${streamId}&limit=-1`,
         `stream_id=${streamId}&tail=yes`, `stream_id=${streamId}&types=chat,nope`, `stream_id=${streamId}&order=asc`, `stream_id=${streamId}&stream_id=1`])
         check('chat.messages-page@1', await page(q, 400));
+});
+
+t('N2 messages: eligibility fields returned; deleted/filtered/expired rows excluded by default', async () => {
+    const future = new Date(Date.now() + 600e3).toISOString();
+    const past = new Date(Date.now() - 60e3).toISOString();
+    const botMeta = JSON.stringify({ bot: 1, source: 'vibe-voice', thread_id: 't1' });
+    const raced = new Date(Date.now() - 1e3).toISOString();
+    await line('el_ok', { ms: 10e3, user: viewer.id, username: viewer.username, stream: hostStreamId, channel: host.id });
+    await line('el_meta', { ms: 20e3, user: viewer.id, username: viewer.username, metadata: '{"note":"x"}', stream: hostStreamId, channel: host.id });
+    await line('el_bot', { ms: 30e3, user: viewer.id, username: 'Vibe', platform: 'ai', metadata: botMeta, stream: hostStreamId, channel: host.id });
+    await line('el_future', { ms: 40e3, user: viewer.id, username: viewer.username, autoDeleteAt: future, stream: hostStreamId, channel: host.id });
+    await line('el_filtered', { ms: 50e3, user: viewer.id, username: viewer.username, filtered: 1, stream: hostStreamId, channel: host.id });
+    await line('el_expired', { ms: 60e3, user: viewer.id, username: viewer.username, autoDeleteAt: past, stream: hostStreamId, channel: host.id });
+    await line('el_deleted', { ms: 70e3, user: viewer.id, username: viewer.username, deleted: 1, stream: hostStreamId, channel: host.id });
+    const page = (q, status = 200) => read(`/messages?${q}`, 'chat.messages.read', 'chat.messages-page@1', status);
+    const pageOut = await page(`stream_id=${hostStreamId}`);
+    assert.deepStrictEqual(pageOut.messages.map((m) => m.id), [ids.el_ok, ids.el_meta, ids.el_bot, ids.el_future].reverse(),
+        'deleted, filtered and expired rows are never returned');
+    assert.strictEqual(pageOut.max_id, ids.el_future, 'max_id ignores deleted/filtered/expired rows');
+    for (const m of pageOut.messages) {
+        assert.ok(Object.prototype.hasOwnProperty.call(m, 'metadata'));
+        assert.ok(Object.prototype.hasOwnProperty.call(m, 'is_deleted'));
+        assert.ok(Object.prototype.hasOwnProperty.call(m, 'is_filtered'));
+        assert.ok(Object.prototype.hasOwnProperty.call(m, 'auto_delete_at'));
+        assert.strictEqual(m.is_deleted, 0);
+        assert.strictEqual(m.is_filtered, 0);
+    }
+    const metaRow = pageOut.messages.find((m) => m.id === ids.el_meta);
+    assert.deepStrictEqual([metaRow.metadata, metaRow.is_deleted, metaRow.is_filtered, metaRow.auto_delete_at], ['{"note":"x"}', 0, 0, null]);
+    const botRow = pageOut.messages.find((m) => m.id === ids.el_bot);
+    assert.deepStrictEqual([botRow.metadata, botRow.source_platform, botRow.message_type], [botMeta, 'ai', 'chat']);
+    const futureRow = pageOut.messages.find((m) => m.id === ids.el_future);
+    assert.strictEqual(futureRow.auto_delete_at, future, 'future auto-delete timestamp is exposed intact');
+    assert.deepStrictEqual(await page(`id=${ids.el_filtered}`), { ok: true, messages: [], max_id: null });
+    assert.deepStrictEqual(await page(`id=${ids.el_expired}`), { ok: true, messages: [], max_id: null });
+    assert.deepStrictEqual(await page(`id=${ids.el_deleted}`), { ok: true, messages: [], max_id: null });
+    assert.deepStrictEqual((await page(`stream_id=${hostStreamId}&tail=1`)), { ok: true, messages: [], max_id: ids.el_future });
+    await h.db.run("UPDATE chat_messages SET auto_delete_at = ? WHERE id = ?", [raced, ids.el_ok]);
+    assert.deepStrictEqual((await page(`id=${ids.el_ok}`)).messages, [], 'row expiring in the past is excluded even after it was readable');
+    await h.db.run('DELETE FROM chat_messages WHERE stream_id = ?', [hostStreamId]);
 });
 
 t('N2b dm block state: whether either user blocked the other', async () => {

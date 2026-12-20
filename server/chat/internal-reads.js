@@ -27,7 +27,10 @@
  * Live passes as channelUserId to isFirstChatInChannel and channel_owner_id to
  * getChannelSoundByCommand (both stream.user_id), not Chat's ctx_channels.id.
  *
- * Every parameter is validated (unknown ones are 400) and bound; deleted messages are never read.
+ * Every parameter is validated (unknown ones are 400) and bound; deleted, filtered and expired
+ * messages are never read. The messages page returns the Chat eligibility fields metadata,
+ * is_deleted, is_filtered and auto_delete_at alongside the stored columns so privacy-sensitive
+ * readers (Live's AI viewer style source) can verify row-level authorization and fail closed.
  * Times in requests are epoch ms; chat_messages.timestamp is UTC 'YYYY-MM-DD HH:MM:SS' text, so a
  * window compares text and keeps the timestamp indexes.
  */
@@ -170,7 +173,7 @@ async function stats(req) {
 
 // ── N2: messages ──
 const MESSAGE_FILTERS = { channel_user_id: 'id', stream_id: 'id', user_id: 'id', anon_id: 80, username: 120, id: 'id' };
-const MESSAGE_COLUMNS = 'id, user_id, anon_id, username, message, message_type, is_global, stream_id, channel_user_id, source_platform, reply_to_id, timestamp';
+const MESSAGE_COLUMNS = 'id, user_id, anon_id, username, message, message_type, is_global, stream_id, channel_user_id, source_platform, reply_to_id, timestamp, metadata, is_deleted, is_filtered, auto_delete_at';
 
 function messageRow(r) {
     return {
@@ -178,6 +181,8 @@ function messageRow(r) {
         message: String(r.message), message_type: r.message_type || 'chat', is_global: Number(r.is_global) ? 1 : 0,
         stream_id: num(r.stream_id), channel_user_id: num(r.channel_user_id), source_platform: text(r.source_platform),
         reply_to_id: num(r.reply_to_id), timestamp: String(r.timestamp || ''),
+        metadata: text(r.metadata), is_deleted: Number(r.is_deleted) ? 1 : 0,
+        is_filtered: Number(r.is_filtered) ? 1 : 0, auto_delete_at: text(r.auto_delete_at),
     };
 }
 
@@ -185,7 +190,10 @@ async function messages(req) {
     const q = query(req, { ...MESSAGE_FILTERS, after_id: 'id', before_id: 'id', limit: 'id', tail: 'flag', types: 'types' });
     const filters = Object.keys(MESSAGE_FILTERS).filter((k) => q[k] != null);
     if (filters.length !== 1) bad('Give exactly one of channel_user_id, stream_id, user_id, anon_id, username or id');
-    const where = [`${filters[0]} = ?`, 'is_deleted = 0'];
+    const where = [
+        `${filters[0]} = ?`, 'is_deleted = 0', 'COALESCE(is_filtered, 0) = 0',
+        "(auto_delete_at IS NULL OR datetime(auto_delete_at) > ov_now())",
+    ];
     const params = [q[filters[0]]];
     if (q.types) { where.push(`message_type IN (${q.types.map(() => '?').join(', ')})`); params.push(...q.types); }
     const max = await db.get(`SELECT MAX(id) AS max_id FROM chat_messages WHERE ${where.join(' AND ')}`, params);
