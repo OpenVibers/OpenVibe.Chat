@@ -1178,9 +1178,18 @@
   var reads = { seen: function () {} };
 
   // ── Who is here (12-16, the owner on Global: "you cant view who is live in the chat room like you could in old global
-  // … add users list type shit"): the header's button shows up to three faces and how many are here; it opens the list,
+  // … add users list type shit"): the header's button shows a live-first facepile and count; it opens the list,
   // who is live first (with the way to their stream), then everyone else here, then the guests. The chat server builds
   // it per viewer (getUserList: a stranger's state is never disclosed, someone hidden from user lists is only counted).
+  function hereGlyph(name) {
+    var icon = el('i'); icon.setAttribute('data-ov-icon', name); icon.setAttribute('aria-hidden', 'true');
+    return icon;
+  }
+  function hereClose(onClose) {
+    var button = el('button', 'oc-here-x'); button.type = 'button'; button.setAttribute('aria-label', 'Close');
+    button.appendChild(hereGlyph('close')); button.addEventListener('click', onClose);
+    return button;
+  }
   function hereList() {
     var btn = document.getElementById('oc-here');
     if (!btn) return { update: function () {}, ask: function () {} };
@@ -1198,10 +1207,7 @@
     // people/anons that are online in the room, so that users don't get confused"): guests get a face in the pile too.
     function guestFace() {
       var g = el('span', 'oc-here-face oc-here-guest');
-      var NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg'); svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
-      var c = document.createElementNS(NS, 'circle'); c.setAttribute('cx', '12'); c.setAttribute('cy', '8'); c.setAttribute('r', '4');
-      var p = document.createElementNS(NS, 'path'); p.setAttribute('d', 'M4.5 20c1.4-3.8 4.3-5.8 7.5-5.8s6.1 2 7.5 5.8');
-      svg.appendChild(c); svg.appendChild(p); g.appendChild(svg);
+      g.appendChild(hereGlyph('user'));
       return g;
     }
     function row(u) {
@@ -1239,16 +1245,18 @@
     function open() {
       pop = el('div', 'oc-here-pop'); pop.id = 'oc-here-pop'; pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', "Who's here");
       var head = el('div', 'oc-here-top'); head.appendChild(el('strong', null, "Who's here"));
-      var x = el('button', 'oc-here-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', function () { close(); btn.focus(); });
+      var x = hereClose(function () { close(); btn.focus(); });
       head.appendChild(x); pop.appendChild(head); pop.appendChild(el('div', 'oc-here-body'));
       btn.parentNode.appendChild(pop);
       btn.setAttribute('aria-expanded', 'true');
       draw(); ask();
     }
     btn.addEventListener('click', function () { if (pop) close(); else open(); });
-    // the pile's size follows the width (4, 3 or 2 faces): redraw when it crosses a breakpoint
-    if (window.matchMedia) ['(max-width: 420px)', '(max-width: 520px)'].forEach(function (q) {
-      var m = window.matchMedia(q), redraw = function () { if (last && api) api.update(last); };
+    // One face on the narrowest screens, three on other phones, four on wide screens.
+    var narrow = window.matchMedia && window.matchMedia('(max-width: 375px)');
+    var phone = window.matchMedia && window.matchMedia('(max-width: 520px)');
+    [narrow, phone].filter(Boolean).forEach(function (m) {
+      var redraw = function () { if (last && api) api.update(last); };
       if (m.addEventListener) m.addEventListener('change', redraw); else if (m.addListener) m.addListener(redraw);
     });
     var api;
@@ -1275,15 +1283,15 @@
         // the narrowest, where the room title needs the width).
         var rank = function (u) { return presenceState(u.presence) === 'live' ? 0 : (mineSubject && u.subject === mineSubject ? 2 : 1); };
         var order = users.slice().sort(function (a, b) { return rank(a) - rank(b); });
-        var mq = function (q) { return !!(window.matchMedia && window.matchMedia(q).matches); };
-        var roomFor = mq('(max-width: 420px)') ? 1 : mq('(max-width: 520px)') ? 3 : 4;   // the narrowest: one face and "+N" (the title needs its 94 px, UI note #1617)
-        var guests = (Number(list.anonCount) || 0) + (Number(list.hiddenCount) || 0);
+        var roomFor = narrow && narrow.matches ? 1 : phone && phone.matches ? 3 : 4;
+        var guests = Number(list.anonCount) || 0; // Hidden people count toward +N, not toward the guest glyph.
         var people = order.slice(0, roomFor);
         people.forEach(function (u) { faces.appendChild(face(u)); });
         var guestShown = guests > 0 && people.length < roomFor ? 1 : 0;
         if (guestShown) faces.appendChild(guestFace());
         var more = n - people.length - guestShown;
-        if (more > 0) faces.appendChild(el('span', 'oc-here-face oc-here-more-n', '+' + (more > 99 ? '99' : more)));
+        if (more > 0) faces.appendChild(el('span', 'oc-here-face oc-here-more-n', more > 99 ? '99+' : '+' + more));
+        btn.classList.add('has-roster');
         btn.classList.toggle('has-pile', faces.childNodes.length > 0);
         var liveN = users.filter(function (u) { return presenceState(u.presence) === 'live'; }).length;
         btn.querySelector('.oc-here-n').textContent = n + ' here' + (liveN ? ' \u00b7 ' + liveN + ' live' : '');
@@ -1427,7 +1435,7 @@
       var top = el('div', 'oc-find-top');
       var input = el('input', 'oc-find-input'); input.type = 'search'; input.placeholder = 'Search Global'; input.setAttribute('aria-label', 'Search Global'); input.maxLength = 80;
       input.addEventListener('input', function () { clearTimeout(timer); var q = input.value.trim(); timer = setTimeout(function () { var b = pop && pop.querySelector('.oc-find-more'); if (b) b.remove(); search(q); }, 250); });
-      var x = el('button', 'oc-here-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', function () { close(); btn.focus(); });
+      var x = hereClose(function () { close(); btn.focus(); });
       top.appendChild(input); top.appendChild(x); pop.appendChild(top);
       var st = el('p', 'oc-find-state'); st.setAttribute('role', 'status'); st.hidden = true; pop.appendChild(st);
       var wrap = el('div', 'oc-find-body'); wrap.appendChild(el('ol', 'oc-find-list')); pop.appendChild(wrap);

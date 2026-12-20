@@ -459,9 +459,9 @@ fieldset.oc-role-set { min-width: 0; padding: 0 0 14px; }
    the time; the card takes the line under it, and its own icon tile goes (the mark says it). */
 .oc-feed.is-grouped > .oc-ev-row { display: flex; flex-wrap: wrap; align-items: baseline; align-content: flex-start; row-gap: 0; column-gap: 8px; margin-top: 10px; padding-right: 14px; }
 .oc-feed.is-grouped > .oc-msg.oc-ev-row.is-first::before, .oc-feed.is-grouped > .oc-msg.oc-ev-row::before { content: none; }
-.oc-feed.is-grouped > .oc-ev-row > .oc-ev-mark { display: grid; place-items: center; position: absolute; left: 14px; top: 1px; width: 36px; height: 36px; border-radius: 12px;
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev-mark { display: grid; place-items: center; position: absolute; left: 14px; top: 1px; width: 40px; height: 40px; border-radius: 12px;
     color: var(--evm); background: color-mix(in srgb, var(--evm) 17%, var(--oc-panel, transparent)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--evm) 32%, transparent); }
-.oc-feed.is-grouped > .oc-ev-row > .oc-ev-mark svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev-mark svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .oc-ev-row--live { --evm: #ef4444; } .oc-ev-row--vod { --evm: #60a5fa; } .oc-ev-row--deploy { --evm: #34d399; } .oc-ev-row--rundown { --evm: #e879f9; }
 .oc-feed.is-grouped > .oc-ev-row > .oc-ev-from { display: inline; order: 1; font-weight: 800; letter-spacing: -.005em; font-family: 'OV Brand', inherit; }
 .oc-feed.is-grouped > .oc-ev-row > .oc-ev-from .oc-ev-dot { opacity: .5; }
@@ -488,7 +488,7 @@ html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { 
 .oc-feed.is-grouped > .oc-ev-row > .oc-ev { grid-template-columns: 96px minmax(0, 1fr) auto; gap: 10px; padding: 7px 8px; margin: 0; }
 .oc-feed.is-grouped > .oc-ev-row > .oc-ev--nopic { grid-template-columns: minmax(0, 1fr) auto; }
 .oc-feed.is-grouped > .oc-ev-row .oc-ev-pic { width: 96px; border-radius: 8px; }
-.oc-feed.is-grouped > .oc-ev-row .oc-ev-go { grid-column: auto; justify-self: end; padding: 5px 11px; font-size: .74rem; }
+.oc-feed.is-grouped > .oc-ev-row .oc-ev-go { grid-column: auto; justify-self: end; padding: 5px 11px; font-size: max(.75rem, 12px); }
 .oc-feed.is-grouped > .oc-ev-row .oc-ev-sub { font-size: .76rem; }
 .oc-ev-at { margin-left: 6px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--oc-muted); white-space: nowrap; }
 .oc-ev-at::before { content: "·"; margin-right: 6px; opacity: .6; }
@@ -499,8 +499,8 @@ html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { 
     .oc-feed.is-grouped > .oc-ev-row > .oc-ev--deploy { grid-template-columns: minmax(0, 1fr); }
     .oc-feed.is-grouped > .oc-ev-row > .oc-ev--deploy > .oc-ev-go { justify-self: start; }
     .oc-feed.is-grouped > .oc-ev-row .oc-ev-pic { width: 64px; }
-    .oc-feed.is-grouped > .oc-ev-row .oc-ev-kick { font-size: .6rem; letter-spacing: .03em; }
-    .oc-feed.is-grouped > .oc-ev-row .oc-ev-go { padding: 4px 9px; font-size: .68rem; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-kick { font-size: max(.75rem, 12px); letter-spacing: .03em; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-go { padding: 4px 9px; }
 }
 /* Where the talk is (12-18): one divider line where it moves to another stream, not a chip on every name. */
 .oc-feed.is-grouped > .oc-msg:not([data-room-announcement]) > .oc-where { display: none; }
@@ -651,16 +651,33 @@ html.oc-shell-channel .oc-embedded .oc-app > .oc-side { display: none; }
   padding: 4px clamp(6px, 1vw, 16px); background: color-mix(in srgb, var(--oc-panel) 74%, transparent);
 }
 .oc-global-toolbar > .oc-global-identity { display: flex; flex: 1; min-width: 0; align-items: center; gap: 7px; }
-.oc-global-toolbar .oc-chan-title { display: block; flex: 0 1 auto; font-size: clamp(.89rem, 3.9vw, 1.05rem); overflow-wrap: normal; }
+.oc-global-toolbar .oc-chan-title { display: block; flex: 0 1 auto; font-size: clamp(.89rem, 3.9vw, 1.05rem); overflow-wrap: normal; white-space: nowrap; }
 .oc-global-toolbar .oc-global-live { width: 8px; height: 8px; margin: 0; border-radius: 50%; flex: none; background: var(--oc-ok-fill, #22c55e); }
 .oc-col-main > .oc-global-toolbar > .oc-chan-tools { display: flex; flex: none; gap: 0; margin: 0; }
-.oc-global-toolbar .oc-here-btn { width: 44px; height: 44px; min-width: 0; padding: 0; justify-content: center; }
+.oc-global-toolbar .oc-icon-btn { flex: 0 0 auto; width: 44px; height: 44px; }
+.oc-global-toolbar .oc-icon-btn > svg { width: 22px; height: 22px; }
+.oc-global-toolbar .oc-here-btn { display: inline-flex; width: auto; min-width: 44px; height: 44px; padding: 0 6px; justify-content: center; }
+/* Keep the real Shared composer and the no-script form's controls equally easy to tap in Global. */
+.oc-global-toolbar ~ .oc-dock :is(.oc-compose-add, .oc-emoji-toggle, .oc-send, .ovt-c-tools > .ovt-btn, .ovt-send) {
+  width: 44px; min-width: 44px; height: 44px; min-height: 44px; transform: none;
+}
+.oc-global-toolbar ~ .oc-dock textarea::placeholder { color: var(--oc-muted); opacity: 1; }
+/* Keep the feed's start/status in its message gutter. */
+.oc-global-toolbar ~ .oc-feed > #oc-history-state { padding: 4px 14px; color: var(--oc-muted); font-size: max(.8rem, 12px); }
+@media (max-width: 520px) {
+  .oc-global-toolbar > .oc-global-identity { gap: 5px; }
+  .oc-global-toolbar .oc-here-btn { padding-inline: 5px; }
+  .oc-global-toolbar .oc-here-btn .oc-here-faces .oc-here-face { width: 24px; height: 24px; }
+}
+@media (max-width: 375px) {
+  .oc-global-toolbar .oc-here-btn .oc-here-faces .oc-here-face { width: 22px; height: 22px; }
+}
 .oc-global-toolbar .oc-global-self { display: inline-grid; place-items: center; }
 .oc-global-toolbar :is(.oc-global-self .oc-av, .oc-here-faces .oc-here-face) { width: 28px; height: 28px; }
 .oc-global-toolbar :is(.oc-global-self .oc-av, .oc-here-faces .oc-here-face)[data-state] {
   box-shadow: 0 0 0 2px var(--oc-panel), 0 0 0 4px var(--ovp);
 }
-.oc-global-toolbar .oc-here-face::after, .oc-global-toolbar .oc-here-btn:has(.oc-global-self, .oc-here-face) .oc-global-people { display: none; }
+.oc-global-toolbar .oc-here-face::after, .oc-global-toolbar .oc-here-btn:not(.has-roster):has(.oc-global-self) .oc-global-people { display: none; }
 .oc-global-toolbar .oc-global-self:empty { display: none; }
 .oc-app:not([data-oc-panel="side"]) > .oc-side:has(> #oc-global-nav) { display: none; }
 /* A host which intentionally asks for only one channel/server still does not expose app navigation. */
