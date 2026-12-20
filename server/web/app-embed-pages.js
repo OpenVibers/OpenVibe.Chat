@@ -79,8 +79,17 @@ function isEmbedded(req, config) {
 /** Who may frame an embedded page: the site that signed it in (an ov_embed=1 from before 12-11: the core list). */
 function frameAncestorsFor(req, config) {
     const o = embedOriginOf(req, config);
-    if (!o) return null;
-    return o === 'legacy' ? embedOrigins(config) : [o];
+    if (o) return o === 'legacy' ? embedOrigins(config) : [o];
+    // No cookie stuck (a browser that keeps no cookies at all): the bootstrap lands the frame with
+    // oc_from=<the framing site>, and only a real iframe request may claim it — a forged oc_from
+    // names an ancestor the browser then insists on, which is exactly the framing site allowed, so
+    // nobody else gains a frame. Signed-in data still needs the ov_token cookie either way.
+    const dest = req && req.headers && String(req.headers['sec-fetch-dest'] || '');
+    if (dest === 'iframe') {
+        const from = allowedOrigin(req.query && req.query.oc_from, config);
+        if (from) return [from];
+    }
+    return null;
 }
 
 function mountAppEmbedPages(router, { viewerOf, config }) {

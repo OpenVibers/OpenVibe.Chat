@@ -72,8 +72,14 @@
     }).then(function (r) { return r.json(); }).then(function (who) {
       try { source.postMessage({ type: 'ov-chat-ready', signed_in: !!(who && who.signed_in) }, origin); } catch (e) { /* the host left */ }
       if (!boot) return;
-      if (token && !(who && who.signed_in)) { fallback(); return; }
-      location.replace(boot.getAttribute('data-path') || '/');
+      var dest = boot.getAttribute('data-path') || '/';
+      // A public channel room stays readable signed-out: when the session did not hold (a browser that
+      // keeps no cookies at all), still land there read-only instead of the fallback. Elsewhere the
+      // fallback stands — those pages need the sign-in this frame cannot keep.
+      if (token && !(who && who.signed_in) && dest.indexOf('/channel/') !== 0) { fallback(); return; }
+      // oc_from: the framing site's origin, so the room page can name it in frame-ancestors even when
+      // the ov_embed cookie itself cannot stick (frameAncestorsFor checks it only on iframe requests).
+      location.replace(dest + (dest.indexOf('?') >= 0 ? '&' : '?') + 'oc_from=' + encodeURIComponent(origin));
     }).catch(function () {
       // No answer from the session check must still answer the host: ov-chat-ready signed_in:false is
       // what lets it give up into its fallback instead of spinning on "Opening chat" forever (the

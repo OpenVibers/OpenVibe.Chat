@@ -32,6 +32,9 @@ t('boot', async () => {
     await h.db.run(
         "INSERT INTO chat_messages (user_id, username, subject_id, message, message_type, channel_user_id, is_global, is_deleted) VALUES (?, ?, ?, ?, 'chat', ?, 0, 1)",
         [mallory.id, mallory.username, mallory.subject_id, 'deleted moderation line', them.id]);
+    await h.db.run(
+        "INSERT INTO chat_messages (user_id, username, subject_id, message, message_type, channel_user_id, is_global) VALUES (?, ?, ?, ?, 'chat', ?, 0)",
+        [mallory.id, mallory.username, mallory.subject_id, '*** !!!', them.id]);
     await h.db.run('INSERT INTO ctx_streams (id, user_id, channel_id, is_live) VALUES (9701, ?, NULL, 1)', [them.id]);
     // Alice blocks Mallory on the network (the events-consumer shape network-blocks.test.js uses).
     const blockEvent = (blocker, blocked, active, revision) => ({
@@ -69,6 +72,9 @@ t('signed out it is read-only, and framed only by the signing OpenVibe site', as
 });
 
 t('history obeys the reader’s network blocks and moderation deletions (the channel history API’s visibility)', async () => {
+    // The unknown-channel check above resolves through the stub Live, whose sync marks our seeded
+    // stream offline (the stub has no live stream for them) — re-mark it live for this assertion.
+    await h.db.run('UPDATE ctx_streams SET is_live = 1 WHERE id = 9701');
     const mine = await req('GET', '/channel/channelstar', cookie(alice));
     assert.strictEqual(mine.status, 200);
     assert.ok(mine.text.includes('hello channel room'), 'my own room still renders');
@@ -80,6 +86,18 @@ t('history obeys the reader’s network blocks and moderation deletions (the cha
     const anon = await req('GET', '/channel/channelstar');
     assert.ok(anon.text.includes('mallory blocked line'), 'a signed-out reader has no blocks, so the line shows');
     assert.ok(!anon.text.includes('deleted moderation line'), 'but deleted lines show for nobody');
+    assert.ok(!mine.text.includes('*** !!!') && !anon.text.includes('*** !!!'),
+        'global-standard filtered rows (a mirrored line with no words) show for nobody, like Live history');
+
+    // Fail closed: a signed-in reader whose block lookup fails gets no history, not fail-open lines.
+    const blocks = require('../server/chat/network-blocks');
+    const origBlocked = blocks.blockedUserIds;
+    blocks.blockedUserIds = async () => { throw new Error('blocks down'); };
+    try {
+        const blind = await req('GET', '/channel/channelstar', cookie(alice));
+        assert.strictEqual(blind.status, 200);
+        assert.ok(!blind.text.includes('hello channel room'), 'block lookup down + signed in → fail closed, no history');
+    } finally { blocks.blockedUserIds = origBlocked; }
 });
 
 t('Chat pages may frame Chat itself (the party host’s frame-src)', async () => {

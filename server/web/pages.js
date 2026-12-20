@@ -1972,18 +1972,27 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
                 db.get('SELECT id, is_live FROM ctx_streams WHERE user_id = ? ORDER BY id DESC LIMIT 1', [owner.id]).catch(() => null),
             ]);
             // The same visibility the channel history API applies (chat/routes.js channelHistory):
-            // not deleted lines, and not lines by people this reader blocked on the network.
-            const hidden = me ? await require('../chat/network-blocks').blockedUserIds(me).catch(() => new Set()) : new Set();
-            const rows = (messages || []).slice().reverse()
+            // global-standard's filtered rows, not deleted lines, and not lines by people this reader
+            // blocked on the network. Fail closed: a signed-in reader whose block lookup fails sees no
+            // history at all rather than a blocked person's lines (review round 3).
+            let hidden = new Set(), blocksOk = true;
+            if (me) {
+                try { hidden = await require('../chat/network-blocks').blockedUserIds(me); }
+                catch { blocksOk = false; }
+            }
+            const filtered = blocksOk ? require('../chat/global-standard').filterFeed(messages || []) : [];
+            const rows = filtered.slice().reverse()
                 .filter((m) => !m.is_deleted && !(m.user_id && hidden.has(Number(m.user_id))));
             const name = owner.display_name || owner.username;
             const avatar = ui.initials(name, null, { large: true, avatarUrl: owner.avatar_url || '' });
+            // Disabled in the served HTML too: Send arms only when the socket confirms auth+room
+            // (channel-embed.js), so even before/without JS the box cannot send as the wrong person.
             const composer = me
-                ? shell.composer({ action: req.path, label: `Message ${name}`, placeholder: `Message ${name}…` })
+                ? shell.composer({ action: req.path, label: `Message ${name}`, placeholder: `Message ${name}…`, disabled: true })
                 : `<p class="oc-muted oc-channel-signin">Sign in to chat in ${esc(name)}'s channel. <a href="/auth/login?next=${encodeURIComponent(req.path)}">Sign in</a></p>`;
             await page(req, res, 200, {
                 actor, shell: true, title: `${name} — channel chat`, path: req.path, robots: 'noindex, nofollow', script: false, footer: 'none', scripts: ['channel-embed.js'],
-                page: { view: 'channel', channel: owner.username, channelUserId: owner.id, streamId: liveRow && liveRow.is_live ? liveRow.id : null, me: me ? me.id : null },
+                page: { view: 'channel', channel: owner.username, channelUserId: owner.id, subjectId: owner.subject_id || null, streamId: liveRow && liveRow.is_live ? liveRow.id : null, me: me ? me.id : null },
                 body: `<div class="oc-channel-page">${shell.shell({
                     side: shell.sideHome({ dms: [], friends: null, requests: null, you: me ? { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } : null }),
                     sideLabel: 'Home',
