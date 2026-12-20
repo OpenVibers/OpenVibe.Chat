@@ -10,9 +10,9 @@ const modelIds = (value) => Array.isArray(value) && value.length >= 1 && value.l
     && value.every((id) => typeof id === 'string' && /^[a-z0-9][a-z0-9._/@:-]{1,255}$/i.test(id))
     && new Set(value).size === value.length;
 
-// The routing modes pick one model; neither is a separate lane in a comparison.
+// Auto and Cheapest (including their older IDs) pick one model, not a separate lane in a comparison.
 const modelsForTurn = (models) => models.length > 1
-    ? models.filter((id) => !['openvibe/auto', 'openvibe/cheapest'].includes(id.toLowerCase())) : models;
+    ? models.filter((id) => !['openvibe/auto', 'openvibe', 'openvibe/economy', 'openvibe/cheapest'].includes(id.toLowerCase())) : models;
 
 async function settings(room) {
     const row = await db.get('SELECT models, system_prompt, temperature FROM vibe_chat_settings WHERE room_id = ?', [room.id]);

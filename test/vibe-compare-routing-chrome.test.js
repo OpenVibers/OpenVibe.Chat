@@ -10,7 +10,8 @@ if (process.env.OV_SKIP_BROWSER === '1' || !chrome.findChrome()) {
     process.exit(0);
 }
 
-const AUTO = 'openvibe/auto', CHEAP = 'openvibe/cheapest', ONE = 'maker/one', TWO = 'maker/two';
+const AUTO = 'openvibe/auto', LEGACY_AUTO = 'openvibe', ECONOMY = 'openvibe/economy', CHEAP = 'openvibe/cheapest';
+const ONE = 'maker/one', TWO = 'maker/two';
 (async () => {
     const port = await new Promise(resolve => {
         const reservation = net.createServer().listen(0, '127.0.0.1', () => {
@@ -42,20 +43,25 @@ const AUTO = 'openvibe/auto', CHEAP = 'openvibe/cheapest', ONE = 'maker/one', TW
     });
     const browser = await chrome.launch({ args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
     try {
-        const person = h.addUser('fixturecompare', { subject: ids.newId('user') });
-        const user = h.live.users.get(person.id);
-        await h.ctx.upsertUser(user);
-        for (const [width, saved, sent] of [
+        const fixturesToSend = [
+            [390, [AUTO, ONE, ECONOMY], [ONE]],
+            [1280, [LEGACY_AUTO, TWO, ECONOMY], [TWO]],
             [390, [AUTO, ONE, CHEAP], [ONE]],
             [1280, [CHEAP, TWO, ONE], [TWO, ONE]],
             [390, [AUTO, CHEAP], []],
             [1280, [CHEAP], [CHEAP]],
-        ]) {
-            const room = await vibe.createRoom(user, 'Fictional saved room');
-            await compare.saveSettings(room, { models: saved, system_prompt: 'Saved locally', temperature: 0.4 });
+            [390, [], [ONE], [ECONOMY, ONE, LEGACY_AUTO]],
+            [1280, [], [TWO], [LEGACY_AUTO, ECONOMY, TWO]],
+        ];
+        for (const [i, [width, saved, sent, queryModels]] of fixturesToSend.entries()) {
+            const person = h.addUser('fixturecompare' + i, { subject: ids.newId('user') });
+            const user = h.live.users.get(person.id);
+            await h.ctx.upsertUser(user);
+            const room = queryModels ? null : await vibe.createRoom(user, 'Fictional saved room');
             const savedRow = () => h.db.get('SELECT models::text AS models, system_prompt, temperature FROM vibe_chat_settings WHERE room_id = ?', [room.id]);
-            const before = await savedRow();
-            const path = '/vibe/' + room.slug;
+            if (room) await compare.saveSettings(room, { models: saved, system_prompt: 'Saved locally', temperature: 0.4 });
+            const before = room && await savedRow();
+            const path = queryModels ? '/vibe?' + new URLSearchParams({ models: queryModels.join(',') }) : '/vibe/' + room.slug;
             const rendered = await fetch(h.base + path, { headers: { Cookie: 'ov_token=' + person.token } });
             assert.equal(rendered.status, 200);
             const html = await rendered.text();
@@ -96,8 +102,9 @@ const AUTO = 'openvibe/auto', CHEAP = 'openvibe/cheapest', ONE = 'maker/one', TW
                 await chrome.eventually(async () => {
                     const sends = requests.filter(r => r.path === '/api/vibe/ask');
                     assert.equal(sends.length, 1, JSON.stringify({ urls: pg.state.urls.slice(-16), errors: pg.state.errors.slice(-8) }));
-                    assert.deepEqual(sends[0].payload.models, sent, `${width}px ${JSON.stringify(saved)}`);
-                    const r = await h.http('GET', `/api/vibe/chat?slug=${room.slug}`, { token: person.token });
+                    assert.deepEqual(sends[0].payload.models, sent, `${width}px ${JSON.stringify(queryModels || saved)}`);
+                    assert.equal(sends[0].payload.slug, room ? room.slug : null);
+                    const r = await h.http('GET', room ? `/api/vibe/chat?slug=${room.slug}` : '/api/vibe/chat', { token: person.token });
                     const asked = r.body?.messages?.find(m => m.from === 'you');
                     assert.ok(asked);
                     if (sent.length) assert.deepEqual(asked.answers?.map(a => [a.model, a.status]), sent.map(m => [m, 'finished']));
@@ -108,10 +115,10 @@ const AUTO = 'openvibe/auto', CHEAP = 'openvibe/cheapest', ONE = 'maker/one', TW
                 });
                 assert.deepEqual([...seen.slice(cursor)].sort(), [...sent].sort(), 'the provider stub received exactly the selected lanes');
                 assert.deepEqual(requests.filter(r => r.method === 'PUT' || r.path === '/api/vibe/settings'), [], 'sending made no picker or settings save request');
-                assert.deepEqual(await savedRow(), before, 'the stored list and answer settings did not change');
+                if (room) assert.deepEqual(await savedRow(), before, 'the stored list and answer settings did not change');
             } finally { await pg.close(); await ctx.dispose(); }
         }
-        console.log('vibe-compare-routing-chrome: 4 saved-room sends, untouched picker, 0/1/2 concrete lanes and a single Cheapest');
+        console.log('vibe-compare-routing-chrome: 6 saved-room sends and 2 model links at 390/1280, untouched picker, 0/1/2 concrete lanes and a single Cheapest');
     } finally {
         client._setComplete(null); client._setClient(null);
         await browser.close();

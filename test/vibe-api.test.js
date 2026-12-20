@@ -141,9 +141,11 @@ t('two and three explicit models run in parallel, keep receipts, and isolate a f
 t('routing modes are not Compare lanes, and asks leave the exact saved settings alone', async () => {
     require('../server/net/actor-limits').limits.reset();
     const compare = require('../server/rooms/vibe-compare'), vibe = require('../server/rooms/vibe');
-    const AUTO = 'openvibe/auto', CHEAP = 'openvibe/cheapest', ONE = 'maker/one', TWO = 'maker/two';
+    const rooms = require('../server/rooms/rooms');
+    const AUTO = 'openvibe/auto', LEGACY_AUTO = 'openvibe', ECONOMY = 'openvibe/economy', CHEAP = 'openvibe/cheapest';
+    const ONE = 'maker/one', TWO = 'maker/two', BALANCED = 'openvibe/balanced';
     const user = h.live.users.get(ann.id), room = await vibe.createRoom(user, 'Saved comparison fixture');
-    const preferences = { models: [AUTO, ONE, CHEAP], system_prompt: 'Stored style', temperature: 0.7 };
+    const preferences = { models: [AUTO, ONE, ECONOMY], system_prompt: 'Stored style', temperature: 0.7 };
     await compare.saveSettings(room, preferences);
     const settingsRow = () => h.db.get('SELECT models::text AS models, system_prompt, temperature, exchange_id FROM vibe_chat_settings WHERE room_id = ?', [room.id]);
     const before = await settingsRow();
@@ -164,23 +166,30 @@ t('routing modes are not Compare lanes, and asks leave the exact saved settings 
     for (const [body, expected] of [
         [{ system_prompt: 'Turn only', temperature: 0 }, [ONE]],
         [{ models: [TWO, AUTO, ONE] }, [TWO, ONE]],
+        [{ models: [TWO, LEGACY_AUTO.toUpperCase(), ONE] }, [TWO, ONE]],
+        [{ models: [BALANCED, ECONOMY, TWO] }, [BALANCED, TWO]],
         [{ models: [AUTO] }, [AUTO]],
+        [{ models: [LEGACY_AUTO] }, [LEGACY_AUTO]],
         [{ models: [CHEAP] }, [CHEAP]],
+        [{ models: [ECONOMY] }, [ECONOMY]],
     ]) {
+        // These are independent routing cases; do not hit the room's six-post burst limit.
+        rooms._reset();
         const response = await ask('Fixture with a concrete or ordinary single route', body);
         assert.strictEqual(response.status, 201, response.text);
-        assert.deepStrictEqual((await readAnswers(response.body.message.id)).map(a => a.model), expected);
+        assert.deepStrictEqual((await readAnswers(response.body.message.id)).map(a => a.model), expected, JSON.stringify(body));
         assert.deepStrictEqual(await settingsRow(), before, 'the saved row, prompt and temperature are untouched by each send');
     }
     assert.deepStrictEqual(seen[0], { model: ONE, system: 'Turn only', temperature: 0 });
-    assert.deepStrictEqual(seen.slice(1).map(({temperature, system}) => [temperature, system]), Array(4).fill([0.7, 'Stored style']));
-    const noLanes = [[], [AUTO, CHEAP]];
+    assert.deepStrictEqual(seen.slice(1).map(({temperature, system}) => [temperature, system]), Array(10).fill([0.7, 'Stored style']));
+    require('../server/net/actor-limits').limits.reset();
+    const noLanes = [[], [AUTO, CHEAP], [LEGACY_AUTO, ECONOMY]];
     for (const models of noLanes) {
         const response = await ask('Use ordinary Vibe instead', { models });
         assert.strictEqual(response.status, 201, response.text);
         assert.ok(await answerAfter(ann.token, room.slug, response.body.message.id), 'the ordinary Vibe engine answers once');
         assert.strictEqual((await compare.answers(room, [response.body.message.id])).has(response.body.message.id), false);
-        assert.strictEqual(seen.length, 5, 'no raw or saved Compare lane was sent');
+        assert.strictEqual(seen.length, 11, 'no raw or saved Compare lane was sent');
         assert.deepStrictEqual(await settingsRow(), before);
     }
     const ownerPick = await h.http('POST', '/api/vibe/settings', { token: ann.token, body: { slug: room.slug, models: [TWO] } });

@@ -71,9 +71,10 @@
     if (!chosenModels.length || (e.submitter && e.submitter === stopBtn) || form.dataset.signin) return;
     var message = input.value.trim(); if (!message || sending) { e.preventDefault(); return; }
     e.preventDefault(); e.stopImmediatePropagation(); sending = true;
-    // A saved/imported Compare list can still have routing modes. Change only this request, not the room or picker.
+    // Auto and Cheapest (including their older IDs) are routing modes, not Compare lanes.
+    // Change only this request, not the room or picker.
     var models = chosenModels.length > 1 ? chosenModels.filter(function (m) {
-      return !['openvibe/auto', 'openvibe/cheapest'].includes(String(m).toLowerCase());
+      return !['openvibe/auto', 'openvibe', 'openvibe/economy', 'openvibe/cheapest'].includes(String(m).toLowerCase());
     }) : chosenModels;
     fetch('/api/vibe/ask', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: message, slug: room, models: models, timezone: timezone(), system_prompt: document.getElementById('vb-system-prompt').value,
