@@ -356,6 +356,25 @@ function createArchiveApi() {
         void tick();
     }));
 
+    // GET /status: the public range this archive spans — oldest and newest
+    // visible timestamps under the default listing rules (the scope a bare
+    // GET /messages answers: relay rows only on explicit scope=relay).
+    // One snapshot read (archive.range), so the pair can never straddle a
+    // concurrent insert, removal or opt-out. Counts stay out on purpose: a
+    // status surface that ranks volumes invites the spam the archive's
+    // exclusions exist to block, and pages can derive what they show.
+    router.get('/status', wrap(async (req, res) => {
+        const error = queryError(req.query, []);
+        if (error) return bad(res, error);
+        const range = await archive.range();
+        return send(res, {
+            ok: true,
+            enabled: true,
+            oldest_at: range.oldest_at,
+            newest_at: range.newest_at,
+        });
+    }));
+
     router.get('/messages/:id', wrap(async (req, res) => {
         const error = queryError(req.query, ['context']);
         if (error) return bad(res, error);

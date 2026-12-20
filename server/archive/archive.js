@@ -310,6 +310,24 @@ function createChatArchive(db) {
         return list(opts, { q: t });
     }
 
+    // The public range under the default listing scope — global chat plus public rooms,
+    // with the relay log only when a listing opts in (status never does, matching the
+    // /messages default). One statement, so oldest and newest come from the same snapshot
+    // and can never straddle a concurrent insert, removal or opt-out. Bounds aggregate
+    // over ov_ts(...) — the same normalization the listing orders by — because raw text
+    // MIN/MAX disagrees across stored formats (SQLite 'YYYY-MM-DD HH24:MI:SS', ISO Z,
+    // ISO offsets): text order would call a noon SQLite row older than an 11:00Z row.
+    // Returned canonical ISO-Z text. Empty archive: both bounds null; one visible row:
+    // both bounds equal its timestamp.
+    async function range() {
+        const row = await db.get(`SELECT to_char(MIN(_u.ts), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS oldest_at, to_char(MAX(_u.ts), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS newest_at FROM (
+            SELECT ov_ts(cm.timestamp) AS ts FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${CHAT_PUBLIC} AND ${CHAT_SCOPED}
+            UNION ALL
+            SELECT ov_ts(rm.created_at) AS ts FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${ROOM_PUBLIC}
+        ) AS _u`);
+        return { oldest_at: row?.oldest_at ?? null, newest_at: row?.newest_at ?? null };
+    }
+
     function parseRef(ref) {
         if (typeof ref === 'number' && Number.isSafeInteger(ref)) return { source: 'chat', id: ref };
         const m = /^([crl])(\d+)$/.exec(String(ref || ''));
@@ -432,7 +450,7 @@ function createChatArchive(db) {
         return parsed ? encodeCursor({ ts: message.timestamp, ref: message.ref, n: parsed.id, s: message.source }) : null;
     }
 
-    return { messages, search, message, person, personPage, relayDays, keysetCursor };
+    return { messages, search, range, message, person, personPage, relayDays, keysetCursor };
 }
 
 module.exports = { createChatArchive };
