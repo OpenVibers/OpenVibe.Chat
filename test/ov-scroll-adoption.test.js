@@ -21,4 +21,15 @@ assert.match(full, /<aside class="oc-col oc-col-members" data-ov-scroll="overlay
 const html = renderPage({ title: 'T', description: 'D', path: '/', robots: 'noindex, follow', body: full, config: { web: { baseUrl: 'https://openvibe.chat' } } });
 assert.match(html, /<script src="[^"]*ov-scroll\.js\?[^\"]*" defer><\/script>/, 'every Chat page loads ov-scroll.js');
 
-console.log('ov-scroll-adoption: layout loads ov-scroll.js; rail, side, members and page scrollers opt in');
+// The review's live-behaviour contract, pinned in the sheet that must enforce it (ov-scroll's own
+// sheet loads after this one, so these selectors out-specify its pointer-events:auto track):
+// a faded track never eats clicks; only the shown states (hover/moving/dragging) take events;
+// and the inserted rail never opens the flex column's gap above the first rail icon — 8px on
+// desktop, 10px on a phone, including when the rail was scanned while hidden.
+const css = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', 'chat-shell.css'), 'utf8');
+assert.match(css, /\.oc-app \.ovs-track \{ pointer-events: none; \}/, 'a faded overlay track takes no pointer events');
+assert.match(css, /\.oc-app \.ovs-overlay:hover > \.ovs-rail \.ovs-track,[^}]*pointer-events: auto;/, 'a shown overlay track (hover/moving/dragging) takes pointer events');
+assert.match(css, /\.oc-rail > \.ovs-rail \{ margin-bottom: -8px; \}/, 'the inserted rail cancels the desktop rail gap');
+assert.match(css, /\.oc-app > \.oc-rail > \.ovs-rail \{ margin-bottom: -10px; \}/, 'the inserted rail cancels the phone rail gap');
+
+console.log('ov-scroll-adoption: layout loads ov-scroll.js; rail, side, members and page scrollers opt in; faded track takes no clicks, rail gap cancelled');

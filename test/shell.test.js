@@ -42,7 +42,7 @@ t('the shell: the rail, the side column, the members column and the bottom bar',
     const r = await page(`/s/${slug}`, dee);
     assert.strictEqual(r.status, 200);
     assert.match(r.text, /class="oc-app"/, 'the shell');
-    assert.match(r.text, /<nav class="oc-rail" aria-label="Chat destinations">/, 'the rail');
+    assert.match(r.text, /<nav class="oc-rail"(?: data-ov-scroll="overlay")? aria-label="Chat destinations">/, 'the rail');
     assert.match(r.text, /<span class="oc-rail-label">Home<\/span>/);
     assert.match(r.text, /<span class="oc-rail-label">Vibe<\/span>/);
     assert.match(r.text, /class="oc-rail-icon oc-rail-add" href="\/servers#oc-new-server"/, 'Add a server');
