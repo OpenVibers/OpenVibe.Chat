@@ -1314,8 +1314,13 @@ async function recordStreamEvent(streamId, { ts, kind, detail }) {
 }
 async function getStreamEventsByBroadcast(broadcastId, options = {}) {
     const opts = typeof options === 'number' ? { limit: options } : (options || {});
-    const conds = ["scope = 'stream'", "detail LIKE ?"];
-    const params = [`%"broadcast_id":${Number(broadcastId)}%`];
+    // Exact match only: a bare `%"broadcast_id":12%` LIKE also matches id 123, and those
+    // false rows (ts-ordered) crowd the real ones out under LIMIT. detail is compact
+    // JSON (JSON.stringify at every writer), so the number is always followed by ',' or
+    // '}'; the space variants cover any writer that pads after the colon.
+    const bid = Number(broadcastId);
+    const conds = ["scope = 'stream'", `(detail LIKE ? OR detail LIKE ? OR detail LIKE ? OR detail LIKE ?)`];
+    const params = [`%"broadcast_id":${bid},%`, `%"broadcast_id":${bid}}%`, `%"broadcast_id": ${bid},%`, `%"broadcast_id": ${bid}}%`];
     if (opts.from) { conds.push('ts >= ?'); params.push(String(opts.from)); }
     if (opts.to) { conds.push('ts <= ?'); params.push(String(opts.to)); }
     const limit = Math.max(1, Math.min(1000, Number(opts.limit) || 500));

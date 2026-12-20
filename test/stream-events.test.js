@@ -151,6 +151,31 @@ t('events attach to the broadcast chain: a resumed part replays the whole broadc
     assert.strictEqual(chain[1].broadcast_id, root);
 });
 
+t('broadcast lookup is exact: id 12 never matches id 123 rows crowding the LIMIT', async () => {
+    const base = Date.parse('2026-12-17T13:00:00.000Z');
+    const ins = async (bid, i, broadcastIdFirst) => {
+        const iso = new Date(base + i * 1000).toISOString();
+        const ts = iso.slice(0, 23).replace('T', ' ');
+        const detail = broadcastIdFirst
+            ? JSON.stringify({ broadcast_id: bid, kind: 'orientation', orientation: 'portrait', timestamp: iso })
+            : JSON.stringify({ kind: 'orientation', orientation: 'portrait', timestamp: iso, broadcast_id: bid });
+        await h.db.run("INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind) VALUES ('stream', ?, ?, 'orientation', ?, 'stream-event')", [streamId, ts, detail]);
+        return iso;
+    };
+    // Ten id-123 rows first: under the old LIKE prefix match they fill a LIMIT-5 page for id 12
+    // and crowd out the real event. One real id-12 row (broadcast_id not last, comma-delimited)
+    // and one (broadcast_id last, brace-delimited) must both survive.
+    for (let i = 0; i < 10; i++) await ins(123, i, false);
+    const isoComma = await ins(12, 10, true);
+    const isoBrace = await ins(12, 11, false);
+    const rows = await h.db.getStreamEventsByBroadcast(12, { limit: 5 });
+    assert.deepStrictEqual(rows.map((r) => JSON.parse(r.detail).broadcast_id), [12, 12], 'only exact id-12 rows, in ts order');
+    assert.deepStrictEqual(rows.map((r) => JSON.parse(r.detail).timestamp), [isoComma, isoBrace]);
+    const rows123 = await h.db.getStreamEventsByBroadcast(123, { limit: 5 });
+    assert.strictEqual(rows123.length, 5);
+    assert.ok(rows123.every((r) => JSON.parse(r.detail).broadcast_id === 123), 'id 123 still finds its own rows');
+});
+
 t.run(async () => {
     if (room) room.close();
     if (h) await h.close();
