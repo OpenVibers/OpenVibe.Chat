@@ -557,4 +557,16 @@ t('status bounds: relay-only archive reads empty, one visible row bounds itself'
     const single = await st('status-bounds-3');
     assert.ok(String(single.oldest_at).startsWith('2026-10-26T12:00:00'), `single row opens the range (got ${single.oldest_at})`);
     assert.strictEqual(single.oldest_at, single.newest_at, 'single visible row: both bounds equal its timestamp, one snapshot');
+
+    // Mixed stored formats: bounds follow the listing's ov_ts ordering, not raw text.
+    // Text MIN/MAX would call the SQLite-format 12:30 row the oldest (space < 'T') and
+    // the +02:00 row (11:45Z) the newest; instants say 11:00Z .. 12:30Z.
+    const mixed = (id, ts) => db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, null, 9101, null, 'zedalpha', `status bounds mixed ${id}`, 'chat', 1, 0, 0, null, SA, null, ts, null]);
+    await mixed(9011, '2026-10-26 12:30:00'); // SQLite format, 12:30Z — the true newest
+    await mixed(9012, '2026-10-26T11:00:00.000Z'); // ISO Z — the true oldest
+    await mixed(9013, '2026-10-26T13:45:00+02:00'); // offset format, 11:45Z — in between
+    const mixedBounds = await st('status-bounds-4');
+    assert.strictEqual(mixedBounds.oldest_at, '2026-10-26T11:00:00.000Z', `bounds normalize formats: oldest is the 11:00Z row (got ${mixedBounds.oldest_at})`);
+    assert.strictEqual(mixedBounds.newest_at, '2026-10-26T12:30:00.000Z', `bounds normalize formats: newest is the SQLite-format 12:30 row (got ${mixedBounds.newest_at})`);
 });
