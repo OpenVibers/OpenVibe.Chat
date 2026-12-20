@@ -84,7 +84,7 @@ function filterFeed(rows, { channel = false } = {}) {
         else { close(run); runs.set(key, [r]); }
     }
     for (const run of runs.values()) close(run);
-    return list.filter((r) => !drop.has(r) && ((r.message_type || 'chat') !== 'chat' || lineOk(r.message, { mirrored: mirroredRow(r) })));
+    return list.filter((r) => !drop.has(r) && ((r.message_type || 'chat') !== 'chat' || lineOk(r.message, { mirrored: !channel && mirroredRow(r) })));
 }
 
 /**

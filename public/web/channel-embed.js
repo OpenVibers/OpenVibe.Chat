@@ -57,9 +57,8 @@
     document.addEventListener('keydown', reveal, true);
     function rowFor(m) {
         var li = el('li', 'oc-msg');
-        li.dataset.id = String(m.id || 0);
+        if (idOf(m.id)) li.dataset.id = String(m.id);
         li.dataset.user = String(m.user_id || 0);
-        if (m.edited_at) li.dataset.ocEdited = String(m.edited_at);
         var time = el('time', 'oc-time', clock(m.timestamp));
         if (m.timestamp) time.dateTime = String(m.timestamp);
         li.appendChild(time);
@@ -69,7 +68,25 @@
         var body = el('span', 'oc-text');
         fillText(body, String(m.message || ''));
         li.appendChild(body);
+        // The saved and live ingress shapes carry the same system metadata. Do not turn a
+        // chatter's arbitrary text into a recording link, or accept non-HTTPS destinations.
+        var meta = m.metadata;
+        if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (_) { meta = null; } }
+        if (m.message_type === 'system' && meta?.kind === 'vod_link' && typeof meta.url === 'string'
+            && /^https:\/\/[^\s"'<>]+$/i.test(meta.url)) {
+            var watch = el('a', 'oc-ev oc-ev--vod', (meta.title ? String(meta.title).slice(0, 160) + ' · ' : '') + 'Watch');
+            watch.href = meta.url; watch.target = '_blank'; watch.rel = 'noopener';
+            li.appendChild(document.createTextNode(' ')); li.appendChild(watch);
+        }
+        if (m.edited_at) markEdited(li, m.edited_at);
         return li;
+    }
+    function markEdited(row, version) {
+        row.dataset.ocEdited = version;
+        var label = row.querySelector('.oc-edited');
+        if (!label) { label = el('span', 'oc-muted oc-edited'); row.appendChild(label); }
+        label.dataset.editedAt = version;
+        label.textContent = ' edited · ' + clock(version);
     }
     function nearBottom() { return feed.scrollHeight - feed.scrollTop - feed.clientHeight < 160; }
     function toBottom() { feed.scrollTop = feed.scrollHeight; }
@@ -108,11 +125,11 @@
     }
     function apply(m) {
         var id = idOf(m.id), row = existing(id);
-        if (m.type === 'chat' && id && visibleRow(m)) {
+        if (m.type === 'chat' && (id || m.is_action === true || m.transient_action === true) && visibleRow(m)) {
             if (row) return; // snapshot already includes this saved line
             var stick = nearBottom() || same(cfg.me, m.user_id), fresh = rowFor(m);
             emptyMessage('');
-            var before = Array.from(feed.children).find((r) => idOf(r.dataset.id) && byId(id, r.dataset.id) < 0);
+            var before = id && Array.from(feed.children).find((r) => idOf(r.dataset.id) && byId(id, r.dataset.id) < 0);
             feed.insertBefore(fresh, before || null);
             if (stick) toBottom();
         } else if (m.type === 'chat_edited' && row) {
@@ -122,18 +139,12 @@
             var body = row.querySelector('.oc-text');
             if (body && typeof txt === 'string' && (!version || Date.parse(version) >= (Date.parse(rowVersion(row)) || 0))) {
                 fillText(body, txt);
-                if (version) {
-                    row.dataset.ocEdited = version;
-                    var label = row.querySelector('.oc-edited');
-                    if (!label) { label = el('span', 'oc-muted oc-edited'); row.appendChild(label); }
-                    label.dataset.editedAt = version;
-                    label.textContent = ' edited · ' + clock(version);
-                }
+                if (version) markEdited(row, version);
             }
         } else if (m.type === 'delete-messages') {
             var removed = Array.isArray(m.ids) ? m.ids : [m.id];
             removed.forEach((v) => existing(idOf(v))?.remove());
-            if (!feed.querySelector('[data-id]')) emptyMessage('No messages yet.');
+            if (!feed.querySelector('.oc-msg')) emptyMessage('No messages yet.');
         }
     }
 
@@ -158,21 +169,21 @@
     function checkReceipt() {
         stopReceipt();
         var target = pending || (retryable && sameDraft(retryable) ? retryable : null);
-        if (!target || !confirmed || !ws || ws.readyState !== 1 || attempts >= 5) return;
+        if (!target || target.transient || !confirmed || !ws || ws.readyState !== 1 || attempts >= 5) return;
         attempts++;
         ws.send(JSON.stringify({ type: 'channel_receipt', channel_user_id: cfg.channelUserId, send_id: target.id }));
         receiptTimer = window.setTimeout(checkReceipt, 1200);
     }
     function settle(m) {
         var target = pending?.id === m.send_id ? pending : retryable?.id === m.send_id ? retryable : null;
-        if (!target || (m.status !== 'sent' && m.status !== 'refused')) return;
+        if (!target || !['sent', 'performed', 'refused'].includes(m.status)) return;
         if (target === pending) {
             pending = null;
             window.clearTimeout(pendingTimer);
         }
         if (target === retryable) retryable = null;
         if (!pending) stopReceipt();
-        if (m.status === 'sent' && idOf(m.id)) {
+        if ((m.status === 'sent' && idOf(m.id)) || m.status === 'performed') {
             if (!sameDraft(target)) return;
             var cur = inputEl();
             cur.value = '';
@@ -297,7 +308,14 @@
             if (!confirmed || !ws || ws.readyState !== 1) { showNote('Still connecting. Your draft is kept.'); return; }
             if (pending) { showNote('Waiting for the last send. Your draft is kept.'); return; }
             if (!window.crypto?.randomUUID) { showNote('Unable to confirm sends in this browser. Your draft is kept.'); return; }
-            pending = retryable && sameDraft(retryable) ? retryable : { id: window.crypto.randomUUID(), raw: elem.value, revision };
+            // Room actions do not leave durable receipts. An unchanged uncertain action must not
+            // be dispatched a second time merely because its private acknowledgement was lost.
+            if (retryable?.transient && sameDraft(retryable)) {
+                showNote('That action may already have appeared. Edit the draft to send it again.');
+                return;
+            }
+            pending = retryable && sameDraft(retryable) ? retryable : { id: window.crypto.randomUUID(), raw: elem.value, revision,
+                transient: /^\/(?:me|shrug)(?: |$)/i.test(text) };
             retryable = null;
             attempts = 0;
             ws.send(JSON.stringify({ type: 'chat', message: text, send_id: pending.id,
@@ -307,7 +325,8 @@
                 if (!pending) return;
                 retryable = pending;
                 pending = null;
-                showNote('That send was not confirmed. Your words are still here; send again when ready.');
+                showNote(retryable.transient ? 'That action may already have appeared. Edit the draft to send it again.'
+                    : 'That send was not confirmed. Your words are still here; send again when ready.');
                 checkReceipt();
             }, 8000);
             if (elem) elem.focus();

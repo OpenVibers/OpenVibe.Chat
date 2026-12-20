@@ -1104,7 +1104,13 @@ class ChatServer {
 
         // ── Chat commands ────────────────────────────────────
         if (text.startsWith('/')) {
-            await this.handleCommand(ws, client, text);
+            const performed = await this.handleCommand(ws, client, text, privateReply);
+            // /me and /shrug are transient room events, not persisted messages. Acknowledge
+            // successful dispatch privately, without inventing a history ID or saving the action.
+            if (channelSend && performed === 'room-action') {
+                channelSend.finished = true;
+                this._channelSendResult(ws, channelSend.id, { status: 'performed' });
+            }
             return;
         }
 
@@ -1604,7 +1610,7 @@ class ChatServer {
      * IP approval mode for text that is not a plain chat line (/me, /tts): refused until the
      * streamer approves the address (plain chat lines are held for review in handleChatMessage).
      */
-    async _awaitingIpApproval(ws, client, modStreamId) {
+    async _awaitingIpApproval(ws, client, modStreamId, privateReply = (frame) => this.sendTo(ws, frame)) {
         if (!modStreamId || !client.ip) return false;
         try {
             const stream = await ctx.getStreamById(modStreamId);
@@ -1613,7 +1619,7 @@ class ChatServer {
             if (client.user && (permissions.isGlobalModOrAbove(client.user) || stream.user_id === client.user.id)) return false;
             if (ctx.isIpApproved(channel.id, client.ip)) return false;
         } catch { return false; }
-        this.sendTo(ws, { type: 'system', message: 'This channel has IP approval mode enabled. Commands work once the streamer approves you.' });
+        privateReply({ type: 'system', message: 'This channel has IP approval mode enabled. Commands work once the streamer approves you.' });
         return true;
     }
 
@@ -1634,9 +1640,9 @@ class ChatServer {
     }
 
     /** /me and /tts put text in the room: the same rules as a chat line. */
-    async _commandTextBlocked(ws, client, text) {
+    async _commandTextBlocked(ws, client, text, privateReply) {
         const modStreamId = client.streamId || await this._moderationStreamFor(client);
-        return await this._awaitingIpApproval(ws, client, modStreamId) || await this._chatRulesBlock(ws, client, text, modStreamId);
+        return await this._awaitingIpApproval(ws, client, modStreamId, privateReply) || await this._chatRulesBlock(ws, client, text, modStreamId, privateReply);
     }
 
     async handleBangCommand(ws, client, text) {
@@ -2122,7 +2128,7 @@ class ChatServer {
     /**
      * Handle chat commands
      */
-    async handleCommand(ws, client, text) {
+    async handleCommand(ws, client, text, privateReply = (frame) => this.sendTo(ws, frame)) {
         const parts = text.slice(1).split(' ');
         const cmd = parts[0].toLowerCase();
         const args = parts.slice(1).join(' ');
@@ -2131,7 +2137,7 @@ class ChatServer {
         // The composer's command set (registry, autocomplete and the commands it added) is a
         // default-off owner switch: with it off they are unknown like any other command.
         if (!config.slashCommands.enabled && (cmd === 'shrug' || cmd === 'mute')) {
-            this.sendTo(ws, { type: 'system', message: `Unknown command: /${cmd}. Type /help for a list.` });
+            privateReply({ type: 'system', message: `Unknown command: /${cmd}. Type /help for a list.` });
             return;
         }
 
@@ -2256,10 +2262,10 @@ class ChatServer {
 
             case 'me': {
                 if (!args) {
-                    this.sendTo(ws, { type: 'system', message: 'Usage: /me <action>' });
+                    privateReply({ type: 'system', message: 'Usage: /me <action>' });
                     break;
                 }
-                if (await this._commandTextBlocked(ws, client, args)) break;
+                if (await this._commandTextBlocked(ws, client, args, privateReply)) break;
                 const username = client.user?.display_name || client.anonId;
                 await this._broadcastToRoom(client, {
                     type: 'chat',
@@ -2272,17 +2278,17 @@ class ChatServer {
                     is_action: true,
                     timestamp: new Date().toISOString(),
                 });
-                break;
+                return 'room-action';
             }
 
             case 'shrug': {
                 const content = `${args ? `${args} ` : ''}¯\\_(ツ)_/¯`;
-                if (await this._commandTextBlocked(ws, client, content)) break;
+                if (await this._commandTextBlocked(ws, client, content, privateReply)) break;
                 const username = client.user?.display_name || client.anonId;
                 await this._broadcastToRoom(client, { type:'chat', username, core_username:client.user?.username || null,
                     user_id:client.user?.id || null, subject: client.user?.subject_id || null, role:client.user?.role || 'anon', message:content,
-                    timestamp:new Date().toISOString() });
-                break;
+                    transient_action: true, timestamp:new Date().toISOString() });
+                return 'room-action';
             }
 
             case 'mute':

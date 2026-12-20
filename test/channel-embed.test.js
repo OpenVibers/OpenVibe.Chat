@@ -87,8 +87,8 @@ t('history obeys the reader’s network blocks and moderation deletions (the cha
     const anon = await req('GET', '/channel/channelstar');
     assert.ok(anon.text.includes('mallory blocked line'), 'a signed-out reader has no blocks, so the line shows');
     assert.ok(!anon.text.includes('deleted moderation line'), 'but deleted lines show for nobody');
-    assert.ok(!mine.text.includes('*** !!!') && !anon.text.includes('*** !!!'),
-        'global-standard filtered rows (a mirrored line with no words) show for nobody, like Live history');
+    assert.ok(!mine.text.includes('*** !!!') && anon.text.includes('*** !!!'),
+        'the channel keeps punctuation unless this reader blocked its author; Global mirror policy is separate');
 
     // Fail closed: a signed-in reader whose block lookup fails gets no history, not fail-open lines.
     const blocks = require('../server/chat/network-blocks');
@@ -116,8 +116,17 @@ t('channel scope keeps recording notices and checks the intended history reader'
     for (const response of [history, guest]) {
         assert.equal(response.status, 200);
         assert.ok(response.body.messages.some((r) => r.message === recording));
-        assert.ok(!response.body.messages.some((r) => r.message === expired || r.message === '*** !!!'));
+        assert.ok(!response.body.messages.some((r) => r.message === expired));
     }
+    const subjectTarget = '/api/chat/channel/by-subject/' + them.subject_id + '/history?limit=50&snapshot=1';
+    const subjectReader = await req('GET', subjectTarget + '&reader=' + alice.id, cookie(alice));
+    const subjectGuest = await req('GET', subjectTarget);
+    for (const [a, b] of [[subjectReader, history], [subjectGuest, guest]]) {
+        assert.equal(a.status, b.status);
+        assert.deepEqual(a.body.messages, b.body.messages, 'numeric and subject channel history agree');
+    }
+    assert.ok(!history.body.messages.some((r) => r.message === '*** !!!'));
+    assert.ok(guest.body.messages.some((r) => r.message === '*** !!!'));
     assert.ok(!history.body.messages.some((r) => r.message === 'mallory blocked line'));
     assert.ok(guest.body.messages.some((r) => r.message === 'mallory blocked line'));
     assert.ok(page.text.includes(recording) && !page.text.includes(expired));
