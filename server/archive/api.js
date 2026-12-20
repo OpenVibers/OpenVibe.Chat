@@ -7,6 +7,7 @@
  *
  *   GET /api/v1/archive/messages           keyset-paged listings, filters as query params
  *   GET /api/v1/archive/search?q=          whole-word full-text search (q required)
+ *   GET /api/v1/archive/messages/stream    SSE: `messages` frames as public messages land
  *   GET /api/v1/archive/messages/:id       one message with its neighbours
  *   GET /api/v1/archive/people/:name       one person's identity, counts and newest page
  *
@@ -114,6 +115,12 @@ function personV1({ ref, kind, displayName, subjectId, platform, counts: { chat,
 
 const PAGE_FIELDS = ['order', 'limit', 'platform', 'cursor'];
 const LIST_FIELDS = [...PAGE_FIELDS, 'scope', 'roomSlug', 'serverSlug', 'channelSlug', 'channel', 'relayChannel', 'person', 'after', 'before'];
+// The stream takes the listing filters but not paging: it always carries the newest page, oldest first.
+const STREAM_FIELDS = LIST_FIELDS.filter((f) => !PAGE_FIELDS.includes(f) || f === 'platform');
+const STREAM_POLL_MS = 1000;
+const STREAM_LIFETIME_MS = 5 * 60000;
+const STREAM_MAX_CONNECTIONS = 64;
+const STREAM_PAGE = 50;
 const SEARCH_FIELDS = [...LIST_FIELDS, 'q'];
 
 function queryError(query, accepted) {
@@ -188,6 +195,69 @@ function createArchiveApi() {
         if (!q) return bad(res, 'q is required');
         const page = await archive.search({ ...opts, q });
         return send(res, { ok: true, messages: page.messages.map(messageV1), nextCursor: page.nextCursor });
+    }));
+
+    // SSE tail of the listing (piece 3): same filters, same archive layer, newest page first
+    // rendered oldest-first per frame. Removals and opt-outs apply on every poll, so a line
+    // deleted after it streamed simply never appears again; frames already sent cannot unsend.
+    let streamConnections = 0;
+    router.get('/messages/stream', wrap(async (req, res) => {
+        const { opts, error } = listOpts(req.query, STREAM_FIELDS);
+        if (error) return bad(res, error);
+        if (req.method === 'HEAD') return res.type('text/event-stream').end();
+        if (streamConnections >= STREAM_MAX_CONNECTIONS) return res.set('Retry-After', '15').status(503).json({ ok: false, error: 'Archive stream is full right now' });
+        streamConnections++;
+        let stopped = false;
+        let busy = false;
+        let waitingForDrain = false;
+        let seen = new Set();
+        let timer = null;
+        let expiry = null;
+        const onDrain = () => { waitingForDrain = false; };
+        function stop() {
+            if (stopped) return;
+            stopped = true;
+            streamConnections--;
+            if (timer) clearInterval(timer);
+            if (expiry) clearTimeout(expiry);
+            res.removeListener('drain', onDrain);
+        }
+        function end() {
+            stop();
+            if (res.writableEnded || res.destroyed) return;
+            if (waitingForDrain) res.destroy();
+            else res.end();
+        }
+        res.once('close', stop);
+        res.once('finish', stop);
+        res.set({
+            'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store',
+            'X-Accel-Buffering': 'no',
+        });
+        res.flushHeaders();
+        async function tick() {
+            if (busy || waitingForDrain || stopped) return;
+            busy = true;
+            try {
+                const page = await archive.messages({ ...opts, order: 'desc', limit: STREAM_PAGE });
+                if (stopped) return;
+                const fresh = page.messages.filter((m) => !seen.has(m.ref));
+                seen = new Set(page.messages.map((m) => m.ref));
+                const frame = fresh.length
+                    ? `event: messages\ndata: ${JSON.stringify({ ok: true, messages: fresh.reverse().map(messageV1) })}\n\n`
+                    : ': keep-alive\n\n';
+                if (!res.write(frame)) {
+                    waitingForDrain = true;
+                    res.once('drain', onDrain);
+                }
+            } catch { end(); }
+            finally { busy = false; }
+        }
+        timer = setInterval(tick, STREAM_POLL_MS);
+        timer.unref();
+        expiry = setTimeout(end, STREAM_LIFETIME_MS);
+        expiry.unref();
+        void tick();
     }));
 
     router.get('/messages/:id', wrap(async (req, res) => {

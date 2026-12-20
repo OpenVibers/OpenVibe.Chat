@@ -307,6 +307,37 @@ t('validation: bad scope, order and limit answer the error envelope, not a hang'
     }
 });
 
+t('messages/stream: SSE frames carry new public messages oldest-first; exclusions hold; bad filters refuse before any frame', async () => {
+    const badStream = await req('/api/v1/archive/messages/stream?scope=channel&channel=zedalpha');
+    assert.strictEqual(badStream.status, 400);
+    assert.deepStrictEqual([badStream.body.ok, typeof badStream.body.error], [false, 'string']);
+    const ac = new AbortController();
+    const r = await fetch(`${h.base}/api/v1/archive/messages/stream?scope=global`, { signal: ac.signal, headers: { 'x-forwarded-for': 'stream-test-1' } });
+    assert.strictEqual(r.status, 200);
+    assert.match(r.headers.get('content-type') || '', /text\/event-stream/);
+    assert.match(r.headers.get('cache-control') || '', /no-store/);
+    const reader = r.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    const readUntil = async (needle, ms = 10000) => {
+        const end = Date.now() + ms;
+        while (!buf.includes(needle) && Date.now() < end) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+        }
+        return buf.includes(needle);
+    };
+    assert.ok(await readUntil('orchid visible global'), 'first frame carries the latest public page');
+    assert.ok(!buf.includes('deletedorchid') && !buf.includes('optoutorchid'), 'deleted and opted-out lines never enter the stream');
+    const db2 = require('../server/db/database');
+    await db2.run('INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [9090, null, 9101, null, 'zedalpha', 'streamfresh orchid line', 'chat', 1, 0, 0, null, SA, null, T(40), null]);
+    assert.ok(await readUntil('streamfresh orchid line'), 'a message posted after connect arrives without reconnecting');
+    ac.abort();
+    await reader.cancel().catch(() => {});
+});
+
 t('shared refusals: CORS and ban answers for this path carry the envelope and no-store', async () => {
     const cors = await req('/api/v1/archive/messages?limit=1', { origin: 'https://evil.example' });
     assert.strictEqual(cors.status, 403, cors.text);
