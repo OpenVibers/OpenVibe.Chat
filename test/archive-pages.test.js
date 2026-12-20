@@ -208,6 +208,18 @@ t('sitemap: only days with visible messages; index and robots point at it', asyn
     assert.ok(robots.text.includes('/logs/'), 'robots allows crawling /logs/');
 });
 
+t('sitemap drops a day at once when its last visible message is removed', async () => {
+    const removal = require('../server/archive/removal').createRemovalRequests({ database: require('../server/db/database') });
+    const filed = await removal.request({ ref: 'c9006', reason: 'mine', subject: SA });
+    assert.strictEqual(filed.ok, true, JSON.stringify(filed));
+    const before = await req('/logs/sitemap.xml');
+    assert.ok(before.text.includes(`/logs/global/${TODAY}`), 'today is listed before the removal is decided');
+    const decided = await removal.decide(filed.id, 'remove', { by: 'tester' });
+    assert.strictEqual(decided.ok, true, JSON.stringify(decided));
+    const after = await req('/logs/sitemap.xml');
+    assert.ok(!after.text.includes(`/logs/global/${TODAY}`), 'today drops from the sitemap at once, not at cache expiry');
+});
+
 t('staff workspace, assistant rooms and archived servers never render; server channels resolve by channel slug', async () => {
     const staff = await req(`/logs/rooms/staff/${DAY}`);
     assert.ok(!staff.text.includes('staffroomsecret'), 'the staff workspace room is staff-only, even marked public');

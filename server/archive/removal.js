@@ -79,7 +79,7 @@ function createRemovalRequests({ database = require('../db/database'), archive =
         const decidedBy = cleanBy(by);
         const handle = database.getDb ? database.getDb() : database;
         const runTx = typeof handle.tx === 'function' ? (fn) => handle.tx(fn) : (fn) => fn();
-        return await runTx(async () => {
+        const out = await runTx(async () => {
             const row = await database.get('SELECT id, ref, source, status FROM archive_removal_requests WHERE id = ? FOR UPDATE', [requestId]);
             if (!row) return { ok: false, notFound: true };
             if (row.status !== 'open') return { ok: false, state: row.status };
@@ -112,6 +112,8 @@ function createRemovalRequests({ database = require('../db/database'), archive =
                 [decidedBy, cleaned.value, requestId]);
             return { ok: true, id: requestId, status: 'removed', ref: row.ref, removed };
         });
+        if (out && out.ok && out.status === 'removed') require('./pages').bustLogsSitemap();
+        return out;
     }
 
     return { request, list, decide };

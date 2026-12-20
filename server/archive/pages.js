@@ -360,7 +360,6 @@ function createLogRoutes({ config }) {
         });
     }));
 
-    let sitemapCache = { at: 0, xml: null };
     router.get('/logs/sitemap.xml', wrap(async (req, res) => {
         if (!sitemapCache.xml || Date.now() - sitemapCache.at > 3600 * 1000) {
             const urls = [{ loc: `${site}/logs`, changefreq: 'daily', priority: 0.8 }];
@@ -377,4 +376,12 @@ function createLogRoutes({ config }) {
     return router;
 }
 
-module.exports = { createLogRoutes, validDay, shiftDay, dayBounds, isoOf };
+// The sitemap cache lives at module scope so a removal decision can drop a day at once
+// (plan-relay-log-1219 launch blocker): the hourly rebuild alone would keep serving a
+// removed day as crawlable for up to an hour.
+let sitemapCache = { at: 0, xml: null };
+function bustLogsSitemap() {
+    sitemapCache = { at: 0, xml: null };
+}
+
+module.exports = { createLogRoutes, validDay, shiftDay, dayBounds, isoOf, bustLogsSitemap };
