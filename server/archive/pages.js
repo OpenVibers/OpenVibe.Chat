@@ -29,6 +29,7 @@ const { renderPage, esc } = require('../web/layout');
 const { createChatArchive } = require('./archive');
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SITEMAP_MAX_URLS = 49999; // XML sitemaps allow at most 50,000 URLs; keep one slot margin
 const PLATFORM_NAMES = { youtube: 'YouTube', kick: 'Kick', twitch: 'Twitch', rs: 'RobotStreamer' };
 const CSS = `.ov-logs{max-width:44rem;margin:0 auto;padding:1rem 1rem 3rem}
 .ov-logs h1{font-size:1.35rem;margin:.2rem 0 .8rem}
@@ -363,12 +364,14 @@ function createLogRoutes({ config }) {
     let sitemapCache = { at: 0, xml: null };
     router.get('/logs/sitemap.xml', wrap(async (req, res) => {
         if (!sitemapCache.xml || Date.now() - sitemapCache.at > 3600 * 1000) {
-            const urls = [{ loc: `${site}/logs`, changefreq: 'daily', priority: 0.8 }];
-            const days = await archive.publicDays({ since: shiftDay(todayUtc(), -61) });
-            for (const day of days.global) urls.push({ loc: `${site}/logs/global/${day}`, lastmod: day, changefreq: 'never', priority: 0.7 });
-            for (const r of days.rooms) urls.push({ loc: `${site}/logs/rooms/${encodeURIComponent(r.room)}/${r.day}`, lastmod: r.day, changefreq: 'never', priority: 0.5 });
-            for (const c of days.channels) urls.push({ loc: `${site}/logs/rooms/${encodeURIComponent(c.server)}/${encodeURIComponent(c.channel)}/${c.day}`, lastmod: c.day, changefreq: 'never', priority: 0.5 });
-            for (const l of days.relays) urls.push({ loc: `${site}/logs/relay/${encodeURIComponent(l.platform)}/${l.day}`, lastmod: l.day, changefreq: 'never', priority: 0.5 });
+            const urls = [];
+            const add = (u) => { if (urls.length < SITEMAP_MAX_URLS) urls.push(u); };
+            add({ loc: `${site}/logs`, changefreq: 'daily', priority: 0.8 });
+            const days = await archive.publicDays({ since: shiftDay(todayUtc(), -61), limit: SITEMAP_MAX_URLS - 1 });
+            for (const day of days.global) add({ loc: `${site}/logs/global/${day}`, lastmod: day, changefreq: 'never', priority: 0.7 });
+            for (const r of days.rooms) add({ loc: `${site}/logs/rooms/${encodeURIComponent(r.room)}/${r.day}`, lastmod: r.day, changefreq: 'never', priority: 0.5 });
+            for (const c of days.channels) add({ loc: `${site}/logs/rooms/${encodeURIComponent(c.server)}/${encodeURIComponent(c.channel)}/${c.day}`, lastmod: c.day, changefreq: 'never', priority: 0.5 });
+            for (const l of days.relays) add({ loc: `${site}/logs/relay/${encodeURIComponent(l.platform)}/${l.day}`, lastmod: l.day, changefreq: 'never', priority: 0.5 });
             sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls) };
         }
         res.type('application/xml').set('Cache-Control', cachePolicy.htmlHeaders({ maxAge: 3600 })).send(sitemapCache.xml);

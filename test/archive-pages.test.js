@@ -215,6 +215,19 @@ t('sitemap: only days with visible messages; index and robots point at it', asyn
     assert.ok(robots.text.includes('/logs/'), 'robots allows crawling /logs/');
 });
 
+t('publicDays caps its combined result set and reports truncation at the boundary', async () => {
+    const { createChatArchive } = require('../server/archive/archive');
+    const archive = createChatArchive(require('../server/db/database'));
+    const all = await archive.publicDays({ since: '2026-10-26' });
+    const total = all.global.length + all.rooms.length + all.channels.length + all.relays.length;
+    assert.ok(total > 1, `fixture has multiple public day pages (${total})`);
+    const one = await archive.publicDays({ since: '2026-10-26', limit: 1 });
+    const got = one.global.length + one.rooms.length + one.channels.length + one.relays.length;
+    assert.strictEqual(got, 1, 'total day pages are capped at the requested limit');
+    assert.strictEqual(one.truncated, true, 'truncation is reported when more pages exist');
+    assert.ok(!('limit' in one), 'result shape stays the four day arrays plus truncated');
+});
+
 t('staff workspace, assistant rooms and archived servers never render; server channels resolve by channel slug', async () => {
     const staff = await req(`/logs/rooms/staff/${DAY}`);
     assert.ok(!staff.text.includes('staffroomsecret'), 'the staff workspace room is staff-only, even marked public');
