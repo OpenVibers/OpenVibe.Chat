@@ -240,7 +240,7 @@ function createChatArchive(db) {
         const roomFilter = opts.roomId != null || opts.roomSlug || opts.serverSlug || opts.standalone || opts.channelSlug;
         const wantChat = (!scope || scope === 'global') && !roomFilter;
         const wantRoom = !platform && (!scope || scope === 'room');
-        const wantLog = (!scope || scope === 'relay') && !roomFilter;
+        const wantLog = opts.includeRelay !== false && (!scope || scope === 'relay') && !roomFilter;
         if (wantChat) {
             const params = [];
             const parts = [CHAT_PUBLIC];

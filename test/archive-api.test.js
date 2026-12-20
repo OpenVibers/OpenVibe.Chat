@@ -193,15 +193,23 @@ const schemaOf = (name, body) => {
     assert.ok(result.valid, JSON.stringify(result.errors));
 };
 
-t('all v1 responses validate: mixed and scoped relay reads, permalink context and person counts', async () => {
+t('all v1 responses validate: relay opt-in on list/search only, permalink context and mixed person reads', async () => {
     // A second anonymous fixture client behind our loopback test proxy. Keep the tier test's
     // original client budget separate from these additional relay cases.
     const relayReq = (path) => req(path, { 'x-forwarded-for': '192.0.2.22' });
     const relay = 'scope=relay&platform=robotstreamer&relayChannel=desk-fixture';
     const cases = [
-        [`${archived}/messages`, 'messages', 200, (b) => assert.ok(b.messages.some(m => m.ref === externalRef))],
+        [`${archived}/messages`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref),
+            ['c9001', 'c9005', 'c9006', 'c9010', 'r9301', 'r9303', 'r9310'])],
+        [`${archived}/messages?platform=rs`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), ['c9006'])],
+        [`${archived}/messages?scope=relay&limit=20`, 'messages', 200, (b) => {
+            assert.equal(b.messages.length, 4);
+            assert.ok(b.messages.every(m => m.scope === 'relay' && m.source === 'log'));
+        }],
         [`${archived}/messages?${relay}`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), [externalRef, neighbourRef])],
-        [`${archived}/search?q=relaycheck`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), ['c9006', externalRef])],
+        [`${archived}/search?q=relaycheck`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), ['c9006'])],
+        [`${archived}/search?q=relaycheck&person=PublicRelay&platform=rs`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), ['c9006'])],
+        [`${archived}/search?q=relaycheck&scope=relay`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), [externalRef])],
         [`${archived}/search?q=relaycheck&scope=global`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), ['c9006'])],
         [`${archived}/search?q=relaycheck&${relay}`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), [externalRef])],
         [`${archived}/search?q=unmatched-fixture`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages, [])],
@@ -217,7 +225,10 @@ t('all v1 responses validate: mixed and scoped relay reads, permalink context an
             assert.equal(b.person.kind, 'unknown');
             assert.deepStrictEqual(b.person.counts, { chat: 0, rooms: 0, total: 0 });
         }],
-        [`${archived}/people/PublicRelay?platform=rs`, 'person', 200, (b) => assert.deepStrictEqual(b.person.counts, { chat: 1, rooms: 0, relay: 1, total: 2 })],
+        ...['', '?platform=rs'].map(query => [`${archived}/people/PublicRelay${query}`, 'person', 200, (b) => {
+            assert.deepStrictEqual(b.person.counts, { chat: 1, rooms: 0, relay: 1, total: 2 });
+            assert.deepStrictEqual(b.messages.map(m => m.ref), [externalRef, 'c9006']);
+        }]),
         [`${archived}/people/LogOnly?platform=rs`, 'person', 200, (b) => {
             assert.equal(b.person.kind, 'relay');
             assert.deepStrictEqual(b.person.counts, { chat: 0, rooms: 0, relay: 1, total: 1 });
@@ -231,9 +242,27 @@ t('all v1 responses validate: mixed and scoped relay reads, permalink context an
         assert.match(r.cache, /no-store/);
         verify(r.body);
     }
+    // The source is selected before paging, not filtered out of a mixed page.
+    const first = await relayReq(`${archived}/messages?limit=3`);
+    assert.equal(first.status, 200);
+    assert.deepStrictEqual(first.body.messages.map(m => m.ref), ['c9001', 'c9005', 'c9006']);
+    assert.ok(first.body.nextCursor);
+    const next = await relayReq(`${archived}/messages?limit=3&cursor=${encodeURIComponent(first.body.nextCursor)}`);
+    assert.equal(next.status, 200);
+    assert.deepStrictEqual(next.body.messages.map(m => m.ref), ['c9010', 'r9301', 'r9303']);
     const html = await relayReq(`/logs/m/${externalRef}`);
     assert.equal(html.status, 200, 'the same external relay permalink works on the website');
     assert.match(html.text, /relaycheck external line/);
+    const htmlSearch = await relayReq('/logs/search?q=relaycheck');
+    assert.equal(htmlSearch.status, 200);
+    assert.match(htmlSearch.text, /<mark>relaycheck<\/mark> global line/);
+    assert.match(htmlSearch.text, /<mark>relaycheck<\/mark> external line/);
+    for (const suffix of ['', '?platform=rs']) {
+        const htmlPerson = await relayReq('/logs/u/PublicRelay' + suffix);
+        assert.equal(htmlPerson.status, 200);
+        assert.match(htmlPerson.text, /relaycheck global line/);
+        assert.match(htmlPerson.text, /relaycheck external line/);
+    }
 });
 
 t('names resolve using only eligible public rows in API listing, search, and person lookups', async () => {

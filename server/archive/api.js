@@ -168,7 +168,10 @@ function createArchiveApi() {
         if (scope === 'global' && hasRoomFilter) return { error: 'room filters need scope=room or no scope, not scope=global' };
         if (roomSlug && serverSlug) return { error: 'roomSlug names a standalone room; pair serverSlug with channelSlug instead' };
         if (channelSlug && !serverSlug) return { error: 'channelSlug needs serverSlug' };
-        return { opts: { ...page.opts, scope, roomSlug, serverSlug, channelSlug, relayChannel, person, after, before } };
+        // Until the SDK release carrying #369 can open relay (l...) refs, these
+        // two collection endpoints opt in to the external log. Keep the shared
+        // archive defaults for person pages, direct refs, and all /logs HTML.
+        return { opts: { ...page.opts, scope, roomSlug, serverSlug, channelSlug, relayChannel, person, after, before, includeRelay: scope === 'relay' } };
     }
 
     router.get('/messages', wrap(async (req, res) => {
