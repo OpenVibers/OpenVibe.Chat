@@ -421,14 +421,16 @@
   if (window.OpenVibeUserCard && window.OpenVibeUserCard.init) window.OpenVibeUserCard.init({ apiBase: 'https://openvibe.network', token: tok || null });
   document.addEventListener('click', function (e) {
     var name = e.target && e.target.closest && e.target.closest('.oc-msg .oc-name');
-    if (!name || !window.OpenVibeUserCard || e.ctrlKey || e.metaKey || e.shiftKey) return;   // a modifier opens the profile page
+    if (!name || e.defaultPrevented || !window.OpenVibeUserCard || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;   // a modifier opens the profile page
     // 12-18: names link to /u/<subject> now, so the handle is the name's data-handle (the /@name match never found one
     // and a tap went to the profile page instead of the card).
     var handle = name.getAttribute('data-handle') || (String(name.getAttribute('href') || '').match(/\/@([A-Za-z0-9_]{2,32})(?:$|[/?#])/) || [])[1];
-    if (!handle) return;
+    var subject = name.getAttribute('data-subject') || (String(name.getAttribute('href') || '').match(/\/u\/(usr_[0-9A-HJKMNP-TV-Z]{26})(?:$|[/?#])/) || [])[1];
+    var person = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(subject) ? subject : handle;
+    if (!person) return;
     e.preventDefault();
     var box = name.getBoundingClientRect();
-    window.OpenVibeUserCard.show(handle, box.left + 8, box.bottom + 8);
+    window.OpenVibeUserCard.show(person, box.left + 8, box.bottom + 8);
   });
   if (!tok) return;   // signed out: the members' cards by id need a session
 
@@ -459,8 +461,8 @@
         });
       }
     });
-    // Chat's own actions in the shared card: Message, Call, Add friend, Mute, Block, Report.
-    if (window.OpenVibeUserMenu && window.OpenVibeUserMenu.register) {
+    // The legacy menu needs these callbacks. The universal card gets Message and Add friend from Network.
+    if (window.OpenVibeUserMenu && window.OpenVibeUserMenu.register && !(window.OVUser && typeof window.OVUser.show === 'function')) {
       window.OpenVibeUserMenu.register({
         id: 'chat-message', label: 'Message', icon: '💬',
         onSelect: function (user) { window.location.href = '/messages/new?to=' + encodeURIComponent(user.username || ''); },

@@ -9,17 +9,23 @@ const { ids } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
 
 const t = suite('dm-deep-link');
-let h, ann;
+const SITE = 'https://openvibe.chat';
+let h, ann, bob;
 const web = async (path, u) => {
     const r = await fetch(`${h.base}${path}`, { headers: u ? { cookie: `ov_token=${u.token}` } : {}, redirect: 'manual' });
     return { status: r.status, location: r.headers.get('location') || '', robots: r.headers.get('x-robots-tag') || '', text: await r.text() };
 };
 
 t('boot', async () => {
-    h = await boot();
+    h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_CALLS: '1', CALL_RING_TIMEOUT_MS: '60000' } });
     require('../server/web/pages');
     ann = h.addUser('ann', { subject: ids.newId('user') });
-    await h.ctx.upsertUser(h.live.users.get(ann.id));
+    bob = h.addUser('bob', { subject: ids.newId('user') });
+    for (const u of [ann, bob]) {
+        await h.ctx.upsertUser(h.live.users.get(u.id));
+        h.netModules.subjects.add(u.subject_id);
+        h.netFriends.names.set(u.subject_id, { username: u.username });
+    }
 });
 
 t('signed out: sign in first, then back with the name', async () => {
@@ -42,6 +48,48 @@ t('a bad name goes to the inbox, and nothing is echoed', async () => {
         assert.strictEqual(r.status, 303, bad);
         assert.strictEqual(r.location, '/messages');
     }
+});
+
+t('an external Call link retains intent across sign-in but only a Chat confirmation opens and rings', async () => {
+    const dm = require('../server/chat/dm');
+    const callServer = require('../server/calls/call-server');
+    const lifecycle = require('../server/calls/lifecycle');
+    const url = '/messages/new?to=bob&call=1';
+    assert.strictEqual((await web(url)).location, `/auth/login?next=${encodeURIComponent(url)}`);
+    assert.equal(await dm.findDirectConversation(ann.id, bob.id), null);
+    for (let reload = 0; reload < 2; reload++) {
+        const page = await web(url, ann);
+        assert.equal(page.status, 200);
+        assert.match(page.text, /<h1>Call @bob<\/h1>/);
+        assert.ok(page.text.includes(`name="subject_id" value="${bob.subject_id}"`));
+        assert.match(page.text, /name="intent" value="call".*Start call/);
+        assert.equal(await dm.findDirectConversation(ann.id, bob.id), null, 'reading this page never creates the DM');
+    }
+    const post = await fetch(h.base + '/messages/new', {
+        method: 'POST', redirect: 'manual', headers: { origin: SITE, cookie: `ov_token=${ann.token}` },
+        body: new URLSearchParams({ intent: 'call', subject_id: bob.subject_id }),
+    });
+    assert.equal(post.status, 303);
+    const next = post.headers.get('location');
+    const match = /^\/call\/(user-[^?]+)\?to=(\d+)&from=(\d+)$/.exec(next || '');
+    assert.ok(match, next);
+    const [, ch, other, conv] = match;
+    assert.equal(Number(other), bob.id);
+    assert.equal(Number(conv), Number((await dm.findDirectConversation(ann.id, bob.id)).id));
+    assert.ok(callServer.hasInvite(ch, bob.id), 'the existing ring handler invited the intended fictional participant');
+    const [ring] = await lifecycle.list({ channelId: ch, kind: 'direct' });
+    assert.ok(ring && ['pending', 'ringing'].includes(ring.state));
+    for (let refresh = 0; refresh < 2; refresh++) {
+        assert.match((await web(next, ann)).text, /Calling Bob/i);
+        assert.deepEqual((await lifecycle.list({ channelId: ch, kind: 'direct' })).map(r => r.id), [ring.id], 'refreshing the redirected GET does not ring again');
+    }
+});
+
+t('a stable-subject Message landing passes the subject to the existing compose form', async () => {
+    const page = await web(`/messages/new?to=bob&subject=${bob.subject_id}`, ann);
+    assert.equal(page.status, 200);
+    assert.ok(page.text.includes(`name="subject_id" value="${bob.subject_id}"`));
+    assert.doesNotMatch(page.text, /name="intent" value="call"/);
 });
 
 t.run();
