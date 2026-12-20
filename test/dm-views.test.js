@@ -2,6 +2,7 @@
 /**
  * DMs for participants only (views plan step 5): a conversation's numbers are its opens and its seen messages,
  * visible only to the people in it, never people counts, and never written to room audience or Report.
+ * Polish C1 (12-20): the page no longer prints the Opens/Seen line; the numbers stay on the participants-only API.
  */
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -49,7 +50,7 @@ t('participants only: opens and seen, never people counts', async () => {
     // Bob opens the conversation: one open; both of Alice's messages are seen by him.
     let page = await req('GET', `/messages/${conv}`, { headers: cookie(bob) });
     assert.strictEqual(page.status, 200);
-    assert.ok(page.text.includes('id="oc-dm-stats"') && page.text.includes('Opens: 1 · Seen: 2'), 'the participant page shows opens and seen');
+    assert.ok(!page.text.includes('oc-dm-stats') && !page.text.includes('Opens:'), 'the participant page no longer shows the opens line (polish C1, 12-20)');
     stats = await dmApi('GET', `/conversations/${conv}/stats`, bob);
     assert.deepStrictEqual(stats.body, { conversation_id: conv, opens: 1, seen: 2 });
     stats = await dmApi('GET', `/conversations/${conv}/stats`, alice);
@@ -57,14 +58,14 @@ t('participants only: opens and seen, never people counts', async () => {
 
     // Alice opens it: another open, still two seen (Bob has sent nothing yet).
     page = await req('GET', `/messages/${conv}`, { headers: cookie(alice) });
-    assert.ok(page.text.includes('Opens: 2 · Seen: 2'));
+    assert.ok(!page.text.includes('Opens:'), 'still no opens line on the page');
     // Bob sends one; it is not seen until Alice opens again.
     r = await dmApi('POST', `/conversations/${conv}/messages`, bob, { message: 'yes' });
     assert.strictEqual(r.status, 200, r.text);
     stats = await dmApi('GET', `/conversations/${conv}/stats`, bob);
     assert.deepStrictEqual(stats.body, { conversation_id: conv, opens: 2, seen: 2 }, 'the sender auto-reads their own line but it is not seen by the other person yet');
     page = await req('GET', `/messages/${conv}`, { headers: cookie(alice) });
-    assert.ok(page.text.includes('Opens: 3 · Seen: 3'), 'opening marks the new message seen and counts the open');
+    assert.ok(!page.text.includes('Opens:'), 'opening still counts (asserted through the stats API), it is just not printed on the page');
 
     // No people counts or actor ids are stored: only the conversation counter row.
     const row = await h.db.get('SELECT * FROM dm_view_counts WHERE conversation_id = ?', [conv]);
@@ -104,7 +105,7 @@ t('receipts are scoped to delivered ids: a mark-read call and a 50-message page 
     assert.strictEqual(page.status, 200);
     stats = await dmApi('GET', `/conversations/${conv}/stats`, alice);
     assert.strictEqual(stats.body.seen, 54, 'the page marked its 50 delivered messages seen, never the 51st unseen one');
-    assert.ok(page.text.includes('Opens: 4 · Seen: 54'));
+    assert.ok(!page.text.includes('Opens:'), 'no opens line on the page');
     const still = await h.db.all('SELECT id FROM dm_messages WHERE conversation_id = ? AND seen_at IS NULL', [conv]);
     assert.strictEqual(still.length, 1, 'exactly the undelivered oldest message stays unseen');
 });
