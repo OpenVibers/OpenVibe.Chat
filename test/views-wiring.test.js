@@ -1,11 +1,11 @@
 'use strict';
 /**
- * Views wiring (12-16, Task 8/20; chatters added 12-17): when a person opens a room Chat calls OpenVibeViews.open(ref)
- * (openvibe-shared 4.457.0, guarded so it does nothing before the pin has it) with chat:room:<room id> and site 'chat'
- * (creator when known), and when they post in it, OpenVibeViews.chat(ref) guarded the same way - the poster is a
- * chatter, an open-only visit a lurker;
- * DMs never get a ref (a DM is private to its two people), and a server owner's settings page asks Media for the
- * server's real counts with the owner's own token.
+ * Views wiring (12-16, Task 8/20; chatters added 12-17; server ref 12-19): when a person opens a room Chat calls
+ * OpenVibeViews.open(ref) (openvibe-shared 4.457.0, guarded so it does nothing before the pin has it) with
+ * chat:room:<room id> and site 'chat' (creator when known) and, on a server's channel page (text, voice or forum),
+ * also chat:server:<server slug>; when they post in a room, OpenVibeViews.chat(ref) is guarded the same way - the
+ * poster is a chatter, an open-only visit a lurker; DMs never get a ref (a DM is private to its two people), and a
+ * server owner's settings page asks Media for the server's and rooms' real counts with the owner's own token.
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -50,6 +50,7 @@ t('static wiring: guarded OpenVibeViews.open, refs in page JSON, no service toke
     assert.ok(layout.indexOf('VIEWS_SCRIPT') < layout.indexOf("ovServe.url('navbar.js')"), 'the views script loads before the navbar');
     const chat = read('public/web/chat.js');
     assert.ok(chat.includes('var ref = cfg.openRef;') && chat.includes('!window.OpenVibeViews') && chat.includes('window.OpenVibeViews.open(ref)'), 'chat.js calls OpenVibeViews.open guarded');
+    assert.ok(chat.includes('var ref = cfg.serverRef;') && chat.includes('Server view counts'), 'chat.js opens the server ref on a server channel page too');
     assert.ok(chat.includes('typeof window.OpenVibeViews.chat !== \'function\'') && chat.includes('window.OpenVibeViews.chat(ref)'), 'chat.js calls OpenVibeViews.chat guarded the same way');
     assert.strictEqual(chat.split('recordChatView();').length - 1, 3, 'the two Global send paths and room send each record once');
     const attachmentStart = chat.indexOf("fetch('/send',");
@@ -69,7 +70,8 @@ t('static wiring: guarded OpenVibeViews.open, refs in page JSON, no service toke
     assert.ok(pages.includes("kind: 'room', id: String(room.id), site: 'chat'"), 'a room is counted by room id');
     const serverPages = read('server/web/server-pages.js');
     assert.ok(serverPages.includes("kind: 'room', id: String(room.id), site: 'chat'"), 'a server channel is counted as its room');
-    assert.ok(serverPages.includes('ownerCreator(server.owner_subject)'), 'the room ref carries the server owner creator');
+    assert.ok(serverPages.includes("kind: 'server', id: String(server.slug), site: 'chat'"), 'and the whole server by its slug');
+    assert.ok(serverPages.includes('ownerCreator(server.owner_subject)'), 'the refs carry the server owner creator');
     assert.ok(serverPages.includes('can.owner && actor && actor.token') && serverPages.includes('countsForServer(server, actor.token)'), 'the owner settings call uses the owner token');
     assert.ok(!serverPages.includes('countsForServer(server, req.cookies') && !/serviceToken/i.test(read('server/web/server-views.js')), 'never a service token');
     const helper = read('server/web/server-views.js');
@@ -104,6 +106,7 @@ t('the pages carry their refs; the owner settings page carries Media\'s real num
     const home = await getPage('/', null);
     assert.strictEqual(home.status, 200);
     assert.ok(home.text.includes('"openRef":{"service":"chat","kind":"room","id":"global","site":"chat"}'), 'global room ref in the page');
+    assert.ok(!home.text.includes('"serverRef"'), 'Global has no server ref');
 
     // A server with its default #general channel, created over the API as ann.
     const created = await h.http('POST', '/api/chat/servers', { token: ann.token, body: { name: 'Views Test' } });
@@ -111,13 +114,30 @@ t('the pages carry their refs; the owner settings page carries Media\'s real num
 
     const channelRoom = await h.db.get("SELECT r.id FROM rooms r JOIN chat_servers s ON s.id = r.server_id WHERE s.slug = 'views-test' AND r.channel_slug = 'general'");
     const expectedRef = `"openRef":{"service":"chat","kind":"room","id":"${channelRoom.id}","site":"chat","creator":"${ann.subject_id}"}`;
+    const expectedServerRef = `"serverRef":{"service":"chat","kind":"server","id":"views-test","site":"chat","creator":"${ann.subject_id}"}`;
     const serverPage = await getPage('/s/views-test', null);
     assert.strictEqual(serverPage.status, 200);
     assert.ok(serverPage.text.includes(expectedRef), 'server page ref is its channel room');
+    assert.ok(serverPage.text.includes(expectedServerRef), 'server page also opens the whole server');
 
     const channelPage = await getPage('/s/views-test/general', null);
     assert.strictEqual(channelPage.status, 200);
     assert.ok(channelPage.text.includes(expectedRef), 'channel page ref is its room');
+    assert.ok(channelPage.text.includes(expectedServerRef), 'channel page also opens the whole server');
+
+    // A forum channel page opens both too (its branch returns before the main channel renderer).
+    const forum = require('../server/rooms/community-forum');
+    const keepForum = forum.list;
+    forum.list = async () => ({ space: { slug: 'views-forum', name: 'Views Forum' }, categories: [], threads: [] });
+    try {
+        const servers = require('../server/rooms/servers');
+        const srv = await servers.bySlug('views-test');
+        const room = await servers.createChannel(srv, { id: ann.id, subject_id: ann.subject_id, username: ann.username }, { name: 'Forum', kind: 'forum', community_space: 'views-forum' });
+        const forumPage = await getPage(`/s/views-test/${room.channel_slug}`, null);
+        assert.strictEqual(forumPage.status, 200);
+        assert.ok(forumPage.text.includes(`"openRef":{"service":"chat","kind":"room","id":"${room.id}","site":"chat","creator":"${ann.subject_id}"}`), 'forum page opens its room');
+        assert.ok(forumPage.text.includes(expectedServerRef), 'forum page opens the whole server');
+    } finally { forum.list = keepForum; }
 
     // The owner's settings page asks Media with the owner's token and puts the answer in the page data.
     asked = [];

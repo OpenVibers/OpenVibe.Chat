@@ -14,6 +14,14 @@
     if (!ref || !window.OpenVibeViews || typeof window.OpenVibeViews.open !== 'function') return;
     try { window.OpenVibeViews.open(ref); } catch (e) { /* view counting is optional */ }
   })();
+  // Server view counts (12-19, plan-views-analytics): a server's channel page also opens the whole server
+  // (chat:server:<slug>) with the server owner's subject as creator when known, so the owner's settings can show
+  // Media's distinct people who opened the server beside its rooms. A DM and a standalone room carry no serverRef.
+  (function openServerView() {
+    var ref = cfg.serverRef;
+    if (!ref || !window.OpenVibeViews || typeof window.OpenVibeViews.open !== 'function') return;
+    try { window.OpenVibeViews.open(ref); } catch (e) { /* view counting is optional */ }
+  })();
   // A post in this room (12-16, views in Chat): the poster is a chatter in it, not a lurker. Guarded like the
   // open above (older shared pins have no chat()); a DM never reaches here because its page carries no
   // openRef - a DM is recorded for nobody, ever.

@@ -211,6 +211,12 @@ ${sheet}`,
         const room = await rooms.bySlug(pick.room);
         const rcan = await rooms.access(room, me);
         if (room && Number(room.assistant) !== 1) await require('../rooms/audience').noteOpen(req, String(room.id), me);
+        // View counts (12-16, Task 20; server ref 12-19): every server channel page (text, voice or forum) opens its
+        // room and the whole server, with the server owner's subject as creator when known. The owner's settings
+        // audience reads Media's distinct people for the server and each room.
+        const viewOwner = ownerCreator(server.owner_subject);
+        const openRef = { service: 'chat', kind: 'room', id: String(room.id), site: 'chat', ...viewOwner };
+        const serverRef = { service: 'chat', kind: 'server', id: String(server.slug), site: 'chat', ...viewOwner };
         if (room.forum_space) {
             const forum = require('../rooms/community-forum');
             const bearer = /^Bearer\s+(.+)$/i.exec(String(req.get('authorization') || ''));
@@ -267,7 +273,7 @@ ${sheet}`,
                     phoneRail: false,   // a forum is read like a conversation: the whole width on a phone
                     members: shell.membersColumn({ groups: [] }), membersLabel: `People in ${server.name}`,
                 });
-                return await page(req, res, 200, { actor, shell: true, footer: 'none', title: `${post ? post.title : 'Forum'} · ${server.name}`, path: req.path, active: 'servers', robots: 'noindex,follow', script: true, description: server.description || `${server.name} forum on OpenVibe.Chat.`, body: shellBody });
+                return await page(req, res, 200, { actor, shell: true, footer: 'none', title: `${post ? post.title : 'Forum'} · ${server.name}`, path: req.path, active: 'servers', robots: 'noindex,follow', script: true, description: server.description || `${server.name} forum on OpenVibe.Chat.`, page: { openRef, serverRef }, body: shellBody });
             } catch (err) {
                 return await page(req, res, err.status || 503, { actor, shell: true, title: 'Forum unavailable', path: req.path, active: 'servers', robots: 'noindex', body: `<h1>Forum unavailable</h1><p>${esc(err.message)}</p><p><a href="/s/${esc(server.slug)}">${esc(server.name)}</a></p>` });
             }
@@ -335,9 +341,6 @@ ${sheet}`,
         // request, and the channel's own URL when the request named it. `back` stays the channel URL the composer
         // and the sign-in link post to (POST /s/:slug/:channel).
         const canonicalPath = req.params.channel ? back : `/s/${server.slug}`;
-        // Room view counts (12-16, Task 20): a server page and a channel page both open the channel's room, with the
-        // server owner's subject as creator when known.
-        const openRef = { service: 'chat', kind: 'room', id: String(room.id), site: 'chat', ...ownerCreator(server.owner_subject) };
         const insight = room ? await require('../chat/room-insight').room(room, { enabled: rooms.insightOn(room) }).catch(() => null) : null;
         const insightHtml = insight ? insightBlock(insight) : '';
         const serverEmojis = config.emotes.serverEmojiEnabled ? await require('../db/database').all('SELECT code, media_url FROM emotes WHERE server_id = ? ORDER BY lower(code)', [server.id]) : [];
@@ -347,7 +350,7 @@ ${sheet}`,
             robots: server.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true, callScript: callReady,
             description: server.description || `${server.name}, a server on OpenVibe.Chat with ${server.member_count} member${Number(server.member_count) === 1 ? '' : 's'}.`,
             page: {
-                openRef,
+                openRef, serverRef,
                 view: 'room', room: room.slug, back: `/s/${server.slug}`, kind: room.kind, pics: require('../rooms/pictures').enabled() ? require('../rooms/pictures').publicUrl() : null, ai: ais.map((a) => a.handle), latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: roomPage.more,
                 me: me ? me.id : null, moderate: rcan.moderate, post: rcan.post, role: rcan.role,
                 commandServer: config.slashCommands.enabled ? server.slug : null,
