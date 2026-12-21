@@ -29,6 +29,36 @@ function httpsUrl(value, max = MAX_METADATA_TEXT) {
     return /^https:\/\/[^\s"'<>]+$/.test(trimmed) ? trimmed : undefined;
 }
 
+/** The same public fields for a channel sound: command + parsed modifiers, never raw args or extra keys. */
+function publicSound(value) {
+    if (!isObject(value)) return null;
+    const sound = {};
+    const command = text(value.command, 80);
+    if (command) sound.command = command;
+    for (const key of ['pitch', 'speed', 'pitchShift']) {
+        if (!has(value, key)) continue;
+        const v = numberValue(value[key]);
+        if (v !== undefined) sound[key] = v;
+    }
+    const emote = text(value.emoteCode, 80);
+    if (emote) sound.emoteCode = emote;
+    return Object.keys(sound).length ? sound : null;
+}
+
+/**
+ * A goal media URL that a public card may show: an approved https address, or the site-relative path of a
+ * Live-uploaded goal image/video (/data/offline/<safe basename>). Protocol-relative, other relative paths,
+ * traversal and non-https schemes are refused so the client draws its safe fallback art instead.
+ */
+function goalMediaUrl(value, max = 1000) {
+    const absolute = httpsUrl(value, max);
+    if (absolute) return absolute;
+    if (typeof value !== 'string' || value.length > max) return undefined;
+    const trimmed = value.trim();
+    if (!/^\/data\/offline\/[A-Za-z0-9][A-Za-z0-9._-]{0,160}$/.test(trimmed) || trimmed.includes('..')) return undefined;
+    return trimmed;
+}
+
 function numberValue(value) {
     if (typeof value === 'number' && Number.isFinite(value)) return value;
     if (typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value.trim())) {
@@ -83,19 +113,8 @@ function sanitizePublicMetadataObject(meta) {
     }
 
     // Channel sound row (history rebuilds m.sound from metadata.sound; raw args are not kept).
-    if (isObject(meta.sound)) {
-        const sound = {};
-        const command = text(meta.sound.command, 80);
-        if (command) sound.command = command;
-        for (const key of ['pitch', 'speed', 'pitchShift']) {
-            if (!has(meta.sound, key)) continue;
-            const v = numberValue(meta.sound[key]);
-            if (v !== undefined) sound[key] = v;
-        }
-        const emote = text(meta.sound.emoteCode, 80);
-        if (emote) sound.emoteCode = emote;
-        if (Object.keys(sound).length) out.sound = sound;
-    }
+    const sound = publicSound(meta.sound);
+    if (sound) out.sound = sound;
 
     // 101soundboards row (history rebuilds m.soundboard from metadata.soundboard).
     if (isObject(meta.soundboard)) {
@@ -218,7 +237,7 @@ function sanitizePublicMetadataObject(meta) {
             if (target !== undefined) out.target = target;
         }
         if (has(meta, 'image')) {
-            const image = httpsUrl(meta.image, 1000);
+            const image = goalMediaUrl(meta.image, 1000);
             if (image) out.image = image;
             else if (meta.image === null) out.image = null;
         }
@@ -266,8 +285,11 @@ function publicMetadataString(raw) {
 function publicFrameJson(frame) {
     if (!isObject(frame) || (frame.type !== 'chat' && !has(frame, 'metadata'))) return JSON.stringify(frame);
     return JSON.stringify(frame, (key, value) => {
-        if (key !== 'metadata') return value;
-        return typeof value === 'string' ? publicMetadataString(value) : sanitizePublicMetadata(value);
+        if (key === 'metadata') return typeof value === 'string' ? publicMetadataString(value) : sanitizePublicMetadata(value);
+        // Native and relayed channel sounds carry their fields at the top level: project them the same way
+        // as history's metadata.sound so raw arguments never reach a live room, Global, or a mirror.
+        if (key === 'sound' && isObject(value)) return publicSound(value);
+        return value;
     });
 }
 
@@ -281,8 +303,13 @@ function walkMetadata(value, seen) {
     if (has(value, 'metadata')) {
         value.metadata = publicMetadataString(value.metadata);
     }
+    if (has(value, 'sound') && isObject(value.sound)) {
+        const sound = publicSound(value.sound);
+        if (sound) value.sound = sound;
+        else delete value.sound;
+    }
     for (const key of Object.keys(value)) {
-        if (key === 'metadata') continue;
+        if (key === 'metadata' || key === 'sound') continue;
         walkMetadata(value[key], seen);
     }
     return value;
