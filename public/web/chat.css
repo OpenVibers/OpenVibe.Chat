@@ -1359,6 +1359,8 @@ html[data-ov-motion="off"] .oc-toast { animation: none; }
   position: relative; isolation: isolate; flex: none; min-width: 44px; height: 44px;
   padding: 4px 12px; border: 0; border-radius: 999px; background: transparent;
   color: var(--oc-muted); font: inherit; font-size: .82rem; white-space: nowrap; cursor: pointer;
+  /* Change the label and its pill together while keeping Shared's press feedback. */
+  transition-property: scale, box-shadow;
 }
 .oc-global-filters button::before {
   content: ""; position: absolute; z-index: -1; pointer-events: none;

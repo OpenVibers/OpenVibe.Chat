@@ -14,12 +14,80 @@ if (process.env.OV_SKIP_BROWSER === '1' || !browser.findChrome()) {
 }
 
 const css = fs.readFileSync(path.join(__dirname, '../public/web/chat.css'), 'utf8');
+const formsCss = fs.readFileSync(path.join(path.dirname(require.resolve('openvibe-shared/browser-harness')), 'ov-forms.css'), 'utf8');
 const js = fs.readFileSync(path.join(__dirname, '../public/web/global-room-feed.js'), 'utf8');
 const embedJs = fs.readFileSync(path.join(__dirname, '../public/web/embed-app.js'), 'utf8');
 const themes = BUILTIN_THEMES.filter(({ id }) => ['paper', 'vibe'].includes(id));
 const varsOf = ({ variables }) => Object.fromEntries(Object.entries(variables).filter(([name]) =>
     /^--(?:bg-|text-|(?:on-)?accent)/.test(name)));
 const rgb = (value) => value.match(/^rgb\((\d+), (\d+), (\d+)\)$/).slice(1).map(Number);
+
+async function checkTransitions(page, doc, label) {
+    const order = ['all', 'global', 'rooms', 'all', 'rooms', 'global', 'all'];
+    for (const input of ['keyboard', 'pointer']) {
+        for (let index = 1; index < order.length; index++) {
+            const [from, to] = order.slice(index - 1, index + 1);
+            const target = await page.evaluate(`(() => {
+                const doc = ${doc};
+                const view = doc.defaultView;
+                const row = doc.querySelector('.oc-global-filters');
+                const buttons = [...row.querySelectorAll('button')];
+                const next = buttons.find(button => button.dataset.roomFilter === '${to}');
+                const canvas = doc.createElement('canvas').getContext('2d', { willReadFrequently: true });
+                const sample = () => buttons.map(button => {
+                    const style = view.getComputedStyle(button);
+                    canvas.fillStyle = view.getComputedStyle(doc.documentElement).getPropertyValue('--bg-primary').trim();
+                    canvas.fillRect(0, 0, 1, 1);
+                    canvas.fillStyle = view.getComputedStyle(button, '::before').backgroundColor;
+                    canvas.fillRect(0, 0, 1, 1);
+                    const fill = [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3);
+                    canvas.fillStyle = style.color;
+                    canvas.fillRect(0, 0, 1, 1);
+                    const text = [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3);
+                    return { id: button.dataset.roomFilter, fill, text };
+                });
+                view.filterSamples = new Promise(resolve => {
+                    const observer = new MutationObserver(() => {
+                        observer.disconnect();
+                        const frames = [sample()];
+                        const start = view.performance.now();
+                        const frame = () => {
+                            frames.push(sample());
+                            if (view.performance.now() - start < 200) view.requestAnimationFrame(frame);
+                            else resolve({ frames, selected: buttons.filter(b => b.getAttribute('aria-pressed') === 'true')
+                                .map(b => b.dataset.roomFilter) });
+                        };
+                        view.requestAnimationFrame(frame);
+                    });
+                    observer.observe(row, { attributes: true, subtree: true, attributeFilter: ['aria-pressed'] });
+                });
+                if ('${input}' === 'keyboard') next.focus();
+                const box = next.getBoundingClientRect();
+                return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+            })()`);
+            if (input === 'keyboard') {
+                const space = { key: ' ', code: 'Space', windowsVirtualKeyCode: 32 };
+                await page.send('Input.dispatchKeyEvent', { type: 'keyDown', text: ' ', ...space });
+                await page.send('Input.dispatchKeyEvent', { type: 'keyUp', ...space });
+            } else {
+                await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...target });
+                await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...target });
+                await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...target });
+            }
+            const result = await page.evaluate(`Promise.race([${doc}.defaultView.filterSamples,
+                new Promise(resolve => setTimeout(() => resolve(null), 5000))])`);
+            const transition = `${label} ${input} ${from} to ${to}`;
+            assert.ok(result, transition + ' changed the selection');
+            assert.deepEqual(result.selected, [to], transition);
+            for (const frame of result.frames) {
+                for (const { id, fill, text } of frame) {
+                    const ratio = contrast(text, fill);
+                    assert.ok(ratio >= 4.5, `${transition}: ${id} contrast ${ratio.toFixed(2)}:1 is below 4.5:1`);
+                }
+            }
+        }
+    }
+}
 
 const server = http.createServer((req, res) => {
     const [mode, id] = req.url.slice(1).split('/');
@@ -33,14 +101,14 @@ const server = http.createServer((req, res) => {
     const page = '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">';
     if (mode === 'host') {
         const message = JSON.stringify({ type: 'ov-chat-theme', scheme: theme.mode, vars: varsOf(theme), blend: true });
-        return res.end(`${page}<style>body{margin:0}iframe{display:block;border:0;width:100vw;height:100vh}</style>
+        return res.end(`${page}<style>body{margin:0;background:${theme.variables['--bg-primary']}}iframe{display:block;border:0;width:100vw;height:100vh}</style>
             <iframe title="Global chat" src="/embed/${id}" onload="this.contentWindow.postMessage(${message.replace(/"/g, '&quot;')}, location.origin)"></iframe>`);
     }
     const embedded = mode === 'embed';
     const vars = embedded ? {} : varsOf(theme);
     res.end(`<!doctype html><html${embedded ? ` data-embed-origins="${origin}"` : ''}><head>
     <meta name="viewport" content="width=device-width,initial-scale=1">
-    <style>${css}
+    <style>${css}\n${formsCss}
     html { ${Object.entries(vars).map(([k, v]) => `${k}:${v}`).join(';')}; margin:0 }
     main { display:flex; flex-direction:column }
     header { padding:12px; font-weight:700 }
@@ -72,6 +140,7 @@ const server = http.createServer((req, res) => {
                 assert.equal(await page.evaluate(`getComputedStyle(${doc}.documentElement).getPropertyValue('--accent').trim()`),
                     theme.variables['--accent'], key + ' applied shipped theme');
             });
+            if (width > 160) await checkTransitions(page, doc, key);
             const layout = await page.evaluate(`(() => {
                 const doc = ${doc};
                 const view = doc.defaultView;
