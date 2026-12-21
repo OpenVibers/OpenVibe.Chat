@@ -23,8 +23,12 @@
   }
 
   function pick(code) {
+    // A selection is replaced, not kept: the user highlights a word and picks an emote, and the
+    // emote takes the place of the word. A caret (no selection) still inserts at the caret.
     var at = input.selectionStart == null ? input.value.length : input.selectionStart;
-    var before = input.value.slice(0, at), after = input.value.slice(at);
+    var to = input.selectionEnd == null ? at : input.selectionEnd;
+    if (to < at) to = at;
+    var before = input.value.slice(0, at), after = input.value.slice(to);
     input.value = before + code + after;
     input.focus();
     try { input.setSelectionRange(before.length + code.length, before.length + code.length); } catch (e) { /* no selection */ }

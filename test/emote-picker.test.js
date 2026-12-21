@@ -85,6 +85,37 @@ const flush = () => new Promise((r) => setImmediate(r));
   assert.strictEqual(input.value, 'ovWave', 'the code is in the message');
   assert.strictEqual(form.children.indexOf(panel), -1, 'the picker closed');
 
+  // A selection is replaced, not kept: the user highlights a word and picks an emote, and the
+  // emote takes the place of the word.
+  input.value = 'hello world';
+  input.selectionStart = 6;
+  input.selectionEnd = 11;
+  btn.handlers.click();
+  await flush();
+  const panel2 = form.children[form.children.length - 1];
+  panel2.children[0].children[0].handlers.click();
+  assert.strictEqual(input.value, 'hello ovWave', 'the selected text is replaced by the code');
+
+  // A caret (no selection) still inserts at the caret.
+  input.value = 'ab';
+  input.selectionStart = 1;
+  input.selectionEnd = 1;
+  btn.handlers.click();
+  await flush();
+  const panel3 = form.children[form.children.length - 1];
+  panel3.children[0].children[0].handlers.click();
+  assert.strictEqual(input.value, 'aovWaveb', 'a caret inserts at the caret');
+
+  // A selection the browser never reports (its end before its start) must not splice backwards.
+  input.value = 'abc';
+  input.selectionStart = 2;
+  input.selectionEnd = 1;
+  btn.handlers.click();
+  await flush();
+  const panel4 = form.children[form.children.length - 1];
+  panel4.children[0].children[0].handlers.click();
+  assert.strictEqual(input.value, 'abovWavec', 'a selection that runs backwards inserts at the caret');
+
   // The Global page loads the picker.
   const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8');
   assert.ok(pages.indexOf("emote-picker.js") >= 0, 'the Global page loads the picker');
