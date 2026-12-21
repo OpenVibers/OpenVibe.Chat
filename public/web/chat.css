@@ -1346,11 +1346,26 @@ html[data-ov-motion="off"] .oc-toast { animation: none; }
 #oc-server-q:focus-visible { outline: 2px solid var(--accent, #60a5fa); outline-offset: 2px; }
 
 /* Global's room cards. The native closed details hides the lines even on first paint and without JS. */
-.oc-global-filters { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px 10px; }
+.oc-global-filters {
+  display: flex; flex: 0 0 auto; align-items: center; flex-wrap: nowrap; gap: 6px;
+  min-width: 0; max-width: 100%; overflow-x: auto; padding: 0 10px;
+}
 .oc-global-filters[hidden], .oc-global-room-preview[hidden] { display: none; }
-.oc-global-filters button { min-width: 44px; min-height: 44px; padding: 4px 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--oc-muted); font: inherit; font-size: .82rem; cursor: pointer; }
-.oc-global-filters button:is(:hover, [aria-pressed=true]) { border-color: var(--oc-line); background: var(--oc-panel-2); color: var(--oc-text); }
-.oc-global-filters button:focus-visible, .oc-global-room :is(summary, a):focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
+.oc-global-filters button {
+  position: relative; isolation: isolate; flex: none; min-width: 44px; height: 44px;
+  padding: 4px 12px; border: 0; border-radius: 999px; background: transparent;
+  color: var(--oc-muted); font: inherit; font-size: .82rem; white-space: nowrap; cursor: pointer;
+}
+.oc-global-filters button::before {
+  content: ""; position: absolute; z-index: -1; pointer-events: none;
+  inset: 4px 0 auto; height: 36px; border-radius: inherit;
+}
+.oc-global-filters button:hover { color: var(--oc-text); }
+.oc-global-filters button:hover::before { background: var(--oc-panel-2); }
+.oc-global-filters button[aria-pressed=true] { color: var(--oc-on-accent); }
+.oc-global-filters button[aria-pressed=true]::before { background: var(--oc-accent); }
+.oc-global-filters button:focus-visible { outline-offset: -2px; }
+.oc-global-room :is(summary, a):focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
 .oc-global-room { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0 8px; margin: 6px 7px; padding: 8px 12px; list-style: none; border: 1px solid var(--oc-line); border-radius: 9px; background: var(--oc-panel-2); }
 .oc-global-room > details { min-width: 0; }
 .oc-global-room summary { min-height: 44px; padding: 6px 3px; cursor: pointer; color: var(--oc-text); overflow-wrap: anywhere; }
