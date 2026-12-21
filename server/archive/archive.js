@@ -152,11 +152,10 @@ function createChatArchive(db) {
     // Room rules for an anonymous reader (server/rooms): never an assistant (Vibe) room,
     // never the staff room (workspace + slug 'staff' — staff's own, nobody else reads it).
     // postAsAi stores the reserved user id 0 plus ai_member_id, not a person's subject.
-    // Visibility is the visibility at send time (rm.was_public, snapshotted by trigger at insert,
-    // migration 0104): a room made public later must not expose its private past, and one made
-    // private later keeps what was said while public archived. The remaining room clauses only
-    // ever narrow (archived rooms/servers, kind, assistant, the staff room), so they stay current.
-    const ROOM_PUBLIC = `rm.is_deleted = 0 AND rm.archive_removed_at IS NULL AND rm.was_public = 1 AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
+    // An original public post may stay archived after the room closes, but only when
+    // its current text was also written publicly. Both proofs are set by database
+    // triggers; reopening the room does not make private or legacy revisions public.
+    const ROOM_PUBLIC = `rm.is_deleted = 0 AND rm.archive_removed_at IS NULL AND rm.was_public = 1 AND rm.archive_revision_public AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
         AND COALESCE(r.assistant, 0) = 0 AND NOT (COALESCE(r.workspace, 0) = 1 AND r.slug = 'staff')
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(rm.subject_id, cu.subject_id))
         AND (rm.user_id IS NULL OR (rm.user_id = 0 AND rm.ai_member_id IS NOT NULL) OR COALESCE(rm.subject_id, cu.subject_id) IS NOT NULL)`;
