@@ -154,3 +154,27 @@ read as their delete precheck and cannot moderate hidden rows through that path.
 - `GET /internal/chat/viewer-style/messages` requires the direct `svc:live` service plus `chat.messages.read`. Use positive `stream_id` and `channel_user_id`, with optional `limit` at most 500.
 - Live verifies current public publication and creator consent before and after reading. Chat checks the same active stream, current author preferences, text, and relay visibility in a single database snapshot. No person settings, consent decisions, raw metadata, or excluded message content leave Chat. The response is private and not cached.
 - Default off: enable `OV_CHAT_VIEWER_STYLE_READS=1` only after #988’s filter writers are deployed. Ordinary history, exact-id moderation and existing client responses are unchanged.
+
+
+## Live viewer-realism cohorts (off by default)
+
+The loopback-only GET `/internal/chat/viewer-realism/cohorts` is for a direct Live service
+principal with the existing `chat.messages.read` grant, not a person-delegated request.
+Set `OV_CHAT_VIEWER_REALISM_READS=1` only after the consuming Live path checks its authoritative
+current **public** broadcast and AI-derivation permission immediately before requesting, and again
+before any use. Chat's context projection does not own publication or broadcaster AI consent.
+
+Pass `stream_id`, `channel_user_id`, and the exact broadcast `started_at_ms` (UTC epoch ms).
+`limit` defaults to 100 and may be 1–500 per cohort. Chat checks the matched current mirrored
+broadcast (404 for unknown, mismatched or ended, 503 for stale or unavailable). A single database
+snapshot returns `{ok, stream_id, channel_user_id, started_at_ms, humans, bots}`. Each list is newest
+first, at most the requested limit, and only contains messages within the last five minutes of that
+broadcast. Blank or unclassifiable rows do not fill the cap. Successful empty lists are distinct
+from errors. All responses are private/no-store; never substitute general history or a cached result.
+
+Eligibility uses the current Chat preference, forget boundary, deletion, moderation, expiry and
+relay hide policies. A bot needs both an ambient/clone marker and the corresponding delivered
+Live ingress receipt for that message and broadcast. A matching username, assistant line, legacy
+source marker alone or pending receipt is not proof. Rows send only text and the context needed for
+Live to anonymize and compare them; never send the preference, the ingress receipt, unrelated
+metadata or account/anonymous IDs. This route does not enable scoring or model calls.

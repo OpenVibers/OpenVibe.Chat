@@ -7,6 +7,7 @@
  *                                                                                   kind site-daily → chat.site-daily-result@1 { days }
  *   GET  /internal/chat/messages                      chat.messages.read          → chat.messages-page@1
  *   GET  /internal/chat/viewer-style/messages         chat.messages.read          → { messages, max_id } (direct Live service, default off)
+ *   GET  /internal/chat/viewer-realism/cohorts        chat.messages.read          → { stream_id, channel_user_id, started_at_ms, humans, bots } (direct Live service, default off)
  *   GET  /internal/chat/dm/block-state                chat.messages.read          → { blocked }
  *   POST /internal/chat/dm/peers                      chat.dm.peers.read          chat.dm-peers-result@1
  *                                                                                   { subject, candidates } → { subject, peers }
@@ -319,7 +320,7 @@ const relayPlatform = (expr) => `CASE ${relayFold(expr)} WHEN 'twitch' THEN 'twi
  * Rules are matched by a correlated EXISTS scoped to this row's channel/Global scope, platform and
  * folded handle, so no unrelated-channel rules are fetched or bound into the query parameters.
  */
-function relayVisibilitySql(failClosed = false) {
+function relayIdentitySql(failClosed) {
     // Requires `chat_messages cm LEFT JOIN ctx_streams s LEFT JOIN ctx_channels c` in the FROM clause.
     const relayName = relayTrim("COALESCE(cm.username, '')");
     const bracketTag = `substring(${relayName} from '^\\[([A-Za-z]+)\\]')`;
@@ -336,13 +337,15 @@ function relayVisibilitySql(failClosed = false) {
     const owner = 'COALESCE(CASE WHEN s.user_id > 0 THEN s.user_id END, CASE WHEN cm.channel_user_id > 0 THEN cm.channel_user_id END)';
     const scope = `COALESCE(${streamChannel}, CASE WHEN c.id > 0 THEN c.id END)`;
     const unknownPolicy = `(${scope} IS NULL AND (COALESCE(cm.stream_id, 0) > 0 OR ${owner} IS NOT NULL))`;
-    if (failClosed) return `NOT (${rowPlatformExpr} IS NOT NULL)`;
+    if (failClosed) return { platform: rowPlatformExpr, visible: `NOT (${rowPlatformExpr} IS NOT NULL)` };
     const ruleMatch = `EXISTS (SELECT 1 FROM hidden_relay_users h
         WHERE (h.channel_id IS NULL OR h.channel_id = ${scope})
           AND ${relayPlatform('h.platform')} = ${rowPlatformExpr}
           AND ${relayFold('h.external_username')} = ${rowHandle})`;
-    return `NOT (${rowPlatformExpr} IS NOT NULL AND (${unknownPolicy} OR ${ruleMatch}))`;
+    return { platform: rowPlatformExpr, visible: `NOT (${rowPlatformExpr} IS NOT NULL AND (${unknownPolicy} OR ${ruleMatch}))` };
 }
+
+const relayVisibilitySql = (failClosed = false) => relayIdentitySql(failClosed).visible;
 
 const MESSAGE_FROM = 'chat_messages cm LEFT JOIN ctx_streams s ON s.id = cm.stream_id AND cm.stream_id > 0 LEFT JOIN ctx_channels c ON c.user_id = COALESCE(CASE WHEN s.user_id > 0 THEN s.user_id END, CASE WHEN cm.channel_user_id > 0 THEN cm.channel_user_id END)';
 
@@ -688,9 +691,123 @@ async function archiveRemovalRequests(req) {
     return { requests: out.requests, next_cursor: out.next_cursor || null };
 }
 
+// Chat's mirror proves stream identity/freshness, not Live's publication policy. Only direct Live
+// may call this after its authoritative public/AI-permission check, which it must repeat on receipt.
+const REALISM_AGE_MS = 5 * 60_000;
+const REALISM_MIRROR_AGE_MS = 30_000; // Live context normally refreshes active broadcasts every 10 s.
+const REALISM_FLAGS = [...OPT_OUT_FLAG_KEYS, ...SYSTEM_FLAG_KEYS, ...DELETED_FLAG_KEYS, ...HIDDEN_FLAG_KEYS,
+    ...FILTERED_FLAG_KEYS, ...EXPIRED_FLAG_KEYS, ...OWNER_FLAG_KEYS];
+const REALISM_MARKERS = [...OPT_OUT_MARKER_KEYS, ...DELETED_MARKER_KEYS, ...HIDDEN_MARKER_KEYS,
+    ...FILTERED_MARKER_KEYS, ...EXPIRY_KEYS];
+const REALISM_ASSISTANT = ['assistant', 'is_assistant', 'isAssistant', 'vibe', 'is_vibe', 'isVibe'];
+const sqlKeys = (keys) => keys.map((k) => `'${k}'`).join(', ');
+const metaFlag = (keys) => `(kv.key IN (${sqlKeys(keys)}) AND COALESCE(lower(btrim(kv.value #>> '{}')), '') NOT IN ('', '0', 'false'))`;
+// Chat's timestamps are text in UTC. Compare the exact start including milliseconds; reject
+// malformed timestamps instead of accepting an implicit date, timezone offset or a recycled scope.
+const utcTextMs = (col) => `CASE WHEN ${col} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,3})?(Z|[+]00:00)?$'
+    AND pg_input_is_valid(${col}, 'timestamp without time zone')
+    THEN (EXTRACT(EPOCH FROM (${col}::timestamp AT TIME ZONE 'UTC')) * 1000)::bigint END`;
+
+async function viewerRealismCohorts(req) {
+    const spec = { stream_id: 'id', channel_user_id: 'id', started_at_ms: 'id', limit: 'id' };
+    if (Object.keys(req.query).some((k) => !Object.hasOwn(spec, k))) bad('Invalid cohort parameter');
+    const q = query(req, spec);
+    if (q.stream_id == null || q.channel_user_id == null || q.started_at_ms == null) bad('Give stream_id, channel_user_id and started_at_ms');
+    if (q.started_at_ms > Date.now() || q.limit > MAX_MESSAGES) bad('Invalid start or limit');
+    const max = q.limit ?? 100;
+    const relay = relayIdentitySql(false);
+    // Both cohorts, consent, moderation, relay policy and the *delivered* Live ingress receipt
+    // use one statement snapshot. No read of a generic history page or last-good result.
+    const snapshot = await db.get(`WITH bounds AS (
+        SELECT ?::bigint AS stream_id, ?::bigint AS owner_id, ?::bigint AS started_ms,
+          (EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint AS observed_ms
+    ), scope AS (
+        SELECT b.*, s.synced_at BETWEEN b.observed_ms - ${REALISM_MIRROR_AGE_MS} AND b.observed_ms + 5000 AS fresh
+        FROM bounds b JOIN ctx_streams s ON s.id = b.stream_id AND s.user_id = b.owner_id
+        WHERE s.is_live = 1 AND s.ended_at IS NULL AND (${utcTextMs('s.started_at')}) = b.started_ms
+    ), visible AS (
+        SELECT cm.id, cm.user_id, cm.anon_id, cm.username, cm.message, cm.timestamp,
+          cm.source_platform, ${relay.platform} AS relay_platform,
+          CASE WHEN cm.metadata IS NULL OR btrim(cm.metadata) IN ('', 'null') THEN '{}'::jsonb
+               WHEN cm.metadata IS JSON OBJECT THEN cm.metadata::jsonb END AS meta
+        FROM scope p JOIN chat_messages cm ON cm.stream_id = p.stream_id AND cm.channel_user_id = p.owner_id
+        JOIN ctx_streams s ON s.id = p.stream_id
+        LEFT JOIN ctx_channels c ON c.user_id = p.owner_id
+        LEFT JOIN ctx_users u ON u.id = cm.user_id
+        WHERE p.fresh IS TRUE
+          AND cm.message_type = 'chat' AND cm.is_global = 0 AND cm.is_deleted = 0 AND cm.is_filtered = 0 AND cm.deleted_at IS NULL
+          AND (cm.auto_delete_at IS NULL OR (${utcTextMs('cm.auto_delete_at')}) > p.observed_ms)
+          AND cm.timestamp >= to_char(to_timestamp(GREATEST(p.started_ms, p.observed_ms - ${REALISM_AGE_MS}) / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
+          AND (${utcTextMs('cm.timestamp')}) BETWEEN GREATEST(p.started_ms, p.observed_ms - ${REALISM_AGE_MS}) AND p.observed_ms
+          AND char_length(btrim(cm.username)) BETWEEN 1 AND 120 AND char_length(btrim(cm.message)) BETWEEN 1 AND 2000
+          AND (cm.user_id IS NULL OR (cm.user_id <> p.owner_id AND u.is_banned = 0 AND NOT EXISTS (
+            SELECT 1 FROM person_chat_memory_settings pref WHERE pref.user_id = cm.user_id
+            AND (pref.opted_out IS DISTINCT FROM 0 OR cm.id <= pref.resume_after_id))))
+          AND ${relay.visible}
+    ), classified AS (
+        SELECT v.id, v.username, v.message, v.timestamp, v.relay_platform, v.meta ->> 'source' AS producer,
+          CASE WHEN v.meta ->> 'bot_id' ~ '^[1-9][0-9]{0,15}$' THEN (v.meta ->> 'bot_id')::bigint END AS bot_id,
+          CASE WHEN v.source_platform = 'ai' AND v.user_id IS NULL AND COALESCE(v.anon_id, '') = ''
+              AND v.meta -> 'bot' = '1'::jsonb AND v.meta ->> 'source' IN ('ambient', 'clone')
+              AND NOT EXISTS (SELECT 1 FROM jsonb_each(v.meta) kv
+                WHERE ${metaFlag(REALISM_ASSISTANT)} OR
+                  (kv.key IN ('role', 'origin', 'kind', 'source_platform', 'sourcePlatform')
+                    AND lower(btrim(kv.value #>> '{}')) NOT IN ('', 'ai', 'bot', 'ambient', 'clone')))
+              AND EXISTS (SELECT 1 FROM chat_ingress_applied r, scope p
+                WHERE r.principal = 'svc:live' AND r.family = 'messages' AND r.delivered = 1
+                  AND (CASE WHEN r.result IS JSON OBJECT THEN r.result::jsonb ->> 'id' END) = v.id::text
+                  AND (CASE WHEN r.result IS JSON OBJECT THEN r.result::jsonb ->> 'stream_id' END) = p.stream_id::text
+                  AND (CASE WHEN r.result IS JSON OBJECT THEN r.result::jsonb ->> 'channel_user_id' END) = p.owner_id::text)
+            THEN 'bot'
+            WHEN (COALESCE(v.source_platform, '') = '' AND (v.user_id IS NOT NULL OR NULLIF(btrim(v.anon_id), '') IS NOT NULL OR v.relay_platform IS NOT NULL)
+                OR v.relay_platform IS NOT NULL AND ${relayPlatform('v.source_platform')} IS NOT NULL)
+              AND NOT EXISTS (SELECT 1 FROM jsonb_each(v.meta) kv
+                WHERE ${metaFlag(BOT_FLAG_KEYS)} OR
+                  (kv.key IN ('bot_id', 'botId') AND NULLIF(btrim(kv.value #>> '{}'), '') IS NOT NULL) OR
+                  (kv.key IN (${sqlKeys(BOT_SOURCE_KEYS)}, 'role') AND lower(btrim(kv.value #>> '{}')) IN
+                    ('ai', 'bot', 'vibe', 'vibe-voice', 'assistant', 'ambient', 'clone', 'viewer-bot')))
+            THEN 'human' END AS cohort
+        FROM visible v
+        WHERE v.meta IS NOT NULL AND NOT EXISTS (SELECT 1 FROM jsonb_each(v.meta) kv
+          WHERE ${metaFlag(REALISM_FLAGS)} OR
+            (kv.key IN (${sqlKeys(REALISM_MARKERS)}) AND COALESCE(btrim(kv.value #>> '{}'), '') NOT IN ('', 'false')))
+    )
+    SELECT p.fresh,
+      COALESCE((SELECT jsonb_agg(to_jsonb(m) ORDER BY m.timestamp DESC, m.id DESC)
+        FROM (SELECT id, username, message, timestamp, relay_platform FROM classified
+          WHERE cohort = 'human' ORDER BY timestamp DESC, id DESC LIMIT ?) m), '[]'::jsonb) AS humans,
+      COALESCE((SELECT jsonb_agg(to_jsonb(m) ORDER BY m.timestamp DESC, m.id DESC)
+        FROM (SELECT id, username, message, timestamp, producer, bot_id FROM classified
+          WHERE cohort = 'bot' AND bot_id BETWEEN 1 AND 9007199254740991
+          ORDER BY timestamp DESC, id DESC LIMIT ?) m), '[]'::jsonb) AS bots
+    FROM scope p`, [q.stream_id, q.channel_user_id, q.started_at_ms, max, max]);
+    if (!snapshot) throw Object.assign(new Error('No matching active broadcast'), { status: 404 });
+    if (snapshot.fresh !== true) throw Object.assign(new Error('Broadcast state is unavailable'), { status: 503 });
+    const base = { stream_id: q.stream_id, channel_user_id: q.channel_user_id, message_type: 'chat' };
+    const sample = (m) => ({ ...base, id: Number(m.id), username: m.username, message: m.message, timestamp: m.timestamp });
+    return {
+        stream_id: q.stream_id, channel_user_id: q.channel_user_id, started_at_ms: q.started_at_ms,
+        humans: snapshot.humans.map((m) => ({ ...sample(m), source_platform: m.relay_platform })),
+        bots: snapshot.bots.map((m) => ({ ...sample(m), source_platform: 'ai', metadata: { bot: 1, bot_id: Number(m.bot_id), source: m.producer } })),
+    };
+}
+
 const router = express.Router();
 router.post('/stats', serviceAuth.guard('chat.stats.read'), route('stats', stats));
 router.get('/messages', serviceAuth.guard('chat.messages.read'), route('messages', messages));
+router.get('/viewer-realism/cohorts', (req, res, next) => {
+    res.set('Cache-Control', 'private, no-store');
+    res.vary('Authorization');
+    next();
+}, serviceAuth.guard('chat.messages.read'), route('viewer-realism-cohorts', async (req) => {
+    if (req.principal?.sub !== 'svc:live' || req.principal.person != null) {
+        throw Object.assign(new Error('Only the Live service may read viewer realism cohorts'), { status: 403 });
+    }
+    if (process.env.OV_CHAT_VIEWER_REALISM_READS !== '1') {
+        throw Object.assign(new Error('Viewer realism cohorts are not enabled'), { status: 503 });
+    }
+    return await viewerRealismCohorts(req);
+}));
 router.get('/viewer-style/messages', (req, res, next) => {
     res.set('Cache-Control', 'private, no-store');
     res.vary('Authorization');
