@@ -82,6 +82,13 @@ async function global() {
     return _shape(row, events);
 }
 
+// The timeline already reads its own page. Use the same verified summary and
+// freshness rules as the server-rendered Global overview without fetching history twice.
+async function globalOverview() {
+    const row = await require('../ai/chat-ai').getVerifiedGlobalSummary();
+    return _shape(row, []).overview;
+}
+
 /** A room's (or a server channel's) insight: scope `room`, subject is the rooms row's id. */
 async function room(roomRow, { enabled = true } = {}) {
     const [row, events] = await Promise.all([
@@ -102,4 +109,4 @@ async function channel(channelUserId, { enabled = true } = {}) {
     return _shape(row, events, enabled);
 }
 
-module.exports = { global, room, channel, _shape, _topics, QUIET_AFTER_MS };
+module.exports = { global, globalOverview, room, channel, _shape, _topics, QUIET_AFTER_MS };

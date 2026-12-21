@@ -8,6 +8,10 @@ const { isSubject } = require('./references');
 
 const MAX_OFFSET = 5000;
 const MAX_SESSIONS = 64;
+const MAX_CHECKPOINTS = 256;
+const MAX_RANKS = 100_000;
+const SCAN_SIZE = 125;
+const SCAN_BATCHES = 4;
 const SESSION_MS = 10 * 60 * 1000;
 const snapshots = new Map();
 const KINDS = new Set(['clip', 'save', 'room', 'ai']);
@@ -17,7 +21,7 @@ function options(query) {
     for (const name of ['q', 'topic', 'person']) {
         if (query[name] != null && (typeof query[name] !== 'string' || query[name].length > 80)) return null;
     }
-    if (query.cursor != null && (typeof query.cursor !== 'string' || !/^[a-f0-9-]{36}\.\d{1,4}$/.test(query.cursor))) return null;
+    if (query.cursor != null && (typeof query.cursor !== 'string' || !/^[a-f0-9-]{36}\.\d{1,12}$/.test(query.cursor))) return null;
     if (query.kind && !KINDS.has(query.kind)) return null;
     if (query.sort && !SORTS.has(query.sort)) return null;
     const numbers = {};
@@ -100,19 +104,28 @@ function project(row) {
     };
 }
 
-async function readEvents({ since, before, ids, edge, sort, size = 250 } = {}) {
-    const where = ["e.scope = 'global'", 'e.subject_id = 0'];
-    const params = [];
-    if (since) { where.push("e.ts >= to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(since / 1000)); }
-    if (before) { where.push("e.ts < to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(before / 1000)); }
-    if (ids) { where.push('e.id = ANY(?)'); params.push(ids); }
+// Limit the indexed, cheap timeline candidates before asking for any public
+// message, identity, recording or reply projections. In particular an old cold
+// cursor must not put LIMIT on an outer join that can visit the whole chat log.
+async function candidates({ since, before, sort }, watermark, edge = null) {
+    const where = ["scope = 'global'", 'subject_id = 0', 'message_id IS NOT NULL', 'id <= ?'];
+    const params = [watermark];
+    if (since) { where.push("ts >= to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(since / 1000)); }
+    if (before) { where.push("ts < to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(before / 1000)); }
     const direction = sort === 'oldest' ? 'ASC' : 'DESC';
     if (edge) {
-        where.push(`(e.ts, e.id) ${direction === 'ASC' ? '>' : '<'} (?, ?)`);
+        where.push(`(ts, id) ${direction === 'ASC' ? '>' : '<'} (?, ?)`);
         params.push(edge.ts, edge.id);
     }
-    params.push(size);
-    const rows = await db.all(`SELECT e.id, e.ts, e.kind, cm.id AS source_id, cm.message, cm.message_type,
+    return db.all(`SELECT id, ts FROM chat_timeline_events
+        WHERE ${where.join(' AND ')} ORDER BY ts ${direction}, id ${direction} LIMIT ?`, [...params, SCAN_SIZE]);
+}
+
+async function readEvents(ids) {
+    if (!ids.length) return new Map();
+    // The lateral fence resolves each selected source by PK; the planner
+    // cannot move Archive's expensive eligibility join ahead of that lookup.
+    const rows = await db.all(`SELECT e.id, e.ts, cm.id AS source_id, cm.message, cm.message_type,
                cm.username, cm.metadata, cu.subject_id AS channel_subject, cu.username AS channel_username,
                ARRAY(
                    SELECT r.message FROM chat_messages r
@@ -120,11 +133,15 @@ async function readEvents({ since, before, ids, edge, sort, size = 250 } = {}) {
                      AND r.message_type = 'chat' AND ${db.publicGlobalTimelineSource('r')}
                ) AS replies
         FROM chat_timeline_events e
-        JOIN chat_messages cm ON e.message_id = cm.id AND ${db.publicGlobalTimelineSource('cm')}
+        JOIN LATERAL (
+            SELECT cm.id, cm.message, cm.message_type, cm.username, cm.metadata, cm.channel_user_id, cm.stream_id
+            FROM chat_messages cm
+            WHERE cm.id = e.message_id AND ${db.publicGlobalTimelineSource('cm')}
+            OFFSET 0
+        ) cm ON true
         LEFT JOIN ctx_users cu ON cu.id = ${db.globalTimelineChannel('cm')}
-        WHERE ${where.join(' AND ')}
-        ORDER BY e.ts ${direction}, e.id ${direction} LIMIT ?`, params);
-    return rows;
+        WHERE e.scope = 'global' AND e.subject_id = 0 AND e.id = ANY(?::bigint[])`, [ids]);
+    return new Map(rows.map(project).filter(Boolean).map(event => [event.id, event]));
 }
 
 function matched(event, { q, topic, person, kind }) {
@@ -134,72 +151,136 @@ function matched(event, { q, topic, person, kind }) {
         && [q, topic].every(value => !value?.trim() || text.includes(value.trim().toLowerCase()));
 }
 
-async function collect(filters, limit) {
-    const events = [];
-    let edge;
-    const size = 250;
-    do {
-        const rows = await readEvents({ ...filters, edge, size });
-        for (const row of rows) {
-            const event = project(row);
-            if (event && matched(event, filters)) events.push(event);
-        }
-        if (filters.sort === 'popular') {
-            events.sort((a, b) => b.messages - a.messages || b.ts.localeCompare(a.ts) || b.id - a.id);
-            events.length = Math.min(events.length, limit);
-        } else if (events.length >= limit) break;
-        edge = rows.length === size ? rows[rows.length - 1] : null;
-    } while (edge);
-    return events;
-}
-
-function response(events, { legacy, hasMore, nextOffset, nextCursor = null }) {
+function response(events, { legacy, hasMore, nextOffset, nextCursor = null, scanning = false }) {
     return {
         events: events.map(({ message_id, person, messages, href, ...event }) => legacy
             ? { ...event, message_id }
             : { ...event, person, messages, href }),
-        hasMore, nextOffset, nextCursor,
+        hasMore, nextOffset, nextCursor, scanning,
     };
 }
 
-// Keep only the initial order and IDs in the snapshot. Re-read public data and counts on every page.
-async function browse({ limit = 25, offset = 0, cursor, legacy = false, paginate = true, ...filters }) {
-    const key = JSON.stringify(['q', 'topic', 'person', 'kind', 'sort', 'since', 'before'].map(name => filters[name] ?? null));
-    let sessionId, snapshot, position;
-    if (cursor) {
-        const parts = cursor.split('.');
-        sessionId = parts[0];
-        position = Number(parts[1]);
-        snapshot = snapshots.get(sessionId);
-        if (!snapshot || snapshot.expiry <= Date.now() || snapshot.key !== key) return { expired: true };
-    } else {
-        const events = await collect(filters, paginate ? MAX_OFFSET + 1 : offset + limit + 1);
-        const page = events.slice(offset, Math.min(offset + limit, MAX_OFFSET + 1));
-        position = offset + page.length;
-        const hasMore = position < Math.min(events.length, MAX_OFFSET + 1);
-        if (!paginate || !hasMore) return response(page, { legacy, hasMore, nextOffset: position });
-        for (const [id, entry] of snapshots) if (entry.expiry <= Date.now()) snapshots.delete(id);
-        if (snapshots.size >= MAX_SESSIONS) snapshots.delete(snapshots.keys().next().value);
-        sessionId = randomUUID();
-        snapshots.set(sessionId, { ids: events.slice(0, MAX_OFFSET + 1).map(event => event.id), expiry: Date.now() + SESSION_MS, key });
-        return response(page, { legacy, hasMore, nextOffset: position, nextCursor: sessionId + '.' + position });
-    }
+function remember(snapshot, state) {
+    const step = ++snapshot.step;
+    snapshot.points.set(step, state);
+    if (snapshot.points.size > MAX_CHECKPOINTS) snapshot.points.delete(snapshot.points.keys().next().value);
+    return snapshot.id + '.' + step;
+}
+
+function finish(snapshot, state, events, more, opts, scanning = false) {
+    return response(events, {
+        legacy: opts.legacy, hasMore: more, nextOffset: state.position,
+        nextCursor: more && opts.paginate ? remember(snapshot, state) : null, scanning,
+    });
+}
+
+// Chronological ordering is intrinsic. A bounded keyset walk caches only opaque
+// checkpoints, not an ID per historical row; new event IDs are for a fresh view.
+async function chronological(snapshot, state, filters, opts) {
     const events = [];
-    let next = position;
-    while (next < snapshot.ids.length && events.length <= limit) {
-        const ids = snapshot.ids.slice(next, next + Math.max(40, limit + 1));
-        const found = (await readEvents({ ids })).map(project).filter(Boolean);
-        const rows = new Map(found.map(row => [row.id, row]));
-        for (const id of ids) {
-            const event = rows.get(id);
+    let { edge, skip, position } = state;
+    for (let batch = 0; batch < SCAN_BATCHES; batch++) {
+        const raw = await candidates(filters, snapshot.watermark, edge);
+        const projected = await readEvents(raw.map(row => row.id));
+        for (const row of raw) {
+            const event = projected.get(Number(row.id));
             if (event && matched(event, filters)) {
-                if (events.length === limit) return response(events, { legacy, hasMore: true, nextOffset: next, nextCursor: sessionId + '.' + next });
+                if (skip) skip--;
+                else if (events.length === opts.limit) return finish(snapshot, { edge, skip, position }, events, true, opts);
+                else events.push(event);
+                position++;
+            }
+            edge = row;
+        }
+        if (raw.length < SCAN_SIZE) return finish(snapshot, { edge, skip, position }, events, false, opts);
+    }
+    // A sparse filter may yield a short or empty page while history remains to
+    // inspect. Never signal end-of-history until the candidate walk reaches it.
+    return finish(snapshot, { edge, skip, position }, events, true, opts, true);
+}
+
+async function gatherRanks(snapshot, filters) {
+    // This collection can span multiple requests. No ranked result is returned
+    // until the ranking is known. The shared promise prevents duplicate work.
+    if (!snapshot.ranking) snapshot.ranking = (async () => {
+        for (let batch = 0; batch < SCAN_BATCHES; batch++) {
+            const raw = await candidates(filters, snapshot.watermark, snapshot.rankEdge);
+            const projected = await readEvents(raw.map(row => row.id));
+            for (const row of raw) {
+                const event = projected.get(Number(row.id));
+                if (event && matched(event, filters)) {
+                    if (snapshot.rankCount === MAX_RANKS) {
+                        snapshot.ranks.clear();
+                        snapshot.tooBroad = true;
+                        return;
+                    }
+                    // The candidate walk is already newest then ID. Append IDs
+                    // in that order to preserve ties without storing text/times.
+                    let bucket = snapshot.ranks.get(event.messages);
+                    if (!bucket) snapshot.ranks.set(event.messages, bucket = []);
+                    bucket.push(event.id);
+                    snapshot.rankCount++;
+                }
+            }
+            snapshot.rankEdge = raw[raw.length - 1] || snapshot.rankEdge;
+            if (raw.length < SCAN_SIZE) {
+                snapshot.ranked = [...snapshot.ranks.keys()].sort((a, b) => b - a).flatMap(score => snapshot.ranks.get(score));
+                snapshot.ranks.clear();
+                return;
+            }
+        }
+    })().finally(() => { snapshot.ranking = null; });
+    return snapshot.ranking;
+}
+
+async function popular(snapshot, point, filters, opts) {
+    if (!snapshot.ranked) {
+        if (!snapshot.tooBroad) await gatherRanks(snapshot, filters);
+        if (snapshot.tooBroad) return { tooBroad: true };
+        if (!snapshot.ranked) return finish(snapshot, point, [], true, opts, true);
+    }
+    // Freeze the ordering, not eligibility or displayed counts. On continuation
+    // recheck sources/replies instead of trusting the initial ranking projection.
+    const events = [];
+    let { position } = point;
+    for (let batch = 0; batch < SCAN_BATCHES && position < snapshot.ranked.length; batch++) {
+        const ids = snapshot.ranked.slice(position, position + SCAN_SIZE);
+        const projected = await readEvents(ids);
+        for (const id of ids) {
+            const event = projected.get(id);
+            if (event && matched(event, filters)) {
+                if (events.length === opts.limit) return finish(snapshot, { position }, events, true, opts);
                 events.push(event);
             }
-            next++;
+            position++;
         }
     }
-    return response(events, { legacy, hasMore: false, nextOffset: next });
+    const more = position < snapshot.ranked.length;
+    return finish(snapshot, { position }, events, more, opts, more);
+}
+
+async function browse({ limit = 25, offset = 0, cursor, legacy = false, paginate = true, ...filters }) {
+    const key = JSON.stringify(['q', 'topic', 'person', 'kind', 'sort', 'since', 'before'].map(name => filters[name] ?? null));
+    let snapshot, point;
+    if (cursor) {
+        const [id, step] = cursor.split('.');
+        snapshot = snapshots.get(id);
+        point = snapshot?.points.get(Number(step));
+        if (!point || snapshot.expiry <= Date.now() || snapshot.key !== key) return { expired: true };
+    } else {
+        const tip = await db.get('SELECT max(id) AS id FROM chat_timeline_events');
+        snapshot = { id: randomUUID(), key, watermark: tip.id ?? 0, expiry: Date.now() + SESSION_MS,
+            points: new Map(), step: 0, ranks: new Map(), rankCount: 0 };
+        point = filters.sort === 'popular' ? { position: offset } : { edge: null, skip: offset, position: 0 };
+    }
+    const read = filters.sort === 'popular' ? popular : chronological;
+    const result = await read(snapshot, point, filters, { limit, legacy, paginate });
+    if (!cursor && result.nextCursor) {
+        for (const [id, entry] of snapshots) if (entry.expiry <= Date.now()) snapshots.delete(id);
+        if (snapshots.size >= MAX_SESSIONS) snapshots.delete(snapshots.keys().next().value);
+        snapshots.set(snapshot.id, snapshot);
+    }
+    return result;
 }
 
 module.exports = { options, browse, sourceOk, savedBroadcast, sourceContext };

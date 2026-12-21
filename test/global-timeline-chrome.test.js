@@ -21,11 +21,20 @@ const moments = [
     { id: 17, ts: '2026-12-20 08:00:00', label: 'Luz’s room', detail: 'A new hangout', person: 'Luz', kind: 'room', messages: 4, href: 'https://openvibe.live/u/' + ids.newId('user') },
 ];
 let updated = false;
+let availability = 'ready';
 const root = path.join(__dirname, '../public/web');
 const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/api/chat/ai/timeline') {
         const q = url.searchParams;
+        if (availability === 'offline') {
+            return res.writeHead(503, { 'content-type': 'application/json' }).end('{}');
+        }
+        if (availability === 'quiet') {
+            return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+                events: [], hasMore: false, nextCursor: null, overview: { text: '', topics: [] },
+            }));
+        }
         const filtered = moments.filter((event) => (!q.get('q') || event.label.toLowerCase().includes(q.get('q')))
             && (!q.get('topic') || event.label.toLowerCase().includes(q.get('topic')))
             && (!q.get('person') || event.person.toLowerCase() === q.get('person').toLowerCase())
@@ -39,7 +48,10 @@ const server = http.createServer((req, res) => {
             ? [moments[3], { ...moments[0], id: 16, label: 'Earlier soup' }]
             : filtered.map(event => updated && event.id === 19 ? { ...event, label: 'Updated afternoon clip' } : event);
         const hasMore = !nextPage && filtered.length === 4;
-        return res.end(JSON.stringify({ events, hasMore, nextCursor: hasMore ? cursor : null }));
+        const overview = updated
+            ? { text: 'Afternoon workshop is open', topics: [{ label: 'workshop', count: 3 }] }
+            : insight.overview;
+        return res.end(JSON.stringify({ events, overview, hasMore, nextCursor: hasMore ? cursor : null }));
     }
     if (url.pathname === '/global-timeline.js') {
         const file = path.join(root, 'global-timeline.js');
@@ -91,6 +103,10 @@ async function set(page, target, value, event) {
             const count = `document.querySelectorAll('${selector} ol > li').length`;
             const titles = `Array.from(document.querySelectorAll('${selector} ol > li strong'), (e) => e.textContent)`;
             await wait(page, `${count} === 4`);
+            const overview = "document.querySelector('[data-timeline-overview]')";
+            const topicList = "Array.from(document.querySelectorAll('[data-timeline-topics] button'), b => b.textContent)";
+            assert.equal(await page.evaluate(`${overview}.textContent`), insight.overview.text);
+            assert.deepEqual(await page.evaluate(topicList), ['soup']);
             assert.ok(await page.evaluate(`(() => {
                 const { width, height } = document.querySelector('[data-timeline-close]').getBoundingClientRect();
                 return width >= 44 && height >= 44;
@@ -125,6 +141,24 @@ async function set(page, target, value, event) {
             updated = true;
             await click(page, '[data-oc-ticker]');
             await wait(page, `${count} === 1 && ${titles}[0] === 'Updated afternoon clip'`);
+            assert.equal(await page.evaluate(`${overview}.textContent`), 'Afternoon workshop is open');
+            assert.deepEqual(await page.evaluate(topicList), ['workshop']);
+            for (const mode of ['quiet', 'offline']) {
+                await click(page, `${selector} [data-timeline-close]`);
+                await wait(page, `!${opened}`);
+                availability = mode;
+                await click(page, '[data-oc-ticker]');
+                await wait(page, `document.querySelector('${selector} [role=status]').textContent === '${mode === 'quiet' ? 'No moments match.' : 'Could not load the timeline.'}'`);
+                assert.equal(await page.evaluate(count), 0, width + 'px ' + theme + ' ' + mode + ' cleared rows');
+                assert.equal(await page.evaluate(`${overview}.textContent`), '');
+                assert.equal(await page.evaluate(`getComputedStyle(${overview}).display`), 'none');
+                assert.deepEqual(await page.evaluate(topicList), []);
+            }
+            availability = 'ready';
+            await click(page, '[data-timeline-more]');
+            await wait(page, `${count} === 1 && ${titles}[0] === 'Updated afternoon clip'`);
+            assert.equal(await page.evaluate(`${overview}.textContent`), 'Afternoon workshop is open');
+            assert.deepEqual(await page.evaluate(topicList), ['workshop']);
             updated = false;
             await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
             await wait(page, `!${opened}`);

@@ -515,7 +515,7 @@ ${composer}`,
             shell: appShell, footer: appShell ? 'none' : 'full',
             // In another OpenVibe site's frame, signed in or out: the app (12-16; it was the room alone, 12-11). Chat's own
             // welcome, its questions and its links are for openvibe.chat itself.
-            body: appShell ? shellBody + (insight ? globalTimeline(insight) : '') : `<header class="oc-hero">
+            body: appShell ? shellBody + (insight ? globalTimeline() : '') : `<header class="oc-hero">
 <h1>Chat with everyone on OpenVibe, or start your own server</h1>
 <p class="oc-lede">The chat on every stream, servers with voice channels, messages and calls, and Vibe, your assistant. One free account, everywhere.</p>
 <p class="oc-hero-actions"><a class="oc-button" href="/vibe">Chat with Vibe</a> <a class="oc-button oc-button--quiet" href="${signedIn ? '/servers#oc-new-server' : '/auth/login?next=%2Fservers'}">${signedIn ? 'Start a server' : 'Sign in to start a server'}</a></p>
@@ -530,7 +530,7 @@ ${composer}
 </section>
 ${explore}
 ${foldBlock({ id: 'faq', head: '<h2 id="oc-h-faq">Questions</h2>', html: parts.faq })}
-${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html: parts.more })}${insight ? globalTimeline(insight) : ''}`,
+${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html: parts.more })}${insight ? globalTimeline() : ''}`,
             showcase: true,
             inlineStyles,
         });

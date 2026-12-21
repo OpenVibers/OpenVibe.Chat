@@ -45,9 +45,7 @@ function insightTicker(insight) {
     return `<button type="button" class="oc-ticker" data-oc-ticker aria-label="AI overview: ${esc(o.text).slice(0, 200)}" style="--oc-tick-dur:${dur}s">${IC.pulse}<span class="oc-ticker-win"><span class="oc-ticker-run">${esc(line)}</span></span></button>`;
 }
 
-function globalTimeline(insight) {
-    const overview = insight?.overview || {};
-    const topics = (overview.topics || []).slice(0, 8);
+function globalTimeline() {
     return `<dialog class="oc-timeline-dialog" id="oc-global-timeline" aria-labelledby="oc-timeline-title">
 <section>
   <header class="oc-timeline-head">
@@ -70,9 +68,8 @@ function globalTimeline(insight) {
     </form>
   </header>
   <div class="oc-timeline-scroll">
-    ${overview.text ? `<p>${esc(overview.text)}</p>` : ''}
-    ${topics.length ? `<ul class="oc-timeline-topics" aria-label="Topics">${topics.map((topic) =>
-        `<li><button type="button" aria-pressed="false" data-topic="${esc(topic.label)}">${esc(topic.label)}</button></li>`).join('')}</ul>` : ''}
+    <p data-timeline-overview hidden></p>
+    <ul class="oc-timeline-topics" aria-label="Topics" data-timeline-topics hidden></ul>
     <p class="oc-muted" role="status"></p>
     <ol class="oc-timeline-list" aria-label="Moments"></ol>
     <button class="oc-button oc-button--quiet oc-timeline-more" type="button" data-timeline-more hidden>Load more moments</button>

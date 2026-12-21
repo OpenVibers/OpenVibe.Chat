@@ -284,6 +284,32 @@ t('GET /api/v1/rooms/global/insight shows a verified summary and current moments
     assert.deepStrictEqual(Object.keys(ev).sort(), ['at', 'kind', 'message_id', 'text', 'title']);
     assert.strictEqual(ev.text, '');
 
+    const browser = () => h.http('GET', '/api/chat/ai/timeline?view=browser&q=the%20moment');
+    const fresh = await browser();
+    assert.strictEqual(fresh.status, 200, fresh.text);
+    assert.strictEqual(fresh.headers.get('cache-control'), 'no-store');
+    assert.deepStrictEqual(fresh.body.overview, r.body.overview);
+    assert.strictEqual(fresh.body.events[0].label, 'the moment');
+
+    const readSummary = db.getChatAiSummary;
+    db.getChatAiSummary = async () => { throw new Error('fixture: temporary summary read failure'); };
+    try {
+        const unavailable = await browser();
+        assert.strictEqual(unavailable.status, 500);
+        assert.strictEqual(unavailable.headers.get('cache-control'), 'no-store');
+        assert.doesNotMatch(unavailable.text, /arrivals see this|the moment/);
+    } finally {
+        db.getChatAiSummary = readSummary;
+    }
+    assert.strictEqual((await browser()).body.overview.text, 'arrivals see this');
+    await db.run('UPDATE chat_messages SET archive_removed_at = ov_now() WHERE id = ?', [moment]);
+    const quiet = await browser();
+    assert.strictEqual(quiet.status, 200, quiet.text);
+    assert.strictEqual(quiet.body.overview.text, '');
+    assert.deepStrictEqual(quiet.body.overview.topics, []);
+    assert.deepStrictEqual(quiet.body.events, []);
+    await db.run('UPDATE chat_messages SET archive_removed_at = NULL WHERE id = ?', [moment]);
+
     r = await h.http('GET', '/api/v1/rooms/nope/insight');
     assert.strictEqual(r.status, 404);
 

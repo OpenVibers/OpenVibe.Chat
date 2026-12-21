@@ -38,13 +38,17 @@ router.get('/global', async (req, res) => {
 
 // Browsable/searchable global timeline. Query: before=<ms>, since=<ms>, q=<search>, limit=<n>.
 router.get('/timeline', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
     try {
         const opts = globalTimeline.options(req.query);
         if (!opts) return res.status(400).json({ error: 'Invalid timeline filters' });
         const legacy = req.query.view !== 'browser';
         const result = await globalTimeline.browse({ ...opts, legacy });
         if (result.expired) return res.status(409).json({ error: 'Timeline changed. Reload the first page.' });
-        return res.json(legacy ? { events: result.events, hasMore: result.hasMore, nextCursor: result.nextCursor } : result);
+        if (result.tooBroad) return res.status(422).json({ error: 'Choose a shorter period or narrower filters to sort this much history by popularity.' });
+        if (legacy) return res.json({ events: result.events, hasMore: result.hasMore, nextCursor: result.nextCursor });
+        if (!opts.cursor || req.query.overview === '1') result.overview = await require('./room-insight').globalOverview();
+        return res.json(result);
     } catch (err) {
         res.status(500).json({ error: 'Failed to load timeline' });
     }

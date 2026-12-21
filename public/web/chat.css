@@ -1595,7 +1595,7 @@ summary.oc-global-room-toggle { list-style-position: inside; padding-block: 12px
 .oc-timeline-fields label { display: grid; gap: 3px; font-size: .86rem; }
 .oc-timeline-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 16px max(20px, env(safe-area-inset-bottom)); }
 .oc-timeline-scroll :is(p, ul, ol) { margin: 0; }
-.oc-timeline-topics { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 0; list-style: none; }
+.oc-timeline-topics:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 0; list-style: none; }
 .oc-timeline-topics button { min-height: 44px; border: 1px solid var(--oc-line); border-radius: 999px; font-size: .86rem; }
 .oc-timeline-topics button[aria-pressed=false] { color: var(--oc-text); background: var(--oc-panel-2); }
 .oc-timeline-list { padding: 0; list-style: none; }

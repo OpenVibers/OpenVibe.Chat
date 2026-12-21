@@ -18,6 +18,8 @@
   var list = dialog.querySelector('ol');
   var status = dialog.querySelector('[role=status]');
   var more = dialog.querySelector('[data-timeline-more]');
+  var overview = dialog.querySelector('[data-timeline-overview]');
+  var topics = dialog.querySelector('[data-timeline-topics]');
   var topic = '';
   var offset = 0;
   var cursor;
@@ -50,9 +52,38 @@
     } else text('strong', event.label, row);
     if (event.detail) text('p', event.detail, row);
   }
-  function query() {
+  function showOverview(value) {
+    overview.textContent = value && typeof value.text === 'string' ? value.text : '';
+    overview.hidden = !overview.textContent;
+    var labels = Array.isArray(value && value.topics) ? value.topics.slice(0, 8)
+      .map(function (item) { return item && item.label; })
+      .filter(function (label) { return typeof label === 'string' && label; }) : [];
+    var existing = Array.from(topics.querySelectorAll('[data-topic]')).map(function (chip) { return chip.dataset.topic; });
+    if (existing.length !== labels.length || existing.some(function (label, i) { return label !== labels[i]; })) {
+      var focused = topics.contains(document.activeElement) && document.activeElement.dataset.topic;
+      topics.replaceChildren();
+      var focusTarget;
+      labels.forEach(function (label) {
+        var chip = text('button', label, topics.appendChild(document.createElement('li')));
+        chip.type = 'button';
+        chip.dataset.topic = label;
+        if (label === focused) focusTarget = chip;
+      });
+      if (focused && dialog.open) (focusTarget || form.querySelector('[name=q]')).focus();
+    }
+    topics.hidden = !labels.length;
+    setPressedTopic();
+    return labels;
+  }
+  function setPressedTopic() {
+    topics.querySelectorAll('[data-topic]').forEach(function (chip) {
+      chip.setAttribute('aria-pressed', String(chip.dataset.topic === topic));
+    });
+  }
+  function query(withOverview) {
     var params = new URLSearchParams(new FormData(form));
     params.set('view', 'browser');
+    if (withOverview) params.set('overview', '1');
     if (topic) params.set('topic', topic);
     if (cursor) params.set('cursor', cursor);
     else params.set('offset', offset);
@@ -67,22 +98,49 @@
     params.delete('period');
     return params;
   }
-  async function load(reset) {
+  async function load(reset, allowRestart = true) {
     if (pending) pending.abort();
     if (reset) { offset = 0; cursor = null; seen.clear(); list.replaceChildren(); }
     var request = pending = new AbortController();
+    var first = reset || !seen.size;
     more.hidden = true;
     status.textContent = 'Loading timeline…';
     try {
-      var response = await fetch('/api/chat/ai/timeline?' + query(), { signal: request.signal });
-      if (response.status === 409 && cursor && !request.signal.aborted) {
-        refresh();
-        return;
+      var result, events;
+      // The server may need several bounded scans for popular or sparsely
+      // filtered history. Don't pretend an unfinished search found no matches.
+      for (var scan = 0; scan < 4; scan++) {
+        var response = await fetch('/api/chat/ai/timeline?' + query(first), { signal: request.signal, cache: 'no-store' });
+        if (request.signal.aborted || !dialog.open) return;
+        if (response.status === 409 && cursor) {
+          if (allowRestart) { refresh(false); return; }
+          cursor = null;
+          offset = 0;
+          throw new Error('Timeline changed');
+        }
+        if (response.status === 422) {
+          var issue = await response.json();
+          if (request.signal.aborted || !dialog.open) return;
+          if (first) showOverview(null);
+          status.textContent = issue.error || 'Choose a shorter period or narrower filters.';
+          return;
+        }
+        if (!response.ok) throw new Error('Timeline unavailable');
+        result = await response.json();
+        if (request.signal.aborted || !dialog.open) return;
+        if (!Array.isArray(result.events)) throw new Error('Invalid timeline');
+        events = result.events.slice(0, 60);
+        if (events.length || !result.scanning || !result.hasMore || typeof result.nextCursor !== 'string') break;
+        cursor = result.nextCursor;
       }
-      if (!response.ok) throw new Error('Timeline unavailable');
-      var result = await response.json();
-      if (request.signal.aborted) return;
-      var events = Array.isArray(result.events) ? result.events.slice(0, 60) : [];
+      if (first) {
+        var labels = showOverview(result.overview);
+        if (topic && !labels.includes(topic)) {
+          topic = '';
+          refresh();
+          return;
+        }
+      }
       events.forEach(function (event) {
         if (seen.has(event.id)) return;
         seen.add(event.id);
@@ -91,25 +149,29 @@
       var nextOffset = Number.isSafeInteger(result.nextOffset) ? result.nextOffset : offset + events.length;
       cursor = typeof result.nextCursor === 'string' ? result.nextCursor : null;
       more.hidden = !result.hasMore || (!cursor && nextOffset <= offset);
+      more.textContent = result.scanning && !events.length ? 'Keep looking' : 'Load more moments';
       offset = nextOffset;
-      status.textContent = seen.size ? '' : 'No moments match.';
+      status.textContent = seen.size ? '' : !more.hidden && result.scanning ? 'Still looking through history.' : 'No moments match.';
     } catch (error) {
-      if (request.signal.aborted) return;
+      if (request.signal.aborted || !dialog.open) return;
+      if (first) showOverview(null);
       status.textContent = 'Could not load the timeline.';
       more.hidden = false;
       more.textContent = 'Try again';
     }
   }
-  function refresh() {
+  function refresh(allowRestart = true) {
     clearTimeout(timer);
     more.textContent = 'Load more moments';
-    load(true);
+    load(true, allowRestart);
   }
   function open(event) {
     event.preventDefault();
     event.stopPropagation();
     if (dialog.open) return;
     opener = event.currentTarget;
+    topic = '';
+    showOverview(null);
     dialog.showModal();
     refresh();
   }
@@ -125,14 +187,12 @@
     timer = setTimeout(refresh, 250);
   });
   form.addEventListener('change', function (event) { if (event.target.matches('select')) refresh(); });
-  dialog.querySelectorAll('[data-topic]').forEach(function (button) {
-    button.addEventListener('click', function () {
-      topic = topic === button.dataset.topic ? '' : button.dataset.topic;
-      dialog.querySelectorAll('[data-topic]').forEach(function (chip) {
-        chip.setAttribute('aria-pressed', String(chip.dataset.topic === topic));
-      });
-      refresh();
-    });
+  topics.addEventListener('click', function (event) {
+    var button = event.target.closest('[data-topic]');
+    if (!button || !topics.contains(button)) return;
+    topic = topic === button.dataset.topic ? '' : button.dataset.topic;
+    setPressedTopic();
+    refresh();
   });
   more.addEventListener('click', function () { more.textContent = 'Load more moments'; load(false); });
   dialog.querySelector('[data-timeline-close]').addEventListener('click', function () { dialog.close(); });
