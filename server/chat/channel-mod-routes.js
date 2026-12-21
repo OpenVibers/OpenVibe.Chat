@@ -25,6 +25,7 @@ const ctx = require('../live-context');
 const { requireAuth } = require('../auth/auth');
 const permissions = require('../auth/permissions');
 const { positiveInt } = require('./route-params');
+const { publicRows } = require('./public-rows');
 
 const router = express.Router();
 
@@ -259,7 +260,9 @@ router.get('/:channelId/moderation/chat-search', requireAuth, requireChannelAcce
         const offset = Math.max(parseInt(req.query.offset || '0', 10), 0);
         const q = (req.query.q || '').trim();
         const userId = req.query.user_id ? parseInt(req.query.user_id, 10) : null;
-        res.json(await db.searchChannelChatMessages(req.channel, { query: q, userId, limit, offset }));
+        const result = await db.searchChannelChatMessages(req.channel, { query: q, userId, limit, offset });
+        publicRows(result.messages);
+        res.json(result);
     } catch (err) {
         res.status(500).json({ error: 'Failed to search channel chat' });
     }

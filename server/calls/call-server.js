@@ -347,11 +347,8 @@ class CallServer {
         // Legacy: bare number → stream-<N>
         const resolvedId = /^\d+$/.test(channelId) ? `stream-${channelId}` : channelId;
 
-        if (!this.channels.get(resolvedId)) await this.ensureRoomChannel(resolvedId);
-        if (!this.channels.get(resolvedId)) { ws.send(JSON.stringify({ type: 'error', message: 'Voice channel not found' })); ws.close(); return; }
-
-        // Sign-in, the anon number and the stream are (cached) calls to Live now. Messages that arrive
-        // meanwhile wait, in order, and are handled once the socket is in the room.
+        // A browser sends auth-update at open, even while a cold room is still loading.
+        // Buffer first frames before any lookup so that admission never loses that identity.
         const early = [];
         let closedEarly = false;
         const onEarlyMessage = (data) => { if (early.length >= MAX_EARLY_MESSAGES) { try { ws.close(1008, 'Too many messages'); } catch {} return; } early.push(data); };
@@ -360,7 +357,10 @@ class CallServer {
         ws.on('close', onEarlyClose);
         ws.on('error', onEarlyClose);
         (async () => {
+            if (!this.channels.get(resolvedId)) await this.ensureRoomChannel(resolvedId);
+            if (closedEarly || ws.readyState !== WebSocket.OPEN) return;
             const first = this.channels.get(resolvedId);
+            if (!first) { ws.send(JSON.stringify({ type: 'error', message: 'Voice channel not found' })); ws.close(); return; }
             let stream = null;
             if (first && first.streamId) stream = await ctx.getStreamById(first.streamId) || await ctx.ensureStream(first.streamId).catch(() => null);
             const user = await authenticateWs(token).catch(() => null);
