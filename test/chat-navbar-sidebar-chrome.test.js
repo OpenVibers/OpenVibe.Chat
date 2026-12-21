@@ -7,6 +7,12 @@
 // 2. Chat's own/fallback opener and its direct navbar lead stay >=44x44 at 390 and 1280 in Paper and Vibe; a host
 //    trigger controls a local element in its own document (never Chat's inner drawer id), and closing the drawer
 //    (Escape/close) makes Chat post ov-chat-sidebar open:false so the host returns focus to its trigger.
+// 12-20 follow-up: the embed hosts below mount the real Shared local embed from openvibe-shared/ov-chat-embed.js
+// (through Chat's /embed/app bootstrap) instead of a handwritten host/navbar/iframe/message bridge. The direct page
+// mounts the real Shared navbar and its lead slot. Shared PR #953 (the host sidebar lead + ov-chat-sidebar-host ack)
+// is still open/unreleased in the pinned openvibe-shared 4.478.0, so embedded hosts using the published mount keep
+// Chat's in-frame opener and receive real ov-chat-sidebar messages; the host-trigger/ack transition is covered by
+// Shared's own test until the pin picks up #953.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -76,64 +82,14 @@ ${embedded || noNavbar ? '' : `<script>document.addEventListener('DOMContentLoad
 </body></html>`;
 
 function hostHtml(mode, theme, shellKind, origin) {
-    const withNavbar = mode === 'legacy' || mode === 'new';
-    const vars = THEMES[theme];
-    const newBridge = mode === 'new' ? `
-        var hostLead = null, hostActive = false, hostWasOpen = false, hostEpoch = 0;
-        function postState(active, open) {
-            var trigger = document.getElementById('ovnav-lead');
-            var visible = !!(trigger && trigger.getClientRects().length && getComputedStyle(trigger).display !== 'none');
-            window.__hostAcks.push({ type: 'ov-chat-sidebar-host', active: !!active, open: !!open, triggerVisible: visible, keys: 'type,active,open' });
-            if (!frame || !frame.contentWindow) return;
-            frame.contentWindow.postMessage({ type: 'ov-chat-sidebar-host', active: !!active, open: !!open }, ORIGIN);
-        }
-        function removeLead() {
-            if (hostLead) { try { hostLead.remove(); } catch (e) { /* gone */ } hostLead = null; }
-            hostActive = false; hostWasOpen = false;
-        }
-        function resetHostLead() { hostEpoch++; removeLead(); }
-        function focusHostTrigger() {
-            var trigger = document.getElementById('ovnav-lead');
-            if (trigger && trigger.getClientRects().length) trigger.focus({ preventScroll: true });
-        }
-        function confirmLead(n, open, closed, epoch) {
-            if (epoch !== hostEpoch) return;
-            var trigger = document.getElementById('ovnav-lead');
-            var visible = !!(trigger && trigger.getClientRects().length && getComputedStyle(trigger).display !== 'none' && getComputedStyle(trigger).visibility !== 'hidden');
-            if (visible) {
-                hostActive = true;
-                if (hostLead) hostLead.set({ expanded: !!open });
-                postState(true, !!open);
-                if (closed) { hostWasOpen = false; focusHostTrigger(); }
-                return;
-            }
-            if ((n || 0) < 60) setTimeout(function () { confirmLead((n || 0) + 1, open, closed, epoch); }, 100);
-            else { hostActive = false; postState(false, false); }
-        }
-        function handleSidebar(msg) {
-            var epoch = hostEpoch;
-            if (!msg.available) { removeLead(); postState(false, false); return; }
-            var open = !!msg.open;
-            var closed = hostWasOpen && !open;
-            if (open) hostWasOpen = true;
-            if (!hostLead) {
-                hostLead = OpenVibeNavbar.lead({
-                    icon: 'sidebar', label: 'Chat navigation', controls: 'chat-region', expanded: open,
-                    onClick: function () { try { frame.contentWindow.postMessage({ type: 'ov-chat-sidebar-toggle' }, ORIGIN); } catch (e) { /* frame left */ } },
-                });
-            } else {
-                hostLead.set({ expanded: open });
-            }
-            confirmLead(0, open, closed, epoch);
-        }
-        window.__sendHostAck = function (active, open) { postState(!!active, !!open); };
-    ` : '';
+    const withNavbar = mode === 'legacy';
     return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Live chat fixture</title>
-<style>html,body{margin:0}#navbar-mount{min-height:52px}#chat-region{min-height:200px}#box{height:${withNavbar ? 'calc(100vh - 52px)' : '100vh'}}#chat-frame{display:block;width:100%;height:100%;border:0}</style></head>
+<style>html,body{margin:0}#navbar-mount{min-height:52px}#chat-region{min-height:200px}#box{height:${withNavbar ? 'calc(100vh - 52px)' : '100vh'};overflow:hidden}</style></head>
 <body>
 ${withNavbar ? frame.serverNav({ name: 'Live', service: 'live', home: '/', links: [{ label: 'Chat', href: '/chat' }] }) : ''}
 <div id="chat-region"><div id="box"></div></div>
+<script src="/shared/ov-chat-embed.js"></script>
 ${withNavbar ? '<script src="/shared/navbar.js"></script>' : ''}
 <script>
 (function () {
@@ -143,35 +99,43 @@ ${withNavbar ? '<script src="/shared/navbar.js"></script>' : ''}
     var themeName = ${JSON.stringify(theme)};
     var VARS = ALL_THEMES[themeName];
     var SCHEME = ALL_SCHEMES[themeName];
-    var MODE = ${JSON.stringify(mode)};
     var shellKind = ${JSON.stringify(shellKind)};
-    var frame = null;
-    function applyHostVars() { for (var k in VARS) { if (Object.prototype.hasOwnProperty.call(VARS, k)) { try { document.documentElement.style.setProperty(k, VARS[k]); } catch (e) { /* stub */ } } } }
+    var allVarNames = {};
+    Object.keys(ALL_THEMES).forEach(function (name) { Object.keys(ALL_THEMES[name]).forEach(function (k) { allVarNames[k] = true; }); });
+    function applyHostVars() {
+        Object.keys(allVarNames).forEach(function (k) { try { document.documentElement.style.removeProperty(k); } catch (e) { /* stub */ } });
+        for (var k in VARS) { if (Object.prototype.hasOwnProperty.call(VARS, k)) { try { document.documentElement.style.setProperty(k, VARS[k]); } catch (e) { /* stub */ } } }
+        try { document.documentElement.style.colorScheme = SCHEME; } catch (e) { /* stub */ }
+    }
     applyHostVars();
     ${withNavbar ? `try { OpenVibeNavbar.init(${JSON.stringify(hostNavOpts)}); } catch (e) { /* optional */ }` : ''}
-    window.__hostStates = []; window.__hostAcks = [];
-    function frameHeaderVisible() {
-        try {
-            var d = frame.contentDocument, t = d && d.querySelector('.oc-global-nav-toggle');
-            return !!(t && !t.hasAttribute('hidden') && t.getClientRects().length && d.defaultView.getComputedStyle(t).display !== 'none');
-        } catch (e) { return false; }
-    }
-    function sendLook() { try { if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'ov-chat-theme', vars: VARS, scheme: SCHEME, blend: true, shell: shellKind }, ORIGIN); } catch (e) { /* gone */ } }
-    window.__setShell = function (next) { shellKind = next; sendLook(); };
-    window.__setTheme = function (next) { if (!ALL_THEMES[next]) return; themeName = next; VARS = ALL_THEMES[next]; SCHEME = ALL_SCHEMES[next]; applyHostVars(); sendLook(); };
-    ${newBridge}
+    window.__hostStates = [];
+    window.__fallbacks = [];
     window.addEventListener('message', function (e) {
-        if (e.origin !== ORIGIN || !frame || e.source !== frame.contentWindow || !e.data) return;
-        if (e.data.type === 'ov-chat-hello') { ${mode === 'new' ? 'resetHostLead();' : ''} sendLook(); return; }
+        if (e.origin !== ORIGIN || !window.__handle || e.source !== window.__handle.frame.contentWindow || !e.data || typeof e.data !== 'object') return;
         if (e.data.type === 'ov-chat-sidebar') {
-            window.__hostStates.push({ type: e.data.type, available: e.data.available, open: e.data.open, keys: Object.keys(e.data).sort().join(','), headerVisible: frameHeaderVisible() });
-            ${mode === 'new' ? 'handleSidebar(e.data);' : ''}
+            window.__hostStates.push({ type: e.data.type, available: e.data.available, open: e.data.open, keys: Object.keys(e.data).sort().join(',') });
         }
     });
-    frame = document.createElement('iframe');
-    frame.id = 'chat-frame'; frame.title = 'OpenVibe.Chat'; frame.src = '/frame/global';
-    frame.addEventListener('load', sendLook);
-    document.getElementById('box').appendChild(frame);
+    function mountChat(shell) {
+        if (window.__handle) { try { window.__handle.destroy(); } catch (e) { /* gone */ } window.__handle = null; }
+        window.__hostStates = [];
+        window.__handle = OpenVibeChatEmbed.mount(document.getElementById('box'), {
+            base: ORIGIN, path: '/frame/global', shell: shell, token: async function () { return null; },
+            onFallback: function (why) { window.__fallbacks.push(why); },
+        });
+    }
+    mountChat(shellKind);
+    window.__setTheme = function (next) {
+        if (!ALL_THEMES[next]) return;
+        themeName = next; VARS = ALL_THEMES[next]; SCHEME = ALL_SCHEMES[next];
+        applyHostVars();
+        if (window.__handle) window.__handle.sendLook();
+    };
+    window.__setShell = function (next) {
+        shellKind = next;
+        mountChat(shellKind);
+    };
 })();
 </script></body></html>`;
 }
@@ -201,6 +165,20 @@ const server = http.createServer((req, res) => {
     const sendHtml = (html) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(html); };
     const theme = u.searchParams.get('theme') === 'paper' ? 'paper' : 'vibe';
     if (p === '/auth/me') { res.writeHead(401, { 'content-type': 'application/json' }); return res.end('{"error":"signed out"}'); }
+    if (p === '/embed/app') {
+        const raw = String(u.searchParams.get('path') || '/');
+        const bootPath = /^\/(?!\/)[\w\-./?=&%#@:~+]*$/.test(raw) ? raw.slice(0, 300) : '/';
+        const pathAttr = bootPath.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        return sendHtml(`<!doctype html>
+<html lang="en" data-embed-origins="${base}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenVibe.Chat</title><link rel="stylesheet" href="/web/chat.css"></head>
+<body class="oc-embedded oc-embed-boot"><main id="oc-embed-boot" data-path="${pathAttr}">
+<p class="oc-embed-wait" role="status">Opening OpenVibe.Chat…</p>
+<p class="oc-embed-fallback" hidden>This browser keeps no sign-in inside another site. <a href="${base}${pathAttr}" target="_blank" rel="noopener">Open OpenVibe.Chat</a></p>
+</main><script src="/web/embed-app.js"></script></body></html>`);
+    }
+    if (p === '/embed/session' && req.method === 'POST') { req.resume(); res.writeHead(204, { 'cache-control': 'no-store' }); return res.end(); }
+    if (p === '/embed/whoami') { res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); return res.end('{"signed_in":false}'); }
     if (p === '/host') {
         return sendHtml(hostHtml(u.searchParams.get('mode') || 'legacy', theme, u.searchParams.get('shell') || 'app', base));
     }
@@ -289,8 +267,8 @@ const panelFacts = (docExpr = 'document') => `(() => {
     };
 })()`;
 
-const FD = "document.getElementById('chat-frame').contentDocument";
-const FW = "document.getElementById('chat-frame').contentWindow";
+const FD = "window.__handle.frame.contentDocument";
+const FW = "window.__handle.frame.contentWindow";
 
 const sceneExpr = (docExpr = FD, hostExpr = 'document') => `(() => {
     const __chatDoc = ${docExpr};
@@ -303,8 +281,9 @@ const sceneExpr = (docExpr = FD, hostExpr = 'document') => `(() => {
         hostActiveId: __hostDoc.activeElement && __hostDoc.activeElement.id,
         docActiveId: __chatDoc.activeElement && __chatDoc.activeElement.id,
         docActiveClass: __chatDoc.activeElement && typeof __chatDoc.activeElement.className === 'string' ? __chatDoc.activeElement.className : '',
+        shellClass: __chatDoc.documentElement.className,
         hostStates: typeof window.__hostStates !== 'undefined' ? window.__hostStates : null,
-        hostAcks: typeof window.__hostAcks !== 'undefined' ? window.__hostAcks : null,
+        mountFallbacks: typeof window.__fallbacks !== 'undefined' ? window.__fallbacks.slice() : null,
         hasToggle: !!__chatDoc.querySelector('.oc-global-nav-toggle'),
         hasApp: !!__chatDoc.querySelector('[data-oc-app]'),
         frameReady: __chatDoc.readyState,
@@ -444,7 +423,7 @@ async function testFallbackHost(page, mode) {
         for (const shellKind of ['app', 'server', 'channel']) {
             if (shellKind !== currentShell) {
                 await page.evaluate(`window.__setShell(${JSON.stringify(shellKind)})`);
-                await waitScene(page, (s) => s.header.head && s.header.themeBg === THEMES[theme]['--bg-secondary'], mode + ' shell ' + shellKind, { ms: 3000 });
+                sc = await waitScene(page, (s) => s.frameReady === 'complete' && s.header.head && s.header.themeBg === THEMES[theme]['--bg-secondary'] && s.shellClass.split(/\s+/).includes('oc-shell-' + shellKind), mode + ' shell ' + shellKind, { ms: 8000 });
                 currentShell = shellKind;
             }
             for (const width of [390, 1280]) {
@@ -455,24 +434,26 @@ async function testFallbackHost(page, mode) {
                 assert.equal(sc.header.toggleExpanded, 'false', key + ': opener starts expanded false');
                 assert.equal(sc.panel.panel, 'main', key + ': Global starts on the main panel');
                 assert.equal(sc.panel.sideVisible, false, key + ': sidebar starts closed');
-                assert.equal(sc.hostLead.exists, false, key + ': no host navbar trigger without the new bridge ack');
+                assert.equal(sc.hostLead.exists, false, key + ': no host navbar trigger from the published Shared embed mount');
             }
             if (theme === 'vibe' && ((mode === 'legacy' && (shellKind === 'app' || shellKind === 'channel')) || (mode === 'no-navbar' && shellKind === 'app'))) {
                 const ikey = mode + ' host ' + theme + ' ' + shellKind + ' 390px keyboard';
                 await setViewport(page, 390);
                 await page.evaluate(`(() => { const d = ${FD}; d.querySelector('.oc-global-nav-toggle').focus(); })()`);
                 await pressKey(page, 'Enter');
-                sc = await waitScene(page, (s) => s.panel.panel === 'side', ikey + ' Enter opens', D);
+                sc = await waitScene(page, (s) => s.panel.panel === 'side' && s.hostStates && s.hostStates.length > 0 && s.hostStates[s.hostStates.length - 1].open === true, ikey + ' Enter opens', D);
                 assert.equal(sc.panel.panel, 'side', ikey + ': Enter opens the drawer');
                 assert.equal(sc.panel.sideVisible, true, ikey + ': drawer shown in ' + shellKind + ' shell');
                 assert.ok(sc.panel.sideWidth > 100, ikey + ': drawer has width');
                 assert.ok(sc.panel.focusInSide || sc.panel.focusRail, ikey + ': focus moves into the open drawer');
                 assert.equal(sc.header.toggleExpanded, 'true', ikey + ': opener aria-expanded true while open');
+                assert.equal(sc.hostStates[sc.hostStates.length - 1].available, true, ikey + ': Chat stays available while open to the real Shared mount');
                 await pressKey(page, 'Escape');
-                sc = await waitScene(page, (s) => s.panel.panel === 'main' && s.panel.focusIsToggle, ikey + ' Escape closes', D);
+                sc = await waitScene(page, (s) => s.panel.panel === 'main' && s.panel.focusIsToggle && s.hostStates && s.hostStates.length > 0 && s.hostStates[s.hostStates.length - 1].open === false, ikey + ' Escape closes', D);
                 assert.equal(sc.panel.focusIsToggle, true, ikey + ': Escape returns focus to the in-frame fallback opener');
                 assertHeaderFits(sc.header, ikey, { expectToggle: true, theme });
                 assert.equal(sc.header.toggleExpanded, 'false', ikey + ': opener aria-expanded false after close');
+                assert.equal(sc.hostStates[sc.hostStates.length - 1].open, false, ikey + ': Chat reports open false to the real Shared mount on Escape');
             }
         }
     }
@@ -480,95 +461,22 @@ async function testFallbackHost(page, mode) {
     assert.ok(sc.hostStates.length > 0, mode + ' host records Chat sidebar messages');
     assert.ok(sc.hostStates.every((s) => s.keys === 'available,open,type'), mode + ' host: ov-chat-sidebar carries exactly available/open');
     assert.equal(sc.hostStates[0].available, true, mode + ' host: Chat announces the Global sidebar is available');
-    assert.equal(sc.hostStates[0].headerVisible, true, mode + ' host: header opener visible before any host ack');
+    assert.deepEqual(sc.mountFallbacks, [], mode + ' host: the real Shared mount never fell back');
 }
 
-async function testNewHost(page) {
+async function testMountNavigation(page) {
 
-    const D = {};
     await setViewport(page, 390);
-    await page.goto(base + '/host?mode=new&theme=vibe&shell=app', { maxMs: 500, quietMs: 40, minMs: 20 });
-    let sc = await waitScene(page, (s) => s.frameReady === 'complete' && s.hostReady === 'complete' && s.hostLead.visible && s.hostLead.width > 20 && s.header.toggleHidden && s.header.themeBg === THEMES.vibe['--bg-secondary'], 'new host trigger confirmed', { ms: 8000 });
-    assert.equal(await page.evaluate(`(() => { const d = ${FD}; return !d.getElementById('chat-region'); })()`), true, 'host trigger target id is not inside the frame document');
-    let currentShell = 'app';
-    for (const theme of ['vibe', 'paper']) {
-        if (theme === 'paper') {
-            await page.evaluate('window.__setTheme("paper")');
-            await waitScene(page, (s) => s.header.themeBg === THEMES.paper['--bg-secondary'], 'new host paper theme', { ms: 3000 });
-        }
-        for (const shellKind of ['app', 'server', 'channel']) {
-            if (shellKind !== currentShell) {
-                await page.evaluate(`window.__setShell(${JSON.stringify(shellKind)})`);
-                await waitScene(page, (s) => s.header.head && s.header.themeBg === THEMES[theme]['--bg-secondary'], 'new host shell ' + shellKind, { ms: 3000 });
-                currentShell = shellKind;
-            }
-            for (const width of [390, 1280]) {
-                const key = 'new host ' + theme + ' ' + shellKind + ' ' + width + 'px';
-                await setViewport(page, width);
-                sc = await readScene(page);
-                assertLead(sc.hostLead, key, { minSize: 20 });
-                assert.equal(sc.hostLead.label, 'Chat navigation', key + ': host trigger label');
-                assert.equal(sc.hostLead.controls, 'chat-region', key + ': host trigger controls a host-local target, not the inner drawer');
-                assert.equal(sc.hostLead.controlsTargetId, 'chat-region', key + ': host trigger controls the host frame region');
-                assertHeaderFits(sc.header, key, { expectToggle: false, theme });
-                assert.equal(sc.header.togglePresent, true, key + ': server-rendered fallback opener stays in the frame DOM');
-                assert.equal(sc.header.toggleHidden, true, key + ': frame fallback opener hides only after the host ack active:true');
-                assert.equal(sc.header.toggleControlsLocal, true, key + ': frame fallback opener controls the local Chat drawer');
-                assert.equal(sc.header.toggleTargetId, 'oc-global-nav', key + ': frame fallback opener points at its own drawer id');
-                assert.equal(sc.panel.panel, 'main', key + ': drawer starts closed');
-                assert.equal(sc.panel.sideVisible, false, key + ': sidebar hidden while closed');
-            }
-            if (theme === 'vibe' || shellKind === 'app') {
-                const ikey = 'new host ' + theme + ' ' + shellKind + ' 390px keyboard';
-                await setViewport(page, 390);
-                await page.evaluate('document.getElementById("ovnav-lead").focus()');
-                await pressKey(page, 'Enter');
-                sc = await waitScene(page, (s) => s.panel.panel === 'side' && s.hostLead.expanded === 'true', ikey + ' Enter opens', D);
-                assert.equal(sc.panel.panel, 'side', ikey + ': Enter on the host trigger opens the frame drawer');
-                assert.equal(sc.panel.sideVisible, true, ikey + ': frame drawer visible in ' + shellKind + ' shell');
-                assert.ok(sc.panel.sideWidth > 100, ikey + ': frame drawer has width');
-                assert.equal(sc.hostLead.expanded, 'true', ikey + ': host trigger aria-expanded true while open');
-                assert.equal(sc.hostStates[sc.hostStates.length - 1].open, true, ikey + ': frame reports open true to the host');
-                assert.equal(sc.hostStates[sc.hostStates.length - 1].available, true, ikey + ': frame stays available');
-                assert.ok(sc.panel.focusInSide || sc.panel.focusRail, ikey + ': focus is inside the frame drawer before Escape');
-                await pressKey(page, 'Escape');
-                sc = await waitScene(page, (s) => s.panel.panel === 'main' && s.hostActiveId === 'ovnav-lead' && s.hostLead.expanded === 'false', ikey + ' Escape closes', D);
-                assert.equal(sc.panel.panel, 'main', ikey + ': Escape closes the frame drawer');
-                assert.equal(sc.panel.sideVisible, false, ikey + ': frame sidebar hidden after Escape');
-                assert.equal(sc.hostLead.expanded, 'false', ikey + ': host trigger aria-expanded false after close');
-                assertHeaderFits(sc.header, ikey, { expectToggle: false, theme });
-                assert.equal(sc.header.toggleHidden, true, ikey + ': fallback opener stays hidden while host trigger is active');
-                assert.equal(sc.hostStates[sc.hostStates.length - 1].open, false, ikey + ': frame reports open false on Escape');
-                assert.ok(sc.hostStates.every((s) => s.keys === 'available,open,type'), ikey + ': ov-chat-sidebar message shape');
-                if (shellKind === 'app' && theme === 'vibe') {
-                    await page.evaluate('document.getElementById("ovnav-lead").click()');
-                    sc = await waitScene(page, (s) => s.panel.panel === 'side', ikey + ' host trigger click opens', D);
-                    await page.evaluate(`${FD}.querySelector('#oc-global-nav [data-oc-panel="main"]').click()`);
-                    sc = await waitScene(page, (s) => s.panel.panel === 'main' && s.hostActiveId === 'ovnav-lead' && s.hostLead.expanded === 'false', ikey + ' close link closes', D);
-                    assert.equal(sc.hostStates[sc.hostStates.length - 1].open, false, ikey + ': frame reports open false on close link');
-                    assert.equal(sc.hostLead.expanded, 'false', ikey + ': host trigger expanded false after close link');
-                    assert.equal(sc.header.toggleHidden, true, ikey + ': fallback still hidden while host active');
-                }
-            }
-        }
-        if (theme === 'vibe') {
-            await setViewport(page, 390);
-            await page.evaluate('window.__sendHostAck(false, false)');
-            sc = await waitScene(page, (s) => s.header.toggleVisible && !s.header.toggleHidden, 'new host active:false shows fallback', D);
-            assertHeaderFits(sc.header, 'new host active:false fallback', { expectToggle: true, theme });
-            await page.evaluate('window.__sendHostAck(true, false)');
-            await waitScene(page, (s) => s.header.toggleHidden, 'new host active:true hides fallback', D);
-        }
-    }
-    sc = await readScene(page);
-    assert.ok(sc.hostAcks.some((a) => a.active === true && a.triggerVisible === true), 'host acks active:true with its real trigger visible');
-    assert.ok(sc.hostAcks.every((a) => a.active !== true || a.triggerVisible === true), 'no host active:true ack before its trigger is mounted and visible');
-    assert.ok(sc.hostAcks.every((a) => a.keys === 'type,active,open'), 'ov-chat-sidebar-host message shape');
-    await page.evaluate('document.getElementById("chat-frame").src = "/frame/settings"');
-    sc = await waitScene(page, (s) => !s.hostLead.exists && s.hostStates && s.hostStates[s.hostStates.length - 1].available === false && s.hostStates[s.hostStates.length - 1].open === false, 'new host settings sidebar unavailable', { ms: 5000 });
-    assert.equal(sc.hasToggle, false, 'new host settings: no sidebar opener in frame');
-    assert.equal(sc.hasApp, true, 'new host settings: the Chat app is present');
+    await page.goto(base + '/host?mode=legacy&theme=vibe&shell=app', { maxMs: 500, quietMs: 40, minMs: 20 });
+    let sc = await waitScene(page, (s) => s.frameReady === 'complete' && s.hostReady === 'complete' && s.header.head && s.header.toggleVisible && s.hostStates && s.hostStates.length > 0 && s.hostStates[s.hostStates.length - 1].available === true && s.header.themeBg === THEMES.vibe['--bg-secondary'], 'mount navigation host loaded', { ms: 8000 });
+    assert.equal(sc.panel.panel, 'main', 'mount navigation host starts closed');
+    await page.evaluate('window.__handle.open("/frame/settings")');
+    sc = await waitScene(page, (s) => s.frameReady === 'complete' && s.hasApp && !s.hasToggle && s.hostStates && s.hostStates.length > 0 && s.hostStates[s.hostStates.length - 1].available === false && s.hostStates[s.hostStates.length - 1].open === false, 'real Shared mount opens settings with sidebar unavailable', { ms: 8000 });
+    assert.equal(sc.hasToggle, false, 'settings: no sidebar opener in frame');
+    assert.equal(sc.hasApp, true, 'settings: the Chat app is present');
     assert.ok(sc.hostStates.every((s) => s.keys === 'available,open,type'), 'settings keeps the sidebar message shape');
+    assert.equal(sc.hostLead.exists, false, 'published Shared mount has no host trigger for settings');
+    assert.deepEqual(sc.mountFallbacks, [], 'real Shared mount stayed mounted through navigation');
 }
 
 async function testNoJsDirect(browser, ctx) {
@@ -620,10 +528,10 @@ async function testNoJsDirect(browser, ctx) {
         await testDirect(page);
         await testFallbackHost(page, 'legacy');
         await testFallbackHost(page, 'no-navbar');
-        await testNewHost(page);
+        await testMountNavigation(page);
         await testNoJsDirect(browser, ctx);
         assert.deepEqual(errors, [], 'no uncaught page exceptions');
-        console.log('chat-navbar-sidebar-chrome: server-rendered fallback and confirmed host/navbar openers work across direct, legacy, no-navbar, new hosts, restricted shells, no-JS, Paper/Vibe at 390/1280 with 44px targets, local aria-controls and host focus return');
+        console.log('chat-navbar-sidebar-chrome: server-rendered fallback and direct navbar lead work across real Shared mount hosts, legacy/no-navbar, restricted shells, no-JS, Paper/Vibe at 390/1280 with 44px targets, local aria-controls and focus return');
     } finally {
         try { if (page) await page.close(); } catch (e) { /* closed */ }
         try { await ctx.dispose(); } catch (e) { /* closed */ }
