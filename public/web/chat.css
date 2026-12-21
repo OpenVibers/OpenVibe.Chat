@@ -149,10 +149,13 @@ h2 { font-size: 1.15rem; margin: 1.4em 0 .5em; }
 .oc-call { margin: 12px 0; padding: 10px 14px; background: var(--oc-panel); border: 1px solid var(--oc-line); border-radius: 12px; }
 .oc-call h2 { margin: 0 0 4px; font-size: 1.05rem; }
 /* The sidebar voice rows' Join/Leave and the strip a joined call mounts in (call.js). */
-.oc-voice-join { margin-left: 8px; min-height: 44px; padding: 0 14px; font-size: .85rem; border-radius: 999px; border: 1px solid var(--oc-line); background: var(--oc-panel-2); color: var(--oc-text); cursor: pointer; }
+.oc-voice-join { margin-left: 8px; min-height: 44px; min-width: 44px; flex: none; padding: 0 14px; font-size: .85rem; border-radius: 999px; border: 1px solid var(--oc-line); background: var(--oc-panel-2); color: var(--oc-text); cursor: pointer; }
 /* The compact voice bar above the feed: the same joins, reachable without opening the sidebar (phone). */
 .oc-voice-bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 0 0 8px; padding: 6px 10px; background: var(--oc-panel); border: 1px solid var(--oc-line); border-radius: 12px; }
-.oc-voice-bar-item { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; }
+.oc-voice-bar-item { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; min-width: 0; }
+.oc-voice-bar-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The strip's own controls keep full touch size even in a long room name's company. */
+.oc-call-controls button { min-height: 44px; min-width: 44px; }
 .oc-voice-bar .oc-voice-join { margin-left: 2px; }
 .oc-voice-join:hover { border-color: var(--oc-ok, var(--oc-line)); }
 .oc-voice-join[aria-pressed="true"] { background: var(--oc-ok-fill, var(--oc-panel-2)); }

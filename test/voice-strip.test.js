@@ -50,6 +50,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         const made = await servers.create(h.live.users.get(ann.id), { name: `Voice Strip Club ${Date.now() % 100000}` });
         slug = made.slug;
         await servers.createChannel(await servers.bySlug(slug), h.live.users.get(ann.id), { name: 'Afterparty', kind: 'voice' });
+        await servers.createChannel(await servers.bySlug(slug), h.live.users.get(ann.id), { name: 'Quarterly planning retrospective room!!', kind: 'voice' });
 
         // --- HTTP/page shape -------------------------------------------------------------
         const fetchPage = async (p) => {
@@ -91,6 +92,13 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         assert.strictEqual(await page.goto(`${h.base}/s/${slug}/general`), true, 'phone: the text page commits');
         const stripReady = await fast.waitFor(page, `!!document.querySelector('#oc-call-strip .oc-call')`, { timeout: 15000 });
         assert.strictEqual(stripReady, true, 'phone: call.js built the strip mount');
+        const longBox = await page.evaluate(`(() => {
+            const b = [...document.querySelectorAll('.oc-voice-bar [data-oc-voice-join]')].find((x) => /Quarterly/.test(x.getAttribute('aria-label') || ''));
+            if (!b) return null;
+            const r = b.getBoundingClientRect();
+            return { w: Math.round(r.width), h: Math.round(r.height) };
+        })()`);
+        assert.ok(longBox && longBox.w >= 44 && longBox.h >= 44, `phone: a 40-character room name cannot shrink Join below 44x44 (${JSON.stringify(longBox)})`);
         await page.evaluate(`(() => { const b = document.querySelector('.oc-voice-bar [data-oc-voice-join]'); b && b.click(); })()`);
         const joined = await fast.waitFor(page, `(() => {
             const strip = document.getElementById('oc-call-strip');

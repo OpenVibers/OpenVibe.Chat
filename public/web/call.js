@@ -423,9 +423,10 @@
     prefs.mic = id; savePrefs();
     var md = media();
     if (!localStream || !md) return null;
+    var mine = attempt;
     return md.getUserMedia({ audio: micConstraints(id, true), video: false }).then(function (s) {
       var track = tracksOf(s, 'audio')[0];
-      if (!track || !localStream) { s.getTracks().forEach(function (t) { t.stop(); }); return; }
+      if (!track || !localStream || mine !== attempt) { s.getTracks().forEach(function (t) { t.stop(); }); return; }
       var old = tracksOf(localStream, 'audio')[0];
       peers.forEach(function (p) {
         (p.pc.getSenders ? p.pc.getSenders() : []).forEach(function (snd) {
@@ -436,7 +437,7 @@
       localStream.addTrack(track);
       applyMute();
       startMeter();
-    }, function () { status('That microphone could not be opened. Pick another one.'); });
+    }, function () { if (mine === attempt) status('That microphone could not be opened. Pick another one.'); });
   }
   function switchSpeaker(id) {
     prefs.speaker = id; savePrefs();
@@ -479,7 +480,7 @@
       if (myPeerId) paintTile(myPeerId);
     }, function () {
       camStarting = false; setButtons();
-      status('The camera could not be opened. Check that the browser may use it.');
+      if (mine === attempt) status('The camera could not be opened. Check that the browser may use it.');
     });
   }
 
@@ -648,7 +649,8 @@
     if (document.fullscreenElement) { try { const p = document.exitFullscreen(); if (p && p.catch) p.catch(function () {}); } catch (e) { /* */ } }
     if (text != null) status(text);
     if (stripMode) {
-      if (text != null && !/^You left/.test(text)) stripError = true;
+      if (text != null && /^You left/.test(text)) stripError = false;
+      else if (text != null) stripError = true;
       if (stripHost) stripHost.hidden = !joined && !connecting && !stripError;
       // A leave pressed in the strip must not drop keyboard focus to the body.
       if (text != null && hadStripFocus) {
@@ -706,6 +708,12 @@
     });
   }
   function joinStrip(channel, talk, name) {
+    // A join pressed in the phone sidebar must not leave that panel covering the strip's controls.
+    var appEl = document.querySelector('.oc-app');
+    if (appEl && appEl.getAttribute('data-oc-panel') === 'side') {
+      var navToggle = document.querySelector('.oc-global-nav-toggle');
+      if (navToggle) navToggle.click();
+    }
     if (joined || connecting) teardown(null);
     stripError = false;
     stripTalk = !!talk; stripName = name || '';
