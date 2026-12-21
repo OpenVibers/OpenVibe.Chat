@@ -237,7 +237,8 @@ t('command outcomes and private replies do not become public messages or durable
     h.netFriends.names.set(target.subject_id, { username: target.username });
     try {
         const join = async (ws, id, embed) => {
-            ws.sendJson({ type: 'join', channel: 'channelstar', channelUserId: them.id, channel_embed: embed, join_id: id });
+            ws.sendJson({ type: 'join', channel: 'channelstar', channelUserId: them.id, channel_embed: embed, join_id: id, ...(!embed ? { stream_id: active } : {}) });
+            if (!embed) await ws._barrier();
             return ws.next((m) => m.type === 'auth' && (!embed || m.join_id === id));
         };
         const bound = (await Promise.all([join(author, 22, true), join(guest, 23, true), join(legacy, 24, false), join(mod, 25, true)]))[0];
@@ -254,6 +255,58 @@ t('command outcomes and private replies do not become public messages or durable
             assert.match(frame.message, copy);
             return frame;
         }
+        // Each case is independent, so the fail-first run shows every missing disposition.
+        const regressions = [];
+        async function verify(label, task) {
+            try { await task(); } catch (err) { regressions.push(label + ': ' + err.message); }
+        }
+        const unlinked = 'This account is not linked to an OpenVibe account yet — sign in again and retry.';
+        const draft = '/paste Retry this unchanged harmless fixture';
+        await verify('confirmed Paste refusal and unchanged retry', async () => {
+            overrides.paste = { status: 502, body: { error: unlinked } };
+            try {
+                const refused = await command(draft, 'refused', /sign in again and retry/);
+                assert.equal(refused.message, unlinked);
+                assert.equal(refused.href, undefined);
+            } finally { delete overrides.paste; }
+            assert.equal((await command(draft, 'performed', /Paste shared/)).href, 'https://openvibe.community/p/abc123');
+        });
+
+        for (const [word, choice] of [['!1', 'left'], ['!2', 'right'], ['!tie', 'tie']]) {
+            await verify('accepted Bench ' + choice, async () => {
+                overrides['bench-vote'] = { status: 200, body: { ok: true, message: 'Your Bench vote is counted.' } };
+                const before = h.live.effects.length;
+                await command(word, 'performed', /Bench vote is counted/);
+                const votes = h.live.effects.slice(before).filter(e => e.name === 'bench-vote');
+                assert.deepEqual(votes.map(e => [e.body.stream_id, e.body.viewer_user_id, e.body.choice]), [[active, alice.id, choice]]);
+            });
+        }
+        await verify('explicit and ambiguous Bench responses', async () => {
+            overrides['bench-vote'] = { status: 200, body: { ok: false, message: 'You already voted, or voting has closed.' } };
+            await command('!1', 'refused', /already voted/);
+            for (const bad of [{ status: 200, body: { message: 'No outcome' } }, { status: 503, body: {} }, { disconnect: true }]) {
+                overrides['bench-vote'] = bad;
+                await command('!2', 'uncertain', /vote was not confirmed/);
+            }
+        });
+        delete overrides['bench-vote'];
+
+        await verify('GIF fanout and private acknowledgement', async () => {
+            await command('!gotti', 'performed', /GIF sent/);
+            const gif = await guest.next(m => m.type === 'gotti');
+            assert.ok(gif.gif_url);
+            assert.equal(Object.hasOwn(gif, 'send_id'), false, 'a public GIF is not the sender acknowledgement');
+        });
+        await verify('private Rundown replies and confirmed read refusal', async () => {
+            overrides['arena-command'] = { status: 200, body: { handled: true, replies: [{ type: 'system', message: 'Private Rundown fixture reply' }] } };
+            await command('!arena', 'performed', /Private Rundown fixture reply/);
+            overrides['arena-command'] = { status: 200, body: { handled: true, replies: [{ type: 'system', message: 'Easy — one command every few seconds.' }] } };
+            await command('!hype', 'refused', /one command every few seconds/);
+            overrides['arena-command'] = { status: 200, body: { handled: true } };
+            await command('!beef', 'uncertain', /Rundown reply was not confirmed/);
+        });
+        delete overrides['arena-command'];
+
         const paste = await command('/paste This is an inert fixture', 'performed', /Paste shared/);
         assert.equal(paste.href, 'https://openvibe.community/p/abc123');
         const pasteNotice = await guest.next(m => m.type === 'system' && m.message.includes(paste.href));
@@ -282,6 +335,20 @@ t('command outcomes and private replies do not become public messages or durable
         await command('!sr banana', 'refused', /direct HTTP or HTTPS/);
         overrides['media-queue:add'] = { status: 400, body: { error: 'Only direct media URLs are supported right now' } };
         await command(media, 'refused', /Only direct media URLs/);
+        for (const [i, reason] of [
+            'This channel charges per minute, and the length of that link could not be read.',
+            'Could not resolve that host',
+        ].entries()) {
+            await verify('proven pre-charge refusal ' + i, async () => {
+                const text = media + '?precharge=' + i;
+                overrides['media-queue:add'] = { status: 400, body: { error: reason } };
+                try {
+                    const refused = await command(text, 'refused', /per minute|resolve that host/);
+                    assert.equal(refused.message, reason);
+                } finally { delete overrides['media-queue:add']; }
+                await command(text, 'performed', /Added to the media queue/);
+            });
+        }
         overrides['media-queue:add'] = { status: 403, body: { error: 'not permitted' } };
         await command(media, 'refused', /refused the media request/);
         for (const bad of [
@@ -365,12 +432,22 @@ t('command outcomes and private replies do not become public messages or durable
         h.live.mediaState.queue = [];
         await command('!queue', 'performed', /The media queue is empty/);
         await command('/not-a-chat-command', 'refused', /Unknown command:/);
-        assert.ok(!guest.all.some(m => observed.includes(m.send_id) || /^(?:Queued: #1 Private reply fixture queue|Color set to|Commands: \/help)/.test(m.message || '')), 'the same-room witness did not receive private content');
+        assert.ok(!guest.all.some(m => observed.includes(m.send_id) || /^(?:Queued: #1 Private reply fixture queue|Color set to|Commands: \/help|Your Bench vote is counted|Private Rundown fixture reply|GIF sent)/.test(m.message || '')), 'the same-room witness did not receive private content');
         for (const send of ids) assert.ok(!await h.db.get('SELECT 1 FROM channel_send_receipts WHERE send_id = ?', [send]));
         time += 5000;
         legacy.sendJson({ type: 'chat', message: '/help' });
         const old = await legacy.next(m => m.type === 'system' && /Commands: \/help/.test(m.message || ''));
         assert.ok(!Object.hasOwn(old, 'send_id'), 'the existing Live and bot socket reply shape is unchanged');
+        time += 5000;
+        overrides['bench-vote'] = { status: 200, body: { ok: true, message: 'Legacy vote accepted.' } };
+        legacy.sendJson({ type: 'chat', message: '!1' });
+        const oldVote = await legacy.next(m => m.type === 'system' && m.message === 'Legacy vote accepted.');
+        assert.equal(Object.hasOwn(oldVote, 'send_id'), false);
+        time += 5000;
+        overrides['arena-command'] = { status: 200, body: { handled: true, replies: [{ type: 'system', message: 'Legacy Rundown reply.' }] } };
+        legacy.sendJson({ type: 'chat', message: '!arena' });
+        assert.equal(Object.hasOwn(await legacy.next(m => m.type === 'system' && m.message === 'Legacy Rundown reply.'), 'send_id'), false);
+        assert.deepEqual(regressions, []);
     } finally {
         h.live.colorResponse = null;
         for (const key of Object.keys(overrides)) delete overrides[key];

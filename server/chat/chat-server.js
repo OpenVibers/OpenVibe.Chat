@@ -98,6 +98,14 @@ const ROBOT_LINE_WORDS = new Set(['drive', 'join', 'line', 'turn', 'leave']);
 // Live's media effect wraps both validation and post-queue errors in HTTP 400.
 // Only recognized rejections that happened before queuing/payment are safe to retry.
 const mediaRefusal = /^(?:Usage: !sr <media url>|Give me a link to queue\.|Only direct media URLs are supported right now|Only http and https links are supported|Unsupported media URL\. Supported: YouTube, Vimeo, direct audio\/video files|Media requests are disabled for this channel|(?:YouTube|Vimeo|Direct media|Live stream) requests are disabled for this channel|That media is already in the queue|You already have \d+ active request\(s\) in queue|Too long \(\d+m\d+s\)\. Max allowed: \d+m\.|Not enough OpenCoins — this costs \d+\.|Not enough channel points — this costs \d+, you have \d+\.)$/;
+// The current Live wire does not distinguish known pre-write refusals from an ambiguous
+// 400/502. Match only its fixed, pre-dispatch messages; never infer from the status alone.
+const mediaLookupRefusals = new Set([
+    'That address is not reachable from here',
+    'Could not resolve that host',
+    'This channel charges per minute, and the length of that link could not be read.',
+]);
+const pasteNeedsSignIn = 'This account is not linked to an OpenVibe account yet — sign in again and retry.';
 const deniedEffect = (err) => [401, 403, 404].includes(err?.status);
 
 function pasteLink(slug) {
@@ -1696,20 +1704,43 @@ class ChatServer {
         // the sender-only replies come back in the effect response and this socket sends them; on the old
         // bridge path the body carries none and Live's sendToConn answers the connection itself.
         if (ctx.ARENA_COMMANDS.includes(cmd)) {
-            ctx.effects.arenaCommand(client, cmd, parts).then((r) => {
-                for (const reply of (r && Array.isArray(r.replies) ? r.replies : [])) this.sendTo(ws, reply);
-            }).catch((err) => console.warn('[Chat] arena-command:', err.message));
+            ctx.effects.arenaCommand(client, cmd, parts).then((result) => {
+                const replies = Array.isArray(result?.replies) ? result.replies : [];
+                if (!commandReply) {
+                    for (const frame of replies) this.sendTo(ws, frame);
+                    return;
+                }
+                // These legacy commands now read The Rundown. A handled flag alone does not
+                // prove a private answer arrived; never mistake it for a completed read.
+                const message = replies.filter(f => f?.type === 'system' && typeof f.message === 'string')
+                    .map(f => f.message.trim()).filter(Boolean).join('\n');
+                if (result?.handled !== true || !message) reply('uncertain', 'The Rundown reply was not confirmed.');
+                else if (message.startsWith('Easy — one command every few seconds.')) reply('refused', message);
+                else if (message.startsWith('The Rundown: ')) reply('refused', 'Could not read The Rundown. Try again.');
+                else reply('performed', message);
+            }).catch((err) => {
+                if (commandReply) reply('uncertain', 'The Rundown reply was not confirmed.');
+                else console.warn('[Chat] arena-command:', err.message);
+            });
             return;
         }
 
         if (cmd === '!1' || cmd === '!2' || cmd === '!tie') {
-            if (!client.user?.id) { this.sendTo(ws, { type: 'system', message: 'Sign in to vote in Bench.' }); return; }
-            if (!client.streamId) { this.sendTo(ws, { type: 'system', message: 'Join a live stream to vote in Bench.' }); return; }
+            const failed = 'Bench could not count that vote.';
+            if (!client.user?.id) { reply('refused', 'Sign in to vote in Bench.'); return; }
+            if (!client.streamId) { reply('refused', 'Join a live stream to vote in Bench.'); return; }
             const choice = cmd === '!1' ? 'left' : cmd === '!2' ? 'right' : 'tie';
             try {
                 const result = await ctx.effects.benchVote(client.streamId, client.user.id, choice);
-                this.sendTo(ws, { type: 'system', message: result.message || 'Bench could not count that vote.' });
-            } catch (err) { this.sendTo(ws, { type: 'system', message: 'Bench could not count that vote.' }); }
+                const message = typeof result?.message === 'string' && result.message.trim() ? result.message : null;
+                if (!commandReply) reply('performed', message || failed);
+                else if (result?.ok === true) reply('performed', message || 'Your Bench vote is counted.');
+                else if (result?.ok === false) reply('refused', message || failed);
+                else reply('uncertain', 'The Bench vote was not confirmed.');
+            } catch (err) {
+                if (!commandReply || deniedEffect(err)) reply('refused', failed);
+                else reply('uncertain', 'The Bench vote was not confirmed.');
+            }
             return;
         }
 
@@ -1750,12 +1781,11 @@ class ChatServer {
                 } catch { /* non-critical */ }
             }
 
-            if (client.streamId) {
-                await this.broadcastToStream(client.streamId, gottiMsg);
-                await this.forwardToGlobal(client.streamId, gottiMsg);
-            } else {
-                await this.broadcastGlobal(gottiMsg);
-            }
+            const streamId = client.streamId;
+            if (streamId) await this.broadcastToStream(streamId, gottiMsg);
+            else await this.broadcastGlobal(gottiMsg);
+            if (commandReply) reply('performed', 'GIF sent.');
+            if (streamId) await this.forwardToGlobal(streamId, gottiMsg);
             return;
         }
 
@@ -1840,7 +1870,8 @@ class ChatServer {
                             reason: 'Media request purchase',
                         });
                     }).catch((err) => {
-                        if (commandReply && (deniedEffect(err) || (err?.status === 400 && mediaRefusal.test(err.message)))) {
+                        if (commandReply && (deniedEffect(err) || (err?.status === 400
+                            && (mediaRefusal.test(err.message) || mediaLookupRefusals.has(err.message))))) {
                             reply('refused', err.status === 400 ? err.message : 'Live refused the media request.');
                         } else if (commandReply) reply('uncertain', 'The media request was not confirmed.');
                         else this.sendTo(ws, { type: 'system', message: err.message || 'Failed to add media request.' });
@@ -2484,7 +2515,8 @@ class ChatServer {
                             message: `📋 ${client.displayName || client.username || 'Anonymous'} shared a paste: ${pasteUrl}`,
                         });
                     }).catch((err) => {
-                        if (commandReply && deniedEffect(err)) reply('refused', 'Live refused the paste.');
+                        if (commandReply && err?.status === 502 && err.message === pasteNeedsSignIn) reply('refused', pasteNeedsSignIn);
+                        else if (commandReply && deniedEffect(err)) reply('refused', 'Live refused the paste.');
                         else if (commandReply) reply('uncertain', 'The paste was not confirmed.');
                         else this.sendTo(ws, { type: 'system', message: 'Failed to create paste.' });
                     });

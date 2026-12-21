@@ -408,6 +408,32 @@ on('commands')('the signed-in command outcome and URL renderer match across view
                     await run('/clear', 'You do not have permission.', true);
                     assert.equal(await view('document.querySelector("#oc-channel-note a") === null'), true);
                     await run('!sr banana', 'direct HTTP or HTTPS media link', true);
+                    const overrides = h.live.commandResponses;
+                    const retry = async (words, refusalText, doneText, name, response) => {
+                        overrides[name] = response;
+                        try { await run(words, refusalText, true); }
+                        finally { delete overrides[name]; }
+                        tick += 5000;
+                        await submit(view); // do not edit: a definite refusal must allow the same draft
+                        await wait(() => view('document.querySelector("#oc-channel-note").textContent.includes(' + JSON.stringify(doneText) + ')'), doneText);
+                        assert.equal(await draft(view), '');
+                    };
+                    await retry('/paste Retry the same harmless words', 'sign in again and retry', 'Paste shared.', 'paste', {
+                        status: 502, body: { error: 'This account is not linked to an OpenVibe account yet — sign in again and retry.' }
+                    });
+                    await retry('!sr https://media.example/fixture.mp4', 'length of that link could not be read', 'Added to the media queue.', 'media-queue:add', {
+                        status: 400, body: { error: 'This channel charges per minute, and the length of that link could not be read.' }
+                    });
+                    overrides['bench-vote'] = { status: 200, body: { ok: true, message: 'Your Bench vote is counted.' } };
+                    overrides['arena-command'] = { status: 200, body: { handled: true, replies: [{ type: 'system', message: 'Private Rundown fixture reply' }] } };
+                    try {
+                        await run('!1', 'Your Bench vote is counted.');
+                        await run('!arena', 'Private Rundown fixture reply');
+                        await run('!gotti', 'GIF sent.');
+                    } finally {
+                        delete overrides['bench-vote'];
+                        delete overrides['arena-command'];
+                    }
                     await run('/color tomato', 'Usage: /color', true);
                     assert.equal(h.live.users.get(me.id).profile_color, color);
                     await run('/not-a-chat-command', 'Unknown command:', true);
