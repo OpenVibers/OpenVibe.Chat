@@ -36,9 +36,9 @@ const page = (theme) => [
     '<script>try{localStorage.setItem("ov_theme",' + JSON.stringify(JSON.stringify({ id: theme, variables: THEMES[theme] })) + ');}catch(e){}</script>',
     '<script src="/shared/theme-loader.js" defer></script>',
     '<link rel="stylesheet" href="/web/chat.css"><link rel="stylesheet" href="/web/chat-shell.css"></head>',
-    '<body class="oc"><main class="oc-main" style="min-height:100vh;display:flex;align-items:flex-end"><div style="width:100%;padding:16px">',
-    shell.shell({ main: composer, mainLabel: 'Global chat' }),
-    '</div></main><script src="/web/chat-shell.js" defer></script><script src="/web/emote-picker.js" defer></script></body></html>',
+    '<body class="oc">',
+    shell.shell({ rail: shell.rail({ global: true, anon: false }), side: '<nav class="oc-side-nav" aria-label="Global chat"></nav>', sideLabel: 'Global chat', main: '<ol class="oc-feed oc-bubbles" id="oc-feed"></ol>' + composer, mainLabel: 'Global chat' }),
+    '<script src="/web/chat-shell.js" defer></script><script src="/web/emote-picker.js" defer></script></body></html>',
 ].join('');
 
 const server = http.createServer((req, res) => {
@@ -84,7 +84,7 @@ const openPicker = async (p) => {
     await wait(400);
 };
 
-const GEO = "(() => { const btn = document.getElementById('oc-emote-btn'); const br = btn.getBoundingClientRect(); const panel = document.querySelector('.oc-emote-panel'); const choices = [...document.querySelectorAll('.oc-emote-choice')]; const pr = panel.getBoundingClientRect(); const fr = document.getElementById('oc-compose').getBoundingClientRect(); return { trigger: [Math.round(br.width), Math.round(br.height)], heights: choices.map((c) => Math.round(c.getBoundingClientRect().height)), widths: choices.map((c) => Math.round(c.getBoundingClientRect().width)), srcs: choices.map((c) => { const i = c.querySelector('img'); return i ? i.getAttribute('src') : ''; }), drawn: choices.map((c) => { const i = c.querySelector('img'); return !!(i && i.complete && i.naturalWidth > 0); }), above: pr.bottom <= fr.top + 1, shown: panel.getClientRects().length > 0 }; })()";
+const GEO = "(() => { const btn = document.getElementById('oc-emote-btn'); const br = btn.getBoundingClientRect(); const panel = document.querySelector('.oc-emote-panel'); const choices = [...document.querySelectorAll('.oc-emote-choice')]; const pr = panel.getBoundingClientRect(); const fr = document.getElementById('oc-compose').getBoundingClientRect(); return { trigger: [Math.round(br.width), Math.round(br.height)], heights: choices.map((c) => Math.round(c.getBoundingClientRect().height)), widths: choices.map((c) => Math.round(c.getBoundingClientRect().width)), srcs: choices.map((c) => { const i = c.querySelector('img'); return i ? i.getAttribute('src') : ''; }), drawn: choices.map((c) => { const i = c.querySelector('img'); return !!(i && i.complete && i.naturalWidth > 0); }), above: pr.bottom <= fr.top + 1, shown: panel.getClientRects().length > 0, onScreen: pr.top >= 0 && pr.bottom <= window.innerHeight && pr.left >= 0 && pr.right <= window.innerWidth, screen: [window.innerWidth, window.innerHeight] }; })()";
 const SEND = "(() => { const s = document.querySelector('.oc-send'); const cs = getComputedStyle(s); return { empty: document.getElementById('oc-compose').classList.contains('is-empty'), bg: cs.backgroundColor, tr: cs.transform, value: document.getElementById('oc-input').value }; })()";
 
 (async () => {
@@ -111,6 +111,7 @@ const SEND = "(() => { const s = document.querySelector('.oc-send'); const cs = 
                 assert.ok(geo.heights.every((x) => x >= 44), where + ': every choice is a finger tall: ' + geo.heights.join(','));
                 assert.ok(geo.widths.every((x) => x >= 44), where + ': every choice is a finger wide: ' + geo.widths.join(','));
                 assert.ok(geo.above, where + ': the picker is above the composer');
+                assert.ok(geo.onScreen, where + ': the picker is on the screen ' + JSON.stringify(geo.screen));
 
                 // A selection is replaced by the emote.
                 await p.evaluate("(() => { const i = document.getElementById('oc-input'); i.focus(); i.value = 'hello world'; i.setSelectionRange(6, 11); })()");

@@ -112,9 +112,10 @@
       return;
     }
     var list = el('div', 'oc-emote-list');
-    emotes.slice(0, MAX_TILES).forEach(function (e) {
+    // The tiles that have a code: an entry without one is not an emote and may not take a tile's place.
+    var usable = emotes.filter(function (e) { return String(e.code || ''); });
+    usable.slice(0, MAX_TILES).forEach(function (e) {
       var code = String(e.code || '');
-      if (!code) return;
       var b = el('button', 'oc-emote-choice');
       b.type = 'button';
       b.setAttribute('aria-label', code);
@@ -127,8 +128,8 @@
       list.append(b);
     });
     panel.append(list);
-    if (emotes.length > MAX_TILES) {
-      var more = el('p', 'oc-muted', 'and ' + (emotes.length - MAX_TILES) + ' more');
+    if (usable.length > MAX_TILES) {
+      var more = el('p', 'oc-muted', 'and ' + (usable.length - MAX_TILES) + ' more');
       panel.append(more);
     }
   }
