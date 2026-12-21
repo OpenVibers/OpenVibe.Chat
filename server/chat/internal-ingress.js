@@ -142,7 +142,9 @@ async function writeMessage(b) {
     }
     if (b.stream_id && !await ctx.ensureStream(b.stream_id)) missing('Stream not found');
     const saved = await db.saveChatMessage({
-        ...b, is_global: b.is_global ?? (!b.stream_id && !b.channel_user_id), is_filtered: b.frame?.filtered === true,
+        ...b,
+        is_global: b.is_global ?? (!b.stream_id && !b.channel_user_id),
+        is_filtered: b.frame?.filtered === true ? 1 : 0,
     });
     const id = Number(saved.lastInsertRowid);
     const channelUserId = b.channel_user_id || (b.stream_id ? (await ctx.getStreamById(b.stream_id))?.user_id : null) || null;

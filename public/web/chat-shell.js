@@ -189,6 +189,7 @@
       b.setAttribute('aria-pressed', b.getAttribute('data-oc-panel-toggle') === name ? 'true' : 'false');
     });
   }
+  app.addEventListener('ov:chat:show-conversation', function () { panel('main'); });
   document.addEventListener('click', function (e) {
     var b = e.target.closest && e.target.closest('[data-oc-panel]');
     if (!b || b === app) return;

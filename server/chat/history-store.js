@@ -19,6 +19,7 @@
  * `readDelta` and calling `invalidate(room)` from the write path — nothing in the routes changes.
  */
 const relayVisibility = require('./relay-visibility');
+const { publicRows } = require('./public-rows');
 const db = require('../db/database');
 const linkCards = require('./link-cards');
 const linkPreviews = require('./link-previews');
@@ -141,6 +142,7 @@ async function page(room, { limit, before, channelUsername, decorate, fresh } = 
     await linkCards.hydrate(messages, 'chat_messages');
     await linkPreviews.attach(messages, 'chat');
     for (const message of messages) delete message.edit_history;
+    publicRows(messages);
     return { messages, latest_id: latestIdOf(rows), more: page.more };
 }
 
@@ -162,6 +164,7 @@ async function delta(room, { afterId, limit, channelUsername, decorate } = {}) {
     await linkCards.hydrate(messages, 'chat_messages');
     await linkPreviews.attach(messages, 'chat');
     for (const message of messages) delete message.edit_history;
+    publicRows(messages);
     return { messages, latest_id: latestIdOf(rows) || after, complete, deleted_ids: await deletedIds(room, after) };
 }
 
@@ -209,7 +212,7 @@ async function search(room, { q, before, limit = 30 } = {}) {
     const n = Math.min(Math.max(1, parseInt(limit, 10) || 30), 50);
     s += ' ORDER BY cm.id DESC LIMIT ?'; params.push(n + 1);
     const rows = await db.all(s, params);
-    return { messages: await relayVisibility.filter(rows.slice(0, n)), more: rows.length > n };
+    return { messages: publicRows(await relayVisibility.filter(rows.slice(0, n))), more: rows.length > n };
 }
 
 module.exports = { page, delta, deletedIds, invalidate, clampLimit, search, likeOf, SEARCH_WINDOW, PAGE_MEMO_MS, DELETED_WINDOW };
