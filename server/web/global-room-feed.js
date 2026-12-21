@@ -35,14 +35,14 @@ function renderRows(rows, render, presentation = mark) {
         const count = run.messages.length;
         const label = esc(run.label) + '’s room';
         const link = run.subject ? '<a class="oc-global-room-link" href="https://openvibe.live/u/' +
-            esc(run.subject) + '">in ' + label + '</a>' : '<span class="oc-global-room-link">in ' + label + '</span>';
-        const button = count > 2 ? '<button class="oc-global-room-toggle" type="button" aria-expanded="false">+' +
-            (count - 2) + ' more from ' + label + '</button>' : '';
+            esc(run.subject) + '" target="_blank" rel="noopener">in ' + label + '</a>' : '<span class="oc-global-room-link">in ' + label + '</span>';
+        const list = (messages, first = false) => '<ol class="oc-global-room-lines">' +
+            messages.map((m, i) => render(m, { room: true, tag: first && i === 0 ? link : '' })).join('\n') + '</ol>';
+        const disclosure = count > 2 ? '<details class="oc-global-room-disclosure"><summary class="oc-global-room-toggle">+' +
+            (count - 2) + ' more from ' + label + '</summary>' + list(run.messages.slice(2)) + '</details>' : '';
         out.push('<li class="oc-global-room" data-room-owner="' + esc(run.owner) + '" data-room-subject="' +
-            esc(run.subject) + '" data-room-label="' + esc(run.label) + '"><ol class="oc-global-room-lines">' +
-            run.messages.map((m, i) => render(m, { room: true, tag: i === 0 ? link : '',
-                fold: i === 2 ? 'fade' : i > 2 ? 'hidden' : '' })).join('\n') +
-            '</ol>' + button + '</li>');
+            esc(run.subject) + '" data-room-label="' + esc(run.label) + '">' +
+            list(run.messages.slice(0, 2), true) + disclosure + '</li>');
         run = null;
     };
     for (const m of rows) {

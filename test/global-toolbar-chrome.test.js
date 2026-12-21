@@ -331,7 +331,7 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         if (approx === 390) assert.deepEqual(hiddenGuest, [false, '+1'], key + ' hidden people count without impersonating a guest');
         assert.ok(f.eventGlyphs.length && f.eventGlyphs.every(r => r.width === 24 && r.height === 24), key + ' event glyphs use 24 px art');
         assert.ok(f.fonts.length && f.fonts.every(([, size]) => size >= 12), key + ' event and room metadata remain readable: ' + JSON.stringify(f.fonts));
-        assert.ok(f.roomLinks.length === 1 && f.roomLinks.every(r => r.width > 0 && r.x >= -1 && r.right <= f.width + 1), key + ' inline link to the source room ' + JSON.stringify(f.roomLinks));
+        assert.ok(f.roomLinks.length === 1 && f.roomLinks.every(r => hit(r) && r.x >= -1 && r.right <= f.width + 1), key + ' inline link to the source room ' + JSON.stringify(f.roomLinks));
         assert.equal(f.roomToggle.length, 0, key + ' a single room message needs no expand control');
         assert.ok(f.filters.length === 3 && f.filters.every(hit), key + ' filter targets');
         assert.ok(f.composer.length >= 3 && f.composer.every(hit), key + ' composer controls');

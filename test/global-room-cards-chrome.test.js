@@ -106,9 +106,9 @@ function mockWire() {
             const html = await r.text();
             assert.equal(r.status, 200, html.slice(0, 300));
             assert.equal((html.match(/class="oc-global-room"/g) || []).length, 1);
-            assert.match(html, /class="oc-global-room-link" href="https:\/\/openvibe\.live\/u\/[^"]+">in GraveGateKeeper’s room/);
-            assert.match(html, /class="oc-msg oc-global-room-fade"/);
-            assert.equal((html.match(/class="oc-msg" hidden data-id/g) || []).length, 2);
+            assert.match(html, /class="oc-global-room-link" href="https:\/\/openvibe\.live\/u\/[^"]+" target="_blank" rel="noopener">in GraveGateKeeper’s room/);
+            assert.match(html, /<details class="oc-global-room-disclosure"><summary class="oc-global-room-toggle">\+3 more from GraveGateKeeper’s room<\/summary>/);
+            assert.doesNotMatch(html, /oc-global-room-fade|class="oc-msg" hidden data-id/);
             assert.doesNotMatch(html, /oc-global-room-count|oc-global-room-preview/);
             assert.doesNotMatch(html, /Unbound row must not show|Unbound AI must not become Global/);
             assert.match(html, /chat-ai-mark-client\.js.*defer/);
@@ -121,7 +121,35 @@ function mockWire() {
         const blocked = ['https://openvibe.*/*', 'https://*.openvibe.*/*', 'https://cdn*/*', 'https://fonts*/*',
             'https://static.cloudflareinsights.com/*', 'https://cdnjs.cloudflare.com/*'];
         const shots = process.env.OV_ROOM_ROW_SHOTS;
-        for (const [width, theme] of [[390, 'dark'], [390, 'light'], [1280, 'light']]) {
+        for (const [width, theme] of [[390, 'dark'], [390, 'light'], [1280, 'dark'], [1280, 'light']]) {
+            const c = await browser.newContext();
+            try {
+                const pg = await b.openPage(browser, c, { width, height: 900, block: [...blocked, '*/web/global-room-feed.js*'] });
+                await pg.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
+                await pg.send('Emulation.setScriptExecutionDisabled', { value: true });
+                await pg.goto(h.base + '/', { maxMs: 12000 });
+                const details = "document.querySelector('.oc-global-room-disclosure')";
+                const summary = details + '.querySelector("summary")';
+                const last = details + '.querySelector(".oc-msg:last-child")';
+                await b.eventually(async () => {
+                    assert.equal(await pg.evaluate(details + '?.open ?? null'), false);
+                    assert.equal(await pg.evaluate(`getComputedStyle(${summary}).minBlockSize`), '44px');
+                }, { timeout: 6000 });
+                await pg.evaluate(summary + '.textContent += " ' + 'LongRoomName'.repeat(8) + '’s room"');
+                assert.equal(await pg.evaluate(`(() => {
+                    const feed = document.getElementById('oc-feed');
+                    const control = ${summary}.getBoundingClientRect();
+                    return control.width >= 44 && control.height >= 44 && control.right <= feed.getBoundingClientRect().right
+                        && feed.scrollWidth <= feed.clientWidth;
+                })()`), true, 'native disclosure label wraps even without spaces');
+                await pg.evaluate(summary + '.click()');
+                assert.deepEqual(await pg.evaluate(`[location.pathname, ${details}?.open]`), ['/', true]);
+                assert.ok(await pg.evaluate(last + '.getBoundingClientRect().height > 0'), 'the fifth message is reachable with scripts disabled');
+            } finally {
+                await browser.send('Target.disposeBrowserContext', { browserContextId: c.id });
+            }
+        }
+        for (const [width, theme] of [[390, 'dark'], [390, 'light'], [1280, 'dark'], [1280, 'light']]) {
             const c = await browser.newContext();
             try {
                 const pg = await b.openPage(browser, c, { width, height: 900, block: blocked });
@@ -160,7 +188,14 @@ function mockWire() {
                 assert.equal(await view(room + ".querySelector('details') === null"), true);
                 assert.equal(await view("getComputedStyle(" + room + ").backgroundColor"), 'rgba(0, 0, 0, 0)');
                 assert.match(await view("getComputedStyle(" + room + ".querySelector('.oc-global-room-fade')).maskImage"), /40%/);
-                assert.equal(await view(room + ".querySelector('.oc-global-room-link').href"), 'https://openvibe.live/u/' + OWNER);
+                const checkRoomLink = async (card) => {
+                    assert.deepEqual(await view(`(() => {
+                        const link = ${card}.querySelector('.oc-global-room-link');
+                        const { width, height } = link.getBoundingClientRect();
+                        return [link.href, link.target, link.rel, width >= 44, height >= 44];
+                    })()`), ['https://openvibe.live/u/' + OWNER, '_blank', 'noopener', true, true]);
+                };
+                await checkRoomLink(room);
                 assert.equal(await view(room + ".querySelectorAll('.oc-global-room-link').length"), 1);
                 assert.ok(await view(room + ".querySelector('.oc-spoiler') !== null"), 'normal room text retains its spoiler control');
                 assert.equal(await view(toggle + '.textContent'), '+3 more from GraveGateKeeper’s room');
@@ -200,6 +235,7 @@ function mockWire() {
                 }, { timeout: 4000 });
                 assert.equal(await view(second + ".querySelector('.oc-global-room-toggle')"), null);
                 assert.equal(await view(second + ".querySelector('.oc-global-room-link').textContent"), 'in GraveGateKeeper’s room');
+                await checkRoomLink(second);
                 await shot('singleton');
                 await view('receiveChat(' + JSON.stringify(wire('room', 801, 'AI after hydration', true)) + ')');
                 assert.deepEqual(await view(tally), { cards: 2, global: 3, shown: 5, nested: 7, visibleAi: 2, overflow: 0, faded: 1 });
@@ -227,6 +263,7 @@ function mockWire() {
                     assert.equal(s.cards, 2); assert.equal(s.global, 4); assert.equal(s.nested, 7); assert.equal(s.visibleAi, 2);
                     assert.deepEqual((await ids()).slice(-3), [801, 802, 803]);
                 }, { timeout: 3500 });
+                await checkRoomLink(second);
                 const humanReply = { ...wire('global', 804, 'A reply to a person'), reply_to: { id: 802, username: 'Speaker', message: 'Recovered human preview' } };
                 const aiReply = { ...wire('global', 805, 'A reply to an AI viewer'), reply_to: { id: 801, username: 'luckymuffin42', message: 'AI after hydration', source_platform: 'ai' } };
                 const liveCard = { ...wire('global', 806, 'A live announcement'), message_type: 'system',

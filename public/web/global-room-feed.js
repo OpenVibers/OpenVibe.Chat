@@ -18,6 +18,13 @@
     function cardOf(row) { return row && row.closest('.oc-global-room'); }
     function update(card) {
       var list = lines(card);
+      var disclosure = card.querySelector(':scope > .oc-global-room-disclosure');
+      var restoreFocus = disclosure && disclosure.querySelector('summary') === document.activeElement;
+      if (disclosure) {
+        card.toggleAttribute('data-expanded', disclosure.open);
+        list.append.apply(list, Array.from(lines(disclosure).children));
+        disclosure.remove();
+      }
       var rows = Array.from(list.querySelectorAll(':scope > .oc-msg'));
       if (!rows.length) { card.remove(); return; }
       var items = rows.filter(function (row) { return !row.classList.contains('oc-hidden-line'); });
@@ -29,7 +36,11 @@
           if (tag) tag.remove();
           tag = node(subject ? 'a' : 'span', 'oc-global-room-link');
         }
-        if (subject) tag.href = 'https://openvibe.live/u/' + subject;
+        if (subject) {
+          tag.href = 'https://openvibe.live/u/' + subject;
+          tag.target = '_blank';
+          tag.rel = 'noopener';
+        }
         if (tag.textContent !== 'in ' + label) tag.textContent = 'in ' + label;
         if (tag.parentNode !== items[0]) items[0].appendChild(tag);
       } else if (tag) tag.remove();
@@ -54,6 +65,7 @@
         toggle.setAttribute('aria-expanded', String(expanded));
         var text = expanded ? 'Show less' : '+' + (items.length - 2) + ' more from ' + label;
         if (toggle.textContent !== text) toggle.textContent = text;
+        if (restoreFocus && showToggle) toggle.focus({ preventScroll: true });
       }
     }
     function setExpanded(card, expanded, animate) {
@@ -162,7 +174,7 @@
     }
     feed.addEventListener('click', function (e) {
       var row = e.target.closest('.oc-global-room-fade');
-      var toggle = e.target.closest('.oc-global-room-toggle');
+      var toggle = e.target.closest('button.oc-global-room-toggle');
       var card = cardOf(row || toggle);
       if (!card) return;
       e.preventDefault();
