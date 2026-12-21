@@ -6,12 +6,14 @@
  *   POST /internal/chat/stats                         chat.stats.read             chat.stats-request@1 → chat.stats-result@1
  *                                                                                   kind site-daily → chat.site-daily-result@1 { days }
  *   GET  /internal/chat/messages                      chat.messages.read          → chat.messages-page@1
+ *   GET  /internal/chat/viewer-style/messages         chat.messages.read          → { messages, max_id } (direct Live service, default off)
  *   GET  /internal/chat/dm/block-state                chat.messages.read          → { blocked }
  *   POST /internal/chat/dm/peers                      chat.dm.peers.read          chat.dm-peers-result@1
  *                                                                                   { subject, candidates } → { subject, peers }
  *   GET  /internal/chat/timeline                      chat.analysis.read          → chat.timeline-result@1
  *   GET  /internal/chat/first-chat                    chat.analysis.read          → chat.first-chat-result@1 { first }
  *   GET  /internal/chat/first-chats                   chat.analysis.read          → { firsts, channel_firsts }
+ *   GET  /internal/chat/moderation/message-scope     chat.moderation.write       → { scope } (Live-only delete precheck)
  *   GET  /internal/chat/moderation/pending-ip         chat.moderation.queue.read  → chat.moderation-queue-result@1 { pending_ip }
  *   GET  /internal/chat/moderation/relay-users        chat.moderation.queue.read  → { relay_users }
  *   GET  /internal/chat/moderation/relay-users/:id    chat.moderation.queue.read  → { relay_user }
@@ -30,6 +32,10 @@
  * Every parameter is validated (unknown ones are 400) and bound; deleted, moderation-filtered and expired
  * messages are never returned, and hidden relay identities are dropped in SQL (same rules as
  * relay-visibility.filter, failing closed for relay rows while keeping native chat on a relay-policy outage).
+ *
+ * Ordinary `/messages` rows carry only allowlisted eligibility provenance in `metadata`, plus
+ * `is_deleted`, `is_filtered` and `auto_delete_at`. The dedicated Live viewer-style route separately
+ * requires current Chat eligibility and returns eligible rows with `metadata: null`.
  * Times in requests are epoch ms; chat_messages.timestamp is UTC 'YYYY-MM-DD HH:MM:SS' text, so a
  * window compares text and keeps the timestamp indexes.
  */
@@ -172,7 +178,104 @@ async function stats(req) {
 
 // ── N2: messages ──
 const MESSAGE_FILTERS = { channel_user_id: 'id', stream_id: 'id', user_id: 'id', anon_id: 80, username: 120, id: 'id' };
-const MESSAGE_COLUMNS = 'cm.id, cm.user_id, cm.anon_id, cm.username, cm.message, cm.message_type, cm.is_global, cm.stream_id, cm.channel_user_id, cm.source_platform, cm.reply_to_id, cm.timestamp';
+const MESSAGE_COLUMNS = 'cm.id, cm.user_id, cm.anon_id, cm.username, cm.message, cm.message_type, cm.is_global, cm.stream_id, cm.channel_user_id, cm.source_platform, cm.reply_to_id, cm.timestamp, cm.metadata, cm.is_deleted, cm.is_filtered, cm.auto_delete_at';
+
+// Eligibility provenance allowlist for Live's AI viewer style source (OpenVibe.Live#1657). Raw
+// chat_messages.metadata is a general JSON sidecar (viewer thread ids, Tips interaction ids,
+// badges, sound payloads, deploy cards, service fields); only these eligibility classes may be
+// derived from it, and always as canonical booleans / an allowlisted bot source.
+const BOT_FLAG_KEYS = [
+    'is_ai', 'isAi', 'is_bot', 'isBot', 'is_ai_viewer', 'isAiViewer', 'fromAi', 'from_ai',
+    'ai', 'bot', 'is_bot_account', 'isBotAccount', 'is_chatbot', 'isChatbot',
+    'assistant', 'is_assistant', 'isAssistant', 'vibe', 'is_vibe', 'isVibe',
+];
+const BOT_SOURCE_KEYS = ['source_platform', 'sourcePlatform', 'origin', 'kind', 'source'];
+const BOT_SOURCES = new Set(['ai', 'bot', 'vibe', 'vibe-voice', 'ambient', 'clone']);
+const OPT_OUT_FLAG_KEYS = [
+    'opted_out', 'is_opted_out', 'isOptedOut', 'opt_out', 'optOut',
+    'ai_opt_out', 'aiOptOut', 'data_processing_opt_out', 'do_not_train', 'ai_training_opt_out',
+];
+const OPT_OUT_MARKER_KEYS = ['opted_out_at', 'optedOutAt', 'opt_out_at', 'optOutAt'];
+const SYSTEM_FLAG_KEYS = ['system', 'is_system', 'isSystem'];
+const DELETED_FLAG_KEYS = ['deleted', 'is_deleted', 'isDeleted', 'deleted_flag'];
+const DELETED_MARKER_KEYS = ['deleted_at', 'deletedAt', 'deleted_by', 'deletedBy'];
+const HIDDEN_FLAG_KEYS = [
+    'hidden', 'is_hidden', 'isHidden', 'removed', 'is_removed', 'isRemoved',
+    'redacted', 'is_redacted', 'isRedacted', 'moderation_hidden', 'moderationHidden',
+    'mod_hidden', 'modHidden', 'hidden_by_moderator', 'suppressed',
+];
+const HIDDEN_MARKER_KEYS = [
+    'hidden_at', 'hiddenAt', 'removed_at', 'removedAt', 'redacted_at', 'redactedAt',
+    'redacted_by', 'redactedBy', 'moderation_hidden_at', 'moderationHiddenAt',
+];
+const FILTERED_FLAG_KEYS = ['is_filtered', 'isFiltered', 'filtered', 'moderated', 'blocked_by_moderation'];
+const FILTERED_MARKER_KEYS = ['filtered_at', 'filteredAt', 'moderated_at', 'moderatedAt'];
+const EXPIRED_FLAG_KEYS = ['expired', 'is_expired', 'isExpired'];
+const EXPIRY_KEYS = ['auto_delete_at', 'autoDeleteAt', 'expires_at', 'expiresAt', 'expire_at', 'expireAt', 'expired_at', 'expiredAt'];
+const OWNER_FLAG_KEYS = [
+    'is_owner', 'isOwner', 'owner', 'is_streamer', 'isStreamer', 'streamer', 'broadcaster',
+    'is_broadcaster', 'isBroadcaster', 'host', 'is_host', 'isHost', 'channel_owner', 'channelOwner',
+];
+const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+const flagTrue = (value) => value === true || value === 1 || value === '1'
+    || (typeof value === 'string' && value.trim().toLowerCase() === 'true');
+const markerPresent = (value) => {
+    if (value === undefined || value === null || value === false || value === '') return false;
+    return typeof value !== 'string' || value.trim() !== '';
+};
+function anyFlag(obj, keys) { return keys.some((key) => has(obj, key) && flagTrue(obj[key])); }
+function anyMarker(obj, keys) { return keys.some((key) => has(obj, key) && markerPresent(obj[key])); }
+
+/**
+ * Strict stored-metadata parse for eligibility: { ok:true, meta } for known absence (null, blank text,
+ * JSON null, or a JSON object) and { ok:false } for malformed provenance (bad JSON, arrays, scalars).
+ */
+function metadataObject(raw) {
+    if (raw == null) return { ok: true, meta: null };
+    let meta = raw;
+    if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (!trimmed) return { ok: true, meta: null };
+        try { meta = JSON.parse(trimmed); } catch { return { ok: false, meta: null }; }
+    }
+    if (meta === null) return { ok: true, meta: null };
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return { ok: false, meta: null };
+    return { ok: true, meta };
+}
+
+/** Parsed metadata object → canonical eligibility flags object, or null when none/known absence. */
+function provenanceOf(meta) {
+    if (!meta) return null;
+    const out = {};
+    let bot = anyFlag(meta, BOT_FLAG_KEYS);
+    let source = null;
+    for (const key of BOT_SOURCE_KEYS) {
+        if (!has(meta, key) || typeof meta[key] !== 'string') continue;
+        const value = meta[key].trim().toLowerCase();
+        if (!BOT_SOURCES.has(value)) continue;
+        bot = true;
+        if (!source) source = value;
+    }
+    if (bot) out.bot = true;
+    if (source) out.source = source;
+    if (anyFlag(meta, OPT_OUT_FLAG_KEYS) || anyMarker(meta, OPT_OUT_MARKER_KEYS)) out.opted_out = true;
+    if (anyFlag(meta, SYSTEM_FLAG_KEYS)) out.system = true;
+    if (anyFlag(meta, DELETED_FLAG_KEYS) || anyMarker(meta, DELETED_MARKER_KEYS)) out.deleted = true;
+    if (anyFlag(meta, HIDDEN_FLAG_KEYS) || anyMarker(meta, HIDDEN_MARKER_KEYS)) out.hidden = true;
+    if (anyFlag(meta, FILTERED_FLAG_KEYS) || anyMarker(meta, FILTERED_MARKER_KEYS)) out.filtered = true;
+    if (anyFlag(meta, EXPIRED_FLAG_KEYS) || anyMarker(meta, EXPIRY_KEYS)) out.expired = true;
+    if (anyFlag(meta, OWNER_FLAG_KEYS)) out.owner = true;
+    return Object.keys(out).length ? out : null;
+}
+
+/** Stored metadata JSON (or null) → sanitized JSON string of allowlisted eligibility provenance, or null. */
+function metadataProvenance(raw) {
+    const parsed = metadataObject(raw);
+    if (!parsed.ok || !parsed.meta) return null;
+    const out = provenanceOf(parsed.meta);
+    return out ? JSON.stringify(out) : null;
+}
+
 
 function messageRow(r) {
     return {
@@ -180,6 +283,8 @@ function messageRow(r) {
         message: String(r.message), message_type: r.message_type || 'chat', is_global: Number(r.is_global) ? 1 : 0,
         stream_id: num(r.stream_id), channel_user_id: num(r.channel_user_id), source_platform: text(r.source_platform),
         reply_to_id: num(r.reply_to_id), timestamp: String(r.timestamp || ''),
+        metadata: metadataProvenance(r.metadata), is_deleted: Number(r.is_deleted) ? 1 : 0,
+        is_filtered: Number(r.is_filtered) ? 1 : 0, auto_delete_at: text(r.auto_delete_at),
     };
 }
 
