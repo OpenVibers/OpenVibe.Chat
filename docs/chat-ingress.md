@@ -138,5 +138,5 @@ Keep username changes off until both services have shipped and existing-tab and 
 ## AI viewer style (Live-only)
 
 - `GET /internal/chat/viewer-style/messages` requires the direct `svc:live` service plus `chat.messages.read`. Use positive `stream_id` and `channel_user_id`, with optional `limit` at most 500.
-- Live verifies current public publication and creator consent before and after reading. Chat checks the same active stream and returns only the latest eligible chat rows. No person settings, consent decisions, raw metadata, or excluded message content leave Chat. The response is private and not cached.
+- Live verifies current public publication and creator consent before and after reading. Chat checks the same active stream, current author preferences, text, and relay visibility in a single database snapshot. No person settings, consent decisions, raw metadata, or excluded message content leave Chat. The response is private and not cached.
 - Default off: enable `OV_CHAT_VIEWER_STYLE_READS=1` only after #988’s filter writers are deployed. Ordinary history, exact-id moderation and existing client responses are unchanged.

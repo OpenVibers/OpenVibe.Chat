@@ -69,25 +69,38 @@ const nullableId = (value) => value == null ? null : Number(value);
 const nonHuman = (platform) => BOT_SOURCES.has(String(platform ?? '').trim().toLowerCase());
 
 async function messages(streamId, channelUserId, maxRows) {
-    // Author preferences are decided here using the current Chat-owned setting,
-    // not stored metadata. The WHERE clause excludes that content even before
-    // the page limit, without returning either preference values or user lists.
-    const rows = await db.all(`SELECT m.id, m.user_id, m.anon_id, m.username, m.message, m.stream_id,
-            m.channel_user_id, m.source_platform, m.reply_to_id, m.timestamp, m.metadata, m.auto_delete_at
-        FROM chat_messages m
-        JOIN ctx_streams s ON s.id = m.stream_id AND s.user_id = m.channel_user_id
-        WHERE m.stream_id = ? AND m.channel_user_id = ?
-          AND s.is_live = 1 AND s.ended_at IS NULL
-          AND m.message_type = 'chat' AND m.is_global = 0 AND m.is_deleted = 0 AND m.is_filtered = 0
+    // Select text, current author consent and relay policy in one database snapshot.
+    // A separate awaited relay read can otherwise leave consent or text stale.
+    const snapshot = await db.get(`WITH current_stream AS (
+        SELECT s.id, s.user_id, CASE WHEN s.channel_id > 0 THEN s.channel_id ELSE c.id END AS relay_channel
+        FROM ctx_streams s
+        LEFT JOIN ctx_channels c ON c.user_id = s.user_id AND (s.channel_id IS NULL OR s.channel_id <= 0)
+        WHERE s.id = ? AND s.user_id = ? AND s.is_live = 1 AND s.ended_at IS NULL
+    ), eligible_style_messages AS (
+        SELECT m.id, m.user_id, m.anon_id, m.username, m.message, m.stream_id, m.channel_user_id,
+            m.source_platform, m.reply_to_id, m.timestamp, m.metadata, m.auto_delete_at
+        FROM chat_messages m JOIN current_stream s ON m.stream_id = s.id AND m.channel_user_id = s.user_id
+        WHERE m.message_type = 'chat' AND m.is_global = 0 AND m.is_deleted = 0 AND m.is_filtered = 0
           AND (m.user_id IS NULL OR (m.user_id <> s.user_id AND NOT EXISTS (
               SELECT 1 FROM person_chat_memory_settings p WHERE p.user_id = m.user_id
                   AND p.opted_out IS DISTINCT FROM 0)))
           AND (m.auto_delete_at IS NULL OR datetime(m.auto_delete_at) > ov_now())
           AND m.timestamp >= datetime('now', '-60 seconds') AND m.timestamp <= ov_now()
-        ORDER BY m.id DESC LIMIT ?`, [streamId, channelUserId, maxRows]);
-
-    const human = rows.filter((row) => !nonHuman(row.source_platform) && metadataEligible(row.metadata));
-    const visible = await relay.filter(human);
+        ORDER BY m.id DESC LIMIT ?
+    )
+    SELECT s.relay_channel,
+        COALESCE((SELECT jsonb_agg(m ORDER BY m.id DESC) FROM eligible_style_messages m), '[]'::jsonb) AS messages,
+        COALESCE((SELECT jsonb_agg(jsonb_build_object(
+            'channel_id', h.channel_id, 'platform', h.platform, 'external_username', h.external_username))
+            FROM hidden_relay_users h
+            WHERE (h.channel_id IS NULL OR h.channel_id = s.relay_channel)
+              AND EXISTS (SELECT 1 FROM eligible_style_messages m
+                WHERE m.source_platform IS NOT NULL OR strpos(m.username, '[') > 0 OR strpos(m.username, ':') > 0)
+        ), '[]'::jsonb) AS relay_rules
+    FROM current_stream s`, [streamId, channelUserId, maxRows]);
+    if (!snapshot) return { messages: [], max_id: null };
+    const human = snapshot.messages.filter((row) => !nonHuman(row.source_platform) && metadataEligible(row.metadata));
+    const visible = relay.filterSnapshot(human, snapshot.relay_channel, snapshot.relay_rules);
     return {
         messages: visible.map((row) => ({
             id: Number(row.id), user_id: nullableId(row.user_id), anon_id: nullableText(row.anon_id),

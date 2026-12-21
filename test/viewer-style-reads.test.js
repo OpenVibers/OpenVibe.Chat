@@ -103,6 +103,65 @@ t('moderation, expiry, owner, no raw metadata, and relay hides are fresh',async(
     await h.db.run('DELETE FROM chat_messages WHERE id=?',[expires]);
     assert.deepEqual(ids(await call()),[optedOut,optedIn]);
 });
+t('the final mounted style read uses current consent, text and relay visibility together', async () => {
+    const edited = await message('original editable fixture');
+    const deleted = await message('ordinary pending deletion fixture');
+    const moderated = await message('ordinary pending moderation fixture');
+    const expiring = await message('ordinary pending expiration fixture');
+    const stillVisible = await message('ordinary untouched fixture');
+    const channelRelay = await message('ordinary channel relay fixture', {
+        user: null, source: 'youtube', name: '[YouTube] Κόσμος',
+    });
+    const globalRelay = await message('ordinary global relay fixture', {
+        user: null, name: ' Twitch:anotherGuest',
+    });
+    const visibleRelay = await message('ordinary unaffected relay fixture', {
+        user: null, source: 'kick', name: '[kick] stillHere',
+    });
+    await pref(viewer.id, 1);
+    await pref(another.id, 0);
+    // The stream's owner-channel fallback is part of the same visibility snapshot.
+    await h.db.run('UPDATE ctx_streams SET channel_id=NULL WHERE id=?', [stream]);
+
+    const get = h.db.get;
+    let entered, release;
+    const waiting = new Promise((resolve) => { entered = resolve; });
+    const proceed = new Promise((resolve) => { release = resolve; });
+    h.db.get = async function (sql, params) {
+        if (sql.includes('eligible_style_messages AS')) {
+            entered();
+            await proceed;
+        }
+        return await get.call(this, sql, params);
+    };
+    const pending = call();
+    try {
+        // Queue an authorized read; the normal state transitions finish before its
+        // single database snapshot is taken, rather than between policy reads.
+        await Promise.race([waiting, pending.then(() => assert.fail('style read did not wait for its database snapshot'))]);
+        await pref(viewer.id, 0);
+        await pref(another.id, 1);
+        await h.db.run('UPDATE chat_messages SET message=? WHERE id=?', ['updated editable fixture', edited]);
+        await h.db.run('UPDATE chat_messages SET is_deleted=1 WHERE id=?', [deleted]);
+        await h.db.run('UPDATE chat_messages SET is_filtered=1 WHERE id=?', [moderated]);
+        await h.db.run('UPDATE chat_messages SET auto_delete_at=? WHERE id=?', [new Date(Date.now() - 5000).toISOString(), expiring]);
+        await h.db.run('INSERT INTO hidden_relay_users (channel_id,platform,external_username) VALUES (?, ?, ?)', [channel, 'yt', 'κόσμος']);
+        await h.db.run('INSERT INTO hidden_relay_users (channel_id,platform,external_username) VALUES (NULL, ?, ?)', ['twitch', 'anotherguest']);
+    } finally {
+        h.db.get = get;
+        release();
+    }
+
+    const out = await pending;
+    const current = ids(out);
+    for (const id of [optedIn, edited, stillVisible, visibleRelay]) assert.ok(current.includes(id), `expected ${id}`);
+    for (const id of [optedOut, deleted, moderated, expiring, channelRelay, globalRelay]) assert.ok(!current.includes(id), `unexpected ${id}`);
+    assert.equal(out.body.messages.find((row) => row.id === edited).message, 'updated editable fixture');
+    assert.ok(out.body.messages.every((row) => !Object.hasOwn(row, 'opted_out') && row.metadata === null));
+    assert.ok(ids(await call('/internal/chat/messages?stream_id=' + stream)).includes(optedOut),
+        'the ordinary history is not gated by AI opt-out');
+});
+
 t('close',async()=>{
     delete process.env.OV_CHAT_VIEWER_STYLE_READS;
     await h.close();
