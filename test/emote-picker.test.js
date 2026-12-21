@@ -63,13 +63,17 @@ doc.els['oc-compose-row'] = row;
 
 const MEDIA = 'https://openvibe.media/emotes/custom-7.png';
 let asked = null;
-const fakeFetch = (url) => {
-  asked = url;
-  return Promise.resolve({ ok: true, json: () => Promise.resolve({ emotes: [
+// The network's set, as the picker reads it. A later case makes it large: the global set has no size limit.
+const set = {
+  emotes: [
     { id: 'ov-wave', code: 'ovWave', url: '/api/emotes/ov/ovWave.svg', width: 28, height: 28, title: 'Wave' },
     { id: 'custom-7', code: 'Kappa', url: 'javascript:alert(1)', width: 32, height: 32 },
     { id: 'custom-9', code: 'Media', url: MEDIA, width: 32, height: 32 },
-  ] }) });
+  ],
+};
+const fakeFetch = (url) => {
+  asked = url;
+  return Promise.resolve({ ok: true, json: () => Promise.resolve({ emotes: set.emotes }) });
 };
 
 new Function('document', 'fetch', SRC)(doc, fakeFetch);
@@ -180,6 +184,16 @@ const flush = () => new Promise((r) => setImmediate(r));
   doc.listeners.keydown.forEach((fn) => fn({ key: 'Escape' }));
   assert.strictEqual(doc.focused, input, 'the caret stays in the box');
   assert.strictEqual(form.children.indexOf(panel7), -1, 'the picker is closed');
+
+  // The global set has no size limit, so the picker draws a bounded number of tiles and says how many are left out.
+  set.emotes = Array.from({ length: 250 }, (x, i) => ({ id: 'many-' + i, code: 'many' + i, url: '/api/emotes/ov/many' + i + '.svg' }));
+  btn.handlers.click();
+  await flush();
+  const big = form.children[form.children.length - 1];
+  const bigList = big.children[0];
+  assert.strictEqual(bigList.children.length, 200, 'the panel draws a bounded number of tiles');
+  const note = big.children[big.children.length - 1];
+  assert.strictEqual(note.textContent, 'and 50 more', 'and it says how many are left out');
 
   // The Global page loads the picker.
   const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8');

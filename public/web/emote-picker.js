@@ -24,7 +24,7 @@
     '.oc-emote-panel .oc-muted{margin:4px 2px;}'
   ].join('');
 
-  function el(tag, cls) { var e = document.createElement(tag); if (cls) e.className = cls; return e; }
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = String(text); return e; }
 
   // An emote's picture is either on Media (an https address of its own) or one of the network's own (/api/emotes/...).
   // The custom emotes live on Media, so an address that is not ours is drawn too, the way the messages draw them
@@ -99,6 +99,10 @@
     close();
   }
 
+  // The network's global set has no size limit, so the panel draws a bounded number of tiles and says how many
+  // are left out: an open picker may not build an unbounded page.
+  var MAX_TILES = 200;
+
   function draw(emotes) {
     if (!panel) return;
     panel.textContent = '';
@@ -108,7 +112,7 @@
       return;
     }
     var list = el('div', 'oc-emote-list');
-    emotes.forEach(function (e) {
+    emotes.slice(0, MAX_TILES).forEach(function (e) {
       var code = String(e.code || '');
       if (!code) return;
       var b = el('button', 'oc-emote-choice');
@@ -123,6 +127,10 @@
       list.append(b);
     });
     panel.append(list);
+    if (emotes.length > MAX_TILES) {
+      var more = el('p', 'oc-muted', 'and ' + (emotes.length - MAX_TILES) + ' more');
+      panel.append(more);
+    }
   }
 
   function open() {
