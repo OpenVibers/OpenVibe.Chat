@@ -469,6 +469,7 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
                 message: filtered,
                 message_type: 'chat',
                 is_global: true,
+                is_filtered: !filterResult.safe,
                 reply_to_id: replyToId,
                 auto_delete_at: autoDeleteAt,
                 mentions: chatMsg.mentions,

@@ -7,7 +7,10 @@
   'use strict';
 
   var app = document.querySelector('[data-oc-app]');
-  if (!app) return;
+  if (!app) {
+    groupMessages(document.querySelector('[data-oc-global-feed]'));
+    return;
+  }
 
   // Settings: Save stays at the end of the form until something is changed, then it holds the bottom of the screen so
   // it is in reach (UI note #167, 12-09: at 320 px the always-sticky Save covered the badges switch and the next row).
@@ -79,17 +82,102 @@
   });
 
   // ── The panels: the side column on the left, the people on the right, the conversation between them ──
-  var globalNav = app.querySelector('.oc-global-nav-toggle');
+  // Global's own navigation (#oc-global-nav in the side column) starts closed on a computer and a phone. The server
+  // renders its sidebar opener (#oc-global-nav-toggle), so it works without JavaScript (the link loads /?panel=side)
+  // and in older embeds or hosts with no navbar. Progressive enhancement hides that in-frame opener only after a
+  // working host/navbar button is confirmed: the shared navbar's leading page slot (OpenVibeNavbar.lead) on direct
+  // openvibe.chat, or the embedding host's { type: 'ov-chat-sidebar-host', active: true } after it has mounted its own
+  // navbar trigger. Chat tells the host whether the Global sidebar is available and open (ov-chat-sidebar) and its
+  // slot asks the frame to toggle it (ov-chat-sidebar-toggle); only the embedding parent can answer.
+  var globalSide = app.querySelector(':scope > .oc-side > #oc-global-nav');
+  var hasGlobalNav = !!globalSide;
+  var globalNavToggle = document.querySelector('.oc-global-nav-toggle');
+  var globalRail = hasGlobalNav && app.querySelector('.oc-rail-global.is-active');
+  var sidebarLead = null;
+  var directLeadConfirmed = false;
+  var hostSidebarActive = false;
+  var sidebarBridge = window.OVChatEmbedFrame && typeof window.OVChatEmbedFrame.sidebar === 'function' ? window.OVChatEmbedFrame : null;
+  function sidebarOpen() { return app.getAttribute('data-oc-panel') === 'side'; }
+  function syncSidebarToggle() {
+    if (!globalNavToggle) return;
+    if (hasGlobalNav && (hostSidebarActive || directLeadConfirmed)) globalNavToggle.setAttribute('hidden', '');
+    else globalNavToggle.removeAttribute('hidden');
+  }
+  function updateSidebarLead() {
+    if (!hasGlobalNav) return;
+    var open = sidebarOpen();
+    if (globalNavToggle) globalNavToggle.setAttribute('aria-expanded', String(open));
+    if (sidebarBridge) sidebarBridge.sidebar({ available: true, open: open });
+    if (sidebarLead) sidebarLead.set({ expanded: open });
+  }
+  function toggleGlobalSidebar() {
+    panel(sidebarOpen() ? 'main' : 'side');
+  }
+  function directLeadUsable() {
+    if (sidebarBridge || !hasGlobalNav || !sidebarLead) return false;
+    var lead = document.getElementById('ovnav-lead');
+    if (!lead || lead.ownerDocument !== document || !lead.getClientRects().length) return false;
+    var nav = window.OpenVibeNavbar;
+    if (nav && typeof nav.getElement === 'function') {
+      var bar = nav.getElement();
+      if (!bar || !bar.contains(lead)) return false;
+    }
+    var style = window.getComputedStyle ? window.getComputedStyle(lead) : null;
+    return !style || (style.display !== 'none' && style.visibility !== 'hidden');
+  }
+  function confirmDirectLead(n) {
+    if (sidebarBridge || !hasGlobalNav || !sidebarLead) return;
+    if (directLeadUsable()) {
+      directLeadConfirmed = true;
+      syncSidebarToggle();
+      if (sidebarLead) sidebarLead.set({ expanded: sidebarOpen() });
+      return;
+    }
+    if ((n || 0) < 40) setTimeout(function () { confirmDirectLead((n || 0) + 1); }, 125);
+  }
+  function takeSidebarLead(n) {
+    if (!hasGlobalNav || sidebarBridge) return;
+    var nav = window.OpenVibeNavbar;
+    if (!nav || typeof nav.lead !== 'function' || !nav.getElement || !nav.getElement()) {
+      if ((n || 0) < 40) setTimeout(function () { takeSidebarLead((n || 0) + 1); }, 125);
+      return;
+    }
+    try {
+      sidebarLead = nav.lead({
+        icon: 'sidebar', label: 'Chat navigation', controls: 'oc-global-nav',
+        expanded: sidebarOpen(), onClick: toggleGlobalSidebar,
+      });
+    } catch (err) { sidebarLead = null; }
+    confirmDirectLead(0);
+  }
+  function applyHostSidebar(state) {
+    hostSidebarActive = !!(state && state.active);
+    syncSidebarToggle();
+  }
+  function focusGlobalSidebar() {
+    if (!hasGlobalNav) return;
+    var target = globalRail && globalRail.getClientRects().length ? globalRail : null;
+    if (!target) target = globalSide.querySelector('a[href], button, [tabindex]') || globalSide;
+    if (target === globalSide && !globalSide.hasAttribute('tabindex')) globalSide.setAttribute('tabindex', '-1');
+    if (target && typeof target.focus === 'function') target.focus({ preventScroll: true });
+  }
+  function focusSidebarOpener() {
+    // A host with its own navbar trigger restores focus there when ov-chat-sidebar open:false arrives; otherwise the
+    // local confirmed navbar slot or the in-frame fallback opener takes focus back.
+    if (hostSidebarActive) return;
+    var lead = document.getElementById('ovnav-lead');
+    if (lead && lead.getClientRects().length && lead.closest('.openvibe-navbar')) { lead.focus({ preventScroll: true }); return; }
+    if (globalNavToggle && globalNavToggle.getClientRects().length) globalNavToggle.focus({ preventScroll: true });
+  }
   var channelNav = app.querySelector('.oc-channel-nav');
   var channelReturn = channelNav && app.querySelector('.oc-channel-return');
-  var globalRail = globalNav && app.querySelector('.oc-rail-global.is-active');
   function panel(name) {
     var was = app.getAttribute('data-oc-panel');
     app.setAttribute('data-oc-panel', name);
-    if (globalNav) {
-      globalNav.setAttribute('aria-expanded', String(name === 'side'));
-      if (name === 'side' && was !== name && globalRail) globalRail.focus({ preventScroll: true });
-      if (name === 'main' && was === 'side') globalNav.focus({ preventScroll: true });
+    if (hasGlobalNav) {
+      updateSidebarLead();
+      if (name === 'side' && was !== name) focusGlobalSidebar();
+      if (name === 'main' && was === 'side') focusSidebarOpener();
     }
     if (channelNav && channelReturn) {
       channelNav.setAttribute('aria-expanded', String(name === 'side'));
@@ -112,10 +200,19 @@
   document.querySelectorAll('[data-oc-panel-toggle]').forEach(function (b) {
     b.addEventListener('click', function () { panel(b.getAttribute('data-oc-panel-toggle')); });
   });
+  if (sidebarBridge) {
+    if (typeof sidebarBridge.onSidebarToggle === 'function') sidebarBridge.onSidebarToggle(toggleGlobalSidebar);
+    if (typeof sidebarBridge.onSidebarHost === 'function') sidebarBridge.onSidebarHost(applyHostSidebar);
+    if (hasGlobalNav) updateSidebarLead();
+    else sidebarBridge.sidebar({ available: false, open: false });
+  } else if (hasGlobalNav) {
+    takeSidebarLead(0);
+  }
+  syncSidebarToggle();
 
-  if (globalNav || channelNav) document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && app.getAttribute('data-oc-panel') === 'side' && !e.defaultPrevented &&
-        e.target.closest && e.target.closest('.oc-side, .oc-rail, .oc-global-nav-toggle, .oc-channel-nav')) {
+  if (hasGlobalNav || channelNav) document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && sidebarOpen() && !e.defaultPrevented &&
+        e.target.closest && e.target.closest('.oc-side, .oc-rail, #ovnav-lead, .oc-global-nav-toggle, .oc-channel-nav')) {
       e.preventDefault();
       panel('main');
     }
@@ -134,9 +231,9 @@
       var dx = e.clientX - startX, dy = e.clientY - startY;
       if (Math.abs(dx) < 60 || Math.abs(dy) > Math.abs(dx)) return;
       var here = app.getAttribute('data-oc-panel');
-      if (dx > 0 && here === 'main' && (!(globalNav || channelNav) || (globalNav || channelNav).getClientRects().length)) panel('side');
+      if (dx > 0 && here === 'main' && (!channelNav || channelNav.getClientRects().length)) panel('side');
       else if (dx > 0 && here === 'members') panel('main');
-      else if (dx < 0 && here === 'main' && !globalNav && !channelNav) panel('members');
+      else if (dx < 0 && here === 'main' && !hasGlobalNav && !channelNav) panel('members');
       else if (dx < 0 && here === 'side') panel('main');
     }, { passive: true });
   }
@@ -189,7 +286,7 @@
   // The place that is open, pressed again from the list: back into its conversation, with no reload.
   document.addEventListener('click', function (e) {
     var here = e.target.closest && e.target.closest('.oc-rail-icon.is-active');
-    if (!here || (!globalNav && (!phone() || !talk)) || app.getAttribute('data-oc-panel') !== 'side' || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (!here || (!hasGlobalNav && (!phone() || !talk)) || app.getAttribute('data-oc-panel') !== 'side' || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
     panel('main');
   });
@@ -207,8 +304,8 @@
 
   // ── Messages grouped by who said them: a run from one person within five minutes shows their mark, name and the
   // time once; a line says where the day changes. New and older messages are grouped as they arrive. ──
-  var feed = app.querySelector('.oc-feed');
-  if (feed && (feed.hasAttribute('data-oc-global-feed') || feed.querySelector(':scope > .oc-msg > .oc-name'))) {
+  function groupMessages(feed) {
+    if (!feed || (!feed.hasAttribute('data-oc-global-feed') && !feed.querySelector(':scope > .oc-msg > .oc-name'))) return;
     var dayOf = function (d) { return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate(); };
     var dayName = function (d) {
       var now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
@@ -241,32 +338,28 @@
       feed.classList.add('is-grouped');
       Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-day, :scope > .oc-where-div'), function (n) { n.remove(); });
       var prev = null, prevWhere = null;
-      Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-msg, :scope > .oc-global-room'), function (li) {
-        if (li.classList.contains('oc-global-room')) {
-          // A folded room is a break between the Global rows on either side.
-          if (prev) prev.who = null;
-          return;
-        }
+      Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-msg, :scope > .oc-global-room > .oc-global-room-lines > .oc-msg'), function (li) {
+        var room = li.closest('.oc-global-room');
         var name = li.querySelector(':scope > .oc-name'), where = li.querySelector(':scope > .oc-where'), time = li.querySelector(':scope > .oc-time');
         var isEv = li.classList.contains('oc-ev-row');
         // A played-sound notice carries its own chip; it neither needs nor moves a conversation divider.
         var isNotice = isEv || li.hasAttribute('data-room-announcement');
-        var wk = isNotice ? prevWhere : whereKey(li, where);
+        var wk = isNotice ? prevWhere : room ? room : whereKey(li, where);
         var who = isNotice ? null : senderKey(li, name);
         var at = time && time.dateTime ? new Date(time.dateTime) : null;
         var sameDay = !!(prev && at && prev.at && dayOf(prev.at) === dayOf(at));
-        if (at && !sameDay) { var d = document.createElement('li'); d.className = 'oc-day'; d.textContent = dayName(at); /* a list item: a role on an li breaks the list (axe list, the browser check 11-15) */ feed.insertBefore(d, li); }
+        if (at && !sameDay && (!room || prev?.room !== room)) { var d = document.createElement('li'); d.className = 'oc-day'; d.textContent = dayName(at); /* a list item: a role on an li breaks the list (axe list, the browser check 11-15) */ feed.insertBefore(d, room || li); }
         if (at && !sameDay) prevWhere = null;   // after a day line, where the talk is gets said again
         // 12-18 (the owner: the channel names "waste hella space and not intuitive"): where the talk moves to another
         // stream (or back to Global), one line says so, instead of a chip beside every name. Announcements do not move it.
-        if (!isNotice && name && wk !== (prevWhere || '') && (wk || prevWhere)) {
+        if (!room && !isNotice && name && wk !== (prevWhere || '') && (wk || prevWhere)) {
           var dv = document.createElement('li');
           dv.className = 'oc-where-div' + (where && where.classList.contains('is-live') ? ' is-live' : '');
           if (where) dv.appendChild(where.cloneNode(true));
           else { var g = document.createElement('span'); g.className = 'oc-where oc-where--global'; g.textContent = wk ? 'Stream chat' : 'Global chat'; dv.appendChild(g); }
           feed.insertBefore(dv, li);
         }
-        if (!isNotice && name) prevWhere = wk;
+        if (!room && !isNotice && name) prevWhere = wk;
         // The platform a relayed line came from (RS, Kick, Twitch…) sits at the end of the name line (the owner, 12-18).
         var plat = name && name.querySelector('.oc-plat');
         if (plat) { plat.classList.add('is-end'); li.insertBefore(plat, name.nextSibling); }
@@ -276,7 +369,7 @@
           if (kick && !kick.querySelector('.oc-ev-at')) { var ka = document.createElement('span'); ka.className = 'oc-ev-at'; ka.textContent = time.textContent; kick.appendChild(ka); }
         }
         var gap = prev && at && prev.at ? at - prev.at : NaN;
-        var cont = !!(who && sameDay && prev.who === who && prev.where === wk && gap >= 0 && gap < 5 * 60000);
+        var cont = !!(who && sameDay && prev.room === room && prev.who === who && prev.where === wk && gap >= 0 && gap < 5 * 60000);
         li.classList.toggle('is-cont', cont); li.classList.toggle('is-first', !cont);
         if (!cont && name) {
           // The first letter or digit of the name (a decoration in front of it drew "?"), and the person's picture over it
@@ -297,7 +390,7 @@
           var nc = name.style.getPropertyValue('--nc'); if (nc) li.style.setProperty('--nc', nc);
         }
         if (time && at) time.title = at.toLocaleString();
-        prev = { who: who, where: wk, at: at };
+        prev = { who: who, where: wk, at: at, room: room };
       });
       grouping = false;
     };
@@ -306,8 +399,10 @@
       if (grouping) return;
       var touched = list.some(function (m) { return Array.prototype.some.call(m.addedNodes, function (n) { return n.nodeType === 1 && n.matches('.oc-msg, .oc-global-room'); }) || Array.prototype.some.call(m.removedNodes, function (n) { return n.nodeType === 1 && n.matches('.oc-msg, .oc-global-room'); }); });
       if (touched) group();
-    }).observe(feed, { childList: true });
+    }).observe(feed, { childList: true, subtree: true });
   }
+
+  groupMessages(app.querySelector('.oc-feed'));
 
   // ── A server's sheet: what it is, your rank in it, what you may do with it. It opens when a server is held (a
   // phone) or right-clicked (a computer), from the open server's chip on a phone, and from the three dots on a
