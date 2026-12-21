@@ -430,7 +430,9 @@ t('the front page shows real activity: this week\'s numbers, the busiest stream 
     for (const room of pub.public.slice(0, 6)) assert.ok(r.text.includes(`href="/r/${room.slug}"`), `room ${room.slug} is linked`);
     const ld = [...r.text.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].flatMap((m) => [].concat(JSON.parse(m[1])));
     const faq = ld.find((x) => x['@type'] === 'FAQPage');
-    const shown = [...r.text.matchAll(/<summary>([^<]*)<\/summary>/g)].map((m) => m[1].replace(/&#39;/g, "'"));
+    const faqHtml = r.text.match(/<div class="oc-faq">([\s\S]*?)<\/div>/)?.[1];
+    assert.ok(faqHtml, 'the page renders an FAQ section');
+    const shown = [...faqHtml.matchAll(/<summary>([^<]*)<\/summary>/g)].map((m) => m[1].replace(/&#39;/g, "'"));
     assert.deepStrictEqual(faq.mainEntity.map((q) => q.name), shown, 'every question in the FAQPage is on the page');
     assert.match(r.text, /<meta name="description" content="[^"]{50,160}">/);
 });
