@@ -126,6 +126,9 @@ function pageOpts({ order, limit, platform, cursor }) {
     if (order !== undefined && !['asc', 'desc'].includes(order)) return { error: 'order must be asc or desc' };
     const count = limit === undefined ? undefined : Number(limit);
     if (count !== undefined && (!Number.isInteger(count) || count < 1)) return { error: 'limit must be a positive integer' };
+    // One page is at most 100 rows (plan-relay-log piece 4): a huge count is refused, never
+    // honoured, so nobody can make the archive count or return an unbounded page.
+    if (count !== undefined && count > 100) return { error: 'limit must be at most 100' };
     return { opts: { order, limit: count, platform: platform || undefined, cursor: cursor || undefined } };
 }
 
