@@ -24,7 +24,6 @@
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const seo = require('openvibe-shared/seo');
-const cachePolicy = require('openvibe-shared/cache-policy');
 const { renderPage, esc } = require('../web/layout');
 const { createChatArchive } = require('./archive');
 
@@ -372,21 +371,38 @@ function createLogRoutes({ config }) {
         });
     }));
 
-    let sitemapCache = { at: 0, xml: null };
+    let sitemapCache = null;
     router.get('/logs/sitemap.xml', wrap(async (req, res) => {
-        if (!sitemapCache.xml || Date.now() - sitemapCache.at > 3600 * 1000) {
+        // Both GET and Express's implicit HEAD need the current origin view, never a cached XML response.
+        res.type('application/xml').set('Cache-Control', 'no-store');
+        while (!res.destroyed) {
+            const generation = sitemapGeneration;
+            const revision = await removal.sitemapRevision();
+            if (generation !== sitemapGeneration) continue;
+            if (sitemapCache?.generation === generation && sitemapCache.revision === revision
+                && Date.now() - sitemapCache.at <= 3600 * 1000) return res.send(sitemapCache.xml);
+
             const urls = [{ loc: `${site}/logs`, changefreq: 'daily', priority: 0.8 }];
+            const today = todayUtc();
             for (let i = 0; i < 62; i++) {
-                const day = shiftDay(todayUtc(), -i);
+                const day = shiftDay(today, -i);
                 const probe = await archive.messages({ scope: 'global', ...dayBounds(day), limit: 1 });
                 if (probe.messages.length) urls.push({ loc: `${site}/logs/global/${day}`, lastmod: day, changefreq: 'never', priority: 0.7 });
             }
-            sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls) };
+            const current = await removal.sitemapRevision();
+            // An approval may commit during the probes, including from another Chat worker. Do not
+            // cache or serve any of that older build; repeat against the new committed revision.
+            if (generation !== sitemapGeneration || current !== revision) continue;
+            sitemapCache = { generation, revision, at: Date.now(), xml: seo.sitemapXml(urls) };
+            return res.send(sitemapCache.xml);
         }
-        res.type('application/xml').set('Cache-Control', cachePolicy.htmlHeaders({ maxAge: 3600 })).send(sitemapCache.xml);
     }));
 
     return router;
 }
 
-module.exports = { createLogRoutes, validDay, shiftDay, dayBounds, isoOf };
+// The local generation also fences a build that was already in flight when this worker committed.
+let sitemapGeneration = 0;
+function invalidateSitemap() { sitemapGeneration++; }
+
+module.exports = { createLogRoutes, validDay, shiftDay, dayBounds, isoOf, invalidateSitemap };
