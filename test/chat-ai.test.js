@@ -19,7 +19,7 @@ async function msg(o = {}) {
         `INSERT INTO chat_messages (stream_id, user_id, username, message, message_type, is_global, channel_user_id, timestamp, subject_id)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [o.stream_id === undefined ? streamId : o.stream_id, o.user_id === undefined ? null : o.user_id,
-            o.username || null, o.message || 'a message', o.message_type || 'chat', o.is_global ? 1 : 0,
+            o.username || null, o.message || 'a message', o.message_type || 'chat', o.is_global === false ? 0 : 1,
             o.channel_user_id === undefined ? streamer.id : o.channel_user_id, o.timestamp || sqliteNow(), subject]
     )).lastInsertRowid;
 }
@@ -44,7 +44,11 @@ t('boot', async () => {
 t('the job selects Chat messages and writes the summary', async () => {
     const calls = [];
     const source = await msg({ user_id: alice.id, username: 'alice', message: 'hello world', is_global: true });
-    const privateId = await msg({ user_id: bob.id, username: 'bob', message: 'a big donation', message_type: 'donation' });
+    const privateId = await msg({ user_id: bob.id, username: 'bob', message: 'private kitchen discussion', is_global: false });
+    const vod = await msg({ message: 'OpenVibe.Live saved a broadcast', message_type: 'system' });
+    await db.run('UPDATE chat_messages SET metadata = ? WHERE id = ?', [
+        JSON.stringify({ kind: 'vod_link', url: 'https://openvibe.video/v/57', title: 'Ordinary broadcast' }), vod,
+    ]);
     aiClient._setClient({
         runs: {
             create: async (workflow, input) => {
@@ -66,18 +70,30 @@ t('the job selects Chat messages and writes the summary', async () => {
 
     const global = calls.find((c) => c.workflow === chatAi.WORKFLOW_GLOBAL);
     assert.ok(global, 'the global workflow was called');
-    assert.strictEqual(global.input.messages.length, 2);
+    assert.strictEqual(global.input.messages.length, 1);
     assert.strictEqual(global.input.messages[0].author, 'alice');
     assert.strictEqual(global.input.messages[0].message_id, Number(source));
-    assert.ok(!('message_id' in global.input.messages[1]), 'a private source is never offered as a timeline link');
+    assert.ok(!JSON.stringify(global.input).includes('private kitchen discussion'));
 
     const row = await db.getChatAiSummary('global', 0, 'global');
     assert.ok(row, 'a global summary row was written');
     assert.strictEqual(row.overview, 'the room talked about games');
     assert.strictEqual(row.memory_json, 'memory line');
-    assert.deepStrictEqual(JSON.parse(row.timeline_json).map(x => x.label), ['a moment']);
+    assert.ok(row.global_sources_json);
     const events = await db.getChatTimelineEvents({ scope: 'global', subjectId: 0, limit: 10 });
-    assert.deepStrictEqual(events.map(e => [e.label, e.kind, Number(e.message_id)]), [['a moment', 'room', Number(source)]]);
+    assert.ok(events.some(e => e.label === 'a moment' && Number(e.message_id) === Number(source)));
+    assert.ok(events.some(e => e.label === 'Ordinary broadcast' && Number(e.message_id) === Number(vod)));
+    const saved = await h.http('GET', '/api/chat/ai/timeline?view=browser&kind=save');
+    assert.deepStrictEqual(saved.body.events.map(event => event.href), ['https://openvibe.video/v/57']);
+    const before = await h.http('GET', '/api/chat/ai/global');
+    assert.strictEqual(before.body.insight.overview, 'the room talked about games');
+    await db.run('UPDATE chat_messages SET archive_removed_at = ov_now() WHERE id = ?', [source]);
+    const after = await h.http('GET', '/api/chat/ai/global');
+    assert.strictEqual(after.body.insight.overview, '');
+    assert.strictEqual(after.body.insight.memory, '');
+    assert.strictEqual(after.body.insight.window_message_count, 0);
+    assert.ok(!after.body.insight.timeline.some(event => Number(event.message_id) === Number(source)));
+    await db.run('UPDATE chat_messages SET archive_removed_at = NULL WHERE id = ?', [source]);
 });
 
 t('falls back to the extractive summary when AI does not answer', async () => {
@@ -138,9 +154,9 @@ t('the six routes answer with Live\'s shapes, publicly', async () => {
 
     let r = await h.http('GET', '/api/chat/ai/global');     // no token: public, as Live
     assert.strictEqual(r.status, 200, r.text);
-    assert.strictEqual(r.body.insight.overview, 'everything happened');
+    assert.strictEqual(r.body.insight.overview, '');
     assert.strictEqual(r.body.insight.window_label, 'past hour');
-    assert.deepStrictEqual(r.body.insight.timeline.map((x) => x.label), ['moment']);
+    assert.ok(!r.body.insight.timeline.some(event => event.label === 'moment'));
 
     r = await h.http('GET', '/api/chat/ai/timeline?limit=10');
     assert.strictEqual(r.status, 200, r.text);
@@ -248,29 +264,25 @@ t('a personal summary is erased when Network consent is absent', async () => {
     assert.deepStrictEqual(events, []);
 });
 
-t('GET /api/v1/rooms/global/insight answers the room shape, publicly', async () => {
-    await db.upsertChatAiSummary({
-        scope: 'global', subject_id: 0, window: 'global', overview: 'arrivals see this', memory_json: 'm',
-        timeline_json: JSON.stringify([{ ts: sqliteNow(), label: 'a moment', detail: 'detail' }]),
-        message_count: 12, window_message_count: 4, window_label: 'past hour',
-        window_start: sqliteNow(-3600e3), window_end: sqliteNow(), people: 3,
-        topics_json: JSON.stringify([{ label: 'zelda', count: 2 }]),
-    });
-    await db.addChatTimelineEvents('global', 0, [{ ts: sqliteNow(), label: 'the moment', detail: 'what happened', kind: 'moment' }]);
+t('GET /api/v1/rooms/global/insight shows a verified summary and current moments', async () => {
+    const moment = await msg({ message: 'the moment', user_id: alice.id, username: 'alice' });
+    aiClient._setClient({ runs: { create: async () => ({
+        run: { status: 'succeeded', output: { recent_overview: 'arrivals see this' } },
+    }) } });
+    await db.run("UPDATE chat_ai_summaries SET updated_at = ? WHERE scope = 'global'", [sqliteNow(-60 * 60 * 1000)]);
+    await chatAi._tick();
+    await db.addChatTimelineEvents('global', 0, [{ ts: sqliteNow(), label: 'old generated title', detail: 'old generated detail', message_id: moment }]);
 
-    let r = await h.http('GET', '/api/v1/rooms/global/insight');   // no token: public
+    let r = await h.http('GET', '/api/v1/rooms/global/insight');
     assert.strictEqual(r.status, 200, r.text);
     assert.strictEqual(r.body.state, 'ready');
     assert.strictEqual(r.body.overview.text, 'arrivals see this');
-    assert.deepStrictEqual(r.body.overview.topics, [{ label: 'zelda', count: 2 }]);
-    assert.strictEqual(r.body.overview.people, 3);
-    assert.strictEqual(r.body.overview.messages, 4);
+    assert.ok(r.body.overview.people > 0 && r.body.overview.messages > 0);
     assert.ok(r.body.overview.from && r.body.overview.to && r.body.overview.updated_at);
-    assert.ok(Array.isArray(r.body.timeline) && r.body.timeline.length >= 1);
-    const ev = r.body.timeline.find((e) => e.title === 'the moment');
-    assert.ok(ev, JSON.stringify(r.body.timeline.slice(0, 3)));
+    const ev = r.body.timeline.find(e => e.title === 'the moment');
+    assert.ok(ev);
     assert.deepStrictEqual(Object.keys(ev).sort(), ['at', 'kind', 'message_id', 'text', 'title']);
-    assert.strictEqual(ev.text, 'what happened');
+    assert.strictEqual(ev.text, '');
 
     r = await h.http('GET', '/api/v1/rooms/nope/insight');
     assert.strictEqual(r.status, 404);
@@ -292,7 +304,7 @@ t('an old summary is said as quiet, never as today\'s news', async () => {
 
 t('Global timeline browser filters and links public moments and refuses invalid filters', async () => {
     const soup = await msg({ user_id: alice.id, username: 'alice', stream_id: null, channel_user_id: null, is_global: true, message: 'Tomato soup recipe' });
-    const clip = await msg({ user_id: bob.id, username: 'bob', is_global: true, message: 'https://openvibe.live/clip/cooking' });
+    const clip = await msg({ user_id: bob.id, username: 'bob', is_global: true, message: 'Soup cooking clip https://openvibe.live/clip/cooking' });
     const reply = await msg({ user_id: bob.id, username: 'bob', is_global: true });
     await db.run('UPDATE chat_messages SET reply_to_id = ? WHERE id = ?', [soup, reply]);
     const optOut = h.addUser('optout', { subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2A4' });
@@ -307,7 +319,12 @@ t('Global timeline browser filters and links public moments and refuses invalid 
         JSON.stringify({ kind: 'vod_link', url: 'https://openvibe.video/v/42', title: 'Soup' }), saved,
     ]);
     const room = await msg({ is_global: true, channel_user_id: streamer.id, message: 'Soup in a room' });
-    const hidden = await msg({ user_id: alice.id, username: 'private-handle', is_global: false });
+    const hidden = await msg({ user_id: alice.id, username: 'private-handle', is_global: false, message: 'Soup private channel line' });
+    const unresolved = await msg({ user_id: 100100, username: 'unresolved', is_global: true, message: 'Soup unresolved identity' });
+    const hiddenRelay = await msg({ username: '[YT]  RelayCook', is_global: true, message: 'Soup hidden relay line' });
+    await db.run("INSERT INTO hidden_relay_users (channel_id, platform, external_username, action) VALUES (?, 'youtube', 'relaycook', 'hide')", [channelId]);
+    const relayReply = await msg({ username: '[YT] RelayCook', is_global: true, message: 'Soup hidden relay reply' });
+    await db.run('UPDATE chat_messages SET reply_to_id = ? WHERE id = ?', [soup, relayReply]);
     const moderated = await msg({ user_id: alice.id, username: 'filtered-handle', is_global: true });
     await db.run('UPDATE chat_messages SET is_filtered = 1 WHERE id = ?', [moderated]);
     const expired = await msg({ user_id: alice.id, username: 'expired-handle', is_global: true });
@@ -322,6 +339,8 @@ t('Global timeline browser filters and links public moments and refuses invalid 
         { ts: '2026-12-10 16:00:00', label: 'Soup moderated', message_id: moderated },
         { ts: '2026-12-10 17:00:00', label: 'Soup removed text', message_id: removed },
         { ts: '2026-12-10 18:00:00', label: 'Soup opted out text', message_id: optedOutReply },
+        { ts: '2026-12-10 18:01:00', label: 'Soup hidden relay line', message_id: hiddenRelay },
+        { ts: '2026-12-10 18:02:00', label: 'Soup unresolved identity', message_id: unresolved },
         { ts: '2026-12-10 19:00:00', label: 'Legacy unlinked moment' },
     ]);
     await db.addChatTimelineEvents('room', 1, [
@@ -332,7 +351,7 @@ t('Global timeline browser filters and links public moments and refuses invalid 
         const r = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=soup&sort=popular', { token });
         assert.strictEqual(r.status, 200, r.text);
         assert.deepStrictEqual(r.body.events.map((event) => event.label), [
-            'Tomato soup', 'Soup room', 'Soup saved broadcast', 'Soup cooking clip',
+            'Tomato soup recipe', 'Soup in a room', 'Soup', 'Soup cooking clip https://openvibe.live/clip/cooking',
         ]);
         assert.deepStrictEqual(r.body.events.map((event) => event.href), [
             `/?message=${soup}`, 'https://openvibe.live/u/' + streamer.subject_id,
@@ -342,8 +361,31 @@ t('Global timeline browser filters and links public moments and refuses invalid 
         assert.strictEqual(r.body.events[0].messages, 2);
         assert.ok(r.body.events.every((event) => !('metadata' in event) && !('source_id' in event)));
     }
+    const first = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=soup&sort=popular&limit=1');
+    assert.strictEqual(first.body.events[0].label, 'Tomato soup recipe');
+    assert.ok(first.body.nextCursor);
+    await db.run('UPDATE chat_messages SET is_deleted = 1 WHERE id = ?', [room]);
+    await db.run('UPDATE chat_messages SET is_deleted = 1 WHERE id = ?', [reply]);
+    const newReply = await msg({ message: 'a reply to the clip' });
+    await db.run('UPDATE chat_messages SET reply_to_id = ? WHERE id = ?', [clip, newReply]);
+    const insert = await msg({ message: 'Soup just added' });
+    await db.addChatTimelineEvents('global', 0, [{ ts: '2026-12-10 12:30:00', label: 'Soup just added', message_id: insert }]);
+    const second = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=soup&sort=popular&limit=1&cursor=' + first.body.nextCursor);
+    assert.deepStrictEqual(second.body.events.map(e => e.label), ['Soup']);
+    assert.ok(second.body.hasMore);
+    const third = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=soup&sort=popular&limit=1&cursor=' + second.body.nextCursor);
+    assert.deepStrictEqual(third.body.events.map(e => e.label), ['Soup cooking clip https://openvibe.live/clip/cooking']);
+    assert.strictEqual(third.body.events[0].messages, 2);
+    assert.strictEqual(third.body.hasMore, false);
+    await db.run('DELETE FROM chat_timeline_events WHERE message_id = ?', [insert]);
+    await db.run('UPDATE chat_messages SET is_deleted = 0 WHERE id = ?', [room]);
+
     const legacy = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=Legacy');
-    assert.deepStrictEqual(legacy.body.events.map(e => [e.label, e.href, e.person, e.messages]), [['Legacy unlinked moment', null, null, 0]]);
+    assert.deepStrictEqual(legacy.body.events, []);
+    const firstLegacyPage = await h.http('GET', '/api/chat/ai/timeline?limit=1&q=soup');
+    assert.ok(firstLegacyPage.body.nextCursor);
+    const nextLegacyPage = await h.http('GET', '/api/chat/ai/timeline?limit=1&q=soup&cursor=' + firstLegacyPage.body.nextCursor);
+    assert.notStrictEqual(nextLegacyPage.body.events[0].id, firstLegacyPage.body.events[0].id);
     const oldApi = await h.http('GET', '/api/chat/ai/timeline?limit=25');
     const roomInsight = await h.http('GET', '/api/v1/rooms/global/insight');
     for (const labels of [oldApi.body.events.map(e => e.label), roomInsight.body.timeline.map(e => e.title)]) {
@@ -351,10 +393,10 @@ t('Global timeline browser filters and links public moments and refuses invalid 
     }
     const filtered = await h.http('GET', '/api/chat/ai/timeline?view=browser&topic=soup&kind=clip&person=bob');
     assert.strictEqual(filtered.status, 200, filtered.text);
-    assert.deepStrictEqual(filtered.body.events.map((event) => event.label), ['Soup cooking clip']);
+    assert.deepStrictEqual(filtered.body.events.map((event) => event.label), ['Soup cooking clip https://openvibe.live/clip/cooking']);
     const older = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=soup&sort=oldest&limit=2&offset=2');
     assert.strictEqual(older.status, 200, older.text);
-    assert.deepStrictEqual(older.body.events.map((event) => event.label), ['Soup saved broadcast', 'Soup room']);
+    assert.deepStrictEqual(older.body.events.map((event) => event.label), ['Soup', 'Soup in a room']);
     assert.strictEqual(older.body.hasMore, false);
     assert.strictEqual((await h.http('GET', '/api/chat/ai/timeline?view=browser&offset=5001')).status, 400);
     const linked = await h.http('GET', `/?message=${soup}`);

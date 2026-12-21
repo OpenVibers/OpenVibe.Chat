@@ -1,4 +1,6 @@
 'use strict';
+
+const { publicArchiveChat, relaySourcePlatform } = require('./chat-eligibility');
 /**
  * The public chat archive (plan-public-chat-1218, piece 1): the one layer every
  * surface (crawlable pages, the public API, the SDK) reads through, with the
@@ -82,7 +84,7 @@ function createChatArchive(db) {
                AND (EXISTS (
                    SELECT 1 FROM chat_messages cm
                     WHERE (cm.subject_id = cu.subject_id OR (cm.subject_id IS NULL AND cm.user_id = cu.id))
-                      AND ${CHAT_PUBLIC} AND ${CHAT_SCOPED}
+                      AND ${CHAT_PUBLIC}
                ) OR EXISTS (
                    SELECT 1 FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id
                     WHERE (rm.subject_id = cu.subject_id OR (rm.subject_id IS NULL AND rm.user_id = cu.id))
@@ -121,30 +123,8 @@ function createChatArchive(db) {
         };
     }
 
-    // Both halves of the moderation identity use one fully trimmed stored name.
-    // Tag fallback is for policy; the explicit filter still selects stored source_platform.
-    const WS_CHARS = ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
-    const wsSql = [...WS_CHARS].map((c) => `chr(${c.codePointAt(0)})`).join(' || ');
-    const wsClass = `[${WS_CHARS}]`;
-    const trim = (expr) => `btrim(${expr}, ${wsSql})`;
-    const platform = (expr) => `CASE lower(${trim(expr)}) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END`;
-    const sourcePlatform = platform("coalesce(cm.source_platform, '')");
-    const relayName = trim("coalesce(cm.username, '')");
-    const bracketPlatform = platform(`substring(${relayName} from '^\\[([A-Za-z]+)\\]')`);
-    const colonPlatform = platform(`substring(${relayName} from '^([A-Za-z]+):')`);
-    const relayPlatform = `COALESCE(${sourcePlatform}, ${bracketPlatform}, ${colonPlatform})`;
-    const relayHandle = `CASE WHEN ${bracketPlatform} IS NOT NULL THEN substring(${relayName} from '^\\[[A-Za-z]+\\]${wsClass}*(.*)$') WHEN ${colonPlatform} IS NOT NULL THEN substring(${relayName} from '^[A-Za-z]+:(.*)$') ELSE ${relayName} END`;
-    const relayChannel = `COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = COALESCE((SELECT s.user_id FROM ctx_streams s WHERE s.id = cm.stream_id), cm.channel_user_id)))`;
-    const CHAT_PUBLIC = `cm.is_deleted = 0 AND cm.archive_removed_at IS NULL AND COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL AND cm.message_type = 'chat'
-        AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(cm.subject_id, cu.subject_id))
-        AND (cm.user_id IS NULL OR COALESCE(cm.subject_id, cu.subject_id) IS NOT NULL)
-        AND NOT EXISTS (SELECT 1 FROM hidden_relay_users hr
-            WHERE (hr.channel_id IS NULL OR hr.channel_id = ${relayChannel})
-              AND ${platform('hr.platform')} = ${relayPlatform}
-              AND lower(${trim('hr.external_username')}) = lower(${trim(relayHandle)}))
-        AND (${relayPlatform} IS NULL OR (cm.stream_id IS NULL AND cm.channel_user_id IS NULL) OR ${relayChannel} IS NOT NULL)`;
-    // Only global chat is archived today: a channel/stream ID does not prove publicity.
-    const CHAT_SCOPED = '(cm.is_global = 1)';
+    const sourcePlatform = relaySourcePlatform('cm');
+    const CHAT_PUBLIC = `${publicArchiveChat('cm', 'cu.subject_id')} AND cm.message_type = 'chat'`;
     const platformFilter = (v, parts, params) => {
         const want = platformOf(v);
         if (want) { parts.push(`${sourcePlatform} = ?`); params.push(want); } else parts.push('1 = 0');
@@ -220,7 +200,7 @@ function createChatArchive(db) {
         const platform = opts.platform ? (platformOf(opts.platform) || String(opts.platform)) : null;
         const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform, relayOnly: scope === 'relay' }) : null;
         // Channel/stream scope: deliberately empty until Live confirms a stream is
-        // public (see CHAT_SCOPED) -- a channel id alone proves no visibility.
+        // public (see publicArchiveChat) -- a channel id alone proves no visibility.
         const timePred = (expr, params) => {
             const parts = [];
             if (opts.after) { parts.push(`ov_ts(${expr}) >= ov_ts(?)`); params.push(String(opts.after)); }
@@ -244,7 +224,6 @@ function createChatArchive(db) {
         if (wantChat) {
             const params = [];
             const parts = [CHAT_PUBLIC];
-            parts.push(CHAT_SCOPED);
             if (personP) { if (personP.chatSql) { parts.push(personP.chatSql); params.push(...personP.chatParams); } else parts.push('1 = 0'); }
             if (platform) platformFilter(platform, parts, params);
             parts.push(...timePred('cm.timestamp', params), ...searchPred('cm.message', params));
@@ -322,7 +301,7 @@ function createChatArchive(db) {
         if (source === 'room') {
             return (await db.get(`${ROOM_COLS} FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE rm.id = ? AND ${ROOM_PUBLIC}`, [id])) || null;
         }
-        return (await db.get(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE cm.id = ? AND ${CHAT_PUBLIC} AND ${CHAT_SCOPED}`, [id])) || null;
+        return (await db.get(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE cm.id = ? AND ${CHAT_PUBLIC}`, [id])) || null;
     }
 
     // One visibility snapshot for target + neighbours: a concurrent opt-out or removal
@@ -351,9 +330,9 @@ function createChatArchive(db) {
                 after = await db.all(`${ROOM_COLS} FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${where} AND (ov_ts(rm.created_at) > ov_ts(?) OR (ov_ts(rm.created_at) = ov_ts(?) AND rm.id > ?)) ORDER BY ov_ts(rm.created_at) ASC, rm.id ASC LIMIT ?`, [target.room_id, target.ts, target.ts, target.numeric_id, n]);
             } else {
                 // Neighbors stay in the target's PROVEN scope: fetchRaw already
-                // required CHAT_SCOPED (global), so a global target's channel/stream
+                // required global visibility, so a global target's channel/stream
                 // ids never widen the context to unverified stream chat.
-                const where = `${CHAT_PUBLIC} AND ${CHAT_SCOPED}`;
+                const where = `${CHAT_PUBLIC}`;
                 before = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (ov_ts(cm.timestamp) < ov_ts(?) OR (ov_ts(cm.timestamp) = ov_ts(?) AND cm.id < ?)) ORDER BY ov_ts(cm.timestamp) DESC, cm.id DESC LIMIT ?`, [target.ts, target.ts, target.numeric_id, n]);
                 after = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (ov_ts(cm.timestamp) > ov_ts(?) OR (ov_ts(cm.timestamp) = ov_ts(?) AND cm.id > ?)) ORDER BY ov_ts(cm.timestamp) ASC, cm.id ASC LIMIT ?`, [target.ts, target.ts, target.numeric_id, n]);
             }
@@ -366,7 +345,7 @@ function createChatArchive(db) {
         const pred = await personPredicates(name, { platform });
         let chatCount = 0, roomCount = 0, logCount = 0, probe = null;
         if (pred && pred.chatSql) {
-            const parts = [CHAT_PUBLIC, CHAT_SCOPED, pred.chatSql];
+            const parts = [CHAT_PUBLIC, pred.chatSql];
             const params = [...pred.chatParams];
             if (platform) platformFilter(platform, parts, params);
             const where = parts.join(' AND ');

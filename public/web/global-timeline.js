@@ -20,6 +20,7 @@
   var more = dialog.querySelector('[data-timeline-more]');
   var topic = '';
   var offset = 0;
+  var cursor;
   var opener, pending, timer, gesture;
   var seen = new Set();
 
@@ -53,7 +54,8 @@
     var params = new URLSearchParams(new FormData(form));
     params.set('view', 'browser');
     if (topic) params.set('topic', topic);
-    params.set('offset', offset);
+    if (cursor) params.set('cursor', cursor);
+    else params.set('offset', offset);
     var period = params.get('period');
     if (period) {
       var start = new Date();
@@ -67,12 +69,16 @@
   }
   async function load(reset) {
     if (pending) pending.abort();
-    if (reset) { offset = 0; seen.clear(); list.replaceChildren(); }
+    if (reset) { offset = 0; cursor = null; seen.clear(); list.replaceChildren(); }
     var request = pending = new AbortController();
     more.hidden = true;
     status.textContent = 'Loading timeline…';
     try {
       var response = await fetch('/api/chat/ai/timeline?' + query(), { signal: request.signal });
+      if (response.status === 409 && cursor && !request.signal.aborted) {
+        refresh();
+        return;
+      }
       if (!response.ok) throw new Error('Timeline unavailable');
       var result = await response.json();
       if (request.signal.aborted) return;
@@ -83,7 +89,8 @@
         addEvent(event);
       });
       var nextOffset = Number.isSafeInteger(result.nextOffset) ? result.nextOffset : offset + events.length;
-      more.hidden = !result.hasMore || nextOffset <= offset;
+      cursor = typeof result.nextCursor === 'string' ? result.nextCursor : null;
+      more.hidden = !result.hasMore || (!cursor && nextOffset <= offset);
       offset = nextOffset;
       status.textContent = seen.size ? '' : 'No moments match.';
     } catch (error) {

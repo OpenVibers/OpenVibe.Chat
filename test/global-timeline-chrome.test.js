@@ -33,12 +33,13 @@ const server = http.createServer((req, res) => {
         if (q.get('sort') === 'oldest') filtered.reverse();
         if (q.get('sort') === 'popular') filtered.sort((a, b) => b.messages - a.messages);
         res.writeHead(200, { 'content-type': 'application/json' });
-        const nextPage = q.get('offset') === '4';
+        const cursor = '12345678-1234-1234-1234-123456789012.4';
+        const nextPage = q.get('cursor') === cursor;
         const events = nextPage
             ? [moments[3], { ...moments[0], id: 16, label: 'Earlier soup' }]
             : filtered.map(event => updated && event.id === 19 ? { ...event, label: 'Updated afternoon clip' } : event);
         const hasMore = !nextPage && filtered.length === 4;
-        return res.end(JSON.stringify({ events, hasMore }));
+        return res.end(JSON.stringify({ events, hasMore, nextCursor: hasMore ? cursor : null }));
     }
     if (url.pathname === '/global-timeline.js') {
         const file = path.join(root, 'global-timeline.js');

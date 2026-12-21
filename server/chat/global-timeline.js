@@ -1,11 +1,15 @@
 'use strict';
 
+const { randomUUID } = require('node:crypto');
 const db = require('../db/database');
 const { eventOf } = require('../web/event-cards');
 const { lineOk } = require('./global-standard');
 const { isSubject } = require('./references');
 
 const MAX_OFFSET = 5000;
+const MAX_SESSIONS = 64;
+const SESSION_MS = 10 * 60 * 1000;
+const snapshots = new Map();
 const KINDS = new Set(['clip', 'save', 'room', 'ai']);
 const SORTS = new Set(['newest', 'oldest', 'popular']);
 
@@ -13,6 +17,7 @@ function options(query) {
     for (const name of ['q', 'topic', 'person']) {
         if (query[name] != null && (typeof query[name] !== 'string' || query[name].length > 80)) return null;
     }
+    if (query.cursor != null && (typeof query.cursor !== 'string' || !/^[a-f0-9-]{36}\.\d{1,4}$/.test(query.cursor))) return null;
     if (query.kind && !KINDS.has(query.kind)) return null;
     if (query.sort && !SORTS.has(query.sort)) return null;
     const numbers = {};
@@ -63,56 +68,131 @@ function hrefOf(row) {
     return '/?message=' + Number(row.source_id);
 }
 
-async function browse({ q, topic, person, kind, sort, since, before, limit, offset }) {
-    // Join only still-public Global posts. The private room log and non-Global source rows are separate.
-    // Restrict reply counts to the linked post and the next 1,000 chat ids, and expose only counts.
-    const params = [];
-    const where = [];
-    for (const value of [q, topic]) {
-        if (!value?.trim()) continue;
-        where.push("strpos(lower(label || ' ' || COALESCE(detail, '')), lower(?)) > 0");
-        params.push(value.trim());
-    }
-    if (person?.trim()) { where.push('lower(person) = lower(?)'); params.push(person.trim()); }
-    if (kind) { where.push('kind = ?'); params.push(kind); }
-    if (since) { where.push("ts >= to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(since / 1000)); }
-    if (before) { where.push("ts < to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(before / 1000)); }
-    const order = sort === 'oldest' ? 'ts ASC, id ASC'
-        : sort === 'popular' ? 'messages DESC, ts DESC, id DESC'
-            : 'ts DESC, id DESC';
-    const rows = await db.all(`WITH moments AS (
-        SELECT e.id, e.ts, e.label, e.detail, cm.id AS source_id, cm.message, cm.message_type,
-               cm.metadata, cu.subject_id AS channel_subject,
-               COALESCE(cm.username, '') AS person,
-               CASE
-                 WHEN e.kind IN ('save', 'vod', 'vod_link') THEN 'save'
-                 WHEN e.kind IN ('clip', 'clip_link') OR cm.message_type = 'clip' THEN 'clip'
-                 WHEN e.kind = 'room' THEN 'room'
-                 ELSE 'ai'
-               END AS kind,
-               CASE WHEN cm.id IS NULL THEN 0 ELSE 1 + (
-                 SELECT COUNT(*) FROM chat_messages r
-                 WHERE r.id > cm.id AND r.id <= cm.id + 1000 AND r.reply_to_id = cm.id
-                   AND ${db.publicGlobalTimelineSource('r')}
-               ) END AS messages
-        FROM chat_timeline_events e
-        LEFT JOIN chat_messages cm ON e.message_id = cm.id AND ${db.publicGlobalTimelineSource('cm')}
-        LEFT JOIN ctx_users cu ON cm.channel_user_id = cu.id
-        WHERE e.scope = 'global' AND e.subject_id = 0
-          AND (e.message_id IS NULL OR cm.id IS NOT NULL)
-    )
-    SELECT * FROM moments ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-    ORDER BY ${order} LIMIT ? OFFSET ?`, [...params, limit + 1, offset]);
+function savedBroadcast(row) {
+    const card = eventOf(row);
+    return card?.kind === 'vod' && mediaHref(card.url, 'save') ? card : null;
+}
 
+function sourceOk(row) {
+    if (row.message_type === 'system') return !!savedBroadcast(row);
+    return (row.message_type === 'chat' || row.message_type === 'clip') && lineOk(row.message);
+}
+
+function project(row) {
+    if (!sourceOk(row)) return null;
+    const saved = savedBroadcast(row);
+    const kind = saved ? 'save' : row.message_type === 'clip' || ['clip', 'clip_link'].includes(row.kind) ? 'clip'
+        : row.kind === 'room' && isSubject(row.channel_subject) ? 'room' : 'ai';
+    const label = saved ? saved.title : String(row.message || '').trim();
+    if (!label) return null;
     return {
-        events: rows.slice(0, limit).filter(row => row.message_type !== 'chat' || lineOk(row.message)).map((row) => ({
-            id: Number(row.id), ts: row.ts, label: row.label, detail: row.detail,
-            kind: row.kind, person: row.person || null,
-            messages: Number(row.messages), href: hrefOf(row),
-        })),
-        hasMore: rows.length > limit && offset + limit <= MAX_OFFSET,
-        nextOffset: offset + Math.min(rows.length, limit),
+        id: Number(row.id), ts: row.ts, label: label.slice(0, 120), detail: saved?.sub || '',
+        kind, person: row.username || null,
+        messages: 1 + (row.replies || []).filter(message => lineOk(message)).length,
+        href: hrefOf({ ...row, kind }), message_id: Number(row.source_id),
     };
 }
 
-module.exports = { options, browse };
+async function readEvents({ since, before, ids, edge, sort, size = 250 } = {}) {
+    const where = ["e.scope = 'global'", 'e.subject_id = 0'];
+    const params = [];
+    if (since) { where.push("e.ts >= to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(since / 1000)); }
+    if (before) { where.push("e.ts < to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(before / 1000)); }
+    if (ids) { where.push('e.id = ANY(?)'); params.push(ids); }
+    const direction = sort === 'oldest' ? 'ASC' : 'DESC';
+    if (edge) {
+        where.push(`(e.ts, e.id) ${direction === 'ASC' ? '>' : '<'} (?, ?)`);
+        params.push(edge.ts, edge.id);
+    }
+    params.push(size);
+    const rows = await db.all(`SELECT e.id, e.ts, e.kind, cm.id AS source_id, cm.message, cm.message_type,
+               cm.username, cm.metadata, cu.subject_id AS channel_subject,
+               ARRAY(
+                   SELECT r.message FROM chat_messages r
+                   WHERE r.id > cm.id AND r.id <= cm.id + 1000 AND r.reply_to_id = cm.id
+                     AND r.message_type = 'chat' AND ${db.publicGlobalTimelineSource('r')}
+               ) AS replies
+        FROM chat_timeline_events e
+        JOIN chat_messages cm ON e.message_id = cm.id AND ${db.publicGlobalTimelineSource('cm')}
+        LEFT JOIN ctx_users cu ON cm.channel_user_id = cu.id
+        WHERE ${where.join(' AND ')}
+        ORDER BY e.ts ${direction}, e.id ${direction} LIMIT ?`, params);
+    return rows;
+}
+
+function matched(event, { q, topic, person, kind }) {
+    const text = (event.label + ' ' + event.detail).toLowerCase();
+    return (!kind || event.kind === kind)
+        && (!person?.trim() || event.person?.toLowerCase() === person.trim().toLowerCase())
+        && [q, topic].every(value => !value?.trim() || text.includes(value.trim().toLowerCase()));
+}
+
+async function collect(filters, limit) {
+    const events = [];
+    let edge;
+    const size = 250;
+    do {
+        const rows = await readEvents({ ...filters, edge, size });
+        for (const row of rows) {
+            const event = project(row);
+            if (event && matched(event, filters)) events.push(event);
+        }
+        if (filters.sort === 'popular') {
+            events.sort((a, b) => b.messages - a.messages || b.ts.localeCompare(a.ts) || b.id - a.id);
+            events.length = Math.min(events.length, limit);
+        } else if (events.length >= limit) break;
+        edge = rows.length === size ? rows[rows.length - 1] : null;
+    } while (edge);
+    return events;
+}
+
+function response(events, { legacy, hasMore, nextOffset, nextCursor = null }) {
+    return {
+        events: events.map(({ message_id, person, messages, href, ...event }) => legacy
+            ? { ...event, message_id }
+            : { ...event, person, messages, href }),
+        hasMore, nextOffset, nextCursor,
+    };
+}
+
+// Keep only the initial order and IDs in the snapshot. Re-read public data and counts on every page.
+async function browse({ limit = 25, offset = 0, cursor, legacy = false, paginate = true, ...filters }) {
+    const key = JSON.stringify(['q', 'topic', 'person', 'kind', 'sort', 'since', 'before'].map(name => filters[name] ?? null));
+    let sessionId, snapshot, position;
+    if (cursor) {
+        const parts = cursor.split('.');
+        sessionId = parts[0];
+        position = Number(parts[1]);
+        snapshot = snapshots.get(sessionId);
+        if (!snapshot || snapshot.expiry <= Date.now() || snapshot.key !== key) return { expired: true };
+    } else {
+        const events = await collect(filters, paginate ? MAX_OFFSET + 1 : offset + limit + 1);
+        const page = events.slice(offset, Math.min(offset + limit, MAX_OFFSET + 1));
+        position = offset + page.length;
+        const hasMore = position < Math.min(events.length, MAX_OFFSET + 1);
+        if (!paginate || !hasMore) return response(page, { legacy, hasMore, nextOffset: position });
+        for (const [id, entry] of snapshots) if (entry.expiry <= Date.now()) snapshots.delete(id);
+        if (snapshots.size >= MAX_SESSIONS) snapshots.delete(snapshots.keys().next().value);
+        sessionId = randomUUID();
+        snapshots.set(sessionId, { ids: events.slice(0, MAX_OFFSET + 1).map(event => event.id), expiry: Date.now() + SESSION_MS, key });
+        return response(page, { legacy, hasMore, nextOffset: position, nextCursor: sessionId + '.' + position });
+    }
+    const events = [];
+    let next = position;
+    while (next < snapshot.ids.length && events.length <= limit) {
+        const ids = snapshot.ids.slice(next, next + Math.max(40, limit + 1));
+        const found = (await readEvents({ ids })).map(project).filter(Boolean);
+        const rows = new Map(found.map(row => [row.id, row]));
+        for (const id of ids) {
+            const event = rows.get(id);
+            if (event && matched(event, filters)) {
+                if (events.length === limit) return response(events, { legacy, hasMore: true, nextOffset: next, nextCursor: sessionId + '.' + next });
+                events.push(event);
+            }
+            next++;
+        }
+    }
+    return response(events, { legacy, hasMore: false, nextOffset: next });
+}
+
+module.exports = { options, browse, sourceOk, savedBroadcast };

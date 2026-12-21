@@ -39,19 +39,12 @@ router.get('/global', async (req, res) => {
 // Browsable/searchable global timeline. Query: before=<ms>, since=<ms>, q=<search>, limit=<n>.
 router.get('/timeline', async (req, res) => {
     try {
-        if (req.query.view === 'browser') {
-            const opts = globalTimeline.options(req.query);
-            if (!opts) return res.status(400).json({ error: 'Invalid timeline filters' });
-            return res.json(await globalTimeline.browse(opts));
-        }
-        const num = (v) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : null; };
-        const limit = Math.min(60, Math.max(1, num(req.query.limit) || 25));
-        const events = await db.getChatTimelineEvents({
-            scope: 'global', subjectId: 0, publicGlobal: true,
-            before: num(req.query.before), since: num(req.query.since),
-            q: req.query.q || null, limit,
-        });
-        res.json({ events, hasMore: events.length >= limit });
+        const opts = globalTimeline.options(req.query);
+        if (!opts) return res.status(400).json({ error: 'Invalid timeline filters' });
+        const legacy = req.query.view !== 'browser';
+        const result = await globalTimeline.browse({ ...opts, legacy });
+        if (result.expired) return res.status(409).json({ error: 'Timeline changed. Reload the first page.' });
+        return res.json(legacy ? { events: result.events, hasMore: result.hasMore, nextCursor: result.nextCursor } : result);
     } catch (err) {
         res.status(500).json({ error: 'Failed to load timeline' });
     }

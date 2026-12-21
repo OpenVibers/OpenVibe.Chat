@@ -7,7 +7,7 @@
  * getUsersNeedingChatAi joined Live's tables, the reads join Chat's ctx_* projections.
  *
  * Two products, one engine:
- *   • GLOBAL — an overview + timeline of ALL chat across the whole site.
+ *   • GLOBAL — a public overview and timeline from eligible Global messages.
  *   • PER-SUBJECT — a "today (24h) vs all-time" read on a chatter (native user, relay user, anon).
  *
  * Lower cost + graceful scaling as Live: a DB poller with the high-water mark in
@@ -23,7 +23,8 @@ const config = require('../config');
 const db = require('../db/database');
 const aiClient = require('./client');
 const extractive = require('./extractive');
-const { lineOk } = require('../chat/global-standard');
+const { createHash } = require('node:crypto');
+const globalTimeline = require('../chat/global-timeline');
 const consent = require('../net/consent');
 const memory = require('../rooms/memory');
 
@@ -175,16 +176,20 @@ function _people(rows) {
 
 // Chat is the only writer of the two summaries tables since the C-04 cutover: no authority gate.
 
-async function publicSourceIds(ids) {
-    const valid = [...new Set(ids.map(Number).filter(id => Number.isSafeInteger(id) && id > 0))];
-    const sources = await db.getPublicGlobalTimelineSources(valid);
-    return new Set(sources.filter(row => row.message_type !== 'chat' || lineOk(row.message)).map(row => Number(row.id)));
+function sourceStamp(row) {
+    return createHash('sha256').update(JSON.stringify([row.message, row.username, row.subject_id, row.edited_at])).digest('hex');
 }
 
-async function publicTimeline(json) {
-    const events = _readTimeline(json);
-    const ids = await publicSourceIds(events.map(event => event.message_id));
-    return events.filter(event => event.message_id == null || ids.has(Number(event.message_id)));
+async function getVerifiedGlobalSummary() {
+    const row = await db.getChatAiSummary('global', 0, 'global');
+    if (!row) return null;
+    let stamps;
+    try { stamps = JSON.parse(row.global_sources_json || '[]'); } catch { stamps = []; }
+    if (!Array.isArray(stamps)) stamps = [];
+    const sources = await db.getPublicGlobalTimelineSources(stamps.map(([id]) => id));
+    const eligible = new Map((await consent.roomRows(sources.filter(globalTimeline.sourceOk))).map(source => [Number(source.id), sourceStamp(source)]));
+    if (stamps.length && stamps.every(([id, stamp]) => eligible.get(id) === stamp)) return row;
+    return { ...row, overview: '', memory_json: '', topics_json: '[]', people: 0, message_count: 0, window_message_count: 0 };
 }
 
 // ── GLOBAL ───────────────────────────────────────────────────────────────────
@@ -192,7 +197,7 @@ async function _refreshGlobal() {
     const prior = await db.getChatAiSummary('global', 0, 'global');
     const hw = prior ? (prior.last_message_id || 0) : 0;
     const maxId = await db.getMaxChatMessageId();
-    const newCount = maxId > hw ? await db.countChatMessagesSince(hw) : 0;
+    const newCount = maxId > hw ? await db.countChatMessagesSince(hw, null, { publicGlobal: true }) : 0;
     if (newCount === 0) return false;
 
     const ageMs = prior && prior.updated_at ? (Date.now() - _parseSqlTime(prior.updated_at)) : Infinity;
@@ -200,7 +205,7 @@ async function _refreshGlobal() {
     if (newCount < GLOBAL_MSG_THRESHOLD && ageMs < GLOBAL_MAX_AGE_MS) return false;
 
     const now = Date.now();
-    const nthTs = await db.getNthRecentChatTs(WINDOW_TARGET_MESSAGES);
+    const nthTs = await db.getNthRecentChatTs(WINDOW_TARGET_MESSAGES, null, { publicGlobal: true });
     let startMs = nthTs ? _parseSqlTime(nthTs) : (now - WINDOW_MAX_MS);
     startMs = Math.min(startMs, now - WINDOW_MIN_MS);
     startMs = Math.max(startMs, now - WINDOW_MAX_MS);
@@ -210,39 +215,41 @@ async function _refreshGlobal() {
     // The room's own summary reads its public messages, leaving out the people who turned AI off for their chat
     // (consent.roomRows, 2026-11-13; it read only those who allowed AI training, so it read nobody and the room's line
     // was three days old). A person's own profile still asks Network for consent (filterRows, below).
-    const batch = await db.getChatMessagesForAi({ sinceTs: windowStart, order: 'desc', limit: MAX_BATCH_MESSAGES });
-    if (!batch.length) return false;
-    const sourceIds = await publicSourceIds(batch.filter(row => row.is_global).map(row => row.id));
-    const rows = await consent.roomRows(batch.filter(row => !row.is_global || sourceIds.has(Number(row.id))));
+    const batch = await db.getChatMessagesForAi({ sinceTs: windowStart, order: 'desc', limit: MAX_BATCH_MESSAGES, publicGlobal: true });
+    const rows = await consent.roomRows(batch.filter(globalTimeline.sourceOk));
     if (!rows.length) return false;
-    const priorMemory = prior ? (prior.memory_json || '') : '';
-    const priorTl = await publicTimeline(prior?.timeline_json);
-    const eligibleIds = new Set(rows.filter(row => sourceIds.has(Number(row.id))).map(row => Number(row.id)));
-
-    let parsed = await aiClient.structured(WORKFLOW_GLOBAL, {
-        window_label: windowLabel, prior_memory: _clip(priorMemory, MEMORY_MAX_CHARS),
-        recent_labels: priorTl.slice(-8).map(t => _clip(t.label, 200)).filter(Boolean),
-        messages: _msgData(rows, { includeChannel: true, sourceIds: eligibleIds, now }),
-    });
-    if (!parsed) parsed = extractive.globalFrom(rows, { windowLabel, priorMemory, now });
-    if (!parsed) return false;
+    const chatRows = rows.filter(row => row.message_type !== 'system' && row.source_platform !== 'ai');
+    const eligibleIds = new Set(chatRows.map(row => Number(row.id)));
+    let parsed = {};
+    if (chatRows.length) {
+        parsed = await aiClient.structured(WORKFLOW_GLOBAL, {
+            window_label: windowLabel, prior_memory: '', recent_labels: [],
+            messages: _msgData(chatRows, { includeChannel: true, sourceIds: eligibleIds, now }),
+        }) || extractive.globalFrom(chatRows, { windowLabel, priorMemory: '', now }) || {};
+    }
 
     const nowIso = _sqlTime(now);
     const additions = _stampAdditions(parsed.timeline, nowIso, now).filter(event => eligibleIds.has(event.message_id));
+    for (const row of rows) {
+        const saved = globalTimeline.savedBroadcast(row);
+        if (saved && Number(row.id) > hw) additions.push({
+            ts: row.timestamp, label: saved.title, detail: saved.sub, kind: 'save', message_id: Number(row.id),
+        });
+    }
     await db.addChatTimelineEvents('global', 0, additions);
     await db.upsertChatAiSummary({
         scope: 'global', subject_id: 0, window: 'global',
         overview: _clip(parsed.recent_overview || '', 2000),
-        memory_json: _clip(parsed.memory || priorMemory, MEMORY_MAX_CHARS),
-        timeline_json: _serializeTimeline([...priorTl, ...additions]),
-        message_count: (prior ? (prior.message_count || 0) : 0) + newCount,
-        window_message_count: rows.length,
+        memory_json: _clip(parsed.memory, MEMORY_MAX_CHARS),
+        global_sources_json: JSON.stringify(chatRows.map(row => [Number(row.id), sourceStamp(row)])),
+        message_count: chatRows.length,
+        window_message_count: chatRows.length,
         last_message_id: maxId,
         window_label: windowLabel,
         window_start: windowStart,
         window_end: nowIso,
-        people: _people(rows),
-        topics_json: JSON.stringify(_topics(rows)),
+        people: _people(chatRows),
+        topics_json: JSON.stringify(_topics(chatRows)),
     });
     console.log(`[ChatAI] global refreshed (${newCount} new, ${rows.length} read, window=${windowLabel})`);
     return true;
@@ -636,9 +643,9 @@ function _parseOverviews(row) {
 }
 
 async function getGlobalInsight() {
-    const row = await db.getChatAiSummary('global', 0, 'global');
+    const row = await getVerifiedGlobalSummary();
     if (!row) return null;
-    const timeline = await publicTimeline(row.timeline_json);
+    const timeline = (await globalTimeline.browse({ limit: TIMELINE_MAX, legacy: true, paginate: false })).events.reverse();
     return {
         overview: row.overview || '',
         memory: row.memory_json || '',
@@ -668,6 +675,6 @@ async function getAnonInsight(anonId) {
 
 module.exports = {
     start, stop, _tick, _msgData, _topics, _people, _refreshRoom, _refreshChannel, _refreshUser, WORKFLOW_GLOBAL,
-    getGlobalInsight, getUserInsight, getRelayUserInsight, getAnonInsight,
+    getGlobalInsight, getVerifiedGlobalSummary, getUserInsight, getRelayUserInsight, getAnonInsight,
     WORKFLOW_PROFILE,
 };

@@ -76,7 +76,7 @@ function _shape(row, events, enabled = true) {
 /** The Global room's insight (scope `global`, written by the site-wide job). */
 async function global() {
     const [row, events] = await Promise.all([
-        db.getChatAiSummary('global', 0, 'global'),
+        require('../ai/chat-ai').getVerifiedGlobalSummary(),
         db.getChatTimelineEvents({ scope: 'global', subjectId: 0, limit: TIMELINE_LIMIT, publicGlobal: true }),
     ]);
     return _shape(row, events);
