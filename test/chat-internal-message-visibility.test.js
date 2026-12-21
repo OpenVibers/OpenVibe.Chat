@@ -2,12 +2,14 @@
 /**
  * Internal message read visibility (GET /internal/chat/messages, chat.messages.read):
  * fresh reads never return moderation-filtered (is_filtered), expired (auto_delete_at <= now) or
- * deleted rows; hidden relay identities are dropped in SQL with relay-visibility.js's prefixes,
- * platform normalization and channel/owner/Global scopes (failing closed for relays on a policy
- * outage while keeping native chat). max_id is an opaque raw matching-id high-water boundary for
- * scoped filters, monotonic across hide/unhide, expiry, filtering, deletion and cold starts, so
- * Live's tail baseline and forward cursor survive visibility changes and fully masked pages. Every
- * page/tail read stays within a constant, small number of SQL calls, even behind 1,200+ hidden rows.
+ * deleted rows; hidden relay identities are dropped in SQL with relay-visibility.js's Unicode
+ * folding, prefixes, platform normalization and channel/owner/Global scopes (failing closed for
+ * relays on a policy outage while keeping native chat), with rules looked up only for the row's
+ * scope. max_id is an opaque raw matching-id high-water boundary for scoped filters, monotonic
+ * across hide/unhide, expiry, filtering, deletion and cold starts, so Live's tail baseline and
+ * forward cursor survive visibility changes and fully masked pages. Watermark, visibility, rules
+ * and page rows share one snapshot statement; every page/tail/point read stays within a constant,
+ * small number of SQL calls and bound parameters, even behind 1,200+ hidden rows and many rules.
  */
 
 const assert = require('assert');
@@ -70,6 +72,65 @@ async function countedRead(path) {
 function assertBounded(result, label) {
     assert.ok(result.calls.length <= MAX_READ_SQL,
         `${label}: ${result.calls.length} SQL calls exceeds ${MAX_READ_SQL} (${result.calls.map((s) => s.slice(0, 80)).join(' | ')})`);
+}
+
+/** Read while recording every SQL statement and its bound parameters. */
+async function tracedRead(path) {
+    const calls = [];
+    const original = { all: h.db.all, get: h.db.get, run: h.db.run };
+    const wrap = (name) => async (sql, params) => {
+        calls.push({ method: name, sql: String(sql), params: params == null ? [] : Array.isArray(params) ? params : [params] });
+        return original[name](sql, params);
+    };
+    h.db.all = wrap('all'); h.db.get = wrap('get'); h.db.run = wrap('run');
+    try {
+        const body = await read(path);
+        return { body, calls };
+    } finally {
+        h.db.all = original.all; h.db.get = original.get; h.db.run = original.run;
+    }
+}
+
+/**
+ * Run a read while a mutation commits just before or just after the first SQL statement the request
+ * issues. Against separate statements (the old watermark/rules/page reads) an after-first mutation
+ * splits those reads across snapshots; against one combined statement the whole answer is either
+ * the before or the after state.
+ */
+async function interleavedRead(path, mutate, { phase = 'after' } = {}) {
+    const original = { all: h.db.all, get: h.db.get, run: h.db.run };
+    let applied = false;
+    const calls = [];
+    const wrap = (name) => async (sql, params) => {
+        if (!applied && phase === 'before') {
+            applied = true;
+            calls.push({ method: name, sql: String(sql), params });
+            await mutate(String(sql), params);
+        }
+        const res = await original[name](sql, params);
+        if (!applied) {
+            applied = true;
+            calls.push({ method: name, sql: String(sql), params });
+            await mutate(String(sql), params);
+        }
+        return res;
+    };
+    h.db.all = wrap('all'); h.db.get = wrap('get'); h.db.run = wrap('run');
+    let body;
+    try { body = await read(path); }
+    finally { h.db.all = original.all; h.db.get = original.get; h.db.run = original.run; }
+    return { body, calls, applied };
+}
+
+function snapshotIds(body) {
+    return { ids: body.messages.map((m) => m.id), max_id: body.max_id };
+}
+
+function assertCoherentSnapshot(actual, before, after, label) {
+    const snap = snapshotIds(actual);
+    const ok = [before, after].some((expected) =>
+        expected.max_id === snap.max_id && JSON.stringify(expected.ids) === JSON.stringify(snap.ids));
+    assert.ok(ok, `${label}: ${JSON.stringify(snap)} must be one consistent snapshot, before ${JSON.stringify(before)} or after ${JSON.stringify(after)}`);
 }
 
 const sortedIds = (messages) => messages.map((m) => m.id).sort((a, b) => a - b);
@@ -331,6 +392,85 @@ t('relay masking in SQL matches prefixes, platform aliases, owner fallback and f
         { ok: true, messages: [], max_id: null }, 'a Global relay line matching a site rule is hidden');
 });
 
+t('relay masking folds Unicode handles like relay-visibility.js for YouTube display names', async () => {
+    const owner = h.addUser('vis-unicode-owner', { role: 'streamer' });
+    const channel = h.addChannel(owner.id);
+    const stream = h.addStream(owner.id, channel);
+    await h.ctx.sync();
+
+    // Rules and rows vary case/script on both sides: accented Latin, Cyrillic, Greek with final
+    // sigma, Turkish dotted/dotless I, German sharp S, and platform aliases/prefixes.
+    await hideRule(channel, ' YouTube ', ' \u00c9LODIE ');
+    await hideRule(channel, 'yt', '\u00dcMIT');
+    await hideRule(channel, 'youtube', '\u041f\u0420\u0418\u0412\u0415\u0422');
+    await hideRule(channel, 'youtube', '\u039f\u0394\u039f\u03a3');
+    await hideRule(channel, 'youtube', '\u0130STANBUL');
+    await hideRule(channel, 'youtube', '\u0131');
+    await hideRule(channel, 'youtube', '\u1e9e');
+
+    const hiddenRows = [
+        ['uni_e_upper', '\u00c9LODIE', 'youtube'],
+        ['uni_e_mixed', '\u00c9lodie', 'yt'],
+        ['uni_e_bracket', '[YouTube] \u00c9LODIE', null],
+        ['uni_e_colon', 'YT:\u00e9lodie', null],
+        ['uni_umit_lower', '\u00fcmit', 'youtube'],
+        ['uni_umit_bracket', '[YT] \u00dcMIT', null],
+        ['uni_cyr_lower', '\u043f\u0440\u0438\u0432\u0435\u0442', 'youtube'],
+        ['uni_cyr_title', '[YouTube] \u041f\u0440\u0438\u0432\u0435\u0442', null],
+        ['uni_greek_upper', '\u039f\u0394\u039f\u03a3', 'youtube'],
+        ['uni_greek_final_lower', '\u03bf\u03b4\u03bf\u03c2', 'youtube'],
+        ['uni_turkish_upper', '\u0130STANBUL', 'youtube'],
+        ['uni_turkish_dotted_lower', 'i\u0307stanbul', 'youtube'],
+        ['uni_dotless', '\u0131', 'youtube'],
+        ['uni_sharp_cap', '\u1e9e', 'youtube'],
+        ['uni_sharp_lower', '\u00df', 'youtube'],
+    ];
+    const visibleRows = [
+        ['uni_native', '\u00c9LODIE', null, viewer.id],
+        ['uni_e_other_accent', '\u00c9LODI\u00c9', 'youtube'],
+        ['uni_e_ascii', 'Elodie', 'youtube'],
+        ['uni_umit_dotted_upper', '\u00dcM\u0130T', 'youtube'],
+        ['uni_cyr_yo', '\u041f\u0440\u0438\u0432\u0451\u0442', 'youtube'],
+        ['uni_greek_normal_sigma', '\u03bf\u03b4\u03bf\u03c3', 'youtube'],
+        ['uni_turkish_ascii_i', 'istanbul', 'youtube'],
+        ['uni_dotless_ascii_I', 'I', 'youtube'],
+        ['uni_source_mismatch', '[YouTube] \u00c9LODIE', 'kick'],
+        ['uni_unknown_tag', '[Unknown] \u00c9LODIE', 'youtube'],
+        ['uni_ss_ascii', 'SS', 'youtube'],
+    ];
+    const meta = [];
+    for (const [name, username, platform] of hiddenRows) {
+        await insert(name, { stream, channel: owner.id, user: null, username, platform });
+        meta.push({ id: ids[name], username, source_platform: platform });
+    }
+    for (const [name, username, platform, user] of visibleRows) {
+        await insert(name, { stream, channel: owner.id, user: user == null ? null : user, username, platform });
+        meta.push({ id: ids[name], username, source_platform: platform });
+    }
+
+    const page = await read(`/messages?stream_id=${stream}&limit=100`);
+    const expectedVisible = visibleRows.map(([name]) => ids[name]).sort((a, b) => a - b);
+    assert.deepStrictEqual(sortedIds(page.messages), expectedVisible,
+        'Unicode relay identities hidden by folded rules; distinct handles and native chat stay visible');
+    assert.strictEqual(page.max_id, Math.max(...meta.map((r) => r.id)), 'watermark stays the raw scoped boundary');
+    const pageJson = JSON.stringify(page.messages);
+    assert.ok(!pageJson.includes('uni_e_upper') && !pageJson.includes('uni_cyr_lower') && !pageJson.includes('uni_turkish_upper'),
+        'hidden Unicode relay content never leaves messages');
+    assert.deepStrictEqual(await read(`/messages?id=${ids.uni_e_upper}`), { ok: true, messages: [], max_id: null },
+        'a hidden Unicode relay point read is invisible');
+    assert.deepStrictEqual((await read(`/messages?id=${ids.uni_e_other_accent}`)).messages.map((m) => m.id), [ids.uni_e_other_accent],
+        'a distinct accented YouTube handle remains point-readable');
+
+    const relayVisibility = require('../server/chat/relay-visibility');
+    const rows = meta.map((r) => ({
+        id: r.id, stream_id: stream, channel_user_id: owner.id,
+        username: r.username, source_platform: r.source_platform,
+    }));
+    const filtered = await relayVisibility.filter(rows, { scoped: true, stream: { channel_id: channel } });
+    assert.deepStrictEqual(sortedIds(page.messages), sortedIds(filtered),
+        'SQL masking matches relay-visibility.filter for Unicode handles, prefixes and aliases');
+});
+
 t('a hidden_relay_users outage fails closed for relays and keeps native chat', async () => {
     const relayOwner = h.addUser('vis-outage-owner', { role: 'streamer' });
     const relayChannel = h.addChannel(relayOwner.id);
@@ -465,6 +605,276 @@ t('a failed database read answers 503 and the next fresh read returns current vi
     const after = await read(`/messages?stream_id=${streamId}`);
     assert.deepStrictEqual(after.messages.map((m) => m.id), [ids.v3, ids.null_filtered, ids.expired_future, ids.v2, ids.v1]);
     assert.strictEqual(after.max_id, ids.relay_hidden);
+});
+
+t('messages reads one consistent snapshot under concurrent insert, hide/unhide, expiry and fully masked pages', async () => {
+    const owner = h.addUser('vis-race-owner', { role: 'streamer' });
+    const channel = h.addChannel(owner.id);
+    const streams = {};
+    for (const name of ['firstAfter', 'firstBefore', 'hideAfter', 'hideBefore', 'unhideAfter', 'unhideBefore', 'expireAfter', 'expireBefore', 'maskedAfter']) {
+        streams[name] = h.addStream(owner.id, channel, { title: name });
+    }
+    await h.ctx.sync();
+
+    // First insert race: a new ordinary row committed while the read is in flight. If the answer
+    // includes the row, max_id must be numeric and >= its id (Live #1654 discards max_id:null).
+    const firstAfterPath = `/messages?stream_id=${streams.firstAfter}&types=chat,donation`;
+    let insertedAfter = null;
+    const firstAfter = await interleavedRead(firstAfterPath, async () => {
+        insertedAfter = await insert('race_first_after', { stream: streams.firstAfter, channel: owner.id });
+    }, { phase: 'after' });
+    assert.ok(firstAfter.applied);
+    assertCoherentSnapshot(firstAfter.body,
+        { ids: [], max_id: null },
+        { ids: [insertedAfter], max_id: insertedAfter },
+        'first insert concurrent with the read');
+    if (firstAfter.body.messages.some((m) => m.id === insertedAfter)) {
+        assert.ok(Number.isSafeInteger(firstAfter.body.max_id) && firstAfter.body.max_id >= insertedAfter,
+            `Live #1654 requires numeric max_id >= the inserted id, got ${JSON.stringify(firstAfter.body)}`);
+    }
+    assert.deepStrictEqual(snapshotIds(await read(firstAfterPath)), { ids: [insertedAfter], max_id: insertedAfter },
+        'the next fresh read sees the first inserted row with its numeric boundary');
+
+    const firstBeforePath = `/messages?stream_id=${streams.firstBefore}&types=chat,donation`;
+    let insertedBefore = null;
+    const firstBefore = await interleavedRead(firstBeforePath, async () => {
+        insertedBefore = await insert('race_first_before', { stream: streams.firstBefore, channel: owner.id });
+    }, { phase: 'before' });
+    assertCoherentSnapshot(firstBefore.body,
+        { ids: [], max_id: null },
+        { ids: [insertedBefore], max_id: insertedBefore },
+        'first insert committed before the read statement');
+    assert.ok(firstBefore.body.messages.some((m) => m.id === insertedBefore) && firstBefore.body.max_id === insertedBefore,
+        'a first insert committed before the statement is returned with a numeric max_id');
+
+    // Hide race: hide rule and a new visible line commit while the read is in flight.
+    const hideTarget = await insert('race_hide_target', {
+        stream: streams.hideAfter, channel: owner.id, user: null, username: 'twitch:hide-target', platform: 'twitch',
+    });
+    let hideNew = null;
+    const hideAfter = await interleavedRead(`/messages?stream_id=${streams.hideAfter}`, async () => {
+        await hideRule(channel, 'twitch', 'hide-target');
+        hideNew = await insert('race_hide_new', { stream: streams.hideAfter, channel: owner.id });
+    }, { phase: 'after' });
+    assertCoherentSnapshot(hideAfter.body,
+        { ids: [hideTarget], max_id: hideTarget },
+        { ids: [hideNew], max_id: hideNew },
+        'hide applied concurrently with the read');
+
+    const hideBeforeTarget = await insert('race_hide_before_target', {
+        stream: streams.hideBefore, channel: owner.id, user: null, username: 'twitch:hide-before-target', platform: 'twitch',
+    });
+    let hideBeforeNew = null;
+    const hideBefore = await interleavedRead(`/messages?stream_id=${streams.hideBefore}`, async () => {
+        await hideRule(channel, 'twitch', 'hide-before-target');
+        hideBeforeNew = await insert('race_hide_before_new', { stream: streams.hideBefore, channel: owner.id });
+    }, { phase: 'before' });
+    assert.deepStrictEqual(snapshotIds(hideBefore.body), { ids: [hideBeforeNew], max_id: hideBeforeNew },
+        'hide committed before the read snapshot masks the row and advances max_id/page consistently');
+    assert.ok(!hideBefore.body.messages.some((m) => m.id === hideBeforeTarget), 'the newly hidden target is never returned');
+
+    // Unhide race: removing the rule and inserting a visible line while the read is in flight.
+    await hideRule(channel, 'twitch', 'unhide-ghost');
+    const unhideKeep = await insert('race_unhide_keep', { stream: streams.unhideAfter, channel: owner.id });
+    const unhideHidden = await insert('race_unhide_hidden', {
+        stream: streams.unhideAfter, channel: owner.id, user: null, username: 'twitch:unhide-ghost', platform: 'twitch',
+    });
+    let unhideNew = null;
+    const unhideAfter = await interleavedRead(`/messages?stream_id=${streams.unhideAfter}`, async () => {
+        await h.db.run("DELETE FROM hidden_relay_users WHERE channel_id = ? AND platform = 'twitch' AND external_username = 'unhide-ghost'", [channel]);
+        unhideNew = await insert('race_unhide_new', { stream: streams.unhideAfter, channel: owner.id });
+    }, { phase: 'after' });
+    assertCoherentSnapshot(unhideAfter.body,
+        { ids: [unhideKeep], max_id: unhideHidden },
+        { ids: [unhideNew, unhideHidden, unhideKeep], max_id: unhideNew },
+        'unhide applied concurrently with the read');
+
+    await hideRule(channel, 'twitch', 'unhide-before-ghost');
+    const unhideBeforeKeep = await insert('race_unhide_before_keep', { stream: streams.unhideBefore, channel: owner.id });
+    const unhideBeforeHidden = await insert('race_unhide_before_hidden', {
+        stream: streams.unhideBefore, channel: owner.id, user: null, username: 'twitch:unhide-before-ghost', platform: 'twitch',
+    });
+    let unhideBeforeNew = null;
+    const unhideBefore = await interleavedRead(`/messages?stream_id=${streams.unhideBefore}`, async () => {
+        await h.db.run("DELETE FROM hidden_relay_users WHERE channel_id = ? AND platform = 'twitch' AND external_username = 'unhide-before-ghost'", [channel]);
+        unhideBeforeNew = await insert('race_unhide_before_new', { stream: streams.unhideBefore, channel: owner.id });
+    }, { phase: 'before' });
+    assert.deepStrictEqual(snapshotIds(unhideBefore.body),
+        { ids: [unhideBeforeNew, unhideBeforeHidden, unhideBeforeKeep], max_id: unhideBeforeNew },
+        'unhide committed before the read snapshot reveals the row with consistent max_id/page');
+
+    // Expiry race: a visible row expires and a new visible line commits alongside the read.
+    const expireTarget = await insert('race_expire_target', {
+        stream: streams.expireAfter, channel: owner.id, autoDelete: '2999-01-01 00:00:00',
+    });
+    let expireNew = null;
+    const expireAfter = await interleavedRead(`/messages?stream_id=${streams.expireAfter}`, async () => {
+        await h.db.run("UPDATE chat_messages SET auto_delete_at = '2000-01-01 00:00:00' WHERE id = ?", [expireTarget]);
+        expireNew = await insert('race_expire_new', { stream: streams.expireAfter, channel: owner.id });
+    }, { phase: 'after' });
+    assertCoherentSnapshot(expireAfter.body,
+        { ids: [expireTarget], max_id: expireTarget },
+        { ids: [expireNew], max_id: expireNew },
+        'expiry applied concurrently with the read');
+
+    const expireBeforeTarget = await insert('race_expire_before_target', {
+        stream: streams.expireBefore, channel: owner.id, autoDelete: '2999-01-01 00:00:00',
+    });
+    let expireBeforeNew = null;
+    const expireBefore = await interleavedRead(`/messages?stream_id=${streams.expireBefore}`, async () => {
+        await h.db.run("UPDATE chat_messages SET auto_delete_at = '2000-01-01 00:00:00' WHERE id = ?", [expireBeforeTarget]);
+        expireBeforeNew = await insert('race_expire_before_new', { stream: streams.expireBefore, channel: owner.id });
+    }, { phase: 'before' });
+    assert.deepStrictEqual(snapshotIds(expireBefore.body), { ids: [expireBeforeNew], max_id: expireBeforeNew },
+        'expiry committed before the read snapshot excludes the row from the same snapshot as max_id');
+
+    // Fully masked stream: deleted + filtered + expired + hidden relay rows only.
+    await hideRule(channel, 'twitch', 'mask-ghost');
+    await insert('race_mask_deleted', { stream: streams.maskedAfter, channel: owner.id, deleted: 1 });
+    await insert('race_mask_filtered', { stream: streams.maskedAfter, channel: owner.id, filtered: 1 });
+    await insert('race_mask_expired', { stream: streams.maskedAfter, channel: owner.id, autoDelete: '2000-01-01 00:00:00' });
+    await insert('race_mask_hidden', {
+        stream: streams.maskedAfter, channel: owner.id, user: null, username: 'twitch:mask-ghost', platform: 'twitch',
+    });
+    const rawMax = ids.race_mask_hidden;
+    const maskedPath = `/messages?stream_id=${streams.maskedAfter}&types=chat,donation`;
+    for (const [label, query] of [
+        ['tail', '&tail=1'],
+        ['first newest page', '&limit=2'],
+        ['middle backward page', `&before_id=${rawMax}&limit=2`],
+        ['middle forward page', `&after_id=${ids.race_mask_deleted}&limit=2`],
+        ['final forward page', `&after_id=${rawMax}&limit=2`],
+        ['final backward page', `&before_id=${ids.race_mask_deleted}&limit=2`],
+    ]) {
+        assert.deepStrictEqual(await read(`${maskedPath}${query}`), { ok: true, messages: [], max_id: rawMax },
+            `fully masked ${label} keeps a consistent numeric continuation`);
+    }
+    let maskedNew = null;
+    const maskedRace = await interleavedRead(maskedPath, async () => {
+        maskedNew = await insert('race_mask_new', { stream: streams.maskedAfter, channel: owner.id });
+    }, { phase: 'after' });
+    assertCoherentSnapshot(maskedRace.body,
+        { ids: [], max_id: rawMax },
+        { ids: [maskedNew], max_id: maskedNew },
+        'fully masked first page concurrent with a new visible insert');
+    assert.deepStrictEqual(snapshotIds(await read(maskedPath)), { ids: [maskedNew], max_id: maskedNew });
+});
+
+t('relay rule lookup is scoped and bounded per read, ignoring unrelated-channel rules', async () => {
+    const owner = h.addUser('vis-scoped-owner', { role: 'streamer' });
+    const noiseOwnerA = h.addUser('vis-noise-owner-a', { role: 'streamer' });
+    const noiseOwnerB = h.addUser('vis-noise-owner-b', { role: 'streamer' });
+    const channel = h.addChannel(owner.id);
+    const stream = h.addStream(owner.id, channel);
+    const noiseChannelA = h.addChannel(noiseOwnerA.id);
+    const noiseChannelB = h.addChannel(noiseOwnerB.id);
+    const noiseStream = h.addStream(noiseOwnerA.id, noiseChannelA);
+    await h.ctx.sync();
+
+    // Many rules in unrelated channels, carrying sentinel handles that must never be loaded or
+    // bound into another channel's read parameters.
+    await h.db.run(
+        `INSERT INTO hidden_relay_users (channel_id, platform, external_username, action, reason, created_by, created_at)
+         SELECT CASE WHEN g % 2 = 0 THEN ?::bigint ELSE ?::bigint END, 'twitch', 'unrelated-rule-' || g, 'hide', 'noise', ?::bigint, ?::text
+         FROM generate_series(1, ?::int) AS g`,
+        [noiseChannelA, noiseChannelB, owner.id, T, 120]);
+    await hideRule(noiseChannelA, 'youtube', 'otheronly');
+    await hideRule(channel, 'youtube', 'scopedfan');
+    await hideRule(null, 'youtube', 'globalsite');
+
+    await insert('scoped_native', { stream, channel: owner.id });
+    await insert('scoped_visible_relay', {
+        stream, channel: owner.id, user: null, username: 'youtube:visiblefan', platform: 'youtube',
+    });
+    await insert('scoped_other_channel_visible', {
+        stream, channel: owner.id, user: null, username: 'youtube:otheronly', platform: 'youtube',
+    });
+    await insert('scoped_channel_hidden', {
+        stream, channel: owner.id, user: null, username: 'youtube:scopedfan', platform: 'youtube',
+    });
+    await insert('scoped_global_hidden', {
+        stream, channel: owner.id, user: null, username: '[YouTube] GlobalSite', platform: null,
+    });
+    await insert('scoped_hidden_last', {
+        stream, channel: owner.id, user: null, username: 'YouTube:ScopedFan', platform: null,
+    });
+    await insert('noise_native', { stream: noiseStream, channel: noiseOwnerA.id, user: noiseOwnerA.id, username: noiseOwnerA.username });
+    await insert('noise_relay_hidden', {
+        stream: noiseStream, channel: noiseOwnerA.id, user: null, username: 'youtube:otheronly', platform: 'youtube',
+    });
+
+    const scopeRawMax = Math.max(ids.scoped_native, ids.scoped_visible_relay, ids.scoped_other_channel_visible,
+        ids.scoped_channel_hidden, ids.scoped_global_hidden, ids.scoped_hidden_last);
+    const expectedScoped = [ids.scoped_native, ids.scoped_visible_relay, ids.scoped_other_channel_visible].sort((a, b) => a - b);
+
+    const messageCalls = (result) => result.calls.filter((c) => /chat_messages|hidden_relay_users/i.test(c.sql));
+    const pageTrace = await tracedRead(`/messages?stream_id=${stream}&limit=100`);
+    const pageCalls = messageCalls(pageTrace);
+    assert.ok(pageTrace.calls.length <= MAX_READ_SQL);
+    assert.deepStrictEqual(sortedIds(pageTrace.body.messages), expectedScoped,
+        'scoped and Global rules mask; an unrelated-channel rule for the same handle does not hide this channel');
+    assert.strictEqual(pageTrace.body.max_id, scopeRawMax, 'the raw scoped boundary is unaffected by unrelated rules');
+    const pageParams = JSON.stringify(pageCalls.flatMap((c) => c.params));
+    assert.ok(!pageParams.includes('unrelated-rule-') && !pageParams.includes('otheronly') && !pageParams.includes('scopedfan'),
+        `rule handles are never bound as read parameters: ${pageParams.slice(0, 160)}`);
+    assert.ok(pageCalls.every((c) => c.params.length <= 8), 'read parameters stay small and bounded');
+    assert.ok(!pageCalls.some((c) => /hidden_relay_users[\s\S]*SELECT[\s\S]*FROM\s+hidden_relay_users/i.test(c.sql)),
+        'no unscoped hidden_relay_users load query is issued');
+    assert.ok(pageCalls.some((c) => /MAX\(id\)[\s\S]*hidden_relay_users/i.test(c.sql)),
+        'watermark and rule lookup are evaluated in one statement snapshot');
+    assert.ok(pageCalls.some((c) => /hidden_relay_users/i.test(c.sql) && /h\.channel_id\s+IS\s+NULL/i.test(c.sql)),
+        'rules are correlated in SQL to Global and the row\'s channel scope');
+    const scopedJson = JSON.stringify(pageTrace.body.messages);
+    assert.ok(!scopedJson.includes('unrelated-rule-') && !scopedJson.includes('line scoped_channel_hidden')
+        && !scopedJson.includes('line scoped_global_hidden') && !scopedJson.includes('line scoped_hidden_last'),
+        'unrelated rules and hidden relay rows never leak into messages');
+
+    const pointVisible = await tracedRead(`/messages?id=${ids.scoped_other_channel_visible}`);
+    assert.ok(pointVisible.calls.length <= MAX_READ_SQL);
+    assert.deepStrictEqual(pointVisible.body.messages.map((m) => m.id), [ids.scoped_other_channel_visible]);
+    assert.strictEqual(pointVisible.body.max_id, ids.scoped_other_channel_visible);
+    assert.ok(!JSON.stringify(messageCalls(pointVisible).flatMap((c) => c.params)).includes('unrelated-rule-'));
+    assert.ok(messageCalls(pointVisible).every((c) => c.params.length <= 8));
+
+    const pointHidden = await tracedRead(`/messages?id=${ids.scoped_global_hidden}`);
+    assert.ok(pointHidden.calls.length <= MAX_READ_SQL);
+    assert.deepStrictEqual(pointHidden.body, { ok: true, messages: [], max_id: null });
+    assert.ok(!JSON.stringify(messageCalls(pointHidden).flatMap((c) => c.params)).includes('unrelated-rule-'));
+
+    const tailTrace = await tracedRead(`/messages?stream_id=${stream}&tail=1`);
+    assert.ok(tailTrace.calls.length <= MAX_READ_SQL);
+    assert.deepStrictEqual(tailTrace.body, { ok: true, messages: [], max_id: scopeRawMax });
+    assert.ok(!JSON.stringify(messageCalls(tailTrace).flatMap((c) => c.params)).includes('unrelated-rule-'));
+
+    const noisePage = await read(`/messages?stream_id=${noiseStream}&limit=100`);
+    assert.deepStrictEqual(noisePage.messages.map((m) => m.id), [ids.noise_native],
+        'the unrelated channel\'s own rule still hides its own relay row, isolated from other streams');
+    assert.strictEqual(noisePage.max_id, ids.noise_relay_hidden);
+
+    // 1,200 masked rows in the target channel still page within the constant SQL-call/parameter bound.
+    const beforeBulkMax = Number((await h.db.get('SELECT MAX(id) AS id FROM chat_messages')).id);
+    await h.db.run(
+        `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, username, message, message_type, source_platform, is_deleted, is_filtered, timestamp)
+         SELECT ?, ?, NULL, 'youtube:scopedfan', 'scoped bulk ' || g, 'chat', 'youtube', 0, 0, ?
+         FROM generate_series(1, 1200) AS g`,
+        [stream, owner.id, T]);
+    const bulkRawMax = Number((await h.db.get('SELECT MAX(id) AS id FROM chat_messages WHERE stream_id = ?', [stream])).id);
+    assert.strictEqual(bulkRawMax, beforeBulkMax + 1200);
+    let bulkTrace = await tracedRead(`/messages?stream_id=${stream}&limit=100`);
+    assert.deepStrictEqual(sortedIds(bulkTrace.body.messages), expectedScoped, 'a page behind 1,200 scoped hidden rows fills with visible rows');
+    assert.strictEqual(bulkTrace.body.max_id, bulkRawMax);
+    assert.ok(bulkTrace.calls.length <= MAX_READ_SQL);
+    assert.ok(messageCalls(bulkTrace).some((c) => /MAX\(id\)[\s\S]*hidden_relay_users/i.test(c.sql)),
+        'the 1,200-row page keeps watermark and rules in one statement snapshot');
+    assert.ok(messageCalls(bulkTrace).every((c) => c.params.length <= 8));
+    assert.ok(!JSON.stringify(messageCalls(bulkTrace).flatMap((c) => c.params)).includes('unrelated-rule-'));
+    bulkTrace = await tracedRead(`/messages?stream_id=${stream}&after_id=${ids.scoped_native}&limit=1`);
+    assert.ok(bulkTrace.calls.length <= MAX_READ_SQL);
+    assert.deepStrictEqual(bulkTrace.body.messages.map((m) => m.id), [ids.scoped_visible_relay],
+        'a sparse forward page behind hidden rules fills LIMIT in one statement');
+    assert.strictEqual(bulkTrace.body.max_id, bulkRawMax);
+    assert.ok(messageCalls(bulkTrace).some((c) => /MAX\(id\)[\s\S]*hidden_relay_users/i.test(c.sql)),
+        'the sparse forward page keeps watermark and rules in one statement snapshot');
 });
 
 t.run(async () => { if (h) await h.close(); });
