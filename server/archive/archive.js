@@ -425,7 +425,30 @@ function createChatArchive(db) {
         return out;
     }
 
-    return { messages, search, message, person, personPage, relayDays };
+    // The rooms and server channels with the most public messages in the recent window,
+    // with their newest day (one grouped read for the /logs index; only public rooms).
+    async function busiestRooms({ since, limit = 12 } = {}) {
+        const n = Math.max(1, Math.min(24, Number.isSafeInteger(Number(limit)) ? Number(limit) : 12));
+        const rows = await db.all(`SELECT r.slug AS room_slug, r.channel_slug AS channel_slug, r.name AS room_name,
+                s.slug AS server_slug, s.name AS server_name,
+                MAX(substr(rm.created_at, 1, 10)) AS day, COUNT(*) AS message_count
+            FROM room_messages rm JOIN rooms r ON r.id = rm.room_id
+            LEFT JOIN chat_servers s ON s.id = r.server_id
+            LEFT JOIN ctx_users cu ON cu.id = rm.user_id
+            WHERE ${ROOM_PUBLIC} AND rm.created_at >= ?
+            GROUP BY r.id, r.slug, r.channel_slug, r.name, s.id, s.slug, s.name
+            ORDER BY message_count DESC, day DESC, r.id ASC LIMIT ?`, [String(since || ''), n]);
+        return rows.map((r) => ({
+            slug: String(r.server_slug ? (r.channel_slug || r.room_slug) : r.room_slug),
+            name: String(r.room_name || ''),
+            serverSlug: r.server_slug ? String(r.server_slug) : null,
+            serverName: r.server_name ? String(r.server_name) : null,
+            day: String(r.day || ''),
+            messages: Number(r.message_count) || 0,
+        })).filter((r) => r.slug && r.day && r.messages > 0);
+    }
+
+    return { messages, search, message, person, personPage, relayDays, busiestRooms };
 }
 
 module.exports = { createChatArchive };
