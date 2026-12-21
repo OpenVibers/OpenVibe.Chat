@@ -121,6 +121,44 @@ t('syncOwnership binds trusted chat refs through Chat\'s service principal and c
     resetOwnershipCache();
 });
 
+t('syncOwnership serializes concurrent transfers for one ref so an older request cannot overwrite the newer owner', async () => {
+    const { syncOwnership, resetOwnershipCache } = require('../server/web/server-views');
+    resetOwnershipCache();
+    const owner = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPQ';
+    const otherOwner = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPR';
+    const calls = [];
+    let releaseFirst = null;
+    const fetchImpl = (url, init = {}) => {
+        const refs = JSON.parse(init.body || '{}').refs || [];
+        calls.push(refs);
+        if (calls.length === 1) {
+            return new Promise((resolve) => {
+                releaseFirst = () => resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+            });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+    };
+    const opts = { fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer chat-service-token' }), mediaUrl: 'http://media.test/' };
+    const first = syncOwnership([{ kind: 'room', id: '77', owner }], opts);
+    await new Promise((resolve) => setImmediate(resolve));
+    const second = syncOwnership([{ kind: 'room', id: '77', owner: otherOwner }], opts);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.strictEqual(calls.length, 1, 'a newer same-ref update waits for the older request to finish');
+    assert.strictEqual(typeof releaseFirst, 'function');
+    releaseFirst();
+    assert.strictEqual(await first, true);
+    assert.strictEqual(await second, true);
+    assert.strictEqual(calls.length, 2, 'both owners reach Media in call order');
+    assert.deepStrictEqual(calls.map((refs) => refs[0].owner), [owner, otherOwner], 'Media receives the older then the newer owner, never the reverse');
+    const after = calls.length;
+    assert.strictEqual(await syncOwnership([{ kind: 'room', id: '77', owner: otherOwner }], opts), true);
+    assert.strictEqual(calls.length, after, 'the newer owner is cached fresh');
+    assert.strictEqual(await syncOwnership([{ kind: 'room', id: '77', owner }], opts), true);
+    assert.strictEqual(calls.length, after + 1, 'a transfer back to the first owner is sent to Media');
+    assert.strictEqual(calls.at(-1)[0].owner, owner);
+    resetOwnershipCache();
+});
+
 t('countsForServer reads Media /counts?real=1 with the owner token and stays null on failure', async () => {
     const { countsForServer } = require('../server/web/server-views');
     const calls = [];

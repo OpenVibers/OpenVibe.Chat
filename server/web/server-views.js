@@ -90,10 +90,52 @@ async function countsForRooms(rooms, tokenOrOpts, maybeOpts = {}) {
 const OWNER_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const OWNER_TTL_MS = 5 * 60_000;
 const _ownersSynced = new Map();
+// Per-ref FIFO locks: two ownership updates for the same ref must reach Media in call order (an older slow request
+// cannot complete after a newer owner transfer and restore the former owner) and must not overwrite the newer cache
+// entry. Locks for multi-ref batches are acquired in sorted key order so overlapping batches cannot deadlock.
+const _ownerLocks = new Map();
+
+function acquireOwnerKey(key) {
+    const held = _ownerLocks.get(key);
+    if (!held) {
+        _ownerLocks.set(key, { waiters: [] });
+        return Promise.resolve(() => releaseOwnerKey(key));
+    }
+    return new Promise((resolve) => {
+        held.waiters.push(() => resolve(() => releaseOwnerKey(key)));
+    });
+}
+
+function releaseOwnerKey(key) {
+    const held = _ownerLocks.get(key);
+    if (!held) return;
+    const next = held.waiters.shift();
+    if (next) next();
+    else _ownerLocks.delete(key);
+}
+
+async function acquireOwnerLocks(keys) {
+    const ordered = [...new Set(keys)].sort();
+    const releases = [];
+    try {
+        for (const key of ordered) releases.push(await acquireOwnerKey(key));
+    } catch (err) {
+        while (releases.length) releases.pop()();
+        throw err;
+    }
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        while (releases.length) releases.pop()();
+    };
+}
 
 /**
  * Bind the trusted owner of chat view refs in Media ({ kind: 'server'|'channel'|'room', id, owner }). Best effort:
  * returns true when Media accepted it (or every ref was still fresh in cache), false otherwise. Never throws.
+ * Calls sharing a ref are serialized in invocation order so a delayed old-owner request can never land after a newer
+ * transfer or overwrite its cached owner.
  */
 async function syncOwnership(refs, opts = {}) {
     const list = (Array.isArray(refs) ? refs : []).map((r) => ({
@@ -102,32 +144,35 @@ async function syncOwnership(refs, opts = {}) {
         owner: r && r.owner ? String(r.owner) : null,
     })).filter((r) => ['server', 'channel', 'room'].includes(r.kind) && r.id && r.id.length <= 200 && (!r.owner || OWNER_RE.test(r.owner)));
     if (!list.length) return false;
-    const now = Date.now();
-    const fresh = list.filter((r) => {
-        const state = _ownersSynced.get(`${r.kind}:${r.id}`);
-        return !(state && state.owner === (r.owner || '') && now - state.at < OWNER_TTL_MS);
-    });
-    if (!fresh.length) return true;
-    const fetchImpl = opts.fetchImpl || globalThis.fetch;
-    const timeoutMs = opts.timeoutMs || 1000;
+    const release = await acquireOwnerLocks(list.map((r) => `${r.kind}:${r.id}`));
     try {
-        const auth = await authHeadersFor(opts);
-        if (!auth) return false;
-        const base = String(opts.mediaUrl || (config.media && config.media.baseUrl) || 'http://127.0.0.1:4100').replace(/\/+$/, '');
-        const res = await fetchImpl(`${base}/internal/views/chat-ownership`, {
-            method: 'POST',
-            headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...auth },
-            body: JSON.stringify({ refs: fresh }),
-            signal: AbortSignal.timeout(timeoutMs),
+        const now = Date.now();
+        const fresh = list.filter((r) => {
+            const state = _ownersSynced.get(`${r.kind}:${r.id}`);
+            return !(state && state.owner === (r.owner || '') && now - state.at < OWNER_TTL_MS);
         });
-        if (!res || !res.ok) return false;
-        for (const r of fresh) {
-            if (_ownersSynced.size > 5000) _ownersSynced.clear();
-            // One current owner per ref: an A→B→A transfer inside the TTL must still tell Media about the final A.
-            _ownersSynced.set(`${r.kind}:${r.id}`, { owner: r.owner || '', at: now });
-        }
-        return true;
-    } catch { return false; }
+        if (!fresh.length) return true;
+        const fetchImpl = opts.fetchImpl || globalThis.fetch;
+        const timeoutMs = opts.timeoutMs || 1000;
+        try {
+            const auth = await authHeadersFor(opts);
+            if (!auth) return false;
+            const base = String(opts.mediaUrl || (config.media && config.media.baseUrl) || 'http://127.0.0.1:4100').replace(/\/+$/, '');
+            const res = await fetchImpl(`${base}/internal/views/chat-ownership`, {
+                method: 'POST',
+                headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...auth },
+                body: JSON.stringify({ refs: fresh }),
+                signal: AbortSignal.timeout(timeoutMs),
+            });
+            if (!res || !res.ok) return false;
+            for (const r of fresh) {
+                if (_ownersSynced.size > 5000) _ownersSynced.clear();
+                // One current owner per ref: an A→B→A transfer inside the TTL must still tell Media about the final A.
+                _ownersSynced.set(`${r.kind}:${r.id}`, { owner: r.owner || '', at: now });
+            }
+            return true;
+        } catch { return false; }
+    } finally { release(); }
 }
 
 function resetOwnershipCache() { _ownersSynced.clear(); }
