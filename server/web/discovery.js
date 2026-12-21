@@ -94,13 +94,23 @@ function newestRoomActivity(pages) {
 function homeJsonLd(config) {
     const site = String(config.web.baseUrl).replace(/\/+$/, '');
     const name = 'OpenVibe.Chat';
-    const description = 'Chat with everyone on OpenVibe, start a server with text and voice channels, message friends and call them. Free and open source.';
+    const description = 'Free chat rooms and group chat on OpenVibe.Chat: chat with everyone on the network, start a server with text and voice channels, message friends and call them. Free and open source.';
     return [
         seo.jsonLd.website({ name, url: site, description }),
-        seo.jsonLd.softwareApp({
-            name, url: site, description, category: 'SocialNetworkingApplication',
-            keywords: 'AI assistant, chat, chat rooms, community servers, voice channels, video calls, direct messages, AI chat members, openvibe',
-        }),
+        {
+            ...seo.jsonLd.softwareApp({
+                name, url: site, description, category: 'SocialNetworkingApplication',
+                keywords: 'free chat rooms, group chat, chat rooms online, voice chat, AI assistant, community servers, video calls, direct messages, discord alternative, openvibe',
+            }),
+            featureList: [
+                'Free public chat rooms anyone can read without an account',
+                'Group chat and servers with text and voice channels, roles and invite links',
+                'Direct messages and group conversations between people',
+                'Voice and video calls for up to eight people',
+                'Chat beside every OpenVibe.Live stream, with emotes and moderation',
+                'One free OpenVibe account across every site',
+            ],
+        },
         seo.jsonLd.webPage({ name: 'Global chat', url: `${site}/`, description, siteUrl: site }),
     ];
 }
@@ -175,6 +185,12 @@ curl -fsS "${site}/logs/sitemap.xml" | head -20
                     { title: 'Servers', url: abs('/servers'), note: 'public servers: groups with text and voice channels, roles and invites' },
                 ] },
                 ...(archiveOn ? [archiveSection] : []),
+                { title: 'Elsewhere on OpenVibe', links: [
+                    { title: 'Go live free from your browser on OpenVibe.Live', url: 'https://openvibe.live/', note: 'free live streaming with or without OBS: browser and phone streaming, free RTMP for OBS, chat beside every stream' },
+                    { title: 'Watch recordings and upload video free on OpenVibe.Video', url: 'https://openvibe.video/', note: 'stream recordings and clips, plus free video uploads with AI captions and chapters' },
+                    { title: 'Public media library on OpenVibe.Media', url: 'https://openvibe.media/', note: 'every public video, clip, image and file on the network, playable without an account' },
+                    { title: 'One free account for every OpenVibe site', url: 'https://openvibe.network/', note: 'one sign-in for chat, streaming, video, tools and games; open source and community run' },
+                ] },
                 { title: 'Build with it', links: [
                     { title: 'Developers', url: abs('/developers'), note: 'a support inbox or a room on any website with one tag, the visitor API, openvibe-sdk/chat, feeds from Claude Code, signed webhooks, the limits' },
                 ] },
