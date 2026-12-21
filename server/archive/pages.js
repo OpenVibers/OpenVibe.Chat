@@ -360,7 +360,6 @@ function createLogRoutes({ config }) {
         });
     }));
 
-    let sitemapCache = { at: 0, xml: null };
     router.get('/logs/sitemap.xml', wrap(async (req, res) => {
         if (!sitemapCache.xml || Date.now() - sitemapCache.at > 3600 * 1000) {
             const urls = [{ loc: `${site}/logs`, changefreq: 'daily', priority: 0.8 }];
@@ -377,4 +376,9 @@ function createLogRoutes({ config }) {
     return router;
 }
 
-module.exports = { createLogRoutes, validDay, shiftDay, dayBounds, isoOf };
+// The sitemap is cached for an hour, but a removal must drop its day at once (plan-relay-log
+// blocker): the cache is module-level so removal.js can invalidate it the moment a removal lands.
+let sitemapCache = { at: 0, xml: null };
+function invalidateSitemap() { sitemapCache = { at: 0, xml: null }; }
+
+module.exports = { createLogRoutes, validDay, shiftDay, dayBounds, isoOf, invalidateSitemap };

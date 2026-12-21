@@ -123,6 +123,7 @@ function createRemovalRequests({ database = require('../db/database'), archive =
             }
             await database.run("UPDATE archive_removal_requests SET status = 'removed', decided_at = ov_now(), decided_by = ?, decision_note = ? WHERE id = ?",
                 [decidedBy, cleaned.value, requestId]);
+            try { require('./pages').invalidateSitemap(); } catch { /* pages off: nothing cached */ }
             return { ok: true, id: requestId, status: 'removed', ref: row.ref, removed };
         });
     }
