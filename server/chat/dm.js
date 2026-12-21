@@ -446,9 +446,10 @@ async function advanceBounded(conversationId, userId, boundSql, boundParams) {
  *     both cursors advance to the newest message. The timestamp keeps pre-id-cursor readers honest
  *     through a rollback; the id cursor keeps same-second replies counting after the rollout.
  *   - partial acknowledgement (deliveredIds array: seen receipts for handed-over messages): the id
- *     cursor advances only to the newest delivered message in this conversation — never past a message
- *     this client was not handed, so a delayed or retried ack cannot clear a message that arrived after
- *     the ack was composed. The timestamp cursor stays put: a partial ack is not a read of the room.
+ *     cursor advances only over the contiguous run of covered messages from the current cursor
+ *     (covered = in this ack, the reader's own, or an earlier ack's receipt) — never past an
+ *     undelivered older message a latest-page ack skipped, and never past a message that arrived
+ *     after the ack was composed. The timestamp cursor stays put: a partial ack is not a read of the room.
  * Receipts (seen_at) are scoped to the delivered ids either way: an undelivered older page, a poll and
  * a bare mark-read call never mark unseen messages seen.
  */
@@ -458,9 +459,34 @@ async function markRead(conversationId, userId, deliveredIds = null) {
         : null;
     if (ids) {
         if (ids.length) {
-            await advanceBounded(conversationId, userId,
-                `COALESCE((SELECT MAX(m.id) FROM dm_messages m WHERE m.conversation_id = ? AND m.id IN (${ids.map(() => '?').join(',')})), 0)`,
-                [conversationId, ...ids]);
+            // Advance only over the contiguous run from the current effective cursor: acking
+            // the newest page must not jump an older message this client was never handed
+            // (a latest-50 poll acking ids above an unseen older message). A run member is
+            // covered when it is in this ack, is the reader's own message, or carries an
+            // earlier ack's seen receipt — so acking the gap later completes the run.
+            const wanted = new Set(ids);
+            const curRow = await db.get(
+                `SELECT ${effectiveCursorSql('p', '?')} AS cur FROM dm_participants p WHERE p.conversation_id = ? AND p.user_id = ?`,
+                [conversationId, conversationId, userId]);
+            const cur = Number(curRow && curRow.cur) || 0;
+            const maxAcked = Math.max(...ids);
+            // The run may extend past this ack over messages an earlier ack already receipted.
+            const seenRow = await db.get(
+                'SELECT MAX(id) AS m FROM dm_messages WHERE conversation_id = ? AND id > ? AND seen_at IS NOT NULL',
+                [conversationId, cur]);
+            const upper = Math.max(maxAcked, Number(seenRow && seenRow.m) || 0);
+            if (upper > cur) {
+                const rows = await db.all(
+                    'SELECT id, sender_id, seen_at FROM dm_messages WHERE conversation_id = ? AND id > ? AND id <= ? ORDER BY id ASC',
+                    [conversationId, cur, upper]);
+                let bound = cur;
+                for (const row of rows) {
+                    const rid = Number(row.id);
+                    if (!wanted.has(rid) && Number(row.sender_id) !== Number(userId) && row.seen_at == null) break;
+                    bound = rid;
+                }
+                if (bound > cur) await advanceBounded(conversationId, userId, '?', [bound]);
+            }
         }
     } else {
         // Fractional timestamp: new-code writes are distinguishable from old-version second-precision

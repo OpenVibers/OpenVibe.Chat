@@ -121,4 +121,34 @@ t('pinned clock: same-second ties, partial acks bound to delivered ids, old-vers
     assert.strictEqual(x.body.unread, base, 'delayed partial ack after an old-version read resurrects nothing');
 });
 
+t('partial ack of the latest page never jumps an undelivered older message', async () => {
+    const base = (await xread(alice, 'https://openvibe.live')).body.unread;
+    let r = await dmApi('POST', '/conversations', carol, { user_ids: [alice.id] });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    const conv3 = r.body.conversation.id;
+    for (const text of ['gap one', 'gap two unseen', 'gap three']) {
+        r = await dmApi('POST', `/conversations/${conv3}/messages`, carol, { message: text });
+        assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    }
+    const mids = (await h.db.all("SELECT id FROM dm_messages WHERE conversation_id = ? AND message LIKE 'gap%' ORDER BY id", [conv3])).map((m) => m.id);
+    assert.strictEqual(mids.length, 3);
+    let x = await xread(alice, 'https://openvibe.live');
+    assert.strictEqual(x.body.unread, base + 3, 'all three count unread first');
+
+    // Ack the latest page skipping the middle message (never rendered): the cursor must
+    // stop before it, not jump to the newest acked id.
+    r = await dmApi('POST', `/conversations/${conv3}/read`, alice, { message_ids: [mids[0], mids[2]] });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    x = await xread(alice, 'https://openvibe.live');
+    // Single-cursor semantics: the cursor stops before the gap, so the rendered newest
+    // message stays counted until the gap is acked too — conservative, never clears unseen.
+    assert.strictEqual(x.body.unread, base + 2, 'the skipped middle message (and the blocked newest) stay unread');
+
+    // Acking the gap completes the run: the earlier ack of the newest message now counts too.
+    r = await dmApi('POST', `/conversations/${conv3}/read`, alice, { message_ids: [mids[1]] });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    x = await xread(alice, 'https://openvibe.live');
+    assert.strictEqual(x.body.unread, base, 'acking the gap advances through the previously acked newest message');
+});
+
 t.run(async () => { if (h && h.close) await h.close(); });
