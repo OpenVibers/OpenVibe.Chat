@@ -204,7 +204,7 @@ function channelSoundPillHtml(m) {
     if (Math.abs(ps) > 0.5) mods += `<span class="channel-sound-mod"><i class="fa-solid fa-music" aria-hidden="true"></i> ${ps > 0 ? '+' : ''}${esc(String(Math.round(ps)))}</span>`;
     return `<span class="channel-sound-pill"><i class="fa-solid fa-volume-high" aria-hidden="true"></i> ${esc(label)}${mods}</span>`;
 }
-function globalMessage(m) {
+function globalMessage(m, { room = false, tag = '', fold = '' } = {}) {
     const t = hhmm(m.timestamp);
     // An announcement (someone went live, a broadcast saved, updates shipped, a Rundown story) is its card (event-cards.js).
     const ev = eventCards.eventOf(m);
@@ -246,7 +246,7 @@ function globalMessage(m) {
         : relay
             ? `<button type="button" class="oc-name oc-anon oc-relay-name"${relayAttrs} aria-haspopup="dialog">${attrs ? '' : hatHtml(m)}${name}</button>`
             : `<span class="oc-name oc-anon">${name}</span>`;
-    const where = whereChip(m);
+    const where = room ? tag : whereChip(m);
     const soundPill = channelSoundPillHtml(m);
     const textHtml = soundPill || linkify(m.message, m.mentions);
     const sourceStream = Number(m.source_stream_id || m.stream_id);
@@ -254,7 +254,7 @@ function globalMessage(m) {
     const avatar = String(m.avatar_url || '');
     const rowAvatar = /^https:\/\/[^\s"')]+$/.test(avatar)
         ? (/^https:\/\/openvibe\.media\/o\/med_[0-9A-Z]{26}$/.test(avatar) ? avatar + '?w=80&fmt=webp' : avatar) : '';
-    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${globalRooms.roomRowAttrs(m)}${sourceStream ? ` data-stream="${sourceStream}"` : ''}${channelOwner ? ` data-channel-owner="${channelOwner}"` : ''}${relayAuthor ? ` data-author-relay="${esc(relayAuthor)}"` : ''}${rowAvatar ? ` data-av="${esc(rowAvatar)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${globalRooms.mark ? globalRooms.mark.html(m) : ''}${roleBadge(m.role)}${where} <span class="oc-text">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}</li>`;
+    return `<li class="oc-msg${fold === 'fade' ? ' oc-global-room-fade' : ''}"${fold === 'hidden' ? ' hidden' : ''} data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${globalRooms.roomRowAttrs(m)}${sourceStream ? ` data-stream="${sourceStream}"` : ''}${channelOwner ? ` data-channel-owner="${channelOwner}"` : ''}${relayAuthor ? ` data-author-relay="${esc(relayAuthor)}"` : ''}${rowAvatar ? ` data-av="${esc(rowAvatar)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${globalRooms.mark ? globalRooms.mark.html(m) : ''}${roleBadge(m.role)}${where} <span class="oc-text">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}</li>`;
 }
 function dmMessage(m, me, view = 'room') {
     const t = hhmm(m.created_at);

@@ -1,4 +1,4 @@
-/* Room cards for the stand-alone and embedded Global feed. Never reads or subscribes to another room. */
+/* Room runs for the stand-alone and embedded Global feed. Never reads or subscribes to another room. */
 (function (root) {
   'use strict';
   var mark = root.ovChatAiMark;
@@ -13,63 +13,86 @@
     return { kind: 'room', owner: card.dataset.roomOwner || null, subject: card.dataset.roomSubject || null };
   }
   function lines(card) { return card.querySelector('.oc-global-room-lines'); }
-  function rowPreview(row) {
-    if (row.hasAttribute('data-ai') || row.classList.contains('oc-hidden-line') || row.classList.contains('oc-channel-sound') || row.querySelector('.channel-sound-pill')) return '';
-    var t = row.querySelector('.oc-text');
-    if (!t) return '';
-    if (!t.querySelector('.oc-spoiler')) return t.textContent;
-    var copy = t.cloneNode(true);
-    Array.prototype.forEach.call(copy.querySelectorAll('.oc-spoiler'), function (s) {
-      s.replaceWith(document.createTextNode(' [spoiler] '));
-    });
-    return copy.textContent;
-  }
   root.OvGlobalRoomFeed = function (feed) {
     var filter = document.getElementById('oc-global-filters');
-    var read = null, me = null;
+    function cardOf(row) { return row && row.closest('.oc-global-room'); }
     function update(card) {
-      var rows = lines(card).querySelectorAll(':scope > .oc-msg');
+      var list = lines(card);
+      var rows = Array.from(list.querySelectorAll(':scope > .oc-msg'));
       if (!rows.length) { card.remove(); return; }
-      var items = Array.prototype.filter.call(rows, function (row) { return !row.classList.contains('oc-hidden-line'); });
-      card.classList.toggle('oc-global-room-muted', !items.length && !card.querySelector('.oc-hidden-row'));
-      var viewers = new Set(items.map(function (row) { return row.dataset.roomAi; }).filter(Boolean));
-      var unread = items.filter(function (row) {
-        return (read === null || Number(row.dataset.id) > read) && (!me || String(row.dataset.user) !== String(me));
-      }).length;
-      card.querySelector('.oc-global-room-count').textContent = (unread ? unread + ' new' : items.length +
-        ' ' + (items.length === 1 ? 'message' : 'messages')) + ' · ' + viewers.size +
-        ' AI viewer' + (viewers.size === 1 ? '' : 's');
-      var p = mark.collapsedRoomPreview(items.map(function (row) { return { message: rowPreview(row) }; }));
-      var preview = card.querySelector('.oc-global-room-preview');
-      preview.textContent = p;
-      preview.hidden = !p;
+      var items = rows.filter(function (row) { return !row.classList.contains('oc-hidden-line'); });
+      var label = card.dataset.roomLabel + '’s room';
+      var tag = list.querySelector('.oc-global-room-link');
+      var subject = card.dataset.roomSubject;
+      if (items.length) {
+        if (!tag || (tag.tagName === 'A') !== !!subject) {
+          if (tag) tag.remove();
+          tag = node(subject ? 'a' : 'span', 'oc-global-room-link');
+        }
+        if (subject) tag.href = 'https://openvibe.live/u/' + subject;
+        if (tag.textContent !== 'in ' + label) tag.textContent = 'in ' + label;
+        if (tag.parentNode !== items[0]) items[0].appendChild(tag);
+      } else if (tag) tag.remove();
+
+      var showToggle = items.length > 2;
+      if (!showToggle) delete card.dataset.expanded;
+      var expanded = card.hasAttribute('data-expanded');
+      var fade = expanded ? null : items[2];
+      var hidden = new Set(expanded ? [] : items.slice(3));
+      rows.forEach(function (row) {
+        row.hidden = hidden.has(row);
+        row.classList.toggle('oc-global-room-fade', row === fade);
+      });
+      var toggle = card.querySelector('.oc-global-room-toggle');
+      if (!toggle && showToggle) {
+        toggle = node('button', 'oc-global-room-toggle');
+        toggle.type = 'button';
+        card.appendChild(toggle);
+      }
+      if (toggle) {
+        toggle.hidden = !showToggle;
+        toggle.setAttribute('aria-expanded', String(expanded));
+        var text = expanded ? 'Show less' : '+' + (items.length - 2) + ' more from ' + label;
+        if (toggle.textContent !== text) toggle.textContent = text;
+      }
+    }
+    function setExpanded(card, expanded, animate) {
+      var list = lines(card);
+      var motion = document.documentElement.dataset.ovMotion;
+      var duration = !animate || motion === 'off' ? 0 : motion === 'reduced' ? 120 : 240;
+      var previous = list.getBoundingClientRect().height;
+      list.__roomAnimation?.cancel();
+      card.toggleAttribute('data-expanded', expanded);
+      update(card);
+      var height = list.getBoundingClientRect().height;
+      if (duration && previous !== height) {
+        list.__roomAnimation = list.animate([
+          { height: previous + 'px', overflow: 'hidden' },
+          { height: height + 'px', overflow: 'hidden' },
+        ], { duration: duration, easing: 'ease-out' });
+      }
     }
     function fill(card, origin, label) {
       card.dataset.roomOwner = origin.owner || '';
       card.dataset.roomSubject = origin.subject || '';
-      if (label) card.querySelector('.oc-global-room-title').textContent = label + '’s room';
-      if (origin.subject && !card.querySelector('.oc-global-room-link')) {
-        var link = node('a', 'oc-global-room-link', 'Go to room');
-        link.href = 'https://openvibe.live/u/' + origin.subject;
-        link.target = '_blank';
-        link.rel = 'noopener';
-        card.appendChild(link);
-      }
+      if (label) card.dataset.roomLabel = label;
     }
     function make(origin) {
       var card = node('li', 'oc-global-room');
-      var detail = node('details');
-      var sum = node('summary');
-      sum.append(node('b', 'oc-global-room-title'), node('span', 'oc-global-room-count'), node('span', 'oc-global-room-preview'));
-      detail.append(sum, node('ol', 'oc-global-room-lines'));
-      card.appendChild(detail);
+      card.appendChild(node('ol', 'oc-global-room-lines'));
       fill(card, origin, origin.label);
       return card;
     }
-    function cardOf(row) { return row && row.closest('.oc-global-room'); }
     function visualAnchor(row) {
       var card = cardOf(row);
-      return card && !card.querySelector('details').open ? card.querySelector('summary') : row;
+      return card && (row.hidden || row.classList.contains('oc-global-room-fade') || row.classList.contains('oc-hidden-line'))
+        ? card.querySelector('.oc-global-room-toggle:not([hidden])') || card : row;
+    }
+    function reveal(row) {
+      var card = cardOf(row);
+      if (card && (row.hidden || row.classList.contains('oc-global-room-fade') || card.querySelector('.oc-global-room-toggle:not([hidden])'))) {
+        setExpanded(card, true, false);
+      }
     }
     function isNoise(row) {
       return !row.hasAttribute('data-id') && !row.classList.contains('oc-global-room');
@@ -81,11 +104,11 @@
       if (!message || message.is_deleted) return null;
       var origin = mark.classifyGlobalRoomOrigin(message);
       if (!origin) return null;
-      var row = renderRow(message);
+      var row = renderRow(message, origin.kind === 'room' && message.message_type !== 'channel-sound');
       if (origin.kind === 'room') {
-      if (message.message_type === 'channel-sound') row.dataset.roomAnnouncement = '';
-      else row.__roomOrigin = origin;
-    }
+        if (message.message_type === 'channel-sound') row.dataset.roomAnnouncement = '';
+        else row.__roomOrigin = origin;
+      }
       if (mark.isMessage(message)) {
         row.dataset.ai = '1';
         row.dataset.roomAi = String(message.username || message.anon_id || '').trim().toLowerCase();
@@ -108,8 +131,7 @@
     }
     function older(rows, anchor) {
       if (!rows.length) return;
-      // Insert before a top-level card as a batch. At its boundary the preceding run can prepend to the
-      // existing card without replacing it (so open state, summary focus and row actions all survive).
+      // Prepend at a shared boundary without replacing the existing run or its focused controls.
       var before = cardOf(anchor) || anchor || feed.querySelector('#oc-history-state')?.nextSibling || feed.firstChild;
       var current = null, currentOrigin = null;
       rows.forEach(function (row) {
@@ -128,6 +150,7 @@
       if (current && before && before.classList.contains('oc-global-room')) {
         var newest = originOf(before);
         if (mark.canGroupRoomMessages(currentOrigin, newest)) {
+          lines(current).querySelector('.oc-global-room-link')?.remove();
           lines(before).prepend.apply(lines(before), Array.from(lines(current).children));
           fill(before, combine(newest, currentOrigin));
           current.remove();
@@ -137,10 +160,23 @@
     function refresh() {
       Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-global-room'), update);
     }
-    function setRead(id, viewer) {
-      read = Math.max(read || 0, id || 0);
-      me = viewer;
-      refresh();
+    feed.addEventListener('click', function (e) {
+      var row = e.target.closest('.oc-global-room-fade');
+      var toggle = e.target.closest('.oc-global-room-toggle');
+      var card = cardOf(row || toggle);
+      if (!card) return;
+      e.preventDefault();
+      setExpanded(card, !card.hasAttribute('data-expanded'), true);
+    }, true);
+    feed.addEventListener('focusin', function (e) {
+      var row = e.target.closest('.oc-global-room-fade');
+      if (row) reveal(row);
+    });
+    var message = new URLSearchParams(location.search).get('message');
+    if (message && /^\d{1,15}$/.test(message)) {
+      window.addEventListener('load', function () {
+        reveal(feed.querySelector('[data-id="' + message + '"]'));
+      }, { once: true });
     }
     if (filter) {
       filter.hidden = false;
@@ -151,6 +187,6 @@
         filter.querySelectorAll('button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === btn)); });
       });
     }
-    return { render: render, tail: tail, older: older, refresh: refresh, cardOf: cardOf, visualAnchor: visualAnchor, setRead: setRead };
+    return { render: render, tail: tail, older: older, refresh: refresh, cardOf: cardOf, visualAnchor: visualAnchor, reveal: reveal };
   };
 })(window);

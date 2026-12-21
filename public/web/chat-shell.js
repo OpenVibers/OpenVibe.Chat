@@ -7,7 +7,10 @@
   'use strict';
 
   var app = document.querySelector('[data-oc-app]');
-  if (!app) return;
+  if (!app) {
+    groupMessages(document.querySelector('[data-oc-global-feed]'));
+    return;
+  }
 
   // Settings: Save stays at the end of the form until something is changed, then it holds the bottom of the screen so
   // it is in reach (UI note #167, 12-09: at 320 px the always-sticky Save covered the badges switch and the next row).
@@ -200,8 +203,8 @@
 
   // ── Messages grouped by who said them: a run from one person within five minutes shows their mark, name and the
   // time once; a line says where the day changes. New and older messages are grouped as they arrive. ──
-  var feed = app.querySelector('.oc-feed');
-  if (feed && (feed.hasAttribute('data-oc-global-feed') || feed.querySelector(':scope > .oc-msg > .oc-name'))) {
+  function groupMessages(feed) {
+    if (!feed || (!feed.hasAttribute('data-oc-global-feed') && !feed.querySelector(':scope > .oc-msg > .oc-name'))) return;
     var dayOf = function (d) { return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate(); };
     var dayName = function (d) {
       var now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
@@ -234,32 +237,28 @@
       feed.classList.add('is-grouped');
       Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-day, :scope > .oc-where-div'), function (n) { n.remove(); });
       var prev = null, prevWhere = null;
-      Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-msg, :scope > .oc-global-room'), function (li) {
-        if (li.classList.contains('oc-global-room')) {
-          // A folded room is a break between the Global rows on either side.
-          if (prev) prev.who = null;
-          return;
-        }
+      Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-msg, :scope > .oc-global-room > .oc-global-room-lines > .oc-msg'), function (li) {
+        var room = li.closest('.oc-global-room');
         var name = li.querySelector(':scope > .oc-name'), where = li.querySelector(':scope > .oc-where'), time = li.querySelector(':scope > .oc-time');
         var isEv = li.classList.contains('oc-ev-row');
         // A played-sound notice carries its own chip; it neither needs nor moves a conversation divider.
         var isNotice = isEv || li.hasAttribute('data-room-announcement');
-        var wk = isNotice ? prevWhere : whereKey(li, where);
+        var wk = isNotice ? prevWhere : room ? room : whereKey(li, where);
         var who = isNotice ? null : senderKey(li, name);
         var at = time && time.dateTime ? new Date(time.dateTime) : null;
         var sameDay = !!(prev && at && prev.at && dayOf(prev.at) === dayOf(at));
-        if (at && !sameDay) { var d = document.createElement('li'); d.className = 'oc-day'; d.textContent = dayName(at); /* a list item: a role on an li breaks the list (axe list, the browser check 11-15) */ feed.insertBefore(d, li); }
+        if (at && !sameDay && (!room || prev?.room !== room)) { var d = document.createElement('li'); d.className = 'oc-day'; d.textContent = dayName(at); /* a list item: a role on an li breaks the list (axe list, the browser check 11-15) */ feed.insertBefore(d, room || li); }
         if (at && !sameDay) prevWhere = null;   // after a day line, where the talk is gets said again
         // 12-18 (the owner: the channel names "waste hella space and not intuitive"): where the talk moves to another
         // stream (or back to Global), one line says so, instead of a chip beside every name. Announcements do not move it.
-        if (!isNotice && name && wk !== (prevWhere || '') && (wk || prevWhere)) {
+        if (!room && !isNotice && name && wk !== (prevWhere || '') && (wk || prevWhere)) {
           var dv = document.createElement('li');
           dv.className = 'oc-where-div' + (where && where.classList.contains('is-live') ? ' is-live' : '');
           if (where) dv.appendChild(where.cloneNode(true));
           else { var g = document.createElement('span'); g.className = 'oc-where oc-where--global'; g.textContent = wk ? 'Stream chat' : 'Global chat'; dv.appendChild(g); }
           feed.insertBefore(dv, li);
         }
-        if (!isNotice && name) prevWhere = wk;
+        if (!room && !isNotice && name) prevWhere = wk;
         // The platform a relayed line came from (RS, Kick, Twitch…) sits at the end of the name line (the owner, 12-18).
         var plat = name && name.querySelector('.oc-plat');
         if (plat) { plat.classList.add('is-end'); li.insertBefore(plat, name.nextSibling); }
@@ -269,7 +268,7 @@
           if (kick && !kick.querySelector('.oc-ev-at')) { var ka = document.createElement('span'); ka.className = 'oc-ev-at'; ka.textContent = time.textContent; kick.appendChild(ka); }
         }
         var gap = prev && at && prev.at ? at - prev.at : NaN;
-        var cont = !!(who && sameDay && prev.who === who && prev.where === wk && gap >= 0 && gap < 5 * 60000);
+        var cont = !!(who && sameDay && prev.room === room && prev.who === who && prev.where === wk && gap >= 0 && gap < 5 * 60000);
         li.classList.toggle('is-cont', cont); li.classList.toggle('is-first', !cont);
         if (!cont && name) {
           // The first letter or digit of the name (a decoration in front of it drew "?"), and the person's picture over it
@@ -290,7 +289,7 @@
           var nc = name.style.getPropertyValue('--nc'); if (nc) li.style.setProperty('--nc', nc);
         }
         if (time && at) time.title = at.toLocaleString();
-        prev = { who: who, where: wk, at: at };
+        prev = { who: who, where: wk, at: at, room: room };
       });
       grouping = false;
     };
@@ -299,8 +298,10 @@
       if (grouping) return;
       var touched = list.some(function (m) { return Array.prototype.some.call(m.addedNodes, function (n) { return n.nodeType === 1 && n.matches('.oc-msg, .oc-global-room'); }) || Array.prototype.some.call(m.removedNodes, function (n) { return n.nodeType === 1 && n.matches('.oc-msg, .oc-global-room'); }); });
       if (touched) group();
-    }).observe(feed, { childList: true });
+    }).observe(feed, { childList: true, subtree: true });
   }
+
+  groupMessages(app.querySelector('.oc-feed'));
 
   // ── A server's sheet: what it is, your rank in it, what you may do with it. It opens when a server is held (a
   // phone) or right-clicked (a computer), from the open server's chip on a phone, and from the three dots on a

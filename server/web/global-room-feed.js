@@ -12,12 +12,6 @@ function aiKey(m, presentation) {
     return String(m.username || m.anon_id || '').trim().toLowerCase();
 }
 
-function preview(m) {
-    // A collapsed card must not show the body of AI or reveal text behind the row's spoiler control.
-    if ((m.message_type || 'chat') !== 'chat') return '';
-    return String(m.message || '').replace(/\|\|([\s\S]+?)\|\|/g, (whole, inner) => inner.trim() ? ' [spoiler] ' : whole);
-}
-
 function roomRowAttrs(m, presentation = mark) {
     const ai = presentation && presentation.isMessage(m);
     const announcement = m.message_type === 'channel-sound' && presentation?.classifyGlobalRoomOrigin(m)?.kind === 'room';
@@ -33,24 +27,22 @@ function filterHtml() {
 }
 
 function renderRows(rows, render, presentation = mark) {
-    if (!presentation) return rows.map(render).join('\n');
+    if (!presentation) return rows.map((m) => render(m)).join('\n');
     const out = [];
     let run = null;
     const close = () => {
         if (!run) return;
-        const p = presentation.collapsedRoomPreview(run.messages.map((m) => ({
-            is_ai: presentation.isMessage(m), message: preview(m),
-        })));
-        const viewers = new Set(run.messages.map((m) => aiKey(m, presentation)).filter(Boolean)).size;
+        const count = run.messages.length;
+        const label = esc(run.label) + '’s room';
         const link = run.subject ? '<a class="oc-global-room-link" href="https://openvibe.live/u/' +
-            esc(run.subject) + '" target="_blank" rel="noopener">Go to room</a>' : '';
+            esc(run.subject) + '">in ' + label + '</a>' : '<span class="oc-global-room-link">in ' + label + '</span>';
+        const button = count > 2 ? '<button class="oc-global-room-toggle" type="button" aria-expanded="false">+' +
+            (count - 2) + ' more from ' + label + '</button>' : '';
         out.push('<li class="oc-global-room" data-room-owner="' + esc(run.owner) + '" data-room-subject="' +
-            esc(run.subject) + '"><details><summary><b class="oc-global-room-title">' +
-            esc(run.label) + '’s room</b><span class="oc-global-room-count">' + run.messages.length +
-            ' new · ' + viewers + ' AI viewer' + (viewers === 1 ? '' : 's') +
-            '</span><span class="oc-global-room-preview"' + (p ? '' : ' hidden') + '>' + esc(p) +
-            '</span></summary><ol class="oc-global-room-lines">' + run.messages.map(render).join('\n') +
-            '</ol></details>' + link + '</li>');
+            esc(run.subject) + '" data-room-label="' + esc(run.label) + '"><ol class="oc-global-room-lines">' +
+            run.messages.map((m, i) => render(m, { room: true, tag: i === 0 ? link : '',
+                fold: i === 2 ? 'fade' : i > 2 ? 'hidden' : '' })).join('\n') +
+            '</ol>' + button + '</li>');
         run = null;
     };
     for (const m of rows) {
