@@ -1,6 +1,7 @@
 'use strict';
 // Actual, fully routed Global pages: scripts off must still leave an interactive native summary,
 // and a resident frame must not depend on its host to install the overview. No external browser DNS.
+// Run with node --import ./test/helpers/pg-preload.mjs test/global-overview-fallback-chrome.test.js.
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const b = require('openvibe-shared/browser-harness');
@@ -37,6 +38,9 @@ const inspect = '(' + function (s) {
     return {
         summary: visible(summary), banner: visible(banner), open: Boolean(summary?.parentElement.open),
         text: visible(panel) ? panel.innerText : '', focused: Object.keys(s).find(k => document.activeElement === document.querySelector(s[k])),
+        bannerHeight: banner?.getBoundingClientRect().height, hasOverview: Boolean(panel),
+        bannerControlsPanel: Boolean(panel && document.getElementById(banner?.getAttribute('aria-controls')) === panel),
+        expanded: banner?.getAttribute('aria-expanded'),
         title: document.querySelector('#oc-h')?.innerText.trim(),
         embedded: document.body.classList.contains('oc-embedded'), scripted: document.documentElement.classList.contains('oc-js'),
         width: innerWidth,
@@ -62,73 +66,97 @@ async function key(page, name, vk) {
         await new Promise(resolve => booking.listen(0, '127.0.0.1', resolve));
         const chatPort = booking.address().port;
         await new Promise(resolve => booking.close(resolve));
-        h = await boot({ env: { ALLOWED_ORIGINS: parent, PORT: String(chatPort), CHAT_WEB_URL: 'http://127.0.0.1:' + chatPort } });
+        h = await boot({ env: { ALLOWED_ORIGINS: parent, PORT: String(chatPort), CHAT_WEB_URL: 'http://127.0.0.1:' + chatPort, LIVE_TIMEOUT_MS: '15000' } });
         const me = h.addUser('overviewtest', { display_name: 'Overview Tester', subject: ids.newId('user') });
         h.netModules.subjects.add(me.subject_id);
         await h.ctx.upsertUser(h.live.users.get(me.id));
-        await h.db.upsertChatAiSummary({
-            scope: 'global', window: 'global', overview: 'The room discussed soup.',
-            people: 2, window_message_count: 3, window_end: new Date(Date.now() - 3000).toISOString().slice(0, 19).replace('T', ' '),
-        });
         chrome = await b.launch({ args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
+        const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
         let cells = 0;
-        for (const js of [false, true]) for (const [theme, scheme] of Object.entries(themes)) {
-            const vars = BUILTIN_THEMES.find(x => x.id === theme).variables;
-            const ctx = await chrome.newContext();
-            let page;
-            try {
-                page = await b.openPage(chrome, ctx, { width: 390, height: 844, js });
-                await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
-                assert.ok((await page.send('Network.setCookie', { name: 'ov_token', value: me.token, url: h.base, secure: true })).success);
-                if (js) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: 'try { localStorage.setItem("ov_theme",' +
-                    JSON.stringify(JSON.stringify({ id: theme, variables: vars })) + '); } catch(e) {}' });
-                for (const framed of [false, true]) {
-                    if (framed) assert.ok((await page.send('Network.setCookie', { name: 'ov_embed', value: encodeURIComponent(parent), url: h.base, secure: true })).success);
-                    await page.goto(framed ? parent : h.base, { maxMs: 3500, quietMs: 60 });
-                    const view = framed ? await frameView(page, h.base) : page.evaluate;
-                    await b.eventually(async () => {
-                        const ready = await view(inspect);
-                        assert.equal(ready.embedded, framed);
-                        assert.equal(ready.scripted, js);
-                        assert.ok(ready.title, 'real Global heading');
-                        if (js) assert.equal(ready.banner, true, 'the actual chat script wired the banner');
-                    }, { timeout: 5000 });
-                    // Without page JavaScript the actual theme loader is disabled, too. Apply only the
-                    // real Shared CSS palette through DevTools, without enabling app scripts.
-                    if (!js) await view('(function(vars) { for (const [k,v] of Object.entries(vars)) document.documentElement.style.setProperty(k,v); })(' + JSON.stringify(vars) + ')');
-                    for (const width of widths) {
-                        const cell = [framed ? 'frame' : 'direct', js ? 'JS' : 'native', width, theme].join('/');
-                        await page.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: false });
-                        const start = await view(inspect);
-                        assert.equal(start.width, width, cell + ' CSS viewport');
-                        assert.equal(start.title, width < 600 ? 'Global' : 'Global chat', cell + ' heading breakpoint');
-                        assert.equal(start.summary, !js || width >= 900, cell + ' native overview opener stays until replacement is active');
-                        assert.equal(start.banner, js, cell + ' no dead banner before script binds');
-                        const target = !js ? 'summary' : 'banner';
-                        const focus = async (name) => view('document.querySelector(' + JSON.stringify(selectors[name]) + ').focus()');
-                        await focus(target);
-                        await key(page, 'Enter', 13);
-                        const open = await view(inspect);
-                        assert.equal(open.open, true, cell + ' keyboard opens overview');
-                        assert.match(open.text, /The room discussed soup/, cell + ' actual overview is visible');
-                        assert.equal(open.focused, js ? 'panel' : 'summary', cell + ' overlay keyboard focus');
-                        await (js ? key(page, 'Escape', 27) : key(page, 'Enter', 13));
-                        const closed = await view(inspect);
-                        assert.equal(closed.open, false, cell + ' keyboard closes overview');
-                        assert.equal(closed.focused, target, cell + ' focus returns to the actual opener');
-                        if (js && width >= 900) {
-                            await focus('summary');
+        for (const [state, content] of [
+            ['empty', /Quiet right now/],
+            ['quiet', /A new topic in Global/],
+            ['ready', /The room discussed soup/],
+        ]) {
+            if (state === 'quiet') await h.db.addChatTimelineEvents('global', 0, [{ ts: now, label: 'A new topic in Global' }]);
+            if (state === 'ready') await h.db.upsertChatAiSummary({
+                scope: 'global', window: 'global', overview: 'The room discussed soup.',
+                people: 2, window_message_count: 3, window_end: now,
+            });
+            for (const js of state === 'ready' ? [false, true] : [true]) for (const [theme, scheme] of Object.entries(themes)) {
+                const useBanner = js && state !== 'empty';
+                const vars = BUILTIN_THEMES.find(x => x.id === theme).variables;
+                const ctx = await chrome.newContext();
+                let page;
+                try {
+                    page = await b.openPage(chrome, ctx, { width: 390, height: 844, js });
+                    await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
+                    assert.ok((await page.send('Network.setCookie', { name: 'ov_token', value: me.token, url: h.base, secure: true })).success);
+                    if (js) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: 'try { localStorage.setItem("ov_theme",' +
+                        JSON.stringify(JSON.stringify({ id: theme, variables: vars })) + '); } catch(e) {}' });
+                    for (const framed of [false, true]) {
+                        if (framed) assert.ok((await page.send('Network.setCookie', { name: 'ov_embed', value: encodeURIComponent(parent), url: h.base, secure: true })).success);
+                        await page.goto(framed ? parent : h.base, { maxMs: 15000, quietMs: 60 });
+                        const view = framed ? await frameView(page, h.base) : page.evaluate;
+                        const context = [state, framed ? 'frame' : 'direct', js ? 'JS' : 'native', theme].join('/');
+                        await b.eventually(async () => {
+                            const ready = await view(inspect);
+                            assert.equal(ready.embedded, framed, context + ' embed mode');
+                            assert.equal(ready.scripted, js, context + ' script mode');
+                            assert.ok(ready.title, 'real Global heading');
+                            assert.ok(ready.hasOverview, context + ' mounted overview panel');
+                            assert.equal(ready.banner, useBanner, 'the actual chat script reveals a banner when present');
+                        }, { timeout: 20000 });
+                        // Without page JavaScript the actual theme loader is disabled, too. Apply only the
+                        // real Shared CSS palette through DevTools, without enabling app scripts.
+                        if (!js) await view('(function(vars) { for (const [k,v] of Object.entries(vars)) document.documentElement.style.setProperty(k,v); })(' + JSON.stringify(vars) + ')');
+                        for (const width of state === 'empty' ? [390] : widths) {
+                            const cell = [state, framed ? 'frame' : 'direct', js ? 'JS' : 'native', width, theme].join('/');
+                            await page.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: false });
+                            const start = await view(inspect);
+                            assert.equal(start.width, width, cell + ' CSS viewport');
+                            assert.equal(start.title, width < 600 ? 'Global' : 'Global chat', cell + ' heading breakpoint');
+                            assert.equal(start.summary, !useBanner || width >= 900, cell + ' native overview opener stays until replacement is active');
+                            assert.equal(start.banner, useBanner, cell + ' no dead banner before script binds');
+                            if (useBanner) {
+                                if (width < 900) assert.ok(start.bannerHeight >= 44, cell + ' banner must be at least 44px tall (got ' + start.bannerHeight + ')');
+                                assert.ok(start.bannerControlsPanel, cell + ' banner identifies the panel it controls');
+                                assert.equal(start.expanded, 'false', cell + ' banner announces the collapsed panel');
+                            }
+                            const target = useBanner ? 'banner' : 'summary';
+                            const checkExpanded = async (value) => b.eventually(async () => {
+                                assert.equal((await view(inspect)).expanded, String(value), cell + ' banner reflects the current disclosure state');
+                            });
+                            const focus = async (name) => view('document.querySelector(' + JSON.stringify(selectors[name]) + ').focus()');
+                            await focus(target);
                             await key(page, 'Enter', 13);
-                            assert.equal((await view(inspect)).open, true, cell + ' desktop sparkle opens the same panel');
-                            await key(page, 'Escape', 27);
-                            const afterSpark = await view(inspect);
-                            assert.equal(afterSpark.open, false, cell + ' Escape closes desktop sparkle');
-                            assert.equal(afterSpark.focused, 'summary', cell + ' focus returns to the sparkle');
+                            const open = await view(inspect);
+                            assert.equal(open.open, true, cell + ' keyboard opens overview');
+                            assert.match(open.text, content, cell + ' actual overview is visible');
+                            assert.equal(open.focused, useBanner ? 'panel' : 'summary', cell + ' overlay keyboard focus');
+                            if (useBanner) await checkExpanded(true);
+                            await (js ? key(page, 'Escape', 27) : key(page, 'Enter', 13));
+                            const closed = await view(inspect);
+                            assert.equal(closed.open, false, cell + ' keyboard closes overview');
+                            assert.equal(closed.focused, target, cell + ' focus returns to the actual opener');
+                            if (useBanner) await checkExpanded(false);
+                            if (useBanner && width >= 900) {
+                                await focus('summary');
+                                await key(page, 'Enter', 13);
+                                assert.equal((await view(inspect)).open, true, cell + ' desktop sparkle opens the same panel');
+                                await checkExpanded(true);
+                                if (width === 900) await page.send('Emulation.setDeviceMetricsOverride', { width: 899, height: 844, deviceScaleFactor: 1, mobile: false });
+                                await key(page, 'Escape', 27);
+                                const afterSpark = await view(inspect);
+                                assert.equal(afterSpark.open, false, cell + ' Escape closes desktop sparkle');
+                                assert.equal(afterSpark.focused, width === 900 ? 'banner' : 'summary', cell + ' focus returns to a visible opener');
+                                await checkExpanded(false);
+                            }
+                            cells++;
                         }
-                        cells++;
                     }
-                }
-            } finally { try { if (page) await page.close(); } finally { await ctx.dispose(); } }
+                } finally { try { if (page) await page.close(); } finally { await ctx.dispose(); } }
+            }
         }
         console.log('global-overview-fallback-chrome: ' + cells + ' actual Global viewport, direct/frame, scripts/no scripts, Paper/Vibe cells');
     } finally {

@@ -165,7 +165,12 @@
         (globalInsight ? insightPanel : insightButton).focus();
       });
       // Only trade the narrow native summary for a working, focusable banner.
-      if (globalInsight) insight.classList.add('oc-insight--ticker-bound');
+      if (globalInsight) {
+        var syncExpanded = function () { ticker.setAttribute('aria-expanded', String(insight.open)); };
+        insight.addEventListener('toggle', syncExpanded);
+        syncExpanded();
+        insight.classList.add('oc-insight--ticker-bound');
+      }
       ticker.hidden = false;
     }
     if (globalInsight) {

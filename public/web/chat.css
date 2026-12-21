@@ -480,6 +480,7 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
   .oc-global-title-tail { display: none; }
 }
 @media (width < 900px) {
+  .oc-ticker[aria-controls="oc-global-overview"] { min-height: 44px; }
   /* Keep the native opener until the banner can open the overview. */
   .oc-insight--ticker-bound > summary, .oc-more.oc-insight--ticker-bound:not([open]) { display: none; }
 }
