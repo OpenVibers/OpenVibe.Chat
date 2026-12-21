@@ -16,6 +16,11 @@ assert.match(line, /^<button type="button" class="oc-ticker" data-oc-ticker/);
 assert.ok(line.includes('People are planning a game night.') && line.includes('Topics: games') && line.includes('Ana joined &lt;b&gt;'), 'what it is about, its topics and its moments, escaped');
 assert.match(line, /--oc-tick-dur:\d+s/, 'a reading pace by its length');
 assert.strictEqual(insightTicker({ state: 'off' }), '', 'no overview, no line');
+assert.doesNotMatch(line, /data-oc-ticker hidden/, 'ordinary rooms retain their existing banner markup');
+const safeGlobal = insightTicker({ state: 'quiet', timeline: [{ at: new Date().toISOString(), title: 'A recent moment' }] },
+    { includeQuietTimeline: true, hiddenUntilReady: true });
+assert.match(safeGlobal, /data-oc-ticker hidden/, 'the Global banner is not an interactive dead end before binding');
+assert.match(safeGlobal, /Recent moments in Global/, 'quiet but useful Global history still has a progressive opener');
 const quiet = { state: 'quiet', timeline: [{ title: 'Soup night' }] };
 assert.equal(insightTicker(quiet), '');
 assert.match(insightTicker(quiet, { includeQuietTimeline: true }), /Recent moments in Global.*Soup night/);

@@ -447,7 +447,7 @@ ${about ? `<p>${esc(about)}</p>
         // never waits on OpenVibe.AI. Public like the room: signed out too.
         const insight = await require('../chat/room-insight').global().catch(() => null);
         const insightHtml = insight ? insightBlock(insight, { spark: true }) : '';
-        const globalTicker = insightTicker(insight, { includeQuietTimeline: true });
+        const globalTicker = insightTicker(insight, { includeQuietTimeline: true, hiddenUntilReady: true });
         // Around the room: the real activity (server/web/home.js, read once a minute). Someone signed in gets the app: the
         // room first at the screen's height, Ask Vibe in one line, compact lists, and no introduction or questions (those,
         // the hero and the full footer, are for people who are new here, and for search).

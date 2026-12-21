@@ -157,11 +157,17 @@
     var insightButton = insight.querySelector('summary');
     var globalInsight = insight.classList.contains('oc-insight--spark');
     var insightOpener = insightButton;
-    if (ticker) ticker.addEventListener('click', function () {
-      insightOpener = ticker;
-      insight.open = true;
-      (globalInsight ? insight.querySelector('.oc-insight-pop') : insightButton).focus();
-    });
+    var insightPanel = insight.querySelector('.oc-insight-pop');
+    if (ticker && insightPanel && insightButton) {
+      ticker.addEventListener('click', function () {
+        insightOpener = ticker;
+        insight.open = true;
+        (globalInsight ? insightPanel : insightButton).focus();
+      });
+      // Only trade the narrow native summary for a working, focusable banner.
+      if (globalInsight) insight.classList.add('oc-insight--ticker-bound');
+      ticker.hidden = false;
+    }
     if (globalInsight) {
       insightButton.addEventListener('click', function () { insightOpener = insightButton; });
       function dismissInsight() {

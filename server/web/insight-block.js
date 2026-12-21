@@ -30,7 +30,7 @@ function insightBlock(insight, { spark = false } = {}) {
  * analysis and timeline"): what the room is about, its topics and the timeline's moments, one after another; a tap opens
  * the whole overview. Nothing when there is no overview. It holds still where motion is off (chat.css).
  */
-function insightTicker(insight, { includeQuietTimeline = false } = {}) {
+function insightTicker(insight, { includeQuietTimeline = false, hiddenUntilReady = false } = {}) {
     const o = (insight && insight.overview) || {};
     const ready = insight && insight.state === 'ready' && o.text;
     const timeline = (insight && insight.timeline) || [];
@@ -45,7 +45,7 @@ function insightTicker(insight, { includeQuietTimeline = false } = {}) {
     }
     const line = parts.join('   ·   ');
     const dur = Math.max(18, Math.min(120, Math.round(line.length / 7)));
-    return `<button type="button" class="oc-ticker" data-oc-ticker aria-label="AI overview: ${esc(label.slice(0, 200))}" style="--oc-tick-dur:${dur}s">${IC.pulse}<span class="oc-ticker-win"><span class="oc-ticker-run">${esc(line)}</span></span></button>`;
+    return `<button type="button" class="oc-ticker" data-oc-ticker${hiddenUntilReady ? ' hidden' : ''} aria-label="AI overview: ${esc(label.slice(0, 200))}" style="--oc-tick-dur:${dur}s">${IC.pulse}<span class="oc-ticker-win"><span class="oc-ticker-run">${esc(line)}</span></span></button>`;
 }
 
 module.exports = { insightBlock, insightTicker };
