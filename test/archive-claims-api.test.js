@@ -1,102 +1,214 @@
 'use strict';
 /**
- * The claims HTTP surface (plan-public-chat-1218 piece 6 step 1): POST issues the one-time
- * code to a signed-in claimant, GET lists the caller's own claims. The proof itself never
- * travels this API — verification happens when the claimant posts the code in their own
- * platform chat (relay ingest calls match()), which the last case exercises end to end.
- * Anonymous and extra-field requests are refused; issuance throttles per person.
+ * The real archive stays closed. A separately mounted, inert claims service
+ * exercises the HTTP contract through the real request identity resolver.
+ * With OV_TEST_VALKEY_URL, two independent clients test the actual shared
+ * limiter; otherwise the same routes exercise an in-process cache fixture.
+ * Nothing here exercises the unready #945 service through the private API.
  */
 const assert = require('node:assert/strict');
-const { createServer } = require('node:http');
-const express = require('express');
+const crypto = require('node:crypto');
+const { ids } = require('openvibe-contracts');
+const { boot, b64url } = require('./helpers');
 
-process.env.NO_PROXY = '127.0.0.1,localhost';
-process.env.no_proxy = '127.0.0.1,localhost';
+const PREFIX = '/api/v1/archive';
+const PATH = PREFIX + '/claims';
+const example = { platform: 'twitch', name: 'Fixture Person' };
+const at = '2026-12-20T10:00:00.000Z';
+const expiry = '2026-12-20T10:30:00.000Z';
+const fixtureCode = 'ov-claim-T4ST';
 
-const SA = 'usr_' + 'A'.repeat(26);
-const SB = 'usr_' + 'B'.repeat(26);
+function authJwt(h, user, issuer = h.ISS, fields = {}) {
+    const iat = Math.floor(Date.now() / 1000);
+    const head = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+    const payload = b64url(JSON.stringify({ iss: issuer, sub: String(user.id), subject_id: user.subject_id,
+        username: user.username, iat, exp: iat + 300, ...fields }));
+    return head + '.' + payload + '.' + b64url(crypto.sign('RSA-SHA256', Buffer.from(head + '.' + payload), h.keys.privateKey));
+}
+
+async function request(base, method, body, headers = {}, pathname = PATH) {
+    const res = await fetch(base + pathname, { method, signal: AbortSignal.timeout(10000), headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
+        body: body === undefined ? undefined : JSON.stringify(body) });
+    const raw = await res.text();
+    return { status: res.status, body: raw ? JSON.parse(raw) : null, headers: res.headers };
+}
 
 (async () => {
-    const db = require('../server/db/database');
-    const { createArchiveApi } = require('../server/archive/api');
-    const { createRelayClaims } = require('../server/archive/claims');
-    await db.initDb();
-
-    const actors = { a: { subject_id: SA, is_banned: false, auth_source: 'network' }, b: { subject_id: SB, is_banned: false, auth_source: 'network' } };
-    const app = express();
-    app.use(express.json());
-    app.use((req, res, next) => { req.ovActorUser = actors[req.get('x-test-actor')] || null; next(); });
-    app.use('/api/v1/archive', createArchiveApi());
-    const http = createServer(app);
-    await new Promise((r) => http.listen(0, '127.0.0.1', r));
-    const base = `http://127.0.0.1:${http.address().port}/api/v1/archive`;
-    const claims = createRelayClaims(db, {});
-    const post = (actor, body) => fetch(`${base}/claims`, {
-        method: 'POST', headers: { 'content-type': 'application/json', ...(actor ? { 'x-test-actor': actor } : {}) },
-        body: JSON.stringify(body),
-    }).then(async (res) => ({ status: res.status, body: await res.json().catch(() => null) }));
-    const get = (actor) => fetch(`${base}/claims`, { headers: actor ? { 'x-test-actor': actor } : {} })
-        .then(async (res) => ({ status: res.status, body: await res.json().catch(() => null) }));
-
+    const h = await boot({ env: { CHAT_ARCHIVE_PAGES: '1', CHAT_LIMITS_MINUTE: '120', CHAT_LIMITS_HOUR: '3000' } });
+    const clients = [], listeners = [], calls = [], seen = new Map(), counts = new Map();
+    const testPrefix = 'chat-claims-test:' + crypto.randomUUID() + ':';
+    const hasRealValkey = !!process.env.OV_TEST_VALKEY_URL;
+    let sharedMode = 'available';
+    const poorBackend = {
+        key: (...parts) => testPrefix + parts.join(':'),
+        client: { async eval() { throw new Error('fixture Valkey unavailable'); } },
+    };
+    const invalidBackend = {
+        key: (...parts) => testPrefix + parts.join(':'),
+        client: { async eval() { return [1]; } },
+    };
+    const service = {
+        async issue(input) {
+            calls.push(input);
+            const { subjectId, platform, name } = input;
+            if (name === 'verified-fixture') return { alreadyVerified: true, platform, name, code: fixtureCode };
+            if (name === 'conflict-fixture') throw Object.assign(new Error('Name not available'), { status: 409 });
+            seen.set(subjectId, { platform, name, verified: false, created_at: at, expires_at: expiry, code_hash: 'fixture-internal-only' });
+            return { platform, name, code: fixtureCode, expiresAt: expiry };
+        },
+        async listForSubject(subjectId) { return seen.has(subjectId) ? [seen.get(subjectId)] : []; },
+    };
     try {
-        // Signed-in is required for both directions; the envelope error says so plainly.
-        assert.deepStrictEqual(await post(null, { platform: 'twitch', name: 'StreamFan' }),
-            { status: 401, body: { ok: false, error: 'Sign in to claim a relayed name' } });
-        assert.equal((await get(null)).status, 401);
+        const { createArchiveApi, noStore, tierEligible, envelope429, envelopeRefusals } = require('../server/archive/api');
+        const { limits } = require('../server/net/actor-limits');
+        const express = require('express'), cookieParser = require('cookie-parser');
+        const { createValkey } = require('openvibe-sdk/valkey');
+        const makeClient = () => {
+            if (hasRealValkey) {
+                assert.match(process.env.OV_TEST_VALKEY_URL, /^redis:\/\/(?:[^@/]+@)?(?:127\.0\.0\.1|localhost):\d+/,
+                    'the shared quota test must use local Valkey');
+                const v = createValkey({ url: process.env.OV_TEST_VALKEY_URL, prefix: testPrefix, log: { warn() {} } });
+                clients.push(v); return v;
+            }
+            return {
+                key: (...parts) => testPrefix + parts.join(':'),
+                client: { async eval(_lua, keys, key, limit, windowMs) {
+                    assert.equal(keys, 1); assert.equal(limit, 20); assert.equal(windowMs, 3600000);
+                    const old = counts.get(key) || 0;
+                    if (old >= limit) return [0, windowMs - 521];
+                    counts.set(key, old + 1);
+                    return [1, windowMs - 521];
+                } },
+            };
+        };
+        const makeWorker = async () => {
+            const valkey = makeClient();
+            const app = express();
+            app.use(PREFIX, envelopeRefusals, express.json(), cookieParser(), noStore, limits.identify, tierEligible,
+                envelope429(limits.reads('chat.archive.read')), createArchiveApi({ relayClaims: {
+                    service,
+                    getValkey: () => sharedMode === 'available' ? valkey : sharedMode === 'down' ? poorBackend :
+                        sharedMode === 'malformed' ? invalidBackend : null,
+                } }));
+            const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+            listeners.push(server);
+            return 'http://127.0.0.1:' + server.address().port;
+        };
+        const [workerA, workerB] = await Promise.all([makeWorker(), makeWorker()]);
+        const createPerson = async (username, extras = {}) => {
+            const p = h.addUser(username, { subject: ids.newId('user'), ...extras });
+            const row = h.live.users.get(p.id);
+            if (extras.banned) row.is_banned = 1;
+            await h.ctx.upsertUser(row);
+            return p;
+        };
+        const person = await createPerson('claimant');
+        const rival = await createPerson('another-claimant');
+        const quota = await createPerson('quota-claimant');
+        const banned = await createPerson('banned-claimant', { banned: true });
+        const publicApi = await createPerson('archive-reader', { apiScopes: ['chat.archive.read'] });
+        const publicToken = 'hbt_archive_test_only';
+        h.live.tokens.set(publicToken, h.live.tokens.get(publicApi.token));
+        const bearer = token => ({ authorization: 'Bearer ' + token });
+        const cookie = token => ({ cookie: 'ov_token=' + token });
+        const session = authJwt(h, person), other = authJwt(h, rival), quotaToken = authJwt(h, quota);
+        const dock = authJwt(h, person, h.ISS + '/dock', { client_id: 'companion', scope: 'chat.read' });
 
-        // Validation: platform words(), a name, and no extra fields — refused before issuance.
-        assert.equal((await post('a', { platform: 'myspace', name: 'StreamFan' })).status, 422);
-        assert.equal((await post('a', { platform: 'twitch', name: '' })).status, 422);
-        assert.equal((await post('a', { platform: 'twitch', name: 'StreamFan', code: 'ov-claim-AAAA' })).status, 400);
-        assert.equal((await post('a', {})).status, 422);
-
-        // Issue: the code comes back exactly once, normalised platform, ~30 minute expiry.
-        const before = Date.now();
-        const issued = await post('a', { platform: 'Twitch', name: ' StreamFan ' });
-        assert.equal(issued.status, 201);
-        assert.match(issued.body.code, /^ov-claim-[A-Z2-9]{4}$/);
-        assert.equal(issued.body.platform, 'twitch');
-        assert.equal(issued.body.name, 'streamfan');
-        const expires = Date.parse(issued.body.expiresAt);
-        assert.ok(expires > before + 29 * 60 * 1000 && expires < before + 31 * 60 * 1000, '30 minute code lifetime');
-
-        // A rival subject cannot claim over a pending name; listing is the claimant's own.
-        const rival = await post('b', { platform: 'twitch', name: 'streamfan' });
-        assert.equal(rival.status, 409);
-        assert.match(rival.body.error, /claim/);
-        const mine = await get('a');
-        assert.equal(mine.status, 200);
-        assert.deepStrictEqual(mine.body.claims.map((c) => [c.platform, c.name, c.verified]), [['twitch', 'streamfan', false]]);
-        assert.deepStrictEqual((await get('b')).body.claims, []);
-
-        // Proof travels in the platform chat: match() verifies, the listing flips, re-issue
-        // answers alreadyVerified without a new code, and rivals stay refused.
-        assert.equal(await claims.match({ platform: 'twitch', name: 'StreamFan', codeText: `hi all, my code is ${issued.body.code}` }), true);
-        assert.deepStrictEqual((await get('a')).body.claims.map((c) => c.verified), [true]);
-        const again = await post('a', { platform: 'twitch', name: 'streamfan' });
-        assert.deepStrictEqual([again.status, again.body.alreadyVerified, again.body.code], [200, true, undefined]);
-        assert.equal((await post('b', { platform: 'twitch', name: 'streamfan' })).status, 409);
-
-        // Platform aliases normalise like the archive's own words.
-        const rs = await post('a', { platform: 'robotstreamer', name: 'RoboFan' });
-        assert.equal(rs.status, 201);
-        assert.equal(rs.body.platform, 'rs');
-
-        // Issuance throttles per person: twenty codes an hour, then the envelope 429.
-        // (Seven requests from a so far: four refused validations, the verified re-issue, rs.)
-        for (let i = 0; i < 13; i++) {
-            const r = await post('a', { platform: 'kick', name: `ThrottleFan${i}` });
-            assert.equal(r.status, 201, `issue ${i} within the hour`);
+        // The actual app stays closed even with the public archive enabled and a valid person.
+        for (const [method, payload] of [['GET', undefined], ['POST', example]]) {
+            const r = await request(h.base, method, payload, bearer(session));
+            assert.equal(r.status, 404); assert.equal(r.body.ok, false); assert.equal(r.headers.get('cache-control'), 'no-store');
         }
-        const throttled = await post('a', { platform: 'kick', name: 'OneTooMany' });
-        assert.equal(throttled.status, 429);
-        assert.equal(throttled.body.ok, false);
-        assert.equal((await post('b', { platform: 'kick', name: 'OtherFan' })).status, 201, 'the limit is per person, not global');
+        const publicArchive = await request(h.base, 'GET', undefined, bearer(publicToken), PREFIX + '/messages');
+        assert.equal(publicArchive.status, 200);
+        assert.equal((await request(h.base, 'GET', undefined, {}, PREFIX + '/messages')).status, 200);
+
+        for (const [label, hdr, expected] of [['signed-out', {}, 401], ['public API grant', bearer(publicToken), 403],
+            ['Dock reader', bearer(dock), 401], ['banned person', bearer(authJwt(h, banned)), 403]]) {
+            for (const [method, payload] of [['GET', undefined], ['POST', example]]) {
+                const r = await request(workerA, method, payload, hdr);
+                assert.equal(r.status, expected, label + ': ' + r.body?.error);
+                assert.equal(r.body.ok, false); assert.equal(r.headers.get('cache-control'), 'no-store');
+            }
+        }
+
+        // Invalid fields never reach either the rate store for claimant or claim storage.
+        for (const bad of [
+            {}, [], { platform: 'unknown', name: 'Name' }, { platform: ['twitch'], name: 'Name' },
+            { platform: 'twitch', name: 42 }, { platform: 'twitch', name: { label: 'Name' } },
+            { platform: 'twitch', name: '   ' }, { platform: 'twitch', name: 'a'.repeat(81) },
+        ]) {
+            const r = await request(workerA, 'POST', bad, bearer(session)); assert.equal(r.status, 422, JSON.stringify(bad));
+        }
+        assert.equal((await request(workerA, 'POST', { ...example, extra: 'no' }, bearer(session))).status, 400);
+        assert.deepEqual(calls, []);
+        assert.equal(counts.size, 0);
+        if (hasRealValkey) assert.equal(await clients[0].client.get(testPrefix + 'lim:chat.archive.claim.issue:user:' + person.subject_id), null);
+
+        // Legitimate cookie and bearer sessions share one canonical subject; list only its public shape.
+        const made = await request(workerA, 'POST', { platform: 'RobotStreamer', name: 'A'.repeat(80) }, cookie(session));
+        assert.equal(made.status, 201); assert.equal(made.body.name, 'a'.repeat(80));
+        assert.equal(made.body.code, fixtureCode); assert.equal(made.body.expiresAt, expiry);
+        assert.deepEqual(calls[0], { subjectId: person.subject_id, platform: 'rs', name: 'a'.repeat(80) });
+        const mine = await request(workerB, 'GET', undefined, bearer(session));
+        assert.deepEqual(mine.body.claims, [{ platform: 'rs', name: 'a'.repeat(80), verified: false, created_at: at, expires_at: expiry }]);
+        assert.deepEqual((await request(workerB, 'GET', undefined, cookie(other))).body.claims, []);
+        const again = await request(workerB, 'POST', { platform: 'twitch', name: 'verified-fixture' }, cookie(session));
+        assert.deepEqual(again.body, { ok: true, alreadyVerified: true, platform: 'twitch', name: 'verified-fixture' });
+        assert.equal((await request(workerB, 'POST', { platform: 'twitch', name: 'conflict-fixture' }, bearer(session))).status, 409);
+
+        const afterBeforeOutage = calls.length;
+        for (const mode of ['missing', 'down', 'malformed']) {
+            sharedMode = mode;
+            assert.equal((await request(workerA, 'POST', example, bearer(session))).status, 503, mode);
+        }
+        assert.equal(calls.length, afterBeforeOutage);
+        sharedMode = 'available';
+
+        // Send twenty ordinary valid requests through two independent HTTP apps, using both
+        // cookie and bearer forms for the same person. The next gets a shared Retry-After.
+        const beforeQuota = calls.length;
+        const inHour = await Promise.all(Array.from({ length: 20 }, (_, i) =>
+            request(i % 2 ? workerA : workerB, 'POST', { platform: 'kick', name: 'quota-name-' + i },
+                i % 2 ? cookie(quotaToken) : bearer(quotaToken))));
+        for (const [i, res] of inHour.entries()) assert.equal(res.status, 201, 'within shared hour ' + i);
+        for (const worker of [workerA, workerB]) {
+            const r = await request(worker, 'POST', example, bearer(quotaToken));
+            assert.equal(r.status, 429);
+            assert.ok(Number(r.headers.get('retry-after')) > 0 && Number(r.headers.get('retry-after')) <= 3600);
+            assert.equal(r.headers.get('cache-control'), 'no-store');
+        }
+        assert.equal(calls.length, beforeQuota + 20);
+        assert.equal((await request(workerB, 'POST', example, bearer(other))).status, 201, 'another person has a separate limit');
+
+        if (hasRealValkey) {
+            const subjectKey = testPrefix + 'lim:chat.archive.claim.issue:user:' + quota.subject_id;
+            assert.equal(await clients[0].client.get(subjectKey), '20');
+            assert.ok(await clients[1].client.pttl(subjectKey) > 0);
+            await clients[0].client.pexpire(subjectKey, 1);
+            while (await clients[1].client.exists(subjectKey)) await new Promise(resolve => setTimeout(resolve, 2));
+            assert.equal((await request(workerA, 'POST', example, bearer(quotaToken))).status, 201, 'new shared hour after expiry');
+        }
     } finally {
-        await new Promise((r) => http.close(r));
-        await db.run('DELETE FROM relay_name_claims');
-        await db.close();
+        await Promise.all(listeners.map(s => new Promise(r => s.close(r))));
+        for (const v of clients) await v.close();
+        // The real shutdown stops app timers, but its production exit callback
+        // must not turn an earlier assertion failure into a successful exit.
+        const realExit = process.exit;
+        let shutdownCode;
+        process.exit = (code) => { shutdownCode = code; };
+        try {
+            assert.equal(await h.shutdown(), 0);
+            assert.equal(shutdownCode, 0);
+        } finally {
+            process.exit = realExit;
+            await h.close();
+        }
     }
-    console.log('archive claims API: issue/list/auth/validation/throttle and ingest-verified listing pass');
-    process.exit(0);
-})().catch((err) => { console.error(err); process.exit(1); });
+    return 'archive claim HTTP: default closed; person-only auth, validation, private projection, outage, shared quota (' +
+        (hasRealValkey ? 'real Valkey, two independent clients' : 'local fixture') + ') passed';
+})().then(
+    // Match the Chat test runner after all assertions and fixture cleanup have completed.
+    result => process.stdout.write(result + '\n', () => process.exit(0)),
+    err => process.stderr.write(String(err?.stack || err) + '\n', () => process.exit(1)),
+);

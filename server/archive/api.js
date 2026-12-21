@@ -9,8 +9,8 @@
  *   GET /api/v1/archive/search?q=          whole-word full-text search (q required)
  *   GET /api/v1/archive/messages/:id       one message with its neighbours
  *   GET /api/v1/archive/people/:name       one person's identity, counts and newest page
- *   POST /api/v1/archive/claims            start a relayed-name claim (signed in; {platform, name})
- *   GET /api/v1/archive/claims             the caller's own claims
+ *   POST /api/v1/archive/claims            reserved for private relay-name claims (disabled in the app)
+ *   GET /api/v1/archive/claims             reserved for the caller's private claims (disabled in the app)
  *
  * Mounted in app.js with the shared API middleware (CORS, the per-address /api limiter,
  * ban checks, then limits.identify + limits.reads('chat.archive.read')): anonymous reads
@@ -25,7 +25,7 @@
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const { createChatArchive } = require('./archive');
-const { createRelayClaims } = require('./claims');
+const { mountRelayClaimRoutes } = require('./claims-api');
 
 const ANON_PER_ADDRESS_MINUTE = 60;
 
@@ -132,7 +132,7 @@ function pageOpts({ order, limit, platform, cursor }) {
     return { opts: { order, limit: count, platform: platform || undefined, cursor: cursor || undefined } };
 }
 
-function createArchiveApi() {
+function createArchiveApi({ relayClaims = null } = {}) {
     const archive = createChatArchive(require('../db/database'));
     const router = express.Router();
 
@@ -217,40 +217,7 @@ function createArchiveApi() {
         return send(res, { ok: true, person: personV1(person), messages: messages.map(messageV1), nextCursor });
     }));
 
-    // Relay name claims (plan-public-chat piece 6 step 1, HTTP): a signed-in person starts a claim
-    // for a relayed name and receives the one-time code exactly once; the proof itself travels in
-    // their platform chat and is matched by relay ingest, never through this API (so codes cannot be
-    // guessed or burned here). Issuance is throttled per person (20 codes an hour) on top of the
-    // mount's per-address limiter.
-    const relayClaims = createRelayClaims(require('../db/database'));
-    const claimSubject = (req, res, next) => {
-        const subject = req.ovActorUser && req.ovActorUser.subject_id;
-        if (!subject) return res.status(401).json({ ok: false, error: 'Sign in to claim a relayed name' });
-        req.claimSubject = subject;
-        return next();
-    };
-    const claimIssueLimit = rateLimit({
-        windowMs: 60 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false,
-        keyGenerator: (req) => req.claimSubject || req.ip,
-        message: { ok: false, error: 'Too many claim codes requested, slow down partner' },
-    });
-    router.post('/claims', claimSubject, claimIssueLimit, wrap(async (req, res) => {
-        const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
-        if (Object.keys(body).some((k) => k !== 'platform' && k !== 'name')) return bad(res, 'Claims take platform and name only');
-        try {
-            const out = await relayClaims.issue({ subjectId: req.claimSubject, platform: body.platform, name: body.name });
-            if (out.alreadyVerified) return send(res, { ok: true, alreadyVerified: true, platform: out.platform, name: out.name });
-            return res.status(201).json({ ok: true, code: out.code, expiresAt: out.expiresAt, platform: out.platform, name: out.name });
-        } catch (err) {
-            const status = err && (err.status === 409 || err.status === 400 || err.status === 422) ? err.status : 500;
-            if (status === 500) return res.status(500).json({ ok: false, error: 'Archive unavailable' });
-            return res.status(status).json({ ok: false, error: err.message });
-        }
-    }));
-
-    router.get('/claims', claimSubject, wrap(async (req, res) => {
-        return send(res, { ok: true, claims: await relayClaims.listForSubject(req.claimSubject) });
-    }));
+    mountRelayClaimRoutes(router, relayClaims || undefined);
 
     // Read failures answer the contracts envelope too (never internals).
     router.use((err, req, res, next) => {
