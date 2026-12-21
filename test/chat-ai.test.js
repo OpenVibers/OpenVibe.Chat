@@ -303,8 +303,8 @@ t('an old summary is said as quiet, never as today\'s news', async () => {
 });
 
 t('Global timeline browser filters and links public moments and refuses invalid filters', async () => {
-    const soup = await msg({ user_id: alice.id, username: 'alice', stream_id: null, channel_user_id: null, is_global: true, message: 'Tomato soup recipe' });
-    const clip = await msg({ user_id: bob.id, username: 'bob', is_global: true, message: 'Soup cooking clip https://openvibe.live/clip/cooking' });
+    const soup = await msg({ user_id: alice.id, username: 'alice', stream_id: null, channel_user_id: null, is_global: true, message: 'Tomato soup recipe', timestamp: '2026-12-10 10:00:00' });
+    const clip = await msg({ user_id: bob.id, username: 'bob', is_global: true, message: 'Soup cooking clip https://openvibe.live/clip/cooking', timestamp: '2026-12-10 11:00:00' });
     const reply = await msg({ user_id: bob.id, username: 'bob', is_global: true });
     await db.run('UPDATE chat_messages SET reply_to_id = ? WHERE id = ?', [soup, reply]);
     const optOut = h.addUser('optout', { subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2A4' });
@@ -314,11 +314,11 @@ t('Global timeline browser filters and links public moments and refuses invalid 
     await db.run('UPDATE chat_messages SET reply_to_id = ? WHERE id = ?', [soup, optedOutReply]);
     const removed = await msg({ user_id: bob.id, username: 'bob', is_global: true });
     await db.run('UPDATE chat_messages SET archive_removed_at = ov_now(), reply_to_id = ? WHERE id = ?', [soup, removed]);
-    const saved = await msg({ is_global: true, message_type: 'system', message: 'Saved soup stream' });
+    const saved = await msg({ is_global: true, message_type: 'system', message: 'Saved soup stream', timestamp: '2026-12-10 12:00:00' });
     await db.run('UPDATE chat_messages SET metadata = ? WHERE id = ?', [
         JSON.stringify({ kind: 'vod_link', url: 'https://openvibe.video/v/42', title: 'Soup' }), saved,
     ]);
-    const room = await msg({ is_global: true, channel_user_id: streamer.id, message: 'Soup in a room' });
+    const room = await msg({ is_global: true, channel_user_id: streamer.id, message: 'Soup in a room', timestamp: '2026-12-10 13:00:00' });
     const hidden = await msg({ user_id: alice.id, username: 'private-handle', is_global: false, message: 'Soup private channel line' });
     const unresolved = await msg({ user_id: 100100, username: 'unresolved', is_global: true, message: 'Soup unresolved identity' });
     const hiddenRelay = await msg({ username: '[YT]  RelayCook', is_global: true, message: 'Soup hidden relay line' });
@@ -366,9 +366,12 @@ t('Global timeline browser filters and links public moments and refuses invalid 
     assert.ok(first.body.nextCursor);
     await db.run('UPDATE chat_messages SET is_deleted = 1 WHERE id = ?', [room]);
     await db.run('UPDATE chat_messages SET is_deleted = 1 WHERE id = ?', [reply]);
+    await db.run(`INSERT INTO chat_messages (username, message, message_type, is_global)
+        SELECT 'baker', 'An unrelated baking note', 'chat', 1 FROM generate_series(1, 1001)`);
     const newReply = await msg({ message: 'a reply to the clip' });
+    assert.ok(Number(newReply) - Number(clip) > 1000, 'an ordinary reply with intervening chat');
     await db.run('UPDATE chat_messages SET reply_to_id = ? WHERE id = ?', [clip, newReply]);
-    const insert = await msg({ message: 'Soup just added' });
+    const insert = await msg({ message: 'Soup just added', timestamp: '2026-12-10 12:30:00' });
     await db.addChatTimelineEvents('global', 0, [{ ts: '2026-12-10 12:30:00', label: 'Soup just added', message_id: insert }]);
     const second = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=soup&sort=popular&limit=1&cursor=' + first.body.nextCursor);
     assert.deepStrictEqual(second.body.events.map(e => e.label), ['Soup']);
@@ -377,6 +380,8 @@ t('Global timeline browser filters and links public moments and refuses invalid 
     assert.deepStrictEqual(third.body.events.map(e => e.label), ['Soup cooking clip https://openvibe.live/clip/cooking']);
     assert.strictEqual(third.body.events[0].messages, 2);
     assert.strictEqual(third.body.hasMore, false);
+    const currentPopular = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=soup&sort=popular&limit=1');
+    assert.strictEqual(currentPopular.body.events[0].href, 'https://openvibe.live/clip/cooking', 'the late reply changes fresh rankings only');
     await db.run('DELETE FROM chat_timeline_events WHERE message_id = ?', [insert]);
     await db.run('UPDATE chat_messages SET is_deleted = 0 WHERE id = ?', [room]);
 
@@ -404,6 +409,115 @@ t('Global timeline browser filters and links public moments and refuses invalid 
     assert.ok(linked.text.includes('id="oc-global-timeline"'), 'the HTML includes the Global timeline');
     assert.ok(linked.text.includes(`data-id="${soup}"`), 'the link loads the source message in the feed');
 
+});
+
+t('Global model and fallback reuse one source key without losing distinct same-time moments', async () => {
+    const sourceTime = sqliteNow(-10 * 60e3);
+    const firstSource = Number(await msg({ message: 'Ceramic kiln first opening', timestamp: sourceTime }));
+    const secondSource = Number(await msg({ message: 'Ceramic kiln next opening', timestamp: sourceTime }));
+    const result = (message_id, label, mins_ago) => ({ message_id, label, mins_ago });
+    const refresh = async (timeline) => {
+        aiClient._setClient({ runs: { create: async () => ({
+            run: timeline ? { status: 'succeeded', output: { recent_overview: 'The kiln opened.', timeline } } : { status: 'failed' },
+        }) } });
+        await db.run("UPDATE chat_ai_summaries SET updated_at = ? WHERE scope = 'global'", [sqliteNow(-40 * 60e3)]);
+        await msg({ message: 'Today we fired something' });
+        await chatAi._tick();
+    };
+    const browse = async (cursor = '') => {
+        const r = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=ceramic%20kiln&sort=oldest&limit=1' + (cursor ? '&cursor=' + cursor : ''));
+        assert.strictEqual(r.status, 200, r.text);
+        return r.body;
+    };
+
+    await refresh([
+        result(firstSource, 'A matching model title', 1),
+        result(secondSource, 'A matching model title', 1),
+        result(firstSource, 'A different model title', 5),
+    ]);
+    const page1 = await browse();
+    assert.strictEqual(page1.events[0].href, '/?message=' + firstSource);
+    assert.strictEqual(page1.events[0].ts, sourceTime);
+    assert.ok(page1.nextCursor, 'distinct sources at the same date and model label survived');
+
+    await refresh(null);
+    assert.ok((await db.getChatAiSummary('global', 0, 'global')).overview.includes('has been chatting')
+        || (await db.getChatAiSummary('global', 0, 'global')).overview.includes('have been chatting'), 'the fallback actually ran');
+    // Concurrent writers, including a later paraphrase, must agree with the tick.
+    await Promise.all([
+        db.addChatTimelineEvents('global', 0, [result(firstSource, 'Later model title', 0)].map(event => ({ ...event, ts: sqliteNow() }))),
+        db.addChatTimelineEvents('global', 0, [result(secondSource, 'Later model title', 0)].map(event => ({ ...event, ts: sqliteNow() }))),
+    ]);
+    const stored = await db.all("SELECT id, message_id, ts FROM chat_timeline_events WHERE scope = 'global' AND subject_id = 0 AND message_id = ANY(?) ORDER BY id", [[firstSource, secondSource]]);
+    assert.deepStrictEqual(stored.map(e => [Number(e.message_id), e.ts]), [[firstSource, sourceTime], [secondSource, sourceTime]]);
+    assert.strictEqual(Number(stored[0].id), page1.events[0].id);
+
+    const page2 = await browse(page1.nextCursor);
+    assert.deepStrictEqual(page2.events.map(e => e.href), ['/?message=' + secondSource]);
+    assert.strictEqual(page2.hasMore, false, 'the original cursor cannot show the first source again');
+    assert.deepStrictEqual((await browse()).events.map(e => e.id), [page1.events[0].id], 'a fresh cursor has the original stable ordering');
+});
+
+t('Global recording notices survive a dense chat batch, write failure and summary watermark', async () => {
+    const token = h.serviceToken(['chat.message.send']);
+    const write = async (vod, is_global) => {
+        const r = await h.http('POST', '/internal/chat/messages', {
+            token, body: {
+                key: 'fixture-vod-notice-' + vod + '-' + is_global, is_global, message_type: 'system', user_id: null,
+                username: 'OpenVibe.Live', message: 'A baker saved a broadcast.',
+                metadata: { kind: 'vod_link', url: 'https://openvibe.live/vod/' + vod, vod_id: vod, title: 'Fixture bake ' + vod, duration: 180 },
+                ...(is_global ? {} : { stream_id: streamId, channel_user_id: streamer.id }),
+            },
+        });
+        assert.strictEqual(r.status, 200, r.text);
+        return Number(r.body.id);
+    };
+    // More than one page of older incomplete notices cannot starve a valid one.
+    await db.run(`INSERT INTO chat_messages (username, message, message_type, is_global, metadata)
+        SELECT 'OpenVibe.Live', 'Recording announcement without a link', 'system', 1, ? FROM generate_series(1, 101)`,
+    [JSON.stringify({ kind: 'vod_link' })]);
+    const notice = await write(90991, true);
+    await write(90992, false);
+    await db.run(`INSERT INTO chat_messages (username, message, message_type, is_global)
+        SELECT 'baker', 'Another ordinary baking note', 'chat', 1 FROM generate_series(1, 401)`);
+    let workflowCalls = 0;
+    aiClient._setClient({ runs: { create: async (workflow, input) => {
+        if (workflow === chatAi.WORKFLOW_GLOBAL) {
+            workflowCalls++;
+            assert.ok(input.messages.every(m => Number(m.message_id) !== notice), 'recording notices are not sent to the model');
+        }
+        return { run: { status: 'succeeded', output: { recent_overview: 'Backlog handled.' } } };
+    } } });
+    const project = async () => {
+        const r = await h.http('GET', '/api/chat/ai/timeline?view=browser&kind=save&q=fixture%20bake');
+        assert.strictEqual(r.status, 200, r.text);
+        return r.body.events.map(e => e.href);
+    };
+
+    let refused = false;
+    const original = db.addChatTimelineEvents;
+    db.addChatTimelineEvents = async (scope, subjectId, events) => {
+        if (events.some(e => e.message_id === notice)) {
+            refused = true;
+            throw new Error('fixture notice store was briefly unavailable');
+        }
+        return original(scope, subjectId, events);
+    };
+    try {
+        await db.run("UPDATE chat_ai_summaries SET updated_at = ? WHERE scope = 'global'", [sqliteNow(-40 * 60e3)]);
+        await chatAi._tick();
+    } finally {
+        db.addChatTimelineEvents = original;
+    }
+    assert.strictEqual(refused, true, 'the separate notice pass reached the older recording');
+    assert.deepStrictEqual(await project(), []);
+    const summary = await db.getChatAiSummary('global', 0, 'global');
+    assert.ok(Number(summary.last_message_id) > notice, 'the overview advanced beyond the notice');
+    await chatAi._tick();
+    assert.deepStrictEqual(await project(), ['https://openvibe.live/vod/90991']);
+    await chatAi._tick();
+    assert.deepStrictEqual(await project(), ['https://openvibe.live/vod/90991'], 'a successful notice is not duplicated');
+    assert.strictEqual(workflowCalls, 1, 'notice retry does not run the model outside its existing cadence');
 });
 
 t.run(async () => { try { chatAi.stop(); } catch { /* */ } });

@@ -1292,9 +1292,14 @@ async function addChatTimelineEvents(scope, subjectId, events) {
         for (const e of events) {
             if (!e || !e.label || !e.ts) continue;
             try {
-                const res = await run('INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind, message_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
-                    [scope || 'global', subjectId || 0, e.ts, String(e.label).slice(0, 120), String(e.detail || '').slice(0, 400),
-                        String(e.kind || 'moment').slice(0, 20), e.message_id == null ? null : Number(e.message_id)]);
+                const sourceId = e.message_id == null ? null : Number(e.message_id);
+                const text = [String(e.label).slice(0, 120), String(e.detail || '').slice(0, 400), String(e.kind || 'moment').slice(0, 20)];
+                const res = (scope || 'global') === 'global' && !subjectId && sourceId != null
+                    ? await run(`INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind, message_id)
+                          SELECT 'global', 0, cm.timestamp, ?, ?, ?, cm.id FROM chat_messages cm
+                          WHERE cm.id = ? AND cm.timestamp IS NOT NULL AND ${publicGlobalTimelineSource('cm')} ON CONFLICT DO NOTHING`, [...text, sourceId])
+                    : await run('INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind, message_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+                        [scope || 'global', subjectId || 0, e.ts, ...text, sourceId]);
                 if (res.changes) ids.push(Number(res.lastInsertRowid));
                 n++;   // Live counts every event it tried, the duplicates included
             } catch { /* */ }
@@ -1360,6 +1365,19 @@ async function getPublicGlobalTimelineSources(ids) {
     if (!ids.length) return [];
     return await all(`SELECT cm.id, cm.message, cm.message_type, cm.metadata, cm.username, cm.user_id, cm.subject_id, cm.edited_at
         FROM chat_messages cm WHERE cm.id = ANY(?) AND ${publicGlobalTimelineSource('cm')}`, [ids]);
+}
+
+// A notice stays pending until its Global source was recorded. Do not share
+// the overview's watermark: chat bursts, a failed write, and a lower ID which
+// commits after the scan must not use up a recording notice.
+async function getUnrecordedGlobalNotices(afterId = 0) {
+    return await all(`SELECT cm.id, cm.timestamp, cm.message, cm.message_type, cm.metadata, cm.username, cm.user_id
+        FROM chat_messages cm
+        WHERE cm.id > ? AND cm.timestamp IS NOT NULL AND cm.is_global = 1 AND cm.message_type = 'system' AND cm.metadata LIKE '%vod_link%'
+          AND ${publicArchiveChat('cm')}
+          AND NOT EXISTS (SELECT 1 FROM chat_timeline_events e
+            WHERE e.scope = 'global' AND e.subject_id = 0 AND e.message_id = cm.id)
+        ORDER BY cm.id ASC LIMIT 100`, [afterId]);
 }
 
 // Paginated + searchable timeline browse. `before` = epoch ms (exclusive upper bound); `q`
@@ -1661,6 +1679,7 @@ module.exports = {
     deleteChatAiSubjectMemory,
     getChatTimelineEvents,
     getPublicGlobalTimelineSources,
+    getUnrecordedGlobalNotices,
     publicGlobalTimelineSource,
     recordStreamEvent,
     getStreamEvents,

@@ -109,7 +109,7 @@ async function readEvents({ since, before, ids, edge, sort, size = 250 } = {}) {
                cm.username, cm.metadata, cu.subject_id AS channel_subject,
                ARRAY(
                    SELECT r.message FROM chat_messages r
-                   WHERE r.id > cm.id AND r.id <= cm.id + 1000 AND r.reply_to_id = cm.id
+                   WHERE r.reply_to_id = cm.id AND r.id <> cm.id
                      AND r.message_type = 'chat' AND ${db.publicGlobalTimelineSource('r')}
                ) AS replies
         FROM chat_timeline_events e

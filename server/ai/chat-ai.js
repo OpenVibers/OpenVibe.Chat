@@ -193,6 +193,26 @@ async function getVerifiedGlobalSummary() {
 }
 
 // ── GLOBAL ───────────────────────────────────────────────────────────────────
+async function _refreshGlobalNotices() {
+    // Page only recording notices, outside the model's token and cadence
+    // limits. This offset is only for this pass; the index is the durable
+    // receipt, so late commits, skipped visibility and failures are retried.
+    let after = 0;
+    for (;;) {
+        const batch = await db.getUnrecordedGlobalNotices(after);
+        if (!batch.length) return;
+        const additions = [];
+        for (const row of await consent.roomRows(batch)) {
+            const saved = globalTimeline.savedBroadcast(row);
+            if (saved) additions.push({
+                ts: row.timestamp, label: saved.title, detail: saved.sub, kind: 'save', message_id: Number(row.id),
+            });
+        }
+        await db.addChatTimelineEvents('global', 0, additions);
+        after = Number(batch[batch.length - 1].id);
+    }
+}
+
 async function _refreshGlobal() {
     const prior = await db.getChatAiSummary('global', 0, 'global');
     const hw = prior ? (prior.last_message_id || 0) : 0;
@@ -230,12 +250,6 @@ async function _refreshGlobal() {
 
     const nowIso = _sqlTime(now);
     const additions = _stampAdditions(parsed.timeline, nowIso, now).filter(event => eligibleIds.has(event.message_id));
-    for (const row of rows) {
-        const saved = globalTimeline.savedBroadcast(row);
-        if (saved && Number(row.id) > hw) additions.push({
-            ts: row.timestamp, label: saved.title, detail: saved.sub, kind: 'save', message_id: Number(row.id),
-        });
-    }
     await db.addChatTimelineEvents('global', 0, additions);
     await db.upsertChatAiSummary({
         scope: 'global', subject_id: 0, window: 'global',
@@ -575,6 +589,9 @@ async function _tick() {
     _tickInFlight = true;
     try {
         if (!config.ai.enabled) return;            // the job's switch (off in dev and tests)
+        try { await _refreshGlobalNotices(); }
+        catch (e) { console.warn('[ChatAI] global recording notices failed:', e.message); }
+
         try { await _refreshGlobal(); }
         catch (e) { console.warn('[ChatAI] global refresh failed:', e.message); }
 
