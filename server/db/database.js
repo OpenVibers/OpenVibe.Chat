@@ -1347,17 +1347,41 @@ async function deleteChatAiSubjectMemory(subjectId) {
         return true;
     });
 }
+// Shared by the Global timeline, its reply counts and the AI source check.
+function publicGlobalTimelineSource(alias) {
+    return `${alias}.is_global = 1 AND ${alias}.is_deleted = 0 AND COALESCE(${alias}.is_filtered, 0) = 0
+        AND ${alias}.archive_removed_at IS NULL AND ${alias}.auto_delete_at IS NULL
+        AND NOT EXISTS (
+            SELECT 1 FROM archive_opt_outs o
+            WHERE o.subject_id = COALESCE(${alias}.subject_id, (SELECT u.subject_id FROM ctx_users u WHERE u.id = ${alias}.user_id))
+        )`;
+}
+
+async function getPublicGlobalTimelineSources(ids) {
+    if (!ids.length) return [];
+    return await all(`SELECT cm.id, cm.message_type, cm.message FROM chat_messages cm
+        WHERE cm.id = ANY(?) AND ${publicGlobalTimelineSource('cm')}`, [ids]);
+}
+
 // Paginated + searchable timeline browse. `before` = epoch ms (exclusive upper bound); `q`
 // filters label/detail; `since` = epoch ms lower bound (for period jumps). Newest first.
-async function getChatTimelineEvents({ scope = 'global', subjectId = 0, before = null, since = null, q = null, limit = 25 } = {}) {
-    const conds = ['scope = ?', 'subject_id = ?'];
+async function getChatTimelineEvents({ scope = 'global', subjectId = 0, before = null, since = null, q = null, limit = 25, publicGlobal = false } = {}) {
+    const conds = ['e.scope = ?', 'e.subject_id = ?'];
+    const source = publicGlobal ? `LEFT JOIN chat_messages cm ON cm.id = e.message_id AND ${publicGlobalTimelineSource('cm')}` : '';
+    if (publicGlobal) conds.push('(e.message_id IS NULL OR cm.id IS NOT NULL)');
     const params = [scope, subjectId || 0];
     if (before) { conds.push("ts < to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(before / 1000)); }
     if (since) { conds.push("ts >= to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(since / 1000)); }
     if (q && String(q).trim()) { const like = '%' + String(q).trim().slice(0, 60) + '%'; conds.push('(label ILIKE ? OR detail ILIKE ?)'); params.push(like, like); }
     params.push(Math.min(60, Math.max(1, limit)));
     try {
-        return await all(`SELECT id, ts, label, detail, kind, message_id FROM chat_timeline_events WHERE ${conds.join(' AND ')} ORDER BY ts DESC, id DESC LIMIT ?`, params) || [];
+        const fields = publicGlobal ? ', cm.message_type AS source_type, cm.message AS source_text' : '';
+        const rows = await all(`SELECT e.id, e.ts, e.label, e.detail, e.kind, e.message_id${fields}
+            FROM chat_timeline_events e ${source} WHERE ${conds.join(' AND ')} ORDER BY e.ts DESC, e.id DESC LIMIT ?`, params);
+        if (!publicGlobal) return rows;
+        const { lineOk } = require('../chat/global-standard');
+        return rows.filter(row => row.source_type !== 'chat' || lineOk(row.source_text))
+            .map(({ source_type, source_text, ...event }) => event);
     } catch { return []; }
 }
 
@@ -1640,6 +1664,8 @@ module.exports = {
     getChatAiSummaries,
     deleteChatAiSubjectMemory,
     getChatTimelineEvents,
+    getPublicGlobalTimelineSources,
+    publicGlobalTimelineSource,
     recordStreamEvent,
     getStreamEvents,
     getMaxChatMessageId,

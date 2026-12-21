@@ -3,11 +3,11 @@
 const db = require('../db/database');
 const { eventOf } = require('../web/event-cards');
 const { lineOk } = require('./global-standard');
+const { isSubject } = require('./references');
 
 const MAX_OFFSET = 5000;
 const KINDS = new Set(['clip', 'save', 'room', 'ai']);
 const SORTS = new Set(['newest', 'oldest', 'popular']);
-const PUBLIC_SOURCE = "cm.is_global = 1 AND cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0 AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())";
 
 function options(query) {
     for (const name of ['q', 'topic', 'person']) {
@@ -42,7 +42,7 @@ function mediaHref(value, kind) {
 }
 
 function hrefOf(row) {
-    if (!row.source_id || row.message_type === 'chat' && !lineOk(row.message)) return null;
+    if (!row.source_id) return null;
     if (row.kind === 'save') {
         const card = eventOf(row);
         const url = card?.kind === 'vod' && mediaHref(card.url, 'save');
@@ -57,8 +57,8 @@ function hrefOf(row) {
             if (url) return url;
         }
     }
-    if (row.kind === 'room' && /^[a-z0-9_.-]{1,80}$/i.test(row.channel || '')) {
-        return 'https://openvibe.live/u/' + encodeURIComponent(row.channel);
+    if (row.kind === 'room' && isSubject(row.channel_subject)) {
+        return 'https://openvibe.live/u/' + row.channel_subject;
     }
     return '/?message=' + Number(row.source_id);
 }
@@ -82,7 +82,7 @@ async function browse({ q, topic, person, kind, sort, since, before, limit, offs
             : 'ts DESC, id DESC';
     const rows = await db.all(`WITH moments AS (
         SELECT e.id, e.ts, e.label, e.detail, cm.id AS source_id, cm.message, cm.message_type,
-               cm.metadata, cu.username AS channel,
+               cm.metadata, cu.subject_id AS channel_subject,
                COALESCE(cm.username, '') AS person,
                CASE
                  WHEN e.kind IN ('save', 'vod', 'vod_link') THEN 'save'
@@ -93,11 +93,10 @@ async function browse({ q, topic, person, kind, sort, since, before, limit, offs
                CASE WHEN cm.id IS NULL THEN 0 ELSE 1 + (
                  SELECT COUNT(*) FROM chat_messages r
                  WHERE r.id > cm.id AND r.id <= cm.id + 1000 AND r.reply_to_id = cm.id
-                   AND r.is_global = 1 AND r.is_deleted = 0 AND COALESCE(r.is_filtered, 0) = 0
-                   AND (r.auto_delete_at IS NULL OR datetime(r.auto_delete_at) > ov_now())
+                   AND ${db.publicGlobalTimelineSource('r')}
                ) END AS messages
         FROM chat_timeline_events e
-        LEFT JOIN chat_messages cm ON e.message_id = cm.id AND ${PUBLIC_SOURCE}
+        LEFT JOIN chat_messages cm ON e.message_id = cm.id AND ${db.publicGlobalTimelineSource('cm')}
         LEFT JOIN ctx_users cu ON cm.channel_user_id = cu.id
         WHERE e.scope = 'global' AND e.subject_id = 0
           AND (e.message_id IS NULL OR cm.id IS NOT NULL)
@@ -106,12 +105,13 @@ async function browse({ q, topic, person, kind, sort, since, before, limit, offs
     ORDER BY ${order} LIMIT ? OFFSET ?`, [...params, limit + 1, offset]);
 
     return {
-        events: rows.slice(0, limit).map((row) => ({
+        events: rows.slice(0, limit).filter(row => row.message_type !== 'chat' || lineOk(row.message)).map((row) => ({
             id: Number(row.id), ts: row.ts, label: row.label, detail: row.detail,
-            kind: row.kind, person: row.message_type === 'chat' && !lineOk(row.message) ? null : row.person || null,
+            kind: row.kind, person: row.person || null,
             messages: Number(row.messages), href: hrefOf(row),
         })),
         hasMore: rows.length > limit && offset + limit <= MAX_OFFSET,
+        nextOffset: offset + Math.min(rows.length, limit),
     };
 }
 

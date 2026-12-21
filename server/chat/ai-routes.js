@@ -47,7 +47,7 @@ router.get('/timeline', async (req, res) => {
         const num = (v) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : null; };
         const limit = Math.min(60, Math.max(1, num(req.query.limit) || 25));
         const events = await db.getChatTimelineEvents({
-            scope: 'global', subjectId: 0,
+            scope: 'global', subjectId: 0, publicGlobal: true,
             before: num(req.query.before), since: num(req.query.since),
             q: req.query.q || null, limit,
         });

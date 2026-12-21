@@ -23,6 +23,7 @@ const config = require('../config');
 const db = require('../db/database');
 const aiClient = require('./client');
 const extractive = require('./extractive');
+const { lineOk } = require('../chat/global-standard');
 const consent = require('../net/consent');
 const memory = require('../rooms/memory');
 
@@ -77,13 +78,13 @@ function _parseSqlTime(s) { return s ? new Date(String(s).replace(' ', 'T') + 'Z
 function _clip(str, n) { str = (str == null ? '' : String(str)).trim(); return str.length > n ? str.slice(0, n) : str; }
 
 /** Messages as data for OpenVibe.AI's chat templates (WS-O task 2). */
-function _msgData(rows, { includeChannel = false, now = 0 } = {}) {
+function _msgData(rows, { includeChannel = false, sourceIds, now = 0 } = {}) {
     return rows.slice(-MAX_BATCH_MESSAGES).map((r) => {
         let where = null;
         if (includeChannel) where = r.is_global ? 'global' : r.channel_username ? `#${r.channel_username}` : r.stream_id ? 'stream' : null;
         const t = now ? _parseSqlTime(r.timestamp || r.created_at) : 0;
         return {
-            ...(includeChannel && r.is_global && Number(r.id) > 0 ? { message_id: Number(r.id) } : {}),
+            ...(sourceIds?.has(Number(r.id)) ? { message_id: Number(r.id) } : {}),
             mins_ago: t ? Math.max(0, Math.round((now - t) / 60000)) : null, where: where ? String(where).slice(0, 80) : null,
             author: String(r.username || (r.user_id ? `user#${r.user_id}` : 'anon')).slice(0, 80),
             kind: r.message_type && r.message_type !== 'chat' ? String(r.message_type).slice(0, 40) : null, text: _clip(r.message, MSG_MAX_CHARS),
@@ -118,13 +119,15 @@ function _stampAdditions(additions, fallbackTs, nowMs) {
     }
     return out;
 }
+function _readTimeline(json) {
+    try { return _cleanTimeline(JSON.parse(json || '[]')); } catch { return []; }
+}
+function _serializeTimeline(events) {
+    events.sort((x, y) => _parseSqlTime(x.ts) - _parseSqlTime(y.ts));
+    return JSON.stringify(events.slice(-TIMELINE_MAX));
+}
 function _mergeTimeline(priorJson, additions, fallbackTs, nowMs) {
-    let prior = [];
-    try { prior = JSON.parse(priorJson || '[]'); if (!Array.isArray(prior)) prior = []; } catch { prior = []; }
-    prior.push(..._stampAdditions(additions, fallbackTs, nowMs));
-    prior.sort((x, y) => _parseSqlTime(x.ts) - _parseSqlTime(y.ts));
-    if (prior.length > TIMELINE_MAX) prior = prior.slice(prior.length - TIMELINE_MAX);
-    return JSON.stringify(prior);
+    return _serializeTimeline([..._readTimeline(priorJson), ..._stampAdditions(additions, fallbackTs, nowMs)]);
 }
 function _isPlaceholder(s) { return /^(short title|one sentence|label|title|detail|\.\.\.)$/i.test(String(s || '').trim()); }
 function _cleanTimeline(arr) {
@@ -172,6 +175,18 @@ function _people(rows) {
 
 // Chat is the only writer of the two summaries tables since the C-04 cutover: no authority gate.
 
+async function publicSourceIds(ids) {
+    const valid = [...new Set(ids.map(Number).filter(id => Number.isSafeInteger(id) && id > 0))];
+    const sources = await db.getPublicGlobalTimelineSources(valid);
+    return new Set(sources.filter(row => row.message_type !== 'chat' || lineOk(row.message)).map(row => Number(row.id)));
+}
+
+async function publicTimeline(json) {
+    const events = _readTimeline(json);
+    const ids = await publicSourceIds(events.map(event => event.message_id));
+    return events.filter(event => event.message_id == null || ids.has(Number(event.message_id)));
+}
+
 // ── GLOBAL ───────────────────────────────────────────────────────────────────
 async function _refreshGlobal() {
     const prior = await db.getChatAiSummary('global', 0, 'global');
@@ -197,30 +212,29 @@ async function _refreshGlobal() {
     // was three days old). A person's own profile still asks Network for consent (filterRows, below).
     const batch = await db.getChatMessagesForAi({ sinceTs: windowStart, order: 'desc', limit: MAX_BATCH_MESSAGES });
     if (!batch.length) return false;
-    const rows = await consent.roomRows(batch);
+    const sourceIds = await publicSourceIds(batch.filter(row => row.is_global).map(row => row.id));
+    const rows = await consent.roomRows(batch.filter(row => !row.is_global || sourceIds.has(Number(row.id))));
     if (!rows.length) return false;
     const priorMemory = prior ? (prior.memory_json || '') : '';
-    let priorTl = [];
-    try { priorTl = JSON.parse(prior ? (prior.timeline_json || '[]') : '[]'); } catch { priorTl = []; }
+    const priorTl = await publicTimeline(prior?.timeline_json);
+    const eligibleIds = new Set(rows.filter(row => sourceIds.has(Number(row.id))).map(row => Number(row.id)));
 
     let parsed = await aiClient.structured(WORKFLOW_GLOBAL, {
         window_label: windowLabel, prior_memory: _clip(priorMemory, MEMORY_MAX_CHARS),
         recent_labels: priorTl.slice(-8).map(t => _clip(t.label, 200)).filter(Boolean),
-        messages: _msgData(rows, { includeChannel: true, now }),
+        messages: _msgData(rows, { includeChannel: true, sourceIds: eligibleIds, now }),
     });
     if (!parsed) parsed = extractive.globalFrom(rows, { windowLabel, priorMemory, now });
     if (!parsed) return false;
 
     const nowIso = _sqlTime(now);
-    const globalIds = new Set(rows.filter((row) => row.is_global).map((row) => Number(row.id)));
-    const additions = _stampAdditions(parsed.timeline, nowIso, now).map((event) =>
-        globalIds.has(event.message_id) ? event : { ...event, message_id: null });
+    const additions = _stampAdditions(parsed.timeline, nowIso, now).filter(event => eligibleIds.has(event.message_id));
     await db.addChatTimelineEvents('global', 0, additions);
     await db.upsertChatAiSummary({
         scope: 'global', subject_id: 0, window: 'global',
         overview: _clip(parsed.recent_overview || '', 2000),
         memory_json: _clip(parsed.memory || priorMemory, MEMORY_MAX_CHARS),
-        timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, nowIso, now),
+        timeline_json: _serializeTimeline([...priorTl, ...additions]),
         message_count: (prior ? (prior.message_count || 0) : 0) + newCount,
         window_message_count: rows.length,
         last_message_id: maxId,
@@ -624,8 +638,7 @@ function _parseOverviews(row) {
 async function getGlobalInsight() {
     const row = await db.getChatAiSummary('global', 0, 'global');
     if (!row) return null;
-    let timeline = [];
-    try { timeline = _cleanTimeline(JSON.parse(row.timeline_json || '[]')); } catch { /* */ }
+    const timeline = await publicTimeline(row.timeline_json);
     return {
         overview: row.overview || '',
         memory: row.memory_json || '',

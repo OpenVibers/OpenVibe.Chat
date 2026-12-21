@@ -5,6 +5,8 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const browser = require('openvibe-shared/browser-harness');
+const { BUILTIN_THEMES } = require('openvibe-shared/builtin-themes');
+const { ids } = require('openvibe-contracts');
 const insightBlock = require('../server/web/insight-block');
 
 if (process.env.OV_SKIP_BROWSER === '1' || !browser.findChrome()) process.exit(0);
@@ -16,8 +18,9 @@ const moments = [
     { id: 20, ts: '2026-12-20 11:00:00', label: 'Tomato soup', detail: 'A recipe', person: 'Ada', kind: 'moment', messages: 8, href: '/?message=8' },
     { id: 19, ts: '2026-12-20 10:00:00', label: 'Afternoon clip', detail: 'A game', person: 'Luz', kind: 'clip', messages: 3, href: 'https://openvibe.live/clip/game' },
     { id: 18, ts: '2026-12-20 09:00:00', label: 'Saved soup stream', detail: 'A broadcast', person: 'Ada', kind: 'save', messages: 14, href: 'https://openvibe.live/stream/18' },
-    { id: 17, ts: '2026-12-20 08:00:00', label: 'Luz’s room', detail: 'A new hangout', person: 'Luz', kind: 'room', messages: 4, href: 'https://openvibe.live/u/luz' },
+    { id: 17, ts: '2026-12-20 08:00:00', label: 'Luz’s room', detail: 'A new hangout', person: 'Luz', kind: 'room', messages: 4, href: 'https://openvibe.live/u/' + ids.newId('user') },
 ];
+let updated = false;
 const root = path.join(__dirname, '../public/web');
 const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -30,7 +33,12 @@ const server = http.createServer((req, res) => {
         if (q.get('sort') === 'oldest') filtered.reverse();
         if (q.get('sort') === 'popular') filtered.sort((a, b) => b.messages - a.messages);
         res.writeHead(200, { 'content-type': 'application/json' });
-        return res.end(JSON.stringify({ events: filtered, hasMore: false }));
+        const nextPage = q.get('offset') === '4';
+        const events = nextPage
+            ? [moments[3], { ...moments[0], id: 16, label: 'Earlier soup' }]
+            : filtered.map(event => updated && event.id === 19 ? { ...event, label: 'Updated afternoon clip' } : event);
+        const hasMore = !nextPage && filtered.length === 4;
+        return res.end(JSON.stringify({ events, hasMore }));
     }
     if (url.pathname === '/global-timeline.js') {
         const file = path.join(root, 'global-timeline.js');
@@ -39,9 +47,9 @@ const server = http.createServer((req, res) => {
         return res.end(fs.readFileSync(file));
     }
     const css = fs.readFileSync(path.join(root, 'chat.css'), 'utf8');
-    const theme = url.pathname === '/light'
-        ? ':root{--bg-primary:#fff;--bg-secondary:#fafafa;--bg-tertiary:#edf0f4;--text-primary:#181f27;--text-secondary:#4b5664;--border-color:#cdd3dc;--accent:#175fa9;--on-accent:#fff}'
-        : '';
+    const palette = BUILTIN_THEMES.find(theme => '/' + theme.id === url.pathname)?.variables;
+    if (!palette) return res.writeHead(404).end();
+    const theme = ':root{' + Object.entries(palette).map(([key, value]) => key + ':' + value).join(';') + '}';
     res.writeHead(200, { 'content-type': 'text/html' });
     res.end(`<!doctype html><html data-ov-motion="off"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
         <style>${css}
@@ -73,7 +81,7 @@ async function set(page, target, value, event) {
     let chrome;
     try {
         chrome = await browser.launch({ tmpDir });
-        for (const [width, theme] of [[390, 'dark'], [390, 'light'], [1280, 'dark'], [1280, 'light']]) {
+        for (const [width, theme] of [[390, 'vibe'], [390, 'paper'], [1280, 'vibe'], [1280, 'paper']]) {
             const page = await browser.openPage(chrome, await chrome.newContext(), { width, height: 844 });
             await page.goto(`http://127.0.0.1:${server.address().port}/${theme}`, { maxMs: 8000 });
             await click(page, '[data-oc-ticker]');
@@ -82,7 +90,10 @@ async function set(page, target, value, event) {
             const count = `document.querySelectorAll('${selector} ol > li').length`;
             const titles = `Array.from(document.querySelectorAll('${selector} ol > li strong'), (e) => e.textContent)`;
             await wait(page, `${count} === 4`);
-            assert.equal(await page.evaluate("getComputedStyle(document.querySelector('[data-timeline-more]')).display"), 'none');
+            assert.ok(await page.evaluate(`(() => {
+                const { width, height } = document.querySelector('[data-timeline-close]').getBoundingClientRect();
+                return width >= 44 && height >= 44;
+            })()`), width + 'px ' + theme + ' Close has a 44px target');
 
             if (process.env.OV_TIMELINE_SHOTS) {
                 fs.mkdirSync(process.env.OV_TIMELINE_SHOTS, { recursive: true });
@@ -90,6 +101,10 @@ async function set(page, target, value, event) {
                 fs.writeFileSync(path.join(process.env.OV_TIMELINE_SHOTS, `${width}-${theme}.png`), Buffer.from(shot.data, 'base64'));
             }
             assert.deepEqual(await page.evaluate(`Array.from(document.querySelectorAll('${selector} ol a'), (a) => a.getAttribute('href'))`), moments.map((event) => event.href));
+            await click(page, '[data-timeline-more]');
+            await wait(page, `${titles}.includes('Earlier soup')`);
+            assert.equal(await page.evaluate(count), 5, 'a result that shifted to a later page appears once');
+            assert.equal(await page.evaluate("getComputedStyle(document.querySelector('[data-timeline-more]')).display"), 'none');
             await set(page, `${selector} input[type=search]`, 'soup', 'input');
             await wait(page, `${count} === 2`);
             assert.deepEqual(await page.evaluate(titles), ['Tomato soup', 'Saved soup stream']);
@@ -106,7 +121,10 @@ async function set(page, target, value, event) {
             await wait(page, `${count} === 1 && ${titles}[0] === 'Afternoon clip'`);
             await click(page, `${selector} [data-timeline-close]`);
             await wait(page, `!${opened}`);
+            updated = true;
             await click(page, '[data-oc-ticker]');
+            await wait(page, `${count} === 1 && ${titles}[0] === 'Updated afternoon clip'`);
+            updated = false;
             await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
             await wait(page, `!${opened}`);
             await click(page, '[data-oc-ticker]');

@@ -21,7 +21,7 @@
   var topic = '';
   var offset = 0;
   var opener, pending, timer, gesture;
-  var loaded = false;
+  var seen = new Set();
 
   function text(tag, value, parent) {
     var node = document.createElement(tag);
@@ -67,7 +67,7 @@
   }
   async function load(reset) {
     if (pending) pending.abort();
-    if (reset) { offset = 0; list.replaceChildren(); }
+    if (reset) { offset = 0; seen.clear(); list.replaceChildren(); }
     var request = pending = new AbortController();
     more.hidden = true;
     status.textContent = 'Loading timeline…';
@@ -77,11 +77,15 @@
       var result = await response.json();
       if (request.signal.aborted) return;
       var events = Array.isArray(result.events) ? result.events.slice(0, 60) : [];
-      events.forEach(addEvent);
-      offset += events.length;
-      more.hidden = !result.hasMore || events.length === 0;
-      status.textContent = offset ? '' : 'No moments match.';
-      loaded = true;
+      events.forEach(function (event) {
+        if (seen.has(event.id)) return;
+        seen.add(event.id);
+        addEvent(event);
+      });
+      var nextOffset = Number.isSafeInteger(result.nextOffset) ? result.nextOffset : offset + events.length;
+      more.hidden = !result.hasMore || nextOffset <= offset;
+      offset = nextOffset;
+      status.textContent = seen.size ? '' : 'No moments match.';
     } catch (error) {
       if (request.signal.aborted) return;
       status.textContent = 'Could not load the timeline.';
@@ -100,7 +104,7 @@
     if (dialog.open) return;
     opener = event.currentTarget;
     dialog.showModal();
-    if (!loaded) refresh();
+    refresh();
   }
   document.querySelectorAll('[data-oc-ticker], details.oc-insight > summary').forEach(function (button) {
     button.setAttribute('aria-haspopup', 'dialog');
@@ -134,6 +138,8 @@
   });
   dialog.addEventListener('close', function () {
     if (dialog.open) return;
+    clearTimeout(timer);
+    if (pending) pending.abort();
     if (opener && opener.getClientRects().length) opener.focus();
   });
   var handle = dialog.querySelector('[data-timeline-swipe]');

@@ -77,7 +77,7 @@ function _shape(row, events, enabled = true) {
 async function global() {
     const [row, events] = await Promise.all([
         db.getChatAiSummary('global', 0, 'global'),
-        db.getChatTimelineEvents({ scope: 'global', subjectId: 0, limit: TIMELINE_LIMIT }),
+        db.getChatTimelineEvents({ scope: 'global', subjectId: 0, limit: TIMELINE_LIMIT, publicGlobal: true }),
     ]);
     return _shape(row, events);
 }

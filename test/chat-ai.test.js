@@ -43,6 +43,8 @@ t('boot', async () => {
 
 t('the job selects Chat messages and writes the summary', async () => {
     const calls = [];
+    const source = await msg({ user_id: alice.id, username: 'alice', message: 'hello world', is_global: true });
+    const privateId = await msg({ user_id: bob.id, username: 'bob', message: 'a big donation', message_type: 'donation' });
     aiClient._setClient({
         runs: {
             create: async (workflow, input) => {
@@ -50,28 +52,32 @@ t('the job selects Chat messages and writes the summary', async () => {
                 return { run: { status: 'succeeded', output: {
                     recent_overview: 'the room talked about games',
                     memory: 'memory line',
-                    timeline: [{ label: 'a moment', detail: 'detail', mins_ago: 3 }],
+                    timeline: [
+                        { label: 'a moment', detail: 'detail', mins_ago: 3, message_id: Number(source), kind: 'room' },
+                        { label: 'missing source', mins_ago: 2 },
+                        { label: 'private source', mins_ago: 1, message_id: Number(privateId) },
+                        { label: 'imaginary source', mins_ago: 1, message_id: Number(privateId) + 10000 },
+                    ],
                 } } };
             },
         },
     });
-    await msg({ user_id: alice.id, username: 'alice', message: 'hello world' });
-    await msg({ user_id: bob.id, username: 'bob', message: 'a big donation', message_type: 'donation' });
-
     await chatAi._tick();
 
     const global = calls.find((c) => c.workflow === chatAi.WORKFLOW_GLOBAL);
     assert.ok(global, 'the global workflow was called');
     assert.strictEqual(global.input.messages.length, 2);
     assert.strictEqual(global.input.messages[0].author, 'alice');
+    assert.strictEqual(global.input.messages[0].message_id, Number(source));
+    assert.ok(!('message_id' in global.input.messages[1]), 'a private source is never offered as a timeline link');
 
     const row = await db.getChatAiSummary('global', 0, 'global');
     assert.ok(row, 'a global summary row was written');
     assert.strictEqual(row.overview, 'the room talked about games');
     assert.strictEqual(row.memory_json, 'memory line');
-    assert.ok(JSON.parse(row.timeline_json).some((x) => x.label === 'a moment'));
+    assert.deepStrictEqual(JSON.parse(row.timeline_json).map(x => x.label), ['a moment']);
     const events = await db.getChatTimelineEvents({ scope: 'global', subjectId: 0, limit: 10 });
-    assert.ok(events.some((e) => e.label === 'a moment'), 'the timeline event was appended');
+    assert.deepStrictEqual(events.map(e => [e.label, e.kind, Number(e.message_id)]), [['a moment', 'room', Number(source)]]);
 });
 
 t('falls back to the extractive summary when AI does not answer', async () => {
@@ -289,6 +295,13 @@ t('Global timeline browser filters and links public moments and refuses invalid 
     const clip = await msg({ user_id: bob.id, username: 'bob', is_global: true, message: 'https://openvibe.live/clip/cooking' });
     const reply = await msg({ user_id: bob.id, username: 'bob', is_global: true });
     await db.run('UPDATE chat_messages SET reply_to_id = ? WHERE id = ?', [soup, reply]);
+    const optOut = h.addUser('optout', { subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2A4' });
+    await ctx.upsertUser(h.live.users.get(optOut.id));
+    await db.run('INSERT INTO archive_opt_outs (subject_id) VALUES (?)', [optOut.subject_id]);
+    const optedOutReply = await msg({ user_id: optOut.id, username: 'optout', subject_id: null, is_global: true });
+    await db.run('UPDATE chat_messages SET reply_to_id = ? WHERE id = ?', [soup, optedOutReply]);
+    const removed = await msg({ user_id: bob.id, username: 'bob', is_global: true });
+    await db.run('UPDATE chat_messages SET archive_removed_at = ov_now(), reply_to_id = ? WHERE id = ?', [soup, removed]);
     const saved = await msg({ is_global: true, message_type: 'system', message: 'Saved soup stream' });
     await db.run('UPDATE chat_messages SET metadata = ? WHERE id = ?', [
         JSON.stringify({ kind: 'vod_link', url: 'https://openvibe.video/v/42', title: 'Soup' }), saved,
@@ -307,6 +320,9 @@ t('Global timeline browser filters and links public moments and refuses invalid 
         { ts: '2026-12-10 14:00:00', label: 'Soup hidden', kind: 'room', message_id: hidden },
         { ts: '2026-12-10 15:00:00', label: 'Soup expired', message_id: expired },
         { ts: '2026-12-10 16:00:00', label: 'Soup moderated', message_id: moderated },
+        { ts: '2026-12-10 17:00:00', label: 'Soup removed text', message_id: removed },
+        { ts: '2026-12-10 18:00:00', label: 'Soup opted out text', message_id: optedOutReply },
+        { ts: '2026-12-10 19:00:00', label: 'Legacy unlinked moment' },
     ]);
     await db.addChatTimelineEvents('room', 1, [
         { ts: '2026-12-10 15:00:00', label: 'Soup private room' },
@@ -319,12 +335,19 @@ t('Global timeline browser filters and links public moments and refuses invalid 
             'Tomato soup', 'Soup room', 'Soup saved broadcast', 'Soup cooking clip',
         ]);
         assert.deepStrictEqual(r.body.events.map((event) => event.href), [
-            `/?message=${soup}`, 'https://openvibe.live/u/streamer',
+            `/?message=${soup}`, 'https://openvibe.live/u/' + streamer.subject_id,
             'https://openvibe.video/v/42', 'https://openvibe.live/clip/cooking',
         ]);
         assert.strictEqual(r.body.events[0].person, 'alice');
         assert.strictEqual(r.body.events[0].messages, 2);
         assert.ok(r.body.events.every((event) => !('metadata' in event) && !('source_id' in event)));
+    }
+    const legacy = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=Legacy');
+    assert.deepStrictEqual(legacy.body.events.map(e => [e.label, e.href, e.person, e.messages]), [['Legacy unlinked moment', null, null, 0]]);
+    const oldApi = await h.http('GET', '/api/chat/ai/timeline?limit=25');
+    const roomInsight = await h.http('GET', '/api/v1/rooms/global/insight');
+    for (const labels of [oldApi.body.events.map(e => e.label), roomInsight.body.timeline.map(e => e.title)]) {
+        assert.ok(!labels.some(label => /opted out text|removed text|Soup expired|Soup moderated/.test(label)));
     }
     const filtered = await h.http('GET', '/api/chat/ai/timeline?view=browser&topic=soup&kind=clip&person=bob');
     assert.strictEqual(filtered.status, 200, filtered.text);
