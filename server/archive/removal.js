@@ -83,6 +83,13 @@ function createRemovalRequests({ database = require('../db/database'), archive =
         return { ok: true, requests: page, next_cursor: more && page.length ? String(page[page.length - 1].id) : null };
     }
 
+    // Decisions only transition once. A committed count, not a maximum ID/time, also sees
+    // older requests approved out of order and approvals handled by another worker.
+    async function sitemapRevision() {
+        const row = await database.get("SELECT COUNT(*)::text AS revision FROM archive_removal_requests WHERE status = 'removed'");
+        return row.revision;
+    }
+
     async function decide(id, decision, { by = null, note = null } = {}) {
         const requestId = Number(id);
         if (!Number.isSafeInteger(requestId) || requestId < 1) return { ok: false, error: 'id' };
@@ -92,7 +99,8 @@ function createRemovalRequests({ database = require('../db/database'), archive =
         const decidedBy = cleanBy(by);
         const handle = database.getDb ? database.getDb() : database;
         const runTx = typeof handle.tx === 'function' ? (fn) => handle.tx(fn) : (fn) => fn();
-        return await runTx(async () => {
+        const invalidate = () => require('./pages').invalidateSitemap();
+        const outcome = await runTx(async () => {
             const row = await database.get('SELECT id, ref, source, status FROM archive_removal_requests WHERE id = ? FOR UPDATE', [requestId]);
             if (!row) return { ok: false, notFound: true };
             if (row.status !== 'open') return { ok: false, state: row.status };
@@ -123,11 +131,16 @@ function createRemovalRequests({ database = require('../db/database'), archive =
             }
             await database.run("UPDATE archive_removal_requests SET status = 'removed', decided_at = ov_now(), decided_by = ?, decision_note = ? WHERE id = ?",
                 [decidedBy, cleaned.value, requestId]);
+            // Moderator ingress calls us inside its idempotency transaction. A savepoint is
+            // not a commit; the SDK discards this hook if the outer write rolls back.
+            if (removed && typeof handle.afterCommit === 'function') handle.afterCommit(invalidate);
             return { ok: true, id: requestId, status: 'removed', ref: row.ref, removed };
         });
+        if (outcome.removed && typeof handle.afterCommit !== 'function') invalidate();
+        return outcome;
     }
 
-    return { request, list, decide };
+    return { request, list, decide, sitemapRevision };
 }
 
 module.exports = { createRemovalRequests, canonicalRef, VALID_REASONS, STATUSES };

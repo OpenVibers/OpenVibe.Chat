@@ -372,10 +372,10 @@ function createLogRoutes({ config }) {
         });
     }));
 
-    // The archive sitemap is visibility-sensitive: it is never retained in-process or downstream
-    // (no-store), so a room going private, an opt-out or an archive removal leaves it at once. Simultaneous
-    // cold requests share one in-flight build; nothing is kept after it answers.
-    let sitemapBuilding = null;
+    // The archive sitemap is visibility-sensitive: it is never retained in-process or downstream (no-store),
+    // so a room going private, an opt-out or an archive removal leaves it at once. Each request builds from the
+    // current publicDays snapshot; the generation/revision fence rejects any build overtaken by a removal
+    // committed here or by another worker, and repeats it before answering.
     async function buildSitemap() {
         const urls = [];
         const add = (u) => { if (urls.length < SITEMAP_MAX_URLS) urls.push(u); };
@@ -389,17 +389,26 @@ function createLogRoutes({ config }) {
         return seo.sitemapXml(urls);
     }
     router.get('/logs/sitemap.xml', wrap(async (req, res) => {
-        if (!sitemapBuilding) {
-            const pending = buildSitemap();
-            sitemapBuilding = pending;
-            const clear = () => { if (sitemapBuilding === pending) sitemapBuilding = null; };
-            pending.then(clear, clear);
+        // Both GET and Express's implicit HEAD need the current origin view, never a retained XML response.
+        res.type('application/xml').set('Cache-Control', 'no-store');
+        while (!res.destroyed) {
+            const generation = sitemapGeneration;
+            const revision = await removal.sitemapRevision();
+            if (generation !== sitemapGeneration) continue;
+            const xml = await buildSitemap();
+            const current = await removal.sitemapRevision();
+            // An approval may commit during the publicDays reads, including from another Chat worker. Do not
+            // serve that older snapshot; repeat against the new committed revision.
+            if (generation !== sitemapGeneration || current !== revision) continue;
+            return res.send(xml);
         }
-        const xml = await sitemapBuilding;
-        res.type('application/xml').set('Cache-Control', 'no-store').send(xml);
     }));
 
     return router;
 }
 
-module.exports = { createLogRoutes, validDay, shiftDay, dayBounds, isoOf };
+// The local generation also fences a build that was already in flight when this worker committed.
+let sitemapGeneration = 0;
+function invalidateSitemap() { sitemapGeneration++; }
+
+module.exports = { createLogRoutes, validDay, shiftDay, dayBounds, isoOf, invalidateSitemap };
