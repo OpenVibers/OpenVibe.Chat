@@ -195,6 +195,15 @@ const flush = () => new Promise((r) => setImmediate(r));
   const note = big.children[big.children.length - 1];
   assert.strictEqual(note.textContent, 'and 50 more', 'and it says how many are left out');
 
+  // The panel's own message when the network has no emotes is not an empty paragraph.
+  set.emotes = [];
+  btn.handlers.click();   // the picker is still open from the case before: this closes it
+  await flush();
+  btn.handlers.click();   // and this opens it with no emotes at all
+  await flush();
+  const emptyPanel = form.children[form.children.length - 1];
+  assert.strictEqual(emptyPanel.children[0].textContent, 'No emotes yet.', 'the panel says it has no emotes');
+
   // The Global page loads the picker.
   const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8');
   assert.ok(pages.indexOf("emote-picker.js") >= 0, 'the Global page loads the picker');
