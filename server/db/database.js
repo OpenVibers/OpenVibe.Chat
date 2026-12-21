@@ -1354,6 +1354,11 @@ async function deleteChatAiSubjectMemory(subjectId) {
         return true;
     });
 }
+// Prefer the stored channel. Older Global relay messages may carry only a stream id.
+function globalTimelineChannel(alias) {
+    return `COALESCE(${alias}.channel_user_id, (SELECT s.user_id FROM ctx_streams s WHERE s.id = ${alias}.stream_id))`;
+}
+
 // Shared by the Global timeline, its reply counts and the AI source check.
 function publicGlobalTimelineSource(alias) {
     return `${publicArchiveChat(alias)}
@@ -1363,8 +1368,10 @@ function publicGlobalTimelineSource(alias) {
 
 async function getPublicGlobalTimelineSources(ids) {
     if (!ids.length) return [];
-    return await all(`SELECT cm.id, cm.message, cm.message_type, cm.metadata, cm.username, cm.user_id, cm.subject_id, cm.edited_at
-        FROM chat_messages cm WHERE cm.id = ANY(?) AND ${publicGlobalTimelineSource('cm')}`, [ids]);
+    return await all(`SELECT cm.id, cm.message, cm.message_type, cm.metadata, cm.username, cm.user_id, cm.subject_id, cm.edited_at,
+               ch.subject_id AS channel_subject, ch.username AS channel_username
+        FROM chat_messages cm LEFT JOIN ctx_users ch ON ch.id = ${globalTimelineChannel('cm')}
+        WHERE cm.id = ANY(?) AND ${publicGlobalTimelineSource('cm')}`, [ids]);
 }
 
 // A notice stays pending until its Global source was recorded. Do not share
@@ -1413,9 +1420,9 @@ async function countChatMessagesSince(afterId, userId = null, { publicGlobal = f
 async function getChatMessagesForAi({ afterId = null, sinceTs = null, userId = null, channelUserId = null, limit = 400, order = 'asc', publicGlobal = false } = {}) {
     let sql = `SELECT cm.id, cm.user_id, cm.subject_id, cm.username, cm.message, cm.message_type, cm.timestamp,
                       cm.stream_id, cm.channel_user_id, cm.is_global, cm.metadata, cm.edited_at, cm.source_platform,
-                      ch.username AS channel_username, ch.display_name AS channel_display
+                      ch.username AS channel_username, ch.display_name AS channel_display, ch.subject_id AS channel_subject
                FROM chat_messages cm
-               LEFT JOIN ctx_users ch ON cm.channel_user_id = ch.id
+               LEFT JOIN ctx_users ch ON ch.id = ${publicGlobal ? globalTimelineChannel('cm') : 'cm.channel_user_id'}
                WHERE ${publicGlobal ? publicGlobalTimelineSource('cm') : _CHAT_AI_WHERE}`;
     const params = [];
     if (afterId != null) { sql += ' AND cm.id > ?'; params.push(afterId); }
@@ -1681,6 +1688,7 @@ module.exports = {
     getPublicGlobalTimelineSources,
     getUnrecordedGlobalNotices,
     publicGlobalTimelineSource,
+    globalTimelineChannel,
     recordStreamEvent,
     getStreamEvents,
     getMaxChatMessageId,

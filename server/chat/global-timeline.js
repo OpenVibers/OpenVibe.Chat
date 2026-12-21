@@ -30,13 +30,13 @@ function options(query) {
     return { ...query, ...numbers, limit: Math.min(60, Math.max(1, numbers.limit || 25)), offset: numbers.offset || 0 };
 }
 
-function mediaHref(value, kind) {
+function mediaHref(value, kind, { allowWatch = kind === 'save' } = {}) {
     try {
         const url = new URL(value);
         if (url.username || url.password) return null;
         if (url.origin === 'https://openvibe.video') {
             const path = kind === 'clip' ? /^\/c\/\d+$/ : /^\/v\/\d+$/;
-            if (path.test(url.pathname) || url.pathname === '/watch' && /^[a-z0-9_-]{11}$/i.test(url.searchParams.get('v') || '')) return url.href;
+            if (path.test(url.pathname) || allowWatch && url.pathname === '/watch' && /^[a-z0-9_-]{11}$/i.test(url.searchParams.get('v') || '')) return url.href;
         }
         if (url.origin === 'https://openvibe.live') {
             const path = kind === 'clip' ? /^\/(?:clip|clips)\/[^/]+\/?$/ : /^\/vod\/[^/]+\/?$/;
@@ -46,31 +46,39 @@ function mediaHref(value, kind) {
     return null;
 }
 
-function hrefOf(row) {
-    if (!row.source_id) return null;
-    if (row.kind === 'save') {
-        const card = eventOf(row);
-        const url = card?.kind === 'vod' && mediaHref(card.url, 'save');
+// A bare /watch URL can refer to an upload, a recording or a clip. Only a
+// typed clip row can identify such an alias without asking its destination.
+function clipHref(row) {
+    const typed = row.message_type === 'clip';
+    if (typed) {
+        let clipId;
+        try { clipId = Number(JSON.parse(row.metadata || '{}')?.clip_id); } catch { /* no clip card id */ }
+        if (Number.isSafeInteger(clipId) && clipId > 0) return 'https://openvibe.video/c/' + clipId;
+    }
+    for (const raw of String(row.message || '').match(/https:\/\/[^\s<>"'`()[\]{}]+/g) || []) {
+        const url = mediaHref(raw.replace(/[.,!?;:]+$/, ''), 'clip', { allowWatch: typed });
         if (url) return url;
     }
-    if (row.kind === 'clip') {
-        let clipId;
-        try { clipId = Number(JSON.parse(row.metadata || '{}')?.clip_id); } catch { /* not a clip card */ }
-        if (row.message_type === 'clip' && Number.isSafeInteger(clipId) && clipId > 0) return 'https://openvibe.video/c/' + clipId;
-        for (const raw of String(row.message || '').match(/https:\/\/[^\s<>"']+/g) || []) {
-            const url = mediaHref(raw, 'clip');
-            if (url) return url;
-        }
-    }
-    if (row.kind === 'room' && isSubject(row.channel_subject)) {
-        return 'https://openvibe.live/u/' + row.channel_subject;
-    }
-    return '/?message=' + Number(row.source_id);
+    return null;
+}
+
+// Call only on an already eligible Global source. A channel link is context,
+// never evidence that a non-Global message may be used in this feed.
+function sourceContext(row) {
+    const subject = isSubject(row.channel_subject) && row.channel_subject;
+    const name = typeof row.channel_username === 'string' && row.channel_username.trim();
+    const where = subject && name ? '#' + name : 'global';
+    const clip = clipHref(row);
+    const fallback = '/?message=' + Number(row.source_id ?? row.id);
+    if (clip || row.message_type === 'clip') return { kind: 'clip', href: clip || fallback, where };
+    if (subject) return { kind: 'room', href: 'https://openvibe.live/u/' + subject, where };
+    return { kind: 'ai', href: fallback, where };
 }
 
 function savedBroadcast(row) {
     const card = eventOf(row);
-    return card?.kind === 'vod' && mediaHref(card.url, 'save') ? card : null;
+    const href = card?.kind === 'vod' && mediaHref(card.url, 'save');
+    return href ? { ...card, href } : null;
 }
 
 function sourceOk(row) {
@@ -81,15 +89,14 @@ function sourceOk(row) {
 function project(row) {
     if (!sourceOk(row)) return null;
     const saved = savedBroadcast(row);
-    const kind = saved ? 'save' : row.message_type === 'clip' || ['clip', 'clip_link'].includes(row.kind) ? 'clip'
-        : row.kind === 'room' && isSubject(row.channel_subject) ? 'room' : 'ai';
+    const context = saved ? { kind: 'save', href: saved.href } : sourceContext(row);
     const label = saved ? saved.title : String(row.message || '').trim();
     if (!label) return null;
     return {
         id: Number(row.id), ts: row.ts, label: label.slice(0, 120), detail: saved?.sub || '',
-        kind, person: row.username || null,
+        kind: context.kind, person: saved?.creator || row.username || null,
         messages: 1 + (row.replies || []).filter(message => lineOk(message)).length,
-        href: hrefOf({ ...row, kind }), message_id: Number(row.source_id),
+        href: context.href, message_id: Number(row.source_id),
     };
 }
 
@@ -106,7 +113,7 @@ async function readEvents({ since, before, ids, edge, sort, size = 250 } = {}) {
     }
     params.push(size);
     const rows = await db.all(`SELECT e.id, e.ts, e.kind, cm.id AS source_id, cm.message, cm.message_type,
-               cm.username, cm.metadata, cu.subject_id AS channel_subject,
+               cm.username, cm.metadata, cu.subject_id AS channel_subject, cu.username AS channel_username,
                ARRAY(
                    SELECT r.message FROM chat_messages r
                    WHERE r.reply_to_id = cm.id AND r.id <> cm.id
@@ -114,7 +121,7 @@ async function readEvents({ since, before, ids, edge, sort, size = 250 } = {}) {
                ) AS replies
         FROM chat_timeline_events e
         JOIN chat_messages cm ON e.message_id = cm.id AND ${db.publicGlobalTimelineSource('cm')}
-        LEFT JOIN ctx_users cu ON cm.channel_user_id = cu.id
+        LEFT JOIN ctx_users cu ON cu.id = ${db.globalTimelineChannel('cm')}
         WHERE ${where.join(' AND ')}
         ORDER BY e.ts ${direction}, e.id ${direction} LIMIT ?`, params);
     return rows;
@@ -195,4 +202,4 @@ async function browse({ limit = 25, offset = 0, cursor, legacy = false, paginate
     return response(events, { legacy, hasMore: false, nextOffset: next });
 }
 
-module.exports = { options, browse, sourceOk, savedBroadcast };
+module.exports = { options, browse, sourceOk, savedBroadcast, sourceContext };

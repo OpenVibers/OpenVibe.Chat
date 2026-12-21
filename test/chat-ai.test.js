@@ -413,8 +413,8 @@ t('Global timeline browser filters and links public moments and refuses invalid 
 
 t('Global model and fallback reuse one source key without losing distinct same-time moments', async () => {
     const sourceTime = sqliteNow(-10 * 60e3);
-    const firstSource = Number(await msg({ message: 'Ceramic kiln first opening', timestamp: sourceTime }));
-    const secondSource = Number(await msg({ message: 'Ceramic kiln next opening', timestamp: sourceTime }));
+    const firstSource = Number(await msg({ message: 'Ceramic kiln first opening', timestamp: sourceTime, stream_id: null, channel_user_id: null }));
+    const secondSource = Number(await msg({ message: 'Ceramic kiln next opening', timestamp: sourceTime, stream_id: null, channel_user_id: null }));
     const result = (message_id, label, mins_ago) => ({ message_id, label, mins_ago });
     const refresh = async (timeline) => {
         aiClient._setClient({ runs: { create: async () => ({
@@ -518,6 +518,93 @@ t('Global recording notices survive a dense chat batch, write failure and summar
     await chatAi._tick();
     assert.deepStrictEqual(await project(), ['https://openvibe.live/vod/90991'], 'a successful notice is not duplicated');
     assert.strictEqual(workflowCalls, 1, 'notice retry does not run the model outside its existing cadence');
+});
+
+t('Global sends eligible channel context and explicit clip kinds to the workflow', async () => {
+    const room = Number(await msg({ user_id: alice.id, username: 'alice', message: 'Cobalt fixture room discussion' }));
+    const clip = Number(await msg({ user_id: alice.id, username: 'alice', message: 'Cobalt fixture clip (https://openvibe.video/c/19801). ' }));
+    const streamRoom = Number(await msg({ user_id: alice.id, username: 'alice', channel_user_id: null, message: 'Cobalt fixture stream-only context' }));
+    const globalOnly = Number(await msg({ user_id: alice.id, username: 'alice', channel_user_id: null, stream_id: null, message: 'Cobalt fixture video https://openvibe.video/watch?v=abcdefghijk' }));
+    const excluded = Number(await msg({ user_id: bob.id, username: 'bob', is_global: false, message: 'Cobalt fixture outside Global https://openvibe.video/c/19802' }));
+    let sent;
+    aiClient._setClient({ runs: { create: async (workflow, input) => {
+        if (workflow !== chatAi.WORKFLOW_GLOBAL) return { run: { status: 'failed' } };
+        sent = input.messages;
+        // Rendering and storage must resolve from the current eligible source, not a model's kind.
+        const timeline = [room, clip, streamRoom, globalOnly, excluded].map(message_id => ({ message_id, label: 'Model title', mins_ago: 0, kind: 'save' }));
+        return { run: { status: 'succeeded', output: { recent_overview: 'Cobalt fixture overview', timeline } } };
+    } } });
+    await db.run("UPDATE chat_ai_summaries SET updated_at = ? WHERE scope = 'global'", [sqliteNow(-40 * 60e3)]);
+    await chatAi._tick();
+    const byId = new Map(sent.map(row => [row.message_id, row]));
+    assert.strictEqual(byId.get(room).where, '#streamer');
+    assert.strictEqual(byId.get(streamRoom).where, '#streamer', 'legacy stream-only rows use the same channel');
+    assert.strictEqual(byId.get(clip).where, '#streamer', 'clip classification does not discard room context');
+    assert.strictEqual(byId.get(clip).kind, 'clip');
+    assert.strictEqual(byId.get(globalOnly).where, 'global');
+    assert.strictEqual(byId.get(globalOnly).kind, null, 'a general watch link cannot prove that it is a clip');
+    assert.ok(!byId.has(excluded), 'context does not allow a non-Global source');
+    assert.ok(!Object.hasOwn(byId.get(clip), 'href'), 'the workflow receives the established schema only');
+
+    const href = 'https://openvibe.live/u/' + streamer.subject_id;
+    const clipUrl = 'https://openvibe.video/c/19801';
+    for (const token of [undefined, alice.token]) {
+        const list = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=Cobalt%20fixture', { token });
+        assert.strictEqual(list.status, 200, list.text);
+        const results = new Map(list.body.events.map(event => [event.label, [event.kind, event.href]]));
+        assert.deepStrictEqual(results.get('Cobalt fixture room discussion'), ['room', href]);
+        assert.deepStrictEqual(results.get('Cobalt fixture stream-only context'), ['room', href]);
+        assert.deepStrictEqual(results.get('Cobalt fixture clip (https://openvibe.video/c/19801).'), ['clip', clipUrl]);
+        assert.deepStrictEqual(results.get('Cobalt fixture video https://openvibe.video/watch?v=abcdefghijk'), ['ai', '/?message=' + globalOnly]);
+        assert.strictEqual(results.size, 4);
+    }
+    assert.strictEqual((await h.http('GET', '/api/chat/ai/global')).body.insight.overview, 'Cobalt fixture overview');
+
+    // Ordinary edits change classification without duplicating a cursor entry.
+    await db.run('UPDATE chat_messages SET message = ?, edited_at = ov_now() WHERE id = ?', ['Cobalt fixture edited to remove the clip', clip]);
+    const oldKind = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=Cobalt%20fixture&kind=clip');
+    assert.deepStrictEqual(oldKind.body.events, []);
+    const newKind = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=Cobalt%20fixture%20edited&kind=room');
+    assert.deepStrictEqual(newKind.body.events.map(event => event.href), [href]);
+    assert.strictEqual((await h.http('GET', '/api/chat/ai/global')).body.insight.overview, '');
+});
+
+t('Global extractive fallback recognizes the same public clip routes and channel', async () => {
+    const liveClip = Number(await msg({ message: 'Indigo fixture clip https://openvibe.live/clip/indigo_12', channel_user_id: null, stream_id: null }));
+    const card = Number(await msg({ message_type: 'clip', message: 'Indigo fixture trusted clip card' }));
+    await db.run('UPDATE chat_messages SET metadata = ? WHERE id = ?', [JSON.stringify({ clip_id: 19803 }), card]);
+    const room = Number(await msg({ message: 'Indigo fixture room chat' }));
+    aiClient._setClient({ runs: { create: async () => ({ run: { status: 'failed' } }) } });
+    await db.run("UPDATE chat_ai_summaries SET updated_at = ? WHERE scope = 'global'", [sqliteNow(-40 * 60e3)]);
+    await chatAi._tick();
+    const stored = await db.all("SELECT message_id, kind FROM chat_timeline_events WHERE scope = 'global' AND subject_id = 0 AND message_id = ANY(?) ORDER BY message_id", [[liveClip, card, room]]);
+    assert.deepStrictEqual(stored.map(row => [Number(row.message_id), row.kind]), [[liveClip, 'clip'], [card, 'clip'], [room, 'room']]);
+    const list = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=Indigo%20fixture&kind=clip');
+    assert.strictEqual(list.status, 200, list.text);
+    assert.deepStrictEqual(new Set(list.body.events.map(event => event.href)), new Set(['https://openvibe.live/clip/indigo_12', 'https://openvibe.video/c/19803']));
+});
+
+t('Global recording attribution uses Live creator names and an honest legacy fallback', async () => {
+    const token = h.serviceToken(['chat.message.send']);
+    const write = async (id, message, name) => {
+        const r = await h.http('POST', '/internal/chat/messages', {
+            token, body: {
+                key: 'fixture-author-vod-' + id, is_global: true, user_id: null, username: 'OpenVibe.Live', message_type: 'system', message,
+                metadata: { kind: 'vod_link', url: 'https://openvibe.live/vod/' + id, vod_id: id, title: 'Magenta fixture VOD ' + id,
+                    duration: 180, ...(name ? { name } : {}) },
+            },
+        });
+        assert.strictEqual(r.status, 200, r.text);
+    };
+    await write(19811, '📼 Teal Baker saved a broadcast: “Magenta fixture VOD 19811” (3m) at https://openvibe.live/vod/19811', 'Teal Baker');
+    await write(19812, '📼 Aiko Lin saved a broadcast: “Magenta fixture VOD 19812” (3m) at https://openvibe.live/vod/19812');
+    await write(19813, 'OpenVibe.Live saved a broadcast');
+    await chatAi._tick();
+    for (const [person, id] of [['Teal Baker', 19811], ['Aiko Lin', 19812], ['OpenVibe.Live', 19813]]) {
+        const r = await h.http('GET', '/api/chat/ai/timeline?view=browser&kind=save&q=Magenta%20fixture&person=' + encodeURIComponent(person));
+        assert.strictEqual(r.status, 200, r.text);
+        assert.deepStrictEqual(r.body.events.map(event => [event.person, event.href]), [[person, 'https://openvibe.live/vod/' + id]]);
+    }
 });
 
 t.run(async () => { try { chatAi.stop(); } catch { /* */ } });

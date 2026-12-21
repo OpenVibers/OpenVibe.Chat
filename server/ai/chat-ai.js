@@ -79,16 +79,18 @@ function _parseSqlTime(s) { return s ? new Date(String(s).replace(' ', 'T') + 'Z
 function _clip(str, n) { str = (str == null ? '' : String(str)).trim(); return str.length > n ? str.slice(0, n) : str; }
 
 /** Messages as data for OpenVibe.AI's chat templates (WS-O task 2). */
-function _msgData(rows, { includeChannel = false, sourceIds, now = 0 } = {}) {
+function _msgData(rows, { includeChannel = false, sources, now = 0 } = {}) {
     return rows.slice(-MAX_BATCH_MESSAGES).map((r) => {
+        const source = sources?.get(Number(r.id));
         let where = null;
-        if (includeChannel) where = r.is_global ? 'global' : r.channel_username ? `#${r.channel_username}` : r.stream_id ? 'stream' : null;
+        if (includeChannel) where = source?.where ?? (r.is_global ? 'global' : r.channel_username ? `#${r.channel_username}` : r.stream_id ? 'stream' : null);
         const t = now ? _parseSqlTime(r.timestamp || r.created_at) : 0;
         return {
-            ...(sourceIds?.has(Number(r.id)) ? { message_id: Number(r.id) } : {}),
+            ...(source ? { message_id: Number(r.id) } : {}),
             mins_ago: t ? Math.max(0, Math.round((now - t) / 60000)) : null, where: where ? String(where).slice(0, 80) : null,
             author: String(r.username || (r.user_id ? `user#${r.user_id}` : 'anon')).slice(0, 80),
-            kind: r.message_type && r.message_type !== 'chat' ? String(r.message_type).slice(0, 40) : null, text: _clip(r.message, MSG_MAX_CHARS),
+            kind: source?.kind === 'clip' ? 'clip' : r.message_type && r.message_type !== 'chat' ? String(r.message_type).slice(0, 40) : null,
+            text: _clip(r.message, MSG_MAX_CHARS),
         };
     });
 }
@@ -176,8 +178,10 @@ function _people(rows) {
 
 // Chat is the only writer of the two summaries tables since the C-04 cutover: no authority gate.
 
-function sourceStamp(row) {
-    return createHash('sha256').update(JSON.stringify([row.message, row.username, row.subject_id, row.edited_at])).digest('hex');
+function sourceStamp(row, context = globalTimeline.sourceContext(row)) {
+    const fields = [row.message, row.username, row.subject_id, row.edited_at];
+    if (context.kind !== 'ai' || context.where !== 'global') fields.push(context.kind, context.where, context.href);
+    return createHash('sha256').update(JSON.stringify(fields)).digest('hex');
 }
 
 async function getVerifiedGlobalSummary() {
@@ -239,23 +243,28 @@ async function _refreshGlobal() {
     const rows = await consent.roomRows(batch.filter(globalTimeline.sourceOk));
     if (!rows.length) return false;
     const chatRows = rows.filter(row => row.message_type !== 'system' && row.source_platform !== 'ai');
-    const eligibleIds = new Set(chatRows.map(row => Number(row.id)));
+    const sources = new Map(chatRows.map(row => [Number(row.id), globalTimeline.sourceContext(row)]));
     let parsed = {};
     if (chatRows.length) {
         parsed = await aiClient.structured(WORKFLOW_GLOBAL, {
             window_label: windowLabel, prior_memory: '', recent_labels: [],
-            messages: _msgData(chatRows, { includeChannel: true, sourceIds: eligibleIds, now }),
-        }) || extractive.globalFrom(chatRows, { windowLabel, priorMemory: '', now }) || {};
+            messages: _msgData(chatRows, { includeChannel: true, sources, now }),
+        }) || extractive.globalFrom(chatRows, {
+            windowLabel, priorMemory: '', now, kindFor: row => sources.get(Number(row.id)).kind,
+        }) || {};
     }
 
     const nowIso = _sqlTime(now);
-    const additions = _stampAdditions(parsed.timeline, nowIso, now).filter(event => eligibleIds.has(event.message_id));
+    const additions = _stampAdditions(parsed.timeline, nowIso, now).flatMap(event => {
+        const source = sources.get(event.message_id);
+        return source ? [{ ...event, kind: source.kind }] : [];
+    });
     await db.addChatTimelineEvents('global', 0, additions);
     await db.upsertChatAiSummary({
         scope: 'global', subject_id: 0, window: 'global',
         overview: _clip(parsed.recent_overview || '', 2000),
         memory_json: _clip(parsed.memory, MEMORY_MAX_CHARS),
-        global_sources_json: JSON.stringify(chatRows.map(row => [Number(row.id), sourceStamp(row)])),
+        global_sources_json: JSON.stringify(chatRows.map(row => [Number(row.id), sourceStamp(row, sources.get(Number(row.id)))])),
         message_count: chatRows.length,
         window_message_count: chatRows.length,
         last_message_id: maxId,
