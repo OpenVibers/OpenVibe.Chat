@@ -21,14 +21,57 @@
 (function () {
   'use strict';
   var cfg = (window.__OV_PAGE && window.__OV_PAGE.chat) || null;
-  if (!cfg || !cfg.call || !cfg.call.join || !window.RTCPeerConnection || !window.WebSocket) return;
+  if (!cfg || !window.RTCPeerConnection || !window.WebSocket) return;
   var $ = function (id) { return document.getElementById(id); };
+  // Two mounts, one call: a call's own page (cfg.call, its panel already in the page) and the strip a text
+  // channel page carries (cfg.voiceChannels + #oc-call-strip), where the sidebar's Join buttons pick the room.
+  var stripHost = $('oc-call-strip');
+  var stripMode = !!(stripHost && Array.isArray(cfg.voiceChannels) && cfg.voiceChannels.length);
+  if (!stripMode && (!cfg.call || !cfg.call.join)) return;
+  if (stripMode && !$('oc-call-join')) buildStrip();
   var joinBtn = $('oc-call-join'), muteBtn = $('oc-call-mute'), leaveBtn = $('oc-call-leave');
   var statusEl = $('oc-call-status'), peopleEl = $('oc-call-people'), countEl = $('oc-call-count'), howEl = $('oc-call-how');
   var section = $('oc-call');
   if (!joinBtn) return;
 
-  var canTalk = !!cfg.call.talk;
+  function buildStrip() {
+    var box = el('section', 'oc-call oc-call-strip');
+    box.id = 'oc-call';
+    box.setAttribute('aria-labelledby', 'oc-call-h');
+    var h = el('h2', null, '');
+    h.id = 'oc-call-h';
+    h.appendChild(document.createTextNode('Voice: '));
+    var nameEl = el('span', 'oc-call-name', '');
+    nameEl.id = 'oc-call-name';
+    h.appendChild(nameEl);
+    h.appendChild(document.createTextNode(' '));
+    var count = el('span', 'oc-muted oc-call-count');
+    count.id = 'oc-call-count';
+    h.appendChild(count);
+    box.appendChild(h);
+    var how = el('p', 'oc-muted oc-call-how', '');
+    how.id = 'oc-call-how';
+    box.appendChild(how);
+    var people = el('ul', 'oc-call-people');
+    people.id = 'oc-call-people';
+    people.appendChild(el('li', 'oc-muted', 'Nobody is in the call yet.'));
+    box.appendChild(people);
+    var controls = el('p', 'oc-call-controls');
+    var join = el('button', null, 'Join the call'); join.type = 'button'; join.id = 'oc-call-join'; join.hidden = true;
+    var mute = el('button', null, 'Mute'); mute.type = 'button'; mute.id = 'oc-call-mute'; mute.hidden = true; mute.setAttribute('aria-pressed', 'false');
+    var leave = el('button', null, 'Leave the call'); leave.type = 'button'; leave.id = 'oc-call-leave'; leave.hidden = true;
+    controls.appendChild(join); controls.appendChild(document.createTextNode(' '));
+    controls.appendChild(mute); controls.appendChild(document.createTextNode(' '));
+    controls.appendChild(leave);
+    box.appendChild(controls);
+    var status = el('p', 'oc-muted oc-call-status');
+    status.id = 'oc-call-status'; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+    box.appendChild(status);
+    stripHost.appendChild(box);
+  }
+
+  var canTalk = cfg.call ? !!cfg.call.talk : false;
+  var activeChannel = cfg.call ? cfg.call.channel : null;
   var ws = null, myPeerId = null, localStream = null, muted = false, forceMuted = !canTalk, joined = false, connecting = false;
   var callMode = '';             // the channel's mode from the welcome: 'mic', 'mic+cam' or 'cam+mic'
   var camTrack = null, camStream = null, forceCamOff = !canTalk, camStarting = false;
@@ -38,7 +81,7 @@
      address, and Google's STUN is gone. Without the relay a call does not connect at all rather than go direct. */
   var iceServers = [];
   function turnOnly(list) { return (Array.isArray(list) ? list : []).filter(function (s) { var u = [].concat(s && s.urls || []); return u.length && u.every(function (x) { return /^turns?:/.test(String(x)); }); }); }
-  var ringing = cfg.call.ring && cfg.call.ring.id ? cfg.call.ring : null;   // the callee the caller waits for
+  var ringing = cfg.call && cfg.call.ring && cfg.call.ring.id ? cfg.call.ring : null;   // the callee the caller waits for
   var ringSock = null;
   var peers = new Map();      // peerId → { pc, audio, videoTx, videoStream, pending: [candidates] }
   var people = new Map();     // peerId → participant info from the server
@@ -248,6 +291,8 @@
       camBtn.setAttribute('aria-pressed', camTrack ? 'true' : 'false');
     }
     if (!joined && sheet && !sheet.hidden) closeDevices();
+    if (stripMode && stripHost) stripHost.hidden = !joined && !connecting;
+    paintVoiceButtons();
   }
   function applyMute() {
     tracksOf(localStream, 'audio').forEach(function (t) { t.enabled = !(muted || forceMuted); });
@@ -572,7 +617,7 @@
     sock.onopen = function () { sock.send(JSON.stringify({ type: 'join', token: sessionToken() || undefined })); };
     sock.onmessage = function (ev) {
       var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
-      if (m.type !== 'vc-call-response' || !ringing || String(m.channelId) !== String(cfg.call.channel)) return;
+      if (m.type !== 'vc-call-response' || !ringing || String(m.channelId) !== String(activeChannel)) return;
       if (Number(m.fromUserId) !== Number(ringing.id)) return;
       var who = ringing.name, st = String(m.status || '').toLowerCase();
       if (st === 'accepted') { status(joined ? who + ' answered. Connecting…' : who + ' answered. Press "Turn on microphone" to join.'); return; }
@@ -624,11 +669,40 @@
     Promise.all([ice, mic]).then(function () {
       if (mine !== attempt) return;
       if (!iceServers.length) { teardown('The call relay is not reachable right now, so the call did not start: OpenVibe calls never connect people directly.'); return; }
-      ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/call?channelId=' + encodeURIComponent(cfg.call.channel));
+      ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/call?channelId=' + encodeURIComponent(activeChannel));
       ws.onopen = function () { var t = sessionToken(); if (t) send({ type: 'auth-update', token: t }); };
       ws.onmessage = function (ev) { var m; try { m = JSON.parse(ev.data); } catch (e) { return; } onMessage(m); };
       var sock = ws;
       ws.onclose = function () { if (sock === ws && mine === attempt) teardown(joined ? 'The call was disconnected. Join again to reconnect.' : 'Could not reach the call.'); };
+    });
+  }
+
+  // ---- The strip: the sidebar's Join buttons pick the room; the strip shows that one call -----------------------
+  function paintVoiceButtons() {
+    if (!stripMode) return;
+    document.querySelectorAll('[data-oc-voice-join]').forEach(function (b) {
+      var mine = (joined || connecting) && String(b.getAttribute('data-oc-voice-join')) === String(activeChannel);
+      b.textContent = mine ? 'Leave' : 'Join';
+      b.setAttribute('aria-pressed', mine ? 'true' : 'false');
+    });
+  }
+  function joinStrip(channel, talk, name) {
+    if (joined || connecting) teardown(null);
+    activeChannel = channel;
+    canTalk = !!talk; forceMuted = !canTalk; forceCamOff = !canTalk;
+    var nameEl = $('oc-call-name');
+    if (nameEl) nameEl.textContent = name || '';
+    if (howEl) howEl.textContent = canTalk ? 'You can talk in this call.' : 'You are listening. The owner or a moderator can make you a speaker.';
+    join();
+  }
+  if (stripMode) {
+    document.querySelectorAll('[data-oc-voice-join]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var channel = b.getAttribute('data-oc-voice-join');
+        if ((joined || connecting) && String(channel) === String(activeChannel)) { teardown('You left the call.'); return; }
+        var room = (cfg.voiceChannels || []).find(function (v) { return String(v.channel) === String(channel); });
+        joinStrip(channel, b.getAttribute('data-oc-voice-talk') === '1', room ? room.name : '');
+      });
     });
   }
 

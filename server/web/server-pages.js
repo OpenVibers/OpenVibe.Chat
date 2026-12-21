@@ -282,11 +282,26 @@ ${sheet}`,
         await require('../presence').attachTo(me ? me.subject_id : null, people.map((p) => ({ ...p, id: p.user_id })));
         const isVoice = room.kind === 'call';
         const isStage = !!room.stage_channel;
-        const callReady = isVoice && !!require('../config').calls.enabled;
+        const callsEnabled = !!require('../config').calls.enabled;
+        const callReady = isVoice && callsEnabled;
         const callOf = (c) => { try { return require('../rooms/routes').callOf({ kind: 'call', slug: c.room }) || null; } catch { return null; } };
         // The people in each voice channel (the plan: "voice channels with who is in them").
         const occupants = {};
         for (const c of chans) if (c.kind === 'voice' || c.kind === 'stage') occupants[c.slug] = ((callOf(c) || {}).people || []).map((p) => ({ username: p.username, display_name: p.display_name }));
+        // Voice rooms joinable without leaving this page (the sidebar Join buttons and the strip on top of the
+        // messages): each with its own access, so asking to join one needs no navigation to its own page.
+        const voiceChannels = [];
+        if (callsEnabled) {
+            for (const c of chans) {
+                if (c.kind !== 'voice' && c.kind !== 'stage') continue;
+                const vroom = await rooms.bySlug(c.room);
+                if (!vroom) continue;
+                const vacc = await rooms.access(vroom, me);
+                if (!vacc.join) continue;
+                voiceChannels.push({ slug: c.slug, name: c.name, channel: `room-${c.room}`, talk: vacc.talk });
+            }
+        }
+        const voiceBySlug = new Map(voiceChannels.map((v) => [v.slug, v]));
         // The channel categories: a channel's own category, or the kind's default.
         const categories = [];
         const byCat = new Map();
@@ -344,7 +359,7 @@ ${sheet}`,
         const emojiMap = new Map(serverEmojis.map((e) => [e.code.toLowerCase(), { url: e.media_url }]));
         await page(req, res, 200, {
             actor, shell: true, footer: 'none', title: `${isVoice ? (isStage ? 'Stage · ' : '') : '#'}${room.name} · ${server.name}`, path: canonicalPath, active: 'servers', upload: require('../rooms/pictures').enabled(), scripts: require('../rooms/pictures').enabled() ? ['picture-upload.js'] : [],
-            robots: server.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true, callScript: callReady,
+            robots: server.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true, callScript: callReady || voiceChannels.length > 0,
             description: server.description || `${server.name}, a server on OpenVibe.Chat with ${server.member_count} member${Number(server.member_count) === 1 ? '' : 's'}.`,
             page: {
                 openRef,
@@ -354,6 +369,7 @@ ${sheet}`,
                 serverEmojiSlug: config.emotes.serverEmojiEnabled ? server.slug : null,
                 serverEmojis: serverEmojis.map((e) => ({ name: e.code, url: e.media_url })),
                 ...(callReady ? { call: { channel: `room-${room.slug}`, join: rcan.join, talk: rcan.talk } } : {}),
+                ...(!isVoice && voiceChannels.length ? { voiceChannels } : {}),
             },
             body: shell.shell({
                 rail: shell.rail({
@@ -367,6 +383,8 @@ ${sheet}`,
                         channels: c.channels.map((ch) => ({
                             kind: ch.kind, name: ch.name, slug: ch.slug, unread: ch.unread,
                             href: `/s/${server.slug}/${ch.slug}`, active: ch.slug === pick.slug,
+                            ...(voiceBySlug.has(ch.slug) && ch.slug !== pick.slug
+                                ? { joinChannel: voiceBySlug.get(ch.slug).channel, talk: voiceBySlug.get(ch.slug).talk } : {}),
                         })),
                     })),
                     occupants,
@@ -379,6 +397,7 @@ ${invitePanel}
 ${isStage ? `<section class="oc-stage" aria-label="Stage"><h2>${esc(room.topic || 'Stage')}</h2><p>Stage audio uses this server voice channel. Audience members join muted.</p><div id="oc-stage-speakers">Speakers and raised hands load when the stage is live.</div></section>` : ''}
 ${aiHere}${errorOf(req)}${req.query.saved ? notice('ok', String(req.query.saved).slice(0, 200)) : ''}
 ${isVoice ? callPanel(room, rcan, me) : ''}
+${!isVoice && voiceChannels.length ? '<div id="oc-call-strip" class="oc-call-strip" hidden></div>' : ''}
 <ol class="oc-feed oc-srv-feed" id="oc-feed" aria-live="polite" aria-label="Messages in ${esc(room.name)}"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${msgs.map((m) => roomMessage(m, rcan, room.slug, me, emojiMap)).join('\n') || `<li class="oc-empty oc-muted">${isVoice ? 'The voice channel\'s chat is empty.' : `This is the start of #${esc(room.name)}.`}</li>`}</ol>
 ${composer}`,
                 mainLabel: `${isVoice ? (isStage ? 'Stage: ' : '') : '#'}${room.name}`,
