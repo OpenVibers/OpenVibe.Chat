@@ -1447,11 +1447,28 @@ html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { 
 .oc-feed.is-grouped .oc-global-room-toggle { margin-left: 62px; max-inline-size: calc(100% - 72px); }
 
 /* Global feed filters and blended room runs. */
-.oc-global-filters { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px 10px; }
+.oc-global-filters {
+  display: flex; flex: 0 0 auto; align-items: center; flex-wrap: nowrap; gap: 6px;
+  min-width: 0; max-width: 100%; overflow-x: auto; padding: 0 10px;
+}
 .oc-global-filters[hidden] { display: none; }
-.oc-global-filters button { min-width: 44px; min-height: 44px; padding: 4px 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--oc-muted); font: inherit; font-size: .82rem; cursor: pointer; }
-.oc-global-filters button:is(:hover, [aria-pressed=true]) { border-color: var(--oc-line); background: var(--oc-panel-2); color: var(--oc-text); }
-.oc-global-filters button:focus-visible, .oc-global-room :is(button, a, summary):focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
+.oc-global-filters button {
+  position: relative; isolation: isolate; flex: none; min-width: 44px; height: 44px;
+  padding: 4px 12px; border: 0; border-radius: 999px; background: transparent;
+  color: var(--oc-muted); font: inherit; font-size: .82rem; white-space: nowrap; cursor: pointer;
+  /* Change the label and its pill together while keeping Shared's press feedback. */
+  transition-property: scale, box-shadow;
+}
+.oc-global-filters button::before {
+  content: ""; position: absolute; z-index: -1; pointer-events: none;
+  inset: 4px 0 auto; height: 36px; border-radius: inherit;
+}
+.oc-global-filters button:hover { color: var(--oc-text); }
+.oc-global-filters button:hover::before { background: var(--oc-panel-2); }
+.oc-global-filters button[aria-pressed=true] { color: var(--on-accent-strong, #fff); }
+.oc-global-filters button[aria-pressed=true]::before { background: var(--accent-strong, #3472d8); }
+.oc-global-filters button:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: -2px; }
+.oc-global-room :is(button, a, summary):focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
 .oc-global-room, .oc-global-room-lines { list-style: none; margin: 0; padding: 0; }
 .oc-global-room-link { color: var(--oc-muted); font-size: .75rem; text-decoration: none; }
 a.oc-global-room-link { display: inline-grid; align-items: center; box-sizing: border-box; min-inline-size: 44px; min-block-size: 44px; max-inline-size: 100%; overflow-wrap: anywhere; vertical-align: middle; }
