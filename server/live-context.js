@@ -1082,7 +1082,12 @@ const effects = {
     logIp(entry) { if (entry && entry.ip && entry.ip !== 'unknown') { _ipLog.push(entry); if (_ipLog.length > 5000) _ipLog.splice(0, _ipLog.length - 5000); } },
     viewerCount(streamId, count) { if (streamId) _viewerCounts.set(String(streamId), count); },
     viewerSnapshot(streamId, count, chatActivity) { _snapshots.push({ stream_id: streamId, viewer_count: count, chat_messages_5m: chatActivity }); },
-    setUserColor: (userId, color) => effect('user-color', { user_id: userId, color }).then(async (r) => { await db.run('UPDATE ctx_users SET profile_color = ? WHERE id = ?', [color, userId]); return r; }),
+    setUserColor: async (userId, color) => {
+        const result = await effect('user-color', { user_id: userId, color });
+        if (result?.ok !== true) throw new LiveError(0, 'Live did not confirm the color change');
+        await db.run('UPDATE ctx_users SET profile_color = ? WHERE id = ?', [color, userId]);
+        return result;
+    },
     // The ban is in Chat's cache before the moderator is answered (and before their next check).
     ban: (body) => effect('ban', body).then((r) => invalidateBans().then(() => r)),
     // /slow and alert sounds: Chat writes channel_moderation_settings itself (C-04 done; the callers

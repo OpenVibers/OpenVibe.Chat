@@ -249,6 +249,7 @@ async function boot({ env = {} } = {}) {
         hang: false,               // Live hangs: connections are accepted and never answered
         nextAnon: 1,
         mediaState: { queue: [], now_playing: null },
+        colorResponse: null,
         arenaReplies: null,        // what an ingress-delivered arena-command returns as sender-only replies
         seenTokens: [],
         requests: [],              // every path Chat called, in order
@@ -364,7 +365,12 @@ async function boot({ env = {} } = {}) {
                     return send(200, { ok: true });
                 }
                 case 'chat-message': return send(200, { coin: body.award ? { coins: 5, total: 105, streamerId: live.streams.get(body.stream_id)?.user_id || null } : null });
-                case 'user-color': { const u = live.users.get(body.user_id); if (u) u.profile_color = body.color; return send(200, { ok: true }); }
+                case 'user-color': {
+                    if (live.colorResponse) return send(live.colorResponse.status, live.colorResponse.body);
+                    const u = live.users.get(body.user_id);
+                    if (u) u.profile_color = body.color;
+                    return send(200, { ok: true });
+                }
                 case 'channel-settings': { const pol = live.policies.get(body.channel_id) || {}; pol.settings = { ...(pol.settings || {}), ...body.fields }; live.policies.set(body.channel_id, pol); return send(200, { ok: true }); }
                 case 'paste': return send(200, { paste: { slug: 'abc123' } });
                 case 'translate': return send(200, { translation: null });

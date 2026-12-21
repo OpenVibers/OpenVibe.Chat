@@ -573,7 +573,9 @@ class ChatServer {
             case 'chat':
                 await this._warmSubOnly(client).catch(() => {});
                 await this.handleChatMessage(ws, client, msg, channelSend);
-                if (channelSend && !channelSend.finished) refuseChannel('This did not add a message to the channel.');
+                // A command may be awaiting a separate service response. A missing durable
+                // chat row is not a refusal; its own callback confirms, or the client times out.
+                if (channelSend && !channelSend.finished && !channelSend.command) refuseChannel('This did not add a message to the channel.');
                 break;
             case 'self-delete-history':
                 await this.handleSelfDeleteHistory(ws, client);
@@ -1087,9 +1089,18 @@ class ChatServer {
             return;
         }
 
+        // Commands are not durable chat rows. Only a correlated outcome can complete the
+        // composer; a room broadcast is not evidence of delivery.
+        const commandReply = channelSend && ((status, message) => {
+            if (channelSend.finished || this.clients.get(ws) !== client || client.user?.id !== channelSend.user
+                || client.channelUserId !== channelSend.channel) return;
+            channelSend.finished = true;
+            this._channelSendResult(ws, channelSend.id, { status, ...(message ? { message } : {}) });
+        });
         // ── Stream utility commands (!sr, !queue, !nowplaying, !skip) ──
         if (text.startsWith('!')) {
-            await this.handleBangCommand(ws, client, text);
+            if (channelSend) channelSend.command = true;
+            await this.handleBangCommand(ws, client, text, commandReply);
             return;
         }
 
@@ -1104,13 +1115,11 @@ class ChatServer {
 
         // ── Chat commands ────────────────────────────────────
         if (text.startsWith('/')) {
-            const performed = await this.handleCommand(ws, client, text, privateReply);
+            if (channelSend) channelSend.command = true;
+            const performed = await this.handleCommand(ws, client, text, privateReply, commandReply);
             // /me and /shrug are transient room events, not persisted messages. Acknowledge
             // successful dispatch privately, without inventing a history ID or saving the action.
-            if (channelSend && performed === 'room-action') {
-                channelSend.finished = true;
-                this._channelSendResult(ws, channelSend.id, { status: 'performed' });
-            }
+            if (performed === 'room-action' && commandReply) commandReply('performed');
             return;
         }
 
@@ -1645,7 +1654,9 @@ class ChatServer {
         return await this._awaitingIpApproval(ws, client, modStreamId, privateReply) || await this._chatRulesBlock(ws, client, text, modStreamId, privateReply);
     }
 
-    async handleBangCommand(ws, client, text) {
+    async handleBangCommand(ws, client, text, commandReply = null) {
+        const reply = (status, message) => commandReply
+            ? commandReply(status, message) : (message && this.sendTo(ws, { type: 'system', message }));
         const parts = text.trim().split(/\s+/);
         const cmd = parts[0].toLowerCase();
 
@@ -1755,7 +1766,7 @@ class ChatServer {
         }
 
         if (!client.streamId) {
-            this.sendTo(ws, { type: 'system', message: 'Media request commands only work in a stream chat.' });
+            reply('refused', 'Media request commands only work in a stream chat.');
             return;
         }
 
@@ -1764,7 +1775,7 @@ class ChatServer {
         try {
             const stream = await ctx.getStreamById(client.streamId);
             if (!stream?.user_id) {
-                this.sendTo(ws, { type: 'system', message: 'Could not resolve the current stream owner.' });
+                reply('refused', 'Could not resolve the current stream owner.');
                 return;
             }
 
@@ -1779,7 +1790,7 @@ class ChatServer {
                 case '!req':
                 case '!request': {
                     if (!client.user?.id) {
-                        this.sendTo(ws, { type: 'system', message: 'You must be logged in to request media.' });
+                        reply('refused', 'You must be logged in to request media.');
                         return;
                     }
 
@@ -1802,8 +1813,10 @@ class ChatServer {
                             total: null, // client refreshes via /api/coins/balance (network wallet)
                             reason: 'Media request purchase',
                         });
+                        if (commandReply) reply('performed', 'Added to the media queue.');
                     }).catch((err) => {
-                        this.sendTo(ws, { type: 'system', message: err.message || 'Failed to add media request.' });
+                        if (commandReply) reply('uncertain', 'The media request was not confirmed.');
+                        else this.sendTo(ws, { type: 'system', message: err.message || 'Failed to add media request.' });
                     });
                     return;
                 }
@@ -1812,12 +1825,15 @@ class ChatServer {
                     ctx.effects.mediaQueue('state', { streamerId: stream.user_id }).then(({ state }) => {
                         const items = state.queue.slice(0, 3);
                         if (!items.length) {
-                            this.sendTo(ws, { type: 'system', message: 'The media queue is empty. Use !sr, !yt, !youtube, !req, or !request with a URL to queue something.' });
+                            reply('performed', 'The media queue is empty. Use !sr, !yt, !youtube, !req, or !request with a URL to queue something.');
                             return;
                         }
                         const summary = items.map((item, index) => `#${index + 1} ${item.title}`).join(' • ');
-                        this.sendTo(ws, { type: 'system', message: `Queued: ${summary}` });
-                    }).catch((err) => mediaFailed(err, 'Media command failed.'));
+                        reply('performed', `Queued: ${summary}`);
+                    }).catch((err) => {
+                        if (commandReply) reply('refused', 'Could not read the media queue. Try again.');
+                        else mediaFailed(err, 'Media command failed.');
+                    });
                     return;
                 }
 
@@ -1828,19 +1844,22 @@ class ChatServer {
                         if (state.now_playing) {
                             const np = state.now_playing;
                             const durText = np.duration_seconds ? ` [${Math.floor(np.duration_seconds / 60)}m${np.duration_seconds % 60}s]` : '';
-                            this.sendTo(ws, { type: 'system', message: `Now playing: ${np.title}${durText} (requested by ${np.username})` });
+                            reply('performed', `Now playing: ${np.title}${durText} (requested by ${np.username})`);
                         } else if (state.queue[0]) {
-                            this.sendTo(ws, { type: 'system', message: `Nothing is playing yet. Up next: ${state.queue[0].title}` });
+                            reply('performed', `Nothing is playing yet. Up next: ${state.queue[0].title}`);
                         } else {
-                            this.sendTo(ws, { type: 'system', message: 'Nothing is playing right now.' });
+                            reply('performed', 'Nothing is playing right now.');
                         }
-                    }).catch((err) => mediaFailed(err, 'Media command failed.'));
+                    }).catch((err) => {
+                        if (commandReply) reply('refused', 'Could not read what is playing. Try again.');
+                        else mediaFailed(err, 'Media command failed.');
+                    });
                     return;
                 }
 
                 case '!skip': {
                     if (!await this.canModerate(client) && client.user?.id !== stream.user_id) {
-                        this.sendTo(ws, { type: 'system', message: 'Only the streamer or a moderator can skip media.' });
+                        reply('refused', 'Only the streamer or a moderator can skip media.');
                         return;
                     }
                     // Live runs finishCurrent(streamer, 'skipped') then startNext(streamer).
@@ -1851,15 +1870,19 @@ class ChatServer {
                                 message: `Skipped: ${ended.title}${next ? ` • Up next: ${next.title}` : ''}`,
                                 timestamp: new Date().toISOString(),
                             });
+                            if (commandReply) reply('performed', 'Skipped the current media.');
                         } else {
-                            this.sendTo(ws, { type: 'system', message: 'Nothing is currently playing.' });
+                            reply('performed', 'Nothing is currently playing.');
                         }
-                    }).catch((err) => mediaFailed(err, 'Media command failed.'));
+                    }).catch((err) => {
+                        if (commandReply) reply('uncertain', 'The media skip was not confirmed.');
+                        else mediaFailed(err, 'Media command failed.');
+                    });
                     return;
                 }
 
                 case '!mediahelp': {
-                    this.sendTo(ws, { type: 'system', message: 'Media commands: !sr/!yt/!youtube/!req/!request <url>, !queue, !nowplaying, !skip' });
+                    reply('performed', 'Media commands: !sr/!yt/!youtube/!req/!request <url>, !queue, !nowplaying, !skip');
                     return;
                 }
 
@@ -1900,7 +1923,8 @@ class ChatServer {
                     return;
             }
         } catch (err) {
-            this.sendTo(ws, { type: 'system', message: err.message || 'Media command failed.' });
+            if (commandReply) reply('uncertain', 'The command was not confirmed.');
+            else this.sendTo(ws, { type: 'system', message: err.message || 'Media command failed.' });
         }
     }
 
@@ -2128,7 +2152,9 @@ class ChatServer {
     /**
      * Handle chat commands
      */
-    async handleCommand(ws, client, text, privateReply = (frame) => this.sendTo(ws, frame)) {
+    async handleCommand(ws, client, text, privateReply = (frame) => this.sendTo(ws, frame), commandReply = null) {
+        const reply = (status, message) => commandReply
+            ? commandReply(status, message) : (message && this.sendTo(ws, { type: 'system', message }));
         const parts = text.slice(1).split(' ');
         const cmd = parts[0].toLowerCase();
         const args = parts.slice(1).join(' ');
@@ -2152,22 +2178,19 @@ class ChatServer {
                 return;
             }
             case 'help':
-                this.sendTo(ws, {
-                    type: 'system',
-                    message: `Commands: /help, /tts <message>, /color <#hex>, /viewers, /uptime, /me <action>, /paste <content>, /spoiler <text> (or ||text||)` +
+                reply('performed', `Commands: /help, /tts <message>, /color <#hex>, /viewers, /uptime, /me <action>, /paste <content>, /spoiler <text> (or ||text||)` +
                         `\nMedia: !sr/!yt/!youtube/!req/!request <url>, !queue, !nowplaying` +
                         (await this.canModerate(client)
                             ? `\nMod: /ban <user>, /unban <user>, /timeout <user> [seconds], /clear (screens only), /slow <seconds|off>, /subonly [off], /skiptts [id], /cleartts`
-                            : ''),
-                });
+                            : ''));
                 break;
 
             case 'tts':
                 if (!args) {
-                    this.sendTo(ws, { type: 'system', message: 'Usage: /tts <message>' });
+                    reply('refused', 'Usage: /tts <message>');
                     return;
                 }
-                if (await this._commandTextBlocked(ws, client, args)) return;
+                if (await this._commandTextBlocked(ws, client, args, privateReply)) return;
                 {
                     const ttsMsg = {
                         type: 'tts',
@@ -2204,31 +2227,37 @@ class ChatServer {
                         client.user ? client.user.id : null
                     );
                 }
+                if (commandReply) reply('performed');
                 break;
 
             case 'color':
                 if (!client.user) {
-                    this.sendTo(ws, { type: 'system', message: 'You must be logged in to change color.' });
+                    reply('refused', 'You must be logged in to change color.');
                 } else if (!args || !/^#[0-9a-fA-F]{6}$/.test(args)) {
-                    this.sendTo(ws, { type: 'system', message: 'Usage: /color #ff00ff (hex color code)' });
+                    reply('refused', 'Usage: /color #ff00ff (hex color code)');
                 } else {
-                    // users.profile_color is Live's: Live writes it, then this socket uses it at once.
-                    ctx.effects.setUserColor(client.user.id, args).then(() => {
-                        client.user.profile_color = args;
-                        this.sendTo(ws, { type: 'system', message: `Color set to ${args}` });
-                    }).catch(() => this.sendTo(ws, { type: 'system', message: 'Could not change your color right now. Try again.' }));
+                    // A network failure does not establish whether Live got as far as writing it.
+                    const user = client.user;
+                    ctx.effects.setUserColor(user.id, args).then(() => {
+                        user.profile_color = args;
+                        reply('performed', `Color set to ${args}`);
+                    }).catch((err) => {
+                        if (!commandReply) this.sendTo(ws, { type: 'system', message: 'Could not change your color right now. Try again.' });
+                        else if ([400, 401, 403, 404].includes(err.status)) reply('refused', 'Live refused the color change.');
+                        else reply('uncertain', 'The color change was not confirmed.');
+                    });
                 }
                 break;
 
             case 'viewers': {
                 const count = this.getStreamViewerCount(client.streamId);
-                this.sendTo(ws, { type: 'system', message: `${count} viewer(s) in chat` });
+                reply('performed', `${count} viewer(s) in chat`);
                 break;
             }
 
             case 'uptime': {
                 if (!client.streamId) {
-                    this.sendTo(ws, { type: 'system', message: 'Not in a stream chat.' });
+                    reply('refused', 'Not in a stream chat.');
                     break;
                 }
                 try {
@@ -2243,12 +2272,12 @@ class ChatServer {
                         if (hours > 0) parts.push(`${hours}h`);
                         parts.push(`${minutes}m`);
                         parts.push(`${seconds}s`);
-                        this.sendTo(ws, { type: 'system', message: `Stream uptime: ${parts.join(' ')}` });
+                        reply('performed', `Stream uptime: ${parts.join(' ')}`);
                     } else {
-                        this.sendTo(ws, { type: 'system', message: 'Stream is offline.' });
+                        reply('performed', 'Stream is offline.');
                     }
                 } catch {
-                    this.sendTo(ws, { type: 'system', message: 'Could not determine uptime.' });
+                    reply('refused', 'Could not determine uptime.');
                 }
                 break;
             }
@@ -2256,7 +2285,7 @@ class ChatServer {
             case 'w':
             case 'whisper':
             case 'msg': {
-                this.sendTo(ws, { type: 'system', message: 'Whispers have been replaced by DMs! Click the message icon in the navbar to open Messenger.' });
+                reply('performed', 'Whispers have been replaced by DMs! Click the message icon in the navbar to open Messenger.');
                 break;
             }
 
@@ -2399,7 +2428,7 @@ class ChatServer {
             }
 
             default:
-                this.sendTo(ws, { type: 'system', message: `Unknown command: /${cmd}. Type /help for a list.` });
+                reply('refused', `Unknown command: /${cmd}. Type /help for a list.`);
         }
     }
 

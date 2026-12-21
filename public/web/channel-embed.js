@@ -30,6 +30,19 @@
         var d = new Date(iso || Date.now());
         return isNaN(d.getTime()) ? '' : String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
     }
+    // Use the same HTTP(S) token rule as the server-rendered channel and normal Chat.
+    // Create nodes, never HTML; all other message text stays text.
+    function appendLinks(parent, text) {
+        var re = /https?:\/\/[^\s<>"']+/g, last = 0, m;
+        while ((m = re.exec(text))) {
+            if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+            var link = el('a', null, m[0]);
+            link.href = m[0]; link.rel = 'nofollow ugc noopener'; link.target = '_blank';
+            parent.appendChild(link);
+            last = m.index + m[0].length;
+        }
+        if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+    }
     // ||Spoilers|| render masked exactly like the main chat client (chat.js textWithLinks): the hidden
     // part in a span.oc-spoiler, revealed on click/keyboard — on new rows and on edits alike.
     function fillText(parent, text) {
@@ -37,14 +50,14 @@
         var raw = String(text || ''), sre = /\|\|([\s\S]+?)\|\|/g, last = 0, m;
         while ((m = sre.exec(raw))) {
             if (!m[1].trim()) continue;
-            parent.appendChild(document.createTextNode(raw.slice(last, m.index)));
+            appendLinks(parent, raw.slice(last, m.index));
             var s = el('span', 'oc-spoiler');
             s.tabIndex = 0; s.setAttribute('role', 'button'); s.setAttribute('aria-label', 'Spoiler, select to show');
-            s.appendChild(document.createTextNode(m[1]));
+            appendLinks(s, m[1]);
             parent.appendChild(s);
             last = m.index + m[0].length;
         }
-        parent.appendChild(document.createTextNode(raw.slice(last)));
+        appendLinks(parent, raw.slice(last));
     }
     function reveal(e) {
         var s = e.target && e.target.closest ? e.target.closest('.oc-spoiler:not(.revealed)') : null;
@@ -176,19 +189,25 @@
     }
     function settle(m) {
         var target = pending?.id === m.send_id ? pending : retryable?.id === m.send_id ? retryable : null;
-        if (!target || !['sent', 'performed', 'refused'].includes(m.status)) return;
+        if (!target || !['sent', 'performed', 'refused', 'uncertain'].includes(m.status)) return;
         if (target === pending) {
             pending = null;
             window.clearTimeout(pendingTimer);
         }
         if (target === retryable) retryable = null;
         if (!pending) stopReceipt();
-        if ((m.status === 'sent' && idOf(m.id)) || m.status === 'performed') {
-            if (!sameDraft(target)) return;
-            var cur = inputEl();
-            cur.value = '';
-            cur.dispatchEvent(new Event('input', { bubbles: true }));
-            if (note) note.hidden = true;
+        if (m.status === 'uncertain') {
+            if (sameDraft(target)) retryable = target;
+            showNote((typeof m.message === 'string' ? m.message + ' ' : '') +
+                'It may already have run. Your draft is kept; edit it to send again.');
+        } else if ((m.status === 'sent' && idOf(m.id)) || m.status === 'performed') {
+            if (sameDraft(target)) {
+                var cur = inputEl();
+                cur.value = '';
+                cur.dispatchEvent(new Event('input', { bubbles: true }));
+                if (note) note.hidden = true;
+            }
+            if (typeof m.message === 'string') showNote(m.message);
         } else {
             // A refusal identifies this attempt, never some unrelated welcome/slow-mode update.
             if (typeof m.message === 'string') showNote(m.message + ' Your draft is kept.');
@@ -308,14 +327,14 @@
             if (!confirmed || !ws || ws.readyState !== 1) { showNote('Still connecting. Your draft is kept.'); return; }
             if (pending) { showNote('Waiting for the last send. Your draft is kept.'); return; }
             if (!window.crypto?.randomUUID) { showNote('Unable to confirm sends in this browser. Your draft is kept.'); return; }
-            // Room actions do not leave durable receipts. An unchanged uncertain action must not
-            // be dispatched a second time merely because its private acknowledgement was lost.
+            // Commands may have effects but do not have durable chat-row receipts. Do not repeat
+            // an unchanged uncertain command. /spoiler transforms into an ordinary saved row.
             if (retryable?.transient && sameDraft(retryable)) {
-                showNote('That action may already have appeared. Edit the draft to send it again.');
+                showNote('That action may already have appeared or run. Edit the draft to send it again.');
                 return;
             }
             pending = retryable && sameDraft(retryable) ? retryable : { id: window.crypto.randomUUID(), raw: elem.value, revision,
-                transient: /^\/(?:me|shrug)(?: |$)/i.test(text) };
+                transient: /^[!/]/.test(text) && !/^\/spoiler(?:\s|$)/i.test(text) };
             retryable = null;
             attempts = 0;
             ws.send(JSON.stringify({ type: 'chat', message: text, send_id: pending.id,
@@ -325,7 +344,7 @@
                 if (!pending) return;
                 retryable = pending;
                 pending = null;
-                showNote(retryable.transient ? 'That action may already have appeared. Edit the draft to send it again.'
+                showNote(retryable.transient ? 'That action may already have appeared or run. Edit the draft to send it again.'
                     : 'That send was not confirmed. Your words are still here; send again when ready.');
                 checkReceipt();
             }, 8000);

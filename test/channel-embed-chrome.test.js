@@ -234,16 +234,27 @@ on('room')('reconnect does not confuse repeated text, replays ordered current ID
         // and accepted /spoiler use an independent receipt, not echo text.
         await view('window.fixtureExpireSend()');
         await wait(() => view('document.getElementById("oc-channel-note").textContent.includes("not confirmed")'), 'lost send restores manual retry');
-        let held;
+        let held, heldId, withheld = 0, release = false;
         const reply = chat._channelSendResult;
         chat._channelSendResult = function (ws, id, fields) {
-            if (fields.status === 'sent' && !held) { held = () => reply.call(this, ws, id, fields); return; }
+            if (fields.status === 'sent' && !release && (!heldId || id === heldId)) {
+                heldId = id;
+                withheld++;
+                held = () => { release = true; return reply.call(this, ws, id, fields); };
+                return;
+            }
             return reply.call(this, ws, id, fields);
         };
         try {
             await type(view, '/spoiler a fictional cue', true);
             await wait(() => !!held, 'the exact transformed send is durably saved');
             await wait(() => byText(view, 'a fictional cue'), 'the transformed live row arrived');
+            // An automatic receipt check is also a private confirmation, not a public echo.
+            // Request one explicitly and hold it too, so neither can race the assertion.
+            await view('window.testChannelSocket.send(' + JSON.stringify(JSON.stringify({
+                type: 'channel_receipt', channel_user_id: owner.id, send_id: heldId,
+            })) + ')');
+            await wait(() => withheld >= 2, 'a subsequent private receipt is withheld until release');
             assert.equal(await draft(view), '/spoiler a fictional cue', 'a public echo is not confirmation');
             await type(view, 'a different in-flight draft', true);
             assert.ok(await view('document.getElementById("oc-channel-note").textContent.includes("last send")'));
@@ -318,6 +329,103 @@ on('room')('temporary socket sign-in and offline → started → ended lifecycle
         await h.ctx.sync();
         await wait(() => page.evaluate('document.querySelector("#oc-channel-status").textContent==="@channelstar" && !document.querySelector("#oc-input").disabled'), 'end returns to the offline room');
     });
+});
+
+on('commands')('the signed-in command outcome and URL renderer match across viewport and theme', async () => {
+    h.live.mediaState.queue = [{ title: 'Fixture next video' }];
+    const sid = h.addStream(owner.id, h.addChannel(owner.id));
+    await h.ctx.sync();
+    const oldClock = chat._testNow;
+    let tick = Date.now();
+    chat._testNow = () => tick;
+    const urlFor = (phase, n) => 'https://example.test/fixture/' + phase + '/' + n + '?topic=chat#links';
+    const hrefs = (view, href) => view('Array.from(document.querySelectorAll("#oc-feed .oc-text a")).filter(a=>a.href===' + JSON.stringify(href) +
+        ').map(a=>({target:a.target,rel:a.rel,text:a.textContent}))');
+    const link = async (view, href, label) => {
+        let found;
+        await wait(async () => { found = await hrefs(view, href); return found.length === 1; }, label);
+        assert.equal(found[0].text, href);
+        assert.equal(found[0].target, '_blank');
+        for (const token of ['ugc', 'noopener', 'nofollow']) assert.ok(found[0].rel.split(/\s+/).includes(token));
+    };
+    const failures = [];
+    const attempt = async (label, test) => {
+        try { await test(); } catch (e) { failures.push(label + ': ' + e.message); }
+    };
+    try {
+        let n = 0;
+        for (const width of [390, 1280]) for (const scheme of ['light', 'dark']) {
+            n++;
+            const cell = width + ' ' + scheme;
+            const initial = urlFor('initial', n), fresh = urlFor('fresh', n);
+            const edited = urlFor('edited', n), recovered = urlFor('recovered', n);
+            await seed('Read ' + initial);
+            await tab(width, scheme, async (page) => {
+                const view = page.evaluate;
+                await page.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + browserControls.toString() + ')()' });
+                await openDirect(page, width, scheme, true);
+                await ready(view);
+                const run = async (words, note, kept = false) => {
+                    tick += 5000;
+                    await type(view, words, true);
+                    await wait(() => view('document.querySelector("#oc-channel-note").textContent.includes(' + JSON.stringify(note) + ') && !document.querySelector("#oc-channel-note").hidden'), note);
+                    assert.equal(await draft(view), kept ? words : '');
+                };
+                // Baseline records both independents instead of letting a command timeout hide the link regression.
+                await attempt(cell + ' initial/live/edited/recovered links', async () => {
+                    await link(view, initial, 'initial history links');
+                    tick += 5000;
+                    await type(view, 'Read ' + fresh, true);
+                    await wait(() => view('document.getElementById("oc-input").value === ""'), 'normal durable message confirmed');
+                    await link(view, fresh, 'ordinary new line links before reload');
+                    const row = await h.db.get('SELECT id FROM chat_messages WHERE channel_user_id = ? AND message = ?', [owner.id, 'Read ' + fresh]);
+                    assert.ok(row);
+                    const edit = await h.http('PATCH', '/api/chat/messages/' + row.id, { token: me.token, body: { message: 'Updated ' + edited } });
+                    assert.equal(edit.status, 200);
+                    await link(view, edited, 'socket edit updates link and text');
+                    assert.deepEqual(await hrefs(view, fresh), [], 'edited row no longer links its prior destination');
+                    await view('window.fixtureHoldHistory=true;window.testChannelSocket.close()');
+                    await wait(() => view('typeof window.fixtureReleaseHistory === "function"'), 'reconnect backfill reached local server');
+                    await seed('Recovered ' + recovered);
+                    // A new reconnect takes a snapshot containing that row and uses the same live renderer.
+                    await view('window.fixtureReleaseHistory();window.testChannelSocket.close()');
+                    await ready(view);
+                    await link(view, recovered, 'row missed until the fresh reconnect is actionable');
+                });
+                await attempt(cell + ' effects and private replies', async () => {
+                    const color = '#315f0' + n;
+                    await run('/color ' + color, 'Color set to ' + color);
+                    assert.equal(h.live.users.get(me.id).profile_color, color);
+                    await run('/help', 'Commands: /help');
+                    await run('!queue', 'Queued: #1 Fixture next video');
+                    await run('/color tomato', 'Usage: /color', true);
+                    assert.equal(h.live.users.get(me.id).profile_color, color);
+                    await run('/not-a-chat-command', 'Unknown command:', true);
+                    const count = () => h.live.effects.filter(x => x.name === 'user-color' && x.body.color === '#59ab0' + n).length;
+                    const real = chat._channelSendResult;
+                    chat._channelSendResult = () => {};
+                    try {
+                        tick += 5000;
+                        const words = '/color #59ab0' + n;
+                        await view('window.fixtureCaptureSendExpiry=true');
+                        await type(view, words, true);
+                        await wait(() => count() === 1, 'real loopback Live accepted that color once');
+                        await view('window.fixtureExpireSend()');
+                        await wait(() => view('document.querySelector("#oc-channel-note").textContent.includes("may already")'), 'lost command acknowledgement is uncertain');
+                        await submit(view);
+                        assert.equal(await draft(view), words);
+                        assert.equal(count(), 1, 'unchanged uncertain command does not redispatch a side effect');
+                    } finally { chat._channelSendResult = real; }
+                });
+                console.log('  command and link checks ' + cell);
+            });
+        }
+    } finally {
+        chat._testNow = oldClock;
+        h.live.streams.delete(sid);
+        await h.ctx.sync();
+    }
+    assert.deepEqual(failures, []);
 });
 
 function run(lane) {

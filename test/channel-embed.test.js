@@ -208,4 +208,64 @@ t('only the sender receives the persisted receipt, including a retry after recon
     } finally { author.close(); reader.close(); }
 });
 
+t('command outcomes and private replies do not become public messages or durable chat receipts', async () => {
+    const { randomUUID } = require('crypto');
+    const chat = require('../server/chat/chat-server'), clock = chat._testNow;
+    const streamer = h.addChannel(them.id);
+    const active = h.addStream(them.id, streamer);
+    await h.ctx.sync();
+    h.live.mediaState.queue = [{ title: 'Private reply fixture queue' }];
+    const author = await h.ws({ token: alice.token });
+    const guest = await h.ws({ token: mallory.token });
+    const legacy = await h.ws({ token: alice.token });
+    try {
+        const join = async (ws, id, embed) => {
+            ws.sendJson({ type: 'join', channel: 'channelstar', channelUserId: them.id, channel_embed: embed, join_id: id });
+            return ws.next((m) => m.type === 'auth' && (!embed || m.join_id === id));
+        };
+        const bound = (await Promise.all([join(author, 22, true), join(guest, 23, true), join(legacy, 24, false)]))[0];
+        assert.equal(Number(bound.stream_id), active);
+        let time = Date.now(), ids = [];
+        chat._testNow = () => time;
+        async function command(message, status, copy) {
+            time += 5000;
+            const send_id = randomUUID(); ids.push(send_id);
+            author.sendJson({ type: 'chat', message, send_id, channel_user_id: them.id, stream_id: active });
+            const frame = await author.next(m => m.type === 'channel_send_result' && m.send_id === send_id);
+            assert.equal(frame.status, status);
+            assert.equal(Object.hasOwn(frame, 'id'), false, 'a command is not a chat row');
+            assert.match(frame.message, copy);
+        }
+        await command('/color #42ab0c', 'performed', /Color set to #42ab0c/);
+        assert.equal(h.live.users.get(alice.id).profile_color, '#42ab0c', 'the existing authorized command reached fake Live');
+        await command('/color banana', 'refused', /Usage: \/color/);
+        h.live.colorResponse = { status: 403, body: { error: 'fixture refusal' } };
+        await command('/color #42ab0d', 'refused', /refused the color change/);
+        for (const response of [{ status: 503, body: {} }, { status: 200, body: { ok: false } }]) {
+            h.live.colorResponse = response;
+            await command('/color #42ab0e', 'uncertain', /color change was not confirmed/);
+        }
+        h.live.colorResponse = null;
+        assert.equal(h.live.users.get(alice.id).profile_color, '#42ab0c');
+        assert.equal((await h.db.get('SELECT profile_color FROM ctx_users WHERE id = ?', [alice.id])).profile_color, '#42ab0c');
+        await command('/help', 'performed', /Commands: \/help/);
+        await command('!queue', 'performed', /Private reply fixture queue/);
+        h.live.mediaState.queue = [];
+        await command('!queue', 'performed', /The media queue is empty/);
+        await command('/not-a-chat-command', 'refused', /Unknown command:/);
+        assert.ok(!guest.all.some(m => ids.includes(m.send_id) || /Private reply fixture queue|Color set to|Commands: \/help/.test(m.message || '')), 'the same-room witness did not receive private content');
+        for (const send of ids) assert.ok(!await h.db.get('SELECT 1 FROM channel_send_receipts WHERE send_id = ?', [send]));
+        time += 5000;
+        legacy.sendJson({ type: 'chat', message: '/help' });
+        const old = await legacy.next(m => m.type === 'system' && /Commands: \/help/.test(m.message || ''));
+        assert.ok(!Object.hasOwn(old, 'send_id'), 'the existing Live and bot socket reply shape is unchanged');
+    } finally {
+        h.live.colorResponse = null;
+        author.close(); guest.close(); legacy.close();
+        chat._testNow = clock;
+        h.live.streams.delete(active);
+        await h.ctx.sync();
+    }
+});
+
 t.run(async () => { if (h && h.close) await h.close(); });
