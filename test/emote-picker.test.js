@@ -2,7 +2,9 @@
 /**
  * The network's emote picker in Global's composer (plan-chat-overhaul 12-16: "the network emote picker in Global's
  * composer"): the button in the composer's row, the network's emotes (GET /api/emotes/global) and a tap that
- * puts the code in the message.
+ * puts the code in the message. A custom emote lives on Media, so its picture is an https address and has to be
+ * drawn; the picker tells the composer that the draft changed (its Send light follows it) and it never writes past
+ * the box's limit; Escape gives the focus back to the button.
  *   node test/emote-picker.test.js
  */
 const assert = require('assert');
@@ -15,7 +17,10 @@ const SRC = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'emote-p
 function makeDom() {
   const doc = {
     els: {},
+    all: [],
+    events: [],
     listeners: {},
+    focused: null,
     createElement(tag) {
       const e = {
         tag, children: [], attrs: {}, value: '', textContent: '', className: '', id: '', src: '', alt: '', title: '', type: '',
@@ -27,33 +32,42 @@ function makeDom() {
         setAttribute(k, v) { e.attrs[k] = String(v); },
         getAttribute(k) { return k in e.attrs ? e.attrs[k] : null; },
         addEventListener(type, fn) { e.handlers[type] = fn; },
+        dispatchEvent(ev) { doc.events.push(ev.type); const fn = e.handlers[ev.type]; if (fn) fn.call(e, ev); return true; },
         contains(n) { return e === n || e.children.indexOf(n) >= 0; },
         focus() { doc.focused = e; },
         querySelector(sel) { return doc.els[sel.replace('.', '')] || null; },
       };
+      doc.all.push(e);
       return e;
     },
-    getElementById(id) { return doc.els[id] || null; },
+    getElementById(id) {
+      if (doc.els[id]) return doc.els[id];
+      return doc.all.find((e) => e.id === id) || null;
+    },
     addEventListener(type, fn) { (doc.listeners[type] = doc.listeners[type] || []).push(fn); },
   };
+  doc.head = doc.createElement('head');
   return doc;
 }
 
 const doc = makeDom();
 const form = doc.createElement('form'); form.id = 'oc-compose';
 const input = doc.createElement('textarea'); input.id = 'oc-input';
+input.setAttribute('maxlength', '500');
 const row = doc.createElement('div'); row.className = 'oc-compose-row'; row.append(input);
 form.append(row);
 doc.els['oc-compose'] = form;
 doc.els['oc-input'] = input;
 doc.els['oc-compose-row'] = row;
 
+const MEDIA = 'https://openvibe.media/emotes/custom-7.png';
 let asked = null;
 const fakeFetch = (url) => {
   asked = url;
   return Promise.resolve({ ok: true, json: () => Promise.resolve({ emotes: [
     { id: 'ov-wave', code: 'ovWave', url: '/api/emotes/ov/ovWave.svg', width: 28, height: 28, title: 'Wave' },
     { id: 'custom-7', code: 'Kappa', url: 'javascript:alert(1)', width: 32, height: 32 },
+    { id: 'custom-9', code: 'Media', url: MEDIA, width: 32, height: 32 },
   ] }) });
 };
 
@@ -67,6 +81,13 @@ const flush = () => new Promise((r) => setImmediate(r));
   const btn = row.children[0];
   assert.strictEqual(btn.id, 'oc-emote-btn');
   assert.strictEqual(btn.getAttribute('aria-expanded'), 'false');
+  assert.strictEqual(btn.className, 'oc-compose-emote', "the trigger carries the picker's own class");
+
+  // The picker brings its own look (a finger wide), in its own rules.
+  const style = doc.getElementById('oc-emote-picker-style');
+  assert.ok(style, 'the picker brings its own styles');
+  assert.ok(style.textContent.indexOf('min-height:44px') >= 0, 'a choice is at least 44px tall');
+  assert.ok(style.textContent.indexOf('.oc-compose-emote') >= 0, 'the trigger is styled too');
 
   // A tap opens the picker and asks the network for its emotes.
   btn.handlers.click();
@@ -76,14 +97,27 @@ const flush = () => new Promise((r) => setImmediate(r));
   const panel = form.children[form.children.length - 1];
   assert.ok(String(panel.className).indexOf('oc-emote-panel') >= 0, 'the picker is open');
   const list = panel.children[0];
-  assert.strictEqual(list.children.length, 2, 'both emotes are listed');
+  assert.strictEqual(list.children.length, 3, 'every emote is listed');
   const second = list.children[1];
   assert.ok(!second.children.some((c) => c.src && c.src.indexOf('javascript:') === 0), 'no script url is drawn');
+  // A custom emote lives on Media: its picture is an https address and has to be drawn.
+  const third = list.children[2];
+  assert.strictEqual(third.className, 'oc-emote-choice', "a choice is a tile, not the message's inline emote");
+  assert.ok(third.children.some((c) => c.src === MEDIA), 'the Media-hosted emote is drawn: '
+    + third.children.map((c) => c.src).join(','));
 
   // A tap on an emote puts its code in the message.
   list.children[0].handlers.click();
   assert.strictEqual(input.value, 'ovWave', 'the code is in the message');
   assert.strictEqual(form.children.indexOf(panel), -1, 'the picker closed');
+
+  // The composer listens for the box's input event (its Send light follows it), so a pick has to tell it.
+  let told = 0;
+  input.addEventListener('input', () => { told += 1; });
+  btn.handlers.click();
+  await flush();
+  form.children[form.children.length - 1].children[0].children[0].handlers.click();
+  assert.strictEqual(told, 1, 'the pick tells the composer the draft changed');
 
   // A selection is replaced, not kept: the user highlights a word and picks an emote, and the
   // emote takes the place of the word.
@@ -115,6 +149,27 @@ const flush = () => new Promise((r) => setImmediate(r));
   const panel4 = form.children[form.children.length - 1];
   panel4.children[0].children[0].handlers.click();
   assert.strictEqual(input.value, 'abovWavec', 'a selection that runs backwards inserts at the caret');
+
+  // The box has a limit (Global's composer allows 500 characters): a pick never writes past it and the emote
+  // stays whole.
+  input.value = 'a'.repeat(499);
+  input.selectionStart = 499;
+  input.selectionEnd = 499;
+  btn.handlers.click();
+  await flush();
+  const panel5 = form.children[form.children.length - 1];
+  panel5.children[0].children[0].handlers.click();
+  assert.strictEqual(input.value.length, 500, 'the draft stays within the box\'s limit');
+  assert.ok(input.value.indexOf('ovWave') >= 0, 'the emote is whole: ' + input.value.slice(-12));
+
+  // Escape closes the picker and gives the focus back to the button that opened it.
+  btn.handlers.click();
+  await flush();
+  const panel6 = form.children[form.children.length - 1];
+  panel6.children[0].children[0].focus();
+  doc.listeners.keydown.forEach((fn) => fn({ key: 'Escape' }));
+  assert.strictEqual(form.children.indexOf(panel6), -1, 'Escape closes the picker');
+  assert.strictEqual(doc.focused, btn, 'the focus goes back to the button');
 
   // The Global page loads the picker.
   const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8');

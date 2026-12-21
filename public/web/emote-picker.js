@@ -10,16 +10,77 @@
   var btn = document.getElementById('oc-emote-btn');
   var panel = null;
 
+  // The picker's own look, in its own rules (the shared stylesheet is busy enough): the trigger and every choice are a
+  // finger wide (44px), and a choice is a tile, not the message's inline emote.
+  var CSS = [
+    '.oc-compose-emote{display:inline-grid;place-items:center;width:44px;height:44px;flex:none;padding:0;border:0;border-radius:50%;background:transparent;color:var(--oc-muted);font-size:20px;line-height:1;cursor:pointer;}',
+    '.oc-compose-emote:hover{background:var(--oc-panel-2);color:var(--oc-text);}',
+    '.oc-emote-panel{position:absolute;z-index:60;left:10px;right:10px;bottom:calc(100% + 8px);max-height:min(56vh,320px);overflow:auto;padding:10px;border:1px solid var(--oc-line);border-radius:16px;background:var(--oc-bg);box-shadow:0 14px 34px rgba(0,0,0,.2);}',
+    '.oc-emote-list{display:flex;flex-wrap:wrap;gap:4px;}',
+    '.oc-emote-choice{display:grid;place-items:center;gap:2px;min-width:44px;min-height:44px;padding:4px 6px;border:0;border-radius:12px;background:transparent;color:var(--oc-text);cursor:pointer;}',
+    '.oc-emote-choice:hover{background:var(--oc-panel-2);}',
+    '.oc-emote-choice img{width:28px;height:28px;object-fit:contain;}',
+    '.oc-emote-code{max-width:64px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:1.2;color:var(--oc-muted);}',
+    '.oc-emote-panel .oc-muted{margin:4px 2px;}'
+  ].join('');
+
   function el(tag, cls) { var e = document.createElement(tag); if (cls) e.className = cls; return e; }
 
+  // An emote's picture is either on Media (an https address of its own) or one of the network's own (/api/emotes/...).
+  // The custom emotes live on Media, so an address that is not ours is drawn too, the way the messages draw them.
   function safeUrl(u) {
     var v = String(u || '');
+    if (/^https:\/\//i.test(v)) return v;
     return v.charAt(0) === '/' && v.indexOf('//') !== 0 ? v : '';
   }
+
+  function dress() {
+    if (document.getElementById('oc-emote-picker-style')) return;
+    var head = document.head;
+    if (!head) return;
+    var s = document.createElement('style');
+    s.id = 'oc-emote-picker-style';
+    s.textContent = CSS;
+    head.append(s);
+  }
+  dress();
+  // The panel sits over the composer, so the composer is what it is placed against.
+  if (typeof window !== 'undefined' && window.getComputedStyle && window.getComputedStyle(form).position === 'static') form.style.position = 'relative';
 
   function close() {
     if (panel) { panel.remove(); panel = null; }
     if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+
+  // How many characters the box takes: its own limit (Global's composer allows 500).
+  function limit() {
+    var a = input.getAttribute ? input.getAttribute('maxlength') : null;
+    var n = a == null || a === '' ? NaN : parseInt(a, 10);
+    if (!(n > 0)) {
+      var p = Number(input.maxLength);
+      n = p > 0 && p < 100000 ? p : 0;
+    }
+    return n;
+  }
+
+  // The code goes in and the draft never grows past the box's limit: the emote stays whole and the draft around it
+  // gives way (the text before the caret first, then the text after it).
+  function fit(before, code, after) {
+    var max = limit();
+    if (!max) return { value: before + code + after, caret: before.length + code.length };
+    if (code.length > max) return null;
+    var room = max - code.length;
+    var head = before.length > room ? before.slice(0, room) : before;
+    var tail = after.slice(0, room - head.length);
+    return { value: head + code + tail, caret: head.length + code.length };
+  }
+
+  // The composer listens for the box's input event (its Send light follows it), so a pick has to tell it.
+  function tell() {
+    var ev;
+    try { ev = new Event('input', { bubbles: true }); } catch (e) { ev = null; }
+    if (!ev || !input.dispatchEvent) return;
+    try { input.dispatchEvent(ev); } catch (e) { /* nothing listens here */ }
   }
 
   function pick(code) {
@@ -28,10 +89,12 @@
     var at = input.selectionStart == null ? input.value.length : input.selectionStart;
     var to = input.selectionEnd == null ? at : input.selectionEnd;
     if (to < at) to = at;
-    var before = input.value.slice(0, at), after = input.value.slice(to);
-    input.value = before + code + after;
+    var put = fit(input.value.slice(0, at), code, input.value.slice(to));
+    if (!put) return;                     // the code does not fit in the box
+    input.value = put.value;
+    tell();
     input.focus();
-    try { input.setSelectionRange(before.length + code.length, before.length + code.length); } catch (e) { /* no selection */ }
+    try { input.setSelectionRange(put.caret, put.caret); } catch (e) { /* no selection */ }
     close();
   }
 
@@ -47,7 +110,7 @@
     emotes.forEach(function (e) {
       var code = String(e.code || '');
       if (!code) return;
-      var b = el('button', 'oc-emote');
+      var b = el('button', 'oc-emote-choice');
       b.type = 'button';
       b.setAttribute('aria-label', code);
       b.title = e.title ? String(e.title) : code;
@@ -87,6 +150,11 @@
     else form.append(btn);
   }
   btn.addEventListener('click', open);
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && panel) close(); });
+  // Escape closes the picker and gives the focus back to the button that opened it (not to the page behind it).
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape' || !panel) return;
+    close();
+    if (btn) btn.focus();
+  });
   document.addEventListener('click', function (e) { if (panel && !panel.contains(e.target) && e.target !== btn) close(); });
 })();
