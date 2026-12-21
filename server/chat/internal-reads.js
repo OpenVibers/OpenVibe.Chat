@@ -28,7 +28,8 @@
  * getChannelSoundByCommand (both stream.user_id), not Chat's ctx_channels.id.
  *
  * Every parameter is validated (unknown ones are 400) and bound; deleted, moderation-filtered and expired
- * messages are never read, and hidden relay identities are dropped by relay-visibility.filter.
+ * messages are never returned, and hidden relay identities are dropped in SQL (same rules as
+ * relay-visibility.filter, failing closed for relay rows while keeping native chat on a relay-policy outage).
  * Times in requests are epoch ms; chat_messages.timestamp is UTC 'YYYY-MM-DD HH:MM:SS' text, so a
  * window compares text and keeps the timestamp indexes.
  */
@@ -172,7 +173,7 @@ async function stats(req) {
 
 // ── N2: messages ──
 const MESSAGE_FILTERS = { channel_user_id: 'id', stream_id: 'id', user_id: 'id', anon_id: 80, username: 120, id: 'id' };
-const MESSAGE_COLUMNS = 'id, user_id, anon_id, username, message, message_type, is_global, stream_id, channel_user_id, source_platform, reply_to_id, timestamp';
+const MESSAGE_COLUMNS = 'cm.id, cm.user_id, cm.anon_id, cm.username, cm.message, cm.message_type, cm.is_global, cm.stream_id, cm.channel_user_id, cm.source_platform, cm.reply_to_id, cm.timestamp';
 
 function messageRow(r) {
     return {
@@ -185,49 +186,141 @@ function messageRow(r) {
 
 // Public-history visibility: deleted, moderation-filtered and expired rows never leave the read API.
 const MESSAGE_VISIBILITY = [
-    'is_deleted = 0',
-    'COALESCE(is_filtered, 0) = 0',
-    "(auto_delete_at IS NULL OR datetime(auto_delete_at) > datetime('now'))",
-];
-const MAX_ID_SCAN = 100;
+    'cm.is_deleted = 0',
+    'COALESCE(cm.is_filtered, 0) = 0',
+    "(cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > datetime('now'))",
+].join(' AND ');
 
-/** Highest visible id matching the query (same visibility SQL, hidden relay identities excluded too). */
-async function visibleMaxId(where, params) {
-    const select = 'SELECT id, stream_id, channel_user_id, username, source_platform FROM chat_messages';
-    const first = await db.all(`${select} WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT 1`, params);
-    if (!first.length) return null;
-    if ((await relayVisibility.filter(first)).length) return num(first[0].id);
-    let cursor = Number(first[0].id);
-    for (;;) {
-        const rows = await db.all(`${select} WHERE ${where.join(' AND ')} AND id < ? ORDER BY id DESC LIMIT ?`,
-            [...params, cursor, MAX_ID_SCAN]);
-        if (!rows.length) return null;
-        const visible = await relayVisibility.filter(rows);
-        if (visible.length) return num(visible[0].id);
-        if (rows.length < MAX_ID_SCAN) return null;
-        cursor = Number(rows[rows.length - 1].id);
+// Hidden relay identities are matched in SQL with relay-visibility.js's exact rules: platformOf(),
+// fold(), the [platform] name / platform:name prefixes, and per-row scope (the stream's channel, the
+// channel-owner lookup, Global when the line is unscoped, or unknown policy = hidden). Pushing the
+// rules into SQL lets LIMIT fill with visible rows and keeps every read a constant number of SQL
+// calls, even behind thousands of masked rows.
+const RELAY_WS_CHARS = ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+const RELAY_WS_SQL = `'${RELAY_WS_CHARS}'`;
+const RELAY_WS_CLASS = `[${RELAY_WS_CHARS}]`;
+const relayTrim = (expr) => `btrim(${expr}, ${RELAY_WS_SQL})`;
+const relayPlatform = (expr) => `CASE lower(${relayTrim(expr)}) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END`;
+
+/** One bounded read of the hidden-relay policy, normalized exactly as relay-visibility.js does. */
+async function loadRelayRules() {
+    try {
+        const rows = await db.all('SELECT channel_id, platform, external_username FROM hidden_relay_users');
+        const global = new Map();
+        const scoped = new Map();
+        for (const row of rows) {
+            const platform = relayVisibility.platformOf(row.platform);
+            if (!platform) continue;
+            const handle = String(row.external_username || '').trim().toLowerCase();
+            const pairKey = `${platform}\u0000${handle}`;
+            if (row.channel_id == null) {
+                if (!global.has(pairKey)) global.set(pairKey, [platform, handle]);
+                continue;
+            }
+            const channel = Number(row.channel_id);
+            if (!(Number.isSafeInteger(channel) && channel > 0)) continue;
+            let pairs = scoped.get(channel);
+            if (!pairs) { pairs = new Map(); scoped.set(channel, pairs); }
+            if (!pairs.has(pairKey)) pairs.set(pairKey, [platform, handle]);
+        }
+        return {
+            available: true, global: [...global.values()],
+            scoped: [...scoped.entries()].map(([channel, pairs]) => [channel, [...pairs.values()]]),
+        };
+    } catch {
+        return null;   // Relay-policy outage: fail closed for relays, never hide native chat.
     }
 }
+
+function relayPairsSql(pairs, rowPlatform, rowHandle, params) {
+    if (!pairs.length) return 'FALSE';
+    const tuples = pairs.map(([platform, handle]) => { params.push(platform, handle); return '(?, ?)'; }).join(', ');
+    return `((${rowPlatform}, ${rowHandle}) IN (${tuples}))`;
+}
+
+/** SQL predicate for hidden relay identities; a null rule set is the fail-closed relay-only mask. */
+function relayVisibilitySql(ruleSet) {
+    // Requires `chat_messages cm LEFT JOIN ctx_streams s LEFT JOIN ctx_channels c` in the FROM clause.
+    const sourcePlatform = relayPlatform("COALESCE(cm.source_platform, '')");
+    const relayName = relayTrim("COALESCE(cm.username, '')");
+    const bracketTag = `substring(${relayName} from '^\\[([A-Za-z]+)\\]')`;
+    const colonTag = `substring(${relayName} from '^([A-Za-z]+):')`;
+    const bracketMatch = `${relayName} ~ '^\\[[A-Za-z]+\\]${RELAY_WS_CLASS}*[^${RELAY_WS_CHARS}]'`;
+    const colonMatch = `${relayName} ~ '^[A-Za-z]+:.+'`;
+    const bracketPlatform = `CASE WHEN ${bracketMatch} THEN ${relayPlatform(bracketTag)} END`;
+    const colonPlatform = `CASE WHEN ${colonMatch} THEN ${relayPlatform(colonTag)} END`;
+    const rowPlatform = `COALESCE(${sourcePlatform}, ${bracketPlatform}, ${colonPlatform})`;
+    const bracketHandle = `lower(${relayTrim(`substring(${relayName} from '^\\[[A-Za-z]+\\](.*)$')`)})`;
+    const colonHandle = `lower(${relayTrim(`substring(${relayName} from '^[A-Za-z]+:(.*)$')`)})`;
+    const rowHandle = `CASE WHEN ${bracketPlatform} IS NOT NULL THEN ${bracketHandle} WHEN ${colonPlatform} IS NOT NULL THEN ${colonHandle} ELSE lower(${relayName}) END`;
+    const streamChannel = 'CASE WHEN s.channel_id > 0 THEN s.channel_id END';
+    const owner = 'COALESCE(CASE WHEN s.user_id > 0 THEN s.user_id END, CASE WHEN cm.channel_user_id > 0 THEN cm.channel_user_id END)';
+    const scope = `COALESCE(${streamChannel}, CASE WHEN c.id > 0 THEN c.id END)`;
+    const unknownPolicy = `(${scope} IS NULL AND (COALESCE(cm.stream_id, 0) > 0 OR ${owner} IS NOT NULL))`;
+    const params = [];
+    if (!ruleSet) return { sql: `NOT (${rowPlatform} IS NOT NULL)`, params };
+    const match = [];
+    if (ruleSet.global.length) match.push(relayPairsSql(ruleSet.global, rowPlatform, rowHandle, params));
+    for (const [channel, pairs] of ruleSet.scoped) {
+        params.push(channel);
+        match.push(`(${scope} IS NOT NULL AND ${scope} = ? AND ${relayPairsSql(pairs, rowPlatform, rowHandle, params)})`);
+    }
+    const ruleMatch = match.length ? `(${match.join(' OR ')})` : 'FALSE';
+    return { sql: `NOT (${rowPlatform} IS NOT NULL AND (${unknownPolicy} OR ${ruleMatch}))`, params };
+}
+
+const MESSAGE_FROM = 'chat_messages cm LEFT JOIN ctx_streams s ON s.id = cm.stream_id AND cm.stream_id > 0 LEFT JOIN ctx_channels c ON c.user_id = COALESCE(CASE WHEN s.user_id > 0 THEN s.user_id END, CASE WHEN cm.channel_user_id > 0 THEN cm.channel_user_id END)';
 
 async function messages(req) {
     const q = query(req, { ...MESSAGE_FILTERS, after_id: 'id', before_id: 'id', limit: 'id', tail: 'flag', types: 'types' });
     const filters = Object.keys(MESSAGE_FILTERS).filter((k) => q[k] != null);
     if (filters.length !== 1) bad('Give exactly one of channel_user_id, stream_id, user_id, anon_id, username or id');
-    const where = [`${filters[0]} = ?`, ...MESSAGE_VISIBILITY];
-    const params = [q[filters[0]]];
-    if (q.types) { where.push(`message_type IN (${q.types.map(() => '?').join(', ')})`); params.push(...q.types); }
-    const max_id = await visibleMaxId(where, params);
+    const field = filters[0];
+    const where = [`cm.${field} = ?`];
+    const params = [q[field]];
+    if (q.types) { where.push(`cm.message_type IN (${q.types.map(() => '?').join(', ')})`); params.push(...q.types); }
+
+    if (field === 'id') {
+        // A point read is not a continuation: only a visible row answers with its id as max_id; a
+        // missing/deleted/filtered/expired/relay-hidden point row answers {messages:[], max_id:null}.
+        const relay = relayVisibilitySql(await loadRelayRules());
+        const rows = await db.all(
+            `SELECT ${MESSAGE_COLUMNS} FROM ${MESSAGE_FROM}
+                WHERE ${[...where, MESSAGE_VISIBILITY, relay.sql].join(' AND ')} LIMIT 1`,
+            [...params, ...relay.params]);
+        const row = rows[0] || null;
+        const max_id = row ? Number(row.id) : null;
+        if (q.tail || !row) return { messages: [], max_id };
+        const rowId = Number(row.id);
+        if ((q.after_id != null && !(rowId > q.after_id)) || (q.before_id != null && !(rowId < q.before_id))) {
+            return { messages: [], max_id };
+        }
+        return { messages: [messageRow(row)], max_id };
+    }
+
+    // Opaque raw high-water boundary for the exact filter and types, ignoring visibility and relay
+    // masking: one aggregate read, scoped to the filter, and monotonic across hide/unhide, expiry,
+    // filtering, soft deletion and cold starts. It never reveals hidden content, handles or row shapes.
+    const rawWhere = [`${field} = ?`];
+    const rawParams = [q[field]];
+    if (q.types) { rawWhere.push(`message_type IN (${q.types.map(() => '?').join(', ')})`); rawParams.push(...q.types); }
+    const maxRow = await db.get(`SELECT MAX(id) AS id FROM chat_messages WHERE ${rawWhere.join(' AND ')}`, rawParams);
+    const max_id = num(maxRow && maxRow.id);
     if (q.tail) return { messages: [], max_id };
-    const page = [...where];
+
+    const pageWhere = [...where];
     const pageParams = [...params];
-    if (q.after_id != null) { page.push('id > ?'); pageParams.push(q.after_id); }
-    if (q.before_id != null) { page.push('id < ?'); pageParams.push(q.before_id); }
+    if (q.after_id != null) { pageWhere.push('cm.id > ?'); pageParams.push(q.after_id); }
+    if (q.before_id != null) { pageWhere.push('cm.id < ?'); pageParams.push(q.before_id); }
     // after_id pages forward (oldest first); otherwise newest first, back from before_id.
     const order = q.after_id != null ? 'ASC' : 'DESC';
+    const relay = relayVisibilitySql(await loadRelayRules());
     const rows = await db.all(
-        `SELECT ${MESSAGE_COLUMNS} FROM chat_messages WHERE ${page.join(' AND ')} ORDER BY id ${order} LIMIT ?`,
-        [...pageParams, limit(q.limit, 100, MAX_MESSAGES)]);
-    return { messages: (await relayVisibility.filter(rows)).map(messageRow), max_id };
+        `SELECT ${MESSAGE_COLUMNS} FROM ${MESSAGE_FROM}
+         WHERE ${[...pageWhere, MESSAGE_VISIBILITY, relay.sql].join(' AND ')}
+         ORDER BY cm.id ${order} LIMIT ?`,
+        [...pageParams, ...relay.params, limit(q.limit, 100, MAX_MESSAGES)]);
+    return { messages: rows.map(messageRow), max_id };
 }
 
 // ── N2b: DM block state ──
