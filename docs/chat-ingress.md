@@ -134,3 +134,17 @@ The Live service should publish the signed `identity_revision` before rollout. C
 responses for rows that have never had a revision. Once a revision is stored, missing, equal, or older
 revisions cannot overwrite the name pair, even if a full sync completes after an exact lookup.
 Keep username changes off until both services have shipped and existing-tab and next-join checks pass.
+
+
+### Message scope for moderator deletion
+
+`GET /internal/chat/moderation/message-scope?id=<positive id>` is loopback-only and requires the direct `svc:live` principal with
+`chat.moderation.write`. Its private, non-cached response contains only `scope: { id, stream_id, channel_user_id }` for an
+existing non-deleted row, including filtered, expired and relay-hidden messages. The last two fields may be null;
+a missing or deleted row is `scope: null`. Live must authorize a moderator against this stored scope, not the caller’s
+requested stream, before sending the existing delete action. The regular messages page and exact-ID read still return
+no hidden content. The usual `message_delete` audit log can omit its target; Chat resolves the author from the stored row
+using the log’s `details.message_id` without returning it in the scope response.
+
+Deploy the corresponding Live lookup with these visibility changes. Older Live builds use the ordinary exact-ID message
+read as their delete precheck and cannot moderate hidden rows through that path.

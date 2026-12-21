@@ -309,6 +309,19 @@ async function messages(req) {
     };
 }
 
+// The delete precheck needs the stored scope, not a second history reader.
+async function moderationMessageScope(req) {
+    if (req.principal?.sub !== 'svc:live' || req.principal.person != null) {
+        const err = new Error('Only the Live moderation service may read a message scope');
+        err.status = 403;
+        throw err;
+    }
+    const { id: messageId } = query(req, { id: 'id' });
+    if (messageId == null) bad('Give id');
+    const row = await db.get('SELECT id, stream_id, channel_user_id FROM chat_messages WHERE id = ? AND is_deleted = 0', [messageId]);
+    return { scope: row ? { id: num(row.id), stream_id: num(row.stream_id), channel_user_id: num(row.channel_user_id) } : null };
+}
+
 // ── N2b: DM block state ──
 /** Live's call-invite check: has either user blocked the other, in Chat or on the network? */
 async function dmBlockState(req) {
@@ -586,6 +599,11 @@ router.get('/timeline', serviceAuth.guard('chat.analysis.read'), route('timeline
 router.get('/first-chat', serviceAuth.guard('chat.analysis.read'), route('first-chat', firstChat));
 router.get('/first-chats', serviceAuth.guard('chat.analysis.read'), route('first-chats', firstChats));
 const queue = serviceAuth.guard('chat.moderation.queue.read');
+router.get('/moderation/message-scope', (req, res, next) => {
+    res.set('Cache-Control', 'private, no-store');
+    res.vary('Authorization');
+    next();
+}, serviceAuth.guard('chat.moderation.write'), route('moderation-message-scope', moderationMessageScope));
 router.get('/moderation/pending-ip', queue, route('pending-ip', pendingIp));
 router.get('/moderation/relay-users', queue, route('relay-users', relayUsers));
 router.get('/moderation/relay-users/:id', queue, route('relay-user', relayUser));
