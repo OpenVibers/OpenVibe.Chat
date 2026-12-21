@@ -38,6 +38,11 @@ async function read(path, cap, ref, status = 200) {
     assert.strictEqual(r.status, status, `${path}: ${r.text}`);
     return status === 200 ? check(ref, r.body) : r.body;
 }
+async function moderationMessage(id, status = 200) {
+    const r = await h.http('GET', `/internal/chat/moderation/message/${id}`, { token: token('chat.moderation.write') });
+    assert.strictEqual(r.status, status, `moderation message ${id}: ${r.text}`);
+    return r.body;
+}
 async function stats(body, status = 200) {
     const r = await h.http('POST', '/internal/chat/stats', { body, token: token('chat.stats.read') });
     assert.strictEqual(r.status, status, `${JSON.stringify(body)}: ${r.text}`);
@@ -82,6 +87,8 @@ t('each route needs its own capability, a service token for Chat and loopback', 
     const routes = [
         ['POST', '/stats', 'chat.stats.read', { kind: 'site' }],
         ['GET', `/messages?stream_id=${streamId}`, 'chat.messages.read'],
+        ['GET', `/viewer-style/messages?stream_id=${streamId}&channel_user_id=${streamer.id}`, 'chat.messages.read'],
+        ['GET', '/moderation/message/1', 'chat.moderation.write'],
         ['GET', `/dm/block-state?a=${viewer.id}&b=${other.id}`, 'chat.messages.read'],
         ['GET', `/timeline?stream_id=${streamId}&since=${T}&until=${T + 600e3}&bucket_ms=60000`, 'chat.analysis.read'],
         ['GET', `/first-chat?channel_id=${streamer.id}&identity=user:${viewer.id}`, 'chat.analysis.read'],
@@ -227,12 +234,13 @@ t('N2 messages: metadata is sanitized to allowlisted eligibility provenance; raw
     await h.db.run('DELETE FROM chat_messages WHERE stream_id = ?', [hostStreamId]);
 });
 
-t('N2 messages: ordinary reads exclude filtered/expired/deleted/hidden-relay rows; exact id= returns the delete-precheck target', async () => {
+t('N2 messages: ordinary reads and exact id= exclude protected rows; moderation message route serves the delete precheck', async () => {
     const future = new Date(Date.now() + 600e3).toISOString();
     const past = new Date(Date.now() - 60e3).toISOString();
     const raced = new Date(Date.now() - 1e3).toISOString();
     await line('pt_ok', { ms: 10e3, user: viewer.id, username: viewer.username, stream: hostStreamId, channel: host.id });
-    await line('pt_filtered', { ms: 20e3, user: viewer.id, username: viewer.username, filtered: 1, stream: hostStreamId, channel: host.id });
+    await line('pt_filtered', { ms: 20e3, user: viewer.id, username: viewer.username, filtered: 1, stream: hostStreamId, channel: host.id,
+        metadata: JSON.stringify({ thread_id: 'mod-thread-secret', interaction_id: 'mod-tip-secret', token: 'mod-token-secret' }) });
     await line('pt_expired', { ms: 30e3, user: viewer.id, username: viewer.username, autoDeleteAt: past, stream: hostStreamId, channel: host.id });
     await line('pt_deleted', { ms: 40e3, user: viewer.id, username: viewer.username, deleted: 1, stream: hostStreamId, channel: host.id });
     await line('pt_future', { ms: 50e3, user: viewer.id, username: viewer.username, autoDeleteAt: future, stream: hostStreamId, channel: host.id });
@@ -245,42 +253,71 @@ t('N2 messages: ordinary reads exclude filtered/expired/deleted/hidden-relay row
     const pageOut = await page(`stream_id=${hostStreamId}&limit=100`);
     assert.deepStrictEqual(pageOut.messages.map((m) => m.id), [...visible].reverse(),
         'ordinary stream reads omit deleted, filtered, expired and relay-hidden rows');
-    assert.strictEqual(pageOut.max_id, ids.pt_visible, 'max_id ignores deleted/filtered/expired/hidden rows');
+    assert.strictEqual(pageOut.max_id, ids.pt_visible, 'scoped max_id is the raw matching-id boundary');
     assert.deepStrictEqual(await page(`stream_id=${hostStreamId}&tail=1`), { ok: true, messages: [], max_id: ids.pt_visible });
     const forward = await page(`stream_id=${hostStreamId}&after_id=${ids.pt_ok}&limit=100`);
     assert.deepStrictEqual(forward.messages.map((m) => m.id), [ids.pt_future, ids.pt_visible],
         'forward cursor skips filtered/expired/deleted/hidden rows');
     const backward = await page(`stream_id=${hostStreamId}&before_id=${ids.pt_visible}`);
     assert.deepStrictEqual(backward.messages.map((m) => m.id), [ids.pt_future, ids.pt_ok], 'back pages skip filtered/expired/deleted/hidden rows');
-    assert.deepStrictEqual((await page(`username=${encodeURIComponent('[Twitch] GhostMod')}`)).messages, [], 'ordinary username read hides a hidden relay');
+    const usernameHidden = await page(`username=${encodeURIComponent('[Twitch] GhostMod')}`);
+    assert.deepStrictEqual(usernameHidden.messages, [], 'ordinary username read hides a hidden relay');
+    assert.strictEqual(usernameHidden.max_id, ids.pt_channel_filtered, 'hidden relay username filter keeps its raw high-water boundary');
     assert.deepStrictEqual((await page(`user_id=${viewer.id}&limit=100`)).messages.map((m) => m.id).filter((id) => id >= ids.pt_ok && id <= ids.pt_channel_filtered), [...visible].reverse(),
         'ordinary user read omits filtered/expired/deleted/hidden rows');
-    assert.deepStrictEqual((await page(`channel_user_id=${host.id}&limit=100`)).messages.map((m) => m.id), [...visible].reverse(),
+    const channelPage = await page(`channel_user_id=${host.id}&limit=100`);
+    assert.deepStrictEqual(channelPage.messages.map((m) => m.id), [...visible].reverse(),
         'ordinary channel read omits filtered/expired/deleted/hidden rows');
+    assert.strictEqual(channelPage.max_id, ids.pt_channel_filtered, 'channel max_id is the raw boundary even for a hidden stream-less row');
     assert.strictEqual(pageOut.messages.find((m) => m.id === ids.pt_future).auto_delete_at, future, 'future auto-delete timestamp is exposed intact');
     assert.strictEqual(pageOut.messages.find((m) => m.id === ids.pt_ok).is_filtered, 0);
 
-    const filtered = await page(`id=${ids.pt_filtered}`);
-    assert.strictEqual(filtered.max_id, ids.pt_filtered, 'point lookup max_id is the target id');
-    assert.deepStrictEqual(filtered.messages.map((m) => [m.id, m.stream_id, m.channel_user_id, m.user_id, m.username, m.message, m.is_filtered, m.is_deleted]), [
-        [ids.pt_filtered, hostStreamId, host.id, viewer.id, viewer.username, 'line pt_filtered', 1, 0],
-    ], 'exact id lookup returns the filtered target with authorization fields');
-    const expired = await page(`id=${ids.pt_expired}`);
-    assert.strictEqual(expired.max_id, ids.pt_expired);
-    assert.deepStrictEqual([expired.messages[0].id, expired.messages[0].auto_delete_at, expired.messages[0].is_filtered, expired.messages[0].is_deleted], [ids.pt_expired, past, 0, 0]);
-    const hidden = await page(`id=${ids.pt_hidden}`);
-    assert.strictEqual(hidden.max_id, ids.pt_hidden);
-    assert.deepStrictEqual([hidden.messages[0].id, hidden.messages[0].username, hidden.messages[0].source_platform, hidden.messages[0].stream_id], [ids.pt_hidden, '[Twitch] GhostMod', 'twitch', hostStreamId]);
-    const channelOnly = await page(`id=${ids.pt_channel_filtered}`);
-    assert.strictEqual(channelOnly.max_id, ids.pt_channel_filtered);
-    assert.deepStrictEqual([channelOnly.messages[0].id, channelOnly.messages[0].stream_id, channelOnly.messages[0].channel_user_id, channelOnly.messages[0].is_filtered], [ids.pt_channel_filtered, null, host.id, 1]);
-    assert.deepStrictEqual(await page(`id=${ids.pt_deleted}`), { ok: true, messages: [], max_id: null }, 'deleted row is still not found by point lookup');
+    // Ordinary exact-id reads are visible-only: every protected row is hidden from chat.messages.read.
+    for (const hidden of ['pt_filtered', 'pt_expired', 'pt_hidden', 'pt_channel_filtered', 'pt_deleted']) {
+        assert.deepStrictEqual(await page(`id=${ids[hidden]}`), { ok: true, messages: [], max_id: null },
+            `ordinary id read hides ${hidden}`);
+    }
     assert.deepStrictEqual(await page('id=999999999'), { ok: true, messages: [], max_id: null });
+    assert.deepStrictEqual((await page(`id=${ids.pt_visible}`)).messages.map((m) => [m.id, m.message, m.is_filtered]), [[ids.pt_visible, 'line pt_visible', 0]]);
+    assert.strictEqual((await page(`id=${ids.pt_visible}`)).max_id, ids.pt_visible);
+
+    // The dedicated moderation precheck route (chat.moderation.write) returns only non-deleted targets.
+    const filtered = await moderationMessage(ids.pt_filtered);
+    assert.deepStrictEqual(filtered.message && [
+        filtered.message.id, filtered.message.stream_id, filtered.message.channel_user_id, filtered.message.user_id,
+        filtered.message.username, filtered.message.message, filtered.message.is_filtered, filtered.message.is_deleted,
+    ], [ids.pt_filtered, hostStreamId, host.id, viewer.id, viewer.username, 'line pt_filtered', 1, 0]);
+    const expired = await moderationMessage(ids.pt_expired);
+    assert.deepStrictEqual([expired.message.id, expired.message.auto_delete_at, expired.message.is_filtered, expired.message.is_deleted], [ids.pt_expired, past, 0, 0]);
+    const hidden = await moderationMessage(ids.pt_hidden);
+    assert.deepStrictEqual([hidden.message.id, hidden.message.username, hidden.message.source_platform, hidden.message.stream_id], [ids.pt_hidden, '[Twitch] GhostMod', 'twitch', hostStreamId]);
+    const channelOnly = await moderationMessage(ids.pt_channel_filtered);
+    assert.deepStrictEqual([channelOnly.message.id, channelOnly.message.stream_id, channelOnly.message.channel_user_id, channelOnly.message.is_filtered], [ids.pt_channel_filtered, null, host.id, 1]);
+    assert.deepStrictEqual(await moderationMessage(ids.pt_deleted), { ok: true, message: null }, 'deleted row is not a moderation target');
+    assert.deepStrictEqual(await moderationMessage('999999999'), { ok: true, message: null });
+    for (const [id, status] of [['abc', 400], ['0', 400], ['-1', 400], [`1?extra=1`, 400]]) await moderationMessage(id, status);
+    for (const [method, path, tokenOpts, headers, expected] of [
+        ['GET', '/internal/chat/moderation/message/1', null, null, 401],
+        ['GET', '/internal/chat/moderation/message/1', { cap: ['chat.messages.read'] }, null, 403],
+        ['GET', '/internal/chat/moderation/message/1', { cap: ['chat.moderation.queue.read'] }, null, 403],
+        ['GET', '/internal/chat/moderation/message/1', { cap: ['chat.moderation.read'] }, null, 403],
+        ['GET', '/internal/chat/moderation/message/1', { cap: ['chat.moderation.write'], aud: 'openvibe.live' }, null, 401],
+        ['GET', '/internal/chat/moderation/message/1', { cap: ['chat.moderation.write'] }, { 'X-Forwarded-For': '1.2.3.4' }, 403],
+    ]) {
+        const tokenOpt = tokenOpts ? h.serviceToken(tokenOpts.cap, tokenOpts) : undefined;
+        const r = await h.http(method, path, { token: tokenOpt, headers });
+        assert.strictEqual(r.status, expected, `${method} ${path} ${JSON.stringify(tokenOpts)}`);
+    }
+    // The moderation lookup never serializes the metadata sidecar or internal identifiers.
+    const modWire = JSON.stringify([filtered, expired, hidden, channelOnly]);
+    for (const fragment of ['thread_id', 'interaction_id', 'token', 'secret', 'metadata', 'mod-thread-secret', 'mod-tip-secret', 'mod-token-secret']) {
+        assert.ok(!modWire.includes(fragment), `moderation lookup must not expose ${fragment}`);
+    }
 
     // Live's /api/mod/delete-message precheck (server/admin/mod-routes.js: messageById → stream/channel permission).
     const liveDeletePrecheck = async (id) => {
-        const out = await page(`id=${id}`);
-        const message = out.messages[0];
+        const out = await moderationMessage(id);
+        const message = out.message;
         if (!message) return 404;
         const allowed = message.stream_id ? message.stream_id === hostStreamId
             : message.channel_user_id ? message.channel_user_id === host.id : false;
@@ -293,13 +330,153 @@ t('N2 messages: ordinary reads exclude filtered/expired/deleted/hidden-relay row
     assert.strictEqual(await liveDeletePrecheck(ids.pt_deleted), 404, 'deleted target remains 404');
 
     await h.db.run("UPDATE chat_messages SET auto_delete_at = ? WHERE id = ?", [raced, ids.pt_ok]);
-    assert.deepStrictEqual((await page(`id=${ids.pt_ok}`)).messages.map((m) => m.id), [ids.pt_ok], 'point lookup returns a row expiring in the past');
+    assert.deepStrictEqual(await page(`id=${ids.pt_ok}`), { ok: true, messages: [], max_id: null }, 'ordinary point read hides a row expiring in the past');
     assert.ok(!(await page(`stream_id=${hostStreamId}&limit=100`)).messages.some((m) => m.id === ids.pt_ok), 'ordinary read excludes the newly expired row');
+    assert.deepStrictEqual((await moderationMessage(ids.pt_ok)).message.id, ids.pt_ok, 'moderation precheck still finds the expired target');
     await h.db.run('DELETE FROM hidden_relay_users WHERE channel_id = ?', [hostChannelId]);
     await h.db.run('DELETE FROM chat_messages WHERE stream_id = ? OR id = ?', [hostStreamId, ids.pt_channel_filtered]);
 });
 
-t('REST send and edit persist the filter decision: scrubbed rows are is_filtered=1, hidden from ordinary reads, visible to point precheck', async () => {
+t('N2 messages: viewer-style route separates known absence from malformed provenance and isolates stream/channel', async () => {
+    // A strict metadata consumer with Live#1657's shape: known absence is metadata:null; anything
+    // malformed, missing, or flagged is not a valid human row.
+    const parseMetadataStrict = (row) => {
+        if (!Object.prototype.hasOwnProperty.call(row, 'metadata')) return { ok: false, value: null };
+        const raw = row.metadata;
+        if (raw === null) return { ok: true, value: null };
+        if (typeof raw === 'object' && !Array.isArray(raw)) return { ok: true, value: raw };
+        if (typeof raw === 'string') {
+            const trimmed = raw.trim();
+            if (!trimmed) return { ok: false, value: null };
+            try {
+                const parsed = JSON.parse(trimmed);
+                if (parsed === null) return { ok: true, value: null };
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { ok: true, value: parsed };
+            } catch { /* malformed */ }
+        }
+        return { ok: false, value: null };
+    };
+    const strictConsumer = (rows) => {
+        const out = [];
+        for (const row of rows) {
+            if (!row || row.message_type !== 'chat') continue;
+            if (!Object.prototype.hasOwnProperty.call(row, 'is_deleted') || row.is_deleted !== 0) continue;
+            if (!Object.prototype.hasOwnProperty.call(row, 'is_filtered') || row.is_filtered !== 0) continue;
+            if (!Object.prototype.hasOwnProperty.call(row, 'auto_delete_at')) continue;
+            if (row.auto_delete_at !== null) {
+                const raw = String(row.auto_delete_at);
+                const ms = Date.parse(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw) ? `${raw.replace(' ', 'T')}Z` : raw);
+                if (!(ms > Date.now())) continue;
+            }
+            const meta = parseMetadataStrict(row);
+            if (!meta.ok) continue;
+            const m = meta.value || {};
+            if (m.bot || m.opted_out || m.system || m.deleted || m.hidden || m.filtered || m.expired || m.owner) continue;
+            if (!row.message || !row.user_id) continue;
+            out.push(row);
+        }
+        return out;
+    };
+
+    const future = new Date(Date.now() + 600e3).toISOString();
+    const past = new Date(Date.now() - 60e3).toISOString();
+    await line('vs_null', { ms: 10e3, user: viewer.id, username: viewer.username, metadata: null, stream: hostStreamId, channel: host.id });
+    await line('vs_empty', { ms: 11e3, user: other.id, username: other.username, metadata: '', stream: hostStreamId, channel: host.id });
+    await line('vs_note', { ms: 12e3, user: restUser.id, username: restUser.username,
+        metadata: JSON.stringify({ note: 'private-note', thread_id: 'vs-thread-secret', token: 'vs-token-secret' }), stream: hostStreamId, channel: host.id });
+    await line('vs_object', { ms: 13e3, user: viewer.id, username: viewer.username, metadata: '{}', stream: hostStreamId, channel: host.id });
+    await line('vs_json_null', { ms: 14e3, user: other.id, username: other.username, metadata: 'null', stream: hostStreamId, channel: host.id });
+    await line('vs_bot', { ms: 20e3, user: viewer.id, username: 'Vibe', metadata: JSON.stringify({ bot: true, thread_id: 'vs-bot-thread', token: 'vs-bot-token' }), stream: hostStreamId, channel: host.id });
+    await line('vs_opted', { ms: 21e3, user: other.id, username: other.username, metadata: JSON.stringify({ opted_out: true, interaction_id: 'vs-opt-tip' }), stream: hostStreamId, channel: host.id });
+    await line('vs_bad_json', { ms: 30e3, user: viewer.id, username: viewer.username, metadata: '{not json', stream: hostStreamId, channel: host.id });
+    await line('vs_array', { ms: 31e3, user: other.id, username: other.username, metadata: '[]', stream: hostStreamId, channel: host.id });
+    await line('vs_array_obj', { ms: 32e3, user: restUser.id, username: restUser.username, metadata: '[{"bot":true}]', stream: hostStreamId, channel: host.id });
+    await line('vs_number', { ms: 33e3, user: viewer.id, username: viewer.username, metadata: '42', stream: hostStreamId, channel: host.id });
+    await line('vs_bool', { ms: 34e3, user: other.id, username: other.username, metadata: 'true', stream: hostStreamId, channel: host.id });
+    await line('vs_string', { ms: 35e3, user: restUser.id, username: restUser.username, metadata: '"hello"', stream: hostStreamId, channel: host.id });
+    await line('vs_filtered', { ms: 40e3, user: viewer.id, username: viewer.username, filtered: 1, stream: hostStreamId, channel: host.id });
+    await line('vs_deleted', { ms: 41e3, user: viewer.id, username: viewer.username, deleted: 1, stream: hostStreamId, channel: host.id });
+    await line('vs_expired', { ms: 42e3, user: viewer.id, username: viewer.username, autoDeleteAt: past, stream: hostStreamId, channel: host.id });
+    await line('vs_future', { ms: 43e3, user: viewer.id, username: viewer.username, autoDeleteAt: future, stream: hostStreamId, channel: host.id });
+    await line('vs_relay', { ms: 44e3, username: '[Twitch] GhostVS', platform: 'twitch', stream: hostStreamId, channel: host.id });
+    await line('vs_system', { ms: 45e3, user: viewer.id, username: viewer.username, type: 'system', stream: hostStreamId, channel: host.id });
+    await line('vs_other_stream', { ms: 46e3, user: viewer.id, username: viewer.username, stream: otherStreamId, channel: host.id });
+    await line('vs_other_channel', { ms: 47e3, user: viewer.id, username: viewer.username, stream: hostStreamId, channel: other.id });
+    await h.db.run("INSERT INTO hidden_relay_users (channel_id, platform, external_username, action, created_by) VALUES (?, 'twitch', 'GhostVS', 'hide', ?)", [hostChannelId, host.id]);
+
+    const vsRead = async (q, status = 200, cap = 'chat.messages.read') => {
+        const r = await h.http('GET', `/internal/chat/viewer-style/messages?${q}`, { token: token(cap) });
+        assert.strictEqual(r.status, status, `${q}: ${r.text}`);
+        return r.body;
+    };
+    const query = `stream_id=${hostStreamId}&channel_user_id=${host.id}&limit=100`;
+    const out = await vsRead(query);
+    const returnedIds = out.messages.map((m) => m.id);
+    assert.deepStrictEqual(returnedIds, [...returnedIds].sort((a, b) => b - a), 'newest first');
+    const expected = ['vs_future', 'vs_opted', 'vs_bot', 'vs_json_null', 'vs_object', 'vs_note', 'vs_empty', 'vs_null'].map((k) => ids[k]);
+    assert.deepStrictEqual(returnedIds, expected, 'only visible chat rows in this stream+channel; malformed provenance omitted');
+    for (const gone of ['vs_bad_json', 'vs_array', 'vs_array_obj', 'vs_number', 'vs_bool', 'vs_string', 'vs_filtered', 'vs_deleted', 'vs_expired', 'vs_relay', 'vs_system', 'vs_other_stream', 'vs_other_channel']) {
+        assert.ok(!returnedIds.includes(ids[gone]), `${gone} never returned by viewer-style route`);
+    }
+    const byId = new Map(out.messages.map((m) => [m.id, m]));
+    for (const name of ['vs_null', 'vs_empty', 'vs_note', 'vs_object', 'vs_json_null']) {
+        const row = byId.get(ids[name]);
+        assert.ok(Object.prototype.hasOwnProperty.call(row, 'metadata') && row.metadata === null, `${name}: known absence is metadata:null`);
+        assert.strictEqual(parseMetadataStrict(row).ok, true, `${name}: accepted by strict consumer`);
+    }
+    assert.deepStrictEqual(JSON.parse(byId.get(ids.vs_bot).metadata), { bot: true });
+    assert.deepStrictEqual(JSON.parse(byId.get(ids.vs_opted).metadata), { opted_out: true });
+    assert.strictEqual(byId.get(ids.vs_future).auto_delete_at, future);
+    const requiredKeys = ['anon_id', 'auto_delete_at', 'channel_user_id', 'id', 'is_deleted', 'is_filtered', 'is_global', 'message', 'message_type', 'metadata', 'reply_to_id', 'source_platform', 'stream_id', 'timestamp', 'user_id', 'username'];
+    for (const row of out.messages) assert.deepStrictEqual(Object.keys(row).sort(), requiredKeys, 'viewer-style row shape matches Live strict consumer');
+    const consumerRows = strictConsumer(out.messages).map((m) => m.id);
+    assert.deepStrictEqual(consumerRows.sort((a, b) => a - b), ['vs_future', 'vs_null', 'vs_empty', 'vs_note', 'vs_object', 'vs_json_null'].map((k) => ids[k]).sort((a, b) => a - b),
+        'strict consumer counts known-absence humans and drops sanitized flagged rows; malformed rows never appear');
+    const wire = JSON.stringify(out);
+    for (const secret of ['vs-thread-secret', 'vs-token-secret', 'vs-bot-thread', 'vs-bot-token', 'vs-opt-tip', 'private-note', 'thread_id', 'interaction_id', 'token', 'GhostVS']) {
+        assert.ok(!wire.includes(secret), `viewer-style response must not expose ${secret}`);
+    }
+
+    // A page of malformed + only two known-absence humans cannot become a valid 3-viewer set.
+    const vsStream2 = h.addStream(host.id, hostChannelId);
+    await h.ctx.sync();
+    await line('vs2_ok1', { ms: 10e3, user: viewer.id, username: viewer.username, metadata: null, stream: vsStream2, channel: host.id });
+    await line('vs2_ok2', { ms: 11e3, user: other.id, username: other.username, metadata: '', stream: vsStream2, channel: host.id });
+    await line('vs2_bad', { ms: 12e3, user: restUser.id, username: restUser.username, metadata: '{broken', stream: vsStream2, channel: host.id });
+    const out2 = await vsRead(`stream_id=${vsStream2}&channel_user_id=${host.id}&limit=100`);
+    assert.deepStrictEqual(out2.messages.map((m) => m.id), [ids.vs2_ok2, ids.vs2_ok1], 'malformed third row is omitted');
+    assert.ok(strictConsumer(out2.messages).length < 3, 'strict consumer never reaches the 3-viewer threshold from a malformed row');
+
+    // Limit bounds, exact query keys, positive ints, and capability isolation.
+    assert.strictEqual((await vsRead(`stream_id=${hostStreamId}&channel_user_id=${host.id}&limit=1`)).messages.length, 1, 'limit is honored');
+    assert.strictEqual((await vsRead(`stream_id=${hostStreamId}&channel_user_id=${host.id}&limit=100000`)).messages.length, 8, 'limit clamps to the bounded maximum');
+    for (const bad of [`stream_id=${hostStreamId}`, `channel_user_id=${host.id}`, query + '&extra=1', 'stream_id=abc&channel_user_id=1',
+        `stream_id=0&channel_user_id=${host.id}`, `stream_id=${hostStreamId}&channel_user_id=0`, `${query.replace('limit=100', 'limit=0')}`,
+        `${query.replace('limit=100', 'limit=abc')}`, `stream_id=${hostStreamId}&stream_id=2&channel_user_id=${host.id}`]) {
+        await vsRead(bad, 400);
+    }
+    assert.strictEqual((await h.http('GET', `/internal/chat/viewer-style/messages?${query}`, { token: h.serviceToken(['chat.moderation.write']) })).status, 403);
+    assert.strictEqual((await h.http('GET', `/internal/chat/viewer-style/messages?${query}`, { token: h.serviceToken(['chat.messages.read'], { aud: 'openvibe.live' }) })).status, 401);
+    assert.strictEqual((await h.http('GET', `/internal/chat/viewer-style/messages?${query}`, { token: token('chat.messages.read'), headers: { 'X-Forwarded-For': '1.2.3.4' } })).status, 403);
+
+    // A DB failure stays a 503 (and the next read is current).
+    const realAll = h.db.all;
+    const realError = console.error;
+    console.error = () => {};
+    try {
+        h.db.all = async () => { throw new Error('db down'); };
+        await vsRead(query, 503);
+    } finally {
+        h.db.all = realAll;
+        console.error = realError;
+    }
+    assert.strictEqual((await vsRead(query)).messages.length, 8, 'visible rows return after the failure');
+
+    await h.db.run('DELETE FROM hidden_relay_users WHERE channel_id = ?', [hostChannelId]);
+    await h.db.run('DELETE FROM chat_messages WHERE stream_id = ANY(?::bigint[])', [[hostStreamId, vsStream2]]);
+});
+
+t('REST send and edit persist the filter decision: scrubbed rows are is_filtered=1, hidden from ordinary reads, visible to moderation precheck', async () => {
     const ws = await h.ws();
     ws.sendJson({ type: 'join' });
     await ws.next((m) => m.type === 'auth');
@@ -322,12 +499,14 @@ t('REST send and edit persist the filter decision: scrubbed rows are is_filtered
         const filteredId = Number(rows[0].id);
         assert.strictEqual(rows[0].message, 'my ******** is here', 'stored text is scrubbed');
         assert.strictEqual(Number(rows[0].is_filtered), 1, 'REST filter decision is persisted');
-        assert.deepStrictEqual((await page(`user_id=${restUser.id}`)).messages, [], 'ordinary internal read excludes the scrubbed REST line');
-        assert.deepStrictEqual(await page(`user_id=${restUser.id}&tail=1`), { ok: true, messages: [], max_id: null }, 'tail max_id excludes the scrubbed REST line');
-        assert.deepStrictEqual((await page(`user_id=${restUser.id}&after_id=1`)).messages, [], 'forward page excludes the scrubbed REST line');
-        const filteredPoint = await page(`id=${filteredId}`);
-        assert.deepStrictEqual(filteredPoint.messages.map((m) => [m.id, m.message, m.is_filtered]), [[filteredId, 'my ******** is here', 1]]);
-        assert.strictEqual(filteredPoint.max_id, filteredId);
+        const filteredPage = await page(`user_id=${restUser.id}`);
+        assert.deepStrictEqual(filteredPage.messages, [], 'ordinary internal read excludes the scrubbed REST line');
+        assert.strictEqual(filteredPage.max_id, filteredId, 'scoped max_id is the raw matching-id boundary');
+        assert.deepStrictEqual(await page(`user_id=${restUser.id}&tail=1`), { ok: true, messages: [], max_id: filteredId }, 'tail keeps the numeric continuation for a filtered newest row');
+        assert.deepStrictEqual(await page(`user_id=${restUser.id}&after_id=1`), { ok: true, messages: [], max_id: filteredId }, 'forward page excludes the scrubbed REST line but keeps the boundary');
+        assert.deepStrictEqual(await page(`id=${filteredId}`), { ok: true, messages: [], max_id: null }, 'ordinary point read hides the scrubbed REST line');
+        const filteredPoint = await moderationMessage(filteredId);
+        assert.deepStrictEqual([filteredPoint.message.id, filteredPoint.message.message, filteredPoint.message.is_filtered], [filteredId, 'my ******** is here', 1]);
 
         const clean = await h.http('POST', '/api/chat/send', { token: restUser.token, body: { message: 'a clean REST line' } });
         assert.strictEqual(clean.status, 200, clean.text);
@@ -346,7 +525,8 @@ t('REST send and edit persist the filter decision: scrubbed rows are is_filtered
         const editedRow = await h.db.get('SELECT message, is_filtered FROM chat_messages WHERE id = ?', [cleanId]);
         assert.deepStrictEqual([editedRow.message, Number(editedRow.is_filtered)], ['my ******** is here', 1], 'scrubbed edit persists is_filtered=1');
         assert.deepStrictEqual((await page(`user_id=${restUser.id}`)).messages, [], 'ordinary read excludes the scrubbed edit');
-        assert.strictEqual((await page(`id=${cleanId}`)).messages[0].is_filtered, 1, 'point precheck still finds the scrubbed edit');
+        assert.deepStrictEqual(await page(`id=${cleanId}`), { ok: true, messages: [], max_id: null }, 'ordinary point read hides the scrubbed edit');
+        assert.strictEqual((await moderationMessage(cleanId)).message.is_filtered, 1, 'moderation precheck still finds the scrubbed edit');
         const cleaned = await h.http('PATCH', `/api/chat/messages/${cleanId}`, { token: restUser.token, body: { message: 'clean again' } });
         assert.strictEqual(cleaned.status, 200, cleaned.text);
         const cleanedRow = await h.db.get('SELECT message, is_filtered FROM chat_messages WHERE id = ?', [cleanId]);

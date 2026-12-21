@@ -6,12 +6,14 @@
  *   POST /internal/chat/stats                         chat.stats.read             chat.stats-request@1 → chat.stats-result@1
  *                                                                                   kind site-daily → chat.site-daily-result@1 { days }
  *   GET  /internal/chat/messages                      chat.messages.read          → chat.messages-page@1
+ *   GET  /internal/chat/viewer-style/messages         chat.messages.read          → { messages } (Live's AI viewer style source)
  *   GET  /internal/chat/dm/block-state                chat.messages.read          → { blocked }
  *   POST /internal/chat/dm/peers                      chat.dm.peers.read          chat.dm-peers-result@1
  *                                                                                   { subject, candidates } → { subject, peers }
  *   GET  /internal/chat/timeline                      chat.analysis.read          → chat.timeline-result@1
  *   GET  /internal/chat/first-chat                    chat.analysis.read          → chat.first-chat-result@1 { first }
  *   GET  /internal/chat/first-chats                   chat.analysis.read          → { firsts, channel_firsts }
+ *   GET  /internal/chat/moderation/message/:id        chat.moderation.write       → { message } (delete precheck, any non-deleted row)
  *   GET  /internal/chat/moderation/pending-ip         chat.moderation.queue.read  → chat.moderation-queue-result@1 { pending_ip }
  *   GET  /internal/chat/moderation/relay-users        chat.moderation.queue.read  → { relay_users }
  *   GET  /internal/chat/moderation/relay-users/:id    chat.moderation.queue.read  → { relay_user }
@@ -27,16 +29,31 @@
  * Live passes as channelUserId to isFirstChatInChannel and channel_owner_id to
  * getChannelSoundByCommand (both stream.user_id), not Chat's ctx_channels.id.
  *
- * Every parameter is validated (unknown ones are 400) and bound. Ordinary list/page/tail reads never
- * return deleted, filtered or expired rows. An exact `id=` lookup is the authorized moderation
- * delete precheck (OpenVibe.Live's messageById → /api/mod/delete-message): it returns a non-deleted
- * target even when filtered, expired or hidden by relay policy, with the stream/channel/author
- * fields needed to authorize deletion; a deleted row is still not found. It is not a public read and
- * ordinary queries keep excluding those rows. The messages page returns sanitized eligibility
- * provenance (`metadata` with only allowlisted, server-derived bot/opt-out/moderation/expiry/owner
- * flags; raw stored metadata, IDs and tokens never leave), is_deleted, is_filtered and
- * auto_delete_at alongside the stored columns so privacy-sensitive readers (Live's AI viewer style
- * source) can verify row-level authorization and fail closed.
+ * Every parameter is validated (unknown ones are 400) and bound. Ordinary list/page/tail reads (and
+ * point `id=` reads) never return deleted, moderation-filtered, expired or hidden-relay rows; hidden
+ * relay identities are masked in SQL with relay-visibility.js's rules and scopes (failing closed for
+ * relays on a relay-policy outage while native chat reads), so LIMIT fills with visible rows and
+ * every read is a constant, small number of SQL calls. For scoped filters, `max_id` is an opaque raw
+ * matching-id high-water boundary (ignoring visibility and relay masking), monotonic across cold
+ * starts, hide/unhide, expiry, filtering and soft deletion, and fully masked pages still answer a
+ * numeric continuation; a point `id=` read is not a continuation (`max_id` is the id only when
+ * visible, else null). Only the numeric id is revealed, never hidden content or handles.
+ *
+ * The moderation delete precheck (OpenVibe.Live's messageById → /api/mod/delete-message) is its own
+ * route, `GET /internal/chat/moderation/message/:id`, guarded by `chat.moderation.write` (the write
+ * capability the delete itself uses). It returns a compact non-deleted target row for filtered,
+ * expired or relay-hidden content with the stream/channel/author fields needed to authorize deletion,
+ * and `{ message: null }` for a missing or deleted row; no metadata column is selected. Ordinary
+ * `/messages` callers holding only `chat.messages.read` never see protected rows.
+ *
+ * Rows on `/messages` and `/viewer-style/messages` carry eligibility provenance as `metadata`: only
+ * allowlisted, server-derived bot/opt-out/moderation/expiry/owner flags (raw stored metadata, IDs and
+ * tokens never leave) plus `is_deleted`, `is_filtered` and `auto_delete_at`. `/viewer-style/messages`
+ * (Live#1657's dedicated stream+channel reader) returns only chat rows inside ordinary visibility and
+ * relay masking, newest first; stored metadata that is absent/empty/valid-object-without-flags is
+ * known absence (`metadata: null`), while malformed metadata (invalid JSON, arrays, scalars) is
+ * failed closed by omitting the row, so a strict consumer never mistakes corrupt provenance for an
+ * eligible human line.
  * Times in requests are epoch ms; chat_messages.timestamp is UTC 'YYYY-MM-DD HH:MM:SS' text, so a
  * window compares text and keeps the timestamp indexes.
  */
@@ -45,6 +62,7 @@
 const express = require('express');
 const db = require('../db/database');
 const dm = require('./dm');
+const relayVisibility = require('./relay-visibility');
 const serviceAuth = require('../net/service-auth');
 
 const MESSAGE_TYPES = ['chat', 'system', 'donation', 'command', 'tts', 'channel-sound', 'soundboard', 'clip'];
@@ -179,7 +197,7 @@ async function stats(req) {
 
 // ── N2: messages ──
 const MESSAGE_FILTERS = { channel_user_id: 'id', stream_id: 'id', user_id: 'id', anon_id: 80, username: 120, id: 'id' };
-const MESSAGE_COLUMNS = 'id, user_id, anon_id, username, message, message_type, is_global, stream_id, channel_user_id, source_platform, reply_to_id, timestamp, metadata, is_deleted, is_filtered, auto_delete_at';
+const MESSAGE_COLUMNS = 'cm.id, cm.user_id, cm.anon_id, cm.username, cm.message, cm.message_type, cm.is_global, cm.stream_id, cm.channel_user_id, cm.source_platform, cm.reply_to_id, cm.timestamp, cm.metadata, cm.is_deleted, cm.is_filtered, cm.auto_delete_at';
 
 // Eligibility provenance allowlist for Live's AI viewer style source (OpenVibe.Live#1657). Raw
 // chat_messages.metadata is a general JSON sidecar (viewer thread ids, Tips interaction ids,
@@ -227,16 +245,26 @@ const markerPresent = (value) => {
 function anyFlag(obj, keys) { return keys.some((key) => has(obj, key) && flagTrue(obj[key])); }
 function anyMarker(obj, keys) { return keys.some((key) => has(obj, key) && markerPresent(obj[key])); }
 
-/** Stored metadata JSON (or null) → sanitized JSON string of allowlisted eligibility provenance, or null. */
-function metadataProvenance(raw) {
-    if (raw == null) return null;
+/**
+ * Strict stored-metadata parse for eligibility: { ok:true, meta } for known absence (null, blank text,
+ * JSON null, or a JSON object) and { ok:false } for malformed provenance (bad JSON, arrays, scalars).
+ */
+function metadataObject(raw) {
+    if (raw == null) return { ok: true, meta: null };
     let meta = raw;
     if (typeof raw === 'string') {
         const trimmed = raw.trim();
-        if (!trimmed) return null;
-        try { meta = JSON.parse(trimmed); } catch { return null; }
+        if (!trimmed) return { ok: true, meta: null };
+        try { meta = JSON.parse(trimmed); } catch { return { ok: false, meta: null }; }
     }
-    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
+    if (meta === null) return { ok: true, meta: null };
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return { ok: false, meta: null };
+    return { ok: true, meta };
+}
+
+/** Parsed metadata object → canonical eligibility flags object, or null when none/known absence. */
+function provenanceOf(meta) {
+    if (!meta) return null;
     const out = {};
     let bot = anyFlag(meta, BOT_FLAG_KEYS);
     let source = null;
@@ -256,8 +284,103 @@ function metadataProvenance(raw) {
     if (anyFlag(meta, FILTERED_FLAG_KEYS) || anyMarker(meta, FILTERED_MARKER_KEYS)) out.filtered = true;
     if (anyFlag(meta, EXPIRED_FLAG_KEYS) || anyMarker(meta, EXPIRY_KEYS)) out.expired = true;
     if (anyFlag(meta, OWNER_FLAG_KEYS)) out.owner = true;
-    return Object.keys(out).length ? JSON.stringify(out) : null;
+    return Object.keys(out).length ? out : null;
 }
+
+/** Stored metadata JSON (or null) → sanitized JSON string of allowlisted eligibility provenance, or null. */
+function metadataProvenance(raw) {
+    const parsed = metadataObject(raw);
+    if (!parsed.ok || !parsed.meta) return null;
+    const out = provenanceOf(parsed.meta);
+    return out ? JSON.stringify(out) : null;
+}
+
+// Public-history visibility: deleted, moderation-filtered and expired rows never leave the read API.
+const MESSAGE_VISIBILITY = [
+    'cm.is_deleted = 0',
+    'COALESCE(cm.is_filtered, 0) = 0',
+    "(cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())",
+].join(' AND ');
+
+// Hidden relay identities are matched in SQL with relay-visibility.js's exact rules: platformOf(),
+// fold(), the [platform] name / platform:name prefixes, and per-row scope (the stream's channel, the
+// channel-owner lookup, Global when the line is unscoped, or unknown policy = hidden). Pushing the
+// rules into SQL lets LIMIT fill with visible rows and keeps every read a constant number of SQL
+// calls, even behind thousands of masked rows.
+const RELAY_WS_CHARS = ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+const RELAY_WS_SQL = `'${RELAY_WS_CHARS}'`;
+const RELAY_WS_CLASS = `[${RELAY_WS_CHARS}]`;
+const relayTrim = (expr) => `btrim(${expr}, ${RELAY_WS_SQL})`;
+const relayPlatform = (expr) => `CASE lower(${relayTrim(expr)}) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END`;
+
+/** One bounded read of the hidden-relay policy, normalized exactly as relay-visibility.js does. */
+async function loadRelayRules() {
+    try {
+        const rows = await db.all('SELECT channel_id, platform, external_username FROM hidden_relay_users');
+        const global = new Map();
+        const scoped = new Map();
+        for (const row of rows) {
+            const platform = relayVisibility.platformOf(row.platform);
+            if (!platform) continue;
+            const handle = String(row.external_username || '').trim().toLowerCase();
+            const pairKey = `${platform}\u0000${handle}`;
+            if (row.channel_id == null) {
+                if (!global.has(pairKey)) global.set(pairKey, [platform, handle]);
+                continue;
+            }
+            const channel = Number(row.channel_id);
+            if (!(Number.isSafeInteger(channel) && channel > 0)) continue;
+            let pairs = scoped.get(channel);
+            if (!pairs) { pairs = new Map(); scoped.set(channel, pairs); }
+            if (!pairs.has(pairKey)) pairs.set(pairKey, [platform, handle]);
+        }
+        return {
+            available: true, global: [...global.values()],
+            scoped: [...scoped.entries()].map(([channel, pairs]) => [channel, [...pairs.values()]]),
+        };
+    } catch {
+        return null;   // Relay-policy outage: fail closed for relays, never hide native chat.
+    }
+}
+
+function relayPairsSql(pairs, rowPlatform, rowHandle, params) {
+    if (!pairs.length) return 'FALSE';
+    const tuples = pairs.map(([platform, handle]) => { params.push(platform, handle); return '(?, ?)'; }).join(', ');
+    return `((${rowPlatform}, ${rowHandle}) IN (${tuples}))`;
+}
+
+/** SQL predicate for hidden relay identities; a null rule set is the fail-closed relay-only mask. */
+function relayVisibilitySql(ruleSet) {
+    // Requires `chat_messages cm LEFT JOIN ctx_streams s LEFT JOIN ctx_channels c` in the FROM clause.
+    const sourcePlatform = relayPlatform("COALESCE(cm.source_platform, '')");
+    const relayName = relayTrim("COALESCE(cm.username, '')");
+    const bracketTag = `substring(${relayName} from '^\\[([A-Za-z]+)\\]')`;
+    const colonTag = `substring(${relayName} from '^([A-Za-z]+):')`;
+    const bracketMatch = `${relayName} ~ '^\\[[A-Za-z]+\\]${RELAY_WS_CLASS}*[^${RELAY_WS_CHARS}]'`;
+    const colonMatch = `${relayName} ~ '^[A-Za-z]+:.+'`;
+    const bracketPlatform = `CASE WHEN ${bracketMatch} THEN ${relayPlatform(bracketTag)} END`;
+    const colonPlatform = `CASE WHEN ${colonMatch} THEN ${relayPlatform(colonTag)} END`;
+    const rowPlatform = `COALESCE(${sourcePlatform}, ${bracketPlatform}, ${colonPlatform})`;
+    const bracketHandle = `lower(${relayTrim(`substring(${relayName} from '^\\[[A-Za-z]+\\](.*)$')`)})`;
+    const colonHandle = `lower(${relayTrim(`substring(${relayName} from '^[A-Za-z]+:(.*)$')`)})`;
+    const rowHandle = `CASE WHEN ${bracketPlatform} IS NOT NULL THEN ${bracketHandle} WHEN ${colonPlatform} IS NOT NULL THEN ${colonHandle} ELSE lower(${relayName}) END`;
+    const streamChannel = 'CASE WHEN s.channel_id > 0 THEN s.channel_id END';
+    const owner = 'COALESCE(CASE WHEN s.user_id > 0 THEN s.user_id END, CASE WHEN cm.channel_user_id > 0 THEN cm.channel_user_id END)';
+    const scope = `COALESCE(${streamChannel}, CASE WHEN c.id > 0 THEN c.id END)`;
+    const unknownPolicy = `(${scope} IS NULL AND (COALESCE(cm.stream_id, 0) > 0 OR ${owner} IS NOT NULL))`;
+    const params = [];
+    if (!ruleSet) return { sql: `NOT (${rowPlatform} IS NOT NULL)`, params };
+    const match = [];
+    if (ruleSet.global.length) match.push(relayPairsSql(ruleSet.global, rowPlatform, rowHandle, params));
+    for (const [channel, pairs] of ruleSet.scoped) {
+        params.push(channel);
+        match.push(`(${scope} IS NOT NULL AND ${scope} = ? AND ${relayPairsSql(pairs, rowPlatform, rowHandle, params)})`);
+    }
+    const ruleMatch = match.length ? `(${match.join(' OR ')})` : 'FALSE';
+    return { sql: `NOT (${rowPlatform} IS NOT NULL AND (${unknownPolicy} OR ${ruleMatch}))`, params };
+}
+
+const MESSAGE_FROM = 'chat_messages cm LEFT JOIN ctx_streams s ON s.id = cm.stream_id AND cm.stream_id > 0 LEFT JOIN ctx_channels c ON c.user_id = COALESCE(CASE WHEN s.user_id > 0 THEN s.user_id END, CASE WHEN cm.channel_user_id > 0 THEN cm.channel_user_id END)';
 
 function messageRow(r) {
     return {
@@ -274,30 +397,121 @@ async function messages(req) {
     const q = query(req, { ...MESSAGE_FILTERS, after_id: 'id', before_id: 'id', limit: 'id', tail: 'flag', types: 'types' });
     const filters = Object.keys(MESSAGE_FILTERS).filter((k) => q[k] != null);
     if (filters.length !== 1) bad('Give exactly one of channel_user_id, stream_id, user_id, anon_id, username or id');
-    const filter = filters[0];
-    const point = filter === 'id';
-    // Exact id= is Live's moderation delete precheck (messageById): a non-deleted target may be
-    // filtered/expired/relay-hidden. Every other read (and max_id on pages/tail) stays clean.
-    const where = [`${filter} = ?`, 'is_deleted = 0'];
-    if (!point) {
-        where.push('COALESCE(is_filtered, 0) = 0', '(auto_delete_at IS NULL OR datetime(auto_delete_at) > ov_now())');
+    const field = filters[0];
+    const where = [`cm.${field} = ?`];
+    const params = [q[field]];
+    if (q.types) { where.push(`cm.message_type IN (${q.types.map(() => '?').join(', ')})`); params.push(...q.types); }
+
+    if (field === 'id') {
+        // A point read is not a continuation: only a visible row answers with its id as max_id; a
+        // missing/deleted/filtered/expired/relay-hidden point row answers {messages:[], max_id:null}.
+        const relay = relayVisibilitySql(await loadRelayRules());
+        const rows = await db.all(
+            `SELECT ${MESSAGE_COLUMNS} FROM ${MESSAGE_FROM}
+                WHERE ${[...where, MESSAGE_VISIBILITY, relay.sql].join(' AND ')} LIMIT 1`,
+            [...params, ...relay.params]);
+        const row = rows[0] || null;
+        const max_id = row ? Number(row.id) : null;
+        if (q.tail || !row) return { messages: [], max_id };
+        const rowId = Number(row.id);
+        if ((q.after_id != null && !(rowId > q.after_id)) || (q.before_id != null && !(rowId < q.before_id))) {
+            return { messages: [], max_id };
+        }
+        return { messages: [messageRow(row)], max_id };
     }
-    const params = [q[filter]];
-    if (q.types) { where.push(`message_type IN (${q.types.map(() => '?').join(', ')})`); params.push(...q.types); }
-    const max = await db.get(`SELECT MAX(id) AS max_id FROM chat_messages WHERE ${where.join(' AND ')}`, params);
-    const max_id = num(max && max.max_id);
+
+    // Opaque raw high-water boundary for the exact filter and types, ignoring visibility and relay
+    // masking: one aggregate read, scoped to the filter, and monotonic across hide/unhide, expiry,
+    // filtering, soft deletion and cold starts. It never reveals hidden content, handles or row shapes.
+    const rawWhere = [`${field} = ?`];
+    const rawParams = [q[field]];
+    if (q.types) { rawWhere.push(`message_type IN (${q.types.map(() => '?').join(', ')})`); rawParams.push(...q.types); }
+    const maxRow = await db.get(`SELECT MAX(id) AS id FROM chat_messages WHERE ${rawWhere.join(' AND ')}`, rawParams);
+    const max_id = num(maxRow && maxRow.id);
     if (q.tail) return { messages: [], max_id };
-    const page = [...where];
+
+    const pageWhere = [...where];
     const pageParams = [...params];
-    if (q.after_id != null) { page.push('id > ?'); pageParams.push(q.after_id); }
-    if (q.before_id != null) { page.push('id < ?'); pageParams.push(q.before_id); }
+    if (q.after_id != null) { pageWhere.push('cm.id > ?'); pageParams.push(q.after_id); }
+    if (q.before_id != null) { pageWhere.push('cm.id < ?'); pageParams.push(q.before_id); }
     // after_id pages forward (oldest first); otherwise newest first, back from before_id.
     const order = q.after_id != null ? 'ASC' : 'DESC';
+    const relay = relayVisibilitySql(await loadRelayRules());
     const rows = await db.all(
-        `SELECT ${MESSAGE_COLUMNS} FROM chat_messages WHERE ${page.join(' AND ')} ORDER BY id ${order} LIMIT ?`,
-        [...pageParams, limit(q.limit, 100, MAX_MESSAGES)]);
-    const visible = point ? rows : await require('./relay-visibility').filter(rows);
-    return { messages: visible.map(messageRow), max_id };
+        `SELECT ${MESSAGE_COLUMNS} FROM ${MESSAGE_FROM}
+         WHERE ${[...pageWhere, MESSAGE_VISIBILITY, relay.sql].join(' AND ')}
+         ORDER BY cm.id ${order} LIMIT ?`,
+        [...pageParams, ...relay.params, limit(q.limit, 100, MAX_MESSAGES)]);
+    return { messages: rows.map(messageRow), max_id };
+}
+
+/**
+ * OpenVibe.Live#1657's dedicated AI viewer style read: one verified public stream and its channel,
+ * newest first, visible ordinary chat only. Malformed stored metadata is omitted (fail closed) so a
+ * strict consumer cannot read corrupt provenance as known absence; absent/empty/valid-object-without-
+ * flags rows are returned with `metadata: null`, and flagged rows carry sanitized eligibility JSON.
+ */
+async function viewerStyleMessages(req) {
+    const q = query(req, { stream_id: 'id', channel_user_id: 'id', limit: 'id' });
+    if (q.stream_id == null || q.channel_user_id == null) bad('stream_id and channel_user_id are required');
+    const relay = relayVisibilitySql(await loadRelayRules());
+    const take = limit(q.limit, 100, MAX_MESSAGES);
+    const messages = [];
+    let before = null;
+    // Hidden/filtered/relay/deleted rows are excluded in SQL, so LIMIT normally fills in one read.
+    // Malformed stored metadata is omitted in JS; bounded follow-up pages keep a malformed newest
+    // run from starving older valid rows (fail closed, constant pass cap).
+    for (let pass = 0; pass < 20 && messages.length < take; pass++) {
+        const want = take - messages.length;
+        const cursorSql = before == null ? '' : ' AND cm.id < ?';
+        const pageParams = [q.stream_id, q.channel_user_id, ...relay.params];
+        if (before != null) pageParams.push(before);
+        pageParams.push(want);
+        const rows = await db.all(
+            `SELECT ${MESSAGE_COLUMNS} FROM ${MESSAGE_FROM}
+             WHERE cm.stream_id = ? AND cm.channel_user_id = ? AND cm.message_type = 'chat'
+               AND ${MESSAGE_VISIBILITY} AND ${relay.sql}${cursorSql}
+             ORDER BY cm.id DESC LIMIT ?`, pageParams);
+        for (const row of rows) {
+            const parsed = metadataObject(row.metadata);
+            if (!parsed.ok) continue;   // Malformed provenance fails closed; never collapse to known absence.
+            const out = messageRow(row);
+            const provenance = parsed.meta ? provenanceOf(parsed.meta) : null;
+            out.metadata = provenance ? JSON.stringify(provenance) : null;
+            messages.push(out);
+        }
+        if (rows.length < want) break;
+        before = Number(rows[rows.length - 1].id);
+    }
+    return { messages };
+}
+
+// ── Moderation message lookup (Live's delete precheck) ──
+function moderationMessageRow(r) {
+    return {
+        id: Number(r.id), stream_id: num(r.stream_id), channel_user_id: num(r.channel_user_id),
+        user_id: num(r.user_id), anon_id: text(r.anon_id), username: text(r.username), message: String(r.message),
+        message_type: r.message_type || 'chat', source_platform: text(r.source_platform),
+        timestamp: String(r.timestamp || ''), is_deleted: Number(r.is_deleted) ? 1 : 0,
+        is_filtered: Number(r.is_filtered) ? 1 : 0, auto_delete_at: text(r.auto_delete_at),
+    };
+}
+
+/**
+ * Authorized moderation precheck for deleting one message: returns a non-deleted target even when
+ * filtered, expired or relay-hidden, with only the compact authorization fields; a missing/deleted
+ * row answers `{ message: null }`. No metadata/internal sidecar is selected or returned.
+ */
+async function moderationMessage(req) {
+    query(req, {});
+    const raw = String(req.params.id == null ? '' : req.params.id);
+    const messageId = /^\d{1,16}$/.test(raw) ? Number(raw) : NaN;
+    if (!id(messageId)) bad('Invalid id');
+    const row = await db.get(
+        `SELECT id, stream_id, channel_user_id, user_id, anon_id, username, message, message_type, source_platform,
+                timestamp, is_deleted, is_filtered, auto_delete_at
+         FROM chat_messages WHERE id = ? AND is_deleted = 0 LIMIT 1`, [messageId]);
+    return { message: row ? moderationMessageRow(row) : null };
 }
 
 // ── N2b: DM block state ──
@@ -564,6 +778,7 @@ async function archiveRemovalRequests(req) {
 const router = express.Router();
 router.post('/stats', serviceAuth.guard('chat.stats.read'), route('stats', stats));
 router.get('/messages', serviceAuth.guard('chat.messages.read'), route('messages', messages));
+router.get('/viewer-style/messages', serviceAuth.guard('chat.messages.read'), route('viewer-style-messages', viewerStyleMessages));
 router.get('/dm/block-state', serviceAuth.guard('chat.messages.read'), route('dm-block-state', dmBlockState));
 router.post('/dm/peers', serviceAuth.guard('chat.dm.peers.read'), async (req, res) => {
     try { res.json(await dmPeers(req)); }
@@ -577,6 +792,7 @@ router.get('/timeline', serviceAuth.guard('chat.analysis.read'), route('timeline
 router.get('/first-chat', serviceAuth.guard('chat.analysis.read'), route('first-chat', firstChat));
 router.get('/first-chats', serviceAuth.guard('chat.analysis.read'), route('first-chats', firstChats));
 const queue = serviceAuth.guard('chat.moderation.queue.read');
+router.get('/moderation/message/:id', serviceAuth.guard('chat.moderation.write'), route('moderation-message', moderationMessage));
 router.get('/moderation/pending-ip', queue, route('pending-ip', pendingIp));
 router.get('/moderation/relay-users', queue, route('relay-users', relayUsers));
 router.get('/moderation/relay-users/:id', queue, route('relay-user', relayUser));
