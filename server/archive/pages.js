@@ -210,6 +210,17 @@ function createLogRoutes({ config }) {
             if (probe.messages.length) days.push(day);
         }
         const relayDays = Object.fromEntries(Object.entries(await archive.relayDays({ since: shiftDay(todayUtc(), -13) })).filter(([p]) => PLATFORM_NAMES[p]));
+        const busiest = await archive.busiestRooms({ since: shiftDay(todayUtc(), -13), limit: 10 });
+        const busyHtml = `<h2>Busiest public rooms and channels</h2>`
+            + (busiest.length
+                ? `<p class="ov-logs-days">${busiest.map((p) => {
+                    const href = p.serverSlug
+                        ? `/logs/rooms/${encodeURIComponent(p.serverSlug)}/${encodeURIComponent(p.slug)}/${p.day}`
+                        : `/logs/rooms/${encodeURIComponent(p.slug)}/${p.day}`;
+                    const title = p.serverName ? `${p.serverName} · ${p.name}` : p.name;
+                    return `<a href="${esc(href)}">${esc(title)}</a> — ${p.messages} public message${p.messages === 1 ? '' : 's'} (latest ${esc(p.day)})`;
+                }).join('<br>')}</p>`
+                : '<p>No public room messages are archived yet.</p>');
         return send(req, res, {
             fullTitle: 'Chat logs archive', path: '/logs', robots: 'index, follow',
             description: 'The public OpenVibe.Chat archive: global chat and public rooms, searchable and crawlable. Private messages and removed messages are never here.',
@@ -223,6 +234,7 @@ function createLogRoutes({ config }) {
                 + `<form class="ov-logs-form" method="get" action="/logs/u">`
                 + `<label>A person's archived messages <input type="text" name="name" required></label>`
                 + `<button type="submit">Open</button></form>`
+                + busyHtml
                 + `<h2>Recent days in global chat</h2>`
                 + (days.length ? `<p class="ov-logs-days">${days.map((d) => `<a href="/logs/global/${d}">${d}</a>`).join('<br>')}</p>` : '<p>No global messages are archived yet.</p>')
                 + Object.entries(relayDays).map(([plat, ds]) => `<h2>Recent days on ${esc(PLATFORM_NAMES[plat])}</h2><p class="ov-logs-days">${ds.map((d) => `<a href="/logs/relay/${plat}/${d}">${d}</a>`).join('<br>')}</p>`).join('')

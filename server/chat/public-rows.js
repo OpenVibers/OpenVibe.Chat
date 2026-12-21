@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Public serialization of chat_messages rows on HTTP routes.
+ * Public serialization of chat messages for HTTP and public WebSocket delivery.
  *
  * chat_messages.metadata is a general JSON sidecar shared by several writers: display payloads the chat
  * UIs draw (event cards, channel sounds, soundboards, donations/goals, clips, translations, VIP badges)
@@ -258,6 +258,19 @@ function publicMetadataString(raw) {
     return clean ? JSON.stringify(clean) : null;
 }
 
+/**
+ * Serialize an ordinary public socket frame without modifying the saved/input message. Live ingress
+ * sends metadata objects, while older callers can forward a stored JSON string; keep that wire
+ * shape while applying the same allowlist. Other socket protocols keep their own nested envelopes.
+ */
+function publicFrameJson(frame) {
+    if (!isObject(frame) || (frame.type !== 'chat' && !has(frame, 'metadata'))) return JSON.stringify(frame);
+    return JSON.stringify(frame, (key, value) => {
+        if (key !== 'metadata') return value;
+        return typeof value === 'string' ? publicMetadataString(value) : sanitizePublicMetadata(value);
+    });
+}
+
 function walkMetadata(value, seen) {
     if (!value || typeof value !== 'object' || seen.has(value)) return value;
     seen.add(value);
@@ -294,4 +307,4 @@ function publicRows(rows) {
     return rows;
 }
 
-module.exports = { sanitizePublicMetadata, publicMetadataString, publicRows };
+module.exports = { sanitizePublicMetadata, publicMetadataString, publicRows, publicFrameJson };
