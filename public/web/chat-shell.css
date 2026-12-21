@@ -660,7 +660,12 @@ html.oc-shell-channel .oc-embedded .oc-app > .oc-side { display: none; }
 .oc-global-toolbar .oc-global-live { width: 8px; height: 8px; margin: 0; border-radius: 50%; flex: none; background: var(--oc-ok-fill, #22c55e); }
 .oc-col-main > .oc-global-toolbar > .oc-chan-tools { display: flex; flex: none; gap: 0; margin: 0; }
 .oc-global-toolbar .oc-icon-btn { flex: 0 0 auto; width: 44px; height: 44px; }
+.oc-global-toolbar .oc-global-nav-toggle { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
+.oc-global-toolbar .oc-global-nav-toggle[hidden] { display: none; }
 .oc-global-toolbar .oc-icon-btn > svg { width: 22px; height: 22px; }
+/* Direct openvibe.chat carries the Global sidebar as the shared navbar's lead slot; keep that target 44 px at every
+   width (the embedded host's own slot is sized by OpenVibe.Shared). */
+.openvibe-navbar .ovnav-slot.ovnav-lead { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
 .oc-global-toolbar .oc-here-btn { display: inline-flex; width: auto; min-width: 44px; height: 44px; padding: 0 6px; justify-content: center; }
 /* Keep the real Shared composer and the no-script form's controls equally easy to tap in Global. */
 .oc-global-toolbar ~ .oc-dock :is(.oc-compose-add, .oc-emoji-toggle, .oc-send, .ovt-c-tools > .ovt-btn, .ovt-send) {
@@ -687,7 +692,10 @@ html.oc-shell-channel .oc-embedded .oc-app > .oc-side { display: none; }
 .oc-app:not([data-oc-panel="side"]) > .oc-side:has(> #oc-global-nav) { display: none; }
 /* A host which intentionally asks for only one channel/server still does not expose app navigation. */
 html:is(.oc-shell-server, .oc-shell-channel) .oc-embedded .oc-app:has(> .oc-col-main > .oc-global-toolbar) { grid-template-columns: minmax(0, 1fr); }
-html:is(.oc-shell-server, .oc-shell-channel) .oc-embedded :is(.oc-global-nav-toggle, .oc-side:has(> #oc-global-nav)) { display: none; }
+/* Opening Global's own navigation from its server-rendered toggle/link (or a host navbar button) still shows the same
+   drawer in a restricted shell; closed, the host's one-server / one-channel layout stays full width. */
+html:is(.oc-shell-server, .oc-shell-channel) .oc-embedded .oc-app[data-oc-panel="side"] > .oc-side:has(> #oc-global-nav) { display: flex; }
+html:is(.oc-shell-server, .oc-shell-channel) .oc-embedded .oc-app:has(> .oc-col-main > .oc-global-toolbar)[data-oc-panel="side"] > .oc-col-main { display: none; }
 #oc-global-nav { padding: 12px; }
 .oc-global-nav-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .oc-global-nav-head h2 { font-size: 1.05rem; margin: 0; }
