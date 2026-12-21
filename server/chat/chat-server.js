@@ -95,6 +95,19 @@ const _channelByName = new Map();
 // The robot line's chat words (Live's /internal/chat-effects/hardware takes them as button:<word> and answers in words).
 const ROBOT_LINE_WORDS = new Set(['drive', 'join', 'line', 'turn', 'leave']);
 
+// Live's media effect wraps both validation and post-queue errors in HTTP 400.
+// Only recognized rejections that happened before queuing/payment are safe to retry.
+const mediaRefusal = /^(?:Usage: !sr <media url>|Give me a link to queue\.|Only direct media URLs are supported right now|Only http and https links are supported|Unsupported media URL\. Supported: YouTube, Vimeo, direct audio\/video files|Media requests are disabled for this channel|(?:YouTube|Vimeo|Direct media|Live stream) requests are disabled for this channel|That media is already in the queue|You already have \d+ active request\(s\) in queue|Too long \(\d+m\d+s\)\. Max allowed: \d+m\.|Not enough OpenCoins — this costs \d+\.|Not enough channel points — this costs \d+, you have \d+\.)$/;
+const deniedEffect = (err) => [401, 403, 404].includes(err?.status);
+
+function pasteLink(slug) {
+    if (typeof slug !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,159}$/i.test(slug)) return null;
+    try {
+        const url = new URL(config.web.communityUrl + '/p/' + encodeURIComponent(slug));
+        return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+    } catch { return null; }
+}
+
 class ChatServer {
     constructor() {
         this.wss = null;
@@ -1092,16 +1105,17 @@ class ChatServer {
 
         // Commands are not durable chat rows. Only a correlated outcome can complete the
         // composer; a room broadcast is not evidence of delivery.
-        const commandReply = channelSend && ((status, message) => {
+        const commandReply = channelSend && ((status, message, href) => {
             if (channelSend.finished || this.clients.get(ws) !== client || client.user?.id !== channelSend.user
                 || client.channelUserId !== channelSend.channel) return;
             channelSend.finished = true;
-            this._channelSendResult(ws, channelSend.id, { status, ...(message ? { message } : {}) });
+            this._channelSendResult(ws, channelSend.id, { status, ...(message ? { message } : {}), ...(href ? { href } : {}) });
         });
         // ── Stream utility commands (!sr, !queue, !nowplaying, !skip) ──
         if (text.startsWith('!')) {
             if (channelSend) channelSend.command = true;
-            await this.handleBangCommand(ws, client, text, commandReply);
+            try { await this.handleBangCommand(ws, client, text, commandReply); }
+            catch (err) { if (commandReply) commandReply('uncertain', 'The command was not confirmed.'); else throw err; }
             return;
         }
 
@@ -1117,7 +1131,9 @@ class ChatServer {
         // ── Chat commands ────────────────────────────────────
         if (text.startsWith('/')) {
             if (channelSend) channelSend.command = true;
-            const performed = await this.handleCommand(ws, client, text, privateReply, commandReply);
+            let performed;
+            try { performed = await this.handleCommand(ws, client, text, privateReply, commandReply); }
+            catch (err) { if (commandReply) commandReply('uncertain', 'The command was not confirmed.'); else throw err; }
             // /me and /shrug are transient room events, not persisted messages. Acknowledge
             // successful dispatch privately, without inventing a history ID or saving the action.
             if (performed === 'room-action' && commandReply) commandReply('performed');
@@ -1745,12 +1761,12 @@ class ChatServer {
 
         if (cmd === '!sb') {
             if (!client.streamId) {
-                this.sendTo(ws, { type: 'system', message: 'Soundboard commands only work in a stream chat.' });
+                reply('refused', 'Soundboard commands only work in a stream chat.');
                 return;
             }
             const chatSettings = await this._getChannelChatSettings(client.streamId);
             if (chatSettings.soundboard_enabled === 0) {
-                this.sendTo(ws, { type: 'system', message: 'This streamer has disabled 101soundboards in chat.' });
+                reply('refused', 'This streamer has disabled 101soundboards in chat.');
                 return;
             }
             const sbArgs = text.slice(parts[0].length).trim();
@@ -1759,10 +1775,10 @@ class ChatServer {
                 allowSpeed: chatSettings.soundboard_allow_speed !== 0,
             });
             if (!parsed) {
-                this.sendTo(ws, { type: 'system', message: 'Usage: !sb <sound-id or 101soundboards URL> [100p|-100p] [0.5-3 speed]' });
+                reply('refused', 'Usage: !sb <sound-id or 101soundboards URL> [100p|-100p] [0.5-3 speed]');
                 return;
             }
-            await this.processSoundboard(ws, client, text);
+            await this.processSoundboard(ws, client, text, commandReply);
             return;
         }
 
@@ -1795,14 +1811,23 @@ class ChatServer {
                         return;
                     }
 
+                    // Avoid dispatch when we already know the media input is invalid.
+                    if (commandReply) {
+                        try { if (!['https:', 'http:'].includes(new URL(args).protocol)) throw new Error(); }
+                        catch { reply('refused', 'Use !sr with a direct HTTP or HTTPS media link.'); return; }
+                    }
+                    const streamId = client.streamId;
                     ctx.effects.mediaQueue('add', {
                         streamerId: stream.user_id,
-                        streamId: client.streamId,
+                        streamId,
                         userId: client.user.id,
                         username: client.user.display_name || client.user.username,
                         input: args,
-                    }).then(async ({ request }) => {
-                        await this.broadcastToStream(client.streamId, {
+                    }).then(async ({ request } = {}) => {
+                        if (!request || typeof request.title !== 'string' || !request.title.trim()
+                            || (commandReply && !/^[1-9][0-9]*$/.test(String(request.id || '')))) throw new Error('No confirmed media request');
+                        if (commandReply) reply('performed', 'Added to the media queue.');
+                        await this.broadcastToStream(streamId, {
                             type: 'system',
                             message: `${request.username} added “${request.title}”${request.duration_seconds ? ` (${Math.floor(request.duration_seconds / 60)}m${request.duration_seconds % 60}s)` : ''} to the media queue for ${request.cost} gold.`,
                             timestamp: new Date().toISOString(),
@@ -1814,9 +1839,10 @@ class ChatServer {
                             total: null, // client refreshes via /api/coins/balance (network wallet)
                             reason: 'Media request purchase',
                         });
-                        if (commandReply) reply('performed', 'Added to the media queue.');
                     }).catch((err) => {
-                        if (commandReply) reply('uncertain', 'The media request was not confirmed.');
+                        if (commandReply && (deniedEffect(err) || (err?.status === 400 && mediaRefusal.test(err.message)))) {
+                            reply('refused', err.status === 400 ? err.message : 'Live refused the media request.');
+                        } else if (commandReply) reply('uncertain', 'The media request was not confirmed.');
                         else this.sendTo(ws, { type: 'system', message: err.message || 'Failed to add media request.' });
                     });
                     return;
@@ -1864,19 +1890,24 @@ class ChatServer {
                         return;
                     }
                     // Live runs finishCurrent(streamer, 'skipped') then startNext(streamer).
-                    ctx.effects.mediaQueue('skip', { streamerId: stream.user_id, actorUserId: client.user?.id || null }).then(async ({ ended, next }) => {
+                    const streamId = client.streamId;
+                    ctx.effects.mediaQueue('skip', { streamerId: stream.user_id, streamId, actorUserId: client.user?.id || null }).then(async (result) => {
+                        if (!result || !Object.hasOwn(result, 'ended')) throw new Error('No confirmed media skip');
+                        const { ended, next } = result;
+                        if (commandReply && ended !== null && (typeof ended?.title !== 'string' || !ended.title)) throw new Error('No confirmed media skip');
                         if (ended) {
-                            await this.broadcastToStream(client.streamId, {
+                            if (commandReply) reply('performed', 'Skipped the current media.');
+                            await this.broadcastToStream(streamId, {
                                 type: 'system',
                                 message: `Skipped: ${ended.title}${next ? ` • Up next: ${next.title}` : ''}`,
                                 timestamp: new Date().toISOString(),
                             });
-                            if (commandReply) reply('performed', 'Skipped the current media.');
                         } else {
                             reply('performed', 'Nothing is currently playing.');
                         }
                     }).catch((err) => {
-                        if (commandReply) reply('uncertain', 'The media skip was not confirmed.');
+                        if (commandReply && deniedEffect(err)) reply('refused', 'Live refused the media skip.');
+                        else if (commandReply) reply('uncertain', 'The media skip was not confirmed.');
                         else mediaFailed(err, 'Media command failed.');
                     });
                     return;
@@ -1918,7 +1949,7 @@ class ChatServer {
                     // Unknown !command → try a per-channel viewer-uploaded sound clip.
                     // Forward trailing tokens (e.g. "500p", "0.5") as pitch/speed args.
                     // Not a sound: maybe a button on the channel's robot (!ir_light, !cycle_gear …), pressed quietly.
-                    if ((await this.triggerChannelSound(ws, client, stream, cmd.slice(1), parts.slice(1))) === false) {
+                    if ((await this.triggerChannelSound(ws, client, stream, cmd.slice(1), parts.slice(1), null, commandReply)) === false) {
                         this._robotButton(stream, cmd.slice(1), client, ws);
                     }
                     return;
@@ -2026,7 +2057,10 @@ class ChatServer {
      * commands don't spam the chat. Resolves false only when the word is not a sound (the caller may try a robot
      * button).
      */
-    async triggerChannelSound(ws, client, stream, command, args = [], relay = null) {
+    async triggerChannelSound(ws, client, stream, command, args = [], relay = null, commandReply = null) {
+        const refuse = (message) => commandReply
+            ? commandReply('refused', message) : (ws && message && this.sendTo(ws, { type: 'system', message }));
+        let dispatched = false;
         try {
             if (!stream?.user_id || !command) return false;
             const cmd = String(command).toLowerCase();
@@ -2035,7 +2069,7 @@ class ChatServer {
 
             const chatSettings = await this._getChannelChatSettings(client.streamId);
             if (chatSettings.custom_sounds_enabled === 0) {
-                if (ws) this.sendTo(ws, { type: 'system', message: 'This streamer has disabled chat sound commands.' });
+                refuse('This streamer has disabled chat sound commands.');
                 return;
             }
 
@@ -2050,8 +2084,8 @@ class ChatServer {
             });
 
             // Banned users can't trigger sounds
-            if (client.user && ctx.isUserBanned(client.user.id, client.streamId)) return;
-            if (client.ip && !this._isBanExemptAdmin(client) && ctx.isIpBanned(client.ip, client.streamId)) return;
+            if (client.user && ctx.isUserBanned(client.user.id, client.streamId)) return commandReply && refuse('You cannot use sounds in this channel.');
+            if (client.ip && !this._isBanExemptAdmin(client) && ctx.isIpBanned(client.ip, client.streamId)) return commandReply && refuse('You cannot use sounds in this channel.');
 
             // Rate limits — reuse the soundboard limiter (per-user + per-stream window)
             const now = Date.now();
@@ -2059,7 +2093,7 @@ class ChatServer {
             const lastUsedAt = this.soundboardRateLimits.get(rateKey) || 0;
             if ((now - lastUsedAt) < SOUNDBOARD_RATE_LIMIT_MS) {
                 const remaining = Math.ceil((SOUNDBOARD_RATE_LIMIT_MS - (now - lastUsedAt)) / 1000);
-                if (ws) this.sendTo(ws, { type: 'system', message: `Wait ${remaining}s before triggering another sound.` });
+                refuse(`Wait ${remaining}s before triggering another sound.`);
                 return;
             }
             const streamWindow = this.soundboardStreamLimits.get(client.streamId) || { count: 0, windowStart: now };
@@ -2068,12 +2102,12 @@ class ChatServer {
                 streamWindow.windowStart = now;
             }
             if (streamWindow.count >= SOUNDBOARD_STREAM_MAX_PER_WINDOW) {
-                if (ws) this.sendTo(ws, { type: 'system', message: 'Too many sounds are playing right now — try again shortly.' });
+                refuse('Too many sounds are playing right now — try again shortly.');
                 return;
             }
 
             // The clip is read when its turn in the room's audio queue comes.
-            if (!sound.url || !fs.existsSync(sound.url)) return;
+            if (!sound.url || !fs.existsSync(sound.url)) return commandReply && refuse('That sound clip is unavailable.');
 
             this.soundboardRateLimits.set(rateKey, now);
             streamWindow.count += 1;
@@ -2118,6 +2152,7 @@ class ChatServer {
             }
             // Persist the announce so it survives a reload — history rebuilds the
             // rich sound row from metadata (the audio itself is never replayed).
+            dispatched = true;
             try {
                 const saved = await db.saveChatMessage({
                     stream_id: client.streamId || null,
@@ -2136,7 +2171,7 @@ class ChatServer {
             await this.broadcastToStream(client.streamId, soundMsg);
             // Also surface it on the global chat feed / global overlay (with stream_channel).
             await this.forwardToGlobal(client.streamId, soundMsg);
-            await audioQueue.enqueue({
+            const queued = await audioQueue.enqueue({
                 kind: 'channel-sound',
                 streamId: client.streamId,
                 requestedBy: username,
@@ -2145,7 +2180,15 @@ class ChatServer {
                 payload: { username, title: `!${cmd}`, file: sound.url, mimeType: sound.mime || 'audio/mpeg', seconds: Number(sound.duration_seconds) || 0, pitch: mods.pitch, speed: mods.speed, pitchShift: mods.pitchShift },
                 dedupeKey: soundMsg.id ? `m${soundMsg.id}` : null,
             });
+            if (commandReply) {
+                if (queued?.queued === true) commandReply('performed', 'Sound queued.');
+                else commandReply('uncertain', 'The sound was announced, but audio was not confirmed.');
+            }
         } catch (err) {
+            if (commandReply) {
+                if (dispatched) commandReply('uncertain', 'The sound was not confirmed.');
+                else refuse('Could not load that channel sound.');
+            }
             console.error('[ChannelSound] trigger error:', err.message);
         }
     }
@@ -2154,8 +2197,8 @@ class ChatServer {
      * Handle chat commands
      */
     async handleCommand(ws, client, text, privateReply = (frame) => this.sendTo(ws, frame), commandReply = null) {
-        const reply = (status, message) => commandReply
-            ? commandReply(status, message) : (message && this.sendTo(ws, { type: 'system', message }));
+        const reply = (status, message, href) => commandReply
+            ? commandReply(status, message, href) : (message && this.sendTo(ws, { type: 'system', message }));
         const parts = text.slice(1).split(' ');
         const cmd = parts[0].toLowerCase();
         const args = parts.slice(1).join(' ');
@@ -2171,11 +2214,25 @@ class ChatServer {
         switch (cmd) {
             case 'ai': {
                 // /ai pause|resume|mute <bot>|unmute <bot>|status — channel mods + owner only.
-                if (!await this.canModerate(client)) { this.sendTo(ws, { type: 'system', message: 'Only moderators can control the AI viewers.' }); return; }
-                // Live's ai-chatbot-service.onModCommand answers (AI viewers stay in Live until OpenVibe.AI).
-                ctx.effects.aiModCommand(client.channelUserId, client.streamId, parts.slice(1), { by: client.user?.username })
-                    .then((reply) => this.sendTo(ws, { type: 'system', message: reply || 'ok' }))
-                    .catch((e) => this.sendTo(ws, { type: 'system', message: `AI viewers: ${e.message}` }));
+                if (!await this.canModerate(client)) { reply('refused', 'Only moderators can control the AI viewers.'); return; }
+                const verb = (argParts[0] || 'status').toLowerCase();
+                if (commandReply && (!['pause', 'resume', 'mute', 'unmute', 'status', 'nudge'].includes(verb)
+                    || (['mute', 'unmute'].includes(verb) && !String(argParts[1] || '').replace(/^@/, '')))) {
+                    reply('refused', 'Usage: /ai pause, resume, mute <viewer>, unmute <viewer>, nudge or status.');
+                    return;
+                }
+                // Live can change in-memory state before a write/response fails, even if its handler returns 400.
+                ctx.effects.aiModCommand(client.channelUserId, client.streamId, argParts, { by: client.user?.username })
+                    .then((message) => {
+                        if (!commandReply) reply('performed', message || 'ok');
+                        else if (typeof message !== 'string' || !message.trim()) reply(verb === 'status' ? 'refused' : 'uncertain', 'AI viewers gave no confirmation.');
+                        else if (/^Usage:|^AI viewers: command not supported|^AI viewers are not running right now\.$/.test(message)) reply('refused', message);
+                        else reply('performed', message);
+                    }).catch((err) => {
+                        if (!commandReply) reply('refused', `AI viewers: ${err.message}`);
+                        else if (deniedEffect(err) || verb === 'status') reply('refused', 'Live could not answer that AI viewers command.');
+                        else reply('uncertain', 'The AI viewers change was not confirmed.');
+                    });
                 return;
             }
             case 'help':
@@ -2322,19 +2379,19 @@ class ChatServer {
             }
 
             case 'mute':
-                this.handleModAction(ws, client, 'timeout', `${args} 300`);
+                this.handleModAction(ws, client, 'timeout', args ? `${args} 300` : '', commandReply);
                 break;
 
             case 'ban':
-                this.handleModAction(ws, client, 'ban', args);
+                this.handleModAction(ws, client, 'ban', args, commandReply);
                 break;
 
             case 'unban':
-                this.handleModAction(ws, client, 'unban', args);
+                this.handleModAction(ws, client, 'unban', args, commandReply);
                 break;
 
             case 'timeout':
-                this.handleModAction(ws, client, 'timeout', args);
+                this.handleModAction(ws, client, 'timeout', args, commandReply);
                 break;
 
             case 'skiptts':
@@ -2342,18 +2399,18 @@ class ChatServer {
                 // The room's TTS and sound queue (./audio-queue.js): moderators and the broadcaster.
                 // /skiptts [request id] skips the clip playing now (or that request); /cleartts
                 // skips everything playing or waiting.
-                if (!await this.canModerate(client)) { this.sendTo(ws, { type: 'system', message: 'You do not have permission.' }); return; }
+                if (!await this.canModerate(client)) { reply('refused', 'You do not have permission.'); return; }
                 const room = audioQueue.roomKey({ streamId: client.streamId, channelUserId: client.streamId ? null : client.channelUserId });
-                if (!room) { this.sendTo(ws, { type: 'system', message: 'No TTS or sounds here.' }); return; }
+                if (!room) { reply('refused', 'No TTS or sounds here.'); return; }
                 const actor = client.user ? `user:${client.user.username}` : null;
                 if (cmd === 'skiptts') {
                     const id = parseInt(argParts[0], 10);
                     const skipped = await audioQueue.skip(room, { id: Number.isFinite(id) && id > 0 ? id : null, actor });
-                    this.sendTo(ws, { type: 'system', message: skipped ? `Skipped ${skipped.kind === 'tts' ? 'TTS' : 'sound'} #${skipped.id}${skipped.requested_by ? ` from ${skipped.requested_by}` : ''}.` : 'Nothing to skip.' });
+                    reply('performed', skipped ? `Skipped ${skipped.kind === 'tts' ? 'TTS' : 'sound'} #${skipped.id}${skipped.requested_by ? ` from ${skipped.requested_by}` : ''}.` : 'Nothing to skip.');
                     if (skipped) await this.logChatModeration(client, 'tts_skip', { request_id: skipped.id, kind: skipped.kind });
                 } else {
                     const ids = await audioQueue.clear(room, { actor });
-                    this.sendTo(ws, { type: 'system', message: ids.length ? `Cleared ${ids.length} TTS/sound request${ids.length === 1 ? '' : 's'}.` : 'The TTS and sound queue is empty.' });
+                    reply('performed', ids.length ? `Cleared ${ids.length} TTS/sound request${ids.length === 1 ? '' : 's'}.` : 'The TTS and sound queue is empty.');
                     if (ids.length) await this.logChatModeration(client, 'tts_clear', { request_ids: ids });
                 }
                 return;
@@ -2364,15 +2421,15 @@ class ChatServer {
                 // lines for good is a purge (dashboard) or a delete.
                 if (await this.canModerate(client)) {
                     await this._broadcastToRoom(client, { type: 'clear' });
-                    this.sendTo(ws, { type: 'system', message: 'Chat cleared on screen; messages stay in history — use purge to remove them.' });
+                    reply('performed', 'Chat cleared on screen; messages stay in history — use purge to remove them.');
                     await this.logChatModeration(client, client.streamId ? 'clear_chat' : 'clear_global_chat');
                 } else {
-                    this.sendTo(ws, { type: 'system', message: 'You do not have permission.' });
+                    reply('refused', 'You do not have permission.');
                 }
                 break;
 
             case 'slow': {
-                if (!await this.canModerate(client)) { this.sendTo(ws, { type: 'system', message: 'You do not have permission.' }); break; }
+                if (!await this.canModerate(client)) { reply('refused', 'You do not have permission.'); break; }
                 let seconds;
                 if (args === 'off' || args === 'disable' || args === '0') {
                     seconds = 0;
@@ -2380,30 +2437,34 @@ class ChatServer {
                     seconds = parseInt(args);
                     if (!Number.isFinite(seconds) || seconds < 0) seconds = 3;
                 }
-                this._setChannelModes(ws, client, { slow_mode_seconds: seconds }, 'slow mode')
-                    .then(async (ok) => { if (ok) await this.logChatModeration(client, 'slowmode_update', { seconds }); });
+                this._setChannelModes(ws, client, { slow_mode_seconds: seconds }, 'slow mode', commandReply)
+                    .then(async (ok) => { if (ok) await this.logChatModeration(client, 'slowmode_update', { seconds }); })
+                    .catch(() => { if (commandReply) commandReply('uncertain', 'The slow mode change was not confirmed.'); });
                 break;
             }
 
             case 'subonly': {
                 // /subonly [on] · /subonly off — the streamer, channel mods and chat staff.
-                if (!await this.canModerate(client)) { this.sendTo(ws, { type: 'system', message: 'You do not have permission.' }); break; }
+                if (!await this.canModerate(client)) { reply('refused', 'You do not have permission.'); break; }
                 const off = ['off', 'disable', '0', 'false', 'no'].includes(String(args || '').trim().toLowerCase());
-                this._setChannelModes(ws, client, { sub_only: off ? 0 : 1 }, 'sub-only mode')
-                    .then(async (ok) => { if (ok) await this.logChatModeration(client, 'subonly_update', { enabled: !off }); });
+                this._setChannelModes(ws, client, { sub_only: off ? 0 : 1 }, 'sub-only mode', commandReply)
+                    .then(async (ok) => { if (ok) await this.logChatModeration(client, 'subonly_update', { enabled: !off }); })
+                    .catch(() => { if (commandReply) commandReply('uncertain', 'The sub-only mode change was not confirmed.'); });
                 break;
             }
 
             case 'paste': {
                 // /paste <content> — create a quick paste from chat
                 if (!args.trim()) {
-                    this.sendTo(ws, { type: 'system', message: 'Usage: /paste <content to share>' });
+                    reply('refused', 'Usage: /paste <content to share>');
                     break;
                 }
                 {
                     const title = `Chat paste by ${client.user?.display_name || client.displayName || client.username || 'anon'}`;
                     const userId = client.userId || client.user?.id || null;
                     // Pastes: Live's pastes-client posts them to OpenVibe.Community, which owns pastes.
+                    // Stay with the originating room even if the socket rejoins while Community answers.
+                    const room = { streamId: client.streamId, channelUserId: client.channelUserId };
                     ctx.effects.createPaste({
                         title,
                         content: args.trim(),
@@ -2414,15 +2475,18 @@ class ChatServer {
                     }).then(async (paste) => {
                         // Pastes live on OpenVibe.Community; link there (Chat's configured Community
                         // base), not at a Live-origin SITE_URL that only 301s.
-                        const pasteUrl = `${config.web.communityUrl}/p/${encodeURIComponent(paste.slug)}`;
-                        // Show link to everyone in stream
-                        await this._broadcastToRoom(client, {
+                        const pasteUrl = pasteLink(paste?.slug);
+                        if (!pasteUrl) throw new Error('No confirmed paste');
+                        if (commandReply) reply('performed', 'Paste shared.', pasteUrl);
+                        // Preserve the public room notice and the legacy wire shape.
+                        await this._broadcastToRoom(room, {
                             type: 'system',
                             message: `📋 ${client.displayName || client.username || 'Anonymous'} shared a paste: ${pasteUrl}`,
                         });
                     }).catch((err) => {
-                        console.error('[Chat] /paste error:', err.message);
-                        this.sendTo(ws, { type: 'system', message: 'Failed to create paste.' });
+                        if (commandReply && deniedEffect(err)) reply('refused', 'Live refused the paste.');
+                        else if (commandReply) reply('uncertain', 'The paste was not confirmed.');
+                        else this.sendTo(ws, { type: 'system', message: 'Failed to create paste.' });
                     });
                 }
                 break;
@@ -2436,10 +2500,12 @@ class ChatServer {
     /**
      * Handle mod actions (ban, unban, timeout)
      */
-    handleModAction(ws, client, action, args) {
-        this._handleModAction(ws, client, action, args).catch((err) => {
+    handleModAction(ws, client, action, args, commandReply = null) {
+        return this._handleModAction(ws, client, action, args, commandReply).catch((err) => {
             console.warn(`[Chat] /${action} failed:`, err.message);
-            this.sendTo(ws, { type: 'system', message: err.status === 403 ? 'You do not have permission.' : `Could not ${action} right now. Try again.` });
+            if (commandReply && (deniedEffect(err) || err?.status === 400)) commandReply('refused', 'Live refused that moderation action.');
+            else if (commandReply) commandReply('uncertain', 'The moderation action was not confirmed.');
+            else this.sendTo(ws, { type: 'system', message: err.status === 403 ? 'You do not have permission.' : `Could not ${action} right now. Try again.` });
         });
     }
 
@@ -2447,21 +2513,27 @@ class ChatServer {
      * The bans table is Live's (OpenVibe.Network policy later): Chat decides as before, Live writes
      * the row (re-checking the moderator) and Chat's ban cache is refreshed before the reply.
      */
-    async _handleModAction(ws, client, action, args) {
+    async _handleModAction(ws, client, action, args, commandReply = null) {
+        const reply = (status, message) => commandReply
+            ? commandReply(status, message) : this.sendTo(ws, { type: 'system', message });
         if (!await this.canModerate(client)) {
-            this.sendTo(ws, { type: 'system', message: 'You do not have permission.' });
+            reply('refused', 'You do not have permission.');
             return;
         }
 
         const target = args.split(' ')[0];
-        if (!target) return;
+        if (!target) return commandReply && reply('refused', `Usage: /${action} <user>`);
         // The stream whose moderators may do this (offline channel rooms: the latest stream).
         const moderationStreamId = client.streamId || await this._moderationStreamFor(client);
         // Where the ban applies. In an offline channel room it is that channel's stream: a null
         // stream id is a SITE-WIDE ban row (and /unban with null lifts site-wide rows), which
         // only global chat — where canModerate() already requires global staff — may write.
         const scopeStreamId = client.streamId || (client.channelUserId ? moderationStreamId : null);
-        const banEffect = (row) => ctx.effects.ban({ ...row, stream_id: scopeStreamId, actor_user_id: client.user.id, moderation_stream_id: moderationStreamId });
+        const banEffect = async (row) => {
+            const result = await ctx.effects.ban({ ...row, stream_id: scopeStreamId, actor_user_id: client.user.id, moderation_stream_id: moderationStreamId });
+            if (commandReply && result?.ok !== true) throw new Error('No confirmed moderation action');
+            return result;
+        };
         const scoped = !!scopeStreamId;
 
         switch (action) {
@@ -2470,11 +2542,11 @@ class ChatServer {
                 if (targetUser) {
                     // Prevent non-admins from banning admins
                     if (permissions.isGlobalModOrAbove(targetUser) && targetUser.role === 'admin' && !permissions.isAdmin(client.user)) {
-                        this.sendTo(ws, { type: 'system', message: 'You cannot ban an admin.' });
+                        reply('refused', 'You cannot ban an admin.');
                         return;
                     }
                     await banEffect({ action: 'ban', user_id: targetUser.id, reason: 'Banned by moderator', banned_by: client.user.id });
-                    this.sendTo(ws, { type: 'system', message: `${target} has been banned.` });
+                    reply('performed', `${target} has been banned.`);
                     await this._broadcastToRoom(client, {
                         type: 'system', message: `${target} has been banned.`
                     });
@@ -2482,9 +2554,9 @@ class ChatServer {
                 } else {
                     // Ban by anon ID
                     const anonTarget = this.findClientByAnonId(target, client.streamId);
-                    if (!anonTarget) return this.sendTo(ws, { type: 'system', message: 'No verified target found.' });
+                    if (!anonTarget) return reply('refused', 'No verified target found.');
                     await banEffect({ action: 'ban', ip_address: anonTarget.ip, anon_id: target, reason: 'Banned by moderator', banned_by: client.user.id });
-                    this.sendTo(ws, { type: 'system', message: `${target} has been banned.` });
+                    reply('performed', `${target} has been banned.`);
                     await this.logChatModeration(client, scoped ? 'channel_anon_ban' : 'site_anon_ban', { anon_id: target });
                 }
                 break;
@@ -2497,8 +2569,8 @@ class ChatServer {
                     await banEffect({ action: 'ban', user_id: targetUser.id, reason: `Timeout ${duration}s`, banned_by: client.user.id, expires_at: expires });
                     await this.logChatModeration(client, scoped ? 'channel_timeout' : 'site_timeout', { username: targetUser.username, duration }, targetUser.id);
                 }
-                if (!targetUser) return this.sendTo(ws, { type: 'system', message: 'No verified target found.' });
-                this.sendTo(ws, { type: 'system', message: `${target} timed out for ${duration}s.` });
+                if (!targetUser) return reply('refused', 'No verified target found.');
+                reply('performed', `${target} timed out for ${duration}s.`);
                 break;
             }
             case 'unban': {
@@ -2507,8 +2579,8 @@ class ChatServer {
                     await banEffect({ action: 'unban', user_id: targetUser.id });
                     await this.logChatModeration(client, scoped ? 'channel_unban' : 'site_unban', { username: targetUser.username }, targetUser.id);
                 }
-                if (!targetUser) return this.sendTo(ws, { type: 'system', message: 'No verified target found.' });
-                this.sendTo(ws, { type: 'system', message: `${target} has been unbanned.` });
+                if (!targetUser) return reply('refused', 'No verified target found.');
+                reply('performed', `${target} has been unbanned.`);
                 break;
             }
         }
@@ -2731,23 +2803,24 @@ class ChatServer {
      * Process a chat message for 101soundboards links or !sb commands.
      * Fetches the audio, caches it, and broadcasts to stream clients.
      */
-    async processSoundboard(ws, client, text) {
+    async processSoundboard(ws, client, text, commandReply = null) {
+        const refuse = (message) => {
+            if (commandReply) commandReply('refused', message);
+            else if (String(text || '').trim().startsWith('!sb')) this.sendTo(ws, { type: 'system', message });
+        };
+        let dispatched = false;
         try {
             if (!soundboard.isConfigured()) {
-                if (String(text || '').trim().startsWith('!sb')) {
-                    this.sendTo(ws, { type: 'system', message: 'Soundboard is not configured on this server.' });
-                }
+                refuse('Soundboard is not configured on this server.');
                 return;
             }
 
             const streamId = client?.streamId || null;
-            if (!streamId) return;
+            if (!streamId) return commandReply && refuse('Soundboard commands only work in a stream chat.');
 
             const chatSettings = await this._getChannelChatSettings(streamId);
             if (chatSettings.soundboard_enabled === 0) {
-                if (String(text || '').trim().startsWith('!sb')) {
-                    this.sendTo(ws, { type: 'system', message: 'This streamer has disabled 101soundboards in chat.' });
-                }
+                refuse('This streamer has disabled 101soundboards in chat.');
                 return;
             }
 
@@ -2755,13 +2828,11 @@ class ChatServer {
                 allowPitch: chatSettings.soundboard_allow_pitch !== 0,
                 allowSpeed: chatSettings.soundboard_allow_speed !== 0,
             });
-            if (!parsed) return;
+            if (!parsed) return commandReply && refuse('Usage: !sb <sound-id or 101soundboards URL>.');
 
             const bannedIds = new Set(soundboard.normalizeBannedIds(chatSettings.soundboard_banned_ids));
             if (bannedIds.has(String(parsed.soundId))) {
-                if (String(text || '').trim().startsWith('!sb')) {
-                    this.sendTo(ws, { type: 'system', message: 'That 101soundboards sound is blocked by this streamer.' });
-                }
+                refuse('That 101soundboards sound is blocked by this streamer.');
                 return;
             }
 
@@ -2770,10 +2841,8 @@ class ChatServer {
             const lastUsedAt = this.soundboardRateLimits.get(rateKey) || 0;
             const now = Date.now();
             if ((now - lastUsedAt) < SOUNDBOARD_RATE_LIMIT_MS) {
-                if (String(text || '').trim().startsWith('!sb')) {
-                    const remaining = Math.ceil((SOUNDBOARD_RATE_LIMIT_MS - (now - lastUsedAt)) / 1000);
-                    this.sendTo(ws, { type: 'system', message: `Wait ${remaining}s before using another soundboard clip.` });
-                }
+                const remaining = Math.ceil((SOUNDBOARD_RATE_LIMIT_MS - (now - lastUsedAt)) / 1000);
+                refuse(`Wait ${remaining}s before using another soundboard clip.`);
                 return;
             }
 
@@ -2784,9 +2853,7 @@ class ChatServer {
                 streamWindow.windowStart = now;
             }
             if (streamWindow.count >= SOUNDBOARD_STREAM_MAX_PER_WINDOW) {
-                if (String(text || '').trim().startsWith('!sb')) {
-                    this.sendTo(ws, { type: 'system', message: 'Too many soundboard clips are playing in this stream right now. Try again soon.' });
-                }
+                refuse('Too many soundboard clips are playing in this stream right now. Try again soon.');
                 return;
             }
             streamWindow.count++;
@@ -2794,9 +2861,7 @@ class ChatServer {
 
             const result = await soundboard.getSoundboardAudio(parsed.soundId);
             if (!result) {
-                if (String(text || '').trim().startsWith('!sb')) {
-                    this.sendTo(ws, { type: 'system', message: 'Could not load that 101soundboards clip.' });
-                }
+                refuse('Could not load that 101soundboards clip.');
                 return;
             }
 
@@ -2830,6 +2895,7 @@ class ChatServer {
                 timestamp: new Date().toISOString(),
             };
             // Persist so the announce survives a reload (rebuilt from metadata).
+            dispatched = true;
             try {
                 const saved = await db.saveChatMessage({
                     stream_id: streamId,
@@ -2845,7 +2911,7 @@ class ChatServer {
             } catch { /* non-critical */ }
             await this.broadcastToStream(streamId, sbMsg);
 
-            await audioQueue.enqueue({
+            const queued = await audioQueue.enqueue({
                 kind: 'soundboard',
                 streamId,
                 requestedBy: username,
@@ -2854,8 +2920,16 @@ class ChatServer {
                 payload: { username, soundId: result.soundId, pitch: parsed.pitch, speed: parsed.speed, pitchShift: parsed.pitchShift },
                 dedupeKey: sbMsg.id ? `m${sbMsg.id}` : null,
             });
+            if (commandReply) {
+                if (queued?.queued === true) commandReply('performed', 'Soundboard clip queued.');
+                else commandReply('uncertain', 'The soundboard clip was announced, but audio was not confirmed.');
+            }
         } catch (err) {
-            if (String(text || '').trim().startsWith('!sb')) {
+            if (commandReply) {
+                if (dispatched) commandReply('uncertain', 'The soundboard clip was not confirmed.');
+                else refuse('Could not load that 101soundboards clip.');
+            }
+            else if (String(text || '').trim().startsWith('!sb')) {
                 this.sendTo(ws, { type: 'system', message: err.message || 'Could not load that 101soundboards clip.' });
             }
             console.error('[Soundboard] Process error:', err.message);
@@ -3682,18 +3756,28 @@ class ChatServer {
      * channel's whole room hears it (every live slot, the offline room, popouts). Nothing changes when
      * the write fails. → true when saved.
      */
-    async _setChannelModes(ws, client, fields, label) {
+    async _setChannelModes(ws, client, fields, label, commandReply = null) {
         let room = null;
         try { room = await this._channelOfRoom(client); } catch { room = null; }
-        if (!room) { this.sendTo(ws, { type: 'system', message: `The ${label} is set per channel: use it in a channel's chat.` }); return false; }
+        if (!room) {
+            const message = `The ${label} is set per channel: use it in a channel's chat.`;
+            if (commandReply) commandReply('refused', message);
+            else this.sendTo(ws, { type: 'system', message });
+            return false;
+        }
         const id = Number(room.channel.id);
         // While the write runs, policy reads of this channel are not announced (one in flight may
         // still carry the old value); the command announces the result itself.
         this._modeWrites.set(id, (this._modeWrites.get(id) || 0) + 1);
         try {
             await ctx.effects.updateChannelModerationSettings(id, fields, client.user ? client.user.id : null);
+            if (commandReply) commandReply('performed', fields.slow_mode_seconds != null
+                ? (fields.slow_mode_seconds ? `Slow mode set to ${fields.slow_mode_seconds}s.` : 'Slow mode disabled.')
+                : (fields.sub_only ? 'Sub-only mode enabled.' : 'Sub-only mode disabled.'));
         } catch (err) {
-            this.sendTo(ws, { type: 'system', message: err && err.status === 403 ? 'You do not have permission.' : `Could not change the ${label} right now. Try again.` });
+            if (commandReply && (deniedEffect(err) || err.status === 400)) commandReply('refused', `Could not change the ${label}.`);
+            else if (commandReply) commandReply('uncertain', `The ${label} change was not confirmed.`);
+            else this.sendTo(ws, { type: 'system', message: err && err.status === 403 ? 'You do not have permission.' : `Could not change the ${label} right now. Try again.` });
             return false;
         } finally {
             const n = (this._modeWrites.get(id) || 1) - 1;

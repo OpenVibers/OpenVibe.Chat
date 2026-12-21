@@ -1991,13 +1991,13 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
                 : `<p class="oc-muted oc-channel-signin">Sign in to chat in ${esc(name)}'s channel. <a href="/auth/login?next=${encodeURIComponent(req.path)}">Sign in</a></p>`;
             await page(req, res, 200, {
                 actor, shell: true, title: `${name} — channel chat`, path: req.path, robots: 'noindex, nofollow', script: false, footer: 'none', scripts: ['channel-embed.js'],
-                page: { view: 'channel', channel: owner.username, channelUserId: owner.id, subjectId: owner.subject_id || null, streamId: liveRow && liveRow.is_live ? liveRow.id : null, me: me ? me.id : null },
+                page: { view: 'channel', channel: owner.username, channelUserId: owner.id, subjectId: owner.subject_id || null, communityUrl: config.web.communityUrl, streamId: liveRow && liveRow.is_live ? liveRow.id : null, me: me ? me.id : null },
                 body: `<div class="oc-channel-page">${shell.shell({
                     side: '<button type="button" class="oc-channel-return" data-oc-panel="main">Back to channel chat</button>' + shell.sideHome({ dms: [], friends: null, requests: null, you: me ? { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } : null }),
                     sideLabel: 'Home',
                     main: `${ui.head({ title: `<span${nameAttr({ subject: owner.subject_id }, owner.username)}>${esc(name)}</span>`, sub: liveRow && liveRow.is_live ? '<span id="oc-channel-status">Live now</span>' : `<span id="oc-channel-status">@${esc(owner.username)}</span>`, avatar, actions: ['<button type="button" class="oc-button oc-tolist oc-channel-nav" data-oc-panel="side" aria-expanded="false">All chats</button>'], cls: 'oc-dm-head' })}
 <ol class="oc-feed oc-room-feed" id="oc-feed" aria-live="polite" aria-label="Channel chat">${rows.slice().reverse().map((m) => globalMessage(m)).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
-<p class="oc-muted oc-channel-note" id="oc-channel-note" hidden></p>
+<p class="oc-muted oc-channel-note" id="oc-channel-note" role="status" hidden></p>
 ${composer}`,
                     mainLabel: `${name} channel chat`,
                 })}</div>`,

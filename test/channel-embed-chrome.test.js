@@ -398,6 +398,16 @@ on('commands')('the signed-in command outcome and URL renderer match across view
                     assert.equal(h.live.users.get(me.id).profile_color, color);
                     await run('/help', 'Commands: /help');
                     await run('!queue', 'Queued: #1 Fixture next video');
+                    await run('/paste A harmless fixture', 'Paste shared.');
+                    assert.deepEqual(await view(`(() => {
+                        const a = document.querySelector('#oc-channel-note a');
+                        const r = a && a.getBoundingClientRect();
+                        return r && [a.href, a.textContent, a.target, r.width >= 44, r.height >= 44,
+                            a.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2))];
+                    })()`), ['https://openvibe.community/p/abc123', 'Open paste', '_blank', true, true, true]);
+                    await run('/clear', 'You do not have permission.', true);
+                    assert.equal(await view('document.querySelector("#oc-channel-note a") === null'), true);
+                    await run('!sr banana', 'direct HTTP or HTTPS media link', true);
                     await run('/color tomato', 'Usage: /color', true);
                     assert.equal(h.live.users.get(me.id).profile_color, color);
                     await run('/not-a-chat-command', 'Unknown command:', true);

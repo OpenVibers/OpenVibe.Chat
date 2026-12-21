@@ -287,7 +287,7 @@ router.get('/gif/search', optionalAuth, gifLimit, async (req, res) => {
  * Each row must have reply_to_id (from DB). Adds a reply_to object
  * with { id, username, user_id, message } for the parent message.
  */
-async function hydrateReplies(messages) {
+async function hydrateReplies(messages, { excludeFiltered = false } = {}) {
     const replyIds = [...new Set(messages.map(m => m.reply_to_id).filter(Boolean))];
     if (!replyIds.length) return messages;
     const placeholders = replyIds.map(() => '?').join(',');
@@ -296,6 +296,7 @@ async function hydrateReplies(messages) {
          FROM chat_messages
          WHERE id IN (${placeholders})
            AND is_deleted = 0
+           ${excludeFiltered ? 'AND COALESCE(is_filtered, 0) = 0' : ''}
            AND (auto_delete_at IS NULL OR datetime(auto_delete_at) > ov_now())`,
         replyIds
     );
@@ -885,7 +886,7 @@ async function channelHistory(req, res) {
         if (req.user) res.set('Cache-Control', cache.htmlHeaders({ private: true }));
         out.messages = await require('./channel-history').visibleChannelRows(req.user, out.messages);
         await loadDecor(out.messages);
-        out.messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })))));
+        out.messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })), { excludeFiltered: true })));
         let liveSlots = [], channel = null, channelSubject = null;
         try {
             const owner = linked || await ctx.getUserById(userId);

@@ -109,14 +109,24 @@ t('channel scope keeps recording notices and checks the intended history reader'
         JSON.stringify({ kind: 'vod_link', url: 'https://openvibe.live/v/fixture', title: recording })]);
     await h.db.run(`INSERT INTO chat_messages (user_id, username, message, message_type, channel_user_id, is_global, auto_delete_at)
         VALUES (?, ?, ?, 'chat', ?, 0, ?)`, [them.id, them.username, expired, them.id, '2001-01-01T00:00:00Z']);
+    const filtered = 'A synthetic line already marked filtered by its writer';
+    const hidden = await h.db.saveChatMessage({ channel_user_id: them.id, user_id: them.id,
+        username: them.username, message: filtered, filtered: true, channelSendId: require('node:crypto').randomUUID() });
+    const hiddenId = Number(hidden.lastInsertRowid);
+    const persisted = await h.db.get('SELECT is_filtered FROM chat_messages WHERE id = ?', [hiddenId]);
+    assert.equal(Number(persisted.is_filtered), 1, 'the compatibility alias and atomic channel receipt both survive the merge');
+    assert.ok(await h.db.get('SELECT 1 FROM channel_send_receipts WHERE message_id = ?', [hiddenId]));
     const target = '/api/chat/channel/' + them.id + '/history?limit=50&snapshot=1';
     const page = await req('GET', '/channel/channelstar', cookie(alice));
     const history = await req('GET', target + '&reader=' + alice.id, cookie(alice));
     const guest = await req('GET', target);
+    assert.ok(!page.text.includes(filtered), 'marked channel rows stay out of the initial HTML');
+    const delta = await req('GET', target + '&after_id=' + hiddenId);
+    assert.ok(delta.body.deleted_ids.some(id => Number(id) === hiddenId), 'delta invalidates a previously shown row marked filtered');
     for (const response of [history, guest]) {
         assert.equal(response.status, 200);
         assert.ok(response.body.messages.some((r) => r.message === recording));
-        assert.ok(!response.body.messages.some((r) => r.message === expired));
+        assert.ok(!response.body.messages.some((r) => r.message === expired || r.message === filtered));
     }
     const subjectTarget = '/api/chat/channel/by-subject/' + them.subject_id + '/history?limit=50&snapshot=1';
     const subjectReader = await req('GET', subjectTarget + '&reader=' + alice.id, cookie(alice));
@@ -218,24 +228,126 @@ t('command outcomes and private replies do not become public messages or durable
     const author = await h.ws({ token: alice.token });
     const guest = await h.ws({ token: mallory.token });
     const legacy = await h.ws({ token: alice.token });
+    const mod = await h.ws({ token: them.token });
+    const sound = require('../server/chat/soundboard-service'), audio = require('../server/chat/audio-queue');
+    const oldSound = [sound.isConfigured, sound.getSoundboardAudio, audio.enqueue];
+    const overrides = h.live.commandResponses;
+    const target = h.addUser('fixture_mod_target', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(target.id));
+    h.netFriends.names.set(target.subject_id, { username: target.username });
     try {
         const join = async (ws, id, embed) => {
             ws.sendJson({ type: 'join', channel: 'channelstar', channelUserId: them.id, channel_embed: embed, join_id: id });
             return ws.next((m) => m.type === 'auth' && (!embed || m.join_id === id));
         };
-        const bound = (await Promise.all([join(author, 22, true), join(guest, 23, true), join(legacy, 24, false)]))[0];
+        const bound = (await Promise.all([join(author, 22, true), join(guest, 23, true), join(legacy, 24, false), join(mod, 25, true)]))[0];
         assert.equal(Number(bound.stream_id), active);
-        let time = Date.now(), ids = [];
+        let time = Date.now(), ids = [], observed = [];
         chat._testNow = () => time;
-        async function command(message, status, copy) {
+        async function command(message, status, copy, ws = author) {
             time += 5000;
-            const send_id = randomUUID(); ids.push(send_id);
-            author.sendJson({ type: 'chat', message, send_id, channel_user_id: them.id, stream_id: active });
-            const frame = await author.next(m => m.type === 'channel_send_result' && m.send_id === send_id);
-            assert.equal(frame.status, status);
+            const send_id = randomUUID(); ids.push(send_id); if (ws !== guest) observed.push(send_id);
+            ws.sendJson({ type: 'chat', message, send_id, channel_user_id: them.id, stream_id: active });
+            const frame = await ws.next(m => m.type === 'channel_send_result' && m.send_id === send_id);
+            assert.equal(frame.status, status, message + ': ' + frame.message);
             assert.equal(Object.hasOwn(frame, 'id'), false, 'a command is not a chat row');
             assert.match(frame.message, copy);
+            return frame;
         }
+        const paste = await command('/paste This is an inert fixture', 'performed', /Paste shared/);
+        assert.equal(paste.href, 'https://openvibe.community/p/abc123');
+        const pasteNotice = await guest.next(m => m.type === 'system' && m.message.includes(paste.href));
+        assert.ok(!Object.hasOwn(pasteNotice, 'send_id'), 'the public Paste notice is not the sender-only receipt');
+        await command('/paste', 'refused', /Usage: \/paste/);
+        overrides.paste = { status: 403, body: { error: 'not permitted' } };
+        await command('/paste Refused fixture', 'refused', /refused the paste/);
+        for (const bad of [
+            { status: 200, body: { paste: { slug: 'bad response' } } },
+            { status: 502, body: { error: 'Community unavailable' } },
+            { disconnect: true },
+        ]) {
+            overrides.paste = bad;
+            const unknown = await command('/paste Unconfirmed fixture', 'uncertain', /paste was not confirmed/);
+            assert.equal(unknown.href, undefined);
+        }
+        delete overrides.paste;
+        await command('/clear', 'refused', /do not have permission/);
+        assert.ok(!guest.all.some(m => m.type === 'clear'), 'a refused Clear did not affect peers');
+        const untouched = await h.db.get("SELECT count(*) AS n FROM chat_messages WHERE channel_user_id = ?", [them.id]);
+        await command('/clear', 'performed', /messages stay in history/, mod);
+        await guest.next(m => m.type === 'clear');
+        assert.equal((await h.db.get("SELECT count(*) AS n FROM chat_messages WHERE channel_user_id = ?", [them.id])).n, untouched.n);
+
+        const media = '!sr https://media.example/fixture.mp4'; // fake Live sees it, never fetched
+        await command('!sr banana', 'refused', /direct HTTP or HTTPS/);
+        overrides['media-queue:add'] = { status: 400, body: { error: 'Only direct media URLs are supported right now' } };
+        await command(media, 'refused', /Only direct media URLs/);
+        overrides['media-queue:add'] = { status: 403, body: { error: 'not permitted' } };
+        await command(media, 'refused', /refused the media request/);
+        for (const bad of [
+            { status: 400, body: { error: 'The wallet reply could not be confirmed' } },
+            { status: 503, body: {} },
+            { status: 200, body: { request: { title: 'incomplete result' } } },
+            { disconnect: true },
+        ]) {
+            overrides['media-queue:add'] = bad;
+            await command(media + '?trial=' + ids.length, 'uncertain', /media request was not confirmed/);
+        }
+        delete overrides['media-queue:add'];
+        await command(media + '?trial=confirmed', 'performed', /Added to the media queue/);
+        await command('!skip', 'refused', /Only the streamer or a moderator/);
+        await command('!skip', 'performed', /Nothing is currently playing/, mod);
+        overrides['media-queue:skip'] = { status: 200, body: {} };
+        await command('!skip', 'uncertain', /media skip was not confirmed/, mod);
+        delete overrides['media-queue:skip'];
+        h.live.mediaState.now_playing = { title: 'Fixture playing video' };
+        await command('!nowplaying', 'performed', /Fixture playing video/);
+        await command('!skip', 'performed', /Skipped the current media/, mod);
+        assert.ok(h.live.effects.some(r => r.name === 'media-queue' && r.body.op === 'skip' && r.body.streamId === active));
+
+        await command('/ai pause', 'refused', /Only moderators/);
+        await command('/ai mute', 'refused', /Usage: \/ai/ , mod);
+        await command('/ai pause', 'performed', /AI viewers: pause ok/, mod);
+        overrides['ai/mod-command'] = { status: 400, body: { error: 'setting verification unavailable' } };
+        await command('/ai resume', 'uncertain', /AI viewers change was not confirmed/, mod);
+        await command('/ai status', 'refused', /could not answer/, mod);
+        delete overrides['ai/mod-command'];
+
+        await command('/ban ', 'refused', /Usage: \/ban/, mod);
+        await command('/timeout ' + target.username, 'performed', /timed out/, mod);
+        assert.ok(h.live.bans.some(b => b.user_id === target.id && b.stream_id === active));
+        await command('/unban ' + target.username, 'performed', /unbanned/, mod);
+        assert.ok(!h.live.bans.some(b => b.user_id === target.id && b.stream_id === active));
+        await command('/slow off', 'performed', /Slow mode disabled/, mod);
+        await command('/subonly off', 'performed', /Sub-only mode disabled/, mod);
+        await command('/cleartts', 'refused', /do not have permission/);
+        await command('/skiptts', 'performed', /Nothing to skip/, mod);
+
+        const file = require('node:path').join(h.tmp, 'sounds', 'fixture-lullaby.mp3');
+        require('node:fs').writeFileSync(file, Buffer.alloc(16));
+        for (const [cmd, url] of [['fixturelullaby', file], ['fixturesilent', file + '.missing']]) {
+            await h.db.createChannelSound({ channel_owner_id: them.id, command: cmd, url, mime: 'audio/mpeg',
+                duration_seconds: 1, created_by: them.id, created_by_name: them.username });
+        }
+        const queued = [];
+        audio.enqueue = async (data) => { queued.push(data); return { queued: true, id: 2 }; };
+        await command('!fixturesilent', 'refused', /clip is unavailable/);
+        await command('!fixturelullaby', 'performed', /Sound queued/);
+        assert.equal(queued.filter(r => r.kind === 'channel-sound').length, 1);
+        sound.isConfigured = () => false;
+        await command('!sb 12345', 'refused', /not configured/);
+        sound.isConfigured = () => true;
+        sound.getSoundboardAudio = async () => ({ title: 'Fixture Clip', soundId: '54321' });
+        await command('!sb 54321', 'performed', /Soundboard clip queued/, mod);
+        assert.equal(queued.filter(r => r.kind === 'soundboard').length, 1);
+        sound.getSoundboardAudio = async () => { throw new Error('audio lookup failed'); };
+        await command('!sb 54322', 'refused', /Could not load that 101soundboards clip/, guest);
+        assert.equal(queued.length, 2, 'no extra audio effect was queued before dispatch');
+        sound.getSoundboardAudio = async () => ({ title: 'Fixture Clip', soundId: '54323' });
+        audio.enqueue = async (data) => { queued.push(data); throw new Error('audio enqueue reply lost'); };
+        await command('!sb 54323', 'uncertain', /clip was not confirmed/, guest);
+        assert.equal(queued.length, 3, 'post-announcement failure did begin the audio effect');
+
         await command('/color #42ab0c', 'performed', /Color set to #42ab0c/);
         assert.equal(h.live.users.get(alice.id).profile_color, '#42ab0c', 'the existing authorized command reached fake Live');
         await command('/color banana', 'refused', /Usage: \/color/);
@@ -253,7 +365,7 @@ t('command outcomes and private replies do not become public messages or durable
         h.live.mediaState.queue = [];
         await command('!queue', 'performed', /The media queue is empty/);
         await command('/not-a-chat-command', 'refused', /Unknown command:/);
-        assert.ok(!guest.all.some(m => ids.includes(m.send_id) || /Private reply fixture queue|Color set to|Commands: \/help/.test(m.message || '')), 'the same-room witness did not receive private content');
+        assert.ok(!guest.all.some(m => observed.includes(m.send_id) || /^(?:Queued: #1 Private reply fixture queue|Color set to|Commands: \/help)/.test(m.message || '')), 'the same-room witness did not receive private content');
         for (const send of ids) assert.ok(!await h.db.get('SELECT 1 FROM channel_send_receipts WHERE send_id = ?', [send]));
         time += 5000;
         legacy.sendJson({ type: 'chat', message: '/help' });
@@ -261,7 +373,9 @@ t('command outcomes and private replies do not become public messages or durable
         assert.ok(!Object.hasOwn(old, 'send_id'), 'the existing Live and bot socket reply shape is unchanged');
     } finally {
         h.live.colorResponse = null;
-        author.close(); guest.close(); legacy.close();
+        for (const key of Object.keys(overrides)) delete overrides[key];
+        [sound.isConfigured, sound.getSoundboardAudio, audio.enqueue] = oldSound;
+        author.close(); guest.close(); legacy.close(); mod.close();
         chat._testNow = clock;
         h.live.streams.delete(active);
         await h.ctx.sync();

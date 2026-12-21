@@ -36,6 +36,6 @@ async function edit(id, user, text, { now = Date.now() } = {}) {
         if (row.stream_id || row.channel_user_id) await server.broadcastToChannelRoom(row.channel_user_id, row.stream_id, frame);
         await server.broadcastGlobal(frame);
     } });
-    return { id: Number(id), message, mentions, edited_at: editedAt, card, stream_id: row.stream_id || null, channel_user_id: row.channel_user_id || null, is_global: !!row.is_global, timestamp: row.timestamp, user_id: row.user_id };
+    return { id: Number(id), message, mentions, ...(row.channel_user_id && isFiltered ? { filtered: true } : {}), edited_at: editedAt, card, stream_id: row.stream_id || null, channel_user_id: row.channel_user_id || null, is_global: !!row.is_global, timestamp: row.timestamp, user_id: row.user_id };
 }
 module.exports = { edit, WINDOW_MS };

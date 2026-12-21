@@ -19,11 +19,28 @@
     }
     function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
     var noteTimer = 0;
-    function showNote(text) {
+    function showNote(text, href) {
         if (!note) return;
         note.textContent = text;
         note.hidden = false;
         window.clearTimeout(noteTimer);
+        // Only a successful Paste receipt can attach a link, and it must point
+        // to this deployment's Community paste page. Ordinary replies are text.
+        if (typeof href === 'string' && cfg.communityUrl) {
+            try {
+                var base = new URL(cfg.communityUrl), url = new URL(href);
+                var path = base.pathname.replace(/\/+$/, '') + '/p/';
+                if (url.protocol === 'https:' && url.origin === base.origin && !url.username && !url.password
+                    && !url.search && !url.hash && url.pathname.startsWith(path)
+                    && /^[a-z0-9][a-z0-9_-]{0,159}$/i.test(url.pathname.slice(path.length))) {
+                    var link = el('a', null, 'Open paste');
+                    link.href = url.href; link.target = '_blank'; link.rel = 'noopener';
+                    note.appendChild(document.createTextNode(' '));
+                    note.appendChild(link);
+                    return; // keep the result reachable until the next note
+                }
+            } catch (_) { /* Show the text without an unrecognized link. */ }
+        }
         noteTimer = window.setTimeout(() => { note.hidden = true; }, 6000);
     }
     function clock(iso) {
@@ -111,7 +128,7 @@
     }
     function rowVersion(r) { return r.dataset.ocEdited || r.querySelector('[data-edited-at]')?.dataset.editedAt || ''; }
     function visibleRow(m) {
-        return m && !m.is_deleted && (!m.auto_delete_at || Date.parse(m.auto_delete_at) > Date.now())
+        return m && !m.is_deleted && Number(m.is_filtered) !== 1 && m.filtered !== true && (!m.auto_delete_at || Date.parse(m.auto_delete_at) > Date.now())
             && (m.channel_user_id == null || same(m.channel_user_id, cfg.channelUserId));
     }
     function emptyMessage(text) {
@@ -138,7 +155,10 @@
     }
     function apply(m) {
         var id = idOf(m.id), row = existing(id);
-        if (m.type === 'chat' && (id || m.is_action === true || m.transient_action === true) && visibleRow(m)) {
+        if (m.type === 'clear') {
+            feed.replaceChildren();
+            emptyMessage('Chat cleared on this screen.');
+        } else if (m.type === 'chat' && (id || m.is_action === true || m.transient_action === true) && visibleRow(m)) {
             if (row) return; // snapshot already includes this saved line
             var stick = nearBottom() || same(cfg.me, m.user_id), fresh = rowFor(m);
             emptyMessage('');
@@ -149,6 +169,11 @@
             var edit = m.message;
             var txt = typeof edit === 'string' ? edit : edit && edit.message;
             var version = String(m.edited_at || (edit && edit.edited_at) || '');
+            if (edit && (Number(edit.is_filtered) === 1 || edit.filtered === true)) {
+                if (!version || Date.parse(version) >= (Date.parse(rowVersion(row)) || 0)) row.remove();
+                if (!feed.querySelector('.oc-msg')) emptyMessage('No messages yet.');
+                return;
+            }
             var body = row.querySelector('.oc-text');
             if (body && typeof txt === 'string' && (!version || Date.parse(version) >= (Date.parse(rowVersion(row)) || 0))) {
                 fillText(body, txt);
@@ -207,7 +232,7 @@
                 cur.dispatchEvent(new Event('input', { bubbles: true }));
                 if (note) note.hidden = true;
             }
-            if (typeof m.message === 'string') showNote(m.message);
+            if (typeof m.message === 'string') showNote(m.message, m.status === 'performed' ? m.href : null);
         } else {
             // A refusal identifies this attempt, never some unrelated welcome/slow-mode update.
             if (typeof m.message === 'string') showNote(m.message + ' Your draft is kept.');
@@ -297,7 +322,7 @@
                 return;
             }
             if (m.type === 'channel_send_result') { settle(m); return; }
-            if (roomReady && ['chat', 'chat_edited', 'delete-messages'].includes(m.type)) {
+            if (roomReady && ['chat', 'chat_edited', 'delete-messages', 'clear'].includes(m.type)) {
                 if (snapshot?.events.length === 300) backfill();
                 if (snapshot) snapshot.events.push(m);
                 apply(m);

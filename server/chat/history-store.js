@@ -57,7 +57,7 @@ const CHANNEL_SELECT = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.di
        LEFT JOIN ctx_managed_streams ms ON s.managed_stream_id = ms.id
        LEFT JOIN ctx_users bu ON s.user_id = bu.id
        LEFT JOIN ctx_users cu ON cm.channel_user_id = cu.id
-       WHERE cm.channel_user_id = ? AND cm.is_deleted = 0
+       WHERE cm.channel_user_id = ? AND cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0
          AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > datetime('now'))`;
 
 function clampLimit(v, dflt = 500) {
@@ -186,9 +186,10 @@ async function deletedIds(room, afterId) {
             : { where: 'stream_id = ?', params: [r.streamId] };
     // Visible = what page()/delta() return; everything else in the window is reported.
     return (await db.all(`SELECT id FROM (
-            SELECT id, is_deleted, auto_delete_at FROM chat_messages
+            SELECT id, is_deleted, is_filtered, auto_delete_at FROM chat_messages
             WHERE ${scope.where} AND id <= ? ORDER BY id DESC LIMIT ?) AS recent
-        WHERE NOT (is_deleted = 0 AND (auto_delete_at IS NULL OR COALESCE(datetime(auto_delete_at) > datetime('now'), false)))
+        WHERE NOT (is_deleted = 0 AND ${r.kind === 'channel' ? 'COALESCE(is_filtered, 0) = 0 AND' : ''}
+            (auto_delete_at IS NULL OR COALESCE(datetime(auto_delete_at) > datetime('now'), false)))
         ORDER BY id`, [...scope.params, after, DELETED_WINDOW])).map((x) => x.id);
 }
 

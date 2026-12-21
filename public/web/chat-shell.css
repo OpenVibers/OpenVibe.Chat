@@ -556,6 +556,10 @@ html.oc-shell-channel .oc-embedded .oc-app > .oc-side { display: none; }
   .oc-channel-page .oc-app { grid-template-columns: minmax(0, 1fr) 0; }
 }
 
+/* A successful Paste stays actionable in the compact embed, including on touch. */
+.oc-channel-note a {
+  display: inline-flex; min-width: 44px; min-height: 44px; align-items: center;
+}
 .oc-channel-return { display: none; }
 @media (max-width: 760px) {
   .oc-channel-page .oc-channel-nav { display: inline-flex; min-height: 44px; }
