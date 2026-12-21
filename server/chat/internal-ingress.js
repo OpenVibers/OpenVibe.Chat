@@ -141,7 +141,11 @@ async function writeMessage(b) {
         return { id: Number(message.id), conversation_id: Number(conversationId), to_user_id: b.dm.to_user_id };
     }
     if (b.stream_id && !await ctx.ensureStream(b.stream_id)) missing('Stream not found');
-    const saved = await db.saveChatMessage({ ...b, is_global: b.is_global ?? (!b.stream_id && !b.channel_user_id) });
+    const saved = await db.saveChatMessage({
+        ...b,
+        is_global: b.is_global ?? (!b.stream_id && !b.channel_user_id),
+        is_filtered: b.frame?.filtered === true ? 1 : 0,
+    });
     const id = Number(saved.lastInsertRowid);
     const channelUserId = b.channel_user_id || (b.stream_id ? (await ctx.getStreamById(b.stream_id))?.user_id : null) || null;
     // first_chat (chat.send-result 1.2.0): the save records the welcome in the resolved

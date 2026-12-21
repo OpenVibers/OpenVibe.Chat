@@ -27,10 +27,16 @@
  * Live passes as channelUserId to isFirstChatInChannel and channel_owner_id to
  * getChannelSoundByCommand (both stream.user_id), not Chat's ctx_channels.id.
  *
- * Every parameter is validated (unknown ones are 400) and bound; deleted, filtered and expired
- * messages are never read. The messages page returns the Chat eligibility fields metadata,
- * is_deleted, is_filtered and auto_delete_at alongside the stored columns so privacy-sensitive
- * readers (Live's AI viewer style source) can verify row-level authorization and fail closed.
+ * Every parameter is validated (unknown ones are 400) and bound. Ordinary list/page/tail reads never
+ * return deleted, filtered or expired rows. An exact `id=` lookup is the authorized moderation
+ * delete precheck (OpenVibe.Live's messageById → /api/mod/delete-message): it returns a non-deleted
+ * target even when filtered, expired or hidden by relay policy, with the stream/channel/author
+ * fields needed to authorize deletion; a deleted row is still not found. It is not a public read and
+ * ordinary queries keep excluding those rows. The messages page returns sanitized eligibility
+ * provenance (`metadata` with only allowlisted, server-derived bot/opt-out/moderation/expiry/owner
+ * flags; raw stored metadata, IDs and tokens never leave), is_deleted, is_filtered and
+ * auto_delete_at alongside the stored columns so privacy-sensitive readers (Live's AI viewer style
+ * source) can verify row-level authorization and fail closed.
  * Times in requests are epoch ms; chat_messages.timestamp is UTC 'YYYY-MM-DD HH:MM:SS' text, so a
  * window compares text and keeps the timestamp indexes.
  */
@@ -175,13 +181,91 @@ async function stats(req) {
 const MESSAGE_FILTERS = { channel_user_id: 'id', stream_id: 'id', user_id: 'id', anon_id: 80, username: 120, id: 'id' };
 const MESSAGE_COLUMNS = 'id, user_id, anon_id, username, message, message_type, is_global, stream_id, channel_user_id, source_platform, reply_to_id, timestamp, metadata, is_deleted, is_filtered, auto_delete_at';
 
+// Eligibility provenance allowlist for Live's AI viewer style source (OpenVibe.Live#1657). Raw
+// chat_messages.metadata is a general JSON sidecar (viewer thread ids, Tips interaction ids,
+// badges, sound payloads, deploy cards, service fields); only these eligibility classes may be
+// derived from it, and always as canonical booleans / an allowlisted bot source.
+const BOT_FLAG_KEYS = [
+    'is_ai', 'isAi', 'is_bot', 'isBot', 'is_ai_viewer', 'isAiViewer', 'fromAi', 'from_ai',
+    'ai', 'bot', 'is_bot_account', 'isBotAccount', 'is_chatbot', 'isChatbot',
+    'assistant', 'is_assistant', 'isAssistant', 'vibe', 'is_vibe', 'isVibe',
+];
+const BOT_SOURCE_KEYS = ['source_platform', 'sourcePlatform', 'origin', 'kind', 'source'];
+const BOT_SOURCES = new Set(['ai', 'bot', 'vibe', 'vibe-voice', 'ambient', 'clone']);
+const OPT_OUT_FLAG_KEYS = [
+    'opted_out', 'is_opted_out', 'isOptedOut', 'opt_out', 'optOut',
+    'ai_opt_out', 'aiOptOut', 'data_processing_opt_out', 'do_not_train', 'ai_training_opt_out',
+];
+const OPT_OUT_MARKER_KEYS = ['opted_out_at', 'optedOutAt', 'opt_out_at', 'optOutAt'];
+const SYSTEM_FLAG_KEYS = ['system', 'is_system', 'isSystem'];
+const DELETED_FLAG_KEYS = ['deleted', 'is_deleted', 'isDeleted', 'deleted_flag'];
+const DELETED_MARKER_KEYS = ['deleted_at', 'deletedAt', 'deleted_by', 'deletedBy'];
+const HIDDEN_FLAG_KEYS = [
+    'hidden', 'is_hidden', 'isHidden', 'removed', 'is_removed', 'isRemoved',
+    'redacted', 'is_redacted', 'isRedacted', 'moderation_hidden', 'moderationHidden',
+    'mod_hidden', 'modHidden', 'hidden_by_moderator', 'suppressed',
+];
+const HIDDEN_MARKER_KEYS = [
+    'hidden_at', 'hiddenAt', 'removed_at', 'removedAt', 'redacted_at', 'redactedAt',
+    'redacted_by', 'redactedBy', 'moderation_hidden_at', 'moderationHiddenAt',
+];
+const FILTERED_FLAG_KEYS = ['is_filtered', 'isFiltered', 'filtered', 'moderated', 'blocked_by_moderation'];
+const FILTERED_MARKER_KEYS = ['filtered_at', 'filteredAt', 'moderated_at', 'moderatedAt'];
+const EXPIRED_FLAG_KEYS = ['expired', 'is_expired', 'isExpired'];
+const EXPIRY_KEYS = ['auto_delete_at', 'autoDeleteAt', 'expires_at', 'expiresAt', 'expire_at', 'expireAt', 'expired_at', 'expiredAt'];
+const OWNER_FLAG_KEYS = [
+    'is_owner', 'isOwner', 'owner', 'is_streamer', 'isStreamer', 'streamer', 'broadcaster',
+    'is_broadcaster', 'isBroadcaster', 'host', 'is_host', 'isHost', 'channel_owner', 'channelOwner',
+];
+const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+const flagTrue = (value) => value === true || value === 1 || value === '1'
+    || (typeof value === 'string' && value.trim().toLowerCase() === 'true');
+const markerPresent = (value) => {
+    if (value === undefined || value === null || value === false || value === '') return false;
+    return typeof value !== 'string' || value.trim() !== '';
+};
+function anyFlag(obj, keys) { return keys.some((key) => has(obj, key) && flagTrue(obj[key])); }
+function anyMarker(obj, keys) { return keys.some((key) => has(obj, key) && markerPresent(obj[key])); }
+
+/** Stored metadata JSON (or null) → sanitized JSON string of allowlisted eligibility provenance, or null. */
+function metadataProvenance(raw) {
+    if (raw == null) return null;
+    let meta = raw;
+    if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (!trimmed) return null;
+        try { meta = JSON.parse(trimmed); } catch { return null; }
+    }
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
+    const out = {};
+    let bot = anyFlag(meta, BOT_FLAG_KEYS);
+    let source = null;
+    for (const key of BOT_SOURCE_KEYS) {
+        if (!has(meta, key) || typeof meta[key] !== 'string') continue;
+        const value = meta[key].trim().toLowerCase();
+        if (!BOT_SOURCES.has(value)) continue;
+        bot = true;
+        if (!source) source = value;
+    }
+    if (bot) out.bot = true;
+    if (source) out.source = source;
+    if (anyFlag(meta, OPT_OUT_FLAG_KEYS) || anyMarker(meta, OPT_OUT_MARKER_KEYS)) out.opted_out = true;
+    if (anyFlag(meta, SYSTEM_FLAG_KEYS)) out.system = true;
+    if (anyFlag(meta, DELETED_FLAG_KEYS) || anyMarker(meta, DELETED_MARKER_KEYS)) out.deleted = true;
+    if (anyFlag(meta, HIDDEN_FLAG_KEYS) || anyMarker(meta, HIDDEN_MARKER_KEYS)) out.hidden = true;
+    if (anyFlag(meta, FILTERED_FLAG_KEYS) || anyMarker(meta, FILTERED_MARKER_KEYS)) out.filtered = true;
+    if (anyFlag(meta, EXPIRED_FLAG_KEYS) || anyMarker(meta, EXPIRY_KEYS)) out.expired = true;
+    if (anyFlag(meta, OWNER_FLAG_KEYS)) out.owner = true;
+    return Object.keys(out).length ? JSON.stringify(out) : null;
+}
+
 function messageRow(r) {
     return {
         id: Number(r.id), user_id: num(r.user_id), anon_id: text(r.anon_id), username: text(r.username),
         message: String(r.message), message_type: r.message_type || 'chat', is_global: Number(r.is_global) ? 1 : 0,
         stream_id: num(r.stream_id), channel_user_id: num(r.channel_user_id), source_platform: text(r.source_platform),
         reply_to_id: num(r.reply_to_id), timestamp: String(r.timestamp || ''),
-        metadata: text(r.metadata), is_deleted: Number(r.is_deleted) ? 1 : 0,
+        metadata: metadataProvenance(r.metadata), is_deleted: Number(r.is_deleted) ? 1 : 0,
         is_filtered: Number(r.is_filtered) ? 1 : 0, auto_delete_at: text(r.auto_delete_at),
     };
 }
@@ -190,11 +274,15 @@ async function messages(req) {
     const q = query(req, { ...MESSAGE_FILTERS, after_id: 'id', before_id: 'id', limit: 'id', tail: 'flag', types: 'types' });
     const filters = Object.keys(MESSAGE_FILTERS).filter((k) => q[k] != null);
     if (filters.length !== 1) bad('Give exactly one of channel_user_id, stream_id, user_id, anon_id, username or id');
-    const where = [
-        `${filters[0]} = ?`, 'is_deleted = 0', 'COALESCE(is_filtered, 0) = 0',
-        "(auto_delete_at IS NULL OR datetime(auto_delete_at) > ov_now())",
-    ];
-    const params = [q[filters[0]]];
+    const filter = filters[0];
+    const point = filter === 'id';
+    // Exact id= is Live's moderation delete precheck (messageById): a non-deleted target may be
+    // filtered/expired/relay-hidden. Every other read (and max_id on pages/tail) stays clean.
+    const where = [`${filter} = ?`, 'is_deleted = 0'];
+    if (!point) {
+        where.push('COALESCE(is_filtered, 0) = 0', '(auto_delete_at IS NULL OR datetime(auto_delete_at) > ov_now())');
+    }
+    const params = [q[filter]];
     if (q.types) { where.push(`message_type IN (${q.types.map(() => '?').join(', ')})`); params.push(...q.types); }
     const max = await db.get(`SELECT MAX(id) AS max_id FROM chat_messages WHERE ${where.join(' AND ')}`, params);
     const max_id = num(max && max.max_id);
@@ -208,7 +296,8 @@ async function messages(req) {
     const rows = await db.all(
         `SELECT ${MESSAGE_COLUMNS} FROM chat_messages WHERE ${page.join(' AND ')} ORDER BY id ${order} LIMIT ?`,
         [...pageParams, limit(q.limit, 100, MAX_MESSAGES)]);
-    return { messages: (await require('./relay-visibility').filter(rows)).map(messageRow), max_id };
+    const visible = point ? rows : await require('./relay-visibility').filter(rows);
+    return { messages: visible.map(messageRow), max_id };
 }
 
 // ── N2b: DM block state ──

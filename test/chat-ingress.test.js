@@ -83,6 +83,23 @@ t('relayed and AI lines keep their colour, role and threading', async () => {
     assert.strictEqual(frame.core_username, 'outside');
 });
 
+t('a filtered ingress frame persists is_filtered=1 while an ordinary line stays 0', async () => {
+    const filtered = await post('messages', {
+        key: 'ingress:filtered:1', stream_id: streamId, user_id: viewer.id, username: viewer.username,
+        message: 'already ******** line', frame: { filtered: true },
+    });
+    assert.strictEqual(filtered.status, 200, filtered.text);
+    const frame = await room.next((m) => m.type === 'chat' && m.id === filtered.body.id);
+    assert.strictEqual(frame.filtered, true);
+    assert.strictEqual(Number((await h.db.get('SELECT is_filtered FROM chat_messages WHERE id = ?', [filtered.body.id])).is_filtered), 1);
+    const clean = await post('messages', {
+        key: 'ingress:filtered:clean', stream_id: streamId, user_id: viewer.id, username: viewer.username,
+        message: 'clean ingress line', frame: { filtered: false },
+    });
+    assert.strictEqual(clean.status, 200, clean.text);
+    assert.strictEqual(Number((await h.db.get('SELECT is_filtered FROM chat_messages WHERE id = ?', [clean.body.id])).is_filtered), 0);
+});
+
 t('RobotStreamer bans suppress live messages and every public history surface', async () => {
     const insert = async (scope, username) => h.db.run(
         "INSERT INTO hidden_relay_users (channel_id, platform, external_username, action, created_by) VALUES (?, 'rs', ?, 'ban', ?)",
