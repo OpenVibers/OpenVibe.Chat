@@ -19,12 +19,11 @@
  *
  * Rate-limited per address, scoped to /logs only. Nothing is shared-cacheable: day pages
  * render the signed-in viewer's identity in the site chrome, and a removed message must
- * leave at once — every page is no-store (edge purge wants a viewer-free variant first).
+ * leave at once — every page, the visibility-sensitive sitemap included, is no-store.
  */
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const seo = require('openvibe-shared/seo');
-const cachePolicy = require('openvibe-shared/cache-policy');
 const { renderPage, esc } = require('../web/layout');
 const { createChatArchive } = require('./archive');
 
@@ -373,20 +372,31 @@ function createLogRoutes({ config }) {
         });
     }));
 
-    let sitemapCache = { at: 0, xml: null };
+    // The archive sitemap is visibility-sensitive: it is never retained in-process or downstream
+    // (no-store), so a room going private, an opt-out or an archive removal leaves it at once. Simultaneous
+    // cold requests share one in-flight build; nothing is kept after it answers.
+    let sitemapBuilding = null;
+    async function buildSitemap() {
+        const urls = [];
+        const add = (u) => { if (urls.length < SITEMAP_MAX_URLS) urls.push(u); };
+        add({ loc: `${site}/logs`, changefreq: 'daily', priority: 0.8 });
+        const today = todayUtc();
+        const days = await archive.publicDays({ since: shiftDay(today, -61), until: shiftDay(today, 1), limit: SITEMAP_MAX_URLS - 1 });
+        for (const day of days.global) add({ loc: `${site}/logs/global/${day}`, lastmod: day, changefreq: 'never', priority: 0.7 });
+        for (const r of days.rooms) add({ loc: `${site}/logs/rooms/${encodeURIComponent(r.room)}/${r.day}`, lastmod: r.day, changefreq: 'never', priority: 0.5 });
+        for (const c of days.channels) add({ loc: `${site}/logs/rooms/${encodeURIComponent(c.server)}/${encodeURIComponent(c.channel)}/${c.day}`, lastmod: c.day, changefreq: 'never', priority: 0.5 });
+        for (const l of days.relays) add({ loc: `${site}/logs/relay/${encodeURIComponent(l.platform)}/${l.day}`, lastmod: l.day, changefreq: 'never', priority: 0.5 });
+        return seo.sitemapXml(urls);
+    }
     router.get('/logs/sitemap.xml', wrap(async (req, res) => {
-        if (!sitemapCache.xml || Date.now() - sitemapCache.at > 3600 * 1000) {
-            const urls = [];
-            const add = (u) => { if (urls.length < SITEMAP_MAX_URLS) urls.push(u); };
-            add({ loc: `${site}/logs`, changefreq: 'daily', priority: 0.8 });
-            const days = await archive.publicDays({ since: shiftDay(todayUtc(), -61), limit: SITEMAP_MAX_URLS - 1 });
-            for (const day of days.global) add({ loc: `${site}/logs/global/${day}`, lastmod: day, changefreq: 'never', priority: 0.7 });
-            for (const r of days.rooms) add({ loc: `${site}/logs/rooms/${encodeURIComponent(r.room)}/${r.day}`, lastmod: r.day, changefreq: 'never', priority: 0.5 });
-            for (const c of days.channels) add({ loc: `${site}/logs/rooms/${encodeURIComponent(c.server)}/${encodeURIComponent(c.channel)}/${c.day}`, lastmod: c.day, changefreq: 'never', priority: 0.5 });
-            for (const l of days.relays) add({ loc: `${site}/logs/relay/${encodeURIComponent(l.platform)}/${l.day}`, lastmod: l.day, changefreq: 'never', priority: 0.5 });
-            sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls) };
+        if (!sitemapBuilding) {
+            const pending = buildSitemap();
+            sitemapBuilding = pending;
+            const clear = () => { if (sitemapBuilding === pending) sitemapBuilding = null; };
+            pending.then(clear, clear);
         }
-        res.type('application/xml').set('Cache-Control', cachePolicy.htmlHeaders({ maxAge: 3600 })).send(sitemapCache.xml);
+        const xml = await sitemapBuilding;
+        res.type('application/xml').set('Cache-Control', 'no-store').send(xml);
     }));
 
     return router;

@@ -426,32 +426,45 @@ function createChatArchive(db) {
         return out;
     }
 
-    // Every UTC day page with visible public messages since `since`, for the crawlable sitemap: global
+    // Every UTC day page with visible public messages in [since, until), for the crawlable sitemap: global
     // days, standalone public rooms, public server channels (by server + channel slug) and relay days.
     // The same public predicates as messages() decide what is listed; nothing private or removed appears.
-    // Each grouped query is LIMITed to cap+1 and the combined result is capped at `limit` entries (default
-    // PUBLIC_DAYS_MAX), reporting `truncated: true` when the sitemap had more day pages than that ceiling.
-    async function publicDays({ since, limit } = {}) {
+    // The window ends at the next UTC midnight by default, so a future-dated record never enters the day
+    // pages or consumes the row cap. Each grouped query is LIMITed to cap+1 and the combined result is capped
+    // at `limit` entries (default PUBLIC_DAYS_MAX), reporting `truncated: true` when more pages exist.
+    async function publicDays({ since, until, limit } = {}) {
         const from = String(since || '2000-01-01');
+        const now = Date.now();
+        const defaultUntil = new Date(Math.floor(now / 86400000) * 86400000 + 86400000).toISOString().slice(0, 10);
+        const to = String(until || defaultUntil);
         const after = `${from}T00:00:00.000Z`;
+        const before = `${to}T00:00:00.000Z`;
         const rawLimit = parseInt(limit, 10);
         const max = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(50000, rawLimit) : PUBLIC_DAYS_MAX;
         const fetchLimit = max + 1;
+        // The raw text range keeps the btree timestamp indexes usable; ov_ts applies the exact UTC bounds
+        // (stored timestamps are UTC text in either SQLite or ISO form).
         const globalRows = await db.all(
             `SELECT substr(cm.timestamp, 1, 10) AS day FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id
-             WHERE ${CHAT_PUBLIC} AND ${CHAT_SCOPED} AND ov_ts(cm.timestamp) >= ov_ts(?)
-             GROUP BY 1 ORDER BY 1 DESC LIMIT ?`, [after, fetchLimit]);
+             WHERE ${CHAT_PUBLIC} AND ${CHAT_SCOPED}
+               AND cm.timestamp >= ? AND cm.timestamp < ?
+               AND ov_ts(cm.timestamp) >= ov_ts(?) AND ov_ts(cm.timestamp) < ov_ts(?)
+             GROUP BY 1 ORDER BY 1 DESC LIMIT ?`, [from, to, after, before, fetchLimit]);
         const roomRows = await db.all(
             `SELECT substr(rm.created_at, 1, 10) AS day, r.slug AS room_slug, r.server_id AS server_id,
                     r.channel_slug AS channel_slug, s.slug AS server_slug
              FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id
              LEFT JOIN ctx_users cu ON cu.id = rm.user_id
-             WHERE ${ROOM_PUBLIC} AND ov_ts(rm.created_at) >= ov_ts(?)
-             GROUP BY 1, 2, 3, 4, 5 ORDER BY 1 DESC, 2 ASC, 4 ASC LIMIT ?`, [after, fetchLimit]);
+             WHERE ${ROOM_PUBLIC}
+               AND rm.created_at >= ? AND rm.created_at < ?
+               AND ov_ts(rm.created_at) >= ov_ts(?) AND ov_ts(rm.created_at) < ov_ts(?)
+             GROUP BY 1, 2, 3, 4, 5 ORDER BY 1 DESC, 2 ASC, 4 ASC LIMIT ?`, [from, to, after, before, fetchLimit]);
         const relayRows = await db.all(
             `SELECT rl.platform AS platform, substr(rl.sent_at, 1, 10) AS day FROM relay_log rl
-             WHERE ${LOG_PUBLIC} AND ov_ts(rl.sent_at) >= ov_ts(?)
-             GROUP BY 1, 2 ORDER BY 2 DESC, 1 ASC LIMIT ?`, [after, fetchLimit]);
+             WHERE ${LOG_PUBLIC}
+               AND rl.sent_at >= ? AND rl.sent_at < ?
+               AND ov_ts(rl.sent_at) >= ov_ts(?) AND ov_ts(rl.sent_at) < ov_ts(?)
+             GROUP BY 1, 2 ORDER BY 2 DESC, 1 ASC LIMIT ?`, [from, to, after, before, fetchLimit]);
         let truncated = globalRows.length > max || roomRows.length > max || relayRows.length > max;
         let used = 0;
         const take = () => {
