@@ -7,7 +7,7 @@
  * sit beside internal fields (viewer thread ids, Tips interaction ids, tokens, service markers, ...).
  * No HTTP chat route may send the raw column: this module parses it and keeps only an allowlisted,
  * shape-checked subset of the public display fields. Unknown keys, malformed JSON, arrays, scalars and
- * internal values are dropped. A row with no allowlisted public metadata loses the property entirely.
+ * internal values are dropped. A row with no allowlisted public metadata retains a null wire field.
  *
  * publicRows() also strips Chat-internal column helpers (subject_id, edit_history) and walks the result
  * recursively, so a decoration added after enrichment/hydration cannot reintroduce raw metadata.
@@ -266,9 +266,7 @@ function walkMetadata(value, seen) {
         return value;
     }
     if (has(value, 'metadata')) {
-        const clean = publicMetadataString(value.metadata);
-        if (clean === null) delete value.metadata;
-        else value.metadata = clean;
+        value.metadata = publicMetadataString(value.metadata);
     }
     for (const key of Object.keys(value)) {
         if (key === 'metadata') continue;

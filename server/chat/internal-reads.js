@@ -6,7 +6,7 @@
  *   POST /internal/chat/stats                         chat.stats.read             chat.stats-request@1 → chat.stats-result@1
  *                                                                                   kind site-daily → chat.site-daily-result@1 { days }
  *   GET  /internal/chat/messages                      chat.messages.read          → chat.messages-page@1
- *   GET  /internal/chat/viewer-style/messages         chat.messages.read          → { messages } (Live's AI viewer style source)
+ *   GET  /internal/chat/viewer-style/messages         chat.messages.read          → { messages, max_id } (direct Live service, default off)
  *   GET  /internal/chat/dm/block-state                chat.messages.read          → { blocked }
  *   POST /internal/chat/dm/peers                      chat.dm.peers.read          chat.dm-peers-result@1
  *                                                                                   { subject, candidates } → { subject, peers }
@@ -33,14 +33,9 @@
  * messages are never returned, and hidden relay identities are dropped in SQL (same rules as
  * relay-visibility.filter, failing closed for relay rows while keeping native chat on a relay-policy outage).
  *
- * Rows on `/messages` and `/viewer-style/messages` carry eligibility provenance as `metadata`: only
- * allowlisted, server-derived bot/opt-out/moderation/expiry/owner flags (raw stored metadata, IDs and
- * tokens never leave) plus `is_deleted`, `is_filtered` and `auto_delete_at`. `/viewer-style/messages`
- * (Live#1657's dedicated stream+channel reader) returns only chat rows inside ordinary visibility and
- * relay masking, newest first; stored metadata that is absent/empty/valid-object-without-flags is
- * known absence (`metadata: null`), while malformed metadata (invalid JSON, arrays, scalars) is
- * failed closed by omitting the row, so a strict consumer never mistakes corrupt provenance for an
- * eligible human line.
+ * Ordinary `/messages` rows carry only allowlisted eligibility provenance in `metadata`, plus
+ * `is_deleted`, `is_filtered` and `auto_delete_at`. The dedicated Live viewer-style route separately
+ * requires current Chat eligibility and returns eligible rows with `metadata: null`.
  * Times in requests are epoch ms; chat_messages.timestamp is UTC 'YYYY-MM-DD HH:MM:SS' text, so a
  * window compares text and keeps the timestamp indexes.
  */
@@ -419,42 +414,6 @@ async function messages(req) {
     };
 }
 
-/**
- * OpenVibe.Live#1657's dedicated AI viewer style read: one verified public stream and its channel,
- * newest first, visible ordinary chat only. Malformed metadata is not known absence, so it is
- * omitted. Use the same visibility, Unicode relay rules and fail-closed policy as ordinary reads.
- */
-async function viewerStyleMessages(req) {
-    const q = query(req, { stream_id: 'id', channel_user_id: 'id', limit: 'id' });
-    if (q.stream_id == null || q.channel_user_id == null) bad('stream_id and channel_user_id are required');
-    const take = limit(q.limit, 100, MAX_MESSAGES);
-    const read = async (relaySql) => {
-        const messages = [];
-        let before = null;
-        // Bounded follow-up pages fill the requested count when some stored metadata is malformed.
-        for (let pass = 0; pass < 20 && messages.length < take; pass++) {
-            const want = take - messages.length;
-            const cursorSql = before == null ? '' : ' AND cm.id < ?';
-            const pageParams = [q.stream_id, q.channel_user_id];
-            if (before != null) pageParams.push(before);
-            pageParams.push(want);
-            const rows = await db.all(
-                `SELECT ${MESSAGE_COLUMNS} FROM ${MESSAGE_FROM}
-                 WHERE cm.stream_id = ? AND cm.channel_user_id = ? AND cm.message_type = 'chat'
-                   AND ${MESSAGE_VISIBILITY} AND ${relaySql}${cursorSql}
-                 ORDER BY cm.id DESC LIMIT ?`, pageParams);
-            for (const row of rows) {
-                if (metadataObject(row.metadata).ok) messages.push(messageRow(row));
-            }
-            if (rows.length < want) break;
-            before = Number(rows[rows.length - 1].id);
-        }
-        return messages;
-    };
-    try { return { messages: await read(relayVisibilitySql(false)) }; }
-    catch { return { messages: await read(relayVisibilitySql(true)) }; }
-}
-
 // The delete precheck needs the stored scope, not a second history reader.
 async function moderationMessageScope(req) {
     if (req.principal?.sub !== 'svc:live' || req.principal.person != null) {
@@ -732,7 +691,26 @@ async function archiveRemovalRequests(req) {
 const router = express.Router();
 router.post('/stats', serviceAuth.guard('chat.stats.read'), route('stats', stats));
 router.get('/messages', serviceAuth.guard('chat.messages.read'), route('messages', messages));
-router.get('/viewer-style/messages', serviceAuth.guard('chat.messages.read'), route('viewer-style-messages', viewerStyleMessages));
+router.get('/viewer-style/messages', (req, res, next) => {
+    res.set('Cache-Control', 'private, no-store');
+    res.vary('Authorization');
+    next();
+}, serviceAuth.guard('chat.messages.read'), route('viewer-style-messages', async (req) => {
+    if (req.principal?.sub !== 'svc:live' || req.principal.person != null) {
+        const err = new Error('Only the Live service may read viewer style messages');
+        err.status = 403;
+        throw err;
+    }
+    // Keep rollout fail-closed until the Chat filter writer fixes in #988 are deployed.
+    if (process.env.OV_CHAT_VIEWER_STYLE_READS !== '1') {
+        const err = new Error('Viewer style messages are not enabled');
+        err.status = 503;
+        throw err;
+    }
+    const q = query(req, { stream_id: 'id', channel_user_id: 'id', limit: 'id' });
+    if (q.stream_id == null || q.channel_user_id == null) bad('Give stream_id and channel_user_id');
+    return await require('./viewer-style-reads').messages(q.stream_id, q.channel_user_id, limit(q.limit, 100, MAX_MESSAGES));
+}));
 router.get('/dm/block-state', serviceAuth.guard('chat.messages.read'), route('dm-block-state', dmBlockState));
 router.post('/dm/peers', serviceAuth.guard('chat.dm.peers.read'), async (req, res) => {
     try { res.json(await dmPeers(req)); }

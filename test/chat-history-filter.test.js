@@ -231,10 +231,19 @@ t('serialized HTTP chat rows strip raw metadata internally and keep allowlisted 
     // Search/user-history rows are sanitized too (and carry the same allowlisted fields).
     assert.deepStrictEqual(JSON.parse(findA(responses['/api/chat/search?q=metaprobe']).metadata), safeA);
     assert.deepStrictEqual(JSON.parse(findA(responses[`/api/chat/user/${viewer.id}/history?limit=100`]).metadata), safeA);
-    // Unknown/malformed metadata disappears rather than leaking; recursive publicRows covers late decorations.
+    // No public metadata remains when a sidecar is absent or stripped, but mixed-version callers
+    // still see a nullable field; nested decorations are sanitized the same way.
     const { sanitizePublicMetadata, publicRows } = require('../server/chat/public-rows');
     assert.strictEqual(sanitizePublicMetadata('{bad json'), null);
     assert.strictEqual(sanitizePublicMetadata(JSON.stringify({ thread_id: 'only-secret', token: 'tok-secret', note: 'x' })), null);
+    const nullable = publicRows([
+        { id: 10, metadata: null }, { id: 11, metadata: '{bad json' },
+        { id: 12, metadata: JSON.stringify({ note: 'internal-only' }) },
+        { id: 13 },
+    ]);
+    assert.deepStrictEqual(nullable, [
+        { id: 10, metadata: null }, { id: 11, metadata: null }, { id: 12, metadata: null }, { id: 13 },
+    ]);
     const decorated = publicRows([{ id: 1, metadata: JSON.stringify({ token: 'late-secret', sound: { command: 'ok', args: 'late-args' } }),
         reply_to: { id: 2, metadata: JSON.stringify({ thread_id: 'nested-thread', translation: { from: 'en', to: 'es', text: 'hola' } }) } }]);
     assert.deepStrictEqual(JSON.parse(decorated[0].metadata), { sound: { command: 'ok' } });

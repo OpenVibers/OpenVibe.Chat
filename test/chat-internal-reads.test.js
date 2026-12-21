@@ -87,7 +87,7 @@ t('each route needs its own capability, a service token for Chat and loopback', 
     const routes = [
         ['POST', '/stats', 'chat.stats.read', { kind: 'site' }],
         ['GET', `/messages?stream_id=${streamId}`, 'chat.messages.read'],
-        ['GET', `/viewer-style/messages?stream_id=${streamId}&channel_user_id=${streamer.id}`, 'chat.messages.read'],
+        ['GET', `/viewer-style/messages?stream_id=${streamId}&channel_user_id=${streamer.id}`, 'chat.messages.read', undefined, 503],
         ['GET', '/moderation/message-scope?id=1', 'chat.moderation.write'],
         ['GET', `/dm/block-state?a=${viewer.id}&b=${other.id}`, 'chat.messages.read'],
         ['GET', `/timeline?stream_id=${streamId}&since=${T}&until=${T + 600e3}&bucket_ms=60000`, 'chat.analysis.read'],
@@ -339,158 +339,52 @@ t('N2 messages: ordinary reads and exact id= exclude protected rows; moderation 
     await h.db.run('DELETE FROM chat_messages WHERE stream_id = ? OR id = ?', [hostStreamId, ids.pt_channel_filtered]);
 });
 
-t('N2 messages: viewer-style route separates known absence from malformed provenance and isolates stream/channel', async () => {
-    // A strict metadata consumer with Live#1657's shape: known absence is metadata:null; anything
-    // malformed, missing, or flagged is not a valid human row.
-    const parseMetadataStrict = (row) => {
-        if (!Object.prototype.hasOwnProperty.call(row, 'metadata')) return { ok: false, value: null };
-        const raw = row.metadata;
-        if (raw === null) return { ok: true, value: null };
-        if (typeof raw === 'object' && !Array.isArray(raw)) return { ok: true, value: raw };
-        if (typeof raw === 'string') {
-            const trimmed = raw.trim();
-            if (!trimmed) return { ok: false, value: null };
-            try {
-                const parsed = JSON.parse(trimmed);
-                if (parsed === null) return { ok: true, value: null };
-                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { ok: true, value: parsed };
-            } catch { /* malformed */ }
-        }
-        return { ok: false, value: null };
+t('N2 messages: the scoped Live viewer-style reader uses the persisted native and relay filter decisions', async () => {
+    const before = process.env.OV_CHAT_VIEWER_STYLE_READS;
+    const styleViewer = h.addUser('reads_style_viewer', { subject: subjectIds.newId('user') });
+    await h.ctx.ensureUsers([styleViewer.id]);
+    const route = `/internal/chat/viewer-style/messages?stream_id=${hostStreamId}&channel_user_id=${host.id}`;
+    const readStyle = async (status = 200) => {
+        const got = await h.http('GET', route, { token: token('chat.messages.read') });
+        assert.strictEqual(got.status, status, got.text);
+        return got.body.messages?.map((row) => row.id) ?? [];
     };
-    const strictConsumer = (rows) => {
-        const out = [];
-        for (const row of rows) {
-            if (!row || row.message_type !== 'chat') continue;
-            if (!Object.prototype.hasOwnProperty.call(row, 'is_deleted') || row.is_deleted !== 0) continue;
-            if (!Object.prototype.hasOwnProperty.call(row, 'is_filtered') || row.is_filtered !== 0) continue;
-            if (!Object.prototype.hasOwnProperty.call(row, 'auto_delete_at')) continue;
-            if (row.auto_delete_at !== null) {
-                const raw = String(row.auto_delete_at);
-                const ms = Date.parse(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw) ? `${raw.replace(' ', 'T')}Z` : raw);
-                if (!(ms > Date.now())) continue;
-            }
-            const meta = parseMetadataStrict(row);
-            if (!meta.ok) continue;
-            const m = meta.value || {};
-            if (m.bot || m.opted_out || m.system || m.deleted || m.hidden || m.filtered || m.expired || m.owner) continue;
-            if (!row.message || !row.user_id) continue;
-            out.push(row);
-        }
-        return out;
-    };
-
-    const future = new Date(Date.now() + 600e3).toISOString();
-    const past = new Date(Date.now() - 60e3).toISOString();
-    await line('vs_null', { ms: 10e3, user: viewer.id, username: viewer.username, metadata: null, stream: hostStreamId, channel: host.id });
-    await line('vs_empty', { ms: 11e3, user: other.id, username: other.username, metadata: '', stream: hostStreamId, channel: host.id });
-    await line('vs_note', { ms: 12e3, user: restUser.id, username: restUser.username,
-        metadata: JSON.stringify({ note: 'private-note', thread_id: 'vs-thread-secret', token: 'vs-token-secret' }), stream: hostStreamId, channel: host.id });
-    await line('vs_object', { ms: 13e3, user: viewer.id, username: viewer.username, metadata: '{}', stream: hostStreamId, channel: host.id });
-    await line('vs_json_null', { ms: 14e3, user: other.id, username: other.username, metadata: 'null', stream: hostStreamId, channel: host.id });
-    await line('vs_bot', { ms: 20e3, user: viewer.id, username: 'Vibe', metadata: JSON.stringify({ bot: true, thread_id: 'vs-bot-thread', token: 'vs-bot-token' }), stream: hostStreamId, channel: host.id });
-    await line('vs_opted', { ms: 21e3, user: other.id, username: other.username, metadata: JSON.stringify({ opted_out: true, interaction_id: 'vs-opt-tip' }), stream: hostStreamId, channel: host.id });
-    await line('vs_bad_json', { ms: 30e3, user: viewer.id, username: viewer.username, metadata: '{not json', stream: hostStreamId, channel: host.id });
-    await line('vs_array', { ms: 31e3, user: other.id, username: other.username, metadata: '[]', stream: hostStreamId, channel: host.id });
-    await line('vs_array_obj', { ms: 32e3, user: restUser.id, username: restUser.username, metadata: '[{"bot":true}]', stream: hostStreamId, channel: host.id });
-    await line('vs_number', { ms: 33e3, user: viewer.id, username: viewer.username, metadata: '42', stream: hostStreamId, channel: host.id });
-    await line('vs_bool', { ms: 34e3, user: other.id, username: other.username, metadata: 'true', stream: hostStreamId, channel: host.id });
-    await line('vs_string', { ms: 35e3, user: restUser.id, username: restUser.username, metadata: '"hello"', stream: hostStreamId, channel: host.id });
-    await line('vs_filtered', { ms: 40e3, user: viewer.id, username: viewer.username, filtered: 1, stream: hostStreamId, channel: host.id });
-    await line('vs_deleted', { ms: 41e3, user: viewer.id, username: viewer.username, deleted: 1, stream: hostStreamId, channel: host.id });
-    await line('vs_expired', { ms: 42e3, user: viewer.id, username: viewer.username, autoDeleteAt: past, stream: hostStreamId, channel: host.id });
-    await line('vs_future', { ms: 43e3, user: viewer.id, username: viewer.username, autoDeleteAt: future, stream: hostStreamId, channel: host.id });
-    await line('vs_relay', { ms: 44e3, username: '[Twitch] GHÓSTVS', platform: 'twitch', stream: hostStreamId, channel: host.id });
-    await line('vs_system', { ms: 45e3, user: viewer.id, username: viewer.username, type: 'system', stream: hostStreamId, channel: host.id });
-    await line('vs_other_stream', { ms: 46e3, user: viewer.id, username: viewer.username, stream: otherStreamId, channel: host.id });
-    await line('vs_other_channel', { ms: 47e3, user: viewer.id, username: viewer.username, stream: hostStreamId, channel: other.id });
-    await h.db.run("INSERT INTO hidden_relay_users (channel_id, platform, external_username, action, created_by) VALUES (?, 'twitch', 'GhóstVS', 'hide', ?)", [hostChannelId, host.id]);
-
-    const vsRead = async (q, status = 200, cap = 'chat.messages.read') => {
-        const r = await h.http('GET', `/internal/chat/viewer-style/messages?${q}`, { token: token(cap) });
-        assert.strictEqual(r.status, status, `${q}: ${r.text}`);
-        return r.body;
-    };
-    const query = `stream_id=${hostStreamId}&channel_user_id=${host.id}&limit=100`;
-    const out = await vsRead(query);
-    const returnedIds = out.messages.map((m) => m.id);
-    assert.deepStrictEqual(returnedIds, [...returnedIds].sort((a, b) => b - a), 'newest first');
-    const expected = ['vs_future', 'vs_opted', 'vs_bot', 'vs_json_null', 'vs_object', 'vs_note', 'vs_empty', 'vs_null'].map((k) => ids[k]);
-    assert.deepStrictEqual(returnedIds, expected, 'only visible chat rows in this stream+channel; malformed provenance omitted');
-    for (const gone of ['vs_bad_json', 'vs_array', 'vs_array_obj', 'vs_number', 'vs_bool', 'vs_string', 'vs_filtered', 'vs_deleted', 'vs_expired', 'vs_relay', 'vs_system', 'vs_other_stream', 'vs_other_channel']) {
-        assert.ok(!returnedIds.includes(ids[gone]), `${gone} never returned by viewer-style route`);
-    }
-    const byId = new Map(out.messages.map((m) => [m.id, m]));
-    for (const name of ['vs_null', 'vs_empty', 'vs_note', 'vs_object', 'vs_json_null']) {
-        const row = byId.get(ids[name]);
-        assert.ok(Object.prototype.hasOwnProperty.call(row, 'metadata') && row.metadata === null, `${name}: known absence is metadata:null`);
-        assert.strictEqual(parseMetadataStrict(row).ok, true, `${name}: accepted by strict consumer`);
-    }
-    assert.deepStrictEqual(JSON.parse(byId.get(ids.vs_bot).metadata), { bot: true });
-    assert.deepStrictEqual(JSON.parse(byId.get(ids.vs_opted).metadata), { opted_out: true });
-    assert.strictEqual(byId.get(ids.vs_future).auto_delete_at, future);
-    const requiredKeys = ['anon_id', 'auto_delete_at', 'channel_user_id', 'id', 'is_deleted', 'is_filtered', 'is_global', 'message', 'message_type', 'metadata', 'reply_to_id', 'source_platform', 'stream_id', 'timestamp', 'user_id', 'username'];
-    for (const row of out.messages) assert.deepStrictEqual(Object.keys(row).sort(), requiredKeys, 'viewer-style row shape matches Live strict consumer');
-    const consumerRows = strictConsumer(out.messages).map((m) => m.id);
-    assert.deepStrictEqual(consumerRows.sort((a, b) => a - b), ['vs_future', 'vs_null', 'vs_empty', 'vs_note', 'vs_object', 'vs_json_null'].map((k) => ids[k]).sort((a, b) => a - b),
-        'strict consumer counts known-absence humans and drops sanitized flagged rows; malformed rows never appear');
-    const wire = JSON.stringify(out);
-    for (const secret of ['vs-thread-secret', 'vs-token-secret', 'vs-bot-thread', 'vs-bot-token', 'vs-opt-tip', 'private-note', 'thread_id', 'interaction_id', 'token', 'GHÓSTVS']) {
-        assert.ok(!wire.includes(secret), `viewer-style response must not expose ${secret}`);
-    }
-
-    // A page of malformed + only two known-absence humans cannot become a valid 3-viewer set.
-    const vsStream2 = h.addStream(host.id, hostChannelId);
-    await h.ctx.sync();
-    await line('vs2_ok1', { ms: 10e3, user: viewer.id, username: viewer.username, metadata: null, stream: vsStream2, channel: host.id });
-    await line('vs2_ok2', { ms: 11e3, user: other.id, username: other.username, metadata: '', stream: vsStream2, channel: host.id });
-    await line('vs2_bad', { ms: 12e3, user: restUser.id, username: restUser.username, metadata: '{broken', stream: vsStream2, channel: host.id });
-    const out2 = await vsRead(`stream_id=${vsStream2}&channel_user_id=${host.id}&limit=100`);
-    assert.deepStrictEqual(out2.messages.map((m) => m.id), [ids.vs2_ok2, ids.vs2_ok1], 'malformed third row is omitted');
-    assert.ok(strictConsumer(out2.messages).length < 3, 'strict consumer never reaches the 3-viewer threshold from a malformed row');
-
-    await line('vs2_public_relay', { ms: 13e3, username: 'PublicRelay', platform: 'twitch', stream: vsStream2, channel: host.id });
-    const secondQuery = `stream_id=${vsStream2}&channel_user_id=${host.id}&limit=100`;
-    assert.deepStrictEqual((await vsRead(secondQuery)).messages.map((m) => m.id), [ids.vs2_public_relay, ids.vs2_ok2, ids.vs2_ok1]);
-    const normalAll = h.db.all;
+    await h.db.run('UPDATE ctx_streams SET is_live=1, ended_at=NULL WHERE id=?', [hostStreamId]);
+    const relayName = 'twitch:eligibility-fixture';
     try {
-        h.db.all = async (sql, params) => {
-            if (/hidden_relay_users/.test(sql)) throw new Error('fixture relay policy unavailable');
-            return normalAll(sql, params);
+        delete process.env.OV_CHAT_VIEWER_STYLE_READS;
+        await readStyle(503);
+        process.env.OV_CHAT_VIEWER_STYLE_READS = '1';
+
+        const write = async (key, relay, filtered) => {
+            const got = await h.http('POST', '/internal/chat/messages', {
+                token: token('chat.message.send'),
+                body: {
+                    key: `eligibility-style:${key}`, stream_id: hostStreamId, channel_user_id: host.id,
+                    message: `ordinary fixture ${key}`, frame: { filtered },
+                    ...(relay ? { source_platform: 'twitch', username: relayName }
+                        : { user_id: styleViewer.id, username: styleViewer.username }),
+                },
+            });
+            assert.strictEqual(got.status, 200, got.text);
+            return got.body.id;
         };
-        assert.deepStrictEqual((await vsRead(secondQuery)).messages.map((m) => m.id), [ids.vs2_ok2, ids.vs2_ok1],
-            'viewer style reuses the native-only fallback if relay policy is unavailable');
+        const native = await write('native-allowed', false, false);
+        await write('native-filtered', false, true);
+        const relay = await write('relay-allowed', true, false);
+        await write('relay-filtered', true, true);
+        assert.deepStrictEqual(await readStyle(), [relay, native]);
+
+        await h.db.run('INSERT INTO person_chat_memory_settings(user_id,opted_out) VALUES(?,1)', [styleViewer.id]);
+        assert.deepStrictEqual(await readStyle(), [relay]);
+        await h.db.run("UPDATE chat_messages SET auto_delete_at=datetime('now', '-1 second') WHERE id=?", [relay]);
+        assert.deepStrictEqual(await readStyle(), []);
     } finally {
-        h.db.all = normalAll;
+        if (before === undefined) delete process.env.OV_CHAT_VIEWER_STYLE_READS;
+        else process.env.OV_CHAT_VIEWER_STYLE_READS = before;
+        await h.db.run('DELETE FROM person_chat_memory_settings WHERE user_id=?', [styleViewer.id]);
+        await h.db.run('DELETE FROM chat_messages WHERE stream_id=?', [hostStreamId]);
     }
-
-    // Limit bounds, exact query keys, positive ints, and capability isolation.
-    assert.strictEqual((await vsRead(`stream_id=${hostStreamId}&channel_user_id=${host.id}&limit=1`)).messages.length, 1, 'limit is honored');
-    assert.strictEqual((await vsRead(`stream_id=${hostStreamId}&channel_user_id=${host.id}&limit=100000`)).messages.length, 8, 'limit clamps to the bounded maximum');
-    for (const bad of [`stream_id=${hostStreamId}`, `channel_user_id=${host.id}`, query + '&extra=1', 'stream_id=abc&channel_user_id=1',
-        `stream_id=0&channel_user_id=${host.id}`, `stream_id=${hostStreamId}&channel_user_id=0`, `${query.replace('limit=100', 'limit=0')}`,
-        `${query.replace('limit=100', 'limit=abc')}`, `stream_id=${hostStreamId}&stream_id=2&channel_user_id=${host.id}`]) {
-        await vsRead(bad, 400);
-    }
-    assert.strictEqual((await h.http('GET', `/internal/chat/viewer-style/messages?${query}`, { token: h.serviceToken(['chat.moderation.write']) })).status, 403);
-    assert.strictEqual((await h.http('GET', `/internal/chat/viewer-style/messages?${query}`, { token: h.serviceToken(['chat.messages.read'], { aud: 'openvibe.live' }) })).status, 401);
-    assert.strictEqual((await h.http('GET', `/internal/chat/viewer-style/messages?${query}`, { token: token('chat.messages.read'), headers: { 'X-Forwarded-For': '1.2.3.4' } })).status, 403);
-
-    // A DB failure stays a 503 (and the next read is current).
-    const realAll = h.db.all;
-    const realError = console.error;
-    console.error = () => {};
-    try {
-        h.db.all = async () => { throw new Error('db down'); };
-        await vsRead(query, 503);
-    } finally {
-        h.db.all = realAll;
-        console.error = realError;
-    }
-    assert.strictEqual((await vsRead(query)).messages.length, 8, 'visible rows return after the failure');
-
-    await h.db.run('DELETE FROM hidden_relay_users WHERE channel_id = ?', [hostChannelId]);
-    await h.db.run('DELETE FROM chat_messages WHERE stream_id = ANY(?::bigint[])', [[hostStreamId, vsStream2]]);
 });
 
 t('REST send and edit persist the filter decision: scrubbed rows are is_filtered=1, hidden from ordinary reads, visible to moderation precheck', async () => {
