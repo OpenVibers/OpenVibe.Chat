@@ -29,7 +29,7 @@ t('boot and seed more than 5,010 ordinary source-backed moments', async () => {
 });
 
 async function get(params, { browser = true, cursor, ...rest } = {}) {
-    const query = new URLSearchParams({ ...(browser ? { view: 'browser' } : {}), ...params });
+    const query = new URLSearchParams({ ...(browser ? { view: 'browser' } : { paging: 'cursor' }), ...params });
     if (cursor) query.set('cursor', cursor);
     const r = await h.http('GET', '/api/chat/ai/timeline?' + query, rest);
     assert.equal(r.status, 200, r.text);
@@ -138,6 +138,62 @@ t('unproven summaries are quiet on anonymous first-page reads and omitted from o
     assert.equal(stale.body.events.length, 2);
     assert.equal((await get({ limit: '2' }, { cursor: stale.body.nextCursor })).body.overview, undefined);
     assert.deepEqual((await get({ limit: '2', overview: '1' }, { cursor: stale.body.nextCursor })).body.overview.topics, []);
+});
+
+t('the before-only Live client finds sparse, older and long searches without an opaque cursor', async () => {
+    // Live classic and its iframe fallback use q/before/limit, not the browser's cursor.
+    const long = 'Planning our Saturday pottery workshop with a complete guide to mixing safe blue glazes';
+    await db.run(`WITH saved AS (
+        INSERT INTO chat_messages (username, message, is_global, message_type, timestamp)
+        VALUES ('Potter', ?, 1, 'chat', '2026-12-01 12:00:00'),
+               ('Potter', 'Cobalt picnic latest', 1, 'chat', '2026-12-01 12:01:00'),
+               ('Potter', 'Cobalt picnic first', 1, 'chat', '2026-12-01 08:00:00'),
+               ('Potter', 'Glaze question', 1, 'chat', '2026-12-01 12:02:00')
+        RETURNING id, message, timestamp
+    ) INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind, message_id)
+      SELECT 'global', 0, timestamp, message, '', 'ai', id FROM saved`, [long]);
+    const open = async (q, more = {}) => {
+        const r = await h.http('GET', '/api/chat/ai/timeline?' + new URLSearchParams({ q, limit: '1', ...more }));
+        assert.equal(r.status, 200, r.text);
+        assert.ok(r.body.events.every(event => 'message_id' in event && !('person' in event)));
+        return r.body;
+    };
+    const before = event => Date.parse(event.ts.replace(' ', 'T') + 'Z');
+    const latest = await open('Cobalt picnic');
+    assert.deepEqual(latest.events.map(e => e.label), ['Cobalt picnic latest']);
+    assert.equal(latest.hasMore, true);
+    const older = await open('Cobalt picnic', { before: before(latest.events[0]) });
+    assert.deepEqual(older.events.map(e => e.label), ['Cobalt picnic first']);
+    assert.equal(older.hasMore, false);
+    assert.equal(older.nextCursor, undefined, 'the before-only response never requires a cursor');
+    assert.deepEqual(await open('Cobalt picnic', { before: before(older.events[0]) }), { events: [], hasMore: false });
+
+    const cold = await open('INDIGO', { limit: '3', before: Date.parse('2026-12-01T11:00:00Z') });
+    assert.deepEqual(indices(cold.events), [3, 2, 1]);
+    assert.equal(cold.hasMore, false);
+    assert.deepEqual(await open('indigo', { since: Date.parse('2026-12-01T10:00:00Z') }), { events: [], hasMore: false });
+    assert.deepEqual((await open(long)).events.map(e => e.label), [long], 'an ordinary pasted phrase keeps the old 60-character search prefix');
+
+    // A retained timeline event may have a stale label. Search/display the same current public source.
+    await db.run("UPDATE chat_messages SET message = 'Émail glaze update' WHERE message = 'Glaze question'");
+    assert.deepEqual(await open('Glaze question'), { events: [], hasMore: false });
+    assert.deepEqual((await open('éMAIL GLAZE')).events.map(e => e.label), ['Émail glaze update']);
+});
+
+t('a legacy query that cannot complete does not pretend history is empty', async () => {
+    const get = db.get;
+    db.get = async (sql, ...args) => {
+        if (sql.startsWith("SELECT set_config('statement_timeout'")) {
+            throw Object.assign(new Error('fixture cancelled statement'), { code: '57014' });
+        }
+        return get(sql, ...args);
+    };
+    try {
+        const unavailable = await h.http('GET', '/api/chat/ai/timeline?q=indigo');
+        assert.equal(unavailable.status, 503, unavailable.text);
+        assert.equal(unavailable.headers.get('cache-control'), 'no-store');
+        assert.equal(unavailable.body.events, undefined);
+    } finally { db.get = get; }
 });
 
 t.run(async () => { if (h) await h.close(); });

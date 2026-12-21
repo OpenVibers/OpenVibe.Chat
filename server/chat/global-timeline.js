@@ -12,6 +12,7 @@ const MAX_CHECKPOINTS = 256;
 const MAX_RANKS = 100_000;
 const SCAN_SIZE = 125;
 const SCAN_BATCHES = 4;
+const LEGACY_SCAN_MS = 4000;
 const SESSION_MS = 10 * 60 * 1000;
 const snapshots = new Map();
 const KINDS = new Set(['clip', 'save', 'room', 'ai']);
@@ -105,33 +106,42 @@ function project(row) {
 }
 
 // Limit the indexed, cheap timeline candidates before asking for any public
-// message, identity, recording or reply projections. In particular an old cold
-// cursor must not put LIMIT on an outer join that can visit the whole chat log.
-async function candidates({ since, before, sort }, watermark, edge = null) {
-    const where = ["scope = 'global'", 'subject_id = 0', 'message_id IS NOT NULL', 'id <= ?'];
+// message, identity, recording or reply projections. The optional legacy text
+// prefilter is a superset; readEvents and matched still make the final decision.
+async function candidates({ since, before, sort }, watermark, edge = null, legacyText = '') {
+    const where = ["e.scope = 'global'", 'e.subject_id = 0', 'e.message_id IS NOT NULL', 'e.id <= ?'];
     const params = [watermark];
-    if (since) { where.push("ts >= to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(since / 1000)); }
-    if (before) { where.push("ts < to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(before / 1000)); }
+    if (since) { where.push("e.ts >= to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(since / 1000)); }
+    if (before) { where.push("e.ts < to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(before / 1000)); }
     const direction = sort === 'oldest' ? 'ASC' : 'DESC';
     if (edge) {
-        where.push(`(ts, id) ${direction === 'ASC' ? '>' : '<'} (?, ?)`);
+        where.push(`(e.ts, e.id) ${direction === 'ASC' ? '>' : '<'} (?, ?)`);
         params.push(edge.ts, edge.id);
     }
-    return db.all(`SELECT id, ts FROM chat_timeline_events
-        WHERE ${where.join(' AND ')} ORDER BY ts ${direction}, id ${direction} LIMIT ?`, [...params, SCAN_SIZE]);
+    if (legacyText) {
+        // Saved notices use structured metadata. Non-ASCII text needs the
+        // exact JS case folding, not the database's locale-dependent lower().
+        const ascii = /^[\x00-\x7f]+$/.test(legacyText);
+        where.push(`(source.message_type = 'system' OR octet_length(source.message) <> length(source.message)${ascii
+            ? ' OR strpos(lower(source.message COLLATE "C"), ?) > 0' : ''})`);
+        if (ascii) params.push(legacyText);
+    }
+    return db.all(`SELECT e.id, e.ts FROM chat_timeline_events e
+        ${legacyText ? 'JOIN chat_messages source ON source.id = e.message_id' : ''}
+        WHERE ${where.join(' AND ')} ORDER BY e.ts ${direction}, e.id ${direction} LIMIT ?`, [...params, SCAN_SIZE]);
 }
 
-async function readEvents(ids) {
+async function readEvents(ids, { withReplies = true } = {}) {
     if (!ids.length) return new Map();
     // The lateral fence resolves each selected source by PK; the planner
     // cannot move Archive's expensive eligibility join ahead of that lookup.
     const rows = await db.all(`SELECT e.id, e.ts, cm.id AS source_id, cm.message, cm.message_type,
-               cm.username, cm.metadata, cu.subject_id AS channel_subject, cu.username AS channel_username,
+               cm.username, cm.metadata, cu.subject_id AS channel_subject, cu.username AS channel_username${withReplies ? `,
                ARRAY(
                    SELECT r.message FROM chat_messages r
                    WHERE r.reply_to_id = cm.id AND r.id <> cm.id
                      AND r.message_type = 'chat' AND ${db.publicGlobalTimelineSource('r')}
-               ) AS replies
+               ) AS replies` : ''}
         FROM chat_timeline_events e
         JOIN LATERAL (
             SELECT cm.id, cm.message, cm.message_type, cm.username, cm.metadata, cm.channel_user_id, cm.stream_id
@@ -158,6 +168,60 @@ function response(events, { legacy, hasMore, nextOffset, nextCursor = null, scan
             : { ...event, person, messages, href }),
         hasMore, nextOffset, nextCursor, scanning,
     };
+}
+
+// Live's installed classic and iframe-fallback clients continue with the
+// previous row's timestamp only; they cannot advance an empty cursor page.
+function legacyOptions(query) {
+    const number = (value) => {
+        const n = typeof value === 'string' ? Number.parseInt(value, 10) : NaN;
+        return Number.isSafeInteger(n) ? n : null;
+    };
+    return {
+        before: number(query.before), since: number(query.since),
+        q: typeof query.q === 'string' ? query.q.trim().slice(0, 60) : '',
+        limit: Math.min(60, Math.max(1, number(query.limit) || 25)),
+    };
+}
+
+async function browseLegacy({ before, since, q, limit }) {
+    const deadline = performance.now() + LEGACY_SCAN_MS;
+    const setRemaining = async () => {
+        const ms = Math.ceil(deadline - performance.now());
+        if (ms <= 0) throw Object.assign(new Error('Legacy timeline read deadline'), { code: 'timeline.deadline' });
+        // Scope the SQL deadline to this read transaction, never the pool.
+        await db.get("SELECT set_config('statement_timeout', ?, true)", [String(ms)]);
+    };
+    const filters = { before, since, q };
+    const legacyText = q.toLowerCase();
+    const page = (events, hasMore) => {
+        const { events: rows } = response(events, { legacy: true, hasMore });
+        return { events: rows, hasMore };
+    };
+    return db.transaction(async () => {
+        await setRemaining();
+        const tip = await db.get('SELECT max(id) AS id FROM chat_timeline_events');
+        const events = [];
+        let edge;
+        for (;;) {
+            await setRemaining();
+            const raw = await candidates(filters, tip.id ?? 0, edge, legacyText);
+            if (!raw.length) return page(events, false);
+            await setRemaining();
+            // Legacy callers do not receive reply counts, so don't load them.
+            const projected = await readEvents(raw.map(row => row.id), { withReplies: false });
+            for (const row of raw) {
+                const event = projected.get(Number(row.id));
+                if (!event || !matched(event, filters)) continue;
+                if (events.length < limit) events.push(event);
+                // The next legacy request uses an exclusive timestamp, not
+                // an ID cursor. Only advertise a page it can actually reach.
+                else if (event.ts < events[events.length - 1].ts) return page(events, true);
+            }
+            if (raw.length < SCAN_SIZE) return page(events, false);
+            edge = raw[raw.length - 1];
+        }
+    }, { readOnly: true, retries: 0 });
 }
 
 function remember(snapshot, state) {
@@ -283,4 +347,4 @@ async function browse({ limit = 25, offset = 0, cursor, legacy = false, paginate
     return result;
 }
 
-module.exports = { options, browse, sourceOk, savedBroadcast, sourceContext };
+module.exports = { options, browse, legacyOptions, browseLegacy, sourceOk, savedBroadcast, sourceContext };

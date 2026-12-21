@@ -413,9 +413,9 @@ t('Global timeline browser filters and links public moments and refuses invalid 
 
     const legacy = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=Legacy');
     assert.deepStrictEqual(legacy.body.events, []);
-    const firstLegacyPage = await h.http('GET', '/api/chat/ai/timeline?limit=1&q=soup');
+    const firstLegacyPage = await h.http('GET', '/api/chat/ai/timeline?limit=1&q=soup&paging=cursor');
     assert.ok(firstLegacyPage.body.nextCursor);
-    const nextLegacyPage = await h.http('GET', '/api/chat/ai/timeline?limit=1&q=soup&cursor=' + firstLegacyPage.body.nextCursor);
+    const nextLegacyPage = await h.http('GET', '/api/chat/ai/timeline?limit=1&q=soup&paging=cursor&cursor=' + firstLegacyPage.body.nextCursor);
     assert.notStrictEqual(nextLegacyPage.body.events[0].id, firstLegacyPage.body.events[0].id);
     const oldApi = await h.http('GET', '/api/chat/ai/timeline?limit=25');
     const roomInsight = await h.http('GET', '/api/v1/rooms/global/insight');
