@@ -21,6 +21,7 @@ function makeDom() {
     events: [],
     listeners: {},
     focused: null,
+    activeElement: null,
     createElement(tag) {
       const e = {
         tag, children: [], attrs: {}, value: '', textContent: '', className: '', id: '', src: '', alt: '', title: '', type: '',
@@ -33,8 +34,8 @@ function makeDom() {
         getAttribute(k) { return k in e.attrs ? e.attrs[k] : null; },
         addEventListener(type, fn) { e.handlers[type] = fn; },
         dispatchEvent(ev) { doc.events.push(ev.type); const fn = e.handlers[ev.type]; if (fn) fn.call(e, ev); return true; },
-        contains(n) { return e === n || e.children.indexOf(n) >= 0; },
-        focus() { doc.focused = e; },
+        contains(n) { return e === n || e.children.some((c) => c.contains(n)); },
+        focus() { doc.focused = e; doc.activeElement = e; },
         querySelector(sel) { return doc.els[sel.replace('.', '')] || null; },
       };
       doc.all.push(e);
@@ -170,6 +171,15 @@ const flush = () => new Promise((r) => setImmediate(r));
   doc.listeners.keydown.forEach((fn) => fn({ key: 'Escape' }));
   assert.strictEqual(form.children.indexOf(panel6), -1, 'Escape closes the picker');
   assert.strictEqual(doc.focused, btn, 'the focus goes back to the button');
+
+  // A caret in the box stays in the box: Escape closes the picker, it does not pull the caret away.
+  btn.handlers.click();
+  await flush();
+  const panel7 = form.children[form.children.length - 1];
+  input.focus();
+  doc.listeners.keydown.forEach((fn) => fn({ key: 'Escape' }));
+  assert.strictEqual(doc.focused, input, 'the caret stays in the box');
+  assert.strictEqual(form.children.indexOf(panel7), -1, 'the picker is closed');
 
   // The Global page loads the picker.
   const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8');

@@ -27,6 +27,8 @@ const THEMES = {
 const MEDIA = 'https://openvibe.media/emotes/custom-7.png';
 const OWN = '/api/emotes/ov/ovWave.svg?v=1';
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+// The page's own policy (server/web/layout.js), so the picker is proved under the rules it really runs under.
+const POLICY = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; font-src 'self' data:; connect-src 'self'";
 
 const composer = shell.composer({ action: '/send', label: 'Message to everyone', placeholder: 'Message everyone on OpenVibe', max: 500 });
 const page = (theme) => [
@@ -61,6 +63,10 @@ const server = http.createServer((req, res) => {
         if (file && fs.existsSync(file)) { res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' }); return res.end(fs.readFileSync(file)); }
         res.writeHead(404); return res.end();
     }
+    if (p.startsWith('/api/emotes/ov/')) {
+        res.writeHead(200, { 'content-type': 'image/svg+xml' });
+        return res.end('<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"><circle cx="14" cy="14" r="12" fill="gold"/></svg>');
+    }
     if (p === '/api/emotes/global') {
         res.writeHead(200, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ emotes: [
@@ -69,7 +75,7 @@ const server = http.createServer((req, res) => {
         ] }));
     }
     const theme = u.searchParams.get('theme') === 'paper' ? 'paper' : 'vibe';
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': POLICY });
     res.end(page(theme));
 });
 
@@ -78,7 +84,7 @@ const openPicker = async (p) => {
     await wait(400);
 };
 
-const GEO = "(() => { const btn = document.getElementById('oc-emote-btn'); const br = btn.getBoundingClientRect(); const panel = document.querySelector('.oc-emote-panel'); const choices = [...document.querySelectorAll('.oc-emote-choice')]; const pr = panel.getBoundingClientRect(); const fr = document.getElementById('oc-compose').getBoundingClientRect(); return { trigger: [Math.round(br.width), Math.round(br.height)], heights: choices.map((c) => Math.round(c.getBoundingClientRect().height)), widths: choices.map((c) => Math.round(c.getBoundingClientRect().width)), srcs: choices.map((c) => { const i = c.querySelector('img'); return i ? i.getAttribute('src') : ''; }), above: pr.bottom <= fr.top + 1, shown: panel.getClientRects().length > 0 }; })()";
+const GEO = "(() => { const btn = document.getElementById('oc-emote-btn'); const br = btn.getBoundingClientRect(); const panel = document.querySelector('.oc-emote-panel'); const choices = [...document.querySelectorAll('.oc-emote-choice')]; const pr = panel.getBoundingClientRect(); const fr = document.getElementById('oc-compose').getBoundingClientRect(); return { trigger: [Math.round(br.width), Math.round(br.height)], heights: choices.map((c) => Math.round(c.getBoundingClientRect().height)), widths: choices.map((c) => Math.round(c.getBoundingClientRect().width)), srcs: choices.map((c) => { const i = c.querySelector('img'); return i ? i.getAttribute('src') : ''; }), drawn: choices.map((c) => { const i = c.querySelector('img'); return !!(i && i.complete && i.naturalWidth > 0); }), above: pr.bottom <= fr.top + 1, shown: panel.getClientRects().length > 0 }; })()";
 const SEND = "(() => { const s = document.querySelector('.oc-send'); const cs = getComputedStyle(s); return { empty: document.getElementById('oc-compose').classList.contains('is-empty'), bg: cs.backgroundColor, tr: cs.transform, value: document.getElementById('oc-input').value }; })()";
 
 (async () => {
@@ -101,6 +107,7 @@ const SEND = "(() => { const s = document.querySelector('.oc-send'); const cs = 
                 assert.ok(geo.shown, where + ': the picker is open');
                 assert.ok(geo.trigger[0] >= 44 && geo.trigger[1] >= 44, where + ': the trigger is a finger wide: ' + geo.trigger.join('x'));
                 assert.deepStrictEqual(geo.srcs, [OWN, MEDIA], where + ': both emotes are drawn, the Media one too');
+                assert.strictEqual(geo.drawn[0], true, where + ": the network's own emote is really drawn");
                 assert.ok(geo.heights.every((x) => x >= 44), where + ': every choice is a finger tall: ' + geo.heights.join(','));
                 assert.ok(geo.widths.every((x) => x >= 44), where + ': every choice is a finger wide: ' + geo.widths.join(','));
                 assert.ok(geo.above, where + ': the picker is above the composer');
@@ -137,6 +144,14 @@ const SEND = "(() => { const s = document.querySelector('.oc-send'); const cs = 
                 const esc = await p.evaluate("(() => ({ panel: !!document.querySelector('.oc-emote-panel'), focus: document.activeElement ? document.activeElement.id : '' }))()");
                 assert.strictEqual(esc.panel, false, where + ': Escape closes the picker');
                 assert.strictEqual(esc.focus, 'oc-emote-btn', where + ': the focus goes back to the button');
+
+                // Escape while the caret is in the box leaves the caret there.
+                await openPicker(p);
+                await p.evaluate("document.getElementById('oc-input').focus()");
+                await p.evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
+                const caret = await p.evaluate("(() => ({ panel: !!document.querySelector('.oc-emote-panel'), focus: document.activeElement ? document.activeElement.id : '' }))()");
+                assert.strictEqual(caret.panel, false, where + ': Escape closes the picker');
+                assert.strictEqual(caret.focus, 'oc-input', where + ': the caret stays in the box');
             }
         }
         assert.notStrictEqual(grounds.vibe, grounds.paper, 'Paper and Vibe are different looks');

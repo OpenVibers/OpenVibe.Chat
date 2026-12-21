@@ -27,11 +27,12 @@
   function el(tag, cls) { var e = document.createElement(tag); if (cls) e.className = cls; return e; }
 
   // An emote's picture is either on Media (an https address of its own) or one of the network's own (/api/emotes/...).
-  // The custom emotes live on Media, so an address that is not ours is drawn too, the way the messages draw them.
+  // The custom emotes live on Media, so an address that is not ours is drawn too, the way the messages draw them
+  // (public/web/chat.js draws the same two kinds).
   function safeUrl(u) {
     var v = String(u || '');
     if (/^https:\/\//i.test(v)) return v;
-    return v.charAt(0) === '/' && v.indexOf('//') !== 0 ? v : '';
+    return /^\/api\/emotes\//.test(v) ? v : '';
   }
 
   function dress() {
@@ -150,11 +151,13 @@
     else form.append(btn);
   }
   btn.addEventListener('click', open);
-  // Escape closes the picker and gives the focus back to the button that opened it (not to the page behind it).
+  // Escape closes the picker. The focus goes back to the button that opened it, but only when it was inside the
+  // picker (a caret in the box stays in the box).
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape' || !panel) return;
+    var inside = panel.contains(document.activeElement);
     close();
-    if (btn) btn.focus();
+    if (inside && btn) btn.focus();
   });
   document.addEventListener('click', function (e) { if (panel && !panel.contains(e.target) && e.target !== btn) close(); });
 })();
