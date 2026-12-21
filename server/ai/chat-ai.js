@@ -83,6 +83,7 @@ function _msgData(rows, { includeChannel = false, now = 0 } = {}) {
         if (includeChannel) where = r.is_global ? 'global' : r.channel_username ? `#${r.channel_username}` : r.stream_id ? 'stream' : null;
         const t = now ? _parseSqlTime(r.timestamp || r.created_at) : 0;
         return {
+            ...(includeChannel && r.is_global && Number(r.id) > 0 ? { message_id: Number(r.id) } : {}),
             mins_ago: t ? Math.max(0, Math.round((now - t) / 60000)) : null, where: where ? String(where).slice(0, 80) : null,
             author: String(r.username || (r.user_id ? `user#${r.user_id}` : 'anon')).slice(0, 80),
             kind: r.message_type && r.message_type !== 'chat' ? String(r.message_type).slice(0, 40) : null, text: _clip(r.message, MSG_MAX_CHARS),
@@ -211,7 +212,10 @@ async function _refreshGlobal() {
     if (!parsed) return false;
 
     const nowIso = _sqlTime(now);
-    await db.addChatTimelineEvents('global', 0, _stampAdditions(parsed.timeline, nowIso, now));
+    const globalIds = new Set(rows.filter((row) => row.is_global).map((row) => Number(row.id)));
+    const additions = _stampAdditions(parsed.timeline, nowIso, now).map((event) =>
+        globalIds.has(event.message_id) ? event : { ...event, message_id: null });
+    await db.addChatTimelineEvents('global', 0, additions);
     await db.upsertChatAiSummary({
         scope: 'global', subject_id: 0, window: 'global',
         overview: _clip(parsed.recent_overview || '', 2000),

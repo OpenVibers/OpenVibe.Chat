@@ -44,7 +44,7 @@ const ovServe = require('openvibe-shared/serve');
 const frame = require('openvibe-shared/frame');
 const cache = require('openvibe-shared/cache-policy');
 const { renderPage, contentSecurityPolicy, inlineScriptHashes, assetVersion, esc, SITE_NAME } = require('./layout');
-const { insightBlock, insightTicker } = require('./insight-block');
+const { insightBlock, insightTicker, globalTimeline } = require('./insight-block');
 const { globalToolbar, globalNavigation } = require('./global-toolbar');
 const { createSessionRoutes } = require('./session');
 const { createDiscoveryRoutes, homeJsonLd } = require('./discovery');
@@ -417,7 +417,10 @@ ${about ? `<p>${esc(about)}</p>
     router.get('/', async (req, res) => {
         const actor = await viewerOf(req);
         const embeddedHere = !!require('./app-embed-pages').frameAncestorsFor(req, config);
-        const { messages, latest_id, more: historyMore } = await historyStore.page('global', { limit: 50 });
+        const message = /^\d{1,15}$/.test(req.query.message || '') ? Number(req.query.message) : null;
+        const { messages, latest_id, more: historyMore } = await historyStore.page('global', {
+            limit: 50, ...(message ? { before: message + 24 } : {}),
+        });
         // Not the lines of people this reader blocked on the network (chat/network-blocks.js).
         const hidden = actor.kind === 'user' ? await require('../chat/network-blocks').blockedUserIds(actor.user) : new Set();
         // And not what OpenVibe's global room does not show of other rooms' lines (chat/global-standard.js).
@@ -502,7 +505,7 @@ ${composer}`,
             });
         })() : '';
         await page(req, res, 200, {
-            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true,
+            actor, scripts: ['global-timeline.js'], fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true,
             description: 'Chat with everyone on OpenVibe, start a server with text and voice channels, message friends and call them. Free and open source.',
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
@@ -511,7 +514,7 @@ ${composer}`,
             shell: appShell, footer: appShell ? 'none' : 'full',
             // In another OpenVibe site's frame, signed in or out: the app (12-16; it was the room alone, 12-11). Chat's own
             // welcome, its questions and its links are for openvibe.chat itself.
-            body: appShell ? shellBody : `<header class="oc-hero">
+            body: appShell ? shellBody + (insight ? globalTimeline(insight) : '') : `<header class="oc-hero">
 <h1>Chat with everyone on OpenVibe, or start your own server</h1>
 <p class="oc-lede">The chat on every stream, servers with voice channels, messages and calls, and Vibe, your assistant. One free account, everywhere.</p>
 <p class="oc-hero-actions"><a class="oc-button" href="/vibe">Chat with Vibe</a> <a class="oc-button oc-button--quiet" href="${signedIn ? '/servers#oc-new-server' : '/auth/login?next=%2Fservers'}">${signedIn ? 'Start a server' : 'Sign in to start a server'}</a></p>
@@ -526,7 +529,7 @@ ${composer}
 </section>
 ${explore}
 ${foldBlock({ id: 'faq', head: '<h2 id="oc-h-faq">Questions</h2>', html: parts.faq })}
-${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html: parts.more })}`,
+${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html: parts.more })}${insight ? globalTimeline(insight) : ''}`,
             showcase: true,
             inlineStyles,
         });

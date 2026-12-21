@@ -25,7 +25,7 @@ async function msg(o = {}) {
 }
 
 t('boot', async () => {
-    h = await boot({ env: { CHAT_AI_ENABLED: '1' } });
+    h = await boot({ env: { CHAT_AI_ENABLED: '1', CHAT_WEB_URL: 'https://openvibe.chat' } });
     db = require('../server/db/database');
     ctx = require('../server/live-context');
     chatAi = require('../server/ai/chat-ai');
@@ -282,6 +282,63 @@ t('an old summary is said as quiet, never as today\'s news', async () => {
     assert.strictEqual(r.body.state, 'quiet');
     assert.strictEqual(r.body.overview.text, '');
     assert.deepStrictEqual(r.body.overview.topics, []);
+});
+
+t('Global timeline browser filters and links public moments and refuses invalid filters', async () => {
+    const soup = await msg({ user_id: alice.id, username: 'alice', stream_id: null, channel_user_id: null, is_global: true, message: 'Tomato soup recipe' });
+    const clip = await msg({ user_id: bob.id, username: 'bob', is_global: true, message: 'https://openvibe.live/clip/cooking' });
+    const reply = await msg({ user_id: bob.id, username: 'bob', is_global: true });
+    await db.run('UPDATE chat_messages SET reply_to_id = ? WHERE id = ?', [soup, reply]);
+    const saved = await msg({ is_global: true, message_type: 'system', message: 'Saved soup stream' });
+    await db.run('UPDATE chat_messages SET metadata = ? WHERE id = ?', [
+        JSON.stringify({ kind: 'vod_link', url: 'https://openvibe.video/v/42', title: 'Soup' }), saved,
+    ]);
+    const room = await msg({ is_global: true, channel_user_id: streamer.id, message: 'Soup in a room' });
+    const hidden = await msg({ user_id: alice.id, username: 'private-handle', is_global: false });
+    const moderated = await msg({ user_id: alice.id, username: 'filtered-handle', is_global: true });
+    await db.run('UPDATE chat_messages SET is_filtered = 1 WHERE id = ?', [moderated]);
+    const expired = await msg({ user_id: alice.id, username: 'expired-handle', is_global: true });
+    await db.run("UPDATE chat_messages SET auto_delete_at = '2000-01-01 00:00:00' WHERE id = ?", [expired]);
+    await db.addChatTimelineEvents('global', 0, [
+        { ts: '2026-12-10 10:00:00', label: 'Tomato soup', message_id: soup },
+        { ts: '2026-12-10 11:00:00', label: 'Soup cooking clip', kind: 'clip', message_id: clip },
+        { ts: '2026-12-10 12:00:00', label: 'Soup saved broadcast', kind: 'save', message_id: saved },
+        { ts: '2026-12-10 13:00:00', label: 'Soup room', kind: 'room', message_id: room },
+        { ts: '2026-12-10 14:00:00', label: 'Soup hidden', kind: 'room', message_id: hidden },
+        { ts: '2026-12-10 15:00:00', label: 'Soup expired', message_id: expired },
+        { ts: '2026-12-10 16:00:00', label: 'Soup moderated', message_id: moderated },
+    ]);
+    await db.addChatTimelineEvents('room', 1, [
+        { ts: '2026-12-10 15:00:00', label: 'Soup private room' },
+    ]);
+
+    for (const token of [undefined, bob.token, alice.token]) {
+        const r = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=soup&sort=popular', { token });
+        assert.strictEqual(r.status, 200, r.text);
+        assert.deepStrictEqual(r.body.events.map((event) => event.label), [
+            'Tomato soup', 'Soup room', 'Soup saved broadcast', 'Soup cooking clip',
+        ]);
+        assert.deepStrictEqual(r.body.events.map((event) => event.href), [
+            `/?message=${soup}`, 'https://openvibe.live/u/streamer',
+            'https://openvibe.video/v/42', 'https://openvibe.live/clip/cooking',
+        ]);
+        assert.strictEqual(r.body.events[0].person, 'alice');
+        assert.strictEqual(r.body.events[0].messages, 2);
+        assert.ok(r.body.events.every((event) => !('metadata' in event) && !('source_id' in event)));
+    }
+    const filtered = await h.http('GET', '/api/chat/ai/timeline?view=browser&topic=soup&kind=clip&person=bob');
+    assert.strictEqual(filtered.status, 200, filtered.text);
+    assert.deepStrictEqual(filtered.body.events.map((event) => event.label), ['Soup cooking clip']);
+    const older = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=soup&sort=oldest&limit=2&offset=2');
+    assert.strictEqual(older.status, 200, older.text);
+    assert.deepStrictEqual(older.body.events.map((event) => event.label), ['Soup saved broadcast', 'Soup room']);
+    assert.strictEqual(older.body.hasMore, false);
+    assert.strictEqual((await h.http('GET', '/api/chat/ai/timeline?view=browser&offset=5001')).status, 400);
+    const linked = await h.http('GET', `/?message=${soup}`);
+    assert.strictEqual(linked.status, 200, linked.text.slice(0, 500));
+    assert.ok(linked.text.includes('id="oc-global-timeline"'), 'the HTML includes the Global timeline');
+    assert.ok(linked.text.includes(`data-id="${soup}"`), 'the link loads the source message in the feed');
+
 });
 
 t.run(async () => { try { chatAi.stop(); } catch { /* */ } });

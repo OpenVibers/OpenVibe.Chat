@@ -25,6 +25,7 @@ const router = express.Router();
 const db = require('../db/database');
 const ctx = require('../live-context');
 const chatAi = require('../ai/chat-ai');
+const globalTimeline = require('./global-timeline');
 
 router.get('/global', async (req, res) => {
     try {
@@ -38,6 +39,11 @@ router.get('/global', async (req, res) => {
 // Browsable/searchable global timeline. Query: before=<ms>, since=<ms>, q=<search>, limit=<n>.
 router.get('/timeline', async (req, res) => {
     try {
+        if (req.query.view === 'browser') {
+            const opts = globalTimeline.options(req.query);
+            if (!opts) return res.status(400).json({ error: 'Invalid timeline filters' });
+            return res.json(await globalTimeline.browse(opts));
+        }
         const num = (v) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : null; };
         const limit = Math.min(60, Math.max(1, num(req.query.limit) || 25));
         const events = await db.getChatTimelineEvents({
