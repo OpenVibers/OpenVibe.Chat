@@ -79,15 +79,100 @@
   });
 
   // ── The panels: the side column on the left, the people on the right, the conversation between them ──
-  var globalNav = app.querySelector('.oc-global-nav-toggle');
-  var globalRail = globalNav && app.querySelector('.oc-rail-global.is-active');
+  // Global's own navigation (#oc-global-nav in the side column) starts closed on a computer and a phone. The server
+  // renders its sidebar opener (#oc-global-nav-toggle), so it works without JavaScript (the link loads /?panel=side)
+  // and in older embeds or hosts with no navbar. Progressive enhancement hides that in-frame opener only after a
+  // working host/navbar button is confirmed: the shared navbar's leading page slot (OpenVibeNavbar.lead) on direct
+  // openvibe.chat, or the embedding host's { type: 'ov-chat-sidebar-host', active: true } after it has mounted its own
+  // navbar trigger. Chat tells the host whether the Global sidebar is available and open (ov-chat-sidebar) and its
+  // slot asks the frame to toggle it (ov-chat-sidebar-toggle); only the embedding parent can answer.
+  var globalSide = app.querySelector(':scope > .oc-side > #oc-global-nav');
+  var hasGlobalNav = !!globalSide;
+  var globalNavToggle = document.querySelector('.oc-global-nav-toggle');
+  var globalRail = hasGlobalNav && app.querySelector('.oc-rail-global.is-active');
+  var sidebarLead = null;
+  var directLeadConfirmed = false;
+  var hostSidebarActive = false;
+  var sidebarBridge = window.OVChatEmbedFrame && typeof window.OVChatEmbedFrame.sidebar === 'function' ? window.OVChatEmbedFrame : null;
+  function sidebarOpen() { return app.getAttribute('data-oc-panel') === 'side'; }
+  function syncSidebarToggle() {
+    if (!globalNavToggle) return;
+    if (hasGlobalNav && (hostSidebarActive || directLeadConfirmed)) globalNavToggle.setAttribute('hidden', '');
+    else globalNavToggle.removeAttribute('hidden');
+  }
+  function updateSidebarLead() {
+    if (!hasGlobalNav) return;
+    var open = sidebarOpen();
+    if (globalNavToggle) globalNavToggle.setAttribute('aria-expanded', String(open));
+    if (sidebarBridge) sidebarBridge.sidebar({ available: true, open: open });
+    if (sidebarLead) sidebarLead.set({ expanded: open });
+  }
+  function toggleGlobalSidebar() {
+    panel(sidebarOpen() ? 'main' : 'side');
+  }
+  function directLeadUsable() {
+    if (sidebarBridge || !hasGlobalNav || !sidebarLead) return false;
+    var lead = document.getElementById('ovnav-lead');
+    if (!lead || lead.ownerDocument !== document || !lead.getClientRects().length) return false;
+    var nav = window.OpenVibeNavbar;
+    if (nav && typeof nav.getElement === 'function') {
+      var bar = nav.getElement();
+      if (!bar || !bar.contains(lead)) return false;
+    }
+    var style = window.getComputedStyle ? window.getComputedStyle(lead) : null;
+    return !style || (style.display !== 'none' && style.visibility !== 'hidden');
+  }
+  function confirmDirectLead(n) {
+    if (sidebarBridge || !hasGlobalNav || !sidebarLead) return;
+    if (directLeadUsable()) {
+      directLeadConfirmed = true;
+      syncSidebarToggle();
+      if (sidebarLead) sidebarLead.set({ expanded: sidebarOpen() });
+      return;
+    }
+    if ((n || 0) < 40) setTimeout(function () { confirmDirectLead((n || 0) + 1); }, 125);
+  }
+  function takeSidebarLead(n) {
+    if (!hasGlobalNav || sidebarBridge) return;
+    var nav = window.OpenVibeNavbar;
+    if (!nav || typeof nav.lead !== 'function' || !nav.getElement || !nav.getElement()) {
+      if ((n || 0) < 40) setTimeout(function () { takeSidebarLead((n || 0) + 1); }, 125);
+      return;
+    }
+    try {
+      sidebarLead = nav.lead({
+        icon: 'sidebar', label: 'Chat navigation', controls: 'oc-global-nav',
+        expanded: sidebarOpen(), onClick: toggleGlobalSidebar,
+      });
+    } catch (err) { sidebarLead = null; }
+    confirmDirectLead(0);
+  }
+  function applyHostSidebar(state) {
+    hostSidebarActive = !!(state && state.active);
+    syncSidebarToggle();
+  }
+  function focusGlobalSidebar() {
+    if (!hasGlobalNav) return;
+    var target = globalRail && globalRail.getClientRects().length ? globalRail : null;
+    if (!target) target = globalSide.querySelector('a[href], button, [tabindex]') || globalSide;
+    if (target === globalSide && !globalSide.hasAttribute('tabindex')) globalSide.setAttribute('tabindex', '-1');
+    if (target && typeof target.focus === 'function') target.focus({ preventScroll: true });
+  }
+  function focusSidebarOpener() {
+    // A host with its own navbar trigger restores focus there when ov-chat-sidebar open:false arrives; otherwise the
+    // local confirmed navbar slot or the in-frame fallback opener takes focus back.
+    if (hostSidebarActive) return;
+    var lead = document.getElementById('ovnav-lead');
+    if (lead && lead.getClientRects().length && lead.closest('.openvibe-navbar')) { lead.focus({ preventScroll: true }); return; }
+    if (globalNavToggle && globalNavToggle.getClientRects().length) globalNavToggle.focus({ preventScroll: true });
+  }
   function panel(name) {
     var was = app.getAttribute('data-oc-panel');
     app.setAttribute('data-oc-panel', name);
-    if (globalNav) {
-      globalNav.setAttribute('aria-expanded', String(name === 'side'));
-      if (name === 'side' && was !== name && globalRail) globalRail.focus({ preventScroll: true });
-      if (name === 'main' && was === 'side') globalNav.focus({ preventScroll: true });
+    if (hasGlobalNav) {
+      updateSidebarLead();
+      if (name === 'side' && was !== name) focusGlobalSidebar();
+      if (name === 'main' && was === 'side') focusSidebarOpener();
     }
     app.classList.toggle('is-members', name === 'members');
     document.querySelectorAll('[data-oc-panel-toggle]').forEach(function (b) {
@@ -105,10 +190,19 @@
   document.querySelectorAll('[data-oc-panel-toggle]').forEach(function (b) {
     b.addEventListener('click', function () { panel(b.getAttribute('data-oc-panel-toggle')); });
   });
+  if (sidebarBridge) {
+    if (typeof sidebarBridge.onSidebarToggle === 'function') sidebarBridge.onSidebarToggle(toggleGlobalSidebar);
+    if (typeof sidebarBridge.onSidebarHost === 'function') sidebarBridge.onSidebarHost(applyHostSidebar);
+    if (hasGlobalNav) updateSidebarLead();
+    else sidebarBridge.sidebar({ available: false, open: false });
+  } else if (hasGlobalNav) {
+    takeSidebarLead(0);
+  }
+  syncSidebarToggle();
 
-  if (globalNav) document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && app.getAttribute('data-oc-panel') === 'side' && !e.defaultPrevented &&
-        e.target.closest && e.target.closest('.oc-side, .oc-rail, .oc-global-nav-toggle')) {
+  if (hasGlobalNav) document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && sidebarOpen() && !e.defaultPrevented &&
+        e.target.closest && e.target.closest('.oc-side, .oc-rail, #ovnav-lead, .oc-global-nav-toggle')) {
       e.preventDefault();
       panel('main');
     }
@@ -127,9 +221,9 @@
       var dx = e.clientX - startX, dy = e.clientY - startY;
       if (Math.abs(dx) < 60 || Math.abs(dy) > Math.abs(dx)) return;
       var here = app.getAttribute('data-oc-panel');
-      if (dx > 0 && here === 'main' && (!globalNav || globalNav.getClientRects().length)) panel('side');
+      if (dx > 0 && here === 'main') panel('side');
       else if (dx > 0 && here === 'members') panel('main');
-      else if (dx < 0 && here === 'main' && !globalNav) panel('members');
+      else if (dx < 0 && here === 'main' && !hasGlobalNav) panel('members');
       else if (dx < 0 && here === 'side') panel('main');
     }, { passive: true });
   }
@@ -182,7 +276,7 @@
   // The place that is open, pressed again from the list: back into its conversation, with no reload.
   document.addEventListener('click', function (e) {
     var here = e.target.closest && e.target.closest('.oc-rail-icon.is-active');
-    if (!here || (!globalNav && (!phone() || !talk)) || app.getAttribute('data-oc-panel') !== 'side' || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (!here || (!hasGlobalNav && (!phone() || !talk)) || app.getAttribute('data-oc-panel') !== 'side' || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
     panel('main');
   });
