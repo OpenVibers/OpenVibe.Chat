@@ -425,7 +425,8 @@ function createChatArchive(db) {
     }
 
     // The rooms and server channels with the most public messages in the recent window,
-    // with their newest day (one grouped read for the /logs index; only public rooms).
+    // with their newest day. The /logs directory may advertise current public
+    // labels only; the independent archive readers still show eligible older text.
     async function busiestRooms({ since, limit = 12 } = {}) {
         const n = Math.max(1, Math.min(24, Number.isSafeInteger(Number(limit)) ? Number(limit) : 12));
         const rows = await db.all(`SELECT r.slug AS room_slug, r.channel_slug AS channel_slug, r.name AS room_name,
@@ -435,6 +436,8 @@ function createChatArchive(db) {
             LEFT JOIN chat_servers s ON s.id = r.server_id
             LEFT JOIN ctx_users cu ON cu.id = rm.user_id
             WHERE ${ROOM_PUBLIC} AND rm.created_at >= ?
+              AND r.visibility = 'public'
+              AND (r.server_id IS NULL OR (s.visibility = 'public' AND s.archived_at IS NULL))
             GROUP BY r.id, r.slug, r.channel_slug, r.name, s.id, s.slug, s.name
             ORDER BY message_count DESC, day DESC, r.id ASC LIMIT ?`, [String(since || ''), n]);
         return rows.map((r) => ({

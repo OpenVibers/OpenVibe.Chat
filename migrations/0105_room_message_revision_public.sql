@@ -17,12 +17,18 @@ BEGIN
             NEW.archive_revision_public := false;
             RETURN NEW;
         END IF;
+        IF NEW.message IS NOT DISTINCT FROM OLD.message THEN
+            -- Saving the same stored text is not a revision, whatever the current audience.
+            NEW.archive_revision_public := OLD.archive_revision_public;
+            RETURN NEW;
+        END IF;
     END IF;
 
     -- Keep public settings true through commit. The room's normal post path also
     -- updates its count, so take its write lock up front rather than upgrading it.
     SELECT server_id INTO room_server FROM rooms
       WHERE id = NEW.room_id AND visibility = 'public' AND archived_at IS NULL
+        AND NOT (COALESCE(workspace, 0) = 1 AND slug = 'staff')
       FOR NO KEY UPDATE;
     revision_public := FOUND;
     IF revision_public AND room_server IS NOT NULL THEN

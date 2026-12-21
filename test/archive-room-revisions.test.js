@@ -9,6 +9,7 @@ let h;
 const api = (path, address = '192.0.2.1') => h.http('GET', '/api/v1/archive' + path, { headers: { 'x-forwarded-for': address } });
 const ref = (id) => 'r' + id;
 const note = (id) => h.db.get('SELECT was_public, archive_revision_public FROM room_messages WHERE id = ?', [id]);
+const editState = (id) => h.db.get('SELECT was_public, archive_revision_public, edited_at, edit_history FROM room_messages WHERE id = ?', [id]);
 const eventText = async (id) => (await h.db.all("SELECT envelope FROM service_outbox WHERE envelope->>'event_type' = 'chat.room.message.edited' ORDER BY id"))
     .filter(({ envelope }) => Number(envelope.payload.message_id) === Number(id))
     .map(({ envelope }) => envelope.payload.text);
@@ -32,10 +33,10 @@ async function fixture(name, serverChannel) {
     if (!serverChannel) await h.db.run("INSERT INTO room_members (room_id, user_id, role) VALUES (?, ?, 'owner')", [roomId, user.id]);
     const write = async (body) => (await h.db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message) VALUES (?, ?, ?, ?)', [roomId, user.id, user.subject_id, body])).lastInsertRowid;
     const request = (method, id, body) => h.http(method, '/api/chat/rooms/' + name + '/messages/' + id, { token: user.token, body });
-    const edit = async (id, message) => {
+    const edit = async (id, message, expected = message) => {
         const response = await request('PATCH', id, { message });
         assert.equal(response.status, 200, response.text);
-        assert.equal(response.body.message.message, message);
+        assert.equal(response.body.message.message, expected);
     };
     return { serverId, roomId, user, write, request, edit };
 }
@@ -66,16 +67,31 @@ for (const [name, targetScope] of [['revisionplain', 'standalone'], ['revisionpa
         const target = await f.write('Novelmint first public');
         await f.edit(target, 'Novelmint public edit');
         await surfaces(f, target, anchor, 'novelmint', 'Novelmint public edit');
+        const publiclyEdited = await editState(target);
+        await f.edit(target, '  Novelmint public edit  ', 'Novelmint public edit'); // Normalizes to the same stored text.
+        assert.deepEqual(await editState(target), publiclyEdited);
 
         await close('private');
-        // Changing the room does not redetermine untouched text.
+        // Changing the room or saving the same text does not redetermine that revision.
+        await surfaces(f, target, anchor, 'novelmint', 'Novelmint public edit');
+        await f.edit(target, 'Novelmint public edit');
+        assert.deepEqual(await editState(target), publiclyEdited);
+        await h.db.run('UPDATE room_messages SET message = message WHERE id = ?', [target]);
+        assert.deepEqual(await editState(target), publiclyEdited, 'direct writers preserve no-op provenance too');
         await surfaces(f, target, anchor, 'novelmint', 'Novelmint public edit');
         await f.edit(target, 'Novelmint member draft');
         assert.deepEqual(await note(target), { was_public: 1, archive_revision_public: false });
+        const memberEdit = await editState(target);
+        await f.edit(target, 'Novelmint member draft');
+        assert.deepEqual(await editState(target), memberEdit);
         assert.deepEqual(await eventText(target), ['Novelmint public edit']);
-        const originallyPrivate = await f.write('Hidden history fixture');
+        const originallyPrivate = await f.write('Independent member fixture');
 
         await close('public');
+        await f.edit(target, 'Novelmint member draft');
+        assert.deepEqual(await editState(target), memberEdit);
+        await h.db.run('UPDATE room_messages SET message = message WHERE id = ?', [target]);
+        assert.deepEqual(await editState(target), memberEdit, 'reopen cannot upgrade an unchanged direct save');
         await h.db.run('UPDATE room_messages SET embeds_hidden = true WHERE id = ?', [target]);
         await surfaces(f, target, anchor, 'novelmint');
         await f.edit(target, 'Novelmint republished edit');
@@ -85,6 +101,7 @@ for (const [name, targetScope] of [['revisionplain', 'standalone'], ['revisionpa
         await f.edit(originallyPrivate, 'Reworded then made public');
         assert.deepEqual(await note(originallyPrivate), { was_public: 0, archive_revision_public: true });
         assert.equal((await api('/messages/' + ref(originallyPrivate))).status, 404, 'public editing cannot rewrite the original private send era');
+        assert.deepEqual(await eventText(originallyPrivate), [], 'private originals have no public edit event');
     });
 }
 
@@ -99,8 +116,16 @@ test('legacy rows stay unproven; removal, deletion and opt-out still narrow', as
         }
         await owner.prepare('ALTER TABLE room_messages ENABLE TRIGGER room_messages_was_public').run();
     });
-    for (const row of await h.db.all('SELECT id FROM room_messages WHERE room_id = ?', [f.roomId])) {
+    for (const row of await h.db.all('SELECT id, message, was_public FROM room_messages WHERE room_id = ?', [f.roomId])) {
         assert.equal((await api('/messages/' + ref(row.id))).status, 404, 'neither legacy origin marker implies current text proof');
+        const before = await editState(row.id);
+        await f.edit(row.id, row.message);
+        assert.deepEqual(await editState(row.id), before);
+        assert.deepEqual(await eventText(row.id), []);
+        const revision = 'Fresh edited placeholder ' + row.was_public;
+        await f.edit(row.id, revision);
+        assert.equal((await api('/messages/' + ref(row.id))).status, Number(row.was_public) ? 200 : 404);
+        assert.deepEqual(await eventText(row.id), Number(row.was_public) ? [revision] : []);
     }
     const remove = await f.write('Remove only from the archive');
     await h.db.run('UPDATE room_messages SET archive_removed_at = ov_now() WHERE id = ?', [remove]);
@@ -120,6 +145,23 @@ test('legacy rows stay unproven; removal, deletion and opt-out still narrow', as
     const person = await api('/people/' + f.user.username);
     assert.equal(person.body.person.kind, 'unknown');
     assert.deepEqual(person.body.messages, []);
+});
+
+test('an authorized staff workspace edit is not a public revision or event', async () => {
+    const staff = h.addUser('revisionstaff', { role: 'global_mod', subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(staff.id));
+    // Like the archive-page test, set the public bit on the real staff-workspace
+    // record. The workspace's explicit membership policy still wins.
+    const workspace = await h.db.get("UPDATE rooms SET visibility = 'public', workspace = 1, link_previews = false WHERE slug = 'staff' RETURNING id");
+    assert.ok(workspace);
+    const original = 'First authorized workspace fixture';
+    const { lastInsertRowid: id } = await h.db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message) VALUES (?, ?, ?, ?)', [workspace.id, staff.id, staff.subject_id, original]);
+    assert.deepEqual(await note(id), { was_public: 0, archive_revision_public: false });
+    const response = await h.http('PATCH', '/api/chat/rooms/staff/messages/' + id, { token: staff.token, body: { message: 'Updated authorized workspace fixture' } });
+    assert.equal(response.status, 200, response.text);
+    assert.equal(response.body.message.message, 'Updated authorized workspace fixture');
+    assert.deepEqual(await note(id), { was_public: 0, archive_revision_public: false });
+    assert.deepEqual(await eventText(id), []);
 });
 
 if (process.env.OV_TEST_STORE === 'pg') {
