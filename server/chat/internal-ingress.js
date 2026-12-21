@@ -404,7 +404,15 @@ async function writeModeration(b) {
     // 12-19: every public relay message is logged where it was sent, hidden or banned senders included (relay_log)
     else if (b.action === 'relay-log') result = await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
     else if (b.action === 'tts-voice-override') result = b.params ? await db.setTtsVoiceOverride(b.identity_key, require('./tts-engine').clampVoiceParams(b.params), b.set_by) : await db.deleteTtsVoiceOverride(b.identity_key);
-    else if (b.action === 'log') result = await db.logModerationAction(b);
+    else if (b.action === 'log') {
+        // The Live delete precheck gets only the scope. Chat can still attribute
+        // its audit entry from the soft-deleted row without sending the author.
+        let target = null;
+        if (b.action_type === 'message_delete' && b.target_user_id == null && int(b.details?.message_id)) {
+            target = await db.get('SELECT user_id FROM chat_messages WHERE id = ?', [b.details.message_id]);
+        }
+        result = await db.logModerationAction(target?.user_id == null ? b : { ...b, target_user_id: Number(target.user_id) });
+    }
     return { changes: result?.changes || 0, id: result?.lastInsertRowid ? Number(result.lastInsertRowid) : null };
 }
 

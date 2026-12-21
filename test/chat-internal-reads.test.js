@@ -38,9 +38,9 @@ async function read(path, cap, ref, status = 200) {
     assert.strictEqual(r.status, status, `${path}: ${r.text}`);
     return status === 200 ? check(ref, r.body) : r.body;
 }
-async function moderationMessage(id, status = 200) {
-    const r = await h.http('GET', `/internal/chat/moderation/message/${id}`, { token: token('chat.moderation.write') });
-    assert.strictEqual(r.status, status, `moderation message ${id}: ${r.text}`);
+async function moderationScope(id, status = 200) {
+    const r = await h.http('GET', `/internal/chat/moderation/message-scope?id=${id}`, { token: token('chat.moderation.write') });
+    assert.strictEqual(r.status, status, `moderation scope ${id}: ${r.text}`);
     return r.body;
 }
 async function stats(body, status = 200) {
@@ -88,7 +88,7 @@ t('each route needs its own capability, a service token for Chat and loopback', 
         ['POST', '/stats', 'chat.stats.read', { kind: 'site' }],
         ['GET', `/messages?stream_id=${streamId}`, 'chat.messages.read'],
         ['GET', `/viewer-style/messages?stream_id=${streamId}&channel_user_id=${streamer.id}`, 'chat.messages.read'],
-        ['GET', '/moderation/message/1', 'chat.moderation.write'],
+        ['GET', '/moderation/message-scope?id=1', 'chat.moderation.write'],
         ['GET', `/dm/block-state?a=${viewer.id}&b=${other.id}`, 'chat.messages.read'],
         ['GET', `/timeline?stream_id=${streamId}&since=${T}&until=${T + 600e3}&bucket_ms=60000`, 'chat.analysis.read'],
         ['GET', `/first-chat?channel_id=${streamer.id}&identity=user:${viewer.id}`, 'chat.analysis.read'],
@@ -281,28 +281,30 @@ t('N2 messages: ordinary reads and exact id= exclude protected rows; moderation 
     assert.deepStrictEqual((await page(`id=${ids.pt_visible}`)).messages.map((m) => [m.id, m.message, m.is_filtered]), [[ids.pt_visible, 'line pt_visible', 0]]);
     assert.strictEqual((await page(`id=${ids.pt_visible}`)).max_id, ids.pt_visible);
 
-    // The dedicated moderation precheck route (chat.moderation.write) returns only non-deleted targets.
-    const filtered = await moderationMessage(ids.pt_filtered);
-    assert.deepStrictEqual(filtered.message && [
-        filtered.message.id, filtered.message.stream_id, filtered.message.channel_user_id, filtered.message.user_id,
-        filtered.message.username, filtered.message.message, filtered.message.is_filtered, filtered.message.is_deleted,
-    ], [ids.pt_filtered, hostStreamId, host.id, viewer.id, viewer.username, 'line pt_filtered', 1, 0]);
-    const expired = await moderationMessage(ids.pt_expired);
-    assert.deepStrictEqual([expired.message.id, expired.message.auto_delete_at, expired.message.is_filtered, expired.message.is_deleted], [ids.pt_expired, past, 0, 0]);
-    const hidden = await moderationMessage(ids.pt_hidden);
-    assert.deepStrictEqual([hidden.message.id, hidden.message.username, hidden.message.source_platform, hidden.message.stream_id], [ids.pt_hidden, '[Twitch] GhostMod', 'twitch', hostStreamId]);
-    const channelOnly = await moderationMessage(ids.pt_channel_filtered);
-    assert.deepStrictEqual([channelOnly.message.id, channelOnly.message.stream_id, channelOnly.message.channel_user_id, channelOnly.message.is_filtered], [ids.pt_channel_filtered, null, host.id, 1]);
-    assert.deepStrictEqual(await moderationMessage(ids.pt_deleted), { ok: true, message: null }, 'deleted row is not a moderation target');
-    assert.deepStrictEqual(await moderationMessage('999999999'), { ok: true, message: null });
-    for (const [id, status] of [['abc', 400], ['0', 400], ['-1', 400], [`1?extra=1`, 400]]) await moderationMessage(id, status);
+    // The merged Live contract returns only the stored scope, not the message or its author.
+    const filtered = await moderationScope(ids.pt_filtered);
+    const expired = await moderationScope(ids.pt_expired);
+    const hidden = await moderationScope(ids.pt_hidden);
+    const channelOnly = await moderationScope(ids.pt_channel_filtered);
+    for (const [out, id, stream] of [
+        [filtered, ids.pt_filtered, hostStreamId],
+        [expired, ids.pt_expired, hostStreamId],
+        [hidden, ids.pt_hidden, hostStreamId],
+        [channelOnly, ids.pt_channel_filtered, null],
+    ]) assert.deepStrictEqual(out, { ok: true, scope: { id, stream_id: stream, channel_user_id: host.id } });
+    assert.deepStrictEqual(await moderationScope(ids.pt_deleted), { ok: true, scope: null }, 'deleted row is not a moderation target');
+    assert.deepStrictEqual(await moderationScope('999999999'), { ok: true, scope: null });
+    assert.strictEqual((await h.http('GET', `/internal/chat/moderation/message/${ids.pt_filtered}`, {
+        token: token('chat.moderation.write'),
+    })).status, 404, 'the superseded content-bearing lookup is not published');
+    for (const [id, status] of [['abc', 400], ['0', 400], ['-1', 400], ['1&extra=1', 400]]) await moderationScope(id, status);
     for (const [method, path, tokenOpts, headers, expected] of [
-        ['GET', '/internal/chat/moderation/message/1', null, null, 401],
-        ['GET', '/internal/chat/moderation/message/1', { cap: ['chat.messages.read'] }, null, 403],
-        ['GET', '/internal/chat/moderation/message/1', { cap: ['chat.moderation.queue.read'] }, null, 403],
-        ['GET', '/internal/chat/moderation/message/1', { cap: ['chat.moderation.read'] }, null, 403],
-        ['GET', '/internal/chat/moderation/message/1', { cap: ['chat.moderation.write'], aud: 'openvibe.live' }, null, 401],
-        ['GET', '/internal/chat/moderation/message/1', { cap: ['chat.moderation.write'] }, { 'X-Forwarded-For': '1.2.3.4' }, 403],
+        ['GET', '/internal/chat/moderation/message-scope?id=1', null, null, 401],
+        ['GET', '/internal/chat/moderation/message-scope?id=1', { cap: ['chat.messages.read'] }, null, 403],
+        ['GET', '/internal/chat/moderation/message-scope?id=1', { cap: ['chat.moderation.queue.read'] }, null, 403],
+        ['GET', '/internal/chat/moderation/message-scope?id=1', { cap: ['chat.moderation.read'] }, null, 403],
+        ['GET', '/internal/chat/moderation/message-scope?id=1', { cap: ['chat.moderation.write'], aud: 'openvibe.live' }, null, 401],
+        ['GET', '/internal/chat/moderation/message-scope?id=1', { cap: ['chat.moderation.write'] }, { 'X-Forwarded-For': '1.2.3.4' }, 403],
     ]) {
         const tokenOpt = tokenOpts ? h.serviceToken(tokenOpts.cap, tokenOpts) : undefined;
         const r = await h.http(method, path, { token: tokenOpt, headers });
@@ -314,10 +316,10 @@ t('N2 messages: ordinary reads and exact id= exclude protected rows; moderation 
         assert.ok(!modWire.includes(fragment), `moderation lookup must not expose ${fragment}`);
     }
 
-    // Live's /api/mod/delete-message precheck (server/admin/mod-routes.js: messageById → stream/channel permission).
+    // Live's /api/mod/delete-message precheck (server/admin/mod-routes.js: message scope → stream/channel permission).
     const liveDeletePrecheck = async (id) => {
-        const out = await moderationMessage(id);
-        const message = out.message;
+        const out = await moderationScope(id);
+        const message = out.scope;
         if (!message) return 404;
         const allowed = message.stream_id ? message.stream_id === hostStreamId
             : message.channel_user_id ? message.channel_user_id === host.id : false;
@@ -332,7 +334,7 @@ t('N2 messages: ordinary reads and exact id= exclude protected rows; moderation 
     await h.db.run("UPDATE chat_messages SET auto_delete_at = ? WHERE id = ?", [raced, ids.pt_ok]);
     assert.deepStrictEqual(await page(`id=${ids.pt_ok}`), { ok: true, messages: [], max_id: null }, 'ordinary point read hides a row expiring in the past');
     assert.ok(!(await page(`stream_id=${hostStreamId}&limit=100`)).messages.some((m) => m.id === ids.pt_ok), 'ordinary read excludes the newly expired row');
-    assert.deepStrictEqual((await moderationMessage(ids.pt_ok)).message.id, ids.pt_ok, 'moderation precheck still finds the expired target');
+    assert.deepStrictEqual((await moderationScope(ids.pt_ok)).scope.id, ids.pt_ok, 'moderation precheck still finds the expired target');
     await h.db.run('DELETE FROM hidden_relay_users WHERE channel_id = ?', [hostChannelId]);
     await h.db.run('DELETE FROM chat_messages WHERE stream_id = ? OR id = ?', [hostStreamId, ids.pt_channel_filtered]);
 });
@@ -398,11 +400,11 @@ t('N2 messages: viewer-style route separates known absence from malformed proven
     await line('vs_deleted', { ms: 41e3, user: viewer.id, username: viewer.username, deleted: 1, stream: hostStreamId, channel: host.id });
     await line('vs_expired', { ms: 42e3, user: viewer.id, username: viewer.username, autoDeleteAt: past, stream: hostStreamId, channel: host.id });
     await line('vs_future', { ms: 43e3, user: viewer.id, username: viewer.username, autoDeleteAt: future, stream: hostStreamId, channel: host.id });
-    await line('vs_relay', { ms: 44e3, username: '[Twitch] GhostVS', platform: 'twitch', stream: hostStreamId, channel: host.id });
+    await line('vs_relay', { ms: 44e3, username: '[Twitch] GHÓSTVS', platform: 'twitch', stream: hostStreamId, channel: host.id });
     await line('vs_system', { ms: 45e3, user: viewer.id, username: viewer.username, type: 'system', stream: hostStreamId, channel: host.id });
     await line('vs_other_stream', { ms: 46e3, user: viewer.id, username: viewer.username, stream: otherStreamId, channel: host.id });
     await line('vs_other_channel', { ms: 47e3, user: viewer.id, username: viewer.username, stream: hostStreamId, channel: other.id });
-    await h.db.run("INSERT INTO hidden_relay_users (channel_id, platform, external_username, action, created_by) VALUES (?, 'twitch', 'GhostVS', 'hide', ?)", [hostChannelId, host.id]);
+    await h.db.run("INSERT INTO hidden_relay_users (channel_id, platform, external_username, action, created_by) VALUES (?, 'twitch', 'GhóstVS', 'hide', ?)", [hostChannelId, host.id]);
 
     const vsRead = async (q, status = 200, cap = 'chat.messages.read') => {
         const r = await h.http('GET', `/internal/chat/viewer-style/messages?${q}`, { token: token(cap) });
@@ -433,7 +435,7 @@ t('N2 messages: viewer-style route separates known absence from malformed proven
     assert.deepStrictEqual(consumerRows.sort((a, b) => a - b), ['vs_future', 'vs_null', 'vs_empty', 'vs_note', 'vs_object', 'vs_json_null'].map((k) => ids[k]).sort((a, b) => a - b),
         'strict consumer counts known-absence humans and drops sanitized flagged rows; malformed rows never appear');
     const wire = JSON.stringify(out);
-    for (const secret of ['vs-thread-secret', 'vs-token-secret', 'vs-bot-thread', 'vs-bot-token', 'vs-opt-tip', 'private-note', 'thread_id', 'interaction_id', 'token', 'GhostVS']) {
+    for (const secret of ['vs-thread-secret', 'vs-token-secret', 'vs-bot-thread', 'vs-bot-token', 'vs-opt-tip', 'private-note', 'thread_id', 'interaction_id', 'token', 'GHÓSTVS']) {
         assert.ok(!wire.includes(secret), `viewer-style response must not expose ${secret}`);
     }
 
@@ -446,6 +448,21 @@ t('N2 messages: viewer-style route separates known absence from malformed proven
     const out2 = await vsRead(`stream_id=${vsStream2}&channel_user_id=${host.id}&limit=100`);
     assert.deepStrictEqual(out2.messages.map((m) => m.id), [ids.vs2_ok2, ids.vs2_ok1], 'malformed third row is omitted');
     assert.ok(strictConsumer(out2.messages).length < 3, 'strict consumer never reaches the 3-viewer threshold from a malformed row');
+
+    await line('vs2_public_relay', { ms: 13e3, username: 'PublicRelay', platform: 'twitch', stream: vsStream2, channel: host.id });
+    const secondQuery = `stream_id=${vsStream2}&channel_user_id=${host.id}&limit=100`;
+    assert.deepStrictEqual((await vsRead(secondQuery)).messages.map((m) => m.id), [ids.vs2_public_relay, ids.vs2_ok2, ids.vs2_ok1]);
+    const normalAll = h.db.all;
+    try {
+        h.db.all = async (sql, params) => {
+            if (/hidden_relay_users/.test(sql)) throw new Error('fixture relay policy unavailable');
+            return normalAll(sql, params);
+        };
+        assert.deepStrictEqual((await vsRead(secondQuery)).messages.map((m) => m.id), [ids.vs2_ok2, ids.vs2_ok1],
+            'viewer style reuses the native-only fallback if relay policy is unavailable');
+    } finally {
+        h.db.all = normalAll;
+    }
 
     // Limit bounds, exact query keys, positive ints, and capability isolation.
     assert.strictEqual((await vsRead(`stream_id=${hostStreamId}&channel_user_id=${host.id}&limit=1`)).messages.length, 1, 'limit is honored');
@@ -505,8 +522,8 @@ t('REST send and edit persist the filter decision: scrubbed rows are is_filtered
         assert.deepStrictEqual(await page(`user_id=${restUser.id}&tail=1`), { ok: true, messages: [], max_id: filteredId }, 'tail keeps the numeric continuation for a filtered newest row');
         assert.deepStrictEqual(await page(`user_id=${restUser.id}&after_id=1`), { ok: true, messages: [], max_id: filteredId }, 'forward page excludes the scrubbed REST line but keeps the boundary');
         assert.deepStrictEqual(await page(`id=${filteredId}`), { ok: true, messages: [], max_id: null }, 'ordinary point read hides the scrubbed REST line');
-        const filteredPoint = await moderationMessage(filteredId);
-        assert.deepStrictEqual([filteredPoint.message.id, filteredPoint.message.message, filteredPoint.message.is_filtered], [filteredId, 'my ******** is here', 1]);
+        const filteredPoint = await moderationScope(filteredId);
+        assert.deepStrictEqual(filteredPoint, { ok: true, scope: { id: filteredId, stream_id: null, channel_user_id: null } });
 
         const clean = await h.http('POST', '/api/chat/send', { token: restUser.token, body: { message: 'a clean REST line' } });
         assert.strictEqual(clean.status, 200, clean.text);
@@ -526,7 +543,8 @@ t('REST send and edit persist the filter decision: scrubbed rows are is_filtered
         assert.deepStrictEqual([editedRow.message, Number(editedRow.is_filtered)], ['my ******** is here', 1], 'scrubbed edit persists is_filtered=1');
         assert.deepStrictEqual((await page(`user_id=${restUser.id}`)).messages, [], 'ordinary read excludes the scrubbed edit');
         assert.deepStrictEqual(await page(`id=${cleanId}`), { ok: true, messages: [], max_id: null }, 'ordinary point read hides the scrubbed edit');
-        assert.strictEqual((await moderationMessage(cleanId)).message.is_filtered, 1, 'moderation precheck still finds the scrubbed edit');
+        assert.deepStrictEqual((await moderationScope(cleanId)).scope, { id: cleanId, stream_id: null, channel_user_id: null },
+            'moderation precheck still finds the scope of the scrubbed edit');
         const cleaned = await h.http('PATCH', `/api/chat/messages/${cleanId}`, { token: restUser.token, body: { message: 'clean again' } });
         assert.strictEqual(cleaned.status, 200, cleaned.text);
         const cleanedRow = await h.db.get('SELECT message, is_filtered FROM chat_messages WHERE id = ?', [cleanId]);
