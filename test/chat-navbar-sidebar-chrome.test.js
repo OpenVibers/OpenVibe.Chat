@@ -36,8 +36,11 @@ const THEMES = {
 const SCHEMES = { vibe: 'dark', paper: 'light' };
 const OWNER = 'usr_01KKCNDTNGJF6J0A5T9F902Z8A';
 const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
+// The test runner scales its own limit with OV_TEST_TIMEOUT_SCALE on a loaded machine; scale the browser waits too.
+const TIMEOUT_SCALE = Math.min(10, Math.max(1, Number(process.env.OV_TEST_TIMEOUT_SCALE) || 1));
+const scaleMs = (ms) => Math.round(ms * TIMEOUT_SCALE);
 const until = async (p, expr, ms = 8000, label = '') => {
-    const end = Date.now() + ms;
+    const end = Date.now() + scaleMs(ms);
     while (Date.now() < end) {
         try { if (await p.evaluate(expr)) return; } catch (err) { /* navigation or frame replacing */ }
         await pause(20);
@@ -59,7 +62,7 @@ let hostOrigin = '';
 let chatOrigin = '';
 let memberToken = null;
 
-function hostHtml({ mode, theme, shellKind, token }) {
+function hostHtml({ mode, theme, shellKind, token, holdAck = false }) {
     const withNavbar = mode !== 'no-navbar';
     const hostBridge = mode === 'host';
     return `<!doctype html>
@@ -93,6 +96,8 @@ ${withNavbar ? '<script src="/shared/navbar.js"></script><script src="/shared/na
     window.__hostStates = [];
     window.__fallbacks = [];
     window.__hostAcks = [];
+    window.__pendingHostAcks = [];
+    window.__hostAckHold = ${holdAck ? 'true' : 'false'};
     window.__hostLead = null;
     window.__hostWasOpen = false;
     window.__hostEpoch = 0;
@@ -109,13 +114,26 @@ ${withNavbar ? '<script src="/shared/navbar.js"></script><script src="/shared/na
         if (!handle || !handle.frame || !handle.frame.contentWindow) return;
         try { handle.frame.contentWindow.postMessage(msg, ORIGIN); } catch (e) { /* frame gone */ }
     }
-    function postHostAck(active, open, source) {
+    function sendHostAck(active, open, source) {
         window.__hostAcks.push({
             type: 'ov-chat-sidebar-host', active: !!active, open: !!open,
             triggerVisible: triggerShown(), keys: 'type,active,open', source: source || 'host',
         });
         postToChat({ type: 'ov-chat-sidebar-host', active: !!active, open: !!open });
     }
+    function postHostAck(active, open, source) {
+        if (window.__hostAckHold) {
+            window.__pendingHostAcks.push(function () { sendHostAck(active, open, source); });
+            return;
+        }
+        sendHostAck(active, open, source);
+    }
+    window.__releaseHostAcks = function () {
+        window.__hostAckHold = false;
+        var pending = window.__pendingHostAcks.slice();
+        window.__pendingHostAcks = [];
+        pending.forEach(function (fn) { fn(); });
+    };
     function removeHostLead(note, ack) {
         window.__hostEpoch++;
         if (window.__hostLead) { try { window.__hostLead.remove(); } catch (e) { /* gone */ } window.__hostLead = null; }
@@ -173,7 +191,7 @@ ${withNavbar ? '<script src="/shared/navbar.js"></script><script src="/shared/na
     function mountChat(shell, path) {
         if (window.__handle) { try { window.__handle.destroy(); } catch (e) { /* gone */ } window.__handle = null; }
         window.__hostStates = [];
-        if (IS_HOST_BRIDGE) { removeHostLead('remount', false); window.__hostAcks = []; }
+        if (IS_HOST_BRIDGE) { removeHostLead('remount', false); window.__hostAcks = []; window.__pendingHostAcks = []; }
         window.__handle = OpenVibeChatEmbed.mount(document.getElementById('box'), {
             base: ORIGIN,
             path: path || '/',
@@ -216,8 +234,9 @@ const server = http.createServer((req, res) => {
         const rawShell = u.searchParams.get('shell') || 'app';
         const shellKind = rawShell === 'server' || rawShell === 'channel' ? rawShell : 'app';
         const token = u.searchParams.get('session') === 'member' ? memberToken : null;
+        const holdAck = u.searchParams.get('hold') === '1';
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-        return res.end(hostHtml({ mode, theme, shellKind, token }));
+        return res.end(hostHtml({ mode, theme, shellKind, token, holdAck }));
     }
     // The host page never serves Chat pages, tokens or the bootstrap: those live on Chat's own origin only.
     res.writeHead(404); res.end();
@@ -438,7 +457,7 @@ const readScene = async (page) => {
     };
 };
 const waitScene = async (page, check, label, { ms = 8000 } = {}) => {
-    const end = Date.now() + ms;
+    const end = Date.now() + scaleMs(ms);
     let last = null;
     while (Date.now() < end) {
         try {
@@ -451,7 +470,7 @@ const waitScene = async (page, check, label, { ms = 8000 } = {}) => {
 };
 const readDirect = (page) => json(page, directSceneExpr);
 const waitDirect = async (page, check, label, ms = 8000) => {
-    const end = Date.now() + ms;
+    const end = Date.now() + scaleMs(ms);
     let last = null;
     while (Date.now() < end) {
         try {
@@ -465,6 +484,13 @@ const waitDirect = async (page, check, label, ms = 8000) => {
 
 const setViewport = async (p, width) => {
     await p.send('Emulation.setDeviceMetricsOverride', { width, height: width === 390 ? 844 : 900, deviceScaleFactor: 1, mobile: false });
+};
+const assertFrameNoOverflow = async (page, key) => {
+    for (const width of [390, 1280]) {
+        await setViewport(page, width);
+        const facts = await frameJson(page, '({ innerWidth: window.innerWidth, clientWidth: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth, overflow: document.documentElement.scrollWidth - window.innerWidth })');
+        assert.ok(facts.overflow <= 1, key + ' ' + width + 'px: page has no horizontal overflow: ' + JSON.stringify(facts));
+    }
 };
 
 const KEYS = {
@@ -496,10 +522,10 @@ const clickFrameAt = async (page, selector) => {
     await pause(40);
 };
 
-function assertHeaderFits(hf, key, { expectToggle, theme, allowPanelSide = false, ignoreDocumentOverflow = false }) {
+function assertHeaderFits(hf, key, { expectToggle, theme, allowPanelSide = false }) {
     assert.equal(hf.head, true, key + ': Global toolbar exists');
     assert.ok(hf.height <= 56 && hf.oneLine && hf.toolsRight && hf.titleVisible && hf.headWidth <= hf.winWidth + 1 &&
-        (ignoreDocumentOverflow || hf.overflow <= 1),
+        hf.overflow <= 1,
         key + ': Global header fits on one line with no overflow: ' + JSON.stringify(hf));
     if (allowPanelSide) return;
     assert.equal(hf.togglePresent, true, key + ': server-rendered sidebar opener is in the header');
@@ -544,6 +570,53 @@ function assertHostLead(sc, key) {
     assertLead(sc.hostLead, key, { minSize: 20 });
     assert.equal(sc.hostLead.controls, 'chat-region', key + ': host trigger controls a host-local target, not the inner drawer');
     assert.equal(sc.hostLead.controlsTargetId, 'chat-region', key + ': host trigger controls the host frame region');
+}
+
+function assertHostMemberCell(sc, key, { theme, shellKind }) {
+    assertCrossOriginBootstrap(sc, key);
+    assertHostLead(sc, key);
+    assertHeaderFits(sc.header, key, { expectToggle: false, theme });
+    assert.equal(sc.header.togglePresent, true, key + ': server-rendered fallback opener stays in the Chat DOM');
+    assert.equal(sc.header.toggleHidden, true, key + ': in-frame fallback stays hidden while host ack active');
+    assert.equal(sc.header.toggleControls, 'oc-global-nav', key + ': hidden opener names the local Chat drawer');
+    assert.equal(sc.header.toggleControlsLocal, true, key + ': hidden opener controls its local Chat drawer');
+    assert.equal(sc.header.toggleTargetId, 'oc-global-nav', key + ': hidden opener points at its own drawer id');
+    assert.ok(sc.shellClass.split(/\s+/).includes('oc-shell-' + shellKind), key + ': host shell look reached the frame');
+    assert.equal(sc.handleReady, true, key + ': real Shared mount is ready');
+    assert.deepEqual(sc.sidebarHost, { active: true, open: false }, key + ': Chat acknowledges active host with the drawer closed');
+    assert.equal(sc.hostLead.expanded, 'false', key + ': host trigger expanded false while closed');
+    assert.equal(sc.panel.panel, 'main', key + ': Global stays on the main panel');
+    assert.equal(sc.panel.sideVisible, false, key + ': sidebar hidden while closed');
+}
+
+async function assertHostMemberKeyboard(page, key, { theme, shellKind }) {
+    await setViewport(page, 390);
+    await page.evaluate('document.getElementById("ovnav-lead").focus()');
+    await pressKey(page, 'Enter');
+    let sc = await waitScene(page, (s) => s.panel.panel === 'side' && s.hostLead.expanded === 'true' &&
+        s.hostStates && s.hostStates.length > 0 && s.hostStates[s.hostStates.length - 1].open === true,
+        key + ' Enter opens', { ms: 5000 });
+    assert.equal(sc.panel.panel, 'side', key + ': Enter on the host trigger opens the frame drawer');
+    assert.equal(sc.panel.sideVisible, true, key + ': frame drawer visible');
+    assert.ok(sc.panel.sideWidth > 100, key + ': frame drawer has width: ' + sc.panel.sideWidth);
+    assert.ok(sc.panel.focusInSide || sc.panel.focusRail, key + ': focus moves into the frame drawer');
+    if (shellKind === 'app') assert.equal(sc.panel.focusRail, true, key + ': opening focuses the Global rail in the app shell');
+    else assert.equal(sc.panel.focusInSide, true, key + ': opening focuses the visible drawer in the restricted shell');
+    assert.equal(sc.hostLead.expanded, 'true', key + ': host trigger aria-expanded true while open');
+    assert.equal(sc.hostStates[sc.hostStates.length - 1].available, true, key + ': frame stays available');
+    assert.equal(sc.header.toggleHidden, true, key + ': in-frame fallback stays hidden while host active');
+    await pressKey(page, 'Escape');
+    sc = await waitScene(page, (s) => s.panel.panel === 'main' && s.hostActiveId === 'ovnav-lead' &&
+        s.hostLead.expanded === 'false' && s.hostStates && s.hostStates.length > 0 && s.hostStates[s.hostStates.length - 1].open === false,
+        key + ' Escape closes and returns focus', { ms: 5000 });
+    assert.equal(sc.panel.panel, 'main', key + ': Escape inside the frame closes the drawer');
+    assert.equal(sc.panel.sideVisible, false, key + ': Escape: frame sidebar hidden');
+    assert.equal(sc.hostActiveId, 'ovnav-lead', key + ': Escape returns focus to the host navbar trigger');
+    assert.equal(sc.hostLead.expanded, 'false', key + ': host trigger aria-expanded false after Escape');
+    assert.equal(sc.header.toggleHidden, true, key + ': host trigger Escape: fallback stays hidden while host active');
+    assert.equal(sc.hostStates[sc.hostStates.length - 1].open, false, key + ': Chat reports open false on Escape');
+    assertHeaderFits(sc.header, key + ' after Escape', { expectToggle: false, theme });
+    return sc;
 }
 
 async function signInDirect(page, token) {
@@ -618,13 +691,17 @@ async function testEmbeddedFallback(browser, ctx, errors, mode) {
         await page.goto(hostOrigin + '/host?mode=' + mode + '&theme=vibe&shell=app&session=guest', { maxMs: 500, quietMs: 40, minMs: 20 });
         let sc = await waitScene(page, (s) => s.frameReady === 'complete' && s.hostReady === 'complete' && s.framePath === '/' &&
             s.hostOrigin === hostOrigin && s.frameOrigin === chatOrigin && s.header.head && s.header.oneLine && s.header.height <= 56 &&
-            s.header.toggleVisible && s.header.toggleRect && s.header.toggleRect.width >= 44 && s.header.themeBg === THEMES.vibe['--bg-secondary'] &&
+            s.header.toggleVisible && !s.header.toggleHidden && s.header.toggleRect && s.header.toggleRect.width >= 44 &&
+            s.header.themeBg === THEMES.vibe['--bg-secondary'] &&
             s.hostStates && s.hostStates.length > 0 && s.hostStates[s.hostStates.length - 1].available === true,
             mode + ' cross-origin host loaded', { ms: 30000 });
         assertCrossOriginBootstrap(sc, mode);
         assert.equal(sc.hasApp, true, mode + ': real Chat Global page loaded');
         assert.equal(sc.hasSettingsGear, false, mode + ': guest Global has no member settings gear');
         assert.match(sc.bodyText, /Sign in with OpenVibe/i, mode + ': real guest chat page shows sign-in affordance');
+        assert.equal(sc.header.toggleVisible, true, mode + ': in-frame fallback opener is visible before any host ack');
+        assert.equal(sc.header.toggleHidden, false, mode + ': in-frame fallback opener is not hidden without a host ack');
+        assert.deepEqual(sc.hostAcks, [], mode + ': legacy/no-navbar host sends no host acknowledgment');
         assert.equal(sc.hostLead.exists, false, mode + ': no host navbar trigger without the host bridge');
         assert.equal(sc.handleReady, true, mode + ': the real Shared mount became ready');
         assert.equal(sc.header.panel, 'main');
@@ -669,8 +746,8 @@ async function testEmbeddedFallback(browser, ctx, errors, mode) {
                     assert.equal(sc.hostLead.exists, false, key + ': no host navbar trigger without the host bridge');
                     assert.equal(sc.hasApp, true, key + ': real Chat Global page loaded');
                 }
-                if (theme === 'vibe' && shellKind === 'app') {
-                    const ikey = mode + ' guest host vibe app 390px in-frame fallback';
+                if (theme === 'vibe' && (shellKind === 'app' || (mode === 'legacy' && shellKind === 'channel'))) {
+                    const ikey = mode + ' guest host vibe ' + shellKind + ' 390px in-frame fallback';
                     await setViewport(page, 390);
                     await frameEval(page, "document.querySelector('.oc-global-nav-toggle').focus()");
                     await pressKey(page, 'Enter');
@@ -681,7 +758,8 @@ async function testEmbeddedFallback(browser, ctx, errors, mode) {
                     assert.equal(sc.panel.sideVisible, true, ikey + ': drawer shown');
                     assert.ok(sc.panel.sideWidth > 100, ikey + ': drawer has width');
                     assert.ok(sc.panel.focusInSide || sc.panel.focusRail, ikey + ': focus moves into the open drawer');
-                    assert.equal(sc.panel.focusRail, true, ikey + ': opening focuses the Global rail');
+                    if (shellKind === 'app') assert.equal(sc.panel.focusRail, true, ikey + ': opening focuses the Global rail');
+                    else assert.equal(sc.panel.focusInSide, true, ikey + ': opening focuses the visible drawer in the restricted shell');
                     assert.equal(sc.header.toggleExpanded, 'true', ikey + ': opener aria-expanded true while open');
                     assert.equal(sc.hostStates[sc.hostStates.length - 1].available, true, ikey + ': Chat stays available while open');
                     await pressKey(page, 'Escape');
@@ -721,6 +799,7 @@ async function testEmbeddedFallback(browser, ctx, errors, mode) {
         assert.equal(sc.hostLead.exists, false, mode + ' guest settings has no host trigger');
         assert.equal(sc.handleReady, true, mode + ' guest settings mount stayed ready');
         assert.deepEqual(sc.mountFallbacks, [], mode + ' guest settings: real Shared mount never fell back');
+        await assertFrameNoOverflow(page, mode + ' guest settings');
     } finally {
         await page.close();
     }
@@ -730,13 +809,35 @@ async function testHostTriggerHooks(browser, ctx, errors) {
     const page = await newTestPage(browser, ctx, errors);
     try {
         await setViewport(page, 390);
-        await page.goto(hostOrigin + '/host?mode=host&theme=vibe&shell=app&session=member', { maxMs: 500, quietMs: 40, minMs: 20 });
+        await page.goto(hostOrigin + '/host?mode=host&theme=vibe&shell=app&session=member&hold=1', { maxMs: 500, quietMs: 40, minMs: 20 });
+        // Hold the host's first active acknowledgment so the in-frame fallback visibility is checked before it arrives.
         let sc = await waitScene(page, (s) => s.frameReady === 'complete' && s.hostReady === 'complete' && s.framePath === '/' &&
+            s.hostOrigin === hostOrigin && s.frameOrigin === chatOrigin && s.header.head && s.header.oneLine && s.header.height <= 56 &&
+            s.hostLead.exists && s.hostLead.visible && s.header.themeBg === THEMES.vibe['--bg-secondary'] &&
+            s.hostStates && s.hostStates.length > 0 && s.hostStates[s.hostStates.length - 1].available === true &&
+            s.sidebarHost && s.sidebarHost.active === false && s.sidebarHost.open === false &&
+            s.header.toggleVisible && !s.header.toggleHidden && s.handleReady && s.hostAcks && s.hostAcks.length === 0,
+            'host bridge member Global loaded before host ack', { ms: 30000 });
+        assertCrossOriginBootstrap(sc, 'host member before host ack');
+        assert.equal(sc.hasApp, true, 'host member before host ack: real Chat Global page loaded');
+        assert.equal(sc.hasSettingsGear, true, 'host member before host ack: signed-in Chat Global has the settings gear');
+        assert.equal(sc.handleReady, true, 'host member before host ack: real Shared mount became ready');
+        assertHostLead(sc, 'host member before host ack');
+        assertHeaderFits(sc.header, 'host member before host ack', { expectToggle: true, theme: 'vibe' });
+        assert.equal(sc.header.toggleHidden, false, 'host member before host ack: Chat keeps its in-frame opener visible');
+        assert.equal(sc.header.toggleControlsLocal, true, 'host member before host ack: opener controls its local Chat drawer');
+        assert.equal(sc.header.toggleTargetId, 'oc-global-nav', 'host member before host ack: opener points at its own drawer id');
+        assert.equal(sc.panel.panel, 'main', 'host member before host ack: drawer starts closed');
+        assert.equal(sc.panel.sideVisible, false, 'host member before host ack: sidebar hidden while closed');
+        assert.equal(sc.hostAcks.length, 0, 'host member before host ack: no active acknowledgment has arrived yet');
+
+        await page.evaluate('window.__releaseHostAcks()');
+        sc = await waitScene(page, (s) => s.frameReady === 'complete' && s.hostReady === 'complete' && s.framePath === '/' &&
             s.hostOrigin === hostOrigin && s.frameOrigin === chatOrigin && s.header.head && s.header.oneLine && s.header.height <= 56 &&
             s.hostLead.exists && s.hostLead.visible && s.header.toggleHidden && s.header.themeBg === THEMES.vibe['--bg-secondary'] &&
             s.hostStates && s.hostStates.length > 0 && s.hostStates[s.hostStates.length - 1].available === true &&
             s.hostAcks && s.hostAcks.length > 0 && s.hostAcks[s.hostAcks.length - 1].active === true &&
-            s.sidebarHost && s.sidebarHost.active === true,
+            s.sidebarHost && s.sidebarHost.active === true && s.sidebarHost.open === false,
             'host bridge member Global loaded', { ms: 30000 });
         assertCrossOriginBootstrap(sc, 'host member');
         assert.equal(sc.hasApp, true, 'host member: real Chat Global page loaded');
@@ -756,33 +857,31 @@ async function testHostTriggerHooks(browser, ctx, errors) {
         assert.ok(sc.hostStates.every((s) => s.keys === 'available,open,type'), 'host member: ov-chat-sidebar message shape');
         assert.ok(sc.hostAcks.every((a) => a.keys === 'type,active,open'), 'host member: ov-chat-sidebar-host message shape');
         assert.ok(sc.hostAcks.every((a) => a.active !== true || a.triggerVisible === true), 'host member: no host active:true ack before its trigger is mounted and visible');
+        assert.ok(sc.hostAcks.some((a) => a.active === true && a.triggerVisible === true), 'host member: host acks active:true with its trigger visible');
         assert.equal(await page.evaluate("(() => { const l = document.getElementById('ovnav-lead'); const t = l && document.getElementById(l.getAttribute('aria-controls')); return !!(t && t.ownerDocument === document); })()"), true, 'host member: host trigger aria-controls is a local host element');
         assert.equal(sc.hostLead.expanded, 'false', 'host member: host trigger starts expanded false');
 
         // Theme/width matrix on the real cross-origin member page, with the same host bridge state.
         await setViewport(page, 1280);
-        sc = await waitScene(page, (s) => s.header.themeBg === THEMES.vibe['--bg-secondary'] && s.frameOrigin === chatOrigin, 'host member vibe 1280', { ms: 5000 });
-        assertCrossOriginBootstrap(sc, 'host member vibe 1280px');
-        assertHostLead(sc, 'host member vibe 1280px');
-        assertHeaderFits(sc.header, 'host member vibe 1280px', { expectToggle: false, theme: 'vibe' });
-        assert.equal(sc.header.toggleHidden, true, 'host member vibe 1280px: fallback opener stays hidden while host active');
+        sc = await waitScene(page, (s) => s.header.themeBg === THEMES.vibe['--bg-secondary'] && s.frameOrigin === chatOrigin &&
+            s.header.head && s.header.oneLine && s.header.height <= 56 && s.header.toggleHidden, 'host member vibe 1280', { ms: 5000 });
+        assertHostMemberCell(sc, 'host member vibe app 1280px', { theme: 'vibe', shellKind: 'app' });
         await page.evaluate('window.__setTheme("paper")');
-        sc = await waitScene(page, (s) => s.header.themeBg === THEMES.paper['--bg-secondary'] && s.header.toggleHidden, 'host member paper theme', { ms: 5000 });
+        sc = await waitScene(page, (s) => s.header.themeBg === THEMES.paper['--bg-secondary'] && s.header.toggleHidden &&
+            s.header.head && s.header.oneLine && s.header.height <= 56 && s.hostLead.visible &&
+            s.sidebarHost && s.sidebarHost.active === true && s.sidebarHost.open === false, 'host member paper theme', { ms: 5000 });
         for (const width of [390, 1280]) {
             await setViewport(page, width);
-            const key = 'host member paper ' + width + 'px';
+            const key = 'host member paper app ' + width + 'px';
             sc = await waitScene(page, (s) => s.header.head && s.header.oneLine && s.header.height <= 56 &&
-                s.frameReady === 'complete', key + ' settled', { ms: 8000 });
-            assertCrossOriginBootstrap(sc, key);
-            assertHostLead(sc, key);
-            assertHeaderFits(sc.header, key, { expectToggle: false, theme: 'paper' });
-            assert.ok(sc.shellClass.split(/\s+/).includes('oc-shell-app'), key + ': host app shell look reached the frame');
-            assert.equal(sc.header.toggleHidden, true, key + ': in-frame fallback stays hidden while host ack active');
-            assert.equal(sc.hostLead.expanded, 'false', key + ': host trigger expanded false while closed');
+                s.frameReady === 'complete' && s.header.toggleHidden, key + ' settled', { ms: 8000 });
+            assertHostMemberCell(sc, key, { theme: 'paper', shellKind: 'app' });
         }
+        await assertHostMemberKeyboard(page, 'host member paper app 390px', { theme: 'paper', shellKind: 'app' });
         await setViewport(page, 390);
         await page.evaluate('window.__setTheme("vibe")');
-        await waitScene(page, (s) => s.header.themeBg === THEMES.vibe['--bg-secondary'] && s.hostLead.visible, 'host member back to vibe', { ms: 5000 });
+        await waitScene(page, (s) => s.header.themeBg === THEMES.vibe['--bg-secondary'] && s.hostLead.visible &&
+            s.header.toggleHidden, 'host member back to vibe', { ms: 5000 });
 
         // Chat's acknowledgement handling: active:false restores the in-frame opener; active:true/open fields update state.
         await page.evaluate('window.__sendHostAck(false, false)');
@@ -855,33 +954,44 @@ async function testHostTriggerHooks(browser, ctx, errors) {
         assert.ok(sc.hostAcks.every((a) => a.active !== true || a.triggerVisible === true), 'host trigger interactions never ack active:true without a visible trigger');
         assert.equal(sc.hostLead.controls, 'chat-region', 'host trigger still controls its local host target');
 
-        // Restricted shells keep the real host trigger and keyboard/focus path on the same real cross-origin mount.
+        // Restricted shells keep the real host trigger, local aria-controls, layout and keyboard/focus path across
+        // Paper/Vibe at 390/1280 on the real cross-origin mount.
+        let currentRestrictedTheme = 'vibe';
         for (const shellKind of ['server', 'channel']) {
             await setViewport(page, 390);
             await page.evaluate(`window.__setShell(${JSON.stringify(shellKind)})`);
             sc = await waitScene(page, (s) => s.frameReady === 'complete' && s.hostReady === 'complete' && s.framePath === '/' &&
                 s.hostLead.exists && s.hostLead.visible && s.header.toggleHidden &&
-                s.header.oneLine && s.header.height <= 56 && s.shellClass.split(/\s+/).includes('oc-shell-' + shellKind) &&
+                s.header.oneLine && s.header.height <= 56 &&
+                s.header.themeBg === THEMES[currentRestrictedTheme]['--bg-secondary'] &&
+                s.shellClass.split(/\s+/).includes('oc-shell-' + shellKind) &&
                 s.handleReady && s.hostStates && s.hostStates.length > 0 && s.hostStates[s.hostStates.length - 1].available === true &&
-                s.sidebarHost && s.sidebarHost.active === true &&
+                s.sidebarHost && s.sidebarHost.active === true && s.sidebarHost.open === false &&
                 s.hostAcks && s.hostAcks.length > 0 && s.hostAcks[s.hostAcks.length - 1].active === true,
                 'host member shell ' + shellKind, { ms: 30000 });
-            assertCrossOriginBootstrap(sc, 'host shell ' + shellKind);
-            assertHostLead(sc, 'host shell ' + shellKind);
-            assertHeaderFits(sc.header, 'host shell ' + shellKind, { expectToggle: false, theme: 'vibe' });
-            assert.deepEqual(sc.sidebarHost, { active: true, open: false }, 'host shell ' + shellKind + ': Chat acknowledges active host in a restricted shell');
-            await page.evaluate('document.getElementById("ovnav-lead").focus()');
-            await pressKey(page, 'Enter');
-            sc = await waitScene(page, (s) => s.panel.panel === 'side' && s.hostLead.expanded === 'true' &&
-                s.hostStates && s.hostStates.length > 0 && s.hostStates[s.hostStates.length - 1].open === true,
-                'host shell ' + shellKind + ' Enter opens', { ms: 5000 });
-            assert.equal(sc.panel.sideVisible, true, 'host shell ' + shellKind + ': drawer shown');
-            assert.equal(sc.panel.panel, 'side', 'host shell ' + shellKind + ': Enter opens the drawer');
-            await pressKey(page, 'Escape');
-            sc = await waitScene(page, (s) => s.panel.panel === 'main' && s.hostActiveId === 'ovnav-lead' && s.hostLead.expanded === 'false',
-                'host shell ' + shellKind + ' Escape closes', { ms: 5000 });
-            assert.equal(sc.hostActiveId, 'ovnav-lead', 'host shell ' + shellKind + ': Escape returns focus to the host trigger');
-            assert.equal(sc.hostLead.expanded, 'false', 'host shell ' + shellKind + ': host trigger collapsed');
+            for (const theme of ['vibe', 'paper']) {
+                if (theme !== currentRestrictedTheme) {
+                    await page.evaluate(`window.__setTheme(${JSON.stringify(theme)})`);
+                    sc = await waitScene(page, (s) => s.header.themeBg === THEMES[theme]['--bg-secondary'] && s.header.head &&
+                        s.header.oneLine && s.header.height <= 56 && s.header.toggleHidden && s.hostLead.visible &&
+                        s.sidebarHost && s.sidebarHost.active === true && s.sidebarHost.open === false &&
+                        s.frameReady === 'complete', 'host member ' + shellKind + ' ' + theme + ' theme', { ms: 8000 });
+                    currentRestrictedTheme = theme;
+                }
+                for (const width of [390, 1280]) {
+                    const key = 'host member ' + theme + ' ' + shellKind + ' ' + width + 'px';
+                    await setViewport(page, width);
+                    sc = await waitScene(page, (s) => s.header.head && s.header.oneLine && s.header.height <= 56 &&
+                        s.frameReady === 'complete' && s.header.toggleHidden &&
+                        s.header.themeBg === THEMES[theme]['--bg-secondary'] &&
+                        s.shellClass.split(/\s+/).includes('oc-shell-' + shellKind),
+                        key + ' settled', { ms: 8000 });
+                    assertHostMemberCell(sc, key, { theme, shellKind });
+                }
+                if (theme === 'vibe') {
+                    await assertHostMemberKeyboard(page, 'host member ' + theme + ' ' + shellKind + ' 390px', { theme, shellKind });
+                }
+            }
         }
 
         // Restricted Settings route on the same real cross-origin mount: no sidebar, host trigger removed and inactive acked.
@@ -903,6 +1013,7 @@ async function testHostTriggerHooks(browser, ctx, errors) {
         assert.ok(sc.hostStates.every((s) => s.keys === 'available,open,type'), 'member Settings keeps the ov-chat-sidebar message shape');
         assert.ok(sc.hostAcks.every((a) => a.keys === 'type,active,open'), 'member Settings keeps the ov-chat-sidebar-host message shape');
         assert.deepEqual(sc.mountFallbacks, [], 'member Settings: real Shared mount never fell back');
+        await assertFrameNoOverflow(page, 'host member settings');
     } finally {
         await page.close();
     }
@@ -918,7 +1029,7 @@ async function testNoJsDirect(browser, ctx, errors) {
             const key = 'no-JS direct signed-in ' + width + 'px';
             await setViewport(page, width);
             const sc = await readDirect(page);
-            assertHeaderFits(sc.header, key, { expectToggle: true, theme: null, ignoreDocumentOverflow: true });
+            assertHeaderFits(sc.header, key, { expectToggle: true, theme: null });
             assert.equal(sc.header.toggleExpanded, 'false', key + ': opener starts expanded false');
             assert.equal(sc.header.panel, 'main', key + ': main panel by default');
             assert.equal(sc.header.sideVisible, false, key + ': drawer closed by default');
@@ -937,7 +1048,7 @@ async function testNoJsDirect(browser, ctx, errors) {
         assert.ok(sc.header.sideWidth > 100, 'no-JS: sidebar has width');
         await setViewport(page, 1280);
         sc = await readDirect(page);
-        assertHeaderFits(sc.header, 'no-JS direct signed-in opened 1280px', { expectToggle: true, theme: null, ignoreDocumentOverflow: true });
+        assertHeaderFits(sc.header, 'no-JS direct signed-in opened 1280px', { expectToggle: true, theme: null });
         assert.equal(sc.header.toggleExpanded, 'true', 'no-JS: opener says expanded true at 1280');
         assert.equal(sc.header.panel, 'side', 'no-JS: sidebar stays open at desktop width');
         assert.equal(sc.header.sideVisible, true, 'no-JS: sidebar visible at desktop width');
