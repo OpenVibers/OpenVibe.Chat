@@ -5,6 +5,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const browser = require('openvibe-shared/browser-harness');
+const { BUILTIN_THEMES, contrast } = require('openvibe-shared/builtin-themes');
 const { filterHtml } = require('../server/web/global-room-feed');
 
 if (process.env.OV_SKIP_BROWSER === '1' || !browser.findChrome()) {
@@ -14,26 +15,42 @@ if (process.env.OV_SKIP_BROWSER === '1' || !browser.findChrome()) {
 
 const css = fs.readFileSync(path.join(__dirname, '../public/web/chat.css'), 'utf8');
 const js = fs.readFileSync(path.join(__dirname, '../public/web/global-room-feed.js'), 'utf8');
-const palettes = {
-    dark: ['#121820', '#202832', '#f1f3f5', '#aac0d7', '#8ec5ff', '#102035'],
-    light: ['#fff', '#f1f3f5', '#212529', '#4d5966', '#185da9', '#fff'],
-};
+const embedJs = fs.readFileSync(path.join(__dirname, '../public/web/embed-app.js'), 'utf8');
+const themes = BUILTIN_THEMES.filter(({ id }) => ['paper', 'vibe'].includes(id));
+const varsOf = ({ variables }) => Object.fromEntries(Object.entries(variables).filter(([name]) =>
+    /^--(?:bg-|text-|(?:on-)?accent)/.test(name)));
+const rgb = (value) => value.match(/^rgb\((\d+), (\d+), (\d+)\)$/).slice(1).map(Number);
+
 const server = http.createServer((req, res) => {
-    const theme = req.url === '/light' ? 'light' : 'dark';
-    const [bg, panel, ink, muted, accent, onAccent] = palettes[theme];
+    const [mode, id] = req.url.slice(1).split('/');
+    const theme = themes.find((item) => item.id === id);
+    if (!theme) {
+        res.writeHead(404);
+        return res.end();
+    }
+    const origin = `http://127.0.0.1:${server.address().port}`;
     res.writeHead(200, { 'content-type': 'text/html' });
-    res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+    const page = '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">';
+    if (mode === 'host') {
+        const message = JSON.stringify({ type: 'ov-chat-theme', scheme: theme.mode, vars: varsOf(theme), blend: true });
+        return res.end(`${page}<style>body{margin:0}iframe{display:block;border:0;width:100vw;height:100vh}</style>
+            <iframe title="Global chat" src="/embed/${id}" onload="this.contentWindow.postMessage(${message.replace(/"/g, '&quot;')}, location.origin)"></iframe>`);
+    }
+    const embedded = mode === 'embed';
+    const vars = embedded ? {} : varsOf(theme);
+    res.end(`<!doctype html><html${embedded ? ` data-embed-origins="${origin}"` : ''}><head>
+    <meta name="viewport" content="width=device-width,initial-scale=1">
     <style>${css}
-    html { --bg-primary:${bg}; --bg-tertiary:${panel}; --text-primary:${ink}; --text-secondary:${muted};
-        --accent:${accent}; --on-accent:${onAccent}; margin:0 }
+    html { ${Object.entries(vars).map(([k, v]) => `${k}:${v}`).join(';')}; margin:0 }
     main { display:flex; flex-direction:column }
     header { padding:12px; font-weight:700 }
-    </style><main><header>Global chat</header>${filterHtml()}
+    </style></head><body${embedded ? ' class="oc-embedded"' : ''}><main><header>Global chat</header>${filterHtml()}
     <ol class="oc-feed" id="oc-feed">
         <li class="oc-msg">Global message</li>
         <li class="oc-msg" data-room-announcement>Room announcement</li>
     </ol></main><script>window.ovChatAiMark = {};</script>
-    <script>${js}\nOvGlobalRoomFeed(document.getElementById('oc-feed'));</script>`);
+    <script>${js}\nOvGlobalRoomFeed(document.getElementById('oc-feed'));</script>
+    ${embedded ? `<script>${embedJs}</script>` : ''}</body></html>`);
 });
 
 (async () => {
@@ -42,29 +59,40 @@ const server = http.createServer((req, res) => {
     let chrome;
     try {
         chrome = await browser.launch({ tmpDir });
-        for (const [width, theme] of [[390, 'dark'], [390, 'light'], [1280, 'dark'], [1280, 'light'], [160, 'dark']]) {
-            const page = await browser.openPage(chrome, await chrome.newContext(), { width, height: 520 });
-            await page.goto(`http://127.0.0.1:${server.address().port}/${theme}`, { maxMs: 8000 });
+        const cases = themes.flatMap((theme) => [390, 1280].flatMap((width) =>
+            [false, true].map((embedded) => ({ width, theme, embedded }))));
+        cases.push({ width: 160, theme: themes.find(({ id }) => id === 'vibe'), embedded: false });
+        for (const { width, theme, embedded } of cases) {
+            const key = `${width}px ${theme.name} ${embedded ? 'embedded' : 'direct'}`;
+            const context = await chrome.newContext();
+            const page = await browser.openPage(chrome, context, { width, height: 520 });
+            await page.goto(`http://127.0.0.1:${server.address().port}/${embedded ? 'host' : 'direct'}/${theme.id}`, { maxMs: 8000 });
+            const doc = embedded ? 'document.querySelector("iframe").contentDocument' : 'document';
+            await browser.eventually(async () => {
+                assert.equal(await page.evaluate(`getComputedStyle(${doc}.documentElement).getPropertyValue('--accent').trim()`),
+                    theme.variables['--accent'], key + ' applied shipped theme');
+            });
             const layout = await page.evaluate(`(() => {
-                const row = document.querySelector('.oc-global-filters');
+                const doc = ${doc};
+                const view = doc.defaultView;
+                const row = doc.querySelector('.oc-global-filters');
                 const buttons = Array.from(row.querySelectorAll('button'));
-                const active = buttons[0];
-                const probe = document.createElement('span');
-                probe.style.backgroundColor = 'var(--oc-accent)';
-                row.append(probe);
-                const accent = getComputedStyle(probe).backgroundColor;
-                probe.remove();
                 return {
-                    wrap: getComputedStyle(row).flexWrap,
+                    wrap: view.getComputedStyle(row).flexWrap,
                     scrolls: row.scrollWidth > row.clientWidth,
-                    pageScrolls: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+                    pageScrolls: doc.documentElement.scrollWidth > doc.documentElement.clientWidth,
                     targets: buttons.map((button) => {
                         const box = button.getBoundingClientRect();
                         return { width: box.width, height: box.height, top: box.top };
                     }),
-                    pillHeight: getComputedStyle(active, '::before').height,
-                    fill: getComputedStyle(active, '::before').backgroundColor,
-                    accent,
+                    selections: buttons.map((button, index) => {
+                        button.click();
+                        const pill = view.getComputedStyle(button, '::before');
+                        return { id: button.dataset.roomFilter, state: doc.getElementById('oc-feed').dataset.roomFilter,
+                            pressed: buttons.every((other, otherIndex) => other.getAttribute('aria-pressed') === String(index === otherIndex)),
+                            height: pill.height, fill: pill.backgroundColor, text: view.getComputedStyle(button).color };
+                    }),
+                    globalRow: view.getComputedStyle(doc.querySelector('.oc-msg')).display,
                 };
             })()`);
             assert.equal(layout.wrap, 'nowrap', `${width}: filters stay on one row`);
@@ -74,24 +102,25 @@ const server = http.createServer((req, res) => {
                 assert.ok(target.width >= 44 && target.height >= 44, '44 px tap targets');
                 assert.equal(target.top, layout.targets[0].top);
             }
-            assert.equal(layout.pillHeight, '36px');
-            assert.equal(layout.fill, layout.accent);
-            const state = await page.evaluate(`(() => {
-                document.querySelector('button[data-room-filter=rooms]').click();
-                return [document.getElementById('oc-feed').dataset.roomFilter,
-                    ...Array.from(document.querySelectorAll('.oc-global-filters button'), (button) => button.getAttribute('aria-pressed')),
-                    getComputedStyle(document.querySelector('.oc-msg')).display];
-            })()`);
-            assert.deepEqual(state, ['rooms', 'false', 'false', 'true', 'none']);
+            assert.deepEqual(layout.selections.map(({ id }) => id), ['all', 'global', 'rooms']);
+            for (const selection of layout.selections) {
+                assert.equal(selection.height, '36px');
+                assert.equal(selection.id, selection.state);
+                assert.ok(selection.pressed, key + ' exactly one aria-pressed pill');
+                const ratio = contrast(rgb(selection.text), rgb(selection.fill));
+                assert.ok(ratio >= 4.5, `${key} ${selection.id} selected contrast ${ratio.toFixed(2)}:1 is below 4.5:1`);
+            }
+            assert.equal(layout.globalRow, 'none');
             if (process.env.OV_GLOBAL_FILTER_SHOTS && width > 160) {
                 const folder = process.env.OV_GLOBAL_FILTER_SHOTS;
                 fs.mkdirSync(folder, { recursive: true });
                 const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
-                fs.writeFileSync(path.join(folder, `${width}-${theme}.png`), Buffer.from(data, 'base64'));
+                fs.writeFileSync(path.join(folder, `${width}-${theme.id}-${embedded ? 'embedded' : 'direct'}.png`), Buffer.from(data, 'base64'));
             }
             await page.close();
+            await context.dispose();
         }
-        console.log('global-filters-chrome: one row, 36 px pills, 44 px targets, and local overflow');
+        console.log('global-filters-chrome: Paper and Vibe contrast in direct and embedded Global, 36 px pills, and 44 px targets');
     } finally {
         if (chrome) await chrome.close();
         server.close();
