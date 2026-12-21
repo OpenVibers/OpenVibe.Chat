@@ -291,7 +291,7 @@
       camBtn.setAttribute('aria-pressed', camTrack ? 'true' : 'false');
     }
     if (!joined && sheet && !sheet.hidden) closeDevices();
-    if (stripMode && stripHost) stripHost.hidden = !joined && !connecting;
+    if (stripMode && stripHost) stripHost.hidden = !joined && !connecting && !stripError;
     paintVoiceButtons();
   }
   function applyMute() {
@@ -632,6 +632,7 @@
   }
 
   function teardown(text) {
+    var hadStripFocus = !!(stripMode && stripHost && document.activeElement && stripHost.contains(document.activeElement));
     attempt++;
     stopRinging();
     connecting = false;
@@ -644,7 +645,19 @@
     joined = false; myPeerId = null;
     render(); setButtons();
     if (section && /\bis-full\b/.test(section.className || '') && !document.fullscreenElement) paintFull(false);
+    if (document.fullscreenElement) { try { const p = document.exitFullscreen(); if (p && p.catch) p.catch(function () {}); } catch (e) { /* */ } }
     if (text != null) status(text);
+    if (stripMode) {
+      if (text != null && !/^You left/.test(text)) stripError = true;
+      if (stripHost) stripHost.hidden = !joined && !connecting && !stripError;
+      // A leave pressed in the strip must not drop keyboard focus to the body.
+      if (text != null && hadStripFocus) {
+        const sel = '[data-oc-voice-join="' + (window.CSS && CSS.escape ? CSS.escape(String(activeChannel)) : String(activeChannel)) + '"]';
+        const candidates = [...document.querySelectorAll(sel)];
+        const back = candidates.find((el) => el.getClientRects().length) || candidates[0];
+        if (back) back.focus(); else if (joinBtn) joinBtn.focus();
+      }
+    }
   }
   function rejoin(talk) {
     canTalk = talk; forceMuted = !talk; forceCamOff = !talk;
@@ -657,17 +670,19 @@
     var mine = ++attempt;
     connecting = true; setButtons();
     status('Joining…');
+    var myIce = null;
     var ice = fetch('/api/chat/ice-servers', { credentials: 'same-origin' })
       .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { iceServers = turnOnly(d && d.iceServers); })
-      .catch(function () { iceServers = []; });
+      .then(function (d) { myIce = turnOnly(d && d.iceServers); if (mine === attempt) iceServers = myIce; })
+      .catch(function () { myIce = []; if (mine === attempt) iceServers = []; });
     var md = media();
     var mic = canTalk && md
       ? md.getUserMedia({ audio: micConstraints(prefs.mic, false), video: false })
-        .then(function (s) { if (mine === attempt) { localStream = s; startMeter(); } else s.getTracks().forEach(function (t) { t.stop(); }); }, function () { status('No microphone: you will listen until you allow it and join again.'); })
+        .then(function (s) { if (mine === attempt) { localStream = s; startMeter(); } else s.getTracks().forEach(function (t) { t.stop(); }); }, function () { if (mine === attempt) status('No microphone: you will listen until you allow it and join again.'); })
       : Promise.resolve();
     Promise.all([ice, mic]).then(function () {
       if (mine !== attempt) return;
+      iceServers = myIce || [];
       if (!iceServers.length) { teardown('The call relay is not reachable right now, so the call did not start: OpenVibe calls never connect people directly.'); return; }
       ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/call?channelId=' + encodeURIComponent(activeChannel));
       ws.onopen = function () { var t = sessionToken(); if (t) send({ type: 'auth-update', token: t }); };
@@ -678,16 +693,22 @@
   }
 
   // ---- The strip: the sidebar's Join buttons pick the room; the strip shows that one call -----------------------
+  var stripError = false, stripTalk = false, stripName = '';
   function paintVoiceButtons() {
     if (!stripMode) return;
     document.querySelectorAll('[data-oc-voice-join]').forEach(function (b) {
       var mine = (joined || connecting) && String(b.getAttribute('data-oc-voice-join')) === String(activeChannel);
+      var room = (cfg.voiceChannels || []).find(function (v) { return String(v.channel) === String(b.getAttribute('data-oc-voice-join')); });
+      var label = (mine ? 'Leave ' : 'Join ') + (room ? room.name : '');
       b.textContent = mine ? 'Leave' : 'Join';
+      b.setAttribute('aria-label', label);
       b.setAttribute('aria-pressed', mine ? 'true' : 'false');
     });
   }
   function joinStrip(channel, talk, name) {
     if (joined || connecting) teardown(null);
+    stripError = false;
+    stripTalk = !!talk; stripName = name || '';
     activeChannel = channel;
     canTalk = !!talk; forceMuted = !canTalk; forceCamOff = !canTalk;
     var nameEl = $('oc-call-name');
@@ -708,7 +729,7 @@
 
   buildStage();
   joinBtn.hidden = false;
-  joinBtn.addEventListener('click', join);
+  joinBtn.addEventListener('click', function () { if (stripMode) joinStrip(activeChannel, stripTalk, stripName); else join(); });
   leaveBtn.addEventListener('click', function () { teardown(ringing ? 'Call canceled.' : 'You left the call.'); });
   muteBtn.addEventListener('click', function () {
     if (forceMuted) return;

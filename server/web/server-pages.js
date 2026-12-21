@@ -383,7 +383,7 @@ ${sheet}`,
                         channels: c.channels.map((ch) => ({
                             kind: ch.kind, name: ch.name, slug: ch.slug, unread: ch.unread,
                             href: `/s/${server.slug}/${ch.slug}`, active: ch.slug === pick.slug,
-                            ...(voiceBySlug.has(ch.slug) && ch.slug !== pick.slug
+                            ...(voiceBySlug.has(ch.slug) && !isVoice && ch.slug !== pick.slug
                                 ? { joinChannel: voiceBySlug.get(ch.slug).channel, talk: voiceBySlug.get(ch.slug).talk } : {}),
                         })),
                     })),
@@ -398,6 +398,7 @@ ${isStage ? `<section class="oc-stage" aria-label="Stage"><h2>${esc(room.topic |
 ${aiHere}${errorOf(req)}${req.query.saved ? notice('ok', String(req.query.saved).slice(0, 200)) : ''}
 ${isVoice ? callPanel(room, rcan, me) : ''}
 ${!isVoice && voiceChannels.length ? '<div id="oc-call-strip" class="oc-call-strip" hidden></div>' : ''}
+${!isVoice && voiceChannels.length ? `<div class="oc-voice-bar" aria-label="Voice channels">${voiceChannels.map((v) => `<span class="oc-voice-bar-item"><span class="oc-voice-bar-name">${esc(v.name)}</span>${(occupants[v.slug] || []).length ? `<span class="oc-muted">· ${(occupants[v.slug] || []).length} in</span>` : ''}<button type="button" class="oc-voice-join" data-oc-voice-join="${esc(v.channel)}" data-oc-voice-talk="${v.talk ? '1' : '0'}" aria-label="Join ${esc(v.name)}" aria-pressed="false">Join</button></span>`).join('')}</div>` : ''}
 <ol class="oc-feed oc-srv-feed" id="oc-feed" aria-live="polite" aria-label="Messages in ${esc(room.name)}"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${msgs.map((m) => roomMessage(m, rcan, room.slug, me, emojiMap)).join('\n') || `<li class="oc-empty oc-muted">${isVoice ? 'The voice channel\'s chat is empty.' : `This is the start of #${esc(room.name)}.`}</li>`}</ol>
 ${composer}`,
                 mainLabel: `${isVoice ? (isStage ? 'Stage: ' : '') : '#'}${room.name}`,

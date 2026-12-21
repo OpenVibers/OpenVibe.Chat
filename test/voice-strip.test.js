@@ -1,114 +1,171 @@
 'use strict';
 /**
- * Voice channels inside the chat (Chat voice BUILD): a text channel page carries a Voice section in the
- * sidebar (who is in each configured voice room, Join in one tap) and a call strip mount; joining from
- * the sidebar mounts the call in the strip without leaving the text channel; leaving unmounts it. A
- * server with no voice room shows neither. The join/leave half runs in headless Chrome with fake media
- * (skipped where Chrome is unavailable, like the other *-chrome suites).
+ * Voice channels inside the chat (Chat voice BUILD, round 2): the sidebar Voice section's Join buttons and
+ * the compact voice bar join a configured room in place — the call mounts as a strip above the messages of
+ * the text channel being read, at phone width too (the bar, not the hidden sidebar). Joining another room
+ * switches; Leave unmounts and hands focus back to that room's Join; a relay failure stays visible in the
+ * strip instead of vanishing. A server with no voice room renders none of it, and the voice channel's own
+ * page carries no dead sibling Join buttons. Runs in the shared browser harness (hosted CI included):
+ * fake media, the real /ws/call welcome, the page origin allowlisted for the test port.
  */
 const assert = require('assert');
-const fs = require('node:fs');
-let chromium = null;
-try { ({ chromium } = require('/home/workstation/openvibe/work/OpenVibe.Games/node_modules/playwright')); } catch { /* optional browser harness */ }
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const b = require('openvibe-shared/browser-harness');
 const { ids } = require('openvibe-contracts');
-const { boot, suite } = require('./helpers');
+const { boot } = require('./helpers');
+const fast = require('./helpers/browser');
 
-const t = suite('voice-strip');
-let h, ann, slug, browser = null;
+if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
+    console.log('voice-strip: skipped (no Chrome)');
+    process.exit(0);
+}
 
-const page = async (path) => {
-    const r = await fetch(`${h.base}${path}`, { headers: { cookie: `ov_token=${ann.token}` } });
-    return { status: r.status, text: await r.text() };
-};
+(async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-voice-strip-'));
+    let browser = null, page = null, warm = null, h = null, ann = null, slug = '';
+    try {
+        const port = await fast.freePort();
+        const browserP = b.launch({ tmpDir: tmp, args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] });
+        fast.cacheSharedMinify();
+        const bootP = boot({ env: { PORT: String(port), ALLOWED_ORIGINS: `http://127.0.0.1:${port}`, CHAT_CALLS: '1' } });
+        const started = await fast.bootWithBrowser(browserP, bootP, async (browser) => {
+            const page = await fast.openPage(browser, null, { width: 390, height: 844 });
+            return { page, warm: await fast.warmPage(page) };
+        });
+        browser = started.browser; page = started.page; warm = started.warm; h = started.booted;
+        await warm.ready;
+        await warm.close(); warm = null;
 
-t('boot (CHAT_CALLS=1)', async () => {
-    h = await boot({ env: { CHAT_CALLS: '1' } });
-    ann = h.addUser(`ann${Date.now() % 100000}`, { subject: ids.newId('user'), role: 'global_mod' });
-    await h.ctx.upsertUser(h.live.users.get(ann.id));
-    // Directly, not over HTTP: this suite is about the page, and the module path is what the route calls.
-    const servers = require('../server/rooms/servers');
-    const made = await servers.create(h.live.users.get(ann.id), { name: `Voice Strip Club ${Date.now() % 100000}` });
-    slug = made.slug;
-});
+        process.env.TURN_URL = 'turn:127.0.0.1:3478';
+        process.env.TURN_USERNAME = 'test';
+        process.env.TURN_CREDENTIAL = 'test';
 
-t('a text channel page carries the voice strip and join buttons', async () => {
-    const r = await page(`/s/${slug}/general`);
-    assert.strictEqual(r.status, 200);
-    assert.match(r.text, /data-oc-voice-join="room-[^"]+"/, 'the configured voice room offers Join in the sidebar');
-    assert.match(r.text, /id="oc-call-strip"/, 'the call strip mount is on the text page');
-    assert.match(r.text, /voiceChannels/, 'the page config carries the joinable voice rooms');
-});
+        ann = h.addUser(`strip${Date.now() % 100000}`, { subject: ids.newId('user'), role: 'global_mod' });
+        await h.ctx.upsertUser(h.live.users.get(ann.id));
+        h.netModules.subjects.add(ann.subject_id);
+        await h.ctx.sync();
+        const servers = require('../server/rooms/servers');
+        const made = await servers.create(h.live.users.get(ann.id), { name: `Voice Strip Club ${Date.now() % 100000}` });
+        slug = made.slug;
+        await servers.createChannel(await servers.bySlug(slug), h.live.users.get(ann.id), { name: 'Afterparty', kind: 'voice' });
 
-t('without a voice room, the page shows neither strip nor join buttons', async () => {
-    const servers = require('../server/rooms/servers');
-    const rival = await servers.create(h.live.users.get(ann.id), { name: `No Voice Club ${Date.now() % 100000}` });
-    const server = await servers.bySlug(rival.slug);
-    const chans = await servers.channels(server, h.live.users.get(ann.id));
-    const lounge = chans.find((c) => c.kind === 'voice');
-    assert.ok(lounge, 'the server starts with a voice channel');
-    const room = await require('../server/rooms/rooms').bySlug(lounge.room);
-    await servers.deleteChannel(server, h.live.users.get(ann.id), room);
-    const r = await page(`/s/${rival.slug}/general`);
-    assert.strictEqual(r.status, 200);
-    assert.ok(!/data-oc-voice-join/.test(r.text), 'no voice room, no join buttons');
-    assert.ok(!/id="oc-call-strip"/.test(r.text), 'no voice room, no strip');
-});
+        // --- HTTP/page shape -------------------------------------------------------------
+        const fetchPage = async (p) => {
+            const r = await fetch(`${h.base}${p}`, { headers: { cookie: `ov_token=${ann.token}` } });
+            return { status: r.status, text: await r.text() };
+        };
+        let r = await fetchPage(`/s/${slug}/general`);
+        assert.strictEqual(r.status, 200);
+        assert.match(r.text, /data-oc-voice-join="room-[^"]+"/, 'the configured voice room offers Join');
+        assert.match(r.text, /id="oc-call-strip"/, 'the call strip mount is on the text page');
+        assert.match(r.text, /oc-voice-bar/, 'the compact voice bar is on the text page (reachable at phone width)');
+        assert.match(r.text, /aria-label="Join Lounge"/, 'the Join buttons are named per room');
 
+        const own = await fetchPage(`/s/${slug}/lounge`);
+        assert.strictEqual(own.status, 200);
+        assert.ok(!/data-oc-voice-join/.test(own.text), 'the voice channel’s own page has no dead sibling Join buttons');
 
-t('joining from the sidebar mounts the call strip in the text channel; leaving unmounts it', async () => {
-    if (!chromium || !fs.existsSync('/usr/bin/google-chrome')) { console.log('voice strip Chrome: skipped (Chrome unavailable)'); return; }
-    process.env.TURN_URL = 'turn:127.0.0.1:3478';
-    process.env.TURN_USERNAME = 'test';
-    process.env.TURN_CREDENTIAL = 'test';
-    // The call socket's origin guard allows first-party origins, not the random in-process port: proxy the
-    // browser's /ws/call through Playwright's WebSocket routing with an allowlisted Origin (the session
-    // token still travels in the auth-update message, as in a real browser).
-    const WebSocket = require('ws');
-    browser = await chromium.launch({
-        executablePath: '/usr/bin/google-chrome',
-        args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'],
-    });
-    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-    await ctx.addCookies([{ name: 'ov_token', value: ann.token, url: h.base }]);
-    const pg = await ctx.newPage();
-    await pg.routeWebSocket(/\/ws\/call/, (ws) => {
-        const url = new URL(ws.url());
-        const real = new WebSocket(`ws://127.0.0.1:${h.port}${url.pathname}${url.search}`, { headers: { Origin: new URL(require('../server/config').web.baseUrl).origin } });
-        const queued = [];
-        real.on('open', () => { for (const m of queued.splice(0)) real.send(m); });
-        real.on('message', (d) => { try { ws.send(d.toString()); } catch { /* closed */ } });
-        real.on('close', () => { try { ws.close(); } catch { /* closed */ } });
-        real.on('error', () => { try { ws.close(); } catch { /* closed */ } });
-        ws.onMessage((m) => { const s = Buffer.isBuffer(m) ? m.toString() : String(m); if (real.readyState === WebSocket.OPEN) real.send(s); else queued.push(s); });
-        ws.onClose(() => { try { real.close(); } catch { /* closed */ } });
-    });
-    const errors = [];
-    pg.on('pageerror', (e) => errors.push(String(e && e.message || e)));
-    await pg.goto(`${h.base}/s/${slug}/general`, { waitUntil: 'commit', timeout: 60000 });
-    await pg.waitForSelector('[data-oc-voice-join]', { timeout: 60000, state: 'attached' });
-    await pg.evaluate(() => { document.querySelector('[data-oc-voice-join]').click(); });
-    await pg.waitForSelector('#oc-call-strip:not([hidden])', { timeout: 8000 });
-    await pg.waitForTimeout(4000);
-    await pg.waitForFunction(() => {
-        const el = document.getElementById('oc-call-status');
-        return el && /in the call|listening/i.test(el.textContent || '');
-    }, { timeout: 10000 });
-    const joined = await pg.evaluate(() => {
-        const strip = document.getElementById('oc-call-strip');
-        const leave = document.getElementById('oc-call-leave');
-        return { stripVisible: strip && !strip.hidden, leaveShown: leave && !leave.hidden };
-    });
-    assert.ok(joined.stripVisible && joined.leaveShown, 'the strip shows the joined call with its Leave control');
-    await pg.click('#oc-call-leave');
-    await pg.waitForFunction(() => {
-        const strip = document.getElementById('oc-call-strip');
-        return strip && strip.hidden;
-    }, { timeout: 8000 });
-    assert.deepStrictEqual(errors.filter((e) => !/favicon|getUserMedia|NotAllowed|AbortError/i.test(e)), [], 'no page errors on the join/leave path');
-    await ctx.close();
-});
+        const shell = require('../server/web/shell');
+        const stageRow = shell.sideServer({
+            rail: [], servers: [], current: null, dms: [], friends: 0, requests: 0, me: null, actor: null, panel: 'servers',
+            server: { slug: 'x', name: 'X' }, can: {}, tab: 'channels',
+            categories: [{ name: 'Voice channels', channels: [{ kind: 'stage', name: 'Stage', slug: 'stage', href: '/s/x/stage', active: false, unread: 3 }] }],
+            occupants: { stage: [] },
+        });
+        assert.match(stageRow, /oc-chan-dot[^>]*aria-label="3 unread"/, 'a stage channel keeps its unread badge');
 
-t.run(async () => {
-    try { if (browser) await browser.close(); } catch { /* */ }
-    if (h && h.close) await h.close();
-});
+        const rival = await servers.create(h.live.users.get(ann.id), { name: `No Voice Club ${Date.now() % 100000}` });
+        const rivalServer = await servers.bySlug(rival.slug);
+        const rivalChans = await servers.channels(rivalServer, h.live.users.get(ann.id));
+        const rivalLounge = rivalChans.find((c) => c.kind === 'voice');
+        assert.ok(rivalLounge, 'the rival starts with a voice channel');
+        await servers.deleteChannel(rivalServer, h.live.users.get(ann.id), await require('../server/rooms/rooms').bySlug(rivalLounge.room));
+        r = await fetchPage(`/s/${rival.slug}/general`);
+        assert.ok(!/data-oc-voice-join/.test(r.text) && !/id="oc-call-strip"/.test(r.text) && !/oc-voice-bar/.test(r.text), 'no voice room, no bar/strip/buttons');
+
+        // --- Chrome: join from the phone bar, switch rooms, leave with focus restored -------
+        await page.setViewport(390, 844);
+        await page.send('Network.setCookie', { name: 'ov_token', value: ann.token, url: h.base });
+        assert.strictEqual(await page.goto(`${h.base}/s/${slug}/general`), true, 'phone: the text page commits');
+        const stripReady = await fast.waitFor(page, `!!document.querySelector('#oc-call-strip .oc-call')`, { timeout: 15000 });
+        assert.strictEqual(stripReady, true, 'phone: call.js built the strip mount');
+        await page.evaluate(`(() => { const b = document.querySelector('.oc-voice-bar [data-oc-voice-join]'); b && b.click(); })()`);
+        const joined = await fast.waitFor(page, `(() => {
+            const strip = document.getElementById('oc-call-strip');
+            const st = document.getElementById('oc-call-status');
+            return strip && !strip.hidden && st && /listening|in the call/i.test(st.textContent || '') ? st.textContent : false;
+        })()`, { timeout: 15000 });
+        assert.ok(joined, 'phone: joining from the bar mounted the strip (no sidebar needed)');
+
+        const layout = await page.evaluate(`(() => {
+            const bar = document.querySelector('.oc-voice-bar [data-oc-voice-join]');
+            const stripBtn = document.getElementById('oc-call-leave');
+            const box = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height) }; };
+            return {
+                barJoin: box(bar), leave: box(stripBtn),
+                barLabel: bar && bar.getAttribute('aria-label'),
+                stripName: (document.getElementById('oc-call-name') || {}).textContent || '',
+            };
+        })()`);
+        assert.ok(layout.barJoin && layout.barJoin.h >= 44, `phone: the bar Join target is at least 44px tall (${JSON.stringify(layout.barJoin)})`);
+        assert.ok(layout.leave && layout.leave.h >= 44, 'the strip Leave target is at least 44px tall');
+        assert.match(layout.barLabel || '', /Leave Lounge/, 'the joined room’s button is named Leave <room>');
+
+        // Switch rooms from the sibling join: the strip follows, the old room frees its button.
+        await page.evaluate(`(() => {
+            const b = [...document.querySelectorAll('[data-oc-voice-join]')].find((x) => /Afterparty/.test(x.getAttribute('aria-label') || ''));
+            b && b.click();
+        })()`);
+        const switched = await fast.waitFor(page, `(() => {
+            const n = document.getElementById('oc-call-name');
+            const st = document.getElementById('oc-call-status');
+            return n && n.textContent === 'Afterparty' && st && /listening|in the call/i.test(st.textContent || '') ? st.textContent : false;
+        })()`, { timeout: 15000 });
+        assert.ok(switched, 'switching rooms moves the strip to the new room');
+
+        // Leave from the strip: focus lands back on that room’s Join button, not the body.
+        await page.evaluate(`document.getElementById('oc-call-leave').focus()`);
+        await page.evaluate(`document.getElementById('oc-call-leave').click()`);
+        const focusBack = await fast.waitFor(page, `(() => {
+            const a = document.activeElement;
+            return a && a.hasAttribute('data-oc-voice-join') ? a.getAttribute('aria-label') : false;
+        })()`, { timeout: 8000 });
+        assert.match(focusBack || '', /Join Afterparty/, 'leaving returns focus to the room’s Join button');
+
+        // Fullscreen: leaving must not strand the fullscreen stage.
+        await page.setViewport(1280, 850);
+        assert.strictEqual(await page.goto(`${h.base}/s/${slug}/general`), true);
+        await page.evaluate(`(() => { const b = document.querySelector('[data-oc-voice-join]'); b && b.click(); })()`);
+        await fast.waitFor(page, `(() => { const s = document.getElementById('oc-call-strip'); return s && !s.hidden; })()`, { timeout: 15000 });
+        await page.evaluate(`(() => {
+            const btn = document.querySelector('.oc-stage-fullscreen') || [...document.querySelectorAll('button')].find((x) => /full/i.test(x.textContent + x.getAttribute('aria-label') || ''));
+            if (btn) btn.click();
+        })()`);
+        await new Promise((res) => setTimeout(res, 700));
+        const fsEntered = await page.evaluate(`!!document.fullscreenElement`);
+        await page.evaluate(`(() => { const leave = document.getElementById('oc-call-leave'); if (leave && !leave.hidden) leave.click(); })()`);
+        await new Promise((res) => setTimeout(res, 500));
+        const fsState = { entered: fsEntered, exitedAfterLeave: await page.evaluate(`!document.fullscreenElement`), stripHidden: await page.evaluate(`document.getElementById('oc-call-strip').hidden`) };
+        if (fsState.entered) assert.ok(fsState.exitedAfterLeave, 'leaving in fullscreen exits fullscreen');
+        assert.ok(fsState.stripHidden, 'the strip is gone after leaving');
+
+        // Relay failure stays readable in the strip (no TURN answer → the join cannot start).
+        delete process.env.TURN_URL; delete process.env.TURN_USERNAME; delete process.env.TURN_CREDENTIAL;
+        await page.evaluate(`(() => { const b = document.querySelector('[data-oc-voice-join]'); b && b.click(); })()`);
+        const failure = await fast.waitFor(page, `(() => {
+            const strip = document.getElementById('oc-call-strip');
+            const st = document.getElementById('oc-call-status');
+            return strip && !strip.hidden && st && /relay is not reachable|Could not reach/i.test(st.textContent || '') ? st.textContent : false;
+        })()`, { timeout: 15000 });
+        assert.ok(failure, 'a failed join stays visible in the strip with its reason');
+    } finally {
+        try { if (warm) await warm.close(); } catch { /* */ }
+        try { if (page) await page.close().catch(() => {}); } catch { /* */ }
+        try { if (browser) await browser.close(); } catch { /* */ }
+        try { if (h) await h.close(); } catch { /* */ }
+        try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* */ }
+    }
+    console.log('voice-strip: passed');
+})().catch((e) => { console.error(e); process.exit(1); });

@@ -150,9 +150,10 @@ function voiceRow(o) {
     const occupants = (o.occupants || []).slice(0, 4);
     const names = occupants.map((p) => `<li><span${nameAttr(p, p.username)}>${esc(p.display_name || p.username || '?')}</span></li>`);
     const join = o.joinChannel
-        ? `<button type="button" class="oc-voice-join" data-oc-voice-join="${esc(o.joinChannel)}" data-oc-voice-talk="${o.talk ? '1' : '0'}">Join</button>` : '';
+        ? `<button type="button" class="oc-voice-join" data-oc-voice-join="${esc(o.joinChannel)}" data-oc-voice-talk="${o.talk ? '1' : '0'}" aria-label="Join ${esc(o.name)}" aria-pressed="false">Join</button>` : '';
     const count = (o.occupants || []).length ? `<span class="oc-muted oc-voice-count">· ${o.occupants.length} in</span>` : '';
-    return `<li><a class="oc-chan oc-chan-voice${o.active ? ' is-active' : ''}" href="${esc(o.href)}"${o.active ? ' aria-current="page"' : ''}>${IC.voice}<span class="oc-chan-name">${esc(o.name)}</span>${count}</a>${join}
+    const dot = o.unread ? `<span class="oc-chan-dot" aria-label="${o.unread} unread">${o.unread > 99 ? '99+' : o.unread}</span>` : '';
+    return `<li><a class="oc-chan oc-chan-voice${o.active ? ' is-active' : ''}${o.unread ? ' is-unread' : ''}" href="${esc(o.href)}"${o.active ? ' aria-current="page"' : ''}>${IC.voice}<span class="oc-chan-name">${esc(o.name)}</span>${count}${dot}</a>${join}
 ${names.length ? `<ul class="oc-voice-people">${names.join('')}</ul>` : ''}</li>`;
 }
 
@@ -173,7 +174,7 @@ function sideServer(o = {}) {
     if (can.member && can.role !== 'owner') menu.push(`<form method="post" action="/s/${esc(server.slug)}/leave"><button type="submit" class="oc-pop-item">${IC.leave}<span>Leave server</span></button></form>`);
     const cat = (c) => `<section class="oc-side-sec oc-side-cat"><details open><summary class="oc-side-group">${esc(c.name)}</summary>
 <ul class="oc-side-list">${c.channels.map((ch) => (ch.kind === 'voice' || ch.kind === 'stage'
-        ? voiceRow({ name: ch.name, href: ch.href, active: ch.active, occupants: (o.occupants || {})[ch.slug] || [], joinChannel: ch.joinChannel || null, talk: ch.talk })
+        ? voiceRow({ name: ch.name, href: ch.href, active: ch.active, unread: ch.unread, occupants: (o.occupants || {})[ch.slug] || [], joinChannel: ch.joinChannel || null, talk: ch.talk })
         : `<li><a class="oc-chan${ch.active ? ' is-active' : ''}${ch.unread ? ' is-unread' : ''}" href="${esc(ch.href)}"${ch.active ? ' aria-current="page"' : ''}><span class="oc-chan-hash" aria-hidden="true">#</span><span class="oc-chan-name">${esc(ch.name)}</span>${ch.unread ? `<span class="oc-chan-dot" aria-label="${ch.unread} unread">${ch.unread > 99 ? '99+' : ch.unread}</span>` : ''}</a></li>`)).join('')}</ul></details></section>`;
     return `<header class="oc-side-head">
 <h1 class="oc-side-name">${esc(server.name || '')}</h1>${server.official ? '<span class="oc-badge oc-badge-official">official</span>' : ''}${server.visibility === 'private' ? `<span class="oc-badge">${IC.lock}<span class="oc-sr">private</span></span>` : ''}
