@@ -126,7 +126,7 @@ const measure = '(' + function () {
         head: box(head), title: box(title), titleText: { left: titleText.left, right: titleText.right, width: titleText.width, lines: range.getClientRects().length },
         identity: box(identity), hereWidth: box(here).width, tracking: parseFloat(getComputedStyle(title).letterSpacing) || 0,
         toolbar: !!head?.classList.contains('oc-global-toolbar'), dot: box(head?.querySelector('#oc-live')),
-        controls: ['#oc-find', '#oc-here', '.oc-insight summary', 'a[href="/settings"]'].map((s) => box(head?.querySelector(s))),
+        controls: ['.oc-global-nav-toggle', '#oc-find', '#oc-here', '.oc-insight summary', 'a[href="/settings"]'].map((s) => box(head?.querySelector(s))),
         glyphSizes: sizes(head, '.oc-icon-btn > svg').map(r => [r.width, r.height]),
         pile, label: label.textContent, labelWidth: box(label).width, a11y: here.getAttribute('aria-label'),
         ownFallback: box(here.querySelector('.oc-global-self')), palette: getComputedStyle(document.documentElement).getPropertyValue('--bg-secondary').trim(),
@@ -254,6 +254,10 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
                     insight.open = false;
                     return { roster, search: searchFacts, overview };
                 }.toString() + ')()');
+                let nav = null;
+                if (facts.toolbar) {
+                    nav = await view('(() => { const opener=document.querySelector(".oc-global-nav-toggle"), app=document.querySelector("[data-oc-app]"), feed=document.querySelector("#oc-feed"), before=location.href; opener.focus(); opener.click(); const open=[app.dataset.ocPanel,opener.getAttribute("aria-expanded"),app.querySelector(".oc-rail [aria-current=page]")?.innerText,document.activeElement.classList.contains("oc-rail-global")]; document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})); return {open,closed:app.dataset.ocPanel,focus:document.activeElement===opener,same:location.href===before && document.querySelector("#oc-feed")===feed}; })()');
+                }
                 let resized = null, hiddenGuest = null, widerFont = null;
                 if (width === 360) {
                     await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
@@ -284,7 +288,7 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
                     await view('document.dispatchEvent(new Event("fixture-hidden-roster"))');
                     hiddenGuest = await view('[!!document.querySelector(".oc-here-guest"),document.querySelector(".oc-here-more-n")?.textContent]');
                 }
-                observed.push({ approx: width, theme, facts, popovers, resized, hiddenGuest, widerFont });
+                observed.push({ approx: width, theme, facts, nav, popovers, resized, hiddenGuest, widerFont });
             } finally { try { if (page) await page.close(); } finally { await ctx.dispose(); } }
         }
     } finally {
@@ -295,7 +299,7 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         fs.rmSync(scratch, { recursive: true, force: true });
     }
     if (shotDir) fs.writeFileSync(path.join(shotDir, 'measurements.json'), JSON.stringify(observed, null, 2));
-    for (const { approx, theme, facts: f, popovers, resized, hiddenGuest, widerFont } of observed) {
+    for (const { approx, theme, facts: f, nav, popovers, resized, hiddenGuest, widerFont } of observed) {
         const key = approx + 'px ' + theme;
         assert.equal(f.width, approx, key + ' exact iframe width');
         assert.equal(f.palette, palettes[theme]['--bg-secondary'], key + ' uses the host’s palette');
@@ -305,7 +309,7 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         assertTitle(f, key);
         assert.ok(f.controls.every((r) => r && hit(r) && Math.abs(r.mid - f.head.mid) < 3), key + ' aligned 44 px tools');
         assert.ok(f.controls.every((r, i) => r.x >= 0 && r.right <= f.width + 1 && (i === 0 || r.x >= f.controls[i - 1].right - 1)), key + ' no clipped or overlapping tools');
-        assert.ok(f.glyphSizes.length >= 3 && f.glyphSizes.every(([w, h]) => w === 22 && h === 22), key + ' matching 22 px toolbar glyphs');
+        assert.ok(f.glyphSizes.length >= 4 && f.glyphSizes.every(([w, h]) => w === 22 && h === 22), key + ' matching 22 px toolbar glyphs');
         assert.equal(f.a11y.startsWith("5 here, 1 live: who's here"), true, key + ' accessible roster count');
         assert.equal(f.label, '5 here · 1 live');
         assert.equal(f.labelWidth > 1, approx === 1280, key + ' visible desktop count, mobile facepile');
@@ -314,7 +318,7 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         const expected = approx === 360 ? ['live', '+4'] : approx === 390 && f.pile.length === 3 ? compact : full;
         assert.deepEqual(pileOrder(f), expected, key + ' pile order and guest/overflow count');
         assert.equal(f.pile[0].avatar, LIVE_AVATAR);
-        const who = f.controls[1];
+        const who = f.controls[2];
         assert.ok(f.pile.every(face => face.rect.x >= who.x && face.rect.right <= who.right + 1), key + ' every face sits in its own control, not under settings');
         assert.ok(f.pile.at(-1).font >= 12, key + ' readable overflow count');
         if (approx !== 360) {
@@ -338,6 +342,7 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         assert.equal(roster.watch, 'https://openvibe.live/@fixturelive');
         assert.equal(roster.guests, '+ 3 guests');
         assert.ok(search.focus && search.closed && roster.closed, key + ' overlay focus returns on Escape');
+        assert.deepEqual(nav, { open: ['side', 'true', 'Global', true], closed: 'main', focus: true, same: true }, key + ' side navigation opens and closes in place with Global selected');
         assert.equal(f.cards.length, 2, key + ' both server and realtime pictures');
         for (const { rect, pic, title, go, loaded, gradient, timeColor, href, rel, target } of f.cards) {
             assert.ok(loaded && pic.width >= rect.width - 3 && pic.height >= rect.height - 3, key + ' picture fills card');
