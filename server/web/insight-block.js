@@ -54,14 +54,19 @@ function insightTicker(insight) {
 function dayStrip(events, now = new Date()) {
     const dayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
     const day = new Date(dayStart).toISOString().slice(0, 10);
+    // The DB read returns newest first (ORDER BY ts DESC, id DESC), limited to the latest 60 rows.
+    // Take the newest 24 rows first, then put only those in chronological order for the strip; sorting
+    // ascending before the slice would keep the oldest 24 and drop the newest moments of a busy day.
     const rows = (Array.isArray(events) ? events : [])
         .map((e) => {
             const at = e && e.ts instanceof Date ? e.ts : new Date(e && e.ts);
-            return { at, label: String((e && e.label) || ''), detail: String((e && e.detail) || '').slice(0, 90) };
+            const id = e && e.id != null && Number.isFinite(Number(e.id)) ? Number(e.id) : 0;
+            return { id, at, label: String((e && e.label) || ''), detail: String((e && e.detail) || '').slice(0, 90) };
         })
         .filter((r) => Number.isFinite(r.at.getTime()) && r.at.getTime() >= dayStart && r.at.getTime() < dayStart + 86400000 && r.label)
-        .sort((a, b) => a.at - b.at)
-        .slice(0, 24);
+        .sort((a, b) => (b.at - a.at) || (b.id - a.id))
+        .slice(0, 24)
+        .sort((a, b) => (a.at - b.at) || (a.id - b.id));
     if (!rows.length) return '';
     const items = rows.map((r) => {
         const hhmm = r.at.toISOString().slice(11, 16);

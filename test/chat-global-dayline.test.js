@@ -39,9 +39,31 @@ assert.ok(!evil.includes('<script>'), 'labels are escaped');
 assert.ok(!evil.includes('<img'), 'details are escaped');
 assert.match(evil, /&lt;script&gt;/);
 
-const many = dayStrip(Array.from({ length: 30 }, (_, i) => ev(`2026-12-19T${String(i).padStart(2, '0')}:00:00Z`, `e${i}`)), NOW);
+const manyTimes = Array.from({ length: 30 }, (_, i) => {
+    const mins = i * 30;
+    return `2026-12-19T${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}:00Z`;
+});
+const many = dayStrip(manyTimes.map((ts, i) => ev(ts, `e${i}`)), NOW);
 assert.equal((many.match(/<li>/g) || []).length, 24, 'the strip caps at 24 moments');
-assert.ok(!many.includes('>e24<'), 'the cap keeps the earliest 24, not the latest');
+assert.ok(many.includes('>e29<') && many.includes('>e6<'), 'the cap keeps the latest 24 moments');
+assert.ok(!many.includes('>e0<') && !many.includes('>e5<'), 'the oldest moments are dropped on a busy day');
+assert.ok(many.indexOf('>e6<') < many.indexOf('>e29<'), 'the newest 24 still render in chronological order');
+
+// DB order regression: getChatTimelineEvents returns newest first (ORDER BY ts DESC, id DESC) and
+// pages.js limits it to the latest 60. The strip must keep the newest 24 of those rows (not the oldest
+// 24) and still render them oldest -> newest.
+const dbOrdered = Array.from({ length: 60 }, (_, k) => {
+    const i = 59 - k; // newest first, like the DB query
+    const mins = i * 15;
+    const hh = String(Math.floor(mins / 60)).padStart(2, '0');
+    const mm = String(mins % 60).padStart(2, '0');
+    return { id: 1000 + i, ts: `2026-12-19T${hh}:${mm}:00Z`, label: `m${i}`, detail: '' };
+});
+const busy = dayStrip(dbOrdered, NOW);
+assert.equal((busy.match(/<li>/g) || []).length, 24, 'a busy day still caps at 24 rows from the latest 60');
+assert.ok(busy.includes('>14:45<') && busy.includes('>09:00<') && busy.includes('>m59<') && busy.includes('>m36<'), 'the newest 24 moments are kept');
+assert.ok(!busy.includes('>00:00<') && !busy.includes('>05:45<') && !busy.includes('m0<') && !busy.includes('m23<'), 'the oldest 24 of the latest 60 are not shown');
+assert.ok(busy.indexOf('>09:00<') < busy.indexOf('>14:45<'), 'the kept newest 24 render chronologically');
 
 const long = dayStrip([ev('2026-12-19T10:00:00Z', 'L', 'x'.repeat(200))], NOW);
 assert.ok(long.includes('x'.repeat(90)) && !long.includes('x'.repeat(91)), 'detail truncates at 90 chars');
