@@ -176,6 +176,38 @@ t('broadcast lookup is exact: id 12 never matches id 123 rows crowding the LIMIT
     assert.ok(rows123.every((r) => JSON.parse(r.detail).broadcast_id === 123), 'id 123 still finds its own rows');
 });
 
+t('production ingress stamps Live broadcast chain and replay/history/events merge resumed parts', async () => {
+    const root = streamId;
+    const part2 = h.addStream(streamer.id, channelId, { broadcast_id: root });
+    h.live.streams.get(root).broadcast_id = root;
+    await h.ctx.refreshStream(root);
+    await h.ctx.refreshStream(part2);
+    assert.strictEqual(Number((await h.ctx.ensureStream(part2)).broadcast_id), root, 'Chat projection carries Live broadcast_id');
+
+    // Production ingress path (no manual broadcastId option): the trusted stream projection supplies the chain.
+    const r1 = await post({ kind: 'device', device: 'desktop', timestamp: '2026-12-17T14:00:00.000Z' }, 'stream-ev:prod:root', { kind: 'stream', id: root });
+    assert.strictEqual(r1.status, 200, r1.text);
+    assert.strictEqual(r1.body.event.broadcast_id, root, 'root production event stamped from stream projection');
+    const r2 = await post({ kind: 'reconnect', gap_s: 12, timestamp: '2026-12-17T14:05:00.000Z' }, 'stream-ev:prod:part2', { kind: 'stream', id: part2 });
+    assert.strictEqual(r2.status, 200, r2.text);
+    assert.strictEqual(r2.body.event.broadcast_id, root, 'resumed part production event stamped with the broadcast chain');
+    const stored = await h.db.get('SELECT detail FROM chat_timeline_events WHERE id = ?', [r2.body.id]);
+    assert.strictEqual(JSON.parse(stored.detail).broadcast_id, root, 'persisted detail carries broadcast_id');
+
+    // The three production reads (history, replay, events) request the chain and return both parts in order.
+    const hist = await h.http('GET', `/api/chat/${part2}/history?limit=50`);
+    assert.strictEqual(hist.status, 200, hist.text);
+    assert.deepStrictEqual(hist.body.events.filter((e) => e.timestamp >= '2026-12-17T14:00:00.000Z').map((e) => [e.kind, e.broadcast_id]),
+        [['device', root], ['reconnect', root]], 'history on part 2 includes part 1 event');
+    const rep = await h.http('GET', `/api/chat/${part2}/replay?from=${encodeURIComponent('2026-12-17T14:00:00.000Z')}&to=${encodeURIComponent('2026-12-17T14:10:00.000Z')}`);
+    assert.strictEqual(rep.status, 200, rep.text);
+    assert.deepStrictEqual(rep.body.events.map((e) => [e.kind, e.broadcast_id]), [['device', root], ['reconnect', root]], 'replay on part 2 includes part 1 event');
+    const ev = await h.http('GET', `/api/chat/${part2}/events`);
+    assert.strictEqual(ev.status, 200, ev.text);
+    assert.deepStrictEqual(ev.body.events.filter((e) => e.timestamp >= '2026-12-17T14:00:00.000Z').map((e) => [e.kind, e.broadcast_id]),
+        [['device', root], ['reconnect', root]], 'events on part 2 includes part 1 event');
+});
+
 t.run(async () => {
     if (room) room.close();
     if (h) await h.close();

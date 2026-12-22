@@ -724,7 +724,7 @@ router.get('/:streamId/replay', optionalAuth, async (req, res) => {
         let rows = await relayVisibility.filter(await db.getChatReplay(streamId, from, to), { stream, ownerId: broadcasterId, scoped: true });
         rows = await withoutBlocked(req, res, rows);
         const messages = publicRows(rows);
-        res.json({ messages, events: await streamEvents.forStream(streamId, { from, to }) });
+        res.json({ messages, events: await streamEvents.forStream(streamId, { from, to, broadcastId: stream ? stream.broadcast_id : null }) });
     } catch (err) {
         res.status(500).json({ error: 'Failed to get chat replay' });
     }
@@ -737,7 +737,8 @@ router.get('/:streamId/events', optionalAuth, async (req, res) => {
         if (streamId === null) return res.status(400).json({ error: 'Invalid stream ID' });
         const from = req.query.from && Number.isFinite(Date.parse(req.query.from)) ? req.query.from : null;
         const to = req.query.to && Number.isFinite(Date.parse(req.query.to)) ? req.query.to : null;
-        res.json({ stream_id: streamId, events: await streamEvents.forStream(streamId, { from, to }) });
+        const stream = await ctx.ensureStream(streamId).catch(() => null);
+        res.json({ stream_id: streamId, events: await streamEvents.forStream(streamId, { from, to, broadcastId: stream ? stream.broadcast_id : null }) });
     } catch (err) {
         res.status(500).json({ error: 'Failed to get stream events' });
     }
@@ -852,7 +853,7 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
             messages, latest_id, complete, ...deleted, liveSlots, channel,
             activeStreamId: streamId,
             activeManagedId: stream ? (stream.managed_stream_id || null) : null,
-            events: await streamEvents.forStream(streamId),
+            events: await streamEvents.forStream(streamId, { broadcastId: stream ? stream.broadcast_id : null }),
         });
     } catch (err) {
         res.status(500).json({ error: 'Failed to get chat history' });

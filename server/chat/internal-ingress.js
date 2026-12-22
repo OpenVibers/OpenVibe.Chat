@@ -273,8 +273,10 @@ function validateEvent(b) {
 async function writeEvent(b) {
     if (!b.frame || b.frame.type !== 'stream-event') return {};
     const streamId = b.target.id;
-    if (!await ctx.ensureStream(streamId)) missing('Stream not found');
-    const event = await streamEvents.record(streamId, b.frame);
+    const stream = await ctx.ensureStream(streamId);
+    if (!stream) missing('Stream not found');
+    // The chain key comes from Live's projection (streams.broadcast_id), never the frame text.
+    const event = await streamEvents.record(streamId, b.frame, { broadcastId: stream.broadcast_id });
     return { id: event.id, event };
 }
 async function deliverEvent(chatServer, b, saved) {
