@@ -557,8 +557,8 @@ html.oc-shell-channel .oc-embedded .oc-app > .oc-side { display: none; }
 }
 
 .oc-channel-gif { display: block; max-width: 100%; max-height: 12rem; }
-/* A successful Paste stays actionable in the compact embed, including on touch. */
-.oc-channel-note a {
+/* A successful Paste stays actionable in the room and sender notice, including on touch. */
+.oc-channel-paste {
   display: inline-flex; min-width: 44px; min-height: 44px; align-items: center;
 }
 .oc-channel-return { display: none; }

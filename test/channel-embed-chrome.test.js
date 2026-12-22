@@ -332,25 +332,25 @@ on('room')('temporary socket sign-in and offline → started → ended lifecycle
     });
 });
 
-on('content')('GIFs and paste links reach author and guest in the selected room', async () => {
+on('content')('Public Paste actions fit both widths for author and guest without leaking private replies', async () => {
     const global = await h.ws(), other = await h.ws();
     other.sendJson({ type: 'join', channel: me.username, channelUserId: me.id, channel_embed: true, join_id: 12 });
     await other.next(m => m.type === 'auth' && m.join_id === 12);
     const originalClock = chat._testNow;
     let time = Date.now(), sid;
     chat._testNow = () => time;
-    const observations = [];
+    const observations = [], hitTargets = [], dimensions = [];
     try {
         for (const live of [false, true]) {
             if (live) { sid = h.addStream(owner.id, h.addChannel(owner.id)); await h.ctx.sync(); }
-            await tab(390, 'light', author => tab(390, 'light', async (guest) => {
+            for (const scheme of ['light', 'dark']) await tab(390, scheme, author => tab(390, scheme, async (guest) => {
                 for (const page of [author, guest]) {
                     page.on('Fetch.requestPaused', ({ requestId }) => page.send('Fetch.fulfillRequest', {
                         requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'image/gif' }],
                         body: 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==',
                     }));
                     await page.send('Fetch.enable', { patterns: [{ urlPattern: 'https://media1.tenor.com/*' }] });
-                    await openDirect(page, 390, 'light', page === author);
+                    await openDirect(page, 390, scheme, page === author);
                     await wait(() => page.evaluate('performance.getEntriesByType("resource").some(r => r.name.includes("/history?"))'), 'room snapshot loaded');
                 }
                 await ready(author.evaluate);
@@ -364,7 +364,7 @@ on('content')('GIFs and paste links reach author and guest in the selected room'
                 for (const [ws, client] of chat.clients) {
                     if (client.user?.id === me.id) chat.sendTo(ws, { type: 'system', message: 'private socket answer' });
                 }
-                const marker = 'fixture room barrier ' + live;
+                const marker = 'fixture room barrier ' + live + ' ' + scheme;
                 time += 5000;
                 await type(author.evaluate, '/me ' + marker, true);
                 for (const page of [author, guest]) {
@@ -375,11 +375,34 @@ on('content')('GIFs and paste links reach author and guest in the selected room'
                         return { gif: !!img?.naturalWidth, paste: !!feed.querySelector('a[href="https://openvibe.community/p/abc123"]'),
                             private: ['Commands: /help', 'GIF sent.', 'Paste shared.', 'private socket answer'].some(s => feed.textContent.includes(s)) };
                     })()`);
-                    observations.push({ live, reader: page === author ? 'author' : 'guest', ...seen });
+                    const reader = page === author ? 'author' : 'guest';
+                    observations.push({ live, scheme, reader, ...seen });
+                    await page.send('Page.bringToFront');
+                    for (const width of [390, 1280]) {
+                        if (width !== 390) {
+                            await page.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+                            await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+                        }
+                        const label = `${live ? 'live' : 'offline'} ${reader} ${scheme} ${width}`;
+                        const target = await page.evaluate(`(async () => {
+                            const a = document.querySelector('#oc-feed a[href="https://openvibe.community/p/abc123"]');
+                            if (!a) return null;
+                            a.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+                            await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+                            const r = a.getBoundingClientRect();
+                            return { width: r.width, height: r.height, viewport: innerWidth, text: a.textContent,
+                                target: a.target, noopener: a.relList.contains('noopener'),
+                                hit: [r.top + 2, r.top + r.height / 2, r.bottom - 2]
+                                    .every(y => a.contains(document.elementFromPoint(r.left + r.width / 2, y))) };
+                        })()`);
+                        dimensions.push({ label, ...target });
+                        if (target && target.viewport === width && target.width >= 44 && target.height >= 44 && target.hit
+                            && target.text === 'Open paste' && target.target === '_blank' && target.noopener) hitTargets.push(label);
+                    }
                 }
                 await h.settle(global, other);
                 const gifs = global.all.slice(start).filter(m => m.type === 'gotti');
-                observations.push({ live, globalGifs: gifs.map(m => m.source_stream_id || 'unscoped') });
+                observations.push({ live, scheme, globalGifs: gifs.map(m => m.source_stream_id || 'unscoped') });
                 assert.ok(!global.all.some(m => m.message?.includes('/p/abc123')));
                 assert.ok(!other.all.some(m => m.type === 'gotti' || m.message?.includes('/p/abc123')));
             }));
@@ -388,10 +411,14 @@ on('content')('GIFs and paste links reach author and guest in the selected room'
         global.sendJson({ type: 'chat', message: '!gotti' });
         const ownGif = await global.next(m => m.type === 'gotti' && m.is_global && m.user_id == null);
         assert.ok(!ownGif.channel_user_id && !ownGif.source_stream_id);
-        assert.deepEqual(observations, [false, true].flatMap(live => [
-            ...['author', 'guest'].map(reader => ({ live, reader, gif: true, paste: true, private: false })),
-            { live, globalGifs: live ? [sid] : [] },
+        const matrix = [false, true].flatMap(live => ['light', 'dark'].map(scheme => ({ live, scheme })));
+        assert.deepEqual(observations, matrix.flatMap(({ live, scheme }) => [
+            ...['author', 'guest'].map(reader => ({ live, scheme, reader, gif: true, paste: true, private: false })),
+            { live, scheme, globalGifs: live ? [sid] : [] },
         ]));
+        assert.deepEqual(hitTargets, matrix.flatMap(({ live, scheme }) => ['author', 'guest'].flatMap(reader =>
+            [390, 1280].map(width => `${live ? 'live' : 'offline'} ${reader} ${scheme} ${width}`))),
+            'public Open paste must be at least 44×44 and fully reachable: ' + JSON.stringify(dimensions));
     } finally {
         global.close(); other.close(); chat._testNow = originalClock;
         if (sid) { h.live.streams.delete(sid); await h.ctx.sync(); }

@@ -27,7 +27,7 @@
                 if (url.protocol === 'https:' && url.origin === base.origin && !url.username && !url.password
                     && !url.search && !url.hash && url.pathname.startsWith(path)
                     && /^[a-z0-9][a-z0-9_-]{0,159}$/i.test(url.pathname.slice(path.length))) {
-                    var link = el('a', null, 'Open paste');
+                    var link = el('a', 'oc-channel-paste', 'Open paste');
                     link.href = url.href; link.target = '_blank'; link.rel = 'noopener';
                     return link;
                 }
