@@ -79,4 +79,13 @@ function nameOf(client) {
     return labelFor(client.anonId, scopeOf({ channel_user_id: client.channelUserId, stream_id: client.streamId }), null);
 }
 
-module.exports = { enabled, labelFor, isLabel, publicGuest, nameOf, scopeOf };
+/**
+ * The name a guest goes by in a voice call (call-server.js), for the participants: the label for that call today, its
+ * anon id while labels are off. A call is its own room, so this label links nothing to the guest's chat lines either.
+ */
+function callNameOf(anonId, channelId) {
+    if (!anonId || !enabled()) return anonId;
+    return labelFor(anonId, `v:${channelId}`, null);
+}
+
+module.exports = { enabled, labelFor, isLabel, publicGuest, nameOf, callNameOf, scopeOf };

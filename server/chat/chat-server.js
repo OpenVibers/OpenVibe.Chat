@@ -1609,6 +1609,8 @@ class ChatServer {
                 anon_id: client.anonId,
                 role,
                 stream_id: client.streamId,
+                // The room a guest's label belongs to (guest-labels.js scopeOf), as on a chat line.
+                channel_user_id: client.channelUserId || null,
                 is_global: !client.streamId,
                 avatar_url: client.user?.avatar_url || null,
                 profile_color: client.user?.profile_color || '#999',
@@ -1967,6 +1969,8 @@ class ChatServer {
                 message_type: 'channel-sound',
                 sound: { command: cmd, pitch: mods.pitch, speed: mods.speed, pitchShift: mods.pitchShift, args: (args || []).join(' '), emoteCode: sound.emote_code || '' },
                 stream_id: client.streamId,
+                // The channel's room, as the saved row has it: a guest's label is the same live and in history.
+                channel_user_id: stream.user_id || null,
                 is_global: !client.streamId,
                 avatar_url: (relay ? relay.avatar_url : client.user?.avatar_url) || null,
                 profile_color: (relay ? relay.profile_color : client.user?.profile_color) || '#999',
@@ -2357,7 +2361,8 @@ class ChatServer {
             }
             case 'timeout': {
                 const duration = parseInt(args.split(' ')[1]) || 300; // Default 5 min
-                const targetUser = await require('./references').one(target);
+                // As for /ban: a guest label never names an account that took the same name.
+                const targetUser = guestLabels.isLabel(target) ? null : await require('./references').one(target);
                 const expires = new Date(Date.now() + duration * 1000).toISOString();
                 if (targetUser) {
                     await banEffect({ action: 'ban', user_id: targetUser.id, reason: `Timeout ${duration}s`, banned_by: client.user.id, expires_at: expires });
@@ -2368,7 +2373,7 @@ class ChatServer {
                 break;
             }
             case 'unban': {
-                const targetUser = await require('./references').one(target);
+                const targetUser = guestLabels.isLabel(target) ? null : await require('./references').one(target);
                 if (targetUser) {
                     await banEffect({ action: 'unban', user_id: targetUser.id });
                     await this.logChatModeration(client, scoped ? 'channel_unban' : 'site_unban', { username: targetUser.username }, targetUser.id);
@@ -2683,6 +2688,8 @@ class ChatServer {
                 anon_id: client.anonId,
                 role,
                 stream_id: streamId,
+                // The channel's room, live and saved: a guest's label is the one its chat lines show (guest-labels.js).
+                channel_user_id: client.channelUserId || null,
                 avatar_url: client.user?.avatar_url || null,
                 profile_color: client.user?.profile_color || '#999',
                 message_type: 'soundboard',
@@ -2701,6 +2708,7 @@ class ChatServer {
             try {
                 const saved = await db.saveChatMessage({
                     stream_id: streamId,
+                    channel_user_id: client.channelUserId || null,
                     user_id: client.user?.id,
                     anon_id: client.anonId,
                     username,

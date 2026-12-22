@@ -285,7 +285,8 @@ function publicMetadataString(raw) {
  * shape while applying the same allowlist. Other socket protocols keep their own nested envelopes.
  */
 function publicFrameJson(frame) {
-    if (!isObject(frame) || (frame.type !== 'chat' && !has(frame, 'metadata'))) return JSON.stringify(frame);
+    // Any other frame that names a guest (a !gotti, …) shows its label too, never its anon id (guest-labels.js).
+    if (!isObject(frame) || (frame.type !== 'chat' && !has(frame, 'metadata'))) return JSON.stringify(publicGuest(frame));
     return JSON.stringify(frame, (key, value) => {
         if (key === 'metadata') return typeof value === 'string' ? publicMetadataString(value) : sanitizePublicMetadata(value);
         // Native and relayed channel sounds carry their fields at the top level: project them the same way
