@@ -1161,6 +1161,9 @@
       quoteFor(li, { id: m.reply_to.id, name: hiddenAi ? '' : m.reply_to.username, text: hiddenAi ? '' : m.reply_to.message });
     }
     else if (m.reply_to_id) li.dataset.replyTo = m.reply_to_id;
+    // A row drawn after Live's decor announcement (live, catch-up or earlier history) carries the latest
+    // equipped decor rather than whatever server snapshot its message came with.
+    applyKnownDecorRow(li);
     return li;
   }
   function removeIds(ids) {
@@ -1530,10 +1533,15 @@
     var replay = null;
     var replayLimit = 300;
     var historyState = document.getElementById('oc-history-state');
+    function renderHistoryGlobal(m) {
+      var li = renderGlobal(m);
+      applyKnownDecorRow(li);
+      return li;
+    }
     window.OvChatHistory.attach(feed, historyState, function (before) {
       return fetch('/api/chat/global/history?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; });
-    }, renderGlobal, cfg.historyMore, roomFeed, rebuildHiddenRows);
+    }, renderHistoryGlobal, cfg.historyMore, roomFeed, rebuildHiddenRows);
     // A line for Global's feed. Lines said in a stream's chat (people there, and the lines Live relays from Twitch,
     // Kick and RobotStreamer) reach Global through the server's forwardToGlobal / forwardToGlobalByChannel: the same
     // frame the stream's room got, still is_global: false, plus where it was said (stream_channel, source_*). The
@@ -2083,6 +2091,7 @@
       f.appendChild(x); li.appendChild(f);
     }
     offerActions(li, { id: m.id, user_id: m.user_id, message: m.message, edited_at: m.edited_at }, mine);
+    applyKnownDecorRow(li);
     return li;
   }
   // OpenVibe.Pics pictures a message links (server/rooms/pictures.js): thumbnails linked to the picture's page.
@@ -2150,10 +2159,15 @@
           .catch(function () {});
       }, 400);
     }
+    function renderHistoryRoom(m) {
+      var li = roomItem(m);
+      applyKnownDecorRow(li);
+      return li;
+    }
     window.OvChatHistory.attach(feed, document.getElementById('oc-history-state'), function (before) {
       return fetch(api + '/messages?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; });
-    }, roomItem, cfg.historyMore);
+    }, renderHistoryRoom, cfg.historyMore);
     function catchUpRoom() {
       return fetch(api + '/messages?after=' + latest + '&limit=200', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; })
