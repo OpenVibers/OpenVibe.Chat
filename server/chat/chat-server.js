@@ -2482,6 +2482,8 @@ class ChatServer {
         let voiceId = null;
         if (p.voiceFX?.itemId && ttsEngine.VOICE_CATALOG[p.voiceFX.itemId]) {
             voiceId = p.voiceFX.itemId;
+        } else if (p.voiceFX?.itemId) {
+            ttsEngine.warnUnknownVoice(p.voiceFX.itemId);
         }
 
         // Honor the channel's configured TTS length (streamers can raise it up to 1200);
