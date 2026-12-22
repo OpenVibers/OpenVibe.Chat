@@ -289,8 +289,11 @@ function apiBridge(apiRouter, apiPath, { body, ok, fail }) {
     };
 }
 
-/** A file address (robots.txt, sitemap.xml, /.well-known/…), not a page: it never has a Markdown twin. */
-const isFilePath = (p) => /\.[a-z0-9]{1,12}$/i.test(p) || /^\/\.well-known\//i.test(p);
+/**
+ * A file address (robots.txt, sitemap.xml, /.well-known/…), not a page: it never has a Markdown twin. A trailing slash
+ * does not make it a page: Express routes /robots.txt/ to /robots.txt, so it is the same file (SEARCH-02 review, 12-22).
+ */
+const isFilePath = (p) => { const f = p.replace(/\/+$/, ''); return /\.[a-z0-9]{1,12}$/i.test(f) || /^\/\.well-known\//i.test(f); };
 
 function createWebRoutes({ config }) {
     const router = express.Router();

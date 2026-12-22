@@ -68,6 +68,65 @@ t('warm cache order: HTML then Markdown then HTML at one address give the right 
     }
 });
 
+// The twin is made in-process by the page's own route (server/web/agent-pages.js). The page calls res.vary('Accept'), so
+// the captured response must have it: without it the render threw and only the layer's HTTP fallback made the twin.
+t('direct renderer: a twin is rendered in-process, with no fallback, and keeps the page\'s Vary', async () => {
+    const config = require('../server/config');
+    const { createWebRoutes } = require('../server/web/pages');
+    const agentPages = require('../server/web/agent-pages');
+    const router = createWebRoutes({ config });
+    const { renderPublicPage } = agentPages.createAgentPages({ router });
+    for (const p of TWINNED) {
+        const page = await renderPublicPage(p);
+        assert.ok(page && typeof page.html === 'string', `${p} renders in-process (no fallback)`);
+        assert.match(page.html, /<meta\s+name=["']robots["']\s+content=["']index/i, `${p} renders its public page`);
+    }
+    // The page's own answer, as the renderer captures it: Vary: Accept is kept, merged with what was there.
+    const res = agentPages.captureResponse();
+    res.setHeader('vary', 'Origin');
+    await new Promise((resolve, reject) => {
+        const send = res.send.bind(res);
+        res.send = (body) => { send(body); resolve(); return res; };
+        router(agentPages.anonymousRequest('/updates'), res, (err) => (err ? reject(err) : reject(new Error('/updates was not answered'))));
+    });
+    assert.strictEqual(res.statusCode, 200);
+    assert.match(String(res.headers['Content-Type']), /^text\/html/);
+    assert.strictEqual(res.headers.Vary, 'Origin, Accept', 'the captured page keeps Vary: Origin and adds Accept, once');
+    res.vary('accept');
+    assert.strictEqual(res.headers.Vary, 'Origin, Accept', 'a second vary on the same field adds nothing');
+    // Over HTTP with the layer's fallback shut (x-ov-twin: a twin request never asks the site again): only the direct
+    // renderer can answer.
+    for (const p of ['/updates.md', '/updates']) {
+        const r = await fetch(`${h.base}${p}`, { headers: { accept: MARKDOWN_FIRST, 'x-ov-twin': '1' }, redirect: 'manual' });
+        const body = await r.text();
+        assert.strictEqual(r.status, 200, `${p} twin answers without the fallback`);
+        assert.match(r.headers.get('content-type') || '', /^text\/markdown/, `${p} without the fallback is Markdown`);
+        assert.ok(varies(r.headers.get('vary') || ''), `${p} twin says Vary: Accept`);
+        assert.ok(body.includes(`canonical: ${JSON.stringify(SITE + '/updates')}`), `${p} twin names its page`);
+    }
+});
+
+// Express routes /robots.txt/ to /robots.txt (non-strict routing), so the alias is the same file and answers a
+// Markdown-first reader with the file's own bytes and type, for GET and HEAD, never the JSON 404.
+t('native aliases: the crawl files with a trailing slash answer a Markdown-first reader natively, GET and HEAD', async () => {
+    for (const canonical of FILES) {
+        const native = await get(canonical, '*/*');
+        assert.strictEqual(native.status, 200, `${canonical} is served`);
+        for (const p of [canonical, `${canonical}/`]) {
+            for (const accept of [MARKDOWN_FIRST, 'text/markdown']) {
+                const md = await get(p, accept);
+                assert.strictEqual(md.status, 200, `${p} with Accept ${accept} is not a 404`);
+                assert.strictEqual(md.type, native.type, `${p} keeps ${canonical}'s type`);
+                assert.strictEqual(md.text, native.text, `${p} is ${canonical}'s bytes`);
+                const head = await get(p, accept, 'HEAD');
+                assert.strictEqual(head.status, 200, `HEAD ${p} with Accept ${accept} is not a 404`);
+                assert.strictEqual(head.type, native.type, `HEAD ${p} keeps ${canonical}'s type`);
+                assert.strictEqual(head.text, '', `HEAD ${p} has no body`);
+            }
+        }
+    }
+});
+
 t('the named twins are unchanged', async () => {
     const twin = await get('/updates.md');
     assert.strictEqual(twin.status, 200);
