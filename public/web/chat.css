@@ -152,6 +152,20 @@ h2 { font-size: 1.15rem; margin: 1.4em 0 .5em; }
 .oc-kind-system { color: var(--warning-text, #fbbf24); border-color: rgba(251, 191, 36, .45); }
 .oc-call { margin: 12px 0; padding: 10px 14px; background: var(--oc-panel); border: 1px solid var(--oc-line); border-radius: 12px; }
 .oc-call h2 { margin: 0 0 4px; font-size: 1.05rem; }
+/* The sidebar voice rows' Join/Leave and the strip a joined call mounts in (call.js). */
+.oc-voice-join { margin-left: 8px; min-height: 44px; min-width: 44px; flex: none; padding: 0 14px; font-size: .85rem; border-radius: 999px; border: 1px solid var(--oc-line); background: var(--oc-panel-2); color: var(--oc-text); cursor: pointer; }
+/* The compact voice bar above the feed: the same joins, reachable without opening the sidebar (phone). */
+.oc-voice-bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 0 0 8px; padding: 6px 10px; background: var(--oc-panel); border: 1px solid var(--oc-line); border-radius: 12px; }
+.oc-voice-bar-item { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; min-width: 0; }
+.oc-voice-bar-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The strip's own controls keep full touch size even in a long room name's company. */
+.oc-call-controls button { min-height: 44px; min-width: 44px; }
+.oc-voice-bar .oc-voice-join { margin-left: 2px; }
+.oc-voice-join:hover { border-color: var(--oc-ok, var(--oc-line)); }
+.oc-voice-join[aria-pressed="true"] { background: var(--oc-ok-fill, var(--oc-panel-2)); }
+.oc-voice-count { margin-left: 6px; font-size: .8em; }
+.oc-call-strip[hidden] { display: none; }
+.oc-call-strip .oc-call { margin-top: 0; }
 .oc-call-people { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; }
 /* The call stage (public/web/call.js, 2026-12-02): a tile per person, one control bar, the devices sheet, full screen. */
 .oc-stage {
@@ -1168,7 +1182,10 @@ html.oc-embed-blend .oc-embedded .oc-room--fill .oc-feed { background: color-mix
 .oc-here-faces .oc-here-face:first-child { margin-left: 0; }
 .oc-here-face { position: relative; flex: none; display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; overflow: visible;
   background: var(--oc-panel-2); color: var(--oc-muted); font-size: .78rem; font-weight: 800; }
-.oc-here-face img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+.oc-here-face img { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+/* The letter under a picture shows until the picture has loaded; a picture that fails is removed (chat.js face()). */
+.oc-here-face[data-pic="pending"] img { opacity: 0; }
+.oc-here-face[data-pic="ready"] .oc-here-initial { visibility: hidden; }
 .oc-here-face[data-state]::after { content: ''; position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px; border-radius: 50%; background: var(--ovp); box-shadow: 0 0 0 2px var(--oc-panel); }
 .oc-here-face[data-state="live"] { box-shadow: 0 0 0 2px #ef4444; }
 .oc-here-pop { position: absolute; z-index: 40; top: calc(100% + 8px); right: 0; width: min(320px, calc(100vw - 24px)); max-height: min(70vh, 520px); overflow: auto;
@@ -1447,11 +1464,28 @@ html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { 
 .oc-feed.is-grouped .oc-global-room-toggle { margin-left: 62px; max-inline-size: calc(100% - 72px); }
 
 /* Global feed filters and blended room runs. */
-.oc-global-filters { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px 10px; }
+.oc-global-filters {
+  display: flex; flex: 0 0 auto; align-items: center; flex-wrap: nowrap; gap: 6px;
+  min-width: 0; max-width: 100%; overflow-x: auto; padding: 0 10px;
+}
 .oc-global-filters[hidden] { display: none; }
-.oc-global-filters button { min-width: 44px; min-height: 44px; padding: 4px 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--oc-muted); font: inherit; font-size: .82rem; cursor: pointer; }
-.oc-global-filters button:is(:hover, [aria-pressed=true]) { border-color: var(--oc-line); background: var(--oc-panel-2); color: var(--oc-text); }
-.oc-global-filters button:focus-visible, .oc-global-room :is(button, a, summary):focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
+.oc-global-filters button {
+  position: relative; isolation: isolate; flex: none; min-width: 44px; height: 44px;
+  padding: 4px 12px; border: 0; border-radius: 999px; background: transparent;
+  color: var(--oc-muted); font: inherit; font-size: .82rem; white-space: nowrap; cursor: pointer;
+  /* Change the label and its pill together while keeping Shared's press feedback. */
+  transition-property: scale, box-shadow;
+}
+.oc-global-filters button::before {
+  content: ""; position: absolute; z-index: -1; pointer-events: none;
+  inset: 4px 0 auto; height: 36px; border-radius: inherit;
+}
+.oc-global-filters button:hover { color: var(--oc-text); }
+.oc-global-filters button:hover::before { background: var(--oc-panel-2); }
+.oc-global-filters button[aria-pressed=true] { color: var(--on-accent-strong, #fff); }
+.oc-global-filters button[aria-pressed=true]::before { background: var(--accent-strong, #3472d8); }
+.oc-global-filters button:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: -2px; }
+.oc-global-room :is(button, a, summary):focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
 .oc-global-room, .oc-global-room-lines { list-style: none; margin: 0; padding: 0; }
 .oc-global-room-link { color: var(--oc-muted); font-size: .75rem; text-decoration: none; }
 a.oc-global-room-link { display: inline-grid; align-items: center; box-sizing: border-box; min-inline-size: 44px; min-block-size: 44px; max-inline-size: 100%; overflow-wrap: anywhere; vertical-align: middle; }
