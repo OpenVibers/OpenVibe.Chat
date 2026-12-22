@@ -22,6 +22,21 @@ const send = (key, body) => h.http('POST', '/internal/chat/messages', {
     body: { key: `p44-relay:${key}:${RUN}`, stream_id: streamId, mirror: true, message: TEXT[key], ...body },
     token: h.serviceToken(['chat.message.send']),
 });
+// A retired line keeps only its settlement metadata (id, room, type, time, expiry, the deletion): every other column
+// is empty, and nothing it said (text, name, metadata, edits) is left anywhere in the row.
+const RETIRED_KEEPS = ['id', 'stream_id', 'channel_user_id', 'is_global', 'message_type', 'is_filtered', 'timestamp', 'auto_delete_at', 'is_deleted', 'deleted_at'];
+async function holdsOnlySettlement(id, said, label) {
+    const row = await h.db.get('SELECT * FROM chat_messages WHERE id = ?', [id]);
+    assert.ok(row, `${label}: the settlement row is kept`);
+    assert.strictEqual(Number(row.is_deleted), 1, `${label}: retired`);
+    for (const [col, v] of Object.entries(row)) {
+        if (RETIRED_KEEPS.includes(col)) continue;
+        const empty = v == null || v === '' || v === '[]' || (Array.isArray(v) && v.length === 0);
+        assert.ok(empty, `${label}: ${col} is cleared (${JSON.stringify(v)})`);
+    }
+    const text = JSON.stringify(row);
+    for (const x of said) assert.ok(!text.includes(x), `${label}: ${JSON.stringify(x)} is not kept`);
+}
 const page = (cookie) => fetch(`${h.base}/`, { redirect: 'manual', headers: { cookie } })
     .then(async (r) => ({ status: r.status, text: await r.text() }));
 
@@ -133,17 +148,21 @@ t('current-expired-and-settlement-controls: one normalized expiry for publicatio
     const again = await post('expired', expiredBody);
     assert.strictEqual(again.status, 200, again.text);
     assert.deepStrictEqual(again.body, first.body, 'the retry answers the settled result');
-    const applied = await h.db.get("SELECT delivered FROM chat_ingress_applied WHERE family = 'messages' AND key = ?", [`p44-expiry:expired:${RUN}`]);
+    const applied = await h.db.get("SELECT delivered, result FROM chat_ingress_applied WHERE family = 'messages' AND key = ?", [`p44-expiry:expired:${RUN}`]);
     assert.strictEqual(Number(applied.delivered), 1, 'the expired line settles as delivered');
-    const stored = await h.db.getChatMessageById(first.body.id);
-    assert.ok(stored && !stored.is_deleted, 'the row is kept for the sweep');
+    assert.deepStrictEqual(Object.keys(JSON.parse(applied.result)).sort(), ['channel_user_id', 'first_chat', 'id', 'stream_id'], 'the settlement record keeps the answer only');
+    // Data minimization: nothing the expired line said is stored, only what the settlement answers from.
+    await holdsOnlySettlement(first.body.id, [`late expired ${RUN}`, late, 'LateGuy'], 'an already-expired ingress line');
+    await holdsOnlySettlement(ids.expired, [TEXT.expired, 'OldGuy'], 'the boot fixture\'s expired relay line');
+    const kept = await h.db.get('SELECT stream_id, channel_user_id FROM chat_messages WHERE id = ?', [first.body.id]);
+    assert.deepStrictEqual([Number(kept.stream_id), Number(kept.channel_user_id)], [Number(first.body.stream_id), Number(first.body.channel_user_id)], 'the room the settlement names is kept');
     assert.strictEqual(await created(first.body.id), false, 'no chat.message.created carries an expired line to Events');
 
     // Current line from the same relay name, with an offset expiry: the welcome is still unused, the row and the
     // live frame carry the one normalized UTC instant, and the created event goes out.
     const future = new Date(Math.ceil(Date.now() / 1000) * 1000 + 3600e3);
     const offset = new Date(future.getTime() + 2 * 3600e3).toISOString().slice(0, 19) + '+02:00';
-    const current = await post('current', { username: late, source_platform: 'twitch', message: `late current ${RUN}`, auto_delete_at: offset });
+    const current = await post('current', { username: late, source_platform: 'twitch', message: `late current ${RUN}`, auto_delete_at: offset, metadata: { note: `late meta ${RUN}` } });
     assert.strictEqual(current.status, 200, current.text);
     assert.strictEqual(current.body.first_chat, true, 'the first visible line gets the welcome');
     const frame = await streamRoom.next((m) => m.type === 'chat' && m.message === `late current ${RUN}`);
@@ -160,11 +179,20 @@ t('current-expired-and-settlement-controls: one normalized expiry for publicatio
     // Retirement: an ISO expiry that fell due a moment ago is swept now; a later time today in the older
     // 'YYYY-MM-DD HH:MM:SS' shape is not swept early.
     await h.db.run('UPDATE chat_messages SET auto_delete_at = ? WHERE id = ?', [new Date(Date.now() - 2000).toISOString(), current.body.id]);
+    // What a retiring line may carry beyond its text: an earlier edit, a link card, mentions and a Global file.
+    await h.db.run(`UPDATE chat_messages SET edit_history = ?::jsonb, edited_at = ov_now(), card = ?, mentions = ?::jsonb, reply_to_id = ? WHERE id = ?`,
+        [JSON.stringify([{ message: `late before edit ${RUN}` }]), JSON.stringify({ url: `https://example.com/${RUN}` }), JSON.stringify([{ subject: `usr_${RUN}` }]), ids.native, current.body.id]);
+    await h.db.run(`INSERT INTO global_message_attachments (message_id, attachment_id, owner_subject, name, mime, kind) VALUES (?, ?, ?, ?, 'image/png', 'image')`,
+        [current.body.id, `att_${RUN}`, `usr_${RUN}`, `late file ${RUN}.png`]);
     const notYet = Number((await h.db.saveChatMessage({ stream_id: streamId, username: late, source_platform: 'twitch', message: `late later ${RUN}`, message_type: 'chat' })).lastInsertRowid);
     await h.db.run('UPDATE chat_messages SET auto_delete_at = ? WHERE id = ?', [h.sqliteNow(3600e3), notYet]);
     const swept = (await h.db.deleteExpiredChatMessages(500)).map((r) => Number(r.id));
     assert.ok(swept.includes(Number(current.body.id)), `a due ISO expiry is retired (${JSON.stringify(swept)})`);
-    assert.ok(swept.includes(Number(first.body.id)), 'the expired relay line is retired by the sweep');
+    assert.ok(!swept.includes(Number(first.body.id)), 'the already-expired line was stored retired; the sweep has nothing left of it');
+    // Retirement keeps only the settlement metadata: the text, name, metadata, edits, card, mentions and files are gone.
+    await holdsOnlySettlement(current.body.id, [`late current ${RUN}`, `late meta ${RUN}`, `late before edit ${RUN}`, late, 'LateGuy', `usr_${RUN}`], 'a line the sweep retired');
+    assert.strictEqual(Number((await h.db.get('SELECT COUNT(*) AS n FROM global_message_attachments WHERE message_id = ?', [current.body.id])).n), 0, 'its Global files go with it');
+    assert.ok(!(await h.http('GET', `/api/chat/${streamId}/history?limit=100`, { token: viewer.token })).body.messages.some((m) => Number(m.id) === Number(current.body.id)), 'a retired line is not read back');
     assert.ok(!swept.includes(notYet), 'a later expiry is not retired early');
     assert.ok(!(await h.db.getChatMessageById(notYet)).is_deleted);
 

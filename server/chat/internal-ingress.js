@@ -170,8 +170,9 @@ async function deliverMessage(chatServer, b, result) {
         await chatServer.sendDm(b.user_id, frame);
         return;
     }
-    // A line already past its expiry (a relay's short-lived line, or a retry that lands late) is kept until the sweep
-    // but never shown: every history read leaves it out, so the live fanout (rooms, the Global mirror, TTS) does too.
+    // A line already past its expiry (a relay's short-lived line, or a retry that lands late) is never shown: the save
+    // kept only its settlement (an already-retired row with its id and room, nothing it said), so the live fanout
+    // (rooms, the Global mirror, TTS) sends nothing either; the body is not kept past this request.
     // The expiry is the one the save stored (expiry.normalize), read the way the history reads read it.
     const expiresAt = expiry.normalize(b.auto_delete_at);
     if (expiry.expired(expiresAt)) return;

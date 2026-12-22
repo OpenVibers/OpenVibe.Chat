@@ -212,10 +212,18 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
     // take a welcome (see firstChatKey); the record joins the row's transaction.
     const chatterKey = firstChatKey({ message_type, source_platform, user_id, anon_id, username, first_chat_key });
     // One expiry for every reader: stored as the UTC ISO instant (server/chat/expiry.js). A line already past it
-    // (a late relay retry) is kept for the sweep and the caller's settlement, but nothing publishes it: it takes
-    // no first-chat welcome and emits no chat.message.created, so its text never reaches Events.
+    // (a late relay retry) is never shown, so nothing of what it said is kept: the row is born retired and holds only
+    // what the caller's settlement needs (its id and room, as the sweep keeps below). No text, name, author, metadata, card,
+    // mentions or files; no first-chat welcome; no chat.message.created, so nothing of it reaches Events either.
     const expiresAt = _expiry().normalize(auto_delete_at);
-    const alreadyExpired = _expiry().expired(expiresAt);
+    if (_expiry().expired(expiresAt)) {
+        const res = await run(
+            `INSERT INTO chat_messages (stream_id, channel_user_id, message, message_type, is_global, auto_delete_at, is_deleted, deleted_at)
+             VALUES (?, ?, '', ?, ?, ?, 1, ov_now())`,
+            [stream_id, chanUid, message_type || 'chat', is_global ? 1 : 0, expiresAt]
+        );
+        return Object.assign(res, { auto_delete_at: expiresAt, expired: true, first_chat: false });
+    }
     return await transaction(async () => {
         const res = await run(
             `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, reply_to_id, source_platform, auto_delete_at, metadata, subject_id, card, mentions)
@@ -224,9 +232,9 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
         );
         if (globalFiles?.length) res.media_attachments = await require('../chat/global-attachments').persist(Number(res.lastInsertRowid), globalFiles, subject);
         res.auto_delete_at = expiresAt;
-        res.expired = alreadyExpired;
-        res.first_chat = !alreadyExpired && !!(chatterKey && chanUid) && await recordFirstChat(chatterKey, chanUid);
-        if (!alreadyExpired) await _outbox().emit({
+        res.expired = false;
+        res.first_chat = !!(chatterKey && chanUid) && await recordFirstChat(chatterKey, chanUid);
+        await _outbox().emit({
             event_type: 'chat.message.created',
             visibility: 'public',
             actorSubject: subject,
@@ -410,6 +418,14 @@ async function _softDeleteIds(ids, deletedBy) {
     await _announceDeleted(ids);
 }
 
+// A line retired by its expiry was meant to be gone, unlike a moderator's delete (kept for the staff log), so the
+// sweep keeps only what the settlement and the delete fanout need: the id (an ingress retry answers it, a reply
+// and a history tombstone point at it), the room (stream_id, channel_user_id, is_global), message_type, timestamp,
+// auto_delete_at and the deletion itself. Everything that says who said what is cleared, and the line's Global
+// files (global_message_attachments) go with it.
+const RETIRED_SCRUB = "message = '', username = NULL, user_id = NULL, anon_id = NULL, subject_id = NULL, metadata = NULL, "
+    + "card = NULL, mentions = NULL, edit_history = '[]'::jsonb, edited_at = NULL, reply_to_id = NULL, source_platform = NULL, deleted_by = NULL";
+
 async function deleteExpiredChatMessages(limit = 500) {
     const rows = await all(
         `SELECT id, stream_id
@@ -435,10 +451,11 @@ async function deleteExpiredChatMessages(limit = 500) {
     await transaction(async () => {
         await run(
             `UPDATE chat_messages
-             SET is_deleted = 1, deleted_at = ov_now()
+             SET is_deleted = 1, deleted_at = ov_now(), ${RETIRED_SCRUB}
              WHERE id IN (${placeholders})`,
             ids
         );
+        await run(`DELETE FROM global_message_attachments WHERE message_id IN (${placeholders})`, ids);
         await _announceDeleted(ids);
     });
     return rows;
