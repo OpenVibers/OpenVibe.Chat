@@ -57,3 +57,64 @@ t('a stream room (agent_stream) carries a stream-room thread reference', async (
     assert.deepStrictEqual(room.thread.owner, { service: 'chat', type: 'room', id: row.slug });
     assert.deepStrictEqual(room.thread.views, ['channel']);
 });
+
+t('Live create/reconnect and authorized readers get the stored stream-room thread; private stays hidden', async () => {
+    const crypto = require('node:crypto');
+    const agentRoom = require('../server/chat/agent-room');
+    const view = require('../server/chat/agent-room-view');
+    const id = ids.newId('agent_stream');
+    const slug = String(agentRoom.roomIdOf(id)).toLowerCase();
+    const token = h.serviceToken(['chat.live_bridge.write']);
+    const hash = (s) => crypto.createHash('sha256').update(s).digest('hex');
+    const secret = 'abcdefghijklmnopqrstuv';
+    let live = 'public';
+    view._setAccessCheck(async (_id, key) => (live === 'public' ? 'public' : live === 'unlisted' && key === secret ? 'unlisted' : null));
+    const post = (body) => h.http('POST', '/internal/chat/agent-room', { token, body });
+    try {
+        const pub = await post({ agent_stream_id: id, owner_subject: ann.subject_id, name: 'Public Stream Thread', visibility: 'public' });
+        assert.strictEqual(pub.status, 200, pub.text);
+        const row = await h.db.get('SELECT * FROM rooms WHERE slug = ?', [slug]);
+        assert.ok(row && REF.test(row.thread_id), 'the stream room has a stored thread id');
+        assert.strictEqual(pub.body.thread.id, row.thread_id, 'Live create receives the stored thread reference');
+        assert.strictEqual(pub.body.thread.kind, 'stream-room');
+        assert.deepStrictEqual(pub.body.thread.owner, { service: 'chat', type: 'room', id: slug });
+        const read = await h.http('GET', `/api/chat/agent-rooms/${id}`);
+        assert.strictEqual(read.status, 200, read.text);
+        assert.deepStrictEqual(read.body.thread, pub.body.thread, 'an authorized public reader gets the stored reference');
+        live = 'unlisted';
+        const unlisted = await post({ agent_stream_id: id, owner_subject: ann.subject_id, name: 'Public Stream Thread', visibility: 'unlisted', link_secret_hash: hash(secret) });
+        assert.strictEqual(unlisted.status, 200, unlisted.text);
+        assert.deepStrictEqual(unlisted.body.thread, pub.body.thread, 'Live reconnect keeps and returns the same stored reference');
+        assert.strictEqual((await h.http('GET', `/api/chat/agent-rooms/${id}`)).status, 404);
+        const gated = await h.http('GET', `/api/chat/agent-rooms/${id}?k=${secret}`);
+        assert.strictEqual(gated.status, 200, gated.text);
+        assert.deepStrictEqual(gated.body.thread, pub.body.thread, 'an authorized unlisted reader gets the stored reference');
+        live = 'private';
+        assert.strictEqual((await h.http('GET', `/api/chat/agent-rooms/${id}`)).status, 404);
+        assert.strictEqual((await h.http('GET', `/api/chat/agent-rooms/${id}?k=${secret}`)).status, 404);
+        const priv = await post({ agent_stream_id: id, owner_subject: ann.subject_id, name: 'Public Stream Thread', visibility: 'private' });
+        assert.strictEqual(priv.status, 200, priv.text);
+        assert.strictEqual(priv.body.thread, null, 'a private room keeps its thread reference hidden');
+    } finally { view._setAccessCheck(null); }
+});
+
+t('new Vibe rooms mint a reference and legacy or renamed rows heal once without replacing valid IDs', async () => {
+    const vibe = require('../server/rooms/vibe');
+    const rooms = require('../server/rooms/rooms');
+    const created = await vibe.createRoom(ann, 'Vibe Thread Room');
+    assert.match(created.thread_id, REF, 'a new Vibe room mints a thread id');
+    const shape = await rooms.publicRoom(created);
+    assert.strictEqual(shape.thread.id, created.thread_id);
+    assert.strictEqual(shape.thread.kind, 'room');
+    const legacy = await h.db.run("INSERT INTO rooms (slug, name, kind, visibility, owner_id, owner_subject, assistant) VALUES (?, ?, 'community', 'private', ?, ?, 1)",
+        ['v-legacy-thread', 'Legacy Vibe', ann.id, ann.subject_id]);
+    const legacyId = Number(legacy.lastInsertRowid);
+    assert.strictEqual((await h.db.get('SELECT thread_id FROM rooms WHERE id = ?', [legacyId])).thread_id, null, 'legacy writer left it null');
+    const renamed = await vibe.rename(await h.db.get('SELECT * FROM rooms WHERE id = ?', [legacyId]), ann, 'Renamed Legacy Vibe');
+    assert.match(renamed.thread.id, REF, 'a legacy Vibe room receives a reference on rename');
+    assert.strictEqual((await h.db.get('SELECT thread_id FROM rooms WHERE id = ?', [legacyId])).thread_id, renamed.thread.id, 'the healed reference is persisted');
+    const before = (await h.db.get('SELECT thread_id FROM rooms WHERE id = ?', [created.id])).thread_id;
+    const renamedExisting = await vibe.rename(await h.db.get('SELECT * FROM rooms WHERE id = ?', [created.id]), ann, 'Renamed Vibe Thread');
+    assert.strictEqual(renamedExisting.thread.id, before, 'a valid reference is kept through rename');
+    assert.strictEqual((await h.db.get('SELECT thread_id FROM rooms WHERE id = ?', [created.id])).thread_id, before);
+});

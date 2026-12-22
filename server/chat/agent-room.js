@@ -45,7 +45,7 @@ const db = require('../db/database');
 const ctx = require('../live-context');
 const wordFilter = require('../chat/word-filter');
 const prefs = require('../prefs/stores');
-const { uniqueThreadId } = require('./thread-ref');
+const { uniqueThreadId, ensureRoomThreadId } = require('./thread-ref');
 
 const { capabilities, http } = contracts;
 const AUDIENCE = 'openvibe.chat';
@@ -132,7 +132,7 @@ async function ensureRoom(agentRoomId, { owner, name, subject, visibility = 'pub
         await db.run('UPDATE agent_room_identities SET link_secret_hash = ? WHERE room_id = ?', [visibility === 'unlisted' ? linkSecretHash : null, existing.id]);
         if (audience === 'private') await db.run("DELETE FROM room_members WHERE room_id = ? AND role NOT IN ('owner', 'mod', 'blocked')", [existing.id]);
         if (owner) await db.run("INSERT INTO room_members (room_id, user_id, role) VALUES (?, ?, 'owner') ON CONFLICT (room_id, user_id) DO NOTHING", [existing.id, owner.id]);
-        return await db.get('SELECT * FROM rooms WHERE id = ?', [existing.id]);
+        return await ensureRoomThreadId(db, await db.get('SELECT * FROM rooms WHERE id = ?', [existing.id]));
     }
     const slug = String(agentRoomId || '').toLowerCase();
     const threadId = await uniqueThreadId(db);

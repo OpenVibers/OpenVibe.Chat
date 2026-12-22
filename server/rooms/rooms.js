@@ -52,7 +52,7 @@ const wordFilter = require('../chat/word-filter');
 const permissions = require('../auth/permissions');
 const linkCards = require('../chat/link-cards');
 const linkPreviews = require('../chat/link-previews');
-const { uniqueThreadId, threadOf } = require('../chat/thread-ref');
+const { uniqueThreadId, threadOf, ensureRoomThreadId } = require('../chat/thread-ref');
 
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/;
 const RESERVED = new Set(['global', 'new', 'rooms', 'settings', 'messages', 'updates', 'auth', 'api', 'admin', 'staff', 'help', 'system', 'ice-servers']);
@@ -108,9 +108,10 @@ function slugify(name) {
 
 async function publicRoom(r, extra = {}) {
     if (!r) return null;
+    const room = await ensureRoomThreadId(db, r);
     return {
-        id: r.id, slug: r.slug, name: r.name, topic: r.topic || null, kind: kindOf(r), visibility: r.visibility,
-        thread: threadOf(r),
+        id: room.id, slug: room.slug, name: room.name, topic: room.topic || null, kind: kindOf(room), visibility: room.visibility,
+        thread: threadOf(room),
         ...(kindOf(r) === 'call' ? { join_role: joinRoleOf(r), call_channel: `room-${r.slug}` } : {}),
         slow_seconds: r.slow_seconds, message_count: r.message_count, last_message_at: r.last_message_at,
         link_previews: r.link_previews !== false,

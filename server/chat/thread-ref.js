@@ -30,4 +30,13 @@ function threadOf(room) {
     };
 }
 
-module.exports = { mintThreadId, uniqueThreadId, threadOf, ROOM_KINDS };
+/** Eligible room rows (never server channels) keep their existing valid thread id; a legacy row with none gets one persisted once. */
+async function ensureRoomThreadId(db, room) {
+    if (!room || room.thread_id || room.server_id || !ROOM_KINDS.has(room.kind)) return room;
+    const id = await uniqueThreadId(db);
+    await db.run('UPDATE rooms SET thread_id = ? WHERE id = ? AND thread_id IS NULL', [id, room.id]);
+    const fresh = await db.get('SELECT thread_id FROM rooms WHERE id = ?', [room.id]);
+    return fresh && fresh.thread_id ? { ...room, thread_id: fresh.thread_id } : room;
+}
+
+module.exports = { mintThreadId, uniqueThreadId, threadOf, ensureRoomThreadId, ROOM_KINDS };
