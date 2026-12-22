@@ -361,19 +361,27 @@ router.post('/conversations/:id/read', readLimit, async (req, res) => {
         if (!await dm.isParticipant(convId, req.user.id)) {
             return res.status(403).json({ error: 'Not a participant' });
         }
+        // Three shapes (Chat#984):
+        //   - { message_ids: [...] } (or ids): exactly the delivered messages become read (Chat's pages, the Dock).
+        //   - an explicit read: a request with no body at all (Live's messenger opening a thread, the legacy REST
+        //     call) or { all: true }: everything this reader can see now becomes read.
+        //   - any other body ({} — an older Dock's poll — { message_ids: [] }, { last_id }) names nothing and reads
+        //     nothing: a poll never clears what was not shown.
         const rawIds = req.body && (req.body.message_ids !== undefined ? req.body.message_ids : req.body.ids);
         const hasDeliveredIds = Array.isArray(rawIds);
-        const upTo = req.body && req.body.last_id !== undefined ? Number(req.body.last_id) : null;
+        const length = Number(req.headers['content-length'] || 0);
+        const noBody = req.headers['transfer-encoding'] === undefined && !(length > 0);
+        const readAll = !hasDeliveredIds && (noBody || (!!req.body && req.body.all === true));
         let accepted = [];
-        if (hasDeliveredIds) accepted = await dm.markRead(convId, req.user.id, rawIds);
-        else if (upTo !== null && Number.isSafeInteger(upTo) && upTo > 0) accepted = await dm.markReadUpTo(convId, req.user.id, upTo);
-        else if (req.body && req.body.all === true) accepted = await dm.markRead(convId, req.user.id, null);
-        else accepted = await dm.markRead(convId, req.user.id, []); // bare poll ack: bounded no-op — never clears the unread tail
+        let covered = 0;
+        if (hasDeliveredIds) ({ accepted, covered } = await dm.readDelivered(convId, req.user.id, rawIds));
+        else if (readAll) await dm.markRead(convId, req.user.id, null);
 
-        // Clear matching DM notifications on the Network (through Live's utils/notify) only once this
-        // conversation is fully read: a partial or empty ack that leaves messages unread keeps its notice.
+        // Clear this conversation's DM notifications on the Network (through Live's utils/notify) only after a read
+        // that took something (an explicit read, or an ack naming someone else's message here) and left nothing
+        // unread: a poll, an empty ack or a partial one keeps the notice of what is still unread.
         try {
-            if (!(await dm.unreadInConversation(convId, req.user.id))) ctx.effects.markDmRead(req.user.id, convId);
+            if ((readAll || covered > 0) && !(await dm.unreadInConversation(convId, req.user.id))) ctx.effects.markDmRead(req.user.id, convId);
         } catch { /* non-critical */ }
 
         // A bare mark-read call keeps its legacy `{ ok: true }` response; a delivered-id call returns the ids accepted.
