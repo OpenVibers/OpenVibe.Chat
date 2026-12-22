@@ -15,14 +15,14 @@
  *   GET /logs/u?name=                           form entry point, redirects to /logs/u/:name
  *   GET /logs/m/:ref                            one message with context, the permalink
  *   GET /logs/search?q=&in=&from=&platform=&after=&before=
+ *   GET /logs/sitemap.xml                       global, room, channel and relay day pages with visible messages (62 days)
  *
  * Times render in UTC unless ?tz=<IANA zone> asks for the reader's zone (validated;
  * an unknown zone is ignored). The day a page covers stays the UTC day; only the clocks move.
- *   GET /logs/sitemap.xml                       global day pages that have visible messages (62 days)
  *
  * Rate-limited per address, scoped to /logs only. Nothing is shared-cacheable: day pages
  * render the signed-in viewer's identity in the site chrome, and a removed message must
- * leave at once — every page is no-store (edge purge wants a viewer-free variant first).
+ * leave at once — every page, the visibility-sensitive sitemap included, is no-store.
  */
 const express = require('express');
 const rateLimit = require('express-rate-limit');
@@ -31,6 +31,7 @@ const { renderPage, esc } = require('../web/layout');
 const { createChatArchive } = require('./archive');
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SITEMAP_MAX_URLS = 49999; // XML sitemaps allow at most 50,000 URLs; keep one slot margin
 const PLATFORM_NAMES = { youtube: 'YouTube', kick: 'Kick', twitch: 'Twitch', rs: 'RobotStreamer' };
 const CSS = `.ov-logs{max-width:44rem;margin:0 auto;padding:1rem 1rem 3rem}
 .ov-logs h1{font-size:1.35rem;margin:.2rem 0 .8rem}
@@ -398,30 +399,35 @@ function createLogRoutes({ config }) {
         });
     }));
 
-    let sitemapCache = null;
+    // The archive sitemap is visibility-sensitive: it is never retained in-process or downstream (no-store),
+    // so a room going private, an opt-out or an archive removal leaves it at once. Each request builds from the
+    // current publicDays snapshot; the generation/revision fence rejects any build overtaken by a removal
+    // committed here or by another worker, and repeats it before answering.
+    async function buildSitemap() {
+        const urls = [];
+        const add = (u) => { if (urls.length < SITEMAP_MAX_URLS) urls.push(u); };
+        add({ loc: `${site}/logs`, changefreq: 'daily', priority: 0.8 });
+        const today = todayUtc();
+        const days = await archive.publicDays({ since: shiftDay(today, -61), until: shiftDay(today, 1), limit: SITEMAP_MAX_URLS - 1 });
+        for (const day of days.global) add({ loc: `${site}/logs/global/${day}`, lastmod: day, changefreq: 'never', priority: 0.7 });
+        for (const r of days.rooms) add({ loc: `${site}/logs/rooms/${encodeURIComponent(r.room)}/${r.day}`, lastmod: r.day, changefreq: 'never', priority: 0.5 });
+        for (const c of days.channels) add({ loc: `${site}/logs/rooms/${encodeURIComponent(c.server)}/${encodeURIComponent(c.channel)}/${c.day}`, lastmod: c.day, changefreq: 'never', priority: 0.5 });
+        for (const l of days.relays) add({ loc: `${site}/logs/relay/${encodeURIComponent(l.platform)}/${l.day}`, lastmod: l.day, changefreq: 'never', priority: 0.5 });
+        return seo.sitemapXml(urls);
+    }
     router.get('/logs/sitemap.xml', wrap(async (req, res) => {
-        // Both GET and Express's implicit HEAD need the current origin view, never a cached XML response.
+        // Both GET and Express's implicit HEAD need the current origin view, never a retained XML response.
         res.type('application/xml').set('Cache-Control', 'no-store');
         while (!res.destroyed) {
             const generation = sitemapGeneration;
             const revision = await removal.sitemapRevision();
             if (generation !== sitemapGeneration) continue;
-            if (sitemapCache?.generation === generation && sitemapCache.revision === revision
-                && Date.now() - sitemapCache.at <= 3600 * 1000) return res.send(sitemapCache.xml);
-
-            const urls = [{ loc: `${site}/logs`, changefreq: 'daily', priority: 0.8 }];
-            const today = todayUtc();
-            for (let i = 0; i < 62; i++) {
-                const day = shiftDay(today, -i);
-                const probe = await archive.messages({ scope: 'global', ...dayBounds(day), limit: 1 });
-                if (probe.messages.length) urls.push({ loc: `${site}/logs/global/${day}`, lastmod: day, changefreq: 'never', priority: 0.7 });
-            }
+            const xml = await buildSitemap();
             const current = await removal.sitemapRevision();
-            // An approval may commit during the probes, including from another Chat worker. Do not
-            // cache or serve any of that older build; repeat against the new committed revision.
+            // An approval may commit during the publicDays reads, including from another Chat worker. Do not
+            // serve that older snapshot; repeat against the new committed revision.
             if (generation !== sitemapGeneration || current !== revision) continue;
-            sitemapCache = { generation, revision, at: Date.now(), xml: seo.sitemapXml(urls) };
-            return res.send(sitemapCache.xml);
+            return res.send(xml);
         }
     }));
 

@@ -289,16 +289,24 @@ function apiBridge(apiRouter, apiPath, { body, ok, fail }) {
     };
 }
 
+/**
+ * A file address (robots.txt, sitemap.xml, /.well-known/…), not a page: it never has a Markdown twin. A trailing slash
+ * does not make it a page: Express routes /robots.txt/ to /robots.txt, so it is the same file (SEARCH-02 review, 12-22).
+ */
+const isFilePath = (p) => { const f = p.replace(/\/+$/, ''); return /\.[a-z0-9]{1,12}$/i.test(f) || /^\/\.well-known\//i.test(f); };
+
 function createWebRoutes({ config }) {
     const router = express.Router();
     // Markdown twin requests and the agent manifest/MCP card go to openvibe-shared/agent-layer, mounted after this
     // router: .md paths, ?format=markdown, an explicit text/markdown preference, and the manifest/MCP paths (the
     // rest of /.well-known/ is this router's — security.txt above all).
+    // A preference alone is for pages: a file (robots.txt, llms.txt, sitemap.xml, security.txt) has no twin, and
+    // sent to the layer it answered an agent's Markdown-first Accept with the JSON 404 (SEARCH-02, 12-22).
     router.use((req, res, next) => {
         const p = String(req.path || '');
         const agentPath = p === '/.well-known/agent.json' || p === '/.well-known/mcp.json' || p === '/.well-known/mcp';
         if (agentPath || p.endsWith('.md') || (req.query && req.query.format === 'markdown')
-            || req.accepts(['html', 'text/markdown']) === 'text/markdown') return next('router');
+            || (!isFilePath(p) && req.accepts(['html', 'text/markdown']) === 'text/markdown')) return next('router');
         return next();
     });
     const site = config.web.baseUrl;
@@ -374,6 +382,8 @@ function createWebRoutes({ config }) {
         const embedded = !!origins;
         const html = renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce: null, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...o, ...(embedded ? { embedded: true, embedOrigins: origins } : {}) });
         if (!sharedSeo.isCrawler(req.get('user-agent') || '')) res.set('Speculation-Rules', '"/speculation-rules.json"');
+        // One address, two answers: the HTML here and its Markdown twin by Accept (the agent layer). A cache keys on Accept.
+        res.vary('Accept');
         res.status(status).set('Cache-Control', o.cache || pageCache(req, actor, o)).set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), embedded ? origins.join(' ') : "'self'")).type('html')
             .send(html);
     };

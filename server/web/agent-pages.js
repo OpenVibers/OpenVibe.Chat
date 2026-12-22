@@ -31,6 +31,19 @@ function captureResponse() {
         setHeader(name, value) { this.headers[String(name)] = value; return this; },
         getHeader(name) { return this.headers[String(name)]; },
         removeHeader(name) { delete this.headers[String(name)]; },
+        // The page names what its answer varies on (res.vary, pages.js): kept here as Express keeps it, merged into one
+        // Vary header. Without it the page's render threw, the twin was not rendered here, and only the layer's HTTP
+        // fallback made one (SEARCH-02 review, 12-22).
+        vary(field) {
+            const key = Object.keys(this.headers).find((k) => k.toLowerCase() === 'vary') || 'Vary';
+            const have = String(this.headers[key] || '').split(/,\s*/).filter(Boolean);
+            for (const f of String(field || '').split(/,\s*/).filter(Boolean)) {
+                if (!have.some((h) => h === '*' || h.toLowerCase() === f.toLowerCase())) have.push(f);
+            }
+            if (key !== 'Vary') delete this.headers[key];
+            this.headers.Vary = have.join(', ');
+            return this;
+        },
         type(value) { this.headers['Content-Type'] = value === 'html' ? 'text/html; charset=utf-8' : String(value); return this; },
         location(url) { this.headers.Location = url; return this; },
         send(body) { this.body = body; this.headersSent = true; return this; },
@@ -72,4 +85,4 @@ function createAgentPages({ router }) {
     return { renderPublicPage };
 }
 
-module.exports = { createAgentPages, PUBLIC_PATH_RE };
+module.exports = { createAgentPages, PUBLIC_PATH_RE, anonymousRequest, captureResponse };
