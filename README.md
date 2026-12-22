@@ -89,7 +89,9 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
   `ov_now()`/`datetime()`); `0006_stop_live_mirror_triggers.sql` dropped the twelve read-mirror capture
   triggers, and `0009_drop_live_mirror_outbox.sql` drops `live_mirror_outbox` (a contract migration,
   after 0008's SDK outbox: a held contract would hold every migration after it).
-  `VALKEY_URL`/`VALKEY_PREFIX` put the per-actor rate-limit counters on Valkey instead of this process.
+  `VALKEY_URL`/`VALKEY_PREFIX` put the per-actor rate-limit counters on Valkey instead of this process:
+  with Valkey on, current rate-limit usage is shared across Chat processes and stays in place across a
+  Chat restart; without it a restart clears the in-process counters.
 - **The six chat tables** (`channel_moderators`, `channel_moderation_settings`, `emotes`, `user_tags`,
   `chat_ai_summaries`, `chat_timeline_events`): Chat's own since the C-04 cutover — Chat is their only
   writer, there is no authority switch any more. Live's writers go through Chat's APIs below and the
@@ -843,7 +845,9 @@ the same line at most 3 times in 30 s in a room, with punctuation-only lines cou
 the room's moderators exempt; DMs 10 a minute and 5 new conversations an hour, rooms 6 every 10 s, 6 rings a
 minute) stay. Past a limit: `429`
 problem+json `rate_limited` with `Retry-After`, one `[Limits]` log line and
-`chat_rate_limited_total{limit,window}`.
+`chat_rate_limited_total{limit,window}`. With `VALKEY_URL` (and `VALKEY_PREFIX`) set, these counters live
+on Valkey, are shared across Chat processes and keep the current rate-limit usage in place across a Chat
+restart. Without Valkey they live in this process and a restart forgets them.
 
 | Routes | Per caller |
 | --- | --- |
