@@ -1476,7 +1476,11 @@
     }
     btn.addEventListener('click', function () { if (pop) close(); else show(); });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && pop) { close(); btn.focus(); } });
-    document.addEventListener('click', function (e) { if (pop && !pop.contains(e.target) && !btn.contains(e.target)) close(); });
+    document.addEventListener('click', function (e) {
+      // Opening older context replaces the clicked result before the event reaches document.
+      var path = e.composedPath();
+      if (pop && path.indexOf(pop) === -1 && path.indexOf(btn) === -1) close();
+    });
   }
 
   function startGlobal() {
