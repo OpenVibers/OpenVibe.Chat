@@ -219,6 +219,7 @@ ${sheet}`,
             await require('./server-views').syncOwnership([
                 { kind: 'server', id: server.slug, owner: server.owner_subject || null },
                 { kind: 'room', id: String(room.id), owner: server.owner_subject || null },
+                ...(room.channel_slug ? [{ kind: 'channel', id: `${server.slug}/${room.channel_slug}`, owner: server.owner_subject || null }] : []),
             ]).catch(() => {});
         }
         if (room.forum_space) {

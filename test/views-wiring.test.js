@@ -79,7 +79,14 @@ t('static wiring: guarded OpenVibeViews.open, refs in page JSON, no service toke
     assert.ok(helper.includes('service-auth') && helper.includes("headers('openvibe.media'"), 'public owner counts use Chat\'s service principal after the owner check');
     assert.ok(helper.includes('/api/v1/views/counts') && helper.includes("set('real', '1')") && helper.includes("set('service', 'chat')") && helper.includes("set('kind', 'server')"));
     assert.ok(helper.includes('/internal/views/chat-ownership') && helper.includes('syncOwnership'), 'Chat binds trusted chat view ownership through Media\'s service-only route');
+    assert.ok(helper.includes('activateOwnership') && helper.includes('activate: true'), 'Chat activates Media\'s staged reader switch after the complete backfill');
     assert.ok(serverPages.includes('syncOwnership') && !serverPages.includes('creator:'), 'server pages send trusted ownership to Media, never a browser creator');
+    const servers = read('server/rooms/servers.js');
+    assert.ok(servers.includes('syncOwnership') && servers.includes('ownershipRefsForServer'), 'server visibility changes, channel archives and server deletion clear/bind Media ownership');
+    const rooms = read('server/rooms/rooms.js');
+    assert.ok(rooms.includes('syncOwnership') && rooms.includes('next.visibility === \'public\''), 'standalone room publication/withdrawal binds or clears Media ownership');
+    const accountData = read('server/chat/account-data.js');
+    assert.ok(accountData.includes('clearOwners') && accountData.includes('syncOwnership'), 'account erasure revokes Media ownership bindings for deleted/ownerless servers and rooms');
 });
 
 t('syncOwnership binds trusted chat refs through Chat\'s service principal and caches them', async () => {
@@ -256,7 +263,10 @@ t('backfillOwnership sends existing public servers, rooms, channels and standalo
     };
     const out = await backfillOwnership({ fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer chat-service-token' }), mediaUrl: 'http://media.test/' });
     assert.strictEqual(out.ok, true);
+    assert.strictEqual(out.activated, true, 'a complete backfill activates Media\'s staged reader switch');
     assert.ok(out.refs >= 3 && out.batches >= 1);
+    const activateCall = calls.find((c) => c.body.activate === true);
+    assert.ok(activateCall && Array.isArray(activateCall.body.refs) && activateCall.body.refs.length === 0, 'activation is an explicit Chat-service call after the refs');
     const refs = calls.flatMap((c) => c.body.refs);
     assert.ok(calls.every((c) => c.url === 'http://media.test/internal/views/chat-ownership' && c.headers.Authorization === 'Bearer chat-service-token'));
     const find = (kind, id) => refs.find((r) => r.kind === kind && r.id === String(id));
@@ -314,6 +324,7 @@ t('backfillOwnership persists a resumable cursor across capped startups instead 
     }
     assert.strictEqual(out.ok, true);
     assert.strictEqual(out.capped, false);
+    assert.strictEqual(out.activated, true, 'the uncapped full pass activates the staged switch');
     assert.deepStrictEqual(JSON.parse(await db.getMeta('views.chat_ownership.backfill_cursor')), {
         phase: 'servers', nextServerId: 0, currentServerId: null, currentRoomId: -1, pendingChannel: false, standaloneAfterId: -1,
     }, 'a full pass resets the cursor for the next startup cycle');

@@ -177,6 +177,41 @@ async function syncOwnership(refs, opts = {}) {
 
 function resetOwnershipCache() { _ownersSynced.clear(); }
 
+/**
+ * Activate Media's staged Chat ownership reader switch after a complete trusted backfill. Best effort: returns true
+ * when Media accepted it. Never throws.
+ */
+async function activateOwnership(opts = {}) {
+    const fetchImpl = opts.fetchImpl || globalThis.fetch;
+    const timeoutMs = opts.timeoutMs || 1000;
+    try {
+        const auth = await authHeadersFor(opts);
+        if (!auth) return false;
+        const base = String(opts.mediaUrl || (config.media && config.media.baseUrl) || 'http://127.0.0.1:4100').replace(/\/+$/, '');
+        const res = await fetchImpl(`${base}/internal/views/chat-ownership`, {
+            method: 'POST',
+            headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...auth },
+            body: JSON.stringify({ refs: [], activate: true }),
+            signal: AbortSignal.timeout(timeoutMs),
+        });
+        return !!(res && res.ok);
+    } catch { return false; }
+}
+
+/** Refs for one server and its rooms (owner or null per ref) for ownership binding/clearing on lifecycle changes. */
+function ownershipRefsForServer(server, rooms = [], owner = server && server.owner_subject ? String(server.owner_subject) : null) {
+    const refs = [];
+    const slug = server && server.slug ? String(server.slug) : '';
+    if (!slug) return refs;
+    refs.push({ kind: 'server', id: slug, owner });
+    for (const r of Array.isArray(rooms) ? rooms : []) {
+        if (!r || r.id == null) continue;
+        refs.push({ kind: 'room', id: String(r.id), owner });
+        if (r.channel_slug) refs.push({ kind: 'channel', id: `${slug}/${r.channel_slug}`, owner });
+    }
+    return refs;
+}
+
 // Startup backfill bounds: a large deployment could have tens of thousands of chat refs; page the keyset reads
 // (servers, rooms and standalone rooms) and flush to Media in 200-ref batches so memory stays bounded, with an
 // explicit overall ceiling on one startup pass. The position after the last successfully flushed batch is persisted
@@ -321,7 +356,7 @@ async function backfillOwnership(opts = {}) {
     const pageSize = Number.isFinite(pageSizeRaw) && pageSizeRaw > 0 ? Math.min(1000, pageSizeRaw) : BACKFILL_PAGE_SIZE;
     const maxRaw = parseInt(opts.maxRefs, 10);
     const maxRefs = Number.isFinite(maxRaw) && maxRaw > 0 ? Math.min(100000, maxRaw) : BACKFILL_MAX_REFS;
-    let refs = 0, batches = 0, ok = true, capped = false;
+    let refs = 0, batches = 0, ok = true, capped = false, activated = false;
     const pending = [];
     const startCursor = opts.resetCursor ? freshBackfillCursor() : await loadBackfillCursor(db);
     let committedCursor = startCursor;
@@ -343,8 +378,9 @@ async function backfillOwnership(opts = {}) {
         if (pending.length >= 200 && !await flush()) break;
     }
     if (ok) await flush(true);
+    if (ok && !capped) activated = await activateOwnership(opts);
     if (ok && !capped) await saveBackfillCursor(db, freshBackfillCursor());
-    return { refs, batches, ok, capped };
+    return { refs, batches, ok, capped, activated };
 }
 
-module.exports = { countsForServer, countsForRooms, syncOwnership, backfillOwnership, resetOwnershipCache };
+module.exports = { countsForServer, countsForRooms, syncOwnership, activateOwnership, ownershipRefsForServer, backfillOwnership, resetOwnershipCache };
