@@ -19,13 +19,7 @@
     }
     function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
     var noteTimer = 0;
-    function showNote(text, href) {
-        if (!note) return;
-        note.textContent = text;
-        note.hidden = false;
-        window.clearTimeout(noteTimer);
-        // Only a successful Paste receipt can attach a link, and it must point
-        // to this deployment's Community paste page. Ordinary replies are text.
+    function pasteAnchor(href) {
         if (typeof href === 'string' && cfg.communityUrl) {
             try {
                 var base = new URL(cfg.communityUrl), url = new URL(href);
@@ -35,11 +29,22 @@
                     && /^[a-z0-9][a-z0-9_-]{0,159}$/i.test(url.pathname.slice(path.length))) {
                     var link = el('a', null, 'Open paste');
                     link.href = url.href; link.target = '_blank'; link.rel = 'noopener';
-                    note.appendChild(document.createTextNode(' '));
-                    note.appendChild(link);
-                    return; // keep the result reachable until the next note
+                    return link;
                 }
-            } catch (_) { /* Show the text without an unrecognized link. */ }
+            } catch (_) { /* Unrecognized paste URL. */ }
+        }
+        return null;
+    }
+    function showNote(text, href) {
+        if (!note) return;
+        note.textContent = text;
+        note.hidden = false;
+        window.clearTimeout(noteTimer);
+        var link = pasteAnchor(href);
+        if (link) {
+            note.appendChild(document.createTextNode(' '));
+            note.appendChild(link);
+            return;
         }
         noteTimer = window.setTimeout(() => { note.hidden = true; }, 6000);
     }
@@ -153,14 +158,36 @@
         if (!next.size) emptyMessage('No messages yet.');
         if (stick) toBottom();
     }
+    function isRoomContent(m) {
+        return m.type === 'gotti' || (m.type === 'system' && m.kind === 'paste_shared');
+    }
+    function contentRow(m) {
+        if (!same(m.channel_user_id, cfg.channelUserId) || (m.stream_id || null) !== stream) return null;
+        var item, row;
+        if (m.type === 'gotti') {
+            if (typeof m.gif_url !== 'string' || !/^https:\/\/media1\.tenor\.com\/[a-z0-9/_-]+\.gif$/i.test(m.gif_url)) return null;
+            item = el('img', 'oc-channel-gif');
+            item.alt = 'Gotti GIF'; item.referrerPolicy = 'no-referrer'; item.src = m.gif_url;
+            row = rowFor(m);
+        } else {
+            item = pasteAnchor(m.href);
+            if (!item) return null;
+            row = rowFor({ ...m, message: 'shared a paste.' });
+        }
+        var body = row.querySelector('.oc-text');
+        body.appendChild(document.createTextNode(' '));
+        body.appendChild(item);
+        return row;
+    }
     function apply(m) {
         var id = idOf(m.id), row = existing(id);
         if (m.type === 'clear') {
             feed.replaceChildren();
             emptyMessage('Chat cleared on this screen.');
-        } else if (m.type === 'chat' && (id || m.is_action === true || m.transient_action === true) && visibleRow(m)) {
+        } else if ((isRoomContent(m) || (m.type === 'chat' && (id || m.is_action === true || m.transient_action === true))) && visibleRow(m)) {
             if (row) return; // snapshot already includes this saved line
-            var stick = nearBottom() || same(cfg.me, m.user_id), fresh = rowFor(m);
+            var stick = nearBottom() || same(cfg.me, m.user_id), fresh = isRoomContent(m) ? contentRow(m) : rowFor(m);
+            if (!fresh) return;
             emptyMessage('');
             var before = id && Array.from(feed.children).find((r) => idOf(r.dataset.id) && byId(id, r.dataset.id) < 0);
             feed.insertBefore(fresh, before || null);
@@ -322,7 +349,7 @@
                 return;
             }
             if (m.type === 'channel_send_result') { settle(m); return; }
-            if (roomReady && ['chat', 'chat_edited', 'delete-messages', 'clear'].includes(m.type)) {
+            if (roomReady && (isRoomContent(m) || ['chat', 'chat_edited', 'delete-messages', 'clear'].includes(m.type))) {
                 if (snapshot?.events.length === 300) backfill();
                 if (snapshot) snapshot.events.push(m);
                 apply(m);

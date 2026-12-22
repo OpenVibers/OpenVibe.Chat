@@ -31,6 +31,7 @@ const wordFilter = require('./word-filter');
 const globalStandard = require('./global-standard');
 const ttsEngine = require('./tts-engine');
 const soundboard = require('./soundboard-service');
+const reservedCommands = require('./reserved-commands');
 const audioQueue = require('./audio-queue');
 const dm = require('./dm');
 const linkCards = require('./link-cards');
@@ -68,7 +69,10 @@ const SUB_ONLY_REFUSED = 'This chat is in sub-only mode: only subscribers of thi
 const SUB_ONLY_ANON = 'This chat is in sub-only mode: sign in and subscribe to chat.';
 // A person's own lines: what someone who blocked them on the network no longer gets (network-blocks.js).
 const { publicFrameJson } = require('./public-rows');
-const LINE_FRAMES = new Set(['chat', 'tts', 'tts-audio']);
+// Paste's public notice historically has no user ID. A symbol keeps its author available
+// for the room's block check without serializing that identity onto the socket.
+const pasteAuthor = Symbol('paste author');
+const LINE_FRAMES = new Set(['chat', 'tts', 'tts-audio', 'gotti']);
 const DEFAULT_SLUR_NUDGE = 'This streamer enabled Anti-Slur Nudge for this chat. Free speech is still alive, but this lane is closed today. Try a different word and keep it funny.';
 // Global chat is OpenVibe's own room, read on every site: the built-in slur list always applies there. Stream and
 // channel chats keep each streamer's own choice (the Anti-Slur Nudge settings).
@@ -97,10 +101,12 @@ const ROBOT_LINE_WORDS = new Set(['drive', 'join', 'line', 'turn', 'leave']);
 
 // Live's media effect wraps both validation and post-queue errors in HTTP 400.
 // Only recognized rejections that happened before queuing/payment are safe to retry.
-const mediaRefusal = /^(?:Usage: !sr <media url>|Give me a link to queue\.|Only direct media URLs are supported right now|Only http and https links are supported|Unsupported media URL\. Supported: YouTube, Vimeo, direct audio\/video files|Media requests are disabled for this channel|(?:YouTube|Vimeo|Direct media|Live stream) requests are disabled for this channel|That media is already in the queue|You already have \d+ active request\(s\) in queue|Too long \(\d+m\d+s\)\. Max allowed: \d+m\.|Not enough OpenCoins — this costs \d+\.|Not enough channel points — this costs \d+, you have \d+\.)$/;
+const mediaRefusal = /^(?:Usage: !sr <media url>|Give me a link to queue\.|Only direct media URLs are supported right now|Only http and https links are supported|Unsupported media URL\. Supported: YouTube, Vimeo, direct audio\/video files|Media requests are disabled for this channel|(?:YouTube|Vimeo|Direct media|Live stream) requests are disabled for this channel|That media is already in the queue|You already have \d+ active request\(s\) in queue|Too long \(\d+m\d+s\)\. Max allowed: \d+m\.|Not enough Vibes — this costs (?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?\.|Not enough OpenCoins — this costs \d+\.|Not enough channel points — this costs \d+, you have \d+\.)$/;
 // The current Live wire does not distinguish known pre-write refusals from an ambiguous
 // 400/502. Match only its fixed, pre-dispatch messages; never infer from the status alone.
-const mediaLookupRefusals = new Set([
+const mediaPreChargeRefusals = new Set([
+    'OpenCoins wallet unavailable — link your OpenVibe.Network account first.',
+    'Payments, donations and cashouts are paused for maintenance. Nothing was charged — please try again later.',
     'That address is not reachable from here',
     'Could not resolve that host',
     'This channel charges per minute, and the length of that link could not be read.',
@@ -1680,24 +1686,32 @@ class ChatServer {
     }
 
     async handleBangCommand(ws, client, text, commandReply = null) {
-        const reply = (status, message) => commandReply
-            ? commandReply(status, message) : (message && this.sendTo(ws, { type: 'system', message }));
         const parts = text.trim().split(/\s+/);
         const cmd = parts[0].toLowerCase();
-
-        // A !command may be an Element trigger (Elements, stage 1). Commands bypass the normal chat
-        // line path, so this is the one place they reach Live's existing chat-message effect; Live runs
-        // an element only if its library listens for that command, and a signed-in person is required.
-        if (client.channelUserId && client.user?.id) {
-            try {
-                ctx.effects.chatMessage({
-                    element: true, element_command: true,
-                    stream_id: client.streamId || null, channel_user_id: client.channelUserId,
-                    user_id: client.user.id, username: client.user.display_name || client.user.username,
-                    message: text,
-                }).catch(() => { /* the element trigger is not worth a user-visible error */ });
-            } catch { /* non-critical */ }
-        }
+        const room = { streamId: client.streamId, channelUserId: client.channelUserId };
+        // Live can charge for a matching Element without returning its outcome. Capture the
+        // original actor and room, and never dispatch one ahead of a retryable refusal.
+        const element = room.channelUserId && client.user?.id && {
+            element: true, element_command: true,
+            stream_id: room.streamId || null, channel_user_id: room.channelUserId,
+            user_id: client.user.id, username: client.user.display_name || client.user.username,
+            message: text,
+        };
+        let elementSent = false;
+        const triggerElement = () => {
+            if (!element || elementSent) return;
+            elementSent = true;
+            ctx.effects.chatMessage(element).catch(() => {});
+        };
+        if (!commandReply) triggerElement(); // Legacy sockets have no correlated command result.
+        const reply = (status, message) => {
+            if (!commandReply) {
+                if (message) this.sendTo(ws, { type: 'system', message });
+                return;
+            }
+            if (status === 'performed') triggerElement();
+            commandReply(status, message);
+        };
 
         // Arena: !hype / !beef / !arena (Live server/arena/arena-chat.js) — chat can only hype; the Arena
         // is pure mic. Live runs the command. When Live delivers through Chat's ingress (LIVE_CHAT_INGRESS)
@@ -1756,8 +1770,9 @@ class ChatServer {
                 subject: client.user?.subject_id || null,
                 anon_id: client.anonId,
                 role,
-                stream_id: client.streamId,
-                is_global: !client.streamId,
+                stream_id: room.streamId,
+                channel_user_id: room.channelUserId,
+                is_global: !room.streamId && !room.channelUserId,
                 avatar_url: client.user?.avatar_url || null,
                 profile_color: client.user?.profile_color || '#999',
                 message: GOTTI_CAPTION,
@@ -1781,11 +1796,9 @@ class ChatServer {
                 } catch { /* non-critical */ }
             }
 
-            const streamId = client.streamId;
-            if (streamId) await this.broadcastToStream(streamId, gottiMsg);
-            else await this.broadcastGlobal(gottiMsg);
+            await this._broadcastToRoom(room, gottiMsg);
             if (commandReply) reply('performed', 'GIF sent.');
-            if (streamId) await this.forwardToGlobal(streamId, gottiMsg);
+            if (room.streamId) await this.forwardToGlobal(room.streamId, gottiMsg);
             return;
         }
 
@@ -1808,11 +1821,16 @@ class ChatServer {
                 reply('refused', 'Usage: !sb <sound-id or 101soundboards URL> [100p|-100p] [0.5-3 speed]');
                 return;
             }
-            await this.processSoundboard(ws, client, text, commandReply);
+            await this.processSoundboard(ws, client, text, commandReply && reply);
             return;
         }
 
         if (!client.streamId) {
+            if (commandReply && element && !reservedCommands.has(cmd.slice(1))) {
+                triggerElement();
+                reply('uncertain', 'The channel command was not confirmed.');
+                return;
+            }
             reply('refused', 'Media request commands only work in a stream chat.');
             return;
         }
@@ -1871,7 +1889,7 @@ class ChatServer {
                         });
                     }).catch((err) => {
                         if (commandReply && (deniedEffect(err) || (err?.status === 400
-                            && (mediaRefusal.test(err.message) || mediaLookupRefusals.has(err.message))))) {
+                            && (mediaRefusal.test(err.message) || mediaPreChargeRefusals.has(err.message))))) {
                             reply('refused', err.status === 400 ? err.message : 'Live refused the media request.');
                         } else if (commandReply) reply('uncertain', 'The media request was not confirmed.');
                         else this.sendTo(ws, { type: 'system', message: err.message || 'Failed to add media request.' });
@@ -1966,12 +1984,14 @@ class ChatServer {
                         '!liftup': 'lift_up', '!liftdown': 'lift_down',
                         '!headup': 'head_up', '!headdown': 'head_down',
                     };
+                    triggerElement();
                     this._hardwareCommand(ws, stream, cozmoMap[cmd], client);
                     return;
                 }
 
                 case '!say': {
                     if (!args) return;
+                    triggerElement();
                     this._hardwareCommand(ws, stream, `say:${args.slice(0, 200)}`, client);
                     return;
                 }
@@ -1980,7 +2000,8 @@ class ChatServer {
                     // Unknown !command → try a per-channel viewer-uploaded sound clip.
                     // Forward trailing tokens (e.g. "500p", "0.5") as pitch/speed args.
                     // Not a sound: maybe a button on the channel's robot (!ir_light, !cycle_gear …), pressed quietly.
-                    if ((await this.triggerChannelSound(ws, client, stream, cmd.slice(1), parts.slice(1), null, commandReply)) === false) {
+                    if ((await this.triggerChannelSound(ws, client, stream, cmd.slice(1), parts.slice(1), null, commandReply && reply)) === false) {
+                        triggerElement();
                         this._robotButton(stream, cmd.slice(1), client, ws);
                     }
                     return;
@@ -2492,6 +2513,7 @@ class ChatServer {
                 }
                 {
                     const title = `Chat paste by ${client.user?.display_name || client.displayName || client.username || 'anon'}`;
+                    const username = client.displayName || client.username || 'Anonymous';
                     const userId = client.userId || client.user?.id || null;
                     // Pastes: Live's pastes-client posts them to OpenVibe.Community, which owns pastes.
                     // Stay with the originating room even if the socket rejoins while Community answers.
@@ -2511,8 +2533,9 @@ class ChatServer {
                         if (commandReply) reply('performed', 'Paste shared.', pasteUrl);
                         // Preserve the public room notice and the legacy wire shape.
                         await this._broadcastToRoom(room, {
-                            type: 'system',
-                            message: `📋 ${client.displayName || client.username || 'Anonymous'} shared a paste: ${pasteUrl}`,
+                            type: 'system', kind: 'paste_shared', href: pasteUrl, username, [pasteAuthor]: userId,
+                            channel_user_id: room.channelUserId, stream_id: room.streamId,
+                            message: `📋 ${username} shared a paste: ${pasteUrl}`,
                         });
                     }).catch((err) => {
                         if (commandReply && err?.status === 502 && err.message === pasteNeedsSignIn) reply('refused', pasteNeedsSignIn);
@@ -3104,11 +3127,12 @@ class ChatServer {
      * Computed once per frame object, however many rooms it goes to.
      */
     async _blockersOf(data) {
-        if (!data || typeof data !== 'object' || !LINE_FRAMES.has(data.type)) return null;
+        if (!data || typeof data !== 'object' || (!LINE_FRAMES.has(data.type)
+            && !data[pasteAuthor])) return null;
         if (this._blockMemo.has(data)) return this._blockMemo.get(data);
         let out = null;
         try {
-            let authorId = data.user_id || null;
+            let authorId = data.user_id || data[pasteAuthor] || null;
             if (!authorId && data.type === 'tts-audio' && /^user:/.test(String(data.sender_key || ''))) {
                 authorId = (await ctx.getUserByUsername(String(data.sender_key).slice(5)))?.id || null;
             }

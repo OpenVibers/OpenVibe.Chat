@@ -43,12 +43,7 @@ async function channelWithPolicy(userId) {
 
 const router = express.Router();
 
-// Commands already handled elsewhere in chat — cannot be overridden by a sound.
-const RESERVED_COMMANDS = new Set([
-    'sb', 'gotti', 'sr', 'yt', 'youtube', 'req', 'request', 'queue', 'np',
-    'nowplaying', 'watching', 'skip', 'mediahelp', 'say',
-    'forward', 'backward', 'left', 'right', 'liftup', 'liftdown', 'headup', 'headdown',
-]);
+const RESERVED_COMMANDS = require('./reserved-commands');
 
 const MIME_TO_EXT = {
     'audio/mpeg': '.mp3', 'audio/mp3': '.mp3', 'audio/wav': '.wav', 'audio/x-wav': '.wav',

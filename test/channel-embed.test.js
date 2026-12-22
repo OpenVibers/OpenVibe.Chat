@@ -218,6 +218,28 @@ t('only the sender receives the persisted receipt, including a retry after recon
     } finally { author.close(); reader.close(); }
 });
 
+t('offline Element commands keep an unknown result and refused offline media never triggers one', async () => {
+    const chat = require('../server/chat/chat-server');
+    const clock = chat._testNow, effect = h.ctx.effects.chatMessage;
+    const presses = [];
+    const ws = await h.ws({ token: alice.token });
+    let time = Date.now();
+    try {
+        ws.sendJson({ type: 'join', channelUserId: cold.id, channel_embed: true, join_id: 7 });
+        assert.equal((await ws.next(m => m.type === 'auth' && m.join_id === 7)).stream_id, null);
+        chat._testNow = () => time;
+        h.ctx.effects.chatMessage = async body => { presses.push(body.message); return { coin: null }; };
+        for (const [message, expected] of [['!dance', 'uncertain'], ['!sr https://media.example/offline.mp4', 'refused']]) {
+            const send_id = require('node:crypto').randomUUID();
+            time += 5000;
+            ws.sendJson({ type: 'chat', channel_user_id: cold.id, stream_id: null, message, send_id });
+            const result = await ws.next(m => m.type === 'channel_send_result' && m.send_id === send_id);
+            assert.equal(result.status, expected);
+        }
+        assert.deepEqual(presses, ['!dance']);
+    } finally { ws.close(); h.ctx.effects.chatMessage = effect; chat._testNow = clock; }
+});
+
 t('command outcomes and private replies do not become public messages or durable chat receipts', async () => {
     const { randomUUID } = require('crypto');
     const chat = require('../server/chat/chat-server'), clock = chat._testNow;
@@ -311,6 +333,18 @@ t('command outcomes and private replies do not become public messages or durable
         assert.equal(paste.href, 'https://openvibe.community/p/abc123');
         const pasteNotice = await guest.next(m => m.type === 'system' && m.message.includes(paste.href));
         assert.ok(!Object.hasOwn(pasteNotice, 'send_id'), 'the public Paste notice is not the sender-only receipt');
+        // Alice blocked Mallory. These authored room events obey the same visibility as her lines.
+        const beforeBlocked = author.all.length;
+        await command('!gotti', 'performed', /GIF sent/, guest);
+        overrides.paste = { status: 200, body: { paste: { slug: 'blocked-author' } } };
+        try { await command('/paste blocked author', 'performed', /Paste shared/, guest); }
+        finally { delete overrides.paste; }
+        await mod.next(m => m.type === 'gotti' && m.user_id === mallory.id);
+        const anonymousNotice = await mod.next(m => m.kind === 'paste_shared' && m.href.endsWith('/blocked-author'));
+        assert.equal(anonymousNotice.username, 'Anonymous');
+        assert.ok(!Object.hasOwn(anonymousNotice, 'user_id'));
+        await author._barrier();
+        assert.ok(!author.all.slice(beforeBlocked).some(m => m.type === 'gotti' || m.kind === 'paste_shared'));
         await command('/paste', 'refused', /Usage: \/paste/);
         overrides.paste = { status: 403, body: { error: 'not permitted' } };
         await command('/paste Refused fixture', 'refused', /refused the paste/);
@@ -349,10 +383,49 @@ t('command outcomes and private replies do not become public messages or durable
                 await command(text, 'performed', /Added to the media queue/);
             });
         }
+        for (const reason of [
+            'Not enough Vibes — this costs 1,234.50.',
+            'Not enough Vibes — this costs 25.',
+            'Not enough OpenCoins — this costs 25.',
+            'OpenCoins wallet unavailable — link your OpenVibe.Network account first.',
+            'Payments, donations and cashouts are paused for maintenance. Nothing was charged — please try again later.',
+        ]) {
+            await verify(reason, async () => {
+                overrides['media-queue:add'] = { status: 400, body: { error: reason } };
+                try { assert.equal((await command(media, 'refused', /./)).message, reason); }
+                finally { delete overrides['media-queue:add']; }
+            });
+        }
+        // Model Live's chat-message endpoint: only a matching Element bills. Its response
+        // contains no indication of whether an Element ran.
+        for (const matching of [true, false]) {
+            await verify('unchanged retry with matching Element = ' + matching, async () => {
+                const saved = h.ctx.effects.chatMessage;
+                const text = media + '?element=' + matching;
+                let presses = 0, charges = 0;
+                h.ctx.effects.chatMessage = async (body) => {
+                    if (!body.element_command || body.message !== text) return saved(body);
+                    presses++;
+                    if (matching) charges++;
+                    return { coin: null };
+                };
+                try {
+                    overrides['media-queue:add'] = { status: 400, body: { error: 'Not enough OpenCoins — this costs 25.' } };
+                    await command(text, 'refused', /Not enough OpenCoins/);
+                    assert.deepEqual([presses, charges], [0, 0], 'refusing the primary command cannot submit an Element');
+                    const currency = matching ? 'opencoins' : 'vibes';
+                    overrides['media-queue:add'] = { status: 200, body: { request: { id: 314, title: 'Fixture media',
+                        currency, cost: 25, username: alice.username } } };
+                    await command(text, 'performed', /Added to the media queue/);
+                    assert.deepEqual([presses, charges], [1, matching ? 1 : 0]);
+                } finally { h.ctx.effects.chatMessage = saved; delete overrides['media-queue:add']; }
+            });
+        }
         overrides['media-queue:add'] = { status: 403, body: { error: 'not permitted' } };
         await command(media, 'refused', /refused the media request/);
         for (const bad of [
             { status: 400, body: { error: 'The wallet reply could not be confirmed' } },
+            { status: 400, body: { error: 'Could not record the paid request' } },
             { status: 503, body: {} },
             { status: 200, body: { request: { title: 'incomplete result' } } },
             { disconnect: true },
@@ -432,7 +505,8 @@ t('command outcomes and private replies do not become public messages or durable
         h.live.mediaState.queue = [];
         await command('!queue', 'performed', /The media queue is empty/);
         await command('/not-a-chat-command', 'refused', /Unknown command:/);
-        assert.ok(!guest.all.some(m => observed.includes(m.send_id) || /^(?:Queued: #1 Private reply fixture queue|Color set to|Commands: \/help|Your Bench vote is counted|Private Rundown fixture reply|GIF sent)/.test(m.message || '')), 'the same-room witness did not receive private content');
+        const ownReceipts = new Set(ids.filter(id => !observed.includes(id)));
+        assert.ok(!guest.all.some(m => observed.includes(m.send_id) || (!ownReceipts.has(m.send_id) && /^(?:Queued: #1 Private reply fixture queue|Color set to|Commands: \/help|Your Bench vote is counted|Private Rundown fixture reply|GIF sent)/.test(m.message || ''))), 'the same-room witness did not receive private content');
         for (const send of ids) assert.ok(!await h.db.get('SELECT 1 FROM channel_send_receipts WHERE send_id = ?', [send]));
         time += 5000;
         legacy.sendJson({ type: 'chat', message: '/help' });

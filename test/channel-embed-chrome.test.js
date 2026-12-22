@@ -91,6 +91,7 @@ function browserControls() {
         }
         send(raw) {
             const msg = JSON.parse(raw);
+            if (msg.type === 'chat') this.chatSends = (this.chatSends || 0) + 1;
             if (window.fixtureMissSend && msg.type === 'chat') {
                 window.fixtureMissSend = false; this.close(); return;
             }
@@ -275,7 +276,7 @@ on('room')('reconnect does not confuse repeated text, replays ordered current ID
             await type(view, '/spoiler second confirmed cue', true);
             await wait(() => lost, 'persisted receipt was lost with the socket');
             await wait(() => view('document.getElementById("oc-input").value === ""'), 'private receipt returns after reconnect and clears the matching unchanged draft');
-            assert.ok(await byText(view, 'second confirmed cue'));
+            await wait(() => byText(view, 'second confirmed cue'), 'the independent history snapshot restores the saved row');
         } finally { chat._testNow = origClock; chat._channelSendResult = reply; }
     });
 });
@@ -329,6 +330,72 @@ on('room')('temporary socket sign-in and offline → started → ended lifecycle
         await h.ctx.sync();
         await wait(() => page.evaluate('document.querySelector("#oc-channel-status").textContent==="@channelstar" && !document.querySelector("#oc-input").disabled'), 'end returns to the offline room');
     });
+});
+
+on('content')('GIFs and paste links reach author and guest in the selected room', async () => {
+    const global = await h.ws(), other = await h.ws();
+    other.sendJson({ type: 'join', channel: me.username, channelUserId: me.id, channel_embed: true, join_id: 12 });
+    await other.next(m => m.type === 'auth' && m.join_id === 12);
+    const originalClock = chat._testNow;
+    let time = Date.now(), sid;
+    chat._testNow = () => time;
+    const observations = [];
+    try {
+        for (const live of [false, true]) {
+            if (live) { sid = h.addStream(owner.id, h.addChannel(owner.id)); await h.ctx.sync(); }
+            await tab(390, 'light', author => tab(390, 'light', async (guest) => {
+                for (const page of [author, guest]) {
+                    page.on('Fetch.requestPaused', ({ requestId }) => page.send('Fetch.fulfillRequest', {
+                        requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'image/gif' }],
+                        body: 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==',
+                    }));
+                    await page.send('Fetch.enable', { patterns: [{ urlPattern: 'https://media1.tenor.com/*' }] });
+                    await openDirect(page, 390, 'light', page === author);
+                    await wait(() => page.evaluate('performance.getEntriesByType("resource").some(r => r.name.includes("/history?"))'), 'room snapshot loaded');
+                }
+                await ready(author.evaluate);
+                const start = global.all.length;
+                for (const [command, result] of [['!gotti', 'GIF sent.'], ['/paste fixture', 'Paste shared.'], ['/help', 'Commands: /help']]) {
+                    time += 5000;
+                    await type(author.evaluate, command, true);
+                    await wait(() => author.evaluate('document.querySelector("#oc-channel-note").textContent.includes(' + JSON.stringify(result) + ')'), result);
+                    assert.equal(await draft(author.evaluate), '');
+                }
+                for (const [ws, client] of chat.clients) {
+                    if (client.user?.id === me.id) chat.sendTo(ws, { type: 'system', message: 'private socket answer' });
+                }
+                const marker = 'fixture room barrier ' + live;
+                time += 5000;
+                await type(author.evaluate, '/me ' + marker, true);
+                for (const page of [author, guest]) {
+                    await wait(() => page.evaluate('document.querySelector("#oc-feed").textContent.includes(' + JSON.stringify(marker) + ')'), 'public room barrier');
+                    const seen = await page.evaluate(`(async () => {
+                        const feed = document.querySelector('#oc-feed'), img = feed.querySelector('img[src^="https://media1.tenor.com/"]');
+                        if (img) await img.decode();
+                        return { gif: !!img?.naturalWidth, paste: !!feed.querySelector('a[href="https://openvibe.community/p/abc123"]'),
+                            private: ['Commands: /help', 'GIF sent.', 'Paste shared.', 'private socket answer'].some(s => feed.textContent.includes(s)) };
+                    })()`);
+                    observations.push({ live, reader: page === author ? 'author' : 'guest', ...seen });
+                }
+                await h.settle(global, other);
+                const gifs = global.all.slice(start).filter(m => m.type === 'gotti');
+                observations.push({ live, globalGifs: gifs.map(m => m.source_stream_id || 'unscoped') });
+                assert.ok(!global.all.some(m => m.message?.includes('/p/abc123')));
+                assert.ok(!other.all.some(m => m.type === 'gotti' || m.message?.includes('/p/abc123')));
+            }));
+        }
+        time += 5000;
+        global.sendJson({ type: 'chat', message: '!gotti' });
+        const ownGif = await global.next(m => m.type === 'gotti' && m.is_global && m.user_id == null);
+        assert.ok(!ownGif.channel_user_id && !ownGif.source_stream_id);
+        assert.deepEqual(observations, [false, true].flatMap(live => [
+            ...['author', 'guest'].map(reader => ({ live, reader, gif: true, paste: true, private: false })),
+            { live, globalGifs: live ? [sid] : [] },
+        ]));
+    } finally {
+        global.close(); other.close(); chat._testNow = originalClock;
+        if (sid) { h.live.streams.delete(sid); await h.ctx.sync(); }
+    }
 });
 
 on('commands')('the signed-in command outcome and URL renderer match across viewport and theme', async () => {
@@ -424,6 +491,21 @@ on('commands')('the signed-in command outcome and URL renderer match across view
                     await retry('!sr https://media.example/fixture.mp4', 'length of that link could not be read', 'Added to the media queue.', 'media-queue:add', {
                         status: 400, body: { error: 'This channel charges per minute, and the length of that link could not be read.' }
                     });
+                    const refusal = ['Not enough Vibes — this costs 1.25.', 'OpenCoins wallet unavailable — link your OpenVibe.Network account first.',
+                        'Payments, donations and cashouts are paused for maintenance. Nothing was charged — please try again later.', 'Not enough OpenCoins — this costs 25.'][n - 1];
+                    const request = '!sr https://media.example/payment-' + n + '.mp4';
+                    await retry(request, refusal, 'Added to the media queue.', 'media-queue:add', { status: 400, body: { error: refusal } });
+                    const unknown = n % 2 ? 'The Vibes charge could not be confirmed'
+                        : 'Could not reach the OpenCoins wallet — nothing was queued. If you were charged, it is refunded automatically.';
+                    overrides['media-queue:add'] = n === 4 ? { disconnect: true } : { status: 400, body: { error: unknown } };
+                    try {
+                        await run(request, 'It may already have run', true);
+                        const sends = await view('window.testChannelSocket.chatSends');
+                        await submit(view);
+                        assert.equal(await view('window.testChannelSocket.chatSends'), sends);
+                        assert.match(await view('document.querySelector("#oc-channel-note").textContent'), /Edit the draft/);
+                        assert.equal(await draft(view), request);
+                    } finally { delete overrides['media-queue:add']; }
                     overrides['bench-vote'] = { status: 200, body: { ok: true, message: 'Your Bench vote is counted.' } };
                     overrides['arena-command'] = { status: 200, body: { handled: true, replies: [{ type: 'system', message: 'Private Rundown fixture reply' }] } };
                     try {
