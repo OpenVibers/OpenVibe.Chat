@@ -29,9 +29,14 @@
   var SMILE = '<svg class="oc-i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/></svg>';
   var feed = document.getElementById('oc-feed');
   var aiMark = window.ovChatAiMark;
-  var roomFeed = feed && cfg.view === 'global' && (cfg.roomCards || feed.hasAttribute && feed.hasAttribute('data-room-filter')) &&
-    window.OvGlobalRoomFeed ? window.OvGlobalRoomFeed(feed) : null;
-  function renderGlobal(m) { return roomFeed ? roomFeed.render(m, globalItem) : globalItem(m); }
+  var roomCards = feed && cfg.view === 'global' && (cfg.roomCards || feed.hasAttribute && feed.hasAttribute('data-room-filter'));
+  var roomFeed = roomCards && window.OvGlobalRoomFeed ? window.OvGlobalRoomFeed(feed) : null;
+  function renderGlobal(m) {
+    if (roomFeed) return roomFeed.render(m, globalItem);
+    // Keep AI viewer messages inside labeled room cards if the card renderer fails to load.
+    if (roomCards && m && (aiMark ? aiMark.isMessage(m) : m.source_platform === 'ai' || m.is_ai === true)) return null;
+    return globalItem(m);
+  }
   function addAiMark(row, m) {
     if (aiMark && aiMark.isMessage(m)) {
       // This HTML contains only the Shared helper's constant badge; no message text.

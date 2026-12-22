@@ -35,7 +35,7 @@ const wire = (origin, id, text, ai = false) => ({ type: 'chat', id, message_type
     is_global: origin === 'global', ...(ai ? { source_platform: 'ai' } : {}),
     ...(origin === 'room' ? { stream_channel: 'gravegatekeeper', stream_channel_name: 'GraveGateKeeper',
         stream_channel_subject: OWNER, channel_user_id: 100, source_stream_id: 200, stream_id: 200 } : {}) });
-function mockWire() {
+function mockWire(realHistory = false) {
     // Only the browser's transport is mocked, to control exact ordering; the HTML, CSP, routes, data and assets are real.
     window.chatSockets = [];
     window.historyReads = [];
@@ -53,7 +53,7 @@ function mockWire() {
     window.WebSocket = LocalSocket;
     const originalFetch = window.fetch.bind(window);
     window.fetch = (url, opts) => {
-        if (typeof url === 'string' && url.startsWith('/api/chat/global/history?')) {
+        if (!realHistory && typeof url === 'string' && url.startsWith('/api/chat/global/history?')) {
             if (url.includes('after_id=')) return new Promise((resolve) => {
                 window.historyReads.push({
                     after: Number(new URL(url, location.href).searchParams.get('after_id')),
@@ -343,6 +343,82 @@ function mockWire() {
                 console.log(width + 'px ' + theme + ': blended rows, keyboard, filters, socket, deletion and reconnect passed');
             } finally { await browser.send('Target.disposeBrowserContext', { browserContextId: c.id }); }
         }
+
+        const otherSubject = 'usr_01KKCNDTNGJF6J0A5T9F902Z8B';
+        const other = h.addUser('nightgarden', { subject: otherSubject, role: 'streamer', display_name: 'Night Garden' });
+        h.addChannel(other.id);
+        await h.ctx.sync();
+        const viewer = async (room, message, streamId) => Number((await save({
+            stream_id: streamId, channel_user_id: room.id, is_global: false,
+            username: 'SameViewerName', user_id: null, source_platform: 'ai', message,
+        })).lastInsertRowid);
+        const firstRoomLine = await viewer(owner, 'Sunroom before reconnect', stream);
+        const secondRoomLine = await viewer(other, 'Night Garden before reconnect');
+        const context = await browser.newContext();
+        try {
+            const pg = await b.openPage(browser, context, { width: 390, height: 900, block: blocked });
+            await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + mockWire.toString() + ')(true)' });
+            const renderedRooms = (ids) => pg.evaluate(`(${JSON.stringify(ids)}).map(id => {
+                const row = document.querySelector('#oc-feed [data-id="' + id + '"]');
+                const card = row?.closest('.oc-global-room');
+                return [card?.dataset.roomSubject || null, !!row?.querySelector('.chat-ai-badge')];
+            })`);
+            const expectedRooms = [[OWNER, true], [otherSubject, true]];
+            await pg.send('Emulation.setScriptExecutionDisabled', { value: true });
+            await pg.goto(h.base + '/', { maxMs: 12000 });
+            assert.deepEqual(await renderedRooms([firstRoomLine, secondRoomLine]), expectedRooms, 'server-rendered scope');
+            await pg.send('Emulation.setScriptExecutionDisabled', { value: false });
+            await pg.goto(h.base + '/', { maxMs: 12000 });
+            await b.eventually(async () => {
+                assert.ok(await pg.evaluate('typeof window.chatSocket?.onclose === "function"'), 'socket can reconnect');
+            }, { timeout: 4000 });
+
+            const firstRecovered = await viewer(owner, 'Sunroom while offline', stream);
+            const secondRecovered = await viewer(other, 'Night Garden while offline');
+            await pg.evaluate('window.chatSocket.onclose()');
+            await b.eventually(async () => {
+                assert.deepEqual(await renderedRooms([firstRecovered, secondRecovered]), expectedRooms, 'actual HTTP replay scope');
+            }, { timeout: 8000 });
+            await pg.evaluate("document.querySelector('[data-room-filter=global]').click()");
+            assert.deepEqual(await pg.evaluate(`(${JSON.stringify([firstRecovered, secondRecovered])}).map(id =>
+                document.querySelector('#oc-feed [data-id="' + id + '"]').getClientRects().length)`), [0, 0]);
+
+            for (const [subject, before, after] of [[OWNER, firstRoomLine, firstRecovered], [otherSubject, secondRoomLine, secondRecovered]]) {
+                const roomHistory = '/api/chat/channel/by-subject/' + subject + '/history';
+                const page = await h.http('GET', roomHistory);
+                assert.equal(page.status, 200);
+                assert.deepEqual(page.body.messages.filter((m) => m.username === 'SameViewerName').map((m) => m.id), [after, before]);
+                const delta = await h.http('GET', roomHistory + '?after_id=' + before);
+                assert.equal(delta.status, 200);
+                assert.deepEqual(delta.body.messages.map((m) => [m.id, m.source_platform]), [[after, 'ai']]);
+            }
+        } finally {
+            await browser.send('Target.disposeBrowserContext', { browserContextId: context.id });
+        }
+        const fallback = await browser.newContext();
+        try {
+            const pg = await b.openPage(browser, fallback, { width: 390, height: 900,
+                block: [...blocked, '*/web/global-room-feed.js*'] });
+            await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + mockWire.toString() + ')(true)' });
+            await pg.goto(h.base + '/', { maxMs: 12000 });
+            await b.eventually(async () => {
+                assert.ok(await pg.evaluate('typeof window.chatSocket?.onclose === "function"'));
+            }, { timeout: 4000 });
+            assert.equal(await pg.evaluate('typeof window.OvGlobalRoomFeed'), 'undefined');
+            assert.ok(await pg.evaluate("!!document.querySelector('.oc-global-room .chat-ai-badge')"),
+                'server-rendered AI messages stay available in their own cards');
+            const roomOnly = await viewer(other, 'Keep this viewer in Night Garden');
+            const person = Number((await save({ is_global: true, message: 'Ordinary Global message during reconnect' })).lastInsertRowid);
+            const row = (id) => pg.evaluate(`!!document.querySelector('#oc-feed [data-id="${id}"]')`);
+            await pg.evaluate('window.chatSocket.onclose()');
+            await b.eventually(async () => {
+                assert.ok(await row(person), 'ordinary Global messages still recover without the room asset');
+            }, { timeout: 8000 });
+            assert.equal(await row(roomOnly), false, 'a recovered AI viewer cannot appear outside a room card');
+        } finally {
+            await browser.send('Target.disposeBrowserContext', { browserContextId: fallback.id });
+        }
+
     } finally {
         if (browser) await browser.close();
         await h.close();
