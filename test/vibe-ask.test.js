@@ -87,6 +87,38 @@ t('only a service token with chat.vibe.ask, from loopback; bad bodies are refuse
     }
 });
 
+t('CHAT_VIBE_VOICE_MAX_WORDS holds the spoken answer to its words, whatever the model wrote; the chat keeps it all', async () => {
+    const subject = h.live.users.get(ann.id).subject_id;
+    const long = `${'It will be dry and clear all evening. '.repeat(6)}Wind stays light from the west and nothing changes before morning at all.`;
+    require('../server/ai/client')._setClient({ runs: { create: async () => ({ run: { status: 'succeeded', output: { choices: [{ message: { content: long } }] } } }) } });
+    const words = (s) => s.split(/\s+/).filter(Boolean).length;
+    const keep = config.ai.vibeVoiceMaxWords;
+    try {
+        assert.strictEqual(keep, 0, 'off unless the owner sets it');
+        const whole = await ask({ subject, text: 'weather tonight in full', source: { kind: 'voice', id: DEVICE, name: 'desk-pc' }, idempotency_key: 'va-cap-off' });
+        assert.strictEqual(whole.body.text, long.trim(), 'unset: the whole answer is spoken');
+
+        config.ai.vibeVoiceMaxWords = 20;
+        const r = await ask({ subject, text: 'weather tonight in short', source: { kind: 'voice', id: DEVICE, name: 'desk-pc' }, idempotency_key: 'va-cap-on' });
+        assert.strictEqual(r.body.state, 'answered');
+        const [said, rest] = r.body.text.split('\n');
+        assert.ok(words(said) <= 20, `at most 20 words spoken, got ${words(said)}`);
+        assert.match(said, /evening\.$/, 'cut at the end of a sentence');
+        assert.strictEqual(rest, 'The rest is in your Vibe chat.');
+        const room = await h.db.get('SELECT id FROM rooms WHERE slug = ?', [r.body.chat]);
+        const last = await h.db.get('SELECT message FROM room_messages WHERE room_id = ? AND ai_member_id IS NOT NULL ORDER BY id DESC LIMIT 1', [room.id]);
+        assert.strictEqual(last.message, long, 'the whole answer stays in their Vibe chat');
+        const again = await ask({ subject, text: 'weather tonight in short', source: { kind: 'voice', id: DEVICE, name: 'desk-pc' }, idempotency_key: 'va-cap-on' });
+        assert.strictEqual(again.body.text, r.body.text, 'a replay speaks the same capped answer');
+    } finally { config.ai.vibeVoiceMaxWords = keep; }
+
+    const { capWords } = require('../server/chat/internal-vibe');
+    assert.strictEqual(capWords('Short. Enough.', 20), 'Short. Enough.', 'under the cap: unchanged');
+    const run = Array.from({ length: 30 }, (_, i) => `word${i}`).join(' ');
+    assert.strictEqual(capWords(run, 20), `${run.split(' ').slice(0, 20).join(' ')}…\nThe rest is in your Vibe chat.`, 'no sentence end near: cut at a word');
+    assert.ok(capWords('雨'.repeat(500), 20).split('\n')[0].length <= 161, 'text without spaces is bound in characters');
+});
+
 t('account export and deletion include what they asked by voice', async () => {
     const ad = require('../server/chat/account-data');
     const src = require('fs').readFileSync(require.resolve('../server/chat/account-data'), 'utf8');

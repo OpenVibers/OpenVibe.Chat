@@ -13,6 +13,9 @@
  * next question starts a new one). The answer counts against the person's daily allowance like any of theirs, and comes
  * back as plain text to speak (Markdown taken off). The same idempotency key from the same caller answers once: asked
  * again, the first answer (kept 7 days). A person Chat has not seen, Vibe resting or the allowance spent: refused, with why.
+ * With CHAT_VIBE_VOICE_MAX_WORDS set, the spoken answer is held to that many words here, at the transport, whatever the
+ * model wrote: cut at a sentence's end when one is near, and closed with "The rest is in your Vibe chat." (the whole
+ * answer is kept there). Unset, only the contract's 4000 characters bound it.
  *
  *   POST /internal/chat/vibe/deliver  { subject, source: { kind: 'agent', id, name? }, text, url?, idempotency_key }
  *     → 201 { chat, url, repeated: false } | 200 { chat, url, repeated: true }
@@ -69,6 +72,35 @@ function spoken(md) {
         .slice(0, 4000);
 }
 
+const REST = 'The rest is in your Vibe chat.';
+// Scripts written without spaces (Chinese, Japanese, Thai) have no words to count: about this many characters a word.
+const CHARS_A_WORD = 8;
+
+/**
+ * At most `max` words of `text` to speak (0 = no cap). Too long: cut back to the last sentence's end when that keeps at
+ * least half, else at a word with "…", then REST. The same bound in characters holds for text without spaces.
+ */
+function capWords(text, max) {
+    const s = String(text || '').trim();
+    if (!(max > 0)) return s;
+    const words = [...s.matchAll(/\S+/g)];
+    let end = words.length > max ? words[max - 1].index + words[max - 1][0].length : s.length;
+    end = Math.min(end, max * CHARS_A_WORD);
+    if (end >= s.length) return s;
+    let cut = -1;
+    for (const m of s.matchAll(/[.!?](?=\s)|[。！？]|\n/g)) {
+        if (m.index + 1 > end) break;
+        cut = m.index + 1;
+    }
+    let head;
+    if (cut >= end / 2) head = s.slice(0, cut).trim();
+    else {
+        const space = s.lastIndexOf(' ', end);
+        head = `${s.slice(0, space >= end / 2 && /\S/.test(s[end] || '') ? space : end).trim().replace(/[\s,;:–—-]+$/, '')}…`;
+    }
+    return `${head}\n${REST}`;
+}
+
 /** The person's chat for this source: the marked one when it is still theirs, else a new one ("Voice on <name>", or the agent's name). */
 async function chatFor(user, source) {
     const mark = `${source.kind}:${source.id}`;
@@ -102,7 +134,7 @@ async function ask(req) {
         const message = await rooms.post(room, user, r.text, { ai: false });
         try { require('./chat-server').broadcastToRoom(room.id, { type: 'room_message', room: room.slug, message }); } catch { /* sockets are optional */ }
         const reply = await aiMembers.afterPost(room, message, user);
-        out = reply && reply.message ? answered(spoken(reply.message), roomId, room.slug) : refused('Vibe could not answer just now. Try again in a minute.', 'chat.vibe.unavailable');
+        out = reply && reply.message ? answered(capWords(spoken(reply.message), config.ai.vibeVoiceMaxWords), roomId, room.slug) : refused('Vibe could not answer just now. Try again in a minute.', 'chat.vibe.unavailable');
     }
     if (key) {
         if (Math.random() < 0.05) await db.run('DELETE FROM vibe_asks WHERE created_at < ?', [sqlTime(Date.now() - KEEP_MS)]);
@@ -198,5 +230,6 @@ router.post('/vibe/ask', serviceAuth.guard('chat.vibe.ask'), async (req, res) =>
 });
 
 module.exports = router;
+module.exports.capWords = capWords;
 module.exports.spoken = spoken;
 module.exports.chatFor = chatFor;   // dm-vibe.js: "Vibe in your chat with …"
