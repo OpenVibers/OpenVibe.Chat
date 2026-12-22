@@ -10,18 +10,19 @@
 const assert = require('assert');
 const { validate } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
+const { fastHttp } = require('./security-crawl');
 
 const t = suite('archive-api');
 const SITE = 'https://openvibe.chat';
-let h, externalRef, neighbourRef;
+let h, fast, externalRef, neighbourRef;
 let anonCount = 0;
 const req = async (path, headers = {}) => {
     if (!headers['x-forwarded-for']) anonCount++;
-    const r = await fetch(`${h.base}${path}`, { redirect: 'manual', headers });
-    const text = await r.text();
+    const r = await fast('GET', path, { headers, followRedirects: false });
+    const text = r.text;
     let body = null;
     try { body = JSON.parse(text); } catch { /* html or empty */ }
-    return { status: r.status, cache: r.headers.get('cache-control') || '', body, text };
+    return { status: r.status, cache: r.headers['cache-control'] || '', body, text };
 };
 
 const SA = 'usr_' + 'A'.repeat(26), SC = 'usr_' + 'C'.repeat(26);
@@ -31,7 +32,8 @@ const DAY = '2026-10-26';
 const T = (min) => `${DAY}T10:${String(min).padStart(2, '0')}:00.000Z`;
 
 t('boot', async () => {
-    h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1', CHAT_LIMITS_MINUTE: '3', CHAT_LIMITS_HOUR: '100' } }); // same gate as the /logs pages; small person tier for the tier test
+    h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1', CHAT_LIMITS_MINUTE: '3', CHAT_LIMITS_HOUR: '100' } });
+    fast = fastHttp(h); // same gate as the /logs pages; small person tier for the tier test
     const { createArchiveApi, ANON_PER_ADDRESS_MINUTE } = require('../server/archive/api');
     assert.strictEqual(typeof createArchiveApi, 'function');
     assert.strictEqual(ANON_PER_ADDRESS_MINUTE, 60, 'anonymous tier is the lower per-address limit');
