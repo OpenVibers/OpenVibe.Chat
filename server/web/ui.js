@@ -94,7 +94,8 @@ function presenceLine(presence, { liveHref = null } = {}) {
 /**
  * initials(name, presence, { avatarUrl, subject }): the person's own picture when it is on openvibe.media; else, with
  * a Network subject, Network's picture by that immutable id (/avatar/u/<subject> keeps the face across a rename and
- * answers a picture or a letter); else the letters. Never a picture guessed from a handle.
+ * answers a picture or a letter); else the letters. Never a picture guessed from a handle. A picture carries its letters
+ * (data-oc-av-letters): one that does not load gives way to them (public/web/chat-shell.js), never a broken face.
  */
 function initials(name, presence = null, { large = false, id = '', avatarUrl = '', subject = '' } = {}) {
     const words = String(name || '?').replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/).filter(Boolean);
@@ -105,8 +106,8 @@ function initials(name, presence = null, { large = false, id = '', avatarUrl = '
     const idAttr = id ? ` id="${esc(id)}"` : '';
     const state = presenceState(presence);
     let photo = '';
-    try { const u = new URL(String(avatarUrl || '')); if (u.protocol === 'https:' && u.hostname.toLowerCase() === 'openvibe.media') photo = `<img src="${esc(u.href)}" alt="" loading="lazy" referrerpolicy="no-referrer">`; } catch { /* initials are the fallback */ }
-    if (!photo && typeof subject === 'string' && SUBJECT_RE.test(subject)) photo = `<img src="https://openvibe.network/avatar/u/${subject}?s=80" alt="" loading="lazy" referrerpolicy="no-referrer">`;
+    try { const u = new URL(String(avatarUrl || '')); if (u.protocol === 'https:' && u.hostname.toLowerCase() === 'openvibe.media') photo = `<img src="${esc(u.href)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-oc-av-letters="${esc(letters)}">`; } catch { /* initials are the fallback */ }
+    if (!photo && typeof subject === 'string' && SUBJECT_RE.test(subject)) photo = `<img src="https://openvibe.network/avatar/u/${subject}?s=80" alt="" loading="lazy" referrerpolicy="no-referrer" data-oc-av-letters="${esc(letters)}">`;
     const content = photo || esc(letters);
     if (!state) return `<span class="${cls}" style="--av:${h}"${idAttr} aria-hidden="true">${content}</span>`;
     return `<span class="${cls}" style="--av:${h}"${idAttr} role="img" aria-label="${esc(`${String(name || '?')}, ${PRESENCE[state].a11y}`)}">${content}${presenceDot(presence)}</span>`;

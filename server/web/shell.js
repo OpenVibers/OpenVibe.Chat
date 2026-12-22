@@ -269,14 +269,15 @@ ${groups.map((g) => `<section class="oc-members-sec"><h3 class="oc-side-group">$
 }
 /**
  * One member: their face and name by their subject (12-22, plan 06 ID-02): the link is the one the caller gives
- * (a person's /u/<subject>, an agent's composer), and a person with none is a plain row that still opens the card
- * by id: never a link or a picture guessed from a handle, which a rename can hand to someone else.
+ * (a person's /u/<subject>, an agent's composer), and the card opens by that same subject (data-oc-user), so the link
+ * and the card are always the same person. Chat's own numeric id is not a Network id, so it never opens a card: a
+ * person without a known subject is a plain, static row (no link, no card, nothing to focus or click), never a link,
+ * a card or a picture guessed from a handle, which a rename can hand to someone else.
  */
 function memberRow(p) {
-    const user = p.id ? ` data-oc-user="${Number(p.id)}"` : '';
     const subject = typeof p.subject === 'string' && SUBJECT_RE.test(p.subject) ? p.subject : '';
     const inner = `${ui.initials(p.display_name || p.username || '?', p.presence, { avatarUrl: p.avatar_url, subject })}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(p, p.username)}${p.color ? ` style="--nc:${esc(p.color)}"` : ''}>${esc(p.display_name || p.username || '?')}</strong></span><span class="oc-row-sub">${esc([p.username ? `@${p.username}` : '', ...(p.roles || [])].filter(Boolean).join(' · '))}</span></span>`;
-    const row = p.href ? `<a href="${esc(p.href)}"${subject ? ` data-subject="${subject}"` : ''}${user}>${inner}</a>` : `<span class="oc-member-plain"${user}>${inner}</span>`;
+    const row = p.href ? `<a href="${esc(p.href)}"${subject ? ` data-subject="${subject}" data-oc-user="${subject}"` : ''}>${inner}</a>` : `<span class="oc-member-plain">${inner}</span>`;
     return `<li class="oc-row oc-member-row${p.presence ? ' is-online' : ''}">${row}</li>`;
 }
 
