@@ -154,6 +154,7 @@ async function subjectFor(userId) {
 
 function _outbox() { return require('../events/service-outbox'); }
 function _ctx() { return require('../live-context'); }
+function _expiry() { return require('../chat/expiry'); }
 
 // Ids per chat.message.deleted event (OpenVibe.Events takes up to 1000 per redaction directive).
 const DELETED_EVENT_IDS = 500;
@@ -210,15 +211,22 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
     // channel-only line (a PowerChat or offline room with no stream) counts too. Only chat lines
     // take a welcome (see firstChatKey); the record joins the row's transaction.
     const chatterKey = firstChatKey({ message_type, source_platform, user_id, anon_id, username, first_chat_key });
+    // One expiry for every reader: stored as the UTC ISO instant (server/chat/expiry.js). A line already past it
+    // (a late relay retry) is kept for the sweep and the caller's settlement, but nothing publishes it: it takes
+    // no first-chat welcome and emits no chat.message.created, so its text never reaches Events.
+    const expiresAt = _expiry().normalize(auto_delete_at);
+    const alreadyExpired = _expiry().expired(expiresAt);
     return await transaction(async () => {
         const res = await run(
             `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, reply_to_id, source_platform, auto_delete_at, metadata, subject_id, card, mentions)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)`,
-            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, filteredFlag, reply_to_id || null, source_platform || null, auto_delete_at || null, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null]
+            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, filteredFlag, reply_to_id || null, source_platform || null, expiresAt, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null]
         );
         if (globalFiles?.length) res.media_attachments = await require('../chat/global-attachments').persist(Number(res.lastInsertRowid), globalFiles, subject);
-        res.first_chat = !!(chatterKey && chanUid) && await recordFirstChat(chatterKey, chanUid);
-        await _outbox().emit({
+        res.auto_delete_at = expiresAt;
+        res.expired = alreadyExpired;
+        res.first_chat = !alreadyExpired && !!(chatterKey && chanUid) && await recordFirstChat(chatterKey, chanUid);
+        if (!alreadyExpired) await _outbox().emit({
             event_type: 'chat.message.created',
             visibility: 'public',
             actorSubject: subject,
@@ -408,11 +416,14 @@ async function deleteExpiredChatMessages(limit = 500) {
          FROM chat_messages
          WHERE is_deleted = 0
            AND auto_delete_at IS NOT NULL
-           -- Compared raw, not through datetime(): wrapping the column in a function makes the
-           -- index on auto_delete_at unusable, and this sweep runs every 30 seconds against the
-           -- biggest table on the site. Values are stored in the same 'YYYY-MM-DD HH:MM:SS' shape
-           -- ov_now() produces, so a string comparison sorts identically.
-           AND auto_delete_at <= ov_now()
+           -- The raw comparison keeps the index on auto_delete_at usable (this sweep runs every
+           -- 30 seconds against the biggest table on the site). Expiries are stored as the UTC ISO
+           -- instant ('…T…Z', server/chat/expiry.js); older rows may hold 'YYYY-MM-DD HH:MM:SS'.
+           -- Against ov_now_iso() both shapes that are due sort at or before it (' ' sorts before
+           -- 'T'), so the range never misses one; datetime() then reads the few candidates exactly,
+           -- as every history read does, so a later time today is not retired early.
+           AND auto_delete_at <= ov_now_iso()
+           AND datetime(auto_delete_at) <= ov_now()
          ORDER BY auto_delete_at ASC
          LIMIT ?`,
         [Math.max(1, Number(limit) || 500)]

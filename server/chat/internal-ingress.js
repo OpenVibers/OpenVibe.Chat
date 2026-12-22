@@ -7,6 +7,7 @@ const { isIP } = require('net');
 const db = require('../db/database');
 const ctx = require('../live-context');
 const dm = require('./dm');
+const expiry = require('./expiry');
 const serviceAuth = require('../net/service-auth');
 const streamEvents = require('./stream-events');
 
@@ -101,7 +102,9 @@ const ROLES = ['admin', 'global_mod', 'streamer', 'user', 'anon', 'external'];
 function validateMessage(b) {
     fields(b, ['key', 'stream_id', 'channel_user_id', 'user_id', 'anon_id', 'username', 'message', 'message_type', 'is_global', 'reply_to_id', 'source_platform', 'auto_delete_at', 'metadata', 'mirror', 'dm', 'tts', 'frame', 'first_chat_key']);
     if (!str(b.message) || !b.message.trim() || !str(b.username, 120)) bad('Invalid message or username');
-    if (b.auto_delete_at != null && (!str(b.auto_delete_at, 40) || !Number.isFinite(Date.parse(b.auto_delete_at)))) bad('Invalid expiry');
+    // An ISO 8601 instant (no zone means UTC, as Chat's database reads it). Date.parse also took shapes the
+    // database cannot read and read a zone-less time as local, so the fanout and the readers could disagree.
+    if (b.auto_delete_at != null && (!str(b.auto_delete_at, 40) || !expiry.valid(b.auto_delete_at))) bad('Invalid expiry');
     if (b.dm) {
         fields(b.dm, ['to_user_id']);
         if (!int(b.user_id) || !int(b.dm.to_user_id) || b.stream_id != null || b.channel_user_id != null || b.mirror || b.tts || b.frame) bad('Invalid DM');
@@ -169,11 +172,13 @@ async function deliverMessage(chatServer, b, result) {
     }
     // A line already past its expiry (a relay's short-lived line, or a retry that lands late) is kept until the sweep
     // but never shown: every history read leaves it out, so the live fanout (rooms, the Global mirror, TTS) does too.
-    if (b.auto_delete_at && Date.parse(b.auto_delete_at) <= Date.now()) return;
+    // The expiry is the one the save stored (expiry.normalize), read the way the history reads read it.
+    const expiresAt = expiry.normalize(b.auto_delete_at);
+    if (expiry.expired(expiresAt)) return;
     const frame = { type: 'chat', id: result.id, stream_id: result.stream_id, channel_user_id: result.channel_user_id,
         user_id: b.user_id || null, anon_id: b.anon_id || null, username: b.username, message: b.message,
         message_type: b.message_type || 'chat', is_global: b.is_global ?? (!result.stream_id && !result.channel_user_id),
-        reply_to_id: b.reply_to_id || null, auto_delete_at: b.auto_delete_at || null, metadata: b.metadata || null,
+        reply_to_id: b.reply_to_id || null, auto_delete_at: expiresAt, metadata: b.metadata || null,
         source_platform: b.source_platform || null, timestamp: new Date().toISOString(), ...(b.frame || {}) };
     // Bridge-side policy caches can lag a ban. Check Chat's policy once for all fanout,
     // including the Global mirror and the TTS queue.

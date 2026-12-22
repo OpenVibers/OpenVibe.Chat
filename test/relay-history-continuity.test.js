@@ -113,6 +113,70 @@ t('Global page, on its own and in Live\'s frame: the real relay with its Twitch 
     }
 });
 
+// One expiry for every reader: the save stores it once as the UTC ISO instant, the live fanout reads that value,
+// a line already past it takes no welcome and emits no created event (its request still settles), and the sweep
+// retires a due ISO expiry on the day it falls due without retiring a later one early.
+t('current-expired-and-settlement-controls: one normalized expiry for publication, welcome, retirement and deferred readers', async () => {
+    const svc = h.serviceToken(['chat.message.send']);
+    const post = (key, body) => h.http('POST', '/internal/chat/messages', {
+        body: { key: `p44-expiry:${key}:${RUN}`, stream_id: streamId, mirror: true, ...body }, token: svc,
+    });
+    const late = `[Twitch] LateGuy${RUN}`;
+    const created = async (id) => (await h.db.all("SELECT envelope FROM service_outbox WHERE envelope->>'event_type' = 'chat.message.created'"))
+        .some((r) => Number(r.envelope.payload.message_id) === Number(id));
+
+    // Settlement: an already-expired relay line answers 200 with its id, settles, and a retry answers the same.
+    const expiredBody = { username: late, source_platform: 'twitch', message: `late expired ${RUN}`, auto_delete_at: new Date(Date.now() - 60e3).toISOString() };
+    const first = await post('expired', expiredBody);
+    assert.strictEqual(first.status, 200, first.text);
+    assert.strictEqual(first.body.first_chat, false, 'an expired line takes no first-chat welcome');
+    const again = await post('expired', expiredBody);
+    assert.strictEqual(again.status, 200, again.text);
+    assert.deepStrictEqual(again.body, first.body, 'the retry answers the settled result');
+    const applied = await h.db.get("SELECT delivered FROM chat_ingress_applied WHERE family = 'messages' AND key = ?", [`p44-expiry:expired:${RUN}`]);
+    assert.strictEqual(Number(applied.delivered), 1, 'the expired line settles as delivered');
+    const stored = await h.db.getChatMessageById(first.body.id);
+    assert.ok(stored && !stored.is_deleted, 'the row is kept for the sweep');
+    assert.strictEqual(await created(first.body.id), false, 'no chat.message.created carries an expired line to Events');
+
+    // Current line from the same relay name, with an offset expiry: the welcome is still unused, the row and the
+    // live frame carry the one normalized UTC instant, and the created event goes out.
+    const future = new Date(Math.ceil(Date.now() / 1000) * 1000 + 3600e3);
+    const offset = new Date(future.getTime() + 2 * 3600e3).toISOString().slice(0, 19) + '+02:00';
+    const current = await post('current', { username: late, source_platform: 'twitch', message: `late current ${RUN}`, auto_delete_at: offset });
+    assert.strictEqual(current.status, 200, current.text);
+    assert.strictEqual(current.body.first_chat, true, 'the first visible line gets the welcome');
+    const frame = await streamRoom.next((m) => m.type === 'chat' && m.message === `late current ${RUN}`);
+    assert.strictEqual(frame.auto_delete_at, future.toISOString(), 'the live frame carries the normalized expiry');
+    assert.strictEqual((await h.db.getChatMessageById(current.body.id)).auto_delete_at, future.toISOString(), 'stored as the UTC ISO instant');
+    assert.strictEqual(await created(current.body.id), true, 'a current line is announced');
+    await h.settle(streamRoom, globalRoom);
+    for (const ws of [streamRoom, globalRoom]) assert.ok(!ws.all.some((m) => m.type === 'chat' && m.message === `late expired ${RUN}`), 'the expired line is never pushed');
+
+    // An expiry the database cannot read is refused rather than stored.
+    const rfc = await post('rfc', { username: late, source_platform: 'twitch', message: `late rfc ${RUN}`, auto_delete_at: future.toUTCString() });
+    assert.strictEqual(rfc.status, 400, rfc.text);
+
+    // Retirement: an ISO expiry that fell due a moment ago is swept now; a later time today in the older
+    // 'YYYY-MM-DD HH:MM:SS' shape is not swept early.
+    await h.db.run('UPDATE chat_messages SET auto_delete_at = ? WHERE id = ?', [new Date(Date.now() - 2000).toISOString(), current.body.id]);
+    const notYet = Number((await h.db.saveChatMessage({ stream_id: streamId, username: late, source_platform: 'twitch', message: `late later ${RUN}`, message_type: 'chat' })).lastInsertRowid);
+    await h.db.run('UPDATE chat_messages SET auto_delete_at = ? WHERE id = ?', [h.sqliteNow(3600e3), notYet]);
+    const swept = (await h.db.deleteExpiredChatMessages(500)).map((r) => Number(r.id));
+    assert.ok(swept.includes(Number(current.body.id)), `a due ISO expiry is retired (${JSON.stringify(swept)})`);
+    assert.ok(swept.includes(Number(first.body.id)), 'the expired relay line is retired by the sweep');
+    assert.ok(!swept.includes(notYet), 'a later expiry is not retired early');
+    assert.ok(!(await h.db.getChatMessageById(notYet)).is_deleted);
+
+    // The JavaScript readers (the reply parent, the edit check, the fanout) read a stored zone-less expiry as UTC,
+    // as datetime() does, even on a host that is not on UTC (Date.parse read it as local time there).
+    const probe = `const e = require(${JSON.stringify(require.resolve('../server/chat/expiry'))});
+        const iso = (ms) => new Date(Date.now() + ms).toISOString().replace('T', ' ').slice(0, 19);
+        process.stdout.write(JSON.stringify([e.expired(iso(-3600e3)), e.expired(iso(3600e3)), Date.parse(iso(3600e3)) <= Date.now()]));`;
+    const out = require('child_process').execFileSync(process.execPath, ['-e', probe], { env: { ...process.env, TZ: 'Pacific/Kiritimati' } }).toString();
+    assert.deepStrictEqual(JSON.parse(out), [true, false, true], `a zone-less expiry is UTC for every reader (${out})`);
+});
+
 t.run(async () => {
     for (const ws of [globalRoom, streamRoom]) if (ws) ws.close();
     if (h) await h.close();
