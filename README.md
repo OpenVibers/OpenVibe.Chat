@@ -89,7 +89,12 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
   `ov_now()`/`datetime()`); `0006_stop_live_mirror_triggers.sql` dropped the twelve read-mirror capture
   triggers, and `0009_drop_live_mirror_outbox.sql` drops `live_mirror_outbox` (a contract migration,
   after 0008's SDK outbox: a held contract would hold every migration after it).
-  `VALKEY_URL`/`VALKEY_PREFIX` put the per-actor rate-limit counters on Valkey instead of this process.
+  `VALKEY_URL`/`VALKEY_PREFIX` put the per-actor rate-limit counters on Valkey instead of this process:
+  while Valkey is reachable, current same-window usage under the configured prefix is shared across Chat
+  processes and survives a Chat restart. If Valkey is unavailable, requests use that process's in-memory
+  fallback counters instead (not shared, not kept across a restart; fallback counts are not merged with
+  stored counts) and return to the Valkey counters once it recovers. Without `VALKEY_URL` the counters
+  live only in this process and a restart clears them.
 - **The six chat tables** (`channel_moderators`, `channel_moderation_settings`, `emotes`, `user_tags`,
   `chat_ai_summaries`, `chat_timeline_events`): Chat's own since the C-04 cutover — Chat is their only
   writer, there is no authority switch any more. Live's writers go through Chat's APIs below and the
@@ -843,7 +848,13 @@ the same line at most 3 times in 30 s in a room, with punctuation-only lines cou
 the room's moderators exempt; DMs 10 a minute and 5 new conversations an hour, rooms 6 every 10 s, 6 rings a
 minute) stay. Past a limit: `429`
 problem+json `rate_limited` with `Retry-After`, one `[Limits]` log line and
-`chat_rate_limited_total{limit,window}`.
+`chat_rate_limited_total{limit,window}`. With `VALKEY_URL` and `VALKEY_PREFIX` set and Valkey reachable,
+these counters live on Valkey under that prefix, keyed by limit, actor, window and current fixed-window
+start: usage is shared across Chat processes and the current window survives a Chat restart. If Valkey
+fails or is unavailable, that request is counted by the process's in-memory fallback counters instead
+(per process, not shared, not persisted across a restart, and not merged with stored counts); fallback
+counters still enforce each limit per process, and the next request returns to the stored Valkey counters
+once Valkey recovers. Without Valkey the counters live in this process and a restart forgets them.
 
 | Routes | Per caller |
 | --- | --- |

@@ -53,7 +53,9 @@ t('the shell: the rail, the side column, the members column and the bottom bar',
     assert.match(r.text, /class="oc-you"/, 'the you-bar');
     assert.match(r.text, /class="oc-col oc-col-members"/, 'the members column');
     assert.match(r.text, /<h3 class="oc-side-group">Owner/, 'the people, grouped by role');
-    assert.match(r.text, /data-oc-user="\d+"/, 'every name opens the shared user popout');
+    // 12-22 (plan 06 ID-02): by the person's subject, the same person their /u/<subject> link goes to; never by Chat's own id.
+    assert.match(r.text, new RegExp(`data-oc-user="${dee.subject_id}"`), 'every name opens the shared user popout');
+    assert.ok(!/data-oc-user="\d/.test(r.text.slice(r.text.indexOf('class="oc-members-head"'))), 'no member card by a number');
     // The phone's bottom bar is Shared's app bar (five places).
     assert.match(r.text, /"label":"Home","href":"\/messages"/);
     assert.match(r.text, /"label":"Servers","href":"\/servers"/);
@@ -95,7 +97,7 @@ t('the shell: the rail, the side column, the members column and the bottom bar',
 t('Global chat opens its own navigation without changing the selected destination', async () => {
     const closed = await page('/', dee);
     assert.match(closed.text, /<div class="oc-app" data-oc-app data-oc-panel="main">/);
-    assert.match(closed.text, /<aside class="oc-side" aria-label="Global chat navigation"><div id="oc-global-nav">/);
+    assert.match(closed.text, /<aside class="oc-side"(?: data-ov-scroll="overlay")? aria-label="Global chat navigation"><div id="oc-global-nav">/);
     assert.match(closed.text, /<header class="oc-chan-head oc-global-toolbar"><a href="\/\?panel=side" class="oc-icon-btn oc-global-nav-toggle" data-oc-panel="side" aria-controls="oc-global-nav" aria-expanded="false" aria-label="Show chat navigation" title="Chat navigation">/, 'the server-rendered sidebar opener works without JavaScript');
     assert.match(closed.text, /navbar\.js/, 'the shared navbar is on the page');
     assert.match(closed.text, /chat-shell\.js/, 'the shell script that registers the navbar slot is on the page');
