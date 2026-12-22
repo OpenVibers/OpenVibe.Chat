@@ -1190,9 +1190,18 @@
     if (!btn) return { update: function () {}, ask: function () {} };
     var pop = null, last = null, ask = function () {};
     var self = btn.querySelector('.oc-global-self');
+    // A person here is linked and pictured by their stable subject (plan 06 ID-02, 12-22): after a rename their old
+    // /@name, or a Network picture addressed by it (/avatar/<name>), can be someone else's. Without a subject: no link
+    // and no picture by name, only the letter.
+    function hereSubject(u) { return u && typeof u.subject === 'string' && OV_SUBJECT.test(u.subject) ? u.subject : null; }
+    function facePicture(u) {
+      var subject = hereSubject(u), src = String(u.avatar_url || '');
+      if (/^https:\/\//.test(src) && !/^https:\/\/openvibe\.network\/avatar\/(?!u\/)/i.test(src)) return src;
+      return subject ? 'https://openvibe.network/avatar/u/' + subject + '?s=80' : null;
+    }
     function face(u) {
-      var f = el('span', 'oc-here-face');
-      if (u.avatar_url && /^https:\/\//.test(String(u.avatar_url))) { var img = el('img'); img.src = u.avatar_url; img.alt = ''; img.loading = 'lazy'; img.width = 28; img.height = 28; f.appendChild(img); }
+      var f = el('span', 'oc-here-face'), src = facePicture(u);
+      if (src) { var img = el('img'); img.src = src; img.alt = ''; img.loading = 'lazy'; img.width = 28; img.height = 28; f.appendChild(img); }
       else f.textContent = String(u.display_name || u.username || '?').trim().charAt(0).toUpperCase();
       var s = presenceState(u.presence);
       if (s) { f.dataset.state = s; f.style.setProperty('--ovp', PRESENCE[s].color); }
@@ -1207,7 +1216,8 @@
     }
     function row(u) {
       var li = el('li', 'oc-here-row');
-      var who = el('a', 'oc-here-who'); who.href = LIVE + '/@' + encodeURIComponent(u.username);
+      var subject = hereSubject(u), who = el(subject ? 'a' : 'span', 'oc-here-who');
+      if (subject) { who.href = LIVE + '/u/' + subject; who.setAttribute('data-subject', subject); }
       who.appendChild(face(u));
       var name = el('span', 'oc-here-name'); name.appendChild(wearing(u, u.display_name || u.username, u.username)); who.appendChild(name);
       li.appendChild(who);

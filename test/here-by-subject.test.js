@@ -1,0 +1,114 @@
+'use strict';
+/**
+ * Who's here names people by their stable subject, never by a parsed handle (plan 06 ID-02, 12-22).
+ * The roster (getUserList) carries each person's subject, but public/web/chat.js linked every row to /@<username> and
+ * drew any https picture, including a Network picture addressed by the name (/avatar/<name>). After a rename that old
+ * name can belong to someone else: the row then opened, and the face showed, a different person.
+ *
+ * The page's own hereList() runs on a linkedom page with Global's real header. Checked on the first list and on an
+ * update (the same person after a rename), for: an ordinary renamed member, a picture addressed by the old name, a
+ * Media picture, a decorated display name, a display name that looks like an @mention, an unknown subject (legacy),
+ * and guests and hidden people (not persons).
+ *   node test/here-by-subject.test.js
+ */
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const { parseHTML } = require('linkedom');
+const { globalToolbar } = require('../server/web/global-toolbar');
+
+const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.js'), 'utf8');
+function part(from, to) {
+    const a = js.indexOf(from), b = js.indexOf(to, a + from.length);
+    assert.ok(a > 0 && b > a, `chat.js still has ${from.trim()}`);
+    return js.slice(a, b);
+}
+const code = [
+    part("  var LIVE = 'https://openvibe.live';", '\n'),
+    part('  function el(tag, cls, text)', '  function presenceLine('),
+    part('  function channelHref(href)', '  function setPresenceLine('),
+    part('  var BADGES = ', '  function removeEmpty('),
+    part('  var OV_SUBJECT = ', '  // ── Global chat ──'),
+    part('  function hereGlyph(name)', '  // ── Emotes on Global'),
+].join('\n');
+
+const RENAMED = 'usr_01KKCNDTNGJF6J0A5T9F902Z8A', OTHER = 'usr_01KKCNDTNGJF6J0A5T9F902Z8B';
+const DECOR = 'usr_01KKCNDTNGJF6J0A5T9F902Z8C', MENTION = 'usr_01KKCNDTNGJF6J0A5T9F902Z8D';
+const MEDIA = 'https://openvibe.media/o/med_01KKCNDTNGJF6J0A5T9F902Z8E';
+const VIEWER = { username: 'viewer', display_name: 'Viewer', subject_id: 'usr_01KKCNDTNGJF6J0A5T9F902Z8F' };
+
+const { window, document } = parseHTML(`<!doctype html><html><body><div class="oc-global-toolbar">${globalToolbar({ me: VIEWER })}</div></body></html>`);
+window.matchMedia = () => ({ matches: false, addEventListener() {}, addListener() {} });
+const hereList = new Function('window', 'document', `${code}\nreturn hereList;`)(window, document);
+const here = hereList();
+document.getElementById('oc-here').dispatchEvent(new window.Event('click', { bubbles: true }));
+const pop = document.getElementById('oc-here-pop');
+assert.ok(pop, 'the list opens');
+
+const list = (renamedName, avatar) => ({
+    logged: [
+        // An ordinary member who renamed: no picture of their own yet.
+        { username: renamedName, display_name: renamedName, avatar_url: null, role: 'user', subject: RENAMED },
+        // A picture addressed by a name (Network /avatar/<name>): the name may be someone else's after a rename.
+        { username: 'other', display_name: 'Other', avatar_url: avatar, role: 'user', subject: OTHER },
+        // A decorated display name, with a Media picture of their own.
+        { username: 'maticus', display_name: '★ Maticus ★', avatar_url: MEDIA, role: 'admin', subject: DECOR },
+        // A display name that looks like a mention of someone else.
+        { username: 'quoter', display_name: '@oldname', avatar_url: null, role: 'user', subject: MENTION },
+        // Legacy: no subject known.
+        { username: 'oldname', display_name: 'Oldname', avatar_url: 'https://openvibe.network/avatar/oldname', role: 'user', subject: null },
+    ],
+    anonCount: 2, hiddenCount: 1,
+});
+const rows = () => [...pop.querySelectorAll('.oc-here-row')];
+const rowOf = (text) => rows().find((r) => r.querySelector('.oc-here-name').textContent === text);
+const pic = (r) => { const i = r.querySelector('.oc-here-face img'); return i ? i.getAttribute('src') : null; };
+
+function check(when, renamedName) {
+    assert.strictEqual(rows().length, 5, `${when}: five named people`);
+    assert.ok(!pop.innerHTML.includes('/@'), `${when}: no row links or pictures anyone by a /@name`);
+    for (const a of pop.querySelectorAll('[href]')) assert.ok(!/\/avatar\/(?!u\/)|\/@/.test(a.getAttribute('href')), `${when}: ${a.getAttribute('href')}`);
+
+    const renamed = rowOf(renamedName), who = renamed.querySelector('.oc-here-who');
+    assert.strictEqual(who.tagName, 'A');
+    assert.strictEqual(who.getAttribute('href'), `https://openvibe.live/u/${RENAMED}`, `${when}: a renamed member is linked by subject`);
+    assert.strictEqual(who.getAttribute('data-subject'), RENAMED);
+    assert.strictEqual(pic(renamed), `https://openvibe.network/avatar/u/${RENAMED}?s=80`, `${when}: and pictured by subject`);
+
+    const other = rowOf('Other');
+    assert.strictEqual(pic(other), `https://openvibe.network/avatar/u/${OTHER}?s=80`, `${when}: a picture addressed by a name gives way to the subject's`);
+
+    const decor = rowOf('★ Maticus ★');
+    assert.strictEqual(decor.querySelector('.oc-here-who').getAttribute('href'), `https://openvibe.live/u/${DECOR}`, `${when}: a decorated name links by subject`);
+    assert.strictEqual(pic(decor), MEDIA, `${when}: a person's own Media picture is kept`);
+    assert.strictEqual(decor.querySelectorAll('[data-ov-subject]').length, 1, `${when}: the name wears its items once`);
+    assert.strictEqual(decor.querySelector('[data-ov-subject]').getAttribute('data-ov-subject'), DECOR);
+
+    const quoter = rowOf('@oldname');
+    assert.strictEqual(quoter.querySelector('.oc-here-who').getAttribute('href'), `https://openvibe.live/u/${MENTION}`, `${when}: a name that looks like a mention is still its own person`);
+    assert.strictEqual(pic(quoter), `https://openvibe.network/avatar/u/${MENTION}?s=80`);
+
+    const legacy = rowOf('Oldname'), legacyWho = legacy.querySelector('.oc-here-who');
+    assert.strictEqual(legacyWho.tagName, 'SPAN', `${when}: an unknown subject is not a link`);
+    assert.strictEqual(legacyWho.getAttribute('href'), null);
+    assert.strictEqual(pic(legacy), null, `${when}: and gets no picture by its name`);
+    assert.strictEqual(legacy.querySelector('.oc-here-face').textContent, 'O', `${when}: only the letter`);
+    assert.strictEqual(legacy.querySelectorAll('[data-subject],[data-ov-subject],[data-handle]').length, 0, `${when}: and no attribution`);
+
+    for (const r of rows()) {
+        const marks = [...r.querySelectorAll('[data-subject]')].map((n) => n.getAttribute('data-subject'));
+        assert.ok(marks.length <= 1, `${when}: one subject per row`);
+        assert.strictEqual(r.querySelectorAll('[data-handle]').length, 0, `${when}: no handle attribution`);
+    }
+    assert.match(pop.querySelector('.oc-here-more').textContent, /2 guests · 1 keeping their name to themselves/, `${when}: guests and hidden people are counted, never named`);
+
+    const faces = [...document.querySelectorAll('.oc-here-faces img')].map((i) => i.getAttribute('src'));
+    assert.ok(faces.length > 0 && faces.every((s) => !/\/avatar\/(?!u\/)/.test(s)), `${when}: the pile pictures no one by name (${faces})`);
+    assert.strictEqual(document.querySelector('.oc-here-faces .oc-here-more-n').textContent, '+4', `${when}: guests and hidden people count in the pile's +N`);
+}
+
+here.update(list('newname', 'https://openvibe.network/avatar/other'));
+check('first list', 'newname');
+here.update(list('renamedagain', 'https://openvibe.network/avatar/Other.png'));
+check('after a rename', 'renamedagain');
+console.log("here-by-subject: who's here links and pictures people by subject, never by a /@name");
