@@ -68,12 +68,14 @@ assert.deepStrictEqual(lost, []);
 for (const [input, want] of [['a <b and c> d', 'a less than b and c greater than d'], ['a <b> c', 'a b c'], ['<a href="x">hi</a>', 'a href="x"hi/a'], ['>=b', 'greater than or equal to b'], ['≤x', 'less than or equal to x'], ['x ≦ y', 'x less than or equal to y'],
     ['cats> 🐐', 'cats greater than goat'], ['wow >w<', 'wow w'], ['i <3> you', 'i heart you'], ['a -> b', 'a - b'], ['a <-- b', 'a -- b'], ['a <=> b', 'a = b'], ['>> hi', 'hi'], ['<t:123:R> hi', 't:123:R hi']]) assert.strictEqual(said(input), want, input);
 // A <3 in code compares, at every spacing and in every way the sign is written; a <3 among words, an arrow and a quote stay.
-const code = ['x{}3', 'if (x{}3)', 'if(x{}3){', 'while (count{}3) {', 'if x{}3 then', 'when n{}3', '(x{}3)', 'for (i = 0; i{}3; i++)', 'len(s){}3', 'a[0]{}3', 'x{}3 && y', 'if (a && b{}3)', 'return n{}3;', 'if (x{}33)']
+const code = ['x{}3', 'if (x{}3)', 'if(x{}3){', 'while (count{}3) {', 'if x{}3 then', 'when n{}3', '(x{}3)', 'for (i = 0; i{}3; i++)', 'len(s){}3', 'a[0]{}3', 'x{}3 && y', 'if (a && b{}3)', 'return n{}3;', 'if (x{}33)',
+    '2{}3', '(2{}3)', 'if (n > 1 && total{}3)', 'if (x.y > 1 || user.age{}3)', 'user.age{}3', 'list.items.length{}3', 'x > 1 && total{}3', 'x > 1 and y{}3', 'if (f(a) && count{}3)', 'if (2{}3)', 'x === 1 || 2{}3']
     .flatMap((t) => Object.entries({ '<': 'less than', '&lt;': 'less than', '<=': 'less than or equal to' })
-        .flatMap(([sign, words]) => [['', ''], ['', ' '], [' ', ''], [' ', ' ']].map(([pre, post]) => [t.replace('{}', pre + sign + post), t.replace('{}', ` ${words} `).replace(/\s+/g, ' ')])));
+        .flatMap(([sign, words]) => [['', ''], ['', ' '], [' ', ''], [' ', ' ']].map(([pre, post]) => [t.replace('{}', pre + sign + post), t.replace(/ > /g, ' greater than ').replace('{}', ` ${words} `).replace(/\s+/g, ' ')])));
 code.push(['ily<3', 'ily heart'], ['u<3', 'u heart'], ['i <3 u', 'i heart u'], ['(i <3 u)', '(i heart u)'], ['(ty <3)', '(ty heart )'], ['if u <3 me', 'if u heart me'], ['if you <3 this', 'if you heart this'],
     ['for mom <3', 'for mom heart'], ['k <3', 'k heart'], ['bye, x <3', 'bye, x heart'], ['thanks :)<3', 'thanks :) heart'], ['(lol)<3', '(lol) heart'], ['R&B <3', 'R&B heart'], ['if (<3)', 'if ( heart )'],
-    ['if (x <- 3)', 'if (x - 3)'], ['x <- 3', 'x - 3'], ['if (x <-3)', 'if (x less than -3)'], ['> x <3', 'x less than 3'], ['> ily <3', 'ily heart'], ['"ily<3"', '"ily heart "']);
+    ['if (x <- 3)', 'if (x - 3)'], ['x <- 3', 'x - 3'], ['if (x <-3)', 'if (x less than -3)'], ['> x <3', 'x less than 3'], ['> ily <3', 'ily heart'], ['"ily<3"', '"ily heart "'],
+    ['see you at 5 <3', 'see you at 5 heart'], ['ok.ily <3', 'ok.ily heart'], ['5 > 4 and you <3', '5 greater than 4 and you heart'], ['me and mom <3', 'me and mom heart'], ['love you && miss you <3', 'love you && miss you heart'], ['thanks... <3', 'thanks... heart'], ['wow. love <3', 'wow. love heart']);
 assert.deepStrictEqual(code.map(([input]) => [input, said(input)]), code);
 // No angle bracket ever reaches a voice, some of which read markup.
 for (const input of ['<speak><break time="9s"/></speak>', '< <3 > <', '<<3>>']) assert.ok(!/[<>]/.test(sanitize(input, 500, 'bob')), input);
@@ -123,6 +125,9 @@ for (const [input, want] of links) {
     assert.strictEqual(got, want, input);
     if (got !== input) assert.ok(!/secret|token|key=|%|abc|alice|admin/i.test(got), input + ': nothing else of the address');
 }
+// The same link three times is said once, like any other run; two of it and three different ones are all said.
+const [A, B, C] = ['a', 'b', 'c'].map((x) => `https://example.com/${x}`), SAYS = '(bob sent a link to example)';
+for (const [input, times] of [[`${A} ${A} ${A}`, 1], [`${A} ${A}`, 2], [`${A} ${B} ${C}`, 3], [`${A} ${A} ${A} ${B}`, 2], [`${A} ${A} ${A} ${A}`, 1]]) assert.strictEqual(said(input), Array(times).fill(SAYS).join(' '), input);
 assert.strictEqual(sanitize('https://example.com/x', 500, 'my_user_'), '(my_user_ sent a link to example)', "the sender's name stays whole");
 
 console.log(`tts-emotes: ${cases.length + spoken.length + code.length + links.length + 6} checks passed`);
