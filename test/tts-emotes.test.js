@@ -46,6 +46,10 @@ const spoken = [
     ['<3<3', 'heart heart'], ['<3<3<3', 'heart'], ['ily<3<3<3<3 u', 'ily heart u'], ['5<3<4', '5 less than 3 less than 4'], ['load <3h', 'load less than 3h'], ['<3d left', 'less than 3d left'], ['<3€', 'less than 3€'], ['<3-5 min', 'less than 3-5 min'],
     ['5<-2', '5 less than -2'], ['5>-2', '5 greater than -2'], ['x<-2', 'x less than -2'], ['5<=-2', '5 less than or equal to -2'], ['-5 > -10', '-5 greater than -10'], ['x<y<z', 'x less than y less than z'], ['is a<b?', 'is a less than b?'], ['(x>y)', '(x greater than y)'],
     ['cats>dogs', 'cats greater than dogs'], ['A>=B', 'A greater than or equal to B'], ['go <- here', 'go - here'], ['<--', '--'], ['>hello', 'hello'], ['&gt;&gt;hello', 'hello'], ['>_<', '_'], ['<@123> hi', '@123 hi'],
+    // A sign before the number, at the start of a line too, is a comparison; an arrow and a quote are not.
+    ['>-5', 'greater than -5'], ['> -5', 'greater than -5'], ['>-5 degrees today', 'greater than -5 degrees today'], ['> -5 degrees', 'greater than -5 degrees'], ['cold\n>-5 out', 'cold greater than -5 out'], ['&gt;-5', 'greater than -5'], ['>+5', 'greater than +5'], ['>−5', 'greater than −5'],
+    ['<-5', 'less than -5'], ['< -5', 'less than -5'], ['<−5', 'less than −5'], ['<–5', 'less than –5'], ['<-$5', 'less than -$5'], ['>-$5', 'greater than -$5'], ['<$-5', 'less than $-5'], ['<-.5', 'less than -.5'], ['>=-5', 'greater than or equal to -5'], ['5 > - 2', '5 greater than - 2'], ['＜5', 'less than 5'],
+    ['->5', '-5'], ['a ->-5', 'a --5'], ['=>-5', '=-5'], ['<- 5 here', '- 5 here'], ['<->5', '-5'], ['> - 5 items', '- 5 items'], ['>- item', '- item'], ['> -5 people said it', '-5 people said it'],
     ['> quoted line', 'quoted line'], ['<b>hi</b>', 'bhi/b'], ['wow <:pog:123>', 'wow pog'], ['🦑 squid', '🦑 squid'],
 ];
 const said = (input) => sanitize(input, 500, 'bob').replace(/\s+/g, ' ');
@@ -66,7 +70,14 @@ const links = [
     ['https://example%2Ecom/secret', '(bob sent a link to a site)'], ['https://example.com\\secret.abc', '(bob sent a link to example)'],
     // Unicode endings, with a port, punycode, and a sentence that only looks like one.
     ['пример.рф/путь?token=demo', '(bob sent a link to a site)'], ['go 例え.中国/secret?x=1 ok', 'go (bob sent a link to a site) ok'], ['пример.рф:8080/x?token=demo', '(bob sent a link to a site)'], ['münchen.de:8443/x?token=1', '(bob sent a link to a site)'],
-    ['xn--e1afmkfd.xn--p1ai/x?token=demo', '(bob sent a link to a site)'], ['да.нет/может', 'да.нет/может'],
+    ['xn--e1afmkfd.xn--p1ai/x?token=demo', '(bob sent a link to a site)'], ['да.нет/может', '(bob sent a link to a site)'],
+    // A host nobody knows, by whatever sign it is recognised; and what follows two addresses in one word.
+    ['//localhost/secret', '(bob sent a link to a site)'], ['//intranet:8080/secret?token=1', '(bob sent a link to a site)'], ['//alice:secret@localhost/x', '(bob sent a link to a site)'], ['//[::1]/secret', '(bob sent a link to a site)'], ['//алиса:secret@пример.испытание/x', '(bob sent a link to a site)'],
+    ['localhost:3000/secret', '(bob sent a link to a site)'], ['localhost/secret', '(bob sent a link to a site)'], ['intranet:8080/secret', '(bob sent a link to a site)'], ['[::1]:8080/secret', '(bob sent a link to a site)'], ['alice:secret@localhost', '(bob sent a link to a site)'], ['alice@localhost/secret', '(bob sent a link to a site)'], ['alice@server.internal/x?token=1', '(bob sent a link to a site)'],
+    ['server.internal/secret', '(bob sent a link to a site)'], ['server.internal:8080/secret', '(bob sent a link to a site)'], ['пример.испытание/secret', '(bob sent a link to a site)'], ['例え。テスト/secret', '(bob sent a link to a site)'], ['example.newending/secret', '(bob sent a link to a site)'],
+    ['localhost/secret,example.com/x', '(bob sent a link to a site)'], ['https:／／example.com／secret', '(bob sent a link to example)'], ['example.co\u200Bm/secret', '(bob sent a link to example)'], ['file:/home/secret', '(bob sent a link to a site)'], ['intranet%2Fsecret', '(bob sent a link to a site)'], ['wiki/3f9a8b7c6d5e4f3a2b1c', '(bob sent a link to a site)'],
+    // Words that only have such a sign in them.
+    ...['and/or', 'he/she/they', '24/7', '7.5/10', '$3.50/gallon', '1.5/day', 'rating:10/10', '16:30/17:00', 'U.S./UK', 'a.m./p.m.', 'me@home', '@ann/@ben', '/@ann', '(/@ann)', '//////', 'w\\\\\\\\\\', '//:"', 'f@#k', '2@$5', '^@^', 'n/a', '50%', 'R&B', 'what?why', 'a=b', 'lol//wut', '//TODO', 'C#', 'so:/', '好。真的/假的'].map((w) => [w, w]),
     // Without a scheme, with www, with only //, and the ways an address hides in a word.
     ['alice:secret@www.example.com/x', '(bob sent a link to example)'], ['alice:sec/ret#abc@example.com', '(bob sent a link to example)'], ['alice:www.secret@example.com/x', '(bob sent a link to example)'], ['(alice:secret@example.com)', '((bob sent a link to example)'],
     ['//пример.рф/secret?token=demo', '(bob sent a link to a site)'], ['//example.com/secret', '(bob sent a link to example)'], ['//alice:secret@example.com/x', '(bob sent a link to example)'], ['alice:secret@пример.рф', '(bob sent a link to a site)'],
@@ -78,7 +89,7 @@ const links = [
 for (const [input, want] of links) {
     const got = sanitize(input, 500, 'bob').replace(/\s+/g, ' ');
     assert.strictEqual(got, want, input);
-    assert.ok(!/secret|token|key=|%|abc|alice|admin/i.test(got), input + ': nothing else of the address');
+    if (got !== input) assert.ok(!/secret|token|key=|%|abc|alice|admin/i.test(got), input + ': nothing else of the address');
 }
 assert.strictEqual(sanitize('https://example.com/x', 500, 'my_user_'), '(my_user_ sent a link to example)', "the sender's name stays whole");
 

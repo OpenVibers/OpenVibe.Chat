@@ -666,13 +666,48 @@ function linkIn(word) {
     return null;
 }
 /**
- * Replace only REAL links with a spoken description; leave non-link text (typos like
- * "I.gkt" whose ".gkt" is not a real TLD) untouched so TTS doesn't announce fake links.
+ * Whether a word linkIn could not name is still shaped like an address: a host nobody knows (intranet, localhost, a made-up
+ * or new ending) with a port, a path or a person before it. It is said as "a site": a word too many called a link costs
+ * less than a path or a password read to a room. Ordinary words with these signs stay words: and/or, 24/7, 1.5/day,
+ * rating:10/10, @a/@b, /@name, me@home, f@#k.
+ */
+const TOKEN = /(?=[\w-]*\d)(?=[\w-]*[a-z])[\w-]{16,}/i;
+function shapedLikeAddress(word) {
+    if (/[/\\]{2}[\p{L}\p{N}[@%][^\s/\\]*[.:/?#@\\%&=][^\s/\\]/u.test(word)) return true;                                // //host/path
+    if (/^[^\p{L}\p{N}]*[a-z][a-z0-9+.-]{1,24}:[/\\][^\s/\\]/iu.test(word)) return true;                  // file:/path
+    if (/[?&#][^\s=?&#]{1,64}=[^\s=]/.test(word)) return true;                                          // ?key=value
+    if (/%(?:25)*(?:2f|5c|3a|3f|40)/i.test(word) && /\p{L}/u.test(word.replace(/%(?:25)*[0-9a-f]{2}/gi, ''))) return true;
+    if (/[/\\=&?#%]/.test(word) && TOKEN.test(word)) return true;                                       // a key in a path
+    if (/[\p{L}\p{N}][^\s@]*@[^\s@]/u.test(word) && /[:/\\]|\.\p{L}/u.test(word)
+        && !/^[^\p{L}\p{N}@]*@?[\p{L}\p{N}_-]+(?:[/&,+|:]+@[\p{L}\p{N}_-]+)+[^\p{L}\p{N}@]*$/u.test(word)) return true;   // name:password@host
+    if (/(?:^|[^\p{L}\p{N}])localhost(?::\d+)?[/\\?#]./iu.test(word) || /\[[0-9a-f:.]*:[0-9a-f:.]*\](?::\d+)?[/\\?#]./i.test(word) || /::[0-9a-f:.]*[/\\?#]\D/i.test(word)) return true;
+    const port = /(?:^|[^\p{L}\p{N}])\p{L}[\p{L}\p{N}_-]*:\d{2,5}([/\\?#].*)$/u.exec(word);                 // host:8080/path
+    if (port && !/^[/\\]\d+[^\p{L}\p{N}]*$/u.test(port[1])) return true;
+    for (const m of word.matchAll(HOST)) {                                                              // host.anything/path
+        const last = m[0].split(DOTS).pop(), after = /^\.?(?::\d+)?([/\\][^\s].*)$/.exec(word.slice(m.index + m[0].length));
+        if (!after || [...last].length < 2) continue;                                                   // U.S./UK, a.m./p.m.
+        if (/^\d+\p{L}{0,5}$/u.test(last) && /^[/\\][\p{L}\p{N}.,]{1,12}[^\p{L}\p{N}]*$/u.test(after[1])) continue;   // 7.5/10, $3.50/gallon
+        if (/。/.test(m[0]) && !/[a-z0-9%]/i.test(after[1])) continue;                                   // a Chinese sentence, then a/b
+        return true;
+    }
+    return false;
+}
+// The wide and look-alike forms of an address's signs, one for one, so that a place in the word stays the same place.
+const WIDE = new Map(Object.entries({ '／': '/', '⁄': '/', '∕': '/', '＼': '\\', '：': ':', '＠': '@', '＃': '#', '？': '?', '＝': '=', '％': '%', '＆': '&' }));
+
+/**
+ * Replace links with a spoken description; leave other text (typos like "I.gkt" whose ".gkt" is not a real TLD)
+ * untouched so TTS doesn't announce fake links.
  */
 function replaceUrlsForTTS(text, username, keep = (words) => words) {
     const uname = ttsUsername(username);
     return String(text == null ? '' : text).replace(/\S+/g, (word) => {
-        const link = /[.。．｡/\\%@]/.test(word) ? linkIn(word) : null;
+        const plain = word.replace(/[／⁄∕＼：＠＃？＝％＆]/g, (c) => WIDE.get(c));
+        if (!/[.。．｡/\\%@?=]/.test(plain)) return word;
+        const link = linkIn(plain) || (shapedLikeAddress(plain) ? { at: 0, site: 'a site' } : null);
+        const before = link ? plain.slice(0, link.at) : '';
+        if (/[^@]@$/.test(before)) link.at = 0;   // who, before a host's @
+        else if (before && shapedLikeAddress(before)) Object.assign(link, { at: 0, site: 'a site' });   // two in one word
         return link ? word.slice(0, link.at) + keep(uname ? `(${uname} sent a link to ${link.site})` : `(link to ${link.site})`) : word;
     });
 }
@@ -699,7 +734,8 @@ function emojiWord(emoji) {
     if (more || (joined && !/[\u{2640}\u{2642}]/u.test(joined) && !(first === '❤' && /[\u{1F525}\u{1FA79}]/u.test(joined)))) return '';
     return EMOJI_WORDS.get(first) || '';
 }
-const NUMBER = /^\s*[-+−]?[$€£.]?\d/;
+const SIGNED = '[-+−–±]?[$€£.]?[-−–.]?\\d';   // 5, -5, +5, $5, -$5, $-5, -.5
+const NUMBER = new RegExp(`^\\s*(?:${SIGNED}|[-+−–] ?${SIGNED})`);
 const LONG_UNIT = 'ms|secs?|seconds?|mins?|minutes?|hours?|hrs?|days?|weeks?|months?|years?|fps|[kmg]?hz|px|cm|mm|ft|[kmgt]b|[kmg]bps|viewers?|followers?|subs|percent|dollars?|bucks|cents?|usd|km|kg|lbs?|miles?|degrees?|points?|pts';
 const UNIT = `(?:[%°€$£]|(?:${LONG_UNIT}|[kmbshdg])\\b)`;
 // What comes after a <3 that is a number: more digits, a range or a time, or a unit (<3ms, <3h, <3  fps, <3k, <3 s). Anything else is a heart.
@@ -725,7 +761,7 @@ function speakableSymbols(text) {
             }
             const number = sign === '<' && m.length > 1 ? m.slice(1) : '';
             const equal = /[=≤≥]/.test(sign), less = /[<≤]/.test(sign);
-            const arrow = less ? /^[-=~](?![$€£.]?\d)/.test(after) || (equal && /^>/.test(after)) : /[-=~]$/.test(before);
+            const arrow = less ? /^[-=~](?![$€£.]?[-−–.]?\d)/.test(after) || (equal && /^>/.test(after)) : /[-=~]$/.test(before);
             const tag = less ? /^\/?[a-z@#!:&][^<>]*>/i.test(after) : /<[/a-z@#!:&][^<>]*$/i.test(before);
             const counted = /\d\s*$/.test(before) && heartEnd !== at && /^(?:\s|$|[\w$])/.test(after);
             const alone = OPENS.test(before) && (CLOSES.test(after) || /^\s/.test(after));
@@ -775,7 +811,7 @@ function stripMarkdown(text) {
     for (let i = 0; i < 3; i++) { const next = stripMarkdownOnce(s); if (next === s) break; s = next; }
     return s;
 }
-const QUOTE_RE = new RegExp(`^[ \\t]{0,3}>(?![=$€£.]?\\d|=|[ \\t]*$|[ \\t]*[$€£.]?\\d[\\d.,]*[ \\t]*(?:${UNIT}|$))[ \\t]?`, 'gim');
+const QUOTE_RE = new RegExp(`^[ \\t]{0,3}>(?!${SIGNED}|=|[ \\t]*$|[ \\t]*${SIGNED}[\\d.,]*[ \\t]*(?:${UNIT}|$))[ \\t]?`, 'gim');
 function stripMarkdownOnce(text) {
     return String(text || '')
         .replace(/```([\s\S]*?)```/g, '$1')
@@ -792,7 +828,7 @@ function stripMarkdownOnce(text) {
 function sanitize(text, maxLen, username) {
     // Links first, and out of the way until the end: a heart or an emote in an address must not break it into words that are read out.
     const links = [];
-    const raw = String(text == null ? '' : text).replace(/[\u{E000}\u{E001}]/gu, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+    const raw = String(text == null ? '' : text).replace(/[\u{E000}\u{E001}\u{200B}\u{2060}\u{FEFF}\u{AD}]/gu, '').replace(/&lt;|＜/g, '<').replace(/&gt;|＞/g, '>');
     const held = replaceUrlsForTTS(raw, username, (words) => `\u{E000}${links.push(words) - 1}\u{E000}`);
     let clean = speakableEmotes(speakableSymbols(stripMarkdown(held))).replace(/[<>]/g, '').replace(/[\x00-\x1f]/g, ' ').trim();
     clean = clean.replace(/\u{E000}(\d+)\u{E000}/gu, (m, n) => links[n]);
