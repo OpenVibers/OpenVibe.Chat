@@ -204,7 +204,7 @@ function channelSoundPillHtml(m) {
     if (Math.abs(ps) > 0.5) mods += `<span class="channel-sound-mod"><i class="fa-solid fa-music" aria-hidden="true"></i> ${ps > 0 ? '+' : ''}${esc(String(Math.round(ps)))}</span>`;
     return `<span class="channel-sound-pill"><i class="fa-solid fa-volume-high" aria-hidden="true"></i> ${esc(label)}${mods}</span>`;
 }
-function globalMessage(m) {
+function globalMessage(m, { room = false, tag = '' } = {}) {
     const t = hhmm(m.timestamp);
     // An announcement (someone went live, a broadcast saved, updates shipped, a Rundown story) is its card (event-cards.js).
     const ev = eventCards.eventOf(m);
@@ -246,7 +246,7 @@ function globalMessage(m) {
         : relay
             ? `<button type="button" class="oc-name oc-anon oc-relay-name"${relayAttrs} aria-haspopup="dialog">${attrs ? '' : hatHtml(m)}${name}</button>`
             : `<span class="oc-name oc-anon">${name}</span>`;
-    const where = whereChip(m);
+    const where = room ? tag : whereChip(m);
     const soundPill = channelSoundPillHtml(m);
     const textHtml = soundPill || linkify(m.message, m.mentions);
     const sourceStream = Number(m.source_stream_id || m.stream_id);
@@ -289,16 +289,24 @@ function apiBridge(apiRouter, apiPath, { body, ok, fail }) {
     };
 }
 
+/**
+ * A file address (robots.txt, sitemap.xml, /.well-known/…), not a page: it never has a Markdown twin. A trailing slash
+ * does not make it a page: Express routes /robots.txt/ to /robots.txt, so it is the same file (SEARCH-02 review, 12-22).
+ */
+const isFilePath = (p) => { const f = p.replace(/\/+$/, ''); return /\.[a-z0-9]{1,12}$/i.test(f) || /^\/\.well-known\//i.test(f); };
+
 function createWebRoutes({ config }) {
     const router = express.Router();
     // Markdown twin requests and the agent manifest/MCP card go to openvibe-shared/agent-layer, mounted after this
     // router: .md paths, ?format=markdown, an explicit text/markdown preference, and the manifest/MCP paths (the
     // rest of /.well-known/ is this router's — security.txt above all).
+    // A preference alone is for pages: a file (robots.txt, llms.txt, sitemap.xml, security.txt) has no twin, and
+    // sent to the layer it answered an agent's Markdown-first Accept with the JSON 404 (SEARCH-02, 12-22).
     router.use((req, res, next) => {
         const p = String(req.path || '');
         const agentPath = p === '/.well-known/agent.json' || p === '/.well-known/mcp.json' || p === '/.well-known/mcp';
         if (agentPath || p.endsWith('.md') || (req.query && req.query.format === 'markdown')
-            || req.accepts(['html', 'text/markdown']) === 'text/markdown') return next('router');
+            || (!isFilePath(p) && req.accepts(['html', 'text/markdown']) === 'text/markdown')) return next('router');
         return next();
     });
     const site = config.web.baseUrl;
@@ -367,6 +375,8 @@ function createWebRoutes({ config }) {
         const embedded = !!origins;
         const html = renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce: null, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...o, ...(embedded ? { embedded: true, embedOrigins: origins } : {}) });
         if (!sharedSeo.isCrawler(req.get('user-agent') || '')) res.set('Speculation-Rules', '"/speculation-rules.json"');
+        // One address, two answers: the HTML here and its Markdown twin by Accept (the agent layer). A cache keys on Accept.
+        res.vary('Accept');
         res.status(status).set('Cache-Control', o.cache || pageCache(req, actor)).set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), embedded ? origins.join(' ') : "'self'")).type('html')
             .send(html);
     };
@@ -503,7 +513,7 @@ ${composer}`,
         })() : '';
         await page(req, res, 200, {
             actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true,
-            description: 'Chat with everyone on OpenVibe, start a server with text and voice channels, message friends and call them. Free and open source.',
+            description: 'Free chat rooms and group chat on OpenVibe.Chat: chat with everyone on the network, start a server with text and voice channels, message friends and call them. Free and open source.',
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
             page: { view: 'global', roomCards: !!globalRooms.mark, latest: latest_id, historyMore, signedIn, me: signedIn ? actor.user.id : null,
@@ -1362,8 +1372,12 @@ ${mine.length ? `<h2 class="oc-list-head">Your rooms</h2><ul class="oc-list">${m
 ${create}
 <p class="oc-muted">Building something? A <a href="/feeds">feed</a> shows your coding session live in a room, on your Live channel or on your site.</p>`;
         await page(req, res, 200, {
-            actor, title: 'Rooms', path: '/rooms', active: 'rooms', robots: 'index, follow', shell: true, footer: 'none',
-            description: 'Chat and call rooms on OpenVibe: start one about anything, invite people, or join a public room.',
+            actor, title: 'Free chat rooms', path: '/rooms', active: 'rooms', robots: 'index, follow', shell: true, footer: 'none',
+            description: 'Free chat rooms online on OpenVibe.Chat: start a group chat or call room about anything, invite people, or join a public room. Anyone can read public rooms without an account.',
+            jsonLd: [
+                sharedSeo.jsonLd.webPage({ name: 'Free chat rooms online', url: `${config.web.baseUrl}/rooms`, description: 'Free chat rooms online on OpenVibe.Chat: start a group chat or call room, invite people, or join a public room.', siteUrl: config.web.baseUrl }),
+                sharedSeo.jsonLd.breadcrumbs([{ name: 'OpenVibe.Chat', url: `${config.web.baseUrl}/` }, { name: 'Free chat rooms', url: `${config.web.baseUrl}/rooms` }]),
+            ],
             body: shell.shell({
                 rail: shell.rail({ dmUnread, servers: shell.railServers(mineServers) }),
                 side: sideRooms,
@@ -1481,6 +1495,11 @@ ${people}
             actor, title: room.name, path: `/r/${room.slug}`, active: 'rooms', robots: room.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true, callScript: callReady, feedView: !!feed,
             footer: 'none', shell: true, upload: pictures.enabled(), player: true, scripts: [...(ais.length ? ['vibe-md.js'] : []), ...(pictures.enabled() ? ['picture-upload.js'] : [])],
             description,
+            // Only a public room gets structured data a crawler may use; a private room's page carries none.
+            jsonLd: room.visibility === 'public' ? [
+                sharedSeo.jsonLd.webPage({ name: room.name, url: `${config.web.baseUrl}/r/${room.slug}`, description, siteUrl: config.web.baseUrl }),
+                sharedSeo.jsonLd.breadcrumbs([{ name: 'OpenVibe.Chat', url: `${config.web.baseUrl}/` }, { name: 'Free chat rooms', url: `${config.web.baseUrl}/rooms` }, { name: room.name, url: `${config.web.baseUrl}/r/${room.slug}` }]),
+            ] : undefined,
             page: { view: 'room', room: room.slug, kind: room.kind, pics: pictures.enabled() ? pictures.publicUrl() : null, ai: ais.map((a) => a.handle), latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: roomPage.more, me: me ? me.id : null, moderate: can.moderate, post: can.post, role: can.role,
                 openRef: { service: 'chat', kind: 'room', id: String(room.id), site: 'chat', ...(typeof room.owner_subject === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(room.owner_subject) ? { creator: room.owner_subject } : {}) },
                 ...(callReady ? { call: { channel: `room-${room.slug}`, join: can.join, talk: can.talk } } : {}) },
