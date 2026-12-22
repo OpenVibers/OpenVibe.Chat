@@ -262,6 +262,11 @@ module.exports = {
         // C3 web search in Vibe's composer (the existing Search Fabric tool and cited results); owner enables it explicitly.
         vibeWebSearch: bool(process.env.CHAT_VIBE_WEB_SEARCH_ENABLED, false),
         vibeRepliesPerDay: Math.max(1, int(process.env.CHAT_VIBE_REPLIES_PER_DAY, 100)),
+        // Vibe by voice (server/chat/internal-vibe.js): the most words a spoken answer may have, enforced on the answer
+        // itself rather than trusted to the prompt, its closing notice counted in them, and within the 2000 characters Bot
+        // speaks; the whole answer stays in the person's Vibe chat. 0 (the default) =
+        // no word cap, only the 4000-character contract limit. Between 20 and 400 when set.
+        vibeVoiceMaxWords: ((n) => (n > 0 ? Math.min(400, Math.max(20, n)) : 0))(int(process.env.CHAT_VIBE_VOICE_MAX_WORDS, 0)),
     },
     bench: {
         url: strip(process.env.OV_BENCH_URL || 'https://bench.openvibe.services'),
