@@ -573,11 +573,12 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
     const dmApi = require('../chat/dm-routes');
     const { ICONS: IC } = require('./icons');
     /**
-     * The Global room's AI insight, plain markup behind the head's AI button (plan 2026-11-10, part 1).
+     * A room's AI insight (/r/:slug), plain markup behind the head's AI button (plan 2026-11-10, part 1).
      * Server-rendered, so it reads without JavaScript; no JavaScript is needed to open it either (<details>).
-     * The look is Fable's: this is only text, topics and the recent timeline in kit classes.
+     * The look is Fable's: this is only text, topics and the recent timeline in kit classes. Global uses
+     * insight-block.js's overview (the banner's panel); this has its own name so it never shadows that import.
      */
-    const insightBlock = (insight) => {
+    const roomInsightBlock = (insight) => {
         const o = insight.overview || {};
         const topics = (o.topics || []).slice(0, 8);
         const events = (insight.timeline || []).slice(0, 6);
@@ -1473,7 +1474,7 @@ ${people}
         const aiHere = ais.length ? `<p class="oc-ai-here">${ICONS.spark}<span>${ais.map((a) => `<strong>${esc(a.name)}</strong> <span class="oc-muted oc-ai-model">(${esc(aiMembers.modelOf(a))})</span>`).join(', ')} ${ais.length > 1 ? 'are' : 'is'} here: write ${ais.map((a) => `<code>@${esc(a.handle)}</code>`).join(' or ')} to ask</span></p>` : '';
         const memberCount = (await rooms.publicRoom(room)).members;
         const insight = await require('../chat/room-insight').room(room, { enabled: rooms.insightOn(room) }).catch(() => null);
-        const insightHtml = insight ? insightBlock(insight) : '';
+        const insightHtml = insight ? roomInsightBlock(insight) : '';
         // A public room's own line when it has one long enough to read as a description; otherwise its name, size
         // and what the page is for. Escaped by the layout's head builder like every other description.
         const topic = typeof room.topic === 'string' ? room.topic.trim() : '';

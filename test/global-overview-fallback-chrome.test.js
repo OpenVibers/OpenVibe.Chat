@@ -1,9 +1,14 @@
 'use strict';
 // Actual, fully routed Global pages: scripts off must still leave an interactive native summary,
-// and a resident frame must not depend on its host to install the overview. No external browser DNS.
+// and a resident frame must not depend on its host to install the overview. Signed in and signed out,
+// direct (the plain page for a guest, the app for a member) and framed: one disclosure contract.
+// No external browser DNS.
 // Run with node --import ./test/helpers/pg-preload.mjs test/global-overview-fallback-chrome.test.js.
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
 const b = require('openvibe-shared/browser-harness');
 const { BUILTIN_THEMES } = require('openvibe-shared/builtin-themes');
 const { boot } = require('./helpers');
@@ -43,6 +48,7 @@ const inspect = '(' + function (s) {
         expanded: banner?.getAttribute('aria-expanded'),
         title: document.querySelector('#oc-h')?.innerText.trim(),
         embedded: document.body.classList.contains('oc-embedded'), scripted: document.documentElement.classList.contains('oc-js'),
+        app: Boolean(document.querySelector('.oc-global-toolbar')),
         width: innerWidth,
     };
 }.toString() + ')(' + JSON.stringify(selectors) + ')';
@@ -52,9 +58,18 @@ async function key(page, name, vk) {
         ...(name === 'Enter' ? { text: '\r' } : {}) });
     await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code: name, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
 }
+// A real pointer press on the banner's leading icon (clear of a desktop overview, which sits at the right). The
+// frame fills the host page from its top-left corner, so its coordinates are the page's.
+async function tapBanner(page, view) {
+    const at = await view('(function () { const r = document.querySelector("[data-oc-ticker]").getBoundingClientRect(); return { x: r.left + 20, y: r.top + r.height / 2 }; })()');
+    for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
+}
 
 (async () => {
     let h, chrome;
+    // Run alone (node <file>), the chat would open the checkout's dev database and see earlier runs' overviews.
+    const scratch = globalThis.__ovChatTestDbReady || globalThis.__ovChatTestDb ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'ov-overview-'));
+    const standaloneDb = scratch ? { CHAT_PGLITE_DIR: path.join(scratch, 'db'), DATABASE_URL: '', DATABASE_DIRECT_URL: '' } : {};
     const host = http.createServer((_req, res) => {
         res.writeHead(200, { 'content-type': 'text/html' });
         res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0}iframe{display:block;border:0;width:100%;height:100vh}</style><iframe title="Chat" src="' + h.base + '/"></iframe>');
@@ -66,7 +81,7 @@ async function key(page, name, vk) {
         await new Promise(resolve => booking.listen(0, '127.0.0.1', resolve));
         const chatPort = booking.address().port;
         await new Promise(resolve => booking.close(resolve));
-        h = await boot({ env: { ALLOWED_ORIGINS: parent, PORT: String(chatPort), CHAT_WEB_URL: 'http://127.0.0.1:' + chatPort, LIVE_TIMEOUT_MS: '15000' } });
+        h = await boot({ env: { ...standaloneDb, ALLOWED_ORIGINS: parent, PORT: String(chatPort), CHAT_WEB_URL: 'http://127.0.0.1:' + chatPort, LIVE_TIMEOUT_MS: '15000' } });
         const me = h.addUser('overviewtest', { display_name: 'Overview Tester', subject: ids.newId('user') });
         h.netModules.subjects.add(me.subject_id);
         await h.ctx.upsertUser(h.live.users.get(me.id));
@@ -83,7 +98,7 @@ async function key(page, name, vk) {
                 scope: 'global', window: 'global', overview: 'The room discussed soup.',
                 people: 2, window_message_count: 3, window_end: now,
             });
-            for (const js of state === 'ready' ? [false, true] : [true]) for (const [theme, scheme] of Object.entries(themes)) {
+            for (const js of state === 'ready' ? [false, true] : [true]) for (const [theme, scheme] of Object.entries(themes)) for (const who of ['member', 'guest']) {
                 const useBanner = js && state !== 'empty';
                 const vars = BUILTIN_THEMES.find(x => x.id === theme).variables;
                 const ctx = await chrome.newContext();
@@ -91,19 +106,20 @@ async function key(page, name, vk) {
                 try {
                     page = await b.openPage(chrome, ctx, { width: 390, height: 844, js });
                     await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
-                    assert.ok((await page.send('Network.setCookie', { name: 'ov_token', value: me.token, url: h.base, secure: true })).success);
+                    if (who === 'member') assert.ok((await page.send('Network.setCookie', { name: 'ov_token', value: me.token, url: h.base })).success);
                     if (js) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: 'try { localStorage.setItem("ov_theme",' +
                         JSON.stringify(JSON.stringify({ id: theme, variables: vars })) + '); } catch(e) {}' });
                     for (const framed of [false, true]) {
                         if (framed) assert.ok((await page.send('Network.setCookie', { name: 'ov_embed', value: encodeURIComponent(parent), url: h.base, secure: true })).success);
                         await page.goto(framed ? parent : h.base, { maxMs: 15000, quietMs: 60 });
                         const view = framed ? await frameView(page, h.base) : page.evaluate;
-                        const context = [state, framed ? 'frame' : 'direct', js ? 'JS' : 'native', theme].join('/');
+                        const context = [state, who, framed ? 'frame' : 'direct', js ? 'JS' : 'native', theme].join('/');
                         await b.eventually(async () => {
                             const ready = await view(inspect);
                             assert.equal(ready.embedded, framed, context + ' embed mode');
                             assert.equal(ready.scripted, js, context + ' script mode');
                             assert.ok(ready.title, 'real Global heading');
+                            assert.equal(ready.app, who === 'member' || framed, context + ' a member and a frame get the app, a guest on Chat the plain page');
                             assert.ok(ready.hasOverview, context + ' mounted overview panel');
                             assert.equal(ready.banner, useBanner, 'the actual chat script reveals a banner when present');
                         }, { timeout: 20000 });
@@ -111,7 +127,8 @@ async function key(page, name, vk) {
                         // real Shared CSS palette through DevTools, without enabling app scripts.
                         if (!js) await view('(function(vars) { for (const [k,v] of Object.entries(vars)) document.documentElement.style.setProperty(k,v); })(' + JSON.stringify(vars) + ')');
                         for (const width of state === 'empty' ? [390] : widths) {
-                            const cell = [state, framed ? 'frame' : 'direct', js ? 'JS' : 'native', width, theme].join('/');
+                            const cell = [state, who, framed ? 'frame' : 'direct', js ? 'JS' : 'native', width, theme].join('/');
+                            await view('document.querySelector(' + JSON.stringify(selectors.summary) + ').closest(".oc-room-title, .oc-chan-head").scrollIntoView({ block: "start" })');
                             await page.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: false });
                             const start = await view(inspect);
                             assert.equal(start.width, width, cell + ' CSS viewport');
@@ -152,16 +169,65 @@ async function key(page, name, vk) {
                                 assert.equal(afterSpark.focused, width === 900 ? 'banner' : 'summary', cell + ' focus returns to a visible opener');
                                 await checkExpanded(false);
                             }
+                            if (useBanner) {
+                                // The banner is a toggle: activating it again closes what it opened, by keyboard and pointer.
+                                await focus('banner');
+                                await key(page, 'Enter', 13);
+                                assert.equal((await view(inspect)).open, true, cell + ' banner opens by keyboard');
+                                await focus('banner');
+                                await key(page, 'Enter', 13);
+                                const toggled = await view(inspect);
+                                assert.equal(toggled.open, false, cell + ' activating the banner again closes the overview');
+                                assert.equal(toggled.focused, 'banner', cell + ' focus stays on the banner that closed it');
+                                await checkExpanded(false);
+                                await tapBanner(page, view);
+                                assert.equal((await view(inspect)).open, true, cell + ' banner opens by pointer');
+                                await checkExpanded(true);
+                                await tapBanner(page, view);
+                                assert.equal((await view(inspect)).open, false, cell + ' a second press on the banner closes the overview');
+                                await checkExpanded(false);
+                                // Tab out of the open overview closes it and lands on its opener, never behind the sheet.
+                                await focus('banner');
+                                await key(page, 'Enter', 13);
+                                await key(page, 'Tab', 9);
+                                const tabbed = await view(inspect);
+                                assert.equal(tabbed.open, false, cell + ' Tab out of the overview closes it');
+                                assert.equal(tabbed.focused, 'banner', cell + ' Tab out of the overview returns to the banner');
+                                await checkExpanded(false);
+                            }
+                            if (useBanner && width === 900) {
+                                // Opened from the desktop sparkle, then narrowed past both breakpoints: the sparkle goes,
+                                // focus moves into the still-open sheet, and the next Tab closes it onto the banner.
+                                await page.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 844, deviceScaleFactor: 1, mobile: false });
+                                await b.eventually(async () => assert.equal((await view(inspect)).summary, true, cell + ' sparkle back at 900'));
+                                await focus('summary');
+                                await key(page, 'Enter', 13);
+                                assert.equal((await view(inspect)).focused, 'summary', cell + ' sparkle holds focus while open');
+                                await page.send('Emulation.setDeviceMetricsOverride', { width: 599, height: 844, deviceScaleFactor: 1, mobile: false });
+                                await b.eventually(async () => {
+                                    const narrowed = await view(inspect);
+                                    assert.equal(narrowed.width, 599, cell + ' narrowed');
+                                    assert.equal(narrowed.summary, false, cell + ' sparkle hidden at 599');
+                                    assert.equal(narrowed.open, true, cell + ' overview stays open across the resize');
+                                    assert.equal(narrowed.focused, 'panel', cell + ' focus moves from the hidden sparkle into the open sheet');
+                                });
+                                await key(page, 'Tab', 9);
+                                const after = await view(inspect);
+                                assert.equal(after.open, false, cell + ' the next Tab closes the sheet instead of going behind it');
+                                assert.equal(after.focused, 'banner', cell + ' the next Tab lands on the visible opener');
+                                await checkExpanded(false);
+                            }
                             cells++;
                         }
                     }
                 } finally { try { if (page) await page.close(); } finally { await ctx.dispose(); } }
             }
         }
-        console.log('global-overview-fallback-chrome: ' + cells + ' actual Global viewport, direct/frame, scripts/no scripts, Paper/Vibe cells');
+        console.log('global-overview-fallback-chrome: ' + cells + ' actual Global viewport, member/guest, direct/frame, scripts/no scripts, Paper/Vibe cells');
     } finally {
         if (chrome) await chrome.close();
         if (h) await h.close();
         if (host.listening) await new Promise(resolve => host.close(resolve));
+        if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
     }
 })().then(() => process.exit(0), err => { console.error(err); process.exit(1); });

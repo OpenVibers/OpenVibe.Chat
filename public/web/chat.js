@@ -161,6 +161,8 @@
     if (ticker && insightPanel && insightButton) {
       ticker.addEventListener('click', function () {
         insightOpener = ticker;
+        // On Global the banner is a disclosure button: activating it again closes the overview it opened.
+        if (globalInsight && insight.open) { insight.open = false; ticker.focus(); return; }
         insight.open = true;
         (globalInsight ? insightPanel : insightButton).focus();
       });
@@ -174,19 +176,42 @@
       ticker.hidden = false;
     }
     if (globalInsight) {
+      // One contract for both openers, signed in or out, in the app shell or the plain page: either button toggles the
+      // same overview; Escape, a tap on the dim and Tab out of the overview close it and put focus back on a visible
+      // opener; a tap or focus anywhere else closes it; an opener a resize hides hands focus to the open overview.
+      var shown = function (el) { return Boolean(el && el.getClientRects().length); };
+      var ownsFocus = function (el) { return Boolean(el && (insight.contains(el) || (ticker && ticker.contains(el)))); };
+      var overviewHadFocus = false;
       insightButton.addEventListener('click', function () { insightOpener = insightButton; });
       function dismissInsight() {
         insight.open = false;
-        var target = insightOpener.getClientRects().length ? insightOpener : ticker;
+        var target = shown(insightOpener) ? insightOpener : (shown(ticker) ? ticker : insightButton);
         if (target) target.focus();
       }
       document.addEventListener('click', function (e) {
         if (!insight.open) return;
         if (e.target === insight) dismissInsight();
-        else if (!insight.contains(e.target) && !(ticker && ticker.contains(e.target))) insight.open = false;
+        else if (!ownsFocus(e.target)) insight.open = false;
       });
       document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape' && insight.open) dismissInsight();
+        if (!insight.open) return;
+        if (e.key === 'Escape') { dismissInsight(); return; }
+        if (e.key !== 'Tab' || !insightPanel || !insightPanel.contains(document.activeElement)) return;
+        var stops = Array.prototype.filter.call(insightPanel.querySelectorAll('a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])'), shown);
+        var edge = e.shiftKey ? stops[0] : stops[stops.length - 1];
+        var leaving = document.activeElement === insightPanel ? (e.shiftKey || !stops.length) : document.activeElement === edge;
+        if (leaving) { e.preventDefault(); dismissInsight(); }
+      });
+      document.addEventListener('focusin', function (e) {
+        overviewHadFocus = ownsFocus(e.target);
+        if (insight.open && !overviewHadFocus) insight.open = false;
+      });
+      window.addEventListener('resize', function () {
+        if (!insight.open || !overviewHadFocus) return;
+        var active = document.activeElement;
+        if (active && active !== document.body && shown(active)) return;
+        if (!shown(insightOpener) && ticker) insightOpener = ticker;
+        if (insightPanel && shown(insightPanel)) insightPanel.focus();
       });
     }
   }
