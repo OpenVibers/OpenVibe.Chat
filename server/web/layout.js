@@ -33,6 +33,15 @@ try {
         VIEWS_SCRIPT = `<script src="${ovServe.url('ov-views.js')}" defer></script>`;
     }
 } catch { /* the shared package is required elsewhere; without it there is no views script */ }
+// Shared scrollbars (plan-chat-overhaul-1216 section 4): ov-scroll.js auto-scans [data-ov-scroll]
+// elements (the shell's rail, side, members and page columns carry overlay) and attaches later
+// markup itself. Loaded on every page like ov-views; without the attribute nothing attaches.
+let SCROLL_SCRIPT = '';
+try {
+    if (fs.existsSync(path.join(path.dirname(require.resolve('openvibe-shared/package.json')), 'ov-scroll.js'))) {
+        SCROLL_SCRIPT = `<script src="${ovServe.url('ov-scroll.js')}" defer></script>`;
+    }
+} catch { /* without the shared package there are no shared scrollbars */ }
 // The site's own places (the owner, 2026-10-28: "reanalyze all the nav bars… redundant… not front facing of what the
 // important stuff is"): the five people use every visit carry an icon, the rest fold into the navbar's More (Shared
 // 4.22). Search is the menu's orb by the logo and what shipped is the footer's.
@@ -235,6 +244,7 @@ ${(o.scripts || []).map((n) => `<script src="${asset(n)}" defer></script>`).join
 <script src="${ovServe.url('theme-loader.js')}" defer></script>
 ${o.script && o.page?.view === 'global' ? `<script src="${ovServe.url('ov-glyphs.js')}" defer></script>` : ''}
 ${VIEWS_SCRIPT}
+${SCROLL_SCRIPT}
 ${o.embedded ? `<script src="${asset('embed-app.js')}"></script>` : `<script src="${ovServe.url('navbar.js')}" defer></script>`}
 ${String(o.body || '').includes('data-ov-machines') ? '<script src="/shared/machines.js" defer></script>' : ''}
 <script src="${ovServe.url('footer.js')}" defer></script>
