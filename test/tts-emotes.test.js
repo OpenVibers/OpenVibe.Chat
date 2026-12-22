@@ -67,6 +67,14 @@ const lost = Object.entries(SIGNS).flatMap(([sign, words]) => PAIRS.flatMap(([l,
 assert.deepStrictEqual(lost, []);
 for (const [input, want] of [['a <b and c> d', 'a less than b and c greater than d'], ['a <b> c', 'a b c'], ['<a href="x">hi</a>', 'a href="x"hi/a'], ['>=b', 'greater than or equal to b'], ['≤x', 'less than or equal to x'], ['x ≦ y', 'x less than or equal to y'],
     ['cats> 🐐', 'cats greater than goat'], ['wow >w<', 'wow w'], ['i <3> you', 'i heart you'], ['a -> b', 'a - b'], ['a <-- b', 'a -- b'], ['a <=> b', 'a = b'], ['>> hi', 'hi'], ['<t:123:R> hi', 't:123:R hi']]) assert.strictEqual(said(input), want, input);
+// A <3 in code compares, at every spacing and in every way the sign is written; a <3 among words, an arrow and a quote stay.
+const code = ['x{}3', 'if (x{}3)', 'if(x{}3){', 'while (count{}3) {', 'if x{}3 then', 'when n{}3', '(x{}3)', 'for (i = 0; i{}3; i++)', 'len(s){}3', 'a[0]{}3', 'x{}3 && y', 'if (a && b{}3)', 'return n{}3;', 'if (x{}33)']
+    .flatMap((t) => Object.entries({ '<': 'less than', '&lt;': 'less than', '<=': 'less than or equal to' })
+        .flatMap(([sign, words]) => [['', ''], ['', ' '], [' ', ''], [' ', ' ']].map(([pre, post]) => [t.replace('{}', pre + sign + post), t.replace('{}', ` ${words} `).replace(/\s+/g, ' ')])));
+code.push(['ily<3', 'ily heart'], ['u<3', 'u heart'], ['i <3 u', 'i heart u'], ['(i <3 u)', '(i heart u)'], ['(ty <3)', '(ty heart )'], ['if u <3 me', 'if u heart me'], ['if you <3 this', 'if you heart this'],
+    ['for mom <3', 'for mom heart'], ['k <3', 'k heart'], ['bye, x <3', 'bye, x heart'], ['thanks :)<3', 'thanks :) heart'], ['(lol)<3', '(lol) heart'], ['R&B <3', 'R&B heart'], ['if (<3)', 'if ( heart )'],
+    ['if (x <- 3)', 'if (x - 3)'], ['x <- 3', 'x - 3'], ['if (x <-3)', 'if (x less than -3)'], ['> x <3', 'x less than 3'], ['> ily <3', 'ily heart'], ['"ily<3"', '"ily heart "']);
+assert.deepStrictEqual(code.map(([input]) => [input, said(input)]), code);
 // No angle bracket ever reaches a voice, some of which read markup.
 for (const input of ['<speak><break time="9s"/></speak>', '< <3 > <', '<<3>>']) assert.ok(!/[<>]/.test(sanitize(input, 500, 'bob')), input);
 
@@ -106,6 +114,9 @@ const links = [
 for (const mark of ['`', '_', '*', '**', '__', '~~', '***', '||']) links.push(
     [`${mark}https://example.com/secret?x=1${mark}`, '(bob sent a link to example)'], [`see ${mark}example.com/secret_a${mark} ok`, 'see (bob sent a link to example) ok'],
     [`${mark}localhost:3000/secret${mark}`, '(bob sent a link to a site)'], [`https://example.com/secret${mark}`, '(bob sent a link to example)'], [`${mark}https://example.com/secret`, '(bob sent a link to example)']);
+// A pair around words ending in a link, then punctuation: both marks come off, the words and the punctuation stay.
+for (const mark of ['`', '_', '*', '**', '__', '~~', '***']) for (const stop of [',', '!', '.', '?', ';', ':', ')', '!,']) links.push(
+    [`${mark}see the site https://example.com/secret?x=1${mark}${stop} ok`, `see the site (bob sent a link to example)${stop} ok`], [`${mark}see localhost:3000/secret${mark}${stop}`, `see (bob sent a link to a site)${stop}`]);
 links.push(['`GET https://example.com/secret`', 'GET (bob sent a link to example)'], ['_see https://example.com/secret_', 'see (bob sent a link to example)'], ['**https://example.com/secret is it**', '(bob sent a link to example) is it']);
 for (const [input, want] of links) {
     const got = sanitize(input, 500, 'bob').replace(/\s+/g, ' ');
@@ -114,4 +125,4 @@ for (const [input, want] of links) {
 }
 assert.strictEqual(sanitize('https://example.com/x', 500, 'my_user_'), '(my_user_ sent a link to example)', "the sender's name stays whole");
 
-console.log(`tts-emotes: ${cases.length + spoken.length + links.length + 6} checks passed`);
+console.log(`tts-emotes: ${cases.length + spoken.length + code.length + links.length + 6} checks passed`);

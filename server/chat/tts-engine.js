@@ -714,8 +714,9 @@ function replaceUrlsForTTS(text, username, keep = (words) => words) {
         const plain = word.replace(/[／⁄∕＼：＠＃？＝％＆]/g, (c) => WIDE.get(c));
         if (!/[.。．｡/\\%@?=]/.test(plain) && !/(?:localhost|\])(?::\d|#)/i.test(plain)) return word;
         // The marks around it (`…`, _…_, **…**, ||…||) are no part of the address: the ones before it and the ones after it stay
-        // for stripMarkdown to take off as the pair they are, also when the first is on an earlier word ("`GET https://…`").
-        const open = /^[`*_~|]*/.exec(plain)[0].length, tail = /[`*_~|]*$/.exec(plain.slice(open))[0].length;
+        // for stripMarkdown to take off as the pair they are, also when the first is on an earlier word ("`GET https://…`"), and
+        // with the punctuation after the last one ("*see https://…*, ok"): marks and punctuation only, so nothing of the address.
+        const open = /^[`*_~|]*/.exec(plain)[0].length, tail = /(?:[`*_~|]+[)\]}"'”’».,!?;:]*)?$/.exec(plain.slice(open))[0].length;
         const bare = plain.slice(open, plain.length - tail);
         const link = linkIn(bare) || (shapedLikeAddress(bare) ? { at: 0, site: 'a site' } : null);
         const before = link ? bare.slice(0, link.at) : '';
@@ -754,6 +755,13 @@ const UNIT = `(?:[%°€$£]|(?:${LONG_UNIT}|[kmbshdg])\\b)`;
 // What comes after a <3 that is a number: more digits, a range or a time, or a unit (<3ms, <3h, <3  fps, <3k, <3 s). Anything else is a heart.
 const COUNTED = new RegExp(`^(?:[.,:/–-]?\\d|${UNIT}|\\s*(?:%|°|(?:${LONG_UNIT})\\b))`, 'i');
 const COUNTED_LETTER = /^\s+[smh](?=$|\s|[.,!?;:)])/;   // small letters only: "<3 M" is a name
+// A <3 whose left side is code compares (x<3, if (x <3), while (count <3), if n <3, len(s)<3, i<3; i++): a word in a
+// condition's bracket, a one-letter name first or after a condition or a bracket (i and u are people, k is "ok": "(i <3 u)",
+// "k <3"), a call or an index, or a ; && || after it. A word and <3 with nothing of code around them stay a heart: ily<3,
+// my goat <3, (ty <3), for mom <3, bye x <3.
+const CODE_WORD = '(?:if|elif|elsif|while|until|unless|when|return|assert)';
+const CODE_LEFT = new RegExp(`(?:\\b${CODE_WORD}\\s*\\(\\s*[\\p{L}_$][\\p{L}\\p{N}_$]*|(?:^\\s*|\\b${CODE_WORD}\\s+|[(\\[{;]\\s*|&&\\s*|\\|\\|\\s*)(?![iuk])[a-z]|[\\p{L}\\p{N}_$](?:\\([^()]*\\)|\\[[^[\\]]*\\]))\\s*$`, 'iu');
+const CODE_RIGHT = /^\s*(?:;|&&|\|\|)/;
 const OPENS = /(?:^|[\s"'“”‘’`([])$/, CLOSES = /^(?:["'“”‘’`)\]]*[.,!?;:]?(?:\s|$))/;
 // What a comparison has on either side of its sign: a word, a number, an amount, an emoji, something in brackets or quotes.
 const LEFT = /(?:[\p{L}\p{N})\]%°$€£"'”’\u{E001}\u{FE0F}]|\p{Extended_Pictographic})\s*$/u;
@@ -774,7 +782,8 @@ function speakableSymbols(text) {
             if (sign[1] === '/') return said('broken heart');
             if (/^<3/.test(sign)) {
                 // After a digit it compares, unless that digit is the last heart's own: <3<3<3.
-                if ((heartEnd === at || !/\d$/.test(before)) && !COUNTED.test(after) && !COUNTED_LETTER.test(after)) { heartEnd = at + m.length; return said('heart'); }
+                const code = heartEnd !== at && (CODE_LEFT.test(before) || (/[\p{L}\p{N}_$)\]]\s*$/u.test(before) && CODE_RIGHT.test(after)));
+                if ((heartEnd === at || !/\d$/.test(before)) && !code && !COUNTED.test(after) && !COUNTED_LETTER.test(after)) { heartEnd = at + m.length; return said('heart'); }
                 after = sign.slice(1) + after;   // a number after all
                 sign = '<';
             }
