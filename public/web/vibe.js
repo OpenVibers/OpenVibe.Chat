@@ -54,6 +54,27 @@
     chosenModels = list.map(function (c) { return c && c.model; }).filter(function (m) { return m && m !== 'openvibe/auto'; }).slice(0, 3);
     persistModelChoice();
   });
+  // Answer settings open above the settings button, from its left. Beside the right edge, or over a composer kept at
+  // the bottom of a short frame (an embed), that leaves the screen: on opening it moves in from the edges, opens below
+  // when there is more room there, and scrolls inside what room there is.
+  var settings = document.querySelector('.vb-model-settings');
+  var settingsPop = settings && settings.querySelector('.vb-model-settings-pop');
+  function fitSettings() {
+    if (!settingsPop || !settings.open) return;
+    var s = settingsPop.style;
+    s.left = s.top = s.bottom = s.maxHeight = s.overflowY = '';
+    var edge = 8, gap = 8, vw = document.documentElement.clientWidth, vh = window.innerHeight;
+    var anchor = settings.getBoundingClientRect(), pop = settingsPop.getBoundingClientRect();
+    var shift = Math.max(edge - pop.left, Math.min(0, vw - edge - pop.right));
+    if (shift) s.left = Math.round(shift) + 'px';
+    var above = anchor.top - gap - edge, below = vh - anchor.bottom - gap - edge;
+    if (pop.height <= above) return;
+    var room = above;
+    if (pop.height <= below || below > above) { s.bottom = 'auto'; s.top = 'calc(100% + ' + gap + 'px)'; room = below; }
+    if (pop.height > room) { s.maxHeight = Math.max(0, Math.floor(room)) + 'px'; s.overflowY = 'auto'; }
+  }
+  if (settings) settings.addEventListener('toggle', fitSettings);
+  window.addEventListener('resize', fitSettings);
   var systemPrompt = document.getElementById('vb-system-prompt'), temperature = document.getElementById('vb-temperature');
   if (systemPrompt) systemPrompt.value = cfg.system_prompt || '';
   if (temperature) temperature.value = cfg.temperature == null ? 1 : cfg.temperature;

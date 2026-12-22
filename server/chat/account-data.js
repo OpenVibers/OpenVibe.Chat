@@ -24,6 +24,7 @@
  *                                     Chat then confirms with counts.
  */
 const db = require('../db/database');
+const { publicMetadataString } = require('./public-rows');
 
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const EXPORT_RE = /^exp_[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -122,7 +123,15 @@ async function exportPart(d, subject) {
     const files = []; const truncated = [];
     for (const [name, text] of EXPORTS) {
         let rows = await d.prepare(text).all({ s: [subject], ids, persons });
-        if (name === 'chat_messages.json') rows = rows.map(db.chatMessageRow);
+        if (name === 'chat_messages.json') {
+            rows = rows.map((row) => {
+                const out = db.chatMessageRow(row);
+                if (!Object.prototype.hasOwnProperty.call(out, 'metadata')) return out;
+                const clean = publicMetadataString(out.metadata);
+                if (clean === null) { delete out.metadata; return out; }
+                return { ...out, metadata: clean };
+            });
+        }
         if (name === 'moderation_on_you.json') rows = rows.map(({ actor_user_id, actor_subject_id, ...r }) => db.moderationRow(r));   // who acted is staff's, not theirs
         if (!rows.length) continue;
         if (rows.length > ROW_LIMIT) truncated.push(name);
