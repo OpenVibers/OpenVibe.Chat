@@ -10,7 +10,10 @@
  * Deleting an account removes its memberships; a server it owned stays without an owner while anyone is in it.
  */
 const assert = require('assert');
-const { ids } = require('openvibe-contracts');
+const fs = require('fs');
+const path = require('path');
+const contracts = require('openvibe-contracts');
+const { ids } = contracts;
 const { boot, suite } = require('./helpers');
 
 const t = suite('servers');
@@ -25,6 +28,21 @@ const page = async (path, u, { method = 'GET', form = null } = {}) => {
 const ev = (type, payload) => ({ event_id: ids.newId('event'), event_type: type, version: 1, source: 'network', actor: { type: 'user', id: payload.subject },
     timestamp: new Date().toISOString(), visibility: 'internal', subject: { type: 'user', id: payload.subject }, payload });
 let general, lounge;
+const MIGRATIONS = path.join(__dirname, '..', 'migrations');
+const quiet = { log() {}, info() {}, warn() {}, error: (...a) => console.error(...a) };
+const THREAD_ID = /^thr_[0-9A-HJKMNP-TV-Z]{26}$/;
+// common.thread-reference@1 is OpenVibe.Contracts#545. Chat publishes a channel's reference only once
+// the pinned openvibe-contracts carries it; until then the tests stand in for it with the same rules
+// (#545's schema: id/kind/owner required, owner an entity-ref, views from the four known skins, no other keys).
+const THREAD_PINNED = (() => { try { contracts.resolve('common.thread-reference@1'); return true; } catch { return false; } })();
+const threadStandIn = (v) => {
+    const keys = ['id', 'kind', 'owner', 'url', 'title', 'links', 'views', 'preferred_view'];
+    return !!v && Object.keys(v).every((k) => keys.includes(k)) && THREAD_ID.test(v.id) && /^[a-z][a-z0-9-]{1,39}$/.test(v.kind)
+        && !!v.owner && Object.keys(v.owner).every((k) => ['service', 'type', 'id', 'revision', 'label'].includes(k))
+        && /^[a-z][a-z0-9-]{1,39}$/.test(v.owner.service) && /^[a-z][a-z0-9_]{1,39}$/.test(v.owner.type)
+        && typeof v.owner.id === 'string' && v.owner.id.length >= 1 && v.owner.id.length <= 128
+        && (v.views === undefined || (Array.isArray(v.views) && v.views.every((x) => ['channel', 'forum', 'media-grid', 'feed'].includes(x))));
+};
 
 t('boot', async () => {
     h = await boot();
@@ -35,6 +53,31 @@ t('boot', async () => {
     eve = h.addUser('eve', { subject: ids.newId('user') });
     staff = h.addUser('staffer', { subject: ids.newId('user'), role: 'global_mod' });
     for (const u of [ann, bob, cat, dee, eve, staff]) await h.ctx.upsertUser(h.live.users.get(u.id));
+});
+
+// Put the database where main leaves it -- every other migration applied, 0109 and later included -- and upgrade it.
+// (Statements are unnamed, so nothing cached holds the old row shape across the column going and coming back.)
+t('migration-upgrade-thread-id: a database at main\'s last migration takes the thread id migration on upgrade', async () => {
+    const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql'));
+    const numbers = files.map((f) => f.slice(0, f.indexOf('_')));
+    assert.deepStrictEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], 'no two migrations share a number (two stop the boot)');
+    const mine = files.filter((f) => /^\d{4,}_room_thread_id\.sql$/.test(f));
+    assert.strictEqual(mine.length, 1, 'one room_thread_id migration');
+    const id = mine[0].slice(0, mine[0].indexOf('_'));
+    assert.ok(numbers.every((n) => n <= id), `${mine[0]} is numbered after every other migration: an upgraded database refuses one older than its last`);
+    // The owner handle under test/run.js (test/helpers/pg-preload.mjs); run alone, the app's own PGlite handle.
+    const owner = (globalThis.__ovChatTestOwnerDb && globalThis.__ovChatTestOwnerDb()) || require('../server/db/database').getDb();
+    await owner.query('DROP INDEX IF EXISTS idx_rooms_thread_id');
+    await owner.query('ALTER TABLE rooms DROP COLUMN IF EXISTS thread_id');
+    await owner.query('DELETE FROM ov_migrations WHERE id = $1', [id]);
+    const out = await owner.migrate({ dir: MIGRATIONS, windowDays: 0, log: quiet });
+    assert.deepStrictEqual(out.applied.map((m) => `${m.id}_${m.name}`), [`${id}_room_thread_id`], 'the upgrade applies exactly the thread id migration');
+    const col = await owner.many("SELECT collation_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'rooms' AND column_name = 'thread_id'");
+    assert.deepStrictEqual(col.map((c) => c.collation_name), ['C'], 'rooms.thread_id is back, byte-ordered');
+    const idx = await owner.many("SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_rooms_thread_id'");
+    assert.strictEqual(idx.length, 1);
+    assert.match(idx[0].indexdef, /UNIQUE INDEX .* \(thread_id\) WHERE \(thread_id IS NOT NULL\)/);
+    assert.deepStrictEqual((await owner.migrate({ dir: MIGRATIONS, windowDays: 0, log: quiet })).applied, [], 'a second boot applies nothing');
 });
 
 t('create: #general and a voice Lounge, the owner, and the rules on names', async () => {
@@ -116,40 +159,53 @@ t('channels: admins add, rename, move and delete them; a server keeps one text c
         assert.strictEqual((await api('POST', '/saturday-raiders/channels', bob, { name: 'Ideas', kind: 'forum', community_space: 'ideas' })).body.code, 'servers.forum_disabled', 'the owner can turn forum channels off');
         assert.strictEqual((await api('POST', '/saturday-raiders/channels', bob, { name: 'Town hall', kind: 'stage' })).body.code, 'servers.stage_disabled', 'the owner can turn stage channels off');
     } finally { settings.activate(previous); }
+    const servers = require('../server/rooms/servers');
+    const d = require('../server/db/database');
     let r = await api('POST', '/saturday-raiders/channels', bob, { name: 'Announcements', topic: 'News' });
-    assert.match(r.body.channel.thread.id, /^thr_[0-9A-HJKMNP-TV-Z]{26}$/, 'a text channel is minted its shared thread id (common.thread-reference@1)');
-    assert.deepStrictEqual(r.body.channel.thread.owner, { service: 'chat', type: 'channel', id: r.body.channel.room }, 'the owner id is the immutable room slug, not the per-server channel slug');
-    assert.deepStrictEqual(r.body.channel.thread.views, ['channel']);
-    const annThread = r.body.channel.thread.id, annOwner = r.body.channel.thread.owner.id;
-    // Two servers both have a 'general': their thread owners must not collide.
-    const satGeneral = (await api('GET', '/saturday-raiders', ann)).body.channels.find((c) => c.slug === 'general');
-    await api('POST', '/', ann, { name: 'Sunday Racers', visibility: 'private' });
-    const sunGeneral = (await api('GET', '/sunday-racers', ann)).body.channels.find((c) => c.slug === 'general');
-    assert.strictEqual(sunGeneral.thread.owner.id, sunGeneral.room);
-    assert.notStrictEqual(sunGeneral.thread.owner.id, satGeneral.thread.owner.id, "two servers' general channels never share an owner id");
-    assert.notStrictEqual(sunGeneral.thread.id, satGeneral.thread.id);
-    // A forum channel's linked Community space holds independent topics: never claim a forum view.
-    const forumRef = require('../server/rooms/servers').publicChannel({ channel_slug: 'ideas', slug: 'chzzzzzzzzzzzz', name: 'Ideas', kind: 'text', thread_id: 'thr_0123456789ABCDEFGHJKMNP', forum_space: 'ideas', position: 0, message_count: 0 });
-    assert.deepStrictEqual(forumRef.thread.views, ['channel'], 'a linked space with its own topics is never a view of this conversation');
-    assert.strictEqual(forumRef.thread.owner.id, 'chzzzzzzzzzzzz');
-    assert.deepStrictEqual([r.status, r.body.channel.slug, r.body.channel.kind], [201, 'announcements', 'text']);
-    r = await api('POST', '/saturday-raiders/channels', bob, { name: 'Settings', kind: 'voice' });
-    assert.strictEqual(r.body.channel.thread, null, 'a voice channel carries no thread');
-    assert.strictEqual(r.body.channel.slug, 'settings-voice', 'a channel never takes a page\'s address');
-    await api('PATCH', '/saturday-raiders/channels/announcements', bob, { move: 'up' });
-    assert.deepStrictEqual((await api('GET', '/saturday-raiders', bob)).body.channels.filter((c) => c.kind === 'text').map((c) => c.slug), ['announcements', 'general']);
-    r = await api('PATCH', '/saturday-raiders/channels/lounge', bob, { join_role: 'participant' });
-    assert.strictEqual(r.body.channel.join_role, 'participant');
-    assert.strictEqual((await roomApi('GET', `/${lounge}`, cat)).body.can.talk, true, 'mods still talk');
-    const dee2 = (await api('POST', '/saturday-raiders/join', dee)).body.role;
-    assert.strictEqual(dee2, 'member');
-    assert.strictEqual((await roomApi('GET', `/${lounge}`, dee)).body.can.talk, false, 'members listen in a participant channel');
-    assert.strictEqual((await api('DELETE', '/saturday-raiders/channels/announcements', bob)).status, 204);
-    r = await api('POST', '/saturday-raiders/channels', bob, { name: 'Announcements', topic: 'News again' });
-    assert.strictEqual(r.body.channel.slug, 'announcements', 'the recreated channel reuses the archived slug');
-    assert.notStrictEqual(r.body.channel.thread.id, annThread, 'but carries a fresh thread id');
-    assert.notStrictEqual(r.body.channel.thread.owner.id, annOwner, 'and a fresh owner id -- the archived channel keeps its own identity');
-    assert.strictEqual((await api('DELETE', '/saturday-raiders/channels/announcements', bob)).status, 204, 'cleanup: the recreated channel goes too, so general is the last text channel again');
+    // The id is minted and kept at creation whatever the pin...
+    assert.match((await d.get('SELECT thread_id FROM rooms WHERE slug = ?', [r.body.channel.room])).thread_id, THREAD_ID, 'a text channel is minted its shared thread id');
+    // ...but the reference is published only under a pinned common.thread-reference@1 (Contracts#545), and only valid.
+    if (THREAD_PINNED) assert.ok(contracts.validate('common.thread-reference@1', r.body.channel.thread).valid, 'under the pinned contract the reference validates');
+    else assert.strictEqual(r.body.channel.thread, null, 'before Contracts#545 is released and pinned, no channel publishes a thread reference');
+    servers._setThreadContract(() => false);
+    assert.strictEqual((await api('GET', '/saturday-raiders', ann)).body.channels.find((c) => c.slug === 'announcements').thread, null, 'a reference the contract refuses is never published');
+    servers._setThreadContract(THREAD_PINNED ? undefined : threadStandIn);
+    try {
+        r = { status: r.status, body: { channel: (await api('GET', '/saturday-raiders', ann)).body.channels.find((c) => c.slug === 'announcements') } };
+        assert.match(r.body.channel.thread.id, THREAD_ID, 'a text channel names its shared thread (common.thread-reference@1)');
+        assert.deepStrictEqual(r.body.channel.thread.owner, { service: 'chat', type: 'channel', id: r.body.channel.room }, 'the owner id is the immutable room slug, not the per-server channel slug');
+        assert.deepStrictEqual(r.body.channel.thread.views, ['channel']);
+        const annThread = r.body.channel.thread.id, annOwner = r.body.channel.thread.owner.id;
+        // Two servers both have a 'general': their thread owners must not collide.
+        const satGeneral = (await api('GET', '/saturday-raiders', ann)).body.channels.find((c) => c.slug === 'general');
+        await api('POST', '/', ann, { name: 'Sunday Racers', visibility: 'private' });
+        const sunGeneral = (await api('GET', '/sunday-racers', ann)).body.channels.find((c) => c.slug === 'general');
+        assert.strictEqual(sunGeneral.thread.owner.id, sunGeneral.room);
+        assert.notStrictEqual(sunGeneral.thread.owner.id, satGeneral.thread.owner.id, "two servers' general channels never share an owner id");
+        assert.notStrictEqual(sunGeneral.thread.id, satGeneral.thread.id);
+        // A forum channel's linked Community space holds independent topics: never claim a forum view.
+        const forumRef = require('../server/rooms/servers').publicChannel({ channel_slug: 'ideas', slug: 'chzzzzzzzzzzzz', name: 'Ideas', kind: 'text', thread_id: 'thr_0123456789ABCDEFGHJKMNPQRS', forum_space: 'ideas', position: 0, message_count: 0 });
+        assert.deepStrictEqual(forumRef.thread.views, ['channel'], 'a linked space with its own topics is never a view of this conversation');
+        assert.strictEqual(forumRef.thread.owner.id, 'chzzzzzzzzzzzz');
+        assert.deepStrictEqual([r.status, r.body.channel.slug, r.body.channel.kind], [201, 'announcements', 'text']);
+        r = await api('POST', '/saturday-raiders/channels', bob, { name: 'Settings', kind: 'voice' });
+        assert.strictEqual(r.body.channel.thread, null, 'a voice channel carries no thread');
+        assert.strictEqual(r.body.channel.slug, 'settings-voice', 'a channel never takes a page\'s address');
+        await api('PATCH', '/saturday-raiders/channels/announcements', bob, { move: 'up' });
+        assert.deepStrictEqual((await api('GET', '/saturday-raiders', bob)).body.channels.filter((c) => c.kind === 'text').map((c) => c.slug), ['announcements', 'general']);
+        r = await api('PATCH', '/saturday-raiders/channels/lounge', bob, { join_role: 'participant' });
+        assert.strictEqual(r.body.channel.join_role, 'participant');
+        assert.strictEqual((await roomApi('GET', `/${lounge}`, cat)).body.can.talk, true, 'mods still talk');
+        const dee2 = (await api('POST', '/saturday-raiders/join', dee)).body.role;
+        assert.strictEqual(dee2, 'member');
+        assert.strictEqual((await roomApi('GET', `/${lounge}`, dee)).body.can.talk, false, 'members listen in a participant channel');
+        assert.strictEqual((await api('DELETE', '/saturday-raiders/channels/announcements', bob)).status, 204);
+        r = await api('POST', '/saturday-raiders/channels', bob, { name: 'Announcements', topic: 'News again' });
+        assert.strictEqual(r.body.channel.slug, 'announcements', 'the recreated channel reuses the archived slug');
+        assert.notStrictEqual(r.body.channel.thread.id, annThread, 'but carries a fresh thread id');
+        assert.notStrictEqual(r.body.channel.thread.owner.id, annOwner, 'and a fresh owner id -- the archived channel keeps its own identity');
+        assert.strictEqual((await api('DELETE', '/saturday-raiders/channels/announcements', bob)).status, 204, 'cleanup: the recreated channel goes too, so general is the last text channel again');
+    } finally { servers._setThreadContract(undefined); }
     assert.deepStrictEqual([(await api('DELETE', '/saturday-raiders/channels/general', bob)).status, (await api('DELETE', '/saturday-raiders/channels/general', bob)).body.code], [409, 'servers.last_channel']);
     assert.strictEqual((await roomApi('PATCH', `/${general}`, ann, { visibility: 'private' })).body.code, 'rooms.server_channel', 'a channel is as public as its server');
 });

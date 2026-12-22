@@ -29,6 +29,7 @@ const db = require('../db/database');
 const ctx = require('../live-context');
 const wordFilter = require('../chat/word-filter');
 const rooms = require('./rooms');
+const contracts = require('openvibe-contracts');
 
 const { RoomError } = rooms;
 const fail = (status, code, message) => { throw new RoomError(status, code, message); };
@@ -80,6 +81,34 @@ const randomCode = (n) => Array.from(crypto.randomBytes(n), (b) => INVITE_ALPHAB
 // channel creation, never a service-local integer. 26 Crockford-base32 chars after the prefix.
 const THREAD_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const mintThreadId = () => `thr_${Array.from(crypto.randomBytes(26), (b) => THREAD_ALPHABET[b % 32]).join('')}`;
+// The reference itself is common.thread-reference@1 (OpenVibe.Contracts#545). Chat mints and keeps the
+// id from now on, but publishes the reference only once the pinned openvibe-contracts carries that
+// contract and the reference validates against it: no consumer reads a shape that no released,
+// pinned contract defines. Until the pin round brings it in, every channel shows `thread: null`.
+const THREAD_CONTRACT = 'common.thread-reference@1';
+let threadCheck;   // undefined: not looked up yet; null: the pinned contracts lack it; else a validator
+function threadContract() {
+    if (threadCheck === undefined) {
+        try { contracts.resolve(THREAD_CONTRACT); threadCheck = (ref) => contracts.validate(THREAD_CONTRACT, ref).valid; } catch { threadCheck = null; }
+    }
+    return threadCheck;
+}
+function threadRef(r) {
+    const check = r.thread_id ? threadContract() : null;
+    if (!check) return null;
+    const ref = {
+        id: r.thread_id, kind: 'channel',
+        // The owner id is the room's immutable globally-unique slug (ch<random>), never the
+        // per-server channel_slug: two servers both have a 'general', and an archived channel's
+        // slug is reused by its replacement -- a channel_slug owner id would collide both ways.
+        owner: { service: 'chat', type: 'channel', id: r.slug },
+        // A linked Community space holds independent topic threads with their own thread refs;
+        // this Chat conversation is never one of them, so no 'forum' view is claimed (the
+        // forum_space link serves the /forum routes only).
+        views: ['channel'],
+    };
+    return check(ref) ? ref : null;
+}
 
 async function bySlug(slug) { return await db.get('SELECT * FROM chat_servers WHERE slug = ? AND archived_at IS NULL', [String(slug || '').toLowerCase()]) || null; }
 async function byId(id) { return await db.get('SELECT * FROM chat_servers WHERE id = ? AND archived_at IS NULL', [Number(id)]) || null; }
@@ -140,17 +169,7 @@ function publicServer(s, extra = {}) {
 function publicChannel(r, extra = {}) {
     return {
         slug: r.channel_slug, room: r.slug, name: r.name, topic: r.topic || null, kind: r.forum_space ? 'forum' : r.stage_channel ? 'stage' : r.kind === 'call' ? 'voice' : 'text',
-        thread: r.thread_id ? {
-            id: r.thread_id, kind: 'channel',
-            // The owner id is the room's immutable globally-unique slug (ch<random>), never the
-            // per-server channel_slug: two servers both have a 'general', and an archived channel's
-            // slug is reused by its replacement -- a channel_slug owner id would collide both ways.
-            owner: { service: 'chat', type: 'channel', id: r.slug },
-            // A linked Community space holds independent topic threads with their own thread refs;
-            // this Chat conversation is never one of them, so no 'forum' view is claimed (the
-            // forum_space link serves the /forum routes only).
-            views: ['channel'],
-        } : null,
+        thread: threadRef(r),
         position: Number(r.position) || 0, message_count: Number(r.message_count) || 0, last_message_at: r.last_message_at || null,
         category: r.category || null,
         ...(r.kind === 'call' ? { call_channel: `room-${r.slug}`, join_role: r.stage_channel ? 'participant' : rooms.joinRoleOf(r) } : {}), ...extra,
@@ -547,5 +566,6 @@ module.exports = {
     createInvite, invitePerson, invites, revokeInvite, inviteByCode, archive,
     selfRolesOf, hasOnboarding, memberRoles, setMemberRoles,
     featured, setFeatured,
+    _setThreadContract: (check) => { threadCheck = check; },
     SLUG_RE, ROLES, RANK, MAX_SERVERS_PER_OWNER, MAX_CHANNELS, OFFICIAL_SLUG, MAX_RULES, MAX_SELF_ROLES,
 };
