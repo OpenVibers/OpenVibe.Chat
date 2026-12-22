@@ -204,9 +204,35 @@ async function repliesToday(room) {
     return Number(row && row.replies) || 0;
 }
 
-/** The room's recent messages as plain lines, oldest first, for the prompt (a Vibe chat keeps more of each). */
+/**
+ * The room's recent messages as plain lines, oldest first, for the prompt (a Vibe chat keeps more of each). Only a
+ * line's text is ever shortened: who wrote it (and an answer's label, vibe-turns.js) stays whole. A turn (a message and
+ * the compared answers that name it in `answers`) is kept or dropped whole, the oldest first, to stay within `total`;
+ * the newest turn alone longer than that keeps every line with an even share of the text.
+ */
 function transcriptOf(rows, { each = 400, total = 12000 } = {}) {
-    return rows.map((m) => `${(m.display_name || m.username || 'someone').slice(0, 40)}${m.ai_member_id ? ' (AI)' : ''}: ${String(m.message || '').replace(/\s+/g, ' ').slice(0, each)}`).join('\n').slice(-total);
+    const whoOf = (m) => `${(m.display_name || m.username || 'someone').slice(0, 40)}${m.ai_member_id ? ' (AI)' : ''}${m.label ? ` (${String(m.label).slice(0, 300)})` : ''}: `;
+    const bodyOf = (m, max) => String(m.message || '').replace(/\s+/g, ' ').slice(0, Math.max(0, max));
+    const turns = [];
+    for (const m of rows) {
+        const last = turns[turns.length - 1];
+        if (m.answers != null && last && Number(last[0].id) === Number(m.answers)) last.push(m);
+        else turns.push([m]);
+    }
+    const kept = [];
+    let used = 0;
+    for (let i = turns.length - 1; i >= 0; i--) {
+        const lines = turns[i].map((m) => whoOf(m) + bodyOf(m, each));
+        const size = lines.reduce((n, l) => n + l.length + 1, 0);
+        if (used + size <= total + 1) { kept.unshift(...lines); used += size; continue; }
+        if (!kept.length) {
+            const labels = turns[i].reduce((n, m) => n + whoOf(m).length + 1, 0);
+            const share = Math.floor((total + 1 - labels) / turns[i].length);
+            kept.push(...turns[i].map((m) => whoOf(m) + bodyOf(m, Math.min(each, share))));
+        }
+        break;
+    }
+    return kept.join('\n');
 }
 
 /**
