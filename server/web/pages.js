@@ -353,8 +353,15 @@ function createWebRoutes({ config }) {
     // servers, feeds, the docs) now say `private, no-cache`: kept in this browser only (never at Cloudflare), and asked
     // again every time, which a page that has not changed answers with 304. A signed-in person's own pages (inbox,
     // messages, settings, activity, work, calls) stay no-store.
-    const REVALIDATE = /^\/(?:$|r\/|s\/|servers|rooms|feeds|updates|support|developers|vibe|join|embed|widget)/;
-    const pageCache = (req, actor) => (actor.kind !== 'user' || REVALIDATE.test(req.path) ? 'private, no-cache' : cache.htmlHeaders({ private: true }));
+    // 12-22 (plan 142): that list named prefixes, so it also kept a signed-in person's private pages under them: a
+    // private room or server, room and server settings, a room's memory, Vibe chats and memory, a support conversation,
+    // your feeds and a feed's key shown once. Now only the public page shapes revalidate; a page showing a private room,
+    // server or Vibe chat says `privatePage` and is never kept, for a guest too; an answer to a form is never kept.
+    const REVALIDATE = /^\/(?:|r\/[^/]+|s\/[^/]+(?:\/(?!(?:settings|welcome)(?:\/|$))[^/]+)*|servers|rooms|updates|support|developers(?:\/[^/]+)*|join\/[^/]+|embed(?:\/[^/]+)*|widget[^/]*)\/?$/;
+    const pageCache = (req, actor, o = {}) => {
+        if (o.privatePage || (req.method !== 'GET' && req.method !== 'HEAD')) return cache.htmlHeaders({ private: true });
+        return actor.kind !== 'user' || REVALIDATE.test(req.path) ? 'private, no-cache' : cache.htmlHeaders({ private: true });
+    };
     const page = async (req, res, status, o) => {
         const actor = o.actor || await viewerOf(req);
         if (/^index/.test(o.robots || '')) {
@@ -367,7 +374,7 @@ function createWebRoutes({ config }) {
         const embedded = !!origins;
         const html = renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce: null, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...o, ...(embedded ? { embedded: true, embedOrigins: origins } : {}) });
         if (!sharedSeo.isCrawler(req.get('user-agent') || '')) res.set('Speculation-Rules', '"/speculation-rules.json"');
-        res.status(status).set('Cache-Control', o.cache || pageCache(req, actor)).set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), embedded ? origins.join(' ') : "'self'")).type('html')
+        res.status(status).set('Cache-Control', o.cache || pageCache(req, actor, o)).set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), embedded ? origins.join(' ') : "'self'")).type('html')
             .send(html);
     };
     // `about`: one line on what the page does, for a signed-out visitor and a crawler (the owner, 11-21: a sign-in
@@ -1482,7 +1489,8 @@ ${people}
         const listed = await rooms.list(me);
         const dmUnread = me ? await require('../chat/dm').getTotalUnread(me.id) : 0;
         await page(req, res, 200, {
-            actor, title: room.name, path: `/r/${room.slug}`, active: 'rooms', robots: room.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true, callScript: callReady, feedView: !!feed,
+            actor, title: room.name, path: `/r/${room.slug}`, active: 'rooms', robots: room.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true,
+            privatePage: room.visibility !== 'public' || Number(room.assistant) === 1, callScript: callReady, feedView: !!feed,
             footer: 'none', shell: true, upload: pictures.enabled(), player: true, scripts: [...(ais.length ? ['vibe-md.js'] : []), ...(pictures.enabled() ? ['picture-upload.js'] : [])],
             description,
             // Only a public room gets structured data a crawler may use; a private room's page carries none.
