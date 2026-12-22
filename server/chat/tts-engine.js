@@ -583,7 +583,14 @@ function synthesizeEspeak(text, voiceDef) {
  */
 // Common gTLDs; every 2-letter TLD is accepted as a country code. Mirrors chat-shared.js.
 const _TTS_TLDS = new Set('com net org io co gg tv me app dev xyz info biz live tech online site store blog news wiki gov edu mil int tools quest link click stream fm to ly gl sh cc ws pro club shop art design games game media cloud email fun life world today space website host page video chat social band lol wtf money'.split(/\s+/));
-function _realTld(tld) { tld = String(tld || '').toLowerCase(); return tld.length === 2 || _TTS_TLDS.has(tld); }
+// The endings that are not Latin letters; any other Unicode word after a dot is a word ("да.нет/может").
+const _TTS_UNICODE_TLDS = new Set(('рф рус укр бел мкд срб бг қаз мон онлайн сайт орг ком москва дети католик 中国 中國 公司 网络 網路 网址 网站 香港 台灣 台湾 澳門 新加坡 在线 中文网 商城 ' +
+    '我爱你 集团 公益 政务 游戏 手机 한국 닷컴 닷넷 みんな コム भारत संगठन नेट कॉम ভারত বাংলা இந்தியா இலங்கை சிங்கப்பூர் భారత్ ભારત ਭਾਰਤ ලංකා ไทย คอม ລາວ السعودية امارات ایران ' +
+    'مصر موقع شبكة المغرب الجزائر تونس قطر عمان الاردن فلسطين سورية عراق پاکستان بھارت קום ישראל ευ ελ გე հայ').split(' '));
+function _realTld(tld) {
+    tld = String(tld || '').toLowerCase();
+    return /^[a-z0-9-]*$/.test(tld) ? tld.length === 2 || _TTS_TLDS.has(tld) : _TTS_UNICODE_TLDS.has(tld);
+}
 // Shorten a username for speech: collapse long same-character runs ("WWWW…" → "W") and cap length.
 function ttsUsername(name) {
     if (!name) return name;
@@ -598,24 +605,33 @@ function ttsUsername(name) {
 function replaceUrlsForTTS(text, username, keep = (words) => words) {
     const uname = ttsUsername(username);
     const say = (site) => keep(uname ? `(${uname} sent a link to ${site})` : `(link to ${site})`);
-    // An address with its scheme or www is a link whatever its letters are (a Unicode or percent-encoded host, a name and
-    // password before it), and so is a Unicode host with a path. A host that isn't plain letters is not read out.
-    const site = (host) => {
-        const parts = host.replace(/^.*@/, '').replace(/^www\./i, '').replace(/:\d*$/, '').split('.').filter(Boolean);
+    // Only a host's plain name is ever said. What stands before its last @ (a name and a password) goes first; a host with
+    // anything else in it (Unicode, an escape, punycode) is "a site".
+    const site = (address) => {
+        const host = address.replace(/^.*@/s, '').replace(/^www\./i, '').replace(/:\d*$/, '');
+        const parts = host.split('.').filter(Boolean);
         const name = parts.length > 2 ? parts[parts.length - 2] : parts[0] || '';
-        return /^[a-z0-9-]+$/i.test(name) && !/^xn--/i.test(name) ? name : 'a site';
+        return /^[a-z0-9-]+$/i.test(name) && !/%/.test(host) && !/^xn--/i.test(name) ? name : 'a site';
     };
     const plain = String(text == null ? '' : text)
-        .replace(/(?:https?(?::|%3a)(?:\/|%2f){2}|\bwww\.)([^\s/?#%]*)\S*/gi, (m, host) => say(site(host)))
-        .replace(/(?<![^\s(<"'])((?=\S*[^\x00-\x7f])[^\s/?#()]+\.([a-z]{2,}))[/?#]\S*/gi, (m, host, tld) => (_realTld(tld) ? say(site(host)) : m));
+        // A link pasted percent-encoded: its separators are escapes too, so its host is said only when it is a plain one.
+        .replace(/https?(?::|%(?:25)*3a)(?:%(?:25)*2f|\/){2}(?<=2f)(\S*)/gi, (m, rest) => {
+            const host = /^([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?:(?::|%(?:25)*3a)\d+)?(?=$|[/?#&"')\]>,]|%(?:25)*(?:2f|3f|23|26))/i.exec(rest);
+            return say(host && _realTld(host[1].split('.').pop()) ? site(host[1]) : 'a site');
+        })
+        // With its scheme or www it is a link whatever its letters are. The host ends at the first / ? # (or \), not at an escape.
+        .replace(/(?:https?:\/\/|\bwww\.)([^\s/?#\\]*)\S*/gi, (m, host) => say(site(host)))
+        // A name and a password before a host without a scheme.
+        .replace(/(?<!\S)[^\s@/:?#]+:[^\s@]+@((?:[^\s@/?#:.]+\.)+[^\s@/?#:.]{2,})\S*/g, (m, host) => (_realTld(host.split('.').pop()) ? say(site(host)) : m))
+        // A Unicode host with a path, under a plain ending or one of the Unicode ones (.рф, .中国).
+        .replace(/(?<![^\s(<"'])((?=\S*[^\x00-\x7f])[^\s/?#()]+[.。]([\p{L}\p{M}]{2,}))\.?(?::\d+)?[/?#]\S*/giu, (m, host, tld) => (_realTld(tld) ? say(site(host)) : m));
     return plain.replace(
         /((?:https?:\/\/)?(?:www\.)?)([a-z0-9][-a-z0-9]*(?:\.[a-z]{2,})+)([^\s]*)/gi,
         (match, pre, domain) => {
             const hasScheme = /https?:\/\//i.test(pre) || /^www\./i.test(pre);
             const parts = domain.split('.');
             if (!hasScheme && !_realTld(parts[parts.length - 1])) return match; // not a real link
-            const siteName = parts.length > 2 ? parts[parts.length - 2] : parts[0];
-            return say(siteName);
+            return say(site(domain));
         }
     );
 }
@@ -645,8 +661,9 @@ function emojiWord(emoji) {
 const NUMBER = /^\s*[$€£.]?\d/;
 const LONG_UNIT = 'ms|secs?|seconds?|mins?|minutes?|hours?|hrs?|days?|weeks?|months?|years?|fps|[kmg]?hz|px|[kmgt]b|[kmg]bps|viewers?|followers?|subs|percent|dollars?|bucks|cents?|usd|km|kg|lbs?|miles?|degrees?|points?|pts';
 const UNIT = `(?:%|°|(?:${LONG_UNIT}|[kmbs])\\b)`;
-// What comes after a <3 that is a number: more digits, or a unit (<3ms, <3 fps, <3k). Anything else is a heart.
-const COUNTED = new RegExp(`^(?:[.,]?\\d|${UNIT}|\\s?(?:%|(?:${LONG_UNIT})\\b))`, 'i');
+// What comes after a <3 that is a number: more digits, or a unit (<3ms, <3  fps, <3k, <3 s). Anything else is a heart.
+const COUNTED = new RegExp(`^(?:[.,]?\\d|${UNIT}|\\s*(?:%|°|(?:${LONG_UNIT})\\b))`, 'i');
+const COUNTED_LETTER = /^\s+[smh](?=$|\s|[.,!?;:)])/;   // small letters only: "<3 M" is a name
 const OPENS = /(?:^|[\s"'“”‘’`([])$/, CLOSES = /^(?:["'“”‘’`)\]]*[.,!?;:]?(?:\s|$))/;
 const SAID = '\u{E001}';   // around each word said for a sign, so that a run of the same one is found however many words it has
 function speakableSymbols(text) {
@@ -654,12 +671,13 @@ function speakableSymbols(text) {
     const said = (words) => `${SAID}${words}${SAID}`;
     return String(text == null ? '' : text)
         .replace(EMOJI_RE, (m) => { const word = emojiWord(m); return word ? said(word) : m; })
-        .replace(/<\/3+(?!\d)|<3+|[<>]=?|[≤≥]/g, (m, at, all) => {
+        .replace(/<a?:[A-Za-z0-9_]{1,64}:\d+>|<\/3+(?!\d)|<3+|[<>]=?|[≤≥]/g, (m, at, all) => {
+            if (/^<a?:/.test(m)) return m;   // Discord's emote, whole: speakableEmotes says its name
             const before = all.slice(Math.max(0, at - 40), at);
             let sign = m, after = all.slice(at + m.length);
             if (sign[1] === '/') return said('broken heart');
             if (/^<3/.test(sign)) {
-                if (!/\d$/.test(before) && !COUNTED.test(after)) { heartEnd = at + m.length; return said('heart'); }
+                if (!/\d$/.test(before) && !COUNTED.test(after) && !COUNTED_LETTER.test(after)) { heartEnd = at + m.length; return said('heart'); }
                 after = sign.slice(1) + after;   // a number after all
                 sign = '<';
             }
@@ -715,7 +733,7 @@ function stripMarkdown(text) {
     for (let i = 0; i < 3; i++) { const next = stripMarkdownOnce(s); if (next === s) break; s = next; }
     return s;
 }
-const QUOTE_RE = new RegExp(`^[ \\t]{0,3}>(?![=$€£.]?\\d|=|[ \\t]*$|[ \\t][$€£.]?\\d[\\d.,]*[ \\t]?(?:${UNIT}|$))[ \\t]?`, 'gim');
+const QUOTE_RE = new RegExp(`^[ \\t]{0,3}>(?![=$€£.]?\\d|=|[ \\t]*$|[ \\t]*[$€£.]?\\d[\\d.,]*[ \\t]*(?:${UNIT}|$))[ \\t]?`, 'gim');
 function stripMarkdownOnce(text) {
     return String(text || '')
         .replace(/```([\s\S]*?)```/g, '$1')

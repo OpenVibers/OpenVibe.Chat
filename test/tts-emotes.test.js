@@ -38,6 +38,10 @@ const spoken = [
     ['😍😍😍😍', 'heart eyes'], ['👍👍🏽 👍 ok', 'thumbs up ok'], ['💯💯💯', 'one hundred'], ['</3 </3 💔', 'broken heart'], ['👍👍', 'thumbs up thumbs up'],
     // A joined emoji is one thing: named whole, or left whole.
     ['🤷‍♂️', 'shrug'], ['🤦🏽‍♀️ no', 'facepalm no'], ['🧑‍🚀', '🧑‍🚀'], ['🏴‍☠️ ahoy', '🏴‍☠️ ahoy'], ['👩‍❤️‍👨', '👩‍❤️‍👨'], ['👨‍👩‍👧', '👨‍👩‍👧'],
+    // A unit after a space or two; a quote with two spaces; an emote whose name and number are long.
+    ['<3 s', 'less than 3 s'], ['load <3 s now', 'load less than 3 s now'], ['<3  fps', 'less than 3 fps'], ['<3 m', 'less than 3 m'], ['<3 M', 'heart M'], ['<3 so much', 'heart so much'], ['<3 my goat', 'heart my goat'],
+    ['>  30 fps', 'greater than 30 fps'], ['> 30  fps', 'greater than 30 fps'], ['>  5 s', 'greater than 5 s'], ['>  hi', 'hi'],
+    ['hi <:a_very_long_emote_name_of_32_char:123456789012345678>', 'hi a very long emote name of 32 char'], ['<a:a_very_long_emote_name_of_32_char:123456789012345678> 5 > 3', 'a very long emote name of 32 char 5 greater than 3'],
     ['> quoted line', 'quoted line'], ['<b>hi</b>', 'bhi/b'], ['wow <:pog:123>', 'wow pog'], ['🦑 squid', '🦑 squid'],
 ];
 const said = (input) => sanitize(input, 500, 'bob').replace(/\s+/g, ' ');
@@ -52,6 +56,13 @@ const links = [
     ['https://❤️.ws/secret?x=1', '(bob sent a link to a site)'], ['https://münchen.de/secret', '(bob sent a link to a site)'], ['❤️.ws/secret', '(bob sent a link to a site)'],
     ['https://user:secret@example.com/x', '(bob sent a link to example)'], ['&lt;https://example.com/secret&gt;', '(bob sent a link to example)'], ['example.com/😂😂/secret :kek:', '(bob sent a link to example) kek'],
     ['<3 https://www.example.com/:pog:/secret <3', 'heart (bob sent a link to example) heart'], ['**https://example.com/secret_a_b**', '(bob sent a link to example)'],
+    // A name and a password never lend the site its name, whatever is in them.
+    ['https://alice:pa.secret%21x@example.com/x', '(bob sent a link to example)'], ['https://alice:my.secret%2Fabc.token@example.com/x', '(bob sent a link to example)'], ['https://al%40ice:secret.abc@shop.example.com', '(bob sent a link to example)'],
+    ['https%3A%2F%2Falice%3Asecret.abc%40example.com%2Fx', '(bob sent a link to a site)'], ['https%253A%252F%252Fexample.com%252Fsecret', '(bob sent a link to example)'], ['alice:my.secret@example.com/x', '(bob sent a link to example)'],
+    ['https://example%2Ecom/secret', '(bob sent a link to a site)'], ['https://example.com\\secret.abc', '(bob sent a link to example)'],
+    // Unicode endings, with a port, punycode, and a sentence that only looks like one.
+    ['пример.рф/путь?token=demo', '(bob sent a link to a site)'], ['go 例え.中国/secret?x=1 ok', 'go (bob sent a link to a site) ok'], ['пример.рф:8080/x?token=demo', '(bob sent a link to a site)'], ['münchen.de:8443/x?token=1', '(bob sent a link to a site)'],
+    ['xn--e1afmkfd.xn--p1ai/x?token=demo', '(bob sent a link to a site)'], ['да.нет/может', 'да.нет/может'],
 ];
 for (const [input, want] of links) {
     const got = sanitize(input, 500, 'bob').replace(/\s+/g, ' ');
