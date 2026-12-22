@@ -49,7 +49,7 @@ h1 { font-size: 1.6rem; line-height: 1.25; margin: .3em 0 .2em; }
 .oc-notice.oc-error { border-color: var(--oc-red); }
 .oc-notice.oc-ok { border-color: var(--oc-ok); }
 /* A room's sends the room did not take (chat.js hold()): each its own row above the box, apart from what is typed. */
-.oc-held { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.oc-held { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .oc-held-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 10px; border-left: 4px solid var(--oc-red); background: var(--oc-panel); border-radius: 0 8px 8px 0; }
 .oc-held-item.oc-held-unknown { border-color: var(--oc-accent); }
 .oc-held-state, .oc-held-files { color: var(--oc-muted); font-size: .85em; }

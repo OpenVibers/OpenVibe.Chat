@@ -774,9 +774,17 @@ class ChatServer {
             }
             case 'room_message': {
                 const rooms = require('../rooms/rooms');
-                const room = client.roomId ? await rooms.bySlug(client.roomSlug) : null;
                 // The sender's own mark for this send (a short word), handed back with a refusal so the box gets these words back.
                 const ref = typeof msg.ref === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(msg.ref) ? msg.ref : undefined;
+                // The room is read before anything is written: if that read fails the send is answered (refused, nothing
+                // stored) rather than left unanswered, so the sender's words never wait unseen for an answer that never comes.
+                let room;
+                try { room = client.roomId ? await rooms.bySlug(client.roomSlug) : null; }
+                catch (err) {
+                    console.warn('[Chat] the room could not be read for a send: ' + (err && err.message));
+                    this.sendTo(ws, { type: 'room_error', code: 'rooms.not_sent', message: 'Your message was not sent. Try again.', outcome: 'refused', ref });
+                    break;
+                }
                 // Every answer to a send with a ref says which of three it was: `room_sent` (accepted: it is stored),
                 // `room_error` with outcome 'refused' (a rule of the room said no and nothing was stored, so the box may
                 // offer the words again), or outcome 'unknown' (something failed and it may be stored: the box must not
@@ -792,13 +800,18 @@ class ChatServer {
                     });
                 } catch (err) {
                     if (err && err.stored) {
-                        // Stored, then a read or the activity failed: it is sent. The room gets it if it can be read now.
+                        // Stored, then a read or the activity failed: it is sent. The room gets it if it can be read now,
+                        // and only while it is still a live message of this room: one deleted meanwhile is never sent out.
                         console.warn('[Chat] room message ' + err.stored + ' was stored; what followed failed: ' + (err && err.message));
                         try { message = await rooms.messageById(err.stored); } catch { message = null; }
-                        if (message) this.broadcastToRoom(room.id, { type: 'room_message', room: room.slug, message });
+                        if (message && !message.is_deleted && Number(message.room_id) === Number(room.id)) this.broadcastToRoom(room.id, { type: 'room_message', room: room.slug, message });
                         if (ref) this.sendTo(ws, { type: 'room_sent', room: room.slug, ref, id: err.stored });
                     } else if (err instanceof rooms.RoomError) {
                         this.sendTo(ws, { type: 'room_error', room: room.slug, code: err.code, message: err.message, outcome: 'refused', ref });
+                    } else if (err && err.unsent) {
+                        // It failed before anything was written (a read of the room's rules, the files, the names): refused.
+                        console.warn('[Chat] a room send failed before it was stored: ' + err.message);
+                        this.sendTo(ws, { type: 'room_error', room: room.slug, code: 'rooms.not_sent', message: 'Your message was not sent. Try again.', outcome: 'refused', ref });
                     } else {
                         this.sendTo(ws, { type: 'room_error', room: room.slug, code: 'rooms.unconfirmed', message: 'Your message may not have been sent. Check the room before you send it again.', outcome: 'unknown', ref });
                     }

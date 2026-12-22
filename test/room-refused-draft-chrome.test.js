@@ -64,10 +64,22 @@ const BOX = `(() => { const i = document.getElementById('oc-input'), e = documen
         // The review of 1333e32: refused sends, what is being typed and a retry stay apart. Each send to the room is
         // held at a gate here (the room's post, wrapped) so its answer can come late; bob is inside slow mode now, so
         // every one of them is refused once it goes through.
-        const realPost = rooms.post;
-        const gates = [], seen = [];
+        const realPost = rooms.post, realById = rooms.messageById, realBySlug = rooms.bySlug;
+        const gates = [], seen = [], lateIds = [];
         let mode = 'gate';
         rooms.post = async function (...args) {
+            if (args[1] && args[1].id === alice.id) return realPost.apply(this, args);
+            if (mode === 'stored-late') {
+                // Stored (an hour on, past slow mode), then a newer message reaches the page, then the read after the
+                // insert fails and the server's own re-read finds nothing: the page hears room_sent with an id it never saw.
+                seen.push({ text: args[2], attachments: (args[3] && args[3].attachments) || [] });
+                const row = await realPost.call(this, args[0], args[1], args[2], { ...(args[3] || {}), now: Date.now() + 3600000 });
+                lateIds.push(Number(row.id));
+                const newer = await h.http('POST', '/api/chat/rooms/slow-lane/messages', { token: alice.token, body: { message: 'newer from alice' } });
+                lateIds.push(Number(newer.body && newer.body.message && newer.body.message.id));
+                rooms.messageById = async function () { rooms.messageById = realById; return null; };
+                throw Object.assign(new Error('the read after the insert failed'), { stored: Number(row.id) });
+            }
             seen.push({ text: args[2], attachments: (args[3] && args[3].attachments) || [] });
             if (mode === 'unknown') throw new Error('the database went away mid-send');
             if (mode === 'gate') await new Promise((resolve) => gates.push(resolve));
@@ -148,9 +160,42 @@ const BOX = `(() => { const i = document.getElementById('oc-input'), e = documen
             s = await until((x) => x.held.length === 1, 'the unconfirmed send is listed');
             assert.deepStrictEqual([s.value, s.held[0].text, s.held[0].unknown], ['', 'maybe gone', true], JSON.stringify(s));
             assert.strictEqual(seen.filter((x) => x.text === 'maybe gone').length, 1, 'sent once, never again by itself');
+            await clearAll();
+
+            // The review of 3e499af (3): a send the room took whose broadcast never came, while a newer message already
+            // moved the page's cursor past its id. It is fetched by its id and shown before the newer one.
+            mode = 'stored-late';
+            await write('kept, its echo lost'); await enter();
+            await b.eventually(async () => assert.strictEqual(lateIds.length, 2, 'stored, and a newer message came after it'), { timeout: 6000 });
+            const shown = await fast.waitFor(p, `(() => { const a = document.querySelector('[data-id="${lateIds[0]}"]'), b = document.querySelector('[data-id="${lateIds[1]}"]');
+                return a && b ? { ordered: !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING), text: a.textContent } : null; })()`, { timeout: 6000 });
+            assert.ok(shown, `the stored message is recovered by its id although the cursor is past it: ${JSON.stringify(lateIds)}`);
+            assert.ok(shown.ordered && /kept, its echo lost/.test(shown.text), `it lands before the newer message: ${JSON.stringify(shown)}`);
+            s = await fast.waitFor(p, `${STATE}`, { timeout: 1000 });
+            assert.deepStrictEqual([s.value, s.held], ['', []], 'a stored send is neither back in the box nor listed');
+            mode = 'gate';
+
+            // The review of 3e499af (2): the room read before anything is written fails. The send is answered as refused
+            // and the words come back to the empty box, instead of waiting unseen for an answer that never came.
+            rooms.bySlug = async function (...args) {
+                if (/chat-server\.js/.test(String(new Error().stack))) { rooms.bySlug = realBySlug; throw new Error('the room could not be read'); }
+                return realBySlug.apply(this, args);
+            };
+            await write('lookup words'); await enter();
+            s = await until((x) => x.value === 'lookup words', 'the words of a send whose room could not be read are back in the box');
+            assert.deepStrictEqual(s.held, [], JSON.stringify(s));
+            await clearAll();
+
+            // A send whose socket closes before its answer may or may not be stored: it is listed as not confirmed.
+            const n = gates.length;
+            await write('cut off'); await enter(); await waitGates(n + 1);
+            for (const [sock, info] of h.chatServer.clients) if (info.roomSlug === 'slow-lane' && info.user && (Number(info.user.id) === Number(bob.id) || info.user.username === 'bob')) sock.terminate();
+            gates[n]();
+            s = await until((x) => x.held.some((y) => y.text === 'cut off' && y.unknown), 'a send cut off by a closed socket is listed as not confirmed');
+            assert.strictEqual(s.value, '', JSON.stringify(s));
             await p.close();
-        } finally { rooms.post = realPost; }
-        console.log('room-refused-draft-chrome: a slow-mode refusal keeps the words in the box with focus at 390 and 1280 px; an allowed send still empties it once; late, repeated, identical, file and unconfirmed sends stay apart from the typing');
+        } finally { rooms.post = realPost; rooms.messageById = realById; rooms.bySlug = realBySlug; }
+        console.log('room-refused-draft-chrome: a slow-mode refusal keeps the words in the box with focus at 390 and 1280 px; an allowed send still empties it once; late, repeated, identical, file and unconfirmed sends stay apart from the typing; a stored send behind a newer cursor is recovered by its id; a failed room read and a closed socket never leave a send unseen');
     } finally {
         if (browser) await browser.close();
         await h.close();

@@ -356,7 +356,20 @@ async function checkedAttachments(attachments, user) {
     return out;
 }
 
-async function post(room, user, text, { now = Date.now(), ai = true, timezone = null, reply_to_id = null, files = [], attachments = [], agentView = false } = {}) {
+async function post(room, user, text, options) {
+    // Until the insert starts nothing of this send is written, so a failure there (a read of the room's rules, the files,
+    // the names; not a rule of the room, which is a RoomError) carries `unsent`: the socket answers it as refused and the
+    // box offers the words again. From the insert on, a failure may mean it is stored and is never marked so.
+    const at = { inserting: false };
+    try {
+        return await postSteps(room, user, text, options, at);
+    } catch (err) {
+        if (!at.inserting && err && typeof err === 'object' && !(err instanceof RoomError)) err.unsent = true;
+        throw err;
+    }
+}
+
+async function postSteps(room, user, text, { now = Date.now(), ai = true, timezone = null, reply_to_id = null, files = [], attachments = [], agentView = false } = {}, at = {}) {
     const a = await access(room, user);
     if (agentView && kindOf(room) === 'agent_stream' && a.role !== 'blocked' && user && !siteBanned(user)) {
         a.read = true;
@@ -409,6 +422,7 @@ async function post(room, user, text, { now = Date.now(), ai = true, timezone = 
     const [{ card, pending }, recipients] = await Promise.all([
         linkCards.forSend(message), refs.bind(message, user.id, { roomId: room.id }),
     ]);
+    at.inserting = true;
     const id = await db.tx(async () => {
         const r = await db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message, card, reply_to_id, files, mentions) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)', [room.id, user.id, user.subject_id || null, message, linkCards.toJson(card), replyToId, JSON.stringify(attached), recipients.length ? JSON.stringify(refs.publicRefs(recipients)) : null]);
         await db.run('UPDATE rooms SET message_count = message_count + 1, last_message_at = ov_now() WHERE id = ?', [room.id]);

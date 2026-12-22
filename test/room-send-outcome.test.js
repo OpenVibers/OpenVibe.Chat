@@ -76,6 +76,66 @@ t('a failure that may have stored it is unknown, with its ref, and leaks nothing
     } finally { db.tx = tx; }
 });
 
+// The review of 3e499af (2): a read before anything is written used to throw out of the socket's handler with no
+// answer at all, so the sender's words (already gone from the box) waited unseen for an answer that never came.
+t('the room failing to read before anything is written is answered, refused, with its ref', async () => {
+    const rooms = require('../server/rooms/rooms');
+    const bySlug = rooms.bySlug;
+    let armed = true;
+    rooms.bySlug = async function (...args) {
+        if (armed) { armed = false; throw new Error('the room lookup failed (internal detail)'); }
+        return bySlug.apply(this, args);
+    };
+    try {
+        ws.sendJson({ type: 'room_message', message: 'lookup lost', ref: 'look1' });
+        const answer = await ws.next((m) => (m.type === 'room_sent' || m.type === 'room_error') && m.ref === 'look1');
+        assert.strictEqual(armed, false, 'the lookup failed once');
+        assert.deepStrictEqual([answer.type, answer.code, answer.outcome], ['room_error', 'rooms.not_sent', 'refused'], JSON.stringify(answer));
+        assert.ok(!/internal detail/.test(answer.message), 'the error text stays on the server');
+        assert.strictEqual(await stored('lookup lost'), 0);
+    } finally { rooms.bySlug = bySlug; }
+});
+
+t('a lookup inside the send that fails before the insert is refused (nothing stored), not unknown', async () => {
+    const refs = require('../server/chat/references');
+    const bind = refs.bind;
+    let armed = true;
+    refs.bind = async function (...args) {
+        if (armed) { armed = false; throw new Error('the names could not be read'); }
+        return bind.apply(this, args);
+    };
+    try {
+        ws.sendJson({ type: 'room_message', message: 'names unread', ref: 'bind1' });
+        const answer = await ws.next((m) => (m.type === 'room_sent' || m.type === 'room_error') && m.ref === 'bind1');
+        assert.strictEqual(armed, false, 'the lookup failed once');
+        assert.deepStrictEqual([answer.type, answer.code, answer.outcome], ['room_error', 'rooms.not_sent', 'refused'], JSON.stringify(answer));
+        assert.strictEqual(await stored('names unread'), 0, 'nothing was written, so the words may go back in the box');
+    } finally { refs.bind = bind; }
+});
+
+// The review of 3e499af (4): the recovery after a failed read re-read the row with no regard for deletion, so a
+// message deleted in the meantime went out to the whole room again.
+t('a stored message deleted before its recovery read is not sent out to the room', async () => {
+    const get = db.get;
+    let armed = true;
+    db.get = async function (sql, ...rest) {
+        if (armed && /WHERE m\.id = \?/.test(String(sql))) {
+            armed = false;
+            const id = rest[0] && rest[0][0];
+            await h.db.run('UPDATE room_messages SET is_deleted = 1, deleted_by = ? WHERE id = ?', [owner.id, id]);
+            throw new Error('the read after the insert failed');
+        }
+        return get.call(this, sql, ...rest);
+    };
+    try {
+        ws.sendJson({ type: 'room_message', message: 'deleted before recovery', ref: 'del1' });
+        const answer = await ws.next((m) => (m.type === 'room_sent' || m.type === 'room_error') && m.ref === 'del1');
+        assert.strictEqual(armed, false, 'the read failed once');
+        assert.strictEqual(answer.type, 'room_sent', `it was stored, so it is not refused: ${JSON.stringify(answer)}`);
+        assert.ok(await ws.quiet((m) => m.type === 'room_message' && m.message && m.message.message === 'deleted before recovery'), 'a deleted message is never broadcast');
+    } finally { db.get = get; }
+});
+
 t('a rule of the room is a definite refusal, and nothing is stored', async () => {
     assert.strictEqual((await api('PATCH', '/outcome-hall', owner, { slow_seconds: 600 })).status, 200);
     ws.sendJson({ type: 'room_message', message: 'too soon', ref: 'slow1' });

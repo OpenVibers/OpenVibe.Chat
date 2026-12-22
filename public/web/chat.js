@@ -2122,10 +2122,28 @@
       return fetch(api + '/messages?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; });
     }, roomItem, cfg.historyMore);
+    // The messages deleted while this page is open: a catch-up or a recovery that raced the deletion never shows one again.
+    var gone = {};
     function catchUpRoom() {
       return fetch(api + '/messages?after=' + latest + '&limit=200', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (d) { if (d && d.messages) d.messages.forEach(function (m) { latest = Math.max(latest, Number(m.id) || 0); append(roomItem(m), m.id); }); })
+        .then(function (d) { if (d && d.messages) d.messages.forEach(function (m) { latest = Math.max(latest, Number(m.id) || 0); if (!gone[Number(m.id)]) append(roomItem(m), m.id); }); })
+        .catch(function () {});
+    }
+    // One stored message by its id (a send the room took, though its broadcast never came). Not the cursor: a newer
+    // message may already have moved `latest` past it. The read skips a deleted message, and it lands in id order.
+    function recoverRoomMessage(id) {
+      if (!(id > 0) || gone[id] || feed.querySelector('[data-id="' + id + '"]')) return;
+      fetch(api + '/messages?after=' + (id - 1) + '&limit=1', { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          var m = d && d.messages && d.messages[0];
+          if (!m || Number(m.id) !== id || m.is_deleted || gone[id] || feed.querySelector('[data-id="' + id + '"]')) return;
+          var li = roomItem(m); if (!li) return;
+          var later = [].filter.call(feed.querySelectorAll('[data-id]'), function (x) { return Number(x.getAttribute('data-id')) > id; })[0];
+          if (later) later.insertAdjacentElement('beforebegin', li); else append(li, id);
+          latest = Math.max(latest, id);
+        })
         .catch(function () {});
     }
     function connect() {
@@ -2147,11 +2165,12 @@
         } else if (m.type === 'room_message_edited' && m.room === cfg.room && m.message) {
           applyEdit(m.message.id, m.message);
         } else if (m.type === 'room_message_deleted' && m.room === cfg.room) {
+          gone[Number(m.id)] = true;
           var x = feed.querySelector('[data-id="' + m.id + '"]'); if (x) x.remove();
         } else if (m.type === 'room_sent') {
           settle(m.ref, null);
-          // Stored, though the room's broadcast may not have come (a read failed after it was stored): fetch it.
-          if (Number(m.id) > latest && !feed.querySelector('[data-id="' + Number(m.id) + '"]')) catchUpRoom();
+          // Stored, though the room's broadcast may not have come (a read failed after it was stored): fetch it by id.
+          recoverRoomMessage(Number(m.id));
         } else if (m.type === 'room_error' && m.message) {
           settle(m.ref, m);
           showError(m.message);
@@ -2164,7 +2183,13 @@
           showError('You were signed out. Sign in again to keep chatting.');
         }
       };
-      ws.onclose = function () { if (live) live.hidden = true; setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); };
+      ws.onclose = function () {
+        if (live) live.hidden = true;
+        // A send this socket carried and never heard back about may or may not be stored: it is listed as not
+        // confirmed, never left waiting unseen (the answer would come on this socket, which is gone).
+        Object.keys(pending).forEach(function (ref) { var send = pending[ref]; delete pending[ref]; if (input) hold(send, false); });
+        setTimeout(connect, delay); delay = Math.min(delay * 2, 30000);
+      };
     }
     connect();
     // CHAT-UX-01 (12-21): each send is kept (its words and its files) until the room answers it by its ref.
@@ -2180,6 +2205,7 @@
       var ref = newRef();
       pending[ref] = send;
       ws.send(JSON.stringify({ type: 'room_message', message: send.text, attachments: send.files, ref: ref }));
+      recordChatView();
     }
     function settle(ref, err) {
       var send = ref && Object.prototype.hasOwnProperty.call(pending, ref) ? pending[ref] : null;
@@ -2227,7 +2253,6 @@
         if (!ws || ws.readyState !== 1) return;
         e.preventDefault();
         sendRoom({ text: text, files: files });
-        recordChatView();
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
         clearPickedFiles(form);
       });
