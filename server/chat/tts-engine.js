@@ -713,11 +713,15 @@ function replaceUrlsForTTS(text, username, keep = (words) => words) {
     return String(text == null ? '' : text).replace(/\S+/g, (word) => {
         const plain = word.replace(/[／⁄∕＼：＠＃？＝％＆]/g, (c) => WIDE.get(c));
         if (!/[.。．｡/\\%@?=]/.test(plain) && !/(?:localhost|\])(?::\d|#)/i.test(plain)) return word;
-        const link = linkIn(plain) || (shapedLikeAddress(plain) ? { at: 0, site: 'a site' } : null);
-        const before = link ? plain.slice(0, link.at) : '';
+        // The marks around it (`…`, _…_, **…**, ||…||) are no part of the address: the ones before it and the ones after it stay
+        // for stripMarkdown to take off as the pair they are, also when the first is on an earlier word ("`GET https://…`").
+        const open = /^[`*_~|]*/.exec(plain)[0].length, tail = /[`*_~|]*$/.exec(plain.slice(open))[0].length;
+        const bare = plain.slice(open, plain.length - tail);
+        const link = linkIn(bare) || (shapedLikeAddress(bare) ? { at: 0, site: 'a site' } : null);
+        const before = link ? bare.slice(0, link.at) : '';
         if (/[^@]@$/.test(before)) link.at = 0;   // who, before a host's @
         else if (before && shapedLikeAddress(before)) Object.assign(link, { at: 0, site: 'a site' });   // two in one word
-        return link ? word.slice(0, link.at) + keep(uname ? `(${uname} sent a link to ${link.site})` : `(link to ${link.site})`) : word;
+        return link ? word.slice(0, open + link.at) + keep(uname ? `(${uname} sent a link to ${link.site})` : `(link to ${link.site})`) + word.slice(word.length - tail) : word;
     });
 }
 
@@ -751,15 +755,21 @@ const UNIT = `(?:[%°€$£]|(?:${LONG_UNIT}|[kmbshdg])\\b)`;
 const COUNTED = new RegExp(`^(?:[.,:/–-]?\\d|${UNIT}|\\s*(?:%|°|(?:${LONG_UNIT})\\b))`, 'i');
 const COUNTED_LETTER = /^\s+[smh](?=$|\s|[.,!?;:)])/;   // small letters only: "<3 M" is a name
 const OPENS = /(?:^|[\s"'“”‘’`([])$/, CLOSES = /^(?:["'“”‘’`)\]]*[.,!?;:]?(?:\s|$))/;
+// What a comparison has on either side of its sign: a word, a number, an amount, an emoji, something in brackets or quotes.
+const LEFT = /(?:[\p{L}\p{N})\]%°$€£"'”’\u{E001}\u{FE0F}]|\p{Extended_Pictographic})\s*$/u;
+const RIGHT = /^\s*[-+−–±]?(?:[\p{L}\p{N}(["'“‘$€£\u{E001}]|\.\d|\p{Extended_Pictographic})/u;
+// A tag, a mention, a comment (<b>, </i>, <a href="x">, <@123>, <t:123:R>), without its last >: "a <b and c> d" is two comparisons.
+const TAG = '(?:\\/?[a-z][a-z0-9:-]*(?:\\s+[a-z][\\w:-]*\\s*=\\s*(?:"[^"<>]*"|\'[^\'<>]*\'|[^\\s"\'<>]+))*\\s*\\/?|[@#!:&][^<>]*)';
+const TAG_ENDS = new RegExp(`^${TAG}>`, 'i'), TAG_STARTS = new RegExp(`<${TAG}$`, 'i');
 const SAID = '\u{E001}';   // around each word said for a sign, so that a run of the same one is found however many words it has
 function speakableSymbols(text) {
     let heartEnd = -1;
     const said = (words) => `${SAID}${words}${SAID}`;
     return String(text == null ? '' : text)
         .replace(EMOJI_RE, (m) => { const word = emojiWord(m); return word ? said(word) : m; })
-        .replace(/<a?:[A-Za-z0-9_]{1,64}:\d+>|<\/3+(?!\d)|<3+|[<>]=?|[≤≥]/g, (m, at, all) => {
+        .replace(/<a?:[A-Za-z0-9_]{1,64}:\d+>|<\/3+(?!\d)|<3+|[<>]=?|[≤≥≦≧⩽⩾]/g, (m, at, all) => {
             if (/^<a?:/.test(m)) return m;   // Discord's emote, whole: speakableEmotes says its name
-            const before = all.slice(Math.max(0, at - 40), at);
+            const before = all.slice(Math.max(0, at - 120), at);
             let sign = m, after = all.slice(at + m.length);
             if (sign[1] === '/') return said('broken heart');
             if (/^<3/.test(sign)) {
@@ -769,16 +779,18 @@ function speakableSymbols(text) {
                 sign = '<';
             }
             const number = sign === '<' && m.length > 1 ? m.slice(1) : '';
-            const equal = /[=≤≥]/.test(sign), less = /[<≤]/.test(sign);
+            const one = /[≤≥≦≧⩽⩾]/.test(sign);   // one character that means only this
+            const equal = one || sign[1] === '=', less = /[<≤≦⩽]/.test(sign);
             // <- and <= are arrows unless a number follows; ≤ and ≥ never are, and after <= a sign and its operand compare (x<=-y).
-            const arrow = /[≤≥]/.test(sign) ? false : less ? (equal ? /^(?:[=~>]|-(?![\p{L}\p{N}$€£.(]))/u.test(after) : /^[-=~](?![$€£.]?[-−–.]?\d)/.test(after))
+            const arrow = one ? false : less ? (equal ? /^(?:[=~>]|-(?![\p{L}\p{N}$€£.(]))/u.test(after) : /^[-=~](?![$€£.]?[-−–.]?\d)/.test(after))
                 : /[-=~]$/.test(before);
-            const tag = less ? /^\/?[a-z@#!:&][^<>]*>/i.test(after) : /<[/a-z@#!:&][^<>]*$/i.test(before);
+            const tag = less ? TAG_ENDS.test(after) : TAG_STARTS.test(before);
+            // >w< and >.< are faces, and the > right after a heart (<3>) closes nothing.
+            const face = less ? /(?:^|\s)>[^\s<>]{1,3}$/.test(before) && /^(?:\s|$)/.test(after) : (OPENS.test(before) && /^[^\s<>]{1,3}<(?:\s|$)/.test(after)) || heartEnd === at;
             const counted = /\d\s*$/.test(before) && heartEnd !== at && /^(?:\s|$|[\w$])/.test(after);
             const alone = OPENS.test(before) && (CLOSES.test(after) || /^\s/.test(after));
-            const between = /[\p{L}\p{N})]$/u.test(before) && /^[-+−]?[\p{L}\p{N}(]/u.test(after)   // a<b, cats>dogs, x<-2
-                || (/[\p{L}\p{N})]\s*$/u.test(before) && /^\s*[-+−–][\p{L}\p{N}(]/u.test(after));        // x <=-y, x >-y
-            if (arrow || tag || !(NUMBER.test(after) || counted || alone || between)) return m;   // sanitize drops the bare sign
+            const between = (LEFT.test(before) || equal) && RIGHT.test(after);   // a<b, a <b, a< b, x <=-y, >=b
+            if (arrow || tag || face || !(one || NUMBER.test(after) || counted || alone || between)) return m;   // sanitize drops the bare sign
             return `${said(`${less ? 'less' : 'greater'} than${equal ? ' or equal to' : ''}`)}${number}`;
         })
         .replace(new RegExp(`(${SAID}[^${SAID}]+${SAID})(?:\\s*\\1){2,}`, 'gu'), '$1')
@@ -843,7 +855,9 @@ function sanitize(text, maxLen, username) {
     const links = [];
     const raw = String(text == null ? '' : text).replace(/[\u{E000}\u{E001}\u{200B}\u{2060}\u{FEFF}\u{AD}]/gu, '').replace(/&lt;|＜/g, '<').replace(/&gt;|＞/g, '>');
     const held = replaceUrlsForTTS(raw, username, (words) => `\u{E000}${links.push(words) - 1}\u{E000}`);
-    let clean = speakableEmotes(speakableSymbols(stripMarkdown(held))).replace(/[<>]/g, '').replace(/[\x00-\x1f]/g, ' ').trim();
+    // A mark that touches a link and has no partner is no word either.
+    const unmarked = stripMarkdown(held).replace(/[`*_~|]+(?=\u{E000}\d+\u{E000})|(?<=\u{E000}\d+\u{E000})[`*_~|]+/gu, '');
+    let clean = speakableEmotes(speakableSymbols(unmarked)).replace(/[<>]/g, '').replace(/[\x00-\x1f]/g, ' ').trim();
     clean = clean.replace(/\u{E000}(\d+)\u{E000}/gu, (m, n) => links[n]);
     if (maxLen && clean.length > maxLen) clean = cutAtWord(clean, maxLen);
     return clean;

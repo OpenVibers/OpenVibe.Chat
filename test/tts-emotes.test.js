@@ -58,6 +58,15 @@ const spoken = [
 ];
 const said = (input) => sanitize(input, 500, 'bob').replace(/\s+/g, ' ');
 assert.deepStrictEqual(spoken.map(([input]) => [input, said(input)]), spoken);
+// Every sign, every spacing, every kind of operand: a comparison never loses its words.
+const SIGNS = { '<': 'less than', '>': 'greater than', '<=': 'less than or equal to', '>=': 'greater than or equal to', '≤': 'less than or equal to', '≥': 'greater than or equal to', '&lt;': 'less than', '&gt;': 'greater than' };
+const PAIRS = [['a', 'b'], ['cats', 'dogs'], ['5', '8'], ['x', '-2'], ['-5', '-8'], ['x', '5'], ['5', 'x'], ['5%', '8%'], ['$5', '$8'], ['(a)', '(b)'], ['x', '+2'], ['"a"', '"b"'], ['коты', 'псы'], ['5%', 'half'], ['x', '-y']];
+const lost = Object.entries(SIGNS).flatMap(([sign, words]) => PAIRS.flatMap(([l, r]) => [['', ''], ['', ' '], [' ', ''], [' ', ' ']].map(([pre, post]) => [l + pre + sign + post + r, `${l} ${words} ${r}`])))
+    .filter(([input]) => !/<-y$|&lt;-y$/.test(input))   // x<-y and x <-y are arrows to a reader
+    .map(([input, want]) => [input, want, said(input)]).filter(([, want, got]) => got !== want);
+assert.deepStrictEqual(lost, []);
+for (const [input, want] of [['a <b and c> d', 'a less than b and c greater than d'], ['a <b> c', 'a b c'], ['<a href="x">hi</a>', 'a href="x"hi/a'], ['>=b', 'greater than or equal to b'], ['≤x', 'less than or equal to x'], ['x ≦ y', 'x less than or equal to y'],
+    ['cats> 🐐', 'cats greater than goat'], ['wow >w<', 'wow w'], ['i <3> you', 'i heart you'], ['a -> b', 'a - b'], ['a <-- b', 'a -- b'], ['a <=> b', 'a = b'], ['>> hi', 'hi'], ['<t:123:R> hi', 't:123:R hi']]) assert.strictEqual(said(input), want, input);
 // No angle bracket ever reaches a voice, some of which read markup.
 for (const input of ['<speak><break time="9s"/></speak>', '< <3 > <', '<<3>>']) assert.ok(!/[<>]/.test(sanitize(input, 500, 'bob')), input);
 
@@ -93,6 +102,11 @@ const links = [
     ['https://alice:secret/abc@example.com', '(bob sent a link to a site)'], ['http://localhost:3000/secret', '(bob sent a link to a site)'], ['secret.abc@example.com', '(bob sent a link to example)'], ['see:example.com', 'see:(bob sent a link to example)'],
     ['node.js', '(bob sent a link to node)'], ['v1.2.3 is 10.50', 'v1.2.3 is 10.50'], ['I.gkt', 'I.gkt'], ['and // comment.', 'and // comment.'], ['привет.дети', 'привет.дети'],
 ];
+// The marks around a link are no part of it and are never read: a pair on the link, on words around it, or one left alone.
+for (const mark of ['`', '_', '*', '**', '__', '~~', '***', '||']) links.push(
+    [`${mark}https://example.com/secret?x=1${mark}`, '(bob sent a link to example)'], [`see ${mark}example.com/secret_a${mark} ok`, 'see (bob sent a link to example) ok'],
+    [`${mark}localhost:3000/secret${mark}`, '(bob sent a link to a site)'], [`https://example.com/secret${mark}`, '(bob sent a link to example)'], [`${mark}https://example.com/secret`, '(bob sent a link to example)']);
+links.push(['`GET https://example.com/secret`', 'GET (bob sent a link to example)'], ['_see https://example.com/secret_', 'see (bob sent a link to example)'], ['**https://example.com/secret is it**', '(bob sent a link to example) is it']);
 for (const [input, want] of links) {
     const got = sanitize(input, 500, 'bob').replace(/\s+/g, ' ');
     assert.strictEqual(got, want, input);
