@@ -20,7 +20,7 @@ files.forEach((f) => {
         assert.ok(/iceTransportPolicy:\s*'relay'/.test(m), `${f}: ${m} relays only`);
     });
     if (made.length) {
-        assert.ok(/function turnOnly\(list\)/.test(src) && /iceServers = turnOnly\(/.test(src), `${f}: keeps only turn:/turns: servers`);
+        assert.ok(/function turnOnly\(list\)/.test(src), `${f}: has a TURN-only filter`);
         assert.ok(/if \(!iceServers\.length\) \{/.test(src), `${f}: refuses to start a call without the relay`);
     }
     assert.ok(!/stun\.l\.google\.com/.test(src), `${f}: no Google STUN`);

@@ -84,7 +84,7 @@ async function frameOf(page, base) {
     };
 }
 
-const measure = '(' + function () {
+const measure = '(' + function (roomMessage) {
     const box = (node) => {
         if (!node) return null;
         const { x, y, width, height, right, bottom } = node.getBoundingClientRect();
@@ -114,7 +114,7 @@ const measure = '(' + function () {
         count: face.classList.contains('oc-here-more-n') ? face.textContent : null,
         font: parseFloat(getComputedStyle(face).fontSize), ring: getComputedStyle(face).boxShadow, rect: box(face),
     }));
-    const feed = document.querySelector('#oc-feed'), room = feed.querySelector('.oc-global-room');
+    const feed = document.querySelector('#oc-feed'), room = feed.querySelector(`[data-id="${roomMessage}"]`)?.closest('.oc-global-room');
     const sizes = (scope, selector) => [...scope.querySelectorAll(selector)].filter(n => n.getClientRects().length).map(box);
     const fonts = [...feed.querySelectorAll('.oc-ev-kick,.oc-ev-at,.oc-ev-live,.oc-ev-len,.oc-ev-go,.oc-global-room-count,.oc-global-room-link')]
         .filter(n => n.getClientRects().length).map(n => [n.className, parseFloat(getComputedStyle(n).fontSize)]);
@@ -131,12 +131,13 @@ const measure = '(' + function () {
         glyphSizes: sizes(head, '.oc-icon-btn > svg').map(r => [r.width, r.height]),
         pile, label: label.textContent, labelWidth: box(label).width, a11y: here.getAttribute('aria-label'),
         ownFallback: box(here.querySelector('.oc-global-self')), palette: getComputedStyle(document.documentElement).getPropertyValue('--bg-secondary').trim(),
-        cards: picCards, previews, fonts, eventGlyphs: sizes(feed, ':is(.oc-ev-ico,.oc-ev-mark) > svg'), roomTargets: room ? sizes(room, 'summary,.oc-global-room-link') : [],
+        cards: picCards, previews, fonts, eventGlyphs: sizes(feed, ':is(.oc-ev-ico,.oc-ev-mark) > svg'), roomLinks: room ? sizes(room, 'a.oc-global-room-link') : [],
+        roomToggle: room ? sizes(room, '.oc-global-room-toggle') : [],
         filters: sizes(document, '.oc-global-filters button'), composer: sizes(composer, '.ovt-c-tools > button,.ovt-send,.oc-send'),
         placeholder: getComputedStyle(input, '::placeholder').color, muted,
         overflow: Math.max(document.documentElement.scrollWidth - innerWidth, feed.scrollWidth - feed.clientWidth), width: innerWidth, height: innerHeight,
     };
-}.toString() + ')()';
+}.toString() + ')(' + ROOM + ')';
 
 function assertTitle(f, key) {
     const geometry = JSON.stringify({ text: f.titleText, title: f.title, dot: f.dot, whoWidth: f.hereWidth, overflow: f.overflow });
@@ -332,7 +333,8 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         if (approx === 390) assert.deepEqual(hiddenGuest, [false, '+1'], key + ' hidden people count without impersonating a guest');
         assert.ok(f.eventGlyphs.length && f.eventGlyphs.every(r => r.width === 24 && r.height === 24), key + ' event glyphs use 24 px art');
         assert.ok(f.fonts.length && f.fonts.every(([, size]) => size >= 12), key + ' event and room metadata remain readable: ' + JSON.stringify(f.fonts));
-        assert.ok(f.roomTargets.length === 2 && f.roomTargets.every(hit), key + ' room expand and visit targets');
+        assert.ok(f.roomLinks.length === 1 && f.roomLinks.every(r => hit(r) && r.x >= -1 && r.right <= f.width + 1), key + ' inline link to the source room ' + JSON.stringify(f.roomLinks));
+        assert.equal(f.roomToggle.length, 0, key + ' a single room message needs no expand control');
         assert.ok(f.filters.length === 3 && f.filters.every(hit), key + ' filter targets');
         assert.ok(f.composer.length >= 3 && f.composer.every(hit), key + ' composer controls');
         assert.equal(f.placeholder, f.muted, key + ' composer inherits the host’s readable muted ink');
