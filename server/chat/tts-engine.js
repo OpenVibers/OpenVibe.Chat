@@ -999,7 +999,7 @@ async function _synthesizeWithDef(text, voiceDef, voiceId, personId = null) {
         try {
             return { ...(await synthesizeViaExchange(text, voiceDef, voiceId, personId)), voiceId };
         } catch (err) {
-            console.error(`[TTS] Exchange synthesis failed (${voiceId}):`, err.message);
+            _warnBounded('exchange', `[TTS] Exchange speech failed (${String(err.message || '').slice(0, 160)}): cloud voices use their local stand-ins`);
             return _espeakFallback(text, voiceId);
         }
     }
@@ -1027,8 +1027,8 @@ async function _synthesizeWithDef(text, voiceDef, voiceId, personId = null) {
                 return _espeakFallback(text, voiceId);
         }
     } catch (err) {
-        console.error(`[TTS] Synthesis error (${voiceDef.engine}/${voiceId}):`, err.message);
-        // Try espeak fallback on cloud failure
+        _warnBounded(`synthesis:${voiceDef.engine}`, `[TTS] Synthesis error (${voiceDef.engine}/${voiceId}): ${String(err.message || '').slice(0, 160)}`);
+        // Try the voice's local stand-in on cloud failure
         if (voiceDef.engine !== 'espeak-ng') {
             try { return _espeakFallback(text, voiceId); } catch {}
         }
@@ -1038,27 +1038,85 @@ async function _synthesizeWithDef(text, voiceDef, voiceId, personId = null) {
 
 // When Polly cannot answer (no AWS key, or a refused one: 2026-10-22 production answered 403 "The security token included
 // in the request is invalid" for every Polly voice), each Polly voice speaks with its own Google stand-in, so the voices
-// people equip stay different; only without Google too does it become Gary. The reason is logged at most once in ten
-// minutes, so a broken AWS key shows in the logs without flooding them.
-let _pollyWarnedAt = 0;
+// people equip stay different; without Google too it is the voice's local stand-in. The reason is logged at most once
+// in ten minutes, so a broken AWS key shows in the logs without flooding them.
 async function _pollyStandIn(text, voiceDef, voiceId, reason) {
-    if (Date.now() - _pollyWarnedAt > 10 * 60 * 1000) {
-        _pollyWarnedAt = Date.now();
-        console.warn(`[TTS] Amazon Polly unavailable (${String(reason || '').slice(0, 160)}): Polly voices use their Google stand-ins`);
-    }
+    _warnBounded('polly', `[TTS] Amazon Polly unavailable (${String(reason || '').slice(0, 160)}): Polly voices use their Google stand-ins`);
     const settings = getTTSSettings();
     if (voiceDef.googleStandIn && (settings.googleApiKey || settings.googleServiceAccount)) {
         try {
             return { ...(await synthesizeGoogleCloud(text, { cloudVoice: voiceDef.googleStandIn })), voiceId, fallback: 'google' };
         } catch (err) {
-            console.error(`[TTS] Google stand-in failed (${voiceId}):`, err.message);
+            _warnBounded('google', `[TTS] Google Cloud TTS failed (${String(err.message || '').slice(0, 160)}): its voices use their local stand-ins`);
         }
     }
     return _espeakFallback(text, voiceId);
 }
 
+// One warning per kind (Polly, Google, Exchange, an unknown voice id) in ten minutes, so a dead key or a broken route
+// shows in the journal without flooding it. At most 200 kinds are remembered.
+const WARN_EVERY_MS = 10 * 60 * 1000;
+const _warnedAt = new Map();
+function _warnBounded(kind, message) {
+    const now = Date.now();
+    if (now - (_warnedAt.get(kind) || 0) <= WARN_EVERY_MS) return false;
+    _warnedAt.delete(kind);
+    _warnedAt.set(kind, now);
+    if (_warnedAt.size > 200) _warnedAt.delete(_warnedAt.keys().next().value);
+    console.warn(message);
+    return true;
+}
+
+/**
+ * An equipped voice Chat does not know (not in VOICE_CATALOG; Live's COSMETICS or Inventory have an id Chat lacks)
+ * speaks as the default: say so in the journal, once per id in ten minutes, so the mismatch is found and fixed.
+ */
+function warnUnknownVoice(voiceId) {
+    const id = String(voiceId || '').replace(/[^a-z0-9_.:-]/gi, '').slice(0, 64);
+    if (!id || Object.prototype.hasOwnProperty.call(VOICE_CATALOG, id)) return false;
+    return _warnBounded(`unknown:${id}`, `[TTS] Equipped voice ${id} is not in Chat's VOICE_CATALOG: it speaks as the default voice`);
+}
+
+// When a cloud voice cannot speak (Exchange refuses, no verified chatter to bill, Google fails, Polly and its Google
+// stand-in both fail) it still speaks as itself: a local espeak voice of its own, male or female as the voice is, so
+// the voices people equip do not all become Gary (2026-10-22, "equipped voices sound the same"). Each voice's slot
+// starts at a hash of its id and moves to the next free one, so no two share a sound, none is an espeak catalog voice,
+// and adding a voice at the end of the catalog changes no existing one.
+const LOCAL_STAND_IN_SHAPE = {
+    MALE: ['en+m1', 'en+m2', 'en+m3', 'en+m4', 'en+m5', 'en+m6', 'en+m7'],
+    FEMALE: ['en+f1', 'en+f2', 'en+f3', 'en+f4', 'en+f5'],
+    pitch: [28, 40, 52, 64, 76],
+    speed: [145, 165, 185],
+};
+const LOCAL_STAND_INS = (() => {
+    const out = {};
+    const taken = new Set(Object.values(VOICE_CATALOG).filter((v) => v.engine === 'espeak-ng')
+        .map((v) => `${v.params.voice}|${v.params.pitch}|${v.params.speed}`));
+    for (const [id, v] of Object.entries(VOICE_CATALOG)) {
+        if (v.engine !== 'google-cloud' && v.engine !== 'amazon-polly') continue;
+        const gender = (v.cloudVoice || v.googleStandIn || {}).gender === 'FEMALE' ? 'FEMALE' : 'MALE';
+        const voices = LOCAL_STAND_IN_SHAPE[gender];
+        const { pitch, speed } = LOCAL_STAND_IN_SHAPE;
+        const slots = voices.length * pitch.length * speed.length;
+        let slot = crypto.createHash('sha256').update(`stand-in:${id}`).digest().readUInt32BE(0) % slots;
+        for (let tries = 0; tries < slots; tries++, slot = (slot + 1) % slots) {
+            const params = {
+                voice: voices[slot % voices.length],
+                pitch: pitch[Math.floor(slot / voices.length) % pitch.length],
+                speed: speed[Math.floor(slot / (voices.length * pitch.length))],
+            };
+            const key = `${params.voice}|${params.pitch}|${params.speed}`;
+            if (taken.has(key)) continue;
+            taken.add(key);
+            out[id] = Object.freeze({ engine: 'espeak-ng', name: `${v.name} (local)`, params: Object.freeze(params) });
+            break;
+        }
+    }
+    return Object.freeze(out);
+})();
+
 function _espeakFallback(text, voiceId) {
-    const fallbackDef = VOICE_CATALOG.gary;
+    const fallbackDef = (voiceId && LOCAL_STAND_INS[voiceId]) || VOICE_CATALOG.gary;
     return synthesizeEspeak(text, fallbackDef).then(result => ({ ...result, voiceId, fallback: true }));
 }
 
@@ -1114,6 +1172,8 @@ async function synthesizeWithParams(text, params) {
 
 module.exports = {
     VOICE_CATALOG,
+    LOCAL_STAND_INS,
+    warnUnknownVoice,
     RARITY_COLORS,
     synthesize,
     synthesizeUserVoice,
