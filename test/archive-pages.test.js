@@ -181,6 +181,18 @@ t('permalink: target marked with context; deleted and garbage refs 404', async (
     assert.strictEqual((await req('/logs/m/r9002')).status, 404, 'a private-room message has no permalink');
 });
 
+t('day page times honour ?tz= (reader zone), fall back to UTC, and prev/next keep the zone', async () => {
+    const zoned = await req(`/logs/global/${DAY}?tz=America/New_York`);
+    assert.strictEqual(zoned.status, 200);
+    assert.ok(zoned.text.includes('<time datetime="2026-10-26T10:00:00.000Z">06:00</time>'), '10:00 UTC reads 06:00 in New York (EDT on 2026-10-26)');
+    assert.ok(zoned.text.includes('Times are America/New_York'), 'the zone is named on the page');
+    assert.ok(zoned.text.includes(`/logs/global/2026-10-25?tz=America%2FNew_York`) && zoned.text.includes(`/logs/global/2026-10-27?tz=America%2FNew_York`), 'prev/next day links keep the zone');
+    const bad = await req(`/logs/global/${DAY}?tz=Not/AZone`);
+    assert.ok(bad.text.includes('<time datetime="2026-10-26T10:00:00.000Z">10:00</time>') && bad.text.includes('Times are UTC.'), 'an unknown zone is ignored, never an error page');
+    const plain = await req(`/logs/global/${DAY}`);
+    assert.ok(plain.text.includes('>10:00</time>') && plain.text.includes('Times are UTC.'), 'no tz keeps the UTC rendering');
+});
+
 t('search: marked matches under the same rules; removed-only words find nothing', async () => {
     const hit = await req('/logs/search?q=orchid&in=global');
     assert.strictEqual(hit.status, 200);
