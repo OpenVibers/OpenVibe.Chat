@@ -610,6 +610,33 @@ function replaceUrlsForTTS(text, username) {
 }
 
 /**
+ * Symbols people type as words, said as words (Patrick in chat, 12-21: "cant use <", and <3 was read as "3"): <3 and
+ * every heart are "heart", </3 and 💔 "broken heart", the usual faces and signs their short name, and a < or > that
+ * compares something "less than" or "greater than". An emoji without a name here is left to the voice.
+ */
+const EMOJI_WORDS = new Map(Object.entries({
+    'broken heart': '💔', heart: '❤ ♥ 🧡 💛 💚 💙 💜 🤎 🖤 🤍 🩷 🩵 🩶 💖 💗 💓 💞 💕 💘 💝 💟 ❣ 🫶',
+    'heart eyes': '😍 😻', 'smiling with hearts': '🥰', kiss: '😘 😗 😙 😚 💋', laughing: '😂 🤣 😆 😹', smile: '😀 😃 😄 😁 😊 🙂 ☺ 😺',
+    crying: '😭 😢 😿', wink: '😉', cool: '😎', thinking: '🤔', shrug: '🤷', facepalm: '🤦', angry: '😠 😡 🤬', scared: '😱 😨', sad: '☹ 🙁 😞 😔',
+    skull: '💀 ☠', clown: '🤡', ghost: '👻', robot: '🤖', poop: '💩', fire: '🔥', 'one hundred': '💯', eyes: '👀', party: '🎉 🥳 🎊', rocket: '🚀',
+    star: '⭐ 🌟', sparkles: '✨', crown: '👑', goat: '🐐', 'thumbs up': '👍', 'thumbs down': '👎', clap: '👏', wave: '👋', pray: '🙏', salute: '🫡',
+    flex: '💪', check: '✅ ✔', 'red x': '❌', warning: '⚠',
+}).flatMap(([word, list]) => list.split(' ').map((e) => [e, word])));
+const EMOJI_RE = new RegExp(`(?:${[...EMOJI_WORDS.keys()].join('|')})[\\u{FE0E}\\u{FE0F}\\u{1F3FB}-\\u{1F3FF}]*(?:\\u{200D}[\\u{2640}\\u{2642}]\\u{FE0F}?)?`, 'gu');
+function speakableSymbols(text) {
+    return String(text == null ? '' : text)
+        .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+        // ❤️‍🔥 and ❤️‍🩹 are hearts too: the joined part is not said after them.
+        .replace(/\u{2764}\u{FE0F}?\u{200D}[\u{1F525}\u{1FA79}]\u{FE0F}?/gu, ' heart ')
+        .replace(EMOJI_RE, (m) => ` ${EMOJI_WORDS.get(String.fromCodePoint(m.codePointAt(0)))} `)
+        .replace(/<\/3+(?!\d)/g, ' broken heart ')
+        // <3 and <333, but not a number: <30, <3.5, <3k and 2<3 compare.
+        .replace(/(?<!\d)<3+(?![.,]?\d|\s?%|[kmb]\b)/gi, ' heart ')
+        .replace(/(^|\s|\d(?=<\d))<(?=\s|$|\d)/g, '$1 less than ')
+        .replace(/(^|\s|\d(?=>\d))>(?=\s|$|\d)/g, '$1 greater than ');
+}
+
+/**
  * Emotes are read by their name only (the owner, 2026-11-06): Kick's [emote:123456:Name] and [emoji:Name], Discord's
  * <:name:123> and <a:name:123>, and :shortcode: all become "Name" (underscores read as spaces), and the same word said
  * three or more times in a row (emote spam) is read once. Runs before the <> strip, which would otherwise leave
@@ -661,7 +688,7 @@ function stripMarkdownOnce(text) {
 }
 
 function sanitize(text, maxLen, username) {
-    let clean = speakableEmotes(stripMarkdown(text)).replace(/[<>]/g, '').replace(/[\x00-\x1f]/g, ' ').trim();
+    let clean = speakableEmotes(speakableSymbols(stripMarkdown(text))).replace(/[<>]/g, '').replace(/[\x00-\x1f]/g, ' ').trim();
     clean = replaceUrlsForTTS(clean, username);
     if (maxLen && clean.length > maxLen) clean = cutAtWord(clean, maxLen);
     return clean;
@@ -903,6 +930,7 @@ module.exports = {
     sanitize,
     stripMarkdown,
     speakableEmotes,
+    speakableSymbols,
     getTTSSettings,
     invalidateSettingsCache,
     getQueueLimits,
