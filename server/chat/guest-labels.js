@@ -80,6 +80,16 @@ function nameOf(client) {
 }
 
 /**
+ * Who a chat line's speech is from (TTS, sounds): `user:<login>`, or for a guest `anon:<the name it goes by in its room>`.
+ * It is the tts-audio frame's sender_key, which a guest's page matches against `anon:<its own name>` to skip its own
+ * line, and the key of its per-chatter voice: with labels on it holds the label, never the anon number, so a guest's
+ * voice and key change with the room and the day like its name does.
+ */
+function speakerKeyOf(client) {
+    return client && client.user ? `user:${client.user.username}` : `anon:${nameOf(client)}`;
+}
+
+/**
  * The name a guest goes by in a voice call (call-server.js), for the participants: the label for that call today, its
  * anon id while labels are off. A call is its own room, so this label links nothing to the guest's chat lines either.
  */
@@ -88,4 +98,4 @@ function callNameOf(anonId, channelId) {
     return labelFor(anonId, `v:${channelId}`, null);
 }
 
-module.exports = { enabled, labelFor, isLabel, publicGuest, nameOf, callNameOf, scopeOf };
+module.exports = { enabled, labelFor, isLabel, publicGuest, nameOf, speakerKeyOf, callNameOf, scopeOf };

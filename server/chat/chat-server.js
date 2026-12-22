@@ -1311,7 +1311,7 @@ class ChatServer {
         if (client.streamId) {
 
             // Trigger server-side TTS synthesis (async, non-blocking).
-            // identityKey uses the immutable login handle (or anon id) so the
+            // identityKey uses the immutable login handle (a guest: its room's name, guest-labels speakerKeyOf) so the
             // per-user voice is stable even if the display name changes.
             await this.synthesizeAndBroadcastTTS(
                 client.streamId,
@@ -1319,7 +1319,7 @@ class ChatServer {
                 text,
                 chatMsg.voiceFX,
                 null,
-                client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                guestLabels.speakerKeyOf(client),
                 null,
                 chatMsg.id ? `m${chatMsg.id}` : null,
                 client.user ? client.user.id : null
@@ -1357,7 +1357,7 @@ class ChatServer {
                 text,
                 chatMsg.voiceFX,
                 null,
-                client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                guestLabels.speakerKeyOf(client),
                 client.channelUserId,
                 chatMsg.id ? `m${chatMsg.id}` : null,
                 client.user ? client.user.id : null
@@ -1381,7 +1381,8 @@ class ChatServer {
                 stream_id: client.streamId || null,
                 channel_user_id: client.channelUserId || null,
                 user_id: client.user?.id || null,
-                anon_id: client.user ? null : (client.anonId || null),
+                // With guest labels on, Live gets the label (username) and no anon id: nothing it reads there needs one.
+                anon_id: client.user || guestLabels.enabled() ? null : (client.anonId || null),
                 username,
                 message: text,
                 msg_id: chatMsg && chatMsg.id ? chatMsg.id : null,
@@ -1389,7 +1390,8 @@ class ChatServer {
                 is_streamer: !!(client.user && client.user.id === client.channelUserId),
                 powerchat_chat: {
                     chatterName: username,
-                    externalChatterId: client.user?.id ? ('u' + client.user.id) : ('a' + (client.anonId || 'anon')),
+                    // PowerChat is another service: a guest is its label for this channel today (anon id while labels are off).
+                    externalChatterId: client.user?.id ? ('u' + client.user.id) : ('a' + (guestLabels.nameOf(client) || 'anon')),
                     message: text,
                     avatarUrl: client.user?.avatar_url || undefined,
                     isModerator: isChannelMod,
@@ -2014,7 +2016,7 @@ class ChatServer {
                 kind: 'channel-sound',
                 streamId: client.streamId,
                 requestedBy: username,
-                identityKey: relay ? `relay:${relay.username}` : (client.user ? `user:${client.user.username}` : `anon:${client.anonId}`),
+                identityKey: relay ? `relay:${relay.username}` : guestLabels.speakerKeyOf(client),
                 label: `!${cmd}`,
                 payload: { username, title: `!${cmd}`, file: sound.url, mimeType: sound.mime || 'audio/mpeg', seconds: Number(sound.duration_seconds) || 0, pitch: mods.pitch, speed: mods.speed, pitchShift: mods.pitchShift },
                 dedupeKey: soundMsg.id ? `m${soundMsg.id}` : null,
@@ -2097,7 +2099,7 @@ class ChatServer {
                         args,
                         voiceFX,
                         null,
-                        client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                        guestLabels.speakerKeyOf(client),
                         null,
                         null,
                         client.user ? client.user.id : null
@@ -2725,7 +2727,7 @@ class ChatServer {
                 kind: 'soundboard',
                 streamId,
                 requestedBy: username,
-                identityKey: client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                identityKey: guestLabels.speakerKeyOf(client),
                 label: result.title,
                 payload: { username, soundId: result.soundId, pitch: parsed.pitch, speed: parsed.speed, pitchShift: parsed.pitchShift },
                 dedupeKey: sbMsg.id ? `m${sbMsg.id}` : null,
