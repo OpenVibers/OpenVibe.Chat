@@ -99,7 +99,27 @@ function createRelayClaims(db, { now = () => Date.now(), makeCode = defaultCode 
             expires_at: r.expires_at, created_at: r.created_at }));
     }
 
-    return { issue, match, listForSubject };
+    // Non-consuming companion for relay ingest: one provider message reaches Chat on up to three
+    // surfaces (the chat copy, the archive log, a sound command's arguments), in either order, and a
+    // surface can be retried minutes later (Live's ingress back-off outlasts five minutes). match()
+    // is one-time, so every other surface asks this instead: true when the message carries the very
+    // code that verified this name's claim. No time window: the decision is bound to the claim's
+    // verifying code and the exact name, so a late retry is suppressed the same as the first arrival,
+    // and nothing is minted a second time.
+    async function codeMatchesVerified(platform, name, codeText) {
+        const m = CLAIM_CODE_RE.exec(String(codeText || ''));
+        if (!m) return false;
+        const pf = platformOf(platform);
+        const key = nameKeyOf(name);
+        if (!pf || !key) return false;
+        const row = await db.get('SELECT code_hash, verified_at FROM relay_name_claims WHERE platform = ? AND name_key = ?', [pf, key]);
+        if (!row || !row.verified_at) return false;
+        const a = Buffer.from(String(row.code_hash || ''), 'hex');
+        const b = Buffer.from(sha256(`ov-claim-${m[1].toUpperCase()}`), 'hex');
+        return a.length === b.length && crypto.timingSafeEqual(a, b);
+    }
+
+    return { issue, match, codeMatchesVerified, listForSubject };
 }
 
 module.exports = { createRelayClaims, CLAIM_CODE_RE, CODE_TTL_MS, platformOf, nameKeyOf };
