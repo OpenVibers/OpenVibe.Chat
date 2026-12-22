@@ -405,6 +405,9 @@ async function post(room, user, text, { now = Date.now(), ai = true, timezone = 
     const mediaFiles = await checkedAttachments(attachments, user);
     // The message's known OpenVibe link, with a second's budget: the card is stored on the row and arrives with the
     // broadcast when it is ready; a slower one fills the row later.
+    // What the sender wears, asked of Live now and never waited for: the line wears it if it is back by the time the
+    // line goes out (messageById), and goes out plain otherwise (decorateRows).
+    ctx.ensureDecor([user.id]).catch(() => {});
     const refs = require('../chat/references');
     const [{ card, pending }, recipients] = await Promise.all([
         linkCards.forSend(message), refs.bind(message, user.id, { roomId: room.id }),
@@ -534,20 +537,29 @@ const MSG_SELECT = `SELECT m.id, m.room_id, m.user_id, m.message, m.mentions, m.
  * Attach each human author's CURRENT cosmetics (name/hat/community-badge effects) to room rows, so every
  * producer — initial history, the HTTP catch-up and the live socket broadcast (post/postAsAi return
  * messageById rows) — renders a person the same way, in rooms and in the embed frame alike. AI members
- * and unequipped names stay plain. Decor is Live's: cached per author, and never waits longer than
- * DECOR_WAIT_MS (the same budget chat/routes.js uses) — a slow Live renders plain names, not a stall.
+ * and unequipped names stay plain. Decor is Live's, cached per author:
+ *   - a read (history, the catch-up) asks Live once for the authors it lacks and waits for that one read under one
+ *     deadline, DECOR_WAIT_MS (the budget chat/routes.js uses), whether the cache is cold, warm, slow or failing; a
+ *     slow Live renders plain names, not a stall, and never a second read;
+ *   - a delivery (`wait: false`, messageById) never waits on Live: it wears what the cache holds and warms it in the
+ *     background. Lines go out in the order they were committed, so a reader's `after` cursor can never pass a line
+ *     whose author's cosmetics were slow and lose it on a reconnect.
  */
 const DECOR_WAIT_MS = 1500;
-async function decorateRows(rows) {
+async function decorateRows(rows, { wait = true } = {}) {
     const list = (Array.isArray(rows) ? rows : [rows]).filter(Boolean);
-    const ids = [...new Set(list.map((r) => r.user_id).filter(Boolean))];
+    const ids = [...new Set(list.filter((r) => r.ai_member_id == null).map((r) => Number(r.user_id)).filter((id) => Number.isInteger(id) && id > 0))];
     if (ids.length) {
-        let timer;
-        try { await Promise.race([ctx.ensureDecor(ids), new Promise((r) => { timer = setTimeout(r, DECOR_WAIT_MS); if (timer.unref) timer.unref(); })]); } catch { /* plain names still render */ } finally { clearTimeout(timer); }
+        const warm = Promise.resolve().then(() => ctx.ensureDecor(ids)).catch(() => { /* plain names still render */ });
+        if (wait) {
+            let timer;
+            await Promise.race([warm, new Promise((r) => { timer = setTimeout(r, DECOR_WAIT_MS); if (timer.unref) timer.unref(); })]);
+            clearTimeout(timer);
+        }
     }
     for (const r of list) {
         if (!r.user_id || r.ai_member_id != null) continue;
-        const prof = ctx.getCosmeticProfile(r.user_id) || {};
+        const prof = ctx.cachedCosmetic(r.user_id);
         if (prof.nameFX) r.nameFX = prof.nameFX;
         if (prof.hatFX) r.hatFX = prof.hatFX;
         if (prof.badgeFX) r.badgeFX = prof.badgeFX;
@@ -563,7 +575,7 @@ async function messageById(id) {
         await linkCards.hydrate([row], 'room_messages');
         const setting = await db.get('SELECT link_previews FROM rooms WHERE id = ?', [row.room_id]);
         await linkPreviews.attach([row], 'room', { enabled: !setting || setting.link_previews !== false });
-        await decorateRows(row);
+        await decorateRows(row, { wait: false });
     }
     return row;
 }

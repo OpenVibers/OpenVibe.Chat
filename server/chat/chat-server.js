@@ -464,6 +464,9 @@ class ChatServer {
         await this._hiddenFromUserList(user);   // warm chat.presence_prefs before the next user list
         client.tokenIat = session.tokenIat(msg.token);
         client.anonId = null; // no longer anonymous
+        // What they wear, warmed now (not waited for): a browser's socket signs in here, not at the upgrade's warm(), and
+        // its lines go out without waiting on Live (rooms.js decorateRows).
+        ctx.ensureDecor([user.id]).catch(() => {});
         if (wasAnonymous) {
             // A browser's socket arrives anonymous (the upgrade carries no token): the IP log names the
             // account and the room's list shows the member as soon as the join signs it in.

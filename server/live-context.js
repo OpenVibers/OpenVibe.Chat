@@ -42,7 +42,7 @@
  * subscriptions  isSubscriber(uid, streamerId), subscriberState(…) → true | false | null (unknown),
  *                ensureSubscriber(…) (sub-only chat; Live's active channel subscriptions)
  * approvals      isIpApproved(channelId, ip), approveIp(channelId, ip, by, source) (effect)
- * decor          getCosmeticProfile(uid), getTagProfile(uid), ensureDecor(ids)
+ * decor          getCosmeticProfile(uid), getTagProfile(uid), ensureDecor(ids), cachedCosmetic(uid)
  * settings       getSetting(key), ensureSettings(), setSettings(map, actor) (effect)
  * anon           resolveAnon(ip) → { num, first_seen }, getAnonFirstSeen(ip), anonFirstSeenByNum(num)
  * warm-up        warm({ user, streamId, channelUserId, ip })
@@ -739,19 +739,38 @@ const _decor = new Swr(TTL.decor, async (userId) => {
     const data = await read('/decor', { user_ids: [userId] });
     return (data.decor || {})[userId] || { cosmetic: {}, tag: null };
 });
+/**
+ * Load the decor of these people (one Live read per 200 misses). A person whose read is already on its way (another
+ * caller's batch, or a peek's refresh) waits for that read instead of asking Live again, and each batch is registered
+ * as every one of its people's read in flight, so a peek during it does not start a second read either.
+ */
 async function ensureDecor(ids) {
     const want = [...new Set((ids || []).map(Number).filter(Boolean))];
-    const stale = want.filter((id) => { const h = _decor.map.get(id); return !h || Date.now() - h.at > TTL.decor; });
+    const waiting = [], stale = [];
+    for (const id of want) {
+        const h = _decor.map.get(id);
+        if (h && Date.now() - h.at <= TTL.decor) continue;
+        if (_decor.inflight.has(id)) waiting.push(_decor.inflight.get(id).catch(() => {}));
+        else stale.push(id);
+    }
     for (let i = 0; i < stale.length; i += 200) {
         const chunk = stale.slice(i, i + 200);
-        try {
-            const data = await read('/decor', { user_ids: chunk });
+        const batch = read('/decor', { user_ids: chunk }).then((data) => {
             for (const id of chunk) _decor.set(id, (data.decor || {})[id] || { cosmetic: {}, tag: null });
-        } catch (err) { console.warn('[LiveContext] decor:', err.message); break; }
+        });
+        for (const id of chunk) {
+            const one = batch.then(() => _decor.map.get(id).value);
+            _decor.inflight.set(id, one);
+            one.catch(() => {}).finally(() => { if (_decor.inflight.get(id) === one) _decor.inflight.delete(id); });
+        }
+        try { await batch; } catch (err) { console.warn('[LiveContext] decor:', err.message); break; }
     }
+    await Promise.all(waiting);
 }
 /** cosmetics.getCosmeticProfile(userId): { nameFX, particleFX, hatFX, badgeFX, voiceFX } (empty until warm). */
 function getCosmeticProfile(userId) { const d = _decor.peek(Number(userId)); return (d && d.cosmetic) || {}; }
+/** The cosmetics cached for this person (stale or not), never asking Live: for a caller that already ran ensureDecor. */
+function cachedCosmetic(userId) { const h = _decor.map.get(Number(userId)); return (h && h.value && h.value.cosmetic) || {}; }
 /** tags.getTagProfile(userId): the equipped tag or null. */
 function getTagProfile(userId) { const d = _decor.peek(Number(userId)); return (d && d.tag) || null; }
 
@@ -1152,7 +1171,7 @@ module.exports = {
     // bans, follows, approvals, decor
     isUserBanned, getIpBan, isIpBanned, invalidateBans, refreshBans,
     isFollowing, isIpApproved, approveIp, invalidateApprovals,
-    getCosmeticProfile, getTagProfile, ensureDecor,
+    getCosmeticProfile, getTagProfile, ensureDecor, cachedCosmetic,
     // settings, anon
     getSetting, ensureSettings, setSettings,
     resolveAnon, peekAnon, getAnonFirstSeen, ensureAnonFirstSeen, anonFirstSeenByNum, fetchTtsAudio,

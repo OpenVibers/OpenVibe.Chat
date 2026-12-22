@@ -73,6 +73,12 @@ a { color: var(--accent); }
 .re-msg { padding: 3px 2px; line-height: 1.45; overflow-wrap: anywhere; }
 .re-msg b { font-weight: 700; margin-right: 2px; }
 .re-ai b { color: var(--accent); }
+/* What a name wears (openvibe-shared items.css): with less motion asked (room-embed-mode.js sets data-ov-motion=off from the
+   system's prefers-reduced-motion) the effect and the hat keep their colour, and nothing loops. Light or dark comes from
+   html[data-theme-mode], set by the same script. */
+html[data-ov-motion=off] .re-msg :is(.ov-fx, .ov-fx *, .ov-hat),
+html[data-ov-motion=off] .re-msg :is(.ov-fx, .ov-fx *)::before,
+html[data-ov-motion=off] .re-msg :is(.ov-fx, .ov-fx *)::after { animation: none !important; transition: none !important; }
 .re-badge { display: inline-block; font-size: .75rem; font-weight: 700; padding: 0 5px; margin-left: 4px; border-radius: 6px; background: var(--panel); color: var(--muted); vertical-align: 1px; }
 .re-dock { padding: 6px 12px 4px; }
 .re-dock:empty { display: none; }

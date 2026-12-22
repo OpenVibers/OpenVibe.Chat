@@ -243,6 +243,7 @@ async function boot({ env = {} } = {}) {
         bans: [],                  // rows
         settings: { tts_enabled: true, tts_per_user_voices: true, gif_tenor_api_key: '' },
         decor: new Map(),          // userId → { cosmetic, tag }
+        onDecor: null,             // async (ids) => 'fail' | void: hold or fail a /decor read
         anon: new Map(),           // ip → { num, first_seen }
         effects: [],               // { name, body }
         down: false,               // Live refuses: every connection is dropped at once
@@ -332,6 +333,8 @@ async function boot({ env = {} } = {}) {
                 return send(200, { version, bans: live.bans });
             }
             if (q === '/decor') {
+                // A test may hold a decor read (Live slow) or fail it (Live erring): live.onDecor(ids) → 'fail' | anything.
+                if (live.onDecor && (await live.onDecor((body.user_ids || []).map(Number))) === 'fail') return send(503, { error: 'decor unavailable' });
                 const decor = {};
                 for (const id of body.user_ids || []) decor[id] = live.decor.get(Number(id)) || { cosmetic: {}, tag: null };
                 return send(200, { decor });

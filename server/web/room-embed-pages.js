@@ -22,7 +22,6 @@
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
 const rooms = require('../rooms/rooms');
-const liveContext = require('../live-context');
 const ovServe = require('openvibe-shared/serve');
 const { esc, asset } = require('./layout');
 
@@ -54,20 +53,6 @@ function wearingHtml(m) {
     return `${badge}${hat}${fx ? `<span class="ov-fx ${fx}">${name}</span>` : name}`;
 }
 
-/** Attach each author's current cosmetics to history rows (chat_messages does not persist them), as chat/routes.js does. */
-async function decorate(msgs) {
-    const ids = [...new Set(msgs.map((m) => Number(m.user_id)).filter((id) => Number.isInteger(id) && id > 0))];
-    if (ids.length) { try { await liveContext.ensureDecor(ids); } catch { /* decor only decorates: never fail the page */ } }
-    for (const m of msgs) {
-        if (!m.user_id || m.ai_member_id != null) continue;
-        const prof = liveContext.getCosmeticProfile(m.user_id) || {};
-        if (prof.nameFX) m.nameFX = prof.nameFX;
-        if (prof.hatFX) m.hatFX = prof.hatFX;
-        if (prof.badgeFX) m.badgeFX = prof.badgeFX;
-    }
-    return msgs;
-}
-
 function messageHtml(m) {
     const ai = m.ai_member_id != null;
     return `<li class="re-msg${ai ? ' re-ai' : ''}" data-id="${Number(m.id) || 0}"><time datetime="${esc(hhmm(m.created_at))}"></time><b>${ai ? esc(m.display_name || m.username || 'someone') : wearingHtml(m)}</b>${ai ? '<span class="re-badge">AI</span>' : ''} <span class="re-text">${esc(m.message)}</span></li>`;
@@ -81,6 +66,7 @@ function embedHtml(room, members, msgs, { bubble, agentId = null, secret = '' })
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(room.name)} · OpenVibe Chat</title>
 <meta name="robots" content="noindex, nofollow">
+<script src="${asset('room-embed-mode.js')}"></script>
 <link rel="stylesheet" href="${asset('embed.css')}">
 <link rel="stylesheet" href="${ovServe.url('items.css')}">
 <script src="${asset('room-embed.js')}" defer></script>
@@ -124,7 +110,8 @@ function mountRoomEmbedPages(router, { viewerOf, sameSite, config }) {
     router.get('/embed/room/:slug', async (req, res) => {
         const room = await rooms.bySlug(req.params.slug);
         if (!(await embeddable(room))) return res.status(404).set('Cache-Control', 'no-store').type('html').send('<!DOCTYPE html><meta charset="utf-8"><title>Room not found</title><p style="font-family:system-ui;padding:16px">This room is not available here.</p>');
-        const msgs = await decorate(await rooms.history(room, { limit: 50 }));
+        // rooms.history wears each author's cosmetics itself: one Live read, one deadline (rooms.js decorateRows).
+        const msgs = await rooms.history(room, { limit: 50 });
         const members = (await rooms.publicRoom(room)).members;
         res.set('Content-Security-Policy', [
             "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: https:",

@@ -124,6 +124,150 @@ t('live and reconnect delivery wear the same decor: the socket broadcast and the
     assert.ok(plain && !plain.nameFX && !plain.hatFX && !plain.badgeFX, 'an unequipped name stays plain');
 });
 
+t('the frame takes the visitor\'s light or dark and motion before its first paint, for every name it draws', async () => {
+    const fs = require('fs');
+    const path = require('path');
+    const vm = require('vm');
+    const r = await page('/embed/room/pixel-fans');
+    const head = r.text.slice(0, r.text.indexOf('</head>'));
+    const tag = /<script src="(\/web\/room-embed-mode\.js\?v=[^"]+)"><\/script>/.exec(head);
+    assert.ok(tag, 'the mode script is in <head>, neither deferred nor async: it runs before the first page of names is painted');
+    assert.ok(head.indexOf(tag[0]) < head.indexOf('items.css'), 'and before the effects\' styles');
+    assert.strictEqual((await fetch(`${h.base}${tag[1]}`)).status, 200);
+    // It sets what openvibe-shared items.css keys a light page's effects on, by the question embed.css asks for its ground.
+    const script = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'room-embed-mode.js'), 'utf8');
+    const run = (wants) => {
+        const attrs = {}, listeners = {};
+        const html = { setAttribute: (k, v) => { attrs[k] = String(v); }, removeAttribute: (k) => { delete attrs[k]; } };
+        const matchMedia = (q) => ({ get matches() { return !!wants[q]; }, addEventListener: (type, fn) => { listeners[q] = fn; } });
+        vm.runInNewContext(script, { document: { documentElement: html }, window: { matchMedia } });
+        return { attrs, change: (q, on) => { wants[q] = on; listeners[q](); } };
+    };
+    const DARK = '(prefers-color-scheme: dark)', CALM = '(prefers-reduced-motion: reduce)';
+    const light = run({});
+    assert.deepStrictEqual(light.attrs, { 'data-theme-mode': 'light' }, 'a light page gets the light depth of every effect (about 4.5:1 on white), not the dark one');
+    const dark = run({ [DARK]: true });
+    assert.deepStrictEqual(dark.attrs, { 'data-theme-mode': 'dark' });
+    const calm = run({ [CALM]: true });
+    assert.deepStrictEqual(calm.attrs, { 'data-theme-mode': 'light', 'data-ov-motion': 'off' }, 'less motion asked: nothing loops');
+    calm.change(DARK, true); calm.change(CALM, false);
+    assert.deepStrictEqual(calm.attrs, { 'data-theme-mode': 'dark' }, 'both follow the system when it changes');
+    const bare = { attrs: {} };
+    vm.runInNewContext(script, { document: { documentElement: { setAttribute: (k, v) => { bare.attrs[k] = v; }, removeAttribute() {} } }, window: {} });
+    assert.deepStrictEqual(bare.attrs, { 'data-theme-mode': 'light' }, 'no matchMedia: the light ground embed.css then shows');
+    // With motion off, a name's effect and hat stop in the frame, whichever path drew it (the server's page, a live line, a catch-up).
+    const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'embed.css'), 'utf8');
+    assert.match(css, /html\[data-ov-motion=off\] \.re-msg :is\(\.ov-fx, \.ov-fx \*, \.ov-hat\)/);
+    assert.match(css, /:is\(\.ov-fx, \.ov-fx \*\)::after \{ animation: none !important;/);
+});
+
+t('the first page asks Live for cosmetics once under one deadline, whether the cache is failing, slow or warm', async () => {
+    const fay = h.addUser('fay', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(fay.id));
+    h.live.decor.set(Number(fay.id), { cosmetic: { nameFX: { itemId: 'fx_neon', cssClass: 'name-fx-neon' } }, tag: null });
+    const FAY = Number(fay.id);
+    let reads = 0;
+    // Live erring while Fay posts keeps her cold for the pages below.
+    h.live.onDecor = async (asked) => (asked.includes(FAY) ? 'fail' : undefined);
+    assert.strictEqual((await h.http('POST', '/api/chat/rooms', { token: ann.token, body: { name: 'Neon Corner', slug: 'neon-corner' } })).status, 201);
+    assert.strictEqual((await h.http('POST', '/api/chat/rooms/neon-corner/join', { token: fay.token })).status, 200);
+    assert.strictEqual((await h.http('POST', '/api/chat/rooms/neon-corner/messages', { token: fay.token, body: { message: 'neon hello' } })).status, 201);
+    await h.ctx.ensureDecor([FAY]);   // the post's own background read (if still on its way) is done before counting
+
+    // Failing: one read, the page at once, her name plain.
+    h.live.onDecor = async (asked) => { if (!asked.includes(FAY)) return undefined; reads++; return 'fail'; };
+    let r = await page('/embed/room/neon-corner');
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(reads, 1, 'a failing Live is asked once for the page');
+    assert.ok(r.text.includes('neon hello') && !r.text.includes('name-fx-neon'));
+
+    // Slow: the first read hangs; any further one would answer at once (so a second read shows in the count, not as a hang).
+    reads = 0;
+    let release;
+    const held = new Promise((res) => { release = res; });
+    h.live.onDecor = async (asked) => { if (!asked.includes(FAY)) return undefined; if (++reads === 1) await held; return undefined; };
+    const started = Date.now();
+    r = await page('/embed/room/neon-corner');
+    const took = Date.now() - started;
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(reads, 1, 'cosmetics are fetched once for the first page, not again after the deadline');
+    assert.ok(took < 1500 + 1000, `one 1.5 s deadline for the page (took ${took} ms)`);
+    assert.ok(r.text.includes('neon hello') && !r.text.includes('name-fx-neon'), 'past the deadline her name is plain');
+
+    // Warm: the slow read lands; the next page asks nothing and wears it.
+    release();
+    await h.ctx.ensureDecor([FAY]);   // joins the read already on its way
+    assert.strictEqual(reads, 1, 'a read on its way is shared, not repeated');
+    r = await page('/embed/room/neon-corner');
+    assert.strictEqual(reads, 1, 'a warm cache asks Live nothing');
+    assert.ok(r.text.includes('class="ov-fx name-fx-neon"'), 'and her name wears her effect');
+    h.live.onDecor = null;
+});
+
+t('a slow author\'s cosmetics never hold a line back: lines go out as committed in either send order, and a reconnect loses none', async () => {
+    const dan = h.addUser('dan', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(dan.id));
+    h.live.decor.set(Number(dan.id), { cosmetic: { nameFX: { itemId: 'fx_fire', cssClass: 'name-fx-fire' } }, tag: null });
+    const DAN = Number(dan.id);
+    assert.strictEqual((await h.http('POST', '/api/chat/rooms/pixel-fans/join', { token: dan.token })).status, 200);
+    // Live holds every read of Dan's cosmetics until the end; `asked` tells when one more read of them starts.
+    let release, onAsk = () => {};
+    const held = new Promise((res) => { release = res; });
+    h.live.onDecor = async (asked) => { if (!asked.includes(DAN)) return undefined; onAsk(); await held; return undefined; };
+    const nextAsk = () => new Promise((res) => { onAsk = res; });
+    const joined = async (token) => {
+        const s = await h.ws({});
+        s.sendJson({ type: 'join_room', room: 'pixel-fans', ...(token ? { token } : {}) });
+        await s.next((m) => m.type === 'room_joined' && (!token || m.can.post));
+        return s;
+    };
+    let reader = await joined(null);
+    const slow = await joined(dan.token), fast = await joined(ann.token);
+    const arrived = [];
+    const lineOf = (s, text) => s.next((m) => m.type === 'room_message' && m.message.message === text, 5000)
+        .then((m) => { arrived.push(m.message); return m.message; });
+
+    // Slow author first: their line is committed (Live is being asked, or the line is already out) before the fast one is sent.
+    const s1 = lineOf(reader, 'dan first'), f1 = lineOf(reader, 'ann second');
+    const asked1 = nextAsk();
+    slow.sendJson({ type: 'room_message', message: 'dan first' });
+    await Promise.race([asked1, s1]);
+    fast.sendJson({ type: 'room_message', message: 'ann second' });
+    const [a1, b1] = await Promise.all([s1, f1]);
+    assert.ok(a1.id < b1.id, 'the slow author\'s line was committed first');
+    const firstSeen1 = arrived[0];
+    assert.strictEqual(firstSeen1.id, a1.id, 'and reaches readers first: a newer line does not overtake it');
+    assert.ok(!a1.nameFX, 'it goes out plain while Live is slow');
+
+    // Fast author first.
+    arrived.length = 0;
+    const f2 = lineOf(reader, 'ann first'), s2 = lineOf(reader, 'dan second');
+    fast.sendJson({ type: 'room_message', message: 'ann first' });
+    await f2;
+    slow.sendJson({ type: 'room_message', message: 'dan second' });
+    const b2 = await f2, a2 = await s2;
+    assert.ok(b2.id < a2.id);
+    assert.deepStrictEqual(arrived.map((m) => m.id), [b2.id, a2.id]);
+
+    // Reconnect as the frame does: the socket drops right after its first line of each round, the frame comes back and
+    // catches up after the newest id it had seen. Nothing committed is lost.
+    release();
+    reader.close();
+    reader = await joined(null);
+    for (const [cursor, want] of [[firstSeen1.id, [a1.id, b1.id]], [b2.id, [b2.id, a2.id]]]) {
+        const back = await h.http('GET', `/api/chat/rooms/pixel-fans/messages?after=${cursor}`);
+        assert.strictEqual(back.status, 200);
+        const have = new Set([cursor, ...back.body.messages.map((m) => m.id)]);
+        for (const id of want) assert.ok(have.has(id), `line ${id} is shown after the reconnect`);
+    }
+    const caught = (await h.http('GET', `/api/chat/rooms/pixel-fans/messages?after=${b1.id}`)).body.messages.find((m) => m.id === a2.id);
+    assert.ok(caught && caught.nameFX && caught.nameFX.cssClass === 'name-fx-fire', 'once Live answers, the catch-up wears his effect');
+    const s3 = reader.next((m) => m.type === 'room_message' && m.message.message === 'dan warm');
+    slow.sendJson({ type: 'room_message', message: 'dan warm' });
+    assert.strictEqual((await s3).message.nameFX.cssClass, 'name-fx-fire', 'and so does his next live line');
+    h.live.onDecor = null;
+    reader.close(); slow.close(); fast.close();
+});
 
 t('the tag: widget.js knows rooms (bubble or inline), and the owner\'s settings give it', async () => {
     const js = await (await fetch(`${h.base}/widget.js`)).text();
