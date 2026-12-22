@@ -210,7 +210,7 @@ ${sheet}`,
         if (!pick) return page(req, res, 404, { actor, title: 'No such channel', path: req.path, robots: 'noindex', body: `<h1>No such channel</h1><p><a href="/s/${esc(server.slug)}">${esc(server.name)}</a></p>` });
         const room = await rooms.bySlug(pick.room);
         const rcan = await rooms.access(room, me);
-        // A private server or channel is never kept in the browser (plan 142); a public one revalidates.
+        // A private server or channel is never kept in the browser (plan 142); a public one revalidates when drawn for a guest.
         const hidden = server.visibility !== 'public' || !room || room.visibility !== 'public';
         if (room && Number(room.assistant) !== 1) await require('../rooms/audience').noteOpen(req, String(room.id), me);
         if (room.forum_space) {

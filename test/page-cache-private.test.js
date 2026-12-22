@@ -1,8 +1,10 @@
 'use strict';
 /**
- * Plan 142 (12-22): public Chat pages stay in the browser and revalidate (`private, no-cache`, a 304 when unchanged),
- * but private content is never kept (`private, no-store`): a private room or server, room and server settings, a
- * room's memory, Vibe, your feeds, a private server's invite page, whoever looks at them, guests included.
+ * Plan 142 (12-22): the audience a page was drawn for decides how it is kept, never its path. A page drawn for nobody
+ * that shows only public things stays in the browser and revalidates (`private, no-cache`, a 304 when unchanged).
+ * Anything drawn for a person (their name, counts, their own rooms and servers around a public room) and any private
+ * content (a private room or server, room and server settings, a room's memory, Vibe, your feeds, a private server's
+ * invite page, guests included) is never kept (`private, no-store`). No page names its own policy.
  */
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -18,7 +20,7 @@ const page = async (path, u, { form = null, headers = {}, method = form ? 'POST'
         headers: { ...(u ? { cookie: `ov_token=${u.token}` } : {}), ...(form ? { 'content-type': 'application/x-www-form-urlencoded', origin: SITE } : {}), ...headers },
         body: form ? new URLSearchParams(form).toString() : undefined,
     });
-    return { status: r.status, cache: r.headers.get('cache-control'), etag: r.headers.get('etag'), location: r.headers.get('location'), text: await r.text() };
+    return { status: r.status, cache: r.headers.get('cache-control'), etag: r.headers.get('etag'), vary: r.headers.get('vary') || '', location: r.headers.get('location'), text: await r.text() };
 };
 const api = (method, path, u, body) => h.http(method, `/api/chat/servers${path}`, { token: u && u.token, body });
 
@@ -29,13 +31,11 @@ t('boot', async () => {
     for (const u of [ann, bob]) { await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); }
 });
 
-t('a public room revalidates for a guest and a member; an unchanged one is a 304', async () => {
+t('a public room revalidates for a guest; an unchanged one is a 304', async () => {
     assert.strictEqual((await page('/rooms/new', ann, { form: { name: 'Open House' } })).location, '/r/open-house');
     const guest = await page('/r/open-house');
     assert.deepStrictEqual([guest.status, guest.cache], [200, KEEP]);
-    const mine = await page('/r/open-house', bob);
-    assert.deepStrictEqual([mine.status, mine.cache], [200, KEEP], 'signed in, a public room is still kept');
-    const again = await page('/r/open-house', bob, { headers: { 'if-none-match': mine.etag, 'cache-control': 'max-age=0' } });
+    const again = await page('/r/open-house', null, { headers: { 'if-none-match': guest.etag, 'cache-control': 'max-age=0' } });
     assert.strictEqual(again.status, 304, 'and an unchanged one is a 304');
 });
 
@@ -49,11 +49,11 @@ t('a private room, its settings and memory are never kept', async () => {
     if (memory.status === 200) assert.strictEqual(memory.cache, NEVER, 'a room\'s memory');
 });
 
-t('a public server revalidates; its settings, a private server and its invite page are never kept', async () => {
+t('a public server revalidates for a guest; its settings, a private server and its invite page are never kept', async () => {
     assert.strictEqual((await api('POST', '/', ann, { name: 'Town Hall' })).status, 201);
     for (const path of ['/s/town-hall', '/s/town-hall/general']) {
         assert.strictEqual((await page(path)).cache, KEEP, `${path} for a guest`);
-        assert.strictEqual((await page(path, bob)).cache, KEEP, `${path} signed in`);
+        assert.strictEqual((await page(path, bob)).cache, NEVER, `${path} signed in: drawn for Bob, never kept`);
     }
     const settings = await page('/s/town-hall/settings', ann);
     assert.deepStrictEqual([settings.status, settings.cache], [200, NEVER], 'server settings');
@@ -67,7 +67,7 @@ t('a public server revalidates; its settings, a private server and its invite pa
     assert.match(invite.text, /Side Room/);
     assert.strictEqual(invite.cache, NEVER, 'a private server\'s invite page, even for a guest');
     const publicCode = (await api('POST', '/town-hall/invites', ann, {})).body.invite.code;
-    assert.strictEqual((await page(`/join/${publicCode}`, bob)).cache, KEEP, 'a public server\'s invite page revalidates');
+    assert.strictEqual((await page(`/join/${publicCode}`)).cache, KEEP, 'a public server\'s invite page revalidates for a guest');
 });
 
 t('Vibe and your feeds are never kept', async () => {
@@ -77,4 +77,36 @@ t('Vibe and your feeds are never kept', async () => {
     }
     const feeds = await page('/feeds', ann);
     assert.deepStrictEqual([feeds.status, feeds.cache], [200, NEVER], 'your feeds');
+});
+
+t('public-only vs mixed and overrides: the audience decides, not the path', async () => {
+    // Ann's own private room and server, named in the rail and side list around every public page she opens.
+    assert.strictEqual((await page('/rooms/new', ann, { form: { name: 'Hush Corner', private: '1' } })).location, '/r/hush-corner');
+    assert.strictEqual((await api('POST', '/', ann, { name: 'Quiet Guild', visibility: 'private' })).status, 201);
+    const publicCode = (await api('POST', '/town-hall/invites', ann, {})).body.invite.code;
+    // Ten public pages a guest reads: inert controls, they still revalidate with a validator and a Vary.
+    const PUBLIC = ['/', '/rooms', '/servers', '/r/open-house', '/s/town-hall', '/s/town-hall/general', '/updates', '/developers', '/rooms?new=workspace', `/join/${publicCode}`];
+    for (const path of PUBLIC) {
+        const g = await page(path);
+        assert.deepStrictEqual([g.status, g.cache], [200, KEEP], `${path} for a guest`);
+        assert.ok(g.etag, `${path} keeps its ETag`);
+        assert.match(g.vary, /Accept/i, `${path} varies on Accept`);
+        assert.match(g.vary, /Cookie/i, `${path} varies on Cookie`);
+        assert.ok(!/Hush Corner|Quiet Guild/.test(g.text), `${path} drawn for a guest shows nothing of Ann's`);
+    }
+    // The same paths drawn for Ann are mixed: public content inside her own frame. Never kept.
+    let named = 0;
+    for (const path of PUBLIC) {
+        const m = await page(path, ann);
+        assert.strictEqual(m.cache, NEVER, `${path} signed in is never kept`);
+        if (/Hush Corner|Quiet Guild/.test(m.text)) named++;
+    }
+    assert.ok(named >= 3, `the signed-in pages do carry Ann's private rooms and servers (${named})`);
+    // /updates named its own `public, max-age=300` for everyone; that override is gone.
+    assert.strictEqual((await page('/updates', ann)).cache, NEVER, '/updates signed in');
+    // A request carrying credentials in Authorization is not a guest's, whatever the cookie says.
+    assert.strictEqual((await page('/s/town-hall/general', null, { headers: { authorization: `Bearer ${ann.token}` } })).cache, NEVER, 'Authorization is an audience');
+    // An answer that is not a plain 200 is never kept, for a guest either.
+    const missing = await page('/s/town-hall/no-such-channel');
+    assert.deepStrictEqual([missing.status, missing.cache], [404, NEVER], 'a 404');
 });

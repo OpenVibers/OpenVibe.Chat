@@ -154,6 +154,44 @@ t('the home page carries JSON-LD: WebSite plus the site\'s primary type', async 
         'the JSON-LD is the same for every reader');
 });
 
+t('GET/HEAD variants and 304: a guest page revalidates with a validator per representation; a signed-in one never (plan 142)', async () => {
+    const vary = (r) => (r.headers.get('vary') || '').toLowerCase().split(/,\s*/);
+    const call = (method, path, headers = {}) => fetch(`${h.base}${path}`, { method, redirect: 'manual', headers: { accept: 'text/html', ...headers } });
+    for (const path of ['/', '/rooms', '/r/night-owls', '/updates']) {
+        const get = await call('GET', path);
+        const head = await call('HEAD', path);
+        const etag = get.headers.get('etag');
+        assert.deepStrictEqual([get.status, get.headers.get('cache-control')], [200, 'private, no-cache'], `GET ${path} for a guest`);
+        assert.deepStrictEqual([head.status, head.headers.get('cache-control'), head.headers.get('etag')], [200, 'private, no-cache', etag], `HEAD ${path} answers as GET does`);
+        assert.strictEqual(await head.text(), '', `HEAD ${path} has no body`);
+        assert.ok(etag, `${path} has a validator`);
+        for (const r of [get, head]) for (const v of ['accept', 'cookie', 'authorization']) assert.ok(vary(r).includes(v), `${r === get ? 'GET' : 'HEAD'} ${path} varies on ${v}`);
+        // As a browser revalidates (fetch() alone would add Cache-Control: no-cache, which asks for the whole page).
+        for (const method of ['GET', 'HEAD']) {
+            const again = await call(method, path, { 'if-none-match': etag, 'cache-control': 'max-age=0' });
+            assert.strictEqual(again.status, 304, `${method} ${path}: unchanged is a 304`);
+            assert.strictEqual(again.headers.get('cache-control'), 'private, no-cache', `${method} ${path}: the 304 keeps the policy`);
+            assert.ok(vary(again).includes('cookie'), `${method} ${path}: the 304 keeps the Vary`);
+        }
+        // Signed in, the same address is drawn for Alice: never kept, and the guest's validator never answers for it.
+        for (const method of ['GET', 'HEAD']) {
+            const mine = await call(method, path, { cookie: `ov_token=${alice.token}`, 'if-none-match': etag, 'cache-control': 'max-age=0' });
+            assert.deepStrictEqual([mine.status, mine.headers.get('cache-control')], [200, 'private, no-store'], `${method} ${path} signed in`);
+            assert.notStrictEqual(mine.headers.get('etag'), etag, `${method} ${path}: Alice's page is another representation`);
+        }
+        const bearer = await call('GET', path, { authorization: `Bearer ${alice.token}` });
+        assert.strictEqual(bearer.headers.get('cache-control'), 'private, no-store', `GET ${path} with Authorization`);
+    }
+    // The Markdown twin at the same address is its own representation: its own type and validator, keyed on Accept.
+    const html = await call('GET', '/');
+    const md = await fetch(`${h.base}/`, { headers: { accept: 'text/markdown' } });
+    assert.match(md.headers.get('content-type') || '', /^text\/markdown/);
+    assert.ok(vary(md).includes('accept'), 'the twin varies on Accept');
+    assert.notStrictEqual(md.headers.get('etag'), html.headers.get('etag'), 'one validator per representation');
+    const cross = await call('GET', '/', { 'if-none-match': md.headers.get('etag'), 'cache-control': 'max-age=0' });
+    assert.strictEqual(cross.status, 200, 'the twin\'s validator never answers for the HTML');
+});
+
 t('/terms, /privacy and /dmca are this site\'s own documents (the Frame\'s footer links them)', async () => {
     for (const p of ['/terms', '/privacy', '/dmca']) {
         const r = await req(p);
