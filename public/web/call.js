@@ -345,9 +345,10 @@
   function routeAudio(a) { if (a && prefs.speaker && a.setSinkId) a.setSinkId(prefs.speaker).catch(function () {}); }
   function closeDevices() {
     if (!sheet) return;
+    var a = document.activeElement, held = !a || a === document.body || sheet.contains(a);
     sheet.hidden = true;
     levelEl = null;
-    if (devBtn) { devBtn.setAttribute('aria-expanded', 'false'); if (devBtn.focus) devBtn.focus(); }
+    if (devBtn) { devBtn.setAttribute('aria-expanded', 'false'); if (held && devBtn.focus) devBtn.focus(); }
   }
   function toggleDevices() {
     if (!sheet) {
@@ -695,13 +696,29 @@
 
   // Join and Leave hide themselves once pressed (and Join is disabled while it connects, which can drop the focus):
   // the keyboard lands on the control that takes their place, never on the page (CHAT-UX-02).
+  // A control counts as gone when it, or a box around it (the call bar, the devices sheet, full screen), is hidden or
+  // disabled: the browser drops the focus from it to the page a moment later. Focus held anywhere else (the composer) stays.
   var keyHandoff = false;
   function inCall(n) { return !!(n && section && section.contains && section.contains(n)); }
+  function shown(n) { return !!(n && n.isConnected !== false && n.getClientRects && n.getClientRects().length); }
+  function focusLost() {
+    var a = document.activeElement;
+    return !a || a === document.body || a === document.documentElement || (inCall(a) && (a.disabled || !shown(a)));
+  }
+  // The control that takes the focus is scrolled into view when the tiles (or a sticky composer) cover it.
+  function reveal(n) {
+    var r = n.getBoundingClientRect(), w = window.innerWidth || 0, hgt = window.innerHeight || 0;
+    var x = r.left + r.width / 2, y = r.top + r.height / 2;
+    var hit = r.top >= 0 && r.left >= 0 && r.bottom <= hgt && r.right <= w && document.elementFromPoint ? document.elementFromPoint(x, y) : null;
+    if (hit && (hit === n || n.contains(hit))) return;
+    if (n.scrollIntoView) n.scrollIntoView({ block: 'center', inline: 'nearest' });
+  }
   function handFocus(to) {
-    var a = document.activeElement, lost = !a || a === document.body || (inCall(a) && (a.hidden || a.disabled));
-    var go = keyHandoff && lost && to && !to.hidden && to.focus && to.getClientRects && to.getClientRects().length;
+    var go = keyHandoff && focusLost() && to && !to.hidden && !to.disabled && to.focus && shown(to);
     keyHandoff = false;
-    if (go) to.focus({ preventScroll: true });
+    if (!go) return;
+    to.focus({ preventScroll: true });
+    reveal(to);
   }
   function teardown(text) {
     var hadStripFocus = !!(stripMode && stripHost && document.activeElement && stripHost.contains(document.activeElement));
