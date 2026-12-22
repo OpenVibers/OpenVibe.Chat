@@ -1,14 +1,16 @@
 'use strict';
 // The network's emote picker in Global's composer (public/web/emote-picker.js), in a real headless Chrome on the real
 // page (the shell's own composer markup): the trigger and every choice are a finger wide (44px), a custom emote that
-// lives on Media is drawn, a pick replaces the selected text, Escape gives the focus back to the trigger, and a pick
-// into a blank or a full draft leaves the composer lit and within the 500 characters its box allows. At 390 and 1280,
-// in Paper and Vibe. Skipped (exit 0) without Chrome or with OV_SKIP_BROWSER=1.
+// lives on Media is drawn and really decodes (served here from a fixture: nothing leaves the machine), a pick replaces
+// the selected text, Escape gives the focus back to the trigger, a pick into a blank draft lights the composer, an
+// exact fit goes in, and a pick into a near-full draft keeps every character the person wrote and says in the picker
+// why nothing went in (near-cap-unselected-text). At 390 and 1280, in Paper and Vibe. Skipped (exit 0) without Chrome or with OV_SKIP_BROWSER=1.
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
+const zlib = require('zlib');
 const h = require('openvibe-shared/browser-harness');
 const shell = require('../server/web/shell');
 const { BUILTIN_THEMES } = require('openvibe-shared/builtin-themes');
@@ -26,6 +28,34 @@ const THEMES = {
 };
 const MEDIA = 'https://openvibe.media/emotes/custom-7.png';
 const OWN = '/api/emotes/ov/ovWave.svg?v=1';
+// The Media emote's bytes: a real 32x32 PNG, built here, so the test proves the picture decodes and not only its src.
+const png = (w, h) => {
+    const chunk = (type, data) => {
+        const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+        const td = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+        const crc = Buffer.alloc(4); crc.writeUInt32BE(zlib.crc32(td));
+        return Buffer.concat([len, td, crc]);
+    };
+    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+    const rows = Buffer.alloc((w * 3 + 1) * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) rows.set([200, 40, 120], y * (w * 3 + 1) + 1 + x * 3);
+    return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+};
+const MEDIA_PNG = png(32, 32).toString('base64');
+// Every https request is answered in the tab: the Media emote from the fixture, anything else refused (inert).
+const inert = async (p) => {
+    const served = [];
+    p.on('Fetch.requestPaused', (e) => {
+        if (e.request.url === MEDIA) {
+            served.push(e.request.url);
+            p.send('Fetch.fulfillRequest', { requestId: e.requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'image/png' }], body: MEDIA_PNG }).catch(() => {});
+        } else {
+            p.send('Fetch.failRequest', { requestId: e.requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+        }
+    });
+    await p.send('Fetch.enable', { patterns: [{ urlPattern: 'https://*' }] });
+    return served;
+};
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
 // The page's own policy (server/web/layout.js), so the picker is proved under the rules it really runs under.
 const POLICY = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; font-src 'self' data:; connect-src 'self'";
@@ -96,18 +126,24 @@ const SEND = "(() => { const s = document.querySelector('.oc-send'); const cs = 
     try {
         const context = await browser.newContext();
         for (const width of [390, 1280]) {
-            const p = await h.openPage(browser, context, { width, height: width < 700 ? 844 : 900, block: ['*openvibe.media*'] });
+            const p = await h.openPage(browser, context, { width, height: width < 700 ? 844 : 900 });
+            const served = await inert(p);
             for (const theme of ['vibe', 'paper']) {
                 const where = width + ' ' + theme;
                 await p.goto(base + '/?theme=' + theme, { maxMs: 15000 });
                 grounds[theme] = await p.evaluate("getComputedStyle(document.body).backgroundColor");
 
                 await openPicker(p);
+                // The custom emote on Media really decodes (its natural size is the fixture's), not just its src.
+                const decoded = await p.evaluate("(async () => { const i = document.querySelectorAll('.oc-emote-choice img')[1]; try { await i.decode(); } catch (e) { return { error: String(e && e.message || e) }; } return { size: [i.naturalWidth, i.naturalHeight] }; })()");
+                assert.deepStrictEqual(decoded, { size: [32, 32] }, where + ': the Media emote decodes: ' + JSON.stringify(decoded));
+                assert.ok(served.includes(MEDIA), where + ': the Media emote came from the fixture');
                 const geo = await p.evaluate(GEO);
                 assert.ok(geo.shown, where + ': the picker is open');
                 assert.ok(geo.trigger[0] >= 44 && geo.trigger[1] >= 44, where + ': the trigger is a finger wide: ' + geo.trigger.join('x'));
                 assert.deepStrictEqual(geo.srcs, [OWN, MEDIA], where + ': both emotes are drawn, the Media one too');
                 assert.strictEqual(geo.drawn[0], true, where + ": the network's own emote is really drawn");
+                assert.strictEqual(geo.drawn[1], true, where + ': the Media emote is really drawn');
                 assert.ok(geo.heights.every((x) => x >= 44), where + ': every choice is a finger tall: ' + geo.heights.join(','));
                 assert.ok(geo.widths.every((x) => x >= 44), where + ': every choice is a finger wide: ' + geo.widths.join(','));
                 assert.ok(geo.above, where + ': the picker is above the composer');
@@ -130,13 +166,27 @@ const SEND = "(() => { const s = document.querySelector('.oc-send'); const cs = 
                 assert.strictEqual(lit.empty, false, where + ': a pick lights Send');
                 assert.notStrictEqual(lit.tr, grey.tr, where + ': the Send button follows the draft: ' + grey.tr + ' then ' + lit.tr);
 
-                // The box allows 500 characters: a pick never writes past it and the emote stays whole.
-                await p.evaluate("(() => { const i = document.getElementById('oc-input'); i.value = 'a'.repeat(499); i.setSelectionRange(499, 499); i.dispatchEvent(new Event('input', { bubbles: true })); })()");
+                // near-cap-unselected-text: the box allows 500 characters and a near-full draft (496, the caret inside it)
+                // has no room for a six-character emote. Every character the person wrote stays, the picker stays open
+                // and says why, on the screen.
+                const NEAR = "'a'.repeat(300) + 'TAIL'.repeat(49)";
+                await p.evaluate("(() => { const i = document.getElementById('oc-input'); i.value = " + NEAR + "; i.focus(); i.setSelectionRange(300, 300); i.dispatchEvent(new Event('input', { bubbles: true })); })()");
                 await openPicker(p);
                 await p.evaluate("document.querySelector('.oc-emote-choice').click()");
-                const full = await p.evaluate("({ len: document.getElementById('oc-input').value.length, tail: document.getElementById('oc-input').value.slice(-6) })");
-                assert.ok(full.len <= 500, where + ': the draft stays within the box: ' + full.len);
-                assert.strictEqual(full.tail, 'ovWave', where + ': the emote is whole');
+                const near = await p.evaluate("(() => { const v = document.getElementById('oc-input').value; const panel = document.querySelector('.oc-emote-panel'); const s = panel && panel.querySelector('[role=status]'); const r = s && s.getBoundingClientRect(); return { kept: v === " + NEAR + ", len: v.length, tail: v.slice(-8), open: !!panel, says: s ? s.textContent : '', seen: !!(r && r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight) }; })()");
+                assert.strictEqual(near.kept, true, where + ': near-cap-unselected-text: the draft keeps every character: ' + near.len + ' ' + near.tail);
+                assert.strictEqual(near.open, true, where + ': the picker stays open to say why');
+                assert.strictEqual(near.says, 'No room for ovWave: it takes 6 characters and the message has 4 left.', where + ': the refusal is said');
+                assert.strictEqual(near.seen, true, where + ': the refusal is on the screen');
+                await p.evaluate("document.getElementById('oc-emote-btn').click()");   // closes it
+
+                // An exact fit goes in whole: 494 characters and the six-character emote make the box's 500.
+                await p.evaluate("(() => { const i = document.getElementById('oc-input'); i.value = 'a'.repeat(250) + 'b'.repeat(244); i.focus(); i.setSelectionRange(250, 250); i.dispatchEvent(new Event('input', { bubbles: true })); })()");
+                await openPicker(p);
+                await p.evaluate("document.querySelector('.oc-emote-choice').click()");
+                const exact = await p.evaluate("(() => { const v = document.getElementById('oc-input').value; return { ok: v === 'a'.repeat(250) + 'ovWave' + 'b'.repeat(244), len: v.length, open: !!document.querySelector('.oc-emote-panel') }; })()");
+                assert.strictEqual(exact.ok, true, where + ': an exact fit goes in whole: ' + exact.len);
+                assert.strictEqual(exact.open, false, where + ': and the picker closes');
 
                 // Escape closes the picker and gives the focus back to the button that opened it.
                 await openPicker(p);
@@ -156,7 +206,7 @@ const SEND = "(() => { const s = document.querySelector('.oc-send'); const cs = 
             }
         }
         assert.notStrictEqual(grounds.vibe, grounds.paper, 'Paper and Vibe are different looks');
-        console.log('emote-picker-chrome: a finger-wide trigger and choices, the Media emote drawn, the selection replaced, Send lit, the 500 characters kept, Escape back to the button');
+        console.log('emote-picker-chrome: a finger-wide trigger and choices, the Media emote decoded, the selection replaced, Send lit, a near-full draft kept whole and the refusal said, an exact fit in, Escape back to the button');
     } finally {
         await browser.close();
         server.close();

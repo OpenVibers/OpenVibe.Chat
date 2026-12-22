@@ -50,6 +50,7 @@
 
   function close() {
     if (panel) { panel.remove(); panel = null; }
+    full = null;
     if (btn) btn.setAttribute('aria-expanded', 'false');
   }
 
@@ -64,16 +65,27 @@
     return n;
   }
 
-  // The code goes in and the draft never grows past the box's limit: the emote stays whole and the draft around it
-  // gives way (the text before the caret first, then the text after it).
+  // The code goes in whole and the draft never grows past the box's limit. Nothing the person wrote and did not
+  // select is given up for it: a code that does not fit beside the draft is refused (null), and the picker says so.
   function fit(before, code, after) {
     var max = limit();
     if (!max) return { value: before + code + after, caret: before.length + code.length };
-    if (code.length > max) return null;
-    var room = max - code.length;
-    var head = before.length > room ? before.slice(0, room) : before;
-    var tail = after.slice(0, room - head.length);
-    return { value: head + code + tail, caret: head.length + code.length };
+    if (before.length + code.length + after.length > max) return null;
+    return { value: before + code + after, caret: before.length + code.length };
+  }
+
+  // A refused pick is said in the open picker (a polite status line), and the draft is left exactly as it was.
+  var full = null;
+  function refuse(code, left) {
+    if (!panel) return;
+    if (!full) {
+      full = el('p', 'oc-muted oc-emote-full');
+      full.setAttribute('role', 'status');
+      full.setAttribute('aria-live', 'polite');
+      panel.append(full);
+    }
+    full.textContent = 'No room for ' + code + ': it takes ' + code.length + ' characters and the message has '
+      + Math.max(0, left) + ' left.';
   }
 
   // The composer listens for the box's input event (its Send light follows it), so a pick has to tell it.
@@ -91,7 +103,7 @@
     var to = input.selectionEnd == null ? at : input.selectionEnd;
     if (to < at) to = at;
     var put = fit(input.value.slice(0, at), code, input.value.slice(to));
-    if (!put) return;                     // the code does not fit in the box
+    if (!put) { refuse(code, limit() - (input.value.length - (to - at))); return; }   // the draft stays as it was
     input.value = put.value;
     tell();
     input.focus();
@@ -106,6 +118,7 @@
   function draw(emotes) {
     if (!panel) return;
     panel.textContent = '';
+    full = null;
     if (!emotes || !emotes.length) {
       var none = el('p', 'oc-muted', 'No emotes yet.');
       panel.append(none);

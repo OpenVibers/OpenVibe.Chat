@@ -155,17 +155,58 @@ const flush = () => new Promise((r) => setImmediate(r));
   panel4.children[0].children[0].handlers.click();
   assert.strictEqual(input.value, 'abovWavec', 'a selection that runs backwards inserts at the caret');
 
-  // The box has a limit (Global's composer allows 500 characters): a pick never writes past it and the emote
-  // stays whole.
+  // The box has a limit (Global's composer allows 500 characters): a pick never writes past it, the emote stays
+  // whole and nothing the person wrote and did not select is given up. A near-full draft with the caret inside it
+  // keeps every character, the picker stays open and says why nothing went in.
+  const near = 'a'.repeat(300) + 'TAIL'.repeat(49);   // 496 characters, the caret after the a's
+  input.value = near;
+  input.selectionStart = 300;
+  input.selectionEnd = 300;
+  btn.handlers.click();
+  await flush();
+  const panel5 = form.children[form.children.length - 1];
+  const toldBefore = told;
+  panel5.children[0].children[0].handlers.click();
+  assert.strictEqual(input.value, near, 'a near-full draft keeps its unselected text: ' + input.value.slice(-12));
+  assert.strictEqual(told, toldBefore, 'a refused pick does not tell the composer the draft changed');
+  assert.notStrictEqual(form.children.indexOf(panel5), -1, 'the picker stays open to say why');
+  const refused = panel5.children[panel5.children.length - 1];
+  assert.strictEqual(refused.getAttribute('role'), 'status', 'the refusal is a status line');
+  assert.strictEqual(refused.textContent, 'No room for ovWave: it takes 6 characters and the message has 4 left.',
+    'the picker says why nothing went in');
+  // A second refused pick says it again in the same line, not in a new one.
+  panel5.children[0].children[0].handlers.click();
+  assert.strictEqual(panel5.children.filter((c) => c.className === 'oc-muted oc-emote-full').length, 1, 'one status line');
+  btn.handlers.click();   // closes it
+
+  // The same draft at the cap with the caret at its end: refused, nothing cut from the front either.
   input.value = 'a'.repeat(499);
   input.selectionStart = 499;
   input.selectionEnd = 499;
   btn.handlers.click();
   await flush();
-  const panel5 = form.children[form.children.length - 1];
-  panel5.children[0].children[0].handlers.click();
-  assert.strictEqual(input.value.length, 500, 'the draft stays within the box\'s limit');
-  assert.ok(input.value.indexOf('ovWave') >= 0, 'the emote is whole: ' + input.value.slice(-12));
+  form.children[form.children.length - 1].children[0].children[0].handlers.click();
+  assert.strictEqual(input.value, 'a'.repeat(499), 'a full draft is not cut to make room');
+  btn.handlers.click();   // closes it
+
+  // An exact fit goes in.
+  input.value = 'a'.repeat(250) + 'b'.repeat(244);
+  input.selectionStart = 250;
+  input.selectionEnd = 250;
+  btn.handlers.click();
+  await flush();
+  form.children[form.children.length - 1].children[0].children[0].handlers.click();
+  assert.strictEqual(input.value, 'a'.repeat(250) + 'ovWave' + 'b'.repeat(244), 'an exact fit goes in whole');
+  assert.strictEqual(input.value.length, 500);
+
+  // A selection near the cap frees its own room: the selected text is replaced, the rest is kept.
+  input.value = 'a'.repeat(488) + 'word' + 'z'.repeat(6);   // 498, the word selected
+  input.selectionStart = 488;
+  input.selectionEnd = 492;
+  btn.handlers.click();
+  await flush();
+  form.children[form.children.length - 1].children[0].children[0].handlers.click();
+  assert.strictEqual(input.value, 'a'.repeat(488) + 'ovWave' + 'z'.repeat(6), 'the selection makes the room, the rest stays');
 
   // Escape closes the picker and gives the focus back to the button that opened it.
   btn.handlers.click();
