@@ -664,6 +664,7 @@ class ChatServer {
                 const access = await rooms.access(room, client.user);
                 const subject = client.user.subject_id;
                 if (!access.read || !subject) { this.sendTo(ws, { type: 'sync_error', room: room.slug, code: 'sync.sign_in', message: 'Sign in to change the room\'s clock' }); break; }
+                if (await this._partyEnded(room.id)) { this.sendTo(ws, { type: 'sync_error', room: room.slug, code: 'party.ended', message: 'This party has ended' }); break; }
                 const radioParty = await db.get("SELECT party_kind, radio_track FROM room_parties WHERE room_id = ? AND party_kind = 'radio'", [room.id]);
                 if (radioParty) {
                     const track = typeof radioParty.radio_track === 'string' ? JSON.parse(radioParty.radio_track) : radioParty.radio_track;
@@ -709,6 +710,7 @@ class ChatServer {
                 const access = await rooms.access(room, client.user);
                 const subject = client.user.subject_id;
                 if (!access.read || !subject) { this.sendTo(ws, { type: 'lease_error', room: room.slug, code: 'lease.sign_in', message: 'Sign in to use the room\'s remote' }); break; }
+                if (await this._partyEnded(room.id)) { this.sendTo(ws, { type: 'lease_error', room: room.slug, code: 'party.ended', message: 'This party has ended' }); break; }
                 const watchers = this.roomWatchers(room.id);
                 try {
                     if (msg.type === 'lease.request') {
@@ -2997,6 +2999,12 @@ class ChatServer {
         if (!client.roomId || !client.roomSlug) return null;
         const room = await require('../rooms/rooms').bySlug(client.roomSlug);
         return room && Number(room.id) === Number(client.roomId) ? room : null;
+    }
+
+    /** True for a party room its host has ended: its remote and its clock stay where they stopped (12-08 recheck). */
+    async _partyEnded(roomId) {
+        const row = await db.get('SELECT ended_at FROM room_parties WHERE room_id = ?', [roomId]);
+        return !!(row && row.ended_at);
     }
 
     /** The signed-in subjects in a room now: the control lease's watchers, read from the sockets, not stored. */

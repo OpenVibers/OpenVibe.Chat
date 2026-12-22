@@ -83,6 +83,10 @@
   // join, which comes straight back to this link (its key included). Nothing that would only fail is drawn: no remote,
   // no reactions, no composer, no count of who is watching, no socket (it answered "No such room").
   var guest = !token();
+  // An ended party (its host pressed End) is a page to read, not a room to wait in (12-08 recheck: reopening its address
+  // still showed the waiting screen and the remote). Its stage says it has ended; no socket, remote, reactions, music,
+  // queue or Invite; its chat is drawn once from the history, without a box to write in.
+  var ended = !!data.ended_at;
   // Each person's volume is this browser's, not the room's: remember it, and never send it.
   try {
     var savedVolume = localStorage.getItem(MUSIC_VOLUME_KEY);
@@ -91,7 +95,7 @@
       if (Number.isFinite(savedNumber) && savedNumber >= 0 && savedNumber <= 1) musicVolume = savedNumber;
     }
   } catch (e) { /* storage blocked */ }
-  if (musicBox && !isRadio) {
+  if (musicBox && !isRadio && !ended) {
     musicAudio = el('audio', 'pt-music-audio');
     musicAudio.preload = 'auto';
     musicAudio.setAttribute('playsinline', '');
@@ -109,6 +113,7 @@
   // ── the stage ────────────────────────────────────────────────────────────────
   var src = typeof (clock && clock.media) === 'string' ? clock.media : (typeof data.media === 'string' ? data.media : null);
   if (isRadio && radio && !radio.current) src = null;
+  if (ended) src = null;
   var providerInfo = !isRadio && src && window.PartyProviders ? window.PartyProviders.parse(src) : null;
   var video = providerInfo ? null : el(isRadio ? 'audio' : 'video');
   var providerTarget = providerInfo ? el('div', 'pt-provider') : null;
@@ -117,7 +122,7 @@
     if (!isRadio) video.setAttribute('data-ov-player', '');
     video.setAttribute('playsinline', '');
     video.preload = 'auto';
-    video.controls = !guest || isRadio;
+    video.controls = !ended && (!guest || isRadio);
     if (src) video.src = src;
   }
   var frame = el('div', 'pt-frame');
@@ -174,7 +179,7 @@
   if (isDesktop) {
     desktopMode = el('div', 'pt-desktop-mode');
     stage.insertBefore(desktopMode, frame);
-    if (!guest && self && self.subject === owner) {
+    if (!guest && !ended && self && self.subject === owner) {
       var layoutButton = el('button', 'pt-desktop-layout');
       layoutButton.type = 'button';
       layoutButton.addEventListener('click', function () {
@@ -200,7 +205,7 @@
   }
   paintDesktopLayout();
   if (providerInfo) stage.appendChild(refusal);
-  if (!guest) stage.appendChild(bar);
+  if (!guest && !ended) stage.appendChild(bar);
   // Leave, and End for the host (12-08, the config agent's walk: "Let go" only released the remote, and there was no
   // way to leave or end the party). End asks once more on the button itself, then ends it for everyone.
   if (!guest) {
@@ -230,8 +235,9 @@
     }
     head.appendChild(exit);
   }
-  if (musicBox) stage.appendChild(musicBox);   // under the room's controls, not above its title
-  if (isRadio) {
+  if (musicBox && !ended) stage.appendChild(musicBox);
+  else if (musicBox) musicBox.remove();   // under the room's controls, not above its title
+  if (isRadio && !ended) {
     var radioBox = el('section', 'pt-radio');
     radioBox.setAttribute('aria-label', 'OpenVibe Radio queue');
     stage.appendChild(radioBox);
@@ -258,6 +264,13 @@
   function holder() { return lease && lease.holder ? lease.holder : { kind: 'nobody', subject: null }; }
   function iHold() { var h = holder(); return !!(self && h.kind === 'person' && h.subject === self.subject); }
   function paintVeil() {
+    if (ended) {
+      veil.textContent = '';
+      veil.appendChild(el('span', 'pt-veil-line', isDesktop ? 'This shared computer has stopped.' : 'This party has ended.'));
+      veil.hidden = false;
+      frame.classList.add('is-waiting');
+      return;
+    }
     if (isDesktop) {
       frame.classList.toggle('is-guest', guest);
       veil.textContent = '';
@@ -624,7 +637,7 @@
     remote.appendChild(p);
   }
   function paintRemote() {
-    if (!remote || guest) return;
+    if (!remote || guest || ended) return;
     var h = holder(), mine = iHold(), isOwner = !!(self && self.subject === owner);
     var takeBack = { label: 'Take it back', run: function () { send({ type: 'lease.take' }); } };
     if (!self) return pill(h.kind === 'person' ? nameOf(h.subject) + ' has the remote' : 'Sign in to share the remote', []);
@@ -659,7 +672,7 @@
     var rank = function (s) { return watching.indexOf(s) >= 0 ? 0 : away[s] ? 1 : 2; };
     all.sort(function (a, b) { return rank(a) - rank(b) || nameOf(a).localeCompare(nameOf(b)); });
     var verb = isRadio ? ' listening' : ' watching';
-    var h = people.appendChild(el('h2', 'pt-h', watching.length + verb));
+    var h = people.appendChild(el('h2', 'pt-h', ended ? 'Members' : watching.length + verb));
     h.id = 'pt-people-h';
     var list = el('ul', 'pt-faces');
     list.setAttribute('aria-labelledby', 'pt-people-h');
@@ -670,7 +683,7 @@
       li.appendChild(dot);
       li.appendChild(el('span', 'pt-face-name', nameOf(s)));
       var hd = holder();
-      if (hd.kind === 'person' && hd.subject === s) { li.classList.add('has-remote'); li.appendChild(el('span', 'pt-face-tag', 'Remote')); }
+      if (!ended && hd.kind === 'person' && hd.subject === s) { li.classList.add('has-remote'); li.appendChild(el('span', 'pt-face-tag', 'Remote')); }
       else if (!here && away[s]) li.appendChild(el('span', 'pt-face-tag is-quiet', 'Back soon'));
       if (s === owner) li.title = nameOf(s) + ' made this party';
       list.appendChild(li);
@@ -681,7 +694,7 @@
   // ── the chat ─────────────────────────────────────────────────────────────────
   var thread = el('ol', 'pt-thread');
   thread.setAttribute('aria-live', 'polite');
-  var empty = el('li', 'pt-empty', 'Say hello. Everyone here sees it.');
+  var empty = el('li', 'pt-empty', ended ? 'Nobody wrote here.' : 'Say hello. Everyone here sees it.');
   thread.appendChild(empty);
   var form = el('form', 'pt-say');
   var input = el('input', 'pt-say-input');
@@ -692,12 +705,12 @@
   if (chat && guest) {
     chat.appendChild(el('h2', 'pt-h', 'Chat'));
     var note = el('p', 'pt-guest-note', 'The chat is for the people in the party. ');
-    note.appendChild(joinLink(null, 'Sign in to join'));
+    if (!ended) note.appendChild(joinLink(null, 'Sign in to join'));
     chat.appendChild(note);
   } else if (chat) {
     chat.appendChild(el('h2', 'pt-h', 'Chat'));
     chat.appendChild(thread);
-    chat.appendChild(form);
+    if (!ended) chat.appendChild(form);
   }
   form.addEventListener('submit', function (e) {
     e.preventDefault();
@@ -749,6 +762,7 @@
   // ── the socket ───────────────────────────────────────────────────────────────
   function connect() {
     if (guest) { paintVeil(); return; }
+    if (ended) { paintVeil(); catchUp(); return; }
     if (!window.WebSocket) { paintVeil(); return; }
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
     ws.onopen = function () {
@@ -847,7 +861,7 @@
       radioAction('skip', { expected_id: radio.current.id });
   });
   if (video) video.addEventListener('loadedmetadata', applyGuestClock);
-  if (isDesktop && !guest) setInterval(function () {
+  if (isDesktop && !guest && !ended) setInterval(function () {
     var headers = {}, t = token();
     if (t) headers.Authorization = 'Bearer ' + t;
     fetch('/api/chat/parties/' + encodeURIComponent(slug), { headers: headers, credentials: 'same-origin' })
@@ -864,7 +878,7 @@
       })
       .catch(function () { /* the page keeps its last known state */ });
   }, 4000);
-  if (guest && !isRadio && musicBox) {
+  if (guest && !ended && !isRadio && musicBox) {
     setInterval(function () {
       var key = null;
       try { key = new URLSearchParams(location.search).get('k') || localStorage.getItem('ov-party-key:' + slug); } catch (e) { /* storage blocked */ }
@@ -881,7 +895,7 @@
         }).catch(function () { /* retry next poll */ });
     }, 3000);
   }
-  if (isRadio && guest) {
+  if (isRadio && guest && !ended) {
     setInterval(function () {
       var key = null;
       try { key = new URLSearchParams(location.search).get('k') || localStorage.getItem('ov-party-key:' + slug); } catch (e) { /* storage blocked */ }
@@ -899,11 +913,11 @@
         }).catch(function () { /* retry next poll */ });
     }, 3000);
   }
-  if (!guest) fetch('/api/chat/parties/radio/tracks').then(function (r) { return r.ok ? r.json() : null; })
+  if (!guest && !ended) fetch('/api/chat/parties/radio/tracks').then(function (r) { return r.ok ? r.json() : null; })
     .then(function (v) { catalogue = v && v.tracks || []; paintRadio(); paintMusic(); }).catch(function () { /* retry on refresh */ });
 
   // ── invite ───────────────────────────────────────────────────────────────────
-  if (invite && !guest) {
+  if (invite && !guest && !ended) {
     var ib = el('button', 'pt-invite', 'Invite');
     ib.type = 'button';
     ib.addEventListener('click', function () {
