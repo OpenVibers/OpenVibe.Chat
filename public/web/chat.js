@@ -1199,10 +1199,19 @@
       if (/^https:\/\//.test(src) && !/^https:\/\/openvibe\.network\/avatar\/(?!u\/)/i.test(src)) return src;
       return subject ? 'https://openvibe.network/avatar/u/' + subject + '?s=80' : null;
     }
+    // The letter is always drawn (pile and list alike): it shows while the picture loads, and stays when the picture
+    // cannot be had (removed, 404, offline), so a face is never an empty circle.
     function face(u) {
       var f = el('span', 'oc-here-face'), src = facePicture(u);
-      if (src) { var img = el('img'); img.src = src; img.alt = ''; img.loading = 'lazy'; img.width = 28; img.height = 28; f.appendChild(img); }
-      else f.textContent = String(u.display_name || u.username || '?').trim().charAt(0).toUpperCase();
+      var letter = el('span', 'oc-here-initial', String(u.display_name || u.username || '?').trim().charAt(0).toUpperCase() || '?');
+      letter.setAttribute('aria-hidden', 'true'); f.appendChild(letter);
+      if (src) {
+        var img = el('img'); img.alt = ''; img.loading = 'lazy'; img.decoding = 'async'; img.width = 28; img.height = 28;
+        f.dataset.pic = 'pending';
+        img.addEventListener('load', function () { if (img.parentNode === f) f.dataset.pic = 'ready'; });
+        img.addEventListener('error', function () { img.remove(); f.dataset.pic = 'none'; });
+        img.src = src; f.appendChild(img);
+      }
       var s = presenceState(u.presence);
       if (s) { f.dataset.state = s; f.style.setProperty('--ovp', PRESENCE[s].color); }
       return f;

@@ -111,4 +111,35 @@ here.update(list('newname', 'https://openvibe.network/avatar/other'));
 check('first list', 'newname');
 here.update(list('renamedagain', 'https://openvibe.network/avatar/Other.png'));
 check('after a rename', 'renamedagain');
+// canonical-row-and-image-fallback: a face with a picture keeps the person's letter under it while the picture is
+// pending, and when the picture fails (removed, 404, offline) the letter stays; never an empty circle. In the pile and
+// in the list alike.
+const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.css'), 'utf8');
+assert.match(css, /\.oc-here-face img \{ position: absolute; inset: 0;/, 'the picture lies over the letter');
+assert.match(css, /\.oc-here-face\[data-pic="pending"\] img \{ opacity: 0; \}/, 'a pending picture leaves the letter showing');
+assert.match(css, /\.oc-here-face\[data-pic="ready"\] \.oc-here-initial \{ visibility: hidden; \}/, 'a loaded picture covers the letter');
+const letterOf = (f) => { const l = f.querySelector('.oc-here-initial'); return l ? l.textContent : null; };
+const pictured = (scope) => [...scope.querySelectorAll('.oc-here-face')].filter((f) => f.querySelector('img'));
+for (const [where, scope] of [['list', pop], ['pile', document.querySelector('.oc-here-faces')]]) {
+    const faces = pictured(scope);
+    assert.ok(faces.length > 0, `${where}: has pictured faces`);
+    for (const f of faces) {
+        assert.strictEqual(f.dataset.pic, 'pending', `${where}: a picture starts pending`);
+        assert.match(letterOf(f) || '', /^\S$/, `${where}: the letter is there while the picture is pending`);
+        assert.strictEqual(f.querySelector('.oc-here-initial').getAttribute('aria-hidden'), 'true', `${where}: the letter is not read out`);
+    }
+    const [broken, fine] = faces;
+    const letter = letterOf(broken);
+    broken.querySelector('img').dispatchEvent(new window.Event('error'));
+    assert.strictEqual(broken.querySelector('img'), null, `${where}: a picture that fails is removed`);
+    assert.strictEqual(letterOf(broken), letter, `${where}: and the letter stays`);
+    assert.strictEqual(broken.dataset.pic, 'none');
+    assert.strictEqual(broken.textContent, letter, `${where}: the face is the letter, not empty`);
+    if (fine) {
+        fine.querySelector('img').dispatchEvent(new window.Event('load'));
+        assert.strictEqual(fine.dataset.pic, 'ready', `${where}: a loaded picture is shown`);
+        assert.ok(fine.querySelector('img'), `${where}: and kept`);
+    }
+}
+
 console.log("here-by-subject: who's here links and pictures people by subject, never by a /@name");
