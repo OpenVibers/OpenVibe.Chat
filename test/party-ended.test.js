@@ -86,13 +86,25 @@ function run(html) {
  * Run party.js on a page and keep it open: its socket, its timers and its fetches are the test's to drive. A fetch
  * waits until the test answers it (answer), which then asks the real server, so an answer can arrive late on purpose.
  */
-function open(html, { who = null, search = '', pathSlug } = {}) {
+function open(html, { who = null, search = '', pathSlug, globals = {} } = {}) {
     const { window, document } = parseHTML(html);
     for (const tag of ['audio', 'video']) {
         const proto = Object.getPrototypeOf(document.createElement(tag));
         if (typeof proto.pause !== 'function') proto.pause = function () {};
         if (typeof proto.play !== 'function') proto.play = function () { return Promise.resolve(); };
     }
+    // linkedom keeps no focus: model a browser's. focus() makes an element the active one; once it leaves the document
+    // the active element is the body again (what a keyboard user is left on when their control is removed).
+    window.HTMLElement.prototype.focus = function () { this.ownerDocument.__focused = this; };
+    Object.defineProperty(document, 'activeElement', { configurable: true, get: () => (document.__focused && document.__focused.isConnected ? document.__focused : document.body) });
+    // linkedom's window writes through to Node's globalThis: each tab gets a window of its own over it, so what one tab
+    // is given (a player, Shared's sheet) is not another's.
+    const own = { ...(typeof globals === 'function' ? globals(window, document) : globals) };
+    const tabWindow = new Proxy(window, {
+        get: (target, name) => (Object.prototype.hasOwnProperty.call(own, name) ? own[name] : target[name]),
+        set: (target, name, value) => { own[name] = value; return true; },
+        has: (target, name) => Object.prototype.hasOwnProperty.call(own, name) || name in target,
+    });
     Object.defineProperty(document, 'cookie', { configurable: true, get: () => (who ? `ov_token=${who.token}` : '') });
     const sockets = [], calls = [], intervals = [], timeouts = [];
     function WebSocket(url) {
@@ -104,7 +116,7 @@ function open(html, { who = null, search = '', pathSlug } = {}) {
     const store = {};
     const where = pathSlug || slug;
     const ctx = vm.createContext({
-        window, document, console, URL, URLSearchParams, WebSocket,
+        window: tabWindow, document, console, URL, URLSearchParams, WebSocket,
         navigator: { userAgent: 'node' },
         location: { protocol: 'https:', host: 'openvibe.party', pathname: `/p/${where}`, search, href: `https://openvibe.party/p/${where}${search}` },
         localStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } },
@@ -118,7 +130,7 @@ function open(html, { who = null, search = '', pathSlug } = {}) {
     vm.runInContext(PARTY_JS, ctx);
     const q = (sel) => document.querySelector(sel);
     const tab = {
-        document, sockets, calls, intervals, timeouts, q,
+        window: tabWindow, document, sockets, calls, intervals, timeouts, q,
         get socket() { return sockets[sockets.length - 1]; },
         /** The server says something on the room socket. */
         frame(m) { const ws = tab.socket; if (ws && ws.onmessage) ws.onmessage({ data: JSON.stringify(m) }); },
@@ -437,6 +449,195 @@ t('End is terminal: a move already on its way when End lands loses (clock, remot
     const ags = await endUnder(made.body.party.id);
     await refusedWith('party.ended', async () => parties.setSync(ags.row, ags.stale, await userOf(ann), { position_s: 60, playing: true }), 'moving an agent-stream party');
     assert.strictEqual(Number((await db.get('SELECT position_s FROM room_parties WHERE room_id = ?', [ags.row.id])).position_s) || 0, 0, 'its position stayed');
+});
+
+// ── review of e865be6d: answers still on their way, Radio's card and the keyboard, End landing before and after ──────
+/** A YouTube-like player the test drives: its ready answer and its events come when the test says. */
+function fakePlayers() {
+    const made = [];
+    return {
+        made,
+        globals: {
+            PartyProviders: {
+                parse: (url) => ({ kind: 'youtube', url }),
+                create(target, url, onState) {
+                    const p = { onState, live: false, destroyed: false, time: () => 12, destroy() { p.destroyed = true; } };
+                    p.ready = new Promise((resolve, reject) => { p.resolve = resolve; p.reject = reject; });
+                    made.push(p);
+                    return p;
+                },
+            },
+            PartyProviderSync: { follow() {}, expected: () => 0 },
+        },
+    };
+}
+/** Shared's share sheet as the page sees it: a modal <dialog class="ov-share"> that takes the focus and locks scroll. */
+const fakeShare = (opened) => (window, document) => ({
+    OVShare: {
+        open(o) {
+            const d = document.createElement('dialog'); d.className = 'ov-share';
+            const copy = document.createElement('button'); copy.setAttribute('data-k', 'copy'); d.appendChild(copy);
+            document.body.appendChild(d);
+            document.documentElement.classList.add('ov-share-locked');
+            copy.focus();
+            opened.push(o);
+            return new Promise(() => {});
+        },
+    },
+});
+/** What a person sees and can reach: the same for a page that saw End land and a page opened after it. */
+function shape(tab) {
+    const q = tab.q, refusal = q('.pt-provider-refusal'), np = q('.pt-np');
+    return {
+        veil: tab.veil(), controls: tab.controls(),
+        refusal: !!(refusal && !refusal.hidden), nowPlaying: np ? np.textContent : null,
+        sheet: !!q('dialog.ov-share'), locked: tab.document.documentElement.classList.contains('ov-share-locked'),
+        line: !!q('.oc-party-ended'), leave: !!q('.pt-leave'), thread: !!q('.pt-thread'),
+    };
+}
+async function reopened(p, who) {
+    const shell = await page(`/p/${p.slug}`, who);
+    assert.strictEqual(shell.status, 200);
+    return shape(open(shell.text, { who, pathSlug: p.slug }));
+}
+async function liveTab(p, who, opts = {}) {
+    const shell = await page(`/p/${p.slug}${opts.search || ''}`, who);
+    const tab = open(shell.text, { who, pathSlug: p.slug, ...opts });
+    if (who) {
+        tab.connect();
+        tab.frame({ type: 'room_joined', room: p.slug, kind: 'party', role: who === p.host ? 'owner' : 'member', subject: who.subject_id });
+        tab.frame({ type: 'lease', room: p.slug, state: { holder: { kind: 'person', subject: who.subject_id }, watchers: [p.host.subject_id, bob.subject_id], seq: 3 } });
+    }
+    return tab;
+}
+async function endIt(p, tabs) {
+    const end = await api('POST', `/rooms/${p.slug}/party/end`, p.host, {});
+    assert.strictEqual(end.status, 200, end.text);
+    for (const tab of tabs) tab.frame({ type: 'party_ended', room: p.slug, ended_at: end.body.party.ended_at });
+    return end;
+}
+const lineFocused = (tab) => tab.document.activeElement === tab.q('.oc-party-ended') && tab.q('.oc-party-ended').getAttribute('tabindex') === '-1';
+
+t('pending Watch, Invite and Radio answers and the keyboard, in both orders: an open page ends as a reopened one', async () => {
+    // Watch: the party's player answers before End, or after it (ready, refused, or an event from a player now gone).
+    {
+        const p = await party('media');
+        const players = fakePlayers();
+        const before = await liveTab(p, bob, { globals: players.globals });
+        players.made[0].reject(new Error('refused')); await flush();
+        assert.ok(shape(before).refusal, 'a live page says its player could not play the link');
+        const afterReady = await liveTab(p, bob, { globals: players.globals });
+        const afterRefused = await liveTab(p, bob, { globals: players.globals });
+        await endIt(p, [before, afterReady, afterRefused]);
+        players.made[1].resolve(); players.made[2].reject(new Error('refused')); await flush();
+        assert.doesNotThrow(() => { players.made[1].onState('playing'); players.made[2].onState('refused'); }, 'a player event after End is ignored');
+        const ref = await reopened(p, bob);
+        assert.strictEqual(ref.refusal, false);
+        for (const [label, tab] of [['answered before End', before], ['ready after End', afterReady], ['refused after End', afterRefused]]) {
+            assert.deepStrictEqual(shape(tab), ref, `Watch, ${label}: the open page is the reopened one (${JSON.stringify(shape(tab))})`);
+            assert.ok(!tab.socket.sent.some((f) => f.type === 'sync'), `Watch, ${label}: a late player moves no clock`);
+        }
+    }
+    // Invite: the host's new link (a browser that never saw the key) or Shared's sheet answers before End, or after it.
+    {
+        const p = await party('media');
+        const opened = [];
+        const sheetFirst = await liveTab(p, p.host, { globals: fakeShare(opened) });
+        sheetFirst.q('.pt-invite').click();
+        await sheetFirst.answer(/\/party\/invite$/);
+        assert.strictEqual(opened.length, 1, 'the new link opens the sheet');
+        assert.ok(shape(sheetFirst).sheet && shape(sheetFirst).locked && sheetFirst.document.activeElement.getAttribute('data-k') === 'copy');
+        const linkAfter = await liveTab(p, p.host, { globals: fakeShare(opened) });
+        linkAfter.q('.pt-invite').click();
+        const scriptAfter = await liveTab(p, p.host, { search: `?k=${encodeURIComponent(p.key)}` });
+        scriptAfter.q('.pt-invite').click();
+        const script = Array.from(scriptAfter.document.querySelectorAll('script')).find((x) => x.src === '/shared/ov-share.js' || x.getAttribute('src') === '/shared/ov-share.js');
+        assert.ok(script, 'without Shared\'s sheet yet, the page loads it');
+        await endIt(p, [sheetFirst, scriptAfter]);   // linkAfter's party_ended was lost: the invite answer tells it
+        await linkAfter.answer(/\/party\/invite$/);
+        Object.assign(scriptAfter.window, fakeShare(opened)(scriptAfter.window, scriptAfter.document));
+        script.onload();
+        assert.strictEqual(opened.length, 1, 'no sheet opens for an ended party');
+        const ref = await reopened(p, p.host);
+        for (const [label, tab] of [['sheet open before End', sheetFirst], ['new link answered after End', linkAfter], ['sheet loaded after End', scriptAfter]]) {
+            assert.deepStrictEqual(shape(tab), ref, `Invite, ${label}: the open page is the reopened one (${JSON.stringify(shape(tab))})`);
+        }
+        assert.ok(lineFocused(sheetFirst), 'the focus in the closed sheet goes to the ended line');
+    }
+    // Radio: the card says Now playing; a queue change answers before End or after it.
+    {
+        const p = await party('radio');
+        const first = await liveTab(p, p.host), late = await liveTab(p, p.host), listener = await liveTab(p, bob);
+        for (const tab of [first, late, listener]) assert.match(tab.q('.pt-np').textContent, /Now playing/, 'a live Radio party shows what plays');
+        const skip = (tab) => Array.from(tab.q('.pt-radio').querySelectorAll('button')).find((b) => /Skip/.test(b.textContent)).click();
+        skip(first);
+        await first.answer(/\/radio\/skip$/);
+        skip(late);
+        await endIt(p, [first, late, listener]);
+        await late.answer(/\/radio\/skip$/);
+        const ref = await reopened(p, p.host);
+        assert.ok(!/Now playing/.test(ref.nowPlaying || ''), 'a reopened ended Radio party says nothing plays');
+        for (const [label, tab] of [['a skip answered before End', first], ['a skip answered after End', late], ['a listener', listener]]) {
+            assert.deepStrictEqual(shape(tab), ref, `Radio, ${label}: the open page is the reopened one (${JSON.stringify(shape(tab))})`);
+        }
+    }
+    // The keyboard: the control it was on goes with End; focus goes to the line that says why, and stays there when a
+    // late answer comes. A control that stays (Leave) keeps the focus.
+    {
+        const p = await party('media');
+        const onRemote = await liveTab(p, bob), onBox = await liveTab(p, bob), onLeave = await liveTab(p, bob);
+        onRemote.q('.pt-remote-btn').focus();
+        onBox.q('.pt-say-input').focus();
+        onLeave.q('.pt-leave').focus();
+        await endIt(p, [onRemote, onBox, onLeave]);
+        await onRemote.answer(/radio\/tracks/);
+        assert.ok(lineFocused(onRemote), `the remote's button was focused: now ${onRemote.document.activeElement.className}`);
+        assert.ok(lineFocused(onBox), `the chat box was focused: now ${onBox.document.activeElement.className}`);
+        assert.strictEqual(onLeave.document.activeElement, onLeave.q('.pt-leave'), 'Leave stays focused');
+
+        const r = await party('radio');
+        const search = `?k=${encodeURIComponent(r.key)}`;
+        const guest = await liveTab(r, null, { search });
+        guest.q('.pt-veil .pt-join').focus();
+        assert.strictEqual((await api('POST', `/rooms/${r.slug}/party/end`, r.host, {})).status, 200);
+        await guest.poll();
+        await guest.answer(/\/api\/chat\/parties\//);
+        assert.strictEqual(guest.veil(), 'This party has ended.');
+        assert.ok(lineFocused(guest), 'a guest on Start listening lands on the ended line');
+    }
+});
+
+t('End overtaking a new invite link or a layout change: the answer is party.ended, and nothing was written', async () => {
+    const db = require('../server/db/database');
+    const parties = require('../server/rooms/parties');
+    const userOf = (u) => db.get('SELECT * FROM ctx_users WHERE subject_id = ?', [u.subject_id]);
+    const endUnder = async (s) => {
+        const row = await parties.bySlug(s);
+        const stale = parties.partyOf(row);
+        await db.run('UPDATE room_parties SET ended_at = now() WHERE room_id = ?', [row.id]);
+        return { row, stale };
+    };
+    const w = await party('media');
+    const inv = await endUnder(w.slug);
+    const hashBefore = (await db.get('SELECT join_secret_hash FROM room_parties WHERE room_id = ?', [inv.row.id])).join_secret_hash;
+    await assert.rejects(async () => parties.newInvite(inv.row, inv.stale, await userOf(w.host)), (e) => e.code === 'party.ended' && e.status === 410, 'no link for a key never kept');
+    assert.strictEqual((await db.get('SELECT join_secret_hash FROM room_parties WHERE room_id = ?', [inv.row.id])).join_secret_hash, hashBefore, 'the key stayed');
+    const asked = await api('POST', `/rooms/${w.slug}/party/invite`, w.host, {});
+    assert.strictEqual(asked.status, 410, asked.text); assert.strictEqual(asked.body.code, 'party.ended');
+    assert.strictEqual((await api('POST', `/rooms/${w.slug}/party/invite`, bob, {})).status, 403, 'a member is told only that it is not theirs');
+
+    const d = await party('desktop');
+    const lay = await endUnder(d.slug);
+    await assert.rejects(async () => parties.setDesktopLayout(lay.row, lay.stale, await userOf(d.host), 'listen'), (e) => e.code === 'party.ended' && e.status === 410, 'no layout after End');
+    assert.notStrictEqual((await db.get('SELECT desktop_layout FROM room_parties WHERE room_id = ?', [lay.row.id])).desktop_layout, 'listen', 'the layout stayed');
+
+    // The host's open page: its layout answer says the party ended, and the page becomes the ended one.
+    const p = await party('desktop');
+    const tab = await liveTab(p, p.host);
+    tab.q('.pt-desktop-layout').click();
+    assert.strictEqual((await api('POST', `/rooms/${p.slug}/party/end`, p.host, {})).status, 200);
+    await tab.answer(/desktop\/layout$/);
+    assert.deepStrictEqual(shape(tab), await reopened(p, p.host), `the layout answer ends the page (${JSON.stringify(shape(tab))})`);
 });
 
 t('close', async () => { await h.close(); if (radioService) radioService.close(); });

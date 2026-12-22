@@ -379,19 +379,26 @@ async function end(row, party, user) {
  * one: people already in the party stay in it; a link with the old key no longer opens it. → { join_url }
  */
 async function newInvite(row, party, user) {
-    if (!row || !party || party.ended_at) fail(404, 'rooms.not_found', 'No such room');
+    if (!row || !party) fail(404, 'rooms.not_found', 'No such room');
     if (!user || Number(user.id) !== Number(party.host_user_id)) fail(403, 'party.not_host', 'Only the host makes a new invite link');
+    // The host's page may still be open when End lands: it is told the truth (party.ended), not "No such room".
+    if (party.ended_at) fail(410, 'party.ended', 'This party has ended');
     const raw = secret();
-    await db.run('UPDATE room_parties SET join_secret_hash = ? WHERE room_id = ? AND ended_at IS NULL', [sha256(raw), party.room_id]);
+    // End may land between the read above and this write: the key is then never kept, so no link is handed out for it.
+    const kept = await db.get('UPDATE room_parties SET join_secret_hash = ? WHERE room_id = ? AND ended_at IS NULL RETURNING room_id', [sha256(raw), party.room_id]);
+    if (!kept) fail(410, 'party.ended', 'This party has ended');
     const fresh = await bySlug(row.slug);
     return { join_url: joinUrl(fresh, kindOfParty(partyOf(fresh)), raw) };
 }
 
 async function setDesktopLayout(row, party, user, layout) {
-    if (!row || !party || party.party_kind !== 'desktop' || party.ended_at) fail(404, 'rooms.not_found', 'No such room');
+    if (!row || !party || party.party_kind !== 'desktop') fail(404, 'rooms.not_found', 'No such room');
     if (!user || user.subject_id !== party.host_subject) fail(403, 'party.not_host', 'Only the host changes the party layout');
+    if (party.ended_at) fail(410, 'party.ended', 'This party has ended');
     if (layout !== 'watch' && layout !== 'listen') fail(422, 'party.layout', 'Choose Watch or Listen');
-    await db.run('UPDATE room_parties SET desktop_layout = ? WHERE room_id = ? AND ended_at IS NULL', [layout, party.room_id]);
+    // As for the invite: a layout End overtook is refused, not answered as if it had changed.
+    const moved = await db.get('UPDATE room_parties SET desktop_layout = ? WHERE room_id = ? AND ended_at IS NULL RETURNING room_id', [layout, party.room_id]);
+    if (!moved) fail(410, 'party.ended', 'This party has ended');
     const fresh = await bySlug(row.slug);
     return view(fresh, partyOf(fresh), { where: await pool.where(party.room_id) });
 }

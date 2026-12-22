@@ -191,11 +191,11 @@
         layoutButton.disabled = true;
         fetch('/api/chat/parties/' + encodeURIComponent(slug) + '/desktop/layout', {
           method: 'POST', headers: headers, credentials: 'same-origin', body: JSON.stringify({ layout: next })
-        }).then(function (r) { return r.ok ? r.json() : null; }).then(function (v) {
+        }).then(function (r) { return r.json().then(function (v) { return r.ok ? v : (v && v.code === 'party.ended' ? { ended: true } : null); }, function () { return null; }); }).then(function (v) {
           if (ended) return;
-          if (v && v.party && v.party.ended_at) return becomeEnded(v.party.ended_at);
+          if (v && (v.ended || v.party && v.party.ended_at)) return becomeEnded(v.party && v.party.ended_at);
           if (v && v.party) { data.desktop = v.party.desktop; paintDesktopLayout(); }
-        }).catch(function () { /* keep the current layout */ }).finally(function () { layoutButton.disabled = false; });
+        }).catch(function () { /* keep the current layout */ }).finally(function () { if (!ended) layoutButton.disabled = false; });
       });
       desktopMode.appendChild(layoutButton);
     }
@@ -342,6 +342,7 @@
   var providerReady = false;
   if (providerInfo && providerTarget && window.PartyProviders) {
     provider = window.PartyProviders.create(providerTarget, src, function (event, value) {
+      if (ended) return;   // a player event after End (the player is gone) changes nothing
       if (event === 'refused') {
         providerFailure = true; refusal.hidden = false; paintVeil(); return;
       }
@@ -358,10 +359,12 @@
       }
     });
     if (!provider) { providerFailure = true; refusal.hidden = false; }
+    // The player may answer after End (it was still loading): it then neither syncs nor brings back "could not play".
     else provider.ready.then(function () {
+      if (ended || !provider) return;
       providerReady = true; if (clock) providerClock(clock, false);
       if (provider.live && iHold()) send({ type: 'sync', media: src, position_ms: 0, rate: 1, paused: !!(clock && clock.paused) });
-    }).catch(function () { providerFailure = true; refusal.hidden = false; paintVeil(); });
+    }).catch(function () { if (ended) return; providerFailure = true; refusal.hidden = false; paintVeil(); });
   }
   function applyGuestClock() {
     if (!video || !isRadio || !guest || !guestListening || !clock || ended) return;
@@ -934,6 +937,7 @@
     .then(function (v) { if (ended) return; catalogue = v && v.tracks || []; paintRadio(); paintMusic(); }).catch(function () { /* retry on refresh */ });
 
   // ── invite ───────────────────────────────────────────────────────────────────
+  var shareSheet = null;   // Invite's share sheet while it is open
   if (invite && !guest && !ended) {
     var ib = el('button', 'pt-invite', 'Invite');
     ib.type = 'button';
@@ -946,7 +950,10 @@
         var headers = { 'Content-Type': 'application/json' }, t = token();
         if (t) headers.Authorization = 'Bearer ' + t;
         return fetch('/api/chat/rooms/' + encodeURIComponent(slug) + '/party/invite', { method: 'POST', headers: headers, credentials: 'same-origin', body: '{}' })
-          .then(function (r) { if (!r.ok) throw new Error('no invite'); return r.json(); }).then(function (out) {
+          .then(function (r) {
+            if (r.ok) return r.json();
+            return r.json().catch(function () { return null; }).then(function (v) { throw refusalOf(v, 'no invite'); });
+          }).then(function (out) {
           if (ended) return;
           ib.disabled = false;
           var fresh = out && out.join_url;
@@ -954,15 +961,27 @@
           try { var k = new URL(fresh).searchParams.get('k'); if (k) localStorage.setItem('ov-party-key:' + slug, k); } catch (e) { /* storage blocked */ }
           data.invite_url = fresh;
           ib.click();
-        }, function () { if (ended) return; ib.disabled = false; flash('A new invite link could not be made. Try again.'); });
+        }, function (e) {
+          if (ended) return;
+          if (e && e.code === 'party.ended') return becomeEnded();
+          ib.disabled = false; flash('A new invite link could not be made. Try again.');
+        });
       }
-      var open = function () { window.OVShare.open({ url: url, title: data.title || 'Watch with me', kind: 'party', id: slug }); };
+      // The sheet opens only on a live party; the one it opened is kept, so End can close it (shareSheet).
+      var open = function () {
+        if (ended) return;
+        window.OVShare.open({ url: url, title: data.title || 'Watch with me', kind: 'party', id: slug });
+        var sheets = document.querySelectorAll('dialog.ov-share');
+        shareSheet = sheets.length ? sheets[sheets.length - 1] : null;
+      };
       if (window.OVShare) return open();
       var s = document.createElement('script');
       s.src = '/shared/ov-share.js';
       s.onload = function () { if (window.OVShare) open(); };
       s.onerror = function () {
-        if (navigator.clipboard) navigator.clipboard.writeText(url).then(function () { flash('Invite link copied'); }, function () { flash(url); });
+        if (ended) return;
+        var note = function (text) { if (!ended) flash(text); };
+        if (navigator.clipboard) navigator.clipboard.writeText(url).then(function () { note('Invite link copied'); }, function () { note(url); });
         else flash(url);
       };
       document.head.appendChild(s);
@@ -979,6 +998,7 @@
   function becomeEnded(at) {
     if (ended) return;
     ended = true;
+    var focused = document.activeElement;
     data.ended_at = at || data.ended_at || new Date().toISOString();
     polls.forEach(function (id) { clearInterval(id); }); polls = [];
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
@@ -994,11 +1014,21 @@
     if (desktopFrame) { desktopFrame.removeAttribute('src'); desktopFrame.remove(); desktopFrame = null; }
     if (musicAudio) { try { musicAudio.pause(); } catch (e) { /* no media engine */ } musicAudio.removeAttribute('src'); musicAudio = null; }
     music = null;
+    // Invite's sheet closes with the party (as Shared's own forced close does): a link to an ended party is not offered.
+    if (shareSheet && shareSheet.isConnected) {
+      try { shareSheet.close(); } catch (e) { /* closed */ }
+      shareSheet.remove();
+      document.documentElement.classList.remove('ov-share-locked');
+    }
+    shareSheet = null;
+    // A Radio party's card says what played no more: it is the empty card a reopened page shows.
+    if (np) { np.textContent = ''; frame.classList.remove('is-empty'); }
     [bar, musicBox, radioBox, form, ib, endBtn, layoutButton, noteJoin].forEach(function (node) { if (node && node.remove) node.remove(); });
     drift.hidden = true;
     if (empty.parentNode) empty.textContent = 'Nobody wrote here.';
-    if (!head.querySelector('.oc-party-ended')) {
-      var line = el('p', 'oc-party-ended', 'This party has ended. Its chat stays here to read. ');
+    var line = head.querySelector('.oc-party-ended');
+    if (!line) {
+      line = el('p', 'oc-party-ended', 'This party has ended. Its chat stays here to read. ');
       line.setAttribute('role', 'status');
       var home = el('a', null, 'Start a party'); home.href = '/';
       line.appendChild(home);
@@ -1006,6 +1036,12 @@
       if (exitRow) head.insertBefore(line, exitRow); else head.appendChild(line);
     }
     paintDesktopLayout(); paintVeil(); paintPeople();
+    // The control a keyboard was on is gone (the remote, a reaction, the box, Invite and its sheet, Start listening, the
+    // player): focus goes to the line that says why, and Tab goes on from there, not from the top of the page.
+    if (focused && focused !== document.body && (!focused.isConnected || refusal.contains(focused))) {
+      line.setAttribute('tabindex', '-1');
+      try { line.focus(); } catch (e) { /* not focusable here */ }
+    }
   }
 
   paintVeil(); paintRemote(); paintPeople(); paintRadio(); paintMusic(); applyMusic();
