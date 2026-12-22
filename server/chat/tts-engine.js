@@ -595,16 +595,27 @@ function ttsUsername(name) {
  * Replace only REAL links with a spoken description; leave non-link text (typos like
  * "I.gkt" whose ".gkt" is not a real TLD) untouched so TTS doesn't announce fake links.
  */
-function replaceUrlsForTTS(text, username) {
+function replaceUrlsForTTS(text, username, keep = (words) => words) {
     const uname = ttsUsername(username);
-    return String(text == null ? '' : text).replace(
+    const say = (site) => keep(uname ? `(${uname} sent a link to ${site})` : `(link to ${site})`);
+    // An address with its scheme or www is a link whatever its letters are (a Unicode or percent-encoded host, a name and
+    // password before it), and so is a Unicode host with a path. A host that isn't plain letters is not read out.
+    const site = (host) => {
+        const parts = host.replace(/^.*@/, '').replace(/^www\./i, '').replace(/:\d*$/, '').split('.').filter(Boolean);
+        const name = parts.length > 2 ? parts[parts.length - 2] : parts[0] || '';
+        return /^[a-z0-9-]+$/i.test(name) && !/^xn--/i.test(name) ? name : 'a site';
+    };
+    const plain = String(text == null ? '' : text)
+        .replace(/(?:https?(?::|%3a)(?:\/|%2f){2}|\bwww\.)([^\s/?#%]*)\S*/gi, (m, host) => say(site(host)))
+        .replace(/(?<![^\s(<"'])((?=\S*[^\x00-\x7f])[^\s/?#()]+\.([a-z]{2,}))[/?#]\S*/gi, (m, host, tld) => (_realTld(tld) ? say(site(host)) : m));
+    return plain.replace(
         /((?:https?:\/\/)?(?:www\.)?)([a-z0-9][-a-z0-9]*(?:\.[a-z]{2,})+)([^\s]*)/gi,
         (match, pre, domain) => {
             const hasScheme = /https?:\/\//i.test(pre) || /^www\./i.test(pre);
             const parts = domain.split('.');
             if (!hasScheme && !_realTld(parts[parts.length - 1])) return match; // not a real link
             const siteName = parts.length > 2 ? parts[parts.length - 2] : parts[0];
-            return uname ? `(${uname} sent a link to ${siteName})` : `(link to ${siteName})`;
+            return say(siteName);
         }
     );
 }
@@ -612,7 +623,8 @@ function replaceUrlsForTTS(text, username) {
 /**
  * Symbols people type as words, said as words (Patrick in chat, 12-21: "cant use <", and <3 was read as "3"): <3 and
  * every heart are "heart", </3 and 💔 "broken heart", the usual faces and signs their short name, and a < or > that
- * compares something "less than" or "greater than". An emoji without a name here is left to the voice.
+ * compares something or stands alone "less than" or "greater than". Three or more of one in a row are said once. An emoji
+ * without a name here is left whole to the voice.
  */
 const EMOJI_WORDS = new Map(Object.entries({
     'broken heart': '💔', heart: '❤ ♥ 🧡 💛 💚 💙 💜 🤎 🖤 🤍 🩷 🩵 🩶 💖 💗 💓 💞 💕 💘 💝 💟 ❣ 🫶',
@@ -622,18 +634,47 @@ const EMOJI_WORDS = new Map(Object.entries({
     star: '⭐ 🌟', sparkles: '✨', crown: '👑', goat: '🐐', 'thumbs up': '👍', 'thumbs down': '👎', clap: '👏', wave: '👋', pray: '🙏', salute: '🫡',
     flex: '💪', check: '✅ ✔', 'red x': '❌', warning: '⚠',
 }).flatMap(([word, list]) => list.split(' ').map((e) => [e, word])));
-const EMOJI_RE = new RegExp(`(?:${[...EMOJI_WORDS.keys()].join('|')})[\\u{FE0E}\\u{FE0F}\\u{1F3FB}-\\u{1F3FF}]*(?:\\u{200D}[\\u{2640}\\u{2642}]\\u{FE0F}?)?`, 'gu');
+// One whole emoji: its skin tone, its style and whatever is joined to it. A joined one is named only when the joined part
+// changes nothing (a heart on fire, a woman shrugging): an astronaut is no "rocket", a pirate flag no "skull".
+const EMOJI_RE = /\p{Extended_Pictographic}[\u{FE0E}\u{FE0F}]?\p{Emoji_Modifier}?(?:\u{200D}\p{Extended_Pictographic}[\u{FE0E}\u{FE0F}]?\p{Emoji_Modifier}?)*/gu;
+function emojiWord(emoji) {
+    const [first, joined, more] = emoji.split('\u{200D}').map((e) => String.fromCodePoint(e.codePointAt(0)));
+    if (more || (joined && !/[\u{2640}\u{2642}]/u.test(joined) && !(first === '❤' && /[\u{1F525}\u{1FA79}]/u.test(joined)))) return '';
+    return EMOJI_WORDS.get(first) || '';
+}
+const NUMBER = /^\s*[$€£.]?\d/;
+const LONG_UNIT = 'ms|secs?|seconds?|mins?|minutes?|hours?|hrs?|days?|weeks?|months?|years?|fps|[kmg]?hz|px|[kmgt]b|[kmg]bps|viewers?|followers?|subs|percent|dollars?|bucks|cents?|usd|km|kg|lbs?|miles?|degrees?|points?|pts';
+const UNIT = `(?:%|°|(?:${LONG_UNIT}|[kmbs])\\b)`;
+// What comes after a <3 that is a number: more digits, or a unit (<3ms, <3 fps, <3k). Anything else is a heart.
+const COUNTED = new RegExp(`^(?:[.,]?\\d|${UNIT}|\\s?(?:%|(?:${LONG_UNIT})\\b))`, 'i');
+const OPENS = /(?:^|[\s"'“”‘’`([])$/, CLOSES = /^(?:["'“”‘’`)\]]*[.,!?;:]?(?:\s|$))/;
+const SAID = '\u{E001}';   // around each word said for a sign, so that a run of the same one is found however many words it has
 function speakableSymbols(text) {
+    let heartEnd = -1;
+    const said = (words) => `${SAID}${words}${SAID}`;
     return String(text == null ? '' : text)
-        .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-        // ❤️‍🔥 and ❤️‍🩹 are hearts too: the joined part is not said after them.
-        .replace(/\u{2764}\u{FE0F}?\u{200D}[\u{1F525}\u{1FA79}]\u{FE0F}?/gu, ' heart ')
-        .replace(EMOJI_RE, (m) => ` ${EMOJI_WORDS.get(String.fromCodePoint(m.codePointAt(0)))} `)
-        .replace(/<\/3+(?!\d)/g, ' broken heart ')
-        // <3 and <333, but not a number: <30, <3.5, <3k and 2<3 compare.
-        .replace(/(?<!\d)<3+(?![.,]?\d|\s?%|[kmb]\b)/gi, ' heart ')
-        .replace(/(^|\s|\d(?=<\d))<(?=\s|$|\d)/g, '$1 less than ')
-        .replace(/(^|\s|\d(?=>\d))>(?=\s|$|\d)/g, '$1 greater than ');
+        .replace(EMOJI_RE, (m) => { const word = emojiWord(m); return word ? said(word) : m; })
+        .replace(/<\/3+(?!\d)|<3+|[<>]=?|[≤≥]/g, (m, at, all) => {
+            const before = all.slice(Math.max(0, at - 40), at);
+            let sign = m, after = all.slice(at + m.length);
+            if (sign[1] === '/') return said('broken heart');
+            if (/^<3/.test(sign)) {
+                if (!/\d$/.test(before) && !COUNTED.test(after)) { heartEnd = at + m.length; return said('heart'); }
+                after = sign.slice(1) + after;   // a number after all
+                sign = '<';
+            }
+            const number = sign === '<' && m.length > 1 ? m.slice(1) : '';
+            const equal = /[=≤≥]/.test(sign), less = /[<≤]/.test(sign);
+            const arrow = less ? /^[-=~]/.test(after) || (equal && /^>/.test(after)) : /[-=~]$/.test(before);
+            const tag = less ? /^\/?[a-z@#!:&][^<>]*>/i.test(after) : /<[/a-z@#!:&][^<>]*$/i.test(before);
+            const counted = /\d\s*$/.test(before) && heartEnd !== at && /^(?:\s|$|[\w$])/.test(after);
+            const alone = OPENS.test(before) && (CLOSES.test(after) || /^\s/.test(after));
+            const letters = /(?:^|\s)[a-z]$/i.test(before) && /^[a-z](?:\s|$)/i.test(after);
+            if (arrow || tag || !(NUMBER.test(after) || counted || alone || letters)) return m;   // sanitize drops the bare sign
+            return `${said(`${less ? 'less' : 'greater'} than${equal ? ' or equal to' : ''}`)}${number}`;
+        })
+        .replace(new RegExp(`(${SAID}[^${SAID}]+${SAID})(?:\\s*\\1){2,}`, 'gu'), '$1')
+        .replace(new RegExp(SAID, 'gu'), ' ');
 }
 
 /**
@@ -674,6 +715,7 @@ function stripMarkdown(text) {
     for (let i = 0; i < 3; i++) { const next = stripMarkdownOnce(s); if (next === s) break; s = next; }
     return s;
 }
+const QUOTE_RE = new RegExp(`^[ \\t]{0,3}>(?![=$€£.]?\\d|=|[ \\t]*$|[ \\t][$€£.]?\\d[\\d.,]*[ \\t]?(?:${UNIT}|$))[ \\t]?`, 'gim');
 function stripMarkdownOnce(text) {
     return String(text || '')
         .replace(/```([\s\S]*?)```/g, '$1')
@@ -683,13 +725,17 @@ function stripMarkdownOnce(text) {
         .replace(/(^|[^\w_])_(?=\S)([^_\n]*?\S)_(?!\w)/g, '$1$2')
         .replace(/~~(?=\S)([\s\S]*?\S)~~/g, '$1')
         .replace(/^\s{0,3}#{1,6}\s+/gm, '')
-        .replace(/^\s{0,3}>\s?/gm, '')
+        .replace(QUOTE_RE, '')
         .replace(/\*{2,}|_{3,}|~{2,}/g, '');
 }
 
 function sanitize(text, maxLen, username) {
-    let clean = speakableEmotes(speakableSymbols(stripMarkdown(text))).replace(/[<>]/g, '').replace(/[\x00-\x1f]/g, ' ').trim();
-    clean = replaceUrlsForTTS(clean, username);
+    // Links first, and out of the way until the end: a heart or an emote in an address must not break it into words that are read out.
+    const links = [];
+    const raw = String(text == null ? '' : text).replace(/[\u{E000}\u{E001}]/gu, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+    const held = replaceUrlsForTTS(raw, username, (words) => `\u{E000}${links.push(words) - 1}\u{E000}`);
+    let clean = speakableEmotes(speakableSymbols(stripMarkdown(held))).replace(/[<>]/g, '').replace(/[\x00-\x1f]/g, ' ').trim();
+    clean = clean.replace(/\u{E000}(\d+)\u{E000}/gu, (m, n) => links[n]);
     if (maxLen && clean.length > maxLen) clean = cutAtWord(clean, maxLen);
     return clean;
 }

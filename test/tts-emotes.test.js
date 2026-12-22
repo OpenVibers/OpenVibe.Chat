@@ -27,10 +27,37 @@ const spoken = [
     ['<', 'less than'], ['cant use <', 'cant use less than'], ['< my goat 3', 'less than my goat 3'], ['5 < 6', '5 less than 6'], ['5<6', '5 less than 6'], ['7 > 2', '7 greater than 2'],
     ['2<3', '2 less than 3'], ['love u 2 <3', 'love u 2 heart'], ['<30 fps', 'less than 30 fps'], ['<3.5 seconds', 'less than 3.5 seconds'], ['<3k viewers', 'less than 3k viewers'], ['under <3%', 'under less than 3%'],
     ['lol 😂😂😂', 'lol laughing'], ['👍🏽 nice', 'thumbs up nice'], ['🔥', 'fire'], ['🐐', 'goat'],
+    // Both signs, with or without spaces, with units, alone and in quotes.
+    ['5< 6', '5 less than 6'], ['5 <6', '5 less than 6'], ['7> 2', '7 greater than 2'], ['7 >2', '7 greater than 2'], ['>30 fps', 'greater than 30 fps'], ['> 30 fps', 'greater than 30 fps'],
+    ['fps>30', 'fps greater than 30'], ['ping <3ms', 'ping less than 3ms'], ['<3 ms', 'less than 3 ms'], ['<3 seconds left', 'less than 3 seconds left'], ['<$5', 'less than $5'], ['>$30', 'greater than $30'],
+    ['>', 'greater than'], ['cant use >', 'cant use greater than'], ['cant use "<"', 'cant use " less than "'], ["is '>' ok?", "is ' greater than ' ok?"], ['x < y', 'x less than y'], ['a<b', 'a less than b'],
+    ['5 <= 6', '5 less than or equal to 6'], ['7>=2', '7 greater than or equal to 2'], ['5 ≥ 3', '5 greater than or equal to 3'],
+    ['"<3"', '" heart "'], ['ty <3!', 'ty heart !'], ['<3 u', 'heart u'], ['<3 streamer', 'heart streamer'], ['<3 <3', 'heart heart'], ['<<3>>', 'heart'],
+    ['look -> there', 'look - there'], ['a => b', 'a = b'], ['>.<', '.'], ['&gt; quoted', 'quoted'], ['> 3 people said it', '3 people said it'], ['> hi\n> there', 'hi there'],
+    // A run of one emoji is said once, however many words its name has; two are two.
+    ['😍😍😍😍', 'heart eyes'], ['👍👍🏽 👍 ok', 'thumbs up ok'], ['💯💯💯', 'one hundred'], ['</3 </3 💔', 'broken heart'], ['👍👍', 'thumbs up thumbs up'],
+    // A joined emoji is one thing: named whole, or left whole.
+    ['🤷‍♂️', 'shrug'], ['🤦🏽‍♀️ no', 'facepalm no'], ['🧑‍🚀', '🧑‍🚀'], ['🏴‍☠️ ahoy', '🏴‍☠️ ahoy'], ['👩‍❤️‍👨', '👩‍❤️‍👨'], ['👨‍👩‍👧', '👨‍👩‍👧'],
     ['> quoted line', 'quoted line'], ['<b>hi</b>', 'bhi/b'], ['wow <:pog:123>', 'wow pog'], ['🦑 squid', '🦑 squid'],
 ];
-for (const [input, want] of spoken) assert.strictEqual(sanitize(input, 500, 'bob').replace(/\s+/g, ' '), want, input);
+const said = (input) => sanitize(input, 500, 'bob').replace(/\s+/g, ' ');
+assert.deepStrictEqual(spoken.map(([input]) => [input, said(input)]), spoken);
 // No angle bracket ever reaches a voice, some of which read markup.
 for (const input of ['<speak><break time="9s"/></speak>', '< <3 > <', '<<3>>']) assert.ok(!/[<>]/.test(sanitize(input, 500, 'bob')), input);
 
-console.log(`tts-emotes: ${cases.length + spoken.length + 5} checks passed`);
+// Of an address only the site is said: never its path, query, password or an encoded or Unicode part of it.
+const links = [
+    ['see https://example.com/❤️/secret?token=abc', 'see (bob sent a link to example)'], ['https://example.com/a<3b?key=9', '(bob sent a link to example)'],
+    ['https://example.com/%F0%9F%92%9C/secret', '(bob sent a link to example)'], ['https%3A%2F%2Fexample.com%2Fsecret', '(bob sent a link to example)'],
+    ['https://❤️.ws/secret?x=1', '(bob sent a link to a site)'], ['https://münchen.de/secret', '(bob sent a link to a site)'], ['❤️.ws/secret', '(bob sent a link to a site)'],
+    ['https://user:secret@example.com/x', '(bob sent a link to example)'], ['&lt;https://example.com/secret&gt;', '(bob sent a link to example)'], ['example.com/😂😂/secret :kek:', '(bob sent a link to example) kek'],
+    ['<3 https://www.example.com/:pog:/secret <3', 'heart (bob sent a link to example) heart'], ['**https://example.com/secret_a_b**', '(bob sent a link to example)'],
+];
+for (const [input, want] of links) {
+    const got = sanitize(input, 500, 'bob').replace(/\s+/g, ' ');
+    assert.strictEqual(got, want, input);
+    assert.ok(!/secret|token|key=|%|abc/i.test(got), input + ': nothing else of the address');
+}
+assert.strictEqual(sanitize('https://example.com/x', 500, 'my_user_'), '(my_user_ sent a link to example)', "the sender's name stays whole");
+
+console.log(`tts-emotes: ${cases.length + spoken.length + links.length + 6} checks passed`);
