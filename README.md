@@ -127,6 +127,9 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     Routes (Live's paths, parameters, shapes and public visibility, now under `/api/chat/ai/`):
     `GET /global`, `/timeline` (`?before=&since=&q=&limit=`), `/user/:id`, `/anon/:anonId`,
     `/relay/:platform/:username`, `/timeline/:username`.
+    Before-only timeline clients that can show a retry action may send `timeout=retry`
+    on each page to opt into a four-second search deadline. On HTTP 503, retry the same
+    filters and `before` value. Live Classic and the iframe fallback omit this parameter.
   - **Person chat memory** (`server/ai/person-memory.js`) is a separate default-off worker
     (`CHAT_PERSON_MEMORY_ENABLED=1`). It summarizes new messages into channel day records,
     folds days into weeks and weeks into months, and keeps an own-view cross-channel rollup.

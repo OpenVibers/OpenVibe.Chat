@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { mock } = require('node:test');
 const { boot, sqliteNow, suite } = require('./helpers');
 
 const t = suite('global-timeline-pagination');
@@ -180,7 +181,38 @@ t('the before-only Live client finds sparse, older and long searches without an 
     assert.deepEqual((await open('éMAIL GLAZE')).events.map(e => e.label), ['Émail glaze update']);
 });
 
-t('a legacy query that cannot complete does not pretend history is empty', async () => {
+t('installed Live can page through a search when the opt-in deadline would cancel it', async () => {
+    let elapsed = 0;
+    const clock = mock.method(performance, 'now', () => elapsed);
+    const all = db.all;
+    const scan = mock.method(db, 'all', (sql, ...args) => {
+        if (sql.startsWith('SELECT e.id, e.ts FROM chat_timeline_events')) elapsed += 5000;
+        return all(sql, ...args);
+    });
+    try {
+        // Classic and iframe fallback both send these parameters and use the last ts for More.
+        const url = '/api/chat/ai/timeline?q=indigo&limit=1';
+        const first = await h.http('GET', url);
+        assert.equal(first.status, 200, first.text);
+        assert.deepEqual(indices(first.body.events), [3]);
+        assert.equal(first.body.hasMore, true);
+        const before = Date.parse(first.body.events[0].ts.replace(' ', 'T') + 'Z');
+        const more = await h.http('GET', url + '&before=' + before);
+        assert.equal(more.status, 200, more.text);
+        assert.deepEqual(indices(more.body.events), [2]);
+        assert.equal(more.body.hasMore, false);
+
+        const unavailable = await h.http('GET', url + '&timeout=retry');
+        assert.equal(unavailable.status, 503, unavailable.text);
+        assert.equal(unavailable.headers.get('cache-control'), 'no-store');
+        assert.equal(unavailable.body.events, undefined);
+    } finally {
+        scan.mock.restore();
+        clock.mock.restore();
+    }
+});
+
+t('only a retry-capable client installs the SQL deadline', async () => {
     const get = db.get;
     db.get = async (sql, ...args) => {
         if (sql.startsWith("SELECT set_config('statement_timeout'")) {
@@ -189,9 +221,12 @@ t('a legacy query that cannot complete does not pretend history is empty', async
         return get(sql, ...args);
     };
     try {
-        const unavailable = await h.http('GET', '/api/chat/ai/timeline?q=indigo');
+        const url = '/api/chat/ai/timeline?q=indigo';
+        const installed = await h.http('GET', url);
+        assert.equal(installed.status, 200, installed.text);
+        assert.deepEqual(indices(installed.body.events), [3, 2, 1]);
+        const unavailable = await h.http('GET', url + '&timeout=retry');
         assert.equal(unavailable.status, 503, unavailable.text);
-        assert.equal(unavailable.headers.get('cache-control'), 'no-store');
         assert.equal(unavailable.body.events, undefined);
     } finally { db.get = get; }
 });

@@ -184,9 +184,10 @@ function legacyOptions(query) {
     };
 }
 
-async function browseLegacy({ before, since, q, limit }) {
-    const deadline = performance.now() + LEGACY_SCAN_MS;
+async function browseLegacy({ before, since, q, limit, retryTimeout = false }) {
+    const deadline = retryTimeout ? performance.now() + LEGACY_SCAN_MS : null;
     const setRemaining = async () => {
+        if (deadline === null) return;
         const ms = Math.ceil(deadline - performance.now());
         if (ms <= 0) throw Object.assign(new Error('Legacy timeline read deadline'), { code: 'timeline.deadline' });
         // Scope the SQL deadline to this read transaction, never the pool.
@@ -198,7 +199,7 @@ async function browseLegacy({ before, since, q, limit }) {
         const { events: rows } = response(events, { legacy: true, hasMore });
         return { events: rows, hasMore };
     };
-    return db.transaction(async () => {
+    const scan = async () => {
         await setRemaining();
         const tip = await db.get('SELECT max(id) AS id FROM chat_timeline_events');
         const events = [];
@@ -221,7 +222,10 @@ async function browseLegacy({ before, since, q, limit }) {
             if (raw.length < SCAN_SIZE) return page(events, false);
             edge = raw[raw.length - 1];
         }
-    }, { readOnly: true, retries: 0 });
+    };
+    // Only the opt-in SQL timeout needs a transaction. Release the connection
+    // between queries while an installed Live client searches older history.
+    return retryTimeout ? db.transaction(scan, { readOnly: true, retries: 0 }) : scan();
 }
 
 function remember(snapshot, state) {

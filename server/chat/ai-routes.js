@@ -42,8 +42,13 @@ router.get('/timeline', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const legacy = req.query.view !== 'browser';
     const beforeOnly = legacy && req.query.paging !== 'cursor' && req.query.cursor == null;
+    // Installed Live Classic and iframe fallback cannot offer a retry on 503.
+    const retryTimeout = beforeOnly && req.query.timeout === 'retry';
     try {
-        if (beforeOnly) return res.json(await globalTimeline.browseLegacy(globalTimeline.legacyOptions(req.query)));
+        if (beforeOnly) {
+            const opts = globalTimeline.legacyOptions(req.query);
+            return res.json(await globalTimeline.browseLegacy({ ...opts, retryTimeout }));
+        }
         const opts = globalTimeline.options(req.query);
         if (!opts) return res.status(400).json({ error: 'Invalid timeline filters' });
         const result = await globalTimeline.browse({ ...opts, legacy });
@@ -53,7 +58,7 @@ router.get('/timeline', async (req, res) => {
         if (!opts.cursor || req.query.overview === '1') result.overview = await require('./room-insight').globalOverview();
         return res.json(result);
     } catch (err) {
-        if (beforeOnly && (err.code === 'timeline.deadline' || err.code === '57014')) {
+        if (retryTimeout && (err.code === 'timeline.deadline' || err.code === '57014')) {
             return res.status(503).json({ error: 'Timeline temporarily unavailable' });
         }
         res.status(500).json({ error: 'Failed to load timeline' });
