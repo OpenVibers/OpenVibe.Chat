@@ -29,7 +29,7 @@ const tally = "(() => ({ cards: document.querySelectorAll('#oc-feed > .oc-global
     "nested: document.querySelectorAll('.oc-global-room-lines .oc-msg').length, " +
     "visibleAi: Array.from(document.querySelectorAll('.oc-global-room .chat-ai-badge')).filter(x => x.getClientRects().length).length, " +
     "overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth), " +
-    "preview: (document.querySelector('.oc-global-room-preview') || {}).textContent }))()";
+    "faded: document.querySelectorAll('.oc-global-room-fade').length }))()";
 const wire = (origin, id, text, ai = false) => ({ type: 'chat', id, message_type: 'chat', message: text,
     username: ai ? 'luckymuffin42' : 'Speaker', timestamp: '2026-12-19T11:00:00Z',
     is_global: origin === 'global', ...(ai ? { source_platform: 'ai' } : {}),
@@ -82,12 +82,12 @@ function mockWire() {
         await h.ctx.sync();
         const db = require('../server/db/database');
         const save = (body) => db.saveChatMessage({ message_type: 'chat', user_id: author.id, username: 'speaker', ...body });
-        for (let i = 0; i < 30; i++) {
-            const human = i === 26;
+        for (let i = 0; i < 5; i++) {
+            const human = i % 2 === 0;
             await save({ is_global: false, stream_id: stream, channel_user_id: owner.id, user_id: human ? author.id : null,
                 username: human ? 'speaker' : 'AI-Viewer-' + (i % 4),
                 source_platform: human ? null : 'ai',
-                message: human ? 'Latest human preview ||only after a spoiler click||' : 'Only expand to read AI line ' + i });
+                message: human ? 'We finished the new room layout. ||The stream is tomorrow.||' : 'The room looks good on my phone.' });
         }
         for (let i = 0; i < 3; i++) await save({ is_global: true, message: 'A true Global message number ' + i });
         await save({ is_global: true, user_id: null, source_platform: 'ai', message: 'Unbound AI must not become Global' });
@@ -106,8 +106,10 @@ function mockWire() {
             const html = await r.text();
             assert.equal(r.status, 200, html.slice(0, 300));
             assert.equal((html.match(/class="oc-global-room"/g) || []).length, 1);
-            assert.match(html, /<details><summary><b class="oc-global-room-title">GraveGateKeeper’s room/);
-            assert.match(html, /class="oc-global-room-preview">Latest human preview \[spoiler\]/);
+            assert.match(html, /class="oc-global-room-link" href="https:\/\/openvibe\.live\/u\/[^"]+" target="_blank" rel="noopener">in GraveGateKeeper’s room/);
+            assert.match(html, /<details class="oc-global-room-disclosure"><summary class="oc-global-room-toggle">\+3 more from GraveGateKeeper’s room<\/summary>/);
+            assert.doesNotMatch(html, /oc-global-room-fade|class="oc-msg" hidden data-id/);
+            assert.doesNotMatch(html, /oc-global-room-count|oc-global-room-preview/);
             assert.doesNotMatch(html, /Unbound row must not show|Unbound AI must not become Global/);
             assert.match(html, /chat-ai-mark-client\.js.*defer/);
             if (cookie) {
@@ -118,42 +120,128 @@ function mockWire() {
         browser = await b.launch({ tmpDir: chromeProfile, args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'] });
         const blocked = ['https://openvibe.*/*', 'https://*.openvibe.*/*', 'https://cdn*/*', 'https://fonts*/*',
             'https://static.cloudflareinsights.com/*', 'https://cdnjs.cloudflare.com/*'];
-        for (const width of [390, 1280]) {
+        const shots = process.env.OV_ROOM_ROW_SHOTS;
+        for (const [width, theme] of [[390, 'dark'], [390, 'light'], [1280, 'dark'], [1280, 'light']]) {
+            const c = await browser.newContext();
+            try {
+                const pg = await b.openPage(browser, c, { width, height: 900, block: [...blocked, '*/web/global-room-feed.js*'] });
+                await pg.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
+                await pg.send('Emulation.setScriptExecutionDisabled', { value: true });
+                await pg.goto(h.base + '/', { maxMs: 12000 });
+                const details = "document.querySelector('.oc-global-room-disclosure')";
+                const summary = details + '.querySelector("summary")';
+                const last = details + '.querySelector(".oc-msg:last-child")';
+                await b.eventually(async () => {
+                    assert.equal(await pg.evaluate(details + '?.open ?? null'), false);
+                    assert.equal(await pg.evaluate(`getComputedStyle(${summary}).minBlockSize`), '44px');
+                }, { timeout: 6000 });
+                await pg.evaluate(summary + '.textContent += " ' + 'LongRoomName'.repeat(8) + '’s room"');
+                assert.equal(await pg.evaluate(`(() => {
+                    const feed = document.getElementById('oc-feed');
+                    const control = ${summary}.getBoundingClientRect();
+                    return control.width >= 44 && control.height >= 44 && control.right <= feed.getBoundingClientRect().right
+                        && feed.scrollWidth <= feed.clientWidth;
+                })()`), true, 'native disclosure label wraps even without spaces');
+                await pg.evaluate(summary + '.click()');
+                assert.deepEqual(await pg.evaluate(`[location.pathname, ${details}?.open]`), ['/', true]);
+                assert.ok(await pg.evaluate(last + '.getBoundingClientRect().height > 0'), 'the fifth message is reachable with scripts disabled');
+            } finally {
+                await browser.send('Target.disposeBrowserContext', { browserContextId: c.id });
+            }
+        }
+        for (const [width, theme] of [[390, 'dark'], [390, 'light'], [1280, 'dark'], [1280, 'light']]) {
             const c = await browser.newContext();
             try {
                 const pg = await b.openPage(browser, c, { width, height: 900, block: blocked });
-                await pg.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: width === 390 ? 'dark' : 'light' }] });
+                await pg.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
                 await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + mockWire.toString() + ')()' });
                 if (width === 390) await pg.send('Network.setCookie', { name: 'ov_embed', value: 'https%3A%2F%2Fopenvibe.live', url: h.base + '/' });
                 await pg.goto(h.base + '/', { maxMs: 12000 });
-                const first = await pg.evaluate(tally);
-                assert.deepEqual(first, { cards: 1, global: 3, shown: 4, nested: 30, visibleAi: 0, overflow: 0, preview: 'Latest human preview [spoiler]' }, width + ' initial collapsed count, preview and bounds');
-                assert.match(await pg.evaluate("document.querySelector('.oc-global-room-count').textContent"), /30 new · 4 AI viewers/);
-                assert.equal(await pg.evaluate("document.querySelector('.oc-global-room-link').href"), 'https://openvibe.live/u/' + OWNER);
-                const summary = "document.querySelector('.oc-global-room summary')";
-                await pg.evaluate(summary + '.focus()');
-                assert.equal(await pg.evaluate('document.activeElement === ' + summary), true, 'native summary is keyboard focusable');
+                const view = (code) => pg.evaluate(code);
+                const room = "document.querySelector('.oc-global-room')";
+                const toggle = room + ".querySelector('.oc-global-room-toggle')";
+                const visible = "Array.from(" + room + ".querySelectorAll('.oc-msg'), row => !!row.getClientRects().length)";
+                await b.eventually(async () => {
+                    assert.equal(await view(room + ".querySelector('.oc-msg.is-first')?.dataset.initial"), 'S', 'the ordinary sender avatar is applied to room rows');
+                }, { timeout: 4000 });
+                await view(`(() => {
+                    const html = document.documentElement;
+                    html.style.colorScheme = '${theme}';
+                    ${theme === 'light' ? `for (const [key, value] of Object.entries({
+                        '--bg-primary': '#f3f6fb', '--bg-secondary': '#fff', '--bg-tertiary': '#eef2f8',
+                        '--text-primary': '#19233a', '--text-secondary': '#54647c', '--border-color': '#d4dfec', '--accent': '#255cbb',
+                    })) html.style.setProperty(key, value);` : ''}
+                })()`);
+                const shot = async (state) => {
+                    if (!shots || width !== 390) return;
+                    fs.mkdirSync(shots, { recursive: true });
+                    const clip = await view(`(() => {
+                        const feed = document.getElementById('oc-feed').getBoundingClientRect();
+                        return { x: feed.left + scrollX, y: feed.top + scrollY,
+                            width: feed.width, height: Math.min(460, feed.height), scale: 1 };
+                    })()`);
+                    const img = await pg.send('Page.captureScreenshot', { format: 'png', clip });
+                    fs.writeFileSync(path.join(shots, theme + '-' + state + '.png'), Buffer.from(img.data, 'base64'));
+                };
+                assert.deepEqual(await view(tally), { cards: 1, global: 3, shown: 4, nested: 5, visibleAi: 1, overflow: 0, faded: 1 });
+                assert.deepEqual(await view(visible), [true, true, true, false, false]);
+                assert.equal(await view(room + ".querySelector('details') === null"), true);
+                assert.equal(await view("getComputedStyle(" + room + ").backgroundColor"), 'rgba(0, 0, 0, 0)');
+                assert.match(await view("getComputedStyle(" + room + ".querySelector('.oc-global-room-fade')).maskImage"), /40%/);
+                const checkRoomLink = async (card) => {
+                    assert.deepEqual(await view(`(() => {
+                        const link = ${card}.querySelector('.oc-global-room-link');
+                        const { width, height } = link.getBoundingClientRect();
+                        return [link.href, link.target, link.rel, width >= 44, height >= 44];
+                    })()`), ['https://openvibe.live/u/' + OWNER, '_blank', 'noopener', true, true]);
+                };
+                await checkRoomLink(room);
+                assert.equal(await view(room + ".querySelectorAll('.oc-global-room-link').length"), 1);
+                assert.ok(await view(room + ".querySelector('.oc-spoiler') !== null"), 'normal room text retains its spoiler control');
+                assert.equal(await view(toggle + '.textContent'), '+3 more from GraveGateKeeper’s room');
+                await shot('collapsed');
+                await view("document.documentElement.dataset.ovMotion = 'reduced'");
+                await view(room + ".querySelector('.oc-global-room-fade').click()");
+                assert.deepEqual(await view(visible), [true, true, true, true, true]);
+                assert.equal(await view(toggle + '.textContent'), 'Show less');
+                assert.equal(await view(room + ".querySelector('ol').__roomAnimation.effect.getTiming().duration"), 120);
+                await view(room + ".querySelector('ol').__roomAnimation.finished");
+                await shot('expanded');
+                await view("document.querySelector('[data-room-filter=global]').click()");
+                assert.equal((await view(tally)).shown, 3);
+                assert.equal((await view(tally)).visibleAi, 0);
+                await view("document.querySelector('[data-room-filter=rooms]').click()");
+                assert.equal((await view(tally)).shown, 1);
+                assert.equal((await view(tally)).visibleAi, 2, 'filter preserves expanded state');
+                await view("document.querySelector('[data-room-filter=all]').click()");
+                await view("document.documentElement.dataset.ovMotion = 'off'");
+                await view(toggle + '.focus()');
                 await pg.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', text: ' ', windowsVirtualKeyCode: 32 });
                 await pg.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+                await b.eventually(async () => assert.deepEqual(await view(visible), [true, true, true, false, false]), { timeout: 3000 });
+                assert.equal(await view('document.activeElement === ' + toggle), true, 'collapse keeps focus on the native button');
+                assert.equal(await view(room + ".querySelector('ol').getAnimations().length"), 0, 'Off skips the height animation');
+                const parentId = await view('Number(' + room + '.querySelectorAll(".oc-msg")[4].dataset.id)');
+                await view('receiveChat(' + JSON.stringify({ ...wire('global', 799, 'A reply to the fifth room line'),
+                    reply_to: { id: parentId, username: 'Speaker', message: 'A room message' } }) + ')');
+                await view("document.querySelector('[data-id=\"799\"] .oc-reply-to').click()");
+                assert.deepEqual(await view(visible), [true, true, true, true, true], 'reply jump expands a folded source');
+                await view(toggle + '.click()');
+                await view("receiveChat({type:'delete-messages',ids:[799]})");
+                await view('receiveChat(' + JSON.stringify(wire('room', 800, 'A room message after true Global rows')) + ')');
+                const second = "document.querySelectorAll('.oc-global-room')[1]";
                 await b.eventually(async () => {
-                    assert.equal(await pg.evaluate("document.querySelector('.oc-global-room details').open"), true, 'Space expands the native summary');
-                    assert.equal((await pg.evaluate(tally)).visibleAi, 29, 'all AI viewer badges visible in expanded room');
-                }, { timeout: 3000 });
-                await pg.evaluate("document.querySelector('[data-room-filter=global]').click()");
-                assert.equal((await pg.evaluate(tally)).shown, 3);
-                assert.equal((await pg.evaluate(tally)).visibleAi, 0);
-                await pg.evaluate("document.querySelector('[data-room-filter=rooms]').click()");
-                assert.equal((await pg.evaluate(tally)).shown, 1);
-                assert.equal((await pg.evaluate(tally)).visibleAi, 29, 'filter never discards expanded state');
-                await pg.evaluate("document.querySelector('[data-room-filter=all]').click()");
-                await pg.evaluate(summary + '.click()');
-                assert.equal((await pg.evaluate(tally)).visibleAi, 0);
-                await pg.evaluate('receiveChat(' + JSON.stringify(wire('room', 800, 'Live human preview')) + ')');
-                await pg.evaluate('receiveChat(' + JSON.stringify(wire('room', 801, 'AI after hydration', true)) + ')');
-                assert.deepEqual(await pg.evaluate(tally), { cards: 2, global: 3, shown: 5, nested: 32, visibleAi: 0, overflow: 0, preview: 'Latest human preview [spoiler]' }, width + ': adjacent socket rows form a second card after genuine Global rows');
-                assert.equal(await pg.evaluate("document.querySelectorAll('.oc-global-room')[1].querySelector('.oc-global-room-preview').textContent"), 'Live human preview');
-                await pg.evaluate("receiveChat({type:'delete-messages',ids:[800]})");
-                assert.equal(await pg.evaluate("document.querySelectorAll('.oc-global-room')[1].querySelector('.oc-global-room-preview').hidden"), true, 'no stale human preview after its deletion');
+                    assert.equal(await view(second + ".querySelector('.oc-msg.is-first')?.dataset.initial"), 'S', 'a singleton gets the same avatar as a normal row');
+                }, { timeout: 4000 });
+                assert.equal(await view(second + ".querySelector('.oc-global-room-toggle')"), null);
+                assert.equal(await view(second + ".querySelector('.oc-global-room-link').textContent"), 'in GraveGateKeeper’s room');
+                await checkRoomLink(second);
+                await shot('singleton');
+                await view('receiveChat(' + JSON.stringify(wire('room', 801, 'AI after hydration', true)) + ')');
+                assert.deepEqual(await view(tally), { cards: 2, global: 3, shown: 5, nested: 7, visibleAi: 2, overflow: 0, faded: 1 });
+                await view("receiveChat({type:'delete-messages',ids:[800]})");
+                assert.equal(await view(second + ".querySelector('.oc-global-room-link').closest('.oc-msg').dataset.id"), '801',
+                    'the quiet room tag moves to the first remaining row after a deletion');
                 const read = (i) => b.eventually(async () => {
                     const after = await pg.evaluate(`historyReads[${i}]?.after ?? null`);
                     assert.notEqual(after, null, 'expected history request ' + i);
@@ -172,10 +260,10 @@ function mockWire() {
                 await respond(0, { messages: [recovered], deleted_ids: [], latest_id: 802, complete: true });
                 await b.eventually(async () => {
                     const s = await pg.evaluate(tally);
-                    assert.equal(s.cards, 2); assert.equal(s.global, 4); assert.equal(s.nested, 32); assert.equal(s.visibleAi, 0);
-                    assert.equal(await pg.evaluate("document.querySelectorAll('.oc-global-room')[1].querySelector('.oc-global-room-preview').textContent"), 'Recovered human preview');
+                    assert.equal(s.cards, 2); assert.equal(s.global, 4); assert.equal(s.nested, 7); assert.equal(s.visibleAi, 2);
                     assert.deepEqual((await ids()).slice(-3), [801, 802, 803]);
                 }, { timeout: 3500 });
+                await checkRoomLink(second);
                 const humanReply = { ...wire('global', 804, 'A reply to a person'), reply_to: { id: 802, username: 'Speaker', message: 'Recovered human preview' } };
                 const aiReply = { ...wire('global', 805, 'A reply to an AI viewer'), reply_to: { id: 801, username: 'luckymuffin42', message: 'AI after hydration', source_platform: 'ai' } };
                 const liveCard = { ...wire('global', 806, 'A live announcement'), message_type: 'system',
@@ -187,7 +275,7 @@ function mockWire() {
                 assert.match(await pg.evaluate("document.querySelector('[data-id=\"805\"] .oc-reply-to').textContent"), /someonean earlier message/);
                 assert.ok(await pg.evaluate("document.querySelector('#oc-feed > [data-id=\"806\"] .oc-ev--live') !== null"), 'live announcement is a card');
                 await pg.evaluate("document.querySelector('[data-id=\"805\"] .oc-reply-to').click()");
-                assert.ok(await pg.evaluate("document.querySelector('[data-id=\"801\"]').closest('details').open"), 'reply jump expands the AI parent room explicitly');
+                assert.ok(await pg.evaluate("document.querySelector('[data-id=\"801\"]').getClientRects().length"), 'the AI parent remains visible in its short run');
 
                 // When a second socket joins during a pending read, that first snapshot is not enough.
                 await close();
@@ -252,7 +340,7 @@ function mockWire() {
                     await inject(wire('global', 1121, 'Live after recovery'));
                     assert.deepEqual((await ids()).slice(-2), [1120, 1121]);
                 }
-                console.log(width + 'px: collapsed SSR, keyboard, all filters, socket, deletion and reconnect passed');
+                console.log(width + 'px ' + theme + ': blended rows, keyboard, filters, socket, deletion and reconnect passed');
             } finally { await browser.send('Target.disposeBrowserContext', { browserContextId: c.id }); }
         }
     } finally {
