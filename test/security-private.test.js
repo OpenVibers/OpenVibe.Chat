@@ -18,7 +18,7 @@
 const assert = require('assert');
 const { boot, suite } = require('./helpers');
 const { ids } = require('openvibe-contracts');
-const { getPaths, crawl, noNetwork, fastHttp, assertCoverage } = require('./security-crawl');
+const { getPaths, crawl, noNetwork, fastHttp, assertCoverage, unavailable, checkDependencies } = require('./security-crawl');
 
 noNetwork();
 
@@ -97,9 +97,20 @@ t('every GET route and page: nothing of the private rooms or the DM reaches anon
     const everything = { roomName: SECRET.roomName, roomWords: SECRET.roomWords, callWords: SECRET.callWords, dmWords: SECRET.dmWords, topic: SECRET.topic };
     const actors = { anonymous: null, stranger: cat, blocked: dan, staff: mod };
     const expected = paths.length * Object.keys(actors).length;
-    const r = await crawl(h, paths, actors, (who) => (who === 'staff' ? { dmWords: SECRET.dmWords } : everything));
+    // The routes whose dependency is down here answer their own "unavailable" reply, named whole; any other 5xx fails.
+    const config = require('../server/config');
+    const down = [
+        { path: /^\/api\/chat\/gif\/(trending|search)(\?|$)/, status: 503, body: { error: 'klipy API key not configured' } },
+        { path: /^\/api\/emotes\/search\?/, status: 502, body: { error: 'Search failed', emotes: [] }, origin: 'https://api.frankerfacez.com' },
+        { path: /^\/api\/vibe\/models(\?|$)/, status: 503, body: { error: 'Models are unavailable right now' }, origin: new URL(config.ai.internalUrl).origin },
+        { path: /^\/api\/vibe\/choices(\?|$)/, status: 503, body: { detail: 'Models are unavailable right now.' }, origin: new URL(config.ai.internalUrl).origin },
+        { path: /^\/api\/vibe\/import(\?|$)/, status: 503, body: { error: 'Exchange chat import is unavailable' }, origin: new URL(config.exchange.internalUrl).origin },
+        { path: /^\/api\/chat\/me\/ai-key(\?|$)/, status: 502, body: { error: 'OpenVibe.AI did not answer. Try again in a minute.', code: 'credentials.unreachable' }, origin: new URL(config.ai.internalUrl).origin },
+    ];
+    const r = await crawl(h, paths, actors, (who) => (who === 'staff' ? { dmWords: SECRET.dmWords } : everything), { expect: unavailable(down) });
     process.stdout.write(`    (${paths.length} paths × 4 people; ${r.answered}/${expected} answers ${JSON.stringify(r.statuses)})\n`);
     assertCoverage(r, expected, 'private GET matrix');
+    checkDependencies(down);
     assert.deepStrictEqual(r.found, []);
 });
 

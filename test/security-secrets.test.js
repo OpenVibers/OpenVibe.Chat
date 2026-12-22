@@ -18,7 +18,7 @@ const assert = require('assert');
 const { sign } = require('node:crypto');
 const { b64url, boot, suite } = require('./helpers');
 const { ids } = require('openvibe-contracts');
-const { getPaths, crawl, listRoutes, expand, leaks, noNetwork, fastHttp, coverage, assertCoverage } = require('./security-crawl');
+const { getPaths, crawl, listRoutes, expand, leaks, noNetwork, fastHttp, coverage, assertCoverage, problemCode, notServerFailure, unavailable, NO_NETWORK } = require('./security-crawl');
 
 noNetwork();
 
@@ -97,7 +97,10 @@ t('every GET route, page and probe, as six people: no environment secret to anyo
         const paths = getPaths(h.server, values, { query: 'q=x&provider=tenor&limit=-1&before=%27', extra: probes });
         const all = { ...ENV, ...SETTINGS };
         expected = paths.length * Object.keys(people).length;
-        r = await crawl(h, paths, people, (who) => (who === 'site owner' ? ENV : all));
+        // The GIF routes call their provider, which noNetwork() refuses: their 500 must carry that refusal's own words
+        // (so the route ran as far as the provider); any other 5xx anywhere is a server failure, not coverage.
+        const expect = unavailable([{ path: /^\/api\/chat\/gif\/(trending|search)(\?|$)/, status: 500, body: { error: NO_NETWORK } }]);
+        r = await crawl(h, paths, people, (who) => (who === 'site owner' ? ENV : all), { expect });
         process.stdout.write(`    (${paths.length} paths × 6 people; ${r.answered}/${expected} answers ${JSON.stringify(r.statuses)})\n`);
     } finally { Object.assign(console, orig); }
     assertCoverage(r, expected, 'secret GET matrix');
@@ -110,9 +113,18 @@ t('every write route with a broken body, anonymous and as an admin: the error na
     const routes = listRoutes(h.server).flatMap(route => route.methods.filter(method => ['post', 'put', 'patch', 'delete'].includes(method))
         .flatMap(method => expand(route.path, () => [people.streamer.id]).map(p => ({ method, p }))));
     const roles = { anonymous: null, admin: people.admin };
+    // A chat app's webhook for an app that is not on answers its own 503 (server/chat-apps/ingress.js): that reply,
+    // and only it, proves the handler ran. Any other 5xx is a server failure, not coverage.
+    const appOff = (res) => (res.status === 503 && !!res.body && res.body.error === 'App is off') || `expected 503 App is off, got ${res.status}`;
+    const expectFor = (p) => (p.startsWith('/hooks/chat-apps/') ? appOff : notServerFailure);
     const jobs = [];
     for (const { method, p } of routes) for (const [role, who] of Object.entries(roles)) jobs.push({ method, p, role, who });
     assert.ok(routes.length, 'write routes listed');
+    // A body the JSON parser refuses is the caller's 400, with words that quote nothing of it (it was a 500).
+    const control = await h.http('DELETE', '/api/chat/admin/purge', { token: people.admin.token,
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.201' }, raw: '{"broken": sentinel-body' });
+    assert.strictEqual(control.status, 400, control.text);
+    assert.deepStrictEqual(control.body, { error: 'Invalid request body' });
     const orig = {};
     for (const m of ['log', 'info', 'warn', 'error']) { orig[m] = console[m]; console[m] = (...a) => { logs.push(a.map(String).join(' ')); }; }
     try {
@@ -121,7 +133,7 @@ t('every write route with a broken body, anonymous and as an admin: the error na
             while (next < jobs.length) {
                 const { method, p, role, who } = jobs[next++];
                 const res = await observe(`${role}: ${method.toUpperCase()} ${p}`, () => h.http(method.toUpperCase(), p, { token: who && who.token,
-                    headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.200' }, raw: '{"broken": ' }));
+                    headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.200' }, raw: '{"broken": ' }), expectFor(p));
                 if (res) for (const l of leaks(res, { ...ENV, ...SETTINGS })) found.push(`${role}: ${method} ${p} → ${res.status} carries ${l.label}`);
             }
         }));
@@ -139,28 +151,39 @@ t('internal routes with a wrong, missing or other-audience service token, and th
     assert.ok(internal.length > 0, 'internal routes listed');
     const tokens = { missing: null, invalid: 'not-a-token',
         'wrong audience': h.serviceToken(['chat.context.read'], { aud: 'openvibe.somewhere-else' }) };
+    // The refusal each identity must get from the service guard (server/net/service-auth.js); the events
+    // webhook checks its signature instead, and the forged one must be refused whatever token comes with it.
+    const guardCode = { missing: 'token.missing', invalid: 'token.malformed', 'wrong audience': 'token.wrong_audience' };
+    const refusal = (kind, p, mountOnly) => (res) => {
+        if (res.status >= 200 && res.status < 300) return `unexpected ${res.status}: an internal route served a ${kind} identity`;
+        const code = problemCode(res);
+        if (p.startsWith('/internal/events')) return (res.status === 401 && code === 'chat.bad_signature') || 'expected 401 chat.bad_signature';
+        if (res.status === 401 && code === guardCode[kind]) return true;
+        // A bare mount path (a body parser's prefix) has no route behind it: no handler ran, the app's 404 answers.
+        if (mountOnly && res.status === 404 && res.body && res.body.error === 'Not found') return true;
+        return `expected 401 ${guardCode[kind]}`;
+    };
     const jobs = [];
     for (const route of internal) {
+        const mountOnly = route.methods.includes('_all');
         for (const p of expand(route.path, () => [1])) {
-            for (const method of route.methods.filter((m) => m !== '_all').concat(route.methods.includes('_all') ? ['post', 'get'] : [])) {
-                for (const [kind, tok] of Object.entries(tokens)) jobs.push({ method, p, kind, tok });
+            for (const method of route.methods.filter((m) => m !== '_all').concat(mountOnly ? ['post', 'get'] : [])) {
+                for (const [kind, tok] of Object.entries(tokens)) jobs.push({ method, p, kind, tok, mountOnly, expect: refusal(kind, p, mountOnly) });
             }
         }
     }
+    for (const kind of Object.keys(tokens)) assert.ok(jobs.some((j) => j.kind === kind && !j.p.startsWith('/internal/events') && !j.mountOnly), `${kind}: guarded routes listed`);
     const orig = {};
     for (const m of ['log', 'info', 'warn', 'error']) { orig[m] = console[m]; console[m] = (...a) => { logs.push(a.map(String).join(' ')); }; }
     try {
         let next = 0;
         await Promise.all(Array.from({ length: 12 }, async () => {
             while (next < jobs.length) {
-                const { method, p, kind, tok } = jobs[next++];
+                const { method, p, kind, tok, expect } = jobs[next++];
                 const res = await observe(`${kind}: ${method.toUpperCase()} ${p}`, () => h.http(method.toUpperCase(), p, {
                     headers: { ...(tok ? { authorization: `Bearer ${tok}` } : {}), 'content-type': 'application/json', 'openvibe-signature': 't=1,v1=00', 'x-openvibe-signature': 'sha256=00' },
-                    raw: method === 'get' ? undefined : '{"event_id":"evt_x"}' }));
-                if (res) {
-                    for (const l of leaks(res, { ...ENV, ...SETTINGS })) found.push(`${method} ${p} → ${res.status} carries ${l.label}`);
-                    if (!tok) assert.ok(res.status >= 400, `${method} ${p} answered ${res.status} without a token`);
-                }
+                    raw: method === 'get' ? undefined : '{"event_id":"evt_x"}' }), expect);
+                if (res) for (const l of leaks(res, { ...ENV, ...SETTINGS })) found.push(`${method} ${p} → ${res.status} carries ${l.label} in its ${l.where}`);
             }
         }));
     } finally { Object.assign(console, orig); }
