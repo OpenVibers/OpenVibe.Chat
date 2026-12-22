@@ -9,7 +9,7 @@ const ctx = require('../live-context');
 const dm = require('./dm');
 const serviceAuth = require('../net/service-auth');
 const streamEvents = require('./stream-events');
-const { createRelayClaims, CLAIM_CODE_RE } = require('../archive/claims');
+const { createRelayClaims, CLAIM_CODE_RE, platformOf } = require('../archive/claims');
 const relayClaims = createRelayClaims(db);
 
 const locks = new Map();
@@ -135,13 +135,27 @@ function validateMessage(b) {
 
 // A relayed name's claim proof (plan-public-chat piece 6): the claimant posts their one-time
 // code in their own platform chat; relay ingest suppresses that one message everywhere (no chat
-// copy, no archive row — a hidden row would still publish in /logs). Non-relay messages and
-// non-proofs pass untouched; the check is two lookups only when the code pattern is present.
-async function isClaimProof(platform, username, text) {
-    if (!platform || !text || !CLAIM_CODE_RE.test(text)) return false;
-    const name = String(username || '').replace(/^\[[^\]]+\]\s*/, '');
+// copy, no archive row — a hidden row would still publish in /logs — and no sound announce).
+// The same provider message reaches Chat on the archive log (the raw name), the chat copy and a
+// sound command (the name Live prefixed "[Label] "). Whichever arrives first verifies the claim;
+// every other arrival, in any order and however late a retry, is matched against the code that
+// verified it (claims.codeMatchesVerified). Non-relay messages and non-proofs pass untouched; the
+// lookups run only when the code pattern is present.
+async function isClaimProof(platform, name, text) {
+    if (!platformOf(platform) || !text || !CLAIM_CODE_RE.test(text)) return false;
     if (await relayClaims.match({ platform, name, codeText: text })) return true;
     return relayClaims.codeMatchesVerified(platform, name, text);
+}
+
+// The relayed person's own name from Live's "[Label] name": only the platform's own label is taken
+// off, once ("[YT] [YT] Bob" is the YouTube name "[YT] Bob"). A raw name is never stripped, so a
+// name that merely starts with brackets cannot prove someone else's claim.
+function relaySender(platform, username) {
+    const name = String(username || '');
+    const m = /^\[([^\]]{1,20})\] /.exec(name);
+    const pf = platformOf(platform) || (m ? platformOf(m[1]) : null);
+    if (m && pf && platformOf(m[1]) === pf) return { platform: pf, name: name.slice(m[0].length) };
+    return { platform: pf, name };
 }
 
 async function writeMessage(b) {
@@ -153,7 +167,10 @@ async function writeMessage(b) {
         if (!message) bad('Invalid message');
         return { id: Number(message.id), conversation_id: Number(conversationId), to_user_id: b.dm.to_user_id };
     }
-    if (b.source_platform && await isClaimProof(b.source_platform, b.username, b.message)) return { suppressed: true };
+    if (b.source_platform) {
+        const sender = relaySender(b.source_platform, b.username);
+        if (await isClaimProof(sender.platform, sender.name, b.message)) return { suppressed: true };
+    }
     if (b.stream_id && !await ctx.ensureStream(b.stream_id)) missing('Stream not found');
     const saved = await db.saveChatMessage({ ...b, is_global: b.is_global ?? (!b.stream_id && !b.channel_user_id) });
     const id = Number(saved.lastInsertRowid);
@@ -273,6 +290,15 @@ function validateEvent(b) {
     if (call !== (b.target.kind === 'user')) bad('Only call frames target a user');
 }
 async function writeEvent(b) {
+    // A relayed "!sound args" is the same provider message as its archive log line: a claim proof in
+    // the arguments would otherwise be stored in the announce's metadata and broadcast to the stream
+    // and Global. Decided here, inside the idempotent write, so a retry gets the same answer.
+    if (b.frame && b.frame.type === 'channel-sound' && b.frame.relay) {
+        const f = b.frame;
+        const sender = relaySender(f.relay.sourcePlatform, f.relay.username);
+        const text = [`!${f.command}`, ...(Array.isArray(f.args) ? f.args : [])].join(' ');
+        return await isClaimProof(sender.platform, sender.name, text) ? { suppressed: true } : {};
+    }
     if (!b.frame || b.frame.type !== 'stream-event') return {};
     const streamId = b.target.id;
     if (!await ctx.ensureStream(streamId)) missing('Stream not found');
@@ -280,6 +306,7 @@ async function writeEvent(b) {
     return { id: event.id, event };
 }
 async function deliverEvent(chatServer, b, saved) {
+    if (saved && saved.suppressed) return;
     const { kind, id } = b.target;
     const f = b.frame;
     if (f.type === 'stream-event') {

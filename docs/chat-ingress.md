@@ -20,6 +20,16 @@ a stream that does not exist is 404: do not retry a 4xx.
 | `POST /internal/chat/invalidate` | `chat.cache.invalidate` | `{key,user?,user_data?,approvals?,bans?,channel?}`; a cache hint, returns `{ok:true}`. Include a typed `user_data` object when Live edited the account, so Chat updates sockets and stored message names. |
 | `GET /internal/chat/presence` | `chat.presence.read` | Who is connected where: counts, per-stream viewers, slow modes, users/anons with their addresses (`server/chat/presence.js`). |
 
+A relayed name's claim proof (plan-public-chat piece 6) is suppressed on every surface of the same
+provider message: a `/messages` line with `source_platform`, a relayed `channel-sound` event (its
+`relay.username` and `relay.sourcePlatform`) and the `relay-log` moderation action (the raw name).
+Whichever arrives first verifies the claim; every other arrival, in either order and however late
+a retry, is matched against the code that verified it. A suppressed line or sound is neither saved,
+broadcast, logged nor played and answers `{ok:true,suppressed:true}` (no `id`, no `first_chat`), the
+same on a retry with the same key; a suppressed `relay-log` writes no row (`changes: 0`). A caller must treat `suppressed` as "not accepted": no follow-ups
+(AI viewers, PowerChat, a welcome) for that message. Live's `[Label] ` prefix is taken off only when
+it is that platform's own label (`Twitch`, `Kick`, `YT`, `RS`), once; a raw name is never stripped.
+
 Live's reads of Chat's tables, in place of the read mirror retired on 2026-10-05 (`server/chat/internal-reads.js`, plan
 T3 J4b N1–N5, contracts in `openvibe-contracts` 0.95.0). Unknown or malformed parameters are 400;
 deleted messages are never read; `since`/`until` are epoch ms (`until` exclusive). Every answer is

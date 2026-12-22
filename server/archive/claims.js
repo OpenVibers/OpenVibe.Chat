@@ -16,7 +16,6 @@
 const crypto = require('crypto');
 
 const CODE_TTL_MS = 30 * 60 * 1000;
-const RECENT_PROOF_MS = 2 * 60 * 1000;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no easily-confused 0/O/1/I/L
 const CLAIM_CODE_RE = /\bov-claim-([a-z2-9]{4})\b/i;
 const PLATFORMS = { twitch: 'twitch', kick: 'kick', youtube: 'youtube', yt: 'youtube', rs: 'rs', robotstreamer: 'rs' };
@@ -100,10 +99,13 @@ function createRelayClaims(db, { now = () => Date.now(), makeCode = defaultCode 
             expires_at: r.expires_at, created_at: r.created_at }));
     }
 
-    // Non-consuming companion for relay ingest's second surface: the same proof message arrives
-    // twice (chat copy, then archive log), and match() is one-time. True when this exact code
-    // verified the claim within the last two minutes — ingest can suppress the log row too
-    // without minting a second verification.
+    // Non-consuming companion for relay ingest: one provider message reaches Chat on up to three
+    // surfaces (the chat copy, the archive log, a sound command's arguments), in either order, and a
+    // surface can be retried minutes later (Live's ingress back-off outlasts five minutes). match()
+    // is one-time, so every other surface asks this instead: true when the message carries the very
+    // code that verified this name's claim. No time window: the decision is bound to the claim's
+    // verifying code and the exact name, so a late retry is suppressed the same as the first arrival,
+    // and nothing is minted a second time.
     async function codeMatchesVerified(platform, name, codeText) {
         const m = CLAIM_CODE_RE.exec(String(codeText || ''));
         if (!m) return false;
@@ -112,7 +114,6 @@ function createRelayClaims(db, { now = () => Date.now(), makeCode = defaultCode 
         if (!pf || !key) return false;
         const row = await db.get('SELECT code_hash, verified_at FROM relay_name_claims WHERE platform = ? AND name_key = ?', [pf, key]);
         if (!row || !row.verified_at) return false;
-        if (now() - new Date(row.verified_at).getTime() > RECENT_PROOF_MS) return false;
         const a = Buffer.from(String(row.code_hash || ''), 'hex');
         const b = Buffer.from(sha256(`ov-claim-${m[1].toUpperCase()}`), 'hex');
         return a.length === b.length && crypto.timingSafeEqual(a, b);
