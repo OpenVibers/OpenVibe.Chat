@@ -600,6 +600,7 @@
         (m.participants || []).forEach(function (p) { if (p.peerId !== myPeerId) createPeer(p.peerId, true); });
         status(ringing && people.size <= 1 ? 'Ringing ' + ringing.name + '…' : canTalk ? 'You are in the call.' : 'You are listening.');
         render(); applyMute(); startMic();
+        handFocus(leaveBtn);
         break;
       case 'self-updated': {
         var self = m.participant;
@@ -692,8 +693,19 @@
     setButtons();
   }
 
+  // Join and Leave hide themselves once pressed (and Join is disabled while it connects, which can drop the focus):
+  // the keyboard lands on the control that takes their place, never on the page (CHAT-UX-02).
+  var keyHandoff = false;
+  function inCall(n) { return !!(n && section && section.contains && section.contains(n)); }
+  function handFocus(to) {
+    var a = document.activeElement, lost = !a || a === document.body || (inCall(a) && (a.hidden || a.disabled));
+    var go = keyHandoff && lost && to && !to.hidden && to.focus && to.getClientRects && to.getClientRects().length;
+    keyHandoff = false;
+    if (go) to.focus({ preventScroll: true });
+  }
   function teardown(text) {
     var hadStripFocus = !!(stripMode && stripHost && document.activeElement && stripHost.contains(document.activeElement));
+    if (!stripMode && inCall(document.activeElement)) keyHandoff = true;
     var ended = ++attempt;
     stopRinging();
     connecting = false;
@@ -723,7 +735,11 @@
         };
         if (exiting && exiting.then) exiting.then(restore, restore); else restore();
       }
-    }
+      if (text != null) keyHandoff = false;
+    } else if (text != null && keyHandoff) {
+      var back = function () { if (ended === attempt) handFocus(joinBtn); };
+      if (exiting && exiting.then) exiting.then(back, back); else back();
+    } else keyHandoff = false;
   }
   function applyRoomRole(talk) {
     if (canTalk === talk) return;
@@ -803,7 +819,10 @@
 
   buildStage();
   joinBtn.hidden = false;
-  joinBtn.addEventListener('click', function () { if (stripMode) joinStrip(activeChannel, stripTalk, stripName); else join(); });
+  joinBtn.addEventListener('click', function () {
+    keyHandoff = document.activeElement === joinBtn;
+    if (stripMode) joinStrip(activeChannel, stripTalk, stripName); else join();
+  });
   leaveBtn.addEventListener('click', function () { teardown(ringing ? 'Call canceled.' : 'You left the call.'); });
   muteBtn.addEventListener('click', function () {
     if (forceMuted) return;
