@@ -83,9 +83,13 @@
     var message = input.value.trim(); if (!message || sending) { e.preventDefault(); return; }
     e.preventDefault(); e.stopImmediatePropagation(); sending = true;
     // Explicitly send [] when comparing only routing modes, so the server cannot reuse an older room selection.
+    var body = { message: message, slug: room, models: models, timezone: timezone(), system_prompt: document.getElementById('vb-system-prompt').value,
+      temperature: Number(document.getElementById('vb-temperature').value) };
+    // New chat is always a new chat, as its ordinary send (/api/chat/vibe) is: without fresh the server would post into
+    // the chat that moved in the last six hours (the Dock's resume). That stays for every other caller.
+    if (!room) body.fresh = true;
     fetch('/api/vibe/ask', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: message, slug: room, models: models, timezone: timezone(), system_prompt: document.getElementById('vb-system-prompt').value,
-        temperature: Number(document.getElementById('vb-temperature').value) }) })
+      body: JSON.stringify(body) })
       .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'Could not send'); return d; }); })
       .then(function (d) { location.href = '/vibe/' + encodeURIComponent(d.chat.slug); })
       .catch(function (err) { sending = false; notice(err.message); });

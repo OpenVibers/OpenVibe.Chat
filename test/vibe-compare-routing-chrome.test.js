@@ -52,12 +52,17 @@ const ONE = 'maker/one', TWO = 'maker/two';
             [1280, [CHEAP], [CHEAP]],
             [390, [], [ONE], [ECONOMY, ONE, LEGACY_AUTO]],
             [1280, [], [TWO], [LEGACY_AUTO, ECONOMY, TWO]],
+            // New chat comparing only routing modes is ordinary Vibe, still in a new chat.
+            [390, [], [], [AUTO, CHEAP]],
+            [1280, [], [], [LEGACY_AUTO, ECONOMY]],
         ];
         for (const [i, [width, saved, sent, queryModels]] of fixturesToSend.entries()) {
             const person = h.addUser('fixturecompare' + i, { subject: ids.newId('user') });
             const user = h.live.users.get(person.id);
             await h.ctx.upsertUser(user);
             const room = queryModels ? null : await vibe.createRoom(user, 'Fictional saved room');
+            // New chat while another chat moved in the last six hours: the server would resume that one without fresh.
+            const recent = queryModels ? await vibe.createRoom(user, 'Fictional recent chat') : null;
             const savedRow = () => h.db.get('SELECT models::text AS models, system_prompt, temperature FROM vibe_chat_settings WHERE room_id = ?', [room.id]);
             if (room) await compare.saveSettings(room, { models: saved, system_prompt: 'Saved locally', temperature: 0.4 });
             const before = room && await savedRow();
@@ -107,6 +112,8 @@ const ONE = 'maker/one', TWO = 'maker/two';
                     const r = await h.http('GET', room ? `/api/vibe/chat?slug=${room.slug}` : '/api/vibe/chat', { token: person.token });
                     const asked = r.body?.messages?.find(m => m.from === 'you');
                     assert.ok(asked);
+                    if (recent) assert.notEqual(r.body.chat.slug, recent.slug, 'New chat did not post into the recent chat');
+                    assert.equal(sends[0].payload.fresh, room ? undefined : true, 'only New chat asks for a new chat');
                     if (sent.length) assert.deepEqual(asked.answers?.map(a => [a.model, a.status]), sent.map(m => [m, 'finished']));
                     else {
                         assert.equal(asked.answers, undefined);
@@ -116,9 +123,15 @@ const ONE = 'maker/one', TWO = 'maker/two';
                 assert.deepEqual([...seen.slice(cursor)].sort(), [...sent].sort(), 'the provider stub received exactly the selected lanes');
                 assert.deepEqual(requests.filter(r => r.method === 'PUT' || r.path === '/api/vibe/settings'), [], 'sending made no picker or settings save request');
                 if (room) assert.deepEqual(await savedRow(), before, 'the stored list and answer settings did not change');
+                if (recent) {
+                    const kept = await h.http('GET', `/api/vibe/chat?slug=${recent.slug}`, { token: person.token });
+                    assert.equal(kept.status, 200, kept.text);
+                    assert.deepEqual(kept.body.messages, [], 'the recent chat is left as it was');
+                    assert.deepEqual((await compare.settings(recent)).models, [], 'and its settings too');
+                }
             } finally { await pg.close(); await ctx.dispose(); }
         }
-        console.log('vibe-compare-routing-chrome: 6 saved-room sends and 2 model links at 390/1280, untouched picker, 0/1/2 concrete lanes and a single Cheapest');
+        console.log('vibe-compare-routing-chrome: 6 saved-room sends and 4 New chat model links at 390/1280 (never into the recent chat), untouched picker, 0/1/2 concrete lanes and a single Cheapest');
     } finally {
         client._setComplete(null); client._setClient(null);
         await browser.close();
