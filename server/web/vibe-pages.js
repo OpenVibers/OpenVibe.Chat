@@ -149,11 +149,13 @@ function acts(slug) {
     return `<div class="ovt-meta"><span class="ovt-acts"><button type="button" class="ovt-act" data-ovt-copy hidden>${thread.icon('copy')}<span>Copy</span></button>${slug ? `<form method="post" action="/vibe/${esc(slug)}/retry" class="vb-retry"><button type="submit" class="ovt-act">Try again</button></form>` : ''}</span></div>`;
 }
 
-// Read aloud (plan new 141; public/web/vibe-speak.js with openvibe-shared ov-speak.js): the same choice as the network's
-// sessions, off until the person turns it on. Hidden until the script runs: without it nothing can read. The speaker in
+// Read aloud (plan new 141; public/web/vibe-speak.js with openvibe-shared ov-speak.js's choice and voices), off until the
+// person turns it on. The choice is kept in this browser's storage for OpenVibe.Chat, so the box says it is this site's
+// only: other OpenVibe sites have their own. Hidden until the script runs: without it nothing can read. The speaker in
 // the head shows only while it reads, and a tap stops it.
 const SPEAK = `<fieldset class="vb-speak" data-vb-speak hidden><legend>Read aloud</legend>
 <label class="vb-speak-on"><input type="checkbox" data-vb-speak-on> Read new answers aloud</label>
+<p class="vb-speak-note" data-vb-speak-scope>Saved in this browser for OpenVibe.Chat only. Other OpenVibe sites, like OpenVibe.Codes and OpenVibe.Actor, have their own setting.</p>
 <label>Voice from<select data-vb-speak-engine><option value="device">This device (free)</option><option value="openvibe">OpenVibe voices</option></select></label>
 <label>Voice<select data-vb-speak-voice><option value="">This device's default</option></select></label>
 <label>Speed<select data-vb-speak-rate><option value="0.8">0.8×</option><option value="1">1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option></select></label>
@@ -161,6 +163,11 @@ const SPEAK = `<fieldset class="vb-speak" data-vb-speak hidden><legend>Read alou
 <button type="button" data-vb-speak-try>Try it</button>
 </fieldset>`;
 const SPEAK_STOP = `<button type="button" class="ovt-btn vb-speak-stop" data-vb-speak-stop aria-label="Stop reading aloud" title="Stop reading aloud" hidden>${ICON.speaker}</button>`;
+// A new chat (signed in, /vibe): its first answers are read too once it has a room, so the start page has the box alone
+// in an options menu, hidden until the script shows it.
+const SPEAK_START = `${SPEAK_STOP}<details class="vb-actions" data-vb-speak-menu hidden><summary class="ovt-btn" aria-label="Chat options">${ICON.more}</summary><div class="vb-pop">
+${SPEAK}
+</div></details>`;
 
 const RES_ICON = {
     reminder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
@@ -315,7 +322,7 @@ ${MARK}
 ${SPEAK}
 <form method="post" action="/vibe/${esc(room.slug)}/rename" class="vb-rename"><label for="vb-name">Name</label><input id="vb-name" name="name" maxlength="${vibe.TITLE_MAX}" value="${esc(room.name)}" required><button type="submit">Rename</button></form>
 <form method="post" action="/vibe/${esc(room.slug)}/delete" data-vb-delete><button type="submit" class="vb-danger">Delete this chat</button></form>
-</div></details>` : '',
+</div></details>` : user ? SPEAK_START : '',
         });
         const turns = room ? turnsOf(messages, user, hows, { retrySlug: retryable ? room.slug : null, slug: room.slug, waiting: !!waiting }) : [];
         const problem = error ? notice('error', error) : '';

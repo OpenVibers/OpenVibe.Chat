@@ -84,7 +84,7 @@ html:has(> body.oc-embedded .vb-wrap .vbk) { overflow: hidden; }
 .vb-speak select { min-height: 44px; min-width: 0; width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--oc-line); background: var(--oc-bg); color: var(--oc-text); font: inherit; }
 .vb-speak button { min-height: 44px; justify-self: start; }
 .vb-speak-note { margin: 0; font-size: .8rem; color: var(--oc-muted); overflow-wrap: anywhere; }
-.vb-speak-stop[hidden] { display: none; }
+.vb-speak-stop[hidden], .vb-actions[hidden] { display: none; }
 .vb-speak-stop { color: var(--oc-accent); }
 .vb-speak-stop svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 @media (pointer: coarse) { .vbk .vb-speak-stop { width: 44px; height: 44px; } }

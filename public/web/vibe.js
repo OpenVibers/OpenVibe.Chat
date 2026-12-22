@@ -971,6 +971,20 @@
         .then(function () { if (pick) { chosenModels = [model]; syncModelChip(); } else { button.textContent = 'Preference recorded'; button.disabled = true; } })
         .catch(function (err) { notice(err.message); });
     });
+    // Read aloud (public/web/vibe-speak.js decides whether): a comparison still being written when the page opened is
+    // handed over once every model is done, as one answer: the open tab's when it finished, else the first finished.
+    var comparing = {};
+    compareRows.forEach(function (w) { if (w.querySelector('.vb-pulse')) comparing[w.getAttribute('data-vb-question')] = true; });
+    function compareEnded(wrap, m) {
+      var key = String(Number(m.id));
+      if (!comparing[key]) return;
+      for (var k = 0; k < m.answers.length; k++) if (m.answers[k].status !== 'finished' && m.answers[k].status !== 'failed') return;
+      delete comparing[key];
+      var tab = wrap.querySelector('[data-vb-tab].is-active'), at = tab ? Number(tab.getAttribute('data-vb-tab')) : 0;
+      var one = m.answers[at] && m.answers[at].status === 'finished' ? m.answers[at] : m.answers.filter(function (a) { return a.status === 'finished'; })[0];
+      if (!one) return;
+      try { app.dispatchEvent(new CustomEvent('vb-answer', { detail: { compare: Number(m.id), model: modelLabel(one.model), message: one.text } })); } catch (e) {}
+    }
     function refreshCompare() {
       if (!room) return;
       fetch('/api/vibe/chat?slug=' + encodeURIComponent(room), { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
@@ -986,6 +1000,7 @@
             var head = panel.querySelector('small'); if (head && a.status === 'finished') head.textContent = [a.provider, a.cost_usd == null ? null : '$' + Number(a.cost_usd).toFixed(4), a.ms == null ? null : (a.ms / 1000).toFixed(1) + 's'].filter(Boolean).join(' · ');
             var dot = wrap.querySelector('[data-vb-tab="' + i + '"] span'); if (dot) dot.textContent = a.status === 'finished' ? '●' : '○';
           });
+          compareEnded(wrap, m);
         });
       }).catch(function () {});
     }
