@@ -186,7 +186,7 @@ async function deliverMessage(chatServer, b, result) {
 
 const TARGETS = new Set(['stream', 'channel', 'owner-streams', 'global', 'all', 'user']);
 const FRAMES = new Set(['chat', 'system', 'donation', 'goal-update', 'goal-reached', 'update', 'voice-channels', 'alert', 'channel-sound', 'server_restart',
-    'media_queue_update', 'media_now_playing', 'redemption', 'vibe-coding', 'vc-call-invite', 'vc-call-response', 'overlay-alert', 'stream-event']);
+    'media_queue_update', 'media_now_playing', 'redemption', 'vibe-coding', 'vc-call-invite', 'vc-call-response', 'overlay-alert', 'stream-event', 'element-state']);
 // The overlay alert feed (Live's server/overlay/overlay-alerts.js): one moment per message, in the
 // streamer's own room. The shape is closed — a name, an avatar, an amount and a tipper's words, and
 // nothing else: no account, no email, no internals.
@@ -215,6 +215,22 @@ function validateOverlayFrame(f, target) {
     // The room is the channel's own: the overlay feed never reaches a global room or another channel.
     if (target.kind !== 'channel' || !int(target.id)) bad('Overlay alert target must be a channel');
 }
+// An element's state for the Viewer Deck (Live server/elements/press.js announceState): the channel's
+// public name, the element's public id, a revision and the values everyone already sees on the channel's
+// element list. Closed shape, the channel's own room only, never saved; the 16 KB frame cap bounds the values.
+const ELEMENT_STATE_FRAME = ['type', 'channel', 'element_id', 'revision', 'values', 'updated_at'];
+function validateElementStateFrame(f, target) {
+    fields(f, ELEMENT_STATE_FRAME);
+    if (!str(f.element_id, 40) || !/^el_[0-9A-HJKMNP-TV-Z]{26}$/.test(f.element_id)) bad('Invalid element id');
+    if (!Number.isSafeInteger(f.revision) || f.revision < 0) bad('Invalid element revision');
+    if (!obj(f.values)) bad('Invalid element values');
+    if (f.updated_at != null && (!str(f.updated_at, 40) || !Number.isFinite(Date.parse(f.updated_at)))) bad('Invalid element time');
+    if (f.channel != null) {
+        fields(f.channel, ['username', 'display_name']);
+        if (!str(f.channel.username, 120) || (f.channel.display_name != null && !str(f.channel.display_name, 120))) bad('Invalid element channel');
+    }
+    if (target.kind !== 'channel' || !int(target.id)) bad('Element state target must be a channel');
+}
 // Transient call frames for one user's sockets; nothing is persisted.
 const CALL_FRAME = ['type', 'channelId', 'channelName', 'fromUserId', 'fromUsername', 'fromDisplayName', 'fromAvatarUrl', 'createdAt'];
 function validateCallFrame(f) {
@@ -240,6 +256,7 @@ function validateEvent(b) {
     }
     if (b.frame.type === 'alert' && (!int(b.frame.streamerId) || !optionalId(b.frame.streamId) || !['goal', 'donation'].includes(b.frame.kind))) bad('Invalid alert');
     if (b.frame.type === 'overlay-alert') validateOverlayFrame(b.frame, b.target);
+    if (b.frame.type === 'element-state') validateElementStateFrame(b.frame, b.target);
     if (b.frame.type === 'voice-channels' && (!Array.isArray(b.frame.channels) || b.frame.channels.length > 128)) bad('Invalid voice channels');
     if (b.frame.type === 'channel-sound' && (!int(b.frame.streamId) || !str(b.frame.command, 120) || (b.frame.userId != null && !int(b.frame.userId)) || (b.frame.anonId != null && !str(b.frame.anonId, 80)) || (b.frame.args != null && (!Array.isArray(b.frame.args) || b.frame.args.length > 20 || b.frame.args.some((a) => !str(a, 120)))) || (b.frame.relay != null && (!obj(b.frame.relay) || !str(b.frame.relay.username, 120))))) bad('Invalid channel sound');
     if (b.frame.type === 'alert' && (b.target.kind !== 'channel' || b.target.id !== b.frame.streamerId)) bad('Alert target must be its channel owner');

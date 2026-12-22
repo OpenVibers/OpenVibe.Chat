@@ -87,6 +87,14 @@ or null) and `text` (the tipper's words, ≤ 200 characters, or null) — and it
 frame to that channel's room. Nothing is persisted, nothing reaches the global room, and the
 frame carries no account, no email and no internals.
 
+The `element-state` frame is an element's state after a press moved it (Live's Elements,
+`server/elements/press.js`); the Viewer Deck on the channel page redraws the element's state line
+from it. Its shape is closed — `element_id` (the element's public id, `el_` and 26 ULID
+characters), `revision` (a whole number ≥ 0), `values` (an object: the same values the channel's
+public element list shows), optional `updated_at` (a date-time) and `channel` (`{username,
+display_name}`) — and it targets the element's `channel`. Chat broadcasts it to that channel's
+room (a stream viewer or a socket that joined by channel name) and saves nothing.
+
 Before Live repoints, the separate **OpenVibe.Contracts** repository must register
 `chat.event.publish`, `chat.moderation.write`, and `chat.cache.invalidate` and add them to
 `manifests/services/chat.json`. Network's `principal_grants` and `DEFAULT_GRANTS` must grant
