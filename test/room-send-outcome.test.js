@@ -1,0 +1,88 @@
+'use strict';
+/**
+ * A room send over the socket is answered as one of three (CHAT-UX-01, the review of #1010): accepted
+ * (`room_sent` with the sender's ref and the stored id), refused (`room_error`, outcome 'refused': a rule of the
+ * room said no and nothing is stored, so the box may offer the words again) or unknown (`room_error`, outcome
+ * 'unknown': it may be stored, so the box must not offer it as unsent). A read that fails after the message is
+ * stored used to come back as a plain refusal, and the box put back words the room already had.
+ */
+const assert = require('assert');
+const { ids } = require('openvibe-contracts');
+const { boot, suite } = require('./helpers');
+
+const t = suite('room send outcome');
+let h, db, owner, writer, ws;
+const api = (method, path, u, body) => h.http(method, `/api/chat/rooms${path}`, { token: u && u.token, body });
+const stored = async (text) => Number((await h.db.get('SELECT COUNT(*) AS c FROM room_messages WHERE user_id = ? AND message = ?', [writer.id, text])).c);
+
+t('boot: a room, a member on its socket', async () => {
+    h = await boot();
+    db = require('../server/db/database');
+    owner = h.addUser('outcomeowner', { subject: ids.newId('user') });
+    writer = h.addUser('outcomewriter', { subject: ids.newId('user') });
+    for (const u of [owner, writer]) await h.ctx.upsertUser(h.live.users.get(u.id));
+    const made = await api('POST', '/', owner, { name: 'Outcome Hall' }); assert.strictEqual(made.status, 201, made.text);
+    assert.strictEqual((await api('POST', '/outcome-hall/join', writer)).body.role, 'member');
+    ws = await h.ws({ token: writer.token });
+    ws.sendJson({ type: 'join_room', room: 'outcome-hall' });
+    await ws.next((m) => m.type === 'room_joined');
+});
+
+t('accepted: the sender hears room_sent with its ref and the id', async () => {
+    ws.sendJson({ type: 'room_message', message: 'plain hello', ref: 'ok1' });
+    const sent = await ws.next((m) => m.type === 'room_sent' || m.type === 'room_error');
+    assert.strictEqual(sent.type, 'room_sent', JSON.stringify(sent));
+    assert.strictEqual(sent.ref, 'ok1');
+    const msg = await ws.next((m) => m.type === 'room_message' && m.message.message === 'plain hello');
+    assert.strictEqual(sent.id, msg.message.id);
+});
+
+t('a read failing after the message is stored is accepted, never a refusal', async () => {
+    const get = db.get;
+    let armed = true;
+    db.get = async function (sql, ...rest) {
+        if (armed && /WHERE m\.id = \?/.test(String(sql))) { armed = false; throw new Error('the read after the insert failed'); }
+        return get.call(this, sql, ...rest);
+    };
+    try {
+        ws.sendJson({ type: 'room_message', message: 'stored then unread', ref: 'late1' });
+        const answer = await ws.next((m) => (m.type === 'room_sent' || m.type === 'room_error') && m.ref === 'late1');
+        assert.strictEqual(armed, false, 'the read failed once');
+        assert.strictEqual(answer.type, 'room_sent', `a stored message is not refused: ${JSON.stringify(answer)}`);
+        assert.strictEqual(await stored('stored then unread'), 1, 'stored once');
+        const row = await h.db.get('SELECT id FROM room_messages WHERE user_id = ? AND message = ?', [writer.id, 'stored then unread']);
+        assert.strictEqual(answer.id, Number(row.id));
+        // The room still gets it: the server reads it again (a read, not a second send).
+        await ws.next((m) => m.type === 'room_message' && m.message.message === 'stored then unread');
+    } finally { db.get = get; }
+});
+
+t('a failure that may have stored it is unknown, with its ref, and leaks nothing', async () => {
+    const tx = db.tx;
+    let armed = true;
+    db.tx = async function (fn, opts) {
+        const out = await tx.call(this, fn, opts);
+        if (armed) { armed = false; throw new Error('connection dropped at commit (internal detail)'); }
+        return out;
+    };
+    try {
+        ws.sendJson({ type: 'room_message', message: 'maybe stored', ref: 'unk1' });
+        const answer = await ws.next((m) => (m.type === 'room_sent' || m.type === 'room_error') && m.ref === 'unk1');
+        assert.strictEqual(answer.type, 'room_error', JSON.stringify(answer));
+        assert.strictEqual(answer.outcome, 'unknown', `not a definite refusal: ${JSON.stringify(answer)}`);
+        assert.strictEqual(answer.code, 'rooms.unconfirmed');
+        assert.ok(!/internal detail/.test(answer.message), 'the error text stays on the server');
+        assert.strictEqual(await stored('maybe stored'), 1, 'it was in fact stored: the client must not offer it as unsent');
+    } finally { db.tx = tx; }
+});
+
+t('a rule of the room is a definite refusal, and nothing is stored', async () => {
+    assert.strictEqual((await api('PATCH', '/outcome-hall', owner, { slow_seconds: 600 })).status, 200);
+    ws.sendJson({ type: 'room_message', message: 'too soon', ref: 'slow1' });
+    const answer = await ws.next((m) => (m.type === 'room_sent' || m.type === 'room_error') && m.ref === 'slow1');
+    assert.deepStrictEqual([answer.type, answer.code, answer.outcome], ['room_error', 'rooms.slow_mode', 'refused']);
+    assert.strictEqual(await stored('too soon'), 0);
+    ws.close();
+});
+
+t.run(() => h && h.close());

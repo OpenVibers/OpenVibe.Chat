@@ -418,42 +418,57 @@ async function post(room, user, text, { now = Date.now(), ai = true, timezone = 
         await announceMessage(room, user, Number(r.lastInsertRowid), message, now);
         return Number(r.lastInsertRowid);
     });
-    // The files live as long as the message: Media keeps them with it (the kept window, not the 24 hours
-    // an unsent file has). A file that cannot be kept takes the message with it, so a room never shows a file
-    // that is already gone.
-    for (const att of mediaFiles) {
-        let kept = false;
-        try { kept = await mediaAttachments.keepAttachment(att.id, user.subject_id, String(id)); }
-        catch (err) { console.warn('[Chat] could not keep the attachment ' + att.id + ': ' + err.message); }
-        if (kept) continue;
-        await db.run('UPDATE room_messages SET is_deleted = 1, deleted_by = ? WHERE id = ?', [user.id, id]);
-        await messageAttachments.dropRows(id);
-        if (room.visibility === 'public') await announceDeleted(room, [id]);
-        fail(502, 'rooms.attachment_keep_failed', 'One of the attached files could not be kept with the message');
+    // From here the message is stored. A failure after this point (a read, the activity) must never come back as a
+    // refusal: the sender would get the words back and send them twice. It carries `stored` (the message's id) so
+    // the socket answers "sent". The one exception is a file Media would not keep: that takes the message back, and
+    // once it is taken back the send is refused.
+    let takenBack = false;
+    try {
+        return await afterStored();
+    } catch (err) {
+        if (takenBack) throw err instanceof RoomError ? err : new RoomError(502, 'rooms.attachment_keep_failed', 'One of the attached files could not be kept with the message');
+        if (err && typeof err === 'object') err.stored = id;
+        throw err;
     }
-    const row = await messageById(id);
-    if (pending) linkCards.fillLater('room_messages', id, pending, message);
-    // General address previews are a background job: the message and its response never wait on another site.
-    if (room.link_previews !== false) linkPreviews.schedule({ scope: 'room', messageId: id, text: message, room: { id: room.id, slug: room.slug } });
-    // Activity: the people this names, and the person it answers (server/chat/activity.js). A failure here never
-    // takes a message back.
-    const activity = require('../chat/activity');
-    await activity.mentionsInRoom({ room, message: row, actor: user, recipients });
-    if (replyTo) await activity.replyInRoom({ room, message: row, parent: replyTo, actor: user });
-    // The chat plays commands of an agent stream's room (Agent Streams S6): '!do', '!vote', and the
-    // moderators' '!skip', '!remove' and '!pin'. They are handled after the message is out, so a request is
-    // a message of the room and a thumbs up on it is a vote.
-    if (kindOf(room) === 'agent_stream' && body.startsWith('!')) {
-        try {
-            await require('../chat/play-queue').handleCommand(room, user, body, { access: a, now, messageId: row.id });
-        } catch (err) {
-            console.error('[Chat] the play command failed:', err.message);
+    async function afterStored() {
+        // The files live as long as the message: Media keeps them with it (the kept window, not the 24 hours
+        // an unsent file has). A file that cannot be kept takes the message with it, so a room never shows a file
+        // that is already gone.
+        for (const att of mediaFiles) {
+            let kept = false;
+            try { kept = await mediaAttachments.keepAttachment(att.id, user.subject_id, String(id)); }
+            catch (err) { console.warn('[Chat] could not keep the attachment ' + att.id + ': ' + err.message); }
+            if (kept) continue;
+            await db.run('UPDATE room_messages SET is_deleted = 1, deleted_by = ? WHERE id = ?', [user.id, id]);
+            takenBack = true;
+            await messageAttachments.dropRows(id);
+            if (room.visibility === 'public') await announceDeleted(room, [id]);
+            fail(502, 'rooms.attachment_keep_failed', 'One of the attached files could not be kept with the message');
         }
+        const row = await messageById(id);
+        if (pending) linkCards.fillLater('room_messages', id, pending, message);
+        // General address previews are a background job: the message and its response never wait on another site.
+        if (room.link_previews !== false) linkPreviews.schedule({ scope: 'room', messageId: id, text: message, room: { id: room.id, slug: room.slug } });
+        // Activity: the people this names, and the person it answers (server/chat/activity.js). A failure here never
+        // takes a message back.
+        const activity = require('../chat/activity');
+        await activity.mentionsInRoom({ room, message: row, actor: user, recipients });
+        if (replyTo) await activity.replyInRoom({ room, message: row, parent: replyTo, actor: user });
+        // The chat plays commands of an agent stream's room (Agent Streams S6): '!do', '!vote', and the
+        // moderators' '!skip', '!remove' and '!pin'. They are handled after the message is out, so a request is
+        // a message of the room and a thumbs up on it is a vote.
+        if (kindOf(room) === 'agent_stream' && body.startsWith('!')) {
+            try {
+                await require('../chat/play-queue').handleCommand(room, user, body, { access: a, now, messageId: row.id });
+            } catch (err) {
+                console.error('[Chat] the play command failed:', err.message);
+            }
+        }
+        // A message naming one of the room's AI members (@handle) gets its answer after this one is out. `ai: false` posts
+        // without one (a Vibe chat's Research, Agent or Code request: the answer comes from the task instead).
+        if (ai) setImmediate(() => { require('./ai-members').afterPost(room, row, user, { timezone }).catch(() => {}); });
+        return row;
     }
-    // A message naming one of the room's AI members (@handle) gets its answer after this one is out. `ai: false` posts
-    // without one (a Vibe chat's Research, Agent or Code request: the answer comes from the task instead).
-    if (ai) setImmediate(() => { require('./ai-members').afterPost(room, row, user, { timezone }).catch(() => {}); });
-    return row;
 }
 
 /** A message from one of the room's AI members (server/rooms/ai-members.js): user_id 0, the member's id. */

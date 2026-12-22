@@ -2121,8 +2121,12 @@
           applyEdit(m.message.id, m.message);
         } else if (m.type === 'room_message_deleted' && m.room === cfg.room) {
           var x = feed.querySelector('[data-id="' + m.id + '"]'); if (x) x.remove();
+        } else if (m.type === 'room_sent') {
+          settle(m.ref, null);
+          // Stored, though the room's broadcast may not have come (a read failed after it was stored): fetch it.
+          if (Number(m.id) > latest && !feed.querySelector('[data-id="' + Number(m.id) + '"]')) catchUpRoom();
         } else if (m.type === 'room_error' && m.message) {
-          giveBack(m.ref);
+          settle(m.ref, m);
           showError(m.message);
         } else if (m.type === 'room_left') {
           showError('You can no longer read this room.'); setTimeout(function () { location.href = cfg.back || '/rooms'; }, 1500);
@@ -2136,18 +2140,56 @@
       ws.onclose = function () { if (live) live.hidden = true; setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); };
     }
     connect();
-    // CHAT-UX-01 (12-21): the words of each send until the room answers. A refusal (slow mode, "Slow down a little",
-    // spam, too long) names its send, and the box gets those words back with focus instead of leaving it empty;
-    // anything typed since stays after them.
-    var sentWords = {};
-    function giveBack(ref) {
-      var words = ref && Object.prototype.hasOwnProperty.call(sentWords, ref) ? sentWords[ref] : null;
-      if (ref) delete sentWords[ref];
-      if (!words || !input) return;
-      var now = input.value.trim();
-      input.value = now && now !== words ? words + '\n' + now : words;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.focus();
+    // CHAT-UX-01 (12-21): each send is kept (its words and its files) until the room answers it by its ref.
+    // Accepted (room_sent): forgotten. Refused (a room rule said no, nothing stored): the words go back in the box only
+    // when the box is empty and the send had no files; otherwise the send waits in the "Not sent" list above the box,
+    // apart from what is being typed, so two refusals, a late one, or the same words twice never merge into one
+    // message. Unknown (it may be stored): never back in the box, listed as not confirmed. Nothing is sent again
+    // unless the person presses Send again.
+    var pending = {}, held = null;
+    function newRef() { return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+    function boxEmpty() { return !input.value.trim() && !pickedFiles(form).length; }
+    function sendRoom(send) {
+      var ref = newRef();
+      pending[ref] = send;
+      ws.send(JSON.stringify({ type: 'room_message', message: send.text, attachments: send.files, ref: ref }));
+    }
+    function settle(ref, err) {
+      var send = ref && Object.prototype.hasOwnProperty.call(pending, ref) ? pending[ref] : null;
+      if (ref) delete pending[ref];
+      if (!send || !err || !input) return;
+      var refused = err.outcome === 'refused';
+      if (!refused) catchUpRoom();
+      if (refused && send.text && !send.files.length && boxEmpty()) {
+        input.value = send.text;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+        return;
+      }
+      hold(send, refused);
+    }
+    function hold(send, refused) {
+      if (!held) {
+        held = el('ul', 'oc-held'); held.setAttribute('aria-label', 'Messages not sent');
+        (form || feed).insertAdjacentElement('beforebegin', held);
+      }
+      var li = el('li', 'oc-held-item' + (refused ? '' : ' oc-held-unknown'));
+      li.appendChild(el('span', 'oc-held-state', refused ? 'Not sent' : 'Not confirmed: check the room first'));
+      if (send.text) li.appendChild(el('span', 'oc-held-text', send.text));
+      if (send.files.length) li.appendChild(el('span', 'oc-held-files', send.files.length === 1 ? '1 file' : send.files.length + ' files'));
+      function drop() { li.remove(); if (held && !held.children.length) { held.remove(); held = null; } }
+      function button(label, run) { var x = el('button', 'ovk-btn ovk-btn--quiet', label); x.type = 'button'; x.addEventListener('click', run); li.appendChild(x); }
+      button('Send again', function () {
+        if (!ws || ws.readyState !== 1) { showError('Not connected yet. Try again in a moment.'); return; }
+        drop(); sendRoom(send);
+      });
+      if (send.text && !send.files.length) button('Edit', function () {
+        if (!boxEmpty()) { showError('Send or clear what is in the box first.'); return; }
+        drop();
+        input.value = send.text; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
+      });
+      button('Discard', drop);
+      held.appendChild(li);
     }
     if (form && input) {
       form.addEventListener('submit', function (e) {
@@ -2157,9 +2199,7 @@
         if (!text && !files.length) { e.preventDefault(); return; }
         if (!ws || ws.readyState !== 1) return;
         e.preventDefault();
-        var ref = 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-        if (text) { sentWords[ref] = text; setTimeout(function () { delete sentWords[ref]; }, 60000); }
-        ws.send(JSON.stringify({ type: 'room_message', message: text, attachments: files, ref: ref }));
+        sendRoom({ text: text, files: files });
         recordChatView();
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
         clearPickedFiles(form);
