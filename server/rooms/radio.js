@@ -55,7 +55,8 @@ async function state(row, party, { user = null, key = null } = {}) {
 async function change(row, party, user, action, input = {}) {
     const access = user ? await rooms.access(row, user) : null;
     if (!access || !access.read) fail(404, 'rooms.not_found', 'No such room');
-    if (!party || party.party_kind !== 'radio' || party.ended_at) fail(409, 'radio.party', 'This is not an active listening party');
+    if (!party || party.party_kind !== 'radio') fail(409, 'radio.party', 'This is not an active listening party');
+    if (party.ended_at) fail(410, 'party.ended', 'This party has ended');
     const isHost = user.subject_id === party.host_subject;
     const shared = { id: row.id, slug: row.slug };
     for (let tries = 0; tries < 5; tries++) {
@@ -78,12 +79,24 @@ async function change(row, party, user, action, input = {}) {
         } else fail(422, 'radio.action', 'Unknown queue action');
         const allow = action === 'allow' ? input.allow_everyone === true : old.allow_everyone;
         const updated = await db.get(`UPDATE room_parties SET radio_track = ?, radio_queue = ?, radio_allow_all = ?, radio_version = radio_version + 1
-            WHERE room_id = ? AND radio_version = ? RETURNING radio_version`, [current ? JSON.stringify(current) : null, JSON.stringify(queue), allow, row.id, old.version]);
-        if (!updated) continue;
+            WHERE room_id = ? AND radio_version = ? AND ended_at IS NULL RETURNING radio_version`, [current ? JSON.stringify(current) : null, JSON.stringify(queue), allow, row.id, old.version]);
+        if (!updated) {
+            // Lost to another change, or to End: a change that reaches an ended party stops here, never writes after it.
+            const now = await db.get('SELECT ended_at FROM room_parties WHERE room_id = ?', [row.id]);
+            if (!now || now.ended_at) fail(410, 'party.ended', 'This party has ended');
+            continue;
+        }
         if (action === 'skip') {
-            const sync = await clock.set(shared, user.subject_id, current
-            ? { media: current.audio_url, position_ms: 0, paused: false, rate: 1 }
-            : { position_ms: 0, paused: true });
+            let sync;
+            try {
+                sync = await clock.set(shared, user.subject_id, current
+                ? { media: current.audio_url, position_ms: 0, paused: false, rate: 1 }
+                : { position_ms: 0, paused: true });
+            } catch (err) {
+                // End landed between the queue and the clock: the party stays where End left it.
+                if (err && err.code === 'party.ended') fail(410, 'party.ended', 'This party has ended');
+                throw err;
+            }
             require('../chat/chat-server').broadcastToRoom(row.id, { type: 'sync', room: row.slug, state: sync });
         }
         const result = { current, queue, allow_everyone: allow, version: Number(updated.radio_version) };

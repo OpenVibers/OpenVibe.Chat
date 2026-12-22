@@ -327,6 +327,7 @@ async function setSync(row, party, user, { position_s: position, playing } = {})
     if (!user || Number(user.id) !== Number(party.host_user_id)) fail(403, 'party.not_host', 'Only the host moves the party');
     if (kindOfParty(party) === 'media' || kindOfParty(party) === 'radio') fail(409, 'party.clock', 'A media party follows the room\'s shared clock; the remote moves it');
     if (party.mode === 'live') fail(409, 'party.live_edge', 'A live party follows the live edge; there is no position to set');
+    if (party.ended_at) fail(410, 'party.ended', 'This party has ended');
     let pos = party.position_s;
     if (position !== undefined) {
         const n = Number(position);
@@ -334,7 +335,8 @@ async function setSync(row, party, user, { position_s: position, playing } = {})
         pos = n;
     }
     const play = playing === undefined ? party.playing : !!playing;
-    await db.run('UPDATE room_parties SET position_s = ?, playing = ?, position_at = now() WHERE room_id = ?', [pos, play, party.room_id]);
+    const moved = await db.get('UPDATE room_parties SET position_s = ?, playing = ?, position_at = now() WHERE room_id = ? AND ended_at IS NULL RETURNING room_id', [pos, play, party.room_id]);
+    if (!moved) fail(410, 'party.ended', 'This party has ended');
     const fresh = await bySlug(row.slug);
     return view(fresh, partyOf(fresh));
 }
@@ -346,12 +348,29 @@ async function count(agentStreamId) {
     return { count: Number(row && row.n) || 0 };
 }
 
+/**
+ * The host ends the party. ended_at is the terminal state: from the moment it is written, the room's clock, its
+ * remote, its music, its Radio queue and its chat refuse every move (each checks it in the statement that writes), and
+ * a move still on its way loses. Then, behind any move already queued, the clock pauses where it stands and nobody
+ * holds the remote, and every page still open on the room is told (`party_ended`) so it stops offering controls.
+ */
 async function end(row, party, user) {
     if (!user || Number(user.id) !== Number(party.host_user_id)) fail(403, 'party.not_host', 'Only the host ends the party');
-    await db.run("UPDATE room_parties SET ended_at = now(), playing = false, music_state = NULL, music_version = music_version + 1, desktop_state = CASE WHEN party_kind = 'desktop' THEN 'stopped' ELSE desktop_state END WHERE room_id = ? AND ended_at IS NULL", [party.room_id]);
+    const ended = await db.get("UPDATE room_parties SET ended_at = now(), playing = false, music_state = NULL, music_version = music_version + 1, desktop_state = CASE WHEN party_kind = 'desktop' THEN 'stopped' ELSE desktop_state END WHERE room_id = ? AND ended_at IS NULL RETURNING ended_at", [party.room_id]);
     if (party.party_kind === 'desktop') await pool.releaseRoom(party.room_id, 'ended');
     const fresh = await bySlug(row.slug);
-    return view(fresh, partyOf(fresh), { where: await pool.where(party.room_id) });
+    const out = view(fresh, partyOf(fresh), { where: await pool.where(party.room_id) });
+    if (ended) {
+        const room = { id: row.id, slug: row.slug };
+        try { await syncClock.stop(room, user.subject_id || String(user.id)); } catch (err) { console.warn('[Parties] end clock:', err && err.message); }
+        try { await controlLease.end(room); } catch (err) { console.warn('[Parties] end remote:', err && err.message); }
+        try {
+            require('../chat/chat-server').broadcastToRoom(row.id, { type: 'party_ended', room: row.slug, ended_at: out.ended_at || null });
+        } catch (err) {
+            console.warn('[Parties] end broadcast:', err && err.message);
+        }
+    }
+    return out;
 }
 
 /**

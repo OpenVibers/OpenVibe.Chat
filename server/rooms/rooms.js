@@ -369,6 +369,12 @@ async function post(room, user, text, { now = Date.now(), ai = true, timezone = 
         if (!a.role) fail(403, 'rooms.join_first', a.kind === 'system' ? 'Only OpenVibe staff post announcements here' : 'Join the room to post');
         fail(403, 'rooms.read_only', a.kind === 'system' ? 'Only OpenVibe staff post announcements here' : 'Your role in this room is read-only');
     }
+    // An ended party's chat stays to read, not to write (its page draws no box): a message from a page still open
+    // when End landed is refused, like its remote and its clock.
+    if (kindOf(room) === 'party') {
+        const party = await db.get('SELECT ended_at FROM room_parties WHERE room_id = ?', [room.id]);
+        if (party && party.ended_at) fail(410, 'party.ended', 'This party has ended; its chat stays here to read');
+    }
     const body = String(text || '').replace(/\r\n/g, '\n').trim();
     // A message may be a file with no words (a picture alone is a message, as on any social app).
     if (!body && !(Array.isArray(attachments) && attachments.length)) fail(422, 'rooms.empty', 'Write something first');

@@ -640,6 +640,10 @@ class ChatServer {
                 client.roomSlug = room.slug;
                 if (previous) await this._afterPresence(previous.id, previous.slug);
                 this.sendTo(ws, { type: 'room_joined', room: room.slug, kind: a.kind, role: a.role, subject: client.user?.subject_id || null, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk } });
+                // An ended party has no timeline or remote to follow: a page that (re)joins one, such as a tab left
+                // open whose socket came back after End, is told so and stops offering controls.
+                const endedAt = room.kind === 'party' ? await this._partyEndedAt(room.id) : null;
+                if (endedAt) { this.sendTo(ws, { type: 'party_ended', room: room.slug, ended_at: endedAt }); break; }
                 // The shared clock and the control lease are the room's, not the socket's: a member joining
                 // gets the current timeline and the current holder (common.sync-clock@1, common.control-lease@1).
                 await this.sendRoomState(room, ws);
@@ -3005,8 +3009,13 @@ class ChatServer {
 
     /** True for a party room its host has ended: its remote and its clock stay where they stopped (12-08 recheck). */
     async _partyEnded(roomId) {
+        return !!(await this._partyEndedAt(roomId));
+    }
+
+    /** When a party room was ended, as an ISO time; null for a live party or any other room. */
+    async _partyEndedAt(roomId) {
         const row = await db.get('SELECT ended_at FROM room_parties WHERE room_id = ?', [roomId]);
-        return !!(row && row.ended_at);
+        return row && row.ended_at ? new Date(row.ended_at).toISOString() : null;
     }
 
     /** The signed-in subjects in a room now: the control lease's watchers, read from the sockets, not stored. */
