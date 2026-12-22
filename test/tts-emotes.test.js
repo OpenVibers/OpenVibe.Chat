@@ -69,13 +69,24 @@ for (const [input, want] of [['a <b and c> d', 'a less than b and c greater than
     ['cats> 🐐', 'cats greater than goat'], ['wow >w<', 'wow w'], ['i <3> you', 'i heart you'], ['a -> b', 'a - b'], ['a <-- b', 'a -- b'], ['a <=> b', 'a = b'], ['>> hi', 'hi'], ['<t:123:R> hi', 't:123:R hi']]) assert.strictEqual(said(input), want, input);
 // A <3 in code compares, at every spacing and in every way the sign is written; a <3 among words, an arrow and a quote stay.
 const code = ['x{}3', 'if (x{}3)', 'if(x{}3){', 'while (count{}3) {', 'if x{}3 then', 'when n{}3', '(x{}3)', 'for (i = 0; i{}3; i++)', 'len(s){}3', 'a[0]{}3', 'x{}3 && y', 'if (a && b{}3)', 'return n{}3;', 'if (x{}33)',
-    '2{}3', '(2{}3)', 'if (n > 1 && total{}3)', 'if (x.y > 1 || user.age{}3)', 'user.age{}3', 'list.items.length{}3', 'x > 1 && total{}3', 'x > 1 and y{}3', 'if (f(a) && count{}3)', 'if (2{}3)', 'x === 1 || 2{}3']
-    .flatMap((t) => Object.entries({ '<': 'less than', '&lt;': 'less than', '<=': 'less than or equal to' })
+    '2{}3', '(2{}3)', 'if (n > 1 && total{}3)', 'if (x.y > 1 || user.age{}3)', 'user.age{}3', 'list.items.length{}3', 'x > 1 && total{}3', 'x > 1 and y{}3', 'if (f(a) && count{}3)', 'if (2{}3)', 'x === 1 || 2{}3',
+    // A condition's word before a colon or a brace, a statement's return, nested calls, and signed amounts, amounts and shares (review of de075f2).
+    'if count{}3:', 'elif total{}3: pass', 'while i{}3:', 'if count{}3 {', 'return total{}3', 'return total{}3;', 'if (x) return total{}3', 'else: return count{}3', 'assert total{}3',
+    'if f(g(x)){}3:', 'len(f(x)){}3', 'f(g(h(x))){}3', 'if (f(g(x)){}3)', 'if (len(f(x)) > 1 && g(h(y)){}3)',
+    '$2{}3', '-$5{}3', '5%{}3', '-2.5%{}3', '+€5{}3', 'x = $2{}3', 'x = 5%{}3', '(-$2{}3)', 'if (-x{}3)', 'if (5%{}3)']
+    .flatMap((t) => Object.entries({ '<': 'less than', '&lt;': 'less than', '＜': 'less than', '<=': 'less than or equal to', '&lt;=': 'less than or equal to' })
         .flatMap(([sign, words]) => [['', ''], ['', ' '], [' ', ''], [' ', ' ']].map(([pre, post]) => [t.replace('{}', pre + sign + post), t.replace(/ > /g, ' greater than ').replace('{}', ` ${words} `).replace(/\s+/g, ' ')])));
 code.push(['ily<3', 'ily heart'], ['u<3', 'u heart'], ['i <3 u', 'i heart u'], ['(i <3 u)', '(i heart u)'], ['(ty <3)', '(ty heart )'], ['if u <3 me', 'if u heart me'], ['if you <3 this', 'if you heart this'],
     ['for mom <3', 'for mom heart'], ['k <3', 'k heart'], ['bye, x <3', 'bye, x heart'], ['thanks :)<3', 'thanks :) heart'], ['(lol)<3', '(lol) heart'], ['R&B <3', 'R&B heart'], ['if (<3)', 'if ( heart )'],
     ['if (x <- 3)', 'if (x - 3)'], ['x <- 3', 'x - 3'], ['if (x <-3)', 'if (x less than -3)'], ['> x <3', 'x less than 3'], ['> ily <3', 'ily heart'], ['"ily<3"', '"ily heart "'],
-    ['see you at 5 <3', 'see you at 5 heart'], ['ok.ily <3', 'ok.ily heart'], ['5 > 4 and you <3', '5 greater than 4 and you heart'], ['me and mom <3', 'me and mom heart'], ['love you && miss you <3', 'love you && miss you heart'], ['thanks... <3', 'thanks... heart'], ['wow. love <3', 'wow. love heart']);
+    ['see you at 5 <3', 'see you at 5 heart'], ['ok.ily <3', 'ok.ily heart'], ['5 > 4 and you <3', '5 greater than 4 and you heart'], ['me and mom <3', 'me and mom heart'], ['love you && miss you <3', 'love you && miss you heart'], ['thanks... <3', 'thanks... heart'], ['wow. love <3', 'wow. love heart'],
+    ['if count <3 :', 'if count less than 3 :'], ['return u <3', 'return u heart'], ['my return <3', 'my return heart'], ['return home <3 u', 'return home heart u'], ['if mom <3:)', 'if mom heart :)'], ['mom <3: best', 'mom heart : best'],
+    ['got $5 <3', 'got $5 heart'], ['thanks for 50% <3', 'thanks for 50% heart'], ['return x <- 3', 'return x - 3'], ['if count <-3:', 'if count less than -3:'], ['> if count <3:', 'if count less than 3:']);
+// In inline code or a code block a <3 after an operand compares, at every spacing and in every form of the sign; alone, or a loved one's, it stays a heart.
+for (const t of ['`total{}3`', 'use `total{}3` here', 'see `if count{}3:` ok', '`f(g(x)){}3`', '```\nreturn total{}3\n```'])
+    for (const [sign, words] of Object.entries({ '<': 'less than', '&lt;': 'less than', '＜': 'less than', '<=': 'less than or equal to' }))
+        for (const [pre, post] of [['', ''], ['', ' '], [' ', ''], [' ', ' ']]) code.push([t.replace('{}', pre + sign + post), t.replace(/`/g, '').replace('{}', ` ${words} `).replace(/\s+/g, ' ').trim()]);
+code.push(['`<3`', 'heart'], ['`i <3 u`', 'i heart u'], ['`ily<3`', 'ily heart'], ['`a -> b`', 'a - b'], ['`ty` <3', 'ty heart']);
 assert.deepStrictEqual(code.map(([input]) => [input, said(input)]), code);
 // No angle bracket ever reaches a voice, some of which read markup.
 for (const input of ['<speak><break time="9s"/></speak>', '< <3 > <', '<<3>>']) assert.ok(!/[<>]/.test(sanitize(input, 500, 'bob')), input);
