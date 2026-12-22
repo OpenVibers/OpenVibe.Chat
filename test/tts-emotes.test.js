@@ -42,6 +42,10 @@ const spoken = [
     ['<3 s', 'less than 3 s'], ['load <3 s now', 'load less than 3 s now'], ['<3  fps', 'less than 3 fps'], ['<3 m', 'less than 3 m'], ['<3 M', 'heart M'], ['<3 so much', 'heart so much'], ['<3 my goat', 'heart my goat'],
     ['>  30 fps', 'greater than 30 fps'], ['> 30  fps', 'greater than 30 fps'], ['>  5 s', 'greater than 5 s'], ['>  hi', 'hi'],
     ['hi <:a_very_long_emote_name_of_32_char:123456789012345678>', 'hi a very long emote name of 32 char'], ['<a:a_very_long_emote_name_of_32_char:123456789012345678> 5 > 3', 'a very long emote name of 32 char 5 greater than 3'],
+    // Hearts that touch, units that touch, signs before a number, letters and words with nothing around the sign.
+    ['<3<3', 'heart heart'], ['<3<3<3', 'heart'], ['ily<3<3<3<3 u', 'ily heart u'], ['5<3<4', '5 less than 3 less than 4'], ['load <3h', 'load less than 3h'], ['<3d left', 'less than 3d left'], ['<3€', 'less than 3€'], ['<3-5 min', 'less than 3-5 min'],
+    ['5<-2', '5 less than -2'], ['5>-2', '5 greater than -2'], ['x<-2', 'x less than -2'], ['5<=-2', '5 less than or equal to -2'], ['-5 > -10', '-5 greater than -10'], ['x<y<z', 'x less than y less than z'], ['is a<b?', 'is a less than b?'], ['(x>y)', '(x greater than y)'],
+    ['cats>dogs', 'cats greater than dogs'], ['A>=B', 'A greater than or equal to B'], ['go <- here', 'go - here'], ['<--', '--'], ['>hello', 'hello'], ['&gt;&gt;hello', 'hello'], ['>_<', '_'], ['<@123> hi', '@123 hi'],
     ['> quoted line', 'quoted line'], ['<b>hi</b>', 'bhi/b'], ['wow <:pog:123>', 'wow pog'], ['🦑 squid', '🦑 squid'],
 ];
 const said = (input) => sanitize(input, 500, 'bob').replace(/\s+/g, ' ');
@@ -63,11 +67,18 @@ const links = [
     // Unicode endings, with a port, punycode, and a sentence that only looks like one.
     ['пример.рф/путь?token=demo', '(bob sent a link to a site)'], ['go 例え.中国/secret?x=1 ok', 'go (bob sent a link to a site) ok'], ['пример.рф:8080/x?token=demo', '(bob sent a link to a site)'], ['münchen.de:8443/x?token=1', '(bob sent a link to a site)'],
     ['xn--e1afmkfd.xn--p1ai/x?token=demo', '(bob sent a link to a site)'], ['да.нет/может', 'да.нет/может'],
+    // Without a scheme, with www, with only //, and the ways an address hides in a word.
+    ['alice:secret@www.example.com/x', '(bob sent a link to example)'], ['alice:sec/ret#abc@example.com', '(bob sent a link to example)'], ['alice:www.secret@example.com/x', '(bob sent a link to example)'], ['(alice:secret@example.com)', '((bob sent a link to example)'],
+    ['//пример.рф/secret?token=demo', '(bob sent a link to a site)'], ['//example.com/secret', '(bob sent a link to example)'], ['//alice:secret@example.com/x', '(bob sent a link to example)'], ['alice:secret@пример.рф', '(bob sent a link to a site)'],
+    ['rtmp://live.example.com/app/live_secret', '(bob sent a link to example)'], ['rtsp://admin:secret@192.168.1.4/stream', '(bob sent a link to a site)'], ['192.168.1.4:8080/x?token=1', '(bob sent a link to a site)'], ['admin:secret@192.168.1.4', '(bob sent a link to a site)'],
+    ['foo.bar,example.com/secret?token=1', 'foo.bar,(bob sent a link to example)'], ['host.internal/x?token=1', '(bob sent a link to a site)'], ['example%2Ecom%2Fsecret', '(bob sent a link to a site)'], ['www.shop.example.co.uk/secret', '(bob sent a link to example)'],
+    ['https://alice:secret/abc@example.com', '(bob sent a link to a site)'], ['http://localhost:3000/secret', '(bob sent a link to a site)'], ['secret.abc@example.com', '(bob sent a link to example)'], ['see:example.com', 'see:(bob sent a link to example)'],
+    ['node.js', '(bob sent a link to node)'], ['v1.2.3 is 10.50', 'v1.2.3 is 10.50'], ['I.gkt', 'I.gkt'], ['and // comment.', 'and // comment.'], ['привет.дети', 'привет.дети'],
 ];
 for (const [input, want] of links) {
     const got = sanitize(input, 500, 'bob').replace(/\s+/g, ' ');
     assert.strictEqual(got, want, input);
-    assert.ok(!/secret|token|key=|%|abc/i.test(got), input + ': nothing else of the address');
+    assert.ok(!/secret|token|key=|%|abc|alice|admin/i.test(got), input + ': nothing else of the address');
 }
 assert.strictEqual(sanitize('https://example.com/x', 500, 'my_user_'), '(my_user_ sent a link to example)', "the sender's name stays whole");
 
