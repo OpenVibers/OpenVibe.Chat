@@ -27,7 +27,7 @@ const seo = require('openvibe-shared/seo');
 const { renderPage, esc } = require('../web/layout');
 const { createChatArchive } = require('./archive');
 const OVTerms = require('openvibe-shared/ov-terms');
-const { createTermsLinker } = require('./terms-linker');
+const { createTermsLinker, linkProse } = require('./terms-linker');
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PLATFORM_NAMES = { youtube: 'YouTube', kick: 'Kick', twitch: 'Twitch', rs: 'RobotStreamer' };
@@ -95,20 +95,44 @@ function authorHtml(m) {
     return name; // anon reads 'guest'; deleted reads 'deleted account' — plain, no lookup route
 }
 
-/** Escape text, then mark the (escaped) query's matches. Split/join keeps escaping honest. */
-function markedText(text, q) {
-    const safe = esc(text || '');
-    const needle = q ? esc(String(q).trim()) : '';
-    if (!needle) return safe;
-    const lower = safe.toLowerCase(), want = needle.toLowerCase();
-    let out = '', i = 0;
+/** Query highlight spans on the raw text (so a phrase can span a link boundary). */
+function highlightSpans(text, q) {
+    const src = String(text == null ? '' : text);
+    const needle = q ? String(q).trim() : '';
+    if (!needle) return [];
+    const lower = src.toLowerCase(), want = needle.toLowerCase();
+    const spans = [];
+    let i = 0;
     for (;;) {
         const at = lower.indexOf(want, i);
-        if (at < 0) { out += safe.slice(i); break; }
-        out += `${safe.slice(i, at)}<mark>${safe.slice(at, at + needle.length)}</mark>`;
+        if (at < 0) break;
+        spans.push([at, at + needle.length]);
         i = at + needle.length;
     }
+    return spans;
+}
+
+/** Escape a source range and wrap the intersections with highlight spans in <mark>. */
+function markedRange(src, start, end, spans) {
+    let out = '', pos = start;
+    for (const [a, b] of spans || []) {
+        const s = Math.max(a, start), e = Math.min(b, end);
+        if (e <= s || e <= pos) continue;
+        const from = Math.max(s, pos);
+        if (from > pos) out += esc(src.slice(pos, from));
+        out += `<mark>${esc(src.slice(from, e))}</mark>`;
+        pos = e;
+    }
+    if (pos < end) out += esc(src.slice(pos, end));
     return out;
+}
+
+/** Escape text, then mark the query's matches (plain-text fallback, no term links). */
+function markedText(text, q) {
+    const src = String(text == null ? '' : text);
+    const spans = highlightSpans(src, q);
+    if (!spans.length) return esc(src);
+    return markedRange(src, 0, src.length, spans);
 }
 
 // 12-19: a message logged from an outside platform says where it was sent (the platform's channel) and links that day
@@ -124,12 +148,16 @@ function whereHtml(m) {
 
 function linkedTextHtml(text, { q = '', matcher = null, self = null, mentions = null } = {}) {
     const src = String(text == null ? '' : text);
-    if (!matcher || !matcher.size) return markedText(src, q);
     let parts;
-    try { parts = OVTerms.linkText(src, { matcher, self }); } catch { return markedText(src, q); }
+    if (!matcher || !matcher.size) parts = [{ start: 0, end: src.length, text: src }];
+    else {
+        try { parts = linkProse(src, { matcher, self }); }
+        catch { parts = [{ start: 0, end: src.length, text: src }]; }
+    }
+    const spans = highlightSpans(src, q);
     let html = '';
     for (const part of parts) {
-        const inner = markedText(part.text, q);
+        const inner = markedRange(src, part.start, part.end, spans);
         if (part.term && part.term.url) {
             html += `<a class="ov-term" href="${esc(part.term.url)}" data-ov-term="${esc(part.term.id)}" data-ov-tip="${esc(part.term.label)}"${part.term.summary ? ` data-ov-tip-sub="${esc(part.term.summary)}"` : ''}>${inner}</a>`;
             if (mentions && !mentions.has(part.term.id)) mentions.set(part.term.id, part.term);
@@ -196,8 +224,8 @@ function createLogRoutes({ config, terms = null }) {
     async function dayPage(req, res, { base, heading, scopeOpts, jsonLdHeadline }) {
         const day = req.params.day;
         if (!validDay(day)) return notFound(req, res, 'That date');
-        const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: 200, cursor: req.query.cursor || undefined });
         const matcher = await matcherNow();
+        const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: 200, cursor: req.query.cursor || undefined });
         const mentions = new Map();
         const listHtml = page.messages.length ? messageList(page.messages, { matcher, self: SELF, mentions }) : '<p>No public archived messages this day.</p>';
         const cache = 'no-store'; // viewer chrome + instant removal: never shared-cacheable (see header)
@@ -295,9 +323,9 @@ function createLogRoutes({ config, terms = null }) {
     router.get('/logs/u/:name', wrap(async (req, res) => {
         const name = String(req.params.name || '');
         const platform = String(req.query.platform || '').trim() || null;
+        const matcher = await matcherNow();
         const { person, messages: rows, nextCursor } = await archive.personPage(name, { platform, limit: 100, cursor: req.query.cursor || undefined });
         const page = { messages: rows, nextCursor };
-        const matcher = await matcherNow();
         const listHtml = page.messages.length ? messageList(page.messages, { matcher, self: SELF }) : '<p>Nothing public is archived for this name.</p>';
         const badge = person.platform ? `<span class="ov-logs-badge">${esc(PLATFORM_NAMES[String(person.platform).toLowerCase()] || person.platform)}</span>` : '';
         const kindNote = person.kind === 'deleted' ? ' (account deleted)' : person.kind === 'unknown' ? '' : '';
@@ -315,14 +343,14 @@ function createLogRoutes({ config, terms = null }) {
     }));
 
     router.get('/logs/m/:ref', wrap(async (req, res) => {
+        const matcher = await matcherNow();
         const found = await archive.message(req.params.ref, { context: 10 });
         if (!found) return notFound(req, res, 'That message');
         const m = found.message;
-        const matcher = await matcherNow();
         const mentions = new Map();
-        const beforeHtml = found.before.map((b) => messageLi(b, { matcher, self: SELF, mentions })).join('');
+        const beforeHtml = found.before.map((b) => messageLi(b, { matcher, self: SELF })).join('');
         const targetHtml = messageLi(m, { target: true, matcher, self: SELF, mentions });
-        const afterHtml = found.after.map((a) => messageLi(a, { matcher, self: SELF, mentions })).join('');
+        const afterHtml = found.after.map((a) => messageLi(a, { matcher, self: SELF })).join('');
         const where = m.source === 'room' ? 'room message' : m.scope === 'global' ? 'global chat message' : 'channel chat message';
         const note = req.query.removal === 'requested'
             ? '<p class="ov-logs-note" role="status">Removal request received. A moderator will review it.</p>'
@@ -376,10 +404,10 @@ function createLogRoutes({ config, terms = null }) {
         const platform = String(req.query.platform || '').trim() || null;
         const after = String(req.query.after || '').trim() || null;
         const before = String(req.query.before || '').trim() || null;
+        const matcher = await matcherNow();
         const page = q.trim()
             ? await archive.search({ q, scope, person: from, platform, after, before, order: 'desc', limit: 50, cursor: req.query.cursor || undefined })
             : { messages: [], nextCursor: null };
-        const matcher = await matcherNow();
         const resultsHtml = q.trim()
             ? (page.messages.length ? messageList(page.messages, { q, matcher, self: SELF }) : '<p>No public archived messages match. Removed, private and opted-out messages never appear here.</p>')
             : '<p>Type words to search every public message in the archive.</p>';

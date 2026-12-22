@@ -70,6 +70,9 @@ t('boot: archive pages link terms without touching profile text or self-hosted t
     await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9301, ?, ?, ?)', ['termsuser', 'Terms User', TS]);
     await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id) VALUES (9301, 'term-room', 'term-room', 'community', 'public', 9301, NULL)");
     await db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (9301, 9301, 9301, ?, ?, ?, 0)', [TS, TEXT, `${DAY}T10:15:00.000Z`]);
+    // Long enough to pass the shared linker's density rule (one link per 60 words) for the one-word alias mid-sentence.
+    const LONG_CONNECT = Array.from({ length: 65 }, (_, i) => `word${i}`).join(' ') + ' then Try Connect today.';
+    await db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (9302, 9301, 9301, ?, ?, ?, 0)', [TS, LONG_CONNECT, `${DAY}T10:16:00.000Z`]);
 });
 
 t('day page links terms once, escapes HTML, skips self and carries mentions JSON-LD', async () => {
@@ -101,6 +104,65 @@ t('person, search and permalink pages link terms and keep marking', async () => 
     assert.ok(permalink.text.includes(LIVE_ANCHOR), 'permalink context links the term');
     assert.ok(permalink.text.includes('"@type":"DefinedTerm"'), 'permalink JSON-LD carries mentions');
     assert.strictEqual(h.netTerms.calls, 1, 'registry stays cached across pages');
+});
+
+t('prose eligibility, short-message link limit, cross-link highlights and target-only mentions', async () => {
+    const db = require('../server/db/database');
+    await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id) VALUES (9302, 'term-room2', 'term-room2', 'community', 'public', 9301, NULL)");
+    const add = (id, text, minute) => db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (?, 9302, 9301, ?, ?, ?, 0)', [id, TS, text, `${DAY}T10:${minute}:00.000Z`]);
+    await add(9311, 'See https://openvibe.live/OpenVibe.Live and [OpenVibe.Live](https://example.test/x) plus www.openvibe.live/Connect now', '01');
+    await add(9312, "Say \"OpenVibe.Live\" and “Connect” and 'OpenVibe.Live' and `OpenVibe.Live`", '02');
+    await add(9313, '# OpenVibe.Live heading\n> OpenVibe.Live quote\n```\nOpenVibe.Live hidden\n```\nPing @OpenVibe.Live or @Connect', '03');
+    await add(9314, 'Watch OpenVibe.Live and Connect with OpenVibe.Live today', '05');
+    await add(9315, 'Plain OpenVibe.Live prose', '06');
+    await add(9316, 'Watch OpenVibe.Live today', '07');
+    await add(9317, 'Some Connect prose', '08');
+    const r = await req(`/logs/rooms/term-room2/${DAY}`);
+    assert.strictEqual(r.status, 200);
+    const lis = r.text.split(/<li(?=[ >])/).slice(1);
+    const liFor = (needle) => lis.find((li) => li.includes(needle));
+    const linked = liFor('https://openvibe.live/OpenVibe.Live');
+    assert.ok(linked, 'URL message rendered');
+    assert.ok(!linked.includes('data-ov-term'), 'authored URL / Markdown link / www URL are never term-linked');
+    assert.ok(linked.includes('https://openvibe.live/OpenVibe.Live'), 'authored link text preserved');
+    const quoted = liFor('Say &quot;OpenVibe.Live&quot;');
+    assert.ok(quoted, 'quote message rendered');
+    assert.ok(!quoted.includes('data-ov-term'), 'quotes, curly quotes, single quotes and inline code stay plain');
+    const marked = liFor('OpenVibe.Live heading');
+    assert.ok(marked, 'heading message rendered');
+    assert.ok(!marked.includes('data-ov-term'), 'headings, blockquotes, fenced code and @handles stay plain');
+    assert.ok(marked.includes('@OpenVibe.Live') && marked.includes('@Connect'));
+    const short = liFor('and Connect with');
+    assert.ok(short, 'short multi-term message rendered');
+    assert.strictEqual((short.match(/data-ov-term=/g) || []).length, 1, 'short message gets at most one term link');
+    const plain = liFor('Plain');
+    assert.strictEqual((plain.match(/data-ov-term=/g) || []).length, 1);
+    // A search phrase spanning the linked term keeps highlights on both sides and inside the link.
+    const search = await req(`/logs/search?q=${encodeURIComponent('Watch OpenVibe.Live today')}`);
+    assert.strictEqual(search.status, 200);
+    assert.ok(search.text.includes('<mark>Watch </mark>'), 'phrase highlight before the link');
+    assert.ok(search.text.includes('<a class="ov-term" href="https://openvibe.live" data-ov-term="site:live" data-ov-tip="OpenVibe.Live" data-ov-tip-sub="Watch streams live"><mark>OpenVibe.Live</mark></a>'), 'highlighted linked term');
+    assert.ok(search.text.includes('<mark> today</mark>'), 'phrase highlight after the link');
+    // Permalink JSON-LD mentions belong to the target, not to its before/after neighbors.
+    const targetLi = liFor('and Connect with');
+    const ref = /href="\/logs\/m\/([^"]+)"/.exec(targetLi);
+    assert.ok(ref, 'target permalink present');
+    const perm = await req(`/logs/m/${ref[1]}`);
+    assert.strictEqual(perm.status, 200);
+    assert.ok(perm.text.includes('data-ov-term="site:live"'));
+    assert.ok(perm.text.includes('data-ov-term="tool:connect"'), 'neighbor messages still link their terms');
+    const lds = [...perm.text.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => JSON.parse(m[1]));
+    const mentions = [];
+    const walk = (v) => {
+        if (!v || typeof v !== 'object') return;
+        if (Array.isArray(v)) { for (const x of v) walk(x); return; }
+        if (Array.isArray(v.mentions)) mentions.push(...v.mentions);
+        for (const x of Object.values(v)) walk(x);
+    };
+    walk(lds);
+    const names = mentions.map((t) => t.name);
+    assert.ok(names.includes('OpenVibe.Live'), 'target mention present');
+    assert.ok(!names.includes('Connect'), 'neighbor terms are not attributed to the target comment');
 });
 
 t('done', async () => { await h.close(); });
