@@ -310,13 +310,13 @@ async function boot({ env = {} } = {}) {
                 if (!u) return send(404, { error: 'User not found' });
                 return send(200, { id: u.id, username: u.username, display_name: u.display_name, messageCount: 0, followerCount: 0, followingCount: 0, ...(Number(url.searchParams.get('viewer_id')) === u.id ? { last_seen: 'x' } : {}) });
             }
-            const withPublic = (s) => ({ ...s, archive_public: s.archive_public == null ? 1 : s.archive_public });
+            const withPublic = (s) => ({ ...s });
             if (q === '/streams') return send(200, { rows: pageOf(live.streams).map(withPublic) });
             if (q === '/streams/active') return send(200, { rows: [...live.streams.values()].filter((s) => s.is_live).map(withPublic) });
             if ((m = /^\/streams\/(\d+)$/.exec(q))) {
                 const s = live.streams.get(Number(m[1]));
                 if (!s) return send(200, { stream: null });
-                return send(200, { stream: { ...s, archive_public: s.archive_public == null ? 1 : s.archive_public }, owner: live.users.get(s.user_id) || null, managed_stream: s.managed_stream_id ? live.managed.get(s.managed_stream_id) || null : null, channel: s.channel_id ? live.channels.get(s.channel_id) : [...live.channels.values()].find((c) => c.user_id === s.user_id) || null });
+                return send(200, { stream: { ...s }, owner: live.users.get(s.user_id) || null, managed_stream: s.managed_stream_id ? live.managed.get(s.managed_stream_id) || null : null, channel: s.channel_id ? live.channels.get(s.channel_id) : [...live.channels.values()].find((c) => c.user_id === s.user_id) || null });
             }
             if (q === '/managed-streams') return send(200, { rows: pageOf(live.managed) });
             if (q === '/channels') return send(200, { rows: pageOf(live.channels) });

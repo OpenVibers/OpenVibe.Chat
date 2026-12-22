@@ -10,6 +10,8 @@ const { boot, suite } = require('./helpers');
 
 const t = suite('archive-channel');
 const TS = 'usr_' + 'S'.repeat(26);
+const TS2 = 'usr_' + 'V'.repeat(26);
+const TS3 = 'usr_' + 'W'.repeat(26);
 const DAY = '2026-10-26';
 const T = (min) => `${DAY}T10:${String(min).padStart(2, '0')}:00.000Z`;
 let h;
@@ -22,6 +24,8 @@ t('boot: confirmed and unconfirmed streams plus global chat', async () => {
     h = await boot({ env: { CHAT_ARCHIVE_PAGES: '1', CHAT_WEB_URL: 'https://openvibe.chat' } });
     const db = require('../server/db/database');
     await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9701, ?, ?, ?)', ['chowner', 'Ch Owner', TS]);
+    await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9702, ?, ?, ?)', ['chviewer', 'Ch Viewer', TS2]);
+    await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9703, ?, ?, ?)', ['otherchan', 'Other Chan', TS3]);
     await db.run('INSERT INTO ctx_streams (id, user_id, channel_id, archive_public) VALUES (9701, 9701, 42, 1), (9702, 9701, 43, 0)');
     const cm = (row) => db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, row);
@@ -65,13 +69,106 @@ t('archive API scope=channel uses the same rule', async () => {
     assert.strictEqual(bad.status, 400);
 });
 
-t('Live chat-context stream projection confirms archive_public in the local stream cache', async () => {
+t('channel list and search honor the requested person', async () => {
+    const db = require('../server/db/database');
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (9804, 9701, 9702, NULL, 'chviewer', 'channel other author token', 'chat', 0, 0, 0, NULL, ?, NULL, ?, 9701)`, [TS2, T(3)]);
+    const windowQ = `after=${encodeURIComponent(`${DAY}T00:00:00.000Z`)}&before=${encodeURIComponent(`${DAY}T23:59:59.999Z`)}`;
+    const allList = await (await fetch(`${h.base}/api/v1/archive/messages?scope=channel&channel=chowner&${windowQ}`)).json();
+    assert.deepStrictEqual(allList.messages.map((m) => m.text), ['confirmed channel token', 'channel other author token']);
+    const oneList = await (await fetch(`${h.base}/api/v1/archive/messages?scope=channel&channel=chowner&person=chowner&${windowQ}`)).json();
+    assert.deepStrictEqual(oneList.messages.map((m) => m.text), ['confirmed channel token'], 'scope=channel list applies person');
+    const oneSearch = await (await fetch(`${h.base}/api/v1/archive/search?q=channel&scope=channel&channel=chowner&person=chowner&${windowQ}`)).json();
+    assert.deepStrictEqual(oneSearch.messages.map((m) => m.text), ['confirmed channel token'], 'scope=channel search applies person');
+    const otherSearch = await (await fetch(`${h.base}/api/v1/archive/search?q=channel&scope=channel&channel=chowner&person=chviewer&${windowQ}`)).json();
+    assert.deepStrictEqual(otherSearch.messages.map((m) => m.text), ['channel other author token']);
+});
+
+t('message detail neighbors stay in the target scope in both directions', async () => {
+    const db = require('../server/db/database');
+    const cm = (row) => db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, row);
+    await db.run('INSERT INTO ctx_streams (id, user_id, channel_id, archive_public) VALUES (9703, 9703, 44, 1), (9704, 9701, 45, 1)');
+    await cm([9810, 9701, 9701, null, 'chowner', 'target channel detail', 'chat', 0, 0, 0, null, TS, null, T(35), 9701]);
+    await cm([9811, null, 9701, null, 'chowner', 'global before detail', 'chat', 1, 0, 0, null, TS, null, T(30), null]);
+    await cm([9812, 9703, 9703, null, 'otherchan', 'other channel before detail', 'chat', 0, 0, 0, null, TS3, null, T(32), 9703]);
+    await cm([9813, 9701, 9701, null, 'chowner', 'same channel before detail', 'chat', 0, 0, 0, null, TS, null, T(33), 9701]);
+    await cm([9814, 9704, 9701, null, 'chowner', 'same channel other stream before detail', 'chat', 0, 0, 0, null, TS, null, T(34), 9701]);
+    await cm([9815, 9701, 9701, null, 'chowner', 'same channel after detail', 'chat', 0, 0, 0, null, TS, null, T(36), 9701]);
+    await cm([9816, null, 9701, null, 'chowner', 'global after detail', 'chat', 1, 0, 0, null, TS, null, T(37), null]);
+    await cm([9817, 9703, 9703, null, 'otherchan', 'other channel after detail', 'chat', 0, 0, 0, null, TS3, null, T(38), 9703]);
+    try {
+        const chDetail = await (await fetch(`${h.base}/api/v1/archive/messages/c9810?context=10`)).json();
+        assert.ok(chDetail.ok);
+        const beforeTexts = chDetail.before.map((m) => m.text);
+        const afterTexts = chDetail.after.map((m) => m.text);
+        assert.ok(beforeTexts.includes('same channel before detail'));
+        assert.ok(beforeTexts.includes('same channel other stream before detail'));
+        assert.ok(!beforeTexts.includes('global before detail') && !beforeTexts.includes('other channel before detail'), 'channel target never sees global/unrelated before');
+        assert.deepStrictEqual(afterTexts, ['same channel after detail'], 'channel target never sees global/unrelated after');
+        const globalDetail = await (await fetch(`${h.base}/api/v1/archive/messages/c9811?context=10`)).json();
+        assert.ok(globalDetail.ok);
+        assert.ok(globalDetail.before.every((m) => m.scope === 'global'));
+        assert.deepStrictEqual(globalDetail.after.map((m) => m.text), ['global after detail'], 'global target never sees channel rows');
+    } finally {
+        await db.run('DELETE FROM chat_messages WHERE id BETWEEN 9810 AND 9817');
+        await db.run('DELETE FROM ctx_streams WHERE id IN (9703, 9704)');
+    }
+});
+
+t('withdrawn stream eligibility clears across list, search, profile and direct message links', async () => {
+    const windowQ = `after=${encodeURIComponent(`${DAY}T00:00:00.000Z`)}&before=${encodeURIComponent(`${DAY}T23:59:59.999Z`)}`;
+    const beforeList = await (await fetch(`${h.base}/api/v1/archive/messages?scope=channel&channel=chowner&${windowQ}`)).json();
+    assert.ok(beforeList.messages.some((m) => m.text === 'confirmed channel token'));
+    const beforeSearch = await (await fetch(`${h.base}/api/v1/archive/search?q=confirmed&scope=channel&channel=chowner&${windowQ}`)).json();
+    assert.ok(beforeSearch.messages.some((m) => m.text === 'confirmed channel token'));
+    const beforePerson = await (await fetch(`${h.base}/api/v1/archive/people/chowner`)).json();
+    assert.ok(beforePerson.messages.some((m) => m.text === 'confirmed channel token'));
+    assert.strictEqual((await fetch(`${h.base}/api/v1/archive/messages/c9801`)).status, 200);
+    // Live stops returning the stream row: the cached confirmation is explicitly withdrawn.
+    h.live.streams.delete(9701);
+    await h.ctx.refreshStream(9701);
+    const db = require('../server/db/database');
+    assert.strictEqual(Number((await db.get('SELECT archive_public FROM ctx_streams WHERE id = 9701')).archive_public), 0, 'cached positive withdrawn');
+    const afterList = await (await fetch(`${h.base}/api/v1/archive/messages?scope=channel&channel=chowner&${windowQ}`)).json();
+    assert.ok(!afterList.messages.some((m) => m.text === 'confirmed channel token'));
+    const afterSearch = await (await fetch(`${h.base}/api/v1/archive/search?q=confirmed&scope=channel&channel=chowner&${windowQ}`)).json();
+    assert.ok(!afterSearch.messages.some((m) => m.text === 'confirmed channel token'));
+    const afterPerson = await (await fetch(`${h.base}/api/v1/archive/people/chowner`)).json();
+    assert.ok(!afterPerson.messages.some((m) => m.text === 'confirmed channel token'));
+    assert.ok(afterPerson.messages.some((m) => m.text === 'global channel token'), 'global chat stays archived');
+    assert.strictEqual((await fetch(`${h.base}/api/v1/archive/messages/c9801`)).status, 404);
+});
+
+t('Live chat-context stream projection confirms archive_public, tolerates its absence and clears stale positives', async () => {
+    const db = require('../server/db/database');
     const user = h.addUser('syncowner');
     const ch = h.addChannel(user.id);
     const sid = h.addStream(user.id, ch);
+    h.live.streams.get(sid).archive_public = 1;
     const stream = await h.ctx.ensureStream(sid);
     assert.ok(stream, 'projected stream row returned');
     assert.strictEqual(Number(stream.archive_public), 1, 'Live confirms public streams');
+    // An older Live omits archive_public: point/active/full sync store it unconfirmed (0), not null/failure.
+    const legacy = h.addUser('legacyowner');
+    const lch = h.addChannel(legacy.id);
+    const lsid = h.addStream(legacy.id, lch);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(h.live.streams.get(lsid), 'archive_public'), false);
+    const legacyRow = await h.ctx.ensureStream(lsid);
+    assert.strictEqual(Number(legacyRow.archive_public), 0, 'omitted archive_public stays unconfirmed');
+    await h.ctx.sync();
+    const paged = await db.get('SELECT archive_public FROM ctx_streams WHERE id = ?', [lsid]);
+    assert.strictEqual(Number(paged.archive_public), 0, 'full sync tolerates the missing field');
+    // Missing row withdraws the cached point confirmation; absent row in full sync clears stale permission.
+    h.live.streams.delete(sid);
+    const withdrawn = await h.ctx.refreshStream(sid);
+    assert.strictEqual(Number(withdrawn.archive_public), 0, 'missing point row withdraws confirmation');
+    h.live.streams.get(lsid).archive_public = 1;
+    await h.ctx.refreshStream(lsid);
+    h.live.streams.delete(lsid);
+    await h.ctx.sync();
+    const stale = await db.get('SELECT archive_public FROM ctx_streams WHERE id = ?', [lsid]);
+    assert.strictEqual(Number(stale.archive_public), 0, 'stale full-sync rows lose confirmation');
 });
 
 t('done', async () => { await h.close(); });

@@ -309,6 +309,10 @@ async function upsertRows(table, cols, rows) {
                 // the identity_revision CASE in the SQL above keeps the
                 // username/display_name pair atomic against stale syncs.
                 if (typeof r.display_name !== 'string' || !r.display_name.trim()) r = { ...r, display_name: r.username };
+            } else if (table === 'ctx_streams') {
+                // archive_public is NOT NULL: an older Live that omits the field (or a missing
+                // value) leaves the stream unconfirmed (0), never a failed sync and never public.
+                r = { ...r, archive_public: Number(r.archive_public) === 1 ? 1 : 0 };
             }
             await st.run(...cols.map((c) => (r[c] === undefined ? null : (typeof r[c] === 'boolean' ? (r[c] ? 1 : 0) : r[c]))), now);
         }
@@ -454,6 +458,9 @@ const _streamFetch = new Swr(TTL.streamRow, async (sid) => {
         if (data.owner) await upsertUser(data.owner);
         if (data.managed_stream) await upsertRows('ctx_managed_streams', MS_COLS, [data.managed_stream]);
         if (data.channel) await upsertRows('ctx_channels', CHANNEL_COLS, [data.channel]);
+    } else {
+        // Live no longer returns the row (missing/withdrawn): withdraw any cached archive confirmation.
+        await db.run('UPDATE ctx_streams SET archive_public = 0 WHERE id = ?', [sid]).catch(() => {});
     }
     return !!data.stream;
 });
@@ -925,12 +932,22 @@ async function warm({ user, streamId, channelUserId, ip } = {}) {
 async function syncTable(kind, table, cols, { full = false } = {}) {
     let after = full ? 0 : ((await db.get(`SELECT COALESCE(MAX(id), 0) AS m FROM ${table}`))?.m || 0);
     let total = 0;
+    const seen = full && table === 'ctx_streams' ? new Set() : null;
     for (let pages = 0; pages < 10000; pages++) {
         const data = await read(`/${kind}?after_id=${after}&limit=${PAGE}`);
         const rows = data.rows || [];
+        if (seen) for (const r of rows) if (r && r.id != null) seen.add(Number(r.id));
         total += await upsertRows(table, cols, rows);
         if (rows.length < PAGE) break;
         after = rows[rows.length - 1].id;
+    }
+    if (seen) {
+        // A full stream sync is the complete Live list: any cached positive Live no longer returns
+        // (deleted/missing/withdrawn) is cleared, so stale confirmations cannot keep chat archived.
+        const cached = await db.all('SELECT id FROM ctx_streams WHERE archive_public = 1');
+        for (const r of cached) {
+            if (!seen.has(Number(r.id))) await db.run('UPDATE ctx_streams SET archive_public = 0 WHERE id = ?', [Number(r.id)]);
+        }
     }
     return total;
 }
@@ -948,7 +965,8 @@ async function syncActiveStreams() {
     // polls (and were not "recently ended" either): mark them offline.
     const liveNow = new Set((data.rows || []).filter((r) => r.is_live).map((r) => Number(r.id)));
     for (const r of await db.all('SELECT id FROM ctx_streams WHERE is_live = 1')) {
-        if (!liveNow.has(Number(r.id))) await db.run('UPDATE ctx_streams SET is_live = 0 WHERE id = ?', [r.id]);
+        // A live row Live stopped returning without ever reporting it ended is gone/withdrawn.
+        if (!liveNow.has(Number(r.id))) await db.run('UPDATE ctx_streams SET is_live = 0, archive_public = 0 WHERE id = ?', [r.id]);
     }
     for (const id of _announcedLive) if (!liveNow.has(id)) _announcedLive.delete(id);
     for (const r of data.rows || []) {

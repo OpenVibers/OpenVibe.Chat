@@ -363,12 +363,28 @@ function createChatArchive(db) {
                 before = await db.all(`${ROOM_COLS} FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${where} AND (ov_ts(rm.created_at) < ov_ts(?) OR (ov_ts(rm.created_at) = ov_ts(?) AND rm.id < ?)) ORDER BY ov_ts(rm.created_at) DESC, rm.id DESC LIMIT ?`, [target.room_id, target.ts, target.ts, target.numeric_id, n]);
                 after = await db.all(`${ROOM_COLS} FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${where} AND (ov_ts(rm.created_at) > ov_ts(?) OR (ov_ts(rm.created_at) = ov_ts(?) AND rm.id > ?)) ORDER BY ov_ts(rm.created_at) ASC, rm.id ASC LIMIT ?`, [target.room_id, target.ts, target.ts, target.numeric_id, n]);
             } else {
-                // Neighbors stay in the target's PROVEN scope: fetchRaw already
-                // required CHAT_SCOPED (global), so a global target's channel/stream
-                // ids never widen the context to unverified stream chat.
-                const where = `${CHAT_PUBLIC} AND ${CHAT_SCOPED}`;
-                before = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (ov_ts(cm.timestamp) < ov_ts(?) OR (ov_ts(cm.timestamp) = ov_ts(?) AND cm.id < ?)) ORDER BY ov_ts(cm.timestamp) DESC, cm.id DESC LIMIT ?`, [target.ts, target.ts, target.numeric_id, n]);
-                after = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (ov_ts(cm.timestamp) > ov_ts(?) OR (ov_ts(cm.timestamp) = ov_ts(?) AND cm.id > ?)) ORDER BY ov_ts(cm.timestamp) ASC, cm.id ASC LIMIT ?`, [target.ts, target.ts, target.numeric_id, n]);
+                // Neighbors stay in the target's PROVEN scope in both directions: a global
+                // target sees only global rows; a channel target sees only its channel's
+                // confirmed public rows (never Global or another channel).
+                let scopeWhere;
+                let scopeParams = [];
+                if (target._is_global) {
+                    scopeWhere = 'cm.is_global = 1';
+                } else {
+                    let ownerId = null;
+                    if (target.stream_id != null) {
+                        const srow = await db.get('SELECT user_id FROM ctx_streams WHERE id = ?', [Number(target.stream_id)]);
+                        ownerId = srow && srow.user_id != null ? Number(srow.user_id) : null;
+                    }
+                    if (ownerId == null && target.channel_user_id != null) ownerId = Number(target.channel_user_id);
+                    const urow = ownerId != null ? await db.get('SELECT username FROM ctx_users WHERE id = ?', [ownerId]) : null;
+                    const handle = urow && urow.username ? String(urow.username).toLowerCase() : '';
+                    if (handle) { scopeWhere = `cm.is_global = 0 AND cm.stream_id IS NOT NULL AND ${CHANNEL_HANDLE} = ?`; scopeParams = [handle]; }
+                    else scopeWhere = '1 = 0';
+                }
+                const where = `${CHAT_PUBLIC} AND ${CHAT_SCOPED} AND ${scopeWhere}`;
+                before = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (ov_ts(cm.timestamp) < ov_ts(?) OR (ov_ts(cm.timestamp) = ov_ts(?) AND cm.id < ?)) ORDER BY ov_ts(cm.timestamp) DESC, cm.id DESC LIMIT ?`, [...scopeParams, target.ts, target.ts, target.numeric_id, n]);
+                after = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (ov_ts(cm.timestamp) > ov_ts(?) OR (ov_ts(cm.timestamp) = ov_ts(?) AND cm.id > ?)) ORDER BY ov_ts(cm.timestamp) ASC, cm.id ASC LIMIT ?`, [...scopeParams, target.ts, target.ts, target.numeric_id, n]);
             }
         }
         return { message: shape(target), before: before.reverse().map(shape), after: after.map(shape) };
