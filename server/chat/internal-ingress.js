@@ -326,9 +326,9 @@ async function deliverEvent(chatServer, b, saved) {
     if (f.type === 'alert') return require('./alert-sounds').playAlertSound(chatServer, f.streamerId, f.streamId || null, f.kind);
     // The overlay alert feed: the streamer's own room, with the tipper's text moderated (chat/overlay-alerts.js).
     if (f.type === 'overlay-alert') return require('./overlay-alerts').deliver(chatServer, f, id);
-    // The deck's state line: kept as the element's newest, so a deck that re-joins gets it back (element-states.js).
+    // The deck's state line: kept for the moments a deck takes to re-join, so it gets it back (element-states.js).
     if (f.type === 'element-state') {
-        require('./element-states').remember(id, f);
+        require('./element-states').remember(id, f, chatServer._now ? chatServer._now() : Date.now());
         return chatServer.broadcastToChannelRoom(id, null, f);
     }
     if (f.type === 'channel-sound') {
@@ -485,6 +485,11 @@ function validateInvalidate(b) {
     }
 }
 async function deliverInvalidate(chatServer, b) {
+    // A channel's element-state frames name it (its username, its display name): Live changing the channel or its
+    // owner ends their replay at once (element-states.js).
+    const elementStates = require('./element-states');
+    if (b.user) elementStates.forgetChannel(b.user);
+    if (b.channel) { try { const ch = await ctx.getChannelById(b.channel); if (ch && ch.user_id) elementStates.forgetChannel(ch.user_id); } catch { /* the window ends them anyway */ } }
     if (b.user_data) await chatServer.sendUserUpdate(b.user, b.user_data);
     else if (b.user) await chatServer.refreshUserNames(b.user);
     if (b.channel) await ctx.invalidateChannel(b.channel);

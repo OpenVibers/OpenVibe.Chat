@@ -18,7 +18,11 @@
  *   - the room is the channel's own: no global, all, stream or user target; nothing is saved;
  *   - a deck refresh whose element list is older than a frame the deck already drew ends on the newer
  *     state: the deck re-joins after every refresh and Chat hands it each element's newest frame
- *     (server/chat/element-states.js), never another channel's and never a late, older revision.
+ *     (server/chat/element-states.js), never another channel's and never a late, older revision;
+ *   - that replay arrives behind pending output (megabytes of other elements' frames) instead of being
+ *     dropped, and it is empty once the reconnect window passed, once Live invalidated the channel or its
+ *     owner, on a stream that is not live and after the account was erased; a late, lower revision is
+ *     never kept as the newest, even after the newer frame expired.
  *
  * A refusal is checked against a later frame that does arrive, so "nothing else came" is read after
  * delivery is proven, not after a wait.
@@ -222,6 +226,92 @@ t('a refresh that read an older state ends on the newer one: the deck’s re-joi
     const got = await later.next((m) => m.type === 'element-state' && m.element_id === B);
     assert.strictEqual(got.revision, 5, 'a late revision 4 does not replace revision 5');
     later.close();
+});
+
+t('pending-output-and-empty-replay', async () => {
+    const { ids } = require('openvibe-contracts');
+    const elementStates = require('../server/chat/element-states');
+    const apply = (held, f) => (Number(f.revision) < held.revision ? held : { revision: Number(f.revision), values: f.values });
+    const owner = h.addUser('deck-pending', { role: 'streamer', subject: ids.newId('user') });
+    const channelId = h.addChannel(owner.id);
+    const live = h.addStream(owner.id, channelId);
+    const offline = h.addStream(owner.id, channelId, { is_live: 0 });
+    await h.ctx.sync();
+    const named = { username: 'deck-pending', display_name: 'Deck Pending' };
+    const send = async (f, key = `element-state:${f.element_id}:${f.revision}`) => {
+        const r = await post({ key, target: { kind: 'channel', id: owner.id }, frame: { ...f, channel: named } });
+        assert.strictEqual(r.status, 200, r.text);
+    };
+    const join = async (stream = live) => {
+        const sock = await h.ws({ stream });
+        sock.sendJson({ type: 'join', streamId: stream, channel: 'deck-pending' });
+        await sock.next((m) => m.type === 'auth');
+        return sock;
+    };
+    const D = 'el_01JF0Z8Q4V7C2K9M3N5P6R8S1C';
+    const kept = () => elementStates.idsFor(owner.id, h.chatServer._now()).includes(D);
+    // A frame that arrives after the join: on a replay sent with the join, anything it held is already in `all`.
+    let mark = 0;
+    const marked = async (sock) => {
+        const revision = ++mark;
+        const E = `el_01JF0Z8Q4V7C2K9M3N5P6R8S${'ABCDEFGH'[mark]}E`;
+        await send(frame({ element_id: E, revision, values: { n: revision } }));
+        await sock.next((m) => m.type === 'element-state' && m.element_id === E && m.revision === revision);
+        return sock.all.filter((m) => m.type === 'element-state' && m.element_id === D);
+    };
+
+    // Pending output: two of the largest stores the contract admits changed first, so the replay starts with ~5 MB.
+    const big = {};
+    for (let i = 0; i < 32; i++) big[`k${String(i).padStart(2, '0')}`.padEnd(32, 'x')] = Array.from({ length: 64 }, () => '\u0000'.repeat(200));
+    const L = ['el_01JF0Z8Q4V7C2K9M3N5P6R8S1A', 'el_01JF0Z8Q4V7C2K9M3N5P6R8S1B'];
+    for (const id of L) await send(frame({ element_id: id, revision: 1, values: big }));
+    for (const revision of [2, 3]) await send(frame({ element_id: D, revision, values: { count: revision } }));
+    // The deck drew revision 3 from the room; its refresh read revision 2 and it re-joins.
+    let held = { revision: 2, values: { count: 2 } };
+    const behind = await join();
+    held = apply(held, await behind.next((m) => m.type === 'element-state' && m.element_id === D, 15000));
+    assert.deepStrictEqual(held, { revision: 3, values: { count: 3 } }, 'revision 3 arrives behind the pending output, not dropped');
+    for (const id of L) await behind.next((m) => m.type === 'element-state' && m.element_id === id, 15000);
+    behind.close();
+
+    // Past the reconnect window the replay is empty, and a late, lower revision is not kept as the newest.
+    h.advance(elementStates.REPLAY_MS + 1);
+    await send(frame({ element_id: D, revision: 2, values: { count: 2 } }), `element-state:${D}:2:late`);
+    assert.ok(!kept(), 'nothing kept past the window, and the late revision 2 is refused');
+    const late = await join();
+    assert.deepStrictEqual(await marked(late), [], 'past the window the replay is empty');
+    late.close();
+
+    // Live invalidating the channel's owner, or the channel, ends the replay at once.
+    const invalidate = (body) => h.http('POST', '/internal/chat/invalidate', { body, token: h.serviceToken(['chat.cache.invalidate']) });
+    for (const [revision, hint] of [[4, { user: owner.id }], [5, { channel: channelId }]]) {
+        await send(frame({ element_id: D, revision, values: { count: revision } }));
+        const before = await join();
+        assert.strictEqual((await before.next((m) => m.type === 'element-state' && m.element_id === D)).revision, revision, 'within the window the replay hands it');
+        before.close();
+        const r = await invalidate({ key: `element-state:invalidate:${revision}`, ...hint });
+        assert.strictEqual(r.status, 200, r.text);
+        assert.ok(!kept(), `invalidating ${Object.keys(hint)[0]} forgets it`);
+        const after = await join();
+        assert.deepStrictEqual(await marked(after), [], `after invalidating ${Object.keys(hint)[0]} the replay is empty`);
+        after.close();
+    }
+
+    // A socket on a stream that is not live gets no replay: the deck listens only while the channel is live.
+    await send(frame({ element_id: D, revision: 6, values: { count: 6 } }));
+    assert.ok(kept());
+    const off = await join(offline);
+    assert.deepStrictEqual(await marked(off), [], 'a stream that is not live gets no replay');
+    off.close();
+
+    // An erased account's channel: its frames and its revisions go.
+    const accountData = require('../server/chat/account-data');
+    const del = { event_id: ids.newId('event'), event_type: 'network.account.deleted', version: 1, source: 'network', actor: { type: 'user', id: owner.subject_id },
+        timestamp: new Date().toISOString(), visibility: 'internal', subject: { type: 'user', id: owner.subject_id },
+        payload: { deletion_id: `del_${ids.ulid()}`, subject: owner.subject_id, aliases: [], requested_at: new Date().toISOString(), deleted_at: new Date().toISOString() } };
+    assert.strictEqual(await accountData.apply(del, { send: async () => ({ ok: true, status: 200 }), log: { log() {} } }), 'erased');
+    assert.ok(!kept(), 'an erased channel keeps nothing');
+    assert.strictEqual(elementStates.frameFor(owner.id, D, h.chatServer._now()), null);
 });
 
 t.run(async () => {

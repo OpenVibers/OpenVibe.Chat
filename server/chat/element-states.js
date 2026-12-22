@@ -1,57 +1,97 @@
 'use strict';
 /**
- * The newest state of each element, in memory, for the Viewer Deck (Live public/js/viewer-deck.js).
+ * The element-state frames a Viewer Deck may have missed while it reconnected (Live public/js/viewer-deck.js).
  *
  * The deck draws an element's state from its element list (GET /api/channels/:name/elements) and then from
- * `element-state` frames in the channel's room. A refresh replaces the whole list, so a list read just before
- * a press committed (revision 2) lands after that press's frame (revision 3) and draws the older state. Every
- * refresh also reopens the deck's socket and joins the room again, so Chat hands a joining socket the newest
- * frame of each of the channel's elements; the deck takes a frame whose revision is not below its own and
- * ends on revision 3.
+ * `element-state` frames in the channel's room. A refresh replaces the whole list, so a list read just before a
+ * press committed (revision 2) lands after that press's frame (revision 3) and draws the older state; the
+ * refresh then closes the deck's socket and opens a new one. Chat hands that new socket the frames the room had
+ * in the last moments, the newest revision of each element, and the deck (which takes a frame not below the
+ * revision it holds) ends on revision 3.
  *
- *   remember(channelUserId, frame)   keep the frame unless a newer revision of that element is kept
- *   framesFor(channelUserId)         the kept frames of the channel's elements, as JSON
+ * Only the reconnect is covered, nothing longer: a frame is handed over for REPLAY_MS after it was broadcast,
+ * the time a list read and a reconnect take. Chat does not know whether the streamer has since turned an element
+ * off, removed it or closed the deck (that is Live's), so it keeps nothing that could outlive that for long:
+ * past the window the deck's own next list is the answer. A channel's frames are also forgotten at once when
+ * Live invalidates the channel or its owner (a rename, a deletion: the frame names the channel), and the
+ * replay goes only to a socket joining the channel's live stream (the deck listens only while it is live).
  *
- * Only what was already broadcast to everyone in the room is kept, nothing is saved, and a restart forgets
- * it (the deck's list is the answer then). Bounded by count and by size, the least recently changed go first.
+ * Revisions only go up: the highest revision seen of each element is kept (a number, no values) after its frame
+ * expired or was dropped, so a late, lower revision is never handed over as the newest.
+ *
+ *   remember(channelUserId, frame, now)   keep the frame unless a higher revision of that element was seen
+ *   idsFor(channelUserId, now)            the elements of the channel with a frame in the window
+ *   frameFor(channelUserId, id, now)      that element's newest frame, as JSON, or null (expired or forgotten)
+ *   forgetChannel(channelUserId, opts)    drop the channel's frames (Live's invalidation); { revisions: true } drops
+ *                                         its revision numbers too (the account was erased)
+ *
+ * Nothing is saved and a restart forgets it. Bounded by count and by size, the least recently changed go first.
  */
 
+const REPLAY_MS = 15 * 1000;
 const MAX_ELEMENTS = 2000;
 const MAX_BYTES = 32 * 1024 * 1024;
+const MAX_REVISIONS = 20000;
 
-const latest = new Map();   // element_id → { channel, revision, json }, in the order they last changed
+const latest = new Map();      // `${channel}:${element_id}` → { channel, id, revision, json, at }, oldest change first
+const revisions = new Map();   // `${channel}:${element_id}` → { channel, revision }, the highest seen, oldest first
 let bytes = 0;
 
-function drop(id) {
-    const kept = latest.get(id);
+const channelOf = (v) => { const n = Number(v); return Number.isSafeInteger(n) && n > 0 ? n : null; };
+
+function drop(key) {
+    const kept = latest.get(key);
     if (!kept) return;
-    latest.delete(id);
+    latest.delete(key);
     bytes -= kept.json.length;
 }
 
-function remember(channelUserId, frame) {
-    const channel = Number(channelUserId);
-    if (!Number.isSafeInteger(channel) || !frame || typeof frame.element_id !== 'string') return false;
-    const kept = latest.get(frame.element_id);
-    // A late frame never replaces a newer one (frames for one element can arrive out of order).
-    if (kept && kept.revision > frame.revision) return false;
-    drop(frame.element_id);
+function remember(channelUserId, frame, now = Date.now()) {
+    const channel = channelOf(channelUserId);
+    if (!channel || !frame || typeof frame.element_id !== 'string' || !Number.isSafeInteger(frame.revision)) return false;
+    const key = `${channel}:${frame.element_id}`;
+    const seen = revisions.get(key);
+    // A late frame never replaces a newer one, even one whose frame is gone (frames can arrive out of order).
+    if (seen && seen.revision > frame.revision) return false;
+    revisions.delete(key);
+    revisions.set(key, { channel, revision: frame.revision });
+    for (const k of revisions.keys()) { if (revisions.size <= MAX_REVISIONS) break; revisions.delete(k); }
+    drop(key);
     const json = JSON.stringify(frame);
-    latest.set(frame.element_id, { channel, revision: frame.revision, json });
+    latest.set(key, { channel, id: frame.element_id, revision: frame.revision, json, at: now });
     bytes += json.length;
-    for (const id of latest.keys()) {
+    for (const k of latest.keys()) {
         if (latest.size <= MAX_ELEMENTS && bytes <= MAX_BYTES) break;
-        drop(id);
+        drop(k);
     }
     return true;
 }
 
-function framesFor(channelUserId) {
-    const channel = Number(channelUserId);
+const current = (kept, now) => !!kept && now - kept.at <= REPLAY_MS;
+
+function idsFor(channelUserId, now = Date.now()) {
+    const channel = channelOf(channelUserId);
     const out = [];
-    if (!Number.isSafeInteger(channel)) return out;
-    for (const kept of latest.values()) if (kept.channel === channel) out.push(kept.json);
+    if (!channel) return out;
+    for (const [key, kept] of latest) {
+        if (!current(kept, now)) { drop(key); continue; }
+        if (kept.channel === channel) out.push(kept.id);
+    }
     return out;
 }
 
-module.exports = { remember, framesFor, MAX_ELEMENTS, MAX_BYTES };
+function frameFor(channelUserId, id, now = Date.now()) {
+    const channel = channelOf(channelUserId);
+    if (!channel) return null;
+    const kept = latest.get(`${channel}:${id}`);
+    return current(kept, now) ? kept.json : null;
+}
+
+function forgetChannel(channelUserId, { revisions: andRevisions = false } = {}) {
+    const channel = channelOf(channelUserId);
+    if (!channel) return;
+    for (const [key, kept] of latest) if (kept.channel === channel) drop(key);
+    if (andRevisions) for (const [key, seen] of revisions) if (seen.channel === channel) revisions.delete(key);
+}
+
+module.exports = { remember, idsFor, frameFor, forgetChannel, REPLAY_MS, MAX_ELEMENTS, MAX_BYTES, MAX_REVISIONS };

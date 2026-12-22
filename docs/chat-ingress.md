@@ -107,12 +107,26 @@ live: it opens `/ws/chat?stream=<id>` with no token and joins with `{ type: 'joi
 channel }`; offline it shows the state its element list answered.
 
 A deck refresh replaces its whole element list, and a list read just before a press committed can
-answer after that press's frame, an older revision over a newer one. Every refresh also reopens the
-deck's socket, so Chat keeps each element's newest frame in memory (`server/chat/element-states.js`:
-a late, lower revision never replaces it; at most 2,000 elements and 32 MB, the least recently
-changed dropped first; forgotten on restart) and hands a socket joining the channel's room the
-newest frame of each of that channel's elements. The deck takes a frame whose revision is not below
-its own, so it ends on the newer state.
+answer after that press's frame, an older revision over a newer one; the refresh then closes the deck's
+socket and opens a new one. Chat hands that new socket the frames its channel's room had in the last
+15 seconds, the newest revision of each element (`server/chat/element-states.js`), and the deck, which
+takes a frame whose revision is not below its own, ends on the newer state. The replay goes out after
+whatever the socket already has pending is written, one frame after another, so megabytes of other
+elements' frames delay it instead of dropping it, and the socket never holds more than one of them
+unwritten.
+
+Chat cannot know whether the streamer has since turned an element off, removed it or closed the deck
+(that is Live's), so the replay covers only the reconnect and keeps nothing that could outlive the
+element's publication for long: past the 15 seconds the deck's own next list is the answer. A
+channel's frames are also forgotten at once when Live invalidates the channel or its owner
+(`POST /internal/chat/invalidate` with `user` or `channel`; the frame names the channel) and when the
+owner's account is erased, and only a socket joining the channel's live stream gets them (the deck
+listens only while the channel is live). Revisions only go up: the highest revision of each element is
+kept (a number, no values) after its frame expired, so a late, lower revision is never handed over as
+the newest. At most 2,000 frames and 32 MB, the least recently changed dropped first; nothing is saved
+and a restart forgets it. A deck whose replay is empty (a restart, the window passed) keeps the list it
+read until its next refresh; drawing the higher of the revision it holds and the list's is the deck's
+own (Live `public/js/viewer-deck.js` `load()`).
 
 Before Live repoints, the separate **OpenVibe.Contracts** repository must register
 `chat.event.publish`, `chat.moderation.write`, and `chat.cache.invalidate` and add them to
