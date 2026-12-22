@@ -19,7 +19,7 @@ const assert = require('assert');
 const { boot, suite } = require('./helpers');
 const { ids } = require('openvibe-contracts');
 const { getPaths, crawl, noNetwork, fastHttp } = require('./security-crawl');
-const { fork } = require('child_process');
+const { runPartitionWorker } = require('./helpers/partition-worker');
 
 // Partitioned across forked worker processes (OV_M3_PART set): each worker boots its own seeded
 // world and crawls the full ordered path list as one of the four people, so per-person request
@@ -197,20 +197,11 @@ t.run(async () => {
 } else {
     // Parent: fork the workers, wait for every one to settle, merge crawl summaries and re-assert totals.
     const children = [];
-    const jobs = Array.from({ length: OF }, (_, i) => new Promise((resolve, reject) => {
-        const child = fork(__filename, [], { env: { ...process.env, OV_M3_PART: String(i), OV_M3_OF: String(OF) } });
+    const jobs = Array.from({ length: OF }, (_, i) => {
+        const { child, done } = runPartitionWorker({ script: __filename, part: i, of: OF });
         children.push(child);
-        let msg = null, done = false;
-        const finish = (fn, v) => { if (!done) { done = true; clearTimeout(timer); fn(v); } };
-        const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* */ } finish(reject, new Error(`crawl worker ${i} timed out`)); }, 280000);
-        child.on('message', (m) => { msg = m; });
-        child.on('exit', (code) => {
-            if (code !== 0 && code !== null) finish(reject, new Error(`crawl worker ${i} exited ${code}`));
-            else if (msg) finish(resolve, msg);
-            else if (code === 0) finish(reject, new Error(`crawl worker ${i} exited 0 without a summary`));
-        });
-        child.on('error', (e) => finish(reject, e));
-    }));
+        return done;
+    });
     const cleanup = () => { for (const c of children) { try { c.kill('SIGKILL'); } catch { /* */ } } };
     process.on('exit', cleanup);
     process.on('SIGTERM', () => { cleanup(); process.exit(1); });
