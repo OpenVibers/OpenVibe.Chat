@@ -21,6 +21,15 @@ const cases = [
     [':face-blue-smiling: :face-blue-smiling::face-blue-smiling:', 'face blue smiling', 'a name of several words said three times is read once'],
     [':face-blue-smiling: :face-blue-smiling:', 'face blue smiling face blue smiling', 'twice stays twice'],
     ['at 10:30: ok re:zero: x KEKW:kek:', 'at 10:30: ok re:zero: x KEKW:kek:', 'colons inside or after a word are no shortcode'],
+    // A name is one thing (12-22, review): its own words are never a run, and an emote and prose are each a run on their own.
+    [':ha-ha-ha:', 'ha ha ha', 'a name whose words repeat is said whole'],
+    [':ha_ha_ha: [emote:1:ha_ha_ha] <:ha_ha_ha:1>', 'ha ha ha', 'with underscores too: the same name from three platforms is said once, whole'],
+    ['[emote:1:ha_ha] <:ha_ha:1>', 'ha ha ha ha', 'two underscored names are both said'],
+    [':ha-ha::ha-ha:', 'ha ha ha ha', 'two names back to back are both said'],
+    [':ha-ha: :ha-ha::ha-ha: :ha-ha:', 'ha ha', 'the same whole emote three or more times is said once'],
+    ['ha ha ha ha :ha-ha: lol lol lol', 'ha ha ha lol', 'the prose before and after a name is cut on its own, the name kept'],
+    [':ha-ha: ha ha', 'ha ha ha ha', 'a word after a name is no run with the words in it'],
+    ['gg :__: wp', 'gg wp', 'a name with nothing left is said as nothing'],
 ];
 for (const [input, want, why] of cases) assert.strictEqual(speakableEmotes(input), want, why);
 
@@ -30,6 +39,8 @@ assert.ok(!/\d{3,}/.test(sanitize('gg [emote:37226:KEKLEO]', 500, 'bob')), 'no n
 // A relayed line as Live's bridge hands it over: only the names are said, no colon, bracket or id.
 for (const line of ['[emote:37226:KEKLEO][emote:4148074:HYPERCLAPH] [emote:999999]', 'hi :face-blue-smiling::_hikoPog:!', 'gg <a:catJAM:42>.'])
     assert.ok(!/[:[\]<>]|\d{3,}/.test(sanitize(line, 500, 'bob')), line);
+// And the whole way through: a name's own words are all said.
+assert.strictEqual(sanitize('lol :ha-ha-ha: :ha-ha::ha-ha:', 500, 'bob'), 'lol ha ha ha ha ha ha ha');
 
 // Symbols are said as words (Patrick, 12-21): hearts, a lone < and comparisons. Through sanitize, as a message is.
 const spoken = [

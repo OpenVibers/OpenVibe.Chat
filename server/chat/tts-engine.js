@@ -835,27 +835,35 @@ function speakableSymbols(text) {
  * Relayed lines too (12-22): YouTube's shortcodes come back to back (:a::b:) and before punctuation (:kek:!), and their
  * names have hyphens (:face-blue-smiling: is "face blue smiling"); a Kick tag without a name ([emote:123456]) is said
  * as nothing, never as its number. A multi-word name said three or more times in a row is read once, like a word.
+ * A name is one thing (12-22, review): :ha-ha-ha: is "ha ha ha" and :ha-ha::ha-ha: is both names, never a run of the word
+ * "ha" said once. Runs of the same whole emote and runs of the same word in the prose are each found on their own.
  */
-const EMOTE = '\u{E002}';   // around each emote's name, so that a run of the same one is found however many words it has
+const EMOTE = '\u{E002}';   // around each emote's name, so that the name stays one thing however many words it has
 const SHORTCODE = '[A-Za-z0-9_+-]{2,32}';
 const SHORTCODES = new RegExp(`(?<![\\p{L}\\p{N}_:])((?::${SHORTCODE}:)+)(?![\\p{L}\\p{N}_:])`, 'gu');
+const EMOTE_OR_WORD = new RegExp(`${EMOTE}([^${EMOTE}]*)${EMOTE}|[^\\s${EMOTE}]+`, 'gu');
 function speakableEmotes(text) {
     const name = (n) => ` ${EMOTE}${String(n).replace(/[_-]+/g, ' ').trim()}${EMOTE} `;
-    let t = String(text == null ? '' : text).replace(new RegExp(EMOTE, 'gu'), '')
+    const t = String(text == null ? '' : text).replace(new RegExp(EMOTE, 'gu'), '')
         .replace(/\[(?:emote|emoji):(?:\d+:)?([A-Za-z0-9_-]{0,64})\]/g, (_m, n) => (/[A-Za-z]/.test(n) ? name(n) : ' '))
         .replace(/<a?:([A-Za-z0-9_]{1,64}):\d+>/g, (_m, n) => name(n))
-        .replace(SHORTCODES, (run) => run.slice(1, -1).split('::').map(name).join(''))
-        .replace(new RegExp(`(${EMOTE}[^${EMOTE}]+${EMOTE})(?:\\s*\\1){2,}`, 'gu'), '$1')
-        .replace(new RegExp(EMOTE, 'gu'), ' ');
-    // Runs of the same word: one or two stay as they are ("no no"); three or more are read once.
-    const words = t.split(/\s+/).filter(Boolean);
+        .replace(SHORTCODES, (run) => run.slice(1, -1).split('::').map(name).join(''));
+    // Each emote is one token (its whole name), each other word one token; a name with nothing left (:__:) is said as nothing.
+    const tokens = [];
+    for (const m of t.matchAll(EMOTE_OR_WORD)) {
+        const said = m[1] === undefined ? m[0] : m[1].trim().replace(/\s+/g, ' ');
+        if (said) tokens.push({ emote: m[1] !== undefined, said, key: said.toLowerCase() });
+    }
+    // Runs of the same token, an emote with the same emote or a word with the same word: one or two stay as they are
+    // ("no no"); three or more are read once.
+    const same = (a, b) => a.emote === b.emote && a.key === b.key;
     const out = [];
-    for (let i = 0; i < words.length;) {
+    for (let i = 0; i < tokens.length;) {
         let j = i;
-        while (j + 1 < words.length && words[j + 1].toLowerCase() === words[i].toLowerCase()) j++;
+        while (j + 1 < tokens.length && same(tokens[j + 1], tokens[i])) j++;
         const run = j - i + 1;
-        out.push(words[i]);
-        if (run === 2) out.push(words[i + 1]);
+        out.push(tokens[i].said);
+        if (run === 2) out.push(tokens[i + 1].said);
         i = j + 1;
     }
     return out.join(' ');
