@@ -135,12 +135,12 @@ async function getConversations(userId) {
             (SELECT dm.message FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1) AS last_message,
             (SELECT dm.sender_id FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1) AS last_sender_id,
             (SELECT dm.created_at FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1) AS last_message_at,
-            (SELECT COUNT(*) FROM dm_messages dm WHERE dm.conversation_id = c.id AND dm.created_at > p.last_read_at AND dm.sender_id != ?) AS unread_count
+            (SELECT COUNT(*) FROM dm_messages dm WHERE dm.conversation_id = c.id AND ${unreadFor('dm', 'p')}) AS unread_count
         FROM dm_conversations c
         JOIN dm_participants p ON p.conversation_id = c.id AND p.user_id = ?
         ORDER BY
             COALESCE((SELECT dm.created_at FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1), c.created_at) DESC
-    `, [userId, userId]);
+    `, [userId]);
 }
 
 /**
@@ -224,8 +224,10 @@ async function sendMessage(conversationId, senderId, text, { reply_to_id = null,
         if (files.length) await dmFiles.createRows(Number(result.lastInsertRowid), files);
         // Touch conversation updated_at
         await db.run(`UPDATE dm_conversations SET updated_at = ov_now() WHERE id = ?`, [conversationId]);
-        // Auto-mark read for sender
-        await markRead(conversationId, senderId);
+        // Sending reads nothing for the sender (Chat#984): their own message never counts for them (unreadFor), and
+        // someone else's message that arrived just before, or commits after this one with a lower id, stays unread
+        // until it is shown and acknowledged. (The previous release marked everything read here, which also hid a
+        // reply landing in the same second.)
         // The event names who is in the conversation, never what was said.
         const participants = await db.all('SELECT user_id, subject_id FROM dm_participants WHERE conversation_id = ?', [conversationId]);
         await outbox.emit({
@@ -390,26 +392,82 @@ async function getMessagesPage(conversationId, { before = null, limit = 50 } = {
 }
 
 /**
- * Mark a conversation as read for a user (set last_read_at to now). Receipts (seen_at) are scoped to the message ids
- * delivered to this reader: an undelivered older page, a poll and a bare mark-read call never mark unseen messages seen.
+ * Unread for a reader, as SQL over a dm_messages alias `m` and the reader's dm_participants alias `p` (Chat#984,
+ * migration 0109): someone else's message above the reader's baseline that this reader has no read row for. Read
+ * rows are per reader and only ever added, so the count is exact whatever order acknowledgements arrive in, and a
+ * message that commits late (a lower id, the same second) is unread until this reader is shown it.
  */
-async function markRead(conversationId, userId, deliveredIds = null) {
-    await db.run(
-        `UPDATE dm_participants SET last_read_at = ov_now() WHERE conversation_id = ? AND user_id = ?`,
-        [conversationId, userId]
-    );
-    // A message becomes seen when someone other than its sender is actually delivered it; no actor is stored.
-    const ids = Array.isArray(deliveredIds)
+function unreadFor(m, p) {
+    return `${m}.sender_id <> ${p}.user_id AND ${m}.id > ${p}.last_read_message_id
+        AND NOT EXISTS (SELECT 1 FROM dm_message_reads r WHERE r.participant_id = ${p}.id AND r.message_id = ${m}.id)`;
+}
+
+/** The delivered ids of an acknowledgement: positive safe integers, once each, at most 500 (the route's limit). */
+function deliveredIdList(deliveredIds) {
+    return Array.isArray(deliveredIds)
         ? [...new Set(deliveredIds.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))].slice(0, 500)
         : [];
-    if (!ids.length) return [];
+}
+
+/**
+ * Acknowledge the messages delivered to (shown to) a reader: exactly these become read for this reader and seen
+ * (dm_messages.seen_at, the aggregate the stats show), and nothing else: not an older message the page skipped,
+ * not one that arrived after the page, not another reader's. Only messages of this conversation sent by someone
+ * else count. Returns { accepted, covered }: the ids taken (the client marks only these as sent) and how many of
+ * them are someone else's messages in this conversation.
+ */
+async function readDelivered(conversationId, userId, deliveredIds) {
+    const ids = deliveredIdList(deliveredIds);
+    if (!ids.length) return { accepted: [], covered: 0 };
+    const marks = ids.map(() => '?').join(',');
     await db.run(
-        `UPDATE dm_messages SET seen_at = ov_now()
-         WHERE conversation_id = ? AND sender_id != ? AND seen_at IS NULL AND id IN (${ids.map(() => '?').join(',')})`,
+        `INSERT INTO dm_message_reads (participant_id, message_id)
+         SELECT p.id, m.id FROM dm_participants p JOIN dm_messages m ON m.conversation_id = p.conversation_id
+         WHERE p.conversation_id = ? AND p.user_id = ? AND m.sender_id <> p.user_id AND m.id > p.last_read_message_id
+           AND m.id IN (${marks})
+         ON CONFLICT DO NOTHING`,
         [conversationId, userId, ...ids]
     );
-    // The ids this call accepted (the route's server limit is 500): the client marks only these as sent.
-    return ids;
+    // A message becomes seen when someone other than its sender is actually delivered it; no actor is stored.
+    await db.run(
+        `UPDATE dm_messages SET seen_at = ov_now()
+         WHERE conversation_id = ? AND sender_id != ? AND seen_at IS NULL AND id IN (${marks})`,
+        [conversationId, userId, ...ids]
+    );
+    const row = await db.get(
+        `SELECT COUNT(*) AS c FROM dm_messages WHERE conversation_id = ? AND sender_id <> ? AND id IN (${marks})`,
+        [conversationId, userId, ...ids]
+    );
+    return { accepted: ids, covered: Number(row && row.c) || 0 };
+}
+
+/**
+ * Mark a conversation read for a user.
+ *   - deliveredIds an array: acknowledge exactly those messages (readDelivered); returns the accepted ids.
+ *   - deliveredIds null: an explicit mark-all (opening the conversation in Live's messenger, or { all: true }).
+ *     It writes last_read_at, and the dm_participants_read_visible trigger (migration 0109) records a read row
+ *     for every message of the others visible at that moment; one committed afterwards stays unread. The
+ *     previous release's mark-read writes last_read_at too, so it reads the same way during a rollout or after
+ *     a rollback. last_read_at is set one second back: the previous release reads "created_at > last_read_at",
+ *     and a message arriving later in the same second must not look read to it. Marks nothing seen.
+ */
+async function markRead(conversationId, userId, deliveredIds = null) {
+    if (Array.isArray(deliveredIds)) return (await readDelivered(conversationId, userId, deliveredIds)).accepted;
+    await db.run(
+        `UPDATE dm_participants SET last_read_at = GREATEST(last_read_at, datetime('now', '-1 second')) WHERE conversation_id = ? AND user_id = ?`,
+        [conversationId, userId]
+    );
+    return [];
+}
+
+/** How many messages of one conversation are unread for one participant (0 when they are not one). */
+async function unreadInConversation(conversationId, userId) {
+    const row = await db.get(
+        `SELECT COUNT(*) AS c FROM dm_messages m JOIN dm_participants p ON p.conversation_id = m.conversation_id AND p.user_id = ?
+         WHERE m.conversation_id = ? AND ${unreadFor('m', 'p')}`,
+        [userId, conversationId]
+    );
+    return Number(row && row.c) || 0;
 }
 
 /**
@@ -443,9 +501,9 @@ async function getTotalUnread(userId) {
             SELECT COUNT(*) as unread
             FROM dm_messages m
             JOIN dm_participants p ON p.conversation_id = m.conversation_id AND p.user_id = ?
-            WHERE m.created_at > p.last_read_at AND m.sender_id != ?
+            WHERE ${unreadFor('m', 'p')}
         ) AS per_conversation
-    `, [userId, userId]);
+    `, [userId]);
     return row?.total || 0;
 }
 
@@ -637,7 +695,7 @@ module.exports = {
     sendMessage,
     editMessage,
     getMessages, getMessagesPage,
-    markRead,
+    markRead, readDelivered, unreadInConversation,
     noteConversationOpen,
     conversationStats,
     getTotalUnread,
