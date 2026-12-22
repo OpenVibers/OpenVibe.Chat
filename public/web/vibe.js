@@ -468,6 +468,8 @@
       li.removeAttribute('data-open');
       li.setAttribute('data-ai', String(m.id));
       fillAnswer(botOf(li), m);
+      // A finished answer: read aloud when the person turned it on (public/web/vibe-speak.js decides).
+      try { app.dispatchEvent(new CustomEvent('vb-answer', { detail: m })); } catch (e) {}
       li.classList.add('is-fresh');
       kitEnhance(li);
       refreshRail();

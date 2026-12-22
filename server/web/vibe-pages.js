@@ -60,6 +60,7 @@ const ICON = {
     send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
     attach: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="m21 16-5-5-8 8"/></svg>',
     more: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>',
+    speaker: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 9.5h3l4.5-4v13l-4.5-4h-3z"/><path d="M15.6 9.3a3.9 3.9 0 0 1 0 5.4M18.4 6.7a7.6 7.6 0 0 1 0 10.6"/></svg>',
     messages: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H8l-4 4Z"/></svg>',
     rooms: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM2 20c0-3 3-5 6-5s6 2 6 5M14 15c3 0 8 1 8 5"/></svg>',
     globe: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>',
@@ -147,6 +148,19 @@ async function inShell(user, body) {
 function acts(slug) {
     return `<div class="ovt-meta"><span class="ovt-acts"><button type="button" class="ovt-act" data-ovt-copy hidden>${thread.icon('copy')}<span>Copy</span></button>${slug ? `<form method="post" action="/vibe/${esc(slug)}/retry" class="vb-retry"><button type="submit" class="ovt-act">Try again</button></form>` : ''}</span></div>`;
 }
+
+// Read aloud (plan new 141; public/web/vibe-speak.js with openvibe-shared ov-speak.js): the same choice as the network's
+// sessions, off until the person turns it on. Hidden until the script runs: without it nothing can read. The speaker in
+// the head shows only while it reads, and a tap stops it.
+const SPEAK = `<fieldset class="vb-speak" data-vb-speak hidden><legend>Read aloud</legend>
+<label class="vb-speak-on"><input type="checkbox" data-vb-speak-on> Read new answers aloud</label>
+<label>Voice from<select data-vb-speak-engine><option value="device">This device (free)</option><option value="openvibe">OpenVibe voices</option></select></label>
+<label>Voice<select data-vb-speak-voice><option value="">This device's default</option></select></label>
+<label>Speed<select data-vb-speak-rate><option value="0.8">0.8×</option><option value="1">1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option></select></label>
+<p class="vb-speak-note" data-vb-speak-note role="status"></p>
+<button type="button" data-vb-speak-try>Try it</button>
+</fieldset>`;
+const SPEAK_STOP = `<button type="button" class="ovt-btn vb-speak-stop" data-vb-speak-stop aria-label="Stop reading aloud" title="Stop reading aloud" hidden>${ICON.speaker}</button>`;
 
 const RES_ICON = {
     reminder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
@@ -297,7 +311,8 @@ ${MARK}
 </div>`;
         const head = thread.head({
             title: room ? title : '', sidebar: 'vb-rail', sidebarLabel: 'Show your chats',
-            actions: room ? `<details class="vb-actions"><summary class="ovt-btn" aria-label="Chat options">${ICON.more}</summary><div class="vb-pop">
+            actions: room ? `${SPEAK_STOP}<details class="vb-actions"><summary class="ovt-btn" aria-label="Chat options">${ICON.more}</summary><div class="vb-pop">
+${SPEAK}
 <form method="post" action="/vibe/${esc(room.slug)}/rename" class="vb-rename"><label for="vb-name">Name</label><input id="vb-name" name="name" maxlength="${vibe.TITLE_MAX}" value="${esc(room.name)}" required><button type="submit">Rename</button></form>
 <form method="post" action="/vibe/${esc(room.slug)}/delete" data-vb-delete><button type="submit" class="vb-danger">Delete this chat</button></form>
 </div></details>` : '',
