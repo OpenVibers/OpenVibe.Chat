@@ -83,6 +83,27 @@ function createRemovalRequests({ database = require('../db/database'), archive =
         return { ok: true, requests: page, next_cursor: more && page.length ? String(page[page.length - 1].id) : null };
     }
 
+    // A sitemap build is fenced against every write that can change which days are public: moderator
+    // removal approvals, the opt-out list, room/server visibility or archive flags (and channel slugs),
+    // and the hidden-relay rules. Config tables are small; the hashes make inserts, removals and field
+    // updates all change the revision, including from another Chat worker.
+    async function sitemapRevision() {
+        const sep = "chr(31)";
+        const row = await database.get(`SELECT
+            (SELECT COUNT(*)::text FROM archive_removal_requests WHERE status = 'removed') AS removed,
+            COALESCE((SELECT md5(string_agg(subject_id, ${sep} ORDER BY subject_id)) FROM archive_opt_outs), '') AS optouts,
+            COALESCE((SELECT md5(string_agg(
+                id::text || ${sep} || visibility || ${sep} || COALESCE(archived_at, '') || ${sep} || kind || ${sep}
+                || COALESCE(assistant::text, '') || ${sep} || COALESCE(workspace::text, '') || ${sep}
+                || slug || ${sep} || COALESCE(server_id::text, '') || ${sep} || COALESCE(channel_slug, ''), ${sep} ORDER BY id)) FROM rooms), '') AS rooms,
+            COALESCE((SELECT md5(string_agg(
+                id::text || ${sep} || visibility || ${sep} || COALESCE(archived_at, '') || ${sep} || slug, ${sep} ORDER BY id)) FROM chat_servers), '') AS servers,
+            COALESCE((SELECT md5(string_agg(
+                id::text || ${sep} || COALESCE(channel_id::text, '') || ${sep} || COALESCE(platform, '') || ${sep}
+                || lower(COALESCE(external_username, '')), ${sep} ORDER BY id)) FROM hidden_relay_users), '') AS hidden_relay`);
+        return [row.removed, row.optouts, row.rooms, row.servers, row.hidden_relay].join(':');
+    }
+
     async function decide(id, decision, { by = null, note = null } = {}) {
         const requestId = Number(id);
         if (!Number.isSafeInteger(requestId) || requestId < 1) return { ok: false, error: 'id' };
@@ -92,7 +113,8 @@ function createRemovalRequests({ database = require('../db/database'), archive =
         const decidedBy = cleanBy(by);
         const handle = database.getDb ? database.getDb() : database;
         const runTx = typeof handle.tx === 'function' ? (fn) => handle.tx(fn) : (fn) => fn();
-        return await runTx(async () => {
+        const invalidate = () => require('./pages').invalidateSitemap();
+        const outcome = await runTx(async () => {
             const row = await database.get('SELECT id, ref, source, status FROM archive_removal_requests WHERE id = ? FOR UPDATE', [requestId]);
             if (!row) return { ok: false, notFound: true };
             if (row.status !== 'open') return { ok: false, state: row.status };
@@ -123,11 +145,16 @@ function createRemovalRequests({ database = require('../db/database'), archive =
             }
             await database.run("UPDATE archive_removal_requests SET status = 'removed', decided_at = ov_now(), decided_by = ?, decision_note = ? WHERE id = ?",
                 [decidedBy, cleaned.value, requestId]);
+            // Moderator ingress calls us inside its idempotency transaction. A savepoint is
+            // not a commit; the SDK discards this hook if the outer write rolls back.
+            if (removed && typeof handle.afterCommit === 'function') handle.afterCommit(invalidate);
             return { ok: true, id: requestId, status: 'removed', ref: row.ref, removed };
         });
+        if (outcome.removed && typeof handle.afterCommit !== 'function') invalidate();
+        return outcome;
     }
 
-    return { request, list, decide };
+    return { request, list, decide, sitemapRevision };
 }
 
 module.exports = { createRemovalRequests, canonicalRef, VALID_REASONS, STATUSES };

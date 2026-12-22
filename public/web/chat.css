@@ -23,6 +23,10 @@ input::placeholder, textarea::placeholder { color: var(--oc-muted); opacity: 1; 
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--oc-bg); color: var(--oc-text); font: calc(16px * var(--oc-scale))/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+/* The shared server-rendered navigation is replaced once navbar.js runs. Without JavaScript its links stay in the
+   server flex row; let them wrap so the real no-JS page fits a phone instead of overflowing (Global overflowed by
+   107 px at 390 px). The scripted bar replaces this node and keeps its own responsive layout. */
+#navbar-mount > .openvibe-navbar[data-ov-server-nav] { flex-wrap: wrap; }
 a { color: var(--oc-accent); }
 a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
 .oc-skip { position: absolute; left: -9999px; }
@@ -148,6 +152,20 @@ h2 { font-size: 1.15rem; margin: 1.4em 0 .5em; }
 .oc-kind-system { color: var(--warning-text, #fbbf24); border-color: rgba(251, 191, 36, .45); }
 .oc-call { margin: 12px 0; padding: 10px 14px; background: var(--oc-panel); border: 1px solid var(--oc-line); border-radius: 12px; }
 .oc-call h2 { margin: 0 0 4px; font-size: 1.05rem; }
+/* The sidebar voice rows' Join/Leave and the strip a joined call mounts in (call.js). */
+.oc-voice-join { margin-left: 8px; min-height: 44px; min-width: 44px; flex: none; padding: 0 14px; font-size: .85rem; border-radius: 999px; border: 1px solid var(--oc-line); background: var(--oc-panel-2); color: var(--oc-text); cursor: pointer; }
+/* The compact voice bar above the feed: the same joins, reachable without opening the sidebar (phone). */
+.oc-voice-bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 0 0 8px; padding: 6px 10px; background: var(--oc-panel); border: 1px solid var(--oc-line); border-radius: 12px; }
+.oc-voice-bar-item { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; min-width: 0; }
+.oc-voice-bar-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The strip's own controls keep full touch size even in a long room name's company. */
+.oc-call-controls button { min-height: 44px; min-width: 44px; }
+.oc-voice-bar .oc-voice-join { margin-left: 2px; }
+.oc-voice-join:hover { border-color: var(--oc-ok, var(--oc-line)); }
+.oc-voice-join[aria-pressed="true"] { background: var(--oc-ok-fill, var(--oc-panel-2)); }
+.oc-voice-count { margin-left: 6px; font-size: .8em; }
+.oc-call-strip[hidden] { display: none; }
+.oc-call-strip .oc-call { margin-top: 0; }
 .oc-call-people { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; }
 /* The call stage (public/web/call.js, 2026-12-02): a tile per person, one control bar, the devices sheet, full screen. */
 .oc-stage {
@@ -1164,7 +1182,10 @@ html.oc-embed-blend .oc-embedded .oc-room--fill .oc-feed { background: color-mix
 .oc-here-faces .oc-here-face:first-child { margin-left: 0; }
 .oc-here-face { position: relative; flex: none; display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; overflow: visible;
   background: var(--oc-panel-2); color: var(--oc-muted); font-size: .78rem; font-weight: 800; }
-.oc-here-face img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+.oc-here-face img { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+/* The letter under a picture shows until the picture has loaded; a picture that fails is removed (chat.js face()). */
+.oc-here-face[data-pic="pending"] img { opacity: 0; }
+.oc-here-face[data-pic="ready"] .oc-here-initial { visibility: hidden; }
 .oc-here-face[data-state]::after { content: ''; position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px; border-radius: 50%; background: var(--ovp); box-shadow: 0 0 0 2px var(--oc-panel); }
 .oc-here-face[data-state="live"] { box-shadow: 0 0 0 2px #ef4444; }
 .oc-here-pop { position: absolute; z-index: 40; top: calc(100% + 8px); right: 0; width: min(320px, calc(100vw - 24px)); max-height: min(70vh, 520px); overflow: auto;
@@ -1317,9 +1338,9 @@ html[data-ov-motion="off"] .oc-pcard { animation: none; }
 .oc-pcard-av .oc-plat svg { width: 20px; height: 20px; }
 .oc-pcard-hide { --oc-pi: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 3l18 18'/%3E%3Cpath d='M10.6 10.6a2 2 0 0 0 2.8 2.8'/%3E%3Cpath d='M9.9 5.1A10.8 10.8 0 0 1 12 5c5 0 9 4.5 10 7-.3 1-1.4 2.8-3.2 4.4'/%3E%3Cpath d='M6.6 6.6C4.4 8 3 10.3 2 12c1 2.5 5 7 10 7 1.2 0 2.3-.2 3.4-.6'/%3E%3C/svg%3E"); }
 /* Hidden relayed lines (12-16, Task K): the lines go, a one-line row says how many and expands on click. */
-.oc-feed > .oc-msg.oc-hidden-line { display: none !important; }
+.oc-feed > .oc-msg.oc-hidden-line, .oc-global-room-lines > .oc-msg.oc-hidden-line { display: none !important; }
 .oc-hidden-row { list-style: none; margin: 4px 0; padding: 0; }
-.oc-feed.is-grouped > .oc-hidden-row { margin-left: 62px; }
+.oc-feed.is-grouped > .oc-hidden-row, .oc-feed.is-grouped .oc-global-room-lines > .oc-hidden-row { margin-left: 62px; }
 .oc-hidden-toggle { display: inline-flex; align-items: center; width: auto; min-height: 32px; padding: 0 12px; border: 1px dashed var(--oc-line); border-radius: 999px; background: transparent; color: var(--oc-muted); font: inherit; font-size: .82rem; font-weight: 650; cursor: pointer; }
 .oc-hidden-toggle:hover, .oc-hidden-toggle:focus-visible { color: var(--oc-text); border-color: var(--oc-accent); }
 @media (pointer: coarse) { .oc-hidden-toggle { min-height: 44px; } }
@@ -1345,24 +1366,137 @@ html[data-ov-motion="off"] .oc-toast { animation: none; }
 .oc-rail-icon:focus-visible, .oc-srv-icon:focus-visible, .oc-srv-side a:focus-visible, .oc-srv-rail a:focus-visible { outline: 2px solid var(--accent, #60a5fa); outline-offset: 2px; }
 #oc-server-q:focus-visible { outline: 2px solid var(--accent, #60a5fa); outline-offset: 2px; }
 
-/* Global's room cards. The native closed details hides the lines even on first paint and without JS. */
-.oc-global-filters { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px 10px; }
-.oc-global-filters[hidden], .oc-global-room-preview[hidden] { display: none; }
-.oc-global-filters button { min-width: 44px; min-height: 44px; padding: 4px 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--oc-muted); font: inherit; font-size: .82rem; cursor: pointer; }
-.oc-global-filters button:is(:hover, [aria-pressed=true]) { border-color: var(--oc-line); background: var(--oc-panel-2); color: var(--oc-text); }
-.oc-global-filters button:focus-visible, .oc-global-room :is(summary, a):focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
-.oc-global-room { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0 8px; margin: 6px 7px; padding: 8px 12px; list-style: none; border: 1px solid var(--oc-line); border-radius: 9px; background: var(--oc-panel-2); }
-.oc-global-room > details { min-width: 0; }
-.oc-global-room summary { min-height: 44px; padding: 6px 3px; cursor: pointer; color: var(--oc-text); overflow-wrap: anywhere; }
-.oc-global-room-count { display: block; margin-left: 1.1rem; font-size: .75rem; color: var(--oc-muted); }
-.oc-global-room-preview { display: block; margin-left: 1.1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--oc-text); opacity: .82; font-size: .86rem; }
-.oc-global-room-link { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; align-self: start; padding: 5px 7px; white-space: nowrap; color: var(--oc-accent); font-size: .76rem; }
-.oc-global-room-lines { list-style: none; margin: 0; padding: 3px 0; }
-.oc-global-room > details:not([open]) > .oc-global-room-lines { display: none; }
-.oc-global-room-lines .oc-hidden-row { display: block; }
+/* ── Messages, grouped by who said them ────────────────────────────────────────────────────────────────────────────
+   A run of messages from one person within a few minutes is one group: their mark, their name, where it was sent from
+   and the time once; the next lines are just the words (their time shows on a press). A line says when the day changes. */
+.oc-feed.is-grouped { padding: 4px 0 10px; }
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg { position: relative; display: block; margin: 0; padding: 1px 14px 1px 62px; line-height: 1.42; border: 0; }
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; margin-top: 10px; }
+/* The person's picture over their letter (11-14); a picture that does not load leaves the letter. */
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first[style*="--av-img"]::before { background-image: var(--av-img); background-size: cover; background-position: center; color: transparent; }
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first::before { content: attr(data-initial); position: absolute; left: 14px; top: 1px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; font-size: .92rem; font-weight: 800; color: var(--oc-text); background: color-mix(in srgb, var(--nc, var(--oc-accent)) 34%, var(--oc-panel-2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nc, var(--oc-accent)) 50%, transparent); }
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > .oc-name { order: 1; font-weight: 750; }
+/* A role badge (STAFF, MOD) and what a person wears as a badge come after their name (12-16, the owner: "tags like STAFF
+   should come after the users name"): without an order they went first, before the name. */
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > :is(.oc-badge, .ov-badge) { order: 1; }
+/* Where it was sent from sits at the line's right end, after the time (12-13, the owner: "@ tags should go to right"). */
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > .oc-where { order: 3; margin-left: auto; font-size: .75rem; }
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > .oc-time { order: 2; font-size: .75rem; color: var(--oc-muted); }
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > .oc-text { order: 4; flex: 1 0 100%; }
+/* What follows the words (an address card, Shared's .ovlc or Chat's own, an agent run, the hidden-cards note) comes after
+   them on its own line: without an order it sat before the name in a run's first message (11-19). */
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > :is(.ovlc, .oc-card, .oc-agent-run, .oc-card-hidden-note) { order: 5; flex: 1 0 100%; }
+/* A follow-up line is only its words: the name, where, the role badge and the name's decoration were all said on the first
+   line (11-14, the owner: STAFF repeated on every line of a run). */
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-cont > :is(.oc-name, .oc-where, .oc-badge, .ov-badge) { display: none; }
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-cont > .oc-time { position: absolute; left: 8px; top: 4px; width: 46px; text-align: right; font-size: .75rem; color: var(--oc-muted); opacity: 0; transition: opacity .12s ease; }
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-cont:is(:hover, :active, :focus-within) > .oc-time { opacity: 1; }
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg:is(:hover, :active) { background: color-mix(in srgb, var(--oc-text) 3.5%, transparent); }
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg .oc-text { overflow-wrap: anywhere; }
+.oc-feed.is-grouped > .oc-day { display: flex; align-items: center; gap: 12px; margin: 18px 14px 4px; font-size: .75rem; font-weight: 700; color: var(--oc-muted); list-style: none; }
+.oc-feed.is-grouped > .oc-day::before, .oc-feed.is-grouped > .oc-day::after { content: ""; flex: 1; height: 1px; background: var(--oc-line); }
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > .oc-time { display: inline; margin: 0; }
+/* 12-16 (the owner circling the blank rounds beside Global's cards: "broke/blank icons … improve global chat further"):
+   a card's row reads like a person's first line. The kind's own mark sits where a picture would (a live stream's pulses
+   red, a saved broadcast blue, an update green, the Rundown violet), the source is named in the brand's two tones, then
+   the time; the card takes the line under it, and its own icon tile goes (the mark says it). */
+.oc-feed.is-grouped > .oc-ev-row { display: flex; flex-wrap: wrap; align-items: baseline; align-content: flex-start; row-gap: 0; column-gap: 8px; margin-top: 10px; padding-right: 14px; }
+.oc-feed.is-grouped > .oc-msg.oc-ev-row.is-first::before, .oc-feed.is-grouped > .oc-msg.oc-ev-row::before { content: none; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev-mark { display: grid; place-items: center; position: absolute; left: 14px; top: 1px; width: 40px; height: 40px; border-radius: 12px;
+    color: var(--evm); background: color-mix(in srgb, var(--evm) 17%, var(--oc-panel, transparent)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--evm) 32%, transparent); }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev-mark svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.oc-ev-row--live { --evm: #ef4444; } .oc-ev-row--vod { --evm: #60a5fa; } .oc-ev-row--deploy { --evm: #34d399; } .oc-ev-row--rundown { --evm: #e879f9; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev-from { display: inline; order: 1; font-weight: 800; letter-spacing: -.005em; font-family: 'OV Brand', inherit; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev-from .oc-ev-dot { opacity: .5; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev-from .oc-ev-tld { color: color-mix(in srgb, var(--evm) 70%, var(--oc-text)); }
+.oc-feed.is-grouped > .oc-ev-row > .oc-time { order: 2; display: inline; position: static; opacity: 1; width: auto; font-size: .75rem; color: var(--oc-muted); }
+/* The line ends after the time, so the card always starts under it (a card narrower than the row sat beside the name). */
+.oc-feed.is-grouped > .oc-ev-row::after { content: ""; order: 2; flex-basis: 100%; height: 0; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev { order: 3; flex: 1 0 100%; max-width: 560px; margin: 6px 0 2px; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev--nopic { grid-template-columns: minmax(0, 1fr) auto; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev--nopic > .oc-ev-ico { display: none; }
+/* The name line already says Updates or The Rundown: the card does not say it again (a live or saved card keeps its kicker:
+   it says what happened). */
+.oc-feed.is-grouped > .oc-ev-row--deploy .oc-ev-kick, .oc-feed.is-grouped > .oc-ev-row--rundown .oc-ev-kick { display: none; }
+/* Live now: the mark breathes (Calm moves it less; Off keeps it still). */
+.oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { animation: oc-ev-live 2.4s ease-in-out infinite; }
+@keyframes oc-ev-live { 50% { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--evm) 32%, transparent), 0 0 0 calc(5px * var(--ov-move, 1)) color-mix(in srgb, var(--evm) 18%, transparent); } }
+html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { animation: none; }
+/* 12-18 (the owner: "waste of space", "improve layout"): an announcement is one compact row, its kind's tile where a
+   picture sits and the card beside it: a small picture, the kicker with the time, the title, and Watch as a chip on the
+   right at every width (it used to wrap to a line of its own on a phone). No "OpenVibe.Live 08:50" line above it. */
+.oc-feed.is-grouped > .oc-msg.oc-ev-row > :is(.oc-ev-from, .oc-time) { display: none; }
+.oc-feed.is-grouped > .oc-ev-row::after { content: none; }
+.oc-feed.is-grouped > .oc-ev-row { min-height: 40px; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev { grid-template-columns: 96px minmax(0, 1fr) auto; gap: 10px; padding: 7px 8px; margin: 0; }
+.oc-feed.is-grouped > .oc-ev-row > .oc-ev--nopic { grid-template-columns: minmax(0, 1fr) auto; }
+.oc-feed.is-grouped > .oc-ev-row .oc-ev-pic { width: 96px; border-radius: 8px; }
+.oc-feed.is-grouped > .oc-ev-row .oc-ev-go { grid-column: auto; justify-self: end; padding: 5px 11px; font-size: max(.75rem, 12px); }
+.oc-feed.is-grouped > .oc-ev-row .oc-ev-sub { font-size: .76rem; }
+.oc-ev-at { margin-left: 6px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--oc-muted); white-space: nowrap; }
+.oc-ev-at::before { content: "·"; margin-right: 6px; opacity: .6; }
+@media (max-width: 640px) {
+    .oc-feed.is-grouped > .oc-ev-row > .oc-ev { grid-template-columns: 64px minmax(0, 1fr) auto; gap: 8px; }
+    .oc-feed.is-grouped > .oc-ev-row > .oc-ev--nopic { grid-template-columns: minmax(0, 1fr) auto; }
+    /* The update card's long "See what shipped" control takes a whole row under its readable list on a phone. */
+    .oc-feed.is-grouped > .oc-ev-row > .oc-ev--deploy { grid-template-columns: minmax(0, 1fr); }
+    .oc-feed.is-grouped > .oc-ev-row > .oc-ev--deploy > .oc-ev-go { justify-self: start; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-pic { width: 64px; }
+    /* 12-19 (review of Chat #949): 12 px stays; the spacing gives way so the kicker and its time keep two lines at 360 px */
+    /* 12 px stays; on a phone the grouped label is set in normal case ("Saved broadcast" is ~30 % narrower than in capitals),
+       so it fits on one line at 360 px and the time takes the next */
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-kick { font-size: max(.75rem, 12px); letter-spacing: 0; line-height: 1.35; text-transform: none; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-at { margin-left: 4px; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-at::before { margin-right: 4px; }
+    .oc-feed.is-grouped > .oc-ev-row .oc-ev-go { padding: 4px 9px; }
+}
+/* Where the talk is (12-18): one divider line where it moves to another stream, not a chip on every name. */
+.oc-feed.is-grouped > .oc-msg:not([data-room-announcement]) > .oc-where { display: none; }
+.oc-feed.is-grouped > .oc-where-div { display: flex; align-items: center; gap: 10px; margin: 14px 14px 0; list-style: none; min-width: 0; }
+.oc-feed.is-grouped > .oc-where-div::after { content: ""; flex: 1 1 24px; height: 1px; background: var(--oc-line); }
+.oc-feed.is-grouped > .oc-where-div > .oc-where { margin: 0; max-width: calc(100% - 34px); font-size: .75rem; }
+.oc-where--global { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px; font-size: .75rem; font-weight: 700; color: var(--oc-muted); background: color-mix(in srgb, var(--oc-text) 6%, transparent); }
+/* The platform badge at the end of the name line (the owner, 12-18: "move badges like RS and kick to the right"). */
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > .oc-plat.is-end { order: 3; margin-left: auto; align-self: center; }
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-cont > .oc-plat { display: none; }
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-cont > .oc-time { display: block; margin: 0; }
+.oc-feed.is-grouped .oc-global-room-link { order: 3; margin-left: auto; }
+.oc-feed.is-grouped .oc-global-room-toggle { margin-left: 62px; max-inline-size: calc(100% - 72px); }
+
+/* Global feed filters and blended room runs. */
+.oc-global-filters {
+  display: flex; flex: 0 0 auto; align-items: center; flex-wrap: nowrap; gap: 6px;
+  min-width: 0; max-width: 100%; overflow-x: auto; padding: 0 10px;
+}
+.oc-global-filters[hidden] { display: none; }
+.oc-global-filters button {
+  position: relative; isolation: isolate; flex: none; min-width: 44px; height: 44px;
+  padding: 4px 12px; border: 0; border-radius: 999px; background: transparent;
+  color: var(--oc-muted); font: inherit; font-size: .82rem; white-space: nowrap; cursor: pointer;
+  /* Change the label and its pill together while keeping Shared's press feedback. */
+  transition-property: scale, box-shadow;
+}
+.oc-global-filters button::before {
+  content: ""; position: absolute; z-index: -1; pointer-events: none;
+  inset: 4px 0 auto; height: 36px; border-radius: inherit;
+}
+.oc-global-filters button:hover { color: var(--oc-text); }
+.oc-global-filters button:hover::before { background: var(--oc-panel-2); }
+.oc-global-filters button[aria-pressed=true] { color: var(--on-accent-strong, #fff); }
+.oc-global-filters button[aria-pressed=true]::before { background: var(--accent-strong, #3472d8); }
+.oc-global-filters button:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: -2px; }
+.oc-global-room :is(button, a, summary):focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
+.oc-global-room, .oc-global-room-lines { list-style: none; margin: 0; padding: 0; }
+.oc-global-room-link { color: var(--oc-muted); font-size: .75rem; text-decoration: none; }
+a.oc-global-room-link { display: inline-grid; align-items: center; box-sizing: border-box; min-inline-size: 44px; min-block-size: 44px; max-inline-size: 100%; overflow-wrap: anywhere; vertical-align: middle; }
+a.oc-global-room-link:hover { text-decoration: underline; }
+.oc-global-room-fade { max-height: 3.8rem; min-height: 38px; overflow: hidden; mask-image: linear-gradient(#000 40%, transparent); cursor: pointer; }
+.oc-global-room-lines > .oc-msg[hidden], .oc-global-room-toggle[hidden] { display: none !important; }
+.oc-global-room-toggle { box-sizing: border-box; width: fit-content; min-inline-size: 44px; min-block-size: 44px; max-inline-size: calc(100% - 20px); overflow-wrap: anywhere; margin: 2px 10px; padding: 4px 10px; border: 1px solid var(--oc-line); border-radius: 999px; background: transparent; color: var(--oc-muted); font: inherit; font-size: .78rem; cursor: pointer; }
+.oc-global-room-toggle:hover { color: var(--oc-text); background: var(--oc-panel-2); }
+summary.oc-global-room-toggle { list-style-position: inside; padding-block: 12px; }
 .oc-feed[data-room-filter=global] > :is(.oc-global-room, .oc-msg[data-room-announcement]),
-.oc-feed[data-room-filter=rooms] > :is(.oc-msg:not([data-room-announcement]), .oc-hidden-row, .oc-where-div, .oc-day, .oc-new-pill-row, .oc-new-line),
-.oc-global-room.oc-global-room-muted { display: none !important; }
+.oc-feed[data-room-filter=rooms] > :is(.oc-msg:not([data-room-announcement]), .oc-hidden-row, .oc-where-div, .oc-day, .oc-new-pill-row, .oc-new-line) { display: none !important; }
 
 /* Live announcements from either renderer: the still is the card. The whole picture-and-caption is one Watch link.
    An absent/failed still keeps the existing compact, readable fallback. Other event kinds keep their own layouts. */

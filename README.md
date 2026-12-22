@@ -89,7 +89,12 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
   `ov_now()`/`datetime()`); `0006_stop_live_mirror_triggers.sql` dropped the twelve read-mirror capture
   triggers, and `0009_drop_live_mirror_outbox.sql` drops `live_mirror_outbox` (a contract migration,
   after 0008's SDK outbox: a held contract would hold every migration after it).
-  `VALKEY_URL`/`VALKEY_PREFIX` put the per-actor rate-limit counters on Valkey instead of this process.
+  `VALKEY_URL`/`VALKEY_PREFIX` put the per-actor rate-limit counters on Valkey instead of this process:
+  while Valkey is reachable, current same-window usage under the configured prefix is shared across Chat
+  processes and survives a Chat restart. If Valkey is unavailable, requests use that process's in-memory
+  fallback counters instead (not shared, not kept across a restart; fallback counts are not merged with
+  stored counts) and return to the Valkey counters once it recovers. Without `VALKEY_URL` the counters
+  live only in this process and a restart clears them.
 - **The six chat tables** (`channel_moderators`, `channel_moderation_settings`, `emotes`, `user_tags`,
   `chat_ai_summaries`, `chat_timeline_events`): Chat's own since the C-04 cutover — Chat is their only
   writer, there is no authority switch any more. Live's writers go through Chat's APIs below and the
@@ -539,12 +544,19 @@ socket, sends on Enter and keeps a draft typed while signed out through the sign
 - **Limits:** `CHAT_VIBE_REPLIES_PER_DAY` (100) answers a person a UTC day across all their chats (`vibe_usage`;
   deleting a chat gives none back), 60 messages an hour, 500 chats kept (starting one more deletes the oldest), the
   rooms' post limits. `CHAT_VIBE=0` turns Vibe off (it also needs AI members on and Chat's OAuth secret).
+  `CHAT_VIBE_VOICE_MAX_WORDS` (unset = no cap; 20 to 400) holds an answer Vibe speaks by voice
+  (`POST /internal/chat/vibe/ask`) to that many words, the closing "The rest is in your Vibe chat." counted in them
+  (a stopped answer closes with "Stopped. The rest so far is in your Vibe chat."), and within the 2000 characters Bot
+  speaks; cut at a sentence's end or after a whole word. The whole answer stays in the chat, and a replay is held to
+  the cap of the moment.
 - **API:** `GET /api/chat/vibe` (chats, allowance), `POST /api/chat/vibe { message }` → 201 `{ room, message }`,
   `PATCH /api/chat/vibe/:slug { name }`, `DELETE /api/chat/vibe/:slug`; then the rooms API for messages. People only
   (an API token gets 403).
-- **Model comparison:** `POST /api/vibe/ask { message, models: [id, ...] }` runs one to three AI catalogue models in
-  parallel on the person's own AI allowance and keys (`on_behalf_of`). `GET /api/vibe/chat` groups their answers under
-  the question with model, provider, cost, elapsed time and run id. `POST /api/vibe/pick` keeps one model for follow-ups;
+- **Model comparison:** `POST /api/vibe/ask { message, models: [id, ...] }` runs up to three AI catalogue models in
+  parallel on the person's own AI allowance and keys (`on_behalf_of`). A comparison drops Auto and Cheapest;
+  `models: []` explicitly uses ordinary Vibe without rereading the room's saved model list. Sending does not
+  change an existing room's answer settings. `GET /api/vibe/chat` groups answers under the question with model, provider,
+  cost, elapsed time and run id. `POST /api/vibe/pick` keeps one model for follow-ups;
   `POST /api/vibe/prefer` submits a pairwise preference to Bench. `GET /api/vibe/models` fills the model sheet. Auto
   still uses Vibe's existing engine and tools. `GET|POST /api/vibe/import` brings unsealed Exchange chats once through
   its scoped service export; `POST /api/vibe/import/dismiss` hides the notice. The import needs the
@@ -843,7 +855,13 @@ the same line at most 3 times in 30 s in a room, with punctuation-only lines cou
 the room's moderators exempt; DMs 10 a minute and 5 new conversations an hour, rooms 6 every 10 s, 6 rings a
 minute) stay. Past a limit: `429`
 problem+json `rate_limited` with `Retry-After`, one `[Limits]` log line and
-`chat_rate_limited_total{limit,window}`.
+`chat_rate_limited_total{limit,window}`. With `VALKEY_URL` and `VALKEY_PREFIX` set and Valkey reachable,
+these counters live on Valkey under that prefix, keyed by limit, actor, window and current fixed-window
+start: usage is shared across Chat processes and the current window survives a Chat restart. If Valkey
+fails or is unavailable, that request is counted by the process's in-memory fallback counters instead
+(per process, not shared, not persisted across a restart, and not merged with stored counts); fallback
+counters still enforce each limit per process, and the next request returns to the stored Valkey counters
+once Valkey recovers. Without Valkey the counters live in this process and a restart forgets them.
 
 | Routes | Per caller |
 | --- | --- |
@@ -1019,7 +1037,7 @@ left OpenVibe.Sites, and this repository's vhost serves it.
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.479.0
-- openvibe-sdk: v0.227.0
-- openvibe-shared: v4.478.0
+- openvibe-contracts: v0.487.0
+- openvibe-sdk: v0.236.0
+- openvibe-shared: v4.490.0
 <!-- versions:end -->

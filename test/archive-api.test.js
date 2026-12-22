@@ -10,18 +10,19 @@
 const assert = require('assert');
 const { validate } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
+const { fastHttp } = require('./security-crawl');
 
 const t = suite('archive-api');
 const SITE = 'https://openvibe.chat';
-let h, externalRef, neighbourRef;
+let h, fast, externalRef, neighbourRef;
 let anonCount = 0;
 const req = async (path, headers = {}) => {
     if (!headers['x-forwarded-for']) anonCount++;
-    const r = await fetch(`${h.base}${path}`, { redirect: 'manual', headers });
-    const text = await r.text();
+    const r = await fast('GET', path, { headers, followRedirects: false });
+    const text = r.text;
     let body = null;
     try { body = JSON.parse(text); } catch { /* html or empty */ }
-    return { status: r.status, cache: r.headers.get('cache-control') || '', body, text };
+    return { status: r.status, cache: r.headers['cache-control'] || '', body, text };
 };
 
 const SA = 'usr_' + 'A'.repeat(26), SC = 'usr_' + 'C'.repeat(26);
@@ -31,7 +32,8 @@ const DAY = '2026-10-26';
 const T = (min) => `${DAY}T10:${String(min).padStart(2, '0')}:00.000Z`;
 
 t('boot', async () => {
-    h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1', CHAT_LIMITS_MINUTE: '3', CHAT_LIMITS_HOUR: '100', CHAT_STREAM_SEEN_MAX: '1000' } }); // same gate as the /logs pages; small person tier for the tier test
+    h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1', CHAT_LIMITS_MINUTE: '3', CHAT_LIMITS_HOUR: '100', CHAT_STREAM_SEEN_MAX: '1000' } });
+    fast = fastHttp(h); // same gate as the /logs pages; small person tier for the tier test
     const { createArchiveApi, ANON_PER_ADDRESS_MINUTE } = require('../server/archive/api');
     assert.strictEqual(typeof createArchiveApi, 'function');
     assert.strictEqual(ANON_PER_ADDRESS_MINUTE, 60, 'anonymous tier is the lower per-address limit');
@@ -569,6 +571,38 @@ t('messages/stream: backpressure never duplicates, mixed-format late rows land, 
     assert.strictEqual(new Set(allRefs).size, allRefs.length, 'past the seen cap, nothing replays');
     ds.ac.abort();
     await ds.reader.cancel().catch(() => {});
+
+    // Key-ordered eviction preserves a bounded late window: seed a room with 50 rows across
+    // 12:00..12:49, then archive 1050 late rows at 12:05 (below the seed cursor, above the floor).
+    // Eviction drops the lowest keys (not the newest-first seed insertion order), so a later
+    // 12:30 row behind the seed cursor still reconciles.
+    await db2.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id, channel_slug) VALUES (9206, 'evict-room', 'Evict Room', 'community', 'public', 9101, NULL, NULL)");
+    const roomBulk = async (from, count, tsOf, prefix) => {
+        for (let base = from; base < from + count; base += 500) {
+            const n = Math.min(500, from + count - base);
+            const rows = [], params = [];
+            for (let i = 0; i < n; i++) {
+                const id = base + i;
+                rows.push('(?,?,?,?,?,?,?)');
+                params.push(id, 9206, 9101, SA, `${prefix}${id}`, tsOf(id), 0);
+            }
+            await db2.run(`INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES ${rows.join(',')}`, params);
+        }
+    };
+    const seedBase = Date.parse(`${DAY}T12:00:00.000Z`);
+    await roomBulk(30000, 50, (id) => new Date(seedBase + (id - 30000) * 60000).toISOString(), 'evictseed');
+    const es = await connect('scope=room&roomSlug=evict-room');
+    assert.ok(await until(es, (x) => x.frames.some((f) => f.event === 'messages' && f.data.messages.length >= 50)), 'evict room seed arrives');
+    const lateTs = `${DAY}T12:05:00.000Z`;
+    await roomBulk(40000, 1050, () => lateTs, 'evictlate');
+    assert.ok(await until(es, (x) => texts(x).filter((t) => t.startsWith('evictlate')).length === 1050, 120000), `the late rows drain past the cap (saw ${texts(es).filter((t) => t.startsWith('evictlate')).length}/1050)`);
+    await drain(es, 2500);
+    const evictAllRefs = refs(es);
+    assert.strictEqual(new Set(evictAllRefs).size, evictAllRefs.length, 'evicted delivered rows never replay');
+    await db2.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (?, 9206, 9101, ?, ?, ?, 0)', [42000, SA, 'evict-window-late line', `${DAY}T12:30:00.000Z`]);
+    assert.ok(await until(es, (x) => x.frames.some((f) => f.event === 'messages' && f.data.late === true && f.data.messages.some((m) => m.text === 'evict-window-late line')), 120000), 'a late row behind the seed cursor reconciles after cap eviction');
+    es.ac.abort();
+    await es.reader.cancel().catch(() => {});
 });
 
 t('messages/stream: the 64-connection cap refuses the 65th and frees slots only after reads settle', async () => {

@@ -311,13 +311,19 @@ function createArchiveApi() {
             seen.set(m.ref, k);
             if (k && !(maxIds[k.s] >= k.n)) maxIds[k.s] = k.n;
             if (seen.size > STREAM_SEEN_MAX) {
-                // Eviction must not resurrect delivered rows on the next walk cycle: remember
-                // the highest evicted key as a watermark and never re-deliver at/below it.
-                // (Bounded memory ⇒ bounded late window: a row archived late behind the
-                // watermark after an eviction is the documented loss; refetch via /messages.)
-                let n = seen.size - STREAM_SEEN_KEEP;
-                for (const [oldRef, oldKey] of seen) {
-                    if (n-- <= 0) break;
+                // Eviction must not resurrect delivered rows on the next walk cycle and must keep the
+                // newest bounded late window. Choose by key order, never Map insertion order (the seed
+                // arrives newest-first): drop the lowest keys, then advance the watermark to the highest
+                // removed key. A row archived late below the watermark is the documented loss.
+                const drop = seen.size - STREAM_SEEN_KEEP;
+                const ordered = [...seen.entries()].sort((a, b) => {
+                    if (!a[1] && !b[1]) return 0;
+                    if (!a[1]) return -1;
+                    if (!b[1]) return 1;
+                    return keyCmp(a[1], b[1]);
+                });
+                for (let i = 0; i < drop; i++) {
+                    const [oldRef, oldKey] = ordered[i];
                     seen.delete(oldRef);
                     if (oldKey && (!evictedFloor || keyCmp(oldKey, evictedFloor) > 0)) evictedFloor = oldKey;
                 }
