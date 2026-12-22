@@ -68,6 +68,7 @@ const SUB_ONLY_REFUSED = 'This chat is in sub-only mode: only subscribers of thi
 const SUB_ONLY_ANON = 'This chat is in sub-only mode: sign in and subscribe to chat.';
 // A person's own lines: what someone who blocked them on the network no longer gets (network-blocks.js).
 const { publicFrameJson } = require('./public-rows');
+const guestLabels = require('./guest-labels');
 const LINE_FRAMES = new Set(['chat', 'tts', 'tts-audio']);
 const DEFAULT_SLUR_NUDGE = 'This streamer enabled Anti-Slur Nudge for this chat. Free speech is still alive, but this lane is closed today. Try a different word and keep it funny.';
 // Global chat is OpenVibe's own room, read on every site: the built-in slur list always applies there. Stream and
@@ -584,7 +585,7 @@ class ChatServer {
                 // A deploy notice from this boot reaches late joiners too (once per socket; see deploy-notice.js).
                 setTimeout(() => { try { require('./deploy-notice').replayTo(ws); } catch { /* optional */ } }, 1200);
                 // Send identity confirmation so the client knows who it is
-                const displayName = client.user ? (client.user.display_name || client.user.username) : client.anonId;
+                const displayName = client.user ? (client.user.display_name || client.user.username) : guestLabels.nameOf(client);
                 const roomStreamId = client.streamId || await this._moderationStreamFor(client);
                 const streamSlowSec = Math.round(await this.slowModeMs(roomStreamId) / 1000);
                 const streamSettings = await this._getChannelChatSettings(client.streamId);
@@ -1081,7 +1082,7 @@ class ChatServer {
                                     ctx.approveIp(channel.id, client.ip, null, 'auto_existing');
                                 } else {
                                     // Hold the message for streamer approval
-                                    const username = client.user ? client.user.display_name : client.anonId;
+                                    const username = client.user ? client.user.display_name : guestLabels.nameOf(client);
                                     await db.holdMessageForApproval({
                                         channelId: channel.id,
                                         streamId: modStreamId,
@@ -1115,7 +1116,7 @@ class ChatServer {
             if (refused) { this.sendTo(ws, { type: 'system', message: refused }); return; }
         }
 
-        const username = client.user ? client.user.display_name : client.anonId;
+        const username = client.user ? client.user.display_name : guestLabels.nameOf(client);
         const coreUsername = client.user ? client.user.username : null;
         const role = client.user ? client.user.role : 'anon';
 
@@ -1279,7 +1280,7 @@ class ChatServer {
         // (it recorded it for the resolved channel), so there is nothing left to check here.
         if (client.streamId && firstChat) {
             try {
-                const welcomeName = client.user?.display_name || client.user?.username || client.anonId || 'stranger';
+                const welcomeName = client.user?.display_name || client.user?.username || guestLabels.nameOf(client) || 'stranger';
                 await this.broadcastToStream(client.streamId, {
                     type: 'system',
                     message: `Welcome ${welcomeName} to the chat! 👋`,
@@ -1596,7 +1597,7 @@ class ChatServer {
         }
 
         if (cmd === '!gotti') {
-            const username = client.user ? client.user.display_name : client.anonId;
+            const username = client.user ? client.user.display_name : guestLabels.nameOf(client);
             const coreUsername = client.user ? client.user.username : null;
             const role = client.user ? client.user.role : 'anon';
             const gottiMsg = {
@@ -1949,7 +1950,7 @@ class ChatServer {
             this.soundboardStreamLimits.set(client.streamId, streamWindow);
 
             const username = relay ? relay.username
-                : (client.user ? (client.user.display_name || client.user.username) : (client.anonId || 'someone'));
+                : (client.user ? (client.user.display_name || client.user.username) : (guestLabels.nameOf(client) || 'someone'));
 
             // Announce as a RICH chat message (same identity/cosmetics/tag as a normal
             // message) so it shows the user's nametag, badges, avatar and cosmetics —
@@ -2065,7 +2066,7 @@ class ChatServer {
                 {
                     const ttsMsg = {
                         type: 'tts',
-                        username: client.user?.display_name || client.anonId,
+                        username: client.user?.display_name || guestLabels.nameOf(client),
                         core_username: client.user?.username || null,
                         user_id: client.user?.id || null,
                         subject: client.user?.subject_id || null,
@@ -2160,7 +2161,7 @@ class ChatServer {
                     break;
                 }
                 if (await this._commandTextBlocked(ws, client, args)) break;
-                const username = client.user?.display_name || client.anonId;
+                const username = client.user?.display_name || guestLabels.nameOf(client);
                 await this._broadcastToRoom(client, {
                     type: 'chat',
                     username,
@@ -2178,7 +2179,7 @@ class ChatServer {
             case 'shrug': {
                 const content = `${args ? `${args} ` : ''}¯\\_(ツ)_/¯`;
                 if (await this._commandTextBlocked(ws, client, content)) break;
-                const username = client.user?.display_name || client.anonId;
+                const username = client.user?.display_name || guestLabels.nameOf(client);
                 await this._broadcastToRoom(client, { type:'chat', username, core_username:client.user?.username || null,
                     user_id:client.user?.id || null, subject: client.user?.subject_id || null, role:client.user?.role || 'anon', message:content,
                     timestamp:new Date().toISOString() });
@@ -2330,7 +2331,8 @@ class ChatServer {
 
         switch (action) {
             case 'ban': {
-                const targetUser = await require('./references').one(target);
+                // A guest label (guest-labels.js) names the guest in this room, never an account that took the same name.
+                const targetUser = guestLabels.isLabel(target) ? null : await require('./references').one(target);
                 if (targetUser) {
                     // Prevent non-admins from banning admins
                     if (permissions.isGlobalModOrAbove(targetUser) && targetUser.role === 'admin' && !permissions.isAdmin(client.user)) {
@@ -2347,9 +2349,9 @@ class ChatServer {
                     // Ban by anon ID
                     const anonTarget = this.findClientByAnonId(target, client.streamId);
                     if (!anonTarget) return this.sendTo(ws, { type: 'system', message: 'No verified target found.' });
-                    await banEffect({ action: 'ban', ip_address: anonTarget.ip, anon_id: target, reason: 'Banned by moderator', banned_by: client.user.id });
+                    await banEffect({ action: 'ban', ip_address: anonTarget.ip, anon_id: anonTarget.anonId, reason: 'Banned by moderator', banned_by: client.user.id });
                     this.sendTo(ws, { type: 'system', message: `${target} has been banned.` });
-                    await this.logChatModeration(client, scoped ? 'channel_anon_ban' : 'site_anon_ban', { anon_id: target });
+                    await this.logChatModeration(client, scoped ? 'channel_anon_ban' : 'site_anon_ban', { anon_id: anonTarget.anonId });
                 }
                 break;
             }
@@ -2666,7 +2668,7 @@ class ChatServer {
 
             this.soundboardRateLimits.set(rateKey, now);
 
-            const username = client.user?.display_name || client.user?.username || client.anonId || 'anon';
+            const username = client.user?.display_name || client.user?.username || guestLabels.nameOf(client) || 'anon';
             const coreUsername = client.user?.username || null;
             const role = client.user ? client.user.role : 'anon';
 
@@ -2743,9 +2745,12 @@ class ChatServer {
         return await this.canModerate(client);
     }
 
+    /** A guest in this stream's room by its anon id, or by the label it shows there today (guest-labels.js). */
     findClientByAnonId(anonId, streamId) {
+        const label = guestLabels.enabled() && guestLabels.isLabel(anonId);
         for (const [, info] of this.clients) {
-            if (info.anonId === anonId && info.streamId === streamId) {
+            if (info.user || !info.anonId || info.streamId !== streamId) continue;
+            if (label ? guestLabels.nameOf(info).toUpperCase() === anonId.toUpperCase() : info.anonId === anonId) {
                 return info;
             }
         }
@@ -2783,7 +2788,7 @@ class ChatServer {
         const nameLower = name.toLowerCase();
         for (const [ws, info] of this.clients) {
             if (info.streamId !== streamId) continue;
-            const uname = info.user?.display_name || info.user?.username || info.anonId;
+            const uname = info.user?.display_name || info.user?.username || guestLabels.nameOf(info);
             if (uname && uname.toLowerCase() === nameLower) return ws;
         }
         return null;

@@ -13,6 +13,8 @@
  * recursively, so a decoration added after enrichment/hydration cannot reintroduce raw metadata.
  */
 
+const { publicGuest } = require('./guest-labels');
+
 const MAX_METADATA_TEXT = 2048;
 
 const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
@@ -289,8 +291,21 @@ function publicFrameJson(frame) {
         // Native and relayed channel sounds carry their fields at the top level: project them the same way
         // as history's metadata.sound so raw arguments never reach a live room, Global, or a mirror.
         if (key === 'sound' && isObject(value)) return publicSound(value);
+        // A guest's line and a reply to one show its room's guest label, never the anon id (guest-labels.js).
+        if ((key === '' || key === 'reply_to') && isObject(value)) return publicGuest(value);
         return value;
     });
+}
+
+/** The guest label in place of a row's (and its reply preview's) anon id, while labels are on (guest-labels.js). */
+function guestInPlace(row) {
+    for (const m of [row, row.reply_to]) {
+        if (!isObject(m)) continue;
+        const shown = publicGuest(m);
+        if (shown === m) continue;
+        for (const k of Object.keys(m)) if (!has(shown, k)) delete m[k];
+        Object.assign(m, shown);
+    }
 }
 
 function walkMetadata(value, seen) {
@@ -320,6 +335,7 @@ function publicRows(rows) {
     if (Array.isArray(rows)) {
         for (const row of rows) {
             if (!row || typeof row !== 'object') continue;
+            guestInPlace(row);
             delete row.subject_id;
             delete row.edit_history;
             walkMetadata(row, new WeakSet());
@@ -327,6 +343,7 @@ function publicRows(rows) {
         return rows;
     }
     if (rows && typeof rows === 'object') {
+        guestInPlace(rows);
         delete rows.subject_id;
         delete rows.edit_history;
         walkMetadata(rows, new WeakSet());
