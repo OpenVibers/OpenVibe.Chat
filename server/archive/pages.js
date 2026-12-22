@@ -24,7 +24,6 @@
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const seo = require('openvibe-shared/seo');
-const cachePolicy = require('openvibe-shared/cache-policy');
 const { renderPage, esc } = require('../web/layout');
 const { createChatArchive } = require('./archive');
 const OVTerms = require('openvibe-shared/ov-terms');
@@ -236,6 +235,17 @@ function createLogRoutes({ config, terms = null }) {
             if (probe.messages.length) days.push(day);
         }
         const relayDays = Object.fromEntries(Object.entries(await archive.relayDays({ since: shiftDay(todayUtc(), -13) })).filter(([p]) => PLATFORM_NAMES[p]));
+        const busiest = await archive.busiestRooms({ since: shiftDay(todayUtc(), -13), limit: 10 });
+        const busyHtml = `<h2>Busiest public rooms and channels</h2>`
+            + (busiest.length
+                ? `<p class="ov-logs-days">${busiest.map((p) => {
+                    const href = p.serverSlug
+                        ? `/logs/rooms/${encodeURIComponent(p.serverSlug)}/${encodeURIComponent(p.slug)}/${p.day}`
+                        : `/logs/rooms/${encodeURIComponent(p.slug)}/${p.day}`;
+                    const title = p.serverName ? `${p.serverName} · ${p.name}` : p.name;
+                    return `<a href="${esc(href)}">${esc(title)}</a> — ${p.messages} public message${p.messages === 1 ? '' : 's'} (latest ${esc(p.day)})`;
+                }).join('<br>')}</p>`
+                : '<p>No public room messages are archived yet.</p>');
         return send(req, res, {
             fullTitle: 'Chat logs archive', path: '/logs', robots: 'index, follow',
             description: 'The public OpenVibe.Chat archive: global chat and public rooms, searchable and crawlable. Private messages and removed messages are never here.',
@@ -249,6 +259,7 @@ function createLogRoutes({ config, terms = null }) {
                 + `<form class="ov-logs-form" method="get" action="/logs/u">`
                 + `<label>A person's archived messages <input type="text" name="name" required></label>`
                 + `<button type="submit">Open</button></form>`
+                + busyHtml
                 + `<h2>Recent days in global chat</h2>`
                 + (days.length ? `<p class="ov-logs-days">${days.map((d) => `<a href="/logs/global/${d}">${d}</a>`).join('<br>')}</p>` : '<p>No global messages are archived yet.</p>')
                 + Object.entries(relayDays).map(([plat, ds]) => `<h2>Recent days on ${esc(PLATFORM_NAMES[plat])}</h2><p class="ov-logs-days">${ds.map((d) => `<a href="/logs/relay/${plat}/${d}">${d}</a>`).join('<br>')}</p>`).join('')
@@ -396,21 +407,38 @@ function createLogRoutes({ config, terms = null }) {
         });
     }));
 
-    let sitemapCache = { at: 0, xml: null };
+    let sitemapCache = null;
     router.get('/logs/sitemap.xml', wrap(async (req, res) => {
-        if (!sitemapCache.xml || Date.now() - sitemapCache.at > 3600 * 1000) {
+        // Both GET and Express's implicit HEAD need the current origin view, never a cached XML response.
+        res.type('application/xml').set('Cache-Control', 'no-store');
+        while (!res.destroyed) {
+            const generation = sitemapGeneration;
+            const revision = await removal.sitemapRevision();
+            if (generation !== sitemapGeneration) continue;
+            if (sitemapCache?.generation === generation && sitemapCache.revision === revision
+                && Date.now() - sitemapCache.at <= 3600 * 1000) return res.send(sitemapCache.xml);
+
             const urls = [{ loc: `${site}/logs`, changefreq: 'daily', priority: 0.8 }];
+            const today = todayUtc();
             for (let i = 0; i < 62; i++) {
-                const day = shiftDay(todayUtc(), -i);
+                const day = shiftDay(today, -i);
                 const probe = await archive.messages({ scope: 'global', ...dayBounds(day), limit: 1 });
                 if (probe.messages.length) urls.push({ loc: `${site}/logs/global/${day}`, lastmod: day, changefreq: 'never', priority: 0.7 });
             }
-            sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls) };
+            const current = await removal.sitemapRevision();
+            // An approval may commit during the probes, including from another Chat worker. Do not
+            // cache or serve any of that older build; repeat against the new committed revision.
+            if (generation !== sitemapGeneration || current !== revision) continue;
+            sitemapCache = { generation, revision, at: Date.now(), xml: seo.sitemapXml(urls) };
+            return res.send(sitemapCache.xml);
         }
-        res.type('application/xml').set('Cache-Control', cachePolicy.htmlHeaders({ maxAge: 3600 })).send(sitemapCache.xml);
     }));
 
     return router;
 }
 
-module.exports = { createLogRoutes, validDay, shiftDay, dayBounds, isoOf };
+// The local generation also fences a build that was already in flight when this worker committed.
+let sitemapGeneration = 0;
+function invalidateSitemap() { sitemapGeneration++; }
+
+module.exports = { createLogRoutes, validDay, shiftDay, dayBounds, isoOf, invalidateSitemap };

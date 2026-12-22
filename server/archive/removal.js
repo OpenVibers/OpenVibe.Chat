@@ -60,14 +60,34 @@ function createRemovalRequests({ database = require('../db/database'), archive =
         return { ok: true, id: Number(existing.id), ref: canonical.ref, duplicate: true, status: existing.status };
     }
 
-    async function list({ status = 'open', limit = 50 } = {}) {
+    async function list({ status = 'open', limit = 50, cursor = null } = {}) {
         if (!STATUSES.includes(status)) return { ok: false, error: 'status' };
         const n = Number(limit);
         if (!Number.isSafeInteger(n) || n < 1 || n > 100) return { ok: false, error: 'limit' };
-        const rows = await database.all(`SELECT id, ref, source, reason, note, requester_subject, status, created_at,
-                decided_at, decided_by, decision_note
-            FROM archive_removal_requests WHERE status = ? ORDER BY id ASC LIMIT ?`, [status, n]);
-        return { ok: true, requests: rows.map((r) => ({ ...r, id: Number(r.id) })) };
+        let after = null;
+        if (cursor != null && cursor !== '') {
+            if (typeof cursor !== 'string' || !/^\d{1,16}$/.test(cursor) || !Number.isSafeInteger(Number(cursor)) || Number(cursor) < 1) {
+                return { ok: false, error: 'cursor' };
+            }
+            after = Number(cursor);
+        }
+        const rows = after == null
+            ? await database.all(`SELECT id, ref, source, reason, note, requester_subject, status, created_at,
+                    decided_at, decided_by, decision_note
+                FROM archive_removal_requests WHERE status = ? ORDER BY id ASC LIMIT ?`, [status, n + 1])
+            : await database.all(`SELECT id, ref, source, reason, note, requester_subject, status, created_at,
+                    decided_at, decided_by, decision_note
+                FROM archive_removal_requests WHERE status = ? AND id > ? ORDER BY id ASC LIMIT ?`, [status, after, n + 1]);
+        const more = rows.length > n;
+        const page = rows.slice(0, n).map((r) => ({ ...r, id: Number(r.id) }));
+        return { ok: true, requests: page, next_cursor: more && page.length ? String(page[page.length - 1].id) : null };
+    }
+
+    // Decisions only transition once. A committed count, not a maximum ID/time, also sees
+    // older requests approved out of order and approvals handled by another worker.
+    async function sitemapRevision() {
+        const row = await database.get("SELECT COUNT(*)::text AS revision FROM archive_removal_requests WHERE status = 'removed' AND source = 'chat'");
+        return row.revision;
     }
 
     async function decide(id, decision, { by = null, note = null } = {}) {
@@ -79,7 +99,8 @@ function createRemovalRequests({ database = require('../db/database'), archive =
         const decidedBy = cleanBy(by);
         const handle = database.getDb ? database.getDb() : database;
         const runTx = typeof handle.tx === 'function' ? (fn) => handle.tx(fn) : (fn) => fn();
-        return await runTx(async () => {
+        const invalidate = () => require('./pages').invalidateSitemap();
+        const outcome = await runTx(async () => {
             const row = await database.get('SELECT id, ref, source, status FROM archive_removal_requests WHERE id = ? FOR UPDATE', [requestId]);
             if (!row) return { ok: false, notFound: true };
             if (row.status !== 'open') return { ok: false, state: row.status };
@@ -110,11 +131,16 @@ function createRemovalRequests({ database = require('../db/database'), archive =
             }
             await database.run("UPDATE archive_removal_requests SET status = 'removed', decided_at = ov_now(), decided_by = ?, decision_note = ? WHERE id = ?",
                 [decidedBy, cleaned.value, requestId]);
+            // Moderator ingress calls us inside its idempotency transaction. A savepoint is
+            // not a commit; the SDK discards this hook if the outer write rolls back.
+            if (removed?.source === 'chat' && typeof handle.afterCommit === 'function') handle.afterCommit(invalidate);
             return { ok: true, id: requestId, status: 'removed', ref: row.ref, removed };
         });
+        if (outcome.removed?.source === 'chat' && typeof handle.afterCommit !== 'function') invalidate();
+        return outcome;
     }
 
-    return { request, list, decide };
+    return { request, list, decide, sitemapRevision };
 }
 
 module.exports = { createRemovalRequests, canonicalRef, VALID_REASONS, STATUSES };
