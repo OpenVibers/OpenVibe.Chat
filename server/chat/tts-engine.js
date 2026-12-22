@@ -832,13 +832,21 @@ function speakableSymbols(text) {
  * <:name:123> and <a:name:123>, and :shortcode: all become "Name" (underscores read as spaces), and the same word said
  * three or more times in a row (emote spam) is read once. Runs before the <> strip, which would otherwise leave
  * Discord's ":name:123" to be read out.
+ * Relayed lines too (12-22): YouTube's shortcodes come back to back (:a::b:) and before punctuation (:kek:!), and their
+ * names have hyphens (:face-blue-smiling: is "face blue smiling"); a Kick tag without a name ([emote:123456]) is said
+ * as nothing, never as its number. A multi-word name said three or more times in a row is read once, like a word.
  */
+const EMOTE = '\u{E002}';   // around each emote's name, so that a run of the same one is found however many words it has
+const SHORTCODE = '[A-Za-z0-9_+-]{2,32}';
+const SHORTCODES = new RegExp(`(?<![\\p{L}\\p{N}_:])((?::${SHORTCODE}:)+)(?![\\p{L}\\p{N}_:])`, 'gu');
 function speakableEmotes(text) {
-    const name = (n) => ' ' + String(n).replace(/_+/g, ' ').trim() + ' ';
-    let t = String(text == null ? '' : text)
-        .replace(/\[(?:emote|emoji):(?:\d+:)?([A-Za-z0-9_]{1,64})\]/g, (_m, n) => name(n))
+    const name = (n) => ` ${EMOTE}${String(n).replace(/[_-]+/g, ' ').trim()}${EMOTE} `;
+    let t = String(text == null ? '' : text).replace(new RegExp(EMOTE, 'gu'), '')
+        .replace(/\[(?:emote|emoji):(?:\d+:)?([A-Za-z0-9_-]{0,64})\]/g, (_m, n) => (/[A-Za-z]/.test(n) ? name(n) : ' '))
         .replace(/<a?:([A-Za-z0-9_]{1,64}):\d+>/g, (_m, n) => name(n))
-        .replace(/(^|\s):([A-Za-z0-9_+-]{2,32}):(?=\s|$)/g, (_m, pre, n) => pre + name(n));
+        .replace(SHORTCODES, (run) => run.slice(1, -1).split('::').map(name).join(''))
+        .replace(new RegExp(`(${EMOTE}[^${EMOTE}]+${EMOTE})(?:\\s*\\1){2,}`, 'gu'), '$1')
+        .replace(new RegExp(EMOTE, 'gu'), ' ');
     // Runs of the same word: one or two stay as they are ("no no"); three or more are read once.
     const words = t.split(/\s+/).filter(Boolean);
     const out = [];

@@ -12,12 +12,24 @@ const cases = [
     ['yes yes yes yes', 'yes', 'any word said three or more times in a row is read once'],
     ['no no', 'no no', 'two in a row stay'],
     ['time 10:30:45 ok', 'time 10:30:45 ok', 'a clock time is not an emote'],
+    // Relayed lines (12-22): YouTube's shortcodes back to back, before punctuation and with hyphens; Kick's odd tags.
+    ['hi :face-blue-smiling::hand-pink-waving: ok', 'hi face blue smiling hand pink waving ok', "YouTube's shortcodes back to back lose every colon"],
+    ['nice :PogChamp:! (:kek:)', 'nice PogChamp ! ( kek )', 'a shortcode before punctuation or in brackets loses its colons'],
+    [':_hikoPog::_hikoWave:', 'hikoPog hikoWave', "YouTube's member emotes, back to back"],
+    ['gg [emote:123456] wp [emote:7:]', 'gg wp', 'a Kick tag with no name is said as nothing, never its number'],
+    ['wow [emote:1:emote_name-x]', 'wow emote name x', 'a Kick name with a hyphen is still read as its name'],
+    [':face-blue-smiling: :face-blue-smiling::face-blue-smiling:', 'face blue smiling', 'a name of several words said three times is read once'],
+    [':face-blue-smiling: :face-blue-smiling:', 'face blue smiling face blue smiling', 'twice stays twice'],
+    ['at 10:30: ok re:zero: x KEKW:kek:', 'at 10:30: ok re:zero: x KEKW:kek:', 'colons inside or after a word are no shortcode'],
 ];
 for (const [input, want, why] of cases) assert.strictEqual(speakableEmotes(input), want, why);
 
 // Through sanitize: the <> strip comes after, so Discord's form never leaves ":name:123" to be read.
 assert.strictEqual(sanitize('wow <:pog:123>', 500, 'bob'), 'wow pog');
 assert.ok(!/\d{3,}/.test(sanitize('gg [emote:37226:KEKLEO]', 500, 'bob')), 'no numeric emote id is spoken');
+// A relayed line as Live's bridge hands it over: only the names are said, no colon, bracket or id.
+for (const line of ['[emote:37226:KEKLEO][emote:4148074:HYPERCLAPH] [emote:999999]', 'hi :face-blue-smiling::_hikoPog:!', 'gg <a:catJAM:42>.'])
+    assert.ok(!/[:[\]<>]|\d{3,}/.test(sanitize(line, 500, 'bob')), line);
 
 // Symbols are said as words (Patrick, 12-21): hearts, a lone < and comparisons. Through sanitize, as a message is.
 const spoken = [
