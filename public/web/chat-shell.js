@@ -372,7 +372,9 @@
           li.setAttribute('data-initial', letter);
           // 12-18 (the owner: avatars not showing): names link to /u/<subject> now, so the handle comes from data-handle;
           // the line's own picture (data-av, from the message) first, else Network's /avatar/<username>.
-          var handle = name.getAttribute('data-handle') || (String(name.getAttribute('href') || '').match(/\/@([A-Za-z0-9_]{2,32})(?:$|[/?#])/) || [])[1];
+          // 12-21 (plan 06 ID-02): no data-handle means no handle. A /@name link is never read for one: after a rename
+          // that name can belong to someone else, so the line shows its letter instead of another person's picture.
+          var handle = name.getAttribute('data-handle');
           var own = li.getAttribute('data-av'), subj = name.getAttribute('data-subject');
           if (!li.style.getPropertyValue('--av-img')) {
             // The line's own picture, else Network's by the person's immutable id (/avatar/u/<subject> survives a rename),
@@ -519,8 +521,9 @@
     var name = e.target && e.target.closest && e.target.closest('.oc-msg .oc-name');
     if (!name || !window.OpenVibeUserCard || e.ctrlKey || e.metaKey || e.shiftKey) return;   // a modifier opens the profile page
     // 12-18: names link to /u/<subject> now, so the handle is the name's data-handle (the /@name match never found one
-    // and a tap went to the profile page instead of the card).
-    var handle = name.getAttribute('data-handle') || (String(name.getAttribute('href') || '').match(/\/@([A-Za-z0-9_]{2,32})(?:$|[/?#])/) || [])[1];
+    // and a tap went to the profile page instead of the card). 12-21 (plan 06 ID-02): only data-handle: a name without
+    // it follows its own link, never a card for whoever holds a /@name in its href now.
+    var handle = name.getAttribute('data-handle');
     if (!handle) return;
     e.preventDefault();
     var box = name.getBoundingClientRect();
