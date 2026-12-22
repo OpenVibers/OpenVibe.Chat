@@ -1191,13 +1191,21 @@
     var pop = null, last = null, ask = function () {};
     var self = btn.querySelector('.oc-global-self');
     // A person here is linked and pictured by their stable subject (plan 06 ID-02, 12-22): after a rename their old
-    // /@name, or a Network picture addressed by it (/avatar/<name>), can be someone else's. Without a subject: no link
-    // and no picture by name, only the letter.
+    // /@name, or a Network picture addressed by it (/avatar/<name>), can be someone else's. Without a subject the
+    // identity is unconfirmed: no link and no picture at all (not even one of their own), only the local letter.
     function hereSubject(u) { return u && typeof u.subject === 'string' && OV_SUBJECT.test(u.subject) ? u.subject : null; }
+    // A picture is bound to the row's subject. The person's own picture (Media, …) is kept; one addressed through an
+    // avatar or /@ path (…/avatar, …/avatar/<name>, /avatar/u/<someone else>, /@<name>: on any host, read after the URL
+    // is normalised and decoded) is replaced by Network's picture of this subject, /avatar/u/<subject>.
     function facePicture(u) {
-      var subject = hereSubject(u), src = String(u.avatar_url || '');
-      if (/^https:\/\//.test(src) && !/^https:\/\/openvibe\.network\/avatar\/(?!u\/)/i.test(src)) return src;
-      return subject ? 'https://openvibe.network/avatar/u/' + subject + '?s=80' : null;
+      var subject = hereSubject(u);
+      if (!subject) return null;
+      var mine = 'https://openvibe.network/avatar/u/' + subject + '?s=80';
+      var url, path;
+      try { url = new URL(String(u.avatar_url || '')); path = decodeURIComponent(url.pathname); } catch (e) { return mine; }
+      if (url.protocol !== 'https:' || url.username || url.password) return mine;
+      if (/(^|\/)(avatar(\/|$)|@)/i.test(path)) return mine;
+      return url.href;
     }
     // The letter is always drawn (pile and list alike): it shows while the picture loads, and stays when the picture
     // cannot be had (removed, 404, offline), so a face is never an empty circle.

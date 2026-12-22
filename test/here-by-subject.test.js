@@ -142,4 +142,46 @@ for (const [where, scope] of [['list', pop], ['pile', document.querySelector('.o
     }
 }
 
+// subject-bound-picture-and-local-letter (review of f7a8d6f, ID1): a face's picture is bound to the row's subject, and a
+// row whose identity is unconfirmed (no subject) keeps its local letter and gets no picture at all, not even one of its
+// own. Each case is one person; the list and the pile draw the same face().
+const SUBJ = 'usr_01KKCNDTNGJF6J0A5T9F902Z8G', SOMEONE = 'usr_01KKCNDTNGJF6J0A5T9F902Z8H';
+const byId = `https://openvibe.network/avatar/u/${SUBJ}?s=80`;
+const cases = [
+    // [what, avatar_url, subject, picture expected (null: the letter only)]
+    ['unconfirmed, with a Media picture of its own', MEDIA, null, null],
+    ['unconfirmed, with a picture by id', `https://openvibe.network/avatar/u/${SOMEONE}?s=80`, null, null],
+    ['unconfirmed, with a subject that is not one', MEDIA, 'usr_not-a-subject', null],
+    ['unconfirmed, with no picture', null, null, null],
+    ["someone else's picture by id", `https://openvibe.network/avatar/u/${SOMEONE}?s=80`, SUBJ, byId],
+    ['a name reached through ..', `https://openvibe.network/avatar/u/../oldname`, SUBJ, byId],
+    ['a name with an explicit port', 'https://openvibe.network:443/avatar/oldname', SUBJ, byId],
+    ['a name after a doubled slash', 'https://openvibe.network//avatar/oldname', SUBJ, byId],
+    ['a name with an encoded path', 'https://openvibe.network/%61vatar/oldname', SUBJ, byId],
+    ['a name on another Network host', 'https://www.openvibe.network/avatar/oldname', SUBJ, byId],
+    ['a name by query', 'https://openvibe.network/avatar?name=oldname', SUBJ, byId],
+    ['a /@name picture', 'https://openvibe.live/@oldname/avatar.png', SUBJ, byId],
+    ['a picture with credentials', 'https://oldname@openvibe.media/o/med_01KKCNDTNGJF6J0A5T9F902Z8E', SUBJ, byId],
+    ['a picture over http', 'http://openvibe.media/o/med_01KKCNDTNGJF6J0A5T9F902Z8E', SUBJ, byId],
+    ['not an address', 'javascript:alert(1)', SUBJ, byId],
+    ['its own picture by its own id', byId, SUBJ, byId],
+    ['its own Media picture', MEDIA, SUBJ, MEDIA],
+];
+for (const [what, avatar, subject, expected] of cases) {
+    here.update({ logged: [{ username: 'oldname', display_name: 'Zed', avatar_url: avatar, role: 'user', subject }], anonCount: 0, hiddenCount: 0 });
+    const pile = document.querySelector('.oc-here-faces .oc-here-face');
+    for (const [where, f] of [['list', rowOf('Zed').querySelector('.oc-here-face')], ['pile', pile]]) {
+        const img = f.querySelector('img');
+        assert.strictEqual(img ? img.getAttribute('src') : null, expected, `${where}, ${what}: ${expected || 'the letter only'}`);
+        assert.strictEqual(f.querySelector('.oc-here-initial').textContent, 'Z', `${where}, ${what}: the local letter is kept`);
+        if (!expected) {
+            assert.strictEqual(f.textContent, 'Z', `${where}, ${what}: the face is the letter alone`);
+            assert.strictEqual(f.dataset.pic, undefined, `${where}, ${what}: no picture is pending`);
+        }
+    }
+    const who = rowOf('Zed').querySelector('.oc-here-who');
+    if (expected) assert.strictEqual(who.getAttribute('href'), `https://openvibe.live/u/${SUBJ}`, `${what}: linked by subject`);
+    else assert.strictEqual(who.tagName, 'SPAN', `${what}: an unconfirmed identity is not a link`);
+}
+
 console.log("here-by-subject: who's here links and pictures people by subject, never by a /@name");
