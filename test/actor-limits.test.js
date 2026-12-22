@@ -98,6 +98,75 @@ t('who is counted', () => {
     assert.strictEqual(actor({ ip: '203.0.113.1' }), 'ip:203.0.113.1');
 });
 
+t('Valkey counts persist under the prefix for the current window across limiter rebuilds; an outage uses process-only fallback and returns to stored counts on recovery', async () => {
+    // A synthetic coordinator handle for the SDK Valkey limit store: committed keys are shared by prefix,
+    // limit, actor, window and fixed-window start; when failing, the limiter must fall back locally.
+    const fakeValkey = (prefix) => {
+        const counts = new Map();
+        const fake = {
+            prefix, fail: false,
+            key: (...parts) => `${prefix}:${parts.join(':')}`,
+            keys: () => [...counts.keys()],
+            client: {
+                async ovLimitHit(n, ...rest) {
+                    if (fake.fail) throw new Error('coordinator unavailable');
+                    const keys = rest.slice(0, n), args = rest.slice(n);
+                    let worst = 0, wait = -1;
+                    for (let i = 0; i < n; i++) {
+                        const max = Number(args[i * 3]), retry = Number(args[i * 3 + 2]);
+                        if ((counts.get(keys[i]) || 0) >= max && retry > wait) { worst = i + 1; wait = retry; }
+                    }
+                    if (worst) return [worst, wait];
+                    for (let i = 0; i < n; i++) counts.set(keys[i], (counts.get(keys[i]) || 0) + 1);
+                    return [0, 0];
+                },
+            },
+        };
+        return fake;
+    };
+    const hit = (mw) => new Promise((resolve) => mw(
+        { user: { id: 42, subject_id: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1ZCCC' }, ip: '203.0.113.42' },
+        { statusCode: 200, headers: {}, setHeader(k, x) { this.headers[k] = x; }, end(body) { this.body = body; resolve(this.statusCode); } },
+        () => resolve(200),
+    ));
+    const prevClock = limitsMod.clock.now;
+    const fake = fakeValkey('chat-limits-test');
+    let at = Date.UTC(2026, 8, 27, 13, 0, 15);
+    limitsMod.clock.now = () => at;
+    try {
+        // Committed Valkey counts persist across a limiter rebuild (a Chat restart) for the same prefix/window.
+        limitsMod.limits.useValkey(fake);
+        const persisted = limitsMod.limits('persist.probe', { minute: 2, hour: 100 });
+        assert.strictEqual(await hit(persisted), 200);
+        assert.strictEqual(await hit(persisted), 200);
+        assert.strictEqual(await hit(persisted), 429);
+        limitsMod.limits.useValkey(fake);
+        assert.strictEqual(await hit(persisted), 429, 'stored current-window count survives restart');
+        assert.ok(fake.keys().some((k) => k.startsWith('chat-limits-test:lim:persist.probe:minute:')), 'counts are scoped by prefix, limit and window');
+        at += 60_000;
+        assert.strictEqual(await hit(persisted), 200, 'next fixed window opens');
+
+        // Ordinary committed count, then coordinator failure: fallback counters are process-only, enforce the
+        // limit locally, and clear on a restart; recovery checks the stored count again without merging them.
+        at = Date.UTC(2026, 8, 27, 13, 2, 15);
+        limitsMod.limits.useValkey(fake);
+        const fallback = limitsMod.limits('fallback.probe', { minute: 1, hour: 100 });
+        assert.strictEqual(await hit(fallback), 200, 'one committed Valkey count');
+        fake.fail = true;
+        assert.strictEqual(await hit(fallback), 200, 'fallback process counter starts locally');
+        assert.strictEqual(await hit(fallback), 429, 'fallback still enforces the limit per process');
+        limitsMod.limits.useValkey(fake);
+        assert.strictEqual(await hit(fallback), 200, 'fallback usage is not persisted across restart');
+        fake.fail = false;
+        assert.strictEqual(await hit(fallback), 429, 'recovery sees the committed Valkey count, not fallback counts');
+        at += 60_000;
+        assert.strictEqual(await hit(fallback), 200, 'the next window reopens on stored accounting');
+    } finally {
+        limitsMod.clock.now = prevClock;
+        limitsMod.limits.useValkey(null);
+    }
+});
+
 t('shared counters: two handles count one budget on Valkey (skipped without VALKEY_URL)', async () => {
     const { createTestValkey } = require('openvibe-sdk/testing');
     const { createActorLimiter, createValkeyLimitStore } = require('openvibe-sdk/limits');
