@@ -167,6 +167,9 @@ async function deliverMessage(chatServer, b, result) {
         await chatServer.sendDm(b.user_id, frame);
         return;
     }
+    // A line already past its expiry (a relay's short-lived line, or a retry that lands late) is kept until the sweep
+    // but never shown: every history read leaves it out, so the live fanout (rooms, the Global mirror, TTS) does too.
+    if (b.auto_delete_at && Date.parse(b.auto_delete_at) <= Date.now()) return;
     const frame = { type: 'chat', id: result.id, stream_id: result.stream_id, channel_user_id: result.channel_user_id,
         user_id: b.user_id || null, anon_id: b.anon_id || null, username: b.username, message: b.message,
         message_type: b.message_type || 'chat', is_global: b.is_global ?? (!result.stream_id && !result.channel_user_id),
