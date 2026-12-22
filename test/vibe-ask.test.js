@@ -102,7 +102,7 @@ t('CHAT_VIBE_VOICE_MAX_WORDS holds the spoken answer to its words, whatever the 
         const r = await ask({ subject, text: 'weather tonight in short', source: { kind: 'voice', id: DEVICE, name: 'desk-pc' }, idempotency_key: 'va-cap-on' });
         assert.strictEqual(r.body.state, 'answered');
         const [said, rest] = r.body.text.split('\n');
-        assert.ok(words(said) <= 20, `at most 20 words spoken, got ${words(said)}`);
+        assert.ok(words(r.body.text) <= 20, `at most 20 words spoken, the notice too, got ${words(r.body.text)}`);
         assert.match(said, /evening\.$/, 'cut at the end of a sentence');
         assert.strictEqual(rest, 'The rest is in your Vibe chat.');
         const room = await h.db.get('SELECT id FROM rooms WHERE slug = ?', [r.body.chat]);
@@ -115,8 +115,110 @@ t('CHAT_VIBE_VOICE_MAX_WORDS holds the spoken answer to its words, whatever the 
     const { capWords } = require('../server/chat/internal-vibe');
     assert.strictEqual(capWords('Short. Enough.', 20), 'Short. Enough.', 'under the cap: unchanged');
     const run = Array.from({ length: 30 }, (_, i) => `word${i}`).join(' ');
-    assert.strictEqual(capWords(run, 20), `${run.split(' ').slice(0, 20).join(' ')}…\nThe rest is in your Vibe chat.`, 'no sentence end near: cut at a word');
-    assert.ok(capWords('雨'.repeat(500), 20).split('\n')[0].length <= 161, 'text without spaces is bound in characters');
+    assert.strictEqual(capWords(run, 20), `${run.split(' ').slice(0, 13).join(' ')}…\nThe rest is in your Vibe chat.`, 'no sentence end near: cut at a word, room kept for the notice');
+    assert.strictEqual(capWords('雨'.repeat(500), 20), `${'雨'.repeat(13)}…\nThe rest is in your Vibe chat.`, 'text without spaces is counted in words too');
+});
+
+// What a voice would say, counted both ways a reader counts words: by spaces, and by the Unicode word rules.
+const spaceWords = (s) => s.split(/\s+/).filter(Boolean).length;
+const unicodeWords = (s) => [...new Intl.Segmenter('und', { granularity: 'word' }).segment(s)].filter((x) => x.isWordLike).length;
+const graphemeEnds = (s) => new Set([...new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(s)].map((g) => g.index + g.segment.length));
+const BOT_SLICE = 2000;   // OpenVibe.Bot server/voice.js keeps at most this much of the answer it speaks
+/** The spoken text holds: at most `max` words in all (the notice too), within what Bot passes on, cut on whole words or graphemes. */
+function holds(out, input, max, notice) {
+    assert.ok(spaceWords(out) <= max && unicodeWords(out) <= max, `at most ${max} words in all, got ${spaceWords(out)}/${unicodeWords(out)}: ${out.slice(0, 200)}`);
+    assert.ok(out.length <= BOT_SLICE, `fits what Bot speaks, got ${out.length}`);
+    assert.strictEqual(out.slice(0, BOT_SLICE), out, 'Bot\'s cut takes nothing off');
+    assert.ok(out.endsWith(`\n${notice}`), `ends with the notice: ${out.slice(-80)}`);
+    assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(out), 'no half of a character');
+    const head = out.slice(0, -notice.length - 1).replace(/…$/, '');
+    assert.ok(input.startsWith(head), 'what is said is the start of the answer');
+    assert.ok(graphemeEnds(input).has(head.length), 'cut between graphemes');
+    return head;
+}
+
+t('full-spoken-text-limits: the cap counts the notice, holds long words and any script, and fits what Bot speaks', async () => {
+    const { capWords } = require('../server/chat/internal-vibe');
+    const REST = 'The rest is in your Vibe chat.';
+    // 21 words, cap 20: the notice is spoken too, so the whole is at most 20 words, cut on a word.
+    const w21 = Array.from({ length: 21 }, (_, i) => `word${i}`).join(' ');
+    const head = holds(capWords(w21, 20), w21, 20, REST);
+    assert.ok(w21.startsWith(`${head} `), 'whole words only');
+    // 350 long words under a cap of 400: within the words, but far over what Bot speaks (2000 characters): cut on a
+    // word with room kept for the notice, which Bot then speaks too.
+    const long = Array.from({ length: 350 }, (_, i) => `extraordinarily${i}`).join(' ');
+    const h2 = holds(capWords(long, 400), long, 400, REST);
+    assert.ok(long.startsWith(`${h2} `), 'whole words only');
+    // Mixed scripts: combining marks, family emoji, flags, Japanese and Thai without spaces.
+    const mixed = 'Cafe\u0301 👩‍👩‍👧 🇫🇷 今日は東京で雨が降ります明日は晴れです วันนี้ฝนตกที่กรุงเทพ e\u0301te\u0301 naïve 👍🏽 '.repeat(40).trim();
+    holds(capWords(mixed, 20), mixed, 20, REST);
+    holds(capWords(mixed, 400), mixed, 400, REST);
+    // One "word" longer than Bot speaks: cut between graphemes, never inside one.
+    const family = '👩‍👩‍👧'.repeat(600);
+    holds(capWords(family, 20), family, 20, REST);
+    const accents = 'e\u0301'.repeat(1500);
+    holds(capWords(accents, 20), accents, 20, REST);
+    // Through the endpoint: 350 long words with the cap at 400 come back whole-worded and within Bot's cut.
+    const subject = h.live.users.get(ann.id).subject_id;
+    require('../server/ai/client')._setClient({ runs: { create: async () => ({ run: { status: 'succeeded', output: { choices: [{ message: { content: long } }] } } }) } });
+    const keep = config.ai.vibeVoiceMaxWords;
+    try {
+        config.ai.vibeVoiceMaxWords = 400;
+        const r = await ask({ subject, text: 'read me everything', source: { kind: 'voice', id: DEVICE, name: 'desk-pc' }, idempotency_key: 'va-limits-1' });
+        assert.strictEqual(r.body.state, 'answered');
+        holds(r.body.text, long, 400, REST);
+    } finally { config.ai.vibeVoiceMaxWords = keep; }
+});
+
+t('partial-cancel-replay: a stopped answer says it stopped, and a replay is held to the cap of now without asking again', async () => {
+    const subject = h.live.users.get(ann.id).subject_id;
+    const ai = require('../server/ai/client');
+    const members = require('../server/rooms/ai-members');
+    const partial = Array.from({ length: 12 }, (_, i) => `Line ${i} of the partial answer was written before the stop.`).join(' ');
+    const STOPPED = 'Stopped. The rest so far is in your Vibe chat.';
+    // The person presses Stop in the chat while Vibe writes: what was written is kept, marked as stopped.
+    let runs = 0;
+    const realStream = ai.stream;
+    ai.stream = async (workflow, turn, opts, onText) => { runs++; onText(partial); members.stop(Number(opts.attribution.id)); return null; };
+    const keep = config.ai.vibeVoiceMaxWords;
+    const src = { kind: 'voice', id: DEVICE, name: 'desk-pc' };
+    try {
+        config.ai.vibeVoiceMaxWords = 20;
+        const r = await ask({ subject, text: 'tell me a long story', source: src, idempotency_key: 'va-stop-1' });
+        assert.strictEqual(r.body.state, 'answered');
+        assert.strictEqual(runs, 1);
+        holds(r.body.text, partial, 20, STOPPED);
+        assert.ok(!r.body.text.includes('The rest is in your Vibe chat.'), 'a stopped answer does not claim a whole one waits in the chat');
+        const room = await h.db.get('SELECT id FROM rooms WHERE slug = ?', [r.body.chat]);
+        const kept = async () => (await h.db.get('SELECT message FROM room_messages WHERE room_id = ? AND ai_member_id IS NOT NULL ORDER BY id DESC LIMIT 1', [room.id])).message;
+        assert.strictEqual(await kept(), `${partial}\n\n*Stopped.*`, 'the chat keeps what was written, marked');
+
+        // Replays: the same words at the same cap; the cap of now when it changed; the whole when it is off. Never a new run.
+        const again = await ask({ subject, text: 'tell me a long story', source: src, idempotency_key: 'va-stop-1' });
+        assert.strictEqual(again.body.text, r.body.text);
+        config.ai.vibeVoiceMaxWords = 40;
+        const wider = await ask({ subject, text: 'tell me a long story', source: src, idempotency_key: 'va-stop-1' });
+        holds(wider.body.text, partial, 40, STOPPED);
+        assert.ok(spaceWords(wider.body.text) > spaceWords(r.body.text), 'a larger cap says more of what was written');
+        config.ai.vibeVoiceMaxWords = 0;
+        const whole = await ask({ subject, text: 'tell me a long story', source: src, idempotency_key: 'va-stop-1' });
+        assert.strictEqual(whole.body.text, `${partial}\nStopped.`, 'cap off: what was written, then Stopped., as before');
+        assert.strictEqual(runs, 1, 'no replay asks the model again');
+        assert.strictEqual(await kept(), `${partial}\n\n*Stopped.*`, 'no replay changes the chat');
+
+        // Answers saved before the cap was set (or under another cap): the replay is held to the cap of now.
+        const long = `${'It will be dry and clear all evening. '.repeat(30)}Nothing changes before morning.`.trim();
+        await h.db.run('INSERT INTO vibe_asks (idempotency_key, caller, user_id, room_id, state, answer) VALUES (?, ?, ?, ?, ?, ?)', ['svc:bot|va-old-1', 'svc:bot', ann.id, room.id, 'answered', long]);
+        await h.db.run('INSERT INTO vibe_asks (idempotency_key, caller, user_id, room_id, state, answer) VALUES (?, ?, ?, ?, ?, ?)', ['svc:bot|va-old-2', 'svc:bot', ann.id, room.id, 'answered', `${partial}\nStopped.`]);
+        config.ai.vibeVoiceMaxWords = 20;
+        const old1 = await ask({ subject, text: 'weather', source: src, idempotency_key: 'va-old-1' });
+        assert.strictEqual(old1.body.chat, r.body.chat);
+        holds(old1.body.text, long, 20, 'The rest is in your Vibe chat.');
+        const old2 = await ask({ subject, text: 'story', source: src, idempotency_key: 'va-old-2' });
+        holds(old2.body.text, partial, 20, STOPPED);
+        assert.strictEqual(runs, 1, 'saved answers are not asked again');
+        assert.strictEqual((await h.db.get('SELECT answer FROM vibe_asks WHERE idempotency_key = ?', ['svc:bot|va-old-1'])).answer, long, 'the saved answer stays whole');
+    } finally { config.ai.vibeVoiceMaxWords = keep; ai.stream = realStream; }
 });
 
 t('account export and deletion include what they asked by voice', async () => {

@@ -545,8 +545,10 @@ socket, sends on Enter and keeps a draft typed while signed out through the sign
   deleting a chat gives none back), 60 messages an hour, 500 chats kept (starting one more deletes the oldest), the
   rooms' post limits. `CHAT_VIBE=0` turns Vibe off (it also needs AI members on and Chat's OAuth secret).
   `CHAT_VIBE_VOICE_MAX_WORDS` (unset = no cap; 20 to 400) holds an answer Vibe speaks by voice
-  (`POST /internal/chat/vibe/ask`) to that many words, cut at a sentence's end and closed with "The rest is in your
-  Vibe chat."; the whole answer stays in the chat.
+  (`POST /internal/chat/vibe/ask`) to that many words, the closing "The rest is in your Vibe chat." counted in them
+  (a stopped answer closes with "Stopped. The rest so far is in your Vibe chat."), and within the 2000 characters Bot
+  speaks; cut at a sentence's end or after a whole word. The whole answer stays in the chat, and a replay is held to
+  the cap of the moment.
 - **API:** `GET /api/chat/vibe` (chats, allowance), `POST /api/chat/vibe { message }` → 201 `{ room, message }`,
   `PATCH /api/chat/vibe/:slug { name }`, `DELETE /api/chat/vibe/:slug`; then the rooms API for messages. People only
   (an API token gets 403).
