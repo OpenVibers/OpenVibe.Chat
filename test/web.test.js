@@ -328,7 +328,7 @@ t('unknown pages: a browser gets the site\'s HTML 404 page, the API and other cl
 const runClient = (file, page, docCookie) => {
     const sockets = [];
     const listeners = {};
-    const element = (id) => ({ hidden: false, textContent: '', appendChild() {}, setAttribute() {}, removeAttribute() {}, querySelector: () => null, addEventListener: (ev, fn) => { listeners[`${id}:${ev}`] = fn; } });
+    const element = (id) => ({ hidden: false, textContent: '', appendChild() {}, setAttribute() {}, removeAttribute() {}, querySelector: () => null, closest: () => null, addEventListener: (ev, fn) => { listeners[`${id}:${ev}`] = fn; } });
     function WebSocket(url) { this.url = url; this.readyState = 1; this.sent = []; sockets.push(this); }
     WebSocket.prototype.send = function (d) { this.sent.push(JSON.parse(d)); };
     WebSocket.prototype.close = function () {};

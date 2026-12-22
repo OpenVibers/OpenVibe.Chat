@@ -67,6 +67,7 @@ const GOTTI_CAPTION = 'Something came in the mail today... deez nuts. GOTTI!';
 const SUB_ONLY_REFUSED = 'This chat is in sub-only mode: only subscribers of this channel can chat.';
 const SUB_ONLY_ANON = 'This chat is in sub-only mode: sign in and subscribe to chat.';
 // A person's own lines: what someone who blocked them on the network no longer gets (network-blocks.js).
+const { publicFrameJson } = require('./public-rows');
 const LINE_FRAMES = new Set(['chat', 'tts', 'tts-audio']);
 const DEFAULT_SLUR_NUDGE = 'This streamer enabled Anti-Slur Nudge for this chat. Free speech is still alive, but this lane is closed today. Try a different word and keep it funny.';
 // Global chat is OpenVibe's own room, read on every site: the built-in slur list always applies there. Stream and
@@ -2481,6 +2482,8 @@ class ChatServer {
         let voiceId = null;
         if (p.voiceFX?.itemId && ttsEngine.VOICE_CATALOG[p.voiceFX.itemId]) {
             voiceId = p.voiceFX.itemId;
+        } else if (p.voiceFX?.itemId) {
+            ttsEngine.warnUnknownVoice(p.voiceFX.itemId);
         }
 
         // Honor the channel's configured TTS length (streamers can raise it up to 1200);
@@ -2894,7 +2897,7 @@ class ChatServer {
     }
 
     async broadcastToStream(streamId, data) {
-        const msg = JSON.stringify(data);
+        const msg = publicFrameJson(data);
         const blockers = await this._blockersOf(data);
         for (const [ws, client] of this.clients) {
             if (client.streamId === streamId && ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= MAX_SEND_BACKPRESSURE && !await this._blockedFor(client, blockers)) {
@@ -2910,7 +2913,7 @@ class ChatServer {
      * joined before channel rooms existed). Deduped per connection.
      */
     async broadcastToChannelRoom(channelUserId, streamId, data) {
-        const msg = JSON.stringify(data);
+        const msg = publicFrameJson(data);
         const blockers = await this._blockersOf(data);
         for (const [ws, client] of this.clients) {
             if (ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > MAX_SEND_BACKPRESSURE) continue;
@@ -2932,7 +2935,7 @@ class ChatServer {
         try { const u = await ctx.getUserById(channelUserId); username = u?.username; shownName = u?.display_name || null; ownerSubject = u?.subject_id || null; } catch { /* ignore */ }
         if (!username) return;
         // The chip shows the display spelling, but its link and group identity come from the channel owner.
-        const globalMsg = JSON.stringify({ ...data, channel_user_id: channelUserId, stream_channel: username, stream_channel_name: shownName || username, stream_channel_subject: ownerSubject, source_channel: username });
+        const globalMsg = publicFrameJson({ ...data, channel_user_id: channelUserId, stream_channel: username, stream_channel_name: shownName || username, stream_channel_subject: ownerSubject, source_channel: username });
         const blockers = await this._blockersOf(data);
         for (const [ws, client] of this.clients) {
             if (!client.streamId && !client.channelUserId && ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= MAX_SEND_BACKPRESSURE && !await this._blockedFor(client, blockers)) {
@@ -2942,7 +2945,7 @@ class ChatServer {
     }
 
     async broadcastGlobal(data) {
-        const msg = JSON.stringify(data);
+        const msg = publicFrameJson(data);
         const blockers = await this._blockersOf(data);
         for (const [ws, client] of this.clients) {
             // Pure global clients only (see forwardToGlobal) — channel/stream viewers get
@@ -3122,7 +3125,7 @@ class ChatServer {
             const streams = await ctx.getLiveStreamsByUserId(ownerUserId) || [];
             if (!streams.length) return;
             const ids = new Set(streams.map(s => String(s.id)));
-            const msg = JSON.stringify(data);
+            const msg = publicFrameJson(data);
             for (const [ws, client] of this.clients) {
                 if (ids.has(String(client.streamId)) && ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= MAX_SEND_BACKPRESSURE) {
                     ws.send(msg);
@@ -3158,7 +3161,7 @@ class ChatServer {
                 info = { username: `stream-${streamId}`, title: null, slug: null, managedId: null };
             }
         }
-        const globalMsg = JSON.stringify({
+        const globalMsg = publicFrameJson({
             ...data,
             stream_channel: info.username,
             stream_channel_name: info.displayName || info.username,
@@ -3198,7 +3201,7 @@ class ChatServer {
             const siblings = await ctx.getLiveStreamsByUserId(stream.user_id) || [];
             if (siblings.length < 2) return;
             const siblingIds = new Set(siblings.map(s => s.id));
-            const payload = JSON.stringify({
+            const payload = publicFrameJson({
                 ...data,
                 cross_stream: true,
                 source_stream_id: streamId,
@@ -3453,7 +3456,7 @@ class ChatServer {
      * Used for server-wide announcements (restarts, updates).
      */
     async broadcastAll(data) {
-        const msg = JSON.stringify(data);
+        const msg = publicFrameJson(data);
         const blockers = await this._blockersOf(data);
         for (const [ws, client] of this.clients) {
             if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= MAX_SEND_BACKPRESSURE && !await this._blockedFor(client, blockers)) {
