@@ -45,9 +45,11 @@ const frame = require('openvibe-shared/frame');
 const cache = require('openvibe-shared/cache-policy');
 const { renderPage, contentSecurityPolicy, inlineScriptHashes, assetVersion, esc, SITE_NAME } = require('./layout');
 const { insightBlock, insightTicker } = require('./insight-block');
+const { globalToolbar, globalNavigation } = require('./global-toolbar');
 const { createSessionRoutes } = require('./session');
 const { createDiscoveryRoutes, homeJsonLd } = require('./discovery');
 const home = require('./home');
+const globalRooms = require('./global-room-feed');
 const { pickBlock, foldBlock } = require('./short');
 const sharedSeo = require('openvibe-shared/seo');
 const session = require('../auth/network-session');
@@ -202,7 +204,7 @@ function channelSoundPillHtml(m) {
     if (Math.abs(ps) > 0.5) mods += `<span class="channel-sound-mod"><i class="fa-solid fa-music" aria-hidden="true"></i> ${ps > 0 ? '+' : ''}${esc(String(Math.round(ps)))}</span>`;
     return `<span class="channel-sound-pill"><i class="fa-solid fa-volume-high" aria-hidden="true"></i> ${esc(label)}${mods}</span>`;
 }
-function globalMessage(m) {
+function globalMessage(m, { room = false, tag = '' } = {}) {
     const t = hhmm(m.timestamp);
     // An announcement (someone went live, a broadcast saved, updates shipped, a Rundown story) is its card (event-cards.js).
     const ev = eventCards.eventOf(m);
@@ -244,7 +246,7 @@ function globalMessage(m) {
         : relay
             ? `<button type="button" class="oc-name oc-anon oc-relay-name"${relayAttrs} aria-haspopup="dialog">${attrs ? '' : hatHtml(m)}${name}</button>`
             : `<span class="oc-name oc-anon">${name}</span>`;
-    const where = whereChip(m);
+    const where = room ? tag : whereChip(m);
     const soundPill = channelSoundPillHtml(m);
     const textHtml = soundPill || linkify(m.message, m.mentions);
     const sourceStream = Number(m.source_stream_id || m.stream_id);
@@ -252,7 +254,7 @@ function globalMessage(m) {
     const avatar = String(m.avatar_url || '');
     const rowAvatar = /^https:\/\/[^\s"')]+$/.test(avatar)
         ? (/^https:\/\/openvibe\.media\/o\/med_[0-9A-Z]{26}$/.test(avatar) ? avatar + '?w=80&fmt=webp' : avatar) : '';
-    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${sourceStream ? ` data-stream="${sourceStream}"` : ''}${channelOwner ? ` data-channel-owner="${channelOwner}"` : ''}${relayAuthor ? ` data-author-relay="${esc(relayAuthor)}"` : ''}${rowAvatar ? ` data-av="${esc(rowAvatar)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${roleBadge(m.role)}${where} <span class="oc-text">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}</li>`;
+    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${globalRooms.roomRowAttrs(m)}${sourceStream ? ` data-stream="${sourceStream}"` : ''}${channelOwner ? ` data-channel-owner="${channelOwner}"` : ''}${relayAuthor ? ` data-author-relay="${esc(relayAuthor)}"` : ''}${rowAvatar ? ` data-av="${esc(rowAvatar)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${globalRooms.mark ? globalRooms.mark.html(m) : ''}${roleBadge(m.role)}${where} <span class="oc-text">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}</li>`;
 }
 function dmMessage(m, me, view = 'room') {
     const t = hhmm(m.created_at);
@@ -464,7 +466,8 @@ ${about ? `<p>${esc(about)}</p>
         ].filter((pane) => pane.html);
         const explore = pickBlock({ key: 'explore', label: 'Explore OpenVibe.Chat', head: 'Explore OpenVibe.Chat', panes });
         const inlineStyles = [];
-        const feedList = `<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" data-oc-global-feed aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${shown.slice().reverse().map(globalMessage).join('\n') || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
+        const rows = globalRooms.renderRows(shown.slice().reverse(), globalMessage);
+        const feedList = `${globalRooms.mark ? globalRooms.filterHtml() : ''}<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" data-oc-global-feed${globalRooms.mark ? ' data-room-filter="all"' : ''} aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${rows || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
         // Someone signed in gets the app shell (the plan, 2026-11-09, stage V2): Global chat is a destination on the
         // rail, the side column is Home's, and the feed fills the middle with the composer at its foot.
         // 12-16 (the owner: "make it so you can still access all the other features of our chat system like friends,
@@ -486,12 +489,12 @@ ${about ? `<p>${esc(about)}</p>
                 };
             });
             const mineServers = me ? (await require('../rooms/servers').list(me)).mine : [];
+            const globalNavOpen = req.query.panel === 'side';
             return shell.shell({
                 rail: shell.rail({ global: true, anon: !me, dmUnread: dms.reduce((n, d) => n + d.unread, 0), servers: shell.railServers(mineServers) }),
-                // Global chat is one room for everyone: no conversations column beside it (12-12, the owner: "maybe hide when
-                // on global"); the rail's Home holds the conversations. The message column takes the width.
-                // The way back to the list on a phone, as every room's head has (12-13, the owner in the menu's Chat door: "add back button").
-                main: `<header class="oc-chan-head">${me ? shell.toListLink : ''}<h1 id="oc-h" class="oc-chan-title">Global chat</h1><span class="oc-muted oc-chan-topic">Everyone on OpenVibe${home.peopleLine(activity)}</span><span class="oc-chan-tools"><span class="oc-live" id="oc-live" hidden>● live</span><button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}${me ? `<a class="oc-icon-btn" href="/settings" aria-label="Chat settings" title="Chat settings">${IC.gear}</a>` : ''}</span></header>${insight ? insightTicker(insight) : ''}
+                // The rail belongs to this same page. Opening it keeps Global selected and the feed mounted.
+                panel: globalNavOpen ? 'side' : 'main', side: globalNavigation(), sideLabel: 'Global chat navigation',
+                main: `${globalToolbar({ me, insight, navOpen: globalNavOpen })}${insight ? insightTicker(insight) : ''}
 ${error}
 ${feedList}
 ${composer}`,
@@ -500,10 +503,10 @@ ${composer}`,
         })() : '';
         await page(req, res, 200, {
             actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true,
-            description: 'Chat with everyone on OpenVibe, start a server with text and voice channels, message friends and call them. Free and open source.',
+            description: 'Free chat rooms and group chat on OpenVibe.Chat: chat with everyone on the network, start a server with text and voice channels, message friends and call them. Free and open source.',
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
-            page: { view: 'global', latest: latest_id, historyMore, signedIn, me: signedIn ? actor.user.id : null,
+            page: { view: 'global', roomCards: !!globalRooms.mark, latest: latest_id, historyMore, signedIn, me: signedIn ? actor.user.id : null,
                 openRef: { service: 'chat', kind: 'room', id: 'global', site: 'chat' } },
             shell: appShell, footer: appShell ? 'none' : 'full',
             // In another OpenVibe site's frame, signed in or out: the app (12-16; it was the room alone, 12-11). Chat's own
@@ -874,8 +877,7 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
         const view = savedView?.view || viewDefaults[viewKind] || (viewKind === 'one_to_one' ? 'bubbles' : 'room');
         try { await dm.markRead(id, me.id, msgs.map((m) => m.id)); } catch { /* best effort */ }
         try { await dm.noteConversationOpen(id); } catch { /* best effort */ }
-        const dmStats = await dm.conversationStats(id).catch(() => null);
-        const dmStatsLine = dmStats ? `<p class="oc-muted oc-dm-stats" id="oc-dm-stats">Opens: ${dmStats.opens} · Seen: ${dmStats.seen}</p>` : '';
+        // Polish C1: no opens/seen line under the header (the counts stay in the stats API for participants).
         const error = req.query.error ? notice('error', String(req.query.error).slice(0, 200)) : '';
         // A 1:1 conversation: block or unblock the other person here; a block (either way) closes the composer.
         const other = conv && !conv.is_group && others.length === 1 ? others[0] : null;
@@ -927,7 +929,7 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
                 rail: shell.rail({ home: true, dmUnread, servers: shell.railServers(mineServers) }),
                 side: shell.sideHome({ dms, friends: contacts.friends, requests: contacts.requests, you: { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } }),
                 sideLabel: 'Home',
-                main: `${ui.head({ title: other ? `<span${nameAttr({ subject: other.subject_id }, other.username)}>${esc(other.display_name || other.username)}</span>` : esc(title), sub: `<span id="oc-dm-status">${subLine}</span>`, avatar, back: { href: '/messages', label: 'All chats', list: true }, actions: [callForm, tools].filter(Boolean), cls: 'oc-dm-head' })}${dmStatsLine}${error}
+                main: `${ui.head({ title: other ? `<span${nameAttr({ subject: other.subject_id }, other.username)}>${esc(other.display_name || other.username)}</span>` : esc(title), sub: `<span id="oc-dm-status">${subLine}</span>`, avatar, back: { href: '/messages', label: 'All chats', list: true }, actions: [callForm, tools].filter(Boolean), cls: 'oc-dm-head' })}${error}
 <ol class="oc-feed oc-room-feed${view === 'bubbles' ? ' oc-bubbles' : ''}" id="oc-feed" aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${msgs.map((m) => dmMessage(m, me, view)).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
 ${composer}`,
                 mainLabel: title,
@@ -1304,7 +1306,8 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
         // The files the message carries (Media's composer attachments): a video plays, a picture shows, a sound
         // gets a bar, a file is a link.
         const files = ui.messageAttachments(m);
-        return `<li class="oc-msg${ai ? ' oc-msg-ai' : ''}${agent ? ' oc-msg-agent' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who} ${text}${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ai ? '' : pictures.pageHtml(m.message)}${files}${cards}${can.moderate && m.edited_at ? '<button type="button" class="ovk-btn ovk-btn--quiet oc-edits">Earlier versions</button>' : ''}${del}</li>`;
+        const viewerMark = !ai && !agent && globalRooms.mark ? globalRooms.mark.html(m) : '';
+        return `<li class="oc-msg${ai ? ' oc-msg-ai' : ''}${agent ? ' oc-msg-agent' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${viewerMark} ${text}${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ai ? '' : pictures.pageHtml(m.message)}${files}${cards}${can.moderate && m.edited_at ? '<button type="button" class="ovk-btn ovk-btn--quiet oc-edits">Earlier versions</button>' : ''}${del}</li>`;
     };
     const applyRoomChange = async (room) => await roomRoutes.applyRoomChange(room);
 
@@ -1359,8 +1362,12 @@ ${mine.length ? `<h2 class="oc-list-head">Your rooms</h2><ul class="oc-list">${m
 ${create}
 <p class="oc-muted">Building something? A <a href="/feeds">feed</a> shows your coding session live in a room, on your Live channel or on your site.</p>`;
         await page(req, res, 200, {
-            actor, title: 'Rooms', path: '/rooms', active: 'rooms', robots: 'index, follow', shell: true, footer: 'none',
-            description: 'Chat and call rooms on OpenVibe: start one about anything, invite people, or join a public room.',
+            actor, title: 'Free chat rooms', path: '/rooms', active: 'rooms', robots: 'index, follow', shell: true, footer: 'none',
+            description: 'Free chat rooms online on OpenVibe.Chat: start a group chat or call room about anything, invite people, or join a public room. Anyone can read public rooms without an account.',
+            jsonLd: [
+                sharedSeo.jsonLd.webPage({ name: 'Free chat rooms online', url: `${config.web.baseUrl}/rooms`, description: 'Free chat rooms online on OpenVibe.Chat: start a group chat or call room, invite people, or join a public room.', siteUrl: config.web.baseUrl }),
+                sharedSeo.jsonLd.breadcrumbs([{ name: 'OpenVibe.Chat', url: `${config.web.baseUrl}/` }, { name: 'Free chat rooms', url: `${config.web.baseUrl}/rooms` }]),
+            ],
             body: shell.shell({
                 rail: shell.rail({ dmUnread, servers: shell.railServers(mineServers) }),
                 side: sideRooms,
@@ -1478,6 +1485,11 @@ ${people}
             actor, title: room.name, path: `/r/${room.slug}`, active: 'rooms', robots: room.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true, callScript: callReady, feedView: !!feed,
             footer: 'none', shell: true, upload: pictures.enabled(), player: true, scripts: [...(ais.length ? ['vibe-md.js'] : []), ...(pictures.enabled() ? ['picture-upload.js'] : [])],
             description,
+            // Only a public room gets structured data a crawler may use; a private room's page carries none.
+            jsonLd: room.visibility === 'public' ? [
+                sharedSeo.jsonLd.webPage({ name: room.name, url: `${config.web.baseUrl}/r/${room.slug}`, description, siteUrl: config.web.baseUrl }),
+                sharedSeo.jsonLd.breadcrumbs([{ name: 'OpenVibe.Chat', url: `${config.web.baseUrl}/` }, { name: 'Free chat rooms', url: `${config.web.baseUrl}/rooms` }, { name: room.name, url: `${config.web.baseUrl}/r/${room.slug}` }]),
+            ] : undefined,
             page: { view: 'room', room: room.slug, kind: room.kind, pics: pictures.enabled() ? pictures.publicUrl() : null, ai: ais.map((a) => a.handle), latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: roomPage.more, me: me ? me.id : null, moderate: can.moderate, post: can.post, role: can.role,
                 openRef: { service: 'chat', kind: 'room', id: String(room.id), site: 'chat', ...(typeof room.owner_subject === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(room.owner_subject) ? { creator: room.owner_subject } : {}) },
                 ...(callReady ? { call: { channel: `room-${room.slug}`, join: can.join, talk: can.talk } } : {}) },

@@ -85,6 +85,6 @@ t('a plain Global line still is; other frames are not chat lines', async () => {
 });
 
 t('the socket handler uses it', async () => {
-    assert.ok(/ws\.onmessage = function \(ev\) \{\s+var m; try \{ m = JSON\.parse\(ev\.data\); \} catch \(e\) \{ return; \}\s+if \(forGlobal\(m\)\) \{/.test(client));
+    assert.match(client, /function receive\(m\) \{\s+if \(forGlobal\(m\)\) \{[\s\S]*?append\(renderGlobal\(m\), m.id\)/, 'the socket receiver filters before rendering');
     globalRoom.close();
 });

@@ -54,6 +54,14 @@ t('!sustina in the channel arrives in Global with the chip and the played pill',
     assert.strictEqual(row.source_stream_title, 'Overhead');
     assert.ok(JSON.stringify(row.metadata || {}).includes('sustina') || (row.sound && row.sound.command === 'sustina'), 'history keeps the sound payload');
 
+    const delta = await h.http('GET', '/api/chat/global/history?after_id=' + (Number(row.id) - 1) + '&limit=100');
+    assert.strictEqual(delta.status, 200, delta.text);
+    const recovered = delta.body.messages.find((m) => Number(m.id) === Number(row.id));
+    assert.ok(recovered, 'the authoritative reconnect delta keeps the exact sound row');
+    assert.strictEqual(recovered.message_type, 'channel-sound');
+    assert.strictEqual(recovered.stream_channel_name, 'Alex');
+    assert.strictEqual(recovered.source_stream_title, 'Overhead');
+
     // The server-rendered Global page draws the pill and the channel chip together.
     const page = await h.http('GET', '/');
     assert.strictEqual(page.status, 200, page.text.slice(0, 200));
@@ -69,7 +77,7 @@ t('the live Global renderer and its catch-up keep the line and draw the same pil
     const item = client.slice(client.indexOf('function channelSoundOf(m)'), client.indexOf('function removeIds('));
     assert.ok(/channel-sound-pill/.test(item), 'globalItem builds the played pill');
     assert.ok(/m\.stream_channel\)[^}]*whereChip\(m\)/.test(item) || /whereChip\(m\)/.test(item), 'globalItem still draws the channel chip');
-    assert.ok(/m\.message_type === 'channel-sound'/.test(client.slice(client.indexOf('function catchUp()'), client.indexOf('function catchUp()') + 700)), 'catchUp does not drop channel-sound rows');
+    // The browser room-card fixture drives the actual reconnect renderer; the route delta is checked above.
     const { globalMessage } = require('../server/web/pages');
     const baked = globalMessage({ id: 99, timestamp: '2026-12-18T00:00:00Z', message_type: 'channel-sound', username: 'GraveGateKeeper', message: 'played !sustina', stream_channel: 'alex', stream_channel_name: 'Alex', source_stream_title: 'Overhead',
         sound: { command: 'sustina', args: 'SECRET-RAW <script>x</script>', speed: 1.5, pitchShift: 2 } });

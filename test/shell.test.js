@@ -92,9 +92,19 @@ t('the shell: the rail, the side column, the members column and the bottom bar',
     assert.match(r.text, /<textarea id="oc-input" name="message" maxlength="2000" rows="1" required placeholder="Message #general"><\/textarea><button type="submit" class="oc-send" aria-label="Send"/);
 });
 
-t('Global chat opens with the way back to all your chats (12-13, the owner in the menu Chat door: "add back button")', async () => {
-    const r = await page('/', dee);
-    assert.match(r.text, /<header class="oc-chan-head"><a class="oc-icon-btn oc-tolist" href="\/messages" aria-label="All chats"/);
+t('Global chat opens its own navigation without changing the selected destination', async () => {
+    const closed = await page('/', dee);
+    assert.match(closed.text, /<div class="oc-app" data-oc-app data-oc-panel="main">/);
+    assert.match(closed.text, /<aside class="oc-side" aria-label="Global chat navigation"><div id="oc-global-nav">/);
+    assert.match(closed.text, /<header class="oc-chan-head oc-global-toolbar"><a href="\/\?panel=side" class="oc-icon-btn oc-global-nav-toggle" data-oc-panel="side" aria-controls="oc-global-nav" aria-expanded="false" aria-label="Show chat navigation" title="Chat navigation">/, 'the server-rendered sidebar opener works without JavaScript');
+    assert.match(closed.text, /navbar\.js/, 'the shared navbar is on the page');
+    assert.match(closed.text, /chat-shell\.js/, 'the shell script that registers the navbar slot is on the page');
+    const open = await page('/?panel=side', dee);
+    assert.strictEqual(open.status, 200);
+    assert.match(open.text, /<div class="oc-app" data-oc-app data-oc-panel="side">/);
+    assert.match(open.text, /class="oc-rail-icon oc-rail-global is-active" href="\/"/);
+    assert.match(open.text, /id="oc-feed"/);
+    assert.match(open.text, /<a href="\/\?panel=side" class="oc-icon-btn oc-global-nav-toggle"[^>]*aria-expanded="true"/, 'the opener stays in the HTML and says the drawer is open');
 });
 
 t('Activity: what is waiting for you, and nothing waiting said as that', async () => {
@@ -199,11 +209,12 @@ t('the rest of chat is inside the shell too: Global chat, Rooms, a room, setting
     const roomPath = roomRes.headers.get('location');
     assert.match(roomPath, /^\/r\/shell-room$/);
 
-    // Global chat: the rail's Global entry is current, no side column (12-12), the feed and its composer.
+    // Global chat: rail's Global entry is current, its own navigation starts collapsed, feed and composer stay.
     let r = await page('/', dee);
     assert.match(r.text, /class="oc-app"/, 'the shell on Global chat');
     assert.match(r.text, /class="oc-rail-icon oc-rail-global is-active" href="\/"/, 'Global chat on the rail');
-    assert.ok(!/<aside class="oc-side"/.test(r.text.slice(r.text.indexOf('<div class="oc-app"'), r.text.indexOf('</section>', r.text.indexOf('<div class="oc-app"')))), 'no side column on Global (12-12, the owner: "maybe hide when on global")');
+    assert.match(r.text, /<div class="oc-app" data-oc-app data-oc-panel="main">/, 'the Global feed is the default panel');
+    assert.match(r.text, /<aside class="oc-side" aria-label="Global chat navigation"><div id="oc-global-nav">/, 'the optional sidebar contains Global navigation');
     assert.match(r.text, /id="oc-feed"/, 'the global feed');
     assert.match(r.text, /id="oc-compose"/, 'and the composer');
 

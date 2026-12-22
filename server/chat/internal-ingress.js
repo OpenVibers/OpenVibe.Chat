@@ -141,7 +141,11 @@ async function writeMessage(b) {
         return { id: Number(message.id), conversation_id: Number(conversationId), to_user_id: b.dm.to_user_id };
     }
     if (b.stream_id && !await ctx.ensureStream(b.stream_id)) missing('Stream not found');
-    const saved = await db.saveChatMessage({ ...b, is_global: b.is_global ?? (!b.stream_id && !b.channel_user_id) });
+    const saved = await db.saveChatMessage({
+        ...b,
+        is_global: b.is_global ?? (!b.stream_id && !b.channel_user_id),
+        is_filtered: b.frame?.filtered === true ? 1 : 0,
+    });
     const id = Number(saved.lastInsertRowid);
     const channelUserId = b.channel_user_id || (b.stream_id ? (await ctx.getStreamById(b.stream_id))?.user_id : null) || null;
     // first_chat (chat.send-result 1.2.0): the save records the welcome in the resolved
@@ -325,6 +329,8 @@ const MOD_FIELDS = {
     'relay-hide': ['channel_id', 'platform', 'external_username', 'reason', 'created_by', 'mode'],
     'relay-unhide': ['id', 'channel_id', 'platform', 'external_username'],
     'relay-record': ['platform', 'username'],
+    'relay-log': ['platform', 'channel', 'channel_name', 'username', 'message', 'avatar_url', 'sent_at', 'stream_id', 'hidden'],
+    'archive-removal-decide': ['id', 'decision', 'decided_by', 'note'],
     'tts-voice-override': ['identity_key', 'params', 'set_by'],
     disconnect: ['user_id', 'ip', 'stream_id'],
     log: ['scope_type', 'scope_id', 'actor_user_id', 'target_user_id', 'action_type', 'details'],
@@ -346,6 +352,11 @@ function validateModeration(b) {
     if (b.action.startsWith('relay-') && b.action !== 'relay-unhide' && (!str(b.platform, 80) || !str(b.external_username || b.username, 120))) bad('Invalid relay identity');
     if (b.action === 'relay-hide' && b.mode != null && !['hide', 'ban'].includes(b.mode)) bad('Invalid relay action');
     if (b.action === 'relay-unhide' && !int(b.id) && (!str(b.platform, 80) || !str(b.external_username, 120))) bad('Invalid relay identity');
+    if (b.action === 'archive-removal-decide') {
+        if (!int(b.id) || !['remove', 'decline'].includes(b.decision)) bad('Invalid removal decision');
+        if (b.decided_by != null && !int(b.decided_by) && !str(b.decided_by, 120)) bad('Invalid decided_by');
+        if (b.note != null && !str(b.note, 500)) bad('Invalid note');
+    }
     // The voice's numbers are clamped by tts-engine (pitch 0-99, speed 80-450 wpm, gap 0-20, rate 0.5-2, semitones -12 to
     // 12); here only their shape (12-02: this refused every pitch and speed above 10, so no admin's voice was ever saved).
     if (b.action === 'tts-voice-override' && (!str(b.identity_key, 120) || (b.params != null && (!obj(b.params) || Object.keys(b.params).some((k) => !['voice', 'pitch', 'speed', 'gap', 'voice_id', 'rate', 'semitones', '_voiceInList'].includes(k)) || !str(b.params.voice, 80) || (b.params.voice_id != null && !str(b.params.voice_id, 80)) || ['pitch', 'speed', 'gap', 'rate', 'semitones'].some((k) => b.params[k] != null && !Number.isFinite(b.params[k])))))) bad('Invalid TTS override');
@@ -356,6 +367,17 @@ function validateModeration(b) {
 async function writeModeration(b) {
     let rows = [];
     const deletedBy = b.deleted_by == null ? null : String(b.deleted_by);
+    if (b.action === 'archive-removal-decide') {
+        const out = await require('../archive/removal').createRemovalRequests({ database: db })
+            .decide(b.id, b.decision, { by: b.decided_by == null ? null : String(b.decided_by), note: b.note || null });
+        if (!out.ok) {
+            const err = new Error(out.notFound ? 'Removal request not found' : out.state ? `Request already ${out.state}` : 'Invalid removal decision');
+            err.status = out.notFound ? 404 : out.state ? 409 : 400;
+            throw err;
+        }
+        // Archive-only approval: no native chat row is deleted and no native delete broadcast is delivered.
+        return { request: { id: out.id, status: out.status, ref: out.ref }, removed: out.removed || null };
+    }
     if (b.action.startsWith('delete-')) {
         if (b.action === 'delete-message') rows = await db.all('SELECT id, stream_id, channel_user_id FROM chat_messages WHERE id = ? AND is_deleted = 0', [b.id]);
         else if (b.action === 'delete-user-messages') rows = await db.all(`SELECT id, stream_id, channel_user_id FROM chat_messages WHERE user_id = ? AND is_deleted = 0${b.stream_id ? ' AND stream_id = ?' : ''}`, b.stream_id ? [b.user_id, b.stream_id] : [b.user_id]);
@@ -379,8 +401,18 @@ async function writeModeration(b) {
     else if (b.action === 'relay-hide') result = await db.hideRelayUser({ channelId: b.channel_id, platform: b.platform, externalUsername: b.external_username, action: b.mode || 'hide', reason: b.reason, createdBy: b.created_by });
     else if (b.action === 'relay-unhide') result = b.id ? await db.unhideRelayUser(b.id) : await db.unhideRelayUserByIdentity(b.channel_id, b.platform, b.external_username);
     else if (b.action === 'relay-record') result = await db.recordRelayUser(b.platform, b.username);
+    // 12-19: every public relay message is logged where it was sent, hidden or banned senders included (relay_log)
+    else if (b.action === 'relay-log') result = await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
     else if (b.action === 'tts-voice-override') result = b.params ? await db.setTtsVoiceOverride(b.identity_key, require('./tts-engine').clampVoiceParams(b.params), b.set_by) : await db.deleteTtsVoiceOverride(b.identity_key);
-    else if (b.action === 'log') result = await db.logModerationAction(b);
+    else if (b.action === 'log') {
+        // The Live delete precheck gets only the scope. Chat can still attribute
+        // its audit entry from the soft-deleted row without sending the author.
+        let target = null;
+        if (b.action_type === 'message_delete' && b.target_user_id == null && int(b.details?.message_id)) {
+            target = await db.get('SELECT user_id FROM chat_messages WHERE id = ?', [b.details.message_id]);
+        }
+        result = await db.logModerationAction(target?.user_id == null ? b : { ...b, target_user_id: Number(target.user_id) });
+    }
     return { changes: result?.changes || 0, id: result?.lastInsertRowid ? Number(result.lastInsertRowid) : null };
 }
 

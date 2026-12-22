@@ -141,13 +141,19 @@ ${youBar(o.you || {})}`;
 }
 
 /**
- * A voice channel with the people in it (the plan: "voice channels with who is in them").
- * o: { name, href, occupants: [{ display_name, username }], active }
+ * A voice channel with the people in it (the plan: "voice channels with who is in them"). When the caller may
+ * join from here (o.joinChannel: the call channel id), a Join button rides beside the name: pressing it mounts
+ * the call in the page's strip (call.js), without leaving the text channel being read.
+ * o: { name, href, occupants: [{ display_name, username }], active, joinChannel, talk }
  */
 function voiceRow(o) {
     const occupants = (o.occupants || []).slice(0, 4);
     const names = occupants.map((p) => `<li><span${nameAttr(p, p.username)}>${esc(p.display_name || p.username || '?')}</span></li>`);
-    return `<li><a class="oc-chan oc-chan-voice${o.active ? ' is-active' : ''}" href="${esc(o.href)}"${o.active ? ' aria-current="page"' : ''}>${IC.voice}<span class="oc-chan-name">${esc(o.name)}</span></a>
+    const join = o.joinChannel
+        ? `<button type="button" class="oc-voice-join" data-oc-voice-join="${esc(o.joinChannel)}" data-oc-voice-talk="${o.talk ? '1' : '0'}" aria-label="Join ${esc(o.name)}" aria-pressed="false">Join</button>` : '';
+    const count = (o.occupants || []).length ? `<span class="oc-muted oc-voice-count">· ${o.occupants.length} in</span>` : '';
+    const dot = o.unread ? `<span class="oc-chan-dot" aria-label="${o.unread} unread">${o.unread > 99 ? '99+' : o.unread}</span>` : '';
+    return `<li><a class="oc-chan oc-chan-voice${o.active ? ' is-active' : ''}${o.unread ? ' is-unread' : ''}" href="${esc(o.href)}"${o.active ? ' aria-current="page"' : ''}>${IC.voice}<span class="oc-chan-name">${esc(o.name)}</span>${count}${dot}</a>${join}
 ${names.length ? `<ul class="oc-voice-people">${names.join('')}</ul>` : ''}</li>`;
 }
 
@@ -167,8 +173,8 @@ function sideServer(o = {}) {
     if (can.manage || can.moderate) menu.push(`<a class="oc-pop-item" href="/s/${esc(server.slug)}/settings">${IC.gear}<span>Server settings</span></a>`);
     if (can.member && can.role !== 'owner') menu.push(`<form method="post" action="/s/${esc(server.slug)}/leave"><button type="submit" class="oc-pop-item">${IC.leave}<span>Leave server</span></button></form>`);
     const cat = (c) => `<section class="oc-side-sec oc-side-cat"><details open><summary class="oc-side-group">${esc(c.name)}</summary>
-<ul class="oc-side-list">${c.channels.map((ch) => (ch.kind === 'voice'
-        ? voiceRow({ name: ch.name, href: ch.href, active: ch.active, occupants: (o.occupants || {})[ch.slug] || [] })
+<ul class="oc-side-list">${c.channels.map((ch) => (ch.kind === 'voice' || ch.kind === 'stage'
+        ? voiceRow({ name: ch.name, href: ch.href, active: ch.active, unread: ch.unread, occupants: (o.occupants || {})[ch.slug] || [], joinChannel: ch.joinChannel || null, talk: ch.talk })
         : `<li><a class="oc-chan${ch.active ? ' is-active' : ''}${ch.unread ? ' is-unread' : ''}" href="${esc(ch.href)}"${ch.active ? ' aria-current="page"' : ''}><span class="oc-chan-hash" aria-hidden="true">#</span><span class="oc-chan-name">${esc(ch.name)}</span>${ch.unread ? `<span class="oc-chan-dot" aria-label="${ch.unread} unread">${ch.unread > 99 ? '99+' : ch.unread}</span>` : ''}</a></li>`)).join('')}</ul></details></section>`;
     return `<header class="oc-side-head">
 <h1 class="oc-side-name">${esc(server.name || '')}</h1>${server.official ? '<span class="oc-badge oc-badge-official">official</span>' : ''}${server.visibility === 'private' ? `<span class="oc-badge">${IC.lock}<span class="oc-sr">private</span></span>` : ''}
@@ -271,8 +277,6 @@ ${groups.map((g) => `<section class="oc-members-sec"><h3 class="oc-side-group">$
  * thing in a conversation's head; on a computer the list is beside the conversation and this is not drawn.
  */
 const toList = `<button type="button" class="oc-icon-btn oc-tolist" data-oc-panel="side" aria-label="All chats" title="All chats">${IC.sidebar}</button>`;
-/** The same way back as a link, for a page with no list beside it (Global chat: it goes to all your chats, 12-13). */
-const toListLink = `<a class="oc-icon-btn oc-tolist" href="/messages" aria-label="All chats" title="All chats">${IC.sidebar}</a>`;
 
 function channelHeader(o = {}) {
     const kind = o.kind === 'voice' ? IC.voice : '<span class="oc-chan-hash" aria-hidden="true">#</span>';
@@ -291,7 +295,7 @@ ${o.back ? iconBtn(o.back.href, o.back.label, IC.back) : ''}
  * o: { rail, side, sideLabel, main, members, membersLabel }
  */
 function shell(o = {}) {
-    return `<div class="oc-app" data-oc-app data-oc-panel="main"${o.phoneRail === false ? ' data-oc-norail' : ''}>
+    return `<div class="oc-app" data-oc-app data-oc-panel="${o.panel === 'side' ? 'side' : 'main'}"${o.phoneRail === false ? ' data-oc-norail' : ''}>
 ${o.rail || ''}
 ${o.side ? `<aside class="oc-side" aria-label="${esc(o.sideLabel || 'Chat')}">${o.side}</aside>` : ''}
 <section class="oc-col oc-col-main" aria-label="${esc(o.mainLabel || 'Conversation')}">${o.page ? `<div class="oc-page">${o.main || ''}</div>` : (o.main || '')}</section>
@@ -299,4 +303,4 @@ ${o.members ? `<aside class="oc-col oc-col-members" aria-label="${esc(o.membersL
 </div>`;
 }
 
-module.exports = { APP_BAR, toList, toListLink, rail, railServers, serverData, composer, sideHome, sideServer, sideRooms, sideSettings, sideInbox, membersColumn, channelHeader, youBar, shell, personRow };
+module.exports = { APP_BAR, toList, rail, railServers, serverData, composer, sideHome, sideServer, sideRooms, sideSettings, sideInbox, membersColumn, channelHeader, youBar, shell, personRow };

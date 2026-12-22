@@ -49,8 +49,8 @@ assert.strictEqual(eventOf({ ...posted, message: '📼 finditfixit saved a broad
 assert.deepStrictEqual(eventOf({ ...posted, metadata: { kind: 'deploy', commits: [{ subject: 'Streams keep their first frame for the feed (/api/thumbnails/first-<id>.jpg) (#1409)' }] } }).items, ['Streams keep their first frame for the feed']);
 // 12-16 (the owner: "tags like STAFF should come after the users name"): in the grouped room a role badge keeps its place after
 // the name (the markup has it there; without an order the CSS put it first).
-const shellCss = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat-shell.css'), 'utf8');
-assert.match(shellCss, /\.oc-msg\.is-first > :is\(\.oc-badge, \.ov-badge\) \{ order: 1; \}/, 'STAFF after the name');
+const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.css'), 'utf8');
+assert.match(css, /\.oc-msg\.is-first > :is\(\.oc-badge, \.ov-badge\) \{ order: 1; \}/, 'STAFF after the name');
 const offsite = eventOf({ ...base, metadata: { kind: 'live_link', url: 'https://openvibe.live/@alex', thumb: 'https://evil.example/x.jpg' } });
 assert.strictEqual(offsite.thumb, null, 'a picture from off the network is not drawn');
 assert.strictEqual(eventOf({ ...base, metadata: { kind: 'live_link', url: 'javascript:alert(1)' } }), null, 'no https link, no card');
@@ -60,6 +60,18 @@ assert.ok(!cardHtml(eventOf({ ...base, metadata: { kind: 'vod_link', url: 'https
 const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8');
 assert.ok(/\(m\.message_type \|\| 'chat'\) === 'chat' \|\| m\.message_type === 'channel-sound' \|\| eventCards\.eventOf\(m\)\) && !\(m\.user_id/.test(pages), 'the first page keeps the announcements and channel sound lines');
 const client = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.js'), 'utf8');
-assert.ok(/function globalItem\(m\) \{\s*var ev = eventOf\(m\);\s*if \(ev\) \{/.test(client), 'the live feed draws them too');
-assert.ok(/m\.message_type === 'channel-sound'[^\n]*eventOf\(m\)\) && !m\.is_deleted\) append\(globalItem\(m\), m\.id\)/.test(client), 'and after a reconnect, keeping channel sound lines too');
+assert.ok(/function globalItem\(m, room\) \{\s*var ev = eventOf\(m\);\s*if \(ev\) \{/.test(client), 'the live feed draws them too');
+const grouping = require('../server/web/global-room-feed');
+if (grouping.mark) {
+    const grouped = grouping.renderRows([
+        { ...base, id: 2, is_global: false, message_type: 'chat', message: 'Talking in the room', stream_id: 42, channel_user_id: 7, stream_channel: 'alex' },
+        { ...base, id: 3, is_global: true, metadata: { kind: 'live_link', url: 'https://openvibe.live/@alex' } },
+        { ...base, id: 4, is_global: false, stream_id: 42, channel_user_id: 7, stream_channel: 'alex',
+            message_type: 'channel-sound', sound: { command: 'sustina' } },
+    ], globalMessage);
+    assert.match(grouped, /data-id="2"[\s\S]*<\/ol><\/li>\n<li class="oc-msg oc-ev-row[^"]*" data-id="3"/,
+        'the real SSR renderer keeps the announcement card outside the room run');
+    assert.match(grouped, /data-id="4"[^>]*data-room-announcement[\s\S]*channel-sound-pill/, 'the visible sound announcement stays a room event');
+}
+/* Realtime and recovered announcements, including sound, are exercised in global-room-cards-chrome.test.js. */
 console.log("global-cards: Global's announcements are cards: live, a saved broadcast, updates shipped, a Rundown story");

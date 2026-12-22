@@ -27,6 +27,7 @@ const TABLES = [
     'chat_messages', 'person_chat_memory', 'person_chat_memory_settings', 'person_chat_memory_spend',
     'dm_conversations', 'dm_participants', 'dm_messages', 'dm_blocks', 'dm_view_counts', 'tts_voice_overrides',
     'channel_sounds', 'relay_users', 'hidden_relay_users', 'pending_ip_messages', 'stream_first_chats', 'moderation_actions',
+    'relay_log',   // 0099: every public relay message, logged where it was sent
     'channel_moderators', 'channel_moderation_settings', 'emotes', 'user_tags', 'chat_ai_summaries', 'chat_timeline_events',
     'ctx_users', 'ctx_streams', 'ctx_managed_streams', 'ctx_channels', 'ctx_sync', 'events_outbox', 'service_outbox',
     'chat_ingress_applied', 'audio_requests', 'import_hold', 'import_runs', 'chat_meta', 'deploy_releases',
@@ -43,6 +44,7 @@ const TABLES = [
     'dm_link_preview_settings',              // 0070: a person's link previews in DMs (on unless they say otherwise)
     'chat_server_timeouts', 'chat_command_polls', 'chat_command_poll_votes', 'chat_command_reminders', 'chat_registered_commands',
     'archive_opt_outs',                      // 0096: public-archive per-person opt-outs (R1218-1642-1)
+    'archive_removal_requests',              // 0102: public-archive message removal requests
     'room_memory',                           // 0071: what a room keeps between summaries
     'room_message_attachments',              // 0081: the files a room message carries (Media's composer attachments)
     'global_message_attachments',            // 0092: the verified files carried by a Global message
@@ -59,6 +61,8 @@ const INDEXES = [
     'idx_dm_contacts_user', 'idx_rooms_forum_space',
     'chat_app_link_tokens_by_person', 'chat_app_link_tokens_expiry', 'chat_app_callbacks_by_chat', 'chat_app_callbacks_expiry',
     'idx_chat_messages_archive_tsv', 'idx_room_messages_archive_tsv',   // 0097/0098: archive full-text search
+    'idx_relay_log_person', 'idx_relay_log_channel', 'idx_relay_log_sent', 'idx_relay_log_tsv',   // 0099: the relay log
+    'idx_archive_removal_ref', 'idx_archive_removal_status',   // 0102: archive removal requests
     'idx_link_previews_message',
     'global_message_attachments_id', 'global_message_attachments_message',
 ];

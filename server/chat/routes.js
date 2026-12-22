@@ -24,6 +24,7 @@ const networkBlocks = require('./network-blocks');
 const { limits } = require('../net/actor-limits');
 const { positiveInt } = require('./route-params');
 const messageEdits = require('./message-edits');
+const { publicRows } = require('./public-rows');
 
 /**
  * A signed-in reader does not get the lines of people they blocked on the network (one-way; only
@@ -67,12 +68,6 @@ function csvCell(v) {
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-
-// Chat-internal columns (the author's Network subject) are not part of Live's API.
-function publicRows(rows) {
-    if (Array.isArray(rows)) for (const r of rows) { if (r) { delete r.subject_id; delete r.edit_history; } }
-    return rows;
-}
 
 /**
  * Load the cosmetics/tags of every author in these rows (one batched call for the misses), waiting at
@@ -312,6 +307,7 @@ async function hydrateReplies(messages) {
                 id: p.id,
                 username: p.username,
                 user_id: p.user_id,
+                ...(p.source_platform === 'ai' ? { source_platform: 'ai' } : {}),
                 message: p.message.length > 100 ? p.message.slice(0, 100) + '…' : p.message,
             };
         }
@@ -468,6 +464,7 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
                 message: filtered,
                 message_type: 'chat',
                 is_global: true,
+                is_filtered: filterResult.safe ? 0 : 1,
                 reply_to_id: replyToId,
                 auto_delete_at: autoDeleteAt,
                 mentions: chatMsg.mentions,
@@ -590,6 +587,7 @@ router.get('/anon/:anonId/logs', requireAuth, async (req, res) => {
         const offset = Math.max(parseInt(req.query.offset || '0', 10), 0);
         const query = String(req.query.q || '').trim();
         const r = await db.getAnonChatHistory(anonId, { limit, offset, query });
+        publicRows(r.messages);
         res.json(r);
     } catch (err) {
         res.status(500).json({ error: 'Failed to get anon user logs' });
@@ -604,6 +602,7 @@ router.get('/relay-user/:platform/:username/logs', requireAuth, async (req, res)
         const offset = Math.max(parseInt(req.query.offset || '0', 10), 0);
         const query = String(req.query.q || '').trim();
         const r = await db.getRelayUserChatHistory(req.params.platform, req.params.username, { limit, offset, query });
+        publicRows(r.messages);
         res.json(r);
     } catch (err) {
         res.status(500).json({ error: 'Failed to get relay user logs' });

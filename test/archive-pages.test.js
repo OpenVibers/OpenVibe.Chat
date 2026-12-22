@@ -23,6 +23,7 @@ const TODAY = new Date().toISOString().slice(0, 10);
 
 t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1' } }); // gate on: the pages stay off in production until the opt-out control exists
+    assert.strictEqual(typeof require('../server/archive/pages').createLogRoutes, 'function');
     const db = require('../server/db/database');
     for (const [id, username, display, subject] of [[9101, 'zedalpha', 'Zed Alpha', SA], [9102, 'zedbob', 'Zed Bob', SB], [9103, 'zedcarol', 'Zed Carol', SC]]) {
         await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', [id, username, display, subject]);
@@ -131,6 +132,43 @@ t('person pages: counts follow the rules; opted-out reads empty', async () => {
     assert.strictEqual(form.loc, '/logs/u/zedalpha', 'form entry redirects to the canonical person URL');
 });
 
+t('person and author-filtered search ignore a directory-only alias and excluded stream evidence', async () => {
+    const db = require('../server/db/database');
+    for (const user of [
+        [9110, 'pages-display', 'PageAlias', 'usr_' + 'G'.repeat(26)],
+        [9111, 'pagealias', 'Directory Row', 'usr_' + 'H'.repeat(26)],
+        [9112, 'stream-display', 'PageAlias', 'usr_' + 'J'.repeat(26)],
+    ]) await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', user);
+    await db.run('INSERT INTO ctx_streams (id, user_id, channel_id) VALUES (9512, 9112, NULL)');
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, username, message, message_type, is_global, is_deleted, is_filtered, subject_id, timestamp)
+        VALUES (9910, NULL, 9110, 'pages-display', 'lookupfixture visible', 'chat', 1, 0, 0, ?, ?),
+               (9912, 9512, 9112, 'stream-display', 'lookupfixture stream', 'chat', 0, 0, 0, ?, ?)`,
+        ['usr_' + 'G'.repeat(26), T(41), 'usr_' + 'J'.repeat(26), T(42)]);
+    for (const url of ['/logs/u/PageAlias', '/logs/search?q=lookupfixture&from=PageAlias']) {
+        const r = await req(url);
+        assert.equal(r.status, 200, url);
+        assert.ok(r.text.includes('<a href="/logs/m/c9910"') || r.text.includes('/logs/m/c9910'), 'the visible matching author still appears');
+        assert.ok(!r.text.includes('/logs/m/c9912'), 'a stream outside the archive does not qualify');
+    }
+});
+
+t('person and author-filtered search resolve an all-digit public username', async () => {
+    const db = require('../server/db/database');
+    const subject = 'usr_' + 'N'.repeat(26);
+    await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', [9113, '9101', 'Archive Number', subject]);
+    await db.run(`INSERT INTO chat_messages (id, user_id, username, subject_id, message, message_type, is_global, is_deleted, is_filtered, timestamp)
+        VALUES (9913, 9113, '9101', ?, 'numberfixture visible', 'chat', 1, 0, 0, ?)`, [subject, T(43)]);
+    for (const path of ['/logs/u/9101', '/logs/search?q=numberfixture&from=9101', '/logs/u/Archive%20Number', '/logs/u/' + subject]) {
+        const r = await req(path);
+        assert.strictEqual(r.status, 200, path);
+        assert.ok(r.text.includes('/logs/m/c9913'), path);
+        assert.ok(!r.text.includes('/logs/m/c9001'), 'a different author with that database ID does not match');
+    }
+    const unknown = await req('/logs/u/9113');
+    assert.strictEqual(unknown.status, 200);
+    assert.ok(unknown.text.includes('noindex') && !unknown.text.includes('/logs/m/c9913'), 'database IDs are not public names');
+});
+
 t('permalink: target marked with context; deleted and garbage refs 404', async () => {
     const r = await req('/logs/m/c9001');
     assert.strictEqual(r.status, 200);
@@ -141,6 +179,18 @@ t('permalink: target marked with context; deleted and garbage refs 404', async (
     assert.strictEqual((await req('/logs/m/c9010')).status, 404, 'a subjectless native message has no permalink');
     assert.strictEqual((await req('/logs/m/nope')).status, 404, 'garbage ref');
     assert.strictEqual((await req('/logs/m/r9002')).status, 404, 'a private-room message has no permalink');
+});
+
+t('day page times honour ?tz= (reader zone), fall back to UTC, and prev/next keep the zone', async () => {
+    const zoned = await req(`/logs/global/${DAY}?tz=America/New_York`);
+    assert.strictEqual(zoned.status, 200);
+    assert.ok(zoned.text.includes('<time datetime="2026-10-26T10:00:00.000Z">06:00</time>'), '10:00 UTC reads 06:00 in New York (EDT on 2026-10-26)');
+    assert.ok(zoned.text.includes('Times are America/New_York'), 'the zone is named on the page');
+    assert.ok(zoned.text.includes(`/logs/global/2026-10-25?tz=America%2FNew_York`) && zoned.text.includes(`/logs/global/2026-10-27?tz=America%2FNew_York`), 'prev/next day links keep the zone');
+    const bad = await req(`/logs/global/${DAY}?tz=Not/AZone`);
+    assert.ok(bad.text.includes('<time datetime="2026-10-26T10:00:00.000Z">10:00</time>') && bad.text.includes('Times are UTC.'), 'an unknown zone is ignored, never an error page');
+    const plain = await req(`/logs/global/${DAY}`);
+    assert.ok(plain.text.includes('>10:00</time>') && plain.text.includes('Times are UTC.'), 'no tz keeps the UTC rendering');
 });
 
 t('search: marked matches under the same rules; removed-only words find nothing', async () => {

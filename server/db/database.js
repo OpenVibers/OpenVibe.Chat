@@ -133,8 +133,8 @@ async function all(sql, params = []) {
 }
 
 /** fn runs in one transaction; db calls inside it join it (openvibe-sdk/db ambient transactions). */
-async function transaction(fn) {
-    return await getDb().tx(async () => await fn());
+async function transaction(fn, opts) {
+    return await getDb().tx(async () => await fn(), opts);
 }
 
 async function close() {
@@ -192,7 +192,7 @@ function firstChatKey({ message_type, source_platform, user_id, anon_id, usernam
     return anon_id ? `anon:${anon_id}` : null;
 }
 
-async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, reply_to_id, source_platform, auto_delete_at, metadata, card, first_chat_key, mentions, globalFiles }) {
+async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, filtered, reply_to_id, source_platform, auto_delete_at, metadata, card, first_chat_key, mentions, globalFiles }) {
     // channel_user_id = the broadcaster's user id — set for all channel/stream
     // messages so a streamer's chat history survives across sessions AND offline
     // periods (independent of the live-session stream row's lifetime).
@@ -202,15 +202,19 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
     // The link card resolved when the message was sent (server/chat/link-cards.js), as JSON text.
     const cardStr = card == null ? null : (typeof card === 'string' ? card : JSON.stringify(card));
     const subject = await subjectFor(user_id);
+    // Persist a writer's filter/scrub decision (REST send/edit); anything else defaults to 0.
+    const rawFiltered = is_filtered !== undefined ? is_filtered : filtered;
+    const filteredFlag = rawFiltered === true || rawFiltered === 1 || rawFiltered === '1'
+        || (typeof rawFiltered === 'string' && rawFiltered.trim().toLowerCase() === 'true') ? 1 : 0;
     // Every save path records the chatter's first chat in the resolved channel here, so a
     // channel-only line (a PowerChat or offline room with no stream) counts too. Only chat lines
     // take a welcome (see firstChatKey); the record joins the row's transaction.
     const chatterKey = firstChatKey({ message_type, source_platform, user_id, anon_id, username, first_chat_key });
     return await transaction(async () => {
         const res = await run(
-            `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, reply_to_id, source_platform, auto_delete_at, metadata, subject_id, card, mentions)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)`,
-            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, reply_to_id || null, source_platform || null, auto_delete_at || null, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null]
+            `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, reply_to_id, source_platform, auto_delete_at, metadata, subject_id, card, mentions)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)`,
+            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, filteredFlag, reply_to_id || null, source_platform || null, auto_delete_at || null, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null]
         );
         if (globalFiles?.length) res.media_attachments = await require('../chat/global-attachments').persist(Number(res.lastInsertRowid), globalFiles, subject);
         res.first_chat = !!(chatterKey && chanUid) && await recordFirstChat(chatterKey, chanUid);
@@ -527,6 +531,24 @@ async function recordRelayUser(platform, username) {
                 display_name = excluded.display_name`,
             [String(platform).toLowerCase(), key, String(username)]);
     } catch { /* non-critical */ }
+}
+// Log one public message sent on an outside platform (relay_log, migration 0099), whoever sent it: hidden or banned on
+// OpenVibe still logs (the owner, 12-19). Two listeners can see the same message (the always-on RobotStreamer
+// listener and a stream's own bridge): the same platform, channel, sender and text within 5 seconds is one message.
+const RELAY_LOG_PLATFORMS = new Set(['rs', 'twitch', 'kick', 'youtube']);
+async function logRelayMessage({ platform, channel = null, channelName = null, username, message, avatarUrl = null, sentAt = null, viaStreamId = null, hidden = false } = {}) {
+    const p = String(platform || '').trim().toLowerCase().replace(/^robotstreamer$/, 'rs').replace(/^yt$/, 'youtube');
+    const name = String(username || '').replace(/^\s*\[[A-Za-z]+\]\s*/, '').trim().slice(0, 80);
+    const text = String(message == null ? '' : message).slice(0, 4000);
+    if (!RELAY_LOG_PLATFORMS.has(p) || !name || !text.trim()) return { changes: 0 };
+    const ch = channel == null || channel === '' ? null : String(channel).slice(0, 120);
+    const at = sentAt && !Number.isNaN(Date.parse(sentAt)) ? new Date(sentAt).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '').replace('Z', '') : null;
+    return await run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, message, avatar_url, sent_at, via_stream_id, hidden_on_openvibe)
+        SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ov_now()), ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM relay_log l WHERE l.platform = ? AND l.external_channel IS NOT DISTINCT FROM ? AND l.username_key = ?
+            AND l.message = ? AND abs(extract(epoch FROM ov_ts(l.sent_at) - ov_ts(COALESCE(?, ov_now())))) < 5)`,
+        [p, ch, channelName ? String(channelName).slice(0, 120) : null, name, name.toLowerCase(), text, avatarUrl ? String(avatarUrl).slice(0, 500) : null, at,
+            viaStreamId == null ? null : Number(viaStreamId), !!hidden, p, ch, name.toLowerCase(), text, at]);
 }
 async function getRelayUser(platform, username) {
     if (!platform || !username) return null;
@@ -1558,6 +1580,7 @@ module.exports = {
     renameUserChatMessages,
     // relay + anon chatters
     recordRelayUser,
+    logRelayMessage,
     getRelayUser,
     getRelayUserChatHistory,
     hideRelayUser,

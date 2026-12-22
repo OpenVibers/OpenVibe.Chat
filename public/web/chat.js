@@ -28,6 +28,17 @@
   var TRASH = '<svg class="oc-i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>';
   var SMILE = '<svg class="oc-i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/></svg>';
   var feed = document.getElementById('oc-feed');
+  var aiMark = window.ovChatAiMark;
+  var roomFeed = feed && cfg.view === 'global' && (cfg.roomCards || feed.hasAttribute && feed.hasAttribute('data-room-filter')) &&
+    window.OvGlobalRoomFeed ? window.OvGlobalRoomFeed(feed) : null;
+  function renderGlobal(m) { return roomFeed ? roomFeed.render(m, globalItem) : globalItem(m); }
+  function addAiMark(row, m) {
+    if (aiMark && aiMark.isMessage(m)) {
+      // This HTML contains only the Shared helper's constant badge; no message text.
+      row.insertAdjacentHTML('beforeend', aiMark.html(m));
+      row.dataset.ai = '1';
+    }
+  }
   var form = document.getElementById('oc-compose');
   var input = document.getElementById('oc-input');
   if (cfg.commandServer && input && form) {
@@ -501,6 +512,7 @@
     if (rowMine(li)) offerActions(li, mm, true);
     Array.prototype.forEach.call(li.querySelectorAll('.oc-card'), function (c) { c.remove(); });
     addCard(li, m);
+    if (roomFeed) roomFeed.refresh();
   }
   function editBase() {
     if (cfg.view === 'dm') return '/api/dm/conversations/' + encodeURIComponent(cfg.conversation);
@@ -610,6 +622,7 @@
     q.addEventListener('click', function () {
       var p = feed && feed.querySelector('[data-id="' + Number(ref.id) + '"]');
       if (!p) return;
+      if (roomFeed) roomFeed.reveal(p);
       p.scrollIntoView({ block: 'center', behavior: document.documentElement.getAttribute('data-ov-motion') === 'off' ? 'auto' : 'smooth' });
       p.classList.remove('oc-flash'); void p.offsetWidth; p.classList.add('oc-flash');
     });
@@ -622,8 +635,9 @@
       var id = Number(li.dataset.replyTo); if (!id) return;
       var p = feed.querySelector('[data-id="' + id + '"]');
       li.classList.add('oc-has-quote');
-      var pt = p && rowText(p);
-      quoteFor(li, { id: id, name: p ? nameOf(p) : '', text: pt ? String(pt.textContent || '').trim().slice(0, 100) : '' });
+      var visible = p && !(roomFeed && p.hasAttribute('data-ai'));
+      var pt = visible && rowText(p);
+      quoteFor(li, { id: id, name: visible ? nameOf(p) : '', text: pt ? String(pt.textContent || '').trim().slice(0, 100) : '' });
     });
   }
   // The server draws the first page: give its rows the same cluster and "edited" word as a row that arrives live.
@@ -730,8 +744,15 @@
   }
   function rebuildHiddenRows() {
     if (!feed || cfg.view !== 'global' || typeof feed.querySelectorAll !== 'function') return;
-    Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-hidden-row'), function (n) { n.remove(); });
-    var kids = Array.prototype.slice.call(feed.children);
+    rebuildHiddenIn(feed);
+    if (roomFeed) {
+      Array.prototype.forEach.call(feed.querySelectorAll('.oc-global-room-lines'), rebuildHiddenIn);
+      roomFeed.refresh();
+    }
+  }
+  function rebuildHiddenIn(list) {
+    Array.prototype.forEach.call(list.querySelectorAll(':scope > .oc-hidden-row'), function (n) { n.remove(); });
+    var kids = Array.prototype.slice.call(list.children);
     for (var i = 0; i < kids.length; i++) {
       var li = kids[i];
       if (!li.classList || !li.classList.contains('oc-msg') || !li.dataset.relayId) continue;
@@ -756,7 +777,7 @@
         };
       })(run));
       row.appendChild(btn);
-      feed.insertBefore(row, run[0]);
+      list.insertBefore(row, run[0]);
       i = j - 1;
     }
   }
@@ -778,15 +799,21 @@
     feed.appendChild(newPillRow);
   }
   function append(li, id) {
-    if (!feed) return;
+    if (!feed || !li) return;
     if (id && feed.querySelector('[data-id="' + id + '"]')) return;
     var stick = nearBottom();
     removeEmpty();
-    feed.appendChild(li);
-    while (feed.children.length > 300) {
-      var oldest = feed.querySelector('[data-id]');
-      if (!oldest) break;
-      oldest.remove();
+    if (roomFeed) {
+      roomFeed.tail(li);
+      var rows = feed.querySelectorAll('.oc-msg[data-id]');
+      for (var i = 0; i < rows.length - 300; i++) rows[i].remove();
+    } else {
+      feed.appendChild(li);
+      while (feed.children.length > 300) {
+        var oldest = feed.querySelector('[data-id]');
+        if (!oldest) break;
+        oldest.remove();
+      }
     }
     if (cfg.view === 'global') {
       rebuildHiddenRows();
@@ -1016,7 +1043,7 @@
     }
     return pill;
   }
-  function globalItem(m) {
+  function globalItem(m, room) {
     var ev = eventOf(m);
     if (ev) {
       // 12-16: the kind's mark where a person's picture sits, who it is from and when, then the card (event-cards.js rowHtml).
@@ -1054,12 +1081,13 @@
     else { who = el('span', 'oc-name oc-anon'); who.appendChild(wearing(m, name, null)); }
     if (plat) who.insertBefore(platformBadge(plat.slug), who.firstChild);
     li.appendChild(who);
+    addAiMark(li, m);
     var b = badge(m.role); if (b) li.appendChild(b);
-    if (m.stream_channel || m.source_channel) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(m)); }
+    if (!room && (m.stream_channel || m.source_channel)) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(m)); }
     li.appendChild(document.createTextNode(' '));
     var t = el('span', 'oc-text');
     var soundPill = channelSoundPill(m);
-    if (soundPill) t.appendChild(soundPill);
+    if (soundPill) { li.classList.add('oc-channel-sound'); t.appendChild(soundPill); }
     else textWithLinks(t, m.message, m.mentions);
     li.appendChild(t);
     var sourceStream = m.source_stream_id || m.stream_id;
@@ -1070,24 +1098,18 @@
     var attached = mediaAttachments(m.media_attachments); if (attached) li.appendChild(attached);
     addCard(li, m);
     offerActions(li, { id: m.id, user_id: m.user_id, message: m.message, edited_at: m.edited_at }, Number(m.user_id) === Number(cfg.me));
-    if (m.reply_to && m.reply_to.id) { li.classList.add('oc-has-quote'); li.dataset.replyTo = m.reply_to.id; quoteFor(li, { id: m.reply_to.id, name: m.reply_to.username, text: m.reply_to.message }); }
+    if (m.reply_to && m.reply_to.id) {
+      li.classList.add('oc-has-quote'); li.dataset.replyTo = m.reply_to.id;
+      var hiddenAi = roomFeed && aiMark.isMessage(m.reply_to);
+      quoteFor(li, { id: m.reply_to.id, name: hiddenAi ? '' : m.reply_to.username, text: hiddenAi ? '' : m.reply_to.message });
+    }
     else if (m.reply_to_id) li.dataset.replyTo = m.reply_to_id;
     return li;
   }
   function removeIds(ids) {
     if (!feed || !Array.isArray(ids)) return;
     ids.forEach(function (id) { var x = feed.querySelector('[data-id="' + Number(id) + '"]'); if (x) x.remove(); });
-  }
-  // After a reconnect: what was written meanwhile, and what was deleted meanwhile (deleted_ids).
-  function catchUp() {
-    return fetch('/api/chat/global/history?after_id=' + latest + '&limit=200', { credentials: 'same-origin' })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) {
-        if (!d || !d.messages) return;
-        removeIds(d.deleted_ids);
-        d.messages.forEach(function (m) { if (((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || eventOf(m)) && !m.is_deleted) append(globalItem(m), m.id); });
-        if (d.latest_id) latest = Math.max(latest, d.latest_id);
-      }).catch(function () {});
+    if (roomFeed) rebuildHiddenRows();
   }
   // ── Where you stopped reading Global (the owner, 11-17: "remember where you were in the chat last … save it
   // locally and on the server … new messages … wherever you last read"): the same mark as the menu's Global on every
@@ -1110,8 +1132,9 @@
     function lastOnScreen() {
       var box = feed.getBoundingClientRect(), items = feed.querySelectorAll('[data-id]');
       for (var i = items.length - 1; i >= 0; i--) {
-        var r = items[i].getBoundingClientRect(), mid = (r.top + r.bottom) / 2;
-        if (mid < box.bottom && mid > box.top) return idOf(items[i]);
+        var target = roomFeed ? roomFeed.visualAnchor(items[i]) : items[i];
+        var r = target.getBoundingClientRect(), mid = (r.top + r.bottom) / 2;
+        if ((!roomFeed || r.height) && mid < box.bottom && mid > box.top) return idOf(items[i]);
       }
       return 0;
     }
@@ -1136,6 +1159,7 @@
         if (last) Array.prototype.forEach.call(feed.querySelectorAll('[data-id]'), function (x) {
           if (idOf(x) > last && String(x.dataset.user || '') !== String(cfg.me)) { x.classList.add('oc-new'); if (!first) first = x; }
         });
+        if (roomFeed) first = roomFeed.cardOf(first) || first;
         if (first && first.previousElementSibling) {
           var line = el('li', 'oc-new-line'); line.setAttribute('role', 'separator'); line.setAttribute('aria-label', 'New messages below');
           line.appendChild(el('span', '', 'New messages'));
@@ -1149,13 +1173,23 @@
   var reads = { seen: function () {} };
 
   // ── Who is here (12-16, the owner on Global: "you cant view who is live in the chat room like you could in old global
-  // … add users list type shit"): the header's button shows up to three faces and how many are here; it opens the list,
+  // … add users list type shit"): the header's button shows a live-first facepile and count; it opens the list,
   // who is live first (with the way to their stream), then everyone else here, then the guests. The chat server builds
   // it per viewer (getUserList: a stranger's state is never disclosed, someone hidden from user lists is only counted).
+  function hereGlyph(name) {
+    var icon = el('i'); icon.setAttribute('data-ov-icon', name); icon.setAttribute('aria-hidden', 'true');
+    return icon;
+  }
+  function hereClose(onClose) {
+    var button = el('button', 'oc-here-x'); button.type = 'button'; button.setAttribute('aria-label', 'Close');
+    button.appendChild(hereGlyph('close')); button.addEventListener('click', onClose);
+    return button;
+  }
   function hereList() {
     var btn = document.getElementById('oc-here');
     if (!btn) return { update: function () {}, ask: function () {} };
     var pop = null, last = null, ask = function () {};
+    var self = btn.querySelector('.oc-global-self');
     function face(u) {
       var f = el('span', 'oc-here-face');
       if (u.avatar_url && /^https:\/\//.test(String(u.avatar_url))) { var img = el('img'); img.src = u.avatar_url; img.alt = ''; img.loading = 'lazy'; img.width = 28; img.height = 28; f.appendChild(img); }
@@ -1163,6 +1197,13 @@
       var s = presenceState(u.presence);
       if (s) { f.dataset.state = s; f.style.setProperty('--ovp', PRESENCE[s].color); }
       return f;
+    }
+    // 12-19 (the owner, on Maticus asking where the Global guest list went: "displays the avatars stacked up of the
+    // people/anons that are online in the room, so that users don't get confused"): guests get a face in the pile too.
+    function guestFace() {
+      var g = el('span', 'oc-here-face oc-here-guest');
+      g.appendChild(hereGlyph('user'));
+      return g;
     }
     function row(u) {
       var li = el('li', 'oc-here-row');
@@ -1176,8 +1217,9 @@
       return li;
     }
     function draw() {
-      if (!pop || !last) return;
+      if (!pop) return;
       var body = pop.querySelector('.oc-here-body'); body.textContent = '';
+      if (!last) { body.appendChild(el('p', 'oc-here-more', 'Room activity is not available yet.')); return; }
       var users = Array.isArray(last.logged) ? last.logged : [];
       var liveOnes = users.filter(function (u) { return presenceState(u.presence) === 'live'; });
       var rest = users.filter(function (u) { return presenceState(u.presence) !== 'live'; });
@@ -1198,13 +1240,57 @@
     function open() {
       pop = el('div', 'oc-here-pop'); pop.id = 'oc-here-pop'; pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', "Who's here");
       var head = el('div', 'oc-here-top'); head.appendChild(el('strong', null, "Who's here"));
-      var x = el('button', 'oc-here-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', function () { close(); btn.focus(); });
+      var x = hereClose(function () { close(); btn.focus(); });
       head.appendChild(x); pop.appendChild(head); pop.appendChild(el('div', 'oc-here-body'));
       btn.parentNode.appendChild(pop);
       btn.setAttribute('aria-expanded', 'true');
       draw(); ask();
     }
     btn.addEventListener('click', function () { if (pop) close(); else open(); });
+    // One face on the narrowest screens, up to three on other phones, four on wide screens.
+    var narrow = window.matchMedia && window.matchMedia('(max-width: 375px)');
+    var phone = window.matchMedia && window.matchMedia('(max-width: 520px)');
+    var toolbar = btn.closest('.oc-global-toolbar');
+    var identity = toolbar && toolbar.querySelector('.oc-global-identity');
+    var title = identity && identity.querySelector('.oc-chan-title');
+    var tools = toolbar && toolbar.querySelector('.oc-chan-tools');
+    function paintPile() {
+      if (!last) return;
+      var users = Array.isArray(last.logged) ? last.logged : [];
+      var guests = Number(last.anonCount) || 0; // Hidden people count toward +N, not toward the guest glyph.
+      var total = users.length + guests + (Number(last.hiddenCount) || 0);
+      var mineSubject = self && self.dataset.ocSelfSubject;
+      var rank = function (u) { return presenceState(u.presence) === 'live' ? 0 : (mineSubject && u.subject === mineSubject ? 2 : 1); };
+      var order = users.slice().sort(function (a, b) { return rank(a) - rank(b); });
+      var roomFor = narrow && narrow.matches ? 1 : phone && phone.matches ? 3 : 4;
+      var faces = btn.querySelector('.oc-here-faces');
+      do {
+        faces.textContent = '';
+        var people = order.slice(0, roomFor);
+        people.forEach(function (u) { faces.appendChild(face(u)); });
+        var guestShown = guests > 0 && people.length < roomFor ? 1 : 0;
+        if (guestShown) faces.appendChild(guestFace());
+        var more = total - people.length - guestShown;
+        if (more > 0) faces.appendChild(el('span', 'oc-here-face oc-here-more-n', more > 99 ? '99+' : '+' + more));
+        btn.classList.toggle('has-pile', faces.childNodes.length > 0);
+        // Keep the actual unshrunk title and dot together. If the tools wrap, give back one face
+        // at a time; the overflow chip and the full accessible roster still count everyone.
+        if (!(phone && phone.matches && identity && tools && tools.getBoundingClientRect().top >= identity.getBoundingClientRect().bottom)) break;
+      } while (--roomFor > 0);
+    }
+    [narrow, phone].filter(Boolean).forEach(function (m) {
+      if (m.addEventListener) m.addEventListener('change', paintPile); else if (m.addListener) m.addListener(paintPile);
+    });
+    if (toolbar && title && window.ResizeObserver) {
+      var headerWidth, titleWidth;
+      var fit = new ResizeObserver(function () {
+        var width = toolbar.clientWidth, textWidth = title.getBoundingClientRect().width;
+        if (width === headerWidth && textWidth === titleWidth) return;
+        headerWidth = width; titleWidth = textWidth;
+        paintPile();
+      });
+      fit.observe(toolbar); fit.observe(title);
+    }
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && pop) { close(); btn.focus(); } });
     document.addEventListener('click', function (e) { if (pop && !pop.contains(e.target) && !btn.contains(e.target)) close(); });
     return {
@@ -1214,13 +1300,21 @@
         last = list;
         var users = Array.isArray(list.logged) ? list.logged : [];
         var n = users.length + (Number(list.anonCount) || 0) + (Number(list.hiddenCount) || 0);
-        var faces = btn.querySelector('.oc-here-faces'); faces.textContent = '';
-        users.slice(0, 3).forEach(function (u) { faces.appendChild(face(u)); });
+        var ownState = null;
+        if (self) {
+          var mark = self.querySelector('.oc-av');
+          var mine = users.find(function (u) { return u.subject && u.subject === self.dataset.ocSelfSubject; });
+          ownState = mine ? presenceState(mine.presence) : null;
+          if (ownState) { mark.dataset.state = ownState; mark.style.setProperty('--ovp', PRESENCE[ownState].color); }
+          else { delete mark.dataset.state; mark.style.removeProperty('--ovp'); }
+        }
+        btn.classList.add('has-roster');
+        btn.hidden = false;
+        paintPile();
         var liveN = users.filter(function (u) { return presenceState(u.presence) === 'live'; }).length;
         btn.querySelector('.oc-here-n').textContent = n + ' here' + (liveN ? ' \u00b7 ' + liveN + ' live' : '');
-        btn.setAttribute('aria-label', n + ' here' + (liveN ? ', ' + liveN + ' live' : '') + ": who's here");
+        btn.setAttribute('aria-label', n + ' here' + (liveN ? ', ' + liveN + ' live' : '') + ": who's here" + (ownState ? ', your presence: ' + PRESENCE[ownState].a11y : ''));
         btn.classList.toggle('has-live', liveN > 0);
-        btn.hidden = false;
         draw();
       },
     };
@@ -1314,7 +1408,7 @@
           if (my !== seq || !pop) return;
           var ms = d && Array.isArray(d.messages) ? d.messages : [];
           var ul = list(); var more = pop.querySelector('.oc-find-more'); if (more) more.remove();
-          ms.forEach(function (m) { ul.appendChild(line(m, q, false)); });
+          ms.forEach(function (m) { if (showSearchLine(m)) ul.appendChild(line(m, q, false)); });
           say(ul.children.length ? '' : 'No line in Global says that');
           if (d && d.more && ms.length) {
             var mb = el('button', 'oc-find-more', 'Older'); mb.type = 'button';
@@ -1323,11 +1417,15 @@
           }
         }).catch(function () { if (my === seq) say('Search did not answer just now'); });
     }
+    function showSearchLine(m) {
+      return !roomFeed || !!aiMark.classifyGlobalRoomOrigin(m) && !aiMark.isMessage(m);
+    }
     // A line: in the feed, go there; older, the lines around it here.
     function open(m) {
       var row = feed && feed.querySelector('[data-id="' + Number(m.id) + '"]');
       if (row) {
         close();
+        if (roomFeed) roomFeed.reveal(row);
         row.scrollIntoView({ block: 'center', behavior: document.documentElement.getAttribute('data-ov-motion') === 'off' ? 'auto' : 'smooth' });
         row.classList.remove('oc-flash'); void row.offsetWidth; row.classList.add('oc-flash');
         return;
@@ -1342,7 +1440,7 @@
           var back = el('button', 'oc-find-more', 'Back to the results'); back.type = 'button';
           back.addEventListener('click', function () { search(lastQ); });
           ul.parentNode.insertBefore(back, ul);
-          ms.forEach(function (x) { if ((x.message_type || 'chat') === 'chat' || x.message_type === 'channel-sound') ul.appendChild(line(x, Number(x.id) === Number(m.id) ? lastQ : '', Number(x.id) === Number(m.id))); });
+          ms.forEach(function (x) { if (showSearchLine(x) && ((x.message_type || 'chat') === 'chat' || x.message_type === 'channel-sound')) ul.appendChild(line(x, Number(x.id) === Number(m.id) ? lastQ : '', Number(x.id) === Number(m.id))); });
           say('');
           var hit = ul.querySelector('.is-hit'); if (hit) hit.scrollIntoView({ block: 'center' });
         }).catch(function () { say('That part of Global did not load'); });
@@ -1353,7 +1451,7 @@
       var top = el('div', 'oc-find-top');
       var input = el('input', 'oc-find-input'); input.type = 'search'; input.placeholder = 'Search Global'; input.setAttribute('aria-label', 'Search Global'); input.maxLength = 80;
       input.addEventListener('input', function () { clearTimeout(timer); var q = input.value.trim(); timer = setTimeout(function () { var b = pop && pop.querySelector('.oc-find-more'); if (b) b.remove(); search(q); }, 250); });
-      var x = el('button', 'oc-here-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', function () { close(); btn.focus(); });
+      var x = hereClose(function () { close(); btn.focus(); });
       top.appendChild(input); top.appendChild(x); pop.appendChild(top);
       var st = el('p', 'oc-find-state'); st.setAttribute('role', 'status'); st.hidden = true; pop.appendChild(st);
       var wrap = el('div', 'oc-find-body'); wrap.appendChild(el('ol', 'oc-find-list')); pop.appendChild(wrap);
@@ -1371,12 +1469,14 @@
     findPanel();
     var here = hereList(), hereTimer = 0;
     var live = document.getElementById('oc-live');
-    var ws = null, delay = 1000, opened = false;
+    var ws = null, delay = 1000, opened = false, joined = false;
+    var replay = null;
+    var replayLimit = 300;
     var historyState = document.getElementById('oc-history-state');
     window.OvChatHistory.attach(feed, historyState, function (before) {
       return fetch('/api/chat/global/history?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; });
-    }, globalItem, cfg.historyMore);
+    }, renderGlobal, cfg.historyMore, roomFeed, rebuildHiddenRows);
     // A line for Global's feed. Lines said in a stream's chat (people there, and the lines Live relays from Twitch,
     // Kick and RobotStreamer) reach Global through the server's forwardToGlobal / forwardToGlobalByChannel: the same
     // frame the stream's room got, still is_global: false, plus where it was said (stream_channel, source_*). The
@@ -1385,14 +1485,140 @@
     function forGlobal(m) {
       return !!m && m.type === 'chat' && !!(m.is_global || m.stream_channel || m.source_channel || m.source_stream_id);
     }
+    function historyGlobal(m) {
+      return m && !m.is_deleted && ((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || eventOf(m));
+    }
+    function notifyNewLines() {
+      resolveReplies();
+      reads.seen();
+    }
+    function receive(m) {
+      if (forGlobal(m)) {
+        var row = renderGlobal(m);
+        if (!row) return;
+        append(row, m.id);
+        if (m.id) latest = Math.max(latest, Number(m.id));
+        notifyNewLines();
+      } else if (m.type === 'users-list' && m.users) {
+        here.update(m.users);
+      } else if (m.type === 'chat_embeds' && m.id) {
+        updateEmbeds(m.id, m.embeds);
+      } else if (m.type === 'chat_edited' && m.message) {
+        applyEdit(m.id, m.message);
+      } else if (m.type === 'delete-messages' && Array.isArray(m.ids || m.message_ids)) {
+        removeIds(m.ids || m.message_ids);
+      } else if (m.type === 'error' && m.message) {
+        showError(m.message);
+      } else if (m.type === 'auth_revoked') {
+        showError('You were signed out. Sign in again to keep chatting.');
+      }
+    }
+    // On a gap, only completed history pages advance the cursor. Tail frames wait until the
+    // subscription is joined and every page is read; a later join always needs its own snapshot.
+    function getReplay() {
+      return replay || (replay = { socket: [], removed: new Set(), staleFrom: Infinity, retryDelay: 1000 });
+    }
+    function catchUp() {
+      var pending = getReplay();
+      if (pending.inFlight) pending.again = true;
+      else readReplay(pending);
+    }
+    function readReplay(pending) {
+      if (!joined) return;
+      clearTimeout(pending.timer);
+      pending.inFlight = true;
+      pending.again = pending.overflow = pending.discardPage = false;
+      pending.staleFrom = Infinity;
+      var after = latest;
+      var opts = { credentials: 'same-origin', cache: 'no-store' };
+      if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opts.signal = AbortSignal.timeout(5000);
+      fetch('/api/chat/global/history?after_id=' + after + '&limit=100', opts)
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          var next = Number(d && d.latest_id);
+          if (!d || !Array.isArray(d.messages) || !Number.isSafeInteger(next) || next < after ||
+              (d.complete === false && next === after)) throw Error('Global history did not advance');
+          var discard = pending.discardPage || next >= pending.staleFrom;
+          if (!discard) {
+            d.messages.forEach(function (m) {
+              if (historyGlobal(m) && !pending.removed.has(Number(m.id))) append(renderGlobal(m), m.id);
+            });
+            removeIds(d.deleted_ids);
+            latest = next;
+            pending.removed.forEach(function (id) { if (id <= latest) pending.removed.delete(id); });
+            notifyNewLines();
+          }
+          pending.inFlight = false;
+          pending.retryDelay = 1000;
+          if (!joined || pending.again || discard || d.complete === false) {
+            // Chat rows received before another authoritative read will be in that read (unless
+            // removed or filtered). Don't re-append them when the new socket had a gap.
+            pending.socket = pending.socket.filter(function (m) { return !forGlobal(m); });
+            readReplay(pending);
+            return;
+          }
+          replay = null;
+          var committed = latest;
+          pending.socket.forEach(function (m) {
+            if (!forGlobal(m) || (Number(m.id) > committed && !pending.removed.has(Number(m.id)))) receive(m);
+          });
+        }).catch(function () {
+          // Keep the queue and the last committed cursor through a transient history failure.
+          pending.inFlight = false;
+          if (!joined || replay !== pending) return;
+          pending.timer = setTimeout(function () { readReplay(pending); }, pending.retryDelay);
+          pending.retryDelay = Math.min(pending.retryDelay * 2, 30000);
+        });
+    }
+    function receiveOverflow(pending, m) {
+      if (forGlobal(m)) return;
+      var id = Number(m.id);
+      if ((m.type === 'chat_edited' || m.type === 'chat_embeds') &&
+          Number.isSafeInteger(id) && id > latest && !feed.querySelector('[data-id="' + id + '"]')) {
+        // The update was stored before broadcast. If the outstanding snapshot reaches
+        // this unrendered row, it may be stale: reread it before committing any cursor.
+        pending.staleFrom = Math.min(pending.staleFrom, id);
+        return;
+      }
+      receive(m);
+    }
+    function queueReplay(m) {
+      var pending = replay;
+      if (m.type === 'delete-messages') {
+        // Deletes of already-rendered rows are also applied between reads. Tombstones stop a
+        // late snapshot or queued chat frame from putting a row back.
+        receive(m);
+        var ids = m.ids || m.message_ids;
+        if (!Array.isArray(ids)) return;
+        for (var i = 0; i < ids.length; i++) {
+          var id = Number(ids[i]);
+          if (!(id > latest)) continue;
+          if (pending.removed.size >= replayLimit && !pending.removed.has(id)) {
+            // The next read starts after these deletions; the in-flight page is no longer safe.
+            pending.again = pending.discardPage = true;
+            pending.removed.clear();
+          }
+          pending.removed.add(id);
+        }
+        return;
+      }
+      if (!pending.overflow && pending.socket.length < replayLimit) { pending.socket.push(m); return; }
+      // Do not flush chat and jump past an uncommitted page on overflow. The persisted feed
+      // supplies those rows on a further read. Apply edits/previews to rows already on screen.
+      if (!pending.overflow) {
+        pending.socket.forEach(function (row) { receiveOverflow(pending, row); });
+        pending.socket.length = 0;
+        pending.overflow = true;
+      }
+      receiveOverflow(pending, m);
+      pending.again = true;
+    }
     function connect() {
-      ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
-      ws.onopen = function () {
+      var socket = ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
+      socket.onopen = function () {
         delay = 1000;
-        ws.send(JSON.stringify({ type: 'join', token: sessionToken() }));
+        socket.send(JSON.stringify({ type: 'join', token: sessionToken() }));
         if (live) live.hidden = false;
-        if (opened) catchUp();
-        opened = true;
         // Who is here: asked now, again every 30 s while the page is in view, and whenever the list is opened.
         var askUsers = function () { try { if (ws && ws.readyState === 1 && !document.hidden) ws.send(JSON.stringify({ type: 'get-users' })); } catch (e) { /* the socket closed */ } };
         here.ask(askUsers);
@@ -1400,28 +1626,24 @@
         if (typeof clearInterval === 'function') clearInterval(hereTimer);
         if (typeof setInterval === 'function') hereTimer = setInterval(askUsers, 30000);
       };
-      ws.onmessage = function (ev) {
+      socket.onmessage = function (ev) {
+        if (ws !== socket) return;
         var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
-        if (forGlobal(m)) {
-          if (m.id) latest = Math.max(latest, Number(m.id));
-          append(globalItem(m), m.id);
-          resolveReplies();
-          reads.seen();
-        } else if (m.type === 'users-list' && m.users) {
-          here.update(m.users);
-        } else if (m.type === 'chat_embeds' && m.id) {
-          updateEmbeds(m.id, m.embeds);
-        } else if (m.type === 'chat_edited' && m.message) {
-          applyEdit(m.id, m.message);
-        } else if (m.type === 'delete-messages' && Array.isArray(m.ids || m.message_ids)) {
-          removeIds(m.ids || m.message_ids);
-        } else if (m.type === 'error' && m.message) {
-          showError(m.message);
-        } else if (m.type === 'auth_revoked') {
-          showError('You were signed out. Sign in again to keep chatting.');
+        if (!m || typeof m !== 'object') return;
+        if (m.type === 'auth' && !joined) {
+          joined = true;
+          if (opened || replay) catchUp();
+          opened = true;
+          return;
         }
+        var canWait = forGlobal(m) || m.type === 'chat_embeds' || m.type === 'chat_edited' || m.type === 'delete-messages';
+        if (replay && canWait) queueReplay(m);
+        else receive(m);
       };
-      ws.onclose = function () {
+      socket.onclose = function () {
+        if (ws !== socket) return;
+        joined = false;
+        if (opened) clearTimeout(getReplay().timer);
         if (live) live.hidden = true;
         setTimeout(connect, delay); delay = Math.min(delay * 2, 30000);
       };
@@ -1779,6 +2001,7 @@
       if (/^#[0-9a-f]{3,8}$/i.test(m.profile_color || '')) who.style.setProperty('--nc', m.profile_color);
       li.appendChild(who);
       var b = badge(m.user_role); if (b) li.appendChild(b);
+      addAiMark(li, m);
     }
     li.appendChild(document.createTextNode(' '));
     // An AI member writes Markdown: rendered by VibeMarkdown, which escapes every character first (as the server does).
