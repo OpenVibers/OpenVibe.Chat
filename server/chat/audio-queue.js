@@ -78,7 +78,7 @@ const STALE_MS = 5 * 60 * 1000;      // a request still queued this long after i
 const MAX_ATTEMPTS = 2;              // claims of one request: its owner may die undelivered once (one replay)
 const LEASE_MS = 30 * 1000;          // a playing row's owner is dead once its lease is this old…
 const HEARTBEAT_MS = 10 * 1000;      // …and a live owner renews it this often (and sweeps dead owners' rows)
-const LOCK_SPACE = 71_440_216;       // pg_advisory_xact_lock(LOCK_SPACE, hashtext(room)): one claim per room at a time
+const LOCK_SPACE = 71_440_216;       // pg_advisory_xact_lock(LOCK_SPACE, hashtext(room)): one claim or enqueue per room at a time
 const KEEP_MS = 7 * 24 * 3600 * 1000;
 const RESUME_GRACE_MS = 8000;        // after a restart, a room with waiting requests resumes by then…
 const RESUME_SETTLE_MS = 1000;       // …or this long after a socket rejoins it
@@ -263,7 +263,11 @@ async function enqueue({ kind, streamId = null, channelUserId = null, requestedB
     if (!room) return { queued: false, reason: 'no_room' };
     // One transaction: the caps are counted in it, and the unique (room, dedupe_key) index decides a duplicate
     // (ON CONFLICT DO NOTHING: no row back), so two processes enqueueing the same key store one row.
+    // It first takes the room's advisory lock (the one claim() takes): at read committed two requests counted at
+    // once would both see the room's last place free, so the count and the insert happen one request at a time
+    // per room, across every Chat process, and the room and requester limits hold.
     const result = await db.tx(async () => {
+        await db.get('SELECT pg_advisory_xact_lock(?, hashtext(?)) AS locked', [LOCK_SPACE, room]);
         if (dedupeKey && await db.get('SELECT 1 FROM audio_requests WHERE room = ? AND dedupe_key = ?', [room, dedupeKey])) return { queued: false, reason: 'duplicate' };
         if (maxRoom) {
             const n = (await db.get("SELECT COUNT(*) AS n FROM audio_requests WHERE room = ? AND state IN ('queued', 'playing')", [room])).n;

@@ -6,6 +6,8 @@
  * transaction. And enqueue's dedupe is the unique (room, dedupe_key) index: concurrent enqueues of one key store
  * one row. And a room plays one request at a time across processes: claim() holds the room's advisory lock and
  * takes nothing while the room has a playing row (backed by the one-playing-row partial unique index).
+ * And requests that arrive together stay within the room's and the requester's limits: enqueue counts them holding
+ * the same room lock, so of two requests for the last place one takes it.
  * On PostgreSQL (npm run test:pg) the two pumps really run on separate connections.
  */
 const assert = require('assert');
@@ -124,6 +126,39 @@ t('concurrent enqueues of one dedupe key store one row', async () => {
     assert.strictEqual(outs.filter((o) => o.queued).length, 1, JSON.stringify(outs));
     assert.ok(outs.filter((o) => !o.queued).every((o) => o.reason === 'duplicate'));
     assert.strictEqual((await db.get("SELECT COUNT(*) AS n FROM audio_requests WHERE room = 'stream:9200'")).n, 1);
+});
+
+t('one place left in a room: of requests that arrive together, one takes it', async () => {
+    for (const label of ['w1', 'w2']) await a.enqueue({ kind: 'tts', streamId: 9400, identityKey: `id:${label}`, label, payload: {} });
+    const outs = await Promise.all([a, b, a, b, a, b, a, b].map((q, i) => q.enqueue({ kind: 'tts', streamId: 9400, identityKey: `id:r${i}`, label: `r${i}`, payload: {}, maxRoom: 3 })));
+    assert.strictEqual(outs.filter((o) => o.queued).length, 1, JSON.stringify(outs));
+    assert.ok(outs.filter((o) => !o.queued).every((o) => o.reason === 'full'));
+    assert.strictEqual((await db.get("SELECT COUNT(*) AS n FROM audio_requests WHERE room = 'stream:9400' AND state IN ('queued', 'playing')")).n, 3);
+});
+
+t('one place left for a requester: of their requests that arrive together, one takes it', async () => {
+    const outs = await Promise.all([a, b, a, b, a, b].map((q, i) => q.enqueue({ kind: 'tts', streamId: 9500, identityKey: 'id:same', label: `s${i}`, payload: {}, maxRoom: 50, maxPerRequester: 1 })));
+    assert.strictEqual(outs.filter((o) => o.queued).length, 1, JSON.stringify(outs));
+    assert.strictEqual((await db.get("SELECT COUNT(*) AS n FROM audio_requests WHERE room = 'stream:9500' AND identity_key = 'id:same'")).n, 1);
+});
+
+t("the limits are counted while the room's lock is held (the guard a second process waits on)", async () => {
+    // PGlite runs one transaction at a time, so the race above only shows on PostgreSQL (npm run test:pg); here the
+    // count itself is watched: every count enqueue makes is made holding the room's advisory lock.
+    const seen = [];
+    const get = db.get;
+    db.get = async function (sql, params) {
+        if (/SELECT COUNT\(\*\) AS n FROM audio_requests/.test(sql)) {
+            const held = await get.call(db, "SELECT COUNT(*) AS n FROM pg_locks WHERE locktype = 'advisory' AND classid = ? AND granted AND pid = pg_backend_pid()", [71_440_216]);
+            seen.push(Number(held.n));
+        }
+        return get.call(db, sql, params);
+    };
+    try {
+        const r = await a.enqueue({ kind: 'tts', streamId: 9600, identityKey: 'id:x', label: 'locked', payload: {}, maxRoom: 5, maxPerRequester: 2 });
+        assert.ok(r.queued);
+    } finally { db.get = get; }
+    assert.deepStrictEqual(seen, [1, 1], 'the room count and the requester count each ran holding the lock');
 });
 
 t.run(async () => { if (a) a.stop(); if (b) b.stop(); });
