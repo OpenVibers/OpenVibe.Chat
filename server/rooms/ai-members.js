@@ -430,8 +430,10 @@ async function afterPost(room, message, user, deps = {}) {
         broadcast({ type: 'room_ai_typing', room: room.slug, name: member.name });
         const history = await rooms.history(room, { limit: TRANSCRIPT });
         const context = await contextFor(member);
+        // What OpenVibe AI said when it last refused this turn (ai/client.js refusalOf): Vibe's receipt when no answer comes.
+        let refusal = null;
         const opts = { force: true, attribution: { service: 'chat', type: 'room', id: String(room.id), label: String(room.name || room.slug).slice(0, 200) }, idempotencyKey: `chat-ai-${room.id}-${message.id}${deps.retryOf ? `-r${Number(deps.retryOf)}` : ''}`,
-            ...(own ? { credential: { subject: member.engine_subject } } : {}) };
+            ...(own ? { credential: { subject: member.engine_subject } } : {}), ...(vibe && !own ? { onRefusal: (r) => { refusal = r; } } : {}) };
         const transcript = transcriptOf(history, vibe ? { each: 6000, total: 24000 } : {}) || '(no earlier messages)';
         const askedBy = (user.display_name || user.username || 'someone').slice(0, 80);
         // Vibe's memory of the person (server/rooms/vibe-memory.js): only in their own chat, and only while it is on.
@@ -517,6 +519,8 @@ async function afterPost(room, message, user, deps = {}) {
                 // AI is resting (503 ai.resting: every provider is out of balance, paused or busy): say its sentence
                 // instead of a generic failure, so the person knows to try again in a minute rather than debug.
                 const resting = typeof aiClient.lastProblem === 'function' && aiClient.lastProblem() === 'ai.resting';
+                // A Vibe turn AI refused says AI's reason in plain words and keeps the receipt under it (how.refused).
+                if (vibe && refusal) return await say(resting ? 'AI is resting for a moment. Try again in a minute.' : refusal.words, require('./how').refused(steps, refusal));
                 return await say(resting ? 'AI is resting for a moment. Try again in a minute.' : 'I could not answer just now. Try again in a minute.');
             }
             if (onComputer) return await say(vibe

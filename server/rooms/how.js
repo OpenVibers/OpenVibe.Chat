@@ -10,6 +10,8 @@
  *   ofMessage(how)  → the same info from a chat answer's room_messages.how { steps, sources, citations }, or null
  *   step(acc, tool, args) adds what a tool call did, in plain words, to { steps, sources } (ai-members.js)
  *   cite(acc, tool, result) keeps a search result's URL, site, provider and dates as a citation (ai-members.js)
+ *   refused(acc, refusal) → the receipt of a Vibe turn OpenVibe AI did not answer: the steps so far, then what AI said,
+ *                   its code and the run or request to trace it (ai-members.js; refusal from ai/client.js refusalOf)
  *   linksOf(info)   → the sources resolved and deduped: { url, site, date }, citations first then plain sources
  *   chips(info, id) → the answer's only source chips, each the site, the date and the page it opens
  *   html(info, id)  → the <details class="vb-how"> markup, escaped; it links to those chips instead of repeating them
@@ -139,6 +141,21 @@ function cite(acc, tool, raw) {
     }
 }
 
+/**
+ * A Vibe turn OpenVibe AI did not answer (12-09: a signed-in Vibe Auto turn AI refused with 422 had no receipt): the
+ * steps it took before, then what AI said, its code and status, the run or request to trace it, and that the turn does
+ * not count toward the free answers (ai-members.js counts only an answer). Lines only from what AI sent, never a guess.
+ */
+function refused(acc, r) {
+    if (!r) return acc;
+    const lines = [`OpenVibe AI did not answer: ${String(r.words || 'no reason given').slice(0, 160)}`];
+    if (r.code || r.status) lines.push([r.code ? `Code ${r.code}` : '', r.status ? `HTTP ${r.status}` : ''].filter(Boolean).join(' · '));
+    if (r.run_id || r.request_id) lines.push(r.run_id ? `Run ${r.run_id}` : `Request ${r.request_id}`);
+    lines.push('Not counted toward your free answers today');
+    const before = acc && Array.isArray(acc.steps) ? acc.steps.slice(0, MAX_STEPS - lines.length) : [];
+    return { ...(acc || {}), steps: [...before, ...lines], sources: acc && Array.isArray(acc.sources) ? acc.sources : [] };
+}
+
 async function forRoom(room) {
     const rows = await db.all('SELECT * FROM room_tasks WHERE room_id = ? AND posted_message IS NOT NULL AND status = ? ORDER BY id DESC LIMIT 200', [room.id, 'succeeded']);
     const out = new Map();
@@ -202,4 +219,4 @@ function html(info, id = null) {
         + `${info.actor_url ? `<li><a href="${esc(info.actor_url)}">Every step on OpenVibe Agents</a></li>` : ''}</ul></details>`;
 }
 
-module.exports = { names, of, ofMessage, step, cite, forRoom, linksOf, chips, html, _reset: () => { cached = { at: 0, names: new Map() }; } };
+module.exports = { names, of, ofMessage, step, cite, refused, forRoom, linksOf, chips, html, _reset: () => { cached = { at: 0, names: new Map() }; } };
