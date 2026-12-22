@@ -141,7 +141,10 @@ t('the pages: making a feed shows its key once, the feed page has the hooks, the
     assert.ok(settings.text.includes('/hooks/claude-code') && settings.text.includes('OPENVIBE_FEED_KEY') && !/ovf_[A-Za-z0-9_-]{32}/.test(settings.text), 'the hooks, not the key');
     assert.strictEqual((await page(`/feeds/${feed.id}`, bob)).status, 404);
     const embed = await fetch(`${h.base}/embed/feed/${feed.id}`);
-    assert.ok(/frame-ancestors \*/.test(embed.headers.get('content-security-policy')) && (await embed.text()).includes(`data-feed="${feed.id}"`));
+    const embedText = await embed.text();
+    assert.ok(/frame-ancestors \*/.test(embed.headers.get('content-security-policy')) && embedText.includes(`data-feed="${feed.id}"`));
+    const ovFeedAt = embedText.indexOf('<script src="/shared/ov-feed.js');
+    assert.ok(embedText.includes('href="/shared/ov-feed.css') && ovFeedAt > 0 && ovFeedAt < embedText.indexOf('<script src="/web/feed-view.js'), 'Shared\'s OVFeed loads before the card');
     const room = (await h.http('POST', '/api/chat/rooms', { token: ann.token, body: { name: 'Pixel Lamp dev' } })).body.room;
     await patch({}, { room: room.slug });
     assert.ok((await page(`/r/${room.slug}`, bob)).text.includes(`class="fv oc-room-fv" data-feed="${feed.id}"`));
