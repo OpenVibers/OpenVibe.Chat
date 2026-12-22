@@ -2122,6 +2122,7 @@
         } else if (m.type === 'room_message_deleted' && m.room === cfg.room) {
           var x = feed.querySelector('[data-id="' + m.id + '"]'); if (x) x.remove();
         } else if (m.type === 'room_error' && m.message) {
+          giveBack(m.ref);
           showError(m.message);
         } else if (m.type === 'room_left') {
           showError('You can no longer read this room.'); setTimeout(function () { location.href = cfg.back || '/rooms'; }, 1500);
@@ -2135,6 +2136,19 @@
       ws.onclose = function () { if (live) live.hidden = true; setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); };
     }
     connect();
+    // CHAT-UX-01 (12-21): the words of each send until the room answers. A refusal (slow mode, "Slow down a little",
+    // spam, too long) names its send, and the box gets those words back with focus instead of leaving it empty;
+    // anything typed since stays after them.
+    var sentWords = {};
+    function giveBack(ref) {
+      var words = ref && Object.prototype.hasOwnProperty.call(sentWords, ref) ? sentWords[ref] : null;
+      if (ref) delete sentWords[ref];
+      if (!words || !input) return;
+      var now = input.value.trim();
+      input.value = now && now !== words ? words + '\n' + now : words;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.focus();
+    }
     if (form && input) {
       form.addEventListener('submit', function (e) {
         var text = input.value.trim();
@@ -2143,7 +2157,9 @@
         if (!text && !files.length) { e.preventDefault(); return; }
         if (!ws || ws.readyState !== 1) return;
         e.preventDefault();
-        ws.send(JSON.stringify({ type: 'room_message', message: text, attachments: files }));
+        var ref = 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+        if (text) { sentWords[ref] = text; setTimeout(function () { delete sentWords[ref]; }, 60000); }
+        ws.send(JSON.stringify({ type: 'room_message', message: text, attachments: files, ref: ref }));
         recordChatView();
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
         clearPickedFiles(form);
