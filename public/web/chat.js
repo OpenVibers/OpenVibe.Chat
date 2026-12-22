@@ -860,6 +860,7 @@
     if (meta) {
       var marked = document.createElement('span');
       marked.setAttribute(meta[0], meta[1]);
+      marked.className = 'oc-name-text';
       marked.appendChild(document.createTextNode(String(text == null ? '' : text)));
       return marked;
     }
@@ -879,8 +880,41 @@
       frag.appendChild(hat);
     }
     var cls = m && m.nameFX && /^name-fx-[a-z]{2,24}$/.test(String(m.nameFX.cssClass || '')) ? m.nameFX.cssClass : null;
-    frag.appendChild(cls ? el('span', 'ov-fx ' + cls, text) : document.createTextNode(text));
+    frag.appendChild(cls ? el('span', 'oc-name-text ov-fx ' + cls, text) : el('span', 'oc-name-text', text));
     return frag;
+  }
+  // A decor update from Live (through Chat's ingress): draw the person's new hat, name effect and
+  // badge with the shared items renderer on every message already on screen.
+  function decorRender(decor) {
+    var d = decor && typeof decor === 'object' ? decor : {};
+    var slots = {}, defs = new Map(), hat = d.hatFX;
+    if (d.nameFX && /^name-fx-[a-z]{2,24}$/.test(String(d.nameFX.cssClass || ''))) slots['live.name_effect'] = { token: d.nameFX.cssClass };
+    if (d.badgeFX && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(d.badgeFX.mediaId || ''))) slots['network.badge'] = { media_id: d.badgeFX.mediaId };
+    if (hat && ((typeof hat.hatChar === 'string' && hat.hatChar) || /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(hat.mediaId || '')))) {
+      var art = /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(hat.mediaId || '')) ? hat.mediaId : null;
+      var glyph = typeof hat.hatChar === 'string' ? hat.hatChar.slice(0, 8) : '';
+      defs.set('decor:hat', { art: Object.assign(art ? { media_id: art } : {}, glyph ? { emoji: glyph } : {}), attributes: { animated: ['float', 'pulse', 'warp'].indexOf(hat.animated) >= 0 ? hat.animated : null } });
+      slots['live.hat'] = { definition_id: 'decor:hat' };
+    }
+    if (d.particleFX && /^px-[a-z]{2,24}$/.test(String(d.particleFX.cssClass || '')) && typeof d.particleFX.chars === 'string' && d.particleFX.chars) {
+      defs.set('decor:particle', { attributes: { chars: d.particleFX.chars.slice(0, 16) } });
+      slots['live.particle'] = { token: d.particleFX.cssClass, definition_id: 'decor:particle' };
+    }
+    return { slots: slots, defs: defs };
+  }
+  function applyNameDecor(el, decor) {
+    if (!el || !window.OpenVibeItems || typeof window.OpenVibeItems.apply !== 'function') return false;
+    var rendered = decorRender(decor);
+    try { window.OpenVibeItems.apply(el, rendered.slots, rendered.defs); return true; } catch (e) { return false; }
+  }
+  function applyDecorUpdate(msg) {
+    if (!msg || msg.user_id == null) return;
+    var id = Number(msg.user_id); if (!id) return;
+    var decor = msg.decor && typeof msg.decor === 'object' ? msg.decor : {};
+    Array.prototype.forEach.call(document.querySelectorAll('.oc-msg'), function (li) {
+      if (Number(li.dataset.user) !== id) return;
+      applyNameDecor(li.querySelector('.oc-name-text'), decor);
+    });
   }
 
   // ── Global chat ──
@@ -1507,6 +1541,8 @@
         applyEdit(m.id, m.message);
       } else if (m.type === 'delete-messages' && Array.isArray(m.ids || m.message_ids)) {
         removeIds(m.ids || m.message_ids);
+      } else if (m.type === 'decor-updated') {
+        applyDecorUpdate(m);
       } else if (m.type === 'error' && m.message) {
         showError(m.message);
       } else if (m.type === 'auth_revoked') {
@@ -2121,6 +2157,8 @@
           applyEdit(m.message.id, m.message);
         } else if (m.type === 'room_message_deleted' && m.room === cfg.room) {
           var x = feed.querySelector('[data-id="' + m.id + '"]'); if (x) x.remove();
+        } else if (m.type === 'decor-updated') {
+          applyDecorUpdate(m);
         } else if (m.type === 'room_error' && m.message) {
           showError(m.message);
         } else if (m.type === 'room_left') {

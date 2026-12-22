@@ -3450,6 +3450,14 @@ class ChatServer {
     }
 
     /**
+     * Tell every open chat (Global, channels and rooms) that a person's decor changed, so
+     * messages already on screen redraw their hat, name effect and badges in place.
+     */
+    async broadcastDecorUpdate(userId, decor) {
+        await this.broadcastAll({ type: 'decor-updated', user_id: Number(userId), decor: decor && typeof decor === 'object' ? decor : {} });
+    }
+
+    /**
      * Broadcast a message to ALL connected chat clients (every stream + global).
      * Used for server-wide announcements (restarts, updates).
      */

@@ -739,6 +739,18 @@ const _decor = new Swr(TTL.decor, async (userId) => {
     const data = await read('/decor', { user_ids: [userId] });
     return (data.decor || {})[userId] || { cosmetic: {}, tag: null };
 });
+/**
+ * Live announced a person's decor changed (equip/unequip): drop the old cached entry and keep
+ * the announced cosmetic profile, so their next message and every open chat use it at once.
+ */
+function invalidateDecor(userId, decor) {
+    const id = Number(userId);
+    if (!id) return;
+    const old = _decor.map.get(id);
+    _decor.delete(id);
+    if (decor && typeof decor === 'object') _decor.set(id, { cosmetic: decor, tag: old?.value?.tag || null });
+    else _decor.invalidate(id);
+}
 async function ensureDecor(ids) {
     const want = [...new Set((ids || []).map(Number).filter(Boolean))];
     const stale = want.filter((id) => { const h = _decor.map.get(id); return !h || Date.now() - h.at > TTL.decor; });
@@ -1152,7 +1164,7 @@ module.exports = {
     // bans, follows, approvals, decor
     isUserBanned, getIpBan, isIpBanned, invalidateBans, refreshBans,
     isFollowing, isIpApproved, approveIp, invalidateApprovals,
-    getCosmeticProfile, getTagProfile, ensureDecor,
+    getCosmeticProfile, getTagProfile, ensureDecor, invalidateDecor,
     // settings, anon
     getSetting, ensureSettings, setSettings,
     resolveAnon, peekAnon, getAnonFirstSeen, ensureAnonFirstSeen, anonFirstSeenByNum, fetchTtsAudio,
