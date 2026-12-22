@@ -2,37 +2,59 @@
 /**
  * Element state on Chat's typed ingress (server/chat/internal-ingress.js): Live's Elements
  * (server/elements/press.js announceState) sends `element-state` to the channel's room after a press
- * moves an element's store, and the Viewer Deck on the channel page (public/js/viewer-deck.js) redraws
- * the element's state line from it. Before this the ingress refused the frame, so the deck never
+ * moves an element's store, and the Viewer Deck on the channel page (Live public/js/viewer-deck.js)
+ * redraws the element's state line from it. Before this the ingress refused the frame, so the deck never
  * changed until a reload.
  *
  * What is checked here:
- *   - Live's exact frame reaches a viewer in the stream room and the deck's join by channel name
- *     (`streamId: null, channel: '<username>'`, the channel offline), once per key;
- *   - the frame is closed: no account field, a real element id, a whole revision, an object of values;
- *   - the room is the channel's own: no global, all, stream or user target;
- *   - nothing is saved as chat history.
+ *   - Live's exact frame reaches the deck's own socket — opened as the deck opens it while the channel is
+ *     live (`/ws/chat?stream=<id>`, no token, `{ type: 'join', streamId, channel }`) — and a signed-in
+ *     viewer in the stream room, once per key;
+ *   - the frame is exactly the public live.element.state@1 payload, and that contract is its bound: an
+ *     ordinary store the SDK's reducer makes (a 64-entry list of long names) is over the 16 KB cap of the
+ *     other frames and is delivered, and so is the largest store the contract admits;
+ *   - a value is never an object (no nested account data), and the frame names the channel it reaches:
+ *     another channel's name, or a channel Chat does not know, is refused;
+ *   - the room is the channel's own: no global, all, stream or user target; nothing is saved;
+ *   - a deck refresh whose element list is older than a frame the deck already drew ends on the newer
+ *     state: the deck re-joins after every refresh and Chat hands it each element's newest frame
+ *     (server/chat/element-states.js), never another channel's and never a late, older revision.
+ *
+ * A refusal is checked against a later frame that does arrive, so "nothing else came" is read after
+ * delivery is proven, not after a wait.
  *
  *   node --import ./test/helpers/pg-preload.mjs test/element-state-ingress.test.js
  */
 const assert = require('assert');
+const sdk = require('openvibe-sdk/elements');
 const { boot, suite } = require('./helpers');
 
 const t = suite('element-state-ingress');
-let h, streamer, viewer, streamId, room, deckRoom;
+let h, streamer, other, viewer, streamId, room, deck;
 const post = (body) => h.http('POST', '/internal/chat/events', { body, token: h.serviceToken(['chat.event.publish']) });
 const ELEMENT = 'el_01JF0Z8Q4V7C2K9M3N5P6R8S0T';
 const KEYS = ['type', 'channel', 'element_id', 'revision', 'values', 'updated_at'];
-// The frame as Live builds it: { type: 'element-state', ...payload }.
+// The frame as Live builds it: { type: 'element-state', ...payload } (press.js announceState).
 const frame = (over = {}) => ({
     type: 'element-state',
     channel: { username: 'deck-streamer', display_name: 'Deck Streamer' },
     element_id: ELEMENT, revision: 1, values: { count: 1 }, updated_at: new Date().toISOString(), ...over,
 });
+const toChannel = (f, key, id = streamer.id) => post({ key, target: { kind: 'channel', id }, frame: f });
+const states = (sock, revision) => sock.all.filter((m) => m.type === 'element-state' && m.revision === revision);
+// A frame that does arrive after the ones under test: anything they had delivered is already in `all`.
+let markRevision = 1000;
+async function delivered() {
+    const revision = ++markRevision;
+    const r = await toChannel(frame({ revision }), `element-state:${ELEMENT}:${revision}`);
+    assert.strictEqual(r.status, 200, r.text);
+    for (const sock of [room, deck]) await sock.next((m) => m.type === 'element-state' && m.revision === revision);
+}
 
 t('boot', async () => {
     h = await boot();
     streamer = h.addUser('deck-streamer', { role: 'streamer' });
+    other = h.addUser('other-streamer', { role: 'streamer' });
     viewer = h.addUser('deck-viewer');
     const channelId = h.addChannel(streamer.id);
     streamId = h.addStream(streamer.id, channelId);
@@ -40,17 +62,20 @@ t('boot', async () => {
     room = await h.ws({ token: viewer.token });
     room.sendJson({ type: 'join', streamId, token: viewer.token });
     await room.next((m) => m.type === 'auth');
-    deckRoom = await h.ws();
-    deckRoom.sendJson({ type: 'join', streamId: null, channel: 'deck-streamer' });
-    await deckRoom.next((m) => m.type === 'auth');
+    // The deck's own socket, as viewer-deck.js connect() opens it: only while the channel is live, the
+    // stream in the URL, no token, and a join naming both the stream and the channel.
+    deck = await h.ws({ stream: streamId });
+    deck.sendJson({ type: 'join', streamId, channel: 'deck-streamer' });
+    const auth = await deck.next((m) => m.type === 'auth');
+    assert.strictEqual(auth.authenticated, false, 'the deck socket is anonymous');
 });
 
-t('Live’s element-state frame reaches the channel room, once per key', async () => {
+t('Live’s element-state frame reaches the deck and the stream room, once per key', async () => {
     const f = frame({ revision: 3, values: { count: 3, label: 'Lights on' } });
     const body = { key: `element-state:${ELEMENT}:3`, target: { kind: 'channel', id: streamer.id }, frame: f };
     const r = await post(body);
     assert.strictEqual(r.status, 200, r.text);
-    for (const sock of [room, deckRoom]) {
+    for (const sock of [room, deck]) {
         const got = await sock.next((m) => m.type === 'element-state' && m.revision === 3);
         assert.deepStrictEqual(Object.keys(got).filter((k) => k !== '__taken').sort(), [...KEYS].sort());
         assert.strictEqual(got.element_id, ELEMENT);
@@ -59,14 +84,60 @@ t('Live’s element-state frame reaches the channel room, once per key', async (
     }
     const again = await post(body);
     assert.strictEqual(again.status, 200, 'a retry with the same key is answered');
-    await h.sleep(300);
-    assert.strictEqual(deckRoom.all.filter((m) => m.type === 'element-state' && m.revision === 3).length, 1, 'and delivered once');
+    await delivered();
+    for (const sock of [room, deck]) assert.strictEqual(states(sock, 3).length, 1, 'and delivered once');
 });
 
-t('the frame is closed', async () => {
+t('an ordinary store the SDK makes is over 16 KB and still reaches the deck', async () => {
+    // A wheel of 64 long entries and its past winners: two screen.state actions through the SDK's reducer.
+    const names = (p) => Array.from({ length: 64 }, (_, i) => `${p} ${i} `.padEnd(200, 'x'));
+    const next = sdk.reduce({ revision: 4, values: { count: 3 } }, [
+        { kind: 'screen.state', key: 'entries', value: names('Entry') },
+        { kind: 'screen.state', key: 'winners', value: names('Winner') },
+    ]);
+    assert.deepStrictEqual(next.errors, [], 'the SDK accepts the store');
+    const f = frame({ revision: next.revision, values: next.values });
+    assert.ok(JSON.stringify(f).length > 16384, 'the frame is over the other frames’ 16 KB cap');
+    const r = await toChannel(f, `element-state:${ELEMENT}:${next.revision}`);
+    assert.strictEqual(r.status, 200, r.text);
+    const got = await deck.next((m) => m.type === 'element-state' && m.revision === next.revision);
+    assert.deepStrictEqual(got.values, next.values);
+});
+
+t('the largest store the contract admits reaches the deck; a larger body does not', async () => {
+    // 32 keys of 32 characters, each a list of 64 strings of 200 characters JSON writes six bytes each.
+    const values = {};
+    for (let i = 0; i < 32; i++) values[`k${String(i).padStart(2, '0')}`.padEnd(32, 'x')] = Array.from({ length: 64 }, () => '\u0000'.repeat(200));
+    const f = frame({ revision: 6, values, channel: { username: 'deck-streamer', display_name: '\u0000'.repeat(80) } });
+    const r = await toChannel(f, `element-state:${ELEMENT}:6`);
+    assert.strictEqual(r.status, 200, r.text);
+    const got = await deck.next((m) => m.type === 'element-state' && m.revision === 6, 10000);
+    assert.deepStrictEqual(got.values, values);
+    // One key more is over the contract (32 keys), and over the body the route reads.
+    const big = { ...values, zz: values[Object.keys(values)[0]], zy: values[Object.keys(values)[0]] };
+    const over = await toChannel(frame({ revision: 7, values: big }), `element-state:${ELEMENT}:7`);
+    assert.strictEqual(over.status, 413, 'a store past the contract is refused before it is read');
+});
+
+t('the other event frames keep their 16 KB cap, and the large body needs the service token first', async () => {
+    const r = await post({ key: 'element-state:cap:update', target: { kind: 'channel', id: streamer.id }, frame: { type: 'update', note: 'x'.repeat(17000) } });
+    assert.strictEqual(r.status, 400, 'an update frame over 16 KB is refused');
+    const anon = await h.http('POST', '/internal/chat/events', { body: { key: 'element-state:anon', target: { kind: 'channel', id: streamer.id }, frame: frame({ revision: 8 }) } });
+    assert.strictEqual(anon.status, 401, 'no service token, no read');
+    const big = await post({ key: 'element-state:other:big', target: { kind: 'channel', id: streamer.id }, frame: { type: 'update', note: 'x'.repeat(70 * 1024) } });
+    assert.strictEqual(big.status, 400, 'with the token, the body is read and the frame cap answers');
+});
+
+t('the frame is the public contract: closed, no objects, no account', async () => {
     const bad = [
         ['an account field', frame({ user_id: viewer.id })],
         ['an email', frame({ email: 'a@b.test' })],
+        ['a nested object of values', frame({ values: { owner: { email: 'a@b.test', id: viewer.id } } })],
+        ['a list holding an object', frame({ values: { names: [{ email: 'a@b.test' }] } })],
+        ['an upper-case key', frame({ values: { Count: 1 } })],
+        ['a string over 200 characters', frame({ values: { label: 'x'.repeat(201) } })],
+        ['a list of 65', frame({ values: { names: Array.from({ length: 65 }, () => 'a') } })],
+        ['33 keys', frame({ values: Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`k${i}`, i])) })],
         ['not an element id', frame({ element_id: '12' })],
         ['a lower-case element id', frame({ element_id: ELEMENT.toLowerCase() })],
         ['a negative revision', frame({ revision: -1 })],
@@ -74,27 +145,87 @@ t('the frame is closed', async () => {
         ['values that are a list', frame({ values: [1, 2] })],
         ['no values', frame({ values: null })],
         ['a bad time', frame({ updated_at: 'yesterday' })],
-        ['an extra channel field', frame({ channel: { username: 'deck-streamer', id: streamer.id } })],
+        ['a time with a long fraction', frame({ updated_at: `2026-12-22T10:00:00.${'1'.repeat(40)}Z` })],
+        ['no time', frame({ updated_at: undefined })],
+        ['no channel', frame({ channel: undefined })],
+        ['an extra channel field', frame({ channel: { username: 'deck-streamer', display_name: 'Deck', id: streamer.id } })],
         ['a channel without a name', frame({ channel: { display_name: 'Deck' } })],
     ];
     for (const [why, f] of bad) {
-        const r = await post({ key: `element-state:bad:${why.replace(/[^a-z]/g, '-')}`, target: { kind: 'channel', id: streamer.id }, frame: f });
-        assert.strictEqual(r.status, 400, `${why} is refused`);
+        const r = await toChannel(JSON.parse(JSON.stringify({ ...f, revision: f.revision === 1 ? 50 : f.revision })), `element-state:bad:${why.replace(/[^a-z0-9]/g, '-')}`);
+        assert.strictEqual(r.status, 400, `${why} is refused (${r.status})`);
+    }
+    await delivered();
+    for (const sock of [room, deck]) assert.strictEqual(states(sock, 50).length, 0, 'nothing refused was delivered');
+});
+
+t('the frame names the channel it reaches', async () => {
+    // Another channel's name into this channel's room, this channel's name into another's room, a stranger.
+    const wrongName = await toChannel(frame({ revision: 60, channel: { username: 'other-streamer', display_name: 'Other' } }), 'element-state:verify:name');
+    assert.strictEqual(wrongName.status, 400, 'a frame naming another channel is refused');
+    const wrongRoom = await toChannel(frame({ revision: 61 }), 'element-state:verify:room', other.id);
+    assert.strictEqual(wrongRoom.status, 400, 'a frame sent into another channel’s room is refused');
+    const unknown = await toChannel(frame({ revision: 62 }), 'element-state:verify:unknown', 987654);
+    assert.strictEqual(unknown.status, 404, 'a channel Chat does not know is refused');
+    const spelled = await toChannel(frame({ revision: 63, channel: { username: 'Deck-Streamer', display_name: 'Deck Streamer' } }), 'element-state:verify:case');
+    assert.strictEqual(spelled.status, 200, 'the name matches whatever its letter case');
+    await delivered();
+    for (const sock of [room, deck]) {
+        for (const revision of [60, 61, 62]) assert.strictEqual(states(sock, revision).length, 0, `revision ${revision} was not delivered`);
+        assert.strictEqual(states(sock, 63).length, 1);
     }
 });
 
-t('the room is the channel’s own', async () => {
+t('the room is the channel’s own, and nothing is saved', async () => {
     for (const target of [{ kind: 'global' }, { kind: 'all' }, { kind: 'stream', id: streamId }, { kind: 'user', id: viewer.id }, { kind: 'owner-streams', id: streamer.id }]) {
         const r = await post({ key: `element-state:target:${target.kind}`, target, frame: frame({ revision: 9 }) });
         assert.strictEqual(r.status, 400, `a ${target.kind} target is refused`);
     }
-    await h.sleep(200);
-    assert.ok(!room.all.some((m) => m.type === 'element-state' && m.revision === 9), 'nothing refused was delivered');
-    assert.strictEqual((await h.db.get('SELECT COUNT(*) AS n FROM chat_messages')).n, 0, 'element state is not chat history');
+    await delivered();
+    for (const sock of [room, deck]) assert.strictEqual(states(sock, 9).length, 0, 'nothing refused was delivered');
+    assert.strictEqual(Number((await h.db.get('SELECT COUNT(*) AS n FROM chat_messages')).n), 0, 'element state is not chat history');
+});
+
+t('a refresh that read an older state ends on the newer one: the deck’s re-join gets it back', async () => {
+    // The deck's rule (Live public/js/viewer-deck.js updateState): a frame below the revision it holds is ignored.
+    const apply = (held, f) => (Number(f.revision) < held.revision ? held : { revision: Number(f.revision), values: f.values });
+    const B = 'el_01JF0Z8Q4V7C2K9M3N5P6R8S0V';
+    const C = 'el_01JF0Z8Q4V7C2K9M3N5P6R8S0W';
+    // Another channel's element changes too; it is never handed to this channel's room.
+    const elsewhere = await toChannel(frame({ element_id: C, revision: 1, channel: { username: 'other-streamer', display_name: 'Other' } }), `element-state:${C}:1`, other.id);
+    assert.strictEqual(elsewhere.status, 200, elsewhere.text);
+    let held = { revision: 0, values: {} };
+    for (const revision of [2, 3]) {
+        assert.strictEqual((await toChannel(frame({ element_id: B, revision, values: { count: revision } }), `element-state:${B}:${revision}`)).status, 200);
+        held = apply(held, await deck.next((m) => m.type === 'element-state' && m.element_id === B && m.revision === revision));
+    }
+    assert.strictEqual(held.revision, 3, 'the deck drew revision 3 from the room');
+    // The refresh: its list was read before revision 3 committed and answers after it, and load() replaces the
+    // deck's state with it. Then connect() closes the socket and opens a new one, as the real deck does.
+    held = { revision: 2, values: { count: 2 } };
+    const again = async () => {
+        const sock = await h.ws({ stream: streamId });
+        sock.sendJson({ type: 'join', streamId, channel: 'deck-streamer' });
+        await sock.next((m) => m.type === 'auth');
+        return sock;
+    };
+    const rejoined = await again();
+    held = apply(held, await rejoined.next((m) => m.type === 'element-state' && m.element_id === B));
+    assert.deepStrictEqual(held, { revision: 3, values: { count: 3 } }, 'the deck ends on revision 3, not the refresh’s 2');
+    await h.settle(rejoined);
+    assert.ok(!rejoined.all.some((m) => m.type === 'element-state' && m.element_id === C), 'another channel’s element is not handed over');
+    assert.strictEqual(rejoined.all.filter((m) => m.type === 'element-state' && m.element_id === B).length, 1, 'one frame per element: its newest');
+    rejoined.close();
+    // Frames that arrive out of order: the newest revision is the one kept, not the last to arrive.
+    for (const revision of [5, 4]) assert.strictEqual((await toChannel(frame({ element_id: B, revision, values: { count: revision } }), `element-state:${B}:${revision}`)).status, 200);
+    const later = await again();
+    const got = await later.next((m) => m.type === 'element-state' && m.element_id === B);
+    assert.strictEqual(got.revision, 5, 'a late revision 4 does not replace revision 5');
+    later.close();
 });
 
 t.run(async () => {
     if (room) room.close();
-    if (deckRoom) deckRoom.close();
+    if (deck) deck.close();
     if (h) await h.close();
 });

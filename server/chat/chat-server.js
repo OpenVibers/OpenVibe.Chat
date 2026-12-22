@@ -32,6 +32,7 @@ const globalStandard = require('./global-standard');
 const ttsEngine = require('./tts-engine');
 const soundboard = require('./soundboard-service');
 const audioQueue = require('./audio-queue');
+const elementStates = require('./element-states');
 const dm = require('./dm');
 const linkCards = require('./link-cards');
 const linkPreviews = require('./link-previews');
@@ -621,6 +622,13 @@ class ChatServer {
                     // streamer" when it isn't English (see server/i18n/translate.js).
                     channel_language: await this._channelLanguage(client.channelUserId),
                 });
+                // The newest state of the channel's elements: the Viewer Deck re-joins after every refresh of its
+                // element list, and that list may be older than a frame it already drew (element-states.js).
+                if (client.channelUserId) {
+                    for (const json of elementStates.framesFor(client.channelUserId)) {
+                        if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= MAX_SEND_BACKPRESSURE) ws.send(json);
+                    }
+                }
                 break;
             }
             case 'leave_stream':

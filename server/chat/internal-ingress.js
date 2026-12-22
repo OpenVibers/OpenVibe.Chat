@@ -3,6 +3,7 @@
 
 const crypto = require('crypto');
 const express = require('express');
+const contracts = require('openvibe-contracts');
 const { isIP } = require('net');
 const db = require('../db/database');
 const ctx = require('../live-context');
@@ -215,21 +216,35 @@ function validateOverlayFrame(f, target) {
     // The room is the channel's own: the overlay feed never reaches a global room or another channel.
     if (target.kind !== 'channel' || !int(target.id)) bad('Overlay alert target must be a channel');
 }
-// An element's state for the Viewer Deck (Live server/elements/press.js announceState): the channel's
-// public name, the element's public id, a revision and the values everyone already sees on the channel's
-// element list. Closed shape, the channel's own room only, never saved; the 16 KB frame cap bounds the values.
-const ELEMENT_STATE_FRAME = ['type', 'channel', 'element_id', 'revision', 'values', 'updated_at'];
+// An element's state for the Viewer Deck (Live server/elements/press.js announceState): exactly the public
+// live.element.state@1 payload (openvibe-contracts) under `type`. The contract is what bounds it, not the 16 KB
+// cap of the other frames: up to 32 keys, each a boolean, a number, a string of 200 characters or a list of 64 of
+// those, so an ordinary store the SDK accepts (a wheel of 64 long entries) is far over 16 KB. A value is never an
+// object, so no account or other nested data can ride along. The room is the channel's own, checked against the
+// channel the frame names (writeEvent), and nothing is saved.
+const ELEMENT_STATE_PAYLOAD = 'live.element.state@1';
 function validateElementStateFrame(f, target) {
-    fields(f, ELEMENT_STATE_FRAME);
-    if (!str(f.element_id, 40) || !/^el_[0-9A-HJKMNP-TV-Z]{26}$/.test(f.element_id)) bad('Invalid element id');
-    if (!Number.isSafeInteger(f.revision) || f.revision < 0) bad('Invalid element revision');
-    if (!obj(f.values)) bad('Invalid element values');
-    if (f.updated_at != null && (!str(f.updated_at, 40) || !Number.isFinite(Date.parse(f.updated_at)))) bad('Invalid element time');
-    if (f.channel != null) {
-        fields(f.channel, ['username', 'display_name']);
-        if (!str(f.channel.username, 120) || (f.channel.display_name != null && !str(f.channel.display_name, 120))) bad('Invalid element channel');
-    }
+    const payload = { ...f };
+    delete payload.type;
+    if (!contracts.validate(ELEMENT_STATE_PAYLOAD, payload).valid) bad('Invalid element state');
+    // RFC 3339 allows any number of second fractions; Live's toISOString has three. This keeps the frame bounded.
+    if (!str(f.updated_at, 40)) bad('Invalid element time');
     if (target.kind !== 'channel' || !int(target.id)) bad('Element state target must be a channel');
+}
+// The largest element-state body the contract admits: 32 keys of 32 characters, each a list of 64 strings of 200
+// characters that JSON writes as six bytes each (\u0000), is 2,465,664 bytes, under 2,500 KB with its key and
+// target. The events route reads up to this, and only for a caller whose service token already checked; everything
+// else on the internal routes keeps 64 KB, and every other event frame keeps its 16 KB cap.
+const EVENTS_BODY_LIMIT = 2500 * 1024;
+const readEventBody = express.json({ limit: EVENTS_BODY_LIMIT });
+// A body past the bound (or not JSON) is the caller's mistake: answered like the ingress's other refusals, not a 500
+// that a caller retries.
+function eventBody(req, res, next) {
+    readEventBody(req, res, (err) => {
+        if (!err) return next();
+        const status = err.status >= 400 && err.status < 500 ? err.status : 400;
+        res.status(status).json({ ok: false, error: status === 413 ? 'Event too large' : 'Invalid JSON body' });
+    });
 }
 // Transient call frames for one user's sockets; nothing is persisted.
 const CALL_FRAME = ['type', 'channelId', 'channelName', 'fromUserId', 'fromUsername', 'fromDisplayName', 'fromAvatarUrl', 'createdAt'];
@@ -244,7 +259,7 @@ function validateEvent(b) {
     fields(b, ['key', 'target', 'frame']);
     fields(b.target, ['kind', 'id']);
     if (!TARGETS.has(b.target.kind) || (['stream', 'channel', 'owner-streams', 'user'].includes(b.target.kind) ? !int(b.target.id) : b.target.id != null)) bad('Invalid target');
-    if (!obj(b.frame) || !FRAMES.has(b.frame.type) || JSON.stringify(b.frame).length > 16384 || Object.keys(b.frame).some((k) => /^(?:__proto__|constructor|prototype)$/.test(k))) bad('Invalid frame');
+    if (!obj(b.frame) || !FRAMES.has(b.frame.type) || (b.frame.type !== 'element-state' && JSON.stringify(b.frame).length > 16384) || Object.keys(b.frame).some((k) => /^(?:__proto__|constructor|prototype)$/.test(k))) bad('Invalid frame');
     if (['system', 'server_restart'].includes(b.frame.type) && !str(b.frame.message, 4000)) bad('Invalid frame message');
     // The transient news card (Live news-service): a chat frame that is never saved, so only news.
     if (b.frame.type === 'chat') {
@@ -279,6 +294,13 @@ function validateEvent(b) {
     if (call !== (b.target.kind === 'user')) bad('Only call frames target a user');
 }
 async function writeEvent(b) {
+    if (b.frame && b.frame.type === 'element-state') {
+        // Verified channel delivery: the frame names its channel, and the room it reaches is that channel's.
+        const owner = await ctx.getUserById(b.target.id);
+        if (!owner || !owner.username) missing('Channel not found');
+        if (String(owner.username).toLowerCase() !== b.frame.channel.username.toLowerCase()) bad('Element state channel is not its target');
+        return {};
+    }
     if (!b.frame || b.frame.type !== 'stream-event') return {};
     const streamId = b.target.id;
     if (!await ctx.ensureStream(streamId)) missing('Stream not found');
@@ -295,6 +317,11 @@ async function deliverEvent(chatServer, b, saved) {
     if (f.type === 'alert') return require('./alert-sounds').playAlertSound(chatServer, f.streamerId, f.streamId || null, f.kind);
     // The overlay alert feed: the streamer's own room, with the tipper's text moderated (chat/overlay-alerts.js).
     if (f.type === 'overlay-alert') return require('./overlay-alerts').deliver(chatServer, f, id);
+    // The deck's state line: kept as the element's newest, so a deck that re-joins gets it back (element-states.js).
+    if (f.type === 'element-state') {
+        require('./element-states').remember(id, f);
+        return chatServer.broadcastToChannelRoom(id, null, f);
+    }
     if (f.type === 'channel-sound') {
         const stream = await ctx.ensureStream(f.streamId);
         if (!stream) missing('Stream not found');
@@ -459,7 +486,7 @@ async function deliverInvalidate(chatServer, b) {
 function createInternalIngress({ chatServer }) {
     const r = express.Router();
     r.post('/messages', serviceAuth.guard('chat.message.send'), endpoint('messages', validateMessage, writeMessage, (b, result) => deliverMessage(chatServer, b, result)));
-    r.post('/events', serviceAuth.guard('chat.event.publish'), endpoint('events', validateEvent, writeEvent, (b, saved) => deliverEvent(chatServer, b, saved)));
+    r.post('/events', serviceAuth.guard('chat.event.publish'), eventBody, endpoint('events', validateEvent, writeEvent, (b, saved) => deliverEvent(chatServer, b, saved)));
     r.post('/moderation', serviceAuth.guard('chat.moderation.write'), endpoint('moderation', validateModeration, writeModeration, (b, result) => deliverModeration(chatServer, b, result)));
     r.post('/invalidate', serviceAuth.guard('chat.cache.invalidate'), endpoint('invalidate', validateInvalidate, async () => ({}), (b) => deliverInvalidate(chatServer, b)));
     r.get('/presence', serviceAuth.guard('chat.presence.read'), async (req, res) => {
@@ -468,4 +495,4 @@ function createInternalIngress({ chatServer }) {
     return r;
 }
 
-module.exports = { createInternalIngress };
+module.exports = { createInternalIngress, EVENTS_BODY_LIMIT };

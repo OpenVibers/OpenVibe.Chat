@@ -89,11 +89,30 @@ frame carries no account, no email and no internals.
 
 The `element-state` frame is an element's state after a press moved it (Live's Elements,
 `server/elements/press.js`); the Viewer Deck on the channel page redraws the element's state line
-from it. Its shape is closed — `element_id` (the element's public id, `el_` and 26 ULID
-characters), `revision` (a whole number ≥ 0), `values` (an object: the same values the channel's
-public element list shows), optional `updated_at` (a date-time) and `channel` (`{username,
-display_name}`) — and it targets the element's `channel`. Chat broadcasts it to that channel's
-room (a stream viewer or a socket that joined by channel name) and saves nothing.
+from it. The frame is `type` plus exactly the public `live.element.state@1` payload
+(openvibe-contracts): `channel` (`{username, display_name}`), `element_id`, `revision`, `values`
+and `updated_at`, all required, nothing else. `values` is the element's own store as
+`ui.element-state@1` bounds it: at most 32 lower-case keys, each a boolean, a number, a string of
+200 characters or a list of 64 of those, never an object, so no account or other nested data can
+ride along. That contract is the frame's bound instead of the 16 KB cap the other frames keep: an
+ordinary store (a wheel of 64 long entries) is well over 16 KB, and the largest one the contract
+admits is about 2.4 MB of JSON, so `POST /internal/chat/events` reads up to 2,500 KB, and only after
+the caller's service token checked (every other internal chat route reads 64 KB). A larger body is
+answered 413.
+
+It targets the element's `channel`, and Chat checks that the channel the frame names is the target's
+(letter case aside): another channel's name, or a channel Chat does not know, is refused. Chat
+broadcasts it to that channel's room and saves nothing. The deck listens only while the channel is
+live: it opens `/ws/chat?stream=<id>` with no token and joins with `{ type: 'join', streamId,
+channel }`; offline it shows the state its element list answered.
+
+A deck refresh replaces its whole element list, and a list read just before a press committed can
+answer after that press's frame, an older revision over a newer one. Every refresh also reopens the
+deck's socket, so Chat keeps each element's newest frame in memory (`server/chat/element-states.js`:
+a late, lower revision never replaces it; at most 2,000 elements and 32 MB, the least recently
+changed dropped first; forgotten on restart) and hands a socket joining the channel's room the
+newest frame of each of that channel's elements. The deck takes a frame whose revision is not below
+its own, so it ends on the newer state.
 
 Before Live repoints, the separate **OpenVibe.Contracts** repository must register
 `chat.event.publish`, `chat.moderation.write`, and `chat.cache.invalidate` and add them to
