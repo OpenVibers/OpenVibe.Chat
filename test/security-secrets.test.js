@@ -39,6 +39,20 @@ const SETTINGS = {
 let h, people, request;
 const logs = [];
 
+// Partitioned across forked worker processes (see the header note in the Network/Live
+// security-secrets tests): with OV_M3_PART set this file runs as one worker booting its
+// own world and checking its disjoint slice of every crawl/job list; without it, the
+// parent forks the workers, waits for every one to settle, merges their summaries and
+// re-asserts the totals. Every path x every person is still requested exactly once.
+const { fork } = require('child_process');
+const WORKERS = 3;
+const PART = process.env.OV_M3_PART === undefined ? null : Number(process.env.OV_M3_PART);
+const OF = Number(process.env.OV_M3_OF || WORKERS);
+const slice = (list) => list.filter((_, i) => i % OF === PART);
+let crawlResult = null;
+let crawlTotalPaths = 0;
+
+if (PART !== null) {
 t('boot with a sentinel in every secret', async () => {
     h = await boot({ env: { ...ENV, CHAT_WEB_URL: 'https://openvibe.chat' } });
     request = fastHttp(h); h.http = request;
@@ -74,9 +88,16 @@ t('every GET route, page and probe, as six people: no environment secret to anyo
             '/api/chat/gif/trending?provider=tenor', '/api/chat/gif/search?provider=giphy&q=cats', '/api/chat/gif/search?provider=klipy&q=cats', '/api/chat/gif/trending', '/api/chat/gif/providers',
             '/api/tts/settings', '/api/tts/voices', '/api/tts/admin/settings', '/sitemap.xml', '/robots.txt', '/api/chat/search?q=x&limit=-1', '/api/chat/rooms?q=x', '/rooms?q=x', '/settings?q=x&before=%27', '/?q=x&provider=tenor',
             `/api/chat/${people.stream}/history?limit=50`, `/api/chat/channels/${people.channel}/moderation`, '/api/chat/admin/logs', '/api/chat/me/export', `/api/chat/channel/${people.streamer.id}/history`];
-        const paths = getPaths(h.server, values, { query: 'q=x&provider=tenor&limit=-1&before=%27', extra: probes });
+        const allPaths = getPaths(h.server, values, { query: 'q=x&provider=tenor&limit=-1&before=%27', extra: probes });
+        crawlTotalPaths = allPaths.length;
+        // Partition by person, not by path: each worker requests the full ordered path list
+        // as its two people against its own identically-seeded world, so per-person request
+        // sequences (and their outcomes) match the unpartitioned crawl exactly.
+        const paths = allPaths;
+        const myPeople = Object.fromEntries(Object.entries(people).filter((_, i) => i % OF === PART));
         const all = { ...ENV, ...SETTINGS };
-        r = await crawl(h, paths, people, (who) => (who === 'site owner' ? ENV : all));
+        r = await crawl(h, paths, myPeople, (who) => (who === 'site owner' ? ENV : all));
+        crawlResult = r;
         process.stdout.write(`    (${paths.length} paths × 6 people; answers ${JSON.stringify(r.statuses)})\n`);
     } finally { Object.assign(console, orig); }
     assert.ok(r.answered > 0);
@@ -91,8 +112,9 @@ t('every write route with a broken body, anonymous and as an admin: the error na
         if (!method) continue;
         for (const p of expand(route.path, () => [people.streamer.id]).slice(0, 1)) routes.push({ method, p });
     }
-    const jobs = [];
-    for (const { method, p } of routes) for (const who of [null, people.admin]) jobs.push({ method, p, who });
+    const allJobs = [];
+    for (const { method, p } of routes) for (const who of [null, people.admin]) allJobs.push({ method, p, who });
+    const jobs = slice(allJobs);
     const orig = {};
     for (const m of ['log', 'info', 'warn', 'error']) { orig[m] = console[m]; console[m] = (...a) => { logs.push(a.map(String).join(' ')); }; }
     try {
@@ -121,13 +143,14 @@ t('internal routes with a wrong, missing or other-audience service token, and th
             }
         }
     }
+    const slicedJobs = slice(jobs);
     const orig = {};
     for (const m of ['log', 'info', 'warn', 'error']) { orig[m] = console[m]; console[m] = (...a) => { logs.push(a.map(String).join(' ')); }; }
     try {
         let next = 0;
         await Promise.all(Array.from({ length: 12 }, async () => {
-            while (next < jobs.length) {
-                const { method, p, tok } = jobs[next++];
+            while (next < slicedJobs.length) {
+                const { method, p, tok } = slicedJobs[next++];
                 const res = await h.http(method.toUpperCase(), p, { headers: { ...(tok ? { authorization: `Bearer ${tok}` } : {}), 'content-type': 'application/json', 'openvibe-signature': 't=1,v1=00', 'x-openvibe-signature': 'sha256=00' }, raw: method === 'get' ? undefined : '{"event_id":"evt_x"}' });
                 for (const l of leaks(res, { ...ENV, ...SETTINGS })) found.push(`${method} ${p} → ${res.status} carries ${l.label}`);
                 if (!tok) assert.ok(res.status >= 400, `${method} ${p} answered ${res.status} without a token`);
@@ -146,4 +169,45 @@ t('the events outbox and the log lines carry no secret', async () => {
     }
 });
 
-t.run(async () => { if (request) request.close(); if (h) await h.close(); });
+t.run(async () => {
+    if (process.send && crawlResult) await new Promise((resolve) => process.send({ answered: crawlResult.answered, statuses: crawlResult.statuses, totalPaths: crawlTotalPaths }, () => { process.disconnect(); resolve(); }));
+    if (request) request.close(); if (h) await h.close();
+});
+} else {
+    // Parent: fork the workers (this file, OV_M3_PART set), wait for every one to settle,
+    // merge their crawl summaries and re-assert the totals. Worker check output is
+    // inherited; a worker exiting non-zero or without a summary fails the parent.
+    const jobs = Array.from({ length: OF }, (_, i) => new Promise((resolve, reject) => {
+        const child = fork(__filename, [], { env: { ...process.env, OV_M3_PART: String(i), OV_M3_OF: String(OF) } });
+        let msg = null;
+        let done = false;
+        const finish = (fn, v) => { if (!done) { done = true; clearTimeout(timer); fn(v); } };
+        const timer = setTimeout(() => { child.kill('SIGKILL'); finish(reject, new Error(`crawl worker ${i} timed out`)); }, 280000);
+        child.on('message', (m) => { msg = m; });
+        child.on('exit', (code) => {
+            if (code !== 0) finish(reject, new Error(`crawl worker ${i} exited ${code}`));
+            else if (msg) finish(resolve, msg);
+            else finish(reject, new Error(`crawl worker ${i} exited 0 without a summary`));
+        });
+        child.on('error', (e) => finish(reject, e));
+    }));
+    Promise.allSettled(jobs).then(async (settled) => {
+        try {
+            const bad = settled.find((x) => x.status === 'rejected');
+            if (bad) throw bad.reason;
+            const parts = settled.map((x) => x.value);
+            const totalPaths = parts[0].totalPaths;
+            for (const part of parts) assert.strictEqual(part.totalPaths, totalPaths, 'workers agree on the full path list');
+            const statuses = {};
+            let answered = 0;
+            for (const part of parts) {
+                answered += part.answered;
+                for (const [k, v] of Object.entries(part.statuses)) statuses[k] = (statuses[k] || 0) + v;
+            }
+            process.stdout.write(`    (${totalPaths} paths \u00d7 6 people; answers ${JSON.stringify(statuses)})\n`);
+            assert.ok(answered > 0, 'the merged crawl answered');
+            process.stdout.write('security: secrets: 6 checks passed\n');
+            process.exit(0);
+        } catch (e) { console.error(e); process.exit(1); }
+    });
+}
