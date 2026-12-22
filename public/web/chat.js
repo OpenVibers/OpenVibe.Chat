@@ -815,6 +815,7 @@
         oldest.remove();
       }
     }
+    applyKnownDecorRow(li);
     if (cfg.view === 'global') {
       rebuildHiddenRows();
       if (li.classList.contains('oc-hidden-line')) { if (stick) toBottom(); }
@@ -855,6 +856,20 @@
   }
   // A name with the effect its person wears (m.nameFX from Live's decor; openvibe-shared items.css draws it).
   // Their hat (m.hatFX) goes just before the name, outside the effect so a gradient cannot hide it.
+  // Live's latest announced decor by person, kept for rows drawn after the update arrives.
+  var decorByUser = {};
+  function knownDecor(m) {
+    var id = m && m.user_id != null ? Number(m.user_id) : 0;
+    return id && Object.prototype.hasOwnProperty.call(decorByUser, id) ? decorByUser[id] : null;
+  }
+  function applyKnownDecorRow(li) {
+    if (!li || !li.dataset) return;
+    var decor = knownDecor({ user_id: li.dataset.user });
+    if (!decor) return;
+    Array.prototype.forEach.call(li.querySelectorAll('.oc-name-text'), function (nameEl) {
+      applyNameDecor(nameEl, decor);
+    });
+  }
   function wearing(m, text, user) {
     var meta = nameMeta(m, user);
     if (meta) {
@@ -880,7 +895,8 @@
       frag.appendChild(hat);
     }
     var cls = m && m.nameFX && /^name-fx-[a-z]{2,24}$/.test(String(m.nameFX.cssClass || '')) ? m.nameFX.cssClass : null;
-    frag.appendChild(cls ? el('span', 'oc-name-text ov-fx ' + cls, text) : el('span', 'oc-name-text', text));
+    var nameEl = cls ? el('span', 'oc-name-text ov-fx ' + cls, text) : el('span', 'oc-name-text', text);
+    frag.appendChild(nameEl);
     return frag;
   }
   // A decor update from Live (through Chat's ingress): draw the person's new hat, name effect and
@@ -905,15 +921,22 @@
   function applyNameDecor(el, decor) {
     if (!el || !window.OpenVibeItems || typeof window.OpenVibeItems.apply !== 'function') return false;
     var rendered = decorRender(decor);
-    try { window.OpenVibeItems.apply(el, rendered.slots, rendered.defs); return true; } catch (e) { return false; }
+    try {
+      window.OpenVibeItems.apply(el, rendered.slots, rendered.defs);
+      if (el.dataset) el.dataset.ovItems = '1';
+      return true;
+    } catch (e) { return false; }
   }
   function applyDecorUpdate(msg) {
     if (!msg || msg.user_id == null) return;
     var id = Number(msg.user_id); if (!id) return;
     var decor = msg.decor && typeof msg.decor === 'object' ? msg.decor : {};
-    Array.prototype.forEach.call(document.querySelectorAll('.oc-msg'), function (li) {
+    decorByUser[id] = decor;
+    Array.prototype.forEach.call(document.querySelectorAll('.oc-msg[data-user], .oc-bubble-row[data-user]'), function (li) {
       if (Number(li.dataset.user) !== id) return;
-      applyNameDecor(li.querySelector('.oc-name-text'), decor);
+      Array.prototype.forEach.call(li.querySelectorAll('.oc-name-text'), function (nameEl) {
+        applyNameDecor(nameEl, decor);
+      });
     });
   }
 

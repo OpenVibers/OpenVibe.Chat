@@ -68,7 +68,7 @@ const SUB_ONLY_REFUSED = 'This chat is in sub-only mode: only subscribers of thi
 const SUB_ONLY_ANON = 'This chat is in sub-only mode: sign in and subscribe to chat.';
 // A person's own lines: what someone who blocked them on the network no longer gets (network-blocks.js).
 const { publicFrameJson } = require('./public-rows');
-const LINE_FRAMES = new Set(['chat', 'tts', 'tts-audio']);
+const LINE_FRAMES = new Set(['chat', 'tts', 'tts-audio', 'decor-updated']);
 const DEFAULT_SLUR_NUDGE = 'This streamer enabled Anti-Slur Nudge for this chat. Free speech is still alive, but this lane is closed today. Try a different word and keep it funny.';
 // Global chat is OpenVibe's own room, read on every site: the built-in slur list always applies there. Stream and
 // channel chats keep each streamer's own choice (the Anti-Slur Nudge settings).
@@ -94,6 +94,30 @@ const _channelByName = new Map();
 
 // The robot line's chat words (Live's /internal/chat-effects/hardware takes them as button:<word> and answers in words).
 const ROBOT_LINE_WORDS = new Set(['drive', 'join', 'line', 'turn', 'leave']);
+
+/** The decor fields a chat renders; strip voice settings and inventory ids from a live update. */
+function displayDecor(decor) {
+    const d = decor && typeof decor === 'object' ? decor : {};
+    const out = {};
+    if (d.nameFX && typeof d.nameFX === 'object' && /^name-fx-[a-z]{2,24}$/.test(String(d.nameFX.cssClass || ''))) {
+        out.nameFX = { cssClass: String(d.nameFX.cssClass) };
+    }
+    if (d.particleFX && typeof d.particleFX === 'object' && /^px-[a-z]{2,24}$/.test(String(d.particleFX.cssClass || ''))
+        && typeof d.particleFX.chars === 'string' && d.particleFX.chars) {
+        out.particleFX = { cssClass: String(d.particleFX.cssClass), chars: d.particleFX.chars.slice(0, 16) };
+    }
+    if (d.hatFX && typeof d.hatFX === 'object') {
+        const hat = {};
+        if (typeof d.hatFX.hatChar === 'string' && d.hatFX.hatChar) hat.hatChar = d.hatFX.hatChar.slice(0, 8);
+        if (/^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(d.hatFX.mediaId || ''))) hat.mediaId = String(d.hatFX.mediaId);
+        if (['float', 'pulse', 'warp'].includes(d.hatFX.animated)) hat.animated = d.hatFX.animated;
+        if (hat.hatChar || hat.mediaId) out.hatFX = hat;
+    }
+    if (d.badgeFX && typeof d.badgeFX === 'object' && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(d.badgeFX.mediaId || ''))) {
+        out.badgeFX = { mediaId: String(d.badgeFX.mediaId) };
+    }
+    return out;
+}
 
 class ChatServer {
     constructor() {
@@ -3449,12 +3473,51 @@ class ChatServer {
         }
     }
 
+    /** The chat rooms where this person has visible chat (public channel/stream lines and chat rooms). */
+    async _decorTargets(userId) {
+        const out = { chat: false, streams: new Set(), channels: new Set(), rooms: new Set() };
+        const [chats, rooms] = await Promise.all([
+            db.all(`SELECT DISTINCT stream_id, channel_user_id FROM chat_messages
+                    WHERE user_id = ? AND is_deleted = 0 AND COALESCE(is_filtered, 0) = 0`, [userId]),
+            db.all('SELECT DISTINCT room_id FROM room_messages WHERE user_id = ? AND is_deleted = 0', [userId]),
+        ]);
+        for (const row of chats) {
+            out.chat = true;
+            if (row.stream_id != null) out.streams.add(Number(row.stream_id));
+            if (row.channel_user_id != null) out.channels.add(Number(row.channel_user_id));
+        }
+        for (const row of rooms) if (row.room_id != null) out.rooms.add(Number(row.room_id));
+        return out;
+    }
+
+    /** A socket viewing visible chat where this person's lines appear; never inbox/feed, unrelated rooms. */
+    _viewerOfDecor(client, targets) {
+        if (!client || client.inboxAgent || client.inboxConv || client.feedId) return false;
+        if (client.roomId != null) return targets.rooms.has(Number(client.roomId));
+        if (client.streamId != null || client.channelUserId != null) {
+            return (client.streamId != null && targets.streams.has(Number(client.streamId)))
+                || (client.channelUserId != null && targets.channels.has(Number(client.channelUserId)));
+        }
+        return targets.chat;
+    }
+
     /**
-     * Tell every open chat (Global, channels and rooms) that a person's decor changed, so
-     * messages already on screen redraw their hat, name effect and badges in place.
+     * Tell eligible open chats that a person's decor changed, so messages already on screen redraw
+     * their hat, name effect and badges in place. Only display fields are sent; never voice settings
+     * or inventory item ids, and never to unrelated rooms, unrelated channels or people who blocked them.
      */
     async broadcastDecorUpdate(userId, decor) {
-        await this.broadcastAll({ type: 'decor-updated', user_id: Number(userId), decor: decor && typeof decor === 'object' ? decor : {} });
+        const id = Number(userId);
+        if (!Number.isSafeInteger(id) || id <= 0) return;
+        const data = { type: 'decor-updated', user_id: id, decor: displayDecor(decor) };
+        const [blockers, targets] = await Promise.all([this._blockersOf(data), this._decorTargets(id)]);
+        const msg = publicFrameJson(data);
+        for (const [ws, client] of this.clients) {
+            if (ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > MAX_SEND_BACKPRESSURE) continue;
+            if (!this._viewerOfDecor(client, targets)) continue;
+            if (await this._blockedFor(client, blockers)) continue;
+            ws.send(msg);
+        }
     }
 
     /**
