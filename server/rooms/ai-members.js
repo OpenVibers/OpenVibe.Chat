@@ -38,6 +38,7 @@ const vibeResults = require('./vibe-results');
 
 const MAX_PER_ROOM = 3;
 const TRANSCRIPT = 30;
+const PLAIN_TRANSCRIPT = 12000;   // chat.member.reply's transcript maxLength (OpenVibe.AI server/workflows/chat.js)
 const LIMITS = { name: 24, persona: 1000, memory: 2000 };
 const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} ._'-]{0,22}[\p{L}\p{N}]$/u;
 const PER_PERSON_HOUR = 20;
@@ -207,12 +208,15 @@ async function repliesToday(room) {
 /**
  * The room's recent messages as plain lines, oldest first, for the prompt (a Vibe chat keeps more of each). Only a
  * line's text is ever shortened: who wrote it (and an answer's label, vibe-turns.js) stays whole. A turn (a message and
- * the compared answers that name it in `answers`) is kept or dropped whole, the oldest first, to stay within `total`;
- * the newest turn alone longer than that keeps every line with an even share of the text.
+ * the compared answers that name it in `answers`) is kept whole while it fits in `total`, the newest first. The first
+ * turn that does not fit is still kept when it is the newest one, or a question with its compared answers, and the
+ * room left can give each of its lines a label and at least MIN_SHARE of its text: every line keeps its label and the
+ * start of its text (a short line whole, the rest an even share). Older turns are dropped whole.
  */
+const MIN_SHARE = 80;
 function transcriptOf(rows, { each = 400, total = 12000 } = {}) {
     const whoOf = (m) => `${(m.display_name || m.username || 'someone').slice(0, 40)}${m.ai_member_id ? ' (AI)' : ''}${m.label ? ` (${String(m.label).slice(0, 300)})` : ''}: `;
-    const bodyOf = (m, max) => String(m.message || '').replace(/\s+/g, ' ').slice(0, Math.max(0, max));
+    const bodyOf = (m) => String(m.message || '').replace(/\s+/g, ' ').slice(0, each);
     const turns = [];
     for (const m of rows) {
         const last = turns[turns.length - 1];
@@ -220,15 +224,23 @@ function transcriptOf(rows, { each = 400, total = 12000 } = {}) {
         else turns.push([m]);
     }
     const kept = [];
-    let used = 0;
+    let used = 0;   // the kept lines' length, each with its newline: the joined text is used - 1 long
     for (let i = turns.length - 1; i >= 0; i--) {
-        const lines = turns[i].map((m) => whoOf(m) + bodyOf(m, each));
-        const size = lines.reduce((n, l) => n + l.length + 1, 0);
-        if (used + size <= total + 1) { kept.unshift(...lines); used += size; continue; }
-        if (!kept.length) {
-            const labels = turns[i].reduce((n, m) => n + whoOf(m).length + 1, 0);
-            const share = Math.floor((total + 1 - labels) / turns[i].length);
-            kept.push(...turns[i].map((m) => whoOf(m) + bodyOf(m, Math.min(each, share))));
+        const turn = turns[i];
+        const bodies = turn.map(bodyOf);
+        const size = turn.reduce((n, m, k) => n + whoOf(m).length + bodies[k].length + 1, 0);
+        if (used + size <= total + 1) { kept.unshift(...turn.map((m, k) => whoOf(m) + bodies[k])); used += size; continue; }
+        const room = total + 1 - used - turn.reduce((n, m) => n + whoOf(m).length + 1, 0);
+        if (!kept.length || (turn.length > 1 && room >= turn.length * MIN_SHARE)) {
+            // The room left, shared out: the shortest texts first, each whole if it fits in an even share of what is left.
+            const shares = new Array(turn.length).fill(0);
+            let left = Math.max(0, room);
+            const order = bodies.map((b, k) => k).sort((a, b) => bodies[a].length - bodies[b].length);
+            order.forEach((k, n) => {
+                shares[k] = Math.min(bodies[k].length, Math.floor(left / (order.length - n)));
+                left -= shares[k];
+            });
+            kept.unshift(...turn.map((m, k) => whoOf(m) + bodies[k].slice(0, shares[k])));
         }
         break;
     }
@@ -458,6 +470,9 @@ async function afterPost(room, message, user, deps = {}) {
         // In a Vibe chat the answers the person compared side by side follow their questions (vibe-turns.js).
         const seen = vibe ? await require('./vibe-turns').withAnswers(room, history).catch(() => history) : history;
         const transcript = transcriptOf(seen, vibe ? { each: 6000, total: 24000 } : {}) || '(no earlier messages)';
+        // The plain reply (chat.member.reply, below) takes at most PLAIN_TRANSCRIPT characters (OpenVibe.AI
+        // workflows/chat.js): its own transcript, the same turns kept whole or shortened by the same rule.
+        const plainTranscript = transcriptOf(seen, vibe ? { each: 6000, total: PLAIN_TRANSCRIPT } : { total: PLAIN_TRANSCRIPT }) || '(no earlier messages)';
         const askedBy = (user.display_name || user.username || 'someone').slice(0, 80);
         // Vibe's memory of the person (server/rooms/vibe-memory.js): only in their own chat, and only while it is on.
         const vibeMemory = require('./vibe-memory');
@@ -531,7 +546,7 @@ async function afterPost(room, message, user, deps = {}) {
             const out = await aiClient.structured('chat.member.reply', {
                 ai_name: member.name, persona: member.persona || '', room: String(room.name || room.slug).slice(0, 120),
                 memory: memory || member.memory || '', context: context ? context.text.slice(0, 4000) : '', context_source: context ? context.source.slice(0, 80) : '',
-                transcript, asked_by: askedBy, message: String(message.message).slice(0, 2000),
+                transcript: plainTranscript, asked_by: askedBy, message: String(message.message).slice(0, 2000),
             }, opts);
             text = out && typeof out.text === 'string' ? clean(out.text, 2000) : '';
         }

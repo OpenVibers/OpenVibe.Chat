@@ -4,7 +4,9 @@
  * keeps its answers outside the room's messages, and Vibe (Auto) answering the next question in the same chat reads
  * every finished answer after its question, labelled with its slot and model; a failed one is left out but the
  * others keep their slots. Another chat's answers never show, a question edited after it was compared keeps none of
- * them, and long answers never cut a question or an answer's label: turns are kept or dropped whole.
+ * them, and long answers never cut a question or an answer's label: turns are kept whole, or the newest that does not
+ * fit keeps its question and every slot with the start of each text. The plain reply's transcript stays within the
+ * 12000 characters OpenVibe.AI's chat.member.reply takes.
  */
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -12,6 +14,7 @@ const { boot, suite } = require('./helpers');
 
 const t = suite('vibe compare continue');
 let h, ann, aiClient;
+let plainOnly = false;   // the turn with tools answers nothing, so Vibe falls back to the plain reply (chat.member.reply)
 const prompts = [];
 const inputs = [];
 const say = (content) => ({ choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }] });
@@ -46,7 +49,7 @@ t('boot', async () => {
     aiClient._setClient({ runs: { create: async (workflow, input) => {
         prompts.push(text(input));
         inputs.push({ workflow, input });
-        return { run: { status: 'succeeded', output: workflow === 'chat.member.turn' ? say('Carrying on.') : { text: 'Carrying on.' } } };
+        return { run: { status: 'succeeded', output: workflow === 'chat.member.turn' ? say(plainOnly ? '' : 'Carrying on.') : { text: 'Carrying on.' } } };
     } } });
     aiClient._setComplete(async ({ model }) => {
         if (model.includes('broken')) throw new Error('provider unavailable');
@@ -154,6 +157,54 @@ t('long answers: the transcript keeps whole labelled turns, never a cut question
     assert.deepStrictEqual(lines.slice(sea + 1, sea + 4).map((l) => l.slice(0, 40)), ['a', 'b', 'c'].map((x, i) => `Vibe (AI) (answer ${i + 1} of 3, maker/long-${x}): `.slice(0, 40)));
     const train = lines.indexOf('Ann: Plan a long train trip');
     if (train < 0) assert.ok(!lines.slice(0, sea).some((l) => l.startsWith('Vibe (AI) (answer')), 'no answer is kept without its question');
+});
+
+/** The newest compared question and every slot it kept, each line whole-labelled, ahead of the follow-up `last`. */
+function assertGroupKept(lines, question, last, total) {
+    assert.ok(lines.join('\n').length <= total, `within ${total} characters: ${lines.join('\n').length}`);
+    assert.strictEqual(lines.length, 5, lines.map((l) => l.slice(0, 60)).join('\n'));
+    assert.ok(lines[0].startsWith(`Ann: ${question}`), `the question comes first: ${lines[0].slice(0, 60)}`);
+    ['a', 'b', 'c'].forEach((x, i) => {
+        const line = lines[i + 1];
+        const label = `Vibe (AI) (answer ${i + 1} of 3, maker/long-${x}): `;
+        assert.ok(line.startsWith(`${label}Long plan from maker/long-${x}: word`), `slot ${i + 1} keeps its label and its start: ${line.slice(0, 80)}`);
+        assert.ok(line.length - label.length <= 6000, 'each answer is a bounded prefix');
+    });
+    assert.ok(lines[4].startsWith(`Ann: ${last}`), `the follow-up comes last: ${lines[4].slice(0, 60)}`);
+}
+
+t('oversized-recent-group: a large finished comparison keeps its question and every slot after a short or a long Auto follow-up', async () => {
+    const question = 'Plan a huge trip:';
+    for (const [username, follow] of [['eve', 'Which is cheaper?'], ['fay', `Compare them for me: ${'detail '.repeat(1100)}`]]) {
+        await person(username);
+        const first = await h.http('POST', '/api/vibe/ask', { token: ann.token, body: { message: `${question} ${'stop '.repeat(1500)}`, models: ['maker/long-a', 'maker/long-b', 'maker/long-c'], fresh: true } });
+        assert.strictEqual(first.status, 201, first.text);
+        const answers = await settled(first.body.chat.slug, first.body.message.id);
+        assert.deepStrictEqual(answers.map((a) => a.status), ['finished', 'finished', 'finished']);
+        const lines = await backOnAuto(first.body.chat.slug, follow);
+        assertGroupKept(lines, question, follow.slice(0, 40), 24000);
+    }
+});
+
+t('real-workflow-cap: the plain reply gets a labelled transcript within chat.member.reply\'s 12000 characters', async () => {
+    await person('gil');
+    const first = await h.http('POST', '/api/vibe/ask', { token: ann.token, body: { message: 'Plan a long train trip', models: ['maker/long-a', 'maker/long-b', 'maker/long-c'], fresh: true } });
+    assert.strictEqual(first.status, 201, first.text);
+    const slug = first.body.chat.slug;
+    await settled(slug, first.body.message.id);
+    const auto = await h.http('POST', '/api/vibe/settings', { token: ann.token, body: { slug, models: [] } });
+    assert.strictEqual(auto.status, 200, auto.text);
+    const before = inputs.length;
+    plainOnly = true;
+    try {
+        const next = await h.http('POST', '/api/vibe/ask', { token: ann.token, body: { message: 'Which is cheaper?', slug } });
+        assert.strictEqual(next.status, 201, next.text);
+        assert.match((await vibeReply(slug, next.body.message.id)).text, /Carrying on/);
+    } finally { plainOnly = false; }
+    const plain = inputs.slice(before).find((p) => p.workflow === 'chat.member.reply');
+    assert.ok(plain, 'Vibe fell back to the plain reply');
+    // OpenVibe.AI server/workflows/chat.js: chat.member.reply's input_schema has transcript: { maxLength: 12000 }.
+    assertGroupKept(plain.input.transcript.split('\n'), 'Plan a long train trip', 'Which is cheaper?', 12000);
 });
 
 t('done', async () => { aiClient._setComplete(null); aiClient._setClient(null); await h.close(); });
