@@ -245,6 +245,76 @@ t('channel !sounds go through the same queue (announce at once, audio in turn)',
     await until(async () => (await aq.getRequest(audio.request_id)).state === 'played', 3000);
 });
 
+t('acceptance-announcement: a sound or /tts is announced only once the queue takes it; a refusal is told to its requester', async () => {
+    // Before, "played !cmd" (and the /tts line) went out and was stored first, and the queue's answer was dropped: a
+    // sound past the room's limit was queued anyway (sounds had no limit), and a refused /tts was shown with no word.
+    const limits = tts.getQueueLimits();
+    const sid = async () => { const id = h.addStream(streamer.id, channelId, { title: 'Queue near its limit' }); await h.ctx.sync(); return id; };
+    const fill = async (stream, n, identityKey = null) => {
+        // Another live process's clip is playing (its lease is fresh: nothing here touches it), the rest wait behind it.
+        await h.db.run(`INSERT INTO audio_requests (room, stream_id, kind, state, label, payload, identity_key, claimed_by, lease_until, started_at, attempts, created_at)
+                        VALUES (?, ?, 'tts', 'playing', 'filler', '{}', ?, 'proc-elsewhere', ?, ?, 1, ?)`, [`stream:${stream}`, stream, identityKey, Date.now() + 600000, Date.now(), Date.now()]);
+        for (let i = 1; i < n; i++) {
+            await h.db.run(`INSERT INTO audio_requests (room, stream_id, kind, state, label, payload, identity_key, created_at)
+                            VALUES (?, ?, 'channel-sound', 'queued', 'filler', '{}', ?, ?)`, [`stream:${stream}`, stream, identityKey, Date.now()]);
+        }
+    };
+    const count = async (sql, params) => Number((await h.db.get(sql, params)).n);
+    // A /tts line carries no stream id: these sockets are each in their own stream, and no other /tts is sent meanwhile.
+    const said = (ws, stream) => ws.all.filter((m) => (m.type === 'chat' && m.message_type === 'channel-sound' && m.stream_id === stream) || m.type === 'tts');
+
+    // The room at its limit: !honk and /tts are refused, told so, and nothing says they played.
+    const full = await sid();
+    await fill(full, limits.maxGlobal);
+    const watch = await joined(h.addUser('watcher1'), '198.51.100.120', full);
+    const asker = await joined(h.addUser('asker1'), '198.51.100.121', full);
+    asker.sendJson({ type: 'chat', message: '!honk' });
+    const no = await asker.next((m) => m.type === 'system' && /queue/.test(m.message));
+    assert.strictEqual(no.message, 'The TTS/sound queue here is full: try again when it has played a few.');
+    const reader = await joined(h.addUser('reader1'), '198.51.100.126', full);
+    reader.sendJson({ type: 'chat', message: '/tts read me please' });
+    const noTts = await reader.next((m) => m.type === 'system' && /queue/.test(m.message));
+    assert.strictEqual(noTts.message, no.message);
+    await h.settle(asker, reader, watch);
+    assert.deepStrictEqual(said(watch, full), [], 'no "played !honk" and no /tts line in the room');
+    assert.deepStrictEqual(said(asker, full), []);
+    assert.deepStrictEqual(said(reader, full), []);
+    assert.strictEqual(await count("SELECT COUNT(*) AS n FROM chat_messages WHERE stream_id = ? AND message_type = 'channel-sound'", [full]), 0, 'no announcement stored');
+    assert.strictEqual(await count('SELECT COUNT(*) AS n FROM audio_requests WHERE room = ?', [`stream:${full}`]), limits.maxGlobal, 'nothing past the limit');
+
+    // A requester at their own limit in a room with places: refused with their own reason.
+    const mine = await sid();
+    const greedy = h.addUser('greedy1');
+    await fill(mine, limits.maxPerUser, `user:${greedy.username}`);
+    const watch2 = await joined(h.addUser('watcher2'), '198.51.100.122', mine);
+    const g = await joined(greedy, '198.51.100.123', mine);
+    g.sendJson({ type: 'chat', message: '!honk' });
+    const mineNo = await g.next((m) => m.type === 'system' && /requests waiting/.test(m.message));
+    assert.strictEqual(mineNo.message, `You already have ${limits.maxPerUser} TTS/sound requests waiting here: try again when one has played.`);
+    await h.settle(g, watch2);
+    assert.deepStrictEqual(said(watch2, mine), []);
+    assert.strictEqual(await count("SELECT COUNT(*) AS n FROM chat_messages WHERE stream_id = ? AND message_type = 'channel-sound'", [mine]), 0);
+
+    // Taken: announced, stored, keyed by its announcement, and its audio follows the announcement.
+    const open = await sid();
+    const watch3 = await joined(h.addUser('watcher3'), '198.51.100.124', open);
+    const ok = await joined(h.addUser('asker3'), '198.51.100.125', open);
+    ok.sendJson({ type: 'chat', message: '!honk' });
+    const ann = await watch3.next((m) => m.type === 'chat' && m.message_type === 'channel-sound' && m.stream_id === open);
+    assert.strictEqual(ann.message, 'played !honk');
+    // Keyed by its announcement before the announcement goes out; the audio (sent to the channel's whole room) follows it.
+    const row = await h.db.get('SELECT id FROM audio_requests WHERE room = ? AND dedupe_key = ?', [`stream:${open}`, `m${ann.id}`]);
+    assert.ok(row, 'the request is keyed by its announcement');
+    const audio = await watch3.next((m) => m.type === 'soundboard-audio' && m.request_id === row.id);
+    assert.ok(watch3.all.indexOf(ann) < watch3.all.indexOf(audio), 'the announcement goes out before the audio');
+    assert.ok(!ok.all.some((m) => m.type === 'system' && /queue|requests waiting/.test(m.message)), 'no refusal for a taken sound');
+    await until(async () => (await aq.getRequest(audio.request_id)).state === 'played', 3000);
+    // /tts with places left: the line is shown as before.
+    const reader3 = await joined(h.addUser('reader3'), '198.51.100.127', open);
+    reader3.sendJson({ type: 'chat', message: '/tts now it fits' });
+    await watch3.next((m) => m.type === 'tts' && m.message === 'now it fits');
+});
+
 // ── A restart, step by step: injected clock, timers, instance id and performer gates, no sleeps ─────────────
 // The same instance id (a restarted process) lives three lives on one database; every wait is a hand-fired timer
 // or a gate the test opens, so each ordering the old code left to chance is forced: a pump asked for while

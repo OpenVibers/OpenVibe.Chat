@@ -7,7 +7,8 @@
  * one row. And a room plays one request at a time across processes: claim() holds the room's advisory lock and
  * takes nothing while the room has a playing row (backed by the one-playing-row partial unique index).
  * And requests that arrive together stay within the room's and the requester's limits: enqueue counts them holding
- * the same room lock, so of two requests for the last place one takes it.
+ * the same room lock, so of two requests for the last place one takes it; and the limits are one policy for every
+ * kind (TTS, channel !sounds, soundboard clips), so whichever kind arrives first the room and the person stay within them.
  * On PostgreSQL (npm run test:pg) the two pumps really run on separate connections.
  */
 const assert = require('assert');
@@ -159,6 +160,59 @@ t("the limits are counted while the room's lock is held (the guard a second proc
         assert.ok(r.queued);
     } finally { db.get = get; }
     assert.deepStrictEqual(seen, [1, 1], 'the room count and the requester count each ran holding the lock');
+});
+
+t('mixed-caller matrix: TTS, !sounds and soundboard clips share one pending policy, whichever arrives first', async () => {
+    // Two processes wired like the chat server: the limits are the queue's policy (init), not each caller's, so the
+    // callers pass none, as chat-server's three callers do. Before, only TTS carried limits: sounds queued past the
+    // room's limit, and whether a TTS got in depended on how many sounds came before it.
+    const policy = () => ({ maxRoom: 3, maxPerRequester: 2 });
+    const wire = (name) => {
+        delete require.cache[QUEUE];
+        const q = require(QUEUE);
+        delete require.cache[QUEUE];
+        q.init({ performers: {}, deliver: () => {}, instanceId: `proc-m${name}`, heartbeat: false, limits: policy });
+        return q;
+    };
+    const p = wire('a'), r = wire('b');
+    await Promise.all([p.stop(), r.stop()]);   // nothing plays: every request stays pending
+    const kinds = ['tts', 'channel-sound', 'soundboard'];
+    const pending = async (room, who = null) => Number((await db.get(
+        `SELECT COUNT(*) AS n FROM audio_requests WHERE room = ? AND state IN ('queued', 'playing')${who ? ' AND identity_key = ?' : ''}`,
+        who ? [room, who] : [room])).n);
+    let stream = 9700;
+    // One arrival at a time, in each order: the room takes 3 of 4 whatever the kinds and their order.
+    for (const order of [['channel-sound', 'soundboard', 'tts', 'tts'], ['tts', 'tts', 'channel-sound', 'soundboard'], ['soundboard', 'tts', 'channel-sound', 'tts']]) {
+        const sid = stream++;
+        const outs = [];
+        for (const [i, kind] of order.entries()) outs.push(await (i % 2 ? r : p).enqueue({ kind, streamId: sid, identityKey: `id:o${i}`, label: kind, payload: {} }));
+        assert.deepStrictEqual(outs.map((o) => o.queued), [true, true, true, false], `${order}: ${JSON.stringify(outs)}`);
+        assert.deepStrictEqual({ reason: outs[3].reason, limit: outs[3].limit, max: outs[3].max }, { reason: 'full', limit: 'room', max: 3 });
+        assert.strictEqual(await pending(`stream:${sid}`), 3, order.join());
+    }
+    // Arriving together for the room's last place, every kind first and last, from both processes: one gets it.
+    for (const pre of kinds) {
+        for (const arrivals of [kinds, [...kinds].reverse()]) {
+            const sid = stream++;
+            for (const i of [0, 1]) await p.enqueue({ kind: pre, streamId: sid, identityKey: `id:pre${i}`, label: 'pre', payload: {} });
+            const outs = await Promise.all(arrivals.flatMap((kind, i) => [p, r].map((q, j) => q.enqueue({ kind, streamId: sid, identityKey: `id:a${i}${j}`, label: kind, payload: {} }))));
+            assert.strictEqual(outs.filter((o) => o.queued).length, 1, `${pre} then ${arrivals}: ${JSON.stringify(outs)}`);
+            assert.ok(outs.filter((o) => !o.queued).every((o) => o.reason === 'full' && o.limit === 'room'), JSON.stringify(outs));
+            assert.strictEqual(await pending(`stream:${sid}`), 3);
+        }
+    }
+    // One person's last place, whichever of their kinds came first: of their other two kinds at once, one gets it.
+    for (const pre of kinds) {
+        const sid = stream++;
+        await r.enqueue({ kind: pre, streamId: sid, identityKey: 'id:one', label: 'pre', payload: {} });
+        const outs = await Promise.all(kinds.filter((k) => k !== pre).map((kind, i) => (i ? r : p).enqueue({ kind, streamId: sid, identityKey: 'id:one', label: kind, payload: {} })));
+        assert.strictEqual(outs.filter((o) => o.queued).length, 1, `${pre}: ${JSON.stringify(outs)}`);
+        const no = outs.find((o) => !o.queued);
+        assert.deepStrictEqual({ reason: no.reason, limit: no.limit, max: no.max }, { reason: 'full', limit: 'requester', max: 2 });
+        assert.strictEqual(await pending(`stream:${sid}`, 'id:one'), 2);
+    }
+    // A caller's own limit still replaces the policy's (the checks above this one pass theirs).
+    assert.strictEqual((await p.enqueue({ kind: 'tts', streamId: stream, identityKey: 'id:x', label: 'own', payload: {}, maxRoom: 50, maxPerRequester: 50 })).queued, true);
 });
 
 t.run(async () => { if (a) a.stop(); if (b) b.stop(); });

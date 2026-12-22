@@ -61,6 +61,11 @@ const REPEAT_WINDOW_MS = 30 * 1000;   // the repeat guard (_repeats): the same l
 const REPEAT_MAX = 3;
 const SOUNDBOARD_STREAM_MAX_PER_WINDOW = 15;
 const SOUNDBOARD_STREAM_WINDOW_MS = 60 * 1000;
+/** What a requester is told when the room's audio queue refuses their TTS or sound as full (audioQueue.enqueue). */
+function audioQueueRefusal(r) {
+    if (r && r.limit === 'requester') return `You already have ${r.max} TTS/sound requests waiting here: try again when one has played.`;
+    return 'The TTS/sound queue here is full: try again when it has played a few.';
+}
 const GOTTI_GIF_URL = 'https://media1.tenor.com/m/Y-GsLUQT9LQAAAAd/deez-something-came-in-the-mail-today.gif';
 const GOTTI_CAPTION = 'Something came in the mail today... deez nuts. GOTTI!';
 // Sub-only mode (WS-I task 6): who may chat is decided in _chatRulesBlock.
@@ -282,6 +287,13 @@ class ChatServer {
                 soundboard: async (row, p) => await this._makeSoundboardAudio(p),
             },
             deliver: async (row, frame) => await this._broadcastTtsPayload(row.stream_id, row.channel_user_id, frame),
+            // One pending policy for every kind (TTS, channel !sounds, soundboard clips): the TTS settings' room limit
+            // (tts_max_queue_global) and per-requester limit (tts_max_queue_per_user), read at each request, so
+            // whichever arrives first a room never holds more than its limit and a person never more than theirs.
+            limits: () => {
+                const l = ttsEngine.getQueueLimits();
+                return { maxRoom: l.maxGlobal, maxPerRequester: l.maxPerUser };
+            },
         });
         try { await audioQueue.recover(); } catch (err) { console.warn('[AudioQueue] recover failed:', err.message); }
 
@@ -1951,69 +1963,81 @@ class ChatServer {
             const username = relay ? relay.username
                 : (client.user ? (client.user.display_name || client.user.username) : (client.anonId || 'someone'));
 
-            // Announce as a RICH chat message (same identity/cosmetics/tag as a normal
-            // message) so it shows the user's nametag, badges, avatar and cosmetics —
-            // not a plain "x played !command" text line.
-            const soundMsg = {
-                type: 'chat',
-                username,
-                core_username: relay ? null : (client.user ? client.user.username : null),
-                user_id: client.user?.id || null,
-                subject: relay ? null : (client.user?.subject_id || null),
-                anon_id: relay ? null : client.anonId,
-                role: relay ? (relay.role || 'external') : (client.user ? client.user.role : 'anon'),
-                message: `played !${cmd}`,
-                message_type: 'channel-sound',
-                sound: { command: cmd, pitch: mods.pitch, speed: mods.speed, pitchShift: mods.pitchShift, args: (args || []).join(' '), emoteCode: sound.emote_code || '' },
-                stream_id: client.streamId,
-                is_global: !client.streamId,
-                avatar_url: (relay ? relay.avatar_url : client.user?.avatar_url) || null,
-                profile_color: (relay ? relay.profile_color : client.user?.profile_color) || '#999',
-                source_platform: relay ? relay.sourcePlatform : undefined,
-                timestamp: new Date().toISOString(),
-            };
-            if (!relay && client.user?.id) {
-                try {
-                    const cp = cosmetics.getCosmeticProfile(client.user.id);
-                    if (cp.nameFX) soundMsg.nameFX = cp.nameFX;
-                    if (cp.particleFX) soundMsg.particleFX = cp.particleFX;
-                    if (cp.hatFX) soundMsg.hatFX = cp.hatFX;
-                    if (cp.badgeFX) soundMsg.badgeFX = cp.badgeFX;
-                } catch { /* non-critical */ }
-                try {
-                    const tagProfile = tags.getTagProfile(client.user.id);
-                    if (tagProfile) soundMsg.tag = tagProfile;
-                } catch { /* non-critical */ }
-            }
-            // Persist the announce so it survives a reload — history rebuilds the
-            // rich sound row from metadata (the audio itself is never replayed).
-            try {
-                const saved = await db.saveChatMessage({
-                    stream_id: client.streamId || null,
-                    channel_user_id: stream.user_id,
-                    user_id: client.user?.id,
-                    anon_id: relay ? null : client.anonId,
-                    username,
-                    message: soundMsg.message,
-                    message_type: 'channel-sound',
-                    is_global: false,
-                    source_platform: relay ? relay.sourcePlatform : null,
-                    metadata: { sound: soundMsg.sound },
-                });
-                if (saved.lastInsertRowid) soundMsg.id = Number(saved.lastInsertRowid);
-            } catch { /* non-critical */ }
-            await this.broadcastToStream(client.streamId, soundMsg);
-            // Also surface it on the global chat feed / global overlay (with stream_channel).
-            await this.forwardToGlobal(client.streamId, soundMsg);
-            await audioQueue.enqueue({
+            // Admitted first, under the queue's one pending policy (audioQueue.init above): "played !cmd" is announced
+            // and stored only for a sound the queue took; a refused one is told to its requester, nothing says it played.
+            const admitted = await audioQueue.enqueue({
                 kind: 'channel-sound',
                 streamId: client.streamId,
                 requestedBy: username,
                 identityKey: relay ? `relay:${relay.username}` : (client.user ? `user:${client.user.username}` : `anon:${client.anonId}`),
                 label: `!${cmd}`,
                 payload: { username, title: `!${cmd}`, file: sound.url, mimeType: sound.mime || 'audio/mpeg', seconds: Number(sound.duration_seconds) || 0, pitch: mods.pitch, speed: mods.speed, pitchShift: mods.pitchShift },
-                dedupeKey: soundMsg.id ? `m${soundMsg.id}` : null,
+                start: false,
             });
+            if (!admitted.queued) {
+                if (ws && admitted.reason === 'full') this.sendTo(ws, { type: 'system', message: audioQueueRefusal(admitted) });
+                return;
+            }
+            try {
+                // Announce as a RICH chat message (same identity/cosmetics/tag as a normal
+                // message) so it shows the user's nametag, badges, avatar and cosmetics —
+                // not a plain "x played !command" text line.
+                const soundMsg = {
+                    type: 'chat',
+                    username,
+                    core_username: relay ? null : (client.user ? client.user.username : null),
+                    user_id: client.user?.id || null,
+                    subject: relay ? null : (client.user?.subject_id || null),
+                    anon_id: relay ? null : client.anonId,
+                    role: relay ? (relay.role || 'external') : (client.user ? client.user.role : 'anon'),
+                    message: `played !${cmd}`,
+                    message_type: 'channel-sound',
+                    sound: { command: cmd, pitch: mods.pitch, speed: mods.speed, pitchShift: mods.pitchShift, args: (args || []).join(' '), emoteCode: sound.emote_code || '' },
+                    stream_id: client.streamId,
+                    is_global: !client.streamId,
+                    avatar_url: (relay ? relay.avatar_url : client.user?.avatar_url) || null,
+                    profile_color: (relay ? relay.profile_color : client.user?.profile_color) || '#999',
+                    source_platform: relay ? relay.sourcePlatform : undefined,
+                    timestamp: new Date().toISOString(),
+                };
+                if (!relay && client.user?.id) {
+                    try {
+                        const cp = cosmetics.getCosmeticProfile(client.user.id);
+                        if (cp.nameFX) soundMsg.nameFX = cp.nameFX;
+                        if (cp.particleFX) soundMsg.particleFX = cp.particleFX;
+                        if (cp.hatFX) soundMsg.hatFX = cp.hatFX;
+                        if (cp.badgeFX) soundMsg.badgeFX = cp.badgeFX;
+                    } catch { /* non-critical */ }
+                    try {
+                        const tagProfile = tags.getTagProfile(client.user.id);
+                        if (tagProfile) soundMsg.tag = tagProfile;
+                    } catch { /* non-critical */ }
+                }
+                // Persist the announce so it survives a reload — history rebuilds the
+                // rich sound row from metadata (the audio itself is never replayed).
+                try {
+                    const saved = await db.saveChatMessage({
+                        stream_id: client.streamId || null,
+                        channel_user_id: stream.user_id,
+                        user_id: client.user?.id,
+                        anon_id: relay ? null : client.anonId,
+                        username,
+                        message: soundMsg.message,
+                        message_type: 'channel-sound',
+                        is_global: false,
+                        source_platform: relay ? relay.sourcePlatform : null,
+                        metadata: { sound: soundMsg.sound },
+                    });
+                    if (saved.lastInsertRowid) soundMsg.id = Number(saved.lastInsertRowid);
+                } catch { /* non-critical */ }
+                if (soundMsg.id) await audioQueue.setKey(admitted.id, `m${soundMsg.id}`).catch(() => {});
+                await this.broadcastToStream(client.streamId, soundMsg);
+                // Also surface it on the global chat feed / global overlay (with stream_channel).
+                await this.forwardToGlobal(client.streamId, soundMsg);
+            } finally {
+                // Its turn comes after the announcement.
+                audioQueue.pump(admitted.room).catch((err) => console.warn('[AudioQueue] pump:', err.message));
+            }
         } catch (err) {
             console.error('[ChannelSound] trigger error:', err.message);
         }
@@ -2083,10 +2107,9 @@ class ChatServer {
                             }
                         } catch { /* non-critical */ }
                     }
-                    await this._broadcastToRoom(client, ttsMsg);
-
-                    // Also synthesize server-side TTS for site-wide mode
-                    await this.synthesizeAndBroadcastTTS(
+                    // Also synthesize server-side TTS for site-wide mode. Queued first, under the queue's one pending
+                    // policy: a /tts the queue refuses as full is not shown to the room; its requester is told why.
+                    const queued = await this.synthesizeAndBroadcastTTS(
                         client.streamId,
                         ttsMsg.username,
                         args,
@@ -2097,6 +2120,11 @@ class ChatServer {
                         null,
                         client.user ? client.user.id : null
                     );
+                    if (queued && !queued.queued && queued.reason === 'full') {
+                        this.sendTo(ws, { type: 'system', message: audioQueueRefusal(queued) });
+                        break;
+                    }
+                    await this._broadcastToRoom(client, ttsMsg);
                 }
                 break;
 
@@ -2453,7 +2481,6 @@ class ChatServer {
 
             // The chatter's Network subject, so Exchange speech runs on their allowance (M26 step 3).
             const personSubject = personUserId ? await db.subjectFor(personUserId).catch(() => null) : null;
-            const limits = ttsEngine.getQueueLimits();
             const r = await audioQueue.enqueue({
                 kind: 'tts',
                 streamId: streamId || null,
@@ -2463,8 +2490,6 @@ class ChatServer {
                 label: String(text || '').slice(0, 300),
                 payload: { streamId: streamId || null, channelUserId: channelUserId || null, username, text, voiceFX: voiceFX || null, sourcePlatform: sourcePlatform || null, identityKey: identityKey || null, ttsKey: ttsKey || null, personSubject: personSubject || null },
                 dedupeKey: ttsKey ? `tts:${ttsKey}` : null,
-                maxRoom: limits.maxGlobal,
-                maxPerRequester: limits.maxPerUser,
             });
             if (!r.queued && r.reason === 'duplicate') console.log(`[TTS] deduped duplicate synth for ${username} in ${queueKey} (same message id)`);
             return r;
@@ -2672,54 +2697,65 @@ class ChatServer {
             const coreUsername = client.user?.username || null;
             const role = client.user ? client.user.role : 'anon';
 
-            const sbMsg = {
-                type: 'chat',
-                username,
-                core_username: coreUsername,
-                user_id: client.user?.id || null,
-                subject: client.user?.subject_id || null,
-                anon_id: client.anonId,
-                role,
-                stream_id: streamId,
-                avatar_url: client.user?.avatar_url || null,
-                profile_color: client.user?.profile_color || '#999',
-                message_type: 'soundboard',
-                message: `played ${result.title}`,
-                soundboard: {
-                    soundId: result.soundId,
-                    title: result.title,
-                    sourceUrl: result.sourceUrl,
-                    pitch: parsed.pitch,
-                    speed: parsed.speed,
-                    pitchShift: parsed.pitchShift,
-                },
-                timestamp: new Date().toISOString(),
-            };
-            // Persist so the announce survives a reload (rebuilt from metadata).
-            try {
-                const saved = await db.saveChatMessage({
-                    stream_id: streamId,
-                    user_id: client.user?.id,
-                    anon_id: client.anonId,
-                    username,
-                    message: sbMsg.message,
-                    message_type: 'soundboard',
-                    is_global: false,
-                    metadata: { soundboard: sbMsg.soundboard },
-                });
-                if (saved.lastInsertRowid) sbMsg.id = Number(saved.lastInsertRowid);
-            } catch { /* non-critical */ }
-            await this.broadcastToStream(streamId, sbMsg);
-
-            await audioQueue.enqueue({
+            // Admitted first, under the queue's one pending policy (audioQueue.init above): "played <clip>" is announced
+            // and stored only for a clip the queue took; a refused one is told to its requester, nothing says it played.
+            const admitted = await audioQueue.enqueue({
                 kind: 'soundboard',
                 streamId,
                 requestedBy: username,
                 identityKey: client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
                 label: result.title,
                 payload: { username, soundId: result.soundId, pitch: parsed.pitch, speed: parsed.speed, pitchShift: parsed.pitchShift },
-                dedupeKey: sbMsg.id ? `m${sbMsg.id}` : null,
+                start: false,
             });
+            if (!admitted.queued) {
+                if (admitted.reason === 'full') this.sendTo(ws, { type: 'system', message: audioQueueRefusal(admitted) });
+                return;
+            }
+            try {
+                const sbMsg = {
+                    type: 'chat',
+                    username,
+                    core_username: coreUsername,
+                    user_id: client.user?.id || null,
+                    subject: client.user?.subject_id || null,
+                    anon_id: client.anonId,
+                    role,
+                    stream_id: streamId,
+                    avatar_url: client.user?.avatar_url || null,
+                    profile_color: client.user?.profile_color || '#999',
+                    message_type: 'soundboard',
+                    message: `played ${result.title}`,
+                    soundboard: {
+                        soundId: result.soundId,
+                        title: result.title,
+                        sourceUrl: result.sourceUrl,
+                        pitch: parsed.pitch,
+                        speed: parsed.speed,
+                        pitchShift: parsed.pitchShift,
+                    },
+                    timestamp: new Date().toISOString(),
+                };
+                // Persist so the announce survives a reload (rebuilt from metadata).
+                try {
+                    const saved = await db.saveChatMessage({
+                        stream_id: streamId,
+                        user_id: client.user?.id,
+                        anon_id: client.anonId,
+                        username,
+                        message: sbMsg.message,
+                        message_type: 'soundboard',
+                        is_global: false,
+                        metadata: { soundboard: sbMsg.soundboard },
+                    });
+                    if (saved.lastInsertRowid) sbMsg.id = Number(saved.lastInsertRowid);
+                } catch { /* non-critical */ }
+                if (sbMsg.id) await audioQueue.setKey(admitted.id, `m${sbMsg.id}`).catch(() => {});
+                await this.broadcastToStream(streamId, sbMsg);
+            } finally {
+                // Its turn comes after the announcement.
+                audioQueue.pump(admitted.room).catch((err) => console.warn('[AudioQueue] pump:', err.message));
+            }
         } catch (err) {
             if (String(text || '').trim().startsWith('!sb')) {
                 this.sendTo(ws, { type: 'system', message: err.message || 'Could not load that 101soundboards clip.' });
