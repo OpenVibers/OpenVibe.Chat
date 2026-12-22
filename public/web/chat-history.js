@@ -2,44 +2,72 @@
 (function (root) {
   'use strict';
   root.OvChatHistory = {
-    attach: function (feed, state, fetchPage, render, hasMore, roomFeed, refresh) {
+    attach: function (feed, state, fetchPage, render, hasMore, roomFeed, refresh, before) {
       if (!feed) return;
       var loading = false, more = hasMore !== false;
+      var maxPages = 8;
       if (state) { state.hidden = more; state.textContent = more ? '' : 'The start of the chat'; }
-      function load() {
+      function visualAnchor(row) {
+        return roomFeed ? roomFeed.visualAnchor(row) : (row.closest && row.closest('.oc-global-room')) || row;
+      }
+      async function load() {
         if (loading || !more) return;
         var first = feed.querySelector('[data-id]');
-        if (!first) return;
+        var cursor = Number(before || (first && first.dataset.id));
+        if (!cursor) return;
         loading = true;
         if (state) { state.hidden = false; state.textContent = 'Loading earlier messages'; }
-        var cursor = Number(first.dataset.id), top = (roomFeed ? roomFeed.visualAnchor(first) : first).getBoundingClientRect().top;
-        fetchPage(cursor).then(function (page) {
-          if (!page || !Array.isArray(page.messages)) {
-            if (state) { state.textContent = ''; state.hidden = true; }
-            return;
+        var top = first && visualAnchor(first).getBoundingClientRect().top;
+        var scanned = 0, rendered = false;
+        try {
+          while (more && scanned < maxPages) {
+            var page = await fetchPage(cursor);
+            if (!page || !Array.isArray(page.messages)) break;
+            scanned++;
+            var anchor = first && feed.querySelector('[data-id="' + first.dataset.id + '"]');
+            var insertBefore = (!roomFeed && anchor && visualAnchor(anchor)) || (state && state.nextSibling) || feed.firstChild;
+            // APIs return each page newest first; insert oldest first to retain the feed's chronological display.
+            var rows = [], seen = new Set();
+            page.messages.slice().reverse().forEach(function (message) {
+              if (!message || seen.has(message.id) || feed.querySelector('[data-id="' + Number(message.id) + '"]')) return;
+              var row = render(message);
+              if (!row) return;
+              seen.add(message.id);
+              rows.push(row);
+              if (!roomFeed) feed.insertBefore(row, insertBefore);
+            });
+            if (roomFeed) roomFeed.older(rows, anchor);
+            rendered = rows.length > 0;
+            if (refresh && rendered) refresh();
+            if (anchor) feed.scrollTop += visualAnchor(anchor).getBoundingClientRect().top - top;
+            more = !!page.more;
+            // Global gives the oldest scanned id even when the server or renderer drops the entire page.
+            var next = Number(page.next_before);
+            if (!(next > 0 && next < cursor)) break;
+            before = cursor = next;
+            if (rendered) break;
           }
-          var anchor = feed.querySelector('[data-id="' + first.dataset.id + '"]');
-          // APIs return each page newest first; insert oldest first to retain the feed's chronological display.
-          var rows = [], seen = new Set();
-          page.messages.slice().reverse().forEach(function (message) {
-            if (!message || seen.has(message.id) || feed.querySelector('[data-id="' + Number(message.id) + '"]')) return;
-            var row = render(message);
-            if (!row) return;
-            seen.add(message.id);
-            if (roomFeed) rows.push(row);
-            else feed.insertBefore(row, anchor || (state && state.nextSibling) || feed.firstChild);
-          });
-          if (roomFeed) { roomFeed.older(rows, anchor); refresh(); }
-          more = !!page.more;
+        } catch (_) { /* A later scroll retries from the last successfully scanned page. */ }
+        finally {
           if (state) {
             state.textContent = more ? '' : 'The start of the chat';
             state.hidden = more;
+            if (more && before && !rendered && scanned === maxPages) {
+              var button = state.ownerDocument.createElement('button');
+              button.type = 'button';
+              button.className = 'oc-find-more';
+              button.textContent = 'Load earlier messages';
+              button.addEventListener('click', load);
+              state.appendChild(button);
+              state.hidden = false;
+            }
           }
-          if (anchor) feed.scrollTop += (roomFeed ? roomFeed.visualAnchor(anchor) : anchor).getBoundingClientRect().top - top;
-        }).catch(function () { if (state) { state.textContent = ''; state.hidden = true; } }).finally(function () { loading = false; });
+          loading = false;
+        }
       }
       feed.addEventListener('scroll', function () { if (feed.scrollTop < 600) load(); });
       feed.scrollTop = feed.scrollHeight;
+      if (before && !feed.querySelector('[data-id]')) load();
       return { load: load };
     }
   };

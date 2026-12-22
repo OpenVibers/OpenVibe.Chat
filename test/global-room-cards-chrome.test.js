@@ -395,6 +395,9 @@ function mockWire(realHistory = false) {
         } finally {
             await browser.send('Target.disposeBrowserContext', { browserContextId: context.id });
         }
+        const phrase = 'Room scope sample';
+        const firstAi = await viewer(other, phrase + ' on first paint');
+        const firstReply = Number((await save({ is_global: true, message: 'Reply on first paint', reply_to_id: firstAi })).lastInsertRowid);
         const fallback = await browser.newContext();
         try {
             const pg = await b.openPage(browser, fallback, { width: 390, height: 900,
@@ -407,14 +410,37 @@ function mockWire(realHistory = false) {
             assert.equal(await pg.evaluate('typeof window.OvGlobalRoomFeed'), 'undefined');
             assert.ok(await pg.evaluate("!!document.querySelector('.oc-global-room .chat-ai-badge')"),
                 'server-rendered AI messages stay available in their own cards');
-            const roomOnly = await viewer(other, 'Keep this viewer in Night Garden');
-            const person = Number((await save({ is_global: true, message: 'Ordinary Global message during reconnect' })).lastInsertRowid);
             const row = (id) => pg.evaluate(`!!document.querySelector('#oc-feed [data-id="${id}"]')`);
+            const quote = (id) => pg.evaluate(`document.querySelector('#oc-feed [data-id="${id}"] .oc-reply-to')?.textContent || ''`);
+            assert.ok(!(await quote(firstReply)).includes(phrase), 'first paint keeps the room text inside its card');
+            const roomOnly = await viewer(other, phrase + ' while offline');
+            const person = Number((await save({ is_global: true, reply_to_id: roomOnly, message: phrase + ' in ordinary Global' })).lastInsertRowid);
+            const secondPerson = Number((await save({ is_global: true, reply_to_id: person, message: 'Ordinary Global reply' })).lastInsertRowid);
             await pg.evaluate('window.chatSocket.onclose()');
             await b.eventually(async () => {
                 assert.ok(await row(person), 'ordinary Global messages still recover without the room asset');
             }, { timeout: 8000 });
             assert.equal(await row(roomOnly), false, 'a recovered AI viewer cannot appear outside a room card');
+            assert.ok(!(await quote(person)).includes(phrase), 'the recovered quote cannot carry room text into Global');
+            assert.match(await quote(secondPerson), /in ordinary Global/, 'ordinary quotes still carry their text');
+
+            await pg.evaluate(`receiveChat(${JSON.stringify(wire('room', 900, phrase + ' live', true))})`);
+            assert.equal(await row(900), false, 'a live AI viewer cannot appear outside a room card');
+            await pg.evaluate(`document.querySelector('#oc-feed [data-id="${person}"]').remove();
+                document.getElementById('oc-find').click();
+                const field = document.querySelector('.oc-find-input');
+                field.value = ${JSON.stringify(phrase)};
+                field.dispatchEvent(new Event('input', { bubbles: true }));`);
+            await b.eventually(async () => {
+                assert.deepEqual(await pg.evaluate("Array.from(document.querySelectorAll('.oc-find-words'), x => x.textContent)"),
+                    [phrase + ' in ordinary Global'], 'Find omits viewers while preserving ordinary Global matches');
+            }, { timeout: 6000 });
+            await pg.evaluate("document.querySelector('.oc-find-go').click()");
+            await b.eventually(async () => {
+                assert.equal(await pg.evaluate("document.querySelector('.oc-find-row.is-hit .oc-find-words')?.textContent"), phrase + ' in ordinary Global');
+            }, { timeout: 6000 });
+            assert.doesNotMatch(await pg.evaluate("document.querySelector('.oc-find-list').textContent"), /sample on first paint|while offline/,
+                'older Find context cannot put room viewers in its flat list');
         } finally {
             await browser.send('Target.disposeBrowserContext', { browserContextId: fallback.id });
         }
