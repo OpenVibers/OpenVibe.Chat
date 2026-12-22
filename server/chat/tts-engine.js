@@ -583,7 +583,15 @@ function synthesizeEspeak(text, voiceDef) {
  */
 // Common gTLDs; every 2-letter TLD is accepted as a country code. Mirrors chat-shared.js.
 const _TTS_TLDS = new Set('com net org io co gg tv me app dev xyz info biz live tech online site store blog news wiki gov edu mil int tools quest link click stream fm to ly gl sh cc ws pro club shop art design games game media cloud email fun life world today space website host page video chat social band lol wtf money'.split(/\s+/));
-function _realTld(tld) { tld = String(tld || '').toLowerCase(); return tld.length === 2 || _TTS_TLDS.has(tld); }
+// The endings that are not Latin letters; any other Unicode word after a dot is a word ("да.нет/может").
+const _TTS_UNICODE_TLDS = new Set(('рф рус укр бел мкд срб бг қаз мон онлайн сайт орг ком москва дети католик 中国 中國 公司 网络 網路 网址 网站 香港 台灣 台湾 澳門 新加坡 在线 中文网 商城 ' +
+    '我爱你 集团 公益 政务 游戏 手机 한국 닷컴 닷넷 みんな コム भारत संगठन नेट कॉम ভারত বাংলা இந்தியா இலங்கை சிங்கப்பூர் భారత్ ભારત ਭਾਰਤ ලංකා ไทย คอม ລາວ السعودية امارات ایران ' +
+    'مصر موقع شبكة المغرب الجزائر تونس قطر عمان الاردن فلسطين سورية عراق پاکستان بھارت קום ישראל ευ ελ გე հայ').split(' '));
+function _realTld(tld) {
+    tld = String(tld || '').toLowerCase();
+    if (/^[a-z]+$/.test(tld)) return tld.length === 2 || _TTS_TLDS.has(tld);
+    return /^xn--[a-z0-9-]+$/.test(tld) || _TTS_UNICODE_TLDS.has(tld);
+}
 // Shorten a username for speech: collapse long same-character runs ("WWWW…" → "W") and cap length.
 function ttsUsername(name) {
     if (!name) return name;
@@ -591,22 +599,232 @@ function ttsUsername(name) {
     if (n.length > 18) n = n.slice(0, 18);
     return n;
 }
+// A host's label is any run without a separator or a sign of the ASCII ones (but - and _); a dot may be one of the wide ones.
+const LABEL = '[^\\s\\x00-\\x2c\\x2e\\x2f\\x3a-\\x40\\x5b-\\x5e\\x60\\x7b-\\x7f。．｡]+', DOTS = /[.。．｡]/;
+const HOST = new RegExp(`(?:${LABEL}[.。．｡])+${LABEL}`, 'gu'), HOST_HERE = new RegExp(HOST.source, 'uy');
+const IP = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const SCHEME = /[a-z][a-z0-9+.-]{0,24}(?::|%(?:25)*3a)(?:[/\\]|%(?:25)*(?:2f|5c)){2}/i;
+/** The host that starts at a place in a word: { labels up to a real ending, or null for none; end; more: a port or a path follows }. */
+function hostAt(word, at) {
+    HOST_HERE.lastIndex = at;
+    const m = HOST_HERE.exec(word);
+    if (!m) return null;
+    const all = m[0].split(DOTS);
+    let k = all.length;
+    while (k > 1 && !_realTld(all[k - 1])) k--;
+    const end = at + m[0].length, more = /^\.?(?::\d+)?[/?#\\]/.test(word.slice(end, end + 12));
+    return { labels: k > 1 ? all.slice(0, k) : null, ip: IP.test(m[0]), text: m[0], end, more: more || /^:\d+$/.test(word.slice(end)) };
+}
+/** What may be said of a host: the plain name before its ending ("example" of www.example.co.uk), else "a site". */
+function siteName(host) {
+    const h = hostAt(host, 0);
+    if (!h || !h.labels || h.labels.length !== h.text.split(DOTS).length || !/^(?::\d*)?[)\]}>"'`*,.;:!?|~_]*$/.test(host.slice(h.end))) return 'a site';
+    const l = h.labels[0].toLowerCase() === 'www' && h.labels.length > 2 ? h.labels.slice(1) : h.labels;
+    const name = l[l.length - 2 - (l.length > 2 && /^(?:co|com|org|net|ac|gov|edu)$/i.test(l[l.length - 2]))];
+    return /^[a-z0-9-]+$/i.test(name) && !/^xn--/i.test(name) ? name : 'a site';
+}
 /**
- * Replace only REAL links with a spoken description; leave non-link text (typos like
- * "I.gkt" whose ".gkt" is not a real TLD) untouched so TTS doesn't announce fake links.
+ * The link in one word, or null: { at, site }. It runs from `at` to the word's end, whatever that holds, and only `site`
+ * is ever said of it. Of what stands before a host's last @ (a name and a password) nothing is said, not even as a site.
  */
-function replaceUrlsForTTS(text, username) {
+function linkIn(word) {
+    const start = /^[("'<[{`*_~|“‘«]*/.exec(word)[0].length;
+    const from = (at, rest) => {
+        const authority = /^[^/?#\\]*/.exec(rest)[0], person = authority.lastIndexOf('@');
+        return { at: person >= 0 || word.slice(start, at).includes('@') ? start : at, site: siteName(authority.slice(person + 1)) };
+    };
+    const scheme = SCHEME.exec(word);
+    if (scheme) {
+        const rest = word.slice(scheme.index + scheme[0].length);
+        if (!scheme[0].includes('%')) return from(scheme.index, rest);
+        // Pasted percent-encoded: its separators are escapes too, and a password's can't be told from them.
+        if (/@|%(?:25)*40/i.test(rest)) return { at: scheme.index, site: 'a site' };
+        return from(scheme.index, rest.replace(/%(?:25)*(?:2f|3f|23|26|5c)/gi, '/').replace(/%(?:25)*3a/gi, ':'));
+    }
+    const bare = /(?:^|[^\p{L}\p{N}:/\\%])([/\\]{2})(?=[^\s/\\])/u.exec(word);   // //host/path
+    if (bare) {
+        const at = bare.index + bare[0].length, rest = word.slice(at), person = /^[^/?#\\]*/.exec(rest)[0].lastIndexOf('@');
+        const h = hostAt(word, at + person + 1);
+        if (h && (h.labels || h.more)) return from(at - 2, rest);
+    }
+    const www = /(?<![\p{L}\p{M}\p{N}_-])www[.。．｡](?=[^\s.])/iu.exec(word);
+    if (www) return from(www.index, word.slice(www.index));
+    const isLink = (h) => h && (h.labels ? h.more || /^[\x00-\x7f]*$/.test(h.text) || (/^[\p{L}\p{M}\p{N}.-]+$/u.test(h.text) && /^[a-z]+$/i.test(h.labels[h.labels.length - 1]))
+        : h.more && (h.ip || /[?&#][^\s=]+=/.test(word.slice(h.end))));
+    const first = hostAt(word, start);
+    if (isLink(first) && (first.more || first.end === word.length)) return { at: start, site: siteName(first.text) };
+    // name:password@host, or an address to write to.
+    for (let i = word.lastIndexOf('@'); i >= start; i = i ? word.lastIndexOf('@', i - 1) : -1) {
+        const h = hostAt(word, i + 1);
+        if (h && (h.labels || ((h.more || h.ip) && word.slice(start, i).includes(':')))) return { at: start, site: siteName(h.text) };
+    }
+    for (const m of word.matchAll(HOST)) {
+        const h = hostAt(word, m.index);
+        if (isLink(h)) return { at: m.index, site: h.labels ? siteName(h.labels.join('.')) : 'a site' };
+    }
+    if (/\.|%(?:25)*2e/i.test(word) && /%(?:25)*(?:2f|3f|3d|40|5c)/i.test(word)) return { at: start, site: 'a site' };
+    return null;
+}
+/**
+ * Whether a word linkIn could not name is still shaped like an address: a host nobody knows (intranet, localhost, a made-up
+ * or new ending) with a port, a path or a person before it. It is said as "a site": a word too many called a link costs
+ * less than a path or a password read to a room. Ordinary words with these signs stay words: and/or, 24/7, 1.5/day,
+ * rating:10/10, @a/@b, /@name, me@home, f@#k.
+ */
+const TOKEN = /(?=[\w-]*\d)(?=[\w-]*[a-z])[\w-]{16,}/i;
+function shapedLikeAddress(word) {
+    if (/[/\\]{2}[\p{L}\p{N}[@%][^\s/\\]*[.:/?#@\\%&=][^\s/\\]/u.test(word)) return true;                                // //host/path
+    if (/^[^\p{L}\p{N}]*[a-z][a-z0-9+.-]{1,24}:[/\\][^\s/\\]/iu.test(word)) return true;                  // file:/path
+    if (/[?&#][^\s=?&#]{1,64}=[^\s=]/.test(word)) return true;                                          // ?key=value
+    if (/%(?:25)*(?:2f|5c|3a|3f|40)/i.test(word) && /\p{L}/u.test(word.replace(/%(?:25)*[0-9a-f]{2}/gi, ''))) return true;
+    if (/[/\\=&?#%]/.test(word) && TOKEN.test(word)) return true;                                       // a key in a path
+    if (/[\p{L}\p{N}][^\s@]*@[^\s@]/u.test(word) && /[:/\\]|\.\p{L}/u.test(word)
+        && !/^[^\p{L}\p{N}@]*@?[\p{L}\p{N}_-]+(?:[/&,+|:]+@[\p{L}\p{N}_-]+)+[^\p{L}\p{N}@]*$/u.test(word)) return true;   // name:password@host
+    // localhost and [::1] with a port, a path, a query or a fragment (localhost:3000, [::1]#x)
+    const local = '(?::\\d{1,5}(?![\\p{L}\\p{N}])|(?::\\d+)?[/\\\\?#].)';
+    if (new RegExp(`(?:^|[^\\p{L}\\p{N}])localhost${local}`, 'iu').test(word) || new RegExp(`\\[[0-9a-f:.]*:[0-9a-f:.]*\\]${local}`, 'iu').test(word) || /::[0-9a-f:.]*[/\\?#]\D/i.test(word)) return true;
+    const port = /(?:^|[^\p{L}\p{N}])\p{L}[\p{L}\p{N}_-]*:\d{2,5}([/\\?#].*)$/u.exec(word);                 // host:8080/path
+    if (port && !/^[/\\]\d+[^\p{L}\p{N}]*$/u.test(port[1])) return true;
+    for (const m of word.matchAll(HOST)) {                                         // host.lan:8080, box.local?token, host.lan#frag
+        // A dotted host whose ending is a word (as every real ending is: not 3.5:1, Jn.3:16, U.S.?), then a port, a query or a
+        // fragment. A Chinese sentence and its question (好的。走吧？什么) stays a sentence.
+        const last = m[0].split(DOTS).pop(), rest = word.slice(m.index + m[0].length);
+        if (!/^\p{L}[\p{L}\p{N}-]+$/u.test(last) || (/。/.test(m[0]) && !/[a-z0-9%]/i.test(rest))) continue;
+        if (/^\.?(?::\d{1,5}(?![\p{L}\p{N}])|(?::\d+)?[?#][\p{L}\p{N}%_~-])/u.test(rest)) return true;
+    }
+    for (const m of word.matchAll(HOST)) {                                                              // host.anything/path
+        const last = m[0].split(DOTS).pop(), after = /^\.?(?::\d+)?([/\\][^\s].*)$/.exec(word.slice(m.index + m[0].length));
+        if (!after || [...last].length < 2) continue;                                                   // U.S./UK, a.m./p.m.
+        if (/^\d+\p{L}{0,5}$/u.test(last) && /^[/\\][\p{L}\p{N}.,]{1,12}[^\p{L}\p{N}]*$/u.test(after[1])) continue;   // 7.5/10, $3.50/gallon
+        if (/。/.test(m[0]) && !/[a-z0-9%]/i.test(after[1])) continue;                                   // a Chinese sentence, then a/b
+        return true;
+    }
+    return false;
+}
+// The wide and look-alike forms of an address's signs, one for one, so that a place in the word stays the same place.
+const WIDE = new Map(Object.entries({ '／': '/', '⁄': '/', '∕': '/', '＼': '\\', '：': ':', '＠': '@', '＃': '#', '？': '?', '＝': '=', '％': '%', '＆': '&' }));
+
+/**
+ * Replace links with a spoken description; leave other text (typos like "I.gkt" whose ".gkt" is not a real TLD)
+ * untouched so TTS doesn't announce fake links.
+ */
+function replaceUrlsForTTS(text, username, keep = (words) => words) {
     const uname = ttsUsername(username);
-    return String(text == null ? '' : text).replace(
-        /((?:https?:\/\/)?(?:www\.)?)([a-z0-9][-a-z0-9]*(?:\.[a-z]{2,})+)([^\s]*)/gi,
-        (match, pre, domain) => {
-            const hasScheme = /https?:\/\//i.test(pre) || /^www\./i.test(pre);
-            const parts = domain.split('.');
-            if (!hasScheme && !_realTld(parts[parts.length - 1])) return match; // not a real link
-            const siteName = parts.length > 2 ? parts[parts.length - 2] : parts[0];
-            return uname ? `(${uname} sent a link to ${siteName})` : `(link to ${siteName})`;
-        }
-    );
+    return String(text == null ? '' : text).replace(/\S+/g, (word) => {
+        const plain = word.replace(/[／⁄∕＼：＠＃？＝％＆]/g, (c) => WIDE.get(c));
+        if (!/[.。．｡/\\%@?=]/.test(plain) && !/(?:localhost|\])(?::\d|#)/i.test(plain)) return word;
+        // The marks around it (`…`, _…_, **…**, ||…||) are no part of the address: the ones before it and the ones after it stay
+        // for stripMarkdown to take off as the pair they are, also when the first is on an earlier word ("`GET https://…`"), and
+        // with the punctuation after the last one ("*see https://…*, ok"): marks and punctuation only, so nothing of the address.
+        const open = /^[`*_~|]*/.exec(plain)[0].length, tail = /(?:[`*_~|]+[)\]}"'”’».,!?;:]*)?$/.exec(plain.slice(open))[0].length;
+        const bare = plain.slice(open, plain.length - tail);
+        const link = linkIn(bare) || (shapedLikeAddress(bare) ? { at: 0, site: 'a site' } : null);
+        const before = link ? bare.slice(0, link.at) : '';
+        if (/[^@]@$/.test(before)) link.at = 0;   // who, before a host's @
+        else if (before && shapedLikeAddress(before)) Object.assign(link, { at: 0, site: 'a site' });   // two in one word
+        return link ? word.slice(0, open + link.at) + keep(uname ? `(${uname} sent a link to ${link.site})` : `(link to ${link.site})`, bare) + word.slice(word.length - tail) : word;
+    });
+}
+
+/**
+ * Symbols people type as words, said as words (Patrick in chat, 12-21: "cant use <", and <3 was read as "3"): <3 and
+ * every heart are "heart", </3 and 💔 "broken heart", the usual faces and signs their short name, and a < or > that
+ * compares something or stands alone "less than" or "greater than". Three or more of one in a row are said once. An emoji
+ * without a name here is left whole to the voice.
+ */
+const EMOJI_WORDS = new Map(Object.entries({
+    'broken heart': '💔', heart: '❤ ♥ 🧡 💛 💚 💙 💜 🤎 🖤 🤍 🩷 🩵 🩶 💖 💗 💓 💞 💕 💘 💝 💟 ❣ 🫶',
+    'heart eyes': '😍 😻', 'smiling with hearts': '🥰', kiss: '😘 😗 😙 😚 💋', laughing: '😂 🤣 😆 😹', smile: '😀 😃 😄 😁 😊 🙂 ☺ 😺',
+    crying: '😭 😢 😿', wink: '😉', cool: '😎', thinking: '🤔', shrug: '🤷', facepalm: '🤦', angry: '😠 😡 🤬', scared: '😱 😨', sad: '☹ 🙁 😞 😔',
+    skull: '💀 ☠', clown: '🤡', ghost: '👻', robot: '🤖', poop: '💩', fire: '🔥', 'one hundred': '💯', eyes: '👀', party: '🎉 🥳 🎊', rocket: '🚀',
+    star: '⭐ 🌟', sparkles: '✨', crown: '👑', goat: '🐐', 'thumbs up': '👍', 'thumbs down': '👎', clap: '👏', wave: '👋', pray: '🙏', salute: '🫡',
+    flex: '💪', check: '✅ ✔', 'red x': '❌', warning: '⚠',
+}).flatMap(([word, list]) => list.split(' ').map((e) => [e, word])));
+// One whole emoji: its skin tone, its style and whatever is joined to it. A joined one is named only when the joined part
+// changes nothing (a heart on fire, a woman shrugging): an astronaut is no "rocket", a pirate flag no "skull".
+const EMOJI_RE = /\p{Extended_Pictographic}[\u{FE0E}\u{FE0F}]?\p{Emoji_Modifier}?(?:\u{200D}\p{Extended_Pictographic}[\u{FE0E}\u{FE0F}]?\p{Emoji_Modifier}?)*/gu;
+function emojiWord(emoji) {
+    const [first, joined, more] = emoji.split('\u{200D}').map((e) => String.fromCodePoint(e.codePointAt(0)));
+    if (more || (joined && !/[\u{2640}\u{2642}]/u.test(joined) && !(first === '❤' && /[\u{1F525}\u{1FA79}]/u.test(joined)))) return '';
+    return EMOJI_WORDS.get(first) || '';
+}
+const SIGNED = '[-+−–±]?[$€£.]?[-−–.]?\\d';   // 5, -5, +5, $5, -$5, $-5, -.5
+const NUMBER = new RegExp(`^\\s*(?:${SIGNED}|[-+−–] ?${SIGNED})`);
+const LONG_UNIT = 'ms|secs?|seconds?|mins?|minutes?|hours?|hrs?|days?|weeks?|months?|years?|fps|[kmg]?hz|px|cm|mm|ft|[kmgt]b|[kmg]bps|viewers?|followers?|subs|percent|dollars?|bucks|cents?|usd|km|kg|lbs?|miles?|degrees?|points?|pts';
+const UNIT = `(?:[%°€$£]|(?:${LONG_UNIT}|[kmbshdg])\\b)`;
+// What comes after a <3 that is a number: more digits, a range or a time, or a unit (<3ms, <3h, <3  fps, <3k, <3 s). Anything else is a heart.
+const COUNTED = new RegExp(`^(?:[.,:/–-]?\\d|${UNIT}|\\s*(?:%|°|(?:${LONG_UNIT})\\b))`, 'i');
+const COUNTED_LETTER = /^\s+[smh](?=$|\s|[.,!?;:)])/;   // small letters only: "<3 M" is a name
+// A <3 whose left side is code compares (x<3, if (x <3), while (count <3), if n <3, len(s)<3, i<3; i++): a word in a
+// condition's bracket, a one-letter name first or after a condition or a bracket (i and u are people, k is "ok": "(i <3 u)",
+// "k <3"), a call or an index, or a ; && || after it. A word and <3 with nothing of code around them stay a heart: ily<3,
+// my goat <3, (ty <3), for mom <3, bye x <3.
+const CODE_WORD = '(?:if|elif|elsif|while|until|unless|when|return|assert)';
+// A call's or a condition's brackets with up to two more levels inside them: len(f(x)), f(g(h(x))).
+const BRACKETS = '\\((?:[^()]|\\((?:[^()]|\\([^()]*\\))*\\))*\\)';
+const CODE_LEFT = new RegExp(`(?:\\b${CODE_WORD}\\s*\\(\\s*[-+−–!]?[\\p{L}_$][\\p{L}\\p{N}_$]*|(?:^\\s*|\\b${CODE_WORD}\\s+|[(\\[{;]\\s*|&&\\s*|\\|\\|\\s*)(?![iuk])[a-z]|[\\p{L}\\p{N}_$](?:${BRACKETS}|\\[[^[\\]]*\\])+)\\s*$`, 'iu');
+// More code on the left: an operand at the end of a condition's open bracket (if (n > 1 && total <3)) or of a condition that has
+// compared something already (x > 1 && total <3, x > 1 and y <3), a member (user.age <3, not "ok.ily <3"), or a number that
+// starts the text, a bracket or an operand (2 <3, (2 <3), signed, an amount or a share too: -2 <3, $2 <3, 5% <3); "see you at
+// 5 <3" is a heart. A return, yield or assert that starts a statement compares whatever it returns (return total <3), unless
+// that is a loved one (return u <3) or a word follows (return home <3 u).
+const PATH = `[\\p{L}_$][\\p{L}\\p{N}_$]*(?:\\??\\.[\\p{L}_$][\\p{L}\\p{N}_$]*|${BRACKETS}|\\[[^[\\]]*\\])*`;
+const AMOUNT = '[-+−–±]?[$€£]?[-−–]?\\d[\\d.,]*[%$€£]?';
+const OPERAND = `[-+−–!]?(?:${PATH}|${AMOUNT})`;
+const LOVED = '(?:i|u|you|me|ily\\w*|ilu|luv|love|ty\\w*|thx|thanks|bye|gn|gm|gg)';
+const CODE_LEFT_TOO = [`\\b${CODE_WORD}\\s*\\((?:[^()]|${BRACKETS})*[\\p{L}\\p{N}_$)\\]%]`, `(?:[<>]=?|[=!]==?)\\s*[^\\s<>]+\\s*(?:&&|\\|\\||\\b(?:and|or)\\b)\\s*!?(?!${LOVED}\\s*$)${PATH}`,
+    `(?:^|[^\\p{L}\\p{N}_$.])[\\p{L}_$][\\p{L}\\p{N}_$]*(?:\\??\\.(?!${LOVED}\\s*$)[\\p{L}_$][\\p{L}\\p{N}_$]*)+`, `(?:^|[(\\[{;,=?:+*/-]|&&|\\|\\|)\\s*${AMOUNT}`].map((t) => new RegExp(`${t}\\s*$`, 'iu'));
+const RETURNS = new RegExp(`(?:^|[{};:)]|\\b(?:then|else|do)\\b)\\s*(?:return|yield|assert)\\s+(?!${LOVED}\\s*$)${OPERAND}\\s*$`, 'iu');   // and no word after it: return home <3 u
+const CODE_RIGHT = /^\s*(?:;|&&|\|\|)/;
+// A condition's operand and then what ends a condition (if count <3:, while n <3 {, if x <3 then): Python's colon is no face (<3:)).
+const COND_LEFT = new RegExp(`\\b${CODE_WORD}\\s+${OPERAND}\\s*$`, 'iu'), COND_RIGHT = /^\s*(?::(?!\S)|\{|(?:then|do)\b)/;
+// In code (`total <3`, a ``` block) a <3 after an operand compares, but a loved one's: it is spaced to "< 3" before the marks
+// that say it is code come off. A <3 alone in code (`<3`) stays a heart.
+const LOVED_LAST = new RegExp(`(?:^|[^\\p{L}\\p{N}_$])${LOVED}\\s*$`, 'iu');
+const comparedInCode = (code) => code.replace(/(?<=[\p{L}\p{N}_$)\]%€$£]\s*)<(?=3)/gu, (m, at, all) => (LOVED_LAST.test(all.slice(0, at)) ? m : '< '));
+const OPENS = /(?:^|[\s"'“”‘’`([])$/, CLOSES = /^(?:["'“”‘’`)\]]*[.,!?;:]?(?:\s|$))/;
+// What a comparison has on either side of its sign: a word, a number, an amount, an emoji, something in brackets or quotes.
+const LEFT = /(?:[\p{L}\p{N})\]%°$€£"'”’\u{E001}\u{FE0F}]|\p{Extended_Pictographic})\s*$/u;
+const RIGHT = /^\s*[-+−–±]?(?:[\p{L}\p{N}(["'“‘$€£\u{E001}]|\.\d|\p{Extended_Pictographic})/u;
+// A tag, a mention, a comment (<b>, </i>, <a href="x">, <@123>, <t:123:R>), without its last >: "a <b and c> d" is two comparisons.
+const TAG = '(?:\\/?[a-z][a-z0-9:-]*(?:\\s+[a-z][\\w:-]*\\s*=\\s*(?:"[^"<>]*"|\'[^\'<>]*\'|[^\\s"\'<>]+))*\\s*\\/?|[@#!:&][^<>]*)';
+const TAG_ENDS = new RegExp(`^${TAG}>`, 'i'), TAG_STARTS = new RegExp(`<${TAG}$`, 'i');
+const SAID = '\u{E001}';   // around each word said for a sign, so that a run of the same one is found however many words it has
+function speakableSymbols(text) {
+    let heartEnd = -1;
+    const said = (words) => `${SAID}${words}${SAID}`;
+    return String(text == null ? '' : text)
+        .replace(EMOJI_RE, (m) => { const word = emojiWord(m); return word ? said(word) : m; })
+        .replace(/<a?:[A-Za-z0-9_]{1,64}:\d+>|<\/3+(?!\d)|<3+|[<>]=?|[≤≥≦≧⩽⩾]/g, (m, at, all) => {
+            if (/^<a?:/.test(m)) return m;   // Discord's emote, whole: speakableEmotes says its name
+            const before = all.slice(Math.max(0, at - 120), at);
+            let sign = m, after = all.slice(at + m.length);
+            if (sign[1] === '/') return said('broken heart');
+            if (/^<3/.test(sign)) {
+                // After a digit it compares, unless that digit is the last heart's own: <3<3<3.
+                const code = heartEnd !== at && (CODE_LEFT.test(before) || CODE_LEFT_TOO.some((re) => re.test(before)) || (/[\p{L}\p{N}_$)\]%]\s*$/u.test(before) && CODE_RIGHT.test(after))
+                    || (COND_LEFT.test(before) && COND_RIGHT.test(after)) || (RETURNS.test(before) && !/^\s*\p{L}/u.test(after)));
+                if ((heartEnd === at || !/\d$/.test(before)) && !code && !COUNTED.test(after) && !COUNTED_LETTER.test(after)) { heartEnd = at + m.length; return said('heart'); }
+                after = sign.slice(1) + after;   // a number after all
+                sign = '<';
+            }
+            const number = sign === '<' && m.length > 1 ? m.slice(1) : '';
+            const one = /[≤≥≦≧⩽⩾]/.test(sign);   // one character that means only this
+            const equal = one || sign[1] === '=', less = /[<≤≦⩽]/.test(sign);
+            // <- and <= are arrows unless a number follows; ≤ and ≥ never are, and after <= a sign and its operand compare (x<=-y).
+            const arrow = one ? false : less ? (equal ? /^(?:[=~>]|-(?![\p{L}\p{N}$€£.(]))/u.test(after) : /^[-=~](?![$€£.]?[-−–.]?\d)/.test(after))
+                : /[-=~]$/.test(before);
+            const tag = less ? TAG_ENDS.test(after) : TAG_STARTS.test(before);
+            // >w< and >.< are faces, and the > right after a heart (<3>) closes nothing.
+            const face = less ? /(?:^|\s)>[^\s<>]{1,3}$/.test(before) && /^(?:\s|$)/.test(after) : (OPENS.test(before) && /^[^\s<>]{1,3}<(?:\s|$)/.test(after)) || heartEnd === at;
+            const counted = /\d\s*$/.test(before) && heartEnd !== at && /^(?:\s|$|[\w$])/.test(after);
+            const alone = OPENS.test(before) && (CLOSES.test(after) || /^\s/.test(after));
+            const between = (LEFT.test(before) || equal) && RIGHT.test(after);   // a<b, a <b, a< b, x <=-y, >=b
+            if (arrow || tag || face || !(one || NUMBER.test(after) || counted || alone || between)) return m;   // sanitize drops the bare sign
+            return `${said(`${less ? 'less' : 'greater'} than${equal ? ' or equal to' : ''}`)}${number}`;
+        })
+        .replace(new RegExp(`(${SAID}[^${SAID}]+${SAID})(?:\\s*\\1){2,}`, 'gu'), '$1')
+        .replace(new RegExp(SAID, 'gu'), ' ');
 }
 
 /**
@@ -647,6 +865,8 @@ function stripMarkdown(text) {
     for (let i = 0; i < 3; i++) { const next = stripMarkdownOnce(s); if (next === s) break; s = next; }
     return s;
 }
+// A line's > is a quote unless it compares: a number touching it, or after spaces a signed number (> -3 dB) or a number and a unit.
+const QUOTE_RE = new RegExp(`^[ \\t]{0,3}>(?!${SIGNED}|=|[ \\t]*$|[ \\t]*[-+−–±][$€£]?\\.?\\d|[ \\t]*${SIGNED}[\\d.,]*[ \\t]*(?:${UNIT}|$))[ \\t]?`, 'gim');
 function stripMarkdownOnce(text) {
     return String(text || '')
         .replace(/```([\s\S]*?)```/g, '$1')
@@ -656,13 +876,21 @@ function stripMarkdownOnce(text) {
         .replace(/(^|[^\w_])_(?=\S)([^_\n]*?\S)_(?!\w)/g, '$1$2')
         .replace(/~~(?=\S)([\s\S]*?\S)~~/g, '$1')
         .replace(/^\s{0,3}#{1,6}\s+/gm, '')
-        .replace(/^\s{0,3}>\s?/gm, '')
+        .replace(QUOTE_RE, '')
         .replace(/\*{2,}|_{3,}|~{2,}/g, '');
 }
 
 function sanitize(text, maxLen, username) {
-    let clean = speakableEmotes(stripMarkdown(text)).replace(/[<>]/g, '').replace(/[\x00-\x1f]/g, ' ').trim();
-    clean = replaceUrlsForTTS(clean, username);
+    // Links first, and out of the way until the end: a heart or an emote in an address must not break it into words that are read out.
+    // One address keeps one place, so the same link pasted three times is one run (said once) and different links are all said.
+    const links = [], at = new Map();
+    const hold = (words, address) => { if (!at.has(address)) at.set(address, links.push(words) - 1); return `\u{E000}${at.get(address)}\u{E000}`; };
+    const raw = String(text == null ? '' : text).replace(/[\u{E000}\u{E001}\u{200B}\u{2060}\u{FEFF}\u{AD}]/gu, '').replace(/&lt;|＜/g, '<').replace(/&gt;|＞/g, '>');
+    const held = replaceUrlsForTTS(raw, username, hold);
+    // A mark that touches a link and has no partner is no word either.
+    const unmarked = stripMarkdown(held.replace(/```[\s\S]*?```|`[^`\n]+`/g, comparedInCode)).replace(/[`*_~|]+(?=\u{E000}\d+\u{E000})|(?<=\u{E000}\d+\u{E000})[`*_~|]+/gu, '');
+    let clean = speakableEmotes(speakableSymbols(unmarked)).replace(/[<>]/g, '').replace(/[\x00-\x1f]/g, ' ').trim();
+    clean = clean.replace(/\u{E000}(\d+)\u{E000}/gu, (m, n) => links[n]);
     if (maxLen && clean.length > maxLen) clean = cutAtWord(clean, maxLen);
     return clean;
 }
@@ -903,6 +1131,7 @@ module.exports = {
     sanitize,
     stripMarkdown,
     speakableEmotes,
+    speakableSymbols,
     getTTSSettings,
     invalidateSettingsCache,
     getQueueLimits,
