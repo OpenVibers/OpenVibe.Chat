@@ -23,7 +23,7 @@
  */
 const { esc } = require('./layout');
 const ui = require('./ui');
-const { nameAttr } = require('./names');
+const { nameAttr, SUBJECT_RE } = require('./names');
 const { ICONS: IC } = require('./icons');
 const kit = require('openvibe-shared/kit');
 
@@ -265,7 +265,19 @@ function membersColumn(o = {}) {
     const groups = o.groups || [];
     return `<div class="oc-members-head"><h2 class="oc-side-group">People</h2><button type="button" class="oc-icon-btn oc-members-close" data-oc-panel="main" aria-label="Hide the people" title="Hide the people">${IC.back}</button></div>
 ${groups.map((g) => `<section class="oc-members-sec"><h3 class="oc-side-group">${esc(g.title)} <span class="oc-muted">${g.people.length}</span></h3>
-<ul class="oc-side-list">${g.people.map((p) => `<li class="oc-row oc-member-row${p.presence ? ' is-online' : ''}"><a href="${p.href || '#'}"${p.id ? ` data-oc-user="${Number(p.id)}"` : ''}>${ui.initials(p.display_name || p.username || '?', p.presence, { avatarUrl: p.avatar_url })}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(p, p.username)}${p.color ? ` style="--nc:${esc(p.color)}"` : ''}>${esc(p.display_name || p.username || '?')}</strong></span><span class="oc-row-sub">${esc([p.username ? `@${p.username}` : '', ...(p.roles || [])].filter(Boolean).join(' · '))}</span></span></a></li>`).join('')}</ul></section>`).join('')}`;
+<ul class="oc-side-list">${g.people.map(memberRow).join('')}</ul></section>`).join('')}`;
+}
+/**
+ * One member: their face and name by their subject (12-22, plan 06 ID-02): the link is the one the caller gives
+ * (a person's /u/<subject>, an agent's composer), and a person with none is a plain row that still opens the card
+ * by id: never a link or a picture guessed from a handle, which a rename can hand to someone else.
+ */
+function memberRow(p) {
+    const user = p.id ? ` data-oc-user="${Number(p.id)}"` : '';
+    const subject = typeof p.subject === 'string' && SUBJECT_RE.test(p.subject) ? p.subject : '';
+    const inner = `${ui.initials(p.display_name || p.username || '?', p.presence, { avatarUrl: p.avatar_url, subject })}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(p, p.username)}${p.color ? ` style="--nc:${esc(p.color)}"` : ''}>${esc(p.display_name || p.username || '?')}</strong></span><span class="oc-row-sub">${esc([p.username ? `@${p.username}` : '', ...(p.roles || [])].filter(Boolean).join(' · '))}</span></span>`;
+    const row = p.href ? `<a href="${esc(p.href)}"${subject ? ` data-subject="${subject}"` : ''}${user}>${inner}</a>` : `<span class="oc-member-plain"${user}>${inner}</span>`;
+    return `<li class="oc-row oc-member-row${p.presence ? ' is-online' : ''}">${row}</li>`;
 }
 
 /**

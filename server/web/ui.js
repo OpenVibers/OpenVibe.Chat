@@ -13,6 +13,7 @@
  */
 const { esc } = require('./layout');
 const { ICONS } = require('./icons');
+const { SUBJECT_RE } = require('./names');
 
 function head({ title, sub = '', back = null, actions = [], avatar = '', cls = '' }) {
     return `<header class="oc-page-head${cls ? ` ${esc(cls)}` : ''}">
@@ -90,7 +91,12 @@ function presenceLine(presence, { liveHref = null } = {}) {
     return `${shown}${presence.status_text ? ` · ${esc(String(presence.status_text).slice(0, 80))}` : ''}`;
 }
 
-function initials(name, presence = null, { large = false, id = '', avatarUrl = '' } = {}) {
+/**
+ * initials(name, presence, { avatarUrl, subject }): the person's own picture when it is on openvibe.media; else, with
+ * a Network subject, Network's picture by that immutable id (/avatar/u/<subject> keeps the face across a rename and
+ * answers a picture or a letter); else the letters. Never a picture guessed from a handle.
+ */
+function initials(name, presence = null, { large = false, id = '', avatarUrl = '', subject = '' } = {}) {
     const words = String(name || '?').replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/).filter(Boolean);
     const letters = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || '?').slice(0, 2)).toUpperCase();
     let h = 0;
@@ -100,6 +106,7 @@ function initials(name, presence = null, { large = false, id = '', avatarUrl = '
     const state = presenceState(presence);
     let photo = '';
     try { const u = new URL(String(avatarUrl || '')); if (u.protocol === 'https:' && u.hostname.toLowerCase() === 'openvibe.media') photo = `<img src="${esc(u.href)}" alt="" loading="lazy" referrerpolicy="no-referrer">`; } catch { /* initials are the fallback */ }
+    if (!photo && typeof subject === 'string' && SUBJECT_RE.test(subject)) photo = `<img src="https://openvibe.network/avatar/u/${subject}?s=80" alt="" loading="lazy" referrerpolicy="no-referrer">`;
     const content = photo || esc(letters);
     if (!state) return `<span class="${cls}" style="--av:${h}"${idAttr} aria-hidden="true">${content}</span>`;
     return `<span class="${cls}" style="--av:${h}"${idAttr} role="img" aria-label="${esc(`${String(name || '?')}, ${PRESENCE[state].a11y}`)}">${content}${presenceDot(presence)}</span>`;
