@@ -31,27 +31,35 @@
   var attachments = []; // { file, row, xhr, ref }: files waiting to go with the next message (Media references)
   var reduce = document.documentElement.getAttribute('data-ov-motion') === 'off';
   var chosenModels = Array.isArray(cfg.models) ? cfg.models.slice(0, 3) : [];
+  try { var requested = new URLSearchParams(location.search).get('models'); if (requested) chosenModels = requested.split(',').filter(Boolean).slice(0, 3); } catch (_) {}
+  // Shared sends { choices } even if Compare currently holds only one routing mode or no models.
+  // Preserve that intent independently of the visible models; a standalone Economy is still valid.
+  var comparing = chosenModels.length > 1;
+  function modelsForTurn() {
+    return comparing ? chosenModels.filter(function (m) {
+      return !['openvibe/auto', 'openvibe', 'openvibe/economy', 'openvibe/cheapest'].includes(String(m).toLowerCase());
+    }) : chosenModels;
+  }
   function persistModelChoice() {
     if (!room) return;
     fetch('/api/vibe/settings', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ slug: room, models: chosenModels }) }).catch(function () { notice('Model choice could not be saved.'); });
+      body: JSON.stringify({ slug: room, models: modelsForTurn() }) }).catch(function () { notice('Model choice could not be saved.'); });
   }
-  try { var requested = new URLSearchParams(location.search).get('models'); if (requested) chosenModels = requested.split(',').filter(Boolean).slice(0, 3); } catch (_) {}
-  // The model is Shared's picker (ov-ai-choice: search, compare up to three, the maker marks; 12-12, the owner: "always
-  // use shared systems"). Its choice arrives as 'ai-choice': one model, or { choices } while comparing; Auto is none.
-  var picker = document.querySelector('.vb-model-picker [data-ai-choice]');
+  // Shared's maker-chip picker emits 'ai-choice' on explicit selection. Standalone Auto clears the room override.
+  var modelPicker = document.querySelector('.vb-model-picker [data-ai-choice]');
   // A model's name as the picker said it (its id's last part until then): the guest note names what they picked.
   var modelNames = {};
   function modelLabel(id) { return modelNames[id] || String(id || '').split('/').pop(); }
   function syncModelChip() {
-    var label = picker && picker.querySelector('[data-ai-label]');
+    var label = modelPicker && modelPicker.querySelector('[data-ai-label]');
     if (label) label.textContent = chosenModels.length > 1 ? chosenModels.length + ' models' : chosenModels.length ? modelLabel(chosenModels[0]) : 'Auto';
   }
-  if (picker) picker.addEventListener('ai-choice', function (e) {
+  if (modelPicker) modelPicker.addEventListener('ai-choice', function (e) {
     var d = e.detail || {};
-    var list = Array.isArray(d.choices) ? d.choices : [d];
+    comparing = Array.isArray(d.choices);
+    var list = comparing ? d.choices : [d];
     list.forEach(function (c) { if (c && c.model && c.name) modelNames[c.model] = String(c.name); });
-    chosenModels = list.map(function (c) { return c && c.model; }).filter(function (m) { return m && m !== 'openvibe/auto'; }).slice(0, 3);
+    chosenModels = list.map(function (c) { return c && c.model; }).filter(function (m) { return m && (comparing || m !== 'openvibe/auto'); }).slice(0, 3);
     persistModelChoice();
   });
   // Answer settings open above the settings button, from its left. Beside the right edge, or over a composer kept at
@@ -89,12 +97,20 @@
     dismiss.addEventListener('click', function () { fetch('/api/vibe/import/dismiss', { method: 'POST', credentials: 'same-origin' }).then(function () { importNotice.hidden = true; }); });
   }).catch(function () {});
   if (form) form.addEventListener('submit', function (e) {
-    if (!chosenModels.length || (e.submitter && e.submitter === stopBtn) || form.dataset.signin) return;
+    if ((!comparing && !chosenModels.length) || (e.submitter && e.submitter === stopBtn) || form.dataset.signin) return;
+    var models = modelsForTurn();
+    // An empty comparison falls back to Vibe without stealing file, picture or agent-mode sends.
+    if (!models.length && (picture || attachments.length || form.querySelector('input[name="mode"]:checked:not([value="chat"])'))) return;
     var message = input.value.trim(); if (!message || sending) { e.preventDefault(); return; }
     e.preventDefault(); e.stopImmediatePropagation(); sending = true;
+    // Explicitly send [] when comparing only routing modes, so the server cannot reuse an older room selection.
+    var body = { message: message, slug: room, models: models, timezone: timezone(), system_prompt: document.getElementById('vb-system-prompt').value,
+      temperature: Number(document.getElementById('vb-temperature').value) };
+    // New chat is always a new chat, as its ordinary send (/api/chat/vibe) is: without fresh the server would post into
+    // the chat that moved in the last six hours (the Dock's resume). That stays for every other caller.
+    if (!room) body.fresh = true;
     fetch('/api/vibe/ask', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: message, slug: room, models: chosenModels, system_prompt: document.getElementById('vb-system-prompt').value,
-        temperature: Number(document.getElementById('vb-temperature').value) }) })
+      body: JSON.stringify(body) })
       .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'Could not send'); return d; }); })
       .then(function (d) { location.href = '/vibe/' + encodeURIComponent(d.chat.slug); })
       .catch(function (err) { sending = false; notice(err.message); });
@@ -811,7 +827,8 @@
   }
   function signInLink(label) {
     // The models a guest picked come with them through the sign-in (12-08: a guest's picks were dropped).
-    var next = location.pathname + (chosenModels.length ? '?models=' + chosenModels.join(',') : '');
+    var models = modelsForTurn();
+    var next = location.pathname + (models.length ? '?models=' + models.join(',') : '');
     var a = el('a', 'vb-guest-signin', label); a.href = '/auth/login?next=' + encodeURIComponent(next);
     return a;
   }
@@ -832,10 +849,11 @@
         reply.appendChild(ans);
         // A guest is answered by Auto whatever they picked (12-08, the config agent's walk: three models picked, one answer,
         // and nothing said so). Say it, and let the sign-in ask the ones they picked.
-        var picked = chosenModels.length > 1 ? 'the ' + chosenModels.length + ' models you picked' : chosenModels.length ? modelLabel(chosenModels[0]) : '';
+        var models = modelsForTurn();
+        var picked = models.length > 1 ? 'the ' + models.length + ' models you picked' : models.length ? modelLabel(models[0]) : '';
         var left = d.left == null ? 'Answered as a guest. ' : d.left > 0 ? d.left + ' more today as a guest. ' : 'Your last guest question today. ';
         var note = el('p', 'vb-guest-note', picked ? 'Answered by Auto as a guest, not ' + picked + '. ' + left : left);
-        note.appendChild(signInLink(picked ? 'Sign in (free) to ask ' + (chosenModels.length > 1 ? 'them side by side' : 'it') : 'Sign in (free) for 100 a day'));
+        note.appendChild(signInLink(picked ? 'Sign in (free) to ask ' + (models.length > 1 ? 'them side by side' : 'it') : 'Sign in (free) for 100 a day'));
         reply.appendChild(note);
       }, function (err) {
         work.remove();
@@ -966,7 +984,7 @@
       fetch(pick ? '/api/vibe/pick' : '/api/vibe/prefer', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message_id: Number(button.getAttribute('data-vb-message')), model: model }) })
         .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'That did not work'); return d; }); })
-        .then(function () { if (pick) { chosenModels = [model]; syncModelChip(); } else { button.textContent = 'Preference recorded'; button.disabled = true; } })
+        .then(function () { if (pick) { comparing = false; chosenModels = [model]; syncModelChip(); } else { button.textContent = 'Preference recorded'; button.disabled = true; } })
         .catch(function (err) { notice(err.message); });
     });
     function refreshCompare() {
