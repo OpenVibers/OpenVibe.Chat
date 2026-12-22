@@ -630,8 +630,7 @@
     q.addEventListener('click', function () {
       var p = feed && feed.querySelector('[data-id="' + Number(ref.id) + '"]');
       if (!p) return;
-      var card = roomFeed && roomFeed.cardOf(p);
-      if (card) card.querySelector('details').open = true;
+      if (roomFeed) roomFeed.reveal(p);
       p.scrollIntoView({ block: 'center', behavior: document.documentElement.getAttribute('data-ov-motion') === 'off' ? 'auto' : 'smooth' });
       p.classList.remove('oc-flash'); void p.offsetWidth; p.classList.add('oc-flash');
     });
@@ -1052,7 +1051,7 @@
     }
     return pill;
   }
-  function globalItem(m) {
+  function globalItem(m, room) {
     var ev = eventOf(m);
     if (ev) {
       // 12-16: the kind's mark where a person's picture sits, who it is from and when, then the card (event-cards.js rowHtml).
@@ -1092,7 +1091,7 @@
     li.appendChild(who);
     addAiMark(li, m);
     var b = badge(m.role); if (b) li.appendChild(b);
-    if (m.stream_channel || m.source_channel) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(m)); }
+    if (!room && (m.stream_channel || m.source_channel)) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(m)); }
     li.appendChild(document.createTextNode(' '));
     var t = el('span', 'oc-text');
     var soundPill = channelSoundPill(m);
@@ -1153,7 +1152,6 @@
         if (document.hidden) return;
         var id = lastOnScreen(); if (!id) return;
         mark(id);
-        if (roomFeed) roomFeed.setRead(id, cfg.me);
         Array.prototype.forEach.call(feed.querySelectorAll('.oc-new'), function (x) { if (idOf(x) <= id) { x.classList.remove('oc-new'); x.classList.add('oc-was-new'); } });
       }, 450);
     }
@@ -1169,10 +1167,7 @@
         if (last) Array.prototype.forEach.call(feed.querySelectorAll('[data-id]'), function (x) {
           if (idOf(x) > last && String(x.dataset.user || '') !== String(cfg.me)) { x.classList.add('oc-new'); if (!first) first = x; }
         });
-        if (roomFeed) {
-          roomFeed.setRead(last, cfg.me);
-          first = roomFeed.cardOf(first) || first;
-        }
+        if (roomFeed) first = roomFeed.cardOf(first) || first;
         if (first && first.previousElementSibling) {
           var line = el('li', 'oc-new-line'); line.setAttribute('role', 'separator'); line.setAttribute('aria-label', 'New messages below');
           line.appendChild(el('span', '', 'New messages'));
@@ -1438,8 +1433,7 @@
       var row = feed && feed.querySelector('[data-id="' + Number(m.id) + '"]');
       if (row) {
         close();
-        var card = roomFeed && roomFeed.cardOf(row);
-        if (card) card.querySelector('details').open = true;
+        if (roomFeed) roomFeed.reveal(row);
         row.scrollIntoView({ block: 'center', behavior: document.documentElement.getAttribute('data-ov-motion') === 'off' ? 'auto' : 'smooth' });
         row.classList.remove('oc-flash'); void row.offsetWidth; row.classList.add('oc-flash');
         return;
