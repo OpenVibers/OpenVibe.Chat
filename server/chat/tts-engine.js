@@ -680,9 +680,18 @@ function shapedLikeAddress(word) {
     if (/[/\\=&?#%]/.test(word) && TOKEN.test(word)) return true;                                       // a key in a path
     if (/[\p{L}\p{N}][^\s@]*@[^\s@]/u.test(word) && /[:/\\]|\.\p{L}/u.test(word)
         && !/^[^\p{L}\p{N}@]*@?[\p{L}\p{N}_-]+(?:[/&,+|:]+@[\p{L}\p{N}_-]+)+[^\p{L}\p{N}@]*$/u.test(word)) return true;   // name:password@host
-    if (/(?:^|[^\p{L}\p{N}])localhost(?::\d+)?[/\\?#]./iu.test(word) || /\[[0-9a-f:.]*:[0-9a-f:.]*\](?::\d+)?[/\\?#]./i.test(word) || /::[0-9a-f:.]*[/\\?#]\D/i.test(word)) return true;
+    // localhost and [::1] with a port, a path, a query or a fragment (localhost:3000, [::1]#x)
+    const local = '(?::\\d{1,5}(?![\\p{L}\\p{N}])|(?::\\d+)?[/\\\\?#].)';
+    if (new RegExp(`(?:^|[^\\p{L}\\p{N}])localhost${local}`, 'iu').test(word) || new RegExp(`\\[[0-9a-f:.]*:[0-9a-f:.]*\\]${local}`, 'iu').test(word) || /::[0-9a-f:.]*[/\\?#]\D/i.test(word)) return true;
     const port = /(?:^|[^\p{L}\p{N}])\p{L}[\p{L}\p{N}_-]*:\d{2,5}([/\\?#].*)$/u.exec(word);                 // host:8080/path
     if (port && !/^[/\\]\d+[^\p{L}\p{N}]*$/u.test(port[1])) return true;
+    for (const m of word.matchAll(HOST)) {                                         // host.lan:8080, box.local?token, host.lan#frag
+        // A dotted host whose ending is a word (as every real ending is: not 3.5:1, Jn.3:16, U.S.?), then a port, a query or a
+        // fragment. A Chinese sentence and its question (好的。走吧？什么) stays a sentence.
+        const last = m[0].split(DOTS).pop(), rest = word.slice(m.index + m[0].length);
+        if (!/^\p{L}[\p{L}\p{N}-]+$/u.test(last) || (/。/.test(m[0]) && !/[a-z0-9%]/i.test(rest))) continue;
+        if (/^\.?(?::\d{1,5}(?![\p{L}\p{N}])|(?::\d+)?[?#][\p{L}\p{N}%_~-])/u.test(rest)) return true;
+    }
     for (const m of word.matchAll(HOST)) {                                                              // host.anything/path
         const last = m[0].split(DOTS).pop(), after = /^\.?(?::\d+)?([/\\][^\s].*)$/.exec(word.slice(m.index + m[0].length));
         if (!after || [...last].length < 2) continue;                                                   // U.S./UK, a.m./p.m.
@@ -703,7 +712,7 @@ function replaceUrlsForTTS(text, username, keep = (words) => words) {
     const uname = ttsUsername(username);
     return String(text == null ? '' : text).replace(/\S+/g, (word) => {
         const plain = word.replace(/[／⁄∕＼：＠＃？＝％＆]/g, (c) => WIDE.get(c));
-        if (!/[.。．｡/\\%@?=]/.test(plain)) return word;
+        if (!/[.。．｡/\\%@?=]/.test(plain) && !/(?:localhost|\])(?::\d|#)/i.test(plain)) return word;
         const link = linkIn(plain) || (shapedLikeAddress(plain) ? { at: 0, site: 'a site' } : null);
         const before = link ? plain.slice(0, link.at) : '';
         if (/[^@]@$/.test(before)) link.at = 0;   // who, before a host's @
@@ -761,11 +770,14 @@ function speakableSymbols(text) {
             }
             const number = sign === '<' && m.length > 1 ? m.slice(1) : '';
             const equal = /[=≤≥]/.test(sign), less = /[<≤]/.test(sign);
-            const arrow = less ? /^[-=~](?![$€£.]?[-−–.]?\d)/.test(after) || (equal && /^>/.test(after)) : /[-=~]$/.test(before);
+            // <- and <= are arrows unless a number follows; ≤ and ≥ never are, and after <= a sign and its operand compare (x<=-y).
+            const arrow = /[≤≥]/.test(sign) ? false : less ? (equal ? /^(?:[=~>]|-(?![\p{L}\p{N}$€£.(]))/u.test(after) : /^[-=~](?![$€£.]?[-−–.]?\d)/.test(after))
+                : /[-=~]$/.test(before);
             const tag = less ? /^\/?[a-z@#!:&][^<>]*>/i.test(after) : /<[/a-z@#!:&][^<>]*$/i.test(before);
             const counted = /\d\s*$/.test(before) && heartEnd !== at && /^(?:\s|$|[\w$])/.test(after);
             const alone = OPENS.test(before) && (CLOSES.test(after) || /^\s/.test(after));
-            const between = /[\p{L}\p{N})]$/u.test(before) && /^[-+−]?[\p{L}\p{N}(]/u.test(after);   // a<b, cats>dogs, x<-2
+            const between = /[\p{L}\p{N})]$/u.test(before) && /^[-+−]?[\p{L}\p{N}(]/u.test(after)   // a<b, cats>dogs, x<-2
+                || (/[\p{L}\p{N})]\s*$/u.test(before) && /^\s*[-+−–][\p{L}\p{N}(]/u.test(after));        // x <=-y, x >-y
             if (arrow || tag || !(NUMBER.test(after) || counted || alone || between)) return m;   // sanitize drops the bare sign
             return `${said(`${less ? 'less' : 'greater'} than${equal ? ' or equal to' : ''}`)}${number}`;
         })
@@ -811,7 +823,8 @@ function stripMarkdown(text) {
     for (let i = 0; i < 3; i++) { const next = stripMarkdownOnce(s); if (next === s) break; s = next; }
     return s;
 }
-const QUOTE_RE = new RegExp(`^[ \\t]{0,3}>(?!${SIGNED}|=|[ \\t]*$|[ \\t]*${SIGNED}[\\d.,]*[ \\t]*(?:${UNIT}|$))[ \\t]?`, 'gim');
+// A line's > is a quote unless it compares: a number touching it, or after spaces a signed number (> -3 dB) or a number and a unit.
+const QUOTE_RE = new RegExp(`^[ \\t]{0,3}>(?!${SIGNED}|=|[ \\t]*$|[ \\t]*[-+−–±][$€£]?\\.?\\d|[ \\t]*${SIGNED}[\\d.,]*[ \\t]*(?:${UNIT}|$))[ \\t]?`, 'gim');
 function stripMarkdownOnce(text) {
     return String(text || '')
         .replace(/```([\s\S]*?)```/g, '$1')
