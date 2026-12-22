@@ -70,6 +70,37 @@ function metrics(page) {
             await page.close();
             console.log('Vibe embed height: ' + width + 'x' + height);
         }
+        // Answer settings open from the bottom-anchored start composer stay inside the frame, in both themes.
+        for (const theme of ['dark', 'light']) for (const [width, height] of [[390, 410], [390, 710], [1280, 755], [1280, 410]]) {
+            const page = await h.openPage(browser, await browser.newContext(), { width, height });
+            await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
+            await page.goto(url + '/vibe', { maxMs: 5000, quietMs: 120 });
+            await h.eventually(async () => assert.ok(await page.evaluate('!!document.querySelector(".oc-embedded .ovt.is-start .vb-model-settings") && !![...document.styleSheets].find(s => s.href?.includes("vibe.css"))')));
+            await page.evaluate('document.querySelector(".vb-model-settings > summary").click()');
+            const where = width + 'x' + height + ' ' + theme;
+            await h.eventually(async () => {
+                const pop = JSON.parse(await page.evaluate('(' + (() => {
+                    const el = document.querySelector('.vb-model-settings-pop');
+                    const r = el.getBoundingClientRect();
+                    const x = (r.left + r.right) / 2;
+                    const hit = (y) => el.contains(document.elementFromPoint(x, y));
+                    el.scrollTop = el.scrollHeight;
+                    const last = el.querySelector('.vb-model-floor').getBoundingClientRect();
+                    const reached = last.bottom <= r.bottom + 1 && last.top >= r.top - 1;
+                    el.scrollTop = 0;
+                    return JSON.stringify({ open: document.querySelector('.vb-model-settings').open, rect: [r.left, r.top, r.right, r.bottom],
+                        vw: document.documentElement.clientWidth, vh: innerHeight, top: hit(r.top + 2), bottom: hit(r.bottom - 2), reached });
+                }).toString() + ')()'));
+                const [left, top, right, bottom] = pop.rect;
+                assert.ok(pop.open, where + ': settings open');
+                assert.ok(top >= 0 && bottom <= pop.vh, where + ': settings fit the frame vertically ' + JSON.stringify(pop.rect));
+                assert.ok(left >= 0 && right <= pop.vw, where + ': settings fit the frame horizontally ' + JSON.stringify(pop.rect));
+                assert.ok(pop.top && pop.bottom, where + ': nothing covers or clips the settings');
+                assert.ok(pop.reached, where + ': every setting can be scrolled to');
+            });
+            await page.close();
+            console.log('Vibe embed settings: ' + where);
+        }
     } finally {
         try { await browser?.close(); } finally { fs.rmSync(tmp, { recursive: true, force: true }); server.close(); }
     }
