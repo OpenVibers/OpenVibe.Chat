@@ -840,7 +840,16 @@ function speakableSymbols(text) {
  */
 const EMOTE = '\u{E002}';   // around each emote's name, so that the name stays one thing however many words it has
 const SHORTCODE = '[A-Za-z0-9_+-]{2,32}';
-const SHORTCODES = new RegExp(`(?<![\\p{L}\\p{N}_:])((?::${SHORTCODE}:)+)(?![\\p{L}\\p{N}_:])`, 'gu');
+// A shortcode is not part of a word on either side; a word's letters, marks (é written e + U+0301, Devanagari's vowel
+// signs), digits, connectors and joiners are all its own (12-22, review): "café:kek:" written with a combining accent stays.
+const WORD_PART = '\\p{L}\\p{M}\\p{N}\\p{Pc}\\u200C\\u200D';
+const SHORTCODES = new RegExp(`(?<![${WORD_PART}:])((?::${SHORTCODE}:)+)(?![${WORD_PART}:])`, 'gu');
+// An emote's markup as it is written, wherever it is: sanitize keeps it out of the Markdown pass, whose __bold__, _italic_
+// and ___ rule would otherwise eat the separators of a name (:ha___ha: read "haha", :___: read as ":_:"). Whether a
+// :shortcode: is one is decided after, by SHORTCODES, on the same text as before.
+const EMOTE_MARKUP = new RegExp(`\\[(?:emote|emoji):(?:\\d+:)?[A-Za-z0-9_-]{0,64}\\]|<a?:[A-Za-z0-9_]{1,64}:\\d+>|:${SHORTCODE}:`, 'g');
+const KEPT = '\u{E003}';   // around the index of a piece of emote markup held out of the Markdown pass
+const KEPT_RE = new RegExp(`${KEPT}(\\d+)${KEPT}`, 'gu');
 const EMOTE_OR_WORD = new RegExp(`${EMOTE}([^${EMOTE}]*)${EMOTE}|[^\\s${EMOTE}]+`, 'gu');
 function speakableEmotes(text) {
     const name = (n) => ` ${EMOTE}${String(n).replace(/[_-]+/g, ' ').trim()}${EMOTE} `;
@@ -901,10 +910,15 @@ function sanitize(text, maxLen, username) {
     // One address keeps one place, so the same link pasted three times is one run (said once) and different links are all said.
     const links = [], at = new Map();
     const hold = (words, address) => { if (!at.has(address)) at.set(address, links.push(words) - 1); return `\u{E000}${at.get(address)}\u{E000}`; };
-    const raw = String(text == null ? '' : text).replace(/[\u{E000}\u{E001}\u{200B}\u{2060}\u{FEFF}\u{AD}]/gu, '').replace(/&lt;|＜/g, '<').replace(/&gt;|＞/g, '>');
+    const raw = String(text == null ? '' : text).replace(/[\u{E000}\u{E001}\u{E003}\u{200B}\u{2060}\u{FEFF}\u{AD}]/gu, '').replace(/&lt;|＜/g, '<').replace(/&gt;|＞/g, '>');
     const held = replaceUrlsForTTS(raw, username, hold);
+    // An emote's markup is held out of the Markdown pass whole (an emote's name is no Markdown) and put back as written.
+    const kept = [];
+    const keep = (markup) => `${KEPT}${kept.push(markup) - 1}${KEPT}`;
+    const markedDown = stripMarkdown(held.replace(/```[\s\S]*?```|`[^`\n]+`/g, comparedInCode).replace(EMOTE_MARKUP, keep))
+        .replace(KEPT_RE, (_m, n) => kept[n]);
     // A mark that touches a link and has no partner is no word either.
-    const unmarked = stripMarkdown(held.replace(/```[\s\S]*?```|`[^`\n]+`/g, comparedInCode)).replace(/[`*_~|]+(?=\u{E000}\d+\u{E000})|(?<=\u{E000}\d+\u{E000})[`*_~|]+/gu, '');
+    const unmarked = markedDown.replace(/[`*_~|]+(?=\u{E000}\d+\u{E000})|(?<=\u{E000}\d+\u{E000})[`*_~|]+/gu, '');
     let clean = speakableEmotes(speakableSymbols(unmarked)).replace(/[<>]/g, '').replace(/[\x00-\x1f]/g, ' ').trim();
     clean = clean.replace(/\u{E000}(\d+)\u{E000}/gu, (m, n) => links[n]);
     if (maxLen && clean.length > maxLen) clean = cutAtWord(clean, maxLen);
