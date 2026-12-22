@@ -9,6 +9,8 @@
  * 390 px), in a call alone and in one with four others (real /ws/call sockets). When the other end ends the call,
  * kicks this person or another tab replaces this one while the focus is on Full screen, Devices or the devices
  * sheet (all hidden with the call bar), the focus comes back to Join; focus in the composer stays there.
+ * People arriving and leaving while the focus is on Leave or Mute keep it on screen (early and late arrivals, departures);
+ * a scroll the person made, and the composer's focus, are left alone.
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -80,6 +82,18 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
                 remotes.set(u.id, await callSocket(u, channel, ip));
             }
         }
+        async function arrive(user, channel) {
+            const ip = { [ann.id]: '203.0.113.31', [cat.id]: '203.0.113.32', [dan.id]: '203.0.113.33', [eve.id]: '203.0.113.34' }[user.id];
+            remotes.set(user.id, await callSocket(user, channel, ip));
+        }
+        async function depart(user) {
+            const ws = remotes.get(user.id);
+            remotes.delete(user.id);
+            if (ws) { ws.close(); await ws.closed; }
+        }
+        async function emptyRemotes() {
+            for (const u of [ann, cat, dan, eve]) await depart(u);
+        }
         const beaPeer = (channel) => {
             for (const [pid, info] of callServer.rooms.get(channel) || []) if (info.user && info.user.id === bea.id) return pid;
             return null;
@@ -102,6 +116,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', text: ' ', windowsVirtualKeyCode: 32 });
             await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
         }
+        const tilesAre = (n) => wait(`document.querySelectorAll('#oc-call-people .oc-tile').length === ${n}`, `${n} tiles`);
         const status = (s) => `document.getElementById('oc-call-status').textContent === ${JSON.stringify(s)}`;
         const settled = () => page.evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
         // On screen, inside the window, and the topmost thing at its centre (not under the composer or the tiles).
@@ -190,6 +205,55 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             await wait("document.getElementById('oc-call-status').textContent.includes('relay is not reachable')", 'no TURN refusal shown');
             await backOnJoin(`${at} no-TURN refusal`);
             turn(true);
+
+            // People come and go while the focus sits on a control: Leave (just handed focus by Join), then Mute.
+            await emptyRemotes();
+            await joinCall(`${at} alone`);
+            await tilesAre(1);
+            const others = [ann, cat, dan, eve];
+            for (let i = 0; i < others.length; i++) {
+                await arrive(others[i], channel);
+                await tilesAre(i + 2);
+                await settled();
+                assert.strictEqual(await focused(), 'oc-call-leave', `${at}: arrival ${i + 1} keeps the focus on Leave`);
+                await onScreen('oc-call-leave', `${at} arrival ${i + 1} of 4`);
+            }
+            for (let i = others.length - 1; i >= 0; i--) {
+                await depart(others[i]);
+                await tilesAre(i + 1);
+                await settled();
+                assert.strictEqual(await focused(), 'oc-call-leave', `${at}: departure keeps the focus on Leave`);
+                await onScreen('oc-call-leave', `${at} departure to ${i + 1} in`);
+            }
+            await page.evaluate("document.getElementById('oc-call-mute').focus()");
+            for (let i = 0; i < others.length; i++) {
+                await arrive(others[i], channel);
+                await tilesAre(i + 2);
+                await settled();
+                assert.strictEqual(await focused(), 'oc-call-mute', `${at}: arrival keeps the focus on Mute`);
+                await onScreen('oc-call-mute', `${at} Mute, arrival ${i + 1} of 4`);
+            }
+            // A deliberate scroll away from the focused control is kept: people leaving and arriving do not pull it back.
+            await page.evaluate('window.scrollTo(0, 0)');
+            await settled();
+            const parked = await page.evaluate('window.scrollY');
+            await depart(eve); await tilesAre(4);
+            await arrive(eve, channel); await tilesAre(5);
+            await settled();
+            assert.strictEqual(await page.evaluate('window.scrollY'), parked, `${at}: a scroll the person made stays`);
+            assert.strictEqual(await focused(), 'oc-call-mute', `${at}: the focus stays on Mute`);
+            // The composer keeps its focus, and the page where it was, while the tiles change.
+            await page.evaluate("document.getElementById('oc-input').focus()");
+            await settled();
+            const typing = await page.evaluate('window.scrollY');
+            await depart(cat); await tilesAre(4);
+            await arrive(cat, channel); await tilesAre(5);
+            await settled();
+            assert.strictEqual(await focused(), 'oc-input', `${at}: the composer keeps its focus as people come and go`);
+            assert.strictEqual(await page.evaluate('window.scrollY'), typing, `${at}: the page stays where the composer put it`);
+            await press('oc-call-leave');
+            await wait(status('You left the call.'), 'alone/arrivals leave settles');
+            await backOnJoin(`${at} after arrivals`);
 
             // A full call: five tiles above the control bar.
             await populate(channel);
