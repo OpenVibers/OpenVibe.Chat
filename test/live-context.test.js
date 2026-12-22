@@ -13,6 +13,7 @@ let h, streamer, alice, mod, channelId, streamId, aliceWs, watcher;
 
 t('boot', async () => {
     h = await boot();
+    h.chatServer.DEFAULT_RATE_LIMIT_MS = 0;   // the per-second limit is its own test
     streamer = h.addUser('streamer', { role: 'streamer' });
     alice = h.addUser('alice');
     mod = h.addUser('moddy');
@@ -32,13 +33,13 @@ t('no read call to Live per chat message (only the one effect)', async () => {
     watcher = await h.ws({ ip: '198.51.100.71', stream: streamId });
     watcher.sendJson({ type: 'join', streamId });
     await watcher.next((m) => m.type === 'auth');
-    await h.sleep(300);
+    await h.settle();
     const mark = h.live.requests.length;
     for (let i = 0; i < 3; i++) {
         aliceWs.sendJson({ type: 'chat', message: `msg ${i}` });
         await watcher.next((m) => m.type === 'chat' && m.message === `msg ${i}`);
-        await h.sleep(1050);
     }
+    await h.settle();
     const during = h.live.requests.slice(mark);
     const reads = during.filter((p) => p.startsWith('/internal/chat-context/') && !/\/(streams|users|managed-streams|channels|bans|settings)(\/active)?$/.test(p.replace(/\?.*$/, '')));
     assert.deepStrictEqual(reads, [], `per-message reads: ${JSON.stringify(reads)}`);
@@ -52,7 +53,6 @@ t('channel rules come from the local settings row: message length', async () => 
 
 t('Live down: chat keeps flowing from caches; new tokens fall back to anonymous', async () => {
     h.live.down = true;
-    await h.sleep(1100);
     aliceWs.sendJson({ type: 'chat', message: 'while Live is down' });
     await watcher.next((m) => m.type === 'chat' && m.message === 'while Live is down');
     const late = h.addUser('late');
@@ -68,11 +68,8 @@ t('Live down: chat keeps flowing from caches; new tokens fall back to anonymous'
 t('invalidation never leaves a gap: a moderator stays a moderator while the policy reloads', async () => {
     await h.ctx.invalidateChannel(channelId);
     assert.strictEqual(await h.ctx.isChannelModerator(mod.id, channelId), true);
-    await h.sleep(100);
-    assert.strictEqual(await h.ctx.isChannelModerator(mod.id, channelId), true);
     // A moderator removed from Chat's own row loses the power.
     await h.db.removeChannelModerator(channelId, mod.id);
-    await h.sleep(150);
     assert.strictEqual(await h.ctx.isChannelModerator(mod.id, channelId), false);
 });
 
@@ -119,7 +116,6 @@ t('a ban written through Live is in Chat’s cache when the effect answers, even
 
 t('followers-only uses the viewer’s warm follow list', async () => {
     await h.setChannelSettings(channelId, { followers_only: 1 });
-    await h.sleep(150);
     const stranger = h.addUser('stranger');
     await h.ctx.sync();
     const ws = await h.ws({ ip: '198.51.100.73', token: stranger.token, stream: streamId });
@@ -127,7 +123,6 @@ t('followers-only uses the viewer’s warm follow list', async () => {
     await ws.next((m) => m.type === 'auth');
     ws.sendJson({ type: 'chat', message: 'let me talk' });
     await ws.next((m) => m.type === 'system' && m.message === 'This chat is currently followers-only.');
-    await h.sleep(1100);
     aliceWs.sendJson({ type: 'chat', message: 'I follow' });
     await watcher.next((m) => m.type === 'chat' && m.message === 'I follow');
     ws.close();

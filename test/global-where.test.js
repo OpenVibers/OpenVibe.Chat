@@ -42,8 +42,8 @@ assert.ok(!/oc-where|oc-plat/.test(plain), 'a plain Global line has neither');
 assert.ok(!/<img src=x/.test(plain), 'the text stays text');
 
 const client = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.js'), 'utf8');
-const item = client.slice(client.indexOf('function globalItem(m)'), client.indexOf('function removeIds('));
-assert.ok(/if \(m\.stream_channel \|\| m\.source_channel\) \{[^}]*whereChip\(m\)/.test(item), 'the live feed draws the chip too');
+const item = client.slice(client.indexOf('function globalItem(m, room)'), client.indexOf('function removeIds('));
+assert.ok(/if \(!room && \(m\.stream_channel \|\| m\.source_channel\)\) \{[^}]*whereChip\(m\)/.test(item), 'the live feed draws the chip too');
 assert.ok(/if \(plat\) who\.insertBefore\(platformBadge\(plat\.slug\), who\.firstChild\);/.test(item), 'and the logo');
 assert.ok(/s\.src = '\/shared\/brands\.js'/.test(client), 'the logos load from Shared the first time one is needed');
 const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.css'), 'utf8');
