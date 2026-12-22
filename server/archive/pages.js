@@ -31,6 +31,7 @@ const { renderPage, esc } = require('../web/layout');
 const { createChatArchive } = require('./archive');
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DAY_PAGE_ROWS = 200; // internal cursor-paged /logs day size; the public API caps pages at 100
 const SITEMAP_MAX_URLS = 49999; // XML sitemaps allow at most 50,000 URLs; keep one slot margin
 const PLATFORM_NAMES = { youtube: 'YouTube', kick: 'Kick', twitch: 'Twitch', rs: 'RobotStreamer' };
 const CSS = `.ov-logs{max-width:44rem;margin:0 auto;padding:1rem 1rem 3rem}
@@ -192,7 +193,7 @@ function createLogRoutes({ config }) {
     async function dayPage(req, res, { base, heading, scopeOpts, jsonLdHeadline }) {
         const day = req.params.day;
         if (!validDay(day)) return notFound(req, res, 'That date');
-        const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: 200, cursor: req.query.cursor || undefined });
+        const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: DAY_PAGE_ROWS, limitMax: DAY_PAGE_ROWS, cursor: req.query.cursor || undefined });
         const cache = 'no-store'; // viewer chrome + instant removal: never shared-cacheable (see header)
         const comments = page.messages.slice(0, 50).map((m) => ({
             '@type': 'Comment', text: m.text, datePublished: isoOf(m.timestamp),

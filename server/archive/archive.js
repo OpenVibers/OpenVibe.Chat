@@ -52,9 +52,10 @@ const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ROOM_KINDS = "('community', 'party')";
 
 const PUBLIC_DAYS_MAX = 10000;
+const LIST_PAGE_MAX = 100;
 
 function createChatArchive(db) {
-    const clampLimit = (v, dflt = 50, max = 200) => {
+    const clampLimit = (v, dflt = 50, max = LIST_PAGE_MAX) => {
         const n = Number(v);
         return Number.isFinite(n) && n > 0 ? Math.min(max, Math.floor(n)) : dflt;
     };
@@ -218,7 +219,7 @@ function createChatArchive(db) {
     async function list(opts = {}, { q = null } = {}) {
         const scope = opts.scope || null;
         const dir = opts.order === 'desc' ? 'DESC' : 'ASC';
-        const limit = clampLimit(opts.limit);
+        const limit = clampLimit(opts.limit, 50, opts.limitMax || LIST_PAGE_MAX);
         const platform = opts.platform ? (platformOf(opts.platform) || String(opts.platform)) : null;
         const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform, relayOnly: scope === 'relay' }) : null;
         // Channel/stream scope: deliberately empty until Live confirms a stream is
