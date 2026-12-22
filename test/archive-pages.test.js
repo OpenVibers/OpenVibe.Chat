@@ -8,6 +8,15 @@
 const assert = require('assert');
 const { boot, suite } = require('./helpers');
 
+// Fixed test clock: the 62-day sitemap window and the next-UTC-midnight bound are deterministic forever.
+const RealDate = Date;
+const FIXED_NOW = Date.parse('2026-12-21T12:00:00.000Z');
+class FixedDate extends RealDate {
+    constructor(...args) { if (args.length === 0) super(FIXED_NOW); else super(...args); }
+    static now() { return FIXED_NOW; }
+}
+globalThis.Date = FixedDate;
+
 const t = suite('archive-pages');
 const SITE = 'https://openvibe.chat';
 let h;
@@ -17,9 +26,12 @@ const req = async (path) => {
 };
 
 const SA = 'usr_' + 'A'.repeat(26), SB = 'usr_' + 'B'.repeat(26), SC = 'usr_' + 'C'.repeat(26);
-const DAY = '2026-10-26';
+const DAY = '2026-12-20';
+const PREV_DAY = '2026-12-19';
+const TODAY = '2026-12-21';
+const FUTURE_DAY = '2026-12-22';
+const OPTOUT_DAY = '2026-12-17';
 const T = (min) => `${DAY}T10:${String(min).padStart(2, '0')}:00.000Z`;
-const TODAY = new Date().toISOString().slice(0, 10);
 
 t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1' } }); // gate on: the pages stay off in production until the opt-out control exists
@@ -40,7 +52,8 @@ t('boot', async () => {
     await cm([9004, null, null, null, 'HideFan', 'hiddenorchid part', 'chat', 1, 0, 0, 'youtube', null, null, T(3), null]);
     await cm([9005, null, null, null, 'KickFan', 'kickorchid part', 'chat', 1, 0, 0, 'kick', null, null, T(4), null]);
     await cm([9006, null, 9101, null, 'zedalpha', 'todayorchid global', 'chat', 1, 0, 0, null, SA, null, `${TODAY}T09:00:00.000Z`, null]);
-    await cm([9007, null, 9103, null, 'zedcarol', 'optoutonlyday token', 'chat', 1, 0, 0, null, SC, null, '2026-10-20T10:00:00.000Z', null]);
+    await cm([9007, null, 9103, null, 'zedcarol', 'optoutonlyday token', 'chat', 1, 0, 0, null, SC, null, `${OPTOUT_DAY}T10:00:00.000Z`, null]);
+    await cm([9011, null, 9101, null, 'zedalpha', 'futureorchid global', 'chat', 1, 0, 0, null, SA, null, `${FUTURE_DAY}T10:00:00.000Z`, null]);
     await cm([9008, 9501, 9102, null, 'zedbob', 'streamorchid part', 'chat', 0, 0, 0, null, SB, null, T(5), 9102]);
     const rm = (row) => db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (?, ?, ?, ?, ?, ?, ?)', row);
     await rm([9001, 9201, 9101, SA, 'roomorchid visible', T(6), 0]);
@@ -57,6 +70,8 @@ t('boot', async () => {
     await rm([9004, 9204, 9101, SA, 'assistantsecret part', T(9), 0]);
     await rm([9005, 9205, 9101, SA, 'archivedsecret part', T(10), 0]);
     await rm([9006, 9206, 9101, SA, 'channelorchid visible', T(11), 0]);
+    await db.logRelayMessage({ platform: 'rs', channel: '9747', channelName: 'Desktop', username: 'LogFan', message: 'relayorchid visible', sentAt: `${DAY}T10:20:00Z` });
+    await db.logRelayMessage({ platform: 'rs', channel: '9747', channelName: 'Desktop', username: 'LogFan', message: 'relayorchid future', sentAt: `${FUTURE_DAY}T10:20:00Z` });
     // A renamed account: snapshot name is the OLD username; the stable subject must win the link.
     const SD = 'usr_' + 'D'.repeat(26);
     await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9104, ?, ?, ?)', ['zedrenamed', 'Zed Renamed', SD]);
@@ -89,7 +104,7 @@ t('global day page: visible only, canonical, JSON-LD, never shared-cacheable', a
     assert.ok(r.text.includes('/logs/m/c9001'), 'permalinks present');
     assert.ok(r.text.includes(`/logs/u/${globalThis.__SD}`), 'renamed account links by stable subject, not snapshot name');
     assert.ok(!r.text.includes('legacyorchid') && !r.text.includes('legacyzed'), 'legacy native messages without an opt-out identity are withheld');
-    assert.ok(r.text.includes(`/logs/global/2026-10-25`) && r.text.includes(`/logs/global/2026-10-27`), 'prev/next day links');
+    assert.ok(r.text.includes(`/logs/global/${PREV_DAY}`) && r.text.includes(`/logs/global/${TODAY}`), 'prev/next day links');
     assert.ok(r.cache.includes('no-store') && !r.cache.includes('public'), 'past day is no-store: viewer chrome must not be shared-cached and removals leave at once');
 });
 
@@ -181,6 +196,18 @@ t('permalink: target marked with context; deleted and garbage refs 404', async (
     assert.strictEqual((await req('/logs/m/r9002')).status, 404, 'a private-room message has no permalink');
 });
 
+t('day page times honour ?tz= (reader zone), fall back to UTC, and prev/next keep the zone', async () => {
+    const zoned = await req(`/logs/global/${DAY}?tz=America/New_York`);
+    assert.strictEqual(zoned.status, 200);
+    assert.ok(zoned.text.includes(`<time datetime="${DAY}T10:00:00.000Z">05:00</time>`), `10:00 UTC reads 05:00 in New York (EST in December on ${DAY})`);
+    assert.ok(zoned.text.includes('Times are America/New_York'), 'the zone is named on the page');
+    assert.ok(zoned.text.includes(`/logs/global/${PREV_DAY}?tz=America%2FNew_York`) && zoned.text.includes(`/logs/global/${TODAY}?tz=America%2FNew_York`), 'prev/next day links keep the zone');
+    const bad = await req(`/logs/global/${DAY}?tz=Not/AZone`);
+    assert.ok(bad.text.includes(`<time datetime="${DAY}T10:00:00.000Z">10:00</time>`) && bad.text.includes('Times are UTC.'), 'an unknown zone is ignored, never an error page');
+    const plain = await req(`/logs/global/${DAY}`);
+    assert.ok(plain.text.includes('>10:00</time>') && plain.text.includes('Times are UTC.'), 'no tz keeps the UTC rendering');
+});
+
 t('search: marked matches under the same rules; removed-only words find nothing', async () => {
     const hit = await req('/logs/search?q=orchid&in=global');
     assert.strictEqual(hit.status, 200);
@@ -201,11 +228,45 @@ t('search: marked matches under the same rules; removed-only words find nothing'
 t('sitemap: only days with visible messages; index and robots point at it', async () => {
     const sm = await req('/logs/sitemap.xml');
     assert.strictEqual(sm.status, 200);
+    assert.match(sm.cache, /no-store/, 'the visibility-sensitive sitemap is never retained by caches');
     assert.ok(sm.text.includes(`${SITE}/logs/global/${TODAY}`), 'today (has visible messages) is listed');
-    assert.ok(!sm.text.includes('/logs/global/2026-10-20'), 'a day whose only messages are opted out is not listed');
+    assert.ok(!sm.text.includes(`/logs/global/${OPTOUT_DAY}`), 'an opted-out-only day inside the window is not listed');
+    assert.ok(sm.text.includes(`${SITE}/logs/rooms/orchid-room/${DAY}`), 'a public standalone room day is listed');
+    assert.ok(sm.text.includes(`${SITE}/logs/rooms/chan-lab/general-chan/${DAY}`), 'a public server channel day is listed by server and channel slug');
+    assert.ok(sm.text.includes(`${SITE}/logs/relay/rs/${DAY}`), 'a relay day with visible messages is listed');
+    assert.ok(!sm.text.includes(`/logs/global/${FUTURE_DAY}`), 'a next-day record is outside the window');
+    assert.ok(!sm.text.includes(`/logs/relay/rs/${FUTURE_DAY}`), 'a next-day relay record is outside the window');
+    for (const hidden of ['orchid-private', 'staff', 'vibe-private', 'arch-lab/arch-general', 'chan-lab/chan-internal-slug']) {
+        assert.ok(!sm.text.includes(`/logs/rooms/${hidden}/`), `${hidden} is not a public day page`);
+    }
+    const db = require('../server/db/database');
+    await db.run("UPDATE rooms SET visibility = 'private' WHERE slug = 'orchid-room'");
+    const wentPrivate = await req('/logs/sitemap.xml');
+    assert.ok(!wentPrivate.text.includes('/logs/rooms/orchid-room/'), 'a room going private leaves the sitemap at once');
+    await db.run("UPDATE rooms SET visibility = 'public' WHERE slug = 'orchid-room'");
+    await db.run('UPDATE room_messages SET archive_removed_at = ov_now() WHERE id = 9001');
+    const removed = await req('/logs/sitemap.xml');
+    assert.ok(!removed.text.includes('/logs/rooms/orchid-room/'), 'an archive removal leaves the sitemap at once');
+    await db.run('UPDATE room_messages SET archive_removed_at = NULL WHERE id = 9001');
+    const restored = await req('/logs/sitemap.xml');
+    assert.ok(restored.text.includes(`${SITE}/logs/rooms/orchid-room/${DAY}`), 'the public room returns when visible again');
     const robots = await req('/robots.txt');
     assert.ok(robots.text.includes('/logs/sitemap.xml'), 'robots names the logs sitemap');
     assert.ok(robots.text.includes('/logs/'), 'robots allows crawling /logs/');
+});
+
+t('publicDays caps its combined result set and reports truncation at the boundary', async () => {
+    const { createChatArchive } = require('../server/archive/archive');
+    const archive = createChatArchive(require('../server/db/database'));
+    const all = await archive.publicDays({ since: DAY, until: FUTURE_DAY });
+    assert.ok(!all.global.includes(FUTURE_DAY) && !all.relays.some((r) => r.day === FUTURE_DAY), 'the next UTC day is excluded at the upper bound');
+    const total = all.global.length + all.rooms.length + all.channels.length + all.relays.length;
+    assert.ok(total > 1, `fixture has multiple public day pages (${total})`);
+    const one = await archive.publicDays({ since: DAY, until: FUTURE_DAY, limit: 1 });
+    const got = one.global.length + one.rooms.length + one.channels.length + one.relays.length;
+    assert.strictEqual(got, 1, 'total day pages are capped at the requested limit');
+    assert.strictEqual(one.truncated, true, 'truncation is reported when more pages exist');
+    assert.ok(!('limit' in one), 'result shape stays the four day arrays plus truncated');
 });
 
 t('staff workspace, assistant rooms and archived servers never render; server channels resolve by channel slug', async () => {
