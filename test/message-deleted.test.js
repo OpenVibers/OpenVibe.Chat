@@ -148,7 +148,9 @@ t('a time-range purge (REST) and the auto-delete sweep', async () => {
     assert.strictEqual(iso.body.deleted, 2, iso.text);
     assertDeletion((await deletions(from))[0], recent);
     assert.ok(!(await h.db.getChatMessageById(older)).is_deleted, 'ten minutes ago is outside the range');
-    const expiring = await say('ephemeral', { auto_delete_at: h.sqliteNow(-1000) });
+    // A line saved already past its expiry is stored retired (nothing to sweep), so this one falls due after its save.
+    const expiring = await say('ephemeral', { auto_delete_at: new Date(Date.now() + 3600e3).toISOString() });
+    await h.db.run('UPDATE chat_messages SET auto_delete_at = ? WHERE id = ?', [h.sqliteNow(-1000), expiring]);
     from = await outboxSeq();
     const swept = await h.db.deleteExpiredChatMessages(500);
     assert.deepStrictEqual(swept.map((x) => x.id), [expiring]);
