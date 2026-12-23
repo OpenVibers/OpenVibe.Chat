@@ -289,7 +289,6 @@ async function announceDeleted(room, ids) {
 }
 
 async function announceEdited(room, user, id, message, editedAt, card) {
-    if (room.visibility !== 'public') return;
     await require('../events/service-outbox').emit({
         event_type: 'chat.room.message.edited', visibility: 'public',
         actorSubject: user.subject_id || null,
@@ -311,17 +310,28 @@ async function editMessage(room, user, messageId, text, { now = Date.now() } = {
     if (body.length > max) fail(422, 'rooms.too_long', `Messages are at most ${max} characters`);
     const filtered = wordFilter.check(body);
     const message = filtered.safe ? body : filtered.filtered;
+    const currentMessage = async () => {
+        const current = await messageById(m.id);
+        if (!current || current.is_deleted || Number(current.room_id) !== Number(room.id)) fail(404, 'rooms.no_message', 'No such message');
+        return current;
+    };
+    if (m.message === message) return currentMessage();
     const { card, pending } = await linkCards.forSend(message);
     const editedAt = new Date(now).toISOString();
-    await db.tx(async () => {
+    const saved = await db.tx(async () => {
         const mentions = require('../chat/references').keep(m.mentions, message);
-        const changed = await db.run(`UPDATE room_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'mentions', mentions, 'edited_at', COALESCE(edited_at, created_at))), message = ?, card = ?, edited_at = ?, mentions = ?::jsonb WHERE id = ? AND is_deleted = 0`, [message, linkCards.toJson(card), editedAt, mentions.length ? JSON.stringify(mentions) : null, m.id]);
-        if (!changed.changes) fail(404, 'rooms.no_message', 'No such message');
+        const changed = await db.get(`UPDATE room_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'mentions', mentions, 'edited_at', COALESCE(edited_at, created_at))), message = ?, card = ?, edited_at = ?, mentions = ?::jsonb WHERE id = ? AND room_id = ? AND is_deleted = 0 AND message IS DISTINCT FROM ?
+            RETURNING was_public, archive_revision_public`, [message, linkCards.toJson(card), editedAt, mentions.length ? JSON.stringify(mentions) : null, m.id, room.id, message]);
+        if (!changed) return false;
         await linkPreviews.replaceForEdit('room', Number(m.id));
-        await announceEdited(room, user, Number(m.id), message, editedAt, card);
+        // The trigger holds the current audience through commit. A public edit must
+        // not publish a message whose original audience was private or unproven.
+        if (Number(changed.was_public) === 1 && changed.archive_revision_public) await announceEdited(room, user, Number(m.id), message, editedAt, card);
+        return true;
     });
+    if (!saved) return currentMessage();
     if (pending) linkCards.fillLater('room_messages', Number(m.id), pending, message);
-    const updated = await messageById(m.id);
+    const updated = await currentMessage();
     if (room.link_previews !== false) linkPreviews.schedule({ scope: 'room', messageId: Number(m.id), text: message, room: { id: room.id, slug: room.slug } });
     return updated;
 }

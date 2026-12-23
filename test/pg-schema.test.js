@@ -45,12 +45,14 @@ const TABLES = [
     'chat_server_timeouts', 'chat_command_polls', 'chat_command_poll_votes', 'chat_command_reminders', 'chat_registered_commands',
     'archive_opt_outs',                      // 0096: public-archive per-person opt-outs (R1218-1642-1)
     'archive_removal_requests',              // 0102: public-archive message removal requests
+    'archive_blackouts',                     // 0113: words the public log covers
     'room_memory',                           // 0071: what a room keeps between summaries
     'room_message_attachments',              // 0081: the files a room message carries (Media's composer attachments)
     'global_message_attachments',            // 0092: the verified files carried by a Global message
     'broadcast_card_projections', 'broadcast_card_receipts',   // 0093: broadcast cards and event receipts
     'room_audience_opens',                   // 0090: who opened a room each day (signed-in subject key or anonymous day hash)
     'dm_message_attachments',                // 0083: the files a direct message carries (any kind Media keeps)
+    'dm_message_reads',                      // 0109: which DM messages each reader has read (exact unread, Chat#984)
     'chat_activity_notifications',            // 0082: the activity rows Chat told the Network about
     'tts_provider_usage',                     // 0089: paid voices' characters per provider and month (the Google cap)
 ];
@@ -65,6 +67,7 @@ const INDEXES = [
     'idx_archive_removal_ref', 'idx_archive_removal_status',   // 0102: archive removal requests
     'idx_link_previews_message',
     'global_message_attachments_id', 'global_message_attachments_message',
+    'idx_dm_message_reads_message', 'idx_dm_messages_conv_id',   // 0109: DM read rows
 ];
 const MIRRORED = ['chat_messages', 'dm_conversations', 'dm_participants', 'dm_messages', 'dm_blocks', 'tts_voice_overrides',
     'channel_sounds', 'relay_users', 'hidden_relay_users', 'pending_ip_messages', 'stream_first_chats', 'moderation_actions'];
@@ -79,6 +82,12 @@ t('migrate', async () => {
     try { await owner.migrate({ dir: MIGRATIONS, windowDays: 0, log: quiet }); }
     finally { if (owner !== db) await owner.close(); }
     assert.ok(db, 'a database handle');
+});
+
+t('every migration has its own number (two with one number stop the boot)', async () => {
+    const numbers = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).map((f) => f.slice(0, f.indexOf('_')));
+    const twice = numbers.filter((n, i) => numbers.indexOf(n) !== i);
+    assert.deepStrictEqual(twice, [], `migration numbers used twice: ${twice.join(', ')}`);
 });
 
 t('every table exists', async () => {
