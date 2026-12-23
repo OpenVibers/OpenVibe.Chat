@@ -238,16 +238,19 @@ function createLogRoutes({ config }) {
         if (!found) return notFound(req, res, 'That message');
         const m = found.message;
         const where = m.source === 'room' ? 'room message' : m.scope === 'global' ? 'global chat message' : 'channel chat message';
-        const note = req.query.removal === 'requested'
-            ? '<p class="ov-logs-note" role="status">Removal request received. A moderator will review it.</p>'
-            : req.query.removal === 'error'
-                ? '<p class="ov-logs-note" role="status">Could not send that request. Check the reason and note, then try again.</p>'
-                : '';
+        // The answer to a removal request sits in the removal section: the redirect lands there (#request-removal),
+        // so a note at the top of the page would be off screen and the form would look unanswered.
+        const said = {
+            requested: 'Removal request received. A moderator will review it.',
+            reviewed: 'A moderator already reviewed this message and kept it up.',
+            error: 'Could not send that request. Check the reason and note, then try again.',
+        }[req.query.removal];
+        const note = said ? `<p class="ov-logs-note" role="status">${said}</p>` : '';
         const tz = tzOf(req);
         const place = placeOf(m, tz), who = m.author.name || 'guest', by = authorHref(m.author, tz);
         const quoted = m.text.length > 110 ? `${m.text.slice(0, 107).trimEnd()}…` : m.text;
         const removalForm = `<details class="ov-logs-removal" id="request-removal"${req.query.removal ? ' open' : ''}><summary>${icon('flag')} Request removal</summary>`
-            + `<p class="ov-logs-sub">Ask a moderator to remove this public message from the archive. Guests and relayed names can use this too: say why it should come down.</p>`
+            + note + `<p class="ov-logs-sub">Ask a moderator to remove this public message from the archive. Guests and relayed names can use this too: say why it should come down.</p>`
             + `<form class="ov-logs-form" method="post" action="/logs/m/${esc(m.ref)}/request-removal">${tz ? `<input type="hidden" name="tz" value="${esc(tz)}">` : ''}`
             + `<fieldset class="ov-logs-pick wide"><legend>Reason</legend>${[['mine', 'It is mine'], ['about_me', 'It is about me'], ['private', 'It has private information'], ['illegal', 'It is illegal']].map(([v, t], i) => `<label><input type="radio" name="reason" value="${v}"${i ? '' : ' checked'}>${t}</label>`).join('')}</fieldset>`
             + `<label class="f wide">Note (optional) <input type="text" name="note" maxlength="500"></label>`
@@ -260,8 +263,7 @@ function createLogRoutes({ config }) {
                 datePublished: isoOf(m.timestamp), url: `${site}/logs/m/${m.ref}`,
                 author: { '@type': 'Person', name: m.author.name || 'guest' },
             }],
-            body: note
-                + `<h1 class="ov-logs-vh">A line by ${esc(who)}</h1>`
+            body: `<h1 class="ov-logs-vh">A line by ${esc(who)}</h1>`
                 + `<figure class="ov-logs-quote"><figcaption class="ov-logs-by"><b>${by ? `<a href="${esc(by)}">${esc(who)}</a>` : esc(who)}</b>`
                 + `<span>${placeHtml(place)} · <time data-when datetime="${esc(isoOf(m.timestamp))}">${esc(whenWords(m.timestamp, tz))}${tz ? '' : ' UTC'}</time></span></figcaption>`
                 + `<blockquote${m.text.length > 110 ? ' class="long"' : ''}>${bars(esc(m.text))}</blockquote>`
@@ -289,7 +291,9 @@ function createLogRoutes({ config }) {
         const tz = tzOf({ query: { tz: b.tz } });
         const tzQs = tz ? `&tz=${encodeURIComponent(tz)}` : '';
         if (!out.ok) return res.redirect(303, `/logs/m/${encodeURIComponent(shownRef)}?removal=error${tzQs}#request-removal`);
-        return res.redirect(303, `/logs/m/${encodeURIComponent(shownRef)}?removal=requested${tzQs}#request-removal`);
+        // One request per message: a repeat after a moderator's decline is not queued again, so say so.
+        const answer = out.duplicate && out.status && out.status !== 'open' ? 'reviewed' : 'requested';
+        return res.redirect(303, `/logs/m/${encodeURIComponent(shownRef)}?removal=${answer}${tzQs}#request-removal`);
     }));
 
     router.get('/logs/search', wrap(async (req, res) => {
