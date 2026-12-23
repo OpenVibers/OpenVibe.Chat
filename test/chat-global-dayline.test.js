@@ -6,6 +6,7 @@
  * paths (app shell + public page). Pure renderer checks here; the wiring is
  * asserted against the shipped pages.js source.
  */
+process.env.TZ = 'America/Los_Angeles'; // a non-UTC server: stored DB text has no zone and must still read as UTC
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -33,6 +34,12 @@ assert.match(html, /<time datetime="2026-12-19T09:15:00\.000Z">09:15<\/time>/);
 assert.match(html, /Midnight boundary/, 'the UTC-midnight instant itself belongs to today');
 assert.match(html, /v2 shipped/, 'detail rides along muted');
 assert.match(html, /Date objects too/, 'Date-typed ts from the driver renders');
+
+// The database returns 'YYYY-MM-DD HH:MM:SS' in UTC (no Z); even on a US Pacific server 18:30 must stay 18:30 and
+// remain on today's strip instead of shifting to the next day and being dropped by the UTC day filter.
+const stored = dayStrip([ev('2026-12-19 18:30:00', 'Stored row')], NOW);
+assert.match(stored, /<time datetime="2026-12-19T18:30:00\.000Z">18:30<\/time>/);
+assert.match(stored, /Stored row/, 'stored DB-format rows stay on the strip');
 
 const evil = dayStrip([ev('2026-12-19T10:00:00Z', '<script>alert(1)</script>', '<img src=x>')], NOW);
 assert.ok(!evil.includes('<script>'), 'labels are escaped');

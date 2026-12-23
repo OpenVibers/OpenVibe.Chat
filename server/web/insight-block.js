@@ -51,6 +51,17 @@ function insightTicker(insight) {
  *  the "what happened today" row Live's /chat used to carry. Server-rendered
  *  from the stored events (no extra AI call); empty when the day is quiet.
  *  Rows outside the UTC day or with an unparseable ts never render. */
+/** Parse a stored timestamp as UTC even when the server's local timezone is not UTC (DB text has no zone). */
+function utcDate(ts) {
+    if (ts instanceof Date) return new Date(ts.getTime());
+    if (typeof ts === 'number') return new Date(ts);
+    if (typeof ts !== 'string') return new Date(NaN);
+    const s = ts.trim();
+    if (!s) return new Date(NaN);
+    if (/[zZ]|[+-]\d{2}:?\d{2}$/.test(s)) return new Date(s.replace(' ', 'T'));
+    return new Date(`${s.includes('T') ? s : s.replace(' ', 'T')}Z`);
+}
+
 function dayStrip(events, now = new Date()) {
     const dayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
     const day = new Date(dayStart).toISOString().slice(0, 10);
@@ -59,7 +70,7 @@ function dayStrip(events, now = new Date()) {
     // ascending before the slice would keep the oldest 24 and drop the newest moments of a busy day.
     const rows = (Array.isArray(events) ? events : [])
         .map((e) => {
-            const at = e && e.ts instanceof Date ? e.ts : new Date(e && e.ts);
+            const at = utcDate(e && e.ts);
             const id = e && e.id != null && Number.isFinite(Number(e.id)) ? Number(e.id) : 0;
             return { id, at, label: String((e && e.label) || ''), detail: String((e && e.detail) || '').slice(0, 90) };
         })

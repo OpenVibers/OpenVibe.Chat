@@ -459,8 +459,9 @@ ${about ? `<p>${esc(about)}</p>
         const insightHtml = insight ? insightBlock(insight) : '';
         // Today's AI timeline strip (insight-block dayStrip): the stored global
         // events since UTC midnight, one local read; quiet days render nothing.
-        const dayStartMs = Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate());
-        const dayLineHtml = dayStrip(await db.getChatTimelineEvents({ scope: 'global', since: dayStartMs, limit: 60 }).catch(() => []));
+        const dayNow = new Date();
+        const dayStartMs = Date.UTC(dayNow.getUTCFullYear(), dayNow.getUTCMonth(), dayNow.getUTCDate());
+        const dayLineHtml = dayStrip(await db.getChatTimelineEvents({ scope: 'global', since: dayStartMs, limit: 60 }).catch(() => []), dayNow);
         // Around the room: the real activity (server/web/home.js, read once a minute). Someone signed in gets the app: the
         // room first at the screen's height, Ask Vibe in one line, compact lists, and no introduction or questions (those,
         // the hero and the full footer, are for people who are new here, and for search).
