@@ -89,33 +89,41 @@ function createPartyRoutes({ config }) {
     // A test names its own stand-in; a test that does not never reaches the real site.
     const videoUrl = () => String(process.env.CHAT_PARTY_VIDEO_URL || (process.env.NODE_ENV === 'test' ? '' : 'https://openvibe.video')).replace(/\/+$/, '');
     const PAGE_HOSTS = new Set(['openvibe.video', 'www.openvibe.video', 'openvibe.live', 'www.openvibe.live']);
-    const watchCache = new Map();   // key → { at, value }
+    const watchCache = new Map();   // key → { at, value, seq }
+    let watchSeq = 0;   // the order the questions were sent in: a slow answer never replaces one asked after it
     /**
      * Video's answer: { value } when it answered (null when it says no: its own 404 problem, code video.not_watchable,
      * the one answer for private, processing, labelled and unknown alike), or { down: true } when it did not (no answer
-     * in time, a network error, a 5xx, not JSON, a 404 that is not Video's problem). Neither path uses an old answer:
-     * a pasted link's failure is not kept, so the next try asks again; the home's grid (`keepFailure`) is left out for
-     * the minute, so a video made private while Video is down is neither started nor offered from an old answer.
+     * in time, a network error, a 5xx, not JSON, a 404 that is not Video's problem, a 200 that is not the answer
+     * `isAnswer` names). Neither path uses an old answer: a pasted link's failure is not kept, so the next try asks
+     * again; the home's grid (`keepFailure`) is left out for the minute, so a video made private while Video is down is
+     * neither started nor offered from an old answer. An answer that comes back after a later question's answer was
+     * kept (Video slow, then the video made private) is not kept and not used: the later answer is.
      */
     const saysNotWatchable = (body) => !!body && typeof body === 'object' && body.code === 'video.not_watchable';
-    async function fromVideo(what, path, { keepFailure = false } = {}) {
+    async function fromVideo(what, path, { keepFailure = false, isAnswer = () => true } = {}) {
         const at = videoUrl();
         if (!at) return { down: true };
         const key = `${at} ${what}`;
         const hit = watchCache.get(key);
         if (hit && Date.now() - hit.at < 60_000) return { value: hit.value };
+        const seq = ++watchSeq;
         let value = null;
         try {
             const r = await fetch(`${at}${path}`, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(2500) });
             if (r.status === 404 && saysNotWatchable(await r.json())) value = null;
-            else if (r.ok) value = await r.json();
-            else throw new Error(`Video answered ${r.status}`);
+            else if (r.ok) {
+                value = await r.json();
+                if (!isAnswer(value)) throw new Error('Video answered something else');
+            } else throw new Error(`Video answered ${r.status}`);
         } catch {
             if (!keepFailure) return { down: true };
             value = null;
         }
+        const later = watchCache.get(key);
+        if (later && later.seq > seq) return { value: later.value };
         if (watchCache.size > 500) watchCache.clear();
-        watchCache.set(key, { at: Date.now(), value });
+        watchCache.set(key, { at: Date.now(), value, seq });
         return { value };
     }
     const httpsOrNull = (v) => (typeof v === 'string' && /^https:\/\/[^\s"'<>]{1,2048}$/.test(v) ? v : null);
@@ -130,7 +138,8 @@ function createPartyRoutes({ config }) {
         if (u.protocol === 'http:') u.protocol = 'https:';   // a pasted http:// watch page is the same page
         if (u.protocol !== 'https:') return { refused: 'not_openvibe' };
         const page = u.toString();
-        const answer = await fromVideo(`one:${page}`, `/api/v1/video/watchable?url=${encodeURIComponent(page)}`);
+        const answer = await fromVideo(`one:${page}`, `/api/v1/video/watchable?url=${encodeURIComponent(page)}`,
+            { isAnswer: (b) => !!b && typeof b === 'object' && !Array.isArray(b) && typeof b.file_url === 'string' });
         if (answer.down) return { refused: 'down' };
         const item = answer.value;
         const media = item && httpsOrNull(item.file_url);
@@ -139,7 +148,7 @@ function createPartyRoutes({ config }) {
     }
     const isWatchPage = (url) => { try { const u = new URL(url); return PAGE_HOSTS.has(u.hostname.toLowerCase()); } catch { return false; } };
     async function latestWatchable() {
-        const doc = (await fromVideo('latest', '/api/v1/video/watchable/latest?limit=8', { keepFailure: true })).value;
+        const doc = (await fromVideo('latest', '/api/v1/video/watchable/latest?limit=8', { keepFailure: true, isAnswer: (b) => !!b && typeof b === 'object' && Array.isArray(b.items) })).value;
         return (doc && Array.isArray(doc.items) ? doc.items : [])
             .filter((x) => x && httpsOrNull(x.page_url) && isWatchPage(x.page_url) && typeof x.title === 'string')
             .slice(0, 8);

@@ -17,6 +17,7 @@ const { boot, suite } = require('./helpers');
 
 const t = suite('party refused reasons');
 let h, ann, video, mode = 'up';
+let held = null, heard = null;   // a question Video holds before it answers, and who waits to hear it arrived
 
 const OK = 'https://openvibe.video/watch?v=ReAdYvIdEo1';
 const PRIVATE = 'https://openvibe.video/watch?v=PrIvAtEpAgE';
@@ -61,12 +62,20 @@ t('boot', async () => {
         if (mode === 'garbled') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('<html>'); }
         // A 404 that is not Video's own answer: a proxy's page, or an empty body.
         if (mode === 'proxy404') { res.writeHead(404, { 'content-type': 'text/html' }); return res.end('<h1>Not Found</h1>'); }
+        // A 200 that is not Video's answer: an empty object, or JSON null.
+        if (mode === 'empty200') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{}'); }
+        if (mode === 'null200') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('null'); }
+        // Video slow: it vouches for the page, but only when the test lets the answer go.
+        if (mode === 'slow') {
+            held = () => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ kind: 'upload', title: 'Late yes', page_url: OK, file_url: FILE, thumbnail_url: null, duration_s: 60 })); };
+            return heard();
+        }
         if (mode === 'empty404') { res.writeHead(404, { 'content-type': 'application/json' }); return res.end('{}'); }
         if (u.pathname === '/api/v1/video/watchable/latest') {
             res.setHeader('content-type', 'application/json');
             return res.end(JSON.stringify({ items: [{ kind: 'upload', title: 'Grid pick', page_url: OK, thumbnail_url: null, duration_s: 60, channel: null }] }));
         }
-        if (u.pathname === '/api/v1/video/watchable' && new URL(u.searchParams.get('url')).searchParams.get('v') === 'ReAdYvIdEo1') {
+        if (mode !== 'private' && u.pathname === '/api/v1/video/watchable' && new URL(u.searchParams.get('url')).searchParams.get('v') === 'ReAdYvIdEo1') {
             res.setHeader('content-type', 'application/json');
             return res.end(JSON.stringify({ kind: 'upload', title: 'Ready one', page_url: OK, file_url: FILE, thumbnail_url: null, duration_s: 60 }));
         }
@@ -139,6 +148,33 @@ t('a 404 that is not Video\'s own "not watchable" is "didn’t answer", and is n
         mode = 'up';
         assert.strictEqual((await ask(`${OK}&try=proxy404`)).status, 200, 'the next try asks Video again');
     } finally { mode = 'up'; }
+});
+
+t('a 200 that is not Video\'s answer is "didn’t answer", and is not kept for the next try', async () => {
+    try {
+        for (const m of ['empty200', 'null200']) {
+            mode = m;
+            assert.strictEqual(reasonOf(await ask(`${OK}&try=${m}`)), DOWN, `${m}: told to try again, not that it may be private`);
+            assert.strictEqual(reasonOf(await start(`${OK}&try=${m}`)), DOWN, `${m}: a direct start says the same`);
+            mode = 'up';
+            assert.strictEqual((await ask(`${OK}&try=${m}`)).status, 200, `${m}: the next try asks Video again`);
+        }
+    } finally { mode = 'up'; }
+});
+
+t('a slow "watchable" that comes back after a later "not watchable" is neither kept nor used', async () => {
+    const page = `${OK}&try=late`;
+    try {
+        mode = 'slow';
+        const arrived = new Promise((r) => { heard = r; });
+        const first = ask(page);
+        await arrived;                    // Video has the first question and is slow to answer it
+        mode = 'private';                 // meanwhile the video is made private: Video's 404 for the next question
+        assert.strictEqual(reasonOf(await ask(page)), NOT_WATCHABLE);
+        held();                           // the first, older answer ("watchable") arrives last
+        assert.strictEqual(reasonOf(await first), NOT_WATCHABLE, 'the late yes is not used: the later answer is');
+        assert.strictEqual(reasonOf(await start(page)), NOT_WATCHABLE, 'the late yes was not kept for the next try');
+    } finally { mode = 'up'; held = null; heard = null; }
 });
 
 t('the home\'s grid is left out while Video is down, not drawn from its last answer', async () => {
