@@ -45,7 +45,7 @@ t('the chat page offers read aloud, hidden and off until its script runs', async
 });
 
 /** The page's speak box in a fresh window, with a browser voice and a Frame that record what they are asked. */
-function mount({ signedIn = true, store = {}, latest = 10, voices = [LOCAL], page = html } = {}) {
+function mount({ signedIn = true, store = {}, latest = 10, voices = [LOCAL], page = html, refuse = false, type = 'audio/mpeg', locks = null, timers = null } = {}) {
     const box = /<fieldset class="vb-speak"[\s\S]*?<\/fieldset>/.exec(page)[0];
     const stop = /<button type="button" class="ovt-btn vb-speak-stop"[\s\S]*?<\/button>/.exec(page)[0];
     const dom = parseHTML(`<html><body><div id="vb">${stop}${box}</div></body></html>`);
@@ -69,17 +69,22 @@ function mount({ signedIn = true, store = {}, latest = 10, voices = [LOCAL], pag
         let settle, fail;
         const text = JSON.parse(init.body).text;
         const p = new Promise((res, rej) => { settle = res; fail = rej; });
-        const call = { url, text, init, aborted: false, ok: () => settle({ ok: true, blob: async () => ({ words: text }) }), fail: (e) => fail(e) };
+        const call = { url, text, init, aborted: false, ok: () => settle({ ok: true, headers: new Headers({ 'content-type': type }), blob: async () => ({ words: text }) }), fail: (e) => fail(e) };
         if (init.signal) init.signal.addEventListener('abort', () => { call.aborted = true; });
         fetches.push(call);
         return p;
     };
     function Audio(src) { this.src = src; this.paused = false; audios.push(this); }
-    Audio.prototype.play = function () { return Promise.resolve(); };
+    // A browser that refuses sound without a tap on the page answers play() with NotAllowedError.
+    Audio.prototype.play = function () { return refuse ? Promise.reject(Object.assign(new Error('play() needs a gesture'), { name: 'NotAllowedError' })) : Promise.resolve(); };
     Audio.prototype.pause = function () { this.paused = true; };
     window.Audio = Audio;
-    const urls = { createObjectURL: (b) => `blob:${b.words}`, revokeObjectURL() {} };
-    const sandbox = { window, document, CustomEvent, setTimeout: () => 0, clearTimeout() {}, URL: urls, Audio, AbortController, fetch: frame };
+    const revoked = [];
+    const urls = { createObjectURL: (b) => `blob:${b.words}`, revokeObjectURL(u) { revoked.push(u); } };
+    // Another tab of this browser shares the store and the locks (navigator.locks: one holder at a time per name).
+    if (locks) window.navigator.locks = locks;
+    const later = timers ? (fn, ms) => { timers.push({ fn, ms }); return timers.length; } : () => 0;
+    const sandbox = { window, document, CustomEvent, setTimeout: later, clearTimeout() {}, URL: urls, Audio, AbortController, fetch: frame };
     vm.runInNewContext(SPEAK_JS, sandbox);
     vm.runInNewContext(PAGE_JS, sandbox);
     const $ = (sel) => document.querySelector(sel);
@@ -95,7 +100,7 @@ function mount({ signedIn = true, store = {}, latest = 10, voices = [LOCAL], pag
     const oldEnd = async () => { const now = cancelled.splice(0); now.forEach((u) => u.onerror && u.onerror()); await tick(); };
     const tap = () => $('[data-vb-speak-stop]').dispatchEvent(new window.Event('click'));
     const stopShown = () => !$('[data-vb-speak-stop]').hidden;
-    return { window, $, said, change, answer, finish, oldEnd, tap, stopShown, store, fetches, audios, cancels: () => cancels };
+    return { window, $, said, spoken, change, answer, finish, oldEnd, tap, stopShown, store, fetches, audios, revoked, cancels: () => cancels };
 }
 const vibe = (id, message) => ({ id, ai_member_id: 1, display_name: 'Vibe', message });
 
@@ -391,6 +396,168 @@ t('vibe.js tells it of a finished answer only', () => {
     assert.match(ai, /fillAnswer\(botOf\(li\), m\);\n[^\n]*\n\s*try \{ app\.dispatchEvent\(new CustomEvent\('vb-answer', \{ detail: m \}\)\); \} catch \(e\) \{\}/);
     assert.equal((VIBE_JS.match(/'vb-answer'/g) || []).length, 2, 'a finished answer, and an ended comparison; never while it is written (room_ai_delta)');
     assert.doesNotMatch(VIBE_JS.slice(VIBE_JS.indexOf('function streamText('), VIBE_JS.indexOf('function notice(')), /vb-answer/);
+});
+
+// Three sentences of about 150 characters: three pieces, three paid requests.
+const LONG = ['The first sentence runs on for a while so that it fills most of one piece of speech, as a long answer from Vibe would do on a busy day.',
+    'The second sentence does the same, long enough that it cannot share a piece with the first one, and it is charged on its own when it is read.',
+    'The third sentence ends the answer, and it is the last of the pieces that a person would pay for if every one of them was asked for and read.'].join(' ');
+const PAID = { 'ov:speak': JSON.stringify({ on: true, engine: 'openvibe' }) };
+/** navigator.locks as a browser has it: one holder of a name at a time, across this browser's tabs, in order. */
+function sharedLocks() {
+    const tails = new Map();
+    return { request(name, fn) { const run = (tails.get(name) || Promise.resolve()).then(() => fn({ name })); tails.set(name, run.catch(() => {})); return run; } };
+}
+const settle = async () => { for (let i = 0; i < 6; i++) await tick(); };
+
+t('paid-sound-refused: a sound the browser holds back stops the paid reading at once and says why, until a tap', async () => {
+    const p = mount({ store: { ...PAID }, refuse: true });
+    p.answer(vibe(11, LONG));
+    await settle();
+    assert.equal(p.fetches.length, 1);
+    p.fetches[0].ok();
+    await settle();
+    assert.equal(p.audios.length, 1, 'the first sound was tried');
+    assert.ok(p.fetches.length <= 2, 'no piece is asked for after the browser refused the sound');
+    if (p.fetches[1]) { assert.equal(p.fetches[1].aborted, true, 'the piece asked for ahead is let go'); p.fetches[1].ok(); }
+    await settle();
+    assert.ok(p.fetches.length <= 2, 'nothing more is paid for an answer nobody can hear');
+    assert.match(p.$('[data-vb-speak-note]').textContent, /tap/i, 'the note says how to let it read');
+    assert.equal(p.stopShown(), false);
+    // Until the person taps the page, the next answer is not paid for either.
+    const asked = p.fetches.length;
+    p.answer(vibe(12, 'Second.'));
+    await settle();
+    assert.equal(p.fetches.length, asked, 'held back: the next answer asks for nothing');
+    p.window.dispatchEvent(new Event('pointerdown'));
+    p.answer(vibe(13, 'Third.'));
+    await settle();
+    assert.deepEqual(p.fetches.slice(asked).map((f) => f.text), ['Third.'], 'after a tap it reads again');
+
+    // This device's voice refused the same way (Chrome: an utterance before any tap ends with "not-allowed").
+    const d = mount({ store: { 'ov:speak': JSON.stringify({ on: true }) } });
+    d.answer(vibe(11, LONG));
+    await settle();
+    assert.equal(d.said.length, 1);
+    d.spoken[0].onerror({ error: 'not-allowed' });
+    await settle();
+    assert.equal(d.said.length, 1, 'the other pieces are not thrown at a voice that refuses');
+    assert.match(d.$('[data-vb-speak-note]').textContent, /tap/i);
+    d.answer(vibe(12, 'Second.'));
+    await settle();
+    assert.equal(d.said.length, 1);
+    d.window.dispatchEvent(new Event('keydown'));
+    d.answer(vibe(13, 'Third.'));
+    await settle();
+    assert.deepEqual(d.said.slice(1), ['Third.']);
+});
+
+t('paid-voice-answers-otherwise: a non-sound answer, a sound that will not play, or no answer in time stops the paid reading', async () => {
+    // The Frame (or something in between) answers 200 with a page instead of a sound.
+    let p = mount({ store: { ...PAID }, type: 'text/html; charset=utf-8' });
+    p.answer(vibe(11, LONG));
+    await settle();
+    p.fetches[0].ok();
+    await settle();
+    assert.deepEqual(p.audios, [], 'a page is not played as a sound');
+    assert.equal(p.fetches.length, 1, 'and no more pieces are paid for');
+    assert.match(p.$('[data-vb-speak-note]').textContent, /did not answer/);
+    assert.equal(p.stopShown(), false);
+
+    // A sound the browser cannot play: the reading stops instead of paying for the next pieces.
+    p = mount({ store: { ...PAID } });
+    p.answer(vibe(11, LONG));
+    await settle();
+    p.fetches[0].ok();
+    await settle();
+    assert.equal(p.audios.length, 1);
+    p.audios[0].onerror();
+    await settle();
+    if (p.fetches[1]) { assert.equal(p.fetches[1].aborted, true); p.fetches[1].ok(); }
+    await settle();
+    assert.ok(p.fetches.length <= 2, 'the third piece is never asked for');
+    assert.equal(p.audios.length, 1, 'nothing more plays');
+    assert.match(p.$('[data-vb-speak-note]').textContent, /could not be played/);
+
+    // A Frame that never answers: the reading gives up, says so, and the next answer is read.
+    const timers = [];
+    p = mount({ store: { ...PAID }, timers });
+    p.answer(vibe(11, 'First.'));
+    await settle();
+    const wait = timers.filter((x) => x.ms >= 10000);
+    assert.equal(wait.length, 1, 'the request has a time limit');
+    wait[0].fn();
+    await settle();
+    assert.equal(p.fetches[0].aborted, true, 'the request is let go');
+    assert.match(p.$('[data-vb-speak-note]').textContent, /did not answer in time/);
+    assert.equal(p.stopShown(), false, 'the speaker does not stay up for a reading that is over');
+    p.answer(vibe(12, 'Second.'));
+    await settle();
+    assert.deepEqual(p.fetches.map((f) => f.text), ['First.', 'Second.'], 'the next answer is read');
+});
+
+t('two-tabs-one-answer: the same chat open in two tabs reads (and pays for) each answer once', async () => {
+    const store = { ...PAID };
+    const locks = sharedLocks();
+    const a = mount({ store, locks });
+    const b = mount({ store, locks });
+    a.answer(vibe(11, 'Only once.'));
+    b.answer(vibe(11, 'Only once.'));
+    await settle();
+    assert.deepEqual([...a.fetches, ...b.fetches].map((f) => f.text), ['Only once.'], 'one tab reads it, one request');
+    // Each tab still reads what only it was given.
+    b.answer(vibe(12, 'Tab b.'));
+    await settle();
+    assert.deepEqual(b.fetches.map((f) => f.text), ['Tab b.']);
+    // This device's voice: one reading, not two over each other.
+    const s2 = { 'ov:speak': JSON.stringify({ on: true }) };
+    const c = mount({ store: s2, locks });
+    const d = mount({ store: s2, locks });
+    c.answer(vibe(21, 'Heard once.'));
+    d.answer(vibe(21, 'Heard once.'));
+    await settle();
+    assert.deepEqual([...c.said, ...d.said], ['Heard once.']);
+    // Try it is the person's own: always read.
+    d.$('[data-vb-speak-try]').dispatchEvent(new d.window.Event('click'));
+    c.$('[data-vb-speak-try]').dispatchEvent(new c.window.Event('click'));
+    await settle();
+    assert.equal([...c.said, ...d.said].filter((x) => /how answers will sound/.test(x)).length, 2);
+});
+
+t('device-voice-is-the-noted-one: with no voice picked the reading uses the voice the note describes', async () => {
+    const online = { name: 'Google US English', lang: 'en-US', localService: false };
+    const local = { ...LOCAL, default: true };
+    const p = mount({ store: { 'ov:speak': JSON.stringify({ on: true }) }, voices: [online, local] });
+    assert.match(p.$('[data-vb-speak-note]').textContent, /never leave it/);
+    p.answer(vibe(11, 'Private words.'));
+    await settle();
+    assert.equal(p.spoken.length, 1);
+    assert.equal(p.spoken[0].voice, local, 'the local default the note promised reads, not whatever the browser picks for the language');
+    // A picked voice that this browser no longer has: the default reads, as the note says.
+    const q = mount({ store: { 'ov:speak': JSON.stringify({ on: true, voice: 'Gone voice' }) }, voices: [online, local] });
+    q.answer(vibe(11, 'Private words.'));
+    await settle();
+    assert.equal(q.spoken[0].voice, local);
+});
+
+t('rate-and-stop-leftovers: a saved speed off the list shows as it reads, and a stopped sound is let go', async () => {
+    const p = mount({ store: { 'ov:speak': JSON.stringify({ on: true, rate: 2 }) } });
+    const rate = p.$('[data-vb-speak-rate]');
+    assert.equal(rate.value, '2', 'the speed shown is the speed read');
+    assert.match(rate.querySelector('option[value="2"]').textContent, /2×/);
+    p.answer(vibe(11, 'Fast.'));
+    await settle();
+    assert.equal(p.spoken[0].rate, 2);
+
+    const q = mount({ store: { ...PAID } });
+    q.answer(vibe(11, 'First.'));
+    await settle();
+    q.fetches[0].ok();
+    await settle();
+    assert.equal(q.audios.length, 1);
+    q.tap();
+    assert.equal(q.audios[0].paused, true);
+    assert.ok(q.revoked.includes('blob:First.'), 'the stopped sound\'s memory is let go');
 });
 
 t.run(async () => { if (h && h.close) await h.close(); });

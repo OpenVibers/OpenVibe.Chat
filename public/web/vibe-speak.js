@@ -15,7 +15,13 @@
    later and mark the next one ended (the stop speaker hides while it still reads, a third answer then reads over it)
    or empty its queue, and a stopped OpenVibe voice never ends. Here every reading carries the generation it began in:
    Stop, off and leaving start a new one, end the current wait at once, and a reading of an old generation neither
-   speaks nor touches the queue, the speaker or the note. */
+   speaks nor touches the queue, the speaker or the note.
+   A sound the browser holds back (no tap on the page yet), a sound that will not play, an answer that is not a sound,
+   or no answer in time ends the reading there and says why: no more pieces are asked for (OpenVibe voices are paid by
+   the piece), and after a held-back sound nothing is read until the person taps or types on the page. With no voice
+   picked, the browser's default voice is the one asked for, so the note's word on where the words go is the truth.
+   The same chat open in two tabs of this browser reads each answer in one of them only (navigator.locks and a short
+   list in this site's storage), so it is heard, and paid for, once. */
 (function () {
   'use strict';
   var cfg = (window.__OV_PAGE && window.__OV_PAGE.chat) || null;
@@ -49,6 +55,11 @@
   var audio = null;
   var asking = null;    // the AbortController of the OpenVibe voice being asked for
   var gone = false;     // the page was left: nothing more is read until it comes back
+  var held = false;     // the browser held a sound back: nothing is read until the person taps or types on the page
+  var audioUrl = null;  // the sound playing now, let go on Stop (a paused sound never ends)
+  var ASK_MS = 20000;   // an OpenVibe voice that has not answered by then is given up
+  /** A sound the browser will not play until the person has used the page. */
+  function heldBack() { var e = new Error('Your browser held the sound back: tap the page once, and new answers are read aloud.'); e.held = true; return e; }
 
   function setBusy(b) { busy = b; if (stopB) stopB.hidden = !b; }
   /** Stop: every reading so far ends now and nothing queued is read. */
@@ -59,6 +70,7 @@
     if (asking) { try { asking.abort(); } catch (e) {} asking = null; }
     try { var s = synth(); if (s) s.cancel(); } catch (e) {}
     if (audio) { try { audio.pause(); } catch (e) {} audio = null; }
+    if (audioUrl) { try { URL.revokeObjectURL(audioUrl); } catch (e) {} audioUrl = null; }
     setBusy(false);
   }
   /** Wait for fn(done) to call done, or for a Stop: whichever comes first. */
@@ -73,17 +85,21 @@
   function sayDevice(piece, p, mine) {
     var s = synth();
     if (!s) throw new Error('This browser cannot read aloud: choose OpenVibe voices');
+    var failure = null;
     return until(function (done) {
       if (mine !== gen) return done();
       var u = new window.SpeechSynthesisUtterance(piece);
-      var v = p.voice && s.getVoices().filter(function (x) { return x.name === p.voice; })[0];
+      // The voice the note describes: the one picked, else the browser's default (not whatever it picks for the language).
+      var v = deviceVoice(p);
       if (v) { u.voice = v; u.lang = v.lang; }
       u.rate = p.rate;
-      u.onend = done; u.onerror = done;
+      u.onend = done;
+      // Chrome ends an utterance made before any tap on the page with "not-allowed": the rest would be refused too.
+      u.onerror = function (ev) { if (ev && ev.error === 'not-allowed') failure = heldBack(); done(); };
       s.speak(u);
       // A voice that never says it ended (some engines): move on after a generous time.
       setTimeout(done, Math.max(4000, piece.length * 120 / p.rate));
-    });
+    }).then(function () { if (failure && mine === gen) throw failure; });
   }
   function fetchVoice(piece, p, ctl) {
     var voiceId = p.voice && S.VOICES.some(function (x) { return x.id === p.voice; }) ? p.voice : S.VOICES[0].id;
@@ -92,28 +108,42 @@
     return fetch(FRAME + '/speech', { method: 'POST', credentials: 'omit', headers: headers, signal: ctl && ctl.signal,
       body: JSON.stringify({ text: piece, voice: voiceId, speed: p.rate }) })
       .then(function (r) {
-        if (r.ok) return r.blob().then(function (b) { return URL.createObjectURL(b); });
+        if (r.ok) {
+          // Something in between may answer 200 with a page: that is not played, nor are more pieces paid for.
+          var type = r.headers && r.headers.get ? String(r.headers.get('content-type') || '') : '';
+          if (type && !/^(audio\/|application\/octet-stream)/i.test(type)) throw new Error('The voice did not answer with a sound');
+          return r.blob().then(function (b) { return URL.createObjectURL(b); });
+        }
         return r.json().catch(function () { return null; }).then(function (j) {
           throw new Error((j && j.error && (j.error.message || j.error)) || (r.status === 402 ? 'Your free AI is used up: OpenVibe voices need your Vibes' : 'The voice did not answer (' + r.status + ')'));
         });
       });
   }
   function play(url, mine) {
+    var failure = null;
     return until(function (done) {
       if (mine !== gen) { URL.revokeObjectURL(url); return done(); }
       var a = audio = new window.Audio(url);
-      var end = function () { URL.revokeObjectURL(url); if (audio === a) audio = null; done(); };
-      a.onended = end; a.onerror = end;
-      var played = a.play(); if (played && played.catch) played.catch(end);
-    });
+      audioUrl = url;
+      var end = function () { URL.revokeObjectURL(url); if (audio === a) { audio = null; audioUrl = null; } done(); };
+      var broke = function () { failure = failure || new Error('The voice\'s sound could not be played'); end(); };
+      a.onended = end; a.onerror = broke;
+      var played = a.play();
+      if (played && played.catch) played.catch(function (err) { if (err && err.name === 'NotAllowedError') failure = heldBack(); broke(); });
+    }).then(function () { if (failure && mine === gen) throw failure; });
   }
   function sayPaid(parts, p, mine) {
     var ctl = asking = typeof AbortController === 'function' ? new AbortController() : null;
-    var i = 0, next = null;
-    // A sound that comes after its reading stopped is let go, and a request that fails then is nobody's error.
+    var i = 0, next = null, over = false;
+    // A sound that comes after its reading stopped or failed is let go, and a request that fails then is nobody's error.
+    // A request has ASK_MS to answer: a Frame that hangs does not hold every later answer back.
     function ask(piece) {
-      var f = fetchVoice(piece, p, ctl);
-      f.then(function (u) { if (mine !== gen) URL.revokeObjectURL(u); }, function () {});
+      var timer = null;
+      var f = new Promise(function (resolve, reject) {
+        timer = setTimeout(function () { reject(new Error('The voice did not answer in time')); if (ctl) { try { ctl.abort(); } catch (e) {} } }, ASK_MS);
+        fetchVoice(piece, p, ctl).then(resolve, reject);
+      });
+      f.then(function (u) { clearTimeout(timer); if (mine !== gen || over) URL.revokeObjectURL(u); }, function () { clearTimeout(timer); });
       return f;
     }
     next = parts.length ? ask(parts[0]) : null;
@@ -131,7 +161,13 @@
           return play(got, mine).then(step);
         });
     }
-    return step();
+    // A failed piece ends the reading: the piece asked for ahead is let go, and no more are asked for (each is paid).
+    return step().then(function () { over = true; }, function (err) {
+      over = true;
+      if (ctl) { try { ctl.abort(); } catch (e) {} }
+      if (asking === ctl) asking = null;
+      throw err;
+    });
   }
   function read(item, mine) {
     var p = S.prefs();
@@ -149,6 +185,7 @@
     read(queue.shift(), mine).then(null, function (err) {
       if (mine !== gen) return;                    // a stopped reading's failure is not this one's
       problem = (err && err.message) || 'Reading aloud stopped';
+      if (err && err.held) held = true;
       queue.length = 0;
       paint();
     }).then(function () {
@@ -159,7 +196,7 @@
   }
   function say(text, who) {
     var words = S.speakable(text);
-    if (!words || gone) return;
+    if (!words || gone || held) return;
     queue.push({ text: who ? who + ': ' + words : words });
     pump();
   }
@@ -197,7 +234,13 @@
     if (!paid) voice.appendChild(option('', 'This device\'s default'));
     (paid ? S.VOICES : S.deviceVoices()).forEach(function (v) { voice.appendChild(option(v.id, v.name + ' · ' + v.line)); });
     choose(voice, p.voice || '');
-    choose(rate, String(Number(p.rate) || 1));
+    // A speed saved off this list (another page of this site may save any from 0.5 to 2) is shown as it is read.
+    var r = String(Number(p.rate) || 1);
+    if (!rate.querySelector('option[value="' + r + '"]')) {
+      var at = [].filter.call(rate.querySelectorAll('option'), function (o) { return Number(o.value) > Number(r); })[0] || null;
+      rate.insertBefore(option(r, r + '×'), at);
+    }
+    choose(rate, r);
     note.textContent = problem || (paid ? 'OpenVibe voices: paid by the character from your free AI, then your Vibes.' : deviceNote(p));
   }
 
@@ -211,6 +254,33 @@
   rate.addEventListener('change', function () { S.save({ rate: Number(rate.value) || 1 }); });
   tryB.addEventListener('click', function () { problem = ''; halt(); say('This is how answers will sound.'); paint(); });
   if (stopB) stopB.addEventListener('click', halt);
+  // The person used the page: the browser lets it sound now.
+  function unhold() { if (!held) return; held = false; problem = ''; paint(); }
+  window.addEventListener('pointerdown', unhold, true);
+  window.addEventListener('keydown', unhold, true);
+
+  // The same chat in two tabs of this browser: whichever claims an answer first reads it, the other stays quiet.
+  var CLAIMS = 'ov:speak:read';
+  function claim(key, fn) {
+    function take() {
+      var list = [];
+      try { list = JSON.parse(window.localStorage.getItem(CLAIMS) || '[]'); } catch (e) { list = []; }
+      if (!Array.isArray(list)) list = [];
+      if (list.indexOf(key) >= 0) return false;
+      list.push(key);
+      try { window.localStorage.setItem(CLAIMS, JSON.stringify(list.slice(-200))); } catch (e) {}
+      return true;
+    }
+    var L = window.navigator && window.navigator.locks;
+    if (L && typeof L.request === 'function') {
+      try { L.request(CLAIMS, function () { if (take()) fn(); }).then(null, function () {}); return; } catch (e) {}
+    }
+    if (take()) fn();
+  }
+  function sayOnce(key, text, who) {
+    if (held) return;
+    claim(key, function () { if (!gone && !held && S.prefs().on) say(text, who); });
+  }
 
   // The choice changed in another tab on this site: follow it, and stop when it was turned off.
   function follow() { if (!S.prefs().on) halt(); paint(); }
@@ -230,14 +300,14 @@
       var q = 'q' + (Number(m.compare) || 0);
       if (spoken[q] || !m.model) return;
       spoken[q] = true;
-      say(String(m.message || ''), String(m.model));
+      sayOnce(q, String(m.message || ''), String(m.model));
       return;
     }
     var id = Number(m.id) || 0;
     if (!m.ai_member_id || id <= readFrom || spoken[id]) return;
     spoken[id] = true;
     var name = String(m.display_name || '').trim();
-    say(String(m.message || ''), name && name !== 'Vibe' ? name : '');
+    sayOnce('m' + id, String(m.message || ''), name && name !== 'Vibe' ? name : '');
   });
 
   paint();
