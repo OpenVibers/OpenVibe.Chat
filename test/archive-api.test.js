@@ -326,6 +326,21 @@ t('time bounds: a bare date as before covers that whole day; a bound that is not
     }
 });
 
+t('time bounds read what ov_ts reads: a bad offset answers 400, nanoseconds, years 0001-0099 and lower-case t/z still list', async () => {
+    const req3 = (path) => req(path, { 'x-forwarded-for': '192.0.2.24' });   // its own address, like the case above
+    for (const bound of ['after=2026-10-26T10:00:00%2B99:99', 'after=2026-10-26T10:00:00%2B16:00', 'before=2026-10-26T10:00:00-05:60', 'after=0000-01-01']) {
+        const r = await req3(`/api/v1/archive/messages?scope=global&${bound}`);
+        assert.strictEqual(r.status, 400, `${bound}: ov_ts reads it as NULL, so it must refuse, not answer an empty ok (${r.text})`);
+        assert.deepStrictEqual([r.body.ok, typeof r.body.error], [false, 'string'], bound);
+    }
+    for (const bound of [`before=${DAY}T10:00:00.000000000Z`, `before=${DAY}T10:00:00.0000000%2B00:00`, 'after=0001-01-01', 'after=0099-12-31',
+        `before=${DAY}t10:00:00z`, `before=${DAY}T10:00:00-15:59`]) {
+        const r = await req3(`/api/v1/archive/messages?scope=global&${bound}`);
+        assert.strictEqual(r.status, 200, `${bound} is an ISO bound ov_ts reads (${r.text})`);
+        assert.ok(r.body.messages.some((m) => m.text === 'orchid visible global'), `${bound} includes the 10:00 message`);
+    }
+});
+
 t('shared refusals: CORS and ban answers for this path carry the envelope and no-store', async () => {
     const cors = await req('/api/v1/archive/messages?limit=1', { origin: 'https://evil.example' });
     assert.strictEqual(cors.status, 403, cors.text);

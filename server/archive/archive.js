@@ -56,19 +56,22 @@ const PUBLIC_DAYS_MAX = 10000;
 
 // after/before (chat.archive-request@1): an ISO date or instant, read inclusively. A bare date as the
 // upper bound runs to the end of that day, so "from 2026-12-22 to 2026-12-22" is that whole day, not
-// its first millisecond. Anything else (a typo, 2026-13-45, "lastweek") is undefined: callers refuse
-// it, because ov_ts would read it as NULL and the answer would look like an empty archive.
-const BOUND_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?\s*(?:Z|[+-]\d{2}(?::?\d{2})?)?)?$/;
+// its first millisecond. Anything else (a typo, 2026-13-45, "lastweek", an offset like +99:99) is
+// undefined: callers refuse it, because ov_ts would read it as NULL and the answer would look like an
+// empty archive. What ov_ts reads must pass: years 0001-0099, up to nine fraction digits (Go's
+// RFC3339Nano, .NET's "o"), RFC 3339's lower-case t and z, and offsets up to PostgreSQL's +-15:59.
+const BOUND_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?\s*(?:Z|[+-](\d{2})(?::?(\d{2}))?)?)?$/;
 function timeBound(value, edge) {
     if (value == null) return null;
-    const s = String(value).trim();
+    const s = String(value).trim().toUpperCase();
     if (!s) return null;
     const m = BOUND_RE.exec(s);
     if (!m) return undefined;
-    const [, y, mo, d, hh = '00', mi = '00', ss = '00'] = m;
-    const day = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d)));
-    if (day.getUTCFullYear() !== Number(y) || day.getUTCMonth() !== Number(mo) - 1 || day.getUTCDate() !== Number(d)
-        || Number(hh) > 23 || Number(mi) > 59 || Number(ss) > 59) return undefined;
+    const [, y, mo, d, hh = '00', mi = '00', ss = '00', oh = '00', om = '00'] = m;
+    const day = new Date(0);
+    day.setUTCFullYear(Number(y), Number(mo) - 1, Number(d));   // Date.UTC would read years 0-99 as 1900-1999
+    if (Number(y) < 1 || day.getUTCFullYear() !== Number(y) || day.getUTCMonth() !== Number(mo) - 1 || day.getUTCDate() !== Number(d)
+        || Number(hh) > 23 || Number(mi) > 59 || Number(ss) > 59 || Number(oh) > 15 || Number(om) > 59) return undefined;
     if (m[4] === undefined) return `${s}T${edge === 'before' ? '23:59:59.999' : '00:00:00.000'}Z`;
     return s;
 }
