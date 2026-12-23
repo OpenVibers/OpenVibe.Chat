@@ -789,6 +789,9 @@
 
   function join() {
     var mine = ++attempt;
+    // A new call starts from the room's role, as the server seats every new socket: a mute or camera-off a moderator
+    // forced in an earlier call (before a kick, a refusal or a Leave) ends with that call (CHAT-UX-02).
+    forceMuted = !canTalk; forceCamOff = !canTalk;
     connecting = true; setButtons();
     status('Joining…');
     fetch('/api/chat/ice-servers', { credentials: 'same-origin' })
