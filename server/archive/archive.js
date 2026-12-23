@@ -51,6 +51,8 @@ const { platformOf } = require('../chat/relay-visibility');
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ROOM_KINDS = "('community', 'party')";
 
+const PUBLIC_DAYS_MAX = 10000;
+
 function createChatArchive(db) {
     const clampLimit = (v, dflt = 50, max = 200) => {
         const n = Number(v);
@@ -149,14 +151,14 @@ function createChatArchive(db) {
         const want = platformOf(v);
         if (want) { parts.push(`${sourcePlatform} = ?`); params.push(want); } else parts.push('1 = 0');
     };
-    // Room visibility mirrors normal Chat for an anonymous reader (server/rooms): the room
-    // itself public and unarchived, never an assistant (Vibe) room, never the staff room
-    // (workspace + slug 'staff' — staff's own, nobody else reads it), and a server channel
-    // only under a public, unarchived server.
+    // Room rules for an anonymous reader (server/rooms): never an assistant (Vibe) room,
+    // never the staff room (workspace + slug 'staff' — staff's own, nobody else reads it).
     // postAsAi stores the reserved user id 0 plus ai_member_id, not a person's subject.
-    const ROOM_PUBLIC = `rm.is_deleted = 0 AND rm.archive_removed_at IS NULL AND r.visibility = 'public' AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
+    // An original public post may stay archived after the room closes, but only when
+    // its current text was also written publicly. Both proofs are set by database
+    // triggers; reopening the room does not make private or legacy revisions public.
+    const ROOM_PUBLIC = `rm.is_deleted = 0 AND rm.archive_removed_at IS NULL AND rm.was_public = 1 AND rm.archive_revision_public AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
         AND COALESCE(r.assistant, 0) = 0 AND NOT (COALESCE(r.workspace, 0) = 1 AND r.slug = 'staff')
-        AND (r.server_id IS NULL OR (s.visibility = 'public' AND s.archived_at IS NULL))
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(rm.subject_id, cu.subject_id))
         AND (rm.user_id IS NULL OR (rm.user_id = 0 AND rm.ai_member_id IS NOT NULL) OR COALESCE(rm.subject_id, cu.subject_id) IS NOT NULL)`;
 
@@ -424,8 +426,83 @@ function createChatArchive(db) {
         return out;
     }
 
+    // Every UTC day page with visible public messages in [since, until), for the crawlable sitemap: global
+    // days, standalone public rooms, public server channels (by server + channel slug) and relay days.
+    // The same public predicates as messages() decide what is listed; nothing private or removed appears.
+    // The window ends at the next UTC midnight by default, so a future-dated record never enters the day
+    // pages or consumes the row cap. Each grouped query is LIMITed to cap+1 and the combined result is capped
+    // at `limit` entries (default PUBLIC_DAYS_MAX), reporting `truncated: true` when more pages exist.
+    async function publicDays({ since, until, limit } = {}) {
+        const from = String(since || '2000-01-01');
+        const now = Date.now();
+        const defaultUntil = new Date(Math.floor(now / 86400000) * 86400000 + 86400000).toISOString().slice(0, 10);
+        const to = String(until || defaultUntil);
+        const after = `${from}T00:00:00.000Z`;
+        const before = `${to}T00:00:00.000Z`;
+        const rawLimit = parseInt(limit, 10);
+        const max = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(50000, rawLimit) : PUBLIC_DAYS_MAX;
+        const fetchLimit = max + 1;
+        // The raw text range keeps the btree timestamp indexes usable; ov_ts applies the exact UTC bounds
+        // (stored timestamps are UTC text in either SQLite or ISO form).
+        const globalRows = await db.all(
+            `SELECT substr(cm.timestamp, 1, 10) AS day FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id
+             WHERE ${CHAT_PUBLIC} AND ${CHAT_SCOPED}
+               AND cm.timestamp >= ? AND cm.timestamp < ?
+               AND ov_ts(cm.timestamp) >= ov_ts(?) AND ov_ts(cm.timestamp) < ov_ts(?)
+             GROUP BY 1 ORDER BY 1 DESC LIMIT ?`, [from, to, after, before, fetchLimit]);
+        const roomRows = await db.all(
+            `SELECT substr(rm.created_at, 1, 10) AS day, r.slug AS room_slug, r.server_id AS server_id,
+                    r.channel_slug AS channel_slug, s.slug AS server_slug
+             FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id
+             LEFT JOIN ctx_users cu ON cu.id = rm.user_id
+             WHERE ${ROOM_PUBLIC}
+               AND r.visibility = 'public'
+               AND (r.server_id IS NULL OR (s.visibility = 'public' AND s.archived_at IS NULL))
+               AND rm.created_at >= ? AND rm.created_at < ?
+               AND ov_ts(rm.created_at) >= ov_ts(?) AND ov_ts(rm.created_at) < ov_ts(?)
+             GROUP BY 1, 2, 3, 4, 5 ORDER BY 1 DESC, 2 ASC, 4 ASC LIMIT ?`, [from, to, after, before, fetchLimit]);
+        const relayRows = await db.all(
+            `SELECT rl.platform AS platform, substr(rl.sent_at, 1, 10) AS day FROM relay_log rl
+             WHERE ${LOG_PUBLIC}
+               AND rl.sent_at >= ? AND rl.sent_at < ?
+               AND ov_ts(rl.sent_at) >= ov_ts(?) AND ov_ts(rl.sent_at) < ov_ts(?)
+             GROUP BY 1, 2 ORDER BY 2 DESC, 1 ASC LIMIT ?`, [from, to, after, before, fetchLimit]);
+        let truncated = globalRows.length > max || roomRows.length > max || relayRows.length > max;
+        let used = 0;
+        const take = () => {
+            if (used >= max) { truncated = true; return false; }
+            used++;
+            return true;
+        };
+        const global = [];
+        for (const r of globalRows) {
+            if (!r || !r.day) continue;
+            if (!take()) break;
+            global.push(r.day);
+        }
+        const rooms = [], channels = [];
+        for (const r of roomRows) {
+            if (!r || !r.day) continue;
+            if (r.server_id == null) {
+                if (!take()) break;
+                rooms.push({ room: r.room_slug, day: r.day });
+            } else if (r.server_slug && r.channel_slug) {
+                if (!take()) break;
+                channels.push({ server: r.server_slug, channel: r.channel_slug, day: r.day });
+            }
+        }
+        const relays = [];
+        for (const r of relayRows) {
+            if (!r || !r.platform || !r.day) continue;
+            if (!take()) break;
+            relays.push({ platform: r.platform, day: r.day });
+        }
+        return { global, rooms, channels, relays, truncated };
+    }
+
     // The rooms and server channels with the most public messages in the recent window,
-    // with their newest day (one grouped read for the /logs index; only public rooms).
+    // with their newest day. The /logs directory may advertise current public
+    // labels only; the independent archive readers still show eligible older text.
     async function busiestRooms({ since, limit = 12 } = {}) {
         const n = Math.max(1, Math.min(24, Number.isSafeInteger(Number(limit)) ? Number(limit) : 12));
         const rows = await db.all(`SELECT r.slug AS room_slug, r.channel_slug AS channel_slug, r.name AS room_name,
@@ -435,6 +512,8 @@ function createChatArchive(db) {
             LEFT JOIN chat_servers s ON s.id = r.server_id
             LEFT JOIN ctx_users cu ON cu.id = rm.user_id
             WHERE ${ROOM_PUBLIC} AND rm.created_at >= ?
+              AND r.visibility = 'public'
+              AND (r.server_id IS NULL OR (s.visibility = 'public' AND s.archived_at IS NULL))
             GROUP BY r.id, r.slug, r.channel_slug, r.name, s.id, s.slug, s.name
             ORDER BY message_count DESC, day DESC, r.id ASC LIMIT ?`, [String(since || ''), n]);
         return rows.map((r) => ({
@@ -447,7 +526,7 @@ function createChatArchive(db) {
         })).filter((r) => r.slug && r.day && r.messages > 0);
     }
 
-    return { messages, search, message, person, personPage, relayDays, busiestRooms };
+    return { messages, search, message, person, personPage, relayDays, publicDays, busiestRooms };
 }
 
-module.exports = { createChatArchive };
+module.exports = { createChatArchive, PUBLIC_DAYS_MAX };
