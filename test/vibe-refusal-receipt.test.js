@@ -19,7 +19,7 @@ t('boot', async () => {
     ai = http.createServer((req, res) => {
         req.resume();
         req.on('end', () => {
-            res.writeHead(refuse.status, { 'content-type': 'application/problem+json', 'x-request-id': 'req_stream_1' });
+            res.writeHead(refuse.status, { 'content-type': 'application/problem+json', ...(refuse.headers || { 'x-request-id': 'req_stream_1' }) });
             res.end(JSON.stringify(refuse.body));
         });
     });
@@ -73,6 +73,48 @@ t('the stream\'s own refusal is the receipt when the fallback has nothing to say
     ({ reply } = await ask('And another?'));
     assert.strictEqual(reply.message, 'That model is not available right now. Pick another one.');
     assert.deepStrictEqual(JSON.parse(reply.how).steps.slice(1, 3), ['Code ai.model_not_found', 'Run run_01M9CXH5AGNBWFQHD272947E8M']);
+});
+
+t('a streamed refusal from the real AI names its request: OpenVibe\'s X-OpenVibe-Request-Id and the problem\'s request_id', async () => {
+    // What OpenVibe.AI really sends (openvibe-contracts http.middleware and problem()): no x-request-id at all.
+    refuse = { status: 422, headers: { 'X-OpenVibe-Request-Id': 'req_ai_9f2c' },
+        body: { type: 'https://openvibe.network/problems/ai.route_refused', title: 'Unprocessable Content', status: 422, code: 'ai.route_refused', detail: 'No offer in openvibe/auto takes this request.', request_id: 'req_ai_9f2c' } };
+    fallback = async () => { throw new Error('connect ECONNREFUSED'); };
+    const { reply } = await ask('Where is my request id?');
+    assert.deepStrictEqual(JSON.parse(reply.how).steps.slice(1, 3), ['Code ai.route_refused · HTTP 422', 'Request req_ai_9f2c']);
+});
+
+t('two Vibe turns at once: another person\'s resting run does not change this turn\'s words away from its receipt', async () => {
+    refuse = { status: 422, body: { code: 'ai.route_refused', detail: 'No offer in openvibe/auto takes this request.' } };
+    // Ann's fallback is refused only after Bea's run ended resting (ai/client.js keeps lastProblem for the whole module).
+    let beaDone, annAsked;
+    const beaRested = new Promise((r) => { beaDone = r; });
+    const annWaiting = new Promise((r) => { annAsked = r; });
+    fallback = async (workflow, input) => {
+        if (/^Bea:/.test(input.message)) { await annWaiting; beaDone(); return { run: { id: 'run_bea', status: 'failed', error: { code: 'ai.resting', message: 'every provider is resting' } } }; }
+        annAsked();
+        await beaRested;
+        throw Object.assign(new Error('refused'), { status: 422, code: 'ai.route_refused', detail: 'No offer in openvibe/auto takes this request.', requestId: 'req_ann' });
+    };
+    const bea = h.addUser('bea', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(bea.id));
+    const vibe = require('../server/rooms/vibe');
+    const rooms = require('../server/rooms/rooms');
+    const members = require('../server/rooms/ai-members');
+    const turn = async (u, text) => {
+        const user = h.live.users.get(u.id);
+        const room = await vibe.createRoom(user, text);
+        const message = await rooms.post(room, user, text, { ai: false });
+        return () => members.afterPost(room, message, user, { broadcast: () => {} });
+    };
+    const annTurn = await turn(ann, 'Ann: what is the capital of Peru?');
+    const beaTurn = await turn(bea, 'Bea: what is the capital of Chile?');
+    const [annReply, beaReply] = await Promise.all([annTurn(), beaTurn()]);
+    assert.deepStrictEqual(JSON.parse(annReply.how).steps.slice(0, 3),
+        ['OpenVibe AI did not answer: No offer in openvibe/auto takes this request.', 'Code ai.route_refused · HTTP 422', 'Request req_ann']);
+    assert.strictEqual(annReply.message, 'No offer in openvibe/auto takes this request.', 'Ann\'s words match her own receipt');
+    assert.strictEqual(beaReply.message, 'AI is resting for a moment. Try again in a minute.', 'Bea\'s own refusal was resting');
+    assert.strictEqual(JSON.parse(beaReply.how).steps[1], 'Code ai.resting');
 });
 
 t('the SDK\'s stand-in codes and a missing reason never show as a code', () => {

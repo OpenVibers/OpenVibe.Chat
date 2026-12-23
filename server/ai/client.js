@@ -149,8 +149,10 @@ async function stream(workflow, input, opts = {}, onText = () => {}) {
             const problem = await res.json().catch(() => null);
             if (res.status === 503) _lastProblem = problem && problem.code === 'ai.resting' ? 'ai.resting' : null;
             console.warn(`[AI] ${workflow}: AI answered ${res.status}${problem && problem.code ? ` ${String(problem.code).slice(0, 80)}` : ''}`);
+            // AI names the request in the problem's request_id and its X-OpenVibe-Request-Id header (openvibe-contracts http),
+            // as the SDK reads it for structured(); it sends no x-request-id.
             tell(opts, refusalOf({ status: res.status, code: problem && problem.code, detail: problem && (problem.detail || problem.title),
-                requestId: res.headers.get('x-request-id') }));
+                requestId: (problem && problem.request_id) || res.headers.get('x-openvibe-request-id') || res.headers.get('x-request-id') }));
             return null;
         }
         // Stopped by the person (opts.signal): the run is cancelled at AI, so it spends nothing more.
