@@ -512,7 +512,7 @@ ${composer}`,
             });
         })() : '';
         await page(req, res, 200, {
-            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true,
+            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true, scripts: ['emote-picker.js'],
             description: 'Free chat rooms and group chat on OpenVibe.Chat: chat with everyone on the network, start a server with text and voice channels, message friends and call them. Free and open source.',
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
@@ -992,7 +992,7 @@ ${composer}`,
             body: `<p><a href="${backLink}">${ICONS.back} Back to the conversation</a></p>
 <section class="oc-call oc-call-page" aria-labelledby="oc-call-h" id="oc-call">
 <h1 id="oc-call-h">${esc(title)} <span class="oc-muted oc-call-count" id="oc-call-count">${ch.participantCount ? `· ${ch.participantCount} in` : ''}</span></h1>
-<p class="oc-muted" id="oc-call-how">Peer to peer: your microphone, and your camera if you turn it on, go only to the people in the call.</p>
+<p class="oc-muted" id="oc-call-how">Through OpenVibe's relay: your microphone, and your camera if you turn it on, go only to the people in the call, and nobody sees your address.</p>
 <ul class="oc-call-people" id="oc-call-people">${people}</ul>
 <p class="oc-call-controls"><button type="button" id="oc-call-join" hidden>Turn on microphone</button> <button type="button" id="oc-call-mute" hidden aria-pressed="false">Mute</button> <button type="button" id="oc-call-leave" hidden>Leave the call</button></p>
 <p class="oc-muted oc-call-join-note">Join the voice call with the people listed above. Nothing is asked until you press it.</p>

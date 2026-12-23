@@ -161,4 +161,5 @@ const frames = (ws) => ws.got.map((m) => JSON.parse(m));
     assert.strictEqual(peer('public').displayName, 'anon4242');
 
     console.log('guest labels: OK');
+    process.exit(0); // the chat server module keeps a timer: without this the run waits until it is killed
 })().catch((err) => { console.error(err); process.exit(1); });
