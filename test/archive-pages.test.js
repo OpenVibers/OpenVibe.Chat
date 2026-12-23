@@ -206,6 +206,8 @@ t('search by days: one day from and to finds that day; a day that is not a day s
     assert.ok(!bad.text.includes('No public archived messages match'), 'not shown as an empty archive');
     const offset = await req(`/logs/search?q=orchid&after=${DAY}T00:00:00%2B99:99`);
     assert.ok(offset.text.includes('Write each day like 2026-12-01.'), 'an offset that is no offset is named too, not shown as no match');
+    const nbsp = await req(`/logs/search?q=orchid&after=${DAY}T00:00:00%C2%A0Z`);
+    assert.ok(nbsp.text.includes('Write each day like 2026-12-01.'), 'a no-break space before the zone (ov_ts reads it as NULL) is named, not shown as no match');
     const nano = await req(`/logs/search?q=orchid&before=${DAY}T10:00:00.000000000Z`);
     assert.ok(nano.text.includes('visible global'), 'nine fraction digits still search');
 });

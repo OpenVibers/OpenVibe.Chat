@@ -60,7 +60,9 @@ const PUBLIC_DAYS_MAX = 10000;
 // undefined: callers refuse it, because ov_ts would read it as NULL and the answer would look like an
 // empty archive. What ov_ts reads must pass: years 0001-0099, up to nine fraction digits (Go's
 // RFC3339Nano, .NET's "o"), RFC 3339's lower-case t and z, and offsets up to PostgreSQL's +-15:59.
-const BOUND_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?\s*(?:Z|[+-](\d{2})(?::?(\d{2}))?)?)?$/;
+// Only ASCII spaces may stand before the zone: JavaScript's \s also takes a no-break or ideographic space,
+// which ov_ts reads as NULL.
+const BOUND_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?[ \t\n\v\f\r]*(?:Z|[+-](\d{2})(?::?(\d{2}))?)?)?$/;
 function timeBound(value, edge) {
     if (value == null) return null;
     const s = String(value).trim().toUpperCase();
