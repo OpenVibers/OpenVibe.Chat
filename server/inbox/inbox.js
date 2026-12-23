@@ -22,6 +22,7 @@ const config = require('../config');
 const wordFilter = require('../chat/word-filter');
 const linkCards = require('../chat/link-cards');
 const { capSentences } = require('./reply-length');
+const { pageInt } = require('../chat/route-params');
 
 class InboxError extends Error { constructor(status, code, message) { super(message); this.status = status; this.code = code; } }
 const fail = (status, code, message) => { throw new InboxError(status, code, message); };
@@ -430,7 +431,7 @@ async function mySupport(account, { limit = 50 } = {}) {
     const rows = await db.all(`SELECT c.*, i.name AS inbox_name, i.color AS inbox_color,
             (SELECT body FROM inbox_messages m WHERE m.conversation_id = c.id AND m.author <> 'system' ORDER BY m.id DESC LIMIT 1) AS last_body
         FROM inbox_conversations c JOIN inboxes i ON i.id = c.inbox_id AND i.archived_at IS NULL
-        WHERE c.visitor_user_id = ? ORDER BY COALESCE(c.last_message_at, c.created_at) DESC LIMIT ?`, [account.id, Math.min(200, Number(limit) || 50)]);
+        WHERE c.visitor_user_id = ? ORDER BY COALESCE(c.last_message_at, c.created_at) DESC LIMIT ?`, [account.id, pageInt(limit, 50, 200) || 50]);
     return rows.map((r) => ({ ...convShape(r), inbox: { id: r.inbox_id, name: r.inbox_name, color: r.inbox_color }, preview: plainText(r.last_body).slice(0, 140) }));
 }
 async function myConversation(account, id) {
@@ -452,7 +453,7 @@ async function accountPost(account, conv, text, deps = {}) {
 async function conversations(inbox, { status = null, limit = 100, user = null } = {}) {
     const mine = status === 'mine' && user;
     const where = status === 'active' ? "AND c.status IN ('bot', 'waiting', 'open')" : mine ? "AND c.status IN ('waiting', 'open') AND c.assignee_id = ?" : STATUSES.includes(status) ? 'AND c.status = ?' : '';
-    const params = [inbox.id, ...(mine ? [user.id] : STATUSES.includes(status) ? [status] : []), Math.min(200, Number(limit) || 100)];
+    const params = [inbox.id, ...(mine ? [user.id] : STATUSES.includes(status) ? [status] : []), pageInt(limit, 100, 200) || 100];
     const rows = await db.all(`SELECT c.*, (SELECT body FROM inbox_messages m WHERE m.conversation_id = c.id AND m.author <> 'system' ORDER BY m.id DESC LIMIT 1) AS last_body
         FROM inbox_conversations c WHERE c.inbox_id = ? ${where}
         ORDER BY CASE c.status WHEN 'waiting' THEN 0 WHEN 'open' THEN 1 WHEN 'bot' THEN 2 ELSE 3 END, COALESCE(c.last_message_at, c.created_at) DESC LIMIT ?`, params);
