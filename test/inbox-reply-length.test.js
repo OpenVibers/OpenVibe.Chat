@@ -51,6 +51,21 @@ t('source links never count, and survive the cut', () => {
     assert.equal(capSentences('Read https://example.com/a because it explains everything. Two.', 1).text, 'Read https://example.com/a because it explains everything.', 'a real sentence with a link counts');
 });
 
+t('a dotted abbreviation or an initial ends no sentence, so the cut never halves one', () => {
+    // Intl.Segmenter breaks after "a.m." or "U.S." when a capital follows: the visitor read "We are open 9 a.m." alone.
+    assert.equal(capSentences('We are open 9 a.m. Monday to Friday. Two. Three.', 1).text, 'We are open 9 a.m. Monday to Friday.');
+    assert.equal(capSentences('We ship to the U.S. Army bases too. Two.', 1).text, 'We ship to the U.S. Army bases too.');
+    assert.equal(capSentences('Pick a city (e.g. Paris or Lyon) first. Two.', 1).text, 'Pick a city (e.g. Paris or Lyon) first.');
+    assert.equal(capSentences('Ask J. Smith at the desk. Two.', 1).text, 'Ask J. Smith at the desk.');
+    assert.equal(capSentences('Bring socks, etc. We provide the rest.', 1).text, 'Bring socks, etc.', '"etc." still ends one');
+});
+
+t('with a cap of one, a lead-in and its list are the reply, never the lead-in alone', () => {
+    assert.equal(capSentences('Our hours:\n- Mon 9-5\n- Tue 9-5\n\nCall us any time.', 1).text, 'Our hours:\n- Mon 9-5\n- Tue 9-5');
+    assert.equal(capSentences('Our hours:\nSource: https://example.com/hours\n- Mon\n- Tue', 1).text, 'Our hours:\nSource: https://example.com/hours\n- Mon\n- Tue');
+    assert.equal(capSentences('We ship fast. Our hours:\n- Mon\n- Tue', 1).text, 'We ship fast.', 'a lead-in after the first sentence still goes with the cut');
+});
+
 let failed = 0;
 for (const [name, fn] of cases) {
     try { fn(); console.log(`ok - ${name}`); } catch (e) { failed += 1; console.log(`not ok - ${name}\n${e.stack}`); }

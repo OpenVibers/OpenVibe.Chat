@@ -19,8 +19,10 @@ const LIST_ITEMS = 6;
 const LIST = /^\s*(?:[-*•+]|\d{1,3}[.)])\s+\S/u;
 const URL_RE = /https?:\/\/\S+/giu;
 const MD_LINK = /!?\[([^\]]*)\]\([^)]*\)/gu;
-// "Mr. Smith", "St. Louis": a title's full stop ends no sentence (Intl.Segmenter breaks before a capital).
-const ABBR = /(?:^|\s)(?:Mr|Mrs|Ms|Dr|Prof|St|Mt|Jr|Sr|No|Nr|Inc|Ltd|Co|vs)\.\s+$/u;
+// "Mr. Smith", "St. Louis", "9 a.m. Monday", "the U.S. Army", "(e.g. Paris", "J. Smith": a title's, a dotted
+// abbreviation's or an initial's full stop ends no sentence (Intl.Segmenter breaks before a capital). Joining one that
+// does end a sentence ("open at 9 a.m. Call then.") counts two as one: the cut still falls between whole sentences.
+const ABBR = /(?:^|[\s(["'])(?:Mr|Mrs|Ms|Dr|Prof|St|Mt|Jr|Sr|No|Nr|Inc|Ltd|Co|vs|(?:\p{L}\.){1,}\p{L}|\p{Lu})\.\s+$/u;
 
 const wordsIn = (t) => t.split(/\s+/u).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 function isCite(t) {
@@ -46,6 +48,11 @@ function units(text) {
     return out;
 }
 
+const leadInOnly = (kept) => {
+    const said = kept.filter((u) => u.kind !== 'blank' && u.kind !== 'cite');
+    return said.length === 1 && said[0].kind === 'sentence' && /:\s*$/u.test(said[0].text);
+};
+
 /**
  * At most `max` sentences of `text` (0 = no cap: the text as it is). Returns { text, cut, sentences }: `cut` says
  * whether anything was dropped, `sentences` how many the reply had (counted as above, up to the first cut).
@@ -66,7 +73,9 @@ function capSentences(text, max, { listItems = LIST_ITEMS } = {}) {
         }
         if (u.kind === 'blank' || u.kind === 'cite') { kept.push(u); continue; }
         if (u.kind === 'item') {
-            if (!inList) { inList = true; items = 0; count += 1; }
+            // A list counts as one sentence; with the cap reached on a lead-in that is the reply's only sentence
+            // ("Our hours:" at a cap of one), the list rides with it, or the visitor would read the lead-in alone.
+            if (!inList) { inList = true; items = 0; if (!(count >= max && leadInOnly(kept))) count += 1; }
             items += 1;
             if (count > max || items > listItems) { cut = true; continue; }
         } else {
