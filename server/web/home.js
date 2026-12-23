@@ -17,6 +17,7 @@ const db = require('../db/database');
 const { esc } = require('./layout');
 const ui = require('./ui');
 const { ICONS } = require('./icons');
+const { isSubject } = require('../chat/references');
 
 const TTL_MS = 60_000;
 const WEEK_MS = 7 * 24 * 3600 * 1000;
@@ -47,26 +48,28 @@ async function read() {
     const week = await db.get(`SELECT COUNT(*) AS messages, COUNT(DISTINCT COALESCE(CAST(m.user_id AS text), m.anon_id)) AS people
         FROM chat_messages m WHERE m.timestamp >= ? AND ${chatLine}`, [since]) || {};
     const total = await db.get(`SELECT COUNT(*) AS n FROM chat_messages m WHERE ${chatLine}`) || {};
-    // The stream chats on Live that people wrote in this week, by the channel's owner (channel_user_id).
-    const busy = await db.all(`SELECT u.username, u.display_name, COUNT(*) AS messages,
+    // The stream chats on Live that people wrote in this week, by the channel's owner (channel_user_id). One entry per
+    // owner account (its id), never per handle, and each carries the owner's Network subject for its link and face.
+    const busy = await db.all(`SELECT u.id, u.username, u.display_name, u.subject_id, COUNT(*) AS messages,
             COUNT(DISTINCT COALESCE(CAST(m.user_id AS text), m.anon_id)) AS people, MAX(m.timestamp) AS last
         FROM chat_messages m JOIN ctx_users u ON u.id = m.channel_user_id
         WHERE m.timestamp >= ? AND ${chatLine} AND COALESCE(m.is_global, 0) = 0 AND COALESCE(u.is_banned, 0) = 0
-        GROUP BY u.username, u.display_name ORDER BY messages DESC LIMIT ?`, [since, STREAMS_MAX * 2]);
-    const live = await db.all(`SELECT u.username, u.display_name, s.title, s.started_at FROM ctx_streams s JOIN ctx_users u ON u.id = s.user_id
+        GROUP BY u.id, u.username, u.display_name, u.subject_id ORDER BY messages DESC LIMIT ?`, [since, STREAMS_MAX * 2]);
+    const live = await db.all(`SELECT u.id, u.username, u.display_name, u.subject_id, s.title, s.started_at FROM ctx_streams s JOIN ctx_users u ON u.id = s.user_id
         WHERE s.is_live = 1 AND COALESCE(u.is_banned, 0) = 0 ORDER BY s.started_at DESC LIMIT ?`, [STREAMS_MAX]);
-    const byName = new Map();
+    const owner = (r) => ({ username: r.username, display_name: r.display_name || r.username, subject: isSubject(r.subject_id) ? r.subject_id : null });
+    const byOwner = new Map();
     for (const r of live) {
-        if (!USERNAME_RE.test(String(r.username || ''))) continue;
-        byName.set(r.username, { username: r.username, display_name: r.display_name || r.username, live: true, title: r.title || null, messages: 0, people: 0, last: null });
+        if (!USERNAME_RE.test(String(r.username || '')) || byOwner.has(r.id)) continue;
+        byOwner.set(r.id, { ...owner(r), live: true, title: r.title || null, messages: 0, people: 0, last: null });
     }
     for (const r of busy) {
         if (!USERNAME_RE.test(String(r.username || ''))) continue;
-        const row = byName.get(r.username) || { username: r.username, display_name: r.display_name || r.username, live: false, title: null };
-        byName.set(r.username, { ...row, messages: Number(r.messages) || 0, people: Number(r.people) || 0, last: r.last || null });
+        const row = byOwner.get(r.id) || { ...owner(r), live: false, title: null };
+        byOwner.set(r.id, { ...row, messages: Number(r.messages) || 0, people: Number(r.people) || 0, last: r.last || null });
     }
     // Live ones first, then by messages; a quiet channel that is not live (one or two lines) is not a "busy chat".
-    const streams = [...byName.values()].filter((s) => s.live || s.messages >= 3)
+    const streams = [...byOwner.values()].filter((s) => s.live || s.messages >= 3)
         .sort((a, b) => (Number(b.live) - Number(a.live)) || (b.messages - a.messages)).slice(0, STREAMS_MAX);
     let rooms = [];
     let servers = [];
@@ -126,14 +129,20 @@ const row = (href, name, mark, badge, sub) => `<li class="oc-row"><a href="${hre
 const listSection = (id, title, more, rows) => `<section class="oc-home-sec oc-home-list" aria-labelledby="${id}"><div class="oc-home-head"><h2 id="${id}" class="oc-list-head">${title}</h2>${more}</div><ul class="oc-list">${rows.join('')}</ul></section>`;
 
 const streamPersonName = (stream) => stream.display_name || '@' + stream.username;
+/**
+ * A stream chat's channel page on Live, by its owner's immutable subject (/u/<subject>, the same link Global's "said
+ * in" chip and a mention's notice use), so the link still opens that person's channel after a rename and never a
+ * later owner of the old name. /@name is the fallback only for an owner the projection has no subject for.
+ */
+const streamHref = (stream) => (isSubject(stream.subject) ? `${LIVE}/u/${stream.subject}` : `${LIVE}/@${esc(stream.username)}`);
 
 function streamsSection(a, app) {
     if (!a.streams.length) return '';
     if (app) {
-        return listSection('oc-h-streams', 'Stream chats', `<a href="${LIVE}/">Who is live</a>`, a.streams.map((s) => row(`${LIVE}/@${esc(s.username)}`, streamPersonName(s), ui.initials(streamPersonName(s)), s.live ? '<span class="oc-badge oc-badge-live">Live</span>' : '',
+        return listSection('oc-h-streams', 'Stream chats', `<a href="${LIVE}/">Who is live</a>`, a.streams.map((s) => row(streamHref(s), streamPersonName(s), ui.initials(streamPersonName(s), null, { subject: s.subject || '' }), s.live ? '<span class="oc-badge oc-badge-live">Live</span>' : '',
             s.live && s.title ? esc(s.title) : `${s.messages ? `${plural(s.messages, 'message', 'messages')} this week` : ''}${s.last ? `${s.messages ? ' · ' : ''}last ${esc(ago(s.last))}` : ''}`)));
     }
-    const item = (s) => `<li><a class="oc-stream" href="${LIVE}/@${esc(s.username)}"><span class="oc-stream-name"><strong>${esc(streamPersonName(s))}</strong>${s.live ? ' <span class="oc-badge oc-badge-live">Live now</span>' : ''}</span>
+    const item = (s) => `<li><a class="oc-stream" href="${streamHref(s)}"><span class="oc-stream-name"><strong>${esc(streamPersonName(s))}</strong>${s.live ? ' <span class="oc-badge oc-badge-live">Live now</span>' : ''}</span>
 <span class="oc-muted">${s.live && s.title ? `${esc(s.title)}${s.messages ? ' · ' : ''}` : ''}${s.messages ? `${plural(s.messages, 'message', 'messages')} from ${plural(s.people, 'person', 'people')} this week` : ''}${s.last && !s.live ? ` · last ${esc(ago(s.last))}` : ''}</span></a></li>`;
     return `<section class="oc-home-sec" aria-labelledby="oc-h-streams"><div class="oc-home-head"><h2 id="oc-h-streams">Stream chats on OpenVibe.Live</h2><a href="${LIVE}/">Who is live</a></div>
 <p class="oc-muted">Every channel on OpenVibe.Live has its own chat, run by OpenVibe.Chat. The busiest this week:</p>
