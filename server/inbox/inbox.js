@@ -21,6 +21,7 @@ const db = require('../db/database');
 const config = require('../config');
 const wordFilter = require('../chat/word-filter');
 const linkCards = require('../chat/link-cards');
+const { capSentences } = require('./reply-length');
 
 class InboxError extends Error { constructor(status, code, message) { super(message); this.status = status; this.code = code; } }
 const fail = (status, code, message) => { throw new InboxError(status, code, message); };
@@ -692,7 +693,10 @@ async function aiAnswer(inbox, convId, deps = {}) {
         const answer = text.replace(HANDOFF_RE, '').trim();
         await db.run(`INSERT INTO inbox_ai_usage (inbox_id, day, replies) VALUES (?, ?, 1) ON CONFLICT (inbox_id, day) DO UPDATE SET replies = inbox_ai_usage.replies + 1`, [inbox.id, today()]);
         await db.run('UPDATE inbox_conversations SET ai_replies = ai_replies + 1 WHERE id = ?', [conv.id]);
-        const posted = answer ? await say(answer) : null;
+        // The widget's "one to four sentences" held on the reply itself (CHAT_INBOX_AI_MAX_SENTENCES; unset = as it came).
+        const held = capSentences(answer, config.inbox.aiMaxSentences);
+        if (held.cut) console.info(`[Inbox] ${inbox.id}: Vibe's reply held to ${config.inbox.aiMaxSentences} sentences`);
+        const posted = held.text ? await say(held.text) : null;
         if (wants && people) await setStatusRow(conv, 'waiting', deps);
         return posted;
     } finally {

@@ -84,7 +84,10 @@ module.exports = {
         // How many turns one visitor's own widget session may ask for, in an hour and in a UTC day. Inside the
         // inbox's own daily cap (aiRepliesPerDay), which stays the outer limit: one visitor cannot spend the day.
         visitorTurnsPerHour: Math.max(1, int(process.env.CHAT_INBOX_VISITOR_TURNS_PER_HOUR, 10)),
-        visitorTurnsPerDay: Math.max(1, int(process.env.CHAT_INBOX_VISITOR_TURNS_PER_DAY, 40)) },
+        visitorTurnsPerDay: Math.max(1, int(process.env.CHAT_INBOX_VISITOR_TURNS_PER_DAY, 40)),
+        // The most sentences one Vibe reply in a help widget may have (server/inbox/reply-length.js), held on the reply
+        // itself rather than trusted to the prompt's "one to four". 0 (unset) = no cap; else 1 to 12.
+        aiMaxSentences: ((n) => (n > 0 ? Math.min(12, n) : 0))(int(process.env.CHAT_INBOX_AI_MAX_SENTENCES, 0)) },
     // Chat's activity on the Network's notifications (server/chat/activity-notify.js): a mention, a reply, a
     // reaction, a role, an invite and the rest are one OpenVibe notification each, so the menu's Alerts and
     // openvibe.chat/activity show one list. The person's Chat switch governs them, as it governs a direct message.
