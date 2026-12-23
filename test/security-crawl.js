@@ -110,6 +110,26 @@ function fastHttp(h) {
             headers: { accept: '*/*', 'accept-language': '*', 'sec-fetch-mode': 'cors', 'user-agent': 'node', ...(jsonBody && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type') ? { 'Content-Type': 'application/json' } : {}), ...headers },
         }, (res) => {
             const chunks = [];
+            if (/^text\/event-stream/i.test(String(res.headers['content-type'] || ''))) {
+                // A server-sent event stream (the archive's messages/stream) never ends on its own:
+                // waiting for 'end' would hold the crawl until the stream's lifetime. Read its first
+                // complete event (what a person is first sent, checked for leaks like any body),
+                // then close this socket so the server stops and frees the stream's slot.
+                let settled = false;
+                const done = () => {
+                    if (settled) return;
+                    settled = true;
+                    const text = Buffer.concat(chunks).toString();
+                    const cut = text.indexOf('\n\n');
+                    res.destroy(); req.destroy();
+                    resolve({ status: res.statusCode, body: null, text: cut >= 0 ? text.slice(0, cut + 2) : text, headers: res.headers });
+                };
+                res.on('data', (c) => { chunks.push(c); if (Buffer.concat(chunks).includes('\n\n')) done(); });
+                res.on('end', done);
+                res.on('close', done);
+                res.on('error', done);
+                return;
+            }
             res.on('data', (c) => chunks.push(c));
             res.on('end', () => {
                 const text = Buffer.concat(chunks).toString();
