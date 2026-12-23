@@ -17,6 +17,7 @@ let h, ann, aiClient;
 let plainOnly = false;   // the turn with tools answers nothing, so Vibe falls back to the plain reply (chat.member.reply)
 const prompts = [];
 const inputs = [];
+const completes = [];   // what each compared model was sent (ai.complete)
 const say = (content) => ({ choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }] });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const text = (input) => JSON.stringify(input || {});
@@ -51,7 +52,8 @@ t('boot', async () => {
         inputs.push({ workflow, input });
         return { run: { status: 'succeeded', output: workflow === 'chat.member.turn' ? say(plainOnly ? '' : 'Carrying on.') : { text: 'Carrying on.' } } };
     } } });
-    aiClient._setComplete(async ({ model }) => {
+    aiClient._setComplete(async ({ model, messages }) => {
+        completes.push({ model, messages });
         if (model.includes('broken')) throw new Error('provider unavailable');
         if (model.includes('long')) return { text: `Long plan from ${model}: ${'word '.repeat(1700)}`, provider: 'test', cost_usd: 0.001, ms: 20, run_id: `run_${model}` };
         return { text: `Plan from ${model}: walk, then lunch`, provider: 'test', cost_usd: 0.001, ms: 20, run_id: `run_${model}` };
@@ -137,6 +139,27 @@ t('a question edited after it was compared keeps none of the answers to its earl
     const lines = await backOnAuto(slug, 'Pick the closer one');
     assert.ok(lines.some((l) => l.includes('Where should we have dinner tonight?')), lines.join('\n'));
     assert.ok(!lines.some((l) => /Plan from maker|answer \d of/.test(l)), 'the train-trip answers do not follow the dinner question');
+});
+
+t('compared again after an edit: the models never read the answers to the question\'s earlier wording', async () => {
+    await person('hal');
+    const first = await h.http('POST', '/api/vibe/ask', { token: ann.token, body: { message: 'Plan a train trip to Lyon', models: ['maker/one', 'maker/two'], fresh: true } });
+    assert.strictEqual(first.status, 201, first.text);
+    const slug = first.body.chat.slug;
+    await settled(slug, first.body.message.id);
+    const edited = await h.http('PATCH', `/api/chat/rooms/${slug}/messages/${first.body.message.id}`, { token: ann.token, body: { message: 'Where should we have dinner tonight?' } });
+    assert.strictEqual(edited.status, 200, edited.text);
+    const before = completes.length;
+    const again = await h.http('POST', '/api/vibe/ask', { token: ann.token, body: { message: 'Pick the closer one', slug, models: ['maker/one', 'maker/two'] } });
+    assert.strictEqual(again.status, 201, again.text);
+    await settled(slug, again.body.message.id);
+    const sent = completes.slice(before);
+    assert.strictEqual(sent.length, 2, 'each model was asked once');
+    for (const { model, messages } of sent) {
+        const roles = messages.map((m) => `${m.role}: ${m.content}`);
+        assert.ok(roles.includes('user: Where should we have dinner tonight?'), `${model} reads the question as it reads now: ${roles.join(' | ')}`);
+        assert.ok(!roles.some((l) => /Plan from maker/.test(l)), `${model} reads no answer to the train-trip wording: ${roles.join(' | ')}`);
+    }
 });
 
 t('long answers: the transcript keeps whole labelled turns, never a cut question or model label', async () => {
