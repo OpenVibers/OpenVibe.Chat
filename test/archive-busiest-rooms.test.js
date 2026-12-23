@@ -30,7 +30,7 @@ t('boot and seed public/private rooms', async () => {
 t('/logs lists the busiest public rooms and channels only', async () => {
     const r = await req('/logs');
     assert.strictEqual(r.status, 200);
-    assert.ok(r.text.includes('Busiest public rooms and channels'), 'busiest section');
+    assert.ok(r.text.includes('Busiest rooms'), 'busiest section');
     assert.ok(r.text.includes(`/logs/rooms/room-public/${DAY}`), 'standalone public room link');
     assert.ok(r.text.includes(`/logs/rooms/server-one/general/${DAY}`), 'server channel link uses channel slug');
     assert.ok(r.text.includes('2 public messages'), 'public room count');
