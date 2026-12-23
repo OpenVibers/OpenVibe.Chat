@@ -918,10 +918,26 @@
     }
     return { slots: slots, defs: defs };
   }
+  // The names this file dressed from Live's decor. The shared renderer (navbar.js -> OpenVibeItems.decorate) marks a
+  // name (data-ov-items) before it asks Inventory and dresses that same node when the answer comes, so an answer that
+  // lands after Live's announcement would draw the older set over the newer one. Such a name is swapped for a copy
+  // first: the late answer then dresses the detached node, and the copy (still marked) is never asked about again.
+  var decorOwned = typeof WeakSet === 'function' ? new WeakSet() : null;
+  function claimName(el) {
+    if (decorOwned && !decorOwned.has(el) && el.dataset && el.dataset.ovItems && el.parentNode) {
+      var copy = el.cloneNode(true);
+      el.parentNode.replaceChild(copy, el);
+      el = copy;
+    }
+    if (el.dataset) el.dataset.ovItems = '1';
+    if (decorOwned) decorOwned.add(el);
+    return el;
+  }
   function applyNameDecor(el, decor) {
     if (!el || !window.OpenVibeItems || typeof window.OpenVibeItems.apply !== 'function') return false;
     var rendered = decorRender(decor);
     try {
+      el = claimName(el);
       window.OpenVibeItems.apply(el, rendered.slots, rendered.defs);
       if (el.dataset) el.dataset.ovItems = '1';
       return true;

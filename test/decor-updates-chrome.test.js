@@ -288,6 +288,124 @@ t('mounted Global, room and embed redraw existing and new rows at 390/1280 in Pa
     console.log('decor-updates-chrome: Global, room and embed existing/new rows redraw crown/badge/rainbow, swap to wizard and clear at 390/1280 Paper/Vibe');
 });
 
+// 12-22 (review of 62a42120, held-inventory-equip-swap-clear-history): the shared items renderer (navbar.js ->
+// OpenVibeItems.decorate) marks a name, asks Inventory, and dresses that same name when the answer comes. An answer held
+// past Live's announcement must not draw the older set back over the newer one, on rows already there and on earlier
+// history prepended either before or after the announcement, through equip, swap and clear.
+t('held-inventory-equip-swap-clear-history', async () => {
+    const HG = 'global held history line';
+    const NG = 'global held latest line';
+    const HR = 'room held history line';
+    const NR = 'room held latest line';
+    const OLD_MEDIA = 'med_01JZ' + '0'.repeat(20) + 'C2';
+    // What Inventory answers late: an older name effect and badge for Ann, an effect for Pal (to see the answer land).
+    const STALE = { equipped: [
+        { subject: ann.subject_id, slots: { 'live.name_effect': { token: 'name-fx-neon' }, 'network.badge': { media_id: OLD_MEDIA } } },
+        { subject: pal.subject_id, slots: { 'live.name_effect': { token: 'name-fx-neon' } } },
+    ] };
+    const room = await h.db.get('SELECT id FROM rooms WHERE slug = ?', ['decor-club']);
+    // Each latest line sits behind more than a page (50) of Pal's lines, so its history line comes only with a page of
+    // earlier history.
+    await sendGlobal(HG);
+    for (let i = 0; i < 55; i++) {
+        await h.db.run("INSERT INTO chat_messages (user_id, username, message, message_type, is_global, subject_id) VALUES (?, ?, ?, 'chat', 1, ?)",
+            [pal.id, 'decorpal', `pal global filler ${i}`, pal.subject_id]);
+    }
+    await sendGlobal(NG);
+    assert.strictEqual((await sendRoom(HR)).status, 201);
+    for (let i = 0; i < 55; i++) {
+        await h.db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message) VALUES (?, ?, ?, ?)',
+            [room.id, pal.id, pal.subject_id, `pal room filler ${i}`]);
+    }
+    assert.strictEqual((await sendRoom(NR)).status, 201);
+
+    const blocked = ['*://*.openvibe.network/*', '*://openvibe.live/*', '*://*.openvibe.live/*',
+        'https://cdn*/*', 'https://fonts*/*', 'https://static.cloudflareinsights.com/*'];
+    const crown = {
+        nameFX: { itemId: 'fx_rainbow', cssClass: 'name-fx-rainbow' },
+        particleFX: { itemId: 'px_star', cssClass: 'px-star', chars: '✦✦✦' },
+        hatFX: { itemId: 'hat_crown', hatChar: '👑', cssClass: '👑', animated: 'pulse' },
+        badgeFX: { mediaId: MEDIA },
+    };
+    const wizard = { hatFX: { itemId: 'hat_wizard', hatChar: '🧙', cssClass: '🧙', animated: 'float' } };
+    const steps = { crown: [['crown', crown]], wizard: [['crown', crown], ['wizard', wizard]], plain: [['crown', crown], ['wizard', wizard], ['plain', {}]] };
+    const isState = {
+        crown: (r) => r.found && r.hat === '👑' && r.fx.includes('name-fx-rainbow') && r.badge,
+        wizard: (r) => r.found && r.hat === '🧙' && !r.badge && r.fx.length === 0,
+        plain: (r) => r.found && !r.hat && !r.badge && r.fx.length === 0,
+    };
+    const scenarios = [];
+    for (const surface of ['global', 'room']) {
+        scenarios.push({ surface, state: 'crown', history: 'before', width: 390, theme: 'paper' });
+        scenarios.push({ surface, state: 'wizard', history: 'after', width: 1280, theme: 'vibe' });
+        scenarios.push({ surface, state: 'plain', history: 'after', width: 390, theme: 'vibe' });
+    }
+    let seq = 0;
+    for (const sc of scenarios) {
+        const [hist, latest] = sc.surface === 'global' ? [HG, NG] : [HR, NR];
+        const label = `${sc.surface} ${sc.state} (history ${sc.history} the announcement)`;
+        const ctx = await browser.newContext();
+        const pg = await b.openPage(browser, ctx, { width: sc.width, height: sc.width === 390 ? 844 : 900, block: blocked });
+        const held = [];
+        const heldHistory = [];
+        // Inventory's answers and the page's earlier-history reads wait until the test lets them through.
+        await pg.send('Fetch.enable', { patterns: [{ urlPattern: 'https://openvibe.media/*', requestStage: 'Request' }, { urlPattern: 'https://openvibe.network/*', requestStage: 'Request' },
+            { urlPattern: `${base}/api/chat/*before=*`, requestStage: 'Request' }] });
+        pg.on('Fetch.requestPaused', (p) => {
+            const url = p.request.url;
+            if (url.startsWith(base + '/')) heldHistory.push(p);
+            else if (url.startsWith('https://openvibe.media/')) {
+                pg.send('Fetch.fulfillRequest', {
+                    requestId: p.requestId, responseCode: 200,
+                    responseHeaders: [{ name: 'Content-Type', value: 'image/png' }, { name: 'Access-Control-Allow-Origin', value: '*' }],
+                    body: PNG,
+                }).catch(() => {});
+            } else if (url.startsWith('https://openvibe.network/api/frame/items/equipped?')) held.push(p);
+            else pg.send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+        });
+        await pg.send('Network.setCookie', { name: 'ov_token', value: ann.token, url: base + '/' });
+        const nav = await pg.send('Page.navigate', { url: base + (sc.surface === 'global' ? '/' : '/r/decor-club') });
+        assert.ok(!nav.errorText, `${label} navigate: ${nav.errorText || ''}`);
+        await waitUntil(() => pg.evaluate('document.readyState === "complete" && !!window.OpenVibeItems && !!window.OpenVibeThemeLoader'), `${label} load`);
+        await waitUntil(() => readRow(pg, sc.surface, latest).then((r) => r.found && r.named), `${label} latest row`);
+        assert.strictEqual((await readRow(pg, sc.surface, hist)).found, false, `${label}: the history line is not on the first page`);
+        // Inventory is asked about Ann's name and does not answer yet.
+        await waitUntil(() => held.some((p) => decodeURIComponent(p.request.url).includes(ann.subject_id)), `${label} Inventory asked about Ann`);
+        const loadHistory = async () => {
+            if (!heldHistory.length) await pg.evaluate(`(() => { const f = document.getElementById('oc-feed'); f.scrollTop = 0; f.dispatchEvent(new Event('scroll')); })()`);
+            await waitUntil(() => heldHistory.length > 0, `${label} earlier history asked for`);
+            for (const p of heldHistory.splice(0)) await pg.send('Fetch.continueRequest', { requestId: p.requestId });
+            await waitUntil(() => readRow(pg, sc.surface, hist).then((r) => r.found && r.named), `${label} history row`);
+        };
+        if (sc.history === 'before') await loadHistory();
+        // Each announcement in turn, drawn before the next, so the page has the last one before Inventory answers.
+        const rows = sc.history === 'before' ? [latest, hist] : [latest];
+        for (const [state, decor] of steps[sc.state]) {
+            assert.strictEqual((await announce(`chrome:decor:held:${++seq}`, decor)).status, 200);
+            await waitUntil(async () => (await Promise.all(rows.map((text) => readRow(pg, sc.surface, text)))).every(isState[state]), `${label} announced ${state}`);
+        }
+        // Inventory's older answer lands now; Pal's name taking it shows it was drawn.
+        const body = Buffer.from(JSON.stringify(STALE)).toString('base64');
+        for (const p of held.splice(0)) {
+            await pg.send('Fetch.fulfillRequest', {
+                requestId: p.requestId, responseCode: 200,
+                responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'Access-Control-Allow-Origin', value: '*' }],
+                body,
+            });
+        }
+        await waitUntil(() => pg.evaluate(`[...document.querySelectorAll('#oc-feed .oc-msg[data-user="${pal.id}"] .oc-name-text')].some((n) => n.classList.contains('name-fx-neon'))`), `${label} Inventory answer drawn`);
+        await pg.evaluate(`window.OpenVibeItems.equipped([${JSON.stringify(ann.subject_id)}]).then(() => true)`);
+        if (sc.history === 'after') await loadHistory();
+        assert.strictEqual(await applyTheme(pg, sc.theme), true, `${label}: theme variables applied`);
+        const item = { width: sc.width, theme: sc.theme };
+        for (const text of [latest, hist]) await assertRow(pg, item, sc.surface, text, sc.state, THEMES[sc.theme]['--bg-primary']);
+        const bad = pg.state.errors.filter((e) => e.source === 'exception');
+        assert.deepStrictEqual(bad, [], `${label}: no page exceptions`);
+        await ctx.dispose();
+    }
+    console.log('decor-updates-chrome: a held Inventory answer leaves Global and room rows, and history before/after, on the announced crown, wizard and plain');
+});
+
 t.run(async () => {
     if (annWs) annWs.close();
     if (palWs) palWs.close();
