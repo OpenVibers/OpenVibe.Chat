@@ -48,12 +48,14 @@
  * (timestamp, ref); after/before are inclusive ISO timestamp bounds.
  */
 const { platformOf } = require('../chat/relay-visibility');
+const { createBlackouts } = require('./blackouts');
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ROOM_KINDS = "('community', 'party')";
 
 const PUBLIC_DAYS_MAX = 10000;
 
 function createChatArchive(db) {
+    const blackouts = createBlackouts({ database: db });   // words covered with a black bar in every answer
     const clampLimit = (v, dflt = 50, max = 200) => {
         const n = Number(v);
         return Number.isFinite(n) && n > 0 ? Math.min(max, Math.floor(n)) : dflt;
@@ -196,17 +198,18 @@ function createChatArchive(db) {
         if (row._is_anon || row._uid == null) return { kind: 'anon', name: 'guest' };
         return { kind: 'deleted', name: 'deleted account', subjectId: row._subject || null };
     }
-    function shape(row) {
+    function shape(row, cover) {
         if (!row) return null;
+        const author = authorOf(row);
         return {
             ref: row.ref,
             source: row.source,
             scope: row.source === 'room' ? 'room' : row.source === 'log' ? 'relay' : (row._is_global ? 'global' : 'channel'),
-            relayChannel: row.source === 'log' ? { platform: row._platform, id: row._relay_channel || null, name: row._relay_channel_name || null } : null,
+            relayChannel: row.source === 'log' ? { platform: row._platform, id: row._relay_channel || null, name: cover(row._relay_channel_name || null) } : null,
             roomId: row.room_id != null ? Number(row.room_id) : null,
             serverId: row.server_id != null ? Number(row.server_id) : null,
-            author: authorOf(row),
-            text: row.text,
+            author: { ...author, name: cover(author.name) },
+            text: cover(row.text),
             timestamp: row.ts,
             editedAt: row.edited_at || null,
             replyToRef: row.reply_to_id != null ? `c${row.reply_to_id}` : null,
@@ -219,6 +222,7 @@ function createChatArchive(db) {
         const scope = opts.scope || null;
         const dir = opts.order === 'desc' ? 'DESC' : 'ASC';
         const limit = clampLimit(opts.limit);
+        const black = await blackouts.load();
         const platform = opts.platform ? (platformOf(opts.platform) || String(opts.platform)) : null;
         const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform, relayOnly: scope === 'relay' }) : null;
         // Channel/stream scope: deliberately empty until Live confirms a stream is
@@ -233,7 +237,10 @@ function createChatArchive(db) {
             const t = q == null ? '' : String(q).trim();
             if (!t) return [];
             params.push(t);
-            return [`to_tsvector('simple', ${expr}) @@ plainto_tsquery('simple', ?)`];
+            const found = [`to_tsvector('simple', ${expr}) @@ plainto_tsquery('simple', ?)`];
+            // A line is not found by a word it covers: what is left of it must answer the search as well.
+            if (black.source) { params.push(black.source, t); found.push(`to_tsvector('simple', regexp_replace(${expr}, ?, ' ', 'gi')) @@ plainto_tsquery('simple', ?)`); }
+            return found;
         };
 
         const branches = [];
@@ -297,7 +304,7 @@ function createChatArchive(db) {
         const rows = await db.all(sql, allParams);
         const page = rows.slice(0, limit);
         return {
-            messages: page.map(shape),
+            messages: page.map((r) => shape(r, black.cover)),
             nextCursor: rows.length > limit && page.length ? encodeCursor({ ts: page[page.length - 1].ts, ref: page[page.length - 1].ref, n: Number(page[page.length - 1].numeric_id), s: page[page.length - 1].source }) : null,
         };
     }
@@ -360,7 +367,8 @@ function createChatArchive(db) {
                 after = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (ov_ts(cm.timestamp) > ov_ts(?) OR (ov_ts(cm.timestamp) = ov_ts(?) AND cm.id > ?)) ORDER BY ov_ts(cm.timestamp) ASC, cm.id ASC LIMIT ?`, [target.ts, target.ts, target.numeric_id, n]);
             }
         }
-        return { message: shape(target), before: before.reverse().map(shape), after: after.map(shape) };
+        const { cover } = await blackouts.load();
+        return { message: shape(target, cover), before: before.reverse().map((r) => shape(r, cover)), after: after.map((r) => shape(r, cover)) };
     }
 
     async function person(name, opts = {}) {
@@ -398,7 +406,7 @@ function createChatArchive(db) {
         return {
             ref: String(name),
             kind,
-            displayName,
+            displayName: (await blackouts.load()).cover(displayName),
             subjectId: kind === 'unknown' ? null : (pred && pred.user && pred.user.subject_id) || subjectId,
             platform: kind === 'unknown' ? null : platform || (probe && probe.platform) || null,
             counts: { chat: chatCount, rooms: roomCount, relay: logCount, total },

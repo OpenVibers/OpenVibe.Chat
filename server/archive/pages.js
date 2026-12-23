@@ -15,6 +15,7 @@
  *   GET /logs/u?name=                           form entry point, redirects to /logs/u/:name
  *   GET /logs/m/:ref                            one message with context, the permalink
  *   GET /logs/search?q=&in=&from=&platform=&after=&before=
+ *   GET /logs/blackouts                         the words the log covers with a bar; administrators only, POST adds, POST /:id/delete removes
  *   GET /logs/sitemap.xml                       global, room, channel and relay day pages with visible messages (62 days)
  *
  * Times render in UTC unless ?tz=<IANA zone> asks for the reader's zone (validated;
@@ -30,9 +31,11 @@ const seo = require('openvibe-shared/seo');
 const { renderPage, esc } = require('../web/layout');
 const {
     CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, dayTitle, dayChip, whenWords, tzQuery, icon,
-    platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote,
+    platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote, bars,
 } = require('./look');
 const { createChatArchive } = require('./archive');
+const { createBlackouts, MIN, MAX } = require('./blackouts');
+const { isAdmin } = require('../auth/permissions');
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SITEMAP_MAX_URLS = 49999; // XML sitemaps allow at most 50,000 URLs; keep one slot margin
@@ -261,7 +264,7 @@ function createLogRoutes({ config }) {
                 + `<h1 class="ov-logs-vh">A line by ${esc(who)}</h1>`
                 + `<figure class="ov-logs-quote"><figcaption class="ov-logs-by"><b>${by ? `<a href="${esc(by)}">${esc(who)}</a>` : esc(who)}</b>`
                 + `<span>${placeHtml(place)} · <time data-when datetime="${esc(isoOf(m.timestamp))}">${esc(whenWords(m.timestamp, tz))}${tz ? '' : ' UTC'}</time></span></figcaption>`
-                + `<blockquote${m.text.length > 110 ? ' class="long"' : ''}>${esc(m.text)}</blockquote>`
+                + `<blockquote${m.text.length > 110 ? ' class="long"' : ''}>${bars(esc(m.text))}</blockquote>`
                 + `<div class="ov-logs-acts"><button class="ov-logs-chip" type="button" data-copy="${esc(`${site}/logs/m/${m.ref}`)}" hidden>${icon('link')} <span>Copy link</span></button>`
                 + (by ? chip(by, 'user', `Everything from ${who}`) : '') + (place.href ? chip(place.href, 'calendar', 'The whole day') : '') + '</div></figure>'
                 + `<h2>${icon('chat')} The chat around it</h2>`
@@ -320,6 +323,42 @@ function createLogRoutes({ config }) {
                     : '<p class="ov-logs-empty">Type words to search every public message in the archive.</p>')
                 + more,
         });
+    }));
+
+    // The words the log covers (server/archive/blackouts.js). The list says exactly what must not be said, so only an
+    // administrator reads it; for everybody else there is no such page.
+    const blackouts = createBlackouts({});
+    const adminOnly = (req, res, next) => viewerOf(req).then((actor) => {
+        const user = actor && actor.kind === 'user' ? actor.user : null;
+        if (!user || user.is_banned || !isAdmin(user)) return next('router');
+        res.set('X-Robots-Tag', 'noindex, nofollow');
+        return next();
+    }, () => next('router'));
+    const ours = (req, res, next) => {
+        const origin = String(req.get('origin') || ''), from = String(req.get('sec-fetch-site') || '');
+        return (origin === site || (!origin && from === 'same-origin')) ? next() : res.status(403).type('text').send('This form only works from the page itself.');
+    };
+    router.get('/logs/blackouts', adminOnly, wrap(async (req, res) => {
+        const rows = await blackouts.list();
+        const said = { added: 'Covered. Every page, the search and the open data hide it from now on.', words: `Write ${MIN} to ${MAX} characters.`, full: 'The list is full. Take something off it first.', removed: 'Uncovered.' }[req.query.done];
+        return send(req, res, {
+            title: 'Covered words', path: '/logs/blackouts', robots: 'noindex, nofollow', description: 'Words the public chat log covers.',
+            body: `<h1>Covered words</h1><p class="ov-logs-sub">A real name, an address, a number. The line stays in the log and these words get a black bar, wherever the log is shown or searched. Only administrators see this list.</p>`
+                + (said ? `<p class="ov-logs-note" role="status">${esc(said)}</p>` : '')
+                + `<form class="ov-logs-form" method="post" action="/logs/blackouts"><label class="f">Words to cover <input type="text" name="words" required minlength="${MIN}" maxlength="${MAX}" autocomplete="off"></label>`
+                + `<label class="f">Why (only you see this) <input type="text" name="note" maxlength="300" autocomplete="off"></label><button type="submit">Cover it</button></form>`
+                + (rows.length ? `<h2>${icon('list')} On the list</h2><ul class="ov-logs-list ov-logs-words">${rows.map((r) => `<li class="ov-logs-line"><span class="ov-logs-text">${esc(r.words)}${r.note ? `<small>${esc(r.note)}</small>` : ''}</span>`
+                    + `<form method="post" action="/logs/blackouts/${r.id}/delete"><button class="ov-logs-chip" type="submit">Uncover</button></form></li>`).join('')}</ul>` : '<p class="ov-logs-empty">Nothing is covered.</p>'),
+        });
+    }));
+    const form = express.urlencoded({ extended: false, limit: '4kb' });
+    router.post('/logs/blackouts', adminOnly, ours, form, wrap(async (req, res) => {
+        const b = req.body || {}, out = await blackouts.add({ words: b.words, note: b.note });
+        return res.redirect(303, `/logs/blackouts?done=${out.ok ? 'added' : out.error}`);
+    }));
+    router.post('/logs/blackouts/:id/delete', adminOnly, ours, wrap(async (req, res) => {
+        const out = await blackouts.remove(req.params.id);
+        return out.ok ? res.redirect(303, '/logs/blackouts?done=removed') : notFound(req, res, 'That entry');
     }));
 
     // The archive sitemap is visibility-sensitive: it is never retained in-process or downstream (no-store),
