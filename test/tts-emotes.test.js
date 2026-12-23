@@ -12,12 +12,64 @@ const cases = [
     ['yes yes yes yes', 'yes', 'any word said three or more times in a row is read once'],
     ['no no', 'no no', 'two in a row stay'],
     ['time 10:30:45 ok', 'time 10:30:45 ok', 'a clock time is not an emote'],
+    // Relayed lines (12-22): YouTube's shortcodes back to back, before punctuation and with hyphens; Kick's odd tags.
+    ['hi :face-blue-smiling::hand-pink-waving: ok', 'hi face blue smiling hand pink waving ok', "YouTube's shortcodes back to back lose every colon"],
+    ['nice :PogChamp:! (:kek:)', 'nice PogChamp ! ( kek )', 'a shortcode before punctuation or in brackets loses its colons'],
+    [':_hikoPog::_hikoWave:', 'hikoPog hikoWave', "YouTube's member emotes, back to back"],
+    ['gg [emote:123456] wp [emote:7:]', 'gg wp', 'a Kick tag with no name is said as nothing, never its number'],
+    ['wow [emote:1:emote_name-x]', 'wow emote name x', 'a Kick name with a hyphen is still read as its name'],
+    [':face-blue-smiling: :face-blue-smiling::face-blue-smiling:', 'face blue smiling', 'a name of several words said three times is read once'],
+    [':face-blue-smiling: :face-blue-smiling:', 'face blue smiling face blue smiling', 'twice stays twice'],
+    ['at 10:30: ok re:zero: x KEKW:kek:', 'at 10:30: ok re:zero: x KEKW:kek:', 'colons inside or after a word are no shortcode'],
+    // A name is one thing (12-22, review): its own words are never a run, and an emote and prose are each a run on their own.
+    [':ha-ha-ha:', 'ha ha ha', 'a name whose words repeat is said whole'],
+    [':ha_ha_ha: [emote:1:ha_ha_ha] <:ha_ha_ha:1>', 'ha ha ha', 'with underscores too: the same name from three platforms is said once, whole'],
+    ['[emote:1:ha_ha] <:ha_ha:1>', 'ha ha ha ha', 'two underscored names are both said'],
+    [':ha-ha::ha-ha:', 'ha ha ha ha', 'two names back to back are both said'],
+    [':ha-ha: :ha-ha::ha-ha: :ha-ha:', 'ha ha', 'the same whole emote three or more times is said once'],
+    ['ha ha ha ha :ha-ha: lol lol lol', 'ha ha ha lol', 'the prose before and after a name is cut on its own, the name kept'],
+    [':ha-ha: ha ha', 'ha ha ha ha', 'a word after a name is no run with the words in it'],
+    ['gg :__: wp', 'gg wp', 'a name with nothing left is said as nothing'],
 ];
 for (const [input, want, why] of cases) assert.strictEqual(speakableEmotes(input), want, why);
 
 // Through sanitize: the <> strip comes after, so Discord's form never leaves ":name:123" to be read.
 assert.strictEqual(sanitize('wow <:pog:123>', 500, 'bob'), 'wow pog');
 assert.ok(!/\d{3,}/.test(sanitize('gg [emote:37226:KEKLEO]', 500, 'bob')), 'no numeric emote id is spoken');
+// A relayed line as Live's bridge hands it over: only the names are said, no colon, bracket or id.
+for (const line of ['[emote:37226:KEKLEO][emote:4148074:HYPERCLAPH] [emote:999999]', 'hi :face-blue-smiling::_hikoPog:!', 'gg <a:catJAM:42>.'])
+    assert.ok(!/[:[\]<>]|\d{3,}/.test(sanitize(line, 500, 'bob')), line);
+// And the whole way through: a name's own words are all said.
+assert.strictEqual(sanitize('lol :ha-ha-ha: :ha-ha::ha-ha:', 500, 'bob'), 'lol ha ha ha ha ha ha ha');
+
+// separators-and-empty (12-22, review): Markdown's __bold__, _italic_ and ___ rule never reach inside an emote's markup,
+// so a name with repeated separators is said whole, an empty name is said as nothing, and its aliases are one run.
+const separatorsAndEmpty = [
+    ['gg :ha___ha: wp', 'gg ha ha wp', 'three underscores are one space, not nothing'],
+    ['x :ha__ha__ha: y', 'x ha ha ha y', 'a name is no __bold__'],
+    ['x <:ha__ha__ha:1> [emote:2:ha__ha__ha] y', 'x ha ha ha ha ha ha y', "Discord's and Kick's names too"],
+    ['gg :___: wp', 'gg wp', 'a name of separators only is said as nothing, no colon or underscore'],
+    ['gg [emote:1:___] <:___:2> :-_-: wp', 'gg wp', 'on every platform'],
+    [':ha___ha: [emote:1:ha__ha] <:ha_ha:2> :ha--ha:', 'ha ha', 'aliases of one name, mixed separators, are one run: said once'],
+    [':ha___ha: :___: :ha-ha: :ha__ha:', 'ha ha', 'an empty name in a run says nothing and breaks nothing'],
+    [':ha___ha: <:ha__ha:1>', 'ha ha ha ha', 'twice stays twice'],
+    ['**:ha___ha:** _:pog_champ:_', 'ha ha pog champ', 'Markdown around an emote still comes off'],
+];
+for (const [input, want, why] of separatorsAndEmpty) assert.strictEqual(sanitize(input, 500, 'bob'), want, `separators-and-empty: ${why}`);
+
+// unicode-word-boundary (12-22, review): a word's combining marks are part of it, so colons touching a word written
+// with them stay ordinary text, as they do beside a word without them.
+const unicodeWordBoundary = [
+    ['cafe\u0301:kek: ok', 'cafe\u0301:kek: ok', 'é written e + U+0301 before the colon'],
+    ['नमस्ते:kek: ok', 'नमस्ते:kek: ok', 'a Devanagari word ending in a vowel sign'],
+    ['ok :kek:\u0301 x', 'ok :kek:\u0301 x', 'a mark right after the colon'],
+    ['می\u200Cخواهم:kek:', 'می\u200Cخواهم:kek:', 'a Persian word with its joiner'],
+    ['café :kek: ok', 'café kek ok', 'with a space between, it is an emote'],
+];
+for (const [input, want, why] of unicodeWordBoundary) {
+    assert.strictEqual(speakableEmotes(input), want, `unicode-word-boundary: ${why}`);
+    assert.strictEqual(sanitize(input, 500, 'bob'), want, `unicode-word-boundary (sanitize): ${why}`);
+}
 
 // Symbols are said as words (Patrick, 12-21): hearts, a lone < and comparisons. Through sanitize, as a message is.
 const spoken = [
@@ -141,4 +193,4 @@ const [A, B, C] = ['a', 'b', 'c'].map((x) => `https://example.com/${x}`), SAYS =
 for (const [input, times] of [[`${A} ${A} ${A}`, 1], [`${A} ${A}`, 2], [`${A} ${B} ${C}`, 3], [`${A} ${A} ${A} ${B}`, 2], [`${A} ${A} ${A} ${A}`, 1]]) assert.strictEqual(said(input), Array(times).fill(SAYS).join(' '), input);
 assert.strictEqual(sanitize('https://example.com/x', 500, 'my_user_'), '(my_user_ sent a link to example)', "the sender's name stays whole");
 
-console.log(`tts-emotes: ${cases.length + spoken.length + code.length + links.length + 6} checks passed`);
+console.log(`tts-emotes: ${cases.length + spoken.length + code.length + links.length + separatorsAndEmpty.length + 2 * unicodeWordBoundary.length + 6} checks passed`);
