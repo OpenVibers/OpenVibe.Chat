@@ -93,10 +93,19 @@ ${place('oc-rail-explore', '/servers', 'Explore', IC.search, o.explore)}
 ${servers.length ? serverSheet(servers) : ''}</nav>`;
 }
 
-/** One person in a list: their mark, their name and a muted line under it. */
+/**
+ * A person's Network subject, when the row carries a valid one (12-23, plan 06 ID-02): their face is asked for by it
+ * (ui.initials: Network's /avatar/u/<subject>), so it survives a rename. Never resolved from a handle: '' otherwise.
+ */
+const subjectOf = (p) => {
+    const s = p && (p.subject_id || p.subject);
+    return typeof s === 'string' && SUBJECT_RE.test(s) ? s : '';
+};
+
+/** One person in a list: their mark (by subject where known), their name and a muted line under it. */
 function personRow(person, { href = '', extra = '', title = '', sub = '' } = {}) {
     const name = person.display_name || person.username || '?';
-    const mark = ui.initials(name, person.presence, { avatarUrl: person.avatar_url });
+    const mark = ui.initials(name, person.presence, { avatarUrl: person.avatar_url, subject: subjectOf(person) });
     const body = `<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(person, person.username)}>${esc(name)}</strong>${title}</span>${sub ? `<span class="oc-row-sub">${sub}</span>` : ''}</span>`;
     const inner = href
         ? `<a href="${esc(href)}"${person.id ? ` data-oc-user="${Number(person.id)}"` : ''}>${mark}${body}</a>`
@@ -117,7 +126,7 @@ function sideHome(o = {}) {
     const friends = o.friends || [];
     const requests = o.requests || [];
     const agent = String(o.agentName || 'Actor').slice(0, 40);
-    const friendList = friends.length ? `<ul class="oc-side-list">${friends.map((f) => `<li class="oc-row"><form method="post" action="/messages/new"><input type="hidden" name="username" value="${esc(f.username || '')}"><button type="submit" class="oc-side-person">${ui.initials(f.display_name || f.username || '?', f.presence, { avatarUrl: f.avatar_url })}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(f, f.username)}>${esc(f.display_name || f.username || '?')}</strong></span><span class="oc-row-sub">@${esc(f.username || '')}</span></span></button></form></li>`).join('')}</ul>`
+    const friendList = friends.length ? `<ul class="oc-side-list">${friends.map((f) => `<li class="oc-row"><form method="post" action="/messages/new"><input type="hidden" name="username" value="${esc(f.username || '')}"><button type="submit" class="oc-side-person">${ui.initials(f.display_name || f.username || '?', f.presence, { avatarUrl: f.avatar_url, subject: subjectOf(f) })}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(f, f.username)}>${esc(f.display_name || f.username || '?')}</strong></span><span class="oc-row-sub">@${esc(f.username || '')}</span></span></button></form></li>`).join('')}</ul>`
         : dms.length ? '<p class="oc-side-none">No friends yet: add someone by their username.</p>'
             // Nothing at all yet (owner ask 81): the kit's empty state, not a bare line.
             : `<div class="oc-side-empty">${kit.empty({ icon: 'user', title: 'No friends yet', text: 'Start a conversation and add the people you talk to.' })}</div>`;
@@ -316,4 +325,4 @@ ${o.members ? `<aside class="oc-col oc-col-members" data-ov-scroll="overlay" ari
 </div>`;
 }
 
-module.exports = { APP_BAR, toList, rail, railServers, serverData, composer, sideHome, sideServer, sideRooms, sideSettings, sideInbox, membersColumn, channelHeader, youBar, shell, personRow };
+module.exports = { APP_BAR, toList, rail, railServers, serverData, composer, sideHome, sideServer, sideRooms, sideSettings, sideInbox, membersColumn, channelHeader, youBar, shell, personRow, subjectOf };
