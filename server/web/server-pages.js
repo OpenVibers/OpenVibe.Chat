@@ -329,7 +329,8 @@ ${sheet}`,
                 avatar_url: p.avatar_url || null, presence: p.presence || null,
                 color: /^#[0-9a-f]{3,8}$/i.test(p.profile_color || '') ? p.profile_color : '',
                 roles: p.roles || [],
-                href: `${LIVE}/@${encodeURIComponent(p.username || '')}`,
+                // By subject (plan 06 ID-02): /@<username> can belong to someone else after a rename.
+                href: SUBJECT_RE.test(p.subject_id || '') ? `${LIVE}/u/${p.subject_id}` : null,
             })),
         }));
         if (ais.length) roleGroups.push({ title: 'Agents', people: ais.map((a) => ({

@@ -108,6 +108,8 @@ t('Call rings the other person (a direct row) and opens the call page with the r
     assert.deepStrictEqual(pageJson(mine.text).call, { channel: channelId, join: true, talk: true, ring: { id: Number(bob.id), name: 'Bob' } });
     assert.match(mine.text, /<button type="button" id="oc-call-join" hidden>Turn on microphone<\/button>/);
     assert.match(mine.text, /oc-call-join-note/);
+    assert.match(mine.text, /id="oc-call-how">Through OpenVibe's relay/, 'the page says calls go through the relay');
+    assert.ok(!/peer to peer/i.test(mine.text), 'calls are relay-only, never peer to peer');
 
     const his = await req('GET', `/call/${encodeURIComponent(channelId)}`, { headers: cookie(bob) });
     assert.strictEqual(his.status, 200);
