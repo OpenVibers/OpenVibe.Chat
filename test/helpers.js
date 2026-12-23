@@ -388,6 +388,12 @@ async function boot({ env = {} } = {}) {
                         return send(200, body.from_subject ? { ok: true, result: 'join', message: 'You are #2 in line for the robot.' }
                             : { ok: false, reason: 'login_required', message: 'Sign in to take a turn driving the robot.' });
                     }
+                    // The robot camera's words (plan 177): Live's refusal is in words; a done look has none.
+                    if (body.command === 'button:lookleft') {
+                        return send(200, body.from_subject ? { ok: false, reason: 'bot.not_your_turn', message: 'It is not your turn at the robot yet.' }
+                            : { ok: false, reason: 'login_required', message: 'Sign in to drive the robot.' });
+                    }
+                    if (body.command === 'button:lookup') return send(200, { ok: true, result: 'ack' });
                     // The robot's stage (12-03): a poll's answer word is the stage's, said in words.
                     if (body.command === 'button:algae') return send(200, { ok: true, result: 'stage', message: 'You voted Algae wafer.' });
                     return send(200, { ok: false, reason: 'no_robot', message: `No robot here (asked as ${body.from_subject || 'nobody'}, user ${body.from_user_id || '-'}).` });

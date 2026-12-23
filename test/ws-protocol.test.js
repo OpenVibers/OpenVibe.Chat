@@ -411,6 +411,32 @@ t('!drive gets in the robot\'s line and Live\'s answer is said to the viewer; a 
     } finally { anon.close(); }
 });
 
+t('a refused camera word (!lookleft) is said to the viewer like !headup; a done look and no robot stay quiet', async () => {
+    await h.tick(1100);
+    const before = h.live.effects.length;
+    const hardware = () => h.live.effects.slice(before).filter((e) => e.name === 'hardware');
+    aliceWs.sendJson({ type: 'chat', message: '!lookleft' });
+    await aliceWs.next((x) => x.type === 'system' && x.message === 'It is not your turn at the robot yet.');
+    assert.deepStrictEqual(hardware().map((e) => [e.body.command, e.body.from_subject]), [['button:lookleft', 'usr_01J9AAAAAAAAAAAAAAAAAAAAAA']]);
+    // A done look says nothing, and neither does a channel with no robot.
+    const seen = aliceWs.all.length;
+    await h.tick(1100);
+    aliceWs.sendJson({ type: 'chat', message: '!lookup' });
+    await h.tick(1100);
+    aliceWs.sendJson({ type: 'chat', message: '!lookcenter' });
+    await h.waitFor(() => hardware().length === 3, 'both camera words reach Live');
+    await h.settle(aliceWs);
+    assert.ok(!aliceWs.all.slice(seen).some((m) => m.type === 'system'), 'nothing said for a done look or no robot');
+    // A signed-out viewer is asked too, and hears to sign in.
+    const anon = await h.ws({ ip: '198.51.100.78', stream: streamId });
+    try {
+        anon.sendJson({ type: 'join', streamId });
+        await anon.next((m) => m.type === 'auth');
+        anon.sendJson({ type: 'chat', message: '!lookleft' });
+        await anon.next((x) => x.type === 'system' && x.message === 'Sign in to drive the robot.');
+    } finally { anon.close(); }
+});
+
 t('a !word the robot\'s stage takes (a poll\'s vote) is answered to the viewer, in Live\'s words', async () => {
     await h.tick(1100);
     const before = h.live.effects.length;
