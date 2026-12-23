@@ -151,14 +151,14 @@ function createChatArchive(db) {
         const want = platformOf(v);
         if (want) { parts.push(`${sourcePlatform} = ?`); params.push(want); } else parts.push('1 = 0');
     };
-    // Room visibility mirrors normal Chat for an anonymous reader (server/rooms): the room
-    // itself public and unarchived, never an assistant (Vibe) room, never the staff room
-    // (workspace + slug 'staff' — staff's own, nobody else reads it), and a server channel
-    // only under a public, unarchived server.
+    // Room rules for an anonymous reader (server/rooms): never an assistant (Vibe) room,
+    // never the staff room (workspace + slug 'staff' — staff's own, nobody else reads it).
     // postAsAi stores the reserved user id 0 plus ai_member_id, not a person's subject.
-    const ROOM_PUBLIC = `rm.is_deleted = 0 AND rm.archive_removed_at IS NULL AND r.visibility = 'public' AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
+    // An original public post may stay archived after the room closes, but only when
+    // its current text was also written publicly. Both proofs are set by database
+    // triggers; reopening the room does not make private or legacy revisions public.
+    const ROOM_PUBLIC = `rm.is_deleted = 0 AND rm.archive_removed_at IS NULL AND rm.was_public = 1 AND rm.archive_revision_public AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
         AND COALESCE(r.assistant, 0) = 0 AND NOT (COALESCE(r.workspace, 0) = 1 AND r.slug = 'staff')
-        AND (r.server_id IS NULL OR (s.visibility = 'public' AND s.archived_at IS NULL))
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(rm.subject_id, cu.subject_id))
         AND (rm.user_id IS NULL OR (rm.user_id = 0 AND rm.ai_member_id IS NOT NULL) OR COALESCE(rm.subject_id, cu.subject_id) IS NOT NULL)`;
 
@@ -456,6 +456,8 @@ function createChatArchive(db) {
              FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id
              LEFT JOIN ctx_users cu ON cu.id = rm.user_id
              WHERE ${ROOM_PUBLIC}
+               AND r.visibility = 'public'
+               AND (r.server_id IS NULL OR (s.visibility = 'public' AND s.archived_at IS NULL))
                AND rm.created_at >= ? AND rm.created_at < ?
                AND ov_ts(rm.created_at) >= ov_ts(?) AND ov_ts(rm.created_at) < ov_ts(?)
              GROUP BY 1, 2, 3, 4, 5 ORDER BY 1 DESC, 2 ASC, 4 ASC LIMIT ?`, [from, to, after, before, fetchLimit]);
@@ -499,7 +501,8 @@ function createChatArchive(db) {
     }
 
     // The rooms and server channels with the most public messages in the recent window,
-    // with their newest day (one grouped read for the /logs index; only public rooms).
+    // with their newest day. The /logs directory may advertise current public
+    // labels only; the independent archive readers still show eligible older text.
     async function busiestRooms({ since, limit = 12 } = {}) {
         const n = Math.max(1, Math.min(24, Number.isSafeInteger(Number(limit)) ? Number(limit) : 12));
         const rows = await db.all(`SELECT r.slug AS room_slug, r.channel_slug AS channel_slug, r.name AS room_name,
@@ -509,6 +512,8 @@ function createChatArchive(db) {
             LEFT JOIN chat_servers s ON s.id = r.server_id
             LEFT JOIN ctx_users cu ON cu.id = rm.user_id
             WHERE ${ROOM_PUBLIC} AND rm.created_at >= ?
+              AND r.visibility = 'public'
+              AND (r.server_id IS NULL OR (s.visibility = 'public' AND s.archived_at IS NULL))
             GROUP BY r.id, r.slug, r.channel_slug, r.name, s.id, s.slug, s.name
             ORDER BY message_count DESC, day DESC, r.id ASC LIMIT ?`, [String(since || ''), n]);
         return rows.map((r) => ({
