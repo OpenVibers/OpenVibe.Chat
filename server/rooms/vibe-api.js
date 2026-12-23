@@ -11,7 +11,8 @@
  *                                     did (results: the reminders and timers it set or stopped), absent when none,
  *                                     and its receipt (how: { lines, sources, citations?, actor_url }, the steps
  *                                     /vibe folds under "How Vibe did this", a refusal's reason, code and request
- *                                     among them; server/rooms/how.js ofMessage), absent when it kept none.
+ *                                     among them, or an agent task's receipt over the answer that announced it; server/rooms/how.js
+ *                                     forMessages, as /vibe decides it), absent when it kept none.
  *                                     chat.persona is the chat's persona (server/persona/index.js), or null until it
  *                                     is made: { name, glyph, hue, image_url|null, topic, made_at }.
  *   GET  /api/vibe/conversations       { conversations: [{ slug, name, last_message_at, created_at, persona, … }], count }:
@@ -79,9 +80,10 @@ const at = (ts) => { const d = new Date(String(ts || '').includes('T') ? ts : `$
 // A Vibe message: its text, what Vibe really did for the person (the chips; server/rooms/vibe-results.js), and its
 // receipt (12-22: the Dock showed only a refusal's reason, never the receipt /vibe folds under it). The receipt is
 // read from the row as /vibe reads it; a row kept before receipts, or one whose receipt does not read, has none.
-const wire = (m) => {
+// hows: the receipts how.forMessages read for these rows, so an agent task's answer carries its task's receipt too.
+const wire = (m, hows = null) => {
     const results = vibeResults.list(m.results);
-    const receipt = m.ai_member_id ? how.ofMessage(m.how) : null;
+    const receipt = !m.ai_member_id ? null : hows ? (hows.get(Number(m.id)) || null) : how.ofMessage(m.how);
     return { id: Number(m.id), from: m.ai_member_id ? 'vibe' : 'you', text: String(m.message || ''), at: at(m.created_at),
         ...(m.vibe_model ? { model: m.vibe_model } : {}), ...(results.length ? { results } : {}), ...(receipt ? { how: receipt } : {}) };
 };
@@ -106,8 +108,9 @@ router.get('/chat', personOnly, async (req, res) => {
     const after = Number(req.query.after) || null;
     const rows = await rooms.history(room, after ? { after, limit: 50 } : { limit: 40 });
     const by = await compare.answers(room, rows.filter((m) => !m.ai_member_id).map((m) => Number(m.id)));
+    const hows = await how.forMessages(room, rows);
     return res.set('Cache-Control', 'private, no-store').json({ chat: { ...chatOf(room), persona: persona.wire(await persona.forRoom(room.id)), ...(await compare.settings(room)) },
-        messages: rows.filter((m) => !m.is_deleted).map((m) => ({ ...wire(m), ...(by.has(Number(m.id)) ? { answers: by.get(Number(m.id)) } : {}) })) });
+        messages: rows.filter((m) => !m.is_deleted).map((m) => ({ ...wire(m, hows), ...(by.has(Number(m.id)) ? { answers: by.get(Number(m.id)) } : {}) })) });
 });
 
 router.get('/conversations', personOnly, async (req, res) => {

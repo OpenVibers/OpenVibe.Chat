@@ -6,6 +6,7 @@
  * agent catalog for the agents' names (read at most once an hour; an agent's id stands in while Actor is away).
  *
  *   forRoom(room) → Map(message id → info) for the room's announced tasks and Vibe's answers that kept their steps
+ *   forMessages(room, rows) → the same Map for only these rows (the Dock's GET /api/vibe/chat)
  *   of(task, names) → info { lines: [text], sources: [url], actor_url } or null: plain text, escaped where it is shown
  *   ofMessage(how)  → the same info from a chat answer's room_messages.how { steps, sources, citations }, or null
  *   step(acc, tool, args) adds what a tool call did, in plain words, to { steps, sources } (ai-members.js)
@@ -139,6 +140,27 @@ function cite(acc, tool, raw) {
     }
 }
 
+/**
+ * The receipts of these messages of a room, decided as forRoom decides them: an answer's own steps, and a succeeded
+ * task's receipt over the answer that announced it (the Dock's read, vibe-api.js, beside /vibe's).
+ */
+async function forMessages(room, messages) {
+    const out = new Map();
+    const ids = [];
+    for (const m of messages || []) {
+        if (!m || !m.ai_member_id || m.is_deleted) continue;
+        ids.push(Number(m.id));
+        const info = ofMessage(m.how);
+        if (info) out.set(Number(m.id), info);
+    }
+    if (!ids.length) return out;
+    const rows = await db.all(`SELECT * FROM room_tasks WHERE room_id = ? AND status = ? AND posted_message IN (${ids.map(() => '?').join(',')})`, [room.id, 'succeeded', ...ids]);
+    if (!rows.length) return out;
+    const agentNames = await names();
+    for (const t of rows) { const info = of(t, agentNames); if (info) out.set(Number(t.posted_message), info); }
+    return out;
+}
+
 async function forRoom(room) {
     const rows = await db.all('SELECT * FROM room_tasks WHERE room_id = ? AND posted_message IS NOT NULL AND status = ? ORDER BY id DESC LIMIT 200', [room.id, 'succeeded']);
     const out = new Map();
@@ -202,4 +224,4 @@ function html(info, id = null) {
         + `${info.actor_url ? `<li><a href="${esc(info.actor_url)}">Every step on OpenVibe Agents</a></li>` : ''}</ul></details>`;
 }
 
-module.exports = { names, of, ofMessage, step, cite, forRoom, linksOf, chips, html, _reset: () => { cached = { at: 0, names: new Map() }; } };
+module.exports = { names, of, ofMessage, step, cite, forRoom, forMessages, linksOf, chips, html, _reset: () => { cached = { at: 0, names: new Map() }; } };

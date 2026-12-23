@@ -91,4 +91,31 @@ t('a receipt that does not read, or none at all, leaves the message without one 
     }
 });
 
+t('an agent task\'s answer carries the receipt /vibe folds under it, on the poll and on the full read', async () => {
+    script = [() => say('On it.')];
+    const { slug, answer } = await ask('Research keyboards for me');
+    const room = await require('../server/rooms/vibe').ownChat(slug, h.live.users.get(ann.id));
+    const r = await db.run(`INSERT INTO room_tasks (room_id, title, details, kind, status, requested_by, requested_subject, via, how, sources, cost_usd, started_at, finished_at)
+        VALUES (?, 'Compare keyboards', '', 'research', 'succeeded', ?, ?, 'vibe', ?, ?, 0.12, '2026-12-22 10:00:00', '2026-12-22 10:04:00')`,
+    [room.id, ann.id, h.live.users.get(ann.id).subject_id, JSON.stringify({ model: 'qwen3', actor_task: 'tsk_01K' }), JSON.stringify(['https://openvibe.deals/d/k2'])]);
+    const task = await db.get('SELECT * FROM room_tasks WHERE id = ?', [Number(r.lastInsertRowid)]);
+    const posted = await require('../server/rooms/workspace').announce(room, task);
+    assert.ok(posted && posted.id, 'the room heard the task end');
+    const page = (await h.http('GET', `/api/chat/vibe/${slug}/how`, { token: ann.token })).body.how[String(posted.id)];
+    assert.ok(page && page.actor_url, '/vibe folds a receipt under the task\'s answer');
+    const polled = (await chat(ann.token, slug, answer.id)).body.messages.find((m) => m.id === Number(posted.id));
+    assert.deepStrictEqual(polled.how, page, 'the poll carries the receipt /vibe shows');
+    const full = (await chat(ann.token, slug)).body.messages.find((m) => m.id === Number(posted.id));
+    assert.deepStrictEqual(full.how, page, 'the first read carries it too');
+    // A task of another person's chat that names this answer, or one that did not succeed, gives it nothing.
+    const theirs = await h.http('POST', '/api/vibe/ask', { token: bob.token, body: { message: 'Mine', fresh: true } });
+    const other = await require('../server/rooms/vibe').ownChat(theirs.body.chat.slug, h.live.users.get(bob.id));
+    await db.run(`INSERT INTO room_tasks (room_id, title, kind, status, requested_by, via, how, posted_message) VALUES (?, 'Not hers', 'research', 'succeeded', ?, 'vibe', ?, ?)`,
+        [other.id, bob.id, JSON.stringify({ actor_task: 'tsk_BOB' }), answer.id]);
+    await db.run(`INSERT INTO room_tasks (room_id, title, kind, status, requested_by, via, how, posted_message) VALUES (?, 'Failed', 'research', 'failed', ?, 'vibe', ?, ?)`,
+        [room.id, ann.id, JSON.stringify({ actor_task: 'tsk_FAIL' }), answer.id]);
+    const own = (await chat(ann.token, slug)).body.messages.find((m) => m.id === answer.id);
+    assert.ok(own && !('how' in own), 'no receipt from another chat\'s task or a failed one');
+});
+
 t.run(async () => { if (aiClient) aiClient._setClient(null); if (h && h.close) await h.close(); });
