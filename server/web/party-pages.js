@@ -122,9 +122,20 @@ function createPartyRoutes({ config }) {
             .filter((x) => x && httpsOrNull(x.page_url) && isWatchPage(x.page_url) && typeof x.title === 'string')
             .slice(0, 8);
     }
-    /** What a person asked to watch, made playable: a watch page becomes its file; a file stays as it is. */
+    /**
+     * What a person asked to watch, made playable: a watch page becomes its file; a file stays as it is. A file that
+     * names a watch page as its source keeps that page only when Video says the page plays this very file: a link
+     * could otherwise dress any file up as someone's recording. Video saying no, or not answering, drops the source;
+     * the party still plays the file.
+     */
     async function playable({ media, title, source }) {
-        if (!isWatchPage(media)) return { media, title, source, thumb: null };
+        if (!isWatchPage(media)) {
+            if (!source || !isWatchPage(source)) return { media, title, source, thumb: null };
+            const page = await watchablePage(source);
+            return page && page.media === media
+                ? { media, title: title || page.title, source: page.source_url, thumb: page.thumbnail_url }
+                : { media, title, source: '', thumb: null };
+        }
         const page = await watchablePage(media);
         if (!page) return null;
         return { media: page.media, title: title || page.title, source: page.source_url, thumb: page.thumbnail_url };
@@ -300,7 +311,8 @@ ${source ? `<input type="hidden" name="source_url" value="${esc(source)}">` : ''
         const asked = String((req.body && req.body.media) || '').trim();
         if (!asked) return res.redirect(303, `/?error=${encodeURIComponent('Paste an OpenVibe link to start a party')}`);
         // A watch page posted here directly (not through the confirmation) is made playable the same way.
-        const want = await playable({ media: asked, title: String((req.body && req.body.title) || '').replace(/\s+/g, ' ').trim().slice(0, 200), source: (req.body && req.body.source_url) || '' });
+        // So is a file with a watch page as its source: checked again here, since the page may have changed since.
+        const want = await playable({ media: asked, title: String((req.body && req.body.title) || '').replace(/\s+/g, ' ').trim().slice(0, 200), source: String((req.body && req.body.source_url) || '').slice(0, 2048) });
         if (!want) return res.redirect(303, `/?error=${encodeURIComponent('That link is not a video anyone can watch together: it may be private, still processing, or not on OpenVibe.')}`);
         const media = want.media;
         const title = want.title || titleFromMedia(media);
