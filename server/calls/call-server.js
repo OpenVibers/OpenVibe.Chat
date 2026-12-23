@@ -46,6 +46,7 @@ const ctx = require('../live-context');
 const { extractWsToken, authenticateWs } = require('../auth/auth');
 const permissions = require('../auth/permissions');
 const chatServer = require('../chat/chat-server');
+const guestLabels = require('../chat/guest-labels');
 const lifecycle = require('./lifecycle');
 const rooms = require('../rooms/rooms');
 // Cosmetics are Live's (monetization/cosmetics); read through live-context, warmed when a socket joins.
@@ -314,8 +315,9 @@ class CallServer {
         if (info.user?.id) { try { cosmeticProfile = cosmetics.getCosmeticProfile(info.user.id) || {}; } catch {} }
         return {
             peerId, username: info.user ? info.user.username : null,
-            anonId: info.anonId || null,
-            displayName: info.supportName || (info.user ? (info.user.display_name || info.user.username) : info.anonId),
+            // With guest labels on (guest-labels.js), a guest is the label for this call today, never its anon id.
+            anonId: guestLabels.enabled() ? null : (info.anonId || null),
+            displayName: info.supportName || (info.user ? (info.user.display_name || info.user.username) : guestLabels.callNameOf(info.anonId, info.channelId)),
             userId: info.user ? info.user.id : null,
             avatarUrl: info.user ? info.user.avatar_url : null,
             profileColor: info.user ? info.user.profile_color : null,
@@ -457,7 +459,7 @@ class CallServer {
         if (room.size >= maxP) { ws.send(JSON.stringify({ type: 'error', message: `Channel full (max ${maxP})` })); ws.close(); return; }
 
         const clientInfo = {
-            ws, user, anonId, ip, peerId, identity, muted: listenOnly, cameraOff: true, forceMuted: listenOnly, forceCameraOff: listenOnly, speaking: false,
+            ws, user, anonId, ip, peerId, identity, channelId: resolvedId, muted: listenOnly, cameraOff: true, forceMuted: listenOnly, forceCameraOff: listenOnly, speaking: false,
             isChannelCreator, isStreamer, listenOnly, inRoom: !!channel.roomSlug, roomRole: roomAccess ? roomAccess.role : null, _msgCount: 0, _msgResetTime: Date.now(),
             ...(support ? { supportRole: support.role, supportName: support.name } : {}),
         };

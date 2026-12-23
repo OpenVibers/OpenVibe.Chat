@@ -254,6 +254,11 @@
     else { var peer = peers.get(id); showVideo(t, !p.cameraOff && peer && peer.videoStream ? peer.videoStream : null, false); }
   }
   function render() {
+    var seen = seenFocus();
+    paintPeople();
+    keepInView(seen);
+  }
+  function paintPeople() {
     if (!peopleEl) return;
     if (!people.size) {
       tiles.clear(); stageDrawn = false;
@@ -345,9 +350,10 @@
   function routeAudio(a) { if (a && prefs.speaker && a.setSinkId) a.setSinkId(prefs.speaker).catch(function () {}); }
   function closeDevices() {
     if (!sheet) return;
+    var a = document.activeElement, held = !a || a === document.body || sheet.contains(a);
     sheet.hidden = true;
     levelEl = null;
-    if (devBtn) { devBtn.setAttribute('aria-expanded', 'false'); if (devBtn.focus) devBtn.focus(); }
+    if (devBtn) { devBtn.setAttribute('aria-expanded', 'false'); if (held && devBtn.focus) devBtn.focus(); }
   }
   function toggleDevices() {
     if (!sheet) {
@@ -600,6 +606,7 @@
         (m.participants || []).forEach(function (p) { if (p.peerId !== myPeerId) createPeer(p.peerId, true); });
         status(ringing && people.size <= 1 ? 'Ringing ' + ringing.name + '…' : canTalk ? 'You are in the call.' : 'You are listening.');
         render(); applyMute(); startMic();
+        handFocus(leaveBtn);
         break;
       case 'self-updated': {
         var self = m.participant;
@@ -692,8 +699,49 @@
     setButtons();
   }
 
+  // Join and Leave hide themselves once pressed (and Join is disabled while it connects, which can drop the focus):
+  // the keyboard lands on the control that takes their place, never on the page (CHAT-UX-02).
+  // A control counts as gone when it, or a box around it (the call bar, the devices sheet, full screen), is hidden or
+  // disabled: the browser drops the focus from it to the page a moment later. Focus held anywhere else (the composer) stays.
+  var keyHandoff = false;
+  function inCall(n) { return !!(n && section && section.contains && section.contains(n)); }
+  function shown(n) { return !!(n && n.isConnected !== false && n.getClientRects && n.getClientRects().length); }
+  function focusLost() {
+    var a = document.activeElement;
+    return !a || a === document.body || a === document.documentElement || (inCall(a) && (a.disabled || !shown(a)));
+  }
+  // The control that takes the focus is scrolled into view when the tiles (or a sticky composer) cover it.
+  // On screen, inside the window, and the topmost thing at its centre.
+  function clear(n) {
+    var r = n.getBoundingClientRect(), w = window.innerWidth || 0, hgt = window.innerHeight || 0;
+    var x = r.left + r.width / 2, y = r.top + r.height / 2;
+    var hit = r.top >= 0 && r.left >= 0 && r.bottom <= hgt && r.right <= w && document.elementFromPoint ? document.elementFromPoint(x, y) : null;
+    return !!hit && (hit === n || n.contains(hit));
+  }
+  function reveal(n) {
+    if (clear(n)) return;
+    if (n.scrollIntoView) n.scrollIntoView({ block: 'center', inline: 'nearest' });
+  }
+  // The tiles grow and shrink as people come and go, which moves the control the keyboard is on (Leave sits under the
+  // tiles). A control the person could see a moment ago stays in view; one they scrolled away from, or focus held in the
+  // composer or anywhere outside the call, is left alone.
+  function seenFocus() {
+    var a = document.activeElement;
+    return a && a !== section && inCall(a) && !a.disabled && shown(a) && clear(a) ? a : null;
+  }
+  function keepInView(a) {
+    if (a && document.activeElement === a && shown(a) && !clear(a)) reveal(a);
+  }
+  function handFocus(to) {
+    var go = keyHandoff && focusLost() && to && !to.hidden && !to.disabled && to.focus && shown(to);
+    keyHandoff = false;
+    if (!go) return;
+    to.focus({ preventScroll: true });
+    reveal(to);
+  }
   function teardown(text) {
     var hadStripFocus = !!(stripMode && stripHost && document.activeElement && stripHost.contains(document.activeElement));
+    if (!stripMode && inCall(document.activeElement)) keyHandoff = true;
     var ended = ++attempt;
     stopRinging();
     connecting = false;
@@ -723,7 +771,11 @@
         };
         if (exiting && exiting.then) exiting.then(restore, restore); else restore();
       }
-    }
+      if (text != null) keyHandoff = false;
+    } else if (text != null && keyHandoff) {
+      var back = function () { if (ended === attempt) handFocus(joinBtn); };
+      if (exiting && exiting.then) exiting.then(back, back); else back();
+    } else keyHandoff = false;
   }
   function applyRoomRole(talk) {
     if (canTalk === talk) return;
@@ -803,7 +855,10 @@
 
   buildStage();
   joinBtn.hidden = false;
-  joinBtn.addEventListener('click', function () { if (stripMode) joinStrip(activeChannel, stripTalk, stripName); else join(); });
+  joinBtn.addEventListener('click', function () {
+    keyHandoff = document.activeElement === joinBtn;
+    if (stripMode) joinStrip(activeChannel, stripTalk, stripName); else join();
+  });
   leaveBtn.addEventListener('click', function () { teardown(ringing ? 'Call canceled.' : 'You left the call.'); });
   muteBtn.addEventListener('click', function () {
     if (forceMuted) return;

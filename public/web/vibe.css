@@ -4,6 +4,26 @@
    through. The support inbox has its own stylesheet (inbox.css). */
 .vb-wrap { margin: 0; padding: 0; max-width: none; }
 
+/* In embedded Vibe, the host owns both bars. The frame is already the available viewport;
+   don't subtract a second navbar or center the start-screen composer in that space. */
+html:has(> body.oc-embedded .vb-wrap .vbk) { overflow: hidden; }
+.oc-embedded .vb-wrap > .oc-app { height: 100dvh; min-height: 0; }
+.oc-embedded .vbk .ovt { --ovt-top: 0px; height: 100%; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+.oc-embedded .vbk .ovt-scroll { flex: 1 1 0; min-height: 0; margin-top: 0; overscroll-behavior: contain; }
+.oc-embedded .vbk .ovt-dock {
+    flex: 0 0 auto; margin-bottom: 0; padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+}
+@media (min-width: 761px) {
+    .oc-embedded .vbk .ovt > .ovk-sidebar { position: static; height: 100%; }
+}
+/* The start page's menus ordinarily open below a centered composer; the bottom composer opens them up.
+   The settings sheet on the narrowest screens already opens from the bottom of the viewport. */
+.oc-embedded .vbk .ovt.is-start .ovt-attach-pop { top: auto; bottom: calc(100% + 10px); transform-origin: 20px 100%; }
+@media (min-width: 641px) {
+    .oc-embedded .vbk .ovt.is-start .ovt-opts-panel { top: auto; bottom: calc(100% + 10px); transform-origin: 20px 100%; }
+}
+
+
 /* How Vibe did this, folded under an answer (server/rooms/how.js). */
 .vb-how { margin-top: 10px; font-size: .86rem; color: var(--oc-muted); }
 .vb-how summary { cursor: pointer; width: fit-content; padding: 2px 0; font-weight: 600; list-style: none; }

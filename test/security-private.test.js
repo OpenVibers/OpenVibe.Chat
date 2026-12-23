@@ -19,6 +19,17 @@ const assert = require('assert');
 const { boot, suite } = require('./helpers');
 const { ids } = require('openvibe-contracts');
 const { getPaths, crawl, noNetwork, fastHttp } = require('./security-crawl');
+const { runPartitionWorker } = require('./helpers/partition-worker');
+
+// Partitioned across forked worker processes (OV_M3_PART set): each worker boots its own seeded
+// world and crawls the full ordered path list as one of the four people, so per-person request
+// sequences and outcomes match the unpartitioned crawl; the parent forks the workers, merges
+// their crawl summaries and re-asserts the totals. Every path x every person is requested once.
+const WORKERS = 4;
+const PART = process.env.OV_M3_PART === undefined ? null : Number(process.env.OV_M3_PART);
+const OF = Number(process.env.OV_M3_OF || WORKERS);
+const slice = (list) => list.filter((_, i) => i % OF === PART);
+let crawlResult = null, crawlTotalPaths = 0, crawlPaths = null;
 
 noNetwork();
 
@@ -29,6 +40,7 @@ const dms = (method, path, u, body) => h.http(method, `/api/dm${path}`, { token:
 const SECRET = { roomName: 'Hidden Den', roomWords: 'whisper-in-the-den', callWords: 'backstage-secret-line', dmWords: 'dm-secret-words', topic: 'den-topic-words' };
 const seeded = {};
 
+if (PART !== null) {
 t('boot and seed: a private room, a private call room, a DM', async () => {
     // The crawl GETs every route as the same few people, far past one person's per-actor read budget
     // (server/net/actor-limits.js); this suite reads privacy, test/actor-limits.test.js the limits.
@@ -95,9 +107,18 @@ t('every GET route and page: nothing of the private rooms or the DM reaches anon
             `/r/${seeded.slug}?${q}`, `/messages/${seeded.conv}?${q}`, `/rooms?${q}`, `/api/chat/rooms?${q}`, `/api/chat/global/history?${q}`, `/settings?${q}`],
     });
     const everything = { roomName: SECRET.roomName, roomWords: SECRET.roomWords, callWords: SECRET.callWords, dmWords: SECRET.dmWords, topic: SECRET.topic };
-    const r = await crawl(h, paths, { anonymous: null, stranger: cat, blocked: dan, staff: mod }, (who) => (who === 'staff' ? { dmWords: SECRET.dmWords } : everything));
-    process.stdout.write(`    (${paths.length} paths × 4 people; answers ${JSON.stringify(r.statuses)})\n`);
-    assert.ok(r.answered >= paths.length * 3, `${r.answered} answers`);
+    // Pages echo the submitted q back into their search input (and pagination hrefs): that is the
+    // asker's own words reflected, not a stored private result. Scrub exactly those reflections so
+    // the crawl still catches the secret words anywhere else on the page.
+    const scrubReflected = (body) => body.split(`value="${SECRET.roomWords}"`).join('value=""').split(`q=${SECRET.roomWords}`).join('q=').split(`Search: ${SECRET.roomWords}`).join('Search:');
+    crawlTotalPaths = paths.length;
+    crawlPaths = paths;
+    const allPeople = { anonymous: null, stranger: cat, blocked: dan, staff: mod };
+    const myPeople = Object.fromEntries(Object.entries(allPeople).filter((_, i) => i % OF === PART));
+    const r = await crawl(h, paths, myPeople, (who) => (who === 'staff' ? { dmWords: SECRET.dmWords } : everything), { scrub: scrubReflected });
+    crawlResult = r;
+    process.stdout.write(`    (${paths.length} paths × ${Object.keys(myPeople).length} of 4 people; answers ${JSON.stringify(r.statuses)})\n`);
+    assert.ok(r.answered > 0, `${r.answered} answers`);
     assert.deepStrictEqual(r.found, []);
 });
 
@@ -173,4 +194,43 @@ t('a stranger\'s every write to the private room or the DM is refused and change
     assert.strictEqual(await snap(), before);
 });
 
-t.run(async () => { if (request) request.close(); if (h) await h.close(); });
+t.run(async () => {
+    if (process.send && crawlResult) await new Promise((resolve) => process.send({ answered: crawlResult.answered, statuses: crawlResult.statuses, totalPaths: crawlTotalPaths, paths: crawlPaths || [] }, () => { process.disconnect(); resolve(); }));
+    if (request) request.close(); if (h) await h.close();
+});
+} else {
+    // Parent: fork the workers, wait for every one to settle, merge crawl summaries and re-assert totals.
+    const children = [];
+    const jobs = Array.from({ length: OF }, (_, i) => {
+        const { child, done } = runPartitionWorker({ script: __filename, part: i, of: OF });
+        children.push(child);
+        return done;
+    });
+    const cleanup = () => { for (const c of children) { try { c.kill('SIGKILL'); } catch { /* */ } } };
+    process.on('exit', cleanup);
+    process.on('SIGTERM', () => { cleanup(); process.exit(1); });
+    process.on('SIGINT', () => { cleanup(); process.exit(1); });
+    Promise.allSettled(jobs).then((settled) => {
+        try {
+            const bad = settled.find((x) => x.status === 'rejected');
+            if (bad) throw bad.reason;
+            const parts = settled.map((x) => x.value);
+            const totalPaths = parts[0].totalPaths;
+            for (const part of parts) assert.strictEqual(part.totalPaths, totalPaths, 'workers agree on the full path list');
+            // Compare the path inventory itself, not just its size.
+            const basePaths = JSON.stringify(parts[0].paths || []);
+            for (const part of parts) assert.strictEqual(JSON.stringify(part.paths || []), basePaths, 'workers agree on the path inventory');
+            const statuses = {};
+            let answered = 0;
+            for (const part of parts) {
+                answered += part.answered;
+                for (const [k, v] of Object.entries(part.statuses)) statuses[k] = (statuses[k] || 0) + v;
+            }
+            process.stdout.write(`    (${totalPaths} paths × 4 people; answers ${JSON.stringify(statuses)})\n`);
+            assert.ok(answered >= totalPaths * 3, `${answered} answers for ${totalPaths * 4} requests`);
+            console.log('security: private rooms and DMs: 7 checks passed (4 workers)');
+            cleanup();
+            process.exit(0);
+        } catch (e) { cleanup(); console.error(e); process.exit(1); }
+    });
+}

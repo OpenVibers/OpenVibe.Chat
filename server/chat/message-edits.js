@@ -10,7 +10,7 @@ const millis = (value) => Date.parse(String(value || '').includes('T') ? value :
 function error(status, message) { const e = new Error(message); e.status = status; return e; }
 async function edit(id, user, text, { now = Date.now() } = {}) {
     const row = await db.get('SELECT * FROM chat_messages WHERE id = ?', [id]);
-    if (!row || row.is_deleted || row.message_type !== 'chat' || (row.auto_delete_at && Date.parse(row.auto_delete_at) <= now)) throw error(404, 'No such message');
+    if (!row || row.is_deleted || row.message_type !== 'chat' || require('./expiry').expired(row.auto_delete_at, now)) throw error(404, 'No such message');
     if (!user || Number(row.user_id) !== Number(user.id)) throw error(403, 'Only the author can edit this');
     if (!Number.isFinite(millis(row.timestamp)) || now - millis(row.timestamp) > WINDOW_MS) throw error(403, 'Messages can be edited for 24 hours');
     const body = String(text || '').replace(/\r\n/g, '\n').trim();

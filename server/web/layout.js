@@ -33,6 +33,15 @@ try {
         VIEWS_SCRIPT = `<script src="${ovServe.url('ov-views.js')}" defer></script>`;
     }
 } catch { /* the shared package is required elsewhere; without it there is no views script */ }
+// Shared scrollbars (plan-chat-overhaul-1216 section 4): ov-scroll.js auto-scans [data-ov-scroll]
+// elements (the shell's rail, side, members and page columns carry overlay) and attaches later
+// markup itself. Loaded on every page like ov-views; without the attribute nothing attaches.
+let SCROLL_SCRIPT = '';
+try {
+    if (fs.existsSync(path.join(path.dirname(require.resolve('openvibe-shared/package.json')), 'ov-scroll.js'))) {
+        SCROLL_SCRIPT = `<script src="${ovServe.url('ov-scroll.js')}" defer></script>`;
+    }
+} catch { /* without the shared package there are no shared scrollbars */ }
 // The site's own places (the owner, 2026-10-28: "reanalyze all the nav bars… redundant… not front facing of what the
 // important stuff is"): the five people use every visit carry an icon, the rest fold into the navbar's More (Shared
 // 4.22). Search is the menu's orb by the logo and what shipped is the footer's.
@@ -168,7 +177,7 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
  * thread.css, kit-web.js and ov-thread.js; Vibe's pages and the support inbox), canvas (openvibe-shared's ov-canvas.js
  * on Vibe's chat pages: the agent's panel beside the chat, plan HO9), appScript and appStyle (the app's own
  * script and stylesheet instead of vibe.js and vibe.css: inbox.js and inbox.css), feedView
- * (a feed's card on the page: feed-view.css + feed-view.js, server/feeds/), scripts (more of
+ * (a feed's card on the page: Shared's ov-feed + feed-view.css + feed-view.js, server/feeds/), scripts (more of
  * public/web's scripts by name, e.g. support.js), player (Shared's player.css + player.js: the network's video
  * player, for the pages that carry a video), footer ('full', the default, on front pages, directories and docs;
  * 'compact', one quiet line, on pages people work in: a room, a channel, a conversation, a task, settings),
@@ -226,7 +235,7 @@ ${o.kit || o.shell ? `<link rel="stylesheet" href="${ovServe.url('kit.css')}">` 
 ${o.kit ? `<link rel="stylesheet" href="${ovServe.url('thread.css')}">` : ''}
 ${String(o.body || '').includes('data-ai-choice') ? `<link rel="stylesheet" href="${ovServe.url('ov-ai-choice.css')}">\n<script src="${ovServe.url('ov-ai-choice.js')}" defer></script>` : ''}
 ${o.app || o.appStyle ? `<link rel="stylesheet" href="${asset(o.appStyle || 'vibe.css')}">` : ''}
-${o.feedView ? `<link rel="stylesheet" href="${asset('feed-view.css')}">\n<script src="${asset('feed-view.js')}" defer></script>` : ''}
+${o.feedView ? `<link id="ovfeed-css" rel="stylesheet" href="${ovServe.url('ov-feed.css')}">\n<link rel="stylesheet" href="${asset('feed-view.css')}">\n<script src="${ovServe.url('ov-feed.js')}" defer></script>\n<script src="${asset('feed-view.js')}" defer></script>` : ''}
 ${o.partyHome ? `<link rel="stylesheet" href="${asset('party-home.css')}">` : ''}
 ${o.player ? `<link rel="stylesheet" href="${ovServe.url('player.css')}">\n<script src="${ovServe.url('player.js')}" defer></script>` : ''}
 ${o.party ? `<link rel="stylesheet" href="${ovServe.url('player.css')}">\n<link rel="stylesheet" href="${asset('party.css')}">\n<script src="${ovServe.url('player.js')}" defer></script>\n<script src="${ovServe.url('ov-sync.js')}" defer></script>\n<script src="${asset('party-providers.js')}" defer></script>\n<script src="${asset('party-provider-sync.js')}" defer></script>\n<script src="${asset('party.js')}" defer></script>` : ''}
@@ -238,6 +247,7 @@ ${(o.scripts || []).map((n) => `<script src="${asset(n)}" defer></script>`).join
 <script src="${ovServe.url('theme-loader.js')}" defer></script>
 ${o.script && o.page?.view === 'global' ? `<script src="${ovServe.url('ov-glyphs.js')}" defer></script>` : ''}
 ${VIEWS_SCRIPT}
+${SCROLL_SCRIPT}
 ${o.embedded ? `<script src="${asset('embed-app.js')}"></script>` : `<script src="${ovServe.url('navbar.js')}" defer></script>`}
 ${String(o.body || '').includes('data-ov-machines') ? '<script src="/shared/machines.js" defer></script>' : ''}
 <script src="${ovServe.url('footer.js')}" defer></script>
