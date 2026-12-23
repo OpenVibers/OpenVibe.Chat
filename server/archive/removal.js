@@ -83,11 +83,25 @@ function createRemovalRequests({ database = require('../db/database'), archive =
         return { ok: true, requests: page, next_cursor: more && page.length ? String(page[page.length - 1].id) : null };
     }
 
-    // Decisions only transition once. A committed count, not a maximum ID/time, also sees
-    // older requests approved out of order and approvals handled by another worker.
+    // A sitemap build is fenced against every write that can change which days are public: moderator
+    // removal approvals, the opt-out list, room/server visibility or archive flags (and channel slugs),
+    // and the hidden-relay rules. Config tables are small; the hashes make inserts, removals and field
+    // updates all change the revision, including from another Chat worker.
     async function sitemapRevision() {
-        const row = await database.get("SELECT COUNT(*)::text AS revision FROM archive_removal_requests WHERE status = 'removed' AND source = 'chat'");
-        return row.revision;
+        const sep = "chr(31)";
+        const row = await database.get(`SELECT
+            (SELECT COUNT(*)::text FROM archive_removal_requests WHERE status = 'removed') AS removed,
+            COALESCE((SELECT md5(string_agg(subject_id, ${sep} ORDER BY subject_id)) FROM archive_opt_outs), '') AS optouts,
+            COALESCE((SELECT md5(string_agg(
+                id::text || ${sep} || visibility || ${sep} || COALESCE(archived_at, '') || ${sep} || kind || ${sep}
+                || COALESCE(assistant::text, '') || ${sep} || COALESCE(workspace::text, '') || ${sep}
+                || slug || ${sep} || COALESCE(server_id::text, '') || ${sep} || COALESCE(channel_slug, ''), ${sep} ORDER BY id)) FROM rooms), '') AS rooms,
+            COALESCE((SELECT md5(string_agg(
+                id::text || ${sep} || visibility || ${sep} || COALESCE(archived_at, '') || ${sep} || slug, ${sep} ORDER BY id)) FROM chat_servers), '') AS servers,
+            COALESCE((SELECT md5(string_agg(
+                id::text || ${sep} || COALESCE(channel_id::text, '') || ${sep} || COALESCE(platform, '') || ${sep}
+                || lower(COALESCE(external_username, '')), ${sep} ORDER BY id)) FROM hidden_relay_users), '') AS hidden_relay`);
+        return [row.removed, row.optouts, row.rooms, row.servers, row.hidden_relay].join(':');
     }
 
     async function decide(id, decision, { by = null, note = null } = {}) {
@@ -119,6 +133,8 @@ function createRemovalRequests({ database = require('../db/database'), archive =
                 const msg = await database.get('SELECT id, stream_id, channel_user_id FROM chat_messages WHERE id = ?', [numeric]);
                 if (msg) {
                     await database.run('UPDATE chat_messages SET archive_removed_at = ov_now() WHERE id = ?', [Number(msg.id)]);
+                    // Its historical relay copy (migration 0100) leaves with it: never resurrected.
+                    await database.run("DELETE FROM relay_log WHERE source_ref = ?", ['c' + Number(msg.id)]);
                     removed = { source: 'chat', id: Number(msg.id), stream_id: msg.stream_id == null ? null : Number(msg.stream_id), channel_user_id: msg.channel_user_id == null ? null : Number(msg.channel_user_id) };
                 }
             } else if (canonical.prefix === 'r') {
@@ -133,10 +149,10 @@ function createRemovalRequests({ database = require('../db/database'), archive =
                 [decidedBy, cleaned.value, requestId]);
             // Moderator ingress calls us inside its idempotency transaction. A savepoint is
             // not a commit; the SDK discards this hook if the outer write rolls back.
-            if (removed?.source === 'chat' && typeof handle.afterCommit === 'function') handle.afterCommit(invalidate);
+            if (removed && typeof handle.afterCommit === 'function') handle.afterCommit(invalidate);
             return { ok: true, id: requestId, status: 'removed', ref: row.ref, removed };
         });
-        if (outcome.removed?.source === 'chat' && typeof handle.afterCommit !== 'function') invalidate();
+        if (outcome.removed && typeof handle.afterCommit !== 'function') invalidate();
         return outcome;
     }
 

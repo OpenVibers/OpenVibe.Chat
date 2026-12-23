@@ -203,10 +203,13 @@ module.exports = {
     },
 
     // Public chat archive pages (server/archive/pages.js, plan-public-chat-1218 piece 2):
-    // OFF until users have a settings opt-out write path — the pages promise one, so the
-    // archive and its sitemap stay unmounted until that control exists.
+    // ON by default since the settings opt-out write path exists (POST /settings/archive-visibility):
+    // the pages promise that control, and it is there. CHAT_ARCHIVE_PAGES=0 turns the archive off again.
+    // CHAT_ARCHIVE_PAGES=staff is the look before it opens: /logs works for signed-in staff only, everybody else gets the
+    // ordinary not-found page, and no sitemap, robots line, API or link names it.
     archivePages: {
-        enabled: bool(process.env.CHAT_ARCHIVE_PAGES, false),
+        enabled: bool(process.env.CHAT_ARCHIVE_PAGES === 'staff' ? '0' : process.env.CHAT_ARCHIVE_PAGES, true),
+        staffOnly: process.env.CHAT_ARCHIVE_PAGES === 'staff',
     },
 
     // Custom emotes (Live's /api/emotes moved here, plan T3 step 1). Uploaded image bytes go to
@@ -262,6 +265,11 @@ module.exports = {
         // C3 web search in Vibe's composer (the existing Search Fabric tool and cited results); owner enables it explicitly.
         vibeWebSearch: bool(process.env.CHAT_VIBE_WEB_SEARCH_ENABLED, false),
         vibeRepliesPerDay: Math.max(1, int(process.env.CHAT_VIBE_REPLIES_PER_DAY, 100)),
+        // Vibe by voice (server/chat/internal-vibe.js): the most words a spoken answer may have, enforced on the answer
+        // itself rather than trusted to the prompt, its closing notice counted in them, and within the 2000 characters Bot
+        // speaks; the whole answer stays in the person's Vibe chat. 0 (the default) =
+        // no word cap, only the 4000-character contract limit. Between 20 and 400 when set.
+        vibeVoiceMaxWords: ((n) => (n > 0 ? Math.min(400, Math.max(20, n)) : 0))(int(process.env.CHAT_VIBE_VOICE_MAX_WORDS, 0)),
     },
     bench: {
         url: strip(process.env.OV_BENCH_URL || 'https://bench.openvibe.services'),
