@@ -23,7 +23,7 @@
  */
 const { esc } = require('./layout');
 const ui = require('./ui');
-const { nameAttr } = require('./names');
+const { nameAttr, SUBJECT_RE } = require('./names');
 const { ICONS: IC } = require('./icons');
 const kit = require('openvibe-shared/kit');
 
@@ -82,7 +82,7 @@ function rail(o = {}) {
     const dot = (n) => (n ? `<span class="oc-rail-dot" aria-label="${n} unread">${n > 99 ? '99+' : n}</span>` : '');
     const place = (cls, href, name, inner, on, extra = '') => `<a class="oc-rail-icon ${cls}${on ? ' is-active' : ''}" href="${href}"${on ? ' aria-current="page"' : ''}><span class="oc-rail-tile" aria-hidden="true">${inner}</span><span class="oc-rail-label">${esc(name)}</span>${extra}</a>`;
     const server = (s) => `<a class="oc-rail-icon oc-rail-server${s.active ? ' is-active' : ''}" href="/s/${esc(s.slug)}" style="--oc-hue:${ui.hueOf(s.slug)}"${s.active ? ' aria-current="page"' : ''}${serverData(s)}><span class="oc-rail-tile" aria-hidden="true">${esc(ui.serverLetters(s.name))}</span><span class="oc-rail-label">${esc(s.name)}</span>${s.active ? `<span class="oc-rail-more" aria-hidden="true">${IC.chevron}</span>` : ''}${dot(s.unread)}</a>`;
-    return `<nav class="oc-rail" aria-label="Chat destinations">
+    return `<nav class="oc-rail" data-ov-scroll="overlay" aria-label="Chat destinations">
 ${place('oc-rail-home', o.anon ? '/auth/login?next=%2Fmessages' : '/messages', 'Home', IC.chat, o.home, dot(o.dmUnread))}
 ${place('oc-rail-global', '/', 'Global', IC.globe, o.global)}
 ${place('oc-rail-vibe', '/vibe', 'Vibe', IC.spark, o.vibe)}
@@ -265,7 +265,20 @@ function membersColumn(o = {}) {
     const groups = o.groups || [];
     return `<div class="oc-members-head"><h2 class="oc-side-group">People</h2><button type="button" class="oc-icon-btn oc-members-close" data-oc-panel="main" aria-label="Hide the people" title="Hide the people">${IC.back}</button></div>
 ${groups.map((g) => `<section class="oc-members-sec"><h3 class="oc-side-group">${esc(g.title)} <span class="oc-muted">${g.people.length}</span></h3>
-<ul class="oc-side-list">${g.people.map((p) => `<li class="oc-row oc-member-row${p.presence ? ' is-online' : ''}"><a href="${p.href || '#'}"${p.id ? ` data-oc-user="${Number(p.id)}"` : ''}>${ui.initials(p.display_name || p.username || '?', p.presence, { avatarUrl: p.avatar_url })}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(p, p.username)}${p.color ? ` style="--nc:${esc(p.color)}"` : ''}>${esc(p.display_name || p.username || '?')}</strong></span><span class="oc-row-sub">${esc([p.username ? `@${p.username}` : '', ...(p.roles || [])].filter(Boolean).join(' · '))}</span></span></a></li>`).join('')}</ul></section>`).join('')}`;
+<ul class="oc-side-list">${g.people.map(memberRow).join('')}</ul></section>`).join('')}`;
+}
+/**
+ * One member: their face and name by their subject (12-22, plan 06 ID-02): the link is the one the caller gives
+ * (a person's /u/<subject>, an agent's composer), and the card opens by that same subject (data-oc-user), so the link
+ * and the card are always the same person. Chat's own numeric id is not a Network id, so it never opens a card: a
+ * person without a known subject is a plain, static row (no link, no card, nothing to focus or click), never a link,
+ * a card or a picture guessed from a handle, which a rename can hand to someone else.
+ */
+function memberRow(p) {
+    const subject = typeof p.subject === 'string' && SUBJECT_RE.test(p.subject) ? p.subject : '';
+    const inner = `${ui.initials(p.display_name || p.username || '?', p.presence, { avatarUrl: p.avatar_url, subject })}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(p, p.username)}${p.color ? ` style="--nc:${esc(p.color)}"` : ''}>${esc(p.display_name || p.username || '?')}</strong></span><span class="oc-row-sub">${esc([p.username ? `@${p.username}` : '', ...(p.roles || [])].filter(Boolean).join(' · '))}</span></span>`;
+    const row = p.href ? `<a href="${esc(p.href)}"${subject ? ` data-subject="${subject}" data-oc-user="${subject}"` : ''}>${inner}</a>` : `<span class="oc-member-plain">${inner}</span>`;
+    return `<li class="oc-row oc-member-row${p.presence ? ' is-online' : ''}">${row}</li>`;
 }
 
 /**
@@ -297,9 +310,9 @@ ${o.back ? iconBtn(o.back.href, o.back.label, IC.back) : ''}
 function shell(o = {}) {
     return `<div class="oc-app" data-oc-app data-oc-panel="${o.panel === 'side' ? 'side' : 'main'}"${o.phoneRail === false ? ' data-oc-norail' : ''}>
 ${o.rail || ''}
-${o.side ? `<aside class="oc-side" aria-label="${esc(o.sideLabel || 'Chat')}">${o.side}</aside>` : ''}
-<section class="oc-col oc-col-main" aria-label="${esc(o.mainLabel || 'Conversation')}">${o.page ? `<div class="oc-page">${o.main || ''}</div>` : (o.main || '')}</section>
-${o.members ? `<aside class="oc-col oc-col-members" aria-label="${esc(o.membersLabel || 'People')}">${o.members}</aside>` : ''}
+${o.side ? `<aside class="oc-side" data-ov-scroll="overlay" aria-label="${esc(o.sideLabel || 'Chat')}">${o.side}</aside>` : ''}
+<section class="oc-col oc-col-main" aria-label="${esc(o.mainLabel || 'Conversation')}">${o.page ? `<div class="oc-page" data-ov-scroll="overlay">${o.main || ''}</div>` : (o.main || '')}</section>
+${o.members ? `<aside class="oc-col oc-col-members" data-ov-scroll="overlay" aria-label="${esc(o.membersLabel || 'People')}">${o.members}</aside>` : ''}
 </div>`;
 }
 

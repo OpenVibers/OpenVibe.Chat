@@ -1248,10 +1248,36 @@
     if (!btn) return { update: function () {}, ask: function () {} };
     var pop = null, last = null, ask = function () {};
     var self = btn.querySelector('.oc-global-self');
+    // A person here is linked and pictured by their stable subject (plan 06 ID-02, 12-22): after a rename their old
+    // /@name, or a Network picture addressed by it (/avatar/<name>), can be someone else's. Without a subject the
+    // identity is unconfirmed: no link and no picture at all (not even one of their own), only the local letter.
+    function hereSubject(u) { return u && typeof u.subject === 'string' && OV_SUBJECT.test(u.subject) ? u.subject : null; }
+    // A picture is bound to the row's subject. The person's own picture (Media, …) is kept; one addressed through an
+    // avatar or /@ path (…/avatar, …/avatar/<name>, /avatar/u/<someone else>, /@<name>: on any host, read after the URL
+    // is normalised and decoded) is replaced by Network's picture of this subject, /avatar/u/<subject>.
+    function facePicture(u) {
+      var subject = hereSubject(u);
+      if (!subject) return null;
+      var mine = 'https://openvibe.network/avatar/u/' + subject + '?s=80';
+      var url, path;
+      try { url = new URL(String(u.avatar_url || '')); path = decodeURIComponent(url.pathname); } catch (e) { return mine; }
+      if (url.protocol !== 'https:' || url.username || url.password) return mine;
+      if (/(^|\/)(avatar(\/|$)|@)/i.test(path)) return mine;
+      return url.href;
+    }
+    // The letter is always drawn (pile and list alike): it shows while the picture loads, and stays when the picture
+    // cannot be had (removed, 404, offline), so a face is never an empty circle.
     function face(u) {
-      var f = el('span', 'oc-here-face');
-      if (u.avatar_url && /^https:\/\//.test(String(u.avatar_url))) { var img = el('img'); img.src = u.avatar_url; img.alt = ''; img.loading = 'lazy'; img.width = 28; img.height = 28; f.appendChild(img); }
-      else f.textContent = String(u.display_name || u.username || '?').trim().charAt(0).toUpperCase();
+      var f = el('span', 'oc-here-face'), src = facePicture(u);
+      var letter = el('span', 'oc-here-initial', String(u.display_name || u.username || '?').trim().charAt(0).toUpperCase() || '?');
+      letter.setAttribute('aria-hidden', 'true'); f.appendChild(letter);
+      if (src) {
+        var img = el('img'); img.alt = ''; img.loading = 'lazy'; img.decoding = 'async'; img.width = 28; img.height = 28;
+        f.dataset.pic = 'pending';
+        img.addEventListener('load', function () { if (img.parentNode === f) f.dataset.pic = 'ready'; });
+        img.addEventListener('error', function () { img.remove(); f.dataset.pic = 'none'; });
+        img.src = src; f.appendChild(img);
+      }
       var s = presenceState(u.presence);
       if (s) { f.dataset.state = s; f.style.setProperty('--ovp', PRESENCE[s].color); }
       return f;
@@ -1265,7 +1291,8 @@
     }
     function row(u) {
       var li = el('li', 'oc-here-row');
-      var who = el('a', 'oc-here-who'); who.href = LIVE + '/@' + encodeURIComponent(u.username);
+      var subject = hereSubject(u), who = el(subject ? 'a' : 'span', 'oc-here-who');
+      if (subject) { who.href = LIVE + '/u/' + subject; who.setAttribute('data-subject', subject); }
       who.appendChild(face(u));
       var name = el('span', 'oc-here-name'); name.appendChild(wearing(u, u.display_name || u.username, u.username)); who.appendChild(name);
       li.appendChild(who);

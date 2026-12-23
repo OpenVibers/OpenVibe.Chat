@@ -19,6 +19,22 @@
    tile (chat-shell.js .oc-rail-tip); on a phone it is written beside the tile (below). ── */
 .oc-rail { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 0; background: var(--oc-bg); border-right: 1px solid var(--oc-line); overflow-y: auto; scrollbar-width: none; }
 .oc-rail::-webkit-scrollbar { display: none; }
+/* ov-scroll adoption (its track/rail rules load after this sheet, hence the longer selectors):
+   the inserted .ovs-rail is a flex item, so this column's gap would open above the first icon
+   whenever ov-scroll scanned the rail while a phone conversation had it display:none (its
+   compensating margin is only set when it scans a flex/grid box). Cancel the gap here; a scan
+   that did set the margin inline carries this same value. The phone rail's gap is 10px (below). */
+.oc-rail > .ovs-rail { margin-bottom: -8px; }
+/* The track (12px at the scroller's right edge) must never eat clicks meant for the content
+   beneath it — rail icons, member rows, page links — faded or shown. Only the thumb itself
+   (the 6px grip) takes pointer events, and only in the states that show it: hovered, moving
+   (recently scrolled) or being dragged. Clicks anywhere else on the track pass through to
+   the link or button under them. */
+.oc-app .ovs-track { pointer-events: none; }
+.oc-app .ovs-thumb { pointer-events: none; }
+.oc-app .ovs-overlay:hover > .ovs-rail .ovs-thumb,
+.oc-app .ovs-overlay.ovs-moving > .ovs-rail .ovs-thumb,
+.oc-app .ovs-overlay.ovs-dragging > .ovs-rail .ovs-thumb { pointer-events: auto; }
 .oc-rail-icon { position: relative; flex: 0 0 auto; margin: 0; padding: 0; border: 0; background: none; color: var(--oc-text); font: inherit; text-decoration: none; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .oc-rail-icon { display: grid; place-items: center; width: 72px; height: 48px; }
 .oc-rail-icon[data-oc-server] { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
@@ -159,6 +175,7 @@
   .oc-app:not(:has(> .oc-rail)) { grid-template-columns: minmax(0, 1fr); }
   .oc-app > .oc-rail { flex-direction: column; align-items: center; justify-content: flex-start; gap: 10px; padding: 12px 0 16px; overflow: hidden auto; scrollbar-width: none; border: 0; border-right: 1px solid var(--oc-line); min-width: 0; background: color-mix(in srgb, var(--oc-bg) 70%, #000); }
   .oc-app > .oc-rail::-webkit-scrollbar { display: none; }
+  .oc-app > .oc-rail > .ovs-rail { margin-bottom: -10px; }
   .oc-rail-icon { position: relative; display: grid; place-items: center; flex: none; width: 48px; height: 48px; padding: 0; border: 0; border-radius: 0; background: none; }
   .oc-rail-icon::before { content: none; }
   .oc-rail-tile, .oc-rail-icon:hover .oc-rail-tile, .oc-rail-icon:focus-visible .oc-rail-tile { width: 48px; height: 48px; border-radius: 50%; font-size: .9rem; transition: border-radius .2s ease, background-color .2s ease, transform .12s ease; }

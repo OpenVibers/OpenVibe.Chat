@@ -6,6 +6,19 @@
 (function () {
   'use strict';
 
+  // A face whose picture does not load (12-22, plan 06 ID-02: Network's /avatar/u/<subject> or a Media picture that is
+  // gone or unreachable) shows the person's letters, which server/web/ui.js put on the picture (data-oc-av-letters),
+  // never a broken image. One capture listener (a picture's error does not bubble; the CSP allows no inline onerror),
+  // and the pictures that failed before this file ran.
+  function avatarLetters(img) {
+    if (!img || img.tagName !== 'IMG' || !img.hasAttribute('data-oc-av-letters') || !img.parentNode) return;
+    img.parentNode.replaceChild(document.createTextNode(img.getAttribute('data-oc-av-letters') || '?'), img);
+  }
+  document.addEventListener('error', function (e) { avatarLetters(e && e.target); }, true);
+  Array.prototype.forEach.call(document.querySelectorAll('img[data-oc-av-letters]'), function (img) {
+    if (img.complete && img.naturalWidth === 0 && img.getAttribute('src')) avatarLetters(img);
+  });
+
   var app = document.querySelector('[data-oc-app]');
   if (!app) {
     groupMessages(document.querySelector('[data-oc-global-feed]'));
@@ -372,7 +385,9 @@
           li.setAttribute('data-initial', letter);
           // 12-18 (the owner: avatars not showing): names link to /u/<subject> now, so the handle comes from data-handle;
           // the line's own picture (data-av, from the message) first, else Network's /avatar/<username>.
-          var handle = name.getAttribute('data-handle') || (String(name.getAttribute('href') || '').match(/\/@([A-Za-z0-9_]{2,32})(?:$|[/?#])/) || [])[1];
+          // 12-21 (plan 06 ID-02): no data-handle means no handle. A /@name link is never read for one: after a rename
+          // that name can belong to someone else, so the line shows its letter instead of another person's picture.
+          var handle = name.getAttribute('data-handle');
           var own = li.getAttribute('data-av'), subj = name.getAttribute('data-subject');
           if (!li.style.getPropertyValue('--av-img')) {
             // The line's own picture, else Network's by the person's immutable id (/avatar/u/<subject> survives a rename),
@@ -519,8 +534,9 @@
     var name = e.target && e.target.closest && e.target.closest('.oc-msg .oc-name');
     if (!name || !window.OpenVibeUserCard || e.ctrlKey || e.metaKey || e.shiftKey) return;   // a modifier opens the profile page
     // 12-18: names link to /u/<subject> now, so the handle is the name's data-handle (the /@name match never found one
-    // and a tap went to the profile page instead of the card).
-    var handle = name.getAttribute('data-handle') || (String(name.getAttribute('href') || '').match(/\/@([A-Za-z0-9_]{2,32})(?:$|[/?#])/) || [])[1];
+    // and a tap went to the profile page instead of the card). 12-21 (plan 06 ID-02): only data-handle: a name without
+    // it follows its own link, never a card for whoever holds a /@name in its href now.
+    var handle = name.getAttribute('data-handle');
     if (!handle) return;
     e.preventDefault();
     var box = name.getBoundingClientRect();
@@ -528,15 +544,20 @@
   });
   if (!tok) return;   // signed out: the members' cards by id need a session
 
+  // 12-22 (plan 06 ID-02): a member's card opens by the subject in data-oc-user, the same person their /u/<subject>
+  // link goes to, and says so ({ subject }), so the card never binds to whoever holds a name or a number now.
+  var cardSubject = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+  function cardOpts(key) { return cardSubject.test(key || '') ? { subject: key } : undefined; }
   function openCard(el) {
+    var key = el.getAttribute('data-oc-user');
     if (window.OpenVibeUserCard && window.OpenVibeUserCard.show) {
       var box = el.getBoundingClientRect();
-      window.OpenVibeUserCard.show(el.getAttribute('data-oc-user'), box.left + 8, box.bottom + 8);
+      window.OpenVibeUserCard.show(key, box.left + 8, box.bottom + 8, cardOpts(key));
       return;
     }
     if (window.OpenVibeUserMenu && window.OpenVibeUserMenu.show) {
       var box2 = el.getBoundingClientRect();
-      window.OpenVibeUserMenu.show(el.getAttribute('data-oc-user'), box2.left + 8, box2.bottom + 8);
+      window.OpenVibeUserMenu.show(key, box2.left + 8, box2.bottom + 8, cardOpts(key));
     }
   }
   function wire() {
