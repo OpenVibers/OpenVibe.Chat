@@ -492,6 +492,8 @@
     }, function () {
       if (micRequest !== request) return;
       micRequest = null;
+      // A 1:1 call seats a speaker unmuted: without this the other person sees someone talking who has no microphone.
+      if (joined) send({ type: 'mute', muted: true });
       status('No microphone: you will listen until you allow it and join again.');
     });
   }
