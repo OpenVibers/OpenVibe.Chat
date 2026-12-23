@@ -332,7 +332,6 @@ function createLogRoutes({ config }) {
         const user = actor && actor.kind === 'user' ? actor.user : null;
         if (!user || user.is_banned || !isAdmin(user)) return next('router');
         res.set('X-Robots-Tag', 'noindex, nofollow');
-        req.logsAdmin = user;
         return next();
     }, () => next('router'));
     const ours = (req, res, next) => {
@@ -354,7 +353,7 @@ function createLogRoutes({ config }) {
     }));
     const form = express.urlencoded({ extended: false, limit: '4kb' });
     router.post('/logs/blackouts', adminOnly, ours, form, wrap(async (req, res) => {
-        const b = req.body || {}, out = await blackouts.add({ words: b.words, note: b.note, by: req.logsAdmin.username });
+        const b = req.body || {}, out = await blackouts.add({ words: b.words, note: b.note });
         return res.redirect(303, `/logs/blackouts?done=${out.ok ? 'added' : out.error}`);
     }));
     router.post('/logs/blackouts/:id/delete', adminOnly, ours, wrap(async (req, res) => {

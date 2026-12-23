@@ -22,7 +22,7 @@ const patternOf = (words) => clean(words).split(' ')
 
 function createBlackouts({ database = require('../db/database') } = {}) {
     async function list() {
-        const rows = await database.all('SELECT id, words, note, created_by, created_at FROM archive_blackouts ORDER BY id DESC LIMIT ?', [MOST]);
+        const rows = await database.all('SELECT id, words, note, created_at FROM archive_blackouts ORDER BY id DESC LIMIT ?', [MOST]);
         return rows.map((r) => ({ ...r, id: Number(r.id) }));
     }
     /** { source, cover(text) }: the pattern for SQL (null when nothing is covered) and the function for a text. */
@@ -32,12 +32,12 @@ function createBlackouts({ database = require('../db/database') } = {}) {
         const source = `(${words.map(patternOf).join('|')})`, re = new RegExp(source, 'giu');
         return { source, cover: (text) => (typeof text === 'string' ? text.normalize('NFC').replace(re, BAR) : text) };
     }
-    async function add({ words, note = null, by = null } = {}) {
+    async function add({ words, note = null } = {}) {
         const text = clean(words);
         if (text.length < MIN || text.length > MAX) return { ok: false, error: 'words' };
         if (Number((await database.get('SELECT COUNT(*) AS n FROM archive_blackouts')).n) >= MOST) return { ok: false, error: 'full' };
-        await database.run('INSERT INTO archive_blackouts (words, note, created_by) VALUES (?, ?, ?) ON CONFLICT (lower(words)) DO NOTHING',
-            [text, clean(note).slice(0, 300) || null, clean(by).slice(0, 120) || null]);
+        await database.run('INSERT INTO archive_blackouts (words, note) VALUES (?, ?) ON CONFLICT (lower(words)) DO NOTHING',
+            [text, clean(note).slice(0, 300) || null]);
         return { ok: true };
     }
     async function remove(id) {
