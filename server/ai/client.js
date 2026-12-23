@@ -38,6 +38,11 @@ function tell(opts, refusal) {
     if (opts && typeof opts.onRefusal === 'function') { try { opts.onRefusal(refusal); } catch { /* a listener never breaks the call */ } }
 }
 const failedRun = (run) => (run && run.status === 'failed' && run.error && typeof run.error === 'object' ? run.error : null);
+// An SDK error AI itself answered: its URL is AI's. Network's token endpoint (Chat's own credential, 401 invalid_client or
+// a 503) fails the same call with a status too, but AI never saw the turn, so that is no refusal of AI's to tell.
+const answeredByAi = (err) => {
+    try { return new URL(String(err.url)).origin === new URL(config.ai.internalUrl).origin; } catch { return false; }
+};
 
 /** The HTTP client behind ai() (Chat's token for openvibe.ai), for calls the SDK's AI client has no method for. */
 function http() { ai(); return _http; }
@@ -119,8 +124,9 @@ async function structured(workflow, input, opts = {}) {
         return run.output || null;
     } catch (err) {
         console.warn(`[AI] ${workflow}: ${err && err.message}`);
-        // AI answered and refused (an SDK error carries its status): a transport error or a missing key is no refusal.
-        if (err && Number(err.status) >= 400) tell(opts, refusalOf({ status: err.status, code: err.code, detail: err.detail, requestId: err.requestId }));
+        // AI answered and refused (an SDK error carries its status and AI's URL): a transport error, a missing key or a
+        // token Network would not give is no refusal.
+        if (err && Number(err.status) >= 400 && answeredByAi(err)) tell(opts, refusalOf({ status: err.status, code: err.code, detail: err.detail, requestId: err.requestId }));
         return null;
     }
 }

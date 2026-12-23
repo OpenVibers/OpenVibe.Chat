@@ -13,7 +13,9 @@ const { boot, suite } = require('./helpers');
 const t = suite('vibe refusal receipt');
 let h, ann, ai, aiClient;
 let refuse = { status: 422, body: { type: 'about:blank', title: 'Unprocessable', code: 'ai.route_refused', detail: 'No offer in openvibe/auto takes this request.' } };
-let fallback = async () => { throw Object.assign(new Error('refused'), { status: 422, code: 'ai.route_refused', detail: 'No offer in openvibe/auto takes this request.', requestId: 'req_fallback' }); };
+// An SDK error as the real client throws it for AI's answer: its status, AI's problem and the URL it asked (ai/client.js).
+const aiError = (fields) => Object.assign(new Error('refused'), { url: `${require('../server/config').ai.internalUrl}/api/v1/runs`, ...fields });
+let fallback = async () => { throw aiError({ status: 422, code: 'ai.route_refused', detail: 'No offer in openvibe/auto takes this request.', requestId: 'req_fallback' }); };
 
 t('boot', async () => {
     ai = http.createServer((req, res) => {
@@ -94,7 +96,7 @@ t('two Vibe turns at once: another person\'s resting run does not change this tu
         if (/^Bea:/.test(input.message)) { await annWaiting; beaDone(); return { run: { id: 'run_bea', status: 'failed', error: { code: 'ai.resting', message: 'every provider is resting' } } }; }
         annAsked();
         await beaRested;
-        throw Object.assign(new Error('refused'), { status: 422, code: 'ai.route_refused', detail: 'No offer in openvibe/auto takes this request.', requestId: 'req_ann' });
+        throw aiError({ status: 422, code: 'ai.route_refused', detail: 'No offer in openvibe/auto takes this request.', requestId: 'req_ann' });
     };
     const bea = h.addUser('bea', { subject: ids.newId('user') });
     await h.ctx.upsertUser(h.live.users.get(bea.id));
