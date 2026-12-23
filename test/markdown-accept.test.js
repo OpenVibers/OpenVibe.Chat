@@ -81,7 +81,9 @@ t('direct renderer: a twin is rendered in-process, with no fallback, and keeps t
         assert.ok(page && typeof page.html === 'string', `${p} renders in-process (no fallback)`);
         assert.match(page.html, /<meta\s+name=["']robots["']\s+content=["']index/i, `${p} renders its public page`);
     }
-    // The page's own answer, as the renderer captures it: Vary: Accept is kept, merged with what was there.
+    // The page's own answer, as the renderer captures it: Vary: Accept is kept, merged with what was there. Since plan
+    // 142 the page also varies on who it is drawn for (Cookie, Authorization), so a kept guest page never answers a
+    // signed-in request.
     const res = agentPages.captureResponse();
     res.setHeader('vary', 'Origin');
     await new Promise((resolve, reject) => {
@@ -91,9 +93,10 @@ t('direct renderer: a twin is rendered in-process, with no fallback, and keeps t
     });
     assert.strictEqual(res.statusCode, 200);
     assert.match(String(res.headers['Content-Type']), /^text\/html/);
-    assert.strictEqual(res.headers.Vary, 'Origin, Accept', 'the captured page keeps Vary: Origin and adds Accept, once');
+    assert.strictEqual(res.headers.Vary, 'Origin, Accept, Cookie, Authorization', 'the captured page keeps Vary: Origin and adds Accept, Cookie and Authorization, once');
     res.vary('accept');
-    assert.strictEqual(res.headers.Vary, 'Origin, Accept', 'a second vary on the same field adds nothing');
+    res.vary('cookie');
+    assert.strictEqual(res.headers.Vary, 'Origin, Accept, Cookie, Authorization', 'a second vary on the same field adds nothing');
     // Over HTTP with the layer's fallback shut (x-ov-twin: a twin request never asks the site again): only the direct
     // renderer can answer.
     for (const p of ['/updates.md', '/updates']) {
