@@ -23,10 +23,12 @@ input::placeholder, textarea::placeholder { color: var(--oc-muted); opacity: 1; 
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--oc-bg); color: var(--oc-text); font: calc(16px * var(--oc-scale))/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-/* The shared server-rendered navigation is replaced once navbar.js runs. Without JavaScript its links stay in the
-   server flex row; let them wrap so the real no-JS page fits a phone instead of overflowing (Global overflowed by
-   107 px at 390 px). The scripted bar replaces this node and keeps its own responsive layout. */
-#navbar-mount > .openvibe-navbar[data-ov-server-nav] { flex-wrap: wrap; }
+/* The shared server-rendered navigation is replaced once navbar.js runs; until then its links are one flex row that
+   overflowed a phone by 107 px (Global, 390 px). While scripts load it stays one row the height of the scripted bar
+   and scrolls inside itself, so the page neither scrolls sideways nor jumps 44 px when the real bar arrives. Only a
+   page without JavaScript, where this row stays, wraps its links onto a second line. */
+#navbar-mount > .openvibe-navbar[data-ov-server-nav] { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+@media (scripting: none) { #navbar-mount > .openvibe-navbar[data-ov-server-nav] { flex-wrap: wrap; } }
 a { color: var(--oc-accent); }
 a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
 .oc-skip { position: absolute; left: -9999px; }
