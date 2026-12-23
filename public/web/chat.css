@@ -1142,6 +1142,11 @@ html[data-ov-motion="off"] .oc-msg.oc-was-new { transition: none; }
 .oc-embed-boot { display: grid; place-items: center; min-height: 100vh; margin: 0; }
 .oc-embed-boot main { display: grid; gap: 10px; justify-items: center; padding: 24px; text-align: center; }
 .oc-embed-wait { color: var(--text-secondary, #9aa4b2); }
+/* The sign-in that does not get through (12-23, embed-app.js): plain words and a Try again a thumb can hit. */
+.oc-embed-trouble:not([hidden]) { display: grid; gap: 8px; justify-items: center; max-width: 100%; color: var(--oc-text); overflow-wrap: anywhere; }
+.oc-embed-trouble p { margin: 0; }
+.oc-embed-trouble p + p { color: var(--oc-muted); }
+.oc-embed-retry { min-height: 44px; min-width: 44px; margin-top: 6px; }
 /* In a frame, signed out (12-11): the room fills the frame and its lines scroll inside it; the host has the big title. */
 .oc-embedded .oc-main { padding-top: 6px; padding-bottom: 6px; }
 .oc-embedded .oc-room--fill { display: flex; flex-direction: column; height: calc(100vh - 12px); height: calc(100dvh - 12px); }
