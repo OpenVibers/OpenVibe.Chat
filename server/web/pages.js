@@ -368,8 +368,11 @@ function createWebRoutes({ config }) {
     // shows nothing private (`privatePage`: a private room, server or invite, Vibe) and answers a GET or HEAD with a
     // 200 revalidates; everything else is `private, no-store`. No page may name its own policy (the `cache` option is
     // gone: /updates said `public, max-age=300` for a signed-in person's page too).
+    // "Nobody" is a request that carries no credential at all: an ov_token cookie the session check could not resolve
+    // (Network or Live slow or failing, an hbt_ token) still reaches the services a page reads with it (the forum view
+    // asks Community with the cookie), so that page is the person's even though its frame is a guest's.
     const pageCache = (req, actor, status, o = {}) => {
-        const nobody = actor.kind !== 'user' && !req.get('authorization');
+        const nobody = actor.kind !== 'user' && !(req.cookies && req.cookies.ov_token) && !req.get('authorization');
         const read = req.method === 'GET' || req.method === 'HEAD';
         return nobody && read && status === 200 && !o.privatePage ? 'private, no-cache' : cache.htmlHeaders({ private: true });
     };

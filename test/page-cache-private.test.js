@@ -110,3 +110,28 @@ t('public-only vs mixed and overrides: the audience decides, not the path', asyn
     const missing = await page('/s/town-hall/no-such-channel');
     assert.deepStrictEqual([missing.status, missing.cache], [404, NEVER], 'a 404');
 });
+
+t('a page drawn with the session cookie is never kept, even when the session check fell back to a guest', async () => {
+    // Chat's check of Ann's ov_token times out (Network or Live slow), so the frame is a guest's; the forum channel still
+    // reads Community with that cookie, and Community answers with what Ann may see. That page is Ann's, not a guest's.
+    const servers = require('../server/rooms/servers');
+    const forum = require('../server/rooms/community-forum');
+    const session = require('../server/auth/network-session');
+    const keep = { verifyManage: forum.verifyManage, list: forum.list, authenticate: session.authenticate };
+    const srv = await servers.bySlug('town-hall');
+    const owner = { id: ann.id, subject_id: ann.subject_id, username: ann.username };
+    forum.verifyManage = async () => ({ space: { slug: 'backstage', style: 'forum' } });
+    forum.list = async (_space, token) => ({ space: { slug: 'backstage', name: 'Backstage' }, categories: [],
+        threads: token ? [{ slug: 'only-ann', title: 'Seen only with Ann token', author: { username: 'ann' }, reply_count: 0, created_at: new Date().toISOString() }] : [] });
+    try {
+        await servers.createChannel(srv, owner, { name: 'Backstage', kind: 'forum', community_space: 'backstage' });
+        const guest = await page('/s/town-hall/backstage');
+        assert.deepStrictEqual([guest.status, guest.cache], [200, KEEP], 'a guest with no cookie still revalidates');
+        assert.ok(!/Seen only with Ann token/.test(guest.text));
+        session.authenticate = async () => { throw new Error('timeout'); };
+        const r = await page('/s/town-hall/backstage', ann);
+        assert.strictEqual(r.status, 200);
+        assert.match(r.text, /Seen only with Ann token/, 'the forum was read with Ann\'s cookie');
+        assert.strictEqual(r.cache, NEVER, 'drawn with Ann\'s cookie: never kept');
+    } finally { Object.assign(forum, { verifyManage: keep.verifyManage, list: keep.list }); session.authenticate = keep.authenticate; }
+});
