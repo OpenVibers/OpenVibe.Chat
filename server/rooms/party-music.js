@@ -115,7 +115,8 @@ async function firstPlayable(ids) {
 
 /**
  * The next track of a station: the stored queue first (each one validated again), then a fresh catalogue pass so a
- * station that has played the whole catalogue once keeps going. A single track has no next.
+ * station that has played the whole catalogue once keeps going. A single track has no next. Radio not answering
+ * throws (503 radio.unavailable) before anything is written: the room keeps its track and the same end can be sent again.
  */
 async function pickNext(stored) {
     if (!stored || !stored.station) return null;
@@ -144,7 +145,13 @@ async function change(row, party, user, action, input = {}, { now = Date.now() }
             const station = !asked || (input && input.station === true);
             if (asked) {
                 const track = await radio.track(asked);
-                const queue = station ? (await radio.catalogue()).map((t) => t.id).filter((id) => id !== track.id) : [];
+                // The chosen track answered; if the catalogue does not, the station starts with an empty queue and its
+                // next pick asks Radio again (pickNext), so nothing is lost and nothing is called empty for good.
+                const listed = station ? await radio.catalogue().catch((err) => {
+                    if (err instanceof parties.PartyError && err.code === 'radio.unavailable') return [];
+                    throw err;
+                }) : [];
+                const queue = listed.map((t) => t.id).filter((id) => id !== track.id);
                 next = fresh(track, { station, queue, startedBy: user.subject_id, now });
             } else {
                 const catalogue = await radio.catalogue();

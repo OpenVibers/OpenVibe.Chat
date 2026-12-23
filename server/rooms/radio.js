@@ -13,16 +13,22 @@ const decode = (v) => { if (typeof v !== 'string') return v; try { return JSON.p
 const trackView = (t) => t && ({ id: t.id, title: t.title, artist: t.artist, source: t.source, source_url: t.source_url,
     licence: t.licence, licence_url: t.licence_url, changes_note: t.changes_note || null, ai_made: !!t.ai_made, audio_url: t.audio_url });
 
+/**
+ * The published catalogue. Radio not configured is an empty catalogue; Radio that fails to answer (a timeout, a non-2xx,
+ * a body without a track list) is a 503 radio.unavailable, never an empty list: callers must not end a station or say
+ * "nothing is published" because Radio was down for a moment.
+ */
 async function catalogue() {
     if (!base()) return [];
+    let body;
     try {
         const response = await fetch(`${base()}/api/v1/radio/tracks`, { redirect: 'error', signal: AbortSignal.timeout(2500) });
-        if (!response.ok) return [];
-        const body = await response.json();
-        return (Array.isArray(body.tracks) ? body.tracks : []).filter((t) => TRACK_ID.test(t.id)
-            && t.audio_url === `${publicBase}/api/v1/radio/tracks/${encodeURIComponent(t.id)}/audio`
-            && t.title && t.artist && LICENCES.has(t.licence) && /^https:\/\//.test(t.licence_url)).slice(0, 100).map(trackView);
-    } catch { return []; }
+        body = response.ok ? await response.json() : null;
+    } catch { body = null; }
+    if (!body || !Array.isArray(body.tracks)) fail(503, 'radio.unavailable', 'OpenVibe Radio did not answer');
+    return body.tracks.filter((t) => t && TRACK_ID.test(t.id)
+        && t.audio_url === `${publicBase}/api/v1/radio/tracks/${encodeURIComponent(t.id)}/audio`
+        && t.title && t.artist && LICENCES.has(t.licence) && /^https:\/\//.test(t.licence_url)).slice(0, 100).map(trackView);
 }
 
 async function track(id) {

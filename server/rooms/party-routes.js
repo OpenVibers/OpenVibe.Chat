@@ -54,7 +54,10 @@ router.post('/', requireAuth, createLimit, async (req, res) => {
 });
 
 router.get('/radio/tracks', async (_req, res) => {
-    res.set('Cache-Control', 'public, max-age=30').json({ tracks: await radio.catalogue() });
+    try {
+        const tracks = await radio.catalogue();
+        res.set('Cache-Control', 'public, max-age=30').json({ tracks });
+    } catch (err) { res.set('Cache-Control', 'no-store'); send(res, err); }
 });
 
 // ── OpenVibe's own computers (the owner's pool) ───────────────────────────────────────────────────────────────
