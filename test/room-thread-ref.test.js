@@ -118,3 +118,73 @@ t('new Vibe rooms mint a reference and legacy or renamed rows heal once without 
     assert.strictEqual(renamedExisting.thread.id, before, 'a valid reference is kept through rename');
     assert.strictEqual((await h.db.get('SELECT thread_id FROM rooms WHERE id = ?', [created.id])).thread_id, before);
 });
+
+// existing-main-upgrade-and-both-orders: the migration runner refuses a file numbered below one already applied, so
+// this migration must come after every migration main has shipped, and it must agree with #967's channel migration
+// (servers.js: the same column and unique index) whichever of the two is merged, and so numbered, first.
+t('existing-main-upgrade-and-both-orders: a database at main upgrades, and either order with the channel migration works', async () => {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const { createDb } = require('openvibe-sdk/db');
+    const quiet = { log() {}, info() {}, warn() {}, error() {} };
+    const MIGRATIONS = path.join(__dirname, '..', 'migrations');
+    const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort();
+    const ours = files.find((f) => /^\d{4,}_room_thread_refs\.sql$/.test(f));
+    assert.ok(ours, 'the room thread reference migration exists');
+    const mainFiles = files.filter((f) => f !== ours);
+    const idOf = (f) => f.split('_')[0];
+    const last = idOf(mainFiles[mainFiles.length - 1]);
+    assert.ok(idOf(ours) > last, `${ours} is numbered after main's last migration ${mainFiles[mainFiles.length - 1]}`);
+    const width = idOf(ours).length;
+    const num = (n) => String(n).padStart(width, '0');
+    // #967's channel migration as written (server/rooms/servers.js mints the channel ids).
+    const CHANNEL_SQL = '-- phase: expand\nALTER TABLE rooms ADD COLUMN IF NOT EXISTS thread_id text COLLATE "C";\nCREATE UNIQUE INDEX IF NOT EXISTS idx_rooms_thread_id ON rooms (thread_id) WHERE thread_id IS NOT NULL;\n';
+    const OURS_SQL = fs.readFileSync(path.join(MIGRATIONS, ours), 'utf8');
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-room-thread-ref-'));
+    const dirOf = (name, extra) => {
+        const dir = path.join(tmp, name);
+        fs.mkdirSync(dir);
+        for (const f of mainFiles) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(dir, f));
+        for (const [f, sql] of Object.entries(extra)) fs.writeFileSync(path.join(dir, f), sql);
+        return dir;
+    };
+    const mainDir = dirOf('main', {});
+    const orders = {
+        upgrade: MIGRATIONS,
+        roomsFirst: dirOf('rooms-first', { [ours]: OURS_SQL, [`${num(Number(idOf(ours)) + 1)}_room_thread_id.sql`]: CHANNEL_SQL }),
+        channelsFirst: dirOf('channels-first', { [`${num(Number(last) + 1)}_room_thread_id.sql`]: CHANNEL_SQL, [`${num(Number(last) + 2)}_room_thread_refs.sql`]: OURS_SQL }),
+    };
+    const seeded = path.join(tmp, 'db-main');
+    let d = createDb({ pglite: seeded, service: 'chat-thread-ref-upgrade', log: quiet });
+    try {
+        // A database the current main release migrated, with rooms its writers made (no thread_id column yet).
+        await d.migrate({ dir: mainDir, log: quiet });
+        assert.strictEqual(await d.maybe("SELECT 1 AS found FROM information_schema.columns WHERE table_name = 'rooms' AND column_name = 'thread_id'"), null, 'main has no rooms.thread_id yet');
+        const server = await d.one("INSERT INTO chat_servers (slug, name, owner_id) VALUES ('thread-upgrade', 'Thread Upgrade', 1) RETURNING id");
+        await d.query("INSERT INTO rooms (slug, name, kind, visibility, owner_id) VALUES ('legacy-community', 'Legacy', 'community', 'public', 1), ('legacy-agent', 'Agent', 'agent_stream', 'public', 1)");
+        await d.query("INSERT INTO rooms (slug, name, kind, visibility, owner_id, server_id) VALUES ('legacy-channel', 'Channel', 'community', 'public', 1, $1)", [server.id]);
+    } finally { await d.close(); }
+
+    try {
+        for (const [name, dir] of Object.entries(orders)) {
+            const copy = path.join(tmp, `db-${name}`);
+            fs.cpSync(seeded, copy, { recursive: true });
+            d = createDb({ pglite: copy, service: `chat-thread-ref-${name}`, log: quiet });
+            try {
+                const ran = await d.migrate({ dir, log: quiet });
+                assert.deepStrictEqual(ran.held, [], `${name}: nothing is held`);
+                const rows = Object.fromEntries((await d.many("SELECT slug, thread_id FROM rooms WHERE slug LIKE 'legacy-%'")).map((r) => [r.slug, r.thread_id]));
+                assert.match(rows['legacy-community'], REF, `${name}: an existing room gets its reference`);
+                assert.match(rows['legacy-agent'], REF, `${name}: an existing stream room gets its reference`);
+                assert.notStrictEqual(rows['legacy-community'], rows['legacy-agent'], `${name}: references differ`);
+                assert.strictEqual(rows['legacy-channel'], null, `${name}: server channels are left to servers.js`);
+                const idx = await d.many("SELECT indexdef FROM pg_indexes WHERE tablename = 'rooms' AND indexname = 'idx_rooms_thread_id'");
+                assert.strictEqual(idx.length, 1, `${name}: one unique index`);
+                assert.match(idx[0].indexdef, /UNIQUE/);
+                assert.deepStrictEqual((await d.migrate({ dir, log: quiet })).applied, [], `${name}: a second boot applies nothing`);
+            } finally { await d.close(); }
+        }
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
