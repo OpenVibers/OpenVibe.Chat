@@ -46,14 +46,18 @@ router.use(requireAuth);
 
 const SIX_HOURS = 6 * 3600 * 1000;
 const asked = limits('chat.vibe.ask', { minute: 12, hour: 300 });
+// An explicit empty selection requests ordinary Vibe, not the room's saved models.
+const validSelection = (models) => compare.modelIds(models) || (Array.isArray(models) && !models.length);
 // The limiter counts calls; charge a compare once for each answer before any message is written.
 const answerLimit = async (req, res, next) => {
-    let count = Array.isArray(req.body && req.body.models) ? Math.min(3, req.body.models.length) : 1;
-    if (!Array.isArray(req.body && req.body.models) && !(req.body && req.body.fresh)) {
+    const models = req.body?.models;
+    const hasFiles = Array.isArray(req.body?.files) && req.body.files.length > 0;
+    let count = !hasFiles && Array.isArray(models) ? compare.modelsForTurn(models).length : 1;
+    if (!hasFiles && models === undefined && !req.body?.fresh) {
         try {
             const slug = req.body && req.body.slug || await vibe.current(req.user);
             const room = slug && await vibe.ownChat(slug, req.user);
-            if (room) count = Math.max(1, (await compare.settings(room)).models.length);
+            if (room) count = compare.modelsForTurn((await compare.settings(room)).models).length;
         } catch { /* the route below reports a storage error */ }
     }
     let remaining = Math.max(1, count);
@@ -239,7 +243,7 @@ router.post('/listen', personOnly, listened, audioBody, async (req, res) => {
     return res.set('Cache-Control', 'private, no-store').json({ text });
 });
 
-router.post('/ask', personOnly, (req, res, next) => (req.body && req.body.models !== undefined && !compare.modelIds(req.body.models)
+router.post('/ask', personOnly, (req, res, next) => (req.body && req.body.models !== undefined && !validSelection(req.body.models)
     ? res.status(422).json({ error: 'Choose one to three distinct models' }) : next()), answerLimit, async (req, res) => {
     const b = req.body && typeof req.body === 'object' ? req.body : {};
     const files = Array.isArray(b.files) ? b.files.slice(0, 11) : [];
@@ -248,7 +252,6 @@ router.post('/ask', personOnly, (req, res, next) => (req.body && req.body.models
     const message = typed || (files.length === 1 ? `(${String((files[0] && files[0].name) || 'a file').slice(0, 120)})` : files.length ? `(${files.length} files)` : '');
     if (!message) return res.status(422).json({ error: 'Write something first' });
     if (message.length > 8000) return res.status(422).json({ error: 'That is longer than Vibe reads in one message' });
-    if (b.models !== undefined && !compare.modelIds(b.models)) return res.status(422).json({ error: 'Choose one to three distinct models' });
     const timezone = zone(b.timezone);
     try {
         let room = b.slug ? await vibe.ownChat(String(b.slug), req.user) : null;
@@ -257,10 +260,12 @@ router.post('/ask', personOnly, (req, res, next) => (req.body && req.body.models
             const moved = last ? Date.parse(at(last.updated_at || last.last_message_at || last.created_at) || 0) : 0;
             if (last && Date.now() - moved < SIX_HOURS) room = last;
         }
-        if (!room && b.models && !files.length) {
+        const selected = files.length ? [] : b.models !== undefined ? compare.modelsForTurn(b.models)
+            : room ? compare.modelsForTurn((await compare.settings(room)).models) : [];
+        if (!room && selected.length) {
             room = await vibe.createRoom(req.user, message, { site: siteOf(req) });
             try {
-                const posted = await compare.ask(room, req.user, message, b.models, { system_prompt: b.system_prompt, temperature: b.temperature });
+                const posted = await compare.ask(room, req.user, message, selected, { system_prompt: b.system_prompt, temperature: b.temperature }, { newRoom: true });
                 return res.status(201).json({ chat: chatOf(room), message: wire(posted) });
             } catch (err) { await vibe.erase(room.id); throw err; }
         }
@@ -269,7 +274,6 @@ router.post('/ask', personOnly, (req, res, next) => (req.body && req.body.models
             const full = await vibe.ownChat(out.room.slug, req.user);
             return res.status(201).json({ chat: chatOf(full || out.room), message: wire(out.message) });
         }
-        const selected = files.length ? [] : b.models || (await compare.settings(room)).models;
         const posted = selected.length ? await compare.ask(room, req.user, message, selected,
             { ...(b.system_prompt === undefined ? {} : { system_prompt: b.system_prompt }), ...(b.temperature === undefined ? {} : { temperature: b.temperature }) })
             : await rooms.post(room, req.user, message, { timezone, files });

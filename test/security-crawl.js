@@ -71,12 +71,14 @@ function getPaths(server, values, { query = '', extra = [] } = {}) {
 }
 
 /** Which of `needles` ({ label: value }) a response carries: [{ label, where }]. */
-function leaks(res, needles) {
+function leaks(res, needles, scrub) {
     const found = [];
     const wanted = Object.entries(needles).filter(([, value]) => value);
     if (!wanted.length) return found;
-    const headerText = [...(res.headers && typeof res.headers.entries === 'function' ? res.headers.entries() : Object.entries(res.headers || {}))].map(([k, v]) => `${k}: ${v}`).join('\n');
-    const body = res.text || '';
+    const headerTextRaw = [...(res.headers && typeof res.headers.entries === 'function' ? res.headers.entries() : Object.entries(res.headers || {}))].map(([k, v]) => `${k}: ${v}`).join('\n');
+    const headerText = scrub ? scrub(headerTextRaw) : headerTextRaw;
+    const bodyRaw = res.text || '';
+    const body = scrub ? scrub(bodyRaw) : bodyRaw;
     // One cheap prefilter scan when all sentinels share a distinctive prefix; a hit still checks
     // each value below so the reported label and place are exact.
     let prefix = String(wanted[0][1]);
@@ -147,7 +149,7 @@ function fastHttp(h) {
  * GET every path as every person ({ who: { token } }) through h.http. `needlesFor(who)` names what
  * that person must never see. Resolves { found, answered, statuses }.
  */
-async function crawl(h, paths, people, needlesFor, { concurrency = 16, request = h.http } = {}) {
+async function crawl(h, paths, people, needlesFor, { concurrency = 16, request = h.http, scrub = null } = {}) {
     const found = [];
     const statuses = {};
     let answered = 0;
@@ -164,7 +166,7 @@ async function crawl(h, paths, people, needlesFor, { concurrency = 16, request =
                 if (r.status) answered++;
                 const cls = r.status ? `${String(r.status)[0]}xx` : 'none';
                 statuses[cls] = (statuses[cls] || 0) + 1;
-                for (const l of leaks(r, needles)) found.push(`${who}: GET ${p} → ${r.status} carries ${l.label} in its ${l.where}`);
+                for (const l of leaks(r, needles, scrub)) found.push(`${who}: GET ${p} → ${r.status} carries ${l.label} in its ${l.where}`);
             }
         }));
     }
