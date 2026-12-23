@@ -18,8 +18,8 @@
  * (removal and opt-out must leave at once) in the contracts envelope { ok, ... } /
  * { ok: false, error }.
  *
- * Mounted behind the same archive gate as the /logs pages (config.archivePages): the
- * public archive stays off until the settings opt-out write path exists.
+ * Mounted behind the same archive gate as the /logs pages (config.archivePages): on by
+ * default now the settings opt-out write path exists (CHAT_ARCHIVE_PAGES=0 turns it off).
  */
 const express = require('express');
 const rateLimit = require('express-rate-limit');
