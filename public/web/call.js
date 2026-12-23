@@ -846,7 +846,10 @@
   }
   if (stripMode) {
     document.querySelectorAll('[data-oc-voice-join]').forEach(function (b) {
-      b.addEventListener('click', function () {
+      b.addEventListener('click', function (e) {
+        // Join and Leave are one toggle: the second click of a double click would undo the first (a Join left at
+        // once, a Leave joined again with the microphone on), so a double click acts once.
+        if (e && e.detail > 1) return;
         var channel = b.getAttribute('data-oc-voice-join');
         if ((joined || connecting) && String(channel) === String(activeChannel)) { teardown('You left the call.'); return; }
         var room = (cfg.voiceChannels || []).find(function (v) { return String(v.channel) === String(channel); });
