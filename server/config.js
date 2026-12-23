@@ -203,10 +203,10 @@ module.exports = {
     },
 
     // Public chat archive pages (server/archive/pages.js, plan-public-chat-1218 piece 2):
-    // OFF until users have a settings opt-out write path — the pages promise one, so the
-    // archive and its sitemap stay unmounted until that control exists.
+    // ON by default since the settings opt-out write path exists (POST /settings/archive-visibility):
+    // the pages promise that control, and it is there. CHAT_ARCHIVE_PAGES=0 turns the archive off again.
     archivePages: {
-        enabled: bool(process.env.CHAT_ARCHIVE_PAGES, false),
+        enabled: bool(process.env.CHAT_ARCHIVE_PAGES, true),
     },
 
     // Custom emotes (Live's /api/emotes moved here, plan T3 step 1). Uploaded image bytes go to

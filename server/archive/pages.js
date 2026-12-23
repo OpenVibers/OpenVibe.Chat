@@ -33,6 +33,8 @@ const { createChatArchive } = require('./archive');
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SITEMAP_MAX_URLS = 49999; // XML sitemaps allow at most 50,000 URLs; keep one slot margin
 const PLATFORM_NAMES = { youtube: 'YouTube', kick: 'Kick', twitch: 'Twitch', rs: 'RobotStreamer' };
+// Bodies below sit inside web/layout.js's <main id="main"> (the page's one landmark): the
+// archive wrapper is a <div class="ov-logs">, never a second nested <main>.
 const CSS = `.ov-logs{max-width:44rem;margin:0 auto;padding:1rem 1rem 3rem}
 .ov-logs h1{font-size:1.35rem;margin:.2rem 0 .8rem}
 .ov-logs .ov-logs-sub{opacity:.75;margin:.2rem 0 1rem}
@@ -180,7 +182,7 @@ function createLogRoutes({ config }) {
     const notFound = (req, res, what) => send(req, res, {
         status: 404, title: 'Not in the public archive', path: req.path, robots: 'noindex, follow',
         description: 'That page is not in the public chat archive.',
-        body: `<main class="ov-logs"><h1>Not in the public archive</h1><p>${esc(what)} never became, or is no longer, a public archived message. Removed and private messages stay out.</p><p><a href="/logs">Open the archive index</a></p></main>`,
+        body: `<div class="ov-logs"><h1>Not in the public archive</h1><p>${esc(what)} never became, or is no longer, a public archived message. Removed and private messages stay out.</p><p><a href="/logs">Open the archive index</a></p></div>`,
     });
 
     const dayNav = (base, day, nextCursor, tz = null) => `<nav class="ov-logs-nav" aria-label="Days">`
@@ -212,11 +214,11 @@ function createLogRoutes({ config }) {
                 author: { '@type': 'Organization', name: 'OpenVibe.Chat', url: site },
                 ...(comments.length ? { comment: comments } : {}),
             }],
-            body: `<main class="ov-logs"><h1>${esc(heading)} — ${esc(day)}</h1>`
+            body: `<div class="ov-logs"><h1>${esc(heading)} — ${esc(day)}</h1>`
                 + `<p class="ov-logs-sub">Public archive, oldest first. Times are ${esc(tz || 'UTC')}.</p>`
                 + (page.messages.length ? messageList(page.messages, { tz }) : '<p>No public archived messages this day.</p>')
                 + dayNav(base, day, page.nextCursor, tz)
-                + '</main>',
+                + '</div>',
         });
     }
 
@@ -244,7 +246,7 @@ function createLogRoutes({ config }) {
         return send(req, res, {
             fullTitle: 'Chat logs archive', path: '/logs', robots: 'index, follow',
             description: 'The public OpenVibe.Chat archive: global chat and public rooms, searchable and crawlable. Private messages and removed messages are never here.',
-            body: `<main class="ov-logs"><h1>Chat logs</h1>`
+            body: `<div class="ov-logs"><h1>Chat logs</h1>`
                 + `<p class="ov-logs-sub">Every public message on OpenVibe.Chat — global chat and public rooms — readable and searchable. Direct messages, private rooms and removed messages are never in the archive. A person can take their own messages out in settings.</p>`
                 + `<form class="ov-logs-form" method="get" action="/logs/search" role="search">${tzField}`
                 + `<label>Search the archive <input type="search" name="q" required></label>`
@@ -259,7 +261,7 @@ function createLogRoutes({ config }) {
                 + (days.length ? `<p class="ov-logs-days">${days.map((d) => `<a href="/logs/global/${d}${tzQuery(tz)}">${d}</a>`).join('<br>')}</p>` : '<p>No global messages are archived yet.</p>')
                 + Object.entries(relayDays).map(([plat, ds]) => `<h2>Recent days on ${esc(PLATFORM_NAMES[plat])}</h2><p class="ov-logs-days">${ds.map((d) => `<a href="/logs/relay/${plat}/${d}${tzQuery(tz)}">${d}</a>`).join('<br>')}</p>`).join('')
                 + `<p>Stream channel chat joins the archive once Live can confirm which streams are public; until then channel days stay out rather than guess.</p>`
-                + '</main>',
+                + '</div>',
         });
     }));
 
@@ -301,11 +303,11 @@ function createLogRoutes({ config }) {
             title: `${who} in the chat archive`, path: `/logs/u/${encodeURIComponent(name)}`,
             robots: person.counts.total ? 'index, follow' : 'noindex, follow',
             description: `${esc(who)} has ${person.counts.total} public archived message${person.counts.total === 1 ? '' : 's'} on OpenVibe.Chat.`,
-            body: `<main class="ov-logs"><h1>${esc(who)}${badge} <span class="ov-logs-sub">${esc(kindNote)}</span></h1>`
+            body: `<div class="ov-logs"><h1>${esc(who)}${badge} <span class="ov-logs-sub">${esc(kindNote)}</span></h1>`
                 + `<p class="ov-logs-sub">${person.counts.total} public archived message${person.counts.total === 1 ? '' : 's'}${person.kind === 'relay' && !platform ? ' — pass ?platform= to narrow to one relay platform' : ''}.</p>`
                 + (page.messages.length ? messageList(page.messages, { tz: tzOf(req) }) : '<p>Nothing public is archived for this name.</p>')
                 + (page.nextCursor ? `<nav class="ov-logs-nav"><a href="?cursor=${encodeURIComponent(page.nextCursor)}${platform ? `&platform=${encodeURIComponent(platform)}` : ''}${tzOf(req) ? `&tz=${encodeURIComponent(tzOf(req))}` : ''}">Older messages →</a></nav>` : '')
-                + '</main>',
+                + '</div>',
         });
     }));
 
@@ -334,12 +336,12 @@ function createLogRoutes({ config }) {
                 datePublished: isoOf(m.timestamp), url: `${site}/logs/m/${m.ref}`,
                 author: { '@type': 'Person', name: m.author.name || 'guest' },
             }],
-            body: `<main class="ov-logs"><h1>Message ${esc(m.ref)}</h1>`
+            body: `<div class="ov-logs"><h1>Message ${esc(m.ref)}</h1>`
                 + `<p class="ov-logs-sub">A public ${where}, ${tz ? `${esc(clockOf(m.timestamp, tz))} ${esc(tz)}` : `${esc(isoOf(m.timestamp))} UTC`}, with ten messages either side.</p>`
                 + note
                 + `<ul class="ov-logs-list">${found.before.map((b) => messageLi(b, { tz: tzOf(req) })).join('')}${messageLi(m, { target: true, tz: tzOf(req) })}${found.after.map((a) => messageLi(a, { tz: tzOf(req) })).join('')}</ul>`
                 + removalForm
-                + '</main>',
+                + '</div>',
         });
     }));
 
@@ -382,7 +384,7 @@ function createLogRoutes({ config }) {
         return send(req, res, {
             title: q.trim() ? `Search: ${q.trim()}` : 'Search the chat archive', path: '/logs/search', robots: 'noindex, follow',
             description: 'Search the public OpenVibe.Chat archive. Removed, private and opted-out messages never appear.',
-            body: `<main class="ov-logs"><h1>Search the archive</h1>`
+            body: `<div class="ov-logs"><h1>Search the archive</h1>`
                 + `<form class="ov-logs-form" method="get" action="/logs/search" role="search">${tz ? `<input type="hidden" name="tz" value="${esc(tz)}">` : ''}`
                 + `<label>Words <input type="search" name="q" value="${esc(q)}" required></label>`
                 + `<label>In <select name="in"><option value="">Everywhere</option><option value="global"${scope === 'global' ? ' selected' : ''}>Global chat</option><option value="room"${scope === 'room' ? ' selected' : ''}>Rooms</option></select></label>`
@@ -395,7 +397,7 @@ function createLogRoutes({ config }) {
                 + (q.trim()
                     ? (page.messages.length ? messageList(page.messages, { q, tz: tzOf(req) }) : '<p>No public archived messages match. Removed, private and opted-out messages never appear here.</p>')
                     : '<p>Type words to search every public message in the archive.</p>')
-                + more + '</main>',
+                + more + '</div>',
         });
     }));
 
