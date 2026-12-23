@@ -44,7 +44,7 @@ async function publicPages(config) {
         { path: '/updates', title: 'What shipped on OpenVibe.Chat and Party', text: 'The shared changelog for OpenVibe.Chat, newest first.', changefreq: 'daily', priority: 0.5 },
         { path: '/developers', title: 'Developers', text: 'Add a support inbox or a room to any website with one tag, use the visitor API, openvibe-sdk/chat, feeds from Claude Code and signed webhooks; the limits are stated here.', changefreq: 'weekly', priority: 0.6 },
     ];
-    // The archive index joins the catalogue only with the pages themselves (off until the opt-out control exists).
+    // The archive index joins the catalogue only with the pages themselves (on by default; CHAT_ARCHIVE_PAGES=0 drops both).
     if (config?.archivePages?.enabled) out.push({ path: '/logs', title: 'Chat logs archive', text: 'Every public message on OpenVibe.Chat — global chat and public rooms — searchable and crawlable; direct messages, private rooms and removed messages are never here.', changefreq: 'daily', priority: 0.8 });
     for (const r of pages) {
         out.push({
@@ -94,13 +94,23 @@ function newestRoomActivity(pages) {
 function homeJsonLd(config) {
     const site = String(config.web.baseUrl).replace(/\/+$/, '');
     const name = 'OpenVibe.Chat';
-    const description = 'Chat with everyone on OpenVibe, start a server with text and voice channels, message friends and call them. Free and open source.';
+    const description = 'Free chat rooms and group chat on OpenVibe.Chat: chat with everyone on the network, start a server with text and voice channels, message friends and call them. Free and open source.';
     return [
         seo.jsonLd.website({ name, url: site, description }),
-        seo.jsonLd.softwareApp({
-            name, url: site, description, category: 'SocialNetworkingApplication',
-            keywords: 'AI assistant, chat, chat rooms, community servers, voice channels, video calls, direct messages, AI chat members, openvibe',
-        }),
+        {
+            ...seo.jsonLd.softwareApp({
+                name, url: site, description, category: 'SocialNetworkingApplication',
+                keywords: 'free chat rooms, group chat, chat rooms online, voice chat, AI assistant, community servers, video calls, direct messages, discord alternative, openvibe',
+            }),
+            featureList: [
+                'Free public chat rooms anyone can read without an account',
+                'Group chat and servers with text and voice channels, roles and invite links',
+                'Direct messages and group conversations between people',
+                'Voice and video calls for up to eight people',
+                'Chat beside every OpenVibe.Live stream, with emotes and moderation',
+                'One free OpenVibe account across every site',
+            ],
+        },
         seo.jsonLd.webPage({ name: 'Global chat', url: `${site}/`, description, siteUrl: site }),
     ];
 }
@@ -109,6 +119,7 @@ function createDiscoveryRoutes({ config }) {
     const router = express.Router();
     const site = String(config.web.baseUrl).replace(/\/+$/, '');
     const abs = (p) => `${site}${p}`;
+    const archiveOn = !!(config && config.archivePages && config.archivePages.enabled);
     const commandLine = () => `## Command line
 
 Public rooms, servers, API paths and Markdown with curl and jq:
@@ -118,7 +129,15 @@ curl -fsS "${site}/api/chat/rooms" | jq '.public | map({slug, name})'
 curl -fsS "${site}/api/chat/servers" | jq '.public | map({slug, name})'
 curl -fsS "${site}/openapi.json" | jq '.paths | keys | length'
 curl -fsS -H "Accept: text/markdown" "${site}/" | head -20
-\`\`\``;
+\`\`\`${archiveOn ? `
+
+Public chat archive (public messages only; removed and private messages are never returned; the settings account opt-out hides messages from OpenVibe accounts, while relayed platform messages in the relay log are removed by the separate archive-removal process):
+
+\`\`\`sh
+curl -fsS "${site}/api/v1/archive/search?q=openvibe&limit=20" | jq '.messages[:3] | map({ref, permalink: "${site}/logs/m/" + .ref})'
+curl -fsS "${site}/api/v1/archive/search?q=hello&scope=relay&platform=twitch&limit=20" | jq '.nextCursor'
+curl -fsS "${site}/logs/sitemap.xml" | head -20
+\`\`\`` : ''}`;
 
     // The prefetch rules the Speculation-Rules header names on Chat's pages (server/web/layout.js, plan 7.2).
     router.get('/speculation-rules.json', (req, res) => {
@@ -138,19 +157,42 @@ curl -fsS -H "Accept: text/markdown" "${site}/" | head -20
     });
 
     router.get('/llms.txt', (req, res) => {
+        const archiveSection = { title: 'Public chat archive', links: [
+            { title: 'Chat logs archive', url: abs('/logs'), note: 'every public message on OpenVibe.Chat — global chat and public rooms — readable without JavaScript, searchable and crawlable; direct messages, private rooms and removed messages are never in it' },
+            // The search page is intentionally noindex (no Markdown twin), so keep its HTML URL.
+            { title: 'Search the archive', url: abs('/logs/search'), html: true, note: 'whole-word search of public messages with filters for place, platform, author and time; the public JSON API is GET /api/v1/archive/search' },
+            // /logs/u is a form entry point that redirects back to the index without ?name=; point at the index's
+            // person lookup form and name the /logs/u/<name> pattern (or its required ?name= parameter) to reach a listing.
+            { title: 'A person\'s public messages', url: abs('/logs'), html: true, note: 'use the person lookup form on the archive index, or open /logs/u/<name> directly (GET /logs/u?name=<name>); a person or relayed name, newest first, with permalinks to each message' },
+        ] };
+        const optional = [
+            { title: 'What shipped on OpenVibe.Chat and Party', url: abs('/updates') },
+            { title: 'Sitemap', url: abs('/sitemap.xml'), note: 'the public pages above' },
+            ...(archiveOn ? [{ title: 'Public archive sitemap', url: abs('/logs/sitemap.xml'), note: 'the archive day pages in the public chat archive' }] : []),
+            { title: 'robots.txt', url: abs('/robots.txt') },
+            { title: 'Full text for language models', url: abs('/llms-full.txt') },
+        ];
         const llms = seo.llmsTxt({
             name: 'OpenVibe.Chat',
             // AGT-5: own pages link their Markdown twins (openvibe-shared 4.108.0). ## Optional is what an agent may skip.
             markdown: true,
             base: site,
             summary: 'OpenVibe.Chat: Vibe, OpenVibe\'s free assistant, global chat for the whole OpenVibe network, the chat of every stream on OpenVibe.Live, servers with text and voice channels, rooms, direct messages, calls and AI members.',
-            details: 'One OpenVibe account works here and on every other OpenVibe site. Anyone can read the global chat and the public rooms without an account; posting needs a signed-in person. The global chat and the public room pages are readable as plain HTML without JavaScript and update live over the site\'s own WebSocket. Direct messages, room settings and per-person API routes are never listed here.',
+            details: 'One OpenVibe account works here and on every other OpenVibe site. Anyone can read the global chat and the public rooms without an account; posting needs a signed-in person. The global chat and the public room pages are readable as plain HTML without JavaScript and update live over the site\'s own WebSocket. Direct messages, room settings and per-person API routes are never listed here.'
+                + (archiveOn ? ' Public chat is archived: public messages are searchable, crawlable and available through the public archive API; direct messages, private rooms, removed messages and opted-out messages are never included, and a person can hide their own public messages in settings.' : ''),
             sections: [
                 { title: 'Start here', links: [
                     { title: 'Actor', url: abs('/vibe'), note: 'Your agent: searches the web and OpenVibe, reads pages and pictures, remembers what it is asked to, sets up recurring work; chats are private to the signed-in person' },
                     { title: 'Global chat', url: abs('/'), note: 'one room for everyone on OpenVibe, newest messages at the end' },
                     { title: 'Rooms', url: abs('/rooms'), note: 'every public room, with its topic and activity' },
                     { title: 'Servers', url: abs('/servers'), note: 'public servers: groups with text and voice channels, roles and invites' },
+                ] },
+                ...(archiveOn ? [archiveSection] : []),
+                { title: 'Elsewhere on OpenVibe', links: [
+                    { title: 'Go live free from your browser on OpenVibe.Live', url: 'https://openvibe.live/', note: 'free live streaming with or without OBS: browser and phone streaming, free RTMP for OBS, chat beside every stream' },
+                    { title: 'Watch recordings and upload video free on OpenVibe.Video', url: 'https://openvibe.video/', note: 'stream recordings and clips, plus free video uploads with AI captions and chapters' },
+                    { title: 'Public media library on OpenVibe.Media', url: 'https://openvibe.media/', note: 'every public video, clip, image and file on the network, playable without an account' },
+                    { title: 'One free account for every OpenVibe site', url: 'https://openvibe.network/', note: 'one sign-in for chat, streaming, video, tools and games; open source and community run' },
                 ] },
                 { title: 'Build with it', links: [
                     { title: 'Developers', url: abs('/developers'), note: 'a support inbox or a room on any website with one tag, the visitor API, openvibe-sdk/chat, feeds from Claude Code, signed webhooks, the limits' },
@@ -162,12 +204,7 @@ curl -fsS -H "Accept: text/markdown" "${site}/" | head -20
                     { title: 'The OpenVibe network for agents', url: 'https://openvibe.network/agents', note: 'every site and tool, MCP tools and CLI recipes' },
                 ] },
             ],
-            optional: [
-                { title: 'What shipped on OpenVibe.Chat and Party', url: abs('/updates') },
-                { title: 'Sitemap', url: abs('/sitemap.xml'), note: 'the public pages above' },
-                { title: 'robots.txt', url: abs('/robots.txt') },
-                { title: 'Full text for language models', url: abs('/llms-full.txt') },
-            ],
+            optional,
         });
         const body = llms.includes('\n## Optional\n')
             ? llms.replace('\n## Optional\n', `\n${commandLine()}\n\n## Optional\n`)

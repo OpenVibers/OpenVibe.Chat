@@ -7,6 +7,7 @@ const { isIP } = require('net');
 const db = require('../db/database');
 const ctx = require('../live-context');
 const dm = require('./dm');
+const expiry = require('./expiry');
 const serviceAuth = require('../net/service-auth');
 const streamEvents = require('./stream-events');
 const { createRelayClaims, CLAIM_CODE_RE, platformOf } = require('../archive/claims');
@@ -103,7 +104,9 @@ const ROLES = ['admin', 'global_mod', 'streamer', 'user', 'anon', 'external'];
 function validateMessage(b) {
     fields(b, ['key', 'stream_id', 'channel_user_id', 'user_id', 'anon_id', 'username', 'message', 'message_type', 'is_global', 'reply_to_id', 'source_platform', 'auto_delete_at', 'metadata', 'mirror', 'dm', 'tts', 'frame', 'first_chat_key']);
     if (!str(b.message) || !b.message.trim() || !str(b.username, 120)) bad('Invalid message or username');
-    if (b.auto_delete_at != null && (!str(b.auto_delete_at, 40) || !Number.isFinite(Date.parse(b.auto_delete_at)))) bad('Invalid expiry');
+    // An ISO 8601 instant (no zone means UTC, as Chat's database reads it). Date.parse also took shapes the
+    // database cannot read and read a zone-less time as local, so the fanout and the readers could disagree.
+    if (b.auto_delete_at != null && (!str(b.auto_delete_at, 40) || !expiry.valid(b.auto_delete_at))) bad('Invalid expiry');
     if (b.dm) {
         fields(b.dm, ['to_user_id']);
         if (!int(b.user_id) || !int(b.dm.to_user_id) || b.stream_id != null || b.channel_user_id != null || b.mirror || b.tts || b.frame) bad('Invalid DM');
@@ -172,7 +175,11 @@ async function writeMessage(b) {
         if (await isClaimProof(sender.platform, sender.name, b.message)) return { suppressed: true };
     }
     if (b.stream_id && !await ctx.ensureStream(b.stream_id)) missing('Stream not found');
-    const saved = await db.saveChatMessage({ ...b, is_global: b.is_global ?? (!b.stream_id && !b.channel_user_id) });
+    const saved = await db.saveChatMessage({
+        ...b,
+        is_global: b.is_global ?? (!b.stream_id && !b.channel_user_id),
+        is_filtered: b.frame?.filtered === true ? 1 : 0,
+    });
     const id = Number(saved.lastInsertRowid);
     const channelUserId = b.channel_user_id || (b.stream_id ? (await ctx.getStreamById(b.stream_id))?.user_id : null) || null;
     // first_chat (chat.send-result 1.2.0): the save records the welcome in the resolved
@@ -195,10 +202,16 @@ async function deliverMessage(chatServer, b, result) {
         await chatServer.sendDm(b.user_id, frame);
         return;
     }
+    // A line already past its expiry (a relay's short-lived line, or a retry that lands late) is never shown: the save
+    // kept only its settlement (an already-retired row with its id and room, nothing it said), so the live fanout
+    // (rooms, the Global mirror, TTS) sends nothing either; the body is not kept past this request.
+    // The expiry is the one the save stored (expiry.normalize), read the way the history reads read it.
+    const expiresAt = expiry.normalize(b.auto_delete_at);
+    if (expiry.expired(expiresAt)) return;
     const frame = { type: 'chat', id: result.id, stream_id: result.stream_id, channel_user_id: result.channel_user_id,
         user_id: b.user_id || null, anon_id: b.anon_id || null, username: b.username, message: b.message,
         message_type: b.message_type || 'chat', is_global: b.is_global ?? (!result.stream_id && !result.channel_user_id),
-        reply_to_id: b.reply_to_id || null, auto_delete_at: b.auto_delete_at || null, metadata: b.metadata || null,
+        reply_to_id: b.reply_to_id || null, auto_delete_at: expiresAt, metadata: b.metadata || null,
         source_platform: b.source_platform || null, timestamp: new Date().toISOString(), ...(b.frame || {}) };
     // Bridge-side policy caches can lag a ban. Check Chat's policy once for all fanout,
     // including the Global mirror and the TTS queue.
@@ -212,9 +225,12 @@ async function deliverMessage(chatServer, b, result) {
     if (b.tts) await chatServer.synthesizeAndBroadcastTTS(result.stream_id, b.username, b.message, b.tts.voice || null, b.source_platform || null, b.tts.identity_key || null, result.channel_user_id, b.tts.key || `m${result.id}`);
 }
 
-const TARGETS = new Set(['stream', 'channel', 'owner-streams', 'global', 'all', 'user']);
-const FRAMES = new Set(['chat', 'system', 'donation', 'goal-update', 'goal-reached', 'update', 'voice-channels', 'alert', 'channel-sound', 'server_restart',
-    'media_queue_update', 'media_now_playing', 'redemption', 'vibe-coding', 'vc-call-invite', 'vc-call-response', 'overlay-alert', 'stream-event']);
+const TARGETS = new Set(['stream', 'channel', 'owner-streams', 'global', 'all']);
+// Live no longer sends call frames (`voice-channels`, `vc-call-invite`, `vc-call-response`: Chat's
+// own call server pushes them) or `vibe-coding` (feeds moved here and Chat cleans and delays them
+// itself, server/feeds/), so those types are refused rather than delivered past Chat's own checks.
+const FRAMES = new Set(['chat', 'system', 'donation', 'goal-update', 'goal-reached', 'update', 'alert', 'channel-sound', 'server_restart',
+    'media_queue_update', 'media_now_playing', 'redemption', 'overlay-alert', 'stream-event']);
 // The overlay alert feed (Live's server/overlay/overlay-alerts.js): one moment per message, in the
 // streamer's own room. The shape is closed — a name, an avatar, an amount and a tipper's words, and
 // nothing else: no account, no email, no internals.
@@ -243,19 +259,10 @@ function validateOverlayFrame(f, target) {
     // The room is the channel's own: the overlay feed never reaches a global room or another channel.
     if (target.kind !== 'channel' || !int(target.id)) bad('Overlay alert target must be a channel');
 }
-// Transient call frames for one user's sockets; nothing is persisted.
-const CALL_FRAME = ['type', 'channelId', 'channelName', 'fromUserId', 'fromUsername', 'fromDisplayName', 'fromAvatarUrl', 'createdAt'];
-function validateCallFrame(f) {
-    fields(f, f.type === 'vc-call-response' ? [...CALL_FRAME, 'status'] : CALL_FRAME);
-    if (!str(f.channelId, 120) || (f.channelName != null && !str(f.channelName, 120)) || !int(f.fromUserId) || !str(f.fromUsername, 120)
-        || (f.fromDisplayName != null && !str(f.fromDisplayName, 120)) || (f.fromAvatarUrl != null && !str(f.fromAvatarUrl, 500))
-        || !int(f.createdAt)) bad('Invalid call frame');
-    if (f.type === 'vc-call-response' && !['accepted', 'declined', 'busy', 'no-answer', 'canceled'].includes(f.status)) bad('Invalid call response');
-}
 function validateEvent(b) {
     fields(b, ['key', 'target', 'frame']);
     fields(b.target, ['kind', 'id']);
-    if (!TARGETS.has(b.target.kind) || (['stream', 'channel', 'owner-streams', 'user'].includes(b.target.kind) ? !int(b.target.id) : b.target.id != null)) bad('Invalid target');
+    if (!TARGETS.has(b.target.kind) || (['stream', 'channel', 'owner-streams'].includes(b.target.kind) ? !int(b.target.id) : b.target.id != null)) bad('Invalid target');
     if (!obj(b.frame) || !FRAMES.has(b.frame.type) || JSON.stringify(b.frame).length > 16384 || Object.keys(b.frame).some((k) => /^(?:__proto__|constructor|prototype)$/.test(k))) bad('Invalid frame');
     if (['system', 'server_restart'].includes(b.frame.type) && !str(b.frame.message, 4000)) bad('Invalid frame message');
     // The transient news card (Live news-service): a chat frame that is never saved, so only news.
@@ -268,26 +275,20 @@ function validateEvent(b) {
     }
     if (b.frame.type === 'alert' && (!int(b.frame.streamerId) || !optionalId(b.frame.streamId) || !['goal', 'donation'].includes(b.frame.kind))) bad('Invalid alert');
     if (b.frame.type === 'overlay-alert') validateOverlayFrame(b.frame, b.target);
-    if (b.frame.type === 'voice-channels' && (!Array.isArray(b.frame.channels) || b.frame.channels.length > 128)) bad('Invalid voice channels');
     if (b.frame.type === 'channel-sound' && (!int(b.frame.streamId) || !str(b.frame.command, 120) || (b.frame.userId != null && !int(b.frame.userId)) || (b.frame.anonId != null && !str(b.frame.anonId, 80)) || (b.frame.args != null && (!Array.isArray(b.frame.args) || b.frame.args.length > 20 || b.frame.args.some((a) => !str(a, 120)))) || (b.frame.relay != null && (!obj(b.frame.relay) || !str(b.frame.relay.username, 120))))) bad('Invalid channel sound');
     if (b.frame.type === 'alert' && (b.target.kind !== 'channel' || b.target.id !== b.frame.streamerId)) bad('Alert target must be its channel owner');
     if (b.frame.type === 'channel-sound' && (b.target.kind !== 'stream' || b.target.id !== b.frame.streamId)) bad('Sound target must be its stream');
-    if (b.frame.type === 'voice-channels' && b.target.kind !== 'all') bad('Voice channels target must be all');
     if (b.frame.type === 'media_queue_update' && !obj(b.frame.state)) bad('Invalid media queue');
     if (b.frame.type === 'media_now_playing' && b.frame.request !== null && !obj(b.frame.request)) bad('Invalid media request');
     if (b.frame.type.startsWith('media_') && b.target.kind !== 'owner-streams') bad('Media target must be the owner streams');
     if (b.frame.type === 'redemption' && (!str(b.frame.username, 120) || !str(b.frame.reward_title, 200) || !Number.isFinite(b.frame.cost) || (b.frame.user_input != null && typeof b.frame.user_input !== 'string'))) bad('Invalid redemption');
-    if (b.frame.type === 'vibe-coding' && (!int(b.frame.managed_stream_id) || !obj(b.frame.event))) bad('Invalid vibe-coding event');
-    if (['redemption', 'vibe-coding'].includes(b.frame.type) && b.target.kind !== 'stream') bad('Stream event target must be a stream');
+    if (b.frame.type === 'redemption' && b.target.kind !== 'stream') bad('Stream event target must be a stream');
     if (b.frame.type === 'stream-event') {
         if (b.target.kind !== 'stream') bad('Stream event target must be a stream');
         const event = streamEvents.normalizeFrame(b.frame);
         if (!event) bad('Invalid stream event');
         b.frame = { type: 'stream-event', ...event };
     }
-    const call = b.frame.type.startsWith('vc-call-');
-    if (call) validateCallFrame(b.frame);
-    if (call !== (b.target.kind === 'user')) bad('Only call frames target a user');
 }
 async function writeEvent(b) {
     // A relayed "!sound args" is the same provider message as its archive log line: a claim proof in
@@ -332,7 +333,6 @@ async function deliverEvent(chatServer, b, saved) {
         for (const stream of await ctx.getLiveStreamsByUserId(id) || []) await chatServer.broadcastToStream(stream.id, f);
         return;
     }
-    if (kind === 'user') return chatServer.sendDm(id, f);
     if (kind === 'global') return chatServer.broadcastGlobal(f);
     return chatServer.broadcastAll(f);
 }
@@ -442,7 +442,15 @@ async function writeModeration(b) {
     // 12-19: every public relay message is logged where it was sent, hidden or banned senders included (relay_log)
     else if (b.action === 'relay-log') result = await isClaimProof(b.platform, b.username, b.message) ? { changes: 0 } : await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
     else if (b.action === 'tts-voice-override') result = b.params ? await db.setTtsVoiceOverride(b.identity_key, require('./tts-engine').clampVoiceParams(b.params), b.set_by) : await db.deleteTtsVoiceOverride(b.identity_key);
-    else if (b.action === 'log') result = await db.logModerationAction(b);
+    else if (b.action === 'log') {
+        // The Live delete precheck gets only the scope. Chat can still attribute
+        // its audit entry from the soft-deleted row without sending the author.
+        let target = null;
+        if (b.action_type === 'message_delete' && b.target_user_id == null && int(b.details?.message_id)) {
+            target = await db.get('SELECT user_id FROM chat_messages WHERE id = ?', [b.details.message_id]);
+        }
+        result = await db.logModerationAction(target?.user_id == null ? b : { ...b, target_user_id: Number(target.user_id) });
+    }
     return { changes: result?.changes || 0, id: result?.lastInsertRowid ? Number(result.lastInsertRowid) : null };
 }
 

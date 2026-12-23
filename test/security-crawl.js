@@ -71,12 +71,14 @@ function getPaths(server, values, { query = '', extra = [] } = {}) {
 }
 
 /** Which of `needles` ({ label: value }) a response carries: [{ label, where }]. */
-function leaks(res, needles) {
+function leaks(res, needles, scrub) {
     const found = [];
     const wanted = Object.entries(needles).filter(([, value]) => value);
     if (!wanted.length) return found;
-    const headerText = [...(res.headers && typeof res.headers.entries === 'function' ? res.headers.entries() : Object.entries(res.headers || {}))].map(([k, v]) => `${k}: ${v}`).join('\n');
-    const body = res.text || '';
+    const headerTextRaw = [...(res.headers && typeof res.headers.entries === 'function' ? res.headers.entries() : Object.entries(res.headers || {}))].map(([k, v]) => `${k}: ${v}`).join('\n');
+    const headerText = scrub ? scrub(headerTextRaw) : headerTextRaw;
+    const bodyRaw = res.text || '';
+    const body = scrub ? scrub(bodyRaw) : bodyRaw;
     // One cheap prefilter scan when all sentinels share a distinctive prefix; a hit still checks
     // each value below so the reported label and place are exact.
     let prefix = String(wanted[0][1]);
@@ -99,7 +101,7 @@ function fastHttp(h) {
     const https = require('https');
     const agent = new http.Agent({ keepAlive: true, maxSockets: 32 });
     const base = new URL(h.base);
-    const send = (method, path, headers, raw, body, jsonBody = body !== undefined, useAgent = agent) => new Promise((resolve, reject) => {
+    const send = (method, path, headers, raw, body, jsonBody = body !== undefined, useAgent = agent, followRedirects = true) => new Promise((resolve, reject) => {
         const url = new URL(path, base);
         const payload = raw !== undefined ? raw : (body !== undefined ? JSON.stringify(body) : undefined);
         const req = (url.protocol === 'https:' ? https : http).request({
@@ -114,10 +116,10 @@ function fastHttp(h) {
                 let json = null; try { json = JSON.parse(text); } catch { /* */ }
                 const location = res.headers.location;
                 const next = location ? new URL(location, url) : null;
-                if (next && next.origin === base.origin && [301, 302, 303, 307, 308].includes(res.statusCode)) {
+                if (followRedirects && next && next.origin === base.origin && [301, 302, 303, 307, 308].includes(res.statusCode)) {
                     const nextMethod = res.statusCode === 303 || ((res.statusCode === 301 || res.statusCode === 302) && method === 'POST') ? 'GET' : method;
                     const nextRaw = nextMethod === 'GET' ? undefined : payload;
-                    resolve(send(nextMethod, next.pathname + next.search, headers, nextRaw, undefined, nextMethod === 'GET' ? false : jsonBody, useAgent));
+                    resolve(send(nextMethod, next.pathname + next.search, headers, nextRaw, undefined, nextMethod === 'GET' ? false : jsonBody, useAgent, followRedirects));
                     return;
                 }
                 resolve({ status: res.statusCode, body: json, text, headers: res.headers });
@@ -127,14 +129,14 @@ function fastHttp(h) {
         if (payload !== undefined && method !== 'GET' && method !== 'HEAD') req.write(payload);
         req.end();
     });
-    const fn = async (method, p, { token, body, headers = {}, raw } = {}) => {
+    const fn = async (method, p, { token, body, headers = {}, raw, followRedirects = true } = {}) => {
         const m = method.toUpperCase();
         const hdrs = { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers };
         try {
-            return await send(m, p, hdrs, raw, body);
+            return await send(m, p, hdrs, raw, body, body !== undefined, agent, followRedirects);
         } catch {
             // A pooled keep-alive socket the server closed while idle: retry once on a fresh one.
-            try { return await send(m, p, hdrs, raw, body, body !== undefined, false); } catch {
+            try { return await send(m, p, hdrs, raw, body, body !== undefined, false, followRedirects); } catch {
                 return { status: 0, body: null, text: '', headers: {} };
             }
         }
@@ -147,7 +149,7 @@ function fastHttp(h) {
  * GET every path as every person ({ who: { token } }) through h.http. `needlesFor(who)` names what
  * that person must never see. Resolves { found, answered, statuses }.
  */
-async function crawl(h, paths, people, needlesFor, { concurrency = 16, request = h.http } = {}) {
+async function crawl(h, paths, people, needlesFor, { concurrency = 16, request = h.http, scrub = null } = {}) {
     const found = [];
     const statuses = {};
     let answered = 0;
@@ -164,7 +166,7 @@ async function crawl(h, paths, people, needlesFor, { concurrency = 16, request =
                 if (r.status) answered++;
                 const cls = r.status ? `${String(r.status)[0]}xx` : 'none';
                 statuses[cls] = (statuses[cls] || 0) + 1;
-                for (const l of leaks(r, needles)) found.push(`${who}: GET ${p} → ${r.status} carries ${l.label} in its ${l.where}`);
+                for (const l of leaks(r, needles, scrub)) found.push(`${who}: GET ${p} → ${r.status} carries ${l.label} in its ${l.where}`);
             }
         }));
     }

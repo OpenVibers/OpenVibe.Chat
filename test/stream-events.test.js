@@ -136,6 +136,21 @@ t('transient events do not persist; a stream-event needs a real stream', async (
     assert.strictEqual(wrongTarget.status, 400, wrongTarget.text);
 });
 
+t('a frame may carry the broadcast chain key: it persists, delivers, and bad keys are refused', async () => {
+    const frame = { kind: 'device', name: 'Alex', device: 'phone', from_device: 'desktop', timestamp: '2026-12-17T12:30:00.000Z', broadcast_id: streamId };
+    const r = await post(frame, 'stream-ev:chain:1');
+    assert.strictEqual(r.status, 200, r.text);
+    const got = await room.next((m) => m.type === 'stream-event' && m.id === r.body.id);
+    assert.strictEqual(got.broadcast_id, streamId, 'the delivered event carries the chain key');
+    const row = await h.db.get('SELECT detail FROM chat_timeline_events WHERE id = ?', [r.body.id]);
+    assert.strictEqual(JSON.parse(row.detail).broadcast_id, streamId, 'the stored detail carries the chain key');
+    let n = 0;
+    for (const bad of ['x', -3, 1.5]) {
+        const refused = await post({ ...frame, broadcast_id: bad, timestamp: '2026-12-17T12:31:00.000Z' }, `stream-ev:chain:bad:${++n}`);
+        assert.strictEqual(refused.status, 400, `broadcast_id ${bad} refused`);
+    }
+});
+
 t.run(async () => {
     if (room) room.close();
     if (h) await h.close();

@@ -83,6 +83,142 @@ t('relayed and AI lines keep their colour, role and threading', async () => {
     assert.strictEqual(frame.core_username, 'outside');
 });
 
+t('public live chat uses the history metadata shape in every ordinary room', async () => {
+    const siblingId = h.addStream(streamer.id, channelId, { title: 'Second fixture slot' });
+    await h.ctx.sync();
+    const sibling = await h.ws({ stream: siblingId });
+    const channel = await h.ws();
+    sibling.sendJson({ type: 'join', streamId: siblingId });
+    channel.sendJson({ type: 'join', channelUserId: streamer.id });
+    await Promise.all([sibling.next(m => m.type === 'auth'), channel.next(m => m.type === 'auth')]);
+
+    const receive = (socket, id, extra = () => true) => socket.next(m => m.type === 'chat' && m.id === id && extra(m));
+    const soundMeta = {
+        sound: { command: 'chime', speed: '1.25', pitchShift: '-2', emoteCode: 'bell' },
+        soundboard: { soundId: 'bell-1', title: 'Bell', sourceUrl: 'https://example.test/bell', speed: '1.25' },
+        roster_note: 'inert fixture annotation',
+    };
+    const soundPublic = {
+        sound: { command: 'chime', speed: 1.25, pitchShift: -2, emoteCode: 'bell' },
+        soundboard: { soundId: 'bell-1', title: 'Bell', sourceUrl: 'https://example.test/bell', speed: 1.25 },
+    };
+    const aiMeta = { translation: { from: 'fr', to: 'en', text: 'A quiet river' }, bot: 1, roster_note: 'fixture narrator' };
+    const aiPublic = { translation: aiMeta.translation };
+    const liveCard = { kind: 'live_link', title: 'Paper boats', name: 'Fixture', url: 'https://example.test/watch' };
+    const offlineCard = { ...liveCard, title: 'One channel card', roster_note: 'inert fixture annotation' };
+    const donation = { kind: 'donation', amount: '17', username: 'Fixture', message: 'Nice stream' };
+
+    try {
+        const live = await post('messages', {
+            key: 'ingress:projection:ai', stream_id: streamId, channel_user_id: streamer.id, username: 'FixtureNarrator',
+            message: 'A quiet river with paper boats', source_platform: 'ai', mirror: true,
+            metadata: aiMeta, frame: { is_ai: true, is_bot: true, profile_color: '#335577' },
+        });
+        assert.strictEqual(live.status, 200, live.text);
+        const liveFrames = await Promise.all([
+            receive(room, live.body.id), receive(channel, live.body.id), receive(globalRoom, live.body.id),
+            receive(sibling, live.body.id, m => m.cross_stream === true),
+        ]);
+        for (const frame of liveFrames) {
+            assert.deepStrictEqual(frame.metadata, aiPublic, 'AI line carries exactly the public translation');
+            assert.strictEqual(frame.is_ai, true);
+            assert.strictEqual(frame.is_bot, true);
+            assert.strictEqual(frame.source_platform, 'ai');
+            assert.strictEqual(frame.profile_color, '#335577');
+        }
+        assert.strictEqual(liveFrames[2].source_stream_id, streamId, 'Global keeps its live source chip');
+        assert.strictEqual(liveFrames[3].source_stream_id, streamId, 'the sibling forward keeps its source slot');
+        const history = await h.http('GET', '/api/chat/global/history');
+        const historyRow = history.body.messages.find(m => m.id === live.body.id);
+        assert.deepStrictEqual(JSON.parse(historyRow.metadata), aiPublic, 'live and ordinary HTTP share the same projected fields');
+        assert.strictEqual(historyRow.source_platform, 'ai', 'history keeps the public AI provenance label');
+        const mark = require('openvibe-shared/chat-ai-mark');
+        assert.ok(mark.isMessage(historyRow) && liveFrames.every(mark.isMessage), 'the released shared client recognizes both live and historical AI rows');
+        const stored = await h.db.get('SELECT metadata FROM chat_messages WHERE id = ?', [live.body.id]);
+        assert.deepStrictEqual(typeof stored.metadata === 'string' ? JSON.parse(stored.metadata) : stored.metadata, aiMeta, 'the normal private write is not changed');
+
+        const offline = await post('messages', {
+            key: 'ingress:projection:offline', channel_user_id: streamer.id, username: 'FixtureService',
+            message: 'Fixture channel announcement', message_type: 'system', metadata: offlineCard, mirror: true,
+        });
+        assert.strictEqual(offline.status, 200, offline.text);
+        const [channelFrame, mirrorFrame] = await Promise.all([receive(channel, offline.body.id), receive(globalRoom, offline.body.id)]);
+        const cardPublic = { ...liveCard, title: 'One channel card' };
+        assert.deepStrictEqual(channelFrame.metadata, cardPublic);
+        assert.deepStrictEqual(mirrorFrame.metadata, cardPublic);
+        assert.strictEqual(mirrorFrame.stream_channel, streamer.username, 'channel-only mirror keeps its source chip');
+        const { eventOf, cardHtml } = require('../server/web/event-cards');
+        const card = eventOf(mirrorFrame);
+        assert.strictEqual(card.kind, 'live');
+        assert.match(cardHtml(card), /One channel card/);
+
+        const global = await post('messages', {
+            key: 'ingress:projection:global', username: 'FixtureDonor', message: 'A fixture donation line',
+            message_type: 'donation', metadata: donation,
+        });
+        assert.strictEqual(global.status, 200, global.text);
+        const direct = await receive(globalRoom, global.body.id);
+        assert.deepStrictEqual(direct.metadata, { ...donation, amount: 17 }, 'direct Global normalizes the public amount');
+        assert.strictEqual(direct.message_type, 'donation');
+
+        for (const message_type of ['channel-sound', 'soundboard']) {
+            const sound = await post('messages', {
+                key: 'ingress:projection:' + message_type, stream_id: streamId, username: 'FixtureSound',
+                message: 'A short fixture sound', metadata: soundMeta, message_type, mirror: true,
+            });
+            assert.strictEqual(sound.status, 200, sound.text);
+            for (const frame of await Promise.all([receive(room, sound.body.id), receive(globalRoom, sound.body.id)])) {
+                assert.strictEqual(frame.message_type, message_type);
+                assert.deepStrictEqual(frame.metadata, soundPublic);
+            }
+        }
+    } finally {
+        sibling.close();
+        channel.close();
+    }
+});
+
+t('public socket serializers keep a legacy metadata string and do not rewrite other protocols', async () => {
+    const stored = JSON.stringify({ sound: { command: 'bell', speed: '1.25' }, note: 'inert fixture annotation' });
+    const shape = { type: 'chat', id: 90004, message: 'A fixture sound', metadata: stored,
+        reply_to: { id: 90003, metadata: { translation: { text: 'Previous line' }, note: 'inert fixture annotation' } } };
+    const expected = { sound: { command: 'bell', speed: 1.25 } };
+    await h.chatServer.broadcastToStream(streamId, shape);
+    const latest = await room.next(m => m.id === shape.id);
+    assert.strictEqual(typeof latest.metadata, 'string', 'legacy clients still receive string metadata on stored frames');
+    assert.deepStrictEqual(JSON.parse(latest.metadata), expected);
+    assert.deepStrictEqual(latest.reply_to.metadata, { translation: { text: 'Previous line' } });
+    assert.strictEqual(shape.metadata, stored);
+    assert.strictEqual(shape.reply_to.metadata.note, 'inert fixture annotation', 'serialization does not mutate a shared input frame');
+
+    await h.chatServer.broadcastToOwnerStreams(streamer.id, { ...shape, id: 90005 });
+    assert.deepStrictEqual(JSON.parse((await room.next(m => m.id === 90005)).metadata), expected);
+    await h.chatServer.broadcastAll({ ...shape, id: 90006 });
+    assert.deepStrictEqual(JSON.parse((await globalRoom.next(m => m.id === 90006)).metadata), expected);
+
+    const unrelated = { type: 'vibe-coding', managed_stream_id: 31, event: { id: 'ordinary-stage', metadata: { display: 'fixture step' } } };
+    await h.chatServer.broadcastToStream(streamId, unrelated);
+    const { __taken, ...received } = await room.next(m => m.type === unrelated.type && m.event?.id === unrelated.event.id);
+    assert.deepStrictEqual(received, unrelated);
+});
+
+t('a filtered ingress frame persists is_filtered=1 while an ordinary line stays 0', async () => {
+    const filtered = await post('messages', {
+        key: 'ingress:filtered:1', stream_id: streamId, user_id: viewer.id, username: viewer.username,
+        message: 'already ******** line', frame: { filtered: true },
+    });
+    assert.strictEqual(filtered.status, 200, filtered.text);
+    const frame = await room.next((m) => m.type === 'chat' && m.id === filtered.body.id);
+    assert.strictEqual(frame.filtered, true);
+    assert.strictEqual(Number((await h.db.get('SELECT is_filtered FROM chat_messages WHERE id = ?', [filtered.body.id])).is_filtered), 1);
+    const clean = await post('messages', {
+        key: 'ingress:filtered:clean', stream_id: streamId, user_id: viewer.id, username: viewer.username,
+        message: 'clean ingress line', frame: { filtered: false },
+    });
+    assert.strictEqual(clean.status, 200, clean.text);
+    assert.strictEqual(Number((await h.db.get('SELECT is_filtered FROM chat_messages WHERE id = ?', [clean.body.id])).is_filtered), 0);
+});
+
 t('RobotStreamer bans suppress live messages and every public history surface', async () => {
     const insert = async (scope, username) => h.db.run(
         "INSERT INTO hidden_relay_users (channel_id, platform, external_username, action, created_by) VALUES (?, 'rs', ?, 'ban', ?)",
@@ -245,7 +381,7 @@ t('bad input and missing rows are refused with a 4xx, never a retryable 503', as
     assert.strictEqual(retry.body.id, sent.body.id);
 });
 
-t('media, redemption and vibe-coding frames reach their streams; call frames reach one user', async () => {
+t('media and redemption frames reach their streams', async () => {
     const media = { key: 'ingress:media:1', target: { kind: 'owner-streams', id: streamer.id }, frame: { type: 'media_queue_update', state: { queue: [] }, timestamp: new Date().toISOString() } };
     assert.strictEqual((await post('events', media)).status, 200);
     await room.next((m) => m.type === 'media_queue_update' && Array.isArray(m.state.queue));
@@ -254,23 +390,31 @@ t('media, redemption and vibe-coding frames reach their streams; call frames rea
     const redemption = { key: 'ingress:redeem:1', target: { kind: 'stream', id: streamId }, frame: { type: 'redemption', username: viewer.username, reward_title: 'Hydrate', reward_icon: null, reward_color: '#fff', cost: 100, user_input: '' } };
     assert.strictEqual((await post('events', redemption)).status, 200);
     await room.next((m) => m.type === 'redemption' && m.reward_title === 'Hydrate');
-    const vibe = { key: 'ingress:vibe:1', target: { kind: 'stream', id: streamId }, frame: { type: 'vibe-coding', managed_stream_id: 7, slot_slug: 'main', delay_ms: 0, event: { kind: 'edit' } } };
-    assert.strictEqual((await post('events', vibe)).status, 200);
-    await room.next((m) => m.type === 'vibe-coding' && m.event.kind === 'edit');
+});
 
-    const invite = { key: 'ingress:call:1', target: { kind: 'user', id: viewer.id }, frame: { type: 'vc-call-invite', channelId: 'room-abc', channelName: 'Call',
-        fromUserId: streamer.id, fromUsername: streamer.username, fromDisplayName: 'Streamer', fromAvatarUrl: null, createdAt: Date.now() } };
-    assert.strictEqual((await post('events', invite)).status, 200);
-    await room.next((m) => m.type === 'vc-call-invite' && m.channelId === 'room-abc');
+t('Live\'s retired call and vibe-coding frames are refused and reach nobody', async () => {
+    const seen = { room: room.all.length, global: globalRoom.all.length };
+    const call = { channelId: 'room-abc', channelName: 'Call', fromUserId: streamer.id, fromUsername: streamer.username, fromDisplayName: 'Streamer', fromAvatarUrl: null, createdAt: Date.now() };
+    const retired = [
+        { key: 'ingress:retired:voice-channels', target: { kind: 'all' }, frame: { type: 'voice-channels', channels: [] } },
+        { key: 'ingress:retired:vibe-coding', target: { kind: 'stream', id: streamId }, frame: { type: 'vibe-coding', managed_stream_id: 7, slot_slug: 'main', delay_ms: 0, event: { kind: 'edit', id: 'retired-step' } } },
+        { key: 'ingress:retired:vc-call-invite', target: { kind: 'user', id: viewer.id }, frame: { type: 'vc-call-invite', ...call } },
+        { key: 'ingress:retired:vc-call-response', target: { kind: 'user', id: viewer.id }, frame: { type: 'vc-call-response', ...call, status: 'accepted' } },
+        // The same frames at another audience are refused too: the type itself is retired.
+        { key: 'ingress:retired:invite-stream', target: { kind: 'stream', id: streamId }, frame: { type: 'vc-call-invite', ...call } },
+        { key: 'ingress:retired:vibe-all', target: { kind: 'all' }, frame: { type: 'vibe-coding', managed_stream_id: 7, event: { kind: 'edit', id: 'retired-step' } } },
+    ];
+    for (const body of retired) {
+        const r = await post('events', body);
+        assert.strictEqual(r.status, 400, `${body.key}: ${r.text}`);
+        assert.ok(!(await h.db.get('SELECT 1 AS hit FROM chat_ingress_applied WHERE key = ?', [body.key])), `${body.key} leaves no idempotency row`);
+    }
+    // A user target is gone with the call frames: no frame type reaches one user's sockets this way.
+    assert.strictEqual((await post('events', { key: 'ingress:retired:user', target: { kind: 'user', id: viewer.id }, frame: { type: 'system', message: 'hi' } })).status, 400);
     await h.sleep(200);
-    assert.ok(!globalRoom.all.some((m) => m.type === 'vc-call-invite'));
-    const response = { ...invite, key: 'ingress:call:2', frame: { ...invite.frame, type: 'vc-call-response', status: 'accepted' } };
-    assert.strictEqual((await post('events', response)).status, 200);
-    await room.next((m) => m.type === 'vc-call-response' && m.status === 'accepted');
-    assert.strictEqual((await post('events', { ...response, key: 'ingress:call:bad', frame: { ...response.frame, status: 'maybe' } })).status, 400);
-    assert.strictEqual((await post('events', { ...invite, key: 'ingress:call:bad2', target: { kind: 'stream', id: streamId } })).status, 400);
-    assert.strictEqual((await post('events', { key: 'ingress:call:bad3', target: { kind: 'user', id: viewer.id }, frame: { type: 'system', message: 'hi' } })).status, 400);
-    assert.strictEqual((await post('events', { ...invite, key: 'ingress:call:bad4', frame: { ...invite.frame, conversation_id: 1 } })).status, 400);
+    const leaked = (m) => ['voice-channels', 'vibe-coding', 'vc-call-invite', 'vc-call-response'].includes(m.type) || (m.type === 'system' && m.message === 'hi');
+    assert.ok(!room.all.slice(seen.room).some(leaked), 'the stream room got none of them');
+    assert.ok(!globalRoom.all.slice(seen.global).some(leaked), 'the global room got none of them');
 });
 
 t('sound events pass a typed stream client to the Chat sound queue', async () => {

@@ -104,6 +104,16 @@ t('the internal moderation queue needs the queue capability and lists notes', as
     assert.ok(item && item.status === 'open' && item.reason === 'private' && item.note === 'my address' && item.source === 'chat');
     const bad = await req('GET', '/internal/chat/moderation/archive-removal-requests?status=nope', { token: staff('chat.moderation.queue.read') });
     assert.strictEqual(bad.status, 400);
+    const db = require('../server/db/database');
+    await db.run("INSERT INTO archive_removal_requests (ref, source, reason, note) VALUES ('l9002', 'relay', 'mine', 'second open')");
+    const page1 = await req('GET', '/internal/chat/moderation/archive-removal-requests?limit=1', { token: staff('chat.moderation.queue.read') });
+    assert.strictEqual(page1.status, 200);
+    assert.strictEqual(page1.json.requests.length, 1);
+    assert.ok(page1.json.next_cursor, 'the oldest page advertises the next cursor');
+    const page2 = await req('GET', `/internal/chat/moderation/archive-removal-requests?limit=1&cursor=${page1.json.next_cursor}`, { token: staff('chat.moderation.queue.read') });
+    assert.strictEqual(page2.status, 200);
+    assert.ok(Number(page2.json.requests[0].id) > Number(page1.json.requests[0].id), 'the cursor reaches later requests');
+    assert.strictEqual((await req('GET', '/internal/chat/moderation/archive-removal-requests?cursor=bad', { token: staff('chat.moderation.queue.read') })).status, 400);
 });
 
 t('declining keeps the message public and closes the request', async () => {

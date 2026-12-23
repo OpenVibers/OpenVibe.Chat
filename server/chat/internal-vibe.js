@@ -13,6 +13,12 @@
  * next question starts a new one). The answer counts against the person's daily allowance like any of theirs, and comes
  * back as plain text to speak (Markdown taken off). The same idempotency key from the same caller answers once: asked
  * again, the first answer (kept 7 days). A person Chat has not seen, Vibe resting or the allowance spent: refused, with why.
+ * With CHAT_VIBE_VOICE_MAX_WORDS set, the spoken answer is held to that many words here, at the transport, whatever the
+ * model wrote, the closing notice counted in them (words by the Unicode rules, so text without spaces is counted too),
+ * and to the 2000 characters Bot speaks: cut at a sentence's end when one is near, else after a whole word, and closed
+ * with "The rest is in your Vibe chat." (the whole answer is kept there), or, for an answer the person stopped,
+ * "Stopped. The rest so far is in your Vibe chat.". The whole spoken answer is what vibe_asks keeps, and the cap of the
+ * moment holds every reply, a replay too. Unset, only the contract's 4000 characters bound it.
  *
  *   POST /internal/chat/vibe/deliver  { subject, source: { kind: 'agent', id, name? }, text, url?, idempotency_key }
  *     → 201 { chat, url, repeated: false } | 200 { chat, url, repeated: true }
@@ -69,6 +75,96 @@ function spoken(md) {
         .slice(0, 4000);
 }
 
+const REST = 'The rest is in your Vibe chat.';
+// A stopped answer (the person pressed Stop in the chat while Vibe wrote): no whole answer waits there, so it says so.
+const STOPPED_REST = 'Stopped. The rest so far is in your Vibe chat.';
+const STOPPED_TAIL = '\nStopped.';             // spoken() of ai-members' STOPPED_MARK
+const STOPPED_CODE = 'chat.vibe.stopped';     // vibe_asks.code of an answered ask that was stopped (never sent: answers carry no code)
+// What OpenVibe.Bot passes on for the machine to speak: server/voice.js keeps the first 2000 characters of the answer.
+const SPOKEN_MAX = 2000;
+const WORDS = new Intl.Segmenter('und', { granularity: 'word' });
+const GRAPHEMES = new Intl.Segmenter('und', { granularity: 'grapheme' });
+const SPACE = /^\s+$/u;
+
+/**
+ * Words as a listener hears them: each run between spaces is at least one, and a run holding several words by the
+ * Unicode rules (Japanese, Chinese, Thai written without spaces; "e-mail") counts each of them.
+ */
+function wordCount(text) {
+    let n = 0;
+    let inRun = false;
+    let inWords = 0;
+    for (const seg of WORDS.segment(String(text || ''))) {
+        if (SPACE.test(seg.segment)) { inRun = false; continue; }
+        if (!inRun) { inRun = true; inWords = 0; n += 1; }
+        if (seg.isWordLike && ++inWords > 1) n += 1;
+    }
+    return n;
+}
+
+/**
+ * At most `max` words of `text` to speak, the closing notice counted in them (0 = no cap: the text as it is), and never
+ * more than Bot speaks (SPOKEN_MAX characters, the notice kept inside it). Too long: cut back to the last sentence's end
+ * when that keeps at least half, else after the last whole word with "…" (inside one word only when a single word is
+ * longer than Bot speaks, and then between graphemes), then the notice: REST, or STOPPED_REST for a stopped answer.
+ */
+function capWords(text, max, { stopped = false } = {}) {
+    const s = String(text || '').trim();
+    if (!(max > 0)) return s;
+    if (s.length <= SPOKEN_MAX && wordCount(s) <= max) return s;
+    stopped = stopped || s.endsWith(STOPPED_TAIL);
+    const body = stopped && s.endsWith(STOPPED_TAIL) ? s.slice(0, -STOPPED_TAIL.length).trimEnd() : s;
+    let notice = stopped ? STOPPED_REST : REST;
+    if (wordCount(notice) >= max) notice = '';   // config keeps max at 20 or more; below the notice's own words, no notice
+    const words = max - wordCount(notice);
+    const room = SPOKEN_MAX - notice.length - 2;   // the line break before the notice, and "…"
+    let n = 0;
+    let inRun = false;
+    let inWords = 0;
+    let lastRun = 0;        // the end of the last whole run between spaces that fits
+    let lastWord = 0;       // the end of the last whole word that fits (inside a run, for text without spaces)
+    let lastSentence = 0;   // the end of the last sentence that fits
+    let pending = 0;        // a full stop that ends a sentence when a space follows
+    let whole = true;
+    for (const seg of WORDS.segment(body)) {
+        const end = seg.index + seg.segment.length;
+        if (SPACE.test(seg.segment)) {
+            if (inRun) lastRun = seg.index;
+            if (pending) lastSentence = pending;
+            else if (inRun && seg.segment.includes('\n')) lastSentence = seg.index;
+            inRun = false;
+            pending = 0;
+            continue;
+        }
+        if (!inRun) { inRun = true; inWords = 0; n += 1; }
+        if (seg.isWordLike && ++inWords > 1) n += 1;
+        if (n > words || end > room) { whole = false; break; }
+        pending = /^[.!?…]+$/u.test(seg.segment) ? end : 0;
+        if (/[。！？]$/u.test(seg.segment)) lastSentence = end;
+        if (seg.isWordLike) lastWord = end;
+    }
+    if (whole) return notice ? `${body}\n${notice}` : body;
+    let cut = lastRun && lastRun >= lastWord / 2 ? lastRun : lastWord;
+    if (!cut) {
+        // One word longer than Bot speaks: as many whole graphemes as fit.
+        for (const g of GRAPHEMES.segment(body.slice(0, room + 64))) {
+            if (g.index + g.segment.length > room) break;
+            cut = g.index + g.segment.length;
+        }
+    }
+    let head;
+    if (lastSentence && lastSentence >= cut / 2) head = body.slice(0, lastSentence).trim();
+    else {
+        head = body.slice(0, cut).trim().replace(/[\s,;:–—-]+$/u, '');
+        if (head && !head.endsWith('…')) head += '…';
+    }
+    return [head, notice].filter(Boolean).join('\n');
+}
+
+/** The answer as Bot gets it: the whole spoken answer (as kept) held to the cap of now, so a replay is held to it too. */
+const forVoice = (text, stopped) => capWords(text, config.ai.vibeVoiceMaxWords, { stopped });
+const stoppedAnswer = (message) => { const m = String(message || ''); return m.endsWith(aiMembers.STOPPED_MARK) || m === aiMembers.STOPPED_EMPTY; };
+
 /** The person's chat for this source: the marked one when it is still theirs, else a new one ("Voice on <name>", or the agent's name). */
 async function chatFor(user, source) {
     const mark = `${source.kind}:${source.id}`;
@@ -88,11 +184,13 @@ async function ask(req) {
     const key = r.key ? `${caller}|${r.key}` : null;
     if (key) {
         const seen = await db.get('SELECT * FROM vibe_asks WHERE idempotency_key = ?', [key]);
-        if (seen) return seen.state === 'answered' ? answered(seen.answer, seen.room_id) : refused(seen.answer, seen.code);
+        // The kept answer is the whole one: the cap of now holds it, without asking Vibe again or touching the chat.
+        if (seen) return seen.state === 'answered' ? answered(forVoice(seen.answer, seen.code === STOPPED_CODE), seen.room_id) : refused(seen.answer, seen.code);
     }
     const user = await db.get('SELECT * FROM ctx_users WHERE subject_id = ? ORDER BY id LIMIT 1', [r.subject]);
     let out;
     let roomId = null;
+    let stopped = false;
     if (!user || Number(user.is_banned)) out = refused('This account cannot use Vibe yet: sign in on openvibe.chat once first.', 'chat.vibe.unknown_person');
     else if (!vibe.enabled()) out = refused('Vibe is resting right now. Try again later.', 'chat.vibe.off');
     else if (await vibe.repliesToday(user) >= config.ai.vibeRepliesPerDay) out = refused(`You have used today's ${config.ai.vibeRepliesPerDay} free answers. They come back at midnight UTC.`, 'chat.vibe.allowance');
@@ -102,14 +200,15 @@ async function ask(req) {
         const message = await rooms.post(room, user, r.text, { ai: false });
         try { require('./chat-server').broadcastToRoom(room.id, { type: 'room_message', room: room.slug, message }); } catch { /* sockets are optional */ }
         const reply = await aiMembers.afterPost(room, message, user);
+        stopped = !!(reply && reply.message && stoppedAnswer(reply.message));
         out = reply && reply.message ? answered(spoken(reply.message), roomId, room.slug) : refused('Vibe could not answer just now. Try again in a minute.', 'chat.vibe.unavailable');
     }
     if (key) {
         if (Math.random() < 0.05) await db.run('DELETE FROM vibe_asks WHERE created_at < ?', [sqlTime(Date.now() - KEEP_MS)]);
         await db.run(`INSERT INTO vibe_asks (idempotency_key, caller, user_id, room_id, state, answer, code) VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (idempotency_key) DO NOTHING`, [key, caller, user ? user.id : 0, roomId, out.state, out.text, out.code || null]);
+            ON CONFLICT (idempotency_key) DO NOTHING`, [key, caller, user ? user.id : 0, roomId, out.state, out.text, out.code || (stopped ? STOPPED_CODE : null)]);
     }
-    return out;
+    return out.state === 'answered' ? { ...out, text: forVoice(out.text, stopped) } : out;
 }
 
 function answered(text, roomId, slug = null) {
@@ -198,5 +297,7 @@ router.post('/vibe/ask', serviceAuth.guard('chat.vibe.ask'), async (req, res) =>
 });
 
 module.exports = router;
+module.exports.capWords = capWords;
+module.exports.wordCount = wordCount;
 module.exports.spoken = spoken;
 module.exports.chatFor = chatFor;   // dm-vibe.js: "Vibe in your chat with …"
