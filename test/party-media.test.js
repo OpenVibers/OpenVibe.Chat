@@ -357,7 +357,7 @@ t('the home offers OpenVibe.Video\'s latest, and a pasted watch page plays its f
         // A private (or unknown) page is not made into a party.
         const refused = await raw('GET', `/new?media=${encodeURIComponent(PRIVATE)}`, { cookie: cookieOf(ann) });
         assert.strictEqual(refused.status, 303);
-        assert.match(String(refused.headers.location), /^\/\?error=That%20link%20is%20not%20a%20video/);
+        assert.match(decodeURIComponent(String(refused.headers.location)), /^\/\?error=That video can’t be watched together/);
 
         // Video down: the home still answers, without the grid.
         up = false;
