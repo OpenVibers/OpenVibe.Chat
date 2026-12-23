@@ -135,6 +135,39 @@ t('CHAT_AI_MEMBER_MAX_WORDS: a room answer is held to the cap at the transport, 
     } finally { config.ai.memberMaxWords = keep; }
 });
 
+t('CHAT_AI_MEMBER_MAX_WORDS: a cut answer stays whole Markdown, its notice never drawn as code or after a bare list number', async () => {
+    const { wordCount } = require('../server/chat/internal-vibe');
+    const md = require('../public/web/vibe-md.js');
+    const rooms = require('../server/rooms/rooms');
+    const user = h.live.users.get(bob.id);
+    const room = await rooms.bySlug('our-kitchen');
+    const answer = async (out) => {
+        aiMembers._reset();
+        aiClient._setClient({ runs: { create: async () => ({ run: { status: 'succeeded', output: { text: out } } }) } });
+        const message = await rooms.post(room, user, '@pantry how?', { ai: false });
+        const reply = await aiMembers.afterPost(room, message, user, { broadcast: () => {} });
+        assert.ok(reply && reply.ai_member_id, 'the member answered');
+        return reply.message;
+    };
+    const keep = config.ai.memberMaxWords;
+    try {
+        config.ai.memberMaxWords = 40;
+        const code = 'Here is how to keep the pantry list in a script:\n\n```js\nconst pantry = ["lentils", "rice", "cumin", "onions", "garlic"];\n'
+            + 'for (const item of pantry) {\n  console.log("we have", item, "in the pantry today and tomorrow");\n  console.log("check", item, "again next week");\n}\n```\n\nRun it once a week.';
+        const inCode = await answer(code);
+        assert.ok(wordCount(inCode) <= 40, `at most 40 words, the closing fence included: ${wordCount(inCode)}`);
+        assert.ok(inCode.endsWith(`\n\`\`\`\n${aiMembers.HELD_NOTICE}`), `the code block the cut left open is closed before the notice: ${JSON.stringify(inCode)}`);
+        assert.ok(md.render(inCode).endsWith(`</code></pre><p>${aiMembers.HELD_NOTICE}</p>`), 'the notice is drawn as a line of its own, not as code');
+        const words = Array.from({ length: 30 }, (_, i) => `word${i}`).join(' ');
+        const before = await answer(`${words}\n\n\`\`\`\n${words}\n\`\`\``);
+        assert.strictEqual(before, `${words}\n${aiMembers.HELD_NOTICE}`, 'a code block of which nothing is left goes, rather than an empty one');
+        const list = 'Plan:\n1. Soak the lentils for an hour then rinse them twice in cold water and drain them well in a sieve over the sink\n'
+            + '2. Simmer them slowly with rice and cumin and a bay leaf until soft and the water is gone\n3. Serve.';
+        const inList = await answer(list);
+        assert.strictEqual(inList, `${list.split('\n').slice(0, 2).join('\n')}\n${aiMembers.HELD_NOTICE}`, 'no line holding only "2." is left before the notice');
+    } finally { config.ai.memberMaxWords = keep; aiMembers._reset(); }
+});
+
 t('AI is resting: the member says so in AI\'s own words instead of a generic failure', async () => {
     aiClient._setClient({ runs: { create: async () => ({ run: { status: 'failed', error: { code: 'ai.resting', detail: 'AI is resting for a moment' } } }) } });
     await api('POST', '/our-kitchen/messages', ann, { message: '@pantry one more question?' });

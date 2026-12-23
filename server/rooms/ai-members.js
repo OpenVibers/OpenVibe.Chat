@@ -554,13 +554,40 @@ async function afterPost(room, message, user, deps = {}) {
  * A room answer (never a person's own Vibe chat) held to config.ai.memberMaxWords at the transport, whatever the model
  * wrote: cut at a sentence's end when one is near, else after a whole word with "…", then HELD_NOTICE, the notice
  * counted in the words (internal-vibe.js capWords, the rule Vibe by voice holds to). 0 = the answer as it is.
+ * The answer is Markdown (public/web/vibe-md.js draws it), so a cut keeps it whole: see wholeMarkdown().
  */
 function heldToLength(text, roomId) {
     const max = config.ai.memberMaxWords;
     if (!(max > 0)) return text;
-    const held = require('../chat/internal-vibe').capWords(text, max, { notice: HELD_NOTICE });
-    if (held !== text) console.log(`[Chat AI members] room ${roomId}: an answer held to ${max} words`);
+    const { capWords, wordCount } = require('../chat/internal-vibe');
+    let held = capWords(text, max, { notice: HELD_NOTICE });
+    if (held === text) return text;
+    // Closing a code block adds a word ("```"): cut a word earlier until the whole of it fits.
+    for (let words = max; words > max - 5; words -= 1) {
+        held = wholeMarkdown(capWords(text, words, { notice: HELD_NOTICE }));
+        if (wordCount(held) <= max) break;
+    }
+    console.log(`[Chat AI members] room ${roomId}: an answer held to ${max} words`);
     return held;
+}
+
+/**
+ * A cut answer as Markdown that still reads as it should: a line holding only a list's number or bullet (the cut rule
+ * takes "2." for a sentence's end) goes, and a code block the cut left open is closed (or dropped when nothing of it is
+ * left), so HELD_NOTICE is drawn as the notice it is, never as code.
+ */
+function wholeMarkdown(held) {
+    const tail = `\n${HELD_NOTICE}`;
+    if (!held.endsWith(tail)) return held;
+    let head = held.slice(0, -tail.length);
+    head = head.replace(/(?:\n[ \t]*(?:\d{1,3}[.)]|[-*•+])[ \t]*…?)+$/u, '').trimEnd();
+    const lines = head.split('\n');
+    const fences = lines.filter((l) => /^\s*```/.test(l)).length;
+    if (fences % 2 === 1) {
+        if (/^\s*```[\w+#.-]*\s*$/.test(lines[lines.length - 1])) head = lines.slice(0, -1).join('\n').trimEnd();
+        else head = `${head}\n\`\`\``;
+    }
+    return head ? `${head}${tail}` : HELD_NOTICE;
 }
 
 /** Stop the answer being written in a Vibe chat → true when one was. */
