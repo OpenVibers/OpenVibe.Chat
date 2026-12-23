@@ -10,19 +10,28 @@ const modelIds = (value) => Array.isArray(value) && value.length >= 1 && value.l
     && value.every((id) => typeof id === 'string' && /^[a-z0-9][a-z0-9._/@:-]{1,255}$/i.test(id))
     && new Set(value).size === value.length;
 
+// Auto and Cheapest (including their older IDs) pick one model, not a separate lane in a comparison.
+const modelsForTurn = (models) => models.length > 1
+    ? models.filter((id) => !['openvibe/auto', 'openvibe', 'openvibe/economy', 'openvibe/cheapest'].includes(id.toLowerCase())) : models;
+
 async function settings(room) {
     const row = await db.get('SELECT models, system_prompt, temperature FROM vibe_chat_settings WHERE room_id = ?', [room.id]);
     if (!row) return { models: [], system_prompt: null, temperature: null };
     return { ...row, models: Array.isArray(row.models) ? row.models : JSON.parse(row.models || '[]') };
 }
 
-async function saveSettings(room, { models, system_prompt, temperature }) {
-    if (!modelIds(models) && !(Array.isArray(models) && !models.length)) throw Object.assign(new Error('Choose up to three distinct models'), { status: 422 });
+function answerSettings({ system_prompt, temperature }) {
     if (system_prompt != null && (typeof system_prompt !== 'string' || system_prompt.length > 4000)) throw Object.assign(new Error('The system prompt is too long'), { status: 422 });
     if (temperature != null && (!Number.isFinite(Number(temperature)) || Number(temperature) < 0 || Number(temperature) > 2)) throw Object.assign(new Error('Temperature must be from 0 to 2'), { status: 422 });
+    return { system_prompt: system_prompt || null, temperature: temperature == null ? null : Number(temperature) };
+}
+
+async function saveSettings(room, { models, ...options }) {
+    if (!modelIds(models) && !(Array.isArray(models) && !models.length)) throw Object.assign(new Error('Choose up to three distinct models'), { status: 422 });
+    const { system_prompt, temperature } = answerSettings(options);
     await db.run(`INSERT INTO vibe_chat_settings (room_id, models, system_prompt, temperature) VALUES (?, ?::jsonb, ?, ?)
         ON CONFLICT (room_id) DO UPDATE SET models = excluded.models, system_prompt = excluded.system_prompt, temperature = excluded.temperature`,
-    [room.id, JSON.stringify(models), system_prompt || null, temperature == null ? null : Number(temperature)]);
+    [room.id, JSON.stringify(models), system_prompt, temperature]);
     return settings(room);
 }
 
@@ -39,10 +48,9 @@ async function answers(room, messageIds) {
     return by;
 }
 
-async function run(room, user, asked, models) {
+async function run(room, user, asked, models, prefs) {
     const history = await rooms.history(room, { before: asked.id, limit: 24 });
     const earlier = await answers(room, history.filter((m) => !m.ai_member_id).map((m) => Number(m.id)));
-    const prefs = await settings(room);
     await Promise.allSettled(models.map(async (model) => {
         try {
             const previous = [];
@@ -65,15 +73,16 @@ async function run(room, user, asked, models) {
     }));
 }
 
-async function ask(room, user, message, models, options = {}) {
+async function ask(room, user, message, models, options = {}, { newRoom = false } = {}) {
     if (!modelIds(models)) throw Object.assign(new Error('Choose one to three distinct models'), { status: 422 });
+    const prefs = answerSettings({ ...await settings(room), ...options });
     const posted = await rooms.post(room, user, message, { ai: false });
     await db.tx(async () => {
         for (const [position, model] of models.entries()) await db.run('INSERT INTO vibe_model_turns (message_id, room_id, model, position) VALUES (?, ?, ?, ?)', [posted.id, room.id, model, position]);
     });
-    const prefs = await settings(room);
-    await saveSettings(room, { ...prefs, ...options, models });
-    setImmediate(() => run(room, user, posted, models).catch((err) => console.error('[Vibe compare]', err.message)));
+    // An answer's model list/overrides are for this turn, not a Save. Only seed a brand-new room.
+    if (newRoom) await saveSettings(room, { ...prefs, models });
+    setImmediate(() => run(room, user, posted, models, prefs).catch((err) => console.error('[Vibe compare]', err.message)));
     return posted;
 }
 
@@ -127,4 +136,4 @@ async function prefer(user, messageId, model) {
     return { recorded: true, model };
 }
 
-module.exports = { modelIds, settings, saveSettings, answers, ask, pick, prefer, _setBench(client) { benchOverride = client; } };
+module.exports = { modelIds, modelsForTurn, settings, saveSettings, answers, ask, pick, prefer, _setBench(client) { benchOverride = client; } };

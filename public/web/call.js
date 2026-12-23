@@ -21,24 +21,67 @@
 (function () {
   'use strict';
   var cfg = (window.__OV_PAGE && window.__OV_PAGE.chat) || null;
-  if (!cfg || !cfg.call || !cfg.call.join || !window.RTCPeerConnection || !window.WebSocket) return;
+  if (!cfg || !window.RTCPeerConnection || !window.WebSocket) return;
   var $ = function (id) { return document.getElementById(id); };
+  // Two mounts, one call: a call's own page (cfg.call, its panel already in the page) and the strip a text
+  // channel page carries (cfg.voiceChannels + #oc-call-strip), where the sidebar's Join buttons pick the room.
+  var stripHost = $('oc-call-strip');
+  var stripMode = !!(stripHost && Array.isArray(cfg.voiceChannels) && cfg.voiceChannels.length);
+  if (!stripMode && (!cfg.call || !cfg.call.join)) return;
+  if (stripMode && !$('oc-call-join')) buildStrip();
   var joinBtn = $('oc-call-join'), muteBtn = $('oc-call-mute'), leaveBtn = $('oc-call-leave');
   var statusEl = $('oc-call-status'), peopleEl = $('oc-call-people'), countEl = $('oc-call-count'), howEl = $('oc-call-how');
   var section = $('oc-call');
   if (!joinBtn) return;
 
-  var canTalk = !!cfg.call.talk;
+  function buildStrip() {
+    var box = el('section', 'oc-call oc-call-strip');
+    box.id = 'oc-call';
+    box.setAttribute('aria-labelledby', 'oc-call-h');
+    var h = el('h2', null, '');
+    h.id = 'oc-call-h';
+    h.appendChild(document.createTextNode('Voice: '));
+    var nameEl = el('span', 'oc-call-name', '');
+    nameEl.id = 'oc-call-name';
+    h.appendChild(nameEl);
+    h.appendChild(document.createTextNode(' '));
+    var count = el('span', 'oc-muted oc-call-count');
+    count.id = 'oc-call-count';
+    h.appendChild(count);
+    box.appendChild(h);
+    var how = el('p', 'oc-muted oc-call-how', '');
+    how.id = 'oc-call-how';
+    box.appendChild(how);
+    var people = el('ul', 'oc-call-people');
+    people.id = 'oc-call-people';
+    people.appendChild(el('li', 'oc-muted', 'Nobody is in the call yet.'));
+    box.appendChild(people);
+    var controls = el('p', 'oc-call-controls');
+    var join = el('button', null, 'Join the call'); join.type = 'button'; join.id = 'oc-call-join'; join.hidden = true;
+    var mute = el('button', null, 'Mute'); mute.type = 'button'; mute.id = 'oc-call-mute'; mute.hidden = true; mute.setAttribute('aria-pressed', 'false');
+    var leave = el('button', null, 'Leave the call'); leave.type = 'button'; leave.id = 'oc-call-leave'; leave.hidden = true;
+    controls.appendChild(join); controls.appendChild(document.createTextNode(' '));
+    controls.appendChild(mute); controls.appendChild(document.createTextNode(' '));
+    controls.appendChild(leave);
+    box.appendChild(controls);
+    var status = el('p', 'oc-muted oc-call-status');
+    status.id = 'oc-call-status'; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+    box.appendChild(status);
+    stripHost.appendChild(box);
+  }
+
+  var canTalk = cfg.call ? !!cfg.call.talk : false;
+  var activeChannel = cfg.call ? cfg.call.channel : null;
   var ws = null, myPeerId = null, localStream = null, muted = false, forceMuted = !canTalk, joined = false, connecting = false;
   var callMode = '';             // the channel's mode from the welcome: 'mic', 'mic+cam' or 'cam+mic'
-  var camTrack = null, camStream = null, forceCamOff = !canTalk, camStarting = false;
+  var camTrack = null, camStream = null, forceCamOff = !canTalk, cameraRequest = null, micRequest = null;
   var attempt = 0;   // each join; a teardown makes an attempt still starting stale
 /* 12-18 (the owner: "Don't use peer to peer systems anywhere… it shouldn't show any IPs"): every call's media goes
      through OpenVibe's TURN relay only (iceTransportPolicy 'relay'), so no one in a call ever learns another person's
      address, and Google's STUN is gone. Without the relay a call does not connect at all rather than go direct. */
   var iceServers = [];
   function turnOnly(list) { return (Array.isArray(list) ? list : []).filter(function (s) { var u = [].concat(s && s.urls || []); return u.length && u.every(function (x) { return /^turns?:/.test(String(x)); }); }); }
-  var ringing = cfg.call.ring && cfg.call.ring.id ? cfg.call.ring : null;   // the callee the caller waits for
+  var ringing = cfg.call && cfg.call.ring && cfg.call.ring.id ? cfg.call.ring : null;   // the callee the caller waits for
   var ringSock = null;
   var peers = new Map();      // peerId → { pc, audio, videoTx, videoStream, pending: [candidates] }
   var people = new Map();     // peerId → participant info from the server
@@ -211,6 +254,11 @@
     else { var peer = peers.get(id); showVideo(t, !p.cameraOff && peer && peer.videoStream ? peer.videoStream : null, false); }
   }
   function render() {
+    var seen = seenFocus();
+    paintPeople();
+    keepInView(seen);
+  }
+  function paintPeople() {
     if (!peopleEl) return;
     if (!people.size) {
       tiles.clear(); stageDrawn = false;
@@ -242,12 +290,14 @@
     setClass(section, 'is-joined', joined);
     if (camBtn) {
       camBtn.hidden = !joined || !canTalk || !modeHasCamera() || !media();
-      camBtn.disabled = forceCamOff || camStarting;
+      camBtn.disabled = forceCamOff || !!cameraRequest;
       var camLabel = camTrack ? 'Turn camera off' : 'Turn camera on';
       camBtn.textContent = camLabel; camBtn.title = camLabel; camBtn.setAttribute('aria-label', camLabel);
       camBtn.setAttribute('aria-pressed', camTrack ? 'true' : 'false');
     }
     if (!joined && sheet && !sheet.hidden) closeDevices();
+    if (stripMode && stripHost) stripHost.hidden = !joined && !connecting && !stripError;
+    paintVoiceButtons();
   }
   function applyMute() {
     tracksOf(localStream, 'audio').forEach(function (t) { t.enabled = !(muted || forceMuted); });
@@ -300,9 +350,10 @@
   function routeAudio(a) { if (a && prefs.speaker && a.setSinkId) a.setSinkId(prefs.speaker).catch(function () {}); }
   function closeDevices() {
     if (!sheet) return;
+    var a = document.activeElement, held = !a || a === document.body || sheet.contains(a);
     sheet.hidden = true;
     levelEl = null;
-    if (devBtn) { devBtn.setAttribute('aria-expanded', 'false'); if (devBtn.focus) devBtn.focus(); }
+    if (devBtn) { devBtn.setAttribute('aria-expanded', 'false'); if (held && devBtn.focus) devBtn.focus(); }
   }
   function toggleDevices() {
     if (!sheet) {
@@ -336,7 +387,8 @@
       b.type = 'button';
       b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', on ? 'true' : 'false');
       b.addEventListener('click', function () {
-        Promise.resolve(pick(d.deviceId)).then(fillDevices);
+        var mine = attempt;
+        Promise.resolve(pick(d.deviceId)).then(function () { if (mine === attempt) fillDevices(); });
       });
       rows.appendChild(b);
     });
@@ -348,7 +400,9 @@
     if (!sheet || sheet.hidden) return;
     var md = navigator.mediaDevices;
     if (!md || !md.enumerateDevices) { sheet.textContent = ''; sheet.appendChild(el('p', 'oc-muted', 'This browser does not list its microphones and cameras.')); return; }
+    var mine = attempt;
     md.enumerateDevices().then(function (list) {
+      if (mine !== attempt || sheet.hidden) return;
       sheet.textContent = '';
       var head = el('div', 'oc-sheet-head');
       head.appendChild(el('strong', null, 'Devices'));
@@ -372,26 +426,26 @@
       sheet.appendChild(deviceGroup('Microphone', list, 'audioinput', prefs.mic || currentId(tracksOf(localStream, 'audio')[0]), switchMic, meterBox));
       if (canPickSpeaker()) sheet.appendChild(deviceGroup('Speaker', list, 'audiooutput', prefs.speaker || 'default', switchSpeaker));
       if (canTalk && modeHasCamera()) sheet.appendChild(deviceGroup('Camera', list, 'videoinput', prefs.cam || currentId(camTrack), switchCam));
-    }, function () { sheet.textContent = ''; sheet.appendChild(el('p', 'oc-muted', 'The devices could not be listed.')); });
+    }, function () {
+      if (mine === attempt && !sheet.hidden) { sheet.textContent = ''; sheet.appendChild(el('p', 'oc-muted', 'The devices could not be listed.')); }
+    });
   }
   function switchMic(id) {
     prefs.mic = id; savePrefs();
     var md = media();
     if (!localStream || !md) return null;
+    var mine = attempt, previous = localStream;
     return md.getUserMedia({ audio: micConstraints(id, true), video: false }).then(function (s) {
       var track = tracksOf(s, 'audio')[0];
-      if (!track || !localStream) { s.getTracks().forEach(function (t) { t.stop(); }); return; }
+      if (!track || previous !== localStream || mine !== attempt) { s.getTracks().forEach(function (t) { t.stop(); }); return; }
       var old = tracksOf(localStream, 'audio')[0];
-      peers.forEach(function (p) {
-        (p.pc.getSenders ? p.pc.getSenders() : []).forEach(function (snd) {
-          if (snd.track && snd.track.kind === 'audio') snd.replaceTrack(track).catch(function () {});
-        });
-      });
+      track.enabled = !(muted || forceMuted);
+      eachAudioSender(track);
       if (old) { localStream.removeTrack(old); old.stop(); }
       localStream.addTrack(track);
       applyMute();
       startMeter();
-    }, function () { status('That microphone could not be opened. Pick another one.'); });
+    }, function () { if (mine === attempt && previous === localStream) status('That microphone could not be opened. Pick another one.'); });
   }
   function switchSpeaker(id) {
     prefs.speaker = id; savePrefs();
@@ -403,11 +457,51 @@
     return null;
   }
 
+  // Speaker promotion and demotion change tracks, not the socket, peer ID or TURN lease.
+  function eachAudioSender(track) {
+    peers.forEach(function (p) {
+      if (p.audioTx && p.audioTx.sender) p.audioTx.sender.replaceTrack(track).catch(function () {});
+      else if (p.pc.getSenders) p.pc.getSenders().forEach(function (snd) {
+        if (snd.track && snd.track.kind === 'audio') snd.replaceTrack(track).catch(function () {});
+      });
+    });
+  }
+  function stopMic() {
+    micRequest = null;
+    stopMeter();
+    eachAudioSender(null);
+    if (localStream) { localStream.getTracks().forEach(function (t) { t.stop(); }); localStream = null; }
+  }
+  function startMic() {
+    var md = media();
+    if (!joined || !canTalk || localStream || micRequest || !md) return;
+    var request = micRequest = {};
+    md.getUserMedia({ audio: micConstraints(prefs.mic, false), video: false }).then(function (s) {
+      var track = tracksOf(s, 'audio')[0];
+      if (micRequest !== request || !joined || !canTalk || !track) {
+        s.getTracks().forEach(function (t) { t.stop(); });
+        if (micRequest === request) micRequest = null;
+        return;
+      }
+      micRequest = null;
+      localStream = s;
+      applyMute();
+      eachAudioSender(track);
+      startMeter();
+      send({ type: 'mute', muted: !!(muted || forceMuted) });
+    }, function () {
+      if (micRequest !== request) return;
+      micRequest = null;
+      status('No microphone: you will listen until you allow it and join again.');
+    });
+  }
+
   // ---- The camera -------------------------------------------------------------------------------------------------------
   function eachVideoSender(track) {
     peers.forEach(function (p) { if (p.videoTx && p.videoTx.sender) p.videoTx.sender.replaceTrack(track).catch(function () {}); });
   }
   function stopCamera(tell) {
+    cameraRequest = null;
     var had = !!camTrack;
     if (camTrack) { camTrack.onended = null; camTrack.stop(); }
     camTrack = null; camStream = null;
@@ -417,13 +511,14 @@
   function setCamera(on) {
     if (!on) { stopCamera(true); setButtons(); if (myPeerId) paintTile(myPeerId); return null; }
     var md = media();
-    if (!camAllowed() || !md || camStarting) return null;
-    camStarting = true; setButtons();
-    var mine = attempt;
+    if (!joined || !camAllowed() || !md || cameraRequest) return null;
+    var request = cameraRequest = {};
+    setButtons();
     return md.getUserMedia({ video: camConstraints(prefs.cam), audio: false }).then(function (s) {
-      camStarting = false;
+      if (cameraRequest !== request) { s.getTracks().forEach(function (t) { t.stop(); }); return; }
+      cameraRequest = null;
       var track = tracksOf(s, 'video')[0];
-      if (!track || mine !== attempt || !joined || !camAllowed()) { s.getTracks().forEach(function (t) { t.stop(); }); setButtons(); return; }
+      if (!track || !joined || !camAllowed()) { s.getTracks().forEach(function (t) { t.stop(); }); setButtons(); return; }
       var was = !!camTrack;
       if (camTrack) { camTrack.onended = null; camTrack.stop(); }
       camTrack = track; camStream = s;
@@ -433,7 +528,9 @@
       setButtons();
       if (myPeerId) paintTile(myPeerId);
     }, function () {
-      camStarting = false; setButtons();
+      if (cameraRequest !== request) return;
+      cameraRequest = null;
+      setButtons();
       status('The camera could not be opened. Check that the browser may use it.');
     });
   }
@@ -446,33 +543,40 @@
     if (p.audio) { p.audio.srcObject = null; p.audio.remove(); }
     peers.delete(id);
   }
-  // The answerer's side of the camera: the offer's video transceiver, turned to send when this person may.
-  function adoptVideo(p) {
-    if (p.videoTx || !p.pc.getTransceivers) return;
-    var list = p.pc.getTransceivers();
-    for (var i = 0; i < list.length; i++) {
-      var t = list[i];
-      if (t.receiver && t.receiver.track && t.receiver.track.kind === 'video' && !t.stopped) {
-        p.videoTx = t;
-        if (camAllowed()) { try { t.direction = 'sendrecv'; } catch (e) { /* */ } }
-        if (camTrack && t.sender) t.sender.replaceTrack(camTrack).catch(function () {});
-        return;
-      }
-    }
+  // Accept the reserved media slots even as a listener, but attach no track until the
+  // server's current role permits it. A later promotion can then use replaceTrack.
+  function adoptMedia(p) {
+    var list = p.pc.getTransceivers ? p.pc.getTransceivers() : [];
+    list.forEach(function (t) {
+      if (t.stopped || !t.receiver || !t.receiver.track) return;
+      var kind = t.receiver.track.kind;
+      var slot = kind === 'audio' ? 'audioTx' : kind === 'video' && modeHasCamera() ? 'videoTx' : null;
+      if (!slot || p[slot]) return;
+      p[slot] = t;
+      try { t.direction = 'sendrecv'; } catch (e) { /* stopped while answering */ }
+      var track = kind === 'audio' ? tracksOf(localStream, 'audio')[0] : camTrack;
+      if (track && t.sender) t.sender.replaceTrack(track).catch(function () {});
+    });
   }
   function createPeer(id, initiator) {
     closePeer(id);
     var pc = new RTCPeerConnection({ iceServers: iceServers, iceTransportPolicy: 'relay' });
-    var p = { pc: pc, audio: null, videoTx: null, videoStream: null, pending: [] };
+    var p = { pc: pc, audio: null, audioTx: null, videoTx: null, videoStream: null, pending: [] };
     peers.set(id, p);
-    if (localStream) tracksOf(localStream, 'audio').forEach(function (t) { pc.addTrack(t, localStream); });
-    else if (initiator && pc.addTransceiver) pc.addTransceiver('audio', { direction: 'recvonly' });
-    if (initiator && modeHasCamera() && pc.addTransceiver) {
-      p.videoTx = pc.addTransceiver('video', { direction: camAllowed() ? 'sendrecv' : 'recvonly' });
-      if (camTrack && p.videoTx.sender) p.videoTx.sender.replaceTrack(camTrack).catch(function () {});
+    if (initiator && pc.addTransceiver) {
+      p.audioTx = pc.addTransceiver('audio', { direction: 'sendrecv' });
+      var audio = tracksOf(localStream, 'audio')[0];
+      if (audio) p.audioTx.sender.replaceTrack(audio).catch(function () {});
+      if (modeHasCamera()) {
+        p.videoTx = pc.addTransceiver('video', { direction: 'sendrecv' });
+        if (camTrack) p.videoTx.sender.replaceTrack(camTrack).catch(function () {});
+      }
+    } else if (!pc.addTransceiver && localStream) {
+      tracksOf(localStream, 'audio').forEach(function (t) { pc.addTrack(t, localStream); });
     }
-    pc.onicecandidate = function (e) { if (e.candidate) send({ type: 'ice-candidate', targetPeerId: id, candidate: e.candidate.toJSON ? e.candidate.toJSON() : e.candidate }); };
+    pc.onicecandidate = function (e) { if (peers.get(id) === p && e.candidate) send({ type: 'ice-candidate', targetPeerId: id, candidate: e.candidate.toJSON ? e.candidate.toJSON() : e.candidate }); };
     pc.ontrack = function (e) {
+      if (peers.get(id) !== p) return;
       if (e.track && e.track.kind === 'video') {
         p.videoStream = (e.streams && e.streams[0]) || new MediaStream([e.track]);
         paintTile(id);
@@ -481,11 +585,11 @@
       if (!p.audio) { p.audio = document.createElement('audio'); p.audio.autoplay = true; p.audio.hidden = true; document.body.appendChild(p.audio); routeAudio(p.audio); }
       p.audio.srcObject = (e.streams && e.streams[0]) || new MediaStream([e.track]);
     };
-    pc.onconnectionstatechange = function () { if (pc.connectionState === 'failed') status('The connection to someone in the call failed. Leave and join again to retry.'); };
+    pc.onconnectionstatechange = function () { if (peers.get(id) === p && pc.connectionState === 'failed') status('The connection to someone in the call failed. Leave and join again to retry.'); };
     if (initiator) {
       pc.createOffer().then(function (o) { return pc.setLocalDescription(o); })
-        .then(function () { send({ type: 'offer', targetPeerId: id, sdp: { type: pc.localDescription.type, sdp: pc.localDescription.sdp } }); })
-        .catch(function () { status('Could not start the call with someone.'); });
+        .then(function () { if (peers.get(id) === p) send({ type: 'offer', targetPeerId: id, sdp: { type: pc.localDescription.type, sdp: pc.localDescription.sdp } }); })
+        .catch(function () { if (peers.get(id) === p) status('Could not start the call with someone.'); });
     }
     return p;
   }
@@ -498,11 +602,21 @@
         if (typeof m.callMode === 'string') callMode = m.callMode;
         people.clear();
         (m.participants || []).forEach(function (p) { people.set(p.peerId, p); });
-        if (typeof m.canTalk === 'boolean' && m.canTalk !== canTalk) { rejoin(m.canTalk); return; }
+        if (typeof m.canTalk === 'boolean') applyRoomRole(m.canTalk);
         (m.participants || []).forEach(function (p) { if (p.peerId !== myPeerId) createPeer(p.peerId, true); });
         status(ringing && people.size <= 1 ? 'Ringing ' + ringing.name + '…' : canTalk ? 'You are in the call.' : 'You are listening.');
-        render(); applyMute();
+        render(); applyMute(); startMic();
+        handFocus(leaveBtn);
         break;
+      case 'self-updated': {
+        var self = m.participant;
+        if (self && self.peerId === myPeerId) {
+          people.set(myPeerId, self);
+          if (typeof self.canTalk === 'boolean') applyRoomRole(self.canTalk);
+          paintTile(myPeerId);
+        }
+        break;
+      }
       case 'peer-joined':
         people.set(m.peerId, m); createPeer(m.peerId, false); render();
         if (ringing) { stopRinging(); status('You are in the call.'); }
@@ -526,10 +640,10 @@
       case 'offer': {
         var p = peers.get(m.fromPeerId) || createPeer(m.fromPeerId, false);
         p.pc.setRemoteDescription(m.sdp)
-          .then(function () { adoptVideo(p); flush(p); return p.pc.createAnswer(); })
+          .then(function () { adoptMedia(p); flush(p); return p.pc.createAnswer(); })
           .then(function (a) { return p.pc.setLocalDescription(a); })
-          .then(function () { send({ type: 'answer', targetPeerId: m.fromPeerId, sdp: { type: p.pc.localDescription.type, sdp: p.pc.localDescription.sdp } }); })
-          .catch(function () { status('Could not connect to someone in the call.'); });
+          .then(function () { if (peers.get(m.fromPeerId) === p) send({ type: 'answer', targetPeerId: m.fromPeerId, sdp: { type: p.pc.localDescription.type, sdp: p.pc.localDescription.sdp } }); })
+          .catch(function () { if (peers.get(m.fromPeerId) === p) status('Could not connect to someone in the call.'); });
         break;
       }
       case 'answer': {
@@ -553,8 +667,7 @@
         setButtons(); if (myPeerId) paintTile(myPeerId);
         break;
       case 'room-role':
-        // A moderator changed your role: a new speaker needs the microphone, a new listener gives it up.
-        if (typeof m.canTalk === 'boolean' && m.canTalk !== canTalk) rejoin(m.canTalk);
+        if (typeof m.canTalk === 'boolean') applyRoomRole(m.canTalk);
         break;
       case 'kicked': teardown('You were removed from the call.'); break;
       case 'banned': teardown('You were banned from this call.'); break;
@@ -572,7 +685,7 @@
     sock.onopen = function () { sock.send(JSON.stringify({ type: 'join', token: sessionToken() || undefined })); };
     sock.onmessage = function (ev) {
       var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
-      if (m.type !== 'vc-call-response' || !ringing || String(m.channelId) !== String(cfg.call.channel)) return;
+      if (m.type !== 'vc-call-response' || !ringing || String(m.channelId) !== String(activeChannel)) return;
       if (Number(m.fromUserId) !== Number(ringing.id)) return;
       var who = ringing.name, st = String(m.status || '').toLowerCase();
       if (st === 'accepted') { status(joined ? who + ' answered. Connecting…' : who + ' answered. Press "Turn on microphone" to join.'); return; }
@@ -586,55 +699,166 @@
     setButtons();
   }
 
+  // Join and Leave hide themselves once pressed (and Join is disabled while it connects, which can drop the focus):
+  // the keyboard lands on the control that takes their place, never on the page (CHAT-UX-02).
+  // A control counts as gone when it, or a box around it (the call bar, the devices sheet, full screen), is hidden or
+  // disabled: the browser drops the focus from it to the page a moment later. Focus held anywhere else (the composer) stays.
+  var keyHandoff = false;
+  function inCall(n) { return !!(n && section && section.contains && section.contains(n)); }
+  function shown(n) { return !!(n && n.isConnected !== false && n.getClientRects && n.getClientRects().length); }
+  function focusLost() {
+    var a = document.activeElement;
+    return !a || a === document.body || a === document.documentElement || (inCall(a) && (a.disabled || !shown(a)));
+  }
+  // The control that takes the focus is scrolled into view when the tiles (or a sticky composer) cover it.
+  // On screen, inside the window, and the topmost thing at its centre.
+  function clear(n) {
+    var r = n.getBoundingClientRect(), w = window.innerWidth || 0, hgt = window.innerHeight || 0;
+    var x = r.left + r.width / 2, y = r.top + r.height / 2;
+    var hit = r.top >= 0 && r.left >= 0 && r.bottom <= hgt && r.right <= w && document.elementFromPoint ? document.elementFromPoint(x, y) : null;
+    return !!hit && (hit === n || n.contains(hit));
+  }
+  function reveal(n) {
+    if (clear(n)) return;
+    if (n.scrollIntoView) n.scrollIntoView({ block: 'center', inline: 'nearest' });
+  }
+  // The tiles grow and shrink as people come and go, which moves the control the keyboard is on (Leave sits under the
+  // tiles). A control the person could see a moment ago stays in view; one they scrolled away from, or focus held in the
+  // composer or anywhere outside the call, is left alone.
+  function seenFocus() {
+    var a = document.activeElement;
+    return a && a !== section && inCall(a) && !a.disabled && shown(a) && clear(a) ? a : null;
+  }
+  function keepInView(a) {
+    if (a && document.activeElement === a && shown(a) && !clear(a)) reveal(a);
+  }
+  function handFocus(to) {
+    var go = keyHandoff && focusLost() && to && !to.hidden && !to.disabled && to.focus && shown(to);
+    keyHandoff = false;
+    if (!go) return;
+    to.focus({ preventScroll: true });
+    reveal(to);
+  }
   function teardown(text) {
-    attempt++;
+    var hadStripFocus = !!(stripMode && stripHost && document.activeElement && stripHost.contains(document.activeElement));
+    if (!stripMode && inCall(document.activeElement)) keyHandoff = true;
+    var ended = ++attempt;
     stopRinging();
     connecting = false;
     stopCamera(false);
-    stopMeter();
+    stopMic();
     peers.forEach(function (p, id) { closePeer(id); });
     people.clear();
     if (ws) { try { ws.close(); } catch (e) { /* */ } ws = null; }
-    if (localStream) { localStream.getTracks().forEach(function (t) { t.stop(); }); localStream = null; }
     joined = false; myPeerId = null;
     render(); setButtons();
-    if (section && /\bis-full\b/.test(section.className || '') && !document.fullscreenElement) paintFull(false);
+    var exiting = null;
+    if (document.fullscreenElement === section && section && document.exitFullscreen) {
+      try { exiting = document.exitFullscreen(); } catch (e) { /* no longer fullscreen */ }
+    } else if (section && /\bis-full\b/.test(section.className || '')) paintFull(false);
     if (text != null) status(text);
+    if (stripMode) {
+      if (text != null && /^You left/.test(text)) stripError = false;
+      else if (text != null) stripError = true;
+      if (stripHost) stripHost.hidden = !joined && !connecting && !stripError;
+      // A leave pressed in the strip must not drop keyboard focus to the body.
+      if (text != null && hadStripFocus) {
+        const sel = '[data-oc-voice-join="' + (window.CSS && CSS.escape ? CSS.escape(String(activeChannel)) : String(activeChannel)) + '"]';
+        const restore = function () {
+          if (ended !== attempt) return;
+          const back = [...document.querySelectorAll(sel)].find((el) => el.getClientRects().length);
+          if (back) back.focus({ preventScroll: true });
+        };
+        if (exiting && exiting.then) exiting.then(restore, restore); else restore();
+      }
+      if (text != null) keyHandoff = false;
+    } else if (text != null && keyHandoff) {
+      var back = function () { if (ended === attempt) handFocus(joinBtn); };
+      if (exiting && exiting.then) exiting.then(back, back); else back();
+    } else keyHandoff = false;
   }
-  function rejoin(talk) {
+  function applyRoomRole(talk) {
+    if (canTalk === talk) return;
     canTalk = talk; forceMuted = !talk; forceCamOff = !talk;
     if (howEl) howEl.textContent = talk ? 'You can talk in this call.' : 'You are listening. The owner or a moderator can make you a speaker.';
-    teardown(talk ? 'You can talk now. Joining with your microphone…' : 'You are a listener now. Rejoining…');
-    join();
+    if (!talk) { stopCamera(false); stopMic(); }
+    status(talk ? 'You are in the call.' : 'You are listening.');
+    applyMute();
+    if (talk) startMic();
   }
 
   function join() {
     var mine = ++attempt;
     connecting = true; setButtons();
     status('Joining…');
-    var ice = fetch('/api/chat/ice-servers', { credentials: 'same-origin' })
+    fetch('/api/chat/ice-servers', { credentials: 'same-origin' })
       .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { iceServers = turnOnly(d && d.iceServers); })
-      .catch(function () { iceServers = []; });
-    var md = media();
-    var mic = canTalk && md
-      ? md.getUserMedia({ audio: micConstraints(prefs.mic, false), video: false })
-        .then(function (s) { if (mine === attempt) { localStream = s; startMeter(); } else s.getTracks().forEach(function (t) { t.stop(); }); }, function () { status('No microphone: you will listen until you allow it and join again.'); })
-      : Promise.resolve();
-    Promise.all([ice, mic]).then(function () {
-      if (mine !== attempt) return;
-      if (!iceServers.length) { teardown('The call relay is not reachable right now, so the call did not start: OpenVibe calls never connect people directly.'); return; }
-      ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/call?channelId=' + encodeURIComponent(cfg.call.channel));
-      ws.onopen = function () { var t = sessionToken(); if (t) send({ type: 'auth-update', token: t }); };
-      ws.onmessage = function (ev) { var m; try { m = JSON.parse(ev.data); } catch (e) { return; } onMessage(m); };
-      var sock = ws;
-      ws.onclose = function () { if (sock === ws && mine === attempt) teardown(joined ? 'The call was disconnected. Join again to reconnect.' : 'Could not reach the call.'); };
+      .then(function (d) { return turnOnly(d && d.iceServers); }, function () { return []; })
+      .then(function (relays) {
+        if (mine !== attempt) return;
+        iceServers = relays;
+        if (!iceServers.length) { teardown('The call relay is not reachable right now, so the call did not start: OpenVibe calls never connect people directly.'); return; }
+        var sock = ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/call?channelId=' + encodeURIComponent(activeChannel));
+        function current() { return sock === ws && mine === attempt; }
+        sock.onopen = function () { if (current()) { var t = sessionToken(); if (t) send({ type: 'auth-update', token: t }); } };
+        sock.onmessage = function (ev) {
+          if (!current()) return;
+          var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+          onMessage(m);
+        };
+        sock.onclose = function () { if (current()) teardown(joined ? 'The call was disconnected. Join again to reconnect.' : 'Could not reach the call.'); };
+      });
+  }
+
+  // ---- The strip: the sidebar's Join buttons pick the room; the strip shows that one call -----------------------
+  var stripError = false, stripTalk = false, stripName = '';
+  function paintVoiceButtons() {
+    if (!stripMode) return;
+    document.querySelectorAll('[data-oc-voice-join]').forEach(function (b) {
+      var mine = (joined || connecting) && String(b.getAttribute('data-oc-voice-join')) === String(activeChannel);
+      var room = (cfg.voiceChannels || []).find(function (v) { return String(v.channel) === String(b.getAttribute('data-oc-voice-join')); });
+      var label = (mine ? 'Leave ' : 'Join ') + (room ? room.name : '');
+      b.textContent = mine ? 'Leave' : 'Join';
+      b.setAttribute('aria-label', label);
+      b.setAttribute('aria-pressed', mine ? 'true' : 'false');
+    });
+  }
+  function joinStrip(channel, talk, name) {
+    // A join pressed in the phone sidebar must not leave that panel covering the strip's controls.
+    var appEl = document.querySelector('.oc-app');
+    var fromSidebar = appEl && appEl.getAttribute('data-oc-panel') === 'side';
+    if (fromSidebar) appEl.dispatchEvent(new CustomEvent('ov:chat:show-conversation'));
+    if (joined || connecting) teardown(null);
+    stripError = false;
+    stripTalk = !!talk; stripName = name || '';
+    activeChannel = channel;
+    canTalk = !!talk; forceMuted = !canTalk; forceCamOff = !canTalk;
+    var nameEl = $('oc-call-name');
+    if (nameEl) nameEl.textContent = name || '';
+    if (howEl) howEl.textContent = canTalk ? 'You can talk in this call.' : 'You are listening. The owner or a moderator can make you a speaker.';
+    join();
+    if (fromSidebar && section && section.getClientRects().length) {
+      section.setAttribute('tabindex', '-1');
+      section.focus({ preventScroll: true });
+    }
+  }
+  if (stripMode) {
+    document.querySelectorAll('[data-oc-voice-join]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var channel = b.getAttribute('data-oc-voice-join');
+        if ((joined || connecting) && String(channel) === String(activeChannel)) { teardown('You left the call.'); return; }
+        var room = (cfg.voiceChannels || []).find(function (v) { return String(v.channel) === String(channel); });
+        joinStrip(channel, b.getAttribute('data-oc-voice-talk') === '1', room ? room.name : '');
+      });
     });
   }
 
   buildStage();
   joinBtn.hidden = false;
-  joinBtn.addEventListener('click', join);
+  joinBtn.addEventListener('click', function () {
+    keyHandoff = document.activeElement === joinBtn;
+    if (stripMode) joinStrip(activeChannel, stripTalk, stripName); else join();
+  });
   leaveBtn.addEventListener('click', function () { teardown(ringing ? 'Call canceled.' : 'You left the call.'); });
   muteBtn.addEventListener('click', function () {
     if (forceMuted) return;
@@ -642,7 +866,7 @@
     send({ type: 'mute', muted: muted });
     if (muted && meter && meter.speaking) { meter.speaking = false; meter.loudAt = 0; send({ type: 'speaking', speaking: false }); }
   });
-  window.addEventListener('pagehide', function () { stopRinging(); if (joined) teardown(null); });
+  window.addEventListener('pagehide', function () { stopRinging(); if (joined || connecting) teardown(null); });
   if (ringing) listenForAnswer();
   // The microphone opens only from the "Turn on microphone" press above — no auto-join on load.
 })();

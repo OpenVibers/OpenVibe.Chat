@@ -7,6 +7,7 @@ const { isIP } = require('net');
 const db = require('../db/database');
 const ctx = require('../live-context');
 const dm = require('./dm');
+const expiry = require('./expiry');
 const serviceAuth = require('../net/service-auth');
 const streamEvents = require('./stream-events');
 
@@ -101,7 +102,9 @@ const ROLES = ['admin', 'global_mod', 'streamer', 'user', 'anon', 'external'];
 function validateMessage(b) {
     fields(b, ['key', 'stream_id', 'channel_user_id', 'user_id', 'anon_id', 'username', 'message', 'message_type', 'is_global', 'reply_to_id', 'source_platform', 'auto_delete_at', 'metadata', 'mirror', 'dm', 'tts', 'frame', 'first_chat_key']);
     if (!str(b.message) || !b.message.trim() || !str(b.username, 120)) bad('Invalid message or username');
-    if (b.auto_delete_at != null && (!str(b.auto_delete_at, 40) || !Number.isFinite(Date.parse(b.auto_delete_at)))) bad('Invalid expiry');
+    // An ISO 8601 instant (no zone means UTC, as Chat's database reads it). Date.parse also took shapes the
+    // database cannot read and read a zone-less time as local, so the fanout and the readers could disagree.
+    if (b.auto_delete_at != null && (!str(b.auto_delete_at, 40) || !expiry.valid(b.auto_delete_at))) bad('Invalid expiry');
     if (b.dm) {
         fields(b.dm, ['to_user_id']);
         if (!int(b.user_id) || !int(b.dm.to_user_id) || b.stream_id != null || b.channel_user_id != null || b.mirror || b.tts || b.frame) bad('Invalid DM');
@@ -141,7 +144,11 @@ async function writeMessage(b) {
         return { id: Number(message.id), conversation_id: Number(conversationId), to_user_id: b.dm.to_user_id };
     }
     if (b.stream_id && !await ctx.ensureStream(b.stream_id)) missing('Stream not found');
-    const saved = await db.saveChatMessage({ ...b, is_global: b.is_global ?? (!b.stream_id && !b.channel_user_id) });
+    const saved = await db.saveChatMessage({
+        ...b,
+        is_global: b.is_global ?? (!b.stream_id && !b.channel_user_id),
+        is_filtered: b.frame?.filtered === true ? 1 : 0,
+    });
     const id = Number(saved.lastInsertRowid);
     const channelUserId = b.channel_user_id || (b.stream_id ? (await ctx.getStreamById(b.stream_id))?.user_id : null) || null;
     // first_chat (chat.send-result 1.2.0): the save records the welcome in the resolved
@@ -163,10 +170,16 @@ async function deliverMessage(chatServer, b, result) {
         await chatServer.sendDm(b.user_id, frame);
         return;
     }
+    // A line already past its expiry (a relay's short-lived line, or a retry that lands late) is never shown: the save
+    // kept only its settlement (an already-retired row with its id and room, nothing it said), so the live fanout
+    // (rooms, the Global mirror, TTS) sends nothing either; the body is not kept past this request.
+    // The expiry is the one the save stored (expiry.normalize), read the way the history reads read it.
+    const expiresAt = expiry.normalize(b.auto_delete_at);
+    if (expiry.expired(expiresAt)) return;
     const frame = { type: 'chat', id: result.id, stream_id: result.stream_id, channel_user_id: result.channel_user_id,
         user_id: b.user_id || null, anon_id: b.anon_id || null, username: b.username, message: b.message,
         message_type: b.message_type || 'chat', is_global: b.is_global ?? (!result.stream_id && !result.channel_user_id),
-        reply_to_id: b.reply_to_id || null, auto_delete_at: b.auto_delete_at || null, metadata: b.metadata || null,
+        reply_to_id: b.reply_to_id || null, auto_delete_at: expiresAt, metadata: b.metadata || null,
         source_platform: b.source_platform || null, timestamp: new Date().toISOString(), ...(b.frame || {}) };
     // Bridge-side policy caches can lag a ban. Check Chat's policy once for all fanout,
     // including the Global mirror and the TTS queue.
@@ -400,7 +413,15 @@ async function writeModeration(b) {
     // 12-19: every public relay message is logged where it was sent, hidden or banned senders included (relay_log)
     else if (b.action === 'relay-log') result = await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
     else if (b.action === 'tts-voice-override') result = b.params ? await db.setTtsVoiceOverride(b.identity_key, require('./tts-engine').clampVoiceParams(b.params), b.set_by) : await db.deleteTtsVoiceOverride(b.identity_key);
-    else if (b.action === 'log') result = await db.logModerationAction(b);
+    else if (b.action === 'log') {
+        // The Live delete precheck gets only the scope. Chat can still attribute
+        // its audit entry from the soft-deleted row without sending the author.
+        let target = null;
+        if (b.action_type === 'message_delete' && b.target_user_id == null && int(b.details?.message_id)) {
+            target = await db.get('SELECT user_id FROM chat_messages WHERE id = ?', [b.details.message_id]);
+        }
+        result = await db.logModerationAction(target?.user_id == null ? b : { ...b, target_user_id: Number(target.user_id) });
+    }
     return { changes: result?.changes || 0, id: result?.lastInsertRowid ? Number(result.lastInsertRowid) : null };
 }
 
