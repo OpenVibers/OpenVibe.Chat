@@ -739,6 +739,8 @@
       .catch(function () {});
   }
   function removeMessage(id) {
+    // An answer taken back is no longer read aloud (public/web/vibe-speak.js), nor paid for.
+    try { app.dispatchEvent(new CustomEvent('vb-answer-gone', { detail: { id: Number(id) } })); } catch (e) {}
     var li = have(id); if (!li) return;
     if (li.getAttribute('data-me') === String(Number(id))) li.remove();
     else { var bot = li.querySelector('.ovt-bot'); if (bot) bot.remove(); li.removeAttribute('data-ai'); if (!li.querySelector('.ovt-you')) li.remove(); }
@@ -958,10 +960,14 @@
     var f = e.target.closest('.vb-retry'); if (!f || !room) return;
     e.preventDefault();
     var li = f.closest('.ovt-turn');
+    var answerId = li ? Number(li.getAttribute('data-ai')) || 0 : 0;
     fetch('/api/chat/vibe/' + encodeURIComponent(room) + '/retry', { method: 'POST', credentials: 'same-origin' })
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }, function () { return { ok: r.ok, d: null }; }); })
       .then(function (x) {
         if (!x.ok) { notice((x.d && x.d.error) || 'That did not work. Try again in a minute.'); return; }
+        // The answer it replaces is no longer read aloud (public/web/vibe-speak.js).
+        var removed = Number(x.d && x.d.removed) || answerId;
+        if (removed) { try { app.dispatchEvent(new CustomEvent('vb-answer-gone', { detail: { id: removed } })); } catch (e) {} }
         if (li) { var bot = li.querySelector('.ovt-bot'); if (bot) bot.remove(); li.removeAttribute('data-ai'); }
         showWait(); toBottom();
       })

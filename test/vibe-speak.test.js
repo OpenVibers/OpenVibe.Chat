@@ -44,12 +44,17 @@ t('the chat page offers read aloud, hidden and off until its script runs', async
     assert.equal(shared.status, 200, 'the shared engine is served');
 });
 
+/** A Network token as the browser holds it: a JWT whose payload names the account. */
+const jwt = (sub, n = 0) => ['eyJhbGciOiJSUzI1NiJ9', Buffer.from(JSON.stringify({ sub, iat: 1000 + n })).toString('base64url'), `sig${n}`].join('.');
+
 /** The page's speak box in a fresh window, with a browser voice and a Frame that record what they are asked. */
-function mount({ signedIn = true, store = {}, latest = 10, voices = [LOCAL], page = html, refuse = false, type = 'audio/mpeg', locks = null, timers = null } = {}) {
+function mount({ signedIn = true, store = {}, latest = 10, voices = [LOCAL], page = html, refuse = false, type = 'audio/mpeg', locks = null, timers = null, jar = signedIn ? { cookie: `ov_token=${jwt('usr_ann')}` } : null } = {}) {
     const box = /<fieldset class="vb-speak"[\s\S]*?<\/fieldset>/.exec(page)[0];
     const stop = /<button type="button" class="ovt-btn vb-speak-stop"[\s\S]*?<\/button>/.exec(page)[0];
     const dom = parseHTML(`<html><body><div id="vb">${stop}${box}</div></body></html>`);
     const document = dom.document;
+    // The browser's cookies (ov_token is readable by the page): a jar the test may change, as another tab would.
+    if (jar) Object.defineProperty(document, 'cookie', { configurable: true, get: () => jar.cookie || '' });
     // The page's window: an event target of its own (linkedom's will not take a navigator or a voice).
     const window = Object.assign(new EventTarget(), { Event: dom.window.Event, DomCustomEvent: dom.window.CustomEvent });
     const said = [], spoken = [], cancelled = [], fetches = [], audios = [];
@@ -57,6 +62,7 @@ function mount({ signedIn = true, store = {}, latest = 10, voices = [LOCAL], pag
     window.__OV_PAGE = { chat: { view: 'vibe', room: 'v-000000000000', latest, signedIn } };
     window.localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
     window.navigator = { language: 'en-US' };
+    window.atob = atob;
     window.SpeechSynthesisUtterance = function (text) { this.text = text; };
     window.speechSynthesis = {
         getVoices: () => voices,
@@ -558,6 +564,127 @@ t('rate-and-stop-leftovers: a saved speed off the list shows as it reads, and a 
     q.tap();
     assert.equal(q.audios[0].paused, true);
     assert.ok(q.revoked.includes('blob:First.'), 'the stopped sound\'s memory is let go');
+});
+
+t('answer-taken-back: an answer taken back (Try again, or deleted) is no longer read, nor paid for', async () => {
+    // Read with OpenVibe voices: the first piece plays, the second is asked for ahead; then the answer is taken back.
+    const p = mount({ store: { ...PAID } });
+    p.answer(vibe(11, LONG));
+    p.answer(vibe(12, 'The answer after it.'));
+    await settle();
+    p.fetches[0].ok();
+    await settle();
+    assert.equal(p.audios.length, 1);
+    assert.equal(p.fetches.length, 2, 'the second piece is asked for while the first plays');
+    p.$('#vb').dispatchEvent(new p.window.DomCustomEvent('vb-answer-gone', { detail: { id: 11 } }));
+    await settle();
+    assert.equal(p.audios[0].paused, true, 'its sound stops');
+    assert.equal(p.fetches[1].aborted, true, 'the piece asked for ahead is let go');
+    p.fetches[1].ok();
+    p.audios[0].onended && p.audios[0].onended();
+    await settle();
+    assert.deepEqual(p.fetches.map((f) => f.text).filter((x) => /third sentence/.test(x)), [], 'the rest of it is never paid for');
+    assert.equal(p.audios.length, 1, 'nothing more of it plays');
+    assert.deepEqual(p.fetches.slice(2).map((f) => f.text), ['The answer after it.'], 'the answer after it is still read');
+
+    // Taken back while it waits its turn: never read.
+    const d = mount({ store: { 'ov:speak': JSON.stringify({ on: true }) } });
+    d.answer(vibe(11, 'First.'));
+    d.answer(vibe(12, 'Taken back.'));
+    await settle();
+    d.$('#vb').dispatchEvent(new d.window.DomCustomEvent('vb-answer-gone', { detail: { id: 12 } }));
+    await d.finish();
+    await settle();
+    assert.deepEqual(d.said, ['First.']);
+
+    // vibe.js says so on both ways an answer goes: Try again on this page, and a removal from the room's socket.
+    const gone = [];
+    const dom = parseHTML('<div id="vb"><ol data-ovt-thread><li class="ovt-turn" data-ai="11"><div class="ovt-bot"><form class="vb-retry"><button type="submit">Try again</button></form></div></li><li class="ovt-turn" data-ai="12"><div class="ovt-bot"></div></li></ol></div>');
+    const app = dom.document.getElementById('vb');
+    app.addEventListener('vb-answer-gone', (e) => gone.push(e.detail.id));
+    const remove = VIBE_JS.slice(VIBE_JS.indexOf('  function removeMessage(id) {'), VIBE_JS.indexOf('  function connect() {'));
+    const retry = VIBE_JS.slice(VIBE_JS.indexOf('  // Try again: Vibe\'s last answer goes'), VIBE_JS.indexOf('  if (cfg.waiting) showWait();'));
+    const env = {
+        app, room: 'v-000000000000', CustomEvent: dom.window.CustomEvent, encodeURIComponent,
+        have: (id) => app.querySelector(`[data-ai="${Number(id)}"]`), showWait() {}, toBottom() {}, notice() {},
+        fetch: async () => ({ ok: true, json: async () => ({ removed: 11 }) }),
+    };
+    const removeMessage = vm.runInNewContext(`(function () { ${remove}; ${retry}; return removeMessage; })()`, env);
+    app.querySelector('.vb-retry').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+    removeMessage(12);
+    assert.deepEqual(gone, [11, 12]);
+});
+
+t('engine-switched-mid-reading: leaving OpenVibe voices stops paying at once, here or in another tab', async () => {
+    for (const how of ['here', 'other tab', 'unseen']) {
+        const store = { ...PAID };
+        const p = mount({ store });
+        p.answer(vibe(11, LONG));
+        await settle();
+        p.fetches[0].ok();
+        await settle();
+        assert.equal(p.fetches.length, 2);
+        if (how === 'here') p.change(p.$('[data-vb-speak-engine]'), 'device');
+        else {
+            store['ov:speak'] = JSON.stringify({ on: true, engine: 'device' });
+            if (how === 'other tab') p.window.dispatchEvent(Object.assign(new Event('storage'), { key: 'ov:speak' }));
+        }
+        await settle();
+        if (how !== 'unseen') assert.equal(p.fetches[1].aborted, true, `${how}: the piece asked for ahead is let go`);
+        p.fetches[1].ok();
+        await settle();
+        if (p.audios[0].onended) p.audios[0].onended();
+        await settle();
+        if (p.audios[1] && p.audios[1].onended) p.audios[1].onended();
+        await settle();
+        assert.equal(p.fetches.length, 2, `${how}: no piece is paid for after the person chose this device`);
+        // The next answer is read with the voice now chosen, free.
+        p.answer(vibe(12, 'Free now.'));
+        await settle();
+        assert.equal(p.fetches.length, 2, how);
+        assert.ok(p.said.includes('Free now.'), how);
+    }
+});
+
+t('account-switched-mid-reading: OpenVibe voices are paid only by the account the page was opened with', async () => {
+    const auth = (f) => f.init.headers.Authorization;
+    for (const next of ['someone else', 'signed out']) {
+        const jar = { cookie: `ov_token=${jwt('usr_ann')}` };
+        const p = mount({ store: { ...PAID }, jar });
+        p.answer(vibe(11, LONG));
+        await settle();
+        assert.equal(auth(p.fetches[0]), `Bearer ${jwt('usr_ann')}`);
+        p.fetches[0].ok();
+        await settle();
+        // In another tab the person signs out, or switches to another account.
+        jar.cookie = next === 'signed out' ? '' : `ov_token=${jwt('usr_bob')}`;
+        p.fetches[1].ok();
+        await settle();
+        p.audios[0].onended();
+        await settle();
+        if (p.audios[1]) p.audios[1].onended();
+        await settle();
+        assert.deepEqual(p.fetches.filter((f) => auth(f) !== `Bearer ${jwt('usr_ann')}`).map((f) => auth(f)), [], `${next}: nothing is sent for anyone else, nor unsigned`);
+        assert.equal(p.fetches.length, 2, `${next}: the third piece is not asked for`);
+        p.answer(vibe(12, 'Later.'));
+        await settle();
+        assert.equal(p.fetches.length, 2, `${next}: nor a later answer`);
+    }
+    // The same account with a fresh token (the 24 h token renewed) reads on.
+    const jar = { cookie: `ov_token=${jwt('usr_ann')}` };
+    const p = mount({ store: { ...PAID }, jar });
+    p.answer(vibe(11, LONG));
+    await settle();
+    p.fetches[0].ok();
+    await settle();
+    jar.cookie = `ov_token=${jwt('usr_ann', 1)}`;
+    p.fetches[1].ok();
+    await settle();
+    p.audios[0].onended();
+    await settle();
+    assert.equal(p.fetches.length, 3, 'a renewed token of the same account reads on');
+    assert.equal(auth(p.fetches[2]), `Bearer ${jwt('usr_ann', 1)}`);
 });
 
 t.run(async () => { if (h && h.close) await h.close(); });

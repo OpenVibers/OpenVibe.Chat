@@ -21,7 +21,12 @@
    the piece), and after a held-back sound nothing is read until the person taps or types on the page. With no voice
    picked, the browser's default voice is the one asked for, so the note's word on where the words go is the truth.
    The same chat open in two tabs of this browser reads each answer in one of them only (navigator.locks and a short
-   list in this site's storage), so it is heard, and paid for, once. */
+   list in this site's storage), so it is heard, and paid for, once.
+   Right before each piece is asked of OpenVibe voices it is checked again that the person still reads with them and
+   that the account signed in is still the one the page opened with: choosing this device's voice (here or in another
+   tab) stops paying at once, and after a sign-out or a switch to another account nothing more is sent, so nobody else
+   pays for this chat. An answer taken back (Try again, or deleted: vibe.js sends 'vb-answer-gone') stops being read,
+   or is never read when it still waits its turn. */
 (function () {
   'use strict';
   var cfg = (window.__OV_PAGE && window.__OV_PAGE.chat) || null;
@@ -32,6 +37,7 @@
   var FRAME = 'https://openvibe.network/api/frame';
   var readFrom = Number(cfg.latest) || 0;
   var spoken = {};
+  var taken = {};       // answers taken back: never read, even when their claim comes later
   var on = box.querySelector('[data-vb-speak-on]');
   var engine = box.querySelector('[data-vb-speak-engine]');
   var voice = box.querySelector('[data-vb-speak-voice]');
@@ -43,6 +49,17 @@
   var problem = '';
 
   function token() { var m = /(?:^|;\s*)ov_token=([^;]+)/.exec(document.cookie || ''); return m ? decodeURIComponent(m[1]) : ''; }
+  /** The account the browser is signed in as now: the Network token's subject (a renewed token is the same one). */
+  function who() {
+    var t = token(); if (!t) return '';
+    var body = t.split('.')[1];
+    if (body && typeof window.atob === 'function') {
+      try { var j = JSON.parse(window.atob(body.replace(/-/g, '+').replace(/_/g, '/'))); if (j && j.sub) return 'sub:' + j.sub; } catch (e) {}
+    }
+    return 'token:' + t;
+  }
+  // The account that opened this page: only it pays for OpenVibe voices here.
+  var payer = cfg.signedIn ? who() : '';
   function synth() { return S.deviceOk() ? window.speechSynthesis : null; }
   // OpenVibe voices are charged to the person: only someone signed in reads with them, whatever was saved.
   function paidOn(p) { return p.engine === 'openvibe' && !!cfg.signedIn; }
@@ -58,6 +75,7 @@
   var held = false;     // the browser held a sound back: nothing is read until the person taps or types on the page
   var audioUrl = null;  // the sound playing now, let go on Stop (a paused sound never ends)
   var ASK_MS = 20000;   // an OpenVibe voice that has not answered by then is given up
+  var current = null;   // { key, paid }: the reading under way
   /** A sound the browser will not play until the person has used the page. */
   function heldBack() { var e = new Error('Your browser held the sound back: tap the page once, and new answers are read aloud.'); e.held = true; return e; }
 
@@ -71,7 +89,22 @@
     try { var s = synth(); if (s) s.cancel(); } catch (e) {}
     if (audio) { try { audio.pause(); } catch (e) {} audio = null; }
     if (audioUrl) { try { URL.revokeObjectURL(audioUrl); } catch (e) {} audioUrl = null; }
+    current = null;
     setBusy(false);
+  }
+  /** Stop the reading under way only: what waits its turn is read next. */
+  function cut() {
+    var rest = queue.slice();
+    halt();
+    Array.prototype.push.apply(queue, rest);
+    pump();
+  }
+  /** Why a piece may not be asked of OpenVibe voices now (null when it may), checked right before each one is sent. */
+  function unpaid() {
+    var p = S.prefs();
+    if (!paidOn(p)) { var e = new Error('This device reads now'); e.quiet = true; return e; }
+    if (!payer || who() !== payer) return new Error('You signed out or switched accounts: reload the page to read with OpenVibe voices.');
+    return null;
   }
   /** Wait for fn(done) to call done, or for a Stop: whichever comes first. */
   function until(fn) {
@@ -138,6 +171,8 @@
     // A sound that comes after its reading stopped or failed is let go, and a request that fails then is nobody's error.
     // A request has ASK_MS to answer: a Frame that hangs does not hold every later answer back.
     function ask(piece) {
+      var no = unpaid();
+      if (no) { var r = Promise.reject(no); r.then(null, function () {}); return r; }
       var timer = null;
       var f = new Promise(function (resolve, reject) {
         timer = setTimeout(function () { reject(new Error('The voice did not answer in time')); if (ctl) { try { ctl.abort(); } catch (e) {} } }, ASK_MS);
@@ -180,26 +215,37 @@
   function pump() {
     if (busy || !queue.length || gone) return;
     var mine = gen;
+    var item = queue.shift();
+    current = { key: item.key, paid: paidOn(S.prefs()) };
     setBusy(true);
     problem = '';
-    read(queue.shift(), mine).then(null, function (err) {
+    read(item, mine).then(null, function (err) {
       if (mine !== gen) return;                    // a stopped reading's failure is not this one's
+      if (err && err.quiet) return;                // the person chose this device's voice: the rest is read with it
       problem = (err && err.message) || 'Reading aloud stopped';
       if (err && err.held) held = true;
       queue.length = 0;
       paint();
     }).then(function () {
       if (mine !== gen) return;                    // stopped: the generation that followed owns the speaker
+      current = null;
       setBusy(false);
       pump();
     });
   }
-  function say(text, who) {
+  function say(text, name, key) {
     var words = S.speakable(text);
     if (!words || gone || held) return;
-    queue.push({ text: who ? who + ': ' + words : words });
+    queue.push({ text: name ? name + ': ' + words : words, key: key || '' });
     pump();
   }
+  /** An answer taken back: out of the queue, and its reading stopped when it is the one under way. */
+  function drop(key) {
+    for (var i = queue.length - 1; i >= 0; i--) if (queue[i].key === key) queue.splice(i, 1);
+    if (current && current.key === key) cut();
+  }
+  /** Paid no longer (this device's voice chosen, here or in another tab): a paid reading under way stops at once. */
+  function unpay() { if (current && current.paid && !paidOn(S.prefs())) cut(); }
 
   // ── The options ──
   function option(value, label) { var o = document.createElement('option'); o.value = value; o.textContent = label; return o; }
@@ -248,11 +294,12 @@
   engine.addEventListener('change', function () {
     problem = '';
     S.save({ engine: engine.value === 'openvibe' && cfg.signedIn ? 'openvibe' : 'device', voice: '' });
+    unpay();
     paint();
   });
   voice.addEventListener('change', function () { S.save({ voice: voice.value }); paint(); });
   rate.addEventListener('change', function () { S.save({ rate: Number(rate.value) || 1 }); });
-  tryB.addEventListener('click', function () { problem = ''; halt(); say('This is how answers will sound.'); paint(); });
+  tryB.addEventListener('click', function () { problem = ''; halt(); say('This is how answers will sound.', '', 'try'); paint(); });
   if (stopB) stopB.addEventListener('click', halt);
   // The person used the page: the browser lets it sound now.
   function unhold() { if (!held) return; held = false; problem = ''; paint(); }
@@ -277,13 +324,13 @@
     }
     if (take()) fn();
   }
-  function sayOnce(key, text, who) {
+  function sayOnce(key, text, name) {
     if (held) return;
-    claim(key, function () { if (!gone && !held && S.prefs().on) say(text, who); });
+    claim(key, function () { if (!gone && !held && S.prefs().on && !taken[key]) say(text, name, key); });
   }
 
   // The choice changed in another tab on this site: follow it, and stop when it was turned off.
-  function follow() { if (!S.prefs().on) halt(); paint(); }
+  function follow() { if (!S.prefs().on) halt(); else unpay(); paint(); }
   window.addEventListener('ov-speak-prefs', follow);
   window.addEventListener('storage', function (e) { if (e.key === 'ov:speak') follow(); });
   // Leaving the page stops it: nothing is read for a page that is gone, nor while it sits in the back-forward cache.
@@ -308,6 +355,14 @@
     spoken[id] = true;
     var name = String(m.display_name || '').trim();
     sayOnce('m' + id, String(m.message || ''), name && name !== 'Vibe' ? name : '');
+  });
+
+  // An answer taken back (Try again, or deleted in this chat): vibe.js says which.
+  app.addEventListener('vb-answer-gone', function (e) {
+    var id = Number(e && e.detail && e.detail.id) || 0;
+    if (!id) return;
+    taken['m' + id] = true;
+    drop('m' + id);
   });
 
   paint();
