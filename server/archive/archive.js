@@ -48,12 +48,14 @@
  * (timestamp, ref); after/before are inclusive ISO timestamp bounds.
  */
 const { platformOf } = require('../chat/relay-visibility');
+const { createBlackouts } = require('./blackouts');
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ROOM_KINDS = "('community', 'party')";
 
 const PUBLIC_DAYS_MAX = 10000;
 
 function createChatArchive(db) {
+    const blackouts = createBlackouts({ database: db });   // words covered with a black bar in every answer
     const clampLimit = (v, dflt = 50, max = 200) => {
         const n = Number(v);
         return Number.isFinite(n) && n > 0 ? Math.min(max, Math.floor(n)) : dflt;
@@ -155,14 +157,14 @@ function createChatArchive(db) {
         const want = platformOf(v);
         if (want) { parts.push(`${sourcePlatform} = ?`); params.push(want); } else parts.push('1 = 0');
     };
-    // Room visibility mirrors normal Chat for an anonymous reader (server/rooms): the room
-    // itself public and unarchived, never an assistant (Vibe) room, never the staff room
-    // (workspace + slug 'staff' — staff's own, nobody else reads it), and a server channel
-    // only under a public, unarchived server.
+    // Room rules for an anonymous reader (server/rooms): never an assistant (Vibe) room,
+    // never the staff room (workspace + slug 'staff' — staff's own, nobody else reads it).
     // postAsAi stores the reserved user id 0 plus ai_member_id, not a person's subject.
-    const ROOM_PUBLIC = `rm.is_deleted = 0 AND rm.archive_removed_at IS NULL AND r.visibility = 'public' AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
+    // An original public post may stay archived after the room closes, but only when
+    // its current text was also written publicly. Both proofs are set by database
+    // triggers; reopening the room does not make private or legacy revisions public.
+    const ROOM_PUBLIC = `rm.is_deleted = 0 AND rm.archive_removed_at IS NULL AND rm.was_public = 1 AND rm.archive_revision_public AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
         AND COALESCE(r.assistant, 0) = 0 AND NOT (COALESCE(r.workspace, 0) = 1 AND r.slug = 'staff')
-        AND (r.server_id IS NULL OR (s.visibility = 'public' AND s.archived_at IS NULL))
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(rm.subject_id, cu.subject_id))
         AND (rm.user_id IS NULL OR (rm.user_id = 0 AND rm.ai_member_id IS NOT NULL) OR COALESCE(rm.subject_id, cu.subject_id) IS NOT NULL)`;
 
@@ -200,17 +202,18 @@ function createChatArchive(db) {
         if (row._is_anon || row._uid == null) return { kind: 'anon', name: 'guest' };
         return { kind: 'deleted', name: 'deleted account', subjectId: row._subject || null };
     }
-    function shape(row) {
+    function shape(row, cover) {
         if (!row) return null;
+        const author = authorOf(row);
         return {
             ref: row.ref,
             source: row.source,
             scope: row.source === 'room' ? 'room' : row.source === 'log' ? 'relay' : (row._is_global ? 'global' : 'channel'),
-            relayChannel: row.source === 'log' ? { platform: row._platform, id: row._relay_channel || null, name: row._relay_channel_name || null } : null,
+            relayChannel: row.source === 'log' ? { platform: row._platform, id: row._relay_channel || null, name: cover(row._relay_channel_name || null) } : null,
             roomId: row.room_id != null ? Number(row.room_id) : null,
             serverId: row.server_id != null ? Number(row.server_id) : null,
-            author: authorOf(row),
-            text: row.text,
+            author: { ...author, name: cover(author.name) },
+            text: cover(row.text),
             timestamp: row.ts,
             editedAt: row.edited_at || null,
             replyToRef: row.reply_to_id != null ? `c${row.reply_to_id}` : null,
@@ -223,6 +226,7 @@ function createChatArchive(db) {
         const scope = opts.scope || null;
         const dir = opts.order === 'desc' ? 'DESC' : 'ASC';
         const limit = clampLimit(opts.limit);
+        const black = await blackouts.load();
         const platform = opts.platform ? (platformOf(opts.platform) || String(opts.platform)) : null;
         const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform, relayOnly: scope === 'relay' }) : null;
         // Channel/stream scope: deliberately empty until Live confirms a stream is
@@ -237,7 +241,10 @@ function createChatArchive(db) {
             const t = q == null ? '' : String(q).trim();
             if (!t) return [];
             params.push(t);
-            return [`to_tsvector('simple', ${expr}) @@ plainto_tsquery('simple', ?)`];
+            const found = [`to_tsvector('simple', ${expr}) @@ plainto_tsquery('simple', ?)`];
+            // A line is not found by a word it covers: what is left of it must answer the search as well.
+            if (black.source) { params.push(black.source, t); found.push(`to_tsvector('simple', regexp_replace(${expr}, ?, ' ', 'gi')) @@ plainto_tsquery('simple', ?)`); }
+            return found;
         };
 
         const branches = [];
@@ -310,7 +317,7 @@ function createChatArchive(db) {
         const rows = await db.all(sql, allParams);
         const page = rows.slice(0, limit);
         return {
-            messages: page.map(shape),
+            messages: page.map((r) => shape(r, black.cover)),
             nextCursor: rows.length > limit && page.length ? encodeCursor({ ts: page[page.length - 1].ts, ref: page[page.length - 1].ref, n: Number(page[page.length - 1].numeric_id), s: page[page.length - 1].source }) : null,
         };
     }
@@ -389,7 +396,8 @@ function createChatArchive(db) {
                 after = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (ov_ts(cm.timestamp) > ov_ts(?) OR (ov_ts(cm.timestamp) = ov_ts(?) AND cm.id > ?)) ORDER BY ov_ts(cm.timestamp) ASC, cm.id ASC LIMIT ?`, [...scopeParams, target.ts, target.ts, target.numeric_id, n]);
             }
         }
-        return { message: shape(target), before: before.reverse().map(shape), after: after.map(shape) };
+        const { cover } = await blackouts.load();
+        return { message: shape(target, cover), before: before.reverse().map((r) => shape(r, cover)), after: after.map((r) => shape(r, cover)) };
     }
 
     async function person(name, opts = {}) {
@@ -427,7 +435,7 @@ function createChatArchive(db) {
         return {
             ref: String(name),
             kind,
-            displayName,
+            displayName: (await blackouts.load()).cover(displayName),
             subjectId: kind === 'unknown' ? null : (pred && pred.user && pred.user.subject_id) || subjectId,
             platform: kind === 'unknown' ? null : platform || (probe && probe.platform) || null,
             counts: { chat: chatCount, rooms: roomCount, relay: logCount, total },
@@ -487,6 +495,8 @@ function createChatArchive(db) {
              FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id
              LEFT JOIN ctx_users cu ON cu.id = rm.user_id
              WHERE ${ROOM_PUBLIC}
+               AND r.visibility = 'public'
+               AND (r.server_id IS NULL OR (s.visibility = 'public' AND s.archived_at IS NULL))
                AND rm.created_at >= ? AND rm.created_at < ?
                AND ov_ts(rm.created_at) >= ov_ts(?) AND ov_ts(rm.created_at) < ov_ts(?)
              GROUP BY 1, 2, 3, 4, 5 ORDER BY 1 DESC, 2 ASC, 4 ASC LIMIT ?`, [from, to, after, before, fetchLimit]);
@@ -530,7 +540,8 @@ function createChatArchive(db) {
     }
 
     // The rooms and server channels with the most public messages in the recent window,
-    // with their newest day (one grouped read for the /logs index; only public rooms).
+    // with their newest day. The /logs directory may advertise current public
+    // labels only; the independent archive readers still show eligible older text.
     async function busiestRooms({ since, limit = 12 } = {}) {
         const n = Math.max(1, Math.min(24, Number.isSafeInteger(Number(limit)) ? Number(limit) : 12));
         const rows = await db.all(`SELECT r.slug AS room_slug, r.channel_slug AS channel_slug, r.name AS room_name,
@@ -540,6 +551,8 @@ function createChatArchive(db) {
             LEFT JOIN chat_servers s ON s.id = r.server_id
             LEFT JOIN ctx_users cu ON cu.id = rm.user_id
             WHERE ${ROOM_PUBLIC} AND rm.created_at >= ?
+              AND r.visibility = 'public'
+              AND (r.server_id IS NULL OR (s.visibility = 'public' AND s.archived_at IS NULL))
             GROUP BY r.id, r.slug, r.channel_slug, r.name, s.id, s.slug, s.name
             ORDER BY message_count DESC, day DESC, r.id ASC LIMIT ?`, [String(since || ''), n]);
         return rows.map((r) => ({
