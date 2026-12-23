@@ -640,7 +640,10 @@ class ChatServer {
                 client.roomId = room.id;
                 client.roomSlug = room.slug;
                 if (previous) await this._afterPresence(previous.id, previous.slug);
-                this.sendTo(ws, { type: 'room_joined', room: room.slug, kind: a.kind, role: a.role, subject: client.user?.subject_id || null, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk } });
+                // answers_by_ref: this release answers every room_message that carries a ref (room_sent or room_error with
+                // the ref), so the page may keep a send until its answer. The previous release does not say it and never
+                // answers by ref; a page keeping sends for it would list every stored one as not confirmed.
+                this.sendTo(ws, { type: 'room_joined', room: room.slug, kind: a.kind, role: a.role, subject: client.user?.subject_id || null, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk }, answers_by_ref: true });
                 // The shared clock and the control lease are the room's, not the socket's: a member joining
                 // gets the current timeline and the current holder (common.sync-clock@1, common.control-lease@1).
                 await this.sendRoomState(room, ws);

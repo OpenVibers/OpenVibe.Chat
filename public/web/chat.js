@@ -2148,10 +2148,17 @@
     }
     function connect() {
       ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
+      answered = null;
       ws.onopen = function () { delay = 1000; ws.send(JSON.stringify({ type: 'join_room', room: cfg.room, token: sessionToken() })); if (opened) catchUpRoom(); opened = true; };
       ws.onmessage = function (ev) {
         var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
-        if (m.type === 'room_joined') { if (live) live.hidden = false; }
+        if (m.type === 'room_joined') {
+          if (live) live.hidden = false;
+          // A server that does not answer sends by their ref (the previous release, during a deploy or after a
+          // rollback) would never settle one: they are not kept for it, or each stored one would be listed as not confirmed.
+          answered = !!m.answers_by_ref;
+          if (!answered) pending = {};
+        }
         else if (m.type === 'room_message' && m.room === cfg.room && m.message) {
           latest = Math.max(latest, Number(m.message.id) || 0);
           append(roomItem(m.message), m.message.id);
@@ -2198,12 +2205,13 @@
     // apart from what is being typed, so two refusals, a late one, or the same words twice never merge into one
     // message. Unknown (it may be stored): never back in the box, listed as not confirmed. Nothing is sent again
     // unless the person presses Send again.
-    var pending = {}, held = null;
+    // answered: whether this socket's server answers each send by its ref (room_joined.answers_by_ref); null until it joins.
+    var pending = {}, held = null, answered = null;
     function newRef() { return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
     function boxEmpty() { return !input.value.trim() && !pickedFiles(form).length; }
     function sendRoom(send) {
       var ref = newRef();
-      pending[ref] = send;
+      if (answered !== false) pending[ref] = send;
       ws.send(JSON.stringify({ type: 'room_message', message: send.text, attachments: send.files, ref: ref }));
       recordChatView();
     }

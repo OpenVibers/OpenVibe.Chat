@@ -195,7 +195,39 @@ const BOX = `(() => { const i = document.getElementById('oc-input'), e = documen
             assert.strictEqual(s.value, '', JSON.stringify(s));
             await p.close();
         } finally { rooms.post = realPost; rooms.messageById = realById; rooms.bySlug = realBySlug; }
-        console.log('room-refused-draft-chrome: a slow-mode refusal keeps the words in the box with focus at 390 and 1280 px; an allowed send still empties it once; late, repeated, identical, file and unconfirmed sends stay apart from the typing; a stored send behind a newer cursor is recovered by its id; a failed room read and a closed socket never leave a send unseen');
+
+        // This page beside the previous release's server (a deploy's window: the new chat.js is on disk before the
+        // restart; or a rollback). That server answers no send by its ref: no room_sent, no ref or outcome on a
+        // refusal, and its room_joined does not say answers_by_ref. A send it stored is in the room, so a closed
+        // socket must not list it as "Not confirmed" (with Send again, a second copy).
+        const realSendTo = h.chatServer.sendTo;
+        h.chatServer.sendTo = function (sock, data) {
+            if (data && data.type === 'room_sent') return;
+            if (data && typeof data === 'object' && !Array.isArray(data)) {
+                const { ref: _r, outcome: _o, answers_by_ref: _a, ...older } = data;
+                return realSendTo.call(this, sock, older);
+            }
+            return realSendTo.call(this, sock, data);
+        };
+        try {
+            try { await rooms.create(alice, { name: 'Open Lane', slug: 'open-lane', topic: 'No slow mode' }); } catch (e) { if (e.code !== 'rooms.taken') throw e; }
+            const p = await fast.openPage(browser, null, { width: 1280, height: 850 });
+            await p.send('Network.setCookie', { name: 'ov_token', value: alice.token, url: h.base });
+            await p.goto(`${h.base}/r/open-lane`, { maxMs: 10000 });
+            const joined = `(() => { const l = document.getElementById('oc-live'); return !!(l && !l.hidden && document.getElementById('oc-input')); })()`;
+            assert.ok(await fast.waitFor(p, joined, { timeout: 10000 }), 'the open room\'s socket joined');
+            await p.evaluate(`(() => { const i = document.getElementById('oc-input'); i.focus(); })()`);
+            await p.send('Input.insertText', { text: 'stored by the older server' });
+            for (const type of ['rawKeyDown', 'char', 'keyUp']) await p.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: type === 'char' ? '\r' : undefined });
+            assert.ok(await fast.waitFor(p, `[...document.querySelectorAll('[data-id]')].some((x) => /stored by the older server/.test(x.textContent))`, { timeout: 6000 }), 'the older server stored it and the room shows it');
+            for (const [sock, info] of h.chatServer.clients) if (info.roomSlug === 'open-lane' && info.user && Number(info.user.id) === Number(alice.id)) sock.terminate();
+            assert.ok(await fast.waitFor(p, `(() => { const l = document.getElementById('oc-live'); return !!(l && l.hidden); })()`, { timeout: 6000 }), 'the socket closed');
+            assert.ok(await fast.waitFor(p, joined, { timeout: 10000 }), 'the socket joined again');
+            const s = await p.evaluate(`[...document.querySelectorAll('.oc-held-item')].map((li) => li.textContent)`);
+            assert.deepStrictEqual(s, [], `a send the previous release stored is not listed as not confirmed: ${JSON.stringify(s)}`);
+            await p.close();
+        } finally { h.chatServer.sendTo = realSendTo; }
+        console.log('room-refused-draft-chrome: a slow-mode refusal keeps the words in the box with focus at 390 and 1280 px; an allowed send still empties it once; late, repeated, identical, file and unconfirmed sends stay apart from the typing; a stored send behind a newer cursor is recovered by its id; a failed room read and a closed socket never leave a send unseen; beside the previous release a stored send is never listed as not confirmed');
     } finally {
         if (browser) await browser.close();
         await h.close();
