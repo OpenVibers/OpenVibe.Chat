@@ -6,6 +6,7 @@
  * Every page reads without JavaScript: the server prints UTC (or the ?tz= zone), the script only rewrites the times,
  * puts the day headings where the reader's midnight is, copies a link and opens the removal form.
  */
+const { BAR } = require('./blackouts');
 const brands = require('openvibe-shared/brands');
 const glyphs = require('openvibe-shared/glyphs');
 const { esc } = require('../web/layout');
@@ -28,6 +29,8 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-author{font-weight:650;margin-right:.25rem}
 .ov-logs-author a{color:inherit}
 .ov-logs-text{overflow-wrap:anywhere;white-space:pre-wrap}
+.ov-logs-black{display:inline-block;height:1.05em;line-height:1.05em;border-radius:.2em;background:currentColor;opacity:.8;vertical-align:-.16em;user-select:none;overflow:hidden;white-space:nowrap}
+.ov-logs-list.ov-logs-words .ov-logs-line{grid-template-columns:minmax(0,1fr) auto;align-items:center}.ov-logs-words form{margin:0}.ov-logs-words small{display:block;color:var(--dim)}
 .ov-logs-remove-link{display:grid;place-items:center;width:1.75rem;height:1.75rem;margin-top:-.1rem;border-radius:.45rem;color:var(--dim);opacity:.5;font-size:.86rem}
 .ov-logs-remove-link:hover,.ov-logs-remove-link:focus-visible{opacity:1;background:var(--soft);text-decoration:none}
 .ov-logs-day,.ov-logs-in{display:flex;align-items:center;gap:.7rem;font-size:.82rem;color:var(--dim)}
@@ -100,6 +103,7 @@ function platformMark(slug) {
 }
 
 function authorHref(a, tz = null) {
+    if (String(a.name || '').includes(BAR)) return null;   // the address would be the covered name
     if (a.kind === 'relay') return `/logs/u/${encodeURIComponent(a.name || '')}?platform=${encodeURIComponent(a.platform || '')}${tz ? `&tz=${encodeURIComponent(tz)}` : ''}`;
     // An account links by its stable subject only: old messages of a renamed account still land on the same page. Rows without
     // a subject have no durable identity (a name link could open the wrong person's history), so the name stays plain.
@@ -107,9 +111,12 @@ function authorHref(a, tz = null) {
     return null;
 }
 function authorHtml(m, tz = null) {
-    const a = m.author || {}, href = authorHref(a, tz), name = esc(a.name || 'guest');
+    const a = m.author || {}, href = authorHref(a, tz), name = bars(esc(a.name || 'guest'));
     return `${a.kind === 'relay' ? `${platformMark(a.platform)} ` : ''}${href ? `<a href="${esc(href)}">${name}</a>` : name}`;
 }
+
+/** Covered words (server/archive/blackouts.js) as a bar, with a name for a screen reader. Takes escaped text. */
+const bars = (safe) => safe.split(BAR).join(`<span class="ov-logs-black" role="img" aria-label="covered" title="Covered: private">${BAR}</span>`);
 
 /** Escape text, then mark the (escaped) query's matches. Split/join keeps escaping honest. */
 function markedText(text, q) {
@@ -145,7 +152,7 @@ function line(m, { q = '', target = false, tz = null } = {}) {
     const href = `/logs/m/${esc(m.ref)}${tzQuery(tz)}`;
     const at = `<a class="ov-logs-at" href="${href}" title="Open this line"><time datetime="${esc(isoOf(m.timestamp))}">${esc(clockOf(m.timestamp, tz))}</time></a>`;
     return `<li class="ov-logs-line${target ? ' ov-logs-target" id="target"' : `" id="${esc(m.ref)}"`}>${at}`
-        + `<div class="ov-logs-body"><span class="ov-logs-author">${authorHtml(m, tz)}</span> <span class="ov-logs-text">${markedText(m.text, q)}</span></div>`
+        + `<div class="ov-logs-body"><span class="ov-logs-author">${authorHtml(m, tz)}</span> <span class="ov-logs-text">${bars(markedText(m.text, q))}</span></div>`
         + `<a class="ov-logs-remove-link" href="${href}#request-removal" title="Request removal">${icon('flag')}<span class="ov-logs-vh">Request removal</span></a></li>`;
 }
 
@@ -190,5 +197,5 @@ var c=r.querySelector('[data-copy]');if(c&&navigator.clipboard){c.hidden=false;c
 
 module.exports = {
     CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, clockOf, dayTitle, dayChip, whenWords, tzQuery, icon,
-    platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote,
+    platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote, bars,
 };
