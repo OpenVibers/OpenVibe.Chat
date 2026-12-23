@@ -5,13 +5,17 @@
  * wrote. Unset, the reply is posted as it came (only the 4000-character body limit holds it).
  *
  * What counts:
- * - a sentence, as Intl.Segmenter finds it, inside each line ("Mr. Smith" stays one sentence; 。！？ end one too);
- * - a list (lines starting with -, *, •, + or 1. / 1)) counts as one sentence, and keeps at most LIST_ITEMS items;
+ * - a sentence, as Intl.Segmenter finds it, inside each paragraph ("Mr. Smith" stays one sentence; 。！？ end one too).
+ *   A line that ends without a sentence's mark runs on into the next ("within 14 days\nunless it was used." is one);
+ * - a list (lines starting with -, *, •, + or 1. / 1), an indented line under an item belonging to it) counts as one
+ *   sentence, and keeps at most LIST_ITEMS items;
+ * - a fenced code block (```) or a pipe table (| … |) counts as one sentence and is kept whole or not at all: the widget
+ *   draws Vibe's reply as Markdown (public/web/vibe-md.js), and half a fence or a table's header alone draws as junk;
  * - a link that only says where a fact came from ("Source: https://…", "[FAQ](https://…)") never counts, and is kept
  *   even after a cut (at most two), because the prompt asks Vibe to name its sources;
  * - blank lines never count.
  * A cut always falls between sentences, so the visitor reads whole sentences; a line ending in ":" left dangling by
- * the cut (a list's lead-in) goes too.
+ * the cut (a list's, a block's or a table's lead-in) goes too.
  */
 
 const SENTENCES = new Intl.Segmenter('und', { granularity: 'sentence' });
@@ -19,6 +23,18 @@ const LIST_ITEMS = 6;
 const LIST = /^\s*(?:[-*•+]|\d{1,3}[.)])\s+\S/u;
 const URL_RE = /https?:\/\/\S+/giu;
 const MD_LINK = /!?\[([^\]]*)\]\([^)]*\)/gu;
+// The blocks vibe-md.js draws whole: a fence runs from ``` to the next bare ``` (or the end), a table over | lines.
+const FENCE_OPEN = /^\s*```/u;
+const FENCE_CLOSE = /^\s*```\s*$/u;
+const TABLE = /^\s*\|/u;
+const INDENTED = /^[ \t]+\S/u;
+// A line whose last mark (before closing quotes or brackets) ends a sentence; any other line runs on into the next.
+const ENDS = /[.!?。！？…][”’"')\]]*\s*$/u;
+// "ext. 5", "Art. 6", "approx. 10": Intl.Segmenter breaks after a word's full stop before a number in some contexts
+// ("Call 555-1234 ext. 5. We answer." read "Call 555-1234 ext."). A number after a word's full stop starts no
+// sentence here; joining "3 days. 5 more." counts two as one, and the cut still falls between whole sentences.
+const WORD_DOT = /\p{L}\.\s+$/u;
+const DIGIT_FIRST = /^\p{N}/u;
 // "Mr. Smith", "St. Louis", "9 a.m. Monday", "the U.S. Army", "(e.g. Paris", "J. Smith": a title's, a dotted
 // abbreviation's or an initial's full stop ends no sentence (Intl.Segmenter breaks before a capital). Joining one that
 // does end a sentence ("open at 9 a.m. Call then.") counts two as one: the cut still falls between whole sentences.
@@ -30,20 +46,47 @@ function isCite(t) {
     return wordsIn(t.replace(MD_LINK, '$1 ').replace(URL_RE, ' ')) <= 3;
 }
 
+/** One paragraph's sentences: Intl.Segmenter over the paragraph read as one line, cut back out of it exactly. */
+function sentencesOf(para, out) {
+    const flat = para.replace(/[\r\n]/gu, ' ');   // same length: the segment indices are the paragraph's
+    const segs = [...SENTENCES.segment(flat)].map(({ index, segment }) => para.slice(index, index + segment.length));
+    let carry = '';
+    segs.forEach((seg, k) => {
+        const next = segs[k + 1];
+        if (ABBR.test(seg) || (next !== undefined && WORD_DOT.test(seg) && DIGIT_FIRST.test(next))) { carry += seg; return; }
+        const t = carry + seg;
+        carry = '';
+        out.push({ text: t, kind: isCite(t) ? 'cite' : 'sentence' });
+    });
+    if (carry) out.push({ text: carry, kind: 'sentence' });
+}
+
 /** The reply as units, in order, whose texts join back to it exactly. */
 function units(text) {
     const out = [];
-    for (const line of text.split(/(?<=\n)/u)) {
-        if (!line.trim()) { out.push({ text: line, kind: 'blank' }); continue; }
-        if (LIST.test(line)) { out.push({ text: line, kind: 'item' }); continue; }
-        let carry = '';
-        for (const { segment } of SENTENCES.segment(line)) {
-            if (ABBR.test(segment)) { carry += segment; continue; }
-            const t = carry + segment;
-            carry = '';
-            out.push({ text: t, kind: isCite(t) ? 'cite' : 'sentence' });
+    const lines = text.split(/(?<=\n)/u);
+    const plain = (l) => l.trim() && !FENCE_OPEN.test(l) && !TABLE.test(l) && !LIST.test(l);
+    for (let i = 0; i < lines.length;) {
+        const line = lines[i];
+        let j = i + 1;
+        if (!line.trim()) { out.push({ text: line, kind: 'blank' }); i = j; continue; }
+        if (FENCE_OPEN.test(line)) {
+            while (j < lines.length && !FENCE_CLOSE.test(lines[j])) j += 1;
+            j = Math.min(j + 1, lines.length);
+            out.push({ text: lines.slice(i, j).join(''), kind: 'block' }); i = j; continue;
         }
-        if (carry) out.push({ text: carry, kind: 'sentence' });
+        if (TABLE.test(line)) {
+            while (j < lines.length && TABLE.test(lines[j])) j += 1;
+            out.push({ text: lines.slice(i, j).join(''), kind: 'block' }); i = j; continue;
+        }
+        if (LIST.test(line)) {
+            while (j < lines.length && INDENTED.test(lines[j]) && plain(lines[j])) j += 1;
+            out.push({ text: lines.slice(i, j).join(''), kind: 'item' }); i = j; continue;
+        }
+        // A paragraph: lines that run on (no sentence's mark at the end), never across a source line.
+        while (j < lines.length && plain(lines[j]) && !ENDS.test(lines[j - 1]) && !isCite(lines[j - 1]) && !isCite(lines[j])) j += 1;
+        sentencesOf(lines.slice(i, j).join(''), out);
+        i = j;
     }
     return out;
 }
@@ -72,7 +115,12 @@ function capSentences(text, max, { listItems = LIST_ITEMS } = {}) {
             continue;
         }
         if (u.kind === 'blank' || u.kind === 'cite') { kept.push(u); continue; }
-        if (u.kind === 'item') {
+        if (u.kind === 'block') {
+            // A code block or a table: one sentence, whole or not at all; like a list, it rides with a lone lead-in.
+            inList = false;
+            if (!(count >= max && leadInOnly(kept))) count += 1;
+            if (count > max) { cut = true; continue; }
+        } else if (u.kind === 'item') {
             // A list counts as one sentence; with the cap reached on a lead-in that is the reply's only sentence
             // ("Our hours:" at a cap of one), the list rides with it, or the visitor would read the lead-in alone.
             if (!inList) { inList = true; items = 0; if (!(count >= max && leadInOnly(kept))) count += 1; }

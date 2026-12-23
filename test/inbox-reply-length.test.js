@@ -66,6 +66,39 @@ t('with a cap of one, a lead-in and its list are the reply, never the lead-in al
     assert.equal(capSentences('We ship fast. Our hours:\n- Mon\n- Tue', 1).text, 'We ship fast.', 'a lead-in after the first sentence still goes with the cut');
 });
 
+t('a sentence wrapped over two lines is one sentence, never cut at the line break', () => {
+    // At a cap of one the visitor read "You can cancel within 14 days": the policy without its condition.
+    assert.equal(capSentences('You can cancel within 14 days\nunless the item was used. Ask us.', 1).text, 'You can cancel within 14 days\nunless the item was used.');
+    assert.equal(capSentences('We are open on\nMonday to Friday. Call us.', 1).text, 'We are open on\nMonday to Friday.');
+    // A lead-in over plain lines: the visitor read "Our hours:" alone.
+    assert.equal(capSentences('Our hours:\nMon 9-5\nTue 9-5', 1).text, 'Our hours:\nMon 9-5\nTue 9-5');
+    assert.equal(capSentences('One.\nTwo.\nThree.', 2).text, 'One.\nTwo.', 'a line that ends a sentence still ends it');
+    assert.equal(capSentences('Thanks for asking.\nSource: https://example.com/a\nBye.', 1).text, 'Thanks for asking.\nSource: https://example.com/a', 'a source line runs into nothing');
+});
+
+t('a word\'s full stop before a number ends no sentence, so the number is never cut off', () => {
+    assert.equal(capSentences('Call 555-1234 ext. 5. We answer.', 1).text, 'Call 555-1234 ext. 5.');
+    assert.equal(capSentences('See Art. 6 GDPR for this. Thanks.', 1).text, 'See Art. 6 GDPR for this.');
+    assert.equal(capSentences('Price is $3.50. Tax is 2.5%. Total 6.', 1).text, 'Price is $3.50.', 'a number\'s own full stop still ends one');
+});
+
+t('a code block or a table counts as one sentence and is kept whole or not at all', () => {
+    // The widget draws Vibe's reply as Markdown: the visitor read "```" alone, or an unclosed fence, or a table's header.
+    assert.equal(capSentences('```\ncode line one.\ncode two.\n```\nDone.', 1).text, '```\ncode line one.\ncode two.\n```');
+    assert.equal(capSentences('Hi there.\n```\nnpm install acme.\nnpm start.\n```\nThat is all.', 2).text, 'Hi there.\n```\nnpm install acme.\nnpm start.\n```');
+    assert.equal(capSentences('Hi there.\n```\nnpm install acme.\nnpm start.\n```\nThat is all.', 1).text, 'Hi there.', 'a block after the cap goes whole');
+    const embed = 'Add this to your page:\n```html\n<script src="https://example.com/w.js"></script>\n```';
+    assert.equal(capSentences(`${embed}\nThat is all.`, 1).text, embed, 'a block rides with a lone lead-in');
+    const table = '| Day | Hours |\n|---|---|\n| Mon | 9-5 |\n| Tue | 9-5 |';
+    assert.equal(capSentences(`${table}\nCall us.`, 1).text, table);
+    assert.equal(capSentences(`Our hours:\n${table}\n\nCall us.`, 1).text, `Our hours:\n${table}`);
+    assert.equal(capSentences(`We ship fast. Our hours:\n${table}`, 1).text, 'We ship fast.', 'a lead-in after the first sentence goes with its table');
+});
+
+t('an indented line under a list item stays with its item', () => {
+    assert.equal(capSentences('- Mon 9-5, closed\n  at lunch\n- Tue 9-5\nCall us.', 1).text, '- Mon 9-5, closed\n  at lunch\n- Tue 9-5');
+});
+
 let failed = 0;
 for (const [name, fn] of cases) {
     try { fn(); console.log(`ok - ${name}`); } catch (e) { failed += 1; console.log(`not ok - ${name}\n${e.stack}`); }

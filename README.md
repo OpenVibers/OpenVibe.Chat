@@ -588,8 +588,9 @@ for people and for companies, with "direct live support with an agent", "fully m
   person. A person's reply takes the conversation (`open`) and Vibe stays quiet in it; resolving it closes it, and the
   visitor's next message starts a new one.
   `CHAT_INBOX_AI_MAX_SENTENCES` (unset = no cap; 1 to 12) holds each Vibe reply to that many sentences on the reply
-  itself, not only in the prompt: a list counts as one (at most 6 items), a line that only gives a source link never
-  counts and survives the cut, and the cut falls between whole sentences.
+  itself, not only in the prompt: a list counts as one (at most 6 items), a code block or a table counts as one and is
+  kept whole, a line that only gives a source link never counts and survives the cut, and the cut falls between whole
+  sentences (a sentence wrapped over two lines is one).
 - **The inbox's people** (an owner and up to 50 agents, added by username; a person makes at most 10 inboxes) work at
   `/inbox/:id`: conversations down the left (Active, Waiting, Resolved), live over the chat socket (`inbox_watch`),
   replies on Enter. The owner's settings page shows the tag, the greeting, colour, Vibe's instructions and pages, and
