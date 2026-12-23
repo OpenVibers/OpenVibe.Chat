@@ -311,7 +311,9 @@ t('the home offers OpenVibe.Video\'s latest, and a pasted watch page plays its f
         if (u.pathname === '/api/v1/video/watchable' && u.searchParams.get('url') === PAGE) {
             return res.end(JSON.stringify({ kind: 'vod', title: 'Robots <3 paint', page_url: PAGE, file_url: FILE, thumbnail_url: 'https://openvibe.media/thumb/4242.jpg', duration_s: 3725 }));
         }
-        res.writeHead(404); res.end('{}');
+        // Video's own answer for private, processing, labelled and unknown alike (MediaHub server/video/pages.js).
+        res.writeHead(404, { 'content-type': 'application/problem+json' });
+        res.end(JSON.stringify({ type: 'https://openvibe.network/problems/video.not_watchable', title: 'Not watchable', status: 404, code: 'video.not_watchable' }));
     });
     await new Promise((r) => video.listen(0, '127.0.0.1', r));
     process.env.CHAT_PARTY_VIDEO_URL = `http://127.0.0.1:${video.address().port}`;

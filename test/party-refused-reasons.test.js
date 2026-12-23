@@ -4,8 +4,9 @@
  * (GET) and on a direct start (POST) alike:
  *
  *   - not an OpenVibe link (a page on another site);
- *   - OpenVibe.Video didn't answer (a 5xx, a cut connection, an answer that is not JSON): try again, and the next try
- *     asks Video again instead of repeating the failure, and never starts from an old answer;
+ *   - OpenVibe.Video didn't answer (a 5xx, a cut connection, an answer that is not JSON, a 404 that is not Video's
+ *     own "not watchable"): try again, and the next try asks Video again instead of repeating the failure, and never
+ *     starts from an old answer (nor does the home offer its old grid);
  *   - not watchable: Video's one 404 for private, still processing, labelled or unknown, so a private video and one
  *     that is not there read the same.
  */
@@ -58,7 +59,14 @@ t('boot', async () => {
         if (mode === 'error') { res.writeHead(503); return res.end(); }
         if (mode === 'cut') return req.socket.destroy();
         if (mode === 'garbled') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('<html>'); }
-        if (u.pathname === '/api/v1/video/watchable' && u.searchParams.get('url') === OK) {
+        // A 404 that is not Video's own answer: a proxy's page, or an empty body.
+        if (mode === 'proxy404') { res.writeHead(404, { 'content-type': 'text/html' }); return res.end('<h1>Not Found</h1>'); }
+        if (mode === 'empty404') { res.writeHead(404, { 'content-type': 'application/json' }); return res.end('{}'); }
+        if (u.pathname === '/api/v1/video/watchable/latest') {
+            res.setHeader('content-type', 'application/json');
+            return res.end(JSON.stringify({ items: [{ kind: 'upload', title: 'Grid pick', page_url: OK, thumbnail_url: null, duration_s: 60, channel: null }] }));
+        }
+        if (u.pathname === '/api/v1/video/watchable' && new URL(u.searchParams.get('url')).searchParams.get('v') === 'ReAdYvIdEo1') {
             res.setHeader('content-type', 'application/json');
             return res.end(JSON.stringify({ kind: 'upload', title: 'Ready one', page_url: OK, file_url: FILE, thumbnail_url: null, duration_s: 60 }));
         }
@@ -114,6 +122,42 @@ t('an old answer is not used while Video is down: a video made private meanwhile
         Date.now = () => later;
         assert.strictEqual(reasonOf(await ask(OK)), DOWN);
         assert.strictEqual(reasonOf(await start(OK)), DOWN);
+    } finally {
+        Date.now = realNow;
+        mode = 'up';
+    }
+});
+
+t('a 404 that is not Video\'s own "not watchable" is "didn’t answer", and is not kept for the next try', async () => {
+    const page = 'https://openvibe.video/watch?v=ReAdYvIdEo3';
+    try {
+        for (const m of ['proxy404', 'empty404']) {
+            mode = m;
+            assert.strictEqual(reasonOf(await ask(`${OK}&try=${m}`)), DOWN, `${m}: told to try again, not that it may be private`);
+            assert.strictEqual(reasonOf(await start(`${page}&try=${m}`)), DOWN, `${m}: a direct start says the same`);
+        }
+        mode = 'up';
+        assert.strictEqual((await ask(`${OK}&try=proxy404`)).status, 200, 'the next try asks Video again');
+    } finally { mode = 'up'; }
+});
+
+t('the home\'s grid is left out while Video is down, not drawn from its last answer', async () => {
+    const realNow = Date.now;
+    const PICK = /Pick something to watch[\s\S]*Grid pick/;
+    try {
+        assert.match((await raw('GET', '/')).text, PICK, 'Video up: its latest is offered');
+        let at = realNow();
+        for (const m of ['error', 'cut']) {
+            mode = m;
+            at += 61_000;
+            Date.now = () => at;
+            const home = await raw('GET', '/');
+            assert.strictEqual(home.status, 200, `${m}: the home still answers`);
+            assert.ok(!/Grid pick/.test(home.text), `${m}: an old answer is not offered`);
+        }
+        mode = 'up';
+        at += 61_000;
+        assert.match((await raw('GET', '/')).text, PICK, 'Video back: the grid is back after the minute');
     } finally {
         Date.now = realNow;
         mode = 'up';

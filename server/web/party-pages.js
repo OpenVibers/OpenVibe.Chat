@@ -91,12 +91,14 @@ function createPartyRoutes({ config }) {
     const PAGE_HOSTS = new Set(['openvibe.video', 'www.openvibe.video', 'openvibe.live', 'www.openvibe.live']);
     const watchCache = new Map();   // key → { at, value }
     /**
-     * Video's answer: { value } when it answered (null when it says no: a 404, the one answer for private, processing,
-     * labelled and unknown alike), or { down: true } when it did not (no answer in time, a network error, a 5xx, not
-     * JSON). `stale` lets the home's grid fall back to the last answer; a pasted link never does, so a video made
-     * private while Video is down is not started from an old answer, and a failure is not kept for the next try.
+     * Video's answer: { value } when it answered (null when it says no: its own 404 problem, code video.not_watchable,
+     * the one answer for private, processing, labelled and unknown alike), or { down: true } when it did not (no answer
+     * in time, a network error, a 5xx, not JSON, a 404 that is not Video's problem). Neither path uses an old answer:
+     * a pasted link's failure is not kept, so the next try asks again; the home's grid (`keepFailure`) is left out for
+     * the minute, so a video made private while Video is down is neither started nor offered from an old answer.
      */
-    async function fromVideo(what, path, { stale = false } = {}) {
+    const saysNotWatchable = (body) => !!body && typeof body === 'object' && body.code === 'video.not_watchable';
+    async function fromVideo(what, path, { keepFailure = false } = {}) {
         const at = videoUrl();
         if (!at) return { down: true };
         const key = `${at} ${what}`;
@@ -105,12 +107,12 @@ function createPartyRoutes({ config }) {
         let value = null;
         try {
             const r = await fetch(`${at}${path}`, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(2500) });
-            if (r.status === 404) value = null;
+            if (r.status === 404 && saysNotWatchable(await r.json())) value = null;
             else if (r.ok) value = await r.json();
             else throw new Error(`Video answered ${r.status}`);
         } catch {
-            if (!stale) return { down: true };
-            value = hit ? hit.value : null;
+            if (!keepFailure) return { down: true };
+            value = null;
         }
         if (watchCache.size > 500) watchCache.clear();
         watchCache.set(key, { at: Date.now(), value });
@@ -137,7 +139,7 @@ function createPartyRoutes({ config }) {
     }
     const isWatchPage = (url) => { try { const u = new URL(url); return PAGE_HOSTS.has(u.hostname.toLowerCase()); } catch { return false; } };
     async function latestWatchable() {
-        const doc = (await fromVideo('latest', '/api/v1/video/watchable/latest?limit=8', { stale: true })).value;
+        const doc = (await fromVideo('latest', '/api/v1/video/watchable/latest?limit=8', { keepFailure: true })).value;
         return (doc && Array.isArray(doc.items) ? doc.items : [])
             .filter((x) => x && httpsOrNull(x.page_url) && isWatchPage(x.page_url) && typeof x.title === 'string')
             .slice(0, 8);
