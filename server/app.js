@@ -440,7 +440,7 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // the web router: its catch-all renders the not-found card for HTML navigations, which would shadow /logs.
     // On by default (config.archivePages.enabled; CHAT_ARCHIVE_PAGES=0 turns it off) now that the
     // settings opt-out write path exists.
-    if (config.archivePages.enabled) app.use(require('./archive/pages').createLogRoutes({ config }));
+    if (config.archivePages.enabled || config.archivePages.staffOnly) app.use(require('./archive/pages').createLogRoutes({ config }));
     const webRoutes = require('./web/pages').createWebRoutes({ config });
     app.use(webRoutes);
     // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the Markdown twins of the public

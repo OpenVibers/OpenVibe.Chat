@@ -205,8 +205,11 @@ module.exports = {
     // Public chat archive pages (server/archive/pages.js, plan-public-chat-1218 piece 2):
     // ON by default since the settings opt-out write path exists (POST /settings/archive-visibility):
     // the pages promise that control, and it is there. CHAT_ARCHIVE_PAGES=0 turns the archive off again.
+    // CHAT_ARCHIVE_PAGES=staff is the look before it opens: /logs works for signed-in staff only, everybody else gets the
+    // ordinary not-found page, and no sitemap, robots line, API or link names it.
     archivePages: {
-        enabled: bool(process.env.CHAT_ARCHIVE_PAGES, true),
+        enabled: bool(process.env.CHAT_ARCHIVE_PAGES === 'staff' ? '0' : process.env.CHAT_ARCHIVE_PAGES, true),
+        staffOnly: process.env.CHAT_ARCHIVE_PAGES === 'staff',
     },
 
     // Custom emotes (Live's /api/emotes moved here, plan T3 step 1). Uploaded image bytes go to

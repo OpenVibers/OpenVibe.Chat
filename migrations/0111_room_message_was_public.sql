@@ -6,8 +6,7 @@
 -- (user posts, AI members, agent streams, imports) is covered without touching call sites.
 -- Pre-existing rows keep the default 0: their send-time visibility cannot be proven from today's
 -- room state, so they stay out of the archive (the safe direction — over-hiding can be repaired
--- by a later backfill; a leak once indexed cannot). Numbered 0104, not 0103, so it never collides
--- with the relay_name_claims migration on the claims branch either way round.
+-- by a later backfill; a leak once indexed cannot).
 ALTER TABLE room_messages ADD COLUMN IF NOT EXISTS was_public bigint NOT NULL DEFAULT 0;
 
 CREATE OR REPLACE FUNCTION room_messages_set_was_public() RETURNS trigger LANGUAGE plpgsql AS $$
