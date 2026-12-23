@@ -240,11 +240,13 @@ function createLogRoutes({ config }) {
         const where = m.source === 'room' ? 'room message' : m.scope === 'global' ? 'global chat message' : 'channel chat message';
         // The answer to a removal request sits in the removal section: the redirect lands there (#request-removal),
         // so a note at the top of the page would be off screen and the form would look unanswered.
-        const said = {
+        const answers = {
             requested: 'Removal request received. A moderator will review it.',
             reviewed: 'A moderator already reviewed this message and kept it up.',
             error: 'Could not send that request. Check the reason and note, then try again.',
-        }[req.query.removal];
+        };
+        // Own keys only: ?removal=constructor or __proto__ is not an answer.
+        const said = typeof req.query.removal === 'string' && Object.hasOwn(answers, req.query.removal) ? answers[req.query.removal] : '';
         const note = said ? `<p class="ov-logs-note" role="status">${said}</p>` : '';
         const tz = tzOf(req);
         const place = placeOf(m, tz), who = m.author.name || 'guest', by = authorHref(m.author, tz);

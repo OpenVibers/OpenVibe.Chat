@@ -80,6 +80,12 @@ t('a valid request is stored once and the permalink confirms it', async () => {
     assert.ok(notice.text.includes('Removal request received. A moderator will review it.'));
     assert.ok(notice.text.indexOf('Removal request received.') > notice.text.indexOf('id="request-removal"'),
         'the answer shows in the removal section the redirect lands on, not off screen at the top');
+    // Only the three answers draw a note: a name every object has is not one of them.
+    for (const odd of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+        const page = await req('GET', `/logs/m/c9001?removal=${odd}`);
+        assert.strictEqual(page.status, 200);
+        assert.ok(!page.text.includes('<p class="ov-logs-note"'), `?removal=${odd} draws no note`);
+    }
 });
 
 t('invalid, deleted and private targets are refused without creating a request', async () => {
