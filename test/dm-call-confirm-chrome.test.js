@@ -24,6 +24,7 @@ const promptState = '(' + function () {
         viewport: innerWidth, frameHeight: innerHeight, theme: getComputedStyle(document.documentElement).colorScheme,
         overflow: document.documentElement.scrollWidth - innerWidth,
         avatar: b?.querySelector('.oc-av img')?.naturalWidth, dismiss: notNow?.textContent,
+        face: (() => { const f = b?.querySelector('.oc-av')?.getBoundingClientRect(); return f ? [f.width, f.height] : null; })(),
         landing: document.querySelector('.oc-dm-head h1')?.textContent,
         signed: /(?:^|;\s*)ov_token=/.test(document.cookie),
         messages: !!document.querySelector('ol[aria-label="Messages"]') };
@@ -128,6 +129,8 @@ f.src = o.base + '/embed/app?path=' + encodeURIComponent(o.path); document.body.
                     assert.equal(state.viewport, width);
                     assert.equal(state.theme, theme);
                     assert.ok(state.messages && !state.signed, label + ' real private embed, with its HttpOnly session');
+                    // The review of 33373514: the person's face is drawn at 44x44, not the list's 40x40, at 390 and 1280 in both themes.
+                    assert.deepEqual(state.face, [44, 44], label + ' the avatar is 44x44');
                     assert.ok(state.height >= 44 && state.x >= 0 && state.y >= 0 && state.right <= width + 1 && state.bottom <= state.frameHeight + 1 && state.overflow <= 1, JSON.stringify(state));
                     assert.equal(await rings(entry), 0, label + ' reading does not ring');
                     assert.equal(effects(entry), 0);

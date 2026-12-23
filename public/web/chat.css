@@ -257,7 +257,7 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-dm-call-confirm form { margin: 0; max-width: 100%; min-width: 0; }
 .oc-dm-call-confirm .oc-dm-confirm-start { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; max-width: 100%; text-align: left; }
 .oc-dm-call-confirm .oc-dm-confirm-start:focus { outline: 2px solid var(--oc-accent); outline-offset: 3px; }
-.oc-dm-call-confirm .oc-av { flex-shrink: 0; }
+.oc-dm-call-confirm .oc-av { flex-shrink: 0; width: 44px; height: 44px; }   /* the review of 33373514: the face is 44x44, not the list's 40 */
 .oc-dm-call-confirm .oc-dm-confirm-start span:not(.oc-av) { min-width: 0; overflow-wrap: anywhere; }
 .oc-dm-confirm-not-now { display: inline-flex; align-items: center; min-height: 44px; padding: 0 8px; color: var(--oc-muted); }
 /* #oc-view-toggle:not(.ovk-pop-item): the standalone icon button; inside the More menu it is a menu row and keeps its words
