@@ -16,7 +16,8 @@
   })();
   // Server view counts (12-19, plan-views-analytics): a public server's channel page also opens the whole server
   // (chat:server:<slug>) into Media's separate audience rollup, so the owner's settings can show distinct people who
-  // opened the server beside its rooms. Private servers keep counts in Chat; a DM and standalone room carry no serverRef.
+  // opened the server beside its rooms. The server sends serverRef only when CHAT_VIEWS_SERVER_OPENS is on (off by
+  // default, until that Media is live). Private servers keep counts in Chat; a DM and standalone room carry no serverRef.
   (function openServerView() {
     var ref = cfg.serverRef;
     if (!ref || !window.OpenVibeViews || typeof window.OpenVibeViews.open !== 'function') return;

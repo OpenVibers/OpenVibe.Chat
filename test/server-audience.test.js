@@ -163,6 +163,8 @@ t('floor and relay honesty on the owner page', async () => {
     assert.ok(floor.text.includes('All time: Fewer than 5 people'), 'below 5 people shows the floor');
     assert.ok(!/\b4 opened\b/.test(floor.text), 'the exact small counts are not shown');
     assert.strictEqual(floor.page.views.audience.server.hidden, true);
+    assert.strictEqual(floor.page.views.server, null, 'Media\'s raw server answer is not in the page while the cohort is suppressed');
+    assert.ok(!floor.text.includes('"people":4'), 'the raw sub-five people count is nowhere in the page');
 
     const relay = await getPage('/s/relay-test/settings', ann);
     assert.strictEqual(relay.status, 200);
@@ -170,6 +172,25 @@ t('floor and relay honesty on the owner page', async () => {
     assert.ok(!relay.text.includes('only read'), 'no only-read line when opens are below chatters');
     assert.strictEqual(relay.page.views.audience.server.line, 'All time: 6 chatted');
     assert.strictEqual(relay.page.views.audience.server.onlyRead, null);
+});
+
+t('a shown line from Chat\'s own opens never carries Media\'s raw sub-five server answer', async () => {
+    // Its own owner (each caller may create 5 servers a minute; ann has made hers).
+    const created = await h.http('POST', '/api/chat/servers', { token: stranger.token, body: { name: 'Mixed Floor' } });
+    assert.strictEqual(created.status, 201, created.text);
+    const slug = created.body.server.slug;
+    const general = await h.db.get("SELECT r.id FROM rooms r JOIN chat_servers s ON s.id = r.server_id WHERE s.slug = ? AND r.channel_slug = 'general'", [slug]);
+    const today = new Date().toISOString().slice(0, 10);
+    for (let i = 0; i < 7; i++) await h.db.run('INSERT INTO room_audience_opens (room_key, day, person) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', [String(general.id), today, `u:mixed-${i}`]);
+    serverPeople[slug] = 3;   // Media saw 3 of them (below the floor); Chat recorded 7
+    const page = await getPage(`/s/${slug}/settings`, stranger);
+    assert.strictEqual(page.status, 200);
+    assert.strictEqual(page.page.views.audience.server.line, 'All time: 7 opened', 'the line shows Chat\'s own 7 openers');
+    assert.strictEqual(page.page.views.server, null, 'Media\'s raw answer with its sub-five people is left out');
+    assert.ok(!page.text.includes('"people":3'), 'the raw sub-five people count is nowhere in the page');
+    serverPeople[slug] = 8;
+    const shown = await getPage(`/s/${slug}/settings`, stranger);
+    assert.strictEqual(shown.page.views.server.counts.real.people, 8, 'at or above the floor the owner still gets Media\'s answer');
 });
 
 t('large all-time history is counted with bounded SQL aggregate rows', async () => {

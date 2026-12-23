@@ -203,6 +203,15 @@ t('the pages carry their refs; the owner settings page carries Media\'s real num
     const channelRoom = await h.db.get("SELECT r.id FROM rooms r JOIN chat_servers s ON s.id = r.server_id WHERE s.slug = 'views-test' AND r.channel_slug = 'general'");
     const expectedRef = `"openRef":{"service":"chat","kind":"room","id":"${channelRoom.id}","site":"chat"}`;
     const expectedServerRef = `"serverRef":{"service":"chat","kind":"server","id":"views-test","site":"chat"}`;
+    // The whole-server open is off by default: an older Media would add it to site totals and milestones beside the
+    // room open on the same page. Only the room ref goes out until config.media.serverOpens is turned on.
+    const config = require('../server/config');
+    assert.strictEqual(config.media.serverOpens, false, 'the server-open switch is off by default');
+    const offPage = await getPage('/s/views-test/general', null);
+    assert.strictEqual(offPage.status, 200);
+    assert.ok(offPage.text.includes(expectedRef), 'the room ref still goes out with the switch off');
+    assert.ok(!offPage.text.includes('"serverRef"'), 'no whole-server open while the switch is off');
+    config.media.serverOpens = true;
     const serverPage = await getPage('/s/views-test', null);
     assert.strictEqual(serverPage.status, 200);
     assert.ok(serverPage.text.includes(expectedRef), 'server page ref is its channel room');
@@ -226,6 +235,7 @@ t('the pages carry their refs; the owner settings page carries Media\'s real num
         assert.ok(forumPage.text.includes(`"openRef":{"service":"chat","kind":"room","id":"${room.id}","site":"chat"}`), 'forum page opens its room');
         assert.ok(forumPage.text.includes(expectedServerRef), 'forum page opens the whole server');
     } finally { forum.list = keepForum; }
+    config.media.serverOpens = false;
 
     // The owner's settings page asks Media with the owner's token and puts the answer in the page data.
     asked = [];
@@ -250,6 +260,38 @@ t('the pages carry their refs; the owner settings page carries Media\'s real num
     const other = await getPage('/s/views-test/settings', bob);
     assert.strictEqual(other.status, 303);
     assert.strictEqual(asked.length, 0);
+});
+
+t('an invite-only server\'s text, voice, stage and forum pages send nothing to Media; its owner reads Chat\'s own counts', async () => {
+    const config = require('../server/config');
+    const servers = require('../server/rooms/servers');
+    const forum = require('../server/rooms/community-forum');
+    const keepForum = forum.list;
+    // Even with the whole-server open switched on, privacy decides: no ref, no ownership binding, no Media read.
+    config.media.serverOpens = true;
+    forum.list = async () => ({ space: { slug: 'hidden-forum', name: 'Hidden Forum' }, categories: [], threads: [] });
+    try {
+        const created = await h.http('POST', '/api/chat/servers', { token: ann.token, body: { name: 'Hidden Views', visibility: 'private' } });
+        assert.strictEqual(created.status, 201, created.text);
+        assert.strictEqual(created.body.server.visibility, 'private');
+        const srv = await servers.bySlug(created.body.server.slug);
+        const owner = { id: ann.id, subject_id: ann.subject_id, username: ann.username };
+        const voice = await servers.createChannel(srv, owner, { name: 'Hangout', kind: 'voice' });
+        const stage = await servers.createChannel(srv, owner, { name: 'Town hall', kind: 'stage' });
+        const board = await servers.createChannel(srv, owner, { name: 'Board', kind: 'forum', community_space: 'hidden-forum' });
+        asked = [];
+        for (const [what, slug] of [['text', 'general'], ['voice', voice.channel_slug], ['stage', stage.channel_slug], ['forum', board.channel_slug]]) {
+            const p = await getPage(`/s/${srv.slug}/${slug}`, ann);
+            assert.strictEqual(p.status, 200, `${what} page renders for its member`);
+            assert.ok(!p.text.includes('"openRef"'), `the private ${what} page carries no room ref`);
+            assert.ok(!p.text.includes('"serverRef"'), `the private ${what} page carries no server ref`);
+        }
+        assert.deepStrictEqual(asked, [], 'rendering private pages binds no ownership in Media');
+        const settings = await getPage(`/s/${srv.slug}/settings`, ann);
+        assert.strictEqual(settings.status, 200);
+        assert.ok(settings.text.includes('id="oc-audience"'), 'the owner still gets the audience panel, from Chat\'s own rollup');
+        assert.deepStrictEqual(asked, [], 'the private server\'s owner page makes no Media call');
+    } finally { forum.list = keepForum; config.media.serverOpens = false; }
 });
 
 t('backfillOwnership sends existing public servers, rooms, channels and standalone rooms to Media', async () => {
