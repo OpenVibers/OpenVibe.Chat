@@ -167,7 +167,7 @@ const endedLine = (kind) => (kind === 'desktop' ? 'This shared computer has stop
 
 /** A fresh party of a kind, a host of its own (a person may start ten a minute) and bob a member. → { slug, key, host } */
 let hosts = 0;
-async function party(kind) {
+async function party(kind, member = bob) {
     const host = h.addUser(`host${++hosts}`, { subject: ids.newId('user') });
     await h.ctx.upsertUser(h.live.users.get(host.id));
     const body = kind === 'radio' ? { radio_track_id: TRACK_ID }
@@ -176,7 +176,7 @@ async function party(kind) {
     const made = await api('POST', '/parties', host, body);
     assert.strictEqual(made.status, 201, made.text);
     const out = { slug: made.body.party.id, key: made.body.join_secret, host };
-    assert.strictEqual((await api('POST', `/rooms/${out.slug}/party/join`, bob, { k: out.key })).status, 200);
+    assert.strictEqual((await api('POST', `/rooms/${out.slug}/party/join`, member, { k: out.key })).status, 200);
     return out;
 }
 
@@ -677,8 +677,9 @@ t('an End that fails after its write still ends the room, and the host\'s retry 
     once(syncClock, 'stop'); once(controlLease, 'end');
     assert.strictEqual((await api('POST', `/rooms/${b.slug}/party/end`, b.host, {})).status, 200);
     await b.bobWs.next((m) => m.type === 'party_ended');
-    seen = await after(b);
-    assert.strictEqual(seen.clock.paused, false, 'the first End could not pause the clock (the case under test)');
+    // (Read from the table: reading the party would settle it, see the test below.)
+    const stored = await require('../server/db/database').get('SELECT paused FROM room_sync_clocks r JOIN rooms ON rooms.id = r.room_id WHERE rooms.slug = ?', [b.slug]);
+    assert.strictEqual(stored.paused, false, 'the first End could not pause the clock (the case under test)');
     const retry = await api('POST', `/rooms/${b.slug}/party/end`, b.host, {});
     assert.strictEqual(retry.status, 200, retry.text);
     seen = await after(b);
@@ -690,6 +691,81 @@ t('an End that fails after its write still ends the room, and the host\'s retry 
     await h.settle(b.bobWs);
     assert.strictEqual(b.bobWs.all.filter((m) => m.type === 'party_ended').length, 2, 'an End with nothing left to do tells nobody');
     b.annWs.close(); b.bobWs.close();
+});
+
+t('nothing lands after End: a message End overtook, a late AI answer; and an ended party reads paused where it stopped', async () => {
+    const db = require('../server/db/database');
+    const rooms = require('../server/rooms/rooms');
+    const linkCards = require('../server/chat/link-cards');
+    const syncClock = require('../server/rooms/sync-clock');
+    const controlLease = require('../server/rooms/control-lease');
+    // A member of its own: bob's joins in the tests above have used his minute's budget.
+    const cat = h.addUser('cat', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(cat.id));
+    const messages = async (p) => (await api('GET', `/rooms/${p.slug}/messages`, cat)).body.messages.map((m) => m.message);
+    const after = async (p) => (await api('GET', `/parties/${p.slug}`, cat)).body.party;
+
+    // A member's message is on its way (its link card has a second's budget, its files are checked with Media) when
+    // the host presses End: it is refused, and the ended party's chat does not gain it.
+    const a = await party('media', cat);
+    const catWs = await h.ws({ token: cat.token });
+    catWs.sendJson({ type: 'join_room', room: a.slug }); await catWs.next((m) => m.type === 'room_joined');
+    const real = linkCards.forSend;
+    let entered, release;
+    const inside = new Promise((r) => { entered = r; });
+    const gate = new Promise((r) => { release = r; });
+    linkCards.forSend = async (...args) => { linkCards.forSend = real; entered(); await gate; return real(...args); };
+    catWs.sendJson({ type: 'room_message', message: 'on its way' });
+    await inside;
+    assert.strictEqual((await api('POST', `/rooms/${a.slug}/party/end`, a.host, {})).status, 200);
+    release();
+    const answer = await catWs.next((m) => m.type === 'room_message' || m.type === 'room_error');
+    assert.strictEqual(answer.type === 'room_error' && answer.code, 'party.ended', `the overtaken message is refused (${JSON.stringify(answer)})`);
+    assert.deepStrictEqual(await messages(a), [], 'nothing was written after End');
+    catWs.close();
+
+    // An AI member's answer (or a hook's line) that arrives after End is refused the same way.
+    const b = await party('media', cat);
+    const row = await rooms.bySlug(b.slug);
+    const made = await db.get("INSERT INTO room_ai_members (room_id, name, handle, persona, memory) VALUES (?, 'Helper', 'helper', '', '') RETURNING id", [row.id]);
+    const member = await db.get('SELECT * FROM room_ai_members WHERE id = ?', [made.id]);
+    assert.strictEqual((await api('POST', `/rooms/${b.slug}/party/end`, b.host, {})).status, 200);
+    await assert.rejects(rooms.postAsAi(row, member, 'a late answer'), (err) => err.code === 'party.ended', 'the late AI answer is refused');
+    assert.deepStrictEqual(await messages(b), [], 'and not stored');
+
+    const playing = async () => {
+        const p = await party('media', cat);
+        const ws = await h.ws({ token: p.host.token });
+        ws.sendJson({ type: 'join_room', room: p.slug }); await ws.next((m) => m.type === 'room_joined');
+        ws.sendJson({ type: 'sync', media: MEDIA_URL, position_ms: 4000, rate: 1, paused: false });
+        await ws.next((m) => m.type === 'sync' && m.state && m.state.paused === false);
+        ws.close();
+        return { ...p, id: (await rooms.bySlug(p.slug)).id };
+    };
+    // End could not pause the clock; the host retries a minute later (the clock moved on): the retry pauses the
+    // timeline where it stood when the party ended, not a minute further on.
+    const c = await playing();
+    const stop = syncClock.stop;
+    syncClock.stop = async () => { syncClock.stop = stop; throw new Error('the database timed out'); };
+    assert.strictEqual((await api('POST', `/rooms/${c.slug}/party/end`, c.host, {})).status, 200);
+    await db.run("UPDATE room_parties SET ended_at = ended_at - interval '60 seconds' WHERE room_id = ?", [c.id]);
+    await db.run('UPDATE room_sync_clocks SET at_ms = at_ms - 60000 WHERE room_id = ?', [c.id]);
+    syncClock.evict(c.id);
+    assert.strictEqual((await api('POST', `/rooms/${c.slug}/party/end`, c.host, {})).status, 200);
+    let seen = await after(c);
+    assert.strictEqual(seen.clock.paused, true, 'the retry pauses the clock');
+    assert.ok(seen.clock.position_ms >= 4000 && seen.clock.position_ms < 34000, `where it stood at the end, not later (${seen.clock.position_ms})`);
+
+    // A party the running release ended (it wrote ended_at only, then restarted): reading it gives the clock paused
+    // where it stood and nobody holding the remote, as a party ended now.
+    const d = await playing();
+    await db.run('UPDATE room_parties SET ended_at = now(), playing = false, music_state = NULL WHERE room_id = ?', [d.id]);
+    syncClock.evict(d.id); controlLease.evict(d.id);
+    seen = await after(d);
+    assert.ok(seen.ended_at, 'it has ended');
+    assert.strictEqual(seen.clock.paused, true, 'its clock reads paused');
+    assert.ok(seen.clock.position_ms >= 4000 && seen.clock.position_ms < 34000, `where it stood (${seen.clock.position_ms})`);
+    assert.strictEqual(seen.lease.holder.kind, 'nobody', 'nobody holds its remote');
 });
 
 t('close', async () => { await h.close(); if (radioService) radioService.close(); });

@@ -150,6 +150,7 @@ async function detail(row, party, { user = null, key = null, now = Date.now() } 
     };
     if (kindOfParty(party) === 'media' || kindOfParty(party) === 'radio' || kindOfParty(party) === 'desktop') {
         const room = { id: row.id, slug: row.slug };
+        if (party.ended_at) await settleEnd(row, party.host_subject, party.ended_at, { wrote: false });
         if (kindOfParty(party) !== 'desktop') out.clock = await syncClock.get(room);
         if (member) {
             out.lease = await controlLease.state(room);
@@ -362,24 +363,29 @@ async function end(row, party, user) {
     if (!user || Number(user.id) !== Number(party.host_user_id)) fail(403, 'party.not_host', 'Only the host ends the party');
     const wrote = await db.get("UPDATE room_parties SET ended_at = now(), playing = false, music_state = NULL, music_version = music_version + 1, desktop_state = CASE WHEN party_kind = 'desktop' THEN 'stopped' ELSE desktop_state END WHERE room_id = ? AND ended_at IS NULL RETURNING ended_at", [party.room_id]);
     const stored = wrote || await db.get('SELECT ended_at FROM room_parties WHERE room_id = ?', [party.room_id]);
-    if (stored && stored.ended_at) await settleEnd(row, user, new Date(stored.ended_at).toISOString(), { wrote: !!wrote });
+    if (stored && stored.ended_at) await settleEnd(row, user.subject_id || String(user.id), stored.ended_at, { wrote: !!wrote });
     if (party.party_kind === 'desktop') await pool.releaseRoom(party.room_id, 'ended');
     const fresh = await bySlug(row.slug);
     return view(fresh, partyOf(fresh), { where: await pool.where(party.room_id) });
 }
 
 /**
- * What End leaves behind: the clock paused, nobody holding the remote, the room told. Each step is a no-op once done,
- * so a repeated End changes nothing and tells nobody again unless it had something left to finish.
+ * What End leaves behind: the clock paused where it stood at ended_at, nobody holding the remote, the room told. Each
+ * step is a no-op once done, so a repeated End changes nothing and tells nobody again unless it had something left to
+ * finish. Reading an ended party (detail) runs it too: a party ended before End did this (the previous release), or
+ * whose End could not pause the clock or free the remote, is settled the first time it is read.
  */
-async function settleEnd(row, user, endedAt, { wrote }) {
+async function settleEnd(row, subject, endedAtRaw, { wrote }) {
     const room = { id: row.id, slug: row.slug };
+    const endedAt = new Date(endedAtRaw);
     let changed = wrote;
-    try { if (await syncClock.stop(room, user.subject_id || String(user.id))) changed = true; } catch (err) { console.warn('[Parties] end clock:', err && err.message); }
+    // The End that wrote ended_at pauses at this moment; a later settle pauses at ended_at, not at its own time.
+    const at = wrote ? Date.now() : endedAt.getTime();
+    try { if (await syncClock.stop(room, subject, { at })) changed = true; } catch (err) { console.warn('[Parties] end clock:', err && err.message); }
     try { if ((await controlLease.end(room)).changed) changed = true; } catch (err) { console.warn('[Parties] end remote:', err && err.message); }
     if (!changed) return;
     try {
-        require('../chat/chat-server').broadcastToRoom(row.id, { type: 'party_ended', room: row.slug, ended_at: endedAt });
+        require('../chat/chat-server').broadcastToRoom(row.id, { type: 'party_ended', room: row.slug, ended_at: endedAt.toISOString() });
     } catch (err) {
         console.warn('[Parties] end broadcast:', err && err.message);
     }

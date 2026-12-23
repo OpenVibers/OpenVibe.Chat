@@ -222,14 +222,18 @@ async function set(room, subject, input, { now = Date.now() } = {}) {
 }
 
 /**
- * The party has ended: pause the room's clock where it stands now (End, server/rooms/parties.js). It runs behind any
- * move already queued for the room, so the paused clock is the last word. → the clock, or null (none, or already paused)
+ * The party has ended: pause the room's clock where it stood when it ended (End, server/rooms/parties.js). It runs
+ * behind any move already queued for the room, so the paused clock is the last word. `at` is the end's own time
+ * (ended_at): a pause that comes later (a retried End, a party ended before End paused its clock) still stops the
+ * timeline there, not where it would have run to since; a clock set after `at` stops where it was set.
+ * → the clock, or null (none, or already paused)
  */
-async function stop(room, subject, { now = Date.now() } = {}) {
+async function stop(room, subject, { now = Date.now(), at = now } = {}) {
     return await serial(room.id, async () => {
         const previous = await load(room);
         if (!previous || previous.paused) return null;
-        const state = { ...previous, room: room.slug, position_ms: Math.min(MAX_POSITION_MS, positionOf(undefined, previous, now)), paused: true, at_ms: now, set_by: String(subject), seq: previous.seq + 1 };
+        const stoppedAt = Math.min(now, Math.max(Number(at) || now, previous.at_ms));
+        const state = { ...previous, room: room.slug, position_ms: Math.min(MAX_POSITION_MS, positionOf(undefined, previous, stoppedAt)), paused: true, at_ms: now, set_by: String(subject), seq: previous.seq + 1 };
         await write(room.id, state);
         _cache.set(room.id, state);
         return snapshot(state);
