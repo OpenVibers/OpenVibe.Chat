@@ -5,6 +5,9 @@ const linkPreviews = require('./link-previews');
 const wordFilter = require('./word-filter');
 const outbox = require('../events/service-outbox');
 const history = require('./history-store');
+const globalStandard = require('./global-standard');
+const { containsCoreSlur } = require('./moderation-utils');
+const permissions = require('../auth/permissions');
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const millis = (value) => Date.parse(String(value || '').includes('T') ? value : `${String(value || '').replace(' ', 'T')}Z`);
 function error(status, message) { const e = new Error(message); e.status = status; return e; }
@@ -19,6 +22,16 @@ async function edit(id, user, text, { now = Date.now() } = {}) {
     const message = filtered.safe ? body : filtered.filtered;
     const isFiltered = filtered.safe ? 0 : 1;
     if (wordFilter.isSpam(message)) throw error(422, 'Message blocked: detected as spam');
+    // An edit meets the same Global standard a new line does (global-standard.js). A line said in Global itself is
+    // refused as chat-server _chatRulesBlock refuses it at send (staff bypass alike). A line mirrored from a stream or
+    // channel room keeps its room's own rules and is saved; `global_shown` says whether Global may still show it, as
+    // the live mirror's run guard and the history's filterFeed decide for the same words.
+    const mirrored = !!(row.stream_id || row.channel_user_id) && !row.is_global;
+    if (!mirrored && !permissions.can(user, 'staff.moderation.bypass')) {
+        if (globalStandard.isWall(message)) throw error(422, 'That edit was not saved: global chat does not allow walls of symbols or one thing repeated. Say it in words.');
+        if (containsCoreSlur(message, [])) throw error(422, 'That edit was not saved: global chat does not allow slurs. Try different words.');
+    }
+    const globalShown = globalStandard.lineOk(message, { mirrored });
     const { card, pending } = await linkCards.forSend(message);
     const editedAt = new Date(now).toISOString();
     const mentions = require('./references').keep(row.mentions, message);
@@ -34,8 +47,8 @@ async function edit(id, user, text, { now = Date.now() } = {}) {
         const server = require('./chat-server');
         const frame = { type: 'chat_embeds', id: Number(id), embeds };
         if (row.stream_id || row.channel_user_id) await server.broadcastToChannelRoom(row.channel_user_id, row.stream_id, frame);
-        await server.broadcastGlobal(frame);
+        if (globalShown) await server.broadcastGlobal(frame);
     } });
-    return { id: Number(id), message, mentions, edited_at: editedAt, card, stream_id: row.stream_id || null, channel_user_id: row.channel_user_id || null, is_global: !!row.is_global, timestamp: row.timestamp, user_id: row.user_id };
+    return { id: Number(id), message, mentions, edited_at: editedAt, card, stream_id: row.stream_id || null, channel_user_id: row.channel_user_id || null, is_global: !!row.is_global, timestamp: row.timestamp, user_id: row.user_id, global_shown: globalShown };
 }
 module.exports = { edit, WINDOW_MS };
