@@ -5,6 +5,7 @@
  * or a per-person path must never appear in any of them.
  */
 const assert = require('assert');
+const http = require('node:http');
 const { ids } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
 
@@ -177,7 +178,9 @@ t('the public archive is mounted by default: its settings opt-out write path exi
 // With the archive on by default, a member's private room, a private server's channel and a DM must still
 // reach no archive surface: not anonymously, and not for the signed-in owner/participant either (the archive
 // is the public view; membership opens nothing in it). Pages, permalinks, search, the person page, the v1 API
-// and the archive sitemap are all checked, each answer no-store.
+// and the archive sitemap are all checked. The sitemap and every not-found answer are no-store; a 200 page is
+// `private, no-cache` (plan 142: this browser only, never a shared cache, asked again each time), and a private
+// room's or gated channel's day page answers exactly like a room that does not exist, so its headers name nothing.
 t('private and access-gated rooms and DMs stay out of the default-on archive, for anonymous and members alike', async () => {
     const db = require('../server/db/database');
     const bob = h.addUser('bobpriv', { subject: ids.newId('user') });
@@ -212,8 +215,14 @@ t('private and access-gated rooms and DMs stay out of the default-on archive, fo
         for (const never of ['/logs/rooms/private-room', '/logs/rooms/gated-server', '/messages']) assert.ok(!sitemap.text.includes(never), `${who}: sitemap lists ${never}`);
         for (const path of [`/logs/rooms/private-room/${today}`, `/logs/rooms/gated-server/general/${today}`, `/logs/m/${roomRef}`, '/logs/m/r97001', '/logs/u/alice', '/logs/u/bobpriv', '/logs']) {
             const page = await get(path);
-            assert.strictEqual(page.cache, 'no-store', `${who}: ${path} is no-store`);
+            const policy = page.status === 200 ? 'private, no-cache' : 'no-store';
+            assert.strictEqual(page.cache, policy, `${who}: ${path} (${page.status}) is ${policy}, never shared-cacheable`);
             for (const w of Object.values(WORDS)) assert.ok(!page.text.includes(w), `${who}: ${path} carries ${w}`);
+        }
+        for (const [closed, none] of [[`/logs/rooms/private-room/${today}`, `/logs/rooms/no-such-room/${today}`],
+            [`/logs/rooms/gated-server/general/${today}`, `/logs/rooms/no-such-server/general/${today}`]]) {
+            const [a, b] = [await get(closed), await get(none)];
+            assert.deepStrictEqual([a.status, a.cache], [b.status, b.cache], `${who}: ${closed} answers like a room that does not exist`);
         }
         for (const ref of [roomRef, 'r97001']) assert.strictEqual((await get(`/logs/m/${ref}`)).status, 404, `${who}: /logs/m/${ref} is not a public permalink`);
         for (const w of Object.values(WORDS)) {
@@ -250,6 +259,21 @@ t('withdrawal-stays-withdrawn: an opt-out during an in-flight sitemap build leav
     };
     const surfaces = [`/logs/global/${day}`, `/logs/rooms/night-owls/${day}`, `/logs/m/c${GID}`, '/logs/m/r96002', '/logs/u/alice', '/logs'];
     const apiSearch = async () => JSON.parse((await req(`/api/v1/archive/search?q=${WORD}`)).text).messages;
+    // A browser revalidating its kept copy sends the validator alone (fetch would add Cache-Control: no-cache, never a 304).
+    const revalidate = (path, etag) => new Promise((resolve, reject) => {
+        http.get(h.base + path, { headers: { accept: 'text/html', 'if-none-match': etag }, signal: AbortSignal.timeout(10000) }, (res) => {
+            let text = '';
+            res.setEncoding('utf8').on('data', (chunk) => { text += chunk; });
+            res.on('error', reject).on('end', () => resolve({ status: res.statusCode, text }));
+        }).on('error', reject);
+    });
+    // Plan 142: a public page is `private, no-cache`, so this browser keeps it; what it kept before the opt-out must not be confirmed after.
+    const kept = new Map();
+    for (const p of surfaces) {
+        const r = await fetch(`${h.base}${p}`, { headers: { accept: 'text/html' } });
+        kept.set(p, { etag: r.headers.get('etag'), had: (await r.text()).includes(WORD) });
+    }
+    assert.ok(kept.get(`/logs/global/${day}`).had && kept.get(`/logs/global/${day}`).etag, 'control: her day page is public and carries a validator');
 
     const before = await sitemap();
     assert.ok(before.xml.includes(globalDay) && before.xml.includes(roomDay), 'control: both days are listed while she is visible');
@@ -300,8 +324,13 @@ t('withdrawal-stays-withdrawn: an opt-out during an in-flight sitemap build leav
     assert.ok(!revalidated.xml.includes(globalDay) && !revalidated.xml.includes(roomDay));
     for (const p of surfaces) {
         const page = await req(p);
-        assert.strictEqual(page.cache, 'no-store', `${p} is no-store`);
+        const policy = page.status === 200 ? 'private, no-cache' : 'no-store';
+        assert.strictEqual(page.cache, policy, `${p} (${page.status}) is ${policy}, never shared-cacheable`);
         assert.ok(!page.text.includes(WORD), `${p} still carries her withdrawn words`);
+        if (!kept.get(p).had) continue;
+        const again = await revalidate(p, kept.get(p).etag);
+        assert.notStrictEqual(again.status, 304, `${p}: the copy kept before the opt-out is not confirmed`);
+        assert.ok(!again.text.includes(WORD), `${p}: the revalidated answer carries her withdrawn words`);
     }
     for (const p of [`/logs/m/c${GID}`, '/logs/m/r96002']) assert.strictEqual((await req(p)).status, 404, `${p} is gone`);
     assert.ok(!(await req(`/logs/search?q=${WORD}`)).text.includes('<ul class="ov-logs-list">'), 'search lists nothing of hers');
