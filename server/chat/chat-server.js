@@ -98,6 +98,8 @@ const ROBOT_LINE_WORDS = new Set(['drive', 'join', 'line', 'turn', 'leave']);
 // The robot camera's chat words (plan 177; Live's server/bot/chat-look.js WORDS, less Chat's own !headup/!headdown):
 // Live points the head at one fixed spot for each, and its refusal is said to the viewer, as !headup's is.
 const ROBOT_LOOK_WORDS = new Set(['lookup', 'lookdown', 'lookleft', 'lookright', 'lookcenter', 'lookcentre', 'headcenter', 'headcentre']);
+// Said for a line or camera word when Live failed or answered nothing (Live's own words for a robot service that did not answer).
+const ROBOT_NO_ANSWER = 'The robot service did not answer. Try again in a moment.';
 
 class ChatServer {
     constructor() {
@@ -1877,7 +1879,8 @@ class ChatServer {
      * refusal says nothing (the eight movement words and !say keep their own replies).
      * The camera's words (plan 177: !lookup, !lookleft, !lookcenter …) are said like !headup's: a signed-out viewer is
      * asked too (Live answers "Sign in …"), Live's refusal is said to the viewer, and a done look or a channel with no
-     * robot says nothing.
+     * robot says nothing. So a Live that failed or answered nothing is said for these and the line's words (ROBOT_NO_ANSWER),
+     * never left quiet like a done look.
      * The robot's line (11-23): !drive, !join, !line, !turn get the viewer in the line of a robot that takes turns and
      * !leave takes them out (Live answers in words: "You are #3 in line …"). Those answers are said to the viewer, a
      * signed-out viewer hears to sign in, and a channel with no robot stays quiet.
@@ -1893,8 +1896,13 @@ class ChatServer {
                 { subject, userId: client.user ? client.user.id || null : null }))
             // The line's and the camera's words, and the robot's stage (12-03: "!2" votes in its poll, "!feed" presses a
             // stage button): their answers are said to the viewer; a plain button stays quiet.
-            .then((r) => { if ((said || (r && r.result === 'stage')) && ws && r && r.message && r.reason !== 'no_robot') this.sendTo(ws, { type: 'system', message: r.message }); })
-            .catch(() => { /* quiet by design */ });
+            .then((r) => {
+                // A said word whose answer is no answer (Live 5xx, a timeout, a body that is not JSON) is said as such: a done
+                // look says nothing, so a quiet failure would read as done. A plain button stays quiet (most channels have none).
+                if (!r || typeof r !== 'object') throw new Error('no answer');
+                if ((said || r.result === 'stage') && ws && r.message && r.reason !== 'no_robot') this.sendTo(ws, { type: 'system', message: r.message });
+            })
+            .catch(() => { if (said && ws) this.sendTo(ws, { type: 'system', message: ROBOT_NO_ANSWER }); });
         if (process.env.NODE_ENV === 'test' && typeof this._testTrack === 'function') this._testTrack(work);
     }
 

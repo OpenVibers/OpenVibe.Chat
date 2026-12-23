@@ -437,6 +437,33 @@ t('a refused camera word (!lookleft) is said to the viewer like !headup; a done 
     } finally { anon.close(); }
 });
 
+t('a camera or line word Live failed (5xx, or an answer that is not one) is said as not answered, never as a quiet done look', async () => {
+    // A done look says nothing, so silence must not also stand for a Live that failed: the viewer would take it as done.
+    const answers = [{ status: 503, body: { error: 'upstream busy' } }, { status: 200, raw: '<html>Bad gateway</html>' }, { status: 502, body: null }];
+    const asked = [];
+    h.live.hardwareAnswer = (body) => { asked.push(body.command); return answers.shift() || null; };
+    try {
+        for (const [i, word] of ['!lookleft', '!lookcentre', '!drive'].entries()) {
+            await h.tick(1100);
+            const from = aliceWs.all.length;
+            aliceWs.sendJson({ type: 'chat', message: word });
+            await h.waitFor(() => asked.length === i + 1, `${word} reaches Live`);
+            await h.settle(aliceWs);
+            assert.deepStrictEqual(aliceWs.all.slice(from).filter((m) => m.type === 'system').map((m) => m.message),
+                ['The robot service did not answer. Try again in a moment.'], word);
+        }
+        assert.deepStrictEqual(asked, ['button:lookleft', 'button:lookcentre', 'button:drive']);
+        // A plain button word stays quiet when Live fails (most channels have no robot).
+        const seen = aliceWs.all.length;
+        answers.push({ status: 503, body: { error: 'upstream busy' } });
+        await h.tick(1100);
+        aliceWs.sendJson({ type: 'chat', message: '!ir_light' });
+        await h.waitFor(() => asked.length === 4, 'the plain button reaches Live');
+        await h.settle(aliceWs);
+        assert.ok(!aliceWs.all.slice(seen).some((m) => m.type === 'system'), 'a plain button word says nothing');
+    } finally { h.live.hardwareAnswer = null; }
+});
+
 t('a !word the robot\'s stage takes (a poll\'s vote) is answered to the viewer, in Live\'s words', async () => {
     await h.tick(1100);
     const before = h.live.effects.length;

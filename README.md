@@ -47,7 +47,8 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
   `button:<word>` for a signed-in viewer, so it presses the channel robot's button of that name, and says nothing when
   there is none. The robot camera's words (`!lookup`, `!lookdown`, `!lookleft`, `!lookright`, `!lookcenter`,
   `!lookcentre`, `!headcenter`, `!headcentre`) go too for a signed-out viewer, and Live's refusal of one is said to the
-  viewer, as for `!headup`; a done look, or a channel with no robot, says nothing. A token in the socket's address (`?token=`) is never read; the socket gets a `system` frame with
+  viewer, as for `!headup`; a done look, or a channel with no robot, says nothing, so a Live that failed or answered nothing
+  is said too ("The robot service did not answer …"), for the camera's and the line's words. A token in the socket's address (`?token=`) is never read; the socket gets a `system` frame with
   `code: "token_in_url"` saying to send an `Authorization: Bearer` header or the join's `token`. When a channel goes
   live again, sockets still on one of its ended streams (same slot) move to the new stream and get
   `{ type: "stream_changed", stream_id, previous_stream_id, channel_user_id }`, so a bot stays in the viewer list,
