@@ -474,7 +474,11 @@
   }
   function startMic() {
     var md = media();
-    if (!joined || !canTalk || localStream || micRequest || !md) return;
+    if (!joined || !canTalk || localStream || micRequest) return;
+    // A 1:1 call seats a speaker unmuted: until a microphone is open (the browser's prompt unanswered, refused, or no
+    // microphone in this browser) the others must see this person muted, not someone talking who makes no sound.
+    send({ type: 'mute', muted: true });
+    if (!md) { status('This browser cannot open a microphone: you will listen.'); return; }
     var request = micRequest = {};
     md.getUserMedia({ audio: micConstraints(prefs.mic, false), video: false }).then(function (s) {
       var track = tracksOf(s, 'audio')[0];
@@ -492,8 +496,6 @@
     }, function () {
       if (micRequest !== request) return;
       micRequest = null;
-      // A 1:1 call seats a speaker unmuted: without this the other person sees someone talking who has no microphone.
-      if (joined) send({ type: 'mute', muted: true });
       status('No microphone: you will listen until you allow it and join again.');
     });
   }
