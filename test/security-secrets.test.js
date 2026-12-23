@@ -126,6 +126,7 @@ t('every GET route, page and probe, as six people: no environment secret to anyo
         crawlResult = { ...r, expected };
         process.stdout.write(`    (${paths.length} paths × ${Object.keys(myPeople).length} of 6 people; ${r.answered}/${expected} answers ${JSON.stringify(r.statuses)})\n`);
     } finally { Object.assign(console, orig); }
+    assert.ok(r.answered > 0);
     assertCoverage(r, expected, `secret GET matrix (part ${PART + 1} of ${OF})`);
     assert.deepStrictEqual(r.found, []);
 });
@@ -277,6 +278,7 @@ t.run(async () => {
             process.stdout.write(`    (${totalPaths} paths \u00d7 6 people; ${answered}/${totalPaths * 6} answers ${JSON.stringify(statuses)})\n`);
             // Every path as every person, every write and internal job, each answered with the reply the fixture expected.
             assert.strictEqual(asked, totalPaths * 6, `${asked} GET requests asked for ${totalPaths * 6}`);
+            assert.ok(answered > 0, 'the merged crawl answered');
             assert.strictEqual(answered, totalPaths * 6, `${answered} expected GET answers for ${totalPaths * 6}`);
             for (const m of ['writes', 'internal']) assert.strictEqual(sum[m], parts[0][m].total, `${m}: ${sum[m]} expected answers for ${parts[0][m].total} jobs`);
             process.stdout.write('security: secrets: 6 checks passed\n');

@@ -130,6 +130,7 @@ t('every GET route and page: nothing of the private rooms or the DM reaches anon
     const r = await crawl(h, paths, myPeople, (who) => (who === 'staff' ? { dmWords: SECRET.dmWords } : everything), { expect: unavailable(down), scrub: scrubReflected });
     crawlResult = { ...r, expected, dependencies: down.filter((d) => d.origin).map((d) => ({ path: String(d.path), origin: d.origin })) };
     process.stdout.write(`    (${paths.length} paths × ${Object.keys(myPeople).length} of 4 people; ${r.answered}/${expected} answers ${JSON.stringify(r.statuses)})\n`);
+    assert.ok(r.answered > 0, `${r.answered} answers`);
     assertCoverage(r, expected, `private GET matrix (part ${PART + 1} of ${OF})`);
     assert.deepStrictEqual(r.found, []);
 });

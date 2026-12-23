@@ -160,5 +160,18 @@ const reply = (status, extra = {}) => ({ status, text: '', headers: {}, rawHeade
         local.close();
         await new Promise(resolve => server.close(resolve));
     }
+    // An empty crawl is complete by count (0 of 0), so the exact totals alone prove nothing. The partitioned fixtures
+    // keep main's guards (#944, #951) that their crawl answered at all, in every worker and in the secrets merge.
+    {
+        const empty = await crawl({}, [], { member: null }, () => ({}), { request: async () => reply(200) });
+        assertCoverage(empty, 0, 'empty fixture');
+        assert.equal(empty.answered, 0, 'the count alone accepts a crawl that asked nothing');
+        const fs = require('node:fs');
+        const path = require('node:path');
+        const source = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8');
+        assert.match(source('security-secrets.test.js'), /\n {4}assert\.ok\(r\.answered > 0\);\n {4}assertCoverage\(r, expected, `secret GET matrix/, 'secrets: each worker\'s crawl answered');
+        assert.match(source('security-secrets.test.js'), /assert\.ok\(answered > 0, 'the merged crawl answered'\);/, 'secrets: the merged crawl answered');
+        assert.match(source('security-private.test.js'), /\n {4}assert\.ok\(r\.answered > 0, `\$\{r\.answered\} answers`\);\n {4}assertCoverage\(r, expected, `private GET matrix/, 'private: each worker\'s crawl answered');
+    }
     console.log('security crawl coverage: complete replies counted, 5xx and unexpected replies failed, redirect hops scanned, DELETE bodies framed');
 })().catch(err => { console.error(err); process.exitCode = 1; });
