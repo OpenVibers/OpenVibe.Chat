@@ -90,6 +90,36 @@ function speakerKeyOf(client) {
 }
 
 /**
+ * With labels on, the key an admin's voice for this guest may have been set under before (`anon:<anon id>`, what Live's
+ * panel used while labels were off), so it still speaks after the switch; null for an account or with labels off (the
+ * speaker key is that key then). Server side only, in the queued request: it is never in a frame.
+ */
+function overrideKeyOf(client) {
+    return enabled() && client && !client.user && client.anonId ? `anon:${client.anonId}` : null;
+}
+
+const ANON_KEY = /^anon:(anon\d+)$/i;
+
+/**
+ * A queued speech or sound made while labels were off (its key `anon:anon<N>`, its name the anon id: the queue keeps it
+ * across a restart) as it plays with labels on: its key and its name become the guest's label for that room today, and
+ * the old key is kept as `overrideKey` for the admin's voice. `scope` is the room (scopeOf). Anything else, or labels
+ * off, comes back as it is.
+ */
+function relabelQueued(identityKey, payload, scope) {
+    const m = enabled() && typeof identityKey === 'string' ? ANON_KEY.exec(identityKey) : null;
+    if (!m || !payload || typeof payload !== 'object') return payload;
+    const label = labelFor(m[1], scope, null);
+    const out = { ...payload };
+    if (typeof out.identityKey === 'string' && out.identityKey.toLowerCase() === identityKey.toLowerCase()) {
+        out.identityKey = `anon:${label}`;
+        if (!out.overrideKey) out.overrideKey = identityKey;
+    }
+    if (typeof out.username === 'string' && out.username.toLowerCase() === m[1].toLowerCase()) out.username = label;
+    return out;
+}
+
+/**
  * The name a guest goes by in a voice call (call-server.js), for the participants: the label for that call today, its
  * anon id while labels are off. A call is its own room, so this label links nothing to the guest's chat lines either.
  */
@@ -98,4 +128,4 @@ function callNameOf(anonId, channelId) {
     return labelFor(anonId, `v:${channelId}`, null);
 }
 
-module.exports = { enabled, labelFor, isLabel, publicGuest, nameOf, speakerKeyOf, callNameOf, scopeOf };
+module.exports = { enabled, labelFor, isLabel, publicGuest, nameOf, speakerKeyOf, overrideKeyOf, relabelQueued, callNameOf, scopeOf };

@@ -278,9 +278,9 @@ class ChatServer {
         // where its frame goes. recover() resumes what a restart interrupted.
         audioQueue.init({
             performers: {
-                tts: async (row, p) => await this._makeTtsAudio(p),
-                'channel-sound': async (row, p) => await this._makeChannelSoundAudio(p),
-                soundboard: async (row, p) => await this._makeSoundboardAudio(p),
+                tts: async (row, p) => await this._makeTtsAudio(await this._relabelQueuedGuest(row, p)),
+                'channel-sound': async (row, p) => await this._makeChannelSoundAudio(await this._relabelQueuedGuest(row, p)),
+                soundboard: async (row, p) => await this._makeSoundboardAudio(await this._relabelQueuedGuest(row, p)),
             },
             deliver: async (row, frame) => await this._broadcastTtsPayload(row.stream_id, row.channel_user_id, frame),
         });
@@ -1322,7 +1322,8 @@ class ChatServer {
                 guestLabels.speakerKeyOf(client),
                 null,
                 chatMsg.id ? `m${chatMsg.id}` : null,
-                client.user ? client.user.id : null
+                client.user ? client.user.id : null,
+                guestLabels.overrideKeyOf(client)
             );
 
             // Check for 101soundboards links in the message (async, non-blocking)
@@ -1360,7 +1361,8 @@ class ChatServer {
                 guestLabels.speakerKeyOf(client),
                 client.channelUserId,
                 chatMsg.id ? `m${chatMsg.id}` : null,
-                client.user ? client.user.id : null
+                client.user ? client.user.id : null,
+                guestLabels.overrideKeyOf(client)
             );
         }
 
@@ -2102,7 +2104,8 @@ class ChatServer {
                         guestLabels.speakerKeyOf(client),
                         null,
                         null,
-                        client.user ? client.user.id : null
+                        client.user ? client.user.id : null,
+                        guestLabels.overrideKeyOf(client)
                     );
                 }
                 break;
@@ -2432,7 +2435,7 @@ class ChatServer {
     // Queues the utterance (./audio-queue.js); it is synthesized and sent when its turn comes.
     // Returns the queue's answer ({ queued, id } or { queued: false, reason }) or undefined when
     // the message is not read at all.
-    async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null) {
+    async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null, overrideKey = null) {
         // Queue accounting key: per-stream when live, per-channel when offline.
         const queueKey = streamId || (channelUserId ? `ch:${channelUserId}` : null);
         // Duplicate suppression by MESSAGE IDENTITY, not content: the same chat
@@ -2470,7 +2473,7 @@ class ChatServer {
                 requestedBy: username || null,
                 identityKey: identityKey || null,
                 label: String(text || '').slice(0, 300),
-                payload: { streamId: streamId || null, channelUserId: channelUserId || null, username, text, voiceFX: voiceFX || null, sourcePlatform: sourcePlatform || null, identityKey: identityKey || null, ttsKey: ttsKey || null, personSubject: personSubject || null },
+                payload: { streamId: streamId || null, channelUserId: channelUserId || null, username, text, voiceFX: voiceFX || null, sourcePlatform: sourcePlatform || null, identityKey: identityKey || null, ttsKey: ttsKey || null, personSubject: personSubject || null, ...(overrideKey ? { overrideKey } : {}) },
                 dedupeKey: ttsKey ? `tts:${ttsKey}` : null,
                 maxRoom: limits.maxGlobal,
                 maxPerRequester: limits.maxPerUser,
@@ -2480,6 +2483,18 @@ class ChatServer {
         } catch (err) {
             console.error('[TTS] queue error:', err.message);
         }
+    }
+
+    /**
+     * A request queued while guest labels were off (its key `anon:anon<N>`), played with them on: the room and the robot get
+     * the guest's label for that room today, never the anon number (guest-labels relabelQueued). The room is the channel's,
+     * as nameOf has it for the guest; when the stream cannot be read, the stream's own scope (a label all the same).
+     */
+    async _relabelQueuedGuest(row, p) {
+        if (!guestLabels.enabled() || !/^anon:anon\d+$/i.test(String(row && row.identity_key || ''))) return p;
+        let owner = row.channel_user_id || null;
+        if (!owner && row.stream_id) { try { owner = (await ctx.getStreamById(row.stream_id))?.user_id || null; } catch { owner = null; } }
+        return guestLabels.relabelQueued(row.identity_key, p, guestLabels.scopeOf({ channel_user_id: owner, stream_id: row.stream_id }));
     }
 
     /** The queue's TTS performer: synthesize now, return the tts-audio frame (./audio-queue.js). */
@@ -2504,7 +2519,8 @@ class ChatServer {
         let result;
         // An admin-set voice wins over everything (12-02: it applied only to chatters with no equipped voice while
         // per-user voices were on, so an admin's change to someone with a voice of their own did nothing).
-        const override = await ttsEngine.overrideFor(p.identityKey || p.username);
+        // A guest with labels on: a voice set under its label today, else one set under its anon id (guest-labels overrideKeyOf).
+        const override = await ttsEngine.overrideFor(p.identityKey || p.username) || (p.overrideKey ? await ttsEngine.overrideFor(p.overrideKey) : null);
         if (override) result = await ttsEngine.synthesizeWithOverride(p.text, override, p.username, ttsMaxOverride, p.personSubject);
         else if (!voiceId && settings.perUserVoices) {
             // No equipped cosmetic voice → give this chatter a stable per-username voice.
