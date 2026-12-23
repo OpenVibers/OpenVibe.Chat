@@ -344,12 +344,14 @@ async function mergeChatMessageMetadata(id, patch) {
 
 /**
  * Soft-delete a chat message by ID. Sets is_deleted=1 and records who deleted it. Every delete below
- * also announces chat.message.deleted in the same transaction (_announceDeleted).
+ * also announces chat.message.deleted in the same transaction (_announceDeleted). A line already
+ * deleted (a second click, a second moderator, a line its expiry retired) is left as it is:
+ * `changes` is 0, the first deleter stays on record and nothing is announced twice.
  */
 async function deleteChatMessage(id, deletedBy = null) {
     return await transaction(async () => {
         const res = await run(
-            'UPDATE chat_messages SET is_deleted = 1, deleted_by = ?, deleted_at = ov_now() WHERE id = ?',
+            'UPDATE chat_messages SET is_deleted = 1, deleted_by = ?, deleted_at = ov_now() WHERE id = ? AND is_deleted = 0',
             [deletedBy, id]
         );
         if (res.changes) await _announceDeleted([id]);

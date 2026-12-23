@@ -287,7 +287,10 @@ router.post('/:channelId/moderation/messages/:messageId/delete', requireAuth, re
             if (!inScope) return res.status(403).json({ error: 'Message is outside this channel scope' });
         }
 
-        await db.deleteChatMessage(messageId, req.user.id);
+        // Already gone (a double click, another moderator first, its expiry): the same answer, but no second
+        // broadcast and no second log line naming this moderator as the one who deleted it.
+        const deleted = await db.deleteChatMessage(messageId, req.user.id);
+        if (!deleted.changes) return res.json({ message: 'Message deleted', ids: [messageId] });
 
         require('./history-store').invalidate();   // the first-paint memo (12-13)
         const delPayload = { type: 'delete-messages', ids: [messageId] };
