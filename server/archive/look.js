@@ -29,7 +29,7 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-author{font-weight:650;margin-right:.25rem}
 .ov-logs-author a{color:inherit}
 .ov-logs-text{overflow-wrap:anywhere;white-space:pre-wrap}
-.ov-logs-black{display:inline-block;height:1.05em;border-radius:.2em;background:currentColor;color:transparent;vertical-align:-.16em;filter:brightness(.72);user-select:none;overflow:hidden;white-space:nowrap}
+.ov-logs-black{display:inline-block;height:1.05em;line-height:1.05em;border-radius:.2em;background:currentColor;opacity:.8;vertical-align:-.16em;user-select:none;overflow:hidden;white-space:nowrap}
 .ov-logs-list.ov-logs-words .ov-logs-line{grid-template-columns:minmax(0,1fr) auto;align-items:center}.ov-logs-words form{margin:0}.ov-logs-words small{display:block;color:var(--dim)}
 .ov-logs-remove-link{display:grid;place-items:center;width:1.75rem;height:1.75rem;margin-top:-.1rem;border-radius:.45rem;color:var(--dim);opacity:.5;font-size:.86rem}
 .ov-logs-remove-link:hover,.ov-logs-remove-link:focus-visible{opacity:1;background:var(--soft);text-decoration:none}
