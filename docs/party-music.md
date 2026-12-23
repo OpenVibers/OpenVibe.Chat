@@ -25,6 +25,11 @@ When OpenVibe Radio does not answer, `play` for the station, `next` and `ended` 
 change nothing: the room keeps its track, and the same `ended` can be sent again once Radio is back.
 `GET /api/chat/parties/radio/tracks` answers 503 too (not cached), and the openvibe.party home page says Radio is not
 answering instead of "no tracks are published". An empty catalogue is still an empty list.
+A single track's lookup that Radio answers with a 5xx, a 429 or a 408 is the same `radio.unavailable`, not an
+unpublished track: a station's queued tracks and a listening party's queue are kept, never skipped away by an outage
+(only a 4xx from Radio means the track is gone). The room page sends a station's `ended` again after a
+`radio.unavailable` (5 s, then longer, up to a minute; only the remote holder, only while the room still plays that
+track), and its Radio box says Radio is not answering and loads the catalogue again.
 
 `music` is also in the party's own state (`GET /api/chat/parties/:slug`, and the page's `#party-data`).
 

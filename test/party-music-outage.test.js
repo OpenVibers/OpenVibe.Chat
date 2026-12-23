@@ -18,8 +18,10 @@ const track = (id, title, artist) => ({ id, title, artist, source: 'creator', so
     licence: 'creator_grant', licence_url: 'https://openvibe.download/radio/licence', ai_made: false,
     audio_url: `https://openvibe.download/api/v1/radio/tracks/${id}/audio` });
 const TRACKS = [track(T1, 'Friday Song', 'Ann'), track(T2, 'Saturday Song', 'Bob')];
-// 'up' answers the catalogue, 'down' answers it with a 503, 'empty' publishes nothing. Single tracks always answer.
+// 'up' answers the catalogue, 'down' answers it with a 503, 'empty' publishes nothing. trackMode 'down' makes the
+// single-track lookup answer a 502, as Radio's proxy does when Radio itself is down.
 let catalogueMode = 'up';
+let trackMode = 'up';
 let service, h, ann, party;
 
 const api = (method, path, u, body) => h.http(method, `/api/chat/parties${path}`, { token: u && u.token, body });
@@ -43,6 +45,7 @@ t('boot with a Radio catalogue that can fail', async () => {
             return res.end(JSON.stringify({ tracks: catalogueMode === 'empty' ? [] : TRACKS }));
         }
         const one = /^\/api\/v1\/radio\/tracks\/([^/]+)$/.exec(req.url || '');
+        if (one && trackMode === 'down') { res.writeHead(502); return res.end('{"error":"bad gateway"}'); }
         const found = one && TRACKS.find((x) => x.id === one[1]);
         if (found) return res.end(JSON.stringify({ track: found }));
         res.writeHead(404); res.end('{}');
@@ -125,6 +128,59 @@ t('an empty catalogue is still an empty catalogue', async () => {
     assert.ok(page.text.includes('No Radio tracks are published yet'));
     catalogueMode = 'up';
     assert.strictEqual((await api('GET', '/radio/tracks', null)).body.tracks.length, 2);
+});
+
+t('a 5xx from the track lookup is Radio not answering, not an unpublished track: the station is kept', async () => {
+    await api('POST', `/${party.id}/music/stop`, ann, {});
+    const started = await api('POST', `/${party.id}/music/play`, ann, { station: true });
+    assert.strictEqual(started.status, 200, started.text);
+    assert.strictEqual(started.body.music.track.id, T1);
+    assert.strictEqual(started.body.music.up_next, 1);
+
+    // The catalogue still answers (it is cached in front of Radio), the per-track lookup does not.
+    trackMode = 'down';
+    const ended = await api('POST', `/${party.id}/music/ended`, ann, { expected_id: T1 });
+    assert.strictEqual(ended.status, 503, ended.text);
+    assert.strictEqual(ended.body.code, 'radio.unavailable');
+    const kept = (await api('GET', `/${party.id}`, ann)).body.party.music;
+    assert.ok(kept, 'a track lookup that failed does not end the station');
+    assert.strictEqual(kept.track.id, T1);
+    assert.strictEqual(kept.up_next, 1, 'the queued track is not dropped as unpublished');
+
+    const chosen = await api('POST', `/${party.id}/music/play`, ann, { track_id: T2 });
+    assert.strictEqual(chosen.status, 503, chosen.text);
+    assert.strictEqual(chosen.body.code, 'radio.unavailable', 'not "that track is not published"');
+
+    trackMode = 'up';
+    const back = await api('POST', `/${party.id}/music/ended`, ann, { expected_id: T1 });
+    assert.strictEqual(back.status, 200, back.text);
+    assert.strictEqual(back.body.music.track.id, T2, 'once Radio is back the station plays its queued track');
+
+    // A track Radio really does not publish (404) is still skipped.
+    await api('POST', `/${party.id}/music/stop`, ann, {});
+    const missing = await api('POST', `/${party.id}/music/play`, ann, { track_id: 'rad_01JAB2C3D4E5F6G7H8J9K0MNSS' });
+    assert.strictEqual(missing.status, 422, missing.text);
+    assert.strictEqual(missing.body.code, 'radio.track');
+});
+
+t('a listening party skip during a Radio outage keeps its track and its queue', async () => {
+    const made = await api('POST', '/', ann, { radio_track_id: T1 });
+    assert.strictEqual(made.status, 201, made.text);
+    const slug = made.body.party.id;
+    assert.strictEqual((await api('POST', `/${slug}/radio/queue`, ann, { track_id: T2 })).status, 200);
+    trackMode = 'down';
+    try {
+        const skipped = await api('POST', `/${slug}/radio/skip`, ann, {});
+        assert.strictEqual(skipped.status, 503, skipped.text);
+        assert.strictEqual(skipped.body.code, 'radio.unavailable');
+        const kept = (await api('GET', `/${slug}/radio`, ann)).body.radio;
+        assert.ok(kept.current, 'the track the room hears is kept');
+        assert.strictEqual(kept.queue.length, 1, 'the queue is not emptied by an outage');
+        assert.strictEqual(kept.queue[0].id, T2);
+    } finally { trackMode = 'up'; }
+    const skipped = await api('POST', `/${slug}/radio/skip`, ann, {});
+    assert.strictEqual(skipped.status, 200, skipped.text);
+    assert.strictEqual(skipped.body.radio.current.id, T2);
 });
 
 t('close', async () => {

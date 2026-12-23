@@ -37,6 +37,9 @@ async function track(id) {
     let response;
     try { response = await fetch(`${base()}/api/v1/radio/tracks/${encodeURIComponent(id)}`, { redirect: 'error', signal: AbortSignal.timeout(2500) }); }
     catch { fail(503, 'radio.unavailable', 'OpenVibe Radio did not answer'); }
+    // Only Radio saying the track is not there (a 4xx) means unpublished; a 5xx, a 429 or a 408 is Radio not answering,
+    // which callers must not read as "skip this track" (a station or a queue would be emptied by an outage).
+    if (response.status >= 500 || response.status === 429 || response.status === 408) fail(503, 'radio.unavailable', 'OpenVibe Radio did not answer');
     if (!response.ok) fail(422, 'radio.track', 'That track is not published on OpenVibe Radio');
     const value = (await response.json().catch(() => null))?.track;
     const expected = `${publicBase}/api/v1/radio/tracks/${encodeURIComponent(id)}/audio`;
