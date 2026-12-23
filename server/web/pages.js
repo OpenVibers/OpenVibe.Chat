@@ -476,8 +476,13 @@ ${about ? `<p>${esc(about)}</p>
         ].filter((pane) => pane.html);
         const explore = pickBlock({ key: 'explore', label: 'Explore OpenVibe.Chat', head: 'Explore OpenVibe.Chat', panes });
         const inlineStyles = [];
-        const rows = globalRooms.renderRows(shown.slice().reverse(), globalMessage);
-        const feedList = `${globalRooms.mark ? globalRooms.filterHtml() : ''}<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" data-oc-global-feed${globalRooms.mark ? ' data-room-filter="all"' : ''} aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${rows || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
+        // Rooms where only AI viewers talk fold into one line (Ask 53), counted here from who wrote; the browser carries on
+        // from the same count (data-ai-quiet, and data-ai-now for its clock).
+        const quietMs = require('../config').globalAiRooms.quietMs;
+        const foldNow = Date.now();
+        const quiet = globalRooms.mark ? await globalRooms.peopleQuiet(shown, { db, hidden, now: foldNow, quietMs }) : null;
+        const rows = globalRooms.renderRows(shown.slice().reverse(), globalMessage, globalRooms.mark, quiet);
+        const feedList = `${globalRooms.mark ? globalRooms.filterHtml() : ''}<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" data-oc-global-feed${globalRooms.mark ? ` data-room-filter="all" data-ai-quiet="${quietMs}" data-ai-now="${foldNow}"` : ''} aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${rows || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
         // Someone signed in gets the app shell (the plan, 2026-11-09, stage V2): Global chat is a destination on the
         // rail, the side column is Home's, and the feed fills the middle with the composer at its foot.
         // 12-16 (the owner: "make it so you can still access all the other features of our chat system like friends,

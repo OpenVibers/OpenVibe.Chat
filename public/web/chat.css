@@ -1488,17 +1488,20 @@ html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { 
 .oc-global-filters button[aria-pressed=true] { color: var(--on-accent-strong, #fff); }
 .oc-global-filters button[aria-pressed=true]::before { background: var(--accent-strong, #3472d8); }
 .oc-global-filters button:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: -2px; }
-.oc-global-room :is(button, a, summary):focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
-.oc-global-room, .oc-global-room-lines { list-style: none; margin: 0; padding: 0; }
+:is(.oc-global-room, .oc-global-ai-fold) :is(button, a, summary):focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
+.oc-global-room, .oc-global-room-lines, .oc-global-ai-fold { list-style: none; margin: 0; padding: 0; }
 .oc-global-room-link { color: var(--oc-muted); font-size: .75rem; text-decoration: none; }
 a.oc-global-room-link { display: inline-grid; align-items: center; box-sizing: border-box; min-inline-size: 44px; min-block-size: 44px; max-inline-size: 100%; overflow-wrap: anywhere; vertical-align: middle; }
 a.oc-global-room-link:hover { text-decoration: underline; }
 .oc-global-room-fade { max-height: 3.8rem; min-height: 38px; overflow: hidden; mask-image: linear-gradient(#000 40%, transparent); cursor: pointer; }
 .oc-global-room-lines > :is(.oc-msg, .oc-hidden-row)[hidden], .oc-global-room-toggle[hidden] { display: none !important; }
-.oc-global-room-toggle { box-sizing: border-box; width: fit-content; min-inline-size: 44px; min-block-size: 44px; max-inline-size: calc(100% - 20px); overflow-wrap: anywhere; margin: 2px 10px; padding: 4px 10px; border: 1px solid var(--oc-line); border-radius: 999px; background: transparent; color: var(--oc-muted); font: inherit; font-size: .78rem; cursor: pointer; }
-.oc-global-room-toggle:hover { color: var(--oc-text); background: var(--oc-panel-2); }
-summary.oc-global-room-toggle { list-style-position: inside; padding-block: 12px; }
-.oc-feed[data-room-filter=global] > :is(.oc-global-room, .oc-msg[data-room-announcement]),
+.oc-global-room-toggle, .oc-global-ai-fold-toggle { box-sizing: border-box; width: fit-content; min-inline-size: 44px; min-block-size: 44px; max-inline-size: calc(100% - 20px); overflow-wrap: anywhere; margin: 2px 10px; padding: 4px 10px; border: 1px solid var(--oc-line); border-radius: 999px; background: transparent; color: var(--oc-muted); font: inherit; font-size: .78rem; cursor: pointer; }
+:is(.oc-global-room-toggle, .oc-global-ai-fold-toggle):hover { color: var(--oc-text); background: var(--oc-panel-2); }
+summary:is(.oc-global-room-toggle, .oc-global-ai-fold-toggle) { list-style-position: inside; padding-block: 12px; }
+/* Ask 53: rooms where only AI viewers talk wait under one line until it opens (a native disclosure, no script needed). */
+.oc-feed:not(:has(> .oc-global-ai-fold > details[open])) > .oc-global-room[data-ai-folded] { display: none; }
+.oc-global-ai-fold-toggle { margin: 8px 14px; max-inline-size: calc(100% - 28px); }
+.oc-feed[data-room-filter=global] > :is(.oc-global-room, .oc-global-ai-fold, .oc-msg[data-room-announcement]),
 .oc-feed[data-room-filter=rooms] > :is(.oc-msg:not([data-room-announcement]), .oc-hidden-row, .oc-where-div, .oc-day, .oc-new-pill-row, .oc-new-line) { display: none !important; }
 
 /* Live announcements from either renderer: the still is the card. The whole picture-and-caption is one Watch link.

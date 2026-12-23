@@ -26,10 +26,70 @@ function filterHtml() {
             label + '</button>').join('') + '</div>';
 }
 
-function renderRows(rows, render, presentation = mark) {
+// A room's keys: its owner and its owner's subject (a run is grouped by either, see canGroupRoomMessages).
+const roomKeys = (o) => [o.owner && 'o' + o.owner, o.subject && 's' + o.subject].filter(Boolean);
+const isChat = (m) => (m.message_type || 'chat') === 'chat';
+const atOf = (s) => { s = String(s || ''); const t = Date.parse(s.includes('T') ? s : s.replace(' ', 'T') + 'Z'); return Number.isFinite(t) ? t : 0; };
+const plural = (n) => n + (n === 1 ? ' room' : ' rooms') + ' with AI viewers';
+
+/**
+ * Ask 53: how long each room of these Global rows still counts as having people, in ms (0: only AI viewers talk there
+ * now). Counted from the stored author (source_platform 'ai' is an AI viewer, anyone else a person), never from the text,
+ * over the room's whole recent chat, not only the lines on this page. `hidden` are the people this reader blocked. A
+ * failed read counts every room as having people, so nothing folds on a guess.
+ */
+async function peopleQuiet(rows, { db, hidden = new Set(), now = Date.now(), quietMs, presentation = mark } = {}) {
+    const quiet = new Map();
+    if (!presentation) return quiet;
+    const owners = new Map(), streams = new Map();
+    const heard = (keys, at) => { const left = Math.max(0, at + quietMs - now); for (const k of keys) quiet.set(k, Math.max(quiet.get(k) || 0, left)); };
+    for (const m of rows) {
+        const o = m && presentation.classifyGlobalRoomOrigin(m);
+        if (!o || o.kind !== 'room') continue;
+        const keys = roomKeys(o);
+        for (const k of keys) if (!quiet.has(k)) quiet.set(k, 0);
+        if (o.owner) owners.set(Number(o.owner), keys);
+        const stream = Number(m.source_stream_id || m.stream_id);
+        if (stream) streams.set(stream, keys);
+        if (isChat(m) && !presentation.isMessage(m) && !(m.user_id && hidden.has(Number(m.user_id)))) heard(keys, Math.min(now, atOf(m.timestamp)));
+    }
+    if (!owners.size && !streams.size) return quiet;
+    try {
+        const since = new Date(now - quietMs).toISOString().slice(0, 19).replace('T', ' ');
+        const found = await db.all(`SELECT channel_user_id, stream_id, MAX(extract(epoch FROM ov_ts(timestamp)) * 1000) AS at
+            FROM chat_messages
+            WHERE (channel_user_id = ANY(?) OR stream_id = ANY(?)) AND timestamp >= ? AND ov_ts(timestamp) >= ov_ts(?)
+              AND is_deleted = 0 AND message_type = 'chat' AND COALESCE(is_global, 0) = 0
+              AND COALESCE(source_platform, '') <> 'ai' AND NOT (COALESCE(user_id, 0) = ANY(?))
+            GROUP BY channel_user_id, stream_id`,
+        [[...owners.keys()], [...streams.keys()], since.slice(0, 10), since, [...hidden].map(Number)]);
+        for (const r of found) {
+            const keys = owners.get(Number(r.channel_user_id)) || streams.get(Number(r.stream_id));
+            if (keys) heard(keys, Math.min(now, Number(r.at) || 0));
+        }
+    } catch (err) {
+        console.warn('[global] AI room fold: people count failed, nothing folds:', err.message);
+        for (const k of quiet.keys()) quiet.set(k, quietMs);
+    }
+    return quiet;
+}
+
+/** The one line Global's AI-only rooms fold into; a native disclosure, so it opens without scripts too. */
+const foldHtml = (n) => '<li class="oc-global-ai-fold"><details><summary class="oc-global-ai-fold-toggle">' + plural(n) + '</summary></details></li>';
+
+function renderRows(rows, render, presentation = mark, quiet = null) {
     if (!presentation) return rows.map((m) => render(m)).join('\n');
     const out = [];
     let run = null;
+    // Which rooms have an AI viewer's line here, and which of them fold: only AI viewers talk there now.
+    const aiRooms = new Set();
+    for (const m of rows) {
+        const o = m && !m.is_deleted && isChat(m) && presentation.isMessage(m) && presentation.classifyGlobalRoomOrigin(m);
+        if (o && o.kind === 'room') roomKeys(o).forEach((k) => aiRooms.add(k));
+    }
+    const left = (keys) => Math.max(0, ...keys.map((k) => quiet.get(k) ?? 0));
+    const folded = new Set();
+    let lastFolded = -1;
     const close = () => {
         if (!run) return;
         const count = run.messages.length;
@@ -40,9 +100,13 @@ function renderRows(rows, render, presentation = mark) {
             messages.map((m, i) => render(m, { room: true, tag: first && i === 0 ? link : '' })).join('\n') + '</ol>';
         const disclosure = count > 2 ? '<details class="oc-global-room-disclosure"><summary class="oc-global-room-toggle">+' +
             (count - 2) + ' more from ' + label + '</summary>' + list(run.messages.slice(2)) + '</details>' : '';
+        const keys = roomKeys(run);
+        const quietFor = quiet ? left(keys) : null;
+        const fold = quiet && quietFor === 0 && keys.some((k) => aiRooms.has(k));
+        if (fold) { folded.add(run.owner || run.subject); lastFolded = out.length; }
         out.push('<li class="oc-global-room" data-room-owner="' + esc(run.owner) + '" data-room-subject="' +
-            esc(run.subject) + '" data-room-label="' + esc(run.label) + '">' +
-            list(run.messages.slice(0, 2), true) + disclosure + '</li>');
+            esc(run.subject) + '" data-room-label="' + esc(run.label) + '"' + (quiet ? ' data-room-quiet="' + quietFor + '"' : '') +
+            (fold ? ' data-ai-folded' : '') + '>' + list(run.messages.slice(0, 2), true) + disclosure + '</li>');
         run = null;
     };
     for (const m of rows) {
@@ -58,7 +122,8 @@ function renderRows(rows, render, presentation = mark) {
         run.messages.push(m);
     }
     close();
+    if (lastFolded >= 0) out.splice(lastFolded + 1, 0, foldHtml(folded.size));
     return out.join('\n');
 }
 
-module.exports = { mark, filterHtml, renderRows, roomRowAttrs };
+module.exports = { mark, filterHtml, renderRows, roomRowAttrs, peopleQuiet };

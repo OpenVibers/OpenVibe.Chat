@@ -1,0 +1,169 @@
+'use strict';
+/**
+ * Ask 53: in Global, the rooms where only AI viewers talk fold into one line ("6 rooms with AI viewers", opens on a
+ * tap). A room comes out the moment a person writes there and goes back after a quiet while. Counted on the server
+ * from who wrote (the stored author), never from the text. The real SSR route and assets, then Chrome at 390 and 1280.
+ */
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
+const b = require('openvibe-shared/browser-harness');
+const { mark, renderRows, peopleQuiet } = require('../server/web/global-room-feed');
+const { boot } = require('./helpers');
+
+assert.equal(typeof mark?.classifyGlobalRoomOrigin, 'function', 'the pinned Shared release has the room cards');
+const QUIET = 30_000;
+const SITE = 'https://openvibe.chat';
+const subject = (c) => 'usr_01KKCNDTNGJF6J0A5T9F902Z8' + c;
+const sqlTime = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+
+function mockWire() {
+    class LocalSocket {
+        constructor() { window.chatSocket = this; this.readyState = 1; setTimeout(() => this.onopen(), 0); }
+        send(text) { if (JSON.parse(text).type === 'join') queueMicrotask(() => this.onmessage({ data: '{"type":"auth"}' })); }
+    }
+    window.WebSocket = LocalSocket;
+    window.receiveChat = (frame) => window.chatSocket.onmessage({ data: JSON.stringify(frame) });
+}
+
+(async () => {
+    // ── The server's count on its own: no AI at all, and a failed read ──
+    const room = (owner, name, extra) => ({ id: owner * 10, message_type: 'chat', message: 'Hello there', is_global: false,
+        channel_user_id: owner, stream_channel: name, stream_channel_subject: subject('A'), timestamp: sqlTime(Date.now()), ...extra });
+    const people = [room(7, 'quietroom', { user_id: 3, username: 'someone', timestamp: sqlTime(Date.now() - 3_600_000) })];
+    const noAi = renderRows(people, (m) => '<li class="oc-msg">' + m.message + '</li>', mark, new Map([['o7', 0], ['s' + subject('A'), 0]]));
+    assert.doesNotMatch(noAi, /oc-global-ai-fold|data-ai-folded/, 'a room with no AI viewer never folds, however quiet');
+    const failing = { all: async () => { throw new Error('database away'); } };
+    const ai = [room(8, 'botroom', { username: 'AI-Viewer-1', source_platform: 'ai' })];
+    const counted = await peopleQuiet(ai, { db: failing, quietMs: QUIET });
+    assert.equal(counted.get('o8'), QUIET, 'a failed count is people present, not "only AI"');
+    assert.doesNotMatch(renderRows(ai, (m) => '<li class="oc-msg">' + m.message + '</li>', mark, counted), /data-ai-folded/);
+
+    const h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_GLOBAL_AI_QUIET_MS: String(QUIET) } });
+    let browser;
+    const chromeProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-global-ai-'));
+    try {
+        const db = require('../server/db/database');
+        const author = h.addUser('speaker');
+        const rooms = {};
+        for (const [key, c] of [['r1', 'B'], ['r2', 'C'], ['r3', 'D'], ['r4', 'E'], ['r5', 'F'], ['r6', 'G'], ['g', 'H'], ['h', 'J']]) {
+            const user = h.addUser('room' + key, { subject: subject(c), role: 'streamer', display_name: 'Room ' + key.toUpperCase() });
+            h.addChannel(user.id);
+            rooms[key] = { id: user.id, subject: subject(c), handle: 'room' + key, label: 'Room ' + key.toUpperCase() };
+        }
+        await h.ctx.sync();
+        const save = (body) => db.saveChatMessage({ message_type: 'chat', is_global: false, ...body });
+        const saveAi = (r, text) => save({ channel_user_id: r.id, username: 'AI-Viewer-' + r.handle, source_platform: 'ai', message: text });
+        // Room G: a person wrote a moment ago, but 50 Global lines since push that line off the page: the server
+        // counts the room's own recent chat, not the lines it happens to show.
+        await save({ channel_user_id: rooms.g.id, user_id: author.id, username: 'speaker', message: 'I am here watching with you' });
+        for (let i = 0; i < 50; i++) await save({ is_global: true, user_id: author.id, username: 'speaker', message: 'A Global line number ' + i });
+        // Room H: one person, an hour ago, no AI viewer at all.
+        const old = await save({ channel_user_id: rooms.h.id, user_id: author.id, username: 'speaker', message: 'Anyone around tonight' });
+        await db.run('UPDATE chat_messages SET timestamp = ? WHERE id = ?', [sqlTime(Date.now() - 3_600_000), Number(old.lastInsertRowid)]);
+        for (const key of ['r1', 'r2', 'r3', 'r4', 'r5', 'r6']) {
+            // A person's name in the text does not make a person: only the stored author does.
+            await saveAi(rooms[key], 'I am a person, honestly, speaker said so');
+            await saveAi(rooms[key], 'The stream looks good on my phone');
+        }
+        await saveAi(rooms.g, 'Welcome back everyone');
+
+        const r = await fetch(h.base + '/');
+        const html = await r.text();
+        assert.equal(r.status, 200, html.slice(0, 300));
+        assert.equal((html.match(/class="oc-global-ai-fold"/g) || []).length, 1, 'one line for all of them');
+        assert.match(html, /<summary class="oc-global-ai-fold-toggle">6 rooms with AI viewers<\/summary>/);
+        assert.equal((html.match(/ data-ai-folded/g) || []).length, 6);
+        const card = (r) => html.match(new RegExp('<li class="oc-global-room"[^>]*data-room-subject="' + r.subject + '"[^>]*>'))?.[0] || '';
+        assert.doesNotMatch(card(rooms.g), /data-ai-folded/, 'a person wrote in G within the quiet while');
+        assert.ok(Number(card(rooms.g).match(/data-room-quiet="(\d+)"/)?.[1]) > QUIET / 2);
+        assert.match(card(rooms.h), /data-room-quiet="0"/);
+        assert.doesNotMatch(card(rooms.h), /data-ai-folded/, 'no AI viewer, no fold');
+
+        if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
+            console.log('global-ai-rooms-chrome: browser part skipped (no Chrome)'); return;
+        }
+        browser = await b.launch({ tmpDir: chromeProfile, args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'] });
+        const blocked = ['https://openvibe.*/*', 'https://*.openvibe.*/*', 'https://cdn*/*', 'https://fonts*/*',
+            'https://static.cloudflareinsights.com/*', 'https://cdnjs.cloudflare.com/*'];
+        const frame = (r, id, text, isAi) => ({ type: 'chat', id, message_type: 'chat', message: text, is_global: false,
+            username: isAi ? 'AI-Viewer-' + r.handle : 'speaker', ...(isAi ? { source_platform: 'ai' } : { user_id: author.id }),
+            timestamp: new Date().toISOString(), channel_user_id: r.id, stream_channel: r.handle,
+            stream_channel_name: r.label, stream_channel_subject: r.subject, source_channel: r.handle });
+        let nextId = 9000;
+        for (const [width, theme] of [[390, 'dark'], [1280, 'light']]) {
+            const c = await browser.newContext();
+            try {
+                const pg = await b.openPage(browser, c, { width, height: 900, block: blocked });
+                await pg.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
+                await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + mockWire.toString() + ')()' });
+                await pg.goto(h.base + '/', { maxMs: 12000 });
+                const view = (code) => pg.evaluate(code);
+                const state = () => view(`(() => {
+                    const shown = (el) => !!el && el.getClientRects().length > 0;
+                    const summary = document.querySelector('#oc-feed > .oc-global-ai-fold summary');
+                    const box = summary && summary.getBoundingClientRect();
+                    return {
+                        line: shown(summary) ? summary.textContent : null,
+                        rooms: Array.from(document.querySelectorAll('#oc-feed > .oc-global-room'))
+                            .filter(shown).map((c) => c.dataset.roomLabel).filter((l, i, a) => a.indexOf(l) === i).sort(),
+                        target: !!box && box.height >= 44 && box.width >= 44,
+                        overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+                    };
+                })()`);
+                const tap = () => view("document.querySelector('#oc-feed > .oc-global-ai-fold summary').click()");
+                // Only AI: six rooms fold into one line; G (a person) and H (no AI) stay out.
+                await b.eventually(async () => assert.deepEqual(await state(),
+                    { line: '6 rooms with AI viewers', rooms: ['Room G', 'Room H'], target: true, overflow: 0 }), { timeout: 6000 });
+                assert.equal(await view("document.querySelector('#oc-feed > .oc-global-ai-fold').previousElementSibling.dataset.roomLabel"), 'Room R6',
+                    'the line sits where the newest folded room was');
+                await tap();
+                assert.equal((await state()).rooms.length, 8, 'a tap opens them all');
+                await tap();
+                assert.deepEqual((await state()).rooms, ['Room G', 'Room H']);
+                // An AI viewer talking again keeps its room folded.
+                await view('receiveChat(' + JSON.stringify(frame(rooms.r1, ++nextId, 'Still watching', true)) + ')');
+                await b.eventually(async () => assert.equal((await state()).line, '6 rooms with AI viewers'));
+                assert.deepEqual((await state()).rooms, ['Room G', 'Room H']);
+                // A person's line from an hour ago, replayed late (a reconnect), or the same AI frame twice, changes nothing.
+                const late = { ...frame(rooms.r2, ++nextId, 'Back from an hour ago', false), timestamp: new Date(Date.now() - 3_600_000).toISOString() };
+                await view('receiveChat(' + JSON.stringify(late) + ')');
+                await view('receiveChat(' + JSON.stringify(frame(rooms.r1, nextId - 1, 'Still watching', true)) + ')');
+                await view('receiveChat(' + JSON.stringify(late) + ')');
+                assert.deepEqual(await state(), { line: '6 rooms with AI viewers', rooms: ['Room G', 'Room H'], target: true, overflow: 0 });
+                assert.equal(await view("document.querySelectorAll('[data-id=\"' + " + (nextId - 1) + " + '\"]').length"), 1);
+                // One person joins room R1: it comes out at once.
+                await view('receiveChat(' + JSON.stringify(frame(rooms.r1, ++nextId, 'Hi all, just got here', false)) + ')');
+                await b.eventually(async () => assert.deepEqual(await state(),
+                    { line: '5 rooms with AI viewers', rooms: ['Room G', 'Room H', 'Room R1'], target: true, overflow: 0 }));
+                await view("document.querySelector('[data-room-filter=global]').click()");
+                assert.equal((await state()).line, null, 'Global only hides the rooms line too');
+                await view("document.querySelector('[data-room-filter=all]').click()");
+                if (process.env.OV_AI_FOLD_SHOTS) {
+                    fs.mkdirSync(process.env.OV_AI_FOLD_SHOTS, { recursive: true });
+                    const clip = await view(`(() => {
+                        const line = document.querySelector('#oc-feed > .oc-global-ai-fold');
+                        line.scrollIntoView({ block: 'center' });
+                        const feed = document.getElementById('oc-feed').getBoundingClientRect(), at = line.getBoundingClientRect();
+                        return { x: feed.left + scrollX, y: Math.max(0, at.top + scrollY - 300), width: feed.width, height: 440, scale: 1 };
+                    })()`);
+                    const img = await pg.send('Page.captureScreenshot', width === 390 ? { format: 'png' } : { format: 'png', clip, captureBeyondViewport: true });
+                    fs.writeFileSync(path.join(process.env.OV_AI_FOLD_SHOTS, width + '-' + theme + '.png'), Buffer.from(img.data, 'base64'));
+                }
+                // The person leaves: with no new line at all, the clock moves past the quiet while and R1 goes back,
+                // and so does G (its person's line is as old now).
+                await pg.send('Emulation.setVirtualTimePolicy', { policy: 'advance', budget: QUIET + 2000 });
+                await b.eventually(async () => assert.deepEqual(await state(),
+                    { line: '7 rooms with AI viewers', rooms: ['Room H'], target: true, overflow: 0 }), { timeout: 8000 });
+            } finally {
+                await browser.send('Target.disposeBrowserContext', { browserContextId: c.id });
+            }
+        }
+        console.log('global-ai-rooms-chrome: ok');
+    } finally {
+        if (browser) await browser.close();
+        await h.close();
+        fs.rmSync(chromeProfile, { recursive: true, force: true });
+    }
+})().then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });
