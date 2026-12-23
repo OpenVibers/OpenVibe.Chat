@@ -98,3 +98,118 @@ test('CLAIM_CODE_RE finds the code inside a chat line and nothing else', async (
     assert.strictEqual(CLAIM_CODE_RE.exec('no code here'), null);
     assert.strictEqual(CLAIM_CODE_RE.exec('ov-claim-7K2'), null, 'short codes do not match');
 });
+
+// Concurrent fixtures: each racer gets its own claims instance over its own lane to the same database.
+// A lane holds its first statement's answer until every racer's first statement has run, so all
+// racers act on the same starting state before anyone's second statement: the read-read-write-write
+// interleaving two requests can produce in production. Ownership and the one-time verification must
+// therefore be decided by the write itself. (Every racer below makes at least one statement.)
+const hashOf = (code) => crypto.createHash('sha256').update(code, 'utf8').digest('hex');
+const rowOf = (platform, key) => db.get('SELECT subject_id, code_hash, verified_at FROM relay_name_claims WHERE platform = ? AND name_key = ?', [platform, key]);
+function racers(clocks) {
+    let arrived = 0;
+    let release;
+    const allFirst = new Promise((r) => { release = r; });
+    return clocks.map((clock) => {
+        let first = true;
+        const hold = async (pending) => {
+            const out = await pending;
+            if (first) {
+                first = false;
+                if (++arrived === clocks.length) release();
+                await allFirst;
+            }
+            return out;
+        };
+        const lane = { get: (...a) => hold(db.get(...a)), run: (...a) => hold(db.run(...a)), all: (...a) => hold(db.all(...a)) };
+        return createRelayClaims(lane, { now: clock });
+    });
+}
+const settle = (calls) => Promise.allSettled(calls).then((rs) => rs.map((r) => (r.status === 'fulfilled' ? r.value : r.reason)));
+
+test('concurrent rival claims on a free name: exactly one gets a live code, the other is refused', async () => {
+    const [a, b] = racers([() => nowMs, () => nowMs]);
+    const out = await settle([
+        a.issue({ subjectId: SA, platform: 'kick', name: 'RaceFan' }),
+        b.issue({ subjectId: SB, platform: 'kick', name: 'RaceFan' }),
+    ]);
+    const won = out.filter((r) => !(r instanceof Error));
+    const lost = out.filter((r) => r instanceof Error);
+    assert.strictEqual(won.length, 1, 'only one person may hold a live code for the name');
+    assert.strictEqual(lost.length, 1);
+    assert.strictEqual(lost[0].status, 409);
+    assert.strictEqual(lost[0].code, 'archive.claim_taken');
+    const winner = out[0] instanceof Error ? SB : SA;
+    const row = await rowOf('kick', 'racefan');
+    assert.strictEqual(row.subject_id, winner, 'the stored owner is the one who was handed the code');
+    assert.strictEqual(row.code_hash, hashOf(won[0].code), 'the stored hash is the code that was handed out');
+    assert.strictEqual(await claims().match({ platform: 'kick', name: 'RaceFan', codeText: won[0].code }), true, "the winner's code proves the name");
+});
+
+test('a rival claiming while the holder reissues never takes the name over', async () => {
+    const first = await claims().issue({ subjectId: SA, platform: 'twitch', name: 'HeldFan' });
+    const [a, b] = racers([() => nowMs, () => nowMs]);
+    const [mine, theirs] = await settle([
+        a.issue({ subjectId: SA, platform: 'twitch', name: 'HeldFan' }),
+        b.issue({ subjectId: SB, platform: 'twitch', name: 'HeldFan' }),
+    ]);
+    assert.ok(!(mine instanceof Error), 'the holder may reissue');
+    assert.strictEqual(theirs.status, 409, 'the rival is refused while the claim is pending');
+    const row = await rowOf('twitch', 'heldfan');
+    assert.strictEqual(row.subject_id, SA);
+    assert.strictEqual(row.code_hash, hashOf(mine.code));
+    assert.strictEqual(await claims().match({ platform: 'twitch', name: 'HeldFan', codeText: first.code }), false, 'the superseded code is dead');
+});
+
+test('the same code arriving on three surfaces at once verifies exactly once', async () => {
+    const { code } = await claims().issue({ subjectId: SA, platform: 'rs', name: 'TwiceFan' });
+    const [a, b, c] = racers([() => nowMs, () => nowMs, () => nowMs]);
+    const results = await Promise.all([
+        a.match({ platform: 'rs', name: 'TwiceFan', codeText: code }),
+        b.match({ platform: 'robotstreamer', name: 'twicefan', codeText: `again ${code}` }),
+        c.match({ platform: 'rs', name: 'TWICEFAN', codeText: code.toLowerCase() }),
+    ]);
+    assert.strictEqual(results.filter(Boolean).length, 1, 'one surface verifies; the others report no transition');
+    assert.ok((await rowOf('rs', 'twicefan')).verified_at, 'the claim is verified');
+});
+
+test('a proof racing a reissue reports success only when its verification stands', async () => {
+    const first = await claims().issue({ subjectId: SA, platform: 'youtube', name: 'RaceProof' });
+    const [relay, owner] = racers([() => nowMs, () => nowMs]);
+    const [matched, reissued] = await settle([
+        relay.match({ platform: 'youtube', name: 'RaceProof', codeText: first.code }),
+        owner.issue({ subjectId: SA, platform: 'youtube', name: 'RaceProof' }),
+    ]);
+    const row = await rowOf('youtube', 'raceproof');
+    assert.strictEqual(Boolean(row.verified_at), matched, 'match() answers true exactly when the row is verified');
+    if (matched) {
+        assert.strictEqual(row.code_hash, hashOf(first.code), 'the verified claim is the one the posted code belongs to');
+        assert.strictEqual(reissued.alreadyVerified, true, 'a reissue after the proof does not reopen the claim');
+    } else {
+        assert.strictEqual(row.code_hash, hashOf(reissued.code), 'the reissued code is the live one');
+        assert.strictEqual(await claims().match({ platform: 'youtube', name: 'RaceProof', codeText: reissued.code }), true);
+    }
+});
+
+test("a proof racing a rival's takeover of an expiring claim never reports a claim it did not verify", async () => {
+    const old = await claims().issue({ subjectId: SA, platform: 'kick', name: 'LapsedFan' });
+    const start = nowMs;
+    // The relay saw the code a moment before expiry; the rival's request lands a moment after it.
+    const [relay, rival] = racers([() => start + 30 * 60 * 1000 - 1, () => start + 30 * 60 * 1000]);
+    const [matched, taken] = await settle([
+        relay.match({ platform: 'kick', name: 'LapsedFan', codeText: old.code }),
+        rival.issue({ subjectId: SB, platform: 'kick', name: 'LapsedFan' }),
+    ]);
+    const row = await rowOf('kick', 'lapsedfan');
+    if (matched === true) {
+        assert.strictEqual(row.subject_id, SA, "a reported proof is the holder's verified claim");
+        assert.strictEqual(row.code_hash, hashOf(old.code));
+        assert.ok(row.verified_at);
+        assert.strictEqual(taken.status, 409, 'the rival is refused once the name is verified');
+    } else {
+        assert.strictEqual(matched, false);
+        assert.strictEqual(row.subject_id, SB, 'the rival took the expired name');
+        assert.strictEqual(row.code_hash, hashOf(taken.code));
+        assert.strictEqual(row.verified_at, null, "the old code did not verify the rival's claim");
+    }
+});

@@ -47,7 +47,11 @@ function createRelayClaims(db, { now = () => Date.now(), makeCode = defaultCode 
     const iso = (ms) => new Date(ms).toISOString();
 
     /** Start (or restart, same subject) a claim. Returns { code, expiresAt } once — the code is never
-     *  stored, only its hash. A different subject (or anyone, once verified) gets 409 claim_taken. */
+     *  stored, only its hash. A different subject (or anyone, once verified) gets 409 claim_taken.
+     *  Ownership is decided by the write itself: one upsert that only takes the row when it is free
+     *  (no row), the caller's own unverified claim, or a rival's claim whose code has expired. Two
+     *  people claiming the same name at once can never both get a live code, and a reissue never
+     *  undoes a verification that landed in between. */
     async function issue({ subjectId, platform, name } = {}) {
         const subject = String(subjectId || '');
         if (!subject) throw claimError(400, 'archive.claim_subject', 'A signed-in subject is required to claim a relayed name.');
@@ -55,41 +59,46 @@ function createRelayClaims(db, { now = () => Date.now(), makeCode = defaultCode 
         if (!pf) throw claimError(422, 'archive.claim_platform', 'platform must be twitch, kick, youtube or robotstreamer.');
         const key = nameKeyOf(name);
         if (!key) throw claimError(422, 'archive.claim_name', 'The relayed name is required.');
-        const at = now();
-        const existing = await db.get('SELECT * FROM relay_name_claims WHERE platform = ? AND name_key = ?', [pf, key]);
-        if (existing) {
-            if (existing.verified_at) {
-                if (existing.subject_id === subject) return { alreadyVerified: true, platform: pf, name: key };
-                throw claimError(409, 'archive.claim_taken', 'That relayed name is already claimed.');
-            }
-            if (existing.subject_id !== subject && Date.parse(existing.expires_at) > at) {
-                throw claimError(409, 'archive.claim_taken', 'That relayed name already has a claim in progress.');
-            }
-        }
+        const at = iso(now());
         const code = makeCode();
-        const expires = iso(at + CODE_TTL_MS);
-        await db.run(`INSERT INTO relay_name_claims (platform, name_key, subject_id, code_hash, created_at, expires_at)
+        const expires = iso(Date.parse(at) + CODE_TTL_MS);
+        // expires_at is always this module's toISOString() text, so text order is time order.
+        const taken = await db.get(`INSERT INTO relay_name_claims (platform, name_key, subject_id, code_hash, created_at, expires_at)
             VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT (platform, name_key) DO UPDATE SET subject_id = EXCLUDED.subject_id, code_hash = EXCLUDED.code_hash,
-                created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at, verified_at = NULL`,
-            [pf, key, subject, sha256(code), iso(at), expires]);
-        return { code, expiresAt: expires, platform: pf, name: key };
+                created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at, verified_at = NULL
+            WHERE relay_name_claims.verified_at IS NULL
+              AND (relay_name_claims.subject_id = EXCLUDED.subject_id OR relay_name_claims.expires_at <= ?)
+            RETURNING id`,
+            [pf, key, subject, sha256(code), at, expires, at]);
+        if (taken) return { code, expiresAt: expires, platform: pf, name: key };
+        // The write refused: somebody holds the name. Only now read who, to answer.
+        const existing = await db.get('SELECT subject_id, verified_at FROM relay_name_claims WHERE platform = ? AND name_key = ?', [pf, key]);
+        if (existing && existing.verified_at && existing.subject_id === subject) return { alreadyVerified: true, platform: pf, name: key };
+        throw claimError(409, 'archive.claim_taken', existing && existing.verified_at
+            ? 'That relayed name is already claimed.' : 'That relayed name already has a claim in progress.');
     }
 
-    /** The relay saw `codeText` arrive from `name` on `platform`. True exactly once, for the live code. */
+    /** The relay saw `codeText` arrive from `name` on `platform`. True exactly once, for the live code:
+     *  true only when this call's own UPDATE moved the claim from unverified to verified, bound to the
+     *  owner and the code hash it compared, so a concurrent duplicate, a reissued code or a rival's
+     *  takeover between the read and the write makes it false. */
     async function match({ platform, name, codeText } = {}) {
         const pf = platformOf(platform);
         const key = nameKeyOf(name);
         const m = CLAIM_CODE_RE.exec(String(codeText || ''));
         if (!pf || !key || !m) return false;
         const code = `ov-claim-${m[1].toUpperCase()}`;
-        const row = await db.get('SELECT * FROM relay_name_claims WHERE platform = ? AND name_key = ? AND verified_at IS NULL', [pf, key]);
-        if (!row || Date.parse(row.expires_at) <= now()) return false;
+        const row = await db.get('SELECT id, subject_id, code_hash, expires_at FROM relay_name_claims WHERE platform = ? AND name_key = ? AND verified_at IS NULL', [pf, key]);
+        const at = iso(now());
+        if (!row || !(String(row.expires_at) > at)) return false;
         const a = Buffer.from(sha256(code), 'utf8');
         const b = Buffer.from(String(row.code_hash || ''), 'utf8');
         if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
-        await db.run('UPDATE relay_name_claims SET verified_at = ? WHERE id = ? AND verified_at IS NULL', [iso(now()), row.id]);
-        return true;
+        const res = await db.run(`UPDATE relay_name_claims SET verified_at = ?
+            WHERE id = ? AND subject_id = ? AND code_hash = ? AND verified_at IS NULL AND expires_at > ?`,
+            [at, row.id, row.subject_id, row.code_hash, at]);
+        return Boolean(res && res.changes === 1);
     }
 
     /** The claimant's own claims (for the settings list). */
