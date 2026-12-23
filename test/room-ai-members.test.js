@@ -112,6 +112,29 @@ t('the switch: CHAT_AI_MEMBERS=0 keeps every AI member quiet', async () => {
     } finally { config.ai.members = true; }
 });
 
+t('CHAT_AI_MEMBER_MAX_WORDS: a room answer is held to the cap at the transport, whatever the model wrote', async () => {
+    const { wordCount } = require('../server/chat/internal-vibe');
+    const sentence = 'Soak the lentils for an hour, then simmer them slowly with rice and cumin.';   // 14 words
+    const long = Array.from({ length: 8 }, () => sentence).join(' ');
+    aiClient._setClient({ runs: { create: async () => ({ run: { status: 'succeeded', output: { text: long } } }) } });
+    const ask = async (q) => {
+        await api('POST', '/our-kitchen/messages', bob, { message: `@pantry ${q}` });
+        await settle(300);
+        const last = (await api('GET', '/our-kitchen/messages', ann)).body.messages[0];
+        assert.ok(last.ai_member_id, 'the member answered');
+        return last.message;
+    };
+    const keep = config.ai.memberMaxWords;
+    try {
+        config.ai.memberMaxWords = 0;
+        assert.strictEqual(await ask('dinner, the long way?'), long, 'unset: the whole answer is posted');
+        config.ai.memberMaxWords = 40;
+        const held = await ask('dinner, the short way?');
+        assert.ok(wordCount(held) <= 40, `at most 40 words, notice included: ${wordCount(held)}`);
+        assert.strictEqual(held, `${sentence} ${sentence}\n${aiMembers.HELD_NOTICE}`, 'cut after a whole sentence, then the notice');
+    } finally { config.ai.memberMaxWords = keep; }
+});
+
 t('AI is resting: the member says so in AI\'s own words instead of a generic failure', async () => {
     aiClient._setClient({ runs: { create: async () => ({ run: { status: 'failed', error: { code: 'ai.resting', detail: 'AI is resting for a moment' } } }) } });
     await api('POST', '/our-kitchen/messages', ann, { message: '@pantry one more question?' });
