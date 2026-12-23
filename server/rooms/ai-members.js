@@ -52,6 +52,9 @@ const personHour = new Map();        // `${room}:${user}` → [timestamps]
 
 const handleOf = (name) => String(name || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 24);
 const DELTA_MS = 120;   // the most often a streaming answer goes to the chat's sockets
+// How a stopped answer ends (or reads, when nothing was written): internal-vibe.js tells a stopped answer by these.
+const STOPPED_MARK = '\n\n*Stopped.*';
+const STOPPED_EMPTY = 'Stopped before I wrote anything.';
 const clean = (v, max) => String(v == null ? '' : v).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, max);
 
 class AiMemberError extends Error { constructor(status, code, message) { super(message); this.status = status; this.code = code; } }
@@ -502,7 +505,7 @@ async function afterPost(room, message, user, deps = {}) {
         if (controller && controller.signal.aborted) {
             const sofar = clean(pending || '', 7900);
             if (sofar && !own) await require('./vibe').countReply(user);
-            return await say(sofar ? `${sofar}\n\n*Stopped.*` : 'Stopped before I wrote anything.', steps && steps.steps.length ? steps : null);
+            return await say(sofar ? `${sofar}${STOPPED_MARK}` : STOPPED_EMPTY, steps && steps.steps.length ? steps : null);
         }
         // A plain "remember that …" is kept even when the model only promised it (small models often do).
         if (memory !== null && text && !called.has('remember')) {
@@ -604,4 +607,4 @@ const toWire = (m) => ({
 
 function _reset() { inFlight.clear(); personHour.clear(); stoppers.clear(); }
 
-module.exports = { PLAN_DAY, MAX_PER_ROOM, LIMITS, AiMemberError, enabled, actorMembersEnabled, list, byId, add, update, remove, dropKey, relabelKey, modelOf, mentioned, handleOf, afterPost, stop, transcriptOf, vibePrompt, toWire, _reset };
+module.exports = { PLAN_DAY, STOPPED_MARK, STOPPED_EMPTY, MAX_PER_ROOM, LIMITS, AiMemberError, enabled, actorMembersEnabled, list, byId, add, update, remove, dropKey, relabelKey, modelOf, mentioned, handleOf, afterPost, stop, transcriptOf, vibePrompt, toWire, _reset };

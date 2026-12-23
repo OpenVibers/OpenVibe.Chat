@@ -544,12 +544,19 @@ socket, sends on Enter and keeps a draft typed while signed out through the sign
 - **Limits:** `CHAT_VIBE_REPLIES_PER_DAY` (100) answers a person a UTC day across all their chats (`vibe_usage`;
   deleting a chat gives none back), 60 messages an hour, 500 chats kept (starting one more deletes the oldest), the
   rooms' post limits. `CHAT_VIBE=0` turns Vibe off (it also needs AI members on and Chat's OAuth secret).
+  `CHAT_VIBE_VOICE_MAX_WORDS` (unset = no cap; 20 to 400) holds an answer Vibe speaks by voice
+  (`POST /internal/chat/vibe/ask`) to that many words, the closing "The rest is in your Vibe chat." counted in them
+  (a stopped answer closes with "Stopped. The rest so far is in your Vibe chat."), and within the 2000 characters Bot
+  speaks; cut at a sentence's end or after a whole word. The whole answer stays in the chat, and a replay is held to
+  the cap of the moment.
 - **API:** `GET /api/chat/vibe` (chats, allowance), `POST /api/chat/vibe { message }` → 201 `{ room, message }`,
   `PATCH /api/chat/vibe/:slug { name }`, `DELETE /api/chat/vibe/:slug`; then the rooms API for messages. People only
   (an API token gets 403).
-- **Model comparison:** `POST /api/vibe/ask { message, models: [id, ...] }` runs one to three AI catalogue models in
-  parallel on the person's own AI allowance and keys (`on_behalf_of`). `GET /api/vibe/chat` groups their answers under
-  the question with model, provider, cost, elapsed time and run id. `POST /api/vibe/pick` keeps one model for follow-ups;
+- **Model comparison:** `POST /api/vibe/ask { message, models: [id, ...] }` runs up to three AI catalogue models in
+  parallel on the person's own AI allowance and keys (`on_behalf_of`). A comparison drops Auto and Cheapest;
+  `models: []` explicitly uses ordinary Vibe without rereading the room's saved model list. Sending does not
+  change an existing room's answer settings. `GET /api/vibe/chat` groups answers under the question with model, provider,
+  cost, elapsed time and run id. `POST /api/vibe/pick` keeps one model for follow-ups;
   `POST /api/vibe/prefer` submits a pairwise preference to Bench. `GET /api/vibe/models` fills the model sheet. Auto
   still uses Vibe's existing engine and tools. `GET|POST /api/vibe/import` brings unsealed Exchange chats once through
   its scoped service export; `POST /api/vibe/import/dismiss` hides the notice. The import needs the
@@ -1030,7 +1037,7 @@ left OpenVibe.Sites, and this repository's vhost serves it.
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.487.0
-- openvibe-sdk: v0.236.0
+- openvibe-contracts: v0.490.0
+- openvibe-sdk: v0.237.0
 - openvibe-shared: v4.490.0
 <!-- versions:end -->
