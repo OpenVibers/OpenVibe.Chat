@@ -6,9 +6,9 @@
  * site origins (live, blog, my; www.live rides the credentialed list) and stay refused for any other origin.
  *
  * Unread is exact per reader (Chat#984, migration 0109): a message is read for a reader when an
- * acknowledgement named it, or when an explicit read (or the previous release's mark-read, during a rollout
- * or after a rollback) saw it. Never by a second-precision timestamp, a cursor, another reader's receipt or
- * the reader's own send. The cases below pin timestamps and ids in SQL where the order matters, so nothing
+ * acknowledgement named it, or when an acknowledgement of the newest message, an explicit read (or the
+ * previous release's mark-read, during a rollout or after a rollback) saw it. Never by a second-precision
+ * timestamp, a cursor, another reader's receipt or the reader's own send. The cases below pin timestamps and ids in SQL where the order matters, so nothing
  * depends on where a request lands inside a real second.
  *
  *   node test/dm-unread-xsite.test.js
@@ -138,22 +138,25 @@ t('a rollback reader never loses an unread sibling of an acknowledged message', 
 
 t('acks are exact per reader: gaps, other readers, repeats, reverse order, parallel', async () => {
     await cast();
-    // A page that skips an older message reads exactly what it names.
+    // A page that skips an older message, and has not reached the newest, reads exactly what it names.
     const conv = await conversation(carol, [alice]);
-    const [g1, g2, g3] = [await send(carol, conv, 'gap one'), await send(carol, conv, 'gap two'), await send(carol, conv, 'gap three')];
+    const [g1, g2, g3, g4] = [await send(carol, conv, 'gap one'), await send(carol, conv, 'gap two'), await send(carol, conv, 'gap three'), await send(carol, conv, 'gap four')];
     await ack(alice, conv, { message_ids: [g1, g3] });
-    assert.strictEqual(await unreadIn(alice, conv), 1, 'only the skipped middle message stays unread');
+    assert.strictEqual(await unreadIn(alice, conv), 2, 'the skipped middle message and the newest stay unread');
     await ack(alice, conv, { message_ids: [g3, g1] });
-    assert.strictEqual(await unreadIn(alice, conv), 1, 'a repeat changes nothing');
+    assert.strictEqual(await unreadIn(alice, conv), 2, 'a repeat changes nothing');
     await ack(alice, conv, { message_ids: [g2] });
-    assert.strictEqual(await unreadIn(alice, conv), 0, 'acking the gap completes it');
+    assert.strictEqual(await unreadIn(alice, conv), 1, 'acking the gap reads it');
+    await ack(alice, conv, { message_ids: [g4] });
+    assert.strictEqual(await unreadIn(alice, conv), 0, 'and the newest completes it');
 
     // In a group, another reader's ack (which marks the message seen) reads nothing for alice.
     const group = await conversation(carol, [alice, bob]);
     const [a, b] = [await send(carol, group, 'group one'), await send(carol, group, 'group two')];
     await ack(bob, group, { message_ids: [a, b] });
-    await ack(alice, group, { message_ids: [b] });
-    assert.strictEqual(await unreadIn(alice, group), 1, 'bob\'s receipt for the first message does not read it for alice');
+    assert.strictEqual(await unreadIn(alice, group), 2, 'bob\'s receipt reads nothing for alice');
+    await ack(alice, group, { message_ids: [a] });
+    assert.strictEqual(await unreadIn(alice, group), 1, 'alice\'s own ack reads what it names');
     assert.strictEqual(await unreadIn(bob, group), 0);
 
     // Reverse order, then parallel disjoint acks: all read either way.
@@ -174,14 +177,33 @@ t('acks are exact per reader: gaps, other readers, repeats, reverse order, paral
     assert.ok(q > 0);
 });
 
-t('the latest page of a long conversation reads its 50 messages and not the one before them', async () => {
+t('reading the newest page of a long conversation reads all of it, on Chat\'s page and in the dock', async () => {
     await cast();
+    const bulk = async (conv, n) => { for (let i = 0; i < n; i++) await h.db.run('INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)', [conv, carol.id, `bulk ${i}`, carol.subject_id]); };
+    // Chat's page renders the newest 50 and acknowledges them.
     const conv = await conversation(carol, [alice]);
-    for (let i = 0; i < 51; i++) await h.db.run('INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)', [conv, carol.id, `bulk ${i}`, carol.subject_id]);
+    await bulk(conv, 51);
     assert.strictEqual(await unreadIn(alice, conv), 51);
     const page = await h.http('GET', `/messages/${conv}`, { headers: { cookie: `ov_token=${alice.token}` } });
     assert.strictEqual(page.status, 200);
-    assert.strictEqual(await unreadIn(alice, conv), 1, 'exactly the undelivered oldest message stays unread');
+    assert.strictEqual(await unreadIn(alice, conv), 0, 'the oldest message above the page is read too: the reader is at the bottom');
+
+    // Shared's dock: the newest 50, then their ids. It has no older page, so a count left above them never cleared.
+    const dock = await conversation(carol, [bob]);
+    await bulk(dock, 60);
+    const got = await dmApi('GET', `/conversations/${dock}/messages?limit=50`, bob);
+    const r = await ack(bob, dock, { message_ids: got.body.messages.map((m) => Number(m.id)) });
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(await unreadIn(bob, dock), 0, 'the dock\'s read of the newest 50 leaves nothing unread');
+    assert.strictEqual((await xread(bob, 'https://openvibe.blog')).body.unread, 0, 'and the badge on every site says so');
+    assert.strictEqual(noticesCleared(bob, dock), 1, 'and the Network notice goes');
+
+    // Still exact: an ack that does not reach the newest message reads only what it names.
+    const [n1, n2] = [await send(carol, dock, 'newer one'), await send(carol, dock, 'newer two')];
+    await ack(bob, dock, { message_ids: [n1] });
+    assert.strictEqual(await unreadIn(bob, dock), 1, 'n2 was not shown: it stays unread');
+    await ack(bob, dock, { message_ids: [n2] });
+    assert.strictEqual(await unreadIn(bob, dock), 0);
 });
 
 t('sending reads nothing: a message committing late with a lower id stays unread, nothing read comes back', async () => {
