@@ -640,4 +640,56 @@ t('End overtaking a new invite link or a layout change: the answer is party.ende
     assert.deepStrictEqual(shape(tab), await reopened(p, p.host), `the layout answer ends the page (${JSON.stringify(shape(tab))})`);
 });
 
+t('an End that fails after its write still ends the room, and the host\'s retry finishes what it left', async () => {
+    const pool = require('../server/rooms/party-pool');
+    const syncClock = require('../server/rooms/sync-clock');
+    const controlLease = require('../server/rooms/control-lease');
+    const playing = async () => {
+        const p = await party('media');
+        const annWs = await h.ws({ token: p.host.token });
+        const bobWs = await h.ws({ token: bob.token });
+        annWs.sendJson({ type: 'join_room', room: p.slug }); await annWs.next((m) => m.type === 'room_joined');
+        bobWs.sendJson({ type: 'join_room', room: p.slug }); await bobWs.next((m) => m.type === 'room_joined');
+        annWs.sendJson({ type: 'sync', media: MEDIA_URL, position_ms: 4000, rate: 1, paused: false });
+        await bobWs.next((m) => m.type === 'sync' && m.state && m.state.paused === false);
+        return { ...p, annWs, bobWs };
+    };
+    const once = (obj, name) => {
+        const real = obj[name];
+        obj[name] = async () => { obj[name] = real; throw new Error('the database timed out'); };
+    };
+    const after = async (p) => (await api('GET', `/parties/${p.slug}`, bob)).body.party;
+
+    // The answer's own reads fail once ended_at is written (a timeout, a 5xx): the room is already told, paused, freed.
+    const a = await playing();
+    once(pool, 'where');
+    assert.strictEqual((await api('POST', `/rooms/${a.slug}/party/end`, a.host, {})).status, 500);
+    await a.bobWs.next((m) => m.type === 'party_ended');
+    let seen = await after(a);
+    assert.ok(seen.ended_at, 'the party ended');
+    assert.strictEqual(seen.clock.paused, true, 'the clock paused even though the answer failed');
+    assert.strictEqual(seen.lease.holder.kind, 'nobody', 'and nobody has the remote');
+    a.annWs.close(); a.bobWs.close();
+
+    // Pausing the clock and freeing the remote fail once: the host retries End, and the retry finishes both and
+    // tells the room again; a further End then changes nothing and tells nobody.
+    const b = await playing();
+    once(syncClock, 'stop'); once(controlLease, 'end');
+    assert.strictEqual((await api('POST', `/rooms/${b.slug}/party/end`, b.host, {})).status, 200);
+    await b.bobWs.next((m) => m.type === 'party_ended');
+    seen = await after(b);
+    assert.strictEqual(seen.clock.paused, false, 'the first End could not pause the clock (the case under test)');
+    const retry = await api('POST', `/rooms/${b.slug}/party/end`, b.host, {});
+    assert.strictEqual(retry.status, 200, retry.text);
+    seen = await after(b);
+    assert.strictEqual(seen.clock.paused, true, 'the retry pauses the clock');
+    assert.strictEqual(seen.lease.holder.kind, 'nobody', 'and frees the remote');
+    await h.settle(b.bobWs);
+    assert.strictEqual(b.bobWs.all.filter((m) => m.type === 'party_ended').length, 2, 'the retry tells the open pages');
+    assert.strictEqual((await api('POST', `/rooms/${b.slug}/party/end`, b.host, {})).status, 200);
+    await h.settle(b.bobWs);
+    assert.strictEqual(b.bobWs.all.filter((m) => m.type === 'party_ended').length, 2, 'an End with nothing left to do tells nobody');
+    b.annWs.close(); b.bobWs.close();
+});
+
 t('close', async () => { await h.close(); if (radioService) radioService.close(); });

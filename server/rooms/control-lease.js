@@ -381,19 +381,20 @@ async function take(room, actor, { watchers, expires_ms: expiresRaw, now = Date.
 
 /**
  * The party has ended (End, server/rooms/parties.js): nobody holds the remote any more. It runs behind any move already
- * queued for the room, so "nobody" is the last word. → the lease, or null when the room never had one
+ * queued for the room, so "nobody" is the last word. → { state: the lease (null when the room never had one),
+ * changed: whether this call took the remote from someone }; a second call changes nothing.
  */
 async function end(room, now = Date.now()) {
     remember(room);
     return await serial(room.id, async () => {
         const entry = await load(room.id);
-        if (!entry) return null;
+        if (!entry) return { state: null, changed: false };
         _away.delete(room.id);
         const next = entry.holder.kind === 'nobody' ? entry : becomeNobody(entry, now);
         if (next !== entry) await persist(room.id, next);
         _cache.set(room.id, next);
         schedule(room.id, next);
-        return snapshot(next);
+        return { state: snapshot(next), changed: next !== entry };
     });
 }
 
