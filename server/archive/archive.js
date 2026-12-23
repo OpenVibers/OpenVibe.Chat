@@ -54,6 +54,25 @@ const ROOM_KINDS = "('community', 'party')";
 
 const PUBLIC_DAYS_MAX = 10000;
 
+// after/before (chat.archive-request@1): an ISO date or instant, read inclusively. A bare date as the
+// upper bound runs to the end of that day, so "from 2026-12-22 to 2026-12-22" is that whole day, not
+// its first millisecond. Anything else (a typo, 2026-13-45, "lastweek") is undefined: callers refuse
+// it, because ov_ts would read it as NULL and the answer would look like an empty archive.
+const BOUND_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?\s*(?:Z|[+-]\d{2}(?::?\d{2})?)?)?$/;
+function timeBound(value, edge) {
+    if (value == null) return null;
+    const s = String(value).trim();
+    if (!s) return null;
+    const m = BOUND_RE.exec(s);
+    if (!m) return undefined;
+    const [, y, mo, d, hh = '00', mi = '00', ss = '00'] = m;
+    const day = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d)));
+    if (day.getUTCFullYear() !== Number(y) || day.getUTCMonth() !== Number(mo) - 1 || day.getUTCDate() !== Number(d)
+        || Number(hh) > 23 || Number(mi) > 59 || Number(ss) > 59) return undefined;
+    if (m[4] === undefined) return `${s}T${edge === 'before' ? '23:59:59.999' : '00:00:00.000'}Z`;
+    return s;
+}
+
 function createChatArchive(db) {
     const blackouts = createBlackouts({ database: db });   // words covered with a black bar in every answer
     const clampLimit = (v, dflt = 50, max = 200) => {
@@ -227,10 +246,12 @@ function createChatArchive(db) {
         const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform, relayOnly: scope === 'relay' }) : null;
         // Channel/stream scope: deliberately empty until Live confirms a stream is
         // public (see CHAT_SCOPED) -- a channel id alone proves no visibility.
+        const after = timeBound(opts.after, 'after'), before = timeBound(opts.before, 'before');
         const timePred = (expr, params) => {
             const parts = [];
-            if (opts.after) { parts.push(`ov_ts(${expr}) >= ov_ts(?)`); params.push(String(opts.after)); }
-            if (opts.before) { parts.push(`ov_ts(${expr}) <= ov_ts(?)`); params.push(String(opts.before)); }
+            if (after === undefined || before === undefined) return ['1 = 0'];   // not a time: nothing matches it
+            if (after) { parts.push(`ov_ts(${expr}) >= ov_ts(?)`); params.push(after); }
+            if (before) { parts.push(`ov_ts(${expr}) <= ov_ts(?)`); params.push(before); }
             return parts;
         };
         const searchPred = (expr, params) => {
@@ -537,4 +558,4 @@ function createChatArchive(db) {
     return { messages, search, message, person, personPage, relayDays, publicDays, busiestRooms };
 }
 
-module.exports = { createChatArchive, PUBLIC_DAYS_MAX };
+module.exports = { createChatArchive, timeBound, PUBLIC_DAYS_MAX };

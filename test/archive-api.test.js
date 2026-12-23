@@ -309,6 +309,23 @@ t('validation: bad scope, order and limit answer the error envelope, not a hang'
     }
 });
 
+t('time bounds: a bare date as before covers that whole day; a bound that is not a time answers 400, never an empty ok', async () => {
+    const req2 = (path) => req(path, { 'x-forwarded-for': '192.0.2.23' });   // its own address: the tier test spends the default one
+    const oneDay = await req2(`/api/v1/archive/messages?scope=global&after=${DAY}&before=${DAY}`);
+    assert.strictEqual(oneDay.status, 200, oneDay.text);
+    assert.ok(oneDay.body.messages.some((m) => m.text === 'orchid visible global'), 'after=day&before=day lists that day, not only its first millisecond');
+    const instant = await req2(`/api/v1/archive/messages?scope=global&before=${encodeURIComponent(T(0))}`);
+    assert.ok(instant.body.messages.some((m) => m.text === 'orchid visible global'), 'an instant bound stays exact and inclusive');
+    const dayBefore = await req2('/api/v1/archive/messages?scope=global&before=2026-10-25');
+    assert.ok(!dayBefore.body.messages.some((m) => m.text === 'orchid visible global'), 'the day before stays out');
+    for (const path of ['/api/v1/archive/messages?after=garbage', '/api/v1/archive/messages?after=2026-13-45', '/api/v1/archive/messages?before=2026-02-30',
+        '/api/v1/archive/messages?before=lastweek', '/api/v1/archive/search?q=orchid&after=12%2F22%2F2026']) {
+        const r = await req2(path);
+        assert.strictEqual(r.status, 400, `${path} must refuse, not read as an empty archive`);
+        assert.deepStrictEqual([r.body.ok, typeof r.body.error], [false, 'string'], path);
+    }
+});
+
 t('shared refusals: CORS and ban answers for this path carry the envelope and no-store', async () => {
     const cors = await req('/api/v1/archive/messages?limit=1', { origin: 'https://evil.example' });
     assert.strictEqual(cors.status, 403, cors.text);

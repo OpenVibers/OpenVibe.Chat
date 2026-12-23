@@ -196,6 +196,16 @@ t('permalink: target marked with context; deleted and garbage refs 404', async (
     assert.strictEqual((await req('/logs/m/r9002')).status, 404, 'a private-room message has no permalink');
 });
 
+t('search by days: one day from and to finds that day; a day that is not a day says how to write it', async () => {
+    const one = await req(`/logs/search?q=orchid&after=${DAY}&before=${DAY}`);
+    assert.strictEqual(one.status, 200);
+    assert.ok(one.text.includes('visible global'), 'From day = To day searches that whole day');
+    const bad = await req('/logs/search?q=orchid&before=2026-13-45');
+    assert.strictEqual(bad.status, 200);
+    assert.ok(bad.text.includes('Write each day like 2026-12-01.'), 'a bad day is named');
+    assert.ok(!bad.text.includes('No public archived messages match'), 'not shown as an empty archive');
+});
+
 t('day page times honour ?tz= (reader zone), fall back to UTC, and prev/next keep the zone', async () => {
     const zoned = await req(`/logs/global/${DAY}?tz=America/New_York`);
     assert.strictEqual(zoned.status, 200);

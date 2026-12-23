@@ -33,7 +33,7 @@ const {
     CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, dayTitle, dayChip, whenWords, tzQuery, icon,
     platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote, bars,
 } = require('./look');
-const { createChatArchive } = require('./archive');
+const { createChatArchive, timeBound } = require('./archive');
 const { createBlackouts, MIN, MAX } = require('./blackouts');
 const { isAdmin } = require('../auth/permissions');
 
@@ -299,7 +299,9 @@ function createLogRoutes({ config }) {
         const platform = String(req.query.platform || '').trim() || null;
         const after = String(req.query.after || '').trim() || null;
         const before = String(req.query.before || '').trim() || null;
-        const page = q.trim()
+        // A day that is not a day says so, instead of "no messages match".
+        const badDay = timeBound(after, 'after') === undefined || timeBound(before, 'before') === undefined;
+        const page = q.trim() && !badDay
             ? await archive.search({ q, scope, person: from, platform, after, before, order: 'desc', limit: 50, cursor: req.query.cursor || undefined })
             : { messages: [], nextCursor: null };
         const tz = tzOf(req);
@@ -318,7 +320,8 @@ function createLogRoutes({ config }) {
                 + `<label class="f">From day <input type="text" inputmode="numeric" name="after" value="${esc(after || '')}" placeholder="2026-12-01"></label>`
                 + `<label class="f">To day <input type="text" inputmode="numeric" name="before" value="${esc(before || '')}" placeholder="2026-12-31"></label>`
                 + `<button type="submit">Search</button></form>`
-                + (q.trim()
+                + (badDay ? '<p class="ov-logs-empty" role="alert">Write each day like 2026-12-01.</p>'
+                    : q.trim()
                     ? (page.messages.length ? `<h2>${icon('chat')} What was said</h2>${messageList(page.messages, { q, tz })}<p class="ov-logs-sub" style="margin-top:1rem">${zoneNote(tz)}</p>` : '<p class="ov-logs-empty">No public archived messages match. Removed, private and opted-out messages never appear here.</p>')
                     : '<p class="ov-logs-empty">Type words to search every public message in the archive.</p>')
                 + more,
