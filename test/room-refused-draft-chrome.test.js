@@ -65,10 +65,22 @@ const BOX = `(() => { const i = document.getElementById('oc-input'), e = documen
         // held at a gate here (the room's post, wrapped) so its answer can come late; bob is inside slow mode now, so
         // every one of them is refused once it goes through.
         const realPost = rooms.post, realById = rooms.messageById, realBySlug = rooms.bySlug;
-        const gates = [], seen = [], lateIds = [];
+        const gates = [], seen = [], lateIds = [], behindIds = [], cutGates = [];
         let mode = 'gate';
         rooms.post = async function (...args) {
             if (args[1] && args[1].id === alice.id) return realPost.apply(this, args);
+            if (mode === 'unknown-behind' || mode === 'cut-behind') {
+                // Stored, then a newer message reaches the page and moves its cursor past this one; then the answer is
+                // lost: the commit's reply failed (unknown), or the page's socket closes before this send's broadcast.
+                seen.push({ text: args[2], attachments: (args[3] && args[3].attachments) || [] });
+                const row = await realPost.call(this, args[0], args[1], args[2], { ...(args[3] || {}), now: Date.now() + 3600000 });
+                behindIds.push(Number(row.id));
+                const newer = await h.http('POST', '/api/chat/rooms/slow-lane/messages', { token: alice.token, body: { message: 'newer than ' + args[2] } });
+                behindIds.push(Number(newer.body && newer.body.message && newer.body.message.id));
+                if (mode === 'unknown-behind') throw new Error('the reply to the commit was lost');
+                await new Promise((resolve) => cutGates.push(resolve));
+                return row;
+            }
             if (mode === 'stored-late') {
                 // Stored (an hour on, past slow mode), then a newer message reaches the page, then the read after the
                 // insert fails and the server's own re-read finds nothing: the page hears room_sent with an id it never saw.
@@ -173,6 +185,47 @@ const BOX = `(() => { const i = document.getElementById('oc-input'), e = documen
             assert.ok(shown.ordered && /kept, its echo lost/.test(shown.text), `it lands before the newer message: ${JSON.stringify(shown)}`);
             s = await fast.waitFor(p, `${STATE}`, { timeout: 1000 });
             assert.deepStrictEqual([s.value, s.held], ['', []], 'a stored send is neither back in the box nor listed');
+
+            // The same, and the page's own read of it answers 500 once: a read that failed is not "nothing to show".
+            // It is read again, so the stored send still shows (it is neither in the box nor listed).
+            const realHistory = rooms.history;
+            let historyFailed = 0;
+            rooms.history = async function (...args) {
+                if (!historyFailed && args[1] && args[1].after != null && /stored, read failed/.test(JSON.stringify(seen.slice(-1)))) { historyFailed++; throw new Error('the room\'s read failed'); }
+                return realHistory.apply(this, args);
+            };
+            try {
+                await write('stored, read failed'); await enter();
+                await b.eventually(async () => assert.strictEqual(lateIds.length, 4, 'stored, and a newer message came after it'), { timeout: 6000 });
+                const again = await fast.waitFor(p, `(() => { const a = document.querySelector('[data-id="${lateIds[2]}"]'), b = document.querySelector('[data-id="${lateIds[3]}"]');
+                    return a && b ? { ordered: !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING), text: a.textContent } : null; })()`, { timeout: 8000 });
+                assert.strictEqual(historyFailed, 1, 'the page\'s read failed once');
+                assert.ok(again && again.ordered && /stored, read failed/.test(again.text), `a stored send whose read failed once is read again and shown: ${JSON.stringify([lateIds, again])}`);
+            } finally { rooms.history = realHistory; }
+
+            // An unconfirmed send says "check the room first", so the room must show it if it was stored, even when a
+            // newer message already moved the page's cursor past it. Otherwise the person checks, does not find it, and
+            // Send again stores it twice. Both ways an answer is lost: the unknown answer, and a socket that closes.
+            const shownBefore = (a, z) => fast.waitFor(p, `(() => { const a = document.querySelector('[data-id="${a}"]'), b = document.querySelector('[data-id="${z}"]');
+                return a && b ? { ordered: !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING), text: a.textContent } : null; })()`, { timeout: 6000 });
+            mode = 'unknown-behind';
+            await write('stored, its answer lost'); await enter();
+            await b.eventually(async () => assert.strictEqual(behindIds.length, 2, 'stored, and a newer message came after it'), { timeout: 6000 });
+            s = await until((x) => x.held.some((y) => y.text === 'stored, its answer lost' && y.unknown), 'the unconfirmed send is listed');
+            let found = await shownBefore(behindIds[0], behindIds[1]);
+            assert.ok(found && found.ordered && /stored, its answer lost/.test(found.text), `an unconfirmed send the room stored is shown although the cursor is past it: ${JSON.stringify([behindIds, found])}`);
+            await clearAll();
+            mode = 'cut-behind';
+            await write('stored, its socket cut'); await enter();
+            await b.eventually(async () => assert.strictEqual(behindIds.length, 4, 'stored, and a newer message came after it'), { timeout: 6000 });
+            assert.ok(await fast.waitFor(p, `!!document.querySelector('[data-id="${behindIds[3]}"]')`, { timeout: 6000 }), 'the newer message reached the page');
+            for (const [sock, info] of h.chatServer.clients) if (info.roomSlug === 'slow-lane' && info.user && Number(info.user.id) === Number(bob.id)) sock.terminate();
+            cutGates[0]();
+            s = await until((x) => x.held.some((y) => y.text === 'stored, its socket cut' && y.unknown), 'the cut-off send is listed as not confirmed');
+            found = await shownBefore(behindIds[2], behindIds[3]);
+            assert.ok(found && found.ordered && /stored, its socket cut/.test(found.text), `a cut-off send the room stored is shown after the socket joins again: ${JSON.stringify([behindIds, found])}`);
+            assert.ok(await fast.waitFor(p, `(() => { const l = document.getElementById('oc-live'); return !!(l && !l.hidden); })()`, { timeout: 10000 }), 'the socket joined again');
+            await clearAll();
             mode = 'gate';
 
             // The review of 3e499af (2): the room read before anything is written fails. The send is answered as refused

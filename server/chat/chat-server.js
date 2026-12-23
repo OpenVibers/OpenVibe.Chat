@@ -111,6 +111,10 @@ class ChatServer {
         this._anonDbLoaded = false;
         /** @type {Map<string, number>} `${ip}:${streamId}` → last message time (rate limiting) */
         this.rateLimits = new Map();
+        // Room messages this process told their room were deleted (broadcastToRoom), so a send still finishing
+        // never shows one to the room again. Bounded: the window is a send's few seconds, not the message's life.
+        /** @type {Set<string>} `${roomId}:${messageId}` */
+        this._roomDeleted = new Set();
         this.DEFAULT_RATE_LIMIT_MS = 1000; // 1 message per second
         /** Injectable time source for rate/slow-mode decisions; tests advance it instead of waiting. */
         this._now = () => (process.env.NODE_ENV === 'test' && typeof this._testNow === 'function' ? this._testNow() : Date.now());
@@ -3036,6 +3040,18 @@ class ChatServer {
 
     /** Everyone following a chat room (server/rooms/) on this server. */
     broadcastToRoom(roomId, data) {
+        // Once a room is told a message is deleted it is never shown that message again. The posts that broadcast
+        // their message after it is stored (socket, HTTP, the form, slash commands, recovery) read it before the
+        // deletion and send it after, which put the deleted words back on every open page.
+        const id = data && Number(data.type === 'room_message_deleted' ? data.id : data.type === 'room_message' && data.message ? data.message.id : 0);
+        if (id > 0) {
+            const key = `${Number(roomId)}:${id}`;
+            if (data.type === 'room_message' && this._roomDeleted.has(key)) return;
+            if (data.type === 'room_message_deleted') {
+                this._roomDeleted.add(key);
+                if (this._roomDeleted.size > 5000) this._roomDeleted.delete(this._roomDeleted.values().next().value);
+            }
+        }
         const msg = JSON.stringify(data);
         for (const [ws, client] of this.clients) {
             if (client.roomId === roomId && ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= MAX_SEND_BACKPRESSURE) ws.send(msg);

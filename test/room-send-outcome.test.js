@@ -136,6 +136,42 @@ t('a stored message deleted before its recovery read is not sent out to the room
     } finally { db.get = get; }
 });
 
+// The twin of the recovery check: the ordinary path. A moderator who loaded the room reads the stored message and
+// deletes it while the send is still finishing (the read after the insert, the activity): the room has already been
+// told it is deleted, so the send's own broadcast must not show it to everyone again. Every path that posts and
+// then broadcasts (socket, HTTP, the form, a slash command) goes through broadcastToRoom.
+t('a message deleted while its send is still finishing is never sent out after the deletion', async () => {
+    const get = db.get;
+    let armed = true, deleted = null;
+    db.get = async function (sql, ...rest) {
+        const out = await get.call(this, sql, ...rest);
+        if (armed && /WHERE m\.id = \?/.test(String(sql))) {
+            armed = false;
+            deleted = await api('DELETE', `/outcome-hall/messages/${rest[0][0]}`, owner);
+        }
+        return out;
+    };
+    // Its own sender, so this send is not held to the writer's pace; the writer's socket watches the room.
+    const racer = h.addUser('outcomeracer', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(racer.id));
+    assert.strictEqual((await api('POST', '/outcome-hall/join', racer)).body.role, 'member');
+    const rs = await h.ws({ token: racer.token });
+    rs.sendJson({ type: 'join_room', room: 'outcome-hall' });
+    await rs.next((m) => m.type === 'room_joined');
+    try {
+        rs.sendJson({ type: 'room_message', message: 'deleted while sending', ref: 'race1' });
+        const answer = await rs.next((m) => (m.type === 'room_sent' || m.type === 'room_error') && m.ref === 'race1');
+        assert.strictEqual(armed, false, 'the delete ran inside the send');
+        assert.strictEqual(deleted.status, 200, deleted.text);
+        assert.strictEqual(answer.type, 'room_sent', `it was stored: ${JSON.stringify(answer)}`);
+        const at = ws.all.findIndex((m) => m.type === 'room_message_deleted' && Number(m.id) === Number(answer.id));
+        assert.ok(at >= 0, 'the room was told it is deleted');
+        assert.ok(await ws.quiet((m) => m.type === 'room_message' && m.message && m.message.message === 'deleted while sending'),
+            `a deleted message is never broadcast after its deletion: ${JSON.stringify(ws.all.slice(at).map((m) => m.type))}`);
+        assert.ok(await rs.quiet((m) => m.type === 'room_message' && m.message && m.message.message === 'deleted while sending'), 'nor to its sender');
+    } finally { db.get = get; rs.close(); }
+});
+
 t('a rule of the room is a definite refusal, and nothing is stored', async () => {
     assert.strictEqual((await api('PATCH', '/outcome-hall', owner, { slow_seconds: 600 })).status, 200);
     ws.sendJson({ type: 'room_message', message: 'too soon', ref: 'slow1' });

@@ -2124,10 +2124,43 @@
     }, roomItem, cfg.historyMore);
     // The messages deleted while this page is open: a catch-up or a recovery that raced the deletion never shows one again.
     var gone = {};
+    // behind: where the next catch-up reads the room from when a send's answer was lost (an unknown answer, a closed
+    // socket) or a read for it failed. That send's id is above its cursor, though `latest` may already be past it: a
+    // newer message reached the page first. Reading only after `latest` would never show it, and the person, told to
+    // check the room first, would not find it and send it again. A failed read is tried again, never taken as "none".
+    var behind = null, behindTimer = null, behindDelay = 2000;
+    function markBehind(from) {
+      from = Number(from);
+      if (!(from >= 0)) from = latest;
+      behind = behind == null ? from : Math.min(behind, from);
+    }
+    function lookBack(from) {
+      markBehind(from);
+      if (behindTimer) return;
+      behindTimer = setTimeout(function () { behindTimer = null; catchUpRoom(); }, behindDelay);
+      behindDelay = Math.min(behindDelay * 2, 30000);
+    }
+    // A room message read back from the server, in id order, never one this page was told is deleted, never twice.
+    function placeRoomMessage(m) {
+      var id = Number(m && m.id) || 0;
+      if (!(id > 0) || m.is_deleted || gone[id] || feed.querySelector('[data-id="' + id + '"]')) return;
+      var li = roomItem(m); if (!li) return;
+      var later = [].filter.call(feed.querySelectorAll('[data-id]'), function (x) { return Number(x.getAttribute('data-id')) > id; })[0];
+      if (later) later.insertAdjacentElement('beforebegin', li); else append(li, id);
+      latest = Math.max(latest, id);
+    }
     function catchUpRoom() {
-      return fetch(api + '/messages?after=' + latest + '&limit=200', { credentials: 'same-origin' })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (d) { if (d && d.messages) d.messages.forEach(function (m) { latest = Math.max(latest, Number(m.id) || 0); if (!gone[Number(m.id)]) append(roomItem(m), m.id); }); })
+      var from = behind == null ? latest : Math.min(behind, latest);
+      behind = null;
+      return fetch(api + '/messages?after=' + from + '&limit=100', { credentials: 'same-origin' })
+        .then(function (r) { if (r.status >= 500 || r.status === 429) throw new Error('the room could not be read: ' + r.status); return r.ok ? r.json() : null; })
+        .then(function (d) {
+          var list = (d && d.messages) || [];
+          behindDelay = 2000;
+          list.forEach(placeRoomMessage);
+          // A full page: there is more after it (the server reads at most 100 at a time), read on from its last id.
+          if (list.length >= 100) { markBehind(Number(list[list.length - 1].id) || latest); catchUpRoom(); }
+        }, function () { lookBack(from); })
         .catch(function () {});
     }
     // One stored message by its id (a send the room took, though its broadcast never came). Not the cursor: a newer
@@ -2135,15 +2168,11 @@
     function recoverRoomMessage(id) {
       if (!(id > 0) || gone[id] || feed.querySelector('[data-id="' + id + '"]')) return;
       fetch(api + '/messages?after=' + (id - 1) + '&limit=1', { credentials: 'same-origin' })
-        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (r) { if (r.status >= 500 || r.status === 429) throw new Error('the message could not be read: ' + r.status); return r.ok ? r.json() : null; })
         .then(function (d) {
           var m = d && d.messages && d.messages[0];
-          if (!m || Number(m.id) !== id || m.is_deleted || gone[id] || feed.querySelector('[data-id="' + id + '"]')) return;
-          var li = roomItem(m); if (!li) return;
-          var later = [].filter.call(feed.querySelectorAll('[data-id]'), function (x) { return Number(x.getAttribute('data-id')) > id; })[0];
-          if (later) later.insertAdjacentElement('beforebegin', li); else append(li, id);
-          latest = Math.max(latest, id);
-        })
+          if (m && Number(m.id) === id) placeRoomMessage(m);
+        }, function () { lookBack(id - 1); })
         .catch(function () {});
     }
     function connect() {
@@ -2193,8 +2222,9 @@
       ws.onclose = function () {
         if (live) live.hidden = true;
         // A send this socket carried and never heard back about may or may not be stored: it is listed as not
-        // confirmed, never left waiting unseen (the answer would come on this socket, which is gone).
-        Object.keys(pending).forEach(function (ref) { var send = pending[ref]; delete pending[ref]; if (input) hold(send, false); });
+        // confirmed, never left waiting unseen (the answer would come on this socket, which is gone). The catch-up
+        // when the socket opens again reads from its cursor, so a stored one shows even behind a newer message.
+        Object.keys(pending).forEach(function (ref) { var send = pending[ref]; delete pending[ref]; markBehind(send.after); if (input) hold(send, false); });
         setTimeout(connect, delay); delay = Math.min(delay * 2, 30000);
       };
     }
@@ -2211,6 +2241,8 @@
     function boxEmpty() { return !input.value.trim() && !pickedFiles(form).length; }
     function sendRoom(send) {
       var ref = newRef();
+      // Its id will be above every id the page has now: a lost answer is looked for from here (lookBack).
+      send.after = latest;
       if (answered !== false) pending[ref] = send;
       ws.send(JSON.stringify({ type: 'room_message', message: send.text, attachments: send.files, ref: ref }));
       recordChatView();
@@ -2220,7 +2252,7 @@
       if (ref) delete pending[ref];
       if (!send || !err || !input) return;
       var refused = err.outcome === 'refused';
-      if (!refused) catchUpRoom();
+      if (!refused) { markBehind(send.after); catchUpRoom(); }
       if (refused && send.text && !send.files.length && boxEmpty()) {
         input.value = send.text;
         input.dispatchEvent(new Event('input', { bubbles: true }));
