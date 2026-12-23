@@ -390,7 +390,15 @@ async function announce(room, t, deps = {}) {
     if (t.status === 'succeeded') {
         const body = String(t.result || '').trim();
         const clip = body.length > 1500 ? `${body.slice(0, 1500).replace(/\s+\S*$/, '')}…` : body;
-        text = `✅ Done: "${t.title}"${asked}${clip ? `\n\n${clip}` : ''}${t.result_url ? `\n\n${t.result_url}` : ''}\n\nFull result: ${config.web.baseUrl}/r/${room.slug}/tasks/${Number(t.id)}`;
+        const link = `${t.result_url ? `\n\n${t.result_url}` : ''}\n\nFull result: ${config.web.baseUrl}/r/${room.slug}/tasks/${Number(t.id)}`;
+        text = `✅ Done: "${t.title}"${asked}${clip ? `\n\n${clip}` : ''}`;
+        // An AI member's answer in a room (an Actor agent's, a task's): held to CHAT_AI_MEMBER_MAX_WORDS like every other
+        // (ai-members.js heldToLength()), the link to the whole result kept after it and counted in the words. Not a Vibe chat.
+        const max = config.ai.memberMaxWords;
+        if (max > 0 && Number(room.assistant) !== 1) {
+            text = require('./ai-members').heldToLength(text, room.id, { max: max - require('../chat/internal-vibe').wordCount(link) });
+        }
+        text = `${text}${link}`;
     } else if (t.status === 'failed') {
         text = `⚠️ Could not finish "${t.title}"${asked}: ${t.error || 'it did not work out'}. ${config.web.baseUrl}/r/${room.slug}/tasks/${Number(t.id)}`;
     } else {

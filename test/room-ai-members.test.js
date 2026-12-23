@@ -168,6 +168,37 @@ t('CHAT_AI_MEMBER_MAX_WORDS: a cut answer stays whole Markdown, its notice never
     } finally { config.ai.memberMaxWords = keep; aiMembers._reset(); }
 });
 
+t('CHAT_AI_MEMBER_MAX_WORDS: only a fence vibe-md.js draws as a code block is closed, so the notice is never drawn as code', async () => {
+    const { wordCount } = require('../server/chat/internal-vibe');
+    const md = require('../public/web/vibe-md.js');
+    const rooms = require('../server/rooms/rooms');
+    const user = h.live.users.get(ann.id);
+    const room = await rooms.bySlug('our-kitchen');
+    const answer = async (out) => {
+        aiMembers._reset();
+        rooms._reset();   // the per-person posting rate: these are the room's answers being checked, not its pace
+        aiClient._setClient({ runs: { create: async () => ({ run: { status: 'succeeded', output: { text: out } } }) } });
+        const message = await rooms.post(room, user, '@pantry how?', { ai: false });
+        const reply = await aiMembers.afterPost(room, message, user, { broadcast: () => {} });
+        assert.ok(reply && reply.ai_member_id, 'the member answered');
+        return reply.message;
+    };
+    const inCode = (text) => /<code[^>]*>[^<]*\(Shortened/.test(md.render(text));
+    const words = Array.from({ length: 30 }, (_, i) => `word${i}`).join(' ');
+    const keep = config.ai.memberMaxWords;
+    try {
+        config.ai.memberMaxWords = 40;
+        // "````" is text to vibe-md.js: a "```" added after it would open a block holding the notice.
+        const quad = await answer(`Here is the note:\n\n\`\`\`\`\n${words} ${words}`);
+        assert.ok(!inCode(quad), `the notice is not drawn as code: ${JSON.stringify(quad)}`);
+        assert.ok(quad.endsWith(`…\n${aiMembers.HELD_NOTICE}`), JSON.stringify(quad));
+        // "```js title" is text too, so the "```" after it opens the block the cut leaves open: that one is closed.
+        const titled = await answer(`\`\`\`js title\nx = 1\n\`\`\`\n\n${words} ${words}`);
+        assert.ok(!inCode(titled), `the notice is not drawn as code: ${JSON.stringify(titled)}`);
+        assert.ok(wordCount(quad) <= 40 && wordCount(titled) <= 40, 'both within 40 words');
+    } finally { config.ai.memberMaxWords = keep; aiMembers._reset(); }
+});
+
 t('AI is resting: the member says so in AI\'s own words instead of a generic failure', async () => {
     aiClient._setClient({ runs: { create: async () => ({ run: { status: 'failed', error: { code: 'ai.resting', detail: 'AI is resting for a moment' } } }) } });
     await api('POST', '/our-kitchen/messages', ann, { message: '@pantry one more question?' });

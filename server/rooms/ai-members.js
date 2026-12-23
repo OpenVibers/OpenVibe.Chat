@@ -58,6 +58,9 @@ const STOPPED_MARK = '\n\n*Stopped.*';
 const STOPPED_EMPTY = 'Stopped before I wrote anything.';
 // How an answer held to CHAT_AI_MEMBER_MAX_WORDS ends (heldToLength()): the room's only copy is the cut one, so it says so.
 const HELD_NOTICE = '(Shortened to fit this room. Ask me for more.)';
+// The fences public/web/vibe-md.js draws a code block between (wholeMarkdown() closes one a cut left open).
+const MD_FENCE_OPEN = /^\s*```\s*([\w+#.-]{0,20})\s*$/;
+const MD_FENCE_CLOSE = /^\s*```\s*$/;
 const clean = (v, max) => String(v == null ? '' : v).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, max);
 
 class AiMemberError extends Error { constructor(status, code, message) { super(message); this.status = status; this.code = code; } }
@@ -555,9 +558,9 @@ async function afterPost(room, message, user, deps = {}) {
  * wrote: cut at a sentence's end when one is near, else after a whole word with "…", then HELD_NOTICE, the notice
  * counted in the words (internal-vibe.js capWords, the rule Vibe by voice holds to). 0 = the answer as it is.
  * The answer is Markdown (public/web/vibe-md.js draws it), so a cut keeps it whole: see wholeMarkdown().
+ * `max`: fewer words, when the message has more than the answer in it (workspace.js announce(): its link to the whole result).
  */
-function heldToLength(text, roomId) {
-    const max = config.ai.memberMaxWords;
+function heldToLength(text, roomId, { max = config.ai.memberMaxWords } = {}) {
     if (!(max > 0)) return text;
     const { capWords, wordCount } = require('../chat/internal-vibe');
     let held = capWords(text, max, { notice: HELD_NOTICE });
@@ -581,12 +584,16 @@ function wholeMarkdown(held) {
     if (!held.endsWith(tail)) return held;
     let head = held.slice(0, -tail.length);
     head = head.replace(/(?:\n[ \t]*(?:\d{1,3}[.)]|[-*•+])[ \t]*…?)+$/u, '').trimEnd();
+    // A code block as vibe-md.js reads one (its own two patterns): a line of ``` and at most a language opens it, and
+    // only a line of ``` alone closes it ("````" or "```js title" is text there, and "```js" inside a block is code).
     const lines = head.split('\n');
-    const fences = lines.filter((l) => /^\s*```/.test(l)).length;
-    if (fences % 2 === 1) {
-        if (/^\s*```[\w+#.-]*\s*$/.test(lines[lines.length - 1])) head = lines.slice(0, -1).join('\n').trimEnd();
-        else head = `${head}\n\`\`\``;
+    let open = -1;
+    for (let i = 0; i < lines.length; i += 1) {
+        if (open < 0 && MD_FENCE_OPEN.test(lines[i])) open = i;
+        else if (open >= 0 && MD_FENCE_CLOSE.test(lines[i])) open = -1;
     }
+    if (open === lines.length - 1) head = lines.slice(0, -1).join('\n').trimEnd();
+    else if (open >= 0) head = `${head}\n\`\`\``;
     return head ? `${head}${tail}` : HELD_NOTICE;
 }
 
@@ -609,4 +616,4 @@ const toWire = (m) => ({
 
 function _reset() { inFlight.clear(); personHour.clear(); stoppers.clear(); }
 
-module.exports = { PLAN_DAY, STOPPED_MARK, STOPPED_EMPTY, HELD_NOTICE, MAX_PER_ROOM, LIMITS, AiMemberError, enabled, actorMembersEnabled, list, byId, add, update, remove, dropKey, relabelKey, modelOf, mentioned, handleOf, afterPost, stop, transcriptOf, vibePrompt, toWire, _reset };
+module.exports = { PLAN_DAY, STOPPED_MARK, STOPPED_EMPTY, HELD_NOTICE, heldToLength, MAX_PER_ROOM, LIMITS, AiMemberError, enabled, actorMembersEnabled, list, byId, add, update, remove, dropKey, relabelKey, modelOf, mentioned, handleOf, afterPost, stop, transcriptOf, vibePrompt, toWire, _reset };
