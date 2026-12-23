@@ -7,6 +7,8 @@
  *   POST /        { media, source_url?, title } — a signed-in person starts a media party. 201 { party, join_secret }:
  *                 the join link (openvibe.party/p/<slug>?k=…) carries the secret, and this answer is the only place
  *                 it exists. The room's clock starts paused at 0 on the media and the remote is the creator's.
+ *                 A watch page as source_url is kept only when OpenVibe.Video says it plays this very media
+ *                 (server/rooms/watch-pages.js); otherwise the party starts with no source.
  *   GET  /:slug   ?k=<secret> — the party as a viewer sees it: title, media, source_url, the host (subject and name),
  *                 the clock, and (for a member) the people and the remote. A stranger without the key, or with a
  *                 wrong one, gets the same 404 as a missing room.

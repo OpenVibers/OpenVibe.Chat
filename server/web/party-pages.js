@@ -29,6 +29,7 @@ const { viewerOf } = require('./pages');
 const parties = require('../rooms/parties');
 const radio = require('../rooms/radio');
 const partyPool = require('../rooms/party-pool');
+const watchPages = require('../rooms/watch-pages');
 const { isOwner } = require('../auth/permissions');
 const radioSource = (v) => ({ creator: 'Creator upload', creative_commons: 'Creative Commons', public_domain: 'Public domain', ai: 'AI-made music' })[v] || v;
 const radioLicence = (v) => v === 'creator_grant' ? 'Creator’s permission to stream' : v === 'public_domain' ? 'Public domain mark' : v;
@@ -81,47 +82,8 @@ function createPartyRoutes({ config }) {
     const notice = (kind, text) => `<p class="oc-notice oc-${kind}" role="${kind === 'error' ? 'alert' : 'status'}">${esc(text)}</p>`;
 
     // ── OpenVibe.Video (MediaHub /api/v1/video/watchable): what a party plays for a watch page, and what to pick ──
-    // A person pastes a watch page (openvibe.video/watch?v=…), not a file: Video says which file plays, its title and its
-    // picture, for anything anyone with the link may watch (public or unlisted, ready, no content label). The home's
-    // grid is Video's latest. Both are read from the server with a short timeout and cached a minute; Video slow or down
-    // leaves the grid out and a pasted page unresolved (the person is told), never a broken party.
-    // A test names its own stand-in; a test that does not never reaches the real site.
-    const videoUrl = () => String(process.env.CHAT_PARTY_VIDEO_URL || (process.env.NODE_ENV === 'test' ? '' : 'https://openvibe.video')).replace(/\/+$/, '');
-    const PAGE_HOSTS = new Set(['openvibe.video', 'www.openvibe.video', 'openvibe.live', 'www.openvibe.live']);
-    const watchCache = new Map();   // key → { at, value }
-    async function fromVideo(what, path) {
-        const at = videoUrl();
-        if (!at) return null;
-        const key = `${at} ${what}`;
-        const hit = watchCache.get(key);
-        if (hit && Date.now() - hit.at < 60_000) return hit.value;
-        let value = null;
-        try {
-            const r = await fetch(`${at}${path}`, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(2500) });
-            value = r.ok ? await r.json() : null;
-        } catch { value = hit ? hit.value : null; }
-        if (watchCache.size > 500) watchCache.clear();
-        watchCache.set(key, { at: Date.now(), value });
-        return value;
-    }
-    const httpsOrNull = (v) => (typeof v === 'string' && /^https:\/\/[^\s"'<>]{1,2048}$/.test(v) ? v : null);
-    /** A watch page's party media: { media, title, source_url, thumbnail_url } — or null when it is not one Video vouches for. */
-    async function watchablePage(url) {
-        let u;
-        try { u = new URL(url); } catch { return null; }
-        if (u.protocol !== 'https:' || !PAGE_HOSTS.has(u.hostname.toLowerCase())) return null;
-        const item = await fromVideo(`one:${url}`, `/api/v1/video/watchable?url=${encodeURIComponent(url)}`);
-        const media = item && httpsOrNull(item.file_url);
-        if (!media) return null;
-        return { media, title: String(item.title || '').slice(0, 200), source_url: httpsOrNull(item.page_url) || url, thumbnail_url: httpsOrNull(item.thumbnail_url) };
-    }
-    const isWatchPage = (url) => { try { const u = new URL(url); return PAGE_HOSTS.has(u.hostname.toLowerCase()); } catch { return false; } };
-    async function latestWatchable() {
-        const doc = await fromVideo('latest', '/api/v1/video/watchable/latest?limit=8');
-        return (doc && Array.isArray(doc.items) ? doc.items : [])
-            .filter((x) => x && httpsOrNull(x.page_url) && isWatchPage(x.page_url) && typeof x.title === 'string')
-            .slice(0, 8);
-    }
+    // The lookup, its minute cache and its timeout are server/rooms/watch-pages.js, shared with parties.createMedia.
+    const { watchablePage, vouchedSource, isWatchPage, latestWatchable } = watchPages;
     /**
      * What a person asked to watch, made playable: a watch page becomes its file; a file stays as it is. A file that
      * names a watch page as its source keeps that page only when Video says the page plays this very file: a link
@@ -131,8 +93,8 @@ function createPartyRoutes({ config }) {
     async function playable({ media, title, source }) {
         if (!isWatchPage(media)) {
             if (!source || !isWatchPage(source)) return { media, title, source, thumb: null };
-            const page = await watchablePage(source);
-            return page && page.media === media
+            const page = await vouchedSource(media, source);
+            return page
                 ? { media, title: title || page.title, source: page.source_url, thumb: page.thumbnail_url }
                 : { media, title, source: '', thumb: null };
         }

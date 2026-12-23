@@ -22,6 +22,7 @@ const rooms = require('./rooms');
 const syncClock = require('./sync-clock');
 const controlLease = require('./control-lease');
 const pool = require('./party-pool');
+const watchPages = require('./watch-pages');
 
 const AGENT_STREAM_RE = /^ags_[0-9A-HJKMNP-TV-Z]{26}$/;
 const VOD_RE = /^\d{1,16}$/;
@@ -242,8 +243,14 @@ async function createMedia(user, { media, source_url: sourceUrl = null, title, l
     if (!user) fail(401, 'party.sign_in', 'Sign in to start a watch party');
     if (!/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(user.subject_id || ''))) fail(409, 'party.no_subject', 'This account has no OpenVibe subject yet; sign in again');
     const chosen = mediaOf(media);
-    const source = sourceUrlOf(sourceUrl);
+    let source = sourceUrlOf(sourceUrl);
     const name = titleOf(title);
+    // A watch page beside a file is its source only when Video says that page plays this very file, on every way a
+    // party starts (openvibe.party/new and both APIs); otherwise the party plays the file with no source.
+    if (source && watchPages.isWatchPage(source) && source !== media) {
+        const page = await watchPages.vouchedSource(media, source);
+        source = page ? page.source_url : null;
+    }
     const raw = secret();
     const roomName = (name.length < 3 ? `Party: ${name}` : name).slice(0, 40);
     const slug = `party-${crypto.randomBytes(4).toString('hex')}`;
