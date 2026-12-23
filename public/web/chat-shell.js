@@ -6,6 +6,19 @@
 (function () {
   'use strict';
 
+  // A face whose picture does not load (12-22, plan 06 ID-02: Network's /avatar/u/<subject> or a Media picture that is
+  // gone or unreachable) shows the person's letters, which server/web/ui.js put on the picture (data-oc-av-letters),
+  // never a broken image. One capture listener (a picture's error does not bubble; the CSP allows no inline onerror),
+  // and the pictures that failed before this file ran.
+  function avatarLetters(img) {
+    if (!img || img.tagName !== 'IMG' || !img.hasAttribute('data-oc-av-letters') || !img.parentNode) return;
+    img.parentNode.replaceChild(document.createTextNode(img.getAttribute('data-oc-av-letters') || '?'), img);
+  }
+  document.addEventListener('error', function (e) { avatarLetters(e && e.target); }, true);
+  Array.prototype.forEach.call(document.querySelectorAll('img[data-oc-av-letters]'), function (img) {
+    if (img.complete && img.naturalWidth === 0 && img.getAttribute('src')) avatarLetters(img);
+  });
+
   var app = document.querySelector('[data-oc-app]');
   if (!app) {
     groupMessages(document.querySelector('[data-oc-global-feed]'));
@@ -531,15 +544,20 @@
   });
   if (!tok) return;   // signed out: the members' cards by id need a session
 
+  // 12-22 (plan 06 ID-02): a member's card opens by the subject in data-oc-user, the same person their /u/<subject>
+  // link goes to, and says so ({ subject }), so the card never binds to whoever holds a name or a number now.
+  var cardSubject = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+  function cardOpts(key) { return cardSubject.test(key || '') ? { subject: key } : undefined; }
   function openCard(el) {
+    var key = el.getAttribute('data-oc-user');
     if (window.OpenVibeUserCard && window.OpenVibeUserCard.show) {
       var box = el.getBoundingClientRect();
-      window.OpenVibeUserCard.show(el.getAttribute('data-oc-user'), box.left + 8, box.bottom + 8);
+      window.OpenVibeUserCard.show(key, box.left + 8, box.bottom + 8, cardOpts(key));
       return;
     }
     if (window.OpenVibeUserMenu && window.OpenVibeUserMenu.show) {
       var box2 = el.getBoundingClientRect();
-      window.OpenVibeUserMenu.show(el.getAttribute('data-oc-user'), box2.left + 8, box2.bottom + 8);
+      window.OpenVibeUserMenu.show(key, box2.left + 8, box2.bottom + 8, cardOpts(key));
     }
   }
   function wire() {

@@ -129,6 +129,15 @@ const reply = (status, extra = {}) => ({ status, text: '', headers: {}, rawHeade
         ], 'the redirect\'s body and its repeated raw header are scanned, not only the final reply');
         const viaHop = await observe('member: GET /hop', () => hopped);
         assert.equal(viaHop.status, 200);
+        // A fixture's scrub (its own reflected words, main's #1042) applies to each hop too, and only to what it names;
+        // crawl() hands it to every scan.
+        const scrub = (text) => text.split('moved: sentinel-hop-body').join('moved:');
+        assert.deepEqual(leaks(hopped, { body: 'sentinel-hop-body', header: 'sentinel-hop-header' }, scrub), [
+            { label: 'header', where: 'redirect 1 (302) headers' },
+        ], 'the scrub removes the reflected body text from the hop, not the header');
+        const crawled = await crawl({}, ['/hop'], { member: null }, () => ({ body: 'sentinel-hop-body', header: 'sentinel-hop-header' }), { request: local, scrub });
+        assert.deepEqual(crawled.found, ['member: GET /hop → 200 carries header in its redirect 1 (302) headers']);
+        assert.equal(crawled.answered, 1);
 
         const echoed = await local('GET', '/echo?q=sentinel-asked&x=1');
         assert.equal(echoed.redirects.length, 1);

@@ -40,6 +40,22 @@ const SETTINGS = {
 let h, people, request;
 const logs = [];
 
+// Partitioned across forked worker processes (see the header note in the Network/Live
+// security-secrets tests): with OV_M3_PART set this file runs as one worker booting its
+// own world and checking its disjoint slice of every crawl/job list; without it, the
+// parent forks the workers, waits for every one to settle, merges their summaries and
+// re-asserts the totals. Every path x every person is still requested exactly once.
+const { fork } = require('child_process');
+const WORKERS = 3;
+const PART = process.env.OV_M3_PART === undefined ? null : Number(process.env.OV_M3_PART);
+const OF = Number(process.env.OV_M3_OF || WORKERS);
+const slice = (list) => list.filter((_, i) => i % OF === PART);
+let crawlResult = null;
+let crawlTotalPaths = 0;
+let writeResult = null;
+let internalResult = null;
+
+if (PART !== null) {
 t('boot with a sentinel in every secret', async () => {
     h = await boot({ env: { ...ENV, CHAT_WEB_URL: 'https://openvibe.chat' } });
     request = fastHttp(h); h.http = request;
@@ -94,16 +110,23 @@ t('every GET route, page and probe, as six people: no environment secret to anyo
             '/api/chat/gif/trending?provider=tenor', '/api/chat/gif/search?provider=giphy&q=cats', '/api/chat/gif/search?provider=klipy&q=cats', '/api/chat/gif/trending', '/api/chat/gif/providers',
             '/api/tts/settings', '/api/tts/voices', '/api/tts/admin/settings', '/sitemap.xml', '/robots.txt', '/api/chat/search?q=x&limit=-1', '/api/chat/rooms?q=x', '/rooms?q=x', '/settings?q=x&before=%27', '/?q=x&provider=tenor',
             `/api/chat/${people.stream}/history?limit=50`, `/api/chat/channels/${people.channel}/moderation`, '/api/chat/admin/logs', '/api/chat/me/export', `/api/chat/channel/${people.streamer.id}/history`];
-        const paths = getPaths(h.server, values, { query: 'q=x&provider=tenor&limit=-1&before=%27', extra: probes });
+        const allPaths = getPaths(h.server, values, { query: 'q=x&provider=tenor&limit=-1&before=%27', extra: probes });
+        crawlTotalPaths = allPaths.length;
+        // Partition by person, not by path: each worker requests the full ordered path list
+        // as its two people against its own identically-seeded world, so per-person request
+        // sequences (and their outcomes) match the unpartitioned crawl exactly.
+        const paths = allPaths;
+        const myPeople = Object.fromEntries(Object.entries(people).filter((_, i) => i % OF === PART));
         const all = { ...ENV, ...SETTINGS };
-        expected = paths.length * Object.keys(people).length;
+        expected = paths.length * Object.keys(myPeople).length;
         // The GIF routes call their provider, which noNetwork() refuses: their 500 must carry that refusal's own words
         // (so the route ran as far as the provider); any other 5xx anywhere is a server failure, not coverage.
         const expect = unavailable([{ path: /^\/api\/chat\/gif\/(trending|search)(\?|$)/, status: 500, body: { error: NO_NETWORK } }]);
-        r = await crawl(h, paths, people, (who) => (who === 'site owner' ? ENV : all), { expect });
-        process.stdout.write(`    (${paths.length} paths × 6 people; ${r.answered}/${expected} answers ${JSON.stringify(r.statuses)})\n`);
+        r = await crawl(h, paths, myPeople, (who) => (who === 'site owner' ? ENV : all), { expect });
+        crawlResult = { ...r, expected };
+        process.stdout.write(`    (${paths.length} paths × ${Object.keys(myPeople).length} of 6 people; ${r.answered}/${expected} answers ${JSON.stringify(r.statuses)})\n`);
     } finally { Object.assign(console, orig); }
-    assertCoverage(r, expected, 'secret GET matrix');
+    assertCoverage(r, expected, `secret GET matrix (part ${PART + 1} of ${OF})`);
     assert.deepStrictEqual(r.found, []);
 });
 
@@ -117,8 +140,9 @@ t('every write route with a broken body, anonymous and as an admin: the error na
     // and only it, proves the handler ran. Any other 5xx is a server failure, not coverage.
     const appOff = (res) => (res.status === 503 && !!res.body && res.body.error === 'App is off') || `expected 503 App is off, got ${res.status}`;
     const expectFor = (p) => (p.startsWith('/hooks/chat-apps/') ? appOff : notServerFailure);
-    const jobs = [];
-    for (const { method, p } of routes) for (const [role, who] of Object.entries(roles)) jobs.push({ method, p, role, who });
+    const allJobs = [];
+    for (const { method, p } of routes) for (const [role, who] of Object.entries(roles)) allJobs.push({ method, p, role, who });
+    const jobs = slice(allJobs);
     assert.ok(routes.length, 'write routes listed');
     // A body the JSON parser refuses is the caller's 400, with words that quote nothing of it (it was a 500).
     const control = await h.http('DELETE', '/api/chat/admin/purge', { token: people.admin.token,
@@ -138,9 +162,11 @@ t('every write route with a broken body, anonymous and as an admin: the error na
             }
         }));
     } finally { Object.assign(console, orig); }
-    const expected = routes.length * Object.keys(roles).length;
-    process.stdout.write(`    (${routes.length} write pairs × 2 people; ${counts.answered}/${expected} answers ${JSON.stringify(counts.statuses)})\n`);
-    assertCoverage(counts, expected, 'secret write matrix');
+    assert.strictEqual(allJobs.length, routes.length * Object.keys(roles).length);
+    const expected = jobs.length;
+    writeResult = { ...counts, expected, total: allJobs.length };
+    process.stdout.write(`    (${routes.length} write pairs × 2 people, ${jobs.length} of ${allJobs.length} here; ${counts.answered}/${expected} answers ${JSON.stringify(counts.statuses)})\n`);
+    assertCoverage(counts, expected, `secret write matrix (part ${PART + 1} of ${OF})`);
     assert.deepStrictEqual(found, []);
 });
 
@@ -173,13 +199,14 @@ t('internal routes with a wrong, missing or other-audience service token, and th
         }
     }
     for (const kind of Object.keys(tokens)) assert.ok(jobs.some((j) => j.kind === kind && !j.p.startsWith('/internal/events') && !j.mountOnly), `${kind}: guarded routes listed`);
+    const slicedJobs = slice(jobs);
     const orig = {};
     for (const m of ['log', 'info', 'warn', 'error']) { orig[m] = console[m]; console[m] = (...a) => { logs.push(a.map(String).join(' ')); }; }
     try {
         let next = 0;
         await Promise.all(Array.from({ length: 12 }, async () => {
-            while (next < jobs.length) {
-                const { method, p, kind, tok, expect } = jobs[next++];
+            while (next < slicedJobs.length) {
+                const { method, p, kind, tok, expect } = slicedJobs[next++];
                 const res = await observe(`${kind}: ${method.toUpperCase()} ${p}`, () => h.http(method.toUpperCase(), p, {
                     headers: { ...(tok ? { authorization: `Bearer ${tok}` } : {}), 'content-type': 'application/json', 'openvibe-signature': 't=1,v1=00', 'x-openvibe-signature': 'sha256=00' },
                     raw: method === 'get' ? undefined : '{"event_id":"evt_x"}' }), expect);
@@ -187,8 +214,9 @@ t('internal routes with a wrong, missing or other-audience service token, and th
             }
         }));
     } finally { Object.assign(console, orig); }
-    process.stdout.write(`    (internal fixture: ${counts.answered}/${jobs.length} answers ${JSON.stringify(counts.statuses)})\n`);
-    assertCoverage(counts, jobs.length, 'secret internal matrix');
+    internalResult = { ...counts, expected: slicedJobs.length, total: jobs.length };
+    process.stdout.write(`    (internal fixture: ${slicedJobs.length} of ${jobs.length} here; ${counts.answered}/${slicedJobs.length} answers ${JSON.stringify(counts.statuses)})\n`);
+    assertCoverage(counts, slicedJobs.length, `secret internal matrix (part ${PART + 1} of ${OF})`);
     assert.deepStrictEqual(found, []);
 });
 
@@ -201,4 +229,58 @@ t('the events outbox and the log lines carry no secret', async () => {
     }
 });
 
-t.run(async () => { if (request) request.close(); if (h) await h.close(); });
+t.run(async () => {
+    if (process.send && crawlResult) await new Promise((resolve) => process.send({ asked: crawlResult.asked, answered: crawlResult.answered, expected: crawlResult.expected, statuses: crawlResult.statuses, totalPaths: crawlTotalPaths,
+        writes: writeResult && { answered: writeResult.answered, expected: writeResult.expected, total: writeResult.total },
+        internal: internalResult && { answered: internalResult.answered, expected: internalResult.expected, total: internalResult.total } }, () => { process.disconnect(); resolve(); }));
+    if (request) request.close(); if (h) await h.close();
+});
+} else {
+    // Parent: fork the workers (this file, OV_M3_PART set), wait for every one to settle,
+    // merge their crawl summaries and re-assert the totals. Worker check output is
+    // inherited; a worker exiting non-zero or without a summary fails the parent.
+    const jobs = Array.from({ length: OF }, (_, i) => new Promise((resolve, reject) => {
+        const child = fork(__filename, [], { env: { ...process.env, OV_M3_PART: String(i), OV_M3_OF: String(OF) } });
+        let msg = null;
+        let done = false;
+        const finish = (fn, v) => { if (!done) { done = true; clearTimeout(timer); fn(v); } };
+        const timer = setTimeout(() => { child.kill('SIGKILL'); finish(reject, new Error(`crawl worker ${i} timed out`)); }, 280000);
+        child.on('message', (m) => { msg = m; });
+        child.on('exit', (code) => {
+            if (code !== 0) finish(reject, new Error(`crawl worker ${i} exited ${code}`));
+            else if (msg) finish(resolve, msg);
+            else finish(reject, new Error(`crawl worker ${i} exited 0 without a summary`));
+        });
+        child.on('error', (e) => finish(reject, e));
+    }));
+    Promise.allSettled(jobs).then(async (settled) => {
+        try {
+            const bad = settled.find((x) => x.status === 'rejected');
+            if (bad) throw bad.reason;
+            const parts = settled.map((x) => x.value);
+            const totalPaths = parts[0].totalPaths;
+            for (const part of parts) assert.strictEqual(part.totalPaths, totalPaths, 'workers agree on the full path list');
+            const statuses = {};
+            let asked = 0, answered = 0;
+            const sum = { writes: 0, internal: 0 };
+            for (const part of parts) {
+                asked += part.asked;
+                answered += part.answered;
+                for (const [k, v] of Object.entries(part.statuses)) statuses[k] = (statuses[k] || 0) + v;
+                for (const m of ['writes', 'internal']) {
+                    assert.ok(part[m], `every worker ran the ${m} matrix`);
+                    assert.strictEqual(part[m].total, parts[0][m].total, `workers agree on the ${m} jobs`);
+                    assert.strictEqual(part[m].answered, part[m].expected, `${m}: each worker's share answered as expected`);
+                    sum[m] += part[m].answered;
+                }
+            }
+            process.stdout.write(`    (${totalPaths} paths \u00d7 6 people; ${answered}/${totalPaths * 6} answers ${JSON.stringify(statuses)})\n`);
+            // Every path as every person, every write and internal job, each answered with the reply the fixture expected.
+            assert.strictEqual(asked, totalPaths * 6, `${asked} GET requests asked for ${totalPaths * 6}`);
+            assert.strictEqual(answered, totalPaths * 6, `${answered} expected GET answers for ${totalPaths * 6}`);
+            for (const m of ['writes', 'internal']) assert.strictEqual(sum[m], parts[0][m].total, `${m}: ${sum[m]} expected answers for ${parts[0][m].total} jobs`);
+            process.stdout.write('security: secrets: 6 checks passed\n');
+            process.exit(0);
+        } catch (e) { console.error(e); process.exit(1); }
+    });
+}

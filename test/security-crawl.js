@@ -75,15 +75,16 @@ function getPaths(server, values, { query = '', extra = [] } = {}) {
  * way (res.redirects, from fastHttp) are scanned too, their bodies and raw headers: a value a redirect carried
  * has left even when the final reply is clean. A redirect that keeps the query string it was asked with hands
  * the asker back their own words, so that one string (as sent, and HTML-escaped in the body) is left out of a
- * hop's scan; the needle anywhere else in the hop still counts.
+ * hop's scan; the needle anywhere else in the hop still counts. `scrub(text)`, when given, removes the
+ * fixture's own reflections (a page echoing the asker's search words) from each body and header text first.
  */
-function leaks(res, needles) {
+function leaks(res, needles, scrub) {
     const found = [];
     (Array.isArray(res.redirects) ? res.redirects : []).forEach((hop, i) => {
         const search = hop.asked ? new URL(hop.asked, 'http://x').search : '';
         const without = (text) => (search.length > 1 ? String(text).split(search).join('').split(search.replace(/&/g, '&amp;')).join('') : String(text));
         const rawHeaders = (hop.rawHeaders || []).map((v, j) => (j % 2 ? without(v) : v));
-        for (const l of leaks({ status: hop.status, text: without(hop.text || ''), headers: {}, rawHeaders }, needles)) {
+        for (const l of leaks({ status: hop.status, text: without(hop.text || ''), headers: {}, rawHeaders }, needles, scrub)) {
             found.push({ label: l.label, where: `redirect ${i + 1} (${hop.status}) ${l.where}` });
         }
     });
@@ -93,8 +94,10 @@ function leaks(res, needles) {
     const entries = Array.isArray(res.rawHeaders)
         ? res.rawHeaders.flatMap((key, i, list) => i % 2 === 0 ? [[key, list[i + 1]]] : [])
         : [...(res.headers && typeof res.headers.entries === 'function' ? res.headers.entries() : Object.entries(res.headers || {}))];
-    const headerText = entries.map(([k, v]) => `${k}: ${v}`).join('\n');
-    const body = res.text || '';
+    const headerTextRaw = entries.map(([k, v]) => `${k}: ${v}`).join('\n');
+    const headerText = scrub ? scrub(headerTextRaw) : headerTextRaw;
+    const bodyRaw = res.text || '';
+    const body = scrub ? scrub(bodyRaw) : bodyRaw;
     // One cheap prefilter scan when all sentinels share a distinctive prefix; a hit still checks
     // each value below so the reported label and place are exact.
     let prefix = String(wanted[0][1]);
@@ -250,8 +253,9 @@ function assertCoverage({ asked, answered, missed, failed = [] }, expected, labe
 /**
  * GET every existing fixture path as every person ({ who: { token } }), through the injected test transport.
  * `expect(who, path)` may name the reply a path must give (see coverage()); by default any but a 5xx.
+ * `scrub` is handed to leaks() for every reply.
  */
-async function crawl(h, paths, people, needlesFor, { concurrency = 16, request = h.http, expect = () => notServerFailure } = {}) {
+async function crawl(h, paths, people, needlesFor, { concurrency = 16, request = h.http, expect = () => notServerFailure, scrub = null } = {}) {
     const found = [];
     const { counts, observe } = coverage();
     let n = 0;
@@ -264,7 +268,7 @@ async function crawl(h, paths, people, needlesFor, { concurrency = 16, request =
                 const p = queue.shift();
                 const r = await observe(`${who}: GET ${p}`, () => request('GET', p, { token: auth && auth.token,
                     headers: { 'cf-connecting-ip': ip, 'x-forwarded-for': ip, ...(auth && auth.token ? { cookie: `ov_token=${auth.token}` } : {}) } }), expect(who, p));
-                if (r) for (const l of leaks(r, needles)) found.push(`${who}: GET ${p} → ${r.status} carries ${l.label} in its ${l.where}`);
+                if (r) for (const l of leaks(r, needles, scrub)) found.push(`${who}: GET ${p} → ${r.status} carries ${l.label} in its ${l.where}`);
             }
         }));
     }
