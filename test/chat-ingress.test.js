@@ -381,7 +381,7 @@ t('bad input and missing rows are refused with a 4xx, never a retryable 503', as
     assert.strictEqual(retry.body.id, sent.body.id);
 });
 
-t('media, redemption and vibe-coding frames reach their streams; call frames reach one user', async () => {
+t('media and redemption frames reach their streams', async () => {
     const media = { key: 'ingress:media:1', target: { kind: 'owner-streams', id: streamer.id }, frame: { type: 'media_queue_update', state: { queue: [] }, timestamp: new Date().toISOString() } };
     assert.strictEqual((await post('events', media)).status, 200);
     await room.next((m) => m.type === 'media_queue_update' && Array.isArray(m.state.queue));
@@ -390,23 +390,31 @@ t('media, redemption and vibe-coding frames reach their streams; call frames rea
     const redemption = { key: 'ingress:redeem:1', target: { kind: 'stream', id: streamId }, frame: { type: 'redemption', username: viewer.username, reward_title: 'Hydrate', reward_icon: null, reward_color: '#fff', cost: 100, user_input: '' } };
     assert.strictEqual((await post('events', redemption)).status, 200);
     await room.next((m) => m.type === 'redemption' && m.reward_title === 'Hydrate');
-    const vibe = { key: 'ingress:vibe:1', target: { kind: 'stream', id: streamId }, frame: { type: 'vibe-coding', managed_stream_id: 7, slot_slug: 'main', delay_ms: 0, event: { kind: 'edit' } } };
-    assert.strictEqual((await post('events', vibe)).status, 200);
-    await room.next((m) => m.type === 'vibe-coding' && m.event.kind === 'edit');
+});
 
-    const invite = { key: 'ingress:call:1', target: { kind: 'user', id: viewer.id }, frame: { type: 'vc-call-invite', channelId: 'room-abc', channelName: 'Call',
-        fromUserId: streamer.id, fromUsername: streamer.username, fromDisplayName: 'Streamer', fromAvatarUrl: null, createdAt: Date.now() } };
-    assert.strictEqual((await post('events', invite)).status, 200);
-    await room.next((m) => m.type === 'vc-call-invite' && m.channelId === 'room-abc');
+t('Live\'s retired call and vibe-coding frames are refused and reach nobody', async () => {
+    const seen = { room: room.all.length, global: globalRoom.all.length };
+    const call = { channelId: 'room-abc', channelName: 'Call', fromUserId: streamer.id, fromUsername: streamer.username, fromDisplayName: 'Streamer', fromAvatarUrl: null, createdAt: Date.now() };
+    const retired = [
+        { key: 'ingress:retired:voice-channels', target: { kind: 'all' }, frame: { type: 'voice-channels', channels: [] } },
+        { key: 'ingress:retired:vibe-coding', target: { kind: 'stream', id: streamId }, frame: { type: 'vibe-coding', managed_stream_id: 7, slot_slug: 'main', delay_ms: 0, event: { kind: 'edit', id: 'retired-step' } } },
+        { key: 'ingress:retired:vc-call-invite', target: { kind: 'user', id: viewer.id }, frame: { type: 'vc-call-invite', ...call } },
+        { key: 'ingress:retired:vc-call-response', target: { kind: 'user', id: viewer.id }, frame: { type: 'vc-call-response', ...call, status: 'accepted' } },
+        // The same frames at another audience are refused too: the type itself is retired.
+        { key: 'ingress:retired:invite-stream', target: { kind: 'stream', id: streamId }, frame: { type: 'vc-call-invite', ...call } },
+        { key: 'ingress:retired:vibe-all', target: { kind: 'all' }, frame: { type: 'vibe-coding', managed_stream_id: 7, event: { kind: 'edit', id: 'retired-step' } } },
+    ];
+    for (const body of retired) {
+        const r = await post('events', body);
+        assert.strictEqual(r.status, 400, `${body.key}: ${r.text}`);
+        assert.ok(!(await h.db.get('SELECT 1 AS hit FROM chat_ingress_applied WHERE key = ?', [body.key])), `${body.key} leaves no idempotency row`);
+    }
+    // A user target is gone with the call frames: no frame type reaches one user's sockets this way.
+    assert.strictEqual((await post('events', { key: 'ingress:retired:user', target: { kind: 'user', id: viewer.id }, frame: { type: 'system', message: 'hi' } })).status, 400);
     await h.sleep(200);
-    assert.ok(!globalRoom.all.some((m) => m.type === 'vc-call-invite'));
-    const response = { ...invite, key: 'ingress:call:2', frame: { ...invite.frame, type: 'vc-call-response', status: 'accepted' } };
-    assert.strictEqual((await post('events', response)).status, 200);
-    await room.next((m) => m.type === 'vc-call-response' && m.status === 'accepted');
-    assert.strictEqual((await post('events', { ...response, key: 'ingress:call:bad', frame: { ...response.frame, status: 'maybe' } })).status, 400);
-    assert.strictEqual((await post('events', { ...invite, key: 'ingress:call:bad2', target: { kind: 'stream', id: streamId } })).status, 400);
-    assert.strictEqual((await post('events', { key: 'ingress:call:bad3', target: { kind: 'user', id: viewer.id }, frame: { type: 'system', message: 'hi' } })).status, 400);
-    assert.strictEqual((await post('events', { ...invite, key: 'ingress:call:bad4', frame: { ...invite.frame, conversation_id: 1 } })).status, 400);
+    const leaked = (m) => ['voice-channels', 'vibe-coding', 'vc-call-invite', 'vc-call-response'].includes(m.type) || (m.type === 'system' && m.message === 'hi');
+    assert.ok(!room.all.slice(seen.room).some(leaked), 'the stream room got none of them');
+    assert.ok(!globalRoom.all.slice(seen.global).some(leaked), 'the global room got none of them');
 });
 
 t('sound events pass a typed stream client to the Chat sound queue', async () => {
