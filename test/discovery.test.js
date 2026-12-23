@@ -16,7 +16,9 @@ const req = async (path) => {
     return { status: r.status, type: r.headers.get('content-type') || '', cache: r.headers.get('cache-control') || '', text: await r.text() };
 };
 // The Command line section names public API routes; every other artifact still stays free of private paths.
-const withoutCli = (text) => text.replace(/## Command line[\s\S]*?(?=\n## )/, '');
+// With the archive on by default the text also names its public, anonymous JSON API by its one route;
+// that exact route is public by design, so it alone is exempt from the /api/ check.
+const withoutCli = (text) => text.replace(/## Command line[\s\S]*?(?=\n## )/, '').split('GET /api/v1/archive/search').join('GET <public archive API>');
 // Anything that would only exist for one person, or that a crawler must not follow.
 const PRIVATE = [/\/messages/, /\/settings/, /\/auth\//, /\/api\//, /\/internal\//, /\/ws\//, /private-room/, /token/, /secret/i];
 
@@ -163,13 +165,148 @@ t('/terms, /privacy and /dmca are this site\'s own documents (the Frame\'s foote
     }
 });
 
-t('the public archive stays off until the settings opt-out exists: no pages, no sitemap traces', async () => {
-    assert.strictEqual((await req('/logs')).status, 404, '/logs is not mounted while CHAT_ARCHIVE_PAGES is off');
-    assert.strictEqual((await req('/logs/sitemap.xml')).status, 404, 'no archive sitemap while off');
+t('the public archive is mounted by default: its settings opt-out write path exists', async () => {
+    assert.strictEqual((await req('/logs')).status, 200, '/logs is mounted while CHAT_ARCHIVE_PAGES is unset');
+    assert.strictEqual((await req('/logs/sitemap.xml')).status, 200, 'the archive sitemap is mounted too');
     const robots = await req('/robots.txt');
-    assert.ok(!robots.text.includes('/logs/sitemap.xml'), 'robots does not name an unmounted sitemap');
+    assert.ok(robots.text.includes('/logs/sitemap.xml'), 'robots names the mounted archive sitemap');
     const sm = await req('/sitemap.xml');
-    assert.ok(!sm.text.includes(`${SITE}/logs`), 'the main sitemap does not list /logs while off');
+    assert.ok(sm.text.includes(`${SITE}/logs`), 'the main sitemap lists /logs while it is mounted');
+});
+
+// With the archive on by default, a member's private room, a private server's channel and a DM must still
+// reach no archive surface: not anonymously, and not for the signed-in owner/participant either (the archive
+// is the public view; membership opens nothing in it). Pages, permalinks, search, the person page, the v1 API
+// and the archive sitemap are all checked, each answer no-store.
+t('private and access-gated rooms and DMs stay out of the default-on archive, for anonymous and members alike', async () => {
+    const db = require('../server/db/database');
+    const bob = h.addUser('bobpriv', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(bob.id));
+    if (h.netModules && h.netModules.subjects) for (const u of [alice, bob]) h.netModules.subjects.add(u.subject_id);
+    const WORDS = { room: 'closedroomword', channel: 'gatedchannelword', dm: 'directmessageword' };
+    const posted = await h.http('POST', '/api/chat/rooms/private-room/messages', { token: alice.token, body: { message: WORDS.room } });
+    assert.strictEqual(posted.status, 201, posted.text);
+    const roomRef = `r${posted.body.message.id}`;
+    const today = new Date().toISOString().slice(0, 10);
+    await db.run("INSERT INTO chat_servers (id, slug, name, visibility, owner_id, archived_at) VALUES (97301, 'gated-server', 'Gated Server', 'private', ?, NULL)", [alice.id]);
+    await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id, channel_slug) VALUES (97201, 'gated-server-general', 'General', 'community', 'public', ?, 97301, 'general')", [alice.id]);
+    await db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (97001, 97201, ?, ?, ?, ?, 0)',
+        [alice.id, alice.subject_id, WORDS.channel, `${today}T00:00:01.000Z`]);
+    const conv = await h.http('POST', '/api/dm/conversations', { token: alice.token, body: { user_ids: [bob.id] } });
+    assert.ok([200, 201].includes(conv.status), conv.text);
+    const convId = conv.body.conversation ? conv.body.conversation.id : (conv.body.id || conv.body.conversation_id);
+    const dm = await h.http('POST', `/api/dm/conversations/${convId}/messages`, { token: bob.token, body: { message: WORDS.dm } });
+    assert.ok([200, 201].includes(dm.status), dm.text);
+
+    const as = (u) => async (path) => {
+        const headers = u ? { cookie: `ov_token=${u.token}`, authorization: `Bearer ${u.token}` } : {};
+        const r = await fetch(`${h.base}${path}`, { headers, redirect: 'manual' });
+        return { status: r.status, cache: r.headers.get('cache-control') || '', text: await r.text() };
+    };
+    // Control: the same reads do list public content (Alice's public global message), so empty answers below mean excluded.
+    assert.ok((await as(null)('/logs/search?q=hello')).text.includes('<ul class="ov-logs-list">'), 'control: search lists a public message');
+    for (const [who, get] of [['anonymous', as(null)], ['owner', as(alice)], ['dm participant', as(bob)]]) {
+        const sitemap = await get('/logs/sitemap.xml');
+        assert.strictEqual(sitemap.status, 200);
+        assert.strictEqual(sitemap.cache, 'no-store', `${who}: the archive sitemap is never retained`);
+        for (const never of ['/logs/rooms/private-room', '/logs/rooms/gated-server', '/messages']) assert.ok(!sitemap.text.includes(never), `${who}: sitemap lists ${never}`);
+        for (const path of [`/logs/rooms/private-room/${today}`, `/logs/rooms/gated-server/general/${today}`, `/logs/m/${roomRef}`, '/logs/m/r97001', '/logs/u/alice', '/logs/u/bobpriv', '/logs']) {
+            const page = await get(path);
+            assert.strictEqual(page.cache, 'no-store', `${who}: ${path} is no-store`);
+            for (const w of Object.values(WORDS)) assert.ok(!page.text.includes(w), `${who}: ${path} carries ${w}`);
+        }
+        for (const ref of [roomRef, 'r97001']) assert.strictEqual((await get(`/logs/m/${ref}`)).status, 404, `${who}: /logs/m/${ref} is not a public permalink`);
+        for (const w of Object.values(WORDS)) {
+            const found = await get(`/logs/search?q=${w}`);
+            assert.strictEqual(found.status, 200);
+            assert.ok(!found.text.includes('<ul class="ov-logs-list">'), `${who}: search for ${w} lists results`);
+            const api = await get(`/api/v1/archive/search?q=${w}`);
+            assert.strictEqual(api.status, 200, api.text);
+            assert.deepStrictEqual(JSON.parse(api.text).messages, [], `${who}: API search for ${w}`);
+        }
+        for (const ref of [roomRef, 'r97001']) assert.strictEqual((await get(`/api/v1/archive/messages/${ref}`)).status, 404, `${who}: API message ${ref}`);
+    }
+});
+
+// plan-public-chat piece 5's precondition for default-on: a withdrawal (the settings opt-out, the real write
+// path) is timely on every archive surface and stays withdrawn. A sitemap build already in flight when the
+// opt-out commits (it has read the day and is still running) is superseded: it may not answer, nor leave a
+// cached copy that a later request is served, with the withdrawn days in it.
+t('withdrawal-stays-withdrawn: an opt-out during an in-flight sitemap build leaves every archive surface at once and for good', async () => {
+    const db = require('../server/db/database');
+    const day = new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10);
+    const GID = 96001;
+    const WORD = 'withdrawnorchid';
+    await db.run(`INSERT INTO chat_messages (id, user_id, username, message, message_type, is_global, is_deleted, is_filtered, subject_id, timestamp)
+        VALUES (?, ?, 'alice', ?, 'chat', 1, 0, 0, ?, ?)`, [GID, alice.id, `${WORD} global`, alice.subject_id, `${day}T09:00:00.000Z`]);
+    const room = await db.get("SELECT id FROM rooms WHERE slug = 'night-owls'");
+    await db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (96002, ?, ?, ?, ?, ?, 0)',
+        [room.id, alice.id, alice.subject_id, `${WORD} room`, `${day}T10:00:00.000Z`]);
+    const globalDay = `${SITE}/logs/global/${day}`;
+    const roomDay = `${SITE}/logs/rooms/night-owls/${day}`;
+    const sitemap = async (etag) => {
+        const r = await fetch(`${h.base}/logs/sitemap.xml`, { headers: etag ? { 'if-none-match': etag } : {} });
+        return { status: r.status, etag: r.headers.get('etag'), cache: r.headers.get('cache-control') || '', xml: await r.text() };
+    };
+    const surfaces = [`/logs/global/${day}`, `/logs/rooms/night-owls/${day}`, `/logs/m/c${GID}`, '/logs/m/r96002', '/logs/u/alice', '/logs'];
+    const apiSearch = async () => JSON.parse((await req(`/api/v1/archive/search?q=${WORD}`)).text).messages;
+
+    const before = await sitemap();
+    assert.ok(before.xml.includes(globalDay) && before.xml.includes(roomDay), 'control: both days are listed while she is visible');
+    assert.strictEqual((await req(`/logs/m/c${GID}`)).status, 200, 'control: the permalink is public');
+    assert.strictEqual((await apiSearch()).length, 2, 'control: the API finds both');
+
+    // Hold the build's chat_messages day read once it has returned her day, opt out through settings,
+    // then let the old build finish.
+    const original = db.all;
+    let held = false, arrived, release;
+    const reached = new Promise((ok) => { arrived = ok; });
+    const gate = new Promise((ok) => { release = ok; });
+    db.all = async (sql, args) => {
+        const rows = await original(sql, args);
+        if (!held && String(sql).includes('FROM chat_messages cm')
+            && rows.some((r) => r && (r.day === day || String(r.ref) === `c${GID}` || Number(r.numeric_id) === GID))) {
+            held = true;
+            arrived();
+            await gate;
+        }
+        return rows;
+    };
+    let inFlight;
+    try {
+        inFlight = sitemap();
+        await Promise.race([reached, inFlight.then(() => assert.fail('the sitemap answered without reading her day'))]);
+        const off = await fetch(`${h.base}/settings/archive-visibility`, {
+            method: 'POST', redirect: 'manual', body: '',
+            headers: { cookie: `ov_token=${alice.token}`, 'content-type': 'application/x-www-form-urlencoded', origin: SITE },
+        });
+        assert.strictEqual(off.status, 303);
+        assert.ok((off.headers.get('location') || '').startsWith('/settings?saved=1'), 'the opt-out saved');
+    } finally { release(); }
+    const superseded = await inFlight;
+    db.all = original;
+    assert.strictEqual(superseded.status, 200);
+    assert.ok(!superseded.xml.includes(globalDay), 'the superseded in-flight build does not answer with her global day');
+    assert.ok(!superseded.xml.includes(roomDay), 'the superseded in-flight build does not answer with her room day');
+
+    // Stays withdrawn: later reads, HEAD and a revalidation with the pre-opt-out validator get no copy of it.
+    for (let i = 0; i < 3; i++) {
+        const later = await sitemap();
+        assert.strictEqual(later.cache, 'no-store', 'the sitemap is never retained downstream');
+        assert.ok(!later.xml.includes(globalDay) && !later.xml.includes(roomDay), `read ${i + 1} after the opt-out lists none of her days`);
+    }
+    const revalidated = await sitemap(before.etag);
+    assert.strictEqual(revalidated.status, 200, 'the old validator is not confirmed as current');
+    assert.ok(!revalidated.xml.includes(globalDay) && !revalidated.xml.includes(roomDay));
+    for (const p of surfaces) {
+        const page = await req(p);
+        assert.strictEqual(page.cache, 'no-store', `${p} is no-store`);
+        assert.ok(!page.text.includes(WORD), `${p} still carries her withdrawn words`);
+    }
+    for (const p of [`/logs/m/c${GID}`, '/logs/m/r96002']) assert.strictEqual((await req(p)).status, 404, `${p} is gone`);
+    assert.ok(!(await req(`/logs/search?q=${WORD}`)).text.includes('<ul class="ov-logs-list">'), 'search lists nothing of hers');
+    assert.deepStrictEqual(await apiSearch(), [], 'the API finds nothing of hers');
+    assert.strictEqual((await req(`/api/v1/archive/messages/c${GID}`)).status, 404);
 });
 
 t.run(async () => { if (h && h.close) await h.close(); });
