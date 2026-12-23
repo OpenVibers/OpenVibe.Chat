@@ -924,18 +924,58 @@
           ib.click();
         }, function () { ib.disabled = false; flash('A new invite link could not be made. Try again.'); });
       }
-      var open = function () { window.OVShare.open({ url: url, title: data.title || 'Watch with me', kind: 'party', id: slug }); };
-      if (window.OVShare) return open();
-      var s = document.createElement('script');
-      s.src = '/shared/ov-share.js';
-      s.onload = function () { if (window.OVShare) open(); };
-      s.onerror = function () {
-        if (navigator.clipboard) navigator.clipboard.writeText(url).then(function () { flash('Invite link copied'); }, function () { flash(url); });
-        else flash(url);
-      };
-      document.head.appendChild(s);
+      openSheet(url);
     });
     invite.appendChild(ib);
+  }
+  // Shared's share sheet (the link and a QR code); without it, the link is copied.
+  function openSheet(url) {
+    var open = function () { window.OVShare.open({ url: url, title: data.title || 'Watch with me', kind: 'party', id: slug }); };
+    if (window.OVShare) return open();
+    var s = document.createElement('script');
+    s.src = '/shared/ov-share.js';
+    s.onload = function () { if (window.OVShare) open(); };
+    s.onerror = function () {
+      if (navigator.clipboard) navigator.clipboard.writeText(url).then(function () { flash('Invite link copied'); }, function () { flash(url); });
+      else flash(url);
+    };
+    document.head.appendChild(s);
+  }
+
+  // ── the Share step, right after the host starts the party ────────────────────
+  // 12-05 at 390x844: the host's room opened, but the bare address they copied gave the guest a 404. The shell draws
+  // this step only for the host, on a link whose key opens the party; it shows that link (the key included), with
+  // Copy and Share. Done hides it for this tab.
+  var shareStep = root.querySelector('[data-party-share]');
+  var shareLink = shareStep && !guest && !data.ended_at ? inviteUrl() : '';
+  var SHARED_KEY = 'ov-party-shared:' + slug, shareDone = false;
+  try { shareDone = sessionStorage.getItem(SHARED_KEY) === '1'; } catch (e) { /* storage blocked */ }
+  if (shareStep && /[?&]k=/.test(shareLink) && !shareDone) {
+    var linkBox = el('input', 'pt-share-link');
+    linkBox.type = 'text'; linkBox.readOnly = true; linkBox.value = shareLink;
+    linkBox.setAttribute('aria-label', 'Invite link');
+    linkBox.addEventListener('focus', function () { linkBox.select(); });
+    var shareRow = el('div', 'pt-share-row');
+    var copyBtn = el('button', 'pt-share-copy', 'Copy link'); copyBtn.type = 'button';
+    var sendBtn = el('button', 'pt-share-send', 'Share'); sendBtn.type = 'button';
+    var doneBtn = el('button', 'pt-share-done', 'Done'); doneBtn.type = 'button';
+    var copyLine = el('p', 'pt-share-said'); copyLine.setAttribute('role', 'status');
+    copyBtn.addEventListener('click', function () {
+      var said = function (ok) {
+        copyLine.textContent = ok ? 'Link copied. Send it to your friends.' : 'Copy did not work. Press and hold the link to copy it.';
+        if (!ok) { linkBox.focus(); linkBox.select(); }
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(shareLink).then(function () { said(true); }, function () { said(false); });
+      else said(false);
+    });
+    sendBtn.addEventListener('click', function () { openSheet(shareLink); });
+    doneBtn.addEventListener('click', function () {
+      shareStep.hidden = true;
+      try { sessionStorage.setItem(SHARED_KEY, '1'); } catch (e) { /* storage blocked */ }
+    });
+    shareRow.appendChild(copyBtn); shareRow.appendChild(sendBtn); shareRow.appendChild(doneBtn);
+    shareStep.appendChild(linkBox); shareStep.appendChild(shareRow); shareStep.appendChild(copyLine);
+    shareStep.hidden = false;
   }
 
   paintVeil(); paintRemote(); paintPeople(); paintRadio(); paintMusic(); applyMusic();
