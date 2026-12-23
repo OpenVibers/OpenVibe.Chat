@@ -10,9 +10,23 @@
       function visualAnchor(row) {
         return roomFeed ? roomFeed.visualAnchor(row) : (row.closest && row.closest('.oc-global-room')) || row;
       }
+      function firstId() {
+        var row = feed.querySelector('[data-id]');
+        return row ? String(row.dataset.id) : '';
+      }
+      // The first row after the last load: `before` covers every row from it up only while it stays first.
+      var shown = firstId();
+      function oldestId(messages) {
+        return messages.reduce(function (low, message) {
+          var id = Number(message && message.id);
+          return id > 0 && (!low || id < low) ? id : low;
+        }, 0);
+      }
       async function load() {
         if (loading || !more) return;
         var first = feed.querySelector('[data-id]');
+        // The feed drops its oldest rows past 300 lines (or a row is deleted): page from what is on screen again.
+        if (before && first && String(first.dataset.id) !== shown) before = null;
         var cursor = Number(before || (first && first.dataset.id));
         if (!cursor) return;
         loading = true;
@@ -41,14 +55,16 @@
             if (refresh && rendered) refresh();
             if (anchor) feed.scrollTop += visualAnchor(anchor).getBoundingClientRect().top - top;
             more = !!page.more;
-            // Global gives the oldest scanned id even when the server or renderer drops the entire page.
-            var next = Number(page.next_before);
+            // Global gives the oldest scanned id even when the server or renderer drops the entire page;
+            // a server without `next_before` (rooms, DMs, an older Chat) still advances past the oldest line it sent.
+            var next = Number(page.next_before) || oldestId(page.messages);
             if (!(next > 0 && next < cursor)) break;
             before = cursor = next;
             if (rendered) break;
           }
         } catch (_) { /* A later scroll retries from the last successfully scanned page. */ }
         finally {
+          shown = firstId();
           if (state) {
             state.textContent = more ? '' : 'The start of the chat';
             state.hidden = more;
