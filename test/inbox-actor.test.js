@@ -341,4 +341,24 @@ t('the help widget holds Vibe\'s reply to its sentence cap on the reply itself, 
     } finally { config.inbox.aiMaxSentences = saved; actorModule._setActor(null); }
 });
 
+t('a failed turn\'s own words, which stand where Vibe\'s reply would, are held to the same sentence cap', async () => {
+    const config = require('../server/config');
+    const saved = config.inbox.aiMaxSentences;
+    const actor = fakeActor();
+    actor.behavior.fail = new actorModule.TurnError(502, 'actor.task.failed', 'That answer did not pass its check. It was not delivered. Ask again later. We are sorry.');
+    actorModule._setActor(actor);
+    const ask = async (message) => {
+        const v = await widget('POST', '/visit', {});
+        await widget('POST', '/messages', { token: v.body.token, message });
+        const m = await until(async () => { const x = await visitorMessages(v.body.token); return x.some((y) => y.author === 'ai') ? x : null; }, 'the failure is said');
+        return m.find((x) => x.author === 'ai').body;
+    };
+    try {
+        config.inbox.aiMaxSentences = 0;
+        assert.strictEqual(await ask('Unset?'), 'That answer did not pass its check. It was not delivered. Ask again later. We are sorry.', 'unset: as it came');
+        config.inbox.aiMaxSentences = 2;
+        assert.strictEqual(await ask('Capped?'), 'That answer did not pass its check. It was not delivered.', 'two whole sentences');
+    } finally { config.inbox.aiMaxSentences = saved; actorModule._setActor(null); }
+});
+
 t.run();

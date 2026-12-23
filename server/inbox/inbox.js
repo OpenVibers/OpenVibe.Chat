@@ -713,7 +713,9 @@ function actorWords(err) {
     if (err && err.code === 'actor.off') return 'The assistant is not available on this site right now. Please try again later.';
     if (err && err.code === 'actor.not_allowed') return 'The answer needs a fresh sign-in. Sign in again and send once more.';
     const detail = err && (err.detail || err.message);
-    if (detail) return String(detail).slice(0, 500);
+    // The task's own words stand where Vibe's reply would: the widget's sentence cap holds them too.
+    const held = detail ? capSentences(String(detail), config.inbox.aiMaxSentences).text.slice(0, 500) : '';
+    if (held) return held;
     return 'Vibe could not answer just now. Nothing was charged. Please try again in a moment.';
 }
 

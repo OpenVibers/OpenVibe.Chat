@@ -35,16 +35,23 @@ const ENDS = /[.!?。！？…][”’"')\]]*\s*$/u;
 // sentence here; joining "3 days. 5 more." counts two as one, and the cut still falls between whole sentences.
 const WORD_DOT = /\p{L}\.\s+$/u;
 const DIGIT_FIRST = /^\p{N}/u;
-// "Mr. Smith", "St. Louis", "9 a.m. Monday", "the U.S. Army", "(e.g. Paris", "J. Smith": a title's, a dotted
-// abbreviation's or an initial's full stop ends no sentence (Intl.Segmenter breaks before a capital). Joining one that
-// does end a sentence ("open at 9 a.m. Call then.") counts two as one: the cut still falls between whole sentences.
-const ABBR = /(?:^|[\s(["'])(?:Mr|Mrs|Ms|Dr|Prof|St|Mt|Jr|Sr|No|Nr|Inc|Ltd|Co|vs|(?:\p{L}\.){1,}\p{L}|\p{Lu})\.\s+$/u;
+// "Mr. Smith", "Capt. Lee", "St. Louis", "9 a.m. Monday", "the U.S. Army", "(e.g. Paris", "J. Smith": a title's, a
+// dotted abbreviation's or an initial's full stop ends no sentence (Intl.Segmenter breaks before a capital). Joining one
+// that does end a sentence ("open at 9 a.m. Call then.") counts two as one: the cut still falls between whole sentences.
+const TITLES = 'Mr|Mrs|Ms|Messrs|Mme|Mlle|Dr|Prof|Rev|Fr|Hon|Capt|Lt|Col|Maj|Gen|Sgt|Cpl|Adm|Cmdr|Gov|Sen|Rep|Pres|Supt|Asst|'
+    + 'Dept|Univ|St|Mt|Ft|Jr|Sr|No|Nr|Inc|Ltd|Co|vs';
+const ABBR = new RegExp(`(?:^|[\\s(["'])(?:${TITLES}|(?:\\p{L}\\.){1,}\\p{L}|\\p{Lu})\\.\\s+$`, 'u');
 
 const wordsIn = (t) => t.split(/\s+/u).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 function isCite(t) {
     if (!/https?:\/\//iu.test(t)) return false;
     return wordsIn(t.replace(MD_LINK, '$1 ').replace(URL_RE, ' ')) <= 3;
 }
+
+/** Whether a full stop ends no sentence: after a title, a dotted abbreviation or an initial, or a word's before a number. */
+const noEnd = (seg, next) => ABBR.test(seg) || (next !== undefined && WORD_DOT.test(seg) && DIGIT_FIRST.test(next.trimStart()));
+/** Whether a line runs on into the next one: it ends without a sentence's mark, or with a full stop that ends none. */
+const runsOn = (line, next) => !ENDS.test(line) || noEnd(line, next);
 
 /** One paragraph's sentences: Intl.Segmenter over the paragraph read as one line, cut back out of it exactly. */
 function sentencesOf(para, out) {
@@ -53,7 +60,7 @@ function sentencesOf(para, out) {
     let carry = '';
     segs.forEach((seg, k) => {
         const next = segs[k + 1];
-        if (ABBR.test(seg) || (next !== undefined && WORD_DOT.test(seg) && DIGIT_FIRST.test(next))) { carry += seg; return; }
+        if (noEnd(seg, next)) { carry += seg; return; }
         const t = carry + seg;
         carry = '';
         out.push({ text: t, kind: isCite(t) ? 'cite' : 'sentence' });
@@ -83,8 +90,9 @@ function units(text) {
             while (j < lines.length && INDENTED.test(lines[j]) && plain(lines[j])) j += 1;
             out.push({ text: lines.slice(i, j).join(''), kind: 'item' }); i = j; continue;
         }
-        // A paragraph: lines that run on (no sentence's mark at the end), never across a source line.
-        while (j < lines.length && plain(lines[j]) && !ENDS.test(lines[j - 1]) && !isCite(lines[j - 1]) && !isCite(lines[j])) j += 1;
+        // A paragraph: lines that run on (no sentence's mark at the end, or a full stop that ends no sentence: "Ask Mr.\n
+        // Smith", "ext.\n5"), never across a source line. The break must be decided here, before sentencesOf can join.
+        while (j < lines.length && plain(lines[j]) && runsOn(lines[j - 1], lines[j]) && !isCite(lines[j - 1]) && !isCite(lines[j])) j += 1;
         sentencesOf(lines.slice(i, j).join(''), out);
         i = j;
     }

@@ -82,6 +82,26 @@ t('a word\'s full stop before a number ends no sentence, so the number is never 
     assert.equal(capSentences('Price is $3.50. Tax is 2.5%. Total 6.', 1).text, 'Price is $3.50.', 'a number\'s own full stop still ends one');
 });
 
+t('a title, an abbreviation or an initial at a line\'s end runs on into the next line: the cut never halves a wrapped sentence', () => {
+    // The paragraph broke at the line-end full stop before the abbreviation rule could join: the visitor read "Ask Mr.".
+    assert.equal(capSentences('Ask Mr.\nSmith today. Two.', 1).text, 'Ask Mr.\nSmith today.');
+    assert.equal(capSentences('Ask Dr.\nSmith today. Two.', 1).text, 'Ask Dr.\nSmith today.');
+    assert.equal(capSentences('Call 555-1234 ext.\n5 today. Two.', 1).text, 'Call 555-1234 ext.\n5 today.');
+    assert.equal(capSentences('We are open 9 a.m.\nMonday to Friday. Two.', 1).text, 'We are open 9 a.m.\nMonday to Friday.');
+    assert.equal(capSentences('We ship to the U.S.\nArmy bases too. Two.', 1).text, 'We ship to the U.S.\nArmy bases too.');
+    assert.equal(capSentences('Ask J.\nSmith at the desk. Two.', 1).text, 'Ask J.\nSmith at the desk.');
+    assert.equal(capSentences('Ask Capt.\nLee at the gate. Two.', 1).text, 'Ask Capt.\nLee at the gate.');
+    assert.equal(capSentences('One.\nTwo.\nThree.', 1).text, 'One.', 'a word\'s full stop at a line\'s end still ends one');
+    assert.equal(capSentences('Bring socks, etc.\nWe provide the rest.', 1).text, 'Bring socks, etc.', '"etc." at a line\'s end still ends one');
+});
+
+t('titles beyond Mr. and Dr. end no sentence', () => {
+    for (const title of ['Capt', 'Lt', 'Col', 'Maj', 'Gen', 'Sgt', 'Gov', 'Sen', 'Rev', 'Hon', 'Dept', 'Univ', 'Ft']) {
+        const s = `Ask ${title}. Lee about it. Two.`;
+        assert.equal(capSentences(s, 1).text, `Ask ${title}. Lee about it.`, title);
+    }
+});
+
 t('a code block or a table counts as one sentence and is kept whole or not at all', () => {
     // The widget draws Vibe's reply as Markdown: the visitor read "```" alone, or an unclosed fence, or a table's header.
     assert.equal(capSentences('```\ncode line one.\ncode two.\n```\nDone.', 1).text, '```\ncode line one.\ncode two.\n```');
