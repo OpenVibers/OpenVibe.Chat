@@ -231,6 +231,14 @@ async function complete({ model, messages, subject, temperature = null }) {
         const problem = (run && run.error) || body || {};
         const err = new Error(aiWords(problem.code, problem.detail || problem.message, res.status));
         err.code = problem.code || null;
+        // The receipt of an explicit model turn (vibe-compare.js; 12-22: /vibe?models=openvibe/auto kept only these words):
+        // what AI said, its code and status, and the run or the request to trace it, as structured() and stream() give.
+        // A run still going when the wait ended, or an empty body, is no refusal: AI said nothing to keep.
+        if (!res.ok || (run && run.status === 'failed')) {
+            err.refusal = refusalOf({ status: res.ok ? null : res.status, code: problem.code, detail: problem.detail || problem.message,
+                requestId: (body && body.request_id) || res.headers.get('x-openvibe-request-id') || res.headers.get('x-request-id'),
+                runId: res.ok && typeof run.id === 'string' ? run.id : null });
+        }
         throw err;
     }
     const choice = run.output && run.output.choices && run.output.choices[0];

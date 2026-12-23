@@ -117,6 +117,60 @@ t('two Vibe turns at once: another person\'s resting run does not change this tu
     assert.strictEqual(JSON.parse(beaReply.how).steps[1], 'Code ai.resting');
 });
 
+/**
+ * The page's explicit Auto (/vibe?models=openvibe/auto: vibe.js sends models ['openvibe/auto'] to /api/vibe/ask) is an
+ * explicit model turn (vibe-compare.js, ai.complete), not afterPost: it went through the route here, as the form sends it.
+ */
+async function autoTurn(text) {
+    let called;
+    const done = new Promise((r) => { called = r; });
+    // The real ai.complete against the fake AI above; this only says when its call has ended (no sleeping).
+    aiClient._setComplete(async (args) => { aiClient._setComplete(null); try { return await aiClient.complete(args); } finally { called(); } });
+    const posted = await h.http('POST', '/api/vibe/ask', { token: ann.token, body: { message: text, models: ['openvibe/auto'], fresh: true } });
+    assert.strictEqual(posted.status, 201, posted.text);
+    await done;
+    let row;
+    for (let i = 0; i < 500 && !(row && row.status !== 'writing'); i++) {
+        await new Promise((r) => setImmediate(r));
+        row = await h.db.get('SELECT status FROM vibe_model_turns WHERE message_id = ?', [posted.body.message.id]);
+    }
+    const slug = posted.body.chat.slug;
+    const chat = await h.http('GET', `/api/vibe/chat?slug=${slug}`, { token: ann.token });
+    const page = await fetch(`${h.base}/vibe/${slug}`, { headers: { cookie: `ov_token=${ann.token}` } }).then((x) => x.text());
+    return { answer: chat.body.messages.find((m) => m.id === posted.body.message.id).answers[0], page };
+}
+
+t('explicit Auto through /api/vibe/ask keeps the refusal receipt: AI\'s words, its code and status, the request', async () => {
+    refuse = { status: 422, headers: { 'X-OpenVibe-Request-Id': 'req_auto_7d1e' },
+        body: { type: 'https://openvibe.network/problems/ai.route_refused', title: 'Unprocessable Content', status: 422, code: 'ai.route_refused', detail: 'No offer in openvibe/auto takes this request.', request_id: 'req_auto_7d1e' } };
+    const { answer, page } = await autoTurn('Auto: what is the capital of Spain?');
+    assert.strictEqual(answer.model, 'openvibe/auto');
+    assert.strictEqual(answer.status, 'failed');
+    assert.strictEqual(answer.error, 'No offer in openvibe/auto takes this request.', 'AI\'s own reason');
+    assert.deepStrictEqual(answer.receipt, [
+        'OpenVibe AI did not answer: No offer in openvibe/auto takes this request.',
+        'Code ai.route_refused · HTTP 422',
+        'Request req_auto_7d1e',
+        'Not counted toward your free answers today',
+    ]);
+    const section = page.slice(page.indexOf('<section class="vb-compare-answer'));
+    assert.ok(section.includes('<details class="vb-how"><summary>How Vibe did this</summary>'), 'the receipt is folded under the refused answer');
+    assert.ok(section.includes('<li>Code ai.route_refused · HTTP 422</li>') && section.includes('<li>Request req_auto_7d1e</li>'), 'with the code, status and request');
+});
+
+t('explicit Auto: a run that ended failed names its run; an answer that is not a refusal keeps no receipt', async () => {
+    refuse = { status: 200, headers: {}, body: { run: { id: 'run_01M9CXH5AGNBWFQHD272947E8N', status: 'failed', error: { code: 'ai.model_not_found', message: 'no model gemini:x' } } } };
+    let { answer } = await autoTurn('Auto: and Portugal?');
+    assert.strictEqual(answer.error, 'That model is not available right now. Pick another one.');
+    assert.deepStrictEqual(answer.receipt.slice(1, 3), ['Code ai.model_not_found', 'Run run_01M9CXH5AGNBWFQHD272947E8N']);
+    assert.strictEqual(answer.run_id, 'run_01M9CXH5AGNBWFQHD272947E8N', 'the failed turn keeps its run');
+    // A run still going when the wait ended: AI refused nothing, so there is nothing to keep as a refusal.
+    refuse = { status: 200, headers: {}, body: { run: { id: 'run_still', status: 'running' } } };
+    ({ answer } = await autoTurn('Auto: and Italy?'));
+    assert.strictEqual(answer.status, 'failed');
+    assert.strictEqual(answer.receipt, undefined);
+});
+
 t('the SDK\'s stand-in codes and a missing reason never show as a code', () => {
     const r = aiClient.refusalOf({ status: 422, code: 'http.422' });
     assert.deepStrictEqual([r.code, r.words], [null, 'The model could not answer (OpenVibe AI: 422).']);
