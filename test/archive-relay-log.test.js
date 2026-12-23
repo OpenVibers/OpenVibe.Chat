@@ -75,3 +75,24 @@ test('the backfill copies relayed stream chat once, leaves global relay rows to 
     const rows = await db.all("SELECT username, platform, via_stream_id, source_ref FROM relay_log WHERE source_ref IS NOT NULL ORDER BY id");
     assert.deepEqual(rows.map((r) => [r.username, r.platform, Number(r.via_stream_id), r.source_ref]), [['OldViewer', 'rs', 3441, 'c9001']]);
 });
+
+test('0110 drops backfilled copies the archive keeps out (deleted, removed, expiring, not chat) and keeps the public one', async () => {
+    const fs = require('node:fs'), path = require('node:path');
+    const file = (f) => fs.readFileSync(path.join(__dirname, '../migrations', f), 'utf8');
+    await db.run(`INSERT INTO chat_messages (id, stream_id, username, message, message_type, is_global, is_deleted, deleted_at, auto_delete_at, source_platform, timestamp) VALUES
+        (9101, 3441, '[RS] KeepViewer', 'a public relayed line', 'chat', 0, 0, NULL, NULL, 'rs', ?),
+        (9102, 3441, '[RS] GoneViewer', 'a deleted relayed line', 'chat', 0, 1, ?, NULL, 'rs', ?),
+        (9103, 3441, '[RS] GoneViewer', 'a removed relayed line', 'chat', 0, 0, NULL, NULL, 'rs', ?),
+        (9104, 3441, '[RS] GoneViewer', 'a self-expiring relayed line', 'chat', 0, 0, NULL, '2099-01-01 00:00:00', 'rs', ?),
+        (9105, 3441, '[RS] GoneViewer', 'a relayed donation', 'donation', 0, 0, NULL, NULL, 'rs', ?)`,
+    [at(10), at(11), at(11), at(12), at(13), at(14)]);
+    await db.run('UPDATE chat_messages SET archive_removed_at = ov_now() WHERE id = 9103');
+    await db.run(file('0100_relay_log_backfill.sql'));
+    const copied = (await db.all("SELECT source_ref FROM relay_log WHERE source_ref IN ('c9101','c9102','c9103','c9104','c9105') ORDER BY source_ref")).map((r) => r.source_ref);
+    assert.deepEqual(copied, ['c9101', 'c9102', 'c9103', 'c9104', 'c9105'], 'the applied 0100, unchanged, copies them all');
+    await db.run(file('0110_relay_backfill_cleanup.sql'));
+    const left = (await db.all("SELECT source_ref FROM relay_log WHERE source_ref IN ('c9101','c9102','c9103','c9104','c9105') ORDER BY source_ref")).map((r) => r.source_ref);
+    assert.deepEqual(left, ['c9101'], 'only the legitimately public external message stays');
+    const found = await archive.search({ q: 'relayed' });
+    assert.ok(!found.messages.some((m) => /deleted|removed|self-expiring|donation/.test(m.text)), 'none of them is readable through the archive');
+});
