@@ -2813,22 +2813,31 @@ class ChatServer {
     /**
      * Hand a joining socket each of its channel's element-state frames (element-states.js), one after another.
      * They go out after what the socket already has pending is written (the ping's callback), and each after the one
-     * before it, so a large frame or a busy socket delays them instead of dropping them, and the socket never holds
-     * more than one of them unwritten. Each is read again when its turn comes: the newest revision then, and nothing
-     * once it expired, Live invalidated the channel, or the socket left the channel's room.
+     * before it, so a large frame or a busy socket delays them instead of dropping them. A socket has one replay: a
+     * join while one runs points it at the newest join's frames instead of starting another, so a socket never holds
+     * more than one of them unwritten however often it joins. Each is read again when its turn comes: the newest
+     * revision then, and nothing once it expired, Live invalidated the channel, or the socket left the channel's room.
      */
     _replayElementStates(ws, channelUserId) {
-        const ids = elementStates.idsFor(channelUserId, this._now());
-        if (!ids.length) return;
-        const step = (i) => {
-            for (; i < ids.length; i++) {
+        const client = this.clients.get(ws);
+        if (!client) return;
+        const replay = client._elementReplay || (client._elementReplay = { running: false });
+        replay.channelUserId = channelUserId;
+        replay.ids = elementStates.idsFor(channelUserId, this._now());
+        replay.next = 0;
+        if (replay.running || !replay.ids.length) return;
+        replay.running = true;
+        const stop = () => { replay.running = false; };
+        const step = () => {
+            while (replay.next < replay.ids.length) {
                 // A socket that moved to another room since its join gets none of this channel's.
-                if (ws.readyState !== WebSocket.OPEN || this.clients.get(ws)?.channelUserId !== channelUserId) return;
-                const json = elementStates.frameFor(channelUserId, ids[i], this._now());
-                if (json) { ws.send(json, (err) => { if (!err) step(i + 1); }); return; }
+                if (ws.readyState !== WebSocket.OPEN || this.clients.get(ws) !== client || client.channelUserId !== replay.channelUserId) return stop();
+                const json = elementStates.frameFor(replay.channelUserId, replay.ids[replay.next++], this._now());
+                if (json) { ws.send(json, (err) => (err ? stop() : step())); return; }
             }
+            stop();
         };
-        try { ws.ping(undefined, undefined, (err) => { if (!err) step(0); }); } catch { /* closing */ }
+        try { ws.ping(undefined, undefined, (err) => (err ? stop() : step())); } catch { stop(); }
     }
 
     sendTo(ws, data) {

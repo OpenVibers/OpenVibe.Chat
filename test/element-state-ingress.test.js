@@ -314,6 +314,38 @@ t('pending-output-and-empty-replay', async () => {
     assert.strictEqual(elementStates.frameFor(owner.id, D, h.chatServer._now()), null);
 });
 
+t('a socket that joins again and again holds one replay frame unwritten, not one per join', async () => {
+    // A socket's writes leave in order and a callback fires once its write is out (ws): this one does not read, so
+    // nothing is written until the test lets it. Each `join` asks for a replay; before, every join started its own
+    // and a non-reading socket that re-joined k times held k frames of up to 2.4 MB each.
+    const WebSocket = require('ws');
+    const queue = [];   // the socket's unwritten writes, oldest first: { frame, cb }
+    const sock = {
+        readyState: WebSocket.OPEN,
+        ping(_data, _mask, cb) { queue.push({ frame: null, cb }); },
+        send(json, cb) { queue.push({ frame: JSON.parse(json), cb }); },
+    };
+    const unwritten = () => queue.filter((w) => w.frame).length;
+    const flushOne = () => { const w = queue.shift(); w.cb(); return w.frame; };
+    const ids = ['el_01JF0Z8Q4V7C2K9M3N5P6R8S2A', 'el_01JF0Z8Q4V7C2K9M3N5P6R8S2B', 'el_01JF0Z8Q4V7C2K9M3N5P6R8S2C'];
+    for (const id of ids) assert.strictEqual((await toChannel(frame({ element_id: id, revision: 1 }), `element-state:${id}:1`)).status, 200);
+    const client = { channelUserId: streamer.id };
+    h.chatServer.clients.set(sock, client);
+    try {
+        const join = () => h.chatServer._replayElementStates(sock, streamer.id);
+        join();
+        flushOne();   // the first join's ping is out: its replay starts, and the socket stops reading
+        assert.strictEqual(unwritten(), 1);
+        for (let i = 0; i < 20; i++) join();
+        const got = [];
+        let most = unwritten();
+        while (queue.length) { const f = flushOne(); if (f) got.push(f.element_id); most = Math.max(most, unwritten()); }
+        assert.strictEqual(most, 1, `the socket held ${most} replay frames unwritten at once`);
+        for (const id of ids) assert.ok(got.includes(id), `${id} is still handed over`);
+        assert.ok(got.length <= ids.length * 2, `${got.length} frames for ${ids.length} elements and 21 joins`);
+    } finally { h.chatServer.clients.delete(sock); }
+});
+
 t.run(async () => {
     if (room) room.close();
     if (deck) deck.close();
