@@ -79,8 +79,9 @@ t('search: chips, more-results and form keep ?tz=', async () => {
 t('permalink: subline labels the active zone; removal round-trip keeps ?tz=', async () => {
     const r = await get(`/logs/m/c9001?tz=${ENC}`);
     assert.strictEqual(r.status, 200);
-    assert.match(r.text, /15:00 Asia\/Tokyo/, 'subline shows the converted clock in the active zone');
-    assert.ok(!/>[^<]*UTC, with ten messages/.test(r.text), 'subline no longer claims UTC while clocks are converted');
+    assert.ok(r.text.includes('>15:00</time>') && r.text.includes('Times are Asia/Tokyo.'), 'the clocks are converted and the page names the zone');
+    assert.match(r.text, /at 3:00.PM<\/time>/, 'the line itself says when in that zone');
+    assert.ok(!r.text.includes('Times are UTC.') && !/PM UTC<\/time>/.test(r.text), 'nothing claims UTC while clocks are converted');
     assert.ok(r.text.includes(`<input type="hidden" name="tz" value="${TZ}">`), 'removal form carries tz');
     const posted = await fetch(`${h.base}/logs/m/c9001/request-removal`, {
         redirect: 'manual', method: 'POST',
@@ -90,5 +91,5 @@ t('permalink: subline labels the active zone; removal round-trip keeps ?tz=', as
     assert.strictEqual(posted.status, 303);
     assert.ok((posted.headers.get('location') || '').includes(`tz=${ENC}`), `removal redirect keeps tz: ${posted.headers.get('location')}`);
     const utc = await get('/logs/m/c9001');
-    assert.match(utc.text, /UTC, with ten messages/, 'without tz the subline stays UTC, as before');
+    assert.ok(utc.text.includes('Times are UTC.') && /[AP]M UTC<\/time>/.test(utc.text), 'without tz the page says UTC');
 });
