@@ -8,7 +8,10 @@
  *   GET  /api/vibe/chat?slug=&after=   the chat (by slug, else the latest) and its messages: { chat, messages }, or
  *                                     { chat: null } before the first. after = a message id: only what came after it
  *                                     (the Dock polls this for Vibe's answer). A Vibe message carries what Vibe really
- *                                     did (results: the reminders and timers it set or stopped), absent when none.
+ *                                     did (results: the reminders and timers it set or stopped), absent when none,
+ *                                     and its receipt (how: { lines, sources, citations?, actor_url }, the steps
+ *                                     /vibe folds under "How Vibe did this", a refusal's reason, code and request
+ *                                     among them; server/rooms/how.js ofMessage), absent when it kept none.
  *                                     chat.persona is the chat's persona (server/persona/index.js), or null until it
  *                                     is made: { name, glyph, hue, image_url|null, topic, made_at }.
  *   GET  /api/vibe/conversations       { conversations: [{ slug, name, last_message_at, created_at, persona, … }], count }:
@@ -35,6 +38,7 @@ const rooms = require('./rooms');
 const vibe = require('./vibe');
 const persona = require('../persona');
 const vibeResults = require('./vibe-results');
+const how = require('./how');
 const aiClient = require('../ai/client');
 const config = require('../config');
 const compare = require('./vibe-compare');
@@ -72,11 +76,14 @@ const AUDIO_TYPES = ['audio/webm', 'audio/ogg', 'audio/mp4'];
 const personOnly = (req, res, next) => (req.authSource === 'api_token' || req.authSource === 'dock' ? res.status(403).json({ error: 'Vibe is for the person themself', code: 'vibe.person_only' }) : next());
 const zone = (tz) => { try { new Intl.DateTimeFormat('en-US', { timeZone: String(tz) }); return String(tz).slice(0, 64); } catch { return null; } };
 const at = (ts) => { const d = new Date(String(ts || '').includes('T') ? ts : `${String(ts || '').replace(' ', 'T')}Z`); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
-// A Vibe message: its text, and what Vibe really did for the person (the chips; server/rooms/vibe-results.js).
+// A Vibe message: its text, what Vibe really did for the person (the chips; server/rooms/vibe-results.js), and its
+// receipt (12-22: the Dock showed only a refusal's reason, never the receipt /vibe folds under it). The receipt is
+// read from the row as /vibe reads it; a row kept before receipts, or one whose receipt does not read, has none.
 const wire = (m) => {
     const results = vibeResults.list(m.results);
+    const receipt = m.ai_member_id ? how.ofMessage(m.how) : null;
     return { id: Number(m.id), from: m.ai_member_id ? 'vibe' : 'you', text: String(m.message || ''), at: at(m.created_at),
-        ...(m.vibe_model ? { model: m.vibe_model } : {}), ...(results.length ? { results } : {}) };
+        ...(m.vibe_model ? { model: m.vibe_model } : {}), ...(results.length ? { results } : {}), ...(receipt ? { how: receipt } : {}) };
 };
 const chatOf = (room) => (room ? { slug: room.slug, name: room.name || 'Vibe', url: `https://openvibe.chat/vibe/${encodeURIComponent(room.slug)}` } : null);
 const siteOf = (req) => {
