@@ -5,6 +5,8 @@
  * - A channel moderator's delete of a line that is already deleted (a double click, a second
  *   moderator, a line its expiry retired) keeps the first deleter on record, writes no second
  *   moderation log line and announces nothing twice. The answer stays the same 200.
+ * - The delete and its moderation log line commit together: a log write that fails undoes the
+ *   delete, so the moderator's retry deletes the line and logs it.
  * - A REST reply (POST /api/chat/send) to a line past its expiry carries no quote of it, as the
  *   socket's reply and the history's reply already do, even before the sweep retires the line.
  */
@@ -68,6 +70,25 @@ t('a line its expiry retired is not put down to a moderator', async () => {
     assert.strictEqual((await h.db.get('SELECT deleted_by FROM chat_messages WHERE id = ?', [id])).deleted_by, null);
     assert.deepStrictEqual(await deleteLogs(id), []);
     assert.strictEqual(await deletionsAfter(seq), 0);
+});
+
+t('a delete whose log line failed is undone, so the retry deletes it and logs it', async () => {
+    const id = await say('the log must name who took this');
+    const seq = await outboxSeq();
+    const logAction = h.db.logModerationAction;
+    h.db.logModerationAction = async () => { throw new Error('the moderation log is unavailable'); };
+    let first;
+    try { first = await modDelete(modA, id); } finally { h.db.logModerationAction = logAction; }
+    assert.strictEqual(first.status, 500, first.text);
+    const kept = await h.db.get('SELECT is_deleted, deleted_by FROM chat_messages WHERE id = ?', [id]);
+    assert.deepStrictEqual([Number(kept.is_deleted), kept.deleted_by], [0, null], 'no delete without its log line');
+    assert.strictEqual(await deletionsAfter(seq), 0, 'nothing announced for a delete that did not happen');
+
+    const retry = await modDelete(modA, id);
+    assert.strictEqual(retry.status, 200, retry.text);
+    assert.strictEqual(Number((await h.db.get('SELECT deleted_by FROM chat_messages WHERE id = ?', [id])).deleted_by), modA.id);
+    assert.deepStrictEqual(await deleteLogs(id), [modA.id], 'the retry leaves the log line');
+    assert.strictEqual(await deletionsAfter(seq), 1, 'announced once');
 });
 
 t('a REST reply to a line past its expiry quotes nothing of it', async () => {
