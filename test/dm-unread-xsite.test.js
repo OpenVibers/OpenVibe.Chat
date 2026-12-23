@@ -62,7 +62,7 @@ async function cast() { [alice, bob, carol] = casts.shift(); }
 
 t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: 'https://openvibe.chat' } });
-    for (let round = 1; round <= 8; round++) {
+    for (let round = 1; round <= 9; round++) {
         const people = ['alice', 'bob', 'carol'].map((n) => h.addUser(round === 1 ? n : `${n}${round}`, { subject: ids.newId('user') }));
         for (const u of people) { await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); }
         casts.push(people);
@@ -204,6 +204,46 @@ t('reading the newest page of a long conversation reads all of it, on Chat\'s pa
     assert.strictEqual(await unreadIn(bob, dock), 1, 'n2 was not shown: it stays unread');
     await ack(bob, dock, { message_ids: [n2] });
     assert.strictEqual(await unreadIn(bob, dock), 0);
+});
+
+t('reading the newest page never reads a message it did not show: one that committed late, after the page', async () => {
+    await cast();
+    // Carol's send takes its id first and commits after the next one, after the dock fetched its page and before its
+    // ack. The dock's next poll starts above the newest id, so the dock never shows it: it must stay unread.
+    const lateCommit = async (conv) => {
+        const { id } = await h.db.get("SELECT nextval(pg_get_serial_sequence('dm_messages', 'id')) AS id");
+        await send(carol, conv, 'committed first');
+        const got = await dmApi('GET', `/conversations/${conv}/messages?limit=50`, bob);
+        const shown = got.body.messages.map((m) => Number(m.id));
+        await h.db.run('INSERT INTO dm_messages (id, conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?, ?)', [Number(id), conv, carol.id, 'late commit', carol.subject_id]);
+        assert.ok(!shown.includes(Number(id)), 'the page did not show it');
+        assert.strictEqual((await ack(bob, conv, { message_ids: shown })).status, 200);
+        const next = await dmApi('GET', `/conversations/${conv}/messages?limit=50&after=${Math.max(...shown)}`, bob);
+        assert.strictEqual(next.body.messages.length, 0, 'and the next poll does not bring it');
+        return Number(id);
+    };
+    const short = await conversation(carol, [bob]);
+    for (let i = 0; i < 3; i++) await send(carol, short, `short ${i}`);
+    const late = await lateCommit(short);
+    assert.strictEqual(await unreadIn(bob, short), 1, 'the late message stays unread');
+    assert.strictEqual(noticesCleared(bob, short), 0, 'and keeps its notice');
+    await ack(bob, short, { message_ids: [late] });
+    assert.strictEqual(await unreadIn(bob, short), 0, 'until it is shown');
+
+    // A long run: what is older than the newest page is read, the late message inside it is not.
+    const long = await conversation(carol, [bob, alice]);
+    for (let i = 0; i < 60; i++) await h.db.run('INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)', [long, carol.id, `long ${i}`, carol.subject_id]);
+    await lateCommit(long);
+    assert.strictEqual(await unreadIn(bob, long), 1, 'only the late message is unread');
+    assert.strictEqual(await unreadIn(alice, long), 62, 'and nothing is read for another reader');
+
+    // Shown messages deleted before the ack (or its retry) still hold their places: nothing above the page is left.
+    const gone = await conversation(carol, [alice]);
+    for (let i = 0; i < 60; i++) await h.db.run('INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)', [gone, carol.id, `gone ${i}`, carol.subject_id]);
+    const page = (await dmApi('GET', `/conversations/${gone}/messages?limit=50`, alice)).body.messages.map((m) => Number(m.id)).sort((a, b) => b - a);
+    for (const id of [page[0], page[20]]) assert.strictEqual((await dmApi('DELETE', `/conversations/${gone}/messages/${id}`, carol)).status, 200);
+    await ack(alice, gone, { message_ids: page });
+    assert.strictEqual(await unreadIn(alice, gone), 0, 'the deleted newest and a deleted middle message move nothing above the page into it');
 });
 
 t('sending reads nothing: a message committing late with a lower id stays unread, nothing read comes back', async () => {

@@ -409,15 +409,21 @@ function deliveredIdList(deliveredIds) {
         : [];
 }
 
+/** The newest page Chat's conversation page and the Dock show and acknowledge (getMessagesPage, getMessages). */
+const NEWEST_PAGE = 50;
+
 /**
  * Acknowledge the messages delivered to (shown to) a reader: these become read for this reader and seen
  * (dm_messages.seen_at, the aggregate the stats show); never one that arrived after the page, never another
  * reader's. Only messages of this conversation sent by someone else count. An acknowledgement that names the
- * conversation's newest message means the reader is at the bottom of it: every earlier message of the others that
- * is there now becomes read too (not seen), as a messenger reads a conversation you opened. Chat's page and the
- * Dock show only the newest 50, and the Dock has no older page, so a longer unread run never cleared there.
+ * conversation's newest message means the reader is at the bottom of it: the others' messages older than the newest
+ * page (NEWEST_PAGE) become read too (not seen), as a messenger reads a conversation you opened. Chat's page and the
+ * Dock show only the newest 50, and the Dock has no older page, so a longer unread run never cleared there. Inside
+ * the newest page only what was named is read: those are the messages the page shows, and one it did not show
+ * (it committed late, with a lower id, after the page was fetched; the Dock's next poll starts above it) stays unread.
+ * A shown message deleted before the acknowledgement still counts as one of the page's.
  * Returns { accepted, covered }: the ids taken (the client marks only these as sent) and how many messages of
- * someone else in this conversation the call read (named, or before the newest).
+ * someone else in this conversation the call read (named, or older than the newest page).
  */
 async function readDelivered(conversationId, userId, deliveredIds) {
     const ids = deliveredIdList(deliveredIds);
@@ -431,22 +437,25 @@ async function readDelivered(conversationId, userId, deliveredIds) {
          ON CONFLICT DO NOTHING`,
         [conversationId, userId, ...ids]
     );
-    // At the bottom: the newest message now is one of those shown. A message committing after this, even with a
-    // lower id, has no row and stays unread.
-    const top = await db.get('SELECT MAX(id) AS id FROM dm_messages WHERE conversation_id = ?', [conversationId]);
-    const newest = Number(top && top.id) || 0;
-    let earlier = 0;
-    if (newest && ids.includes(newest)) {
-        const swept = await db.run(
-            `INSERT INTO dm_message_reads (participant_id, message_id)
-             SELECT p.id, m.id FROM dm_participants p JOIN dm_messages m ON m.conversation_id = p.conversation_id
-             WHERE p.conversation_id = ? AND p.user_id = ? AND m.sender_id <> p.user_id AND m.id > p.last_read_message_id
-               AND m.id < ?
-             ON CONFLICT DO NOTHING`,
-            [conversationId, userId, newest]
-        );
-        earlier = Number(swept && swept.changes) || 0;
-    }
+    // At the bottom: the newest message is one of those named. Then what no page shows is read too: the messages older
+    // than the newest page. The page is the newest NEWEST_PAGE of the messages there now and the ids named, so a shown
+    // message deleted before this ack (or its retry) still holds its place and the one above the page is not left
+    // unread. One statement, so the newest message and the page come from one snapshot; a message committing after
+    // it, even with a lower id, has no row and stays unread.
+    const named = ids.map(() => '(CAST(? AS BIGINT))').join(',');
+    const swept = await db.run(
+        `INSERT INTO dm_message_reads (participant_id, message_id)
+         SELECT p.id, m.id FROM dm_participants p JOIN dm_messages m ON m.conversation_id = p.conversation_id
+         WHERE p.conversation_id = ? AND p.user_id = ? AND m.sender_id <> p.user_id AND m.id > p.last_read_message_id
+           AND (SELECT MAX(n.id) FROM dm_messages n WHERE n.conversation_id = p.conversation_id) IN (${marks})
+           AND m.id < (SELECT u.id FROM (
+                   (SELECT n.id FROM dm_messages n WHERE n.conversation_id = p.conversation_id ORDER BY n.id DESC LIMIT ${NEWEST_PAGE})
+                   UNION SELECT v.id FROM (VALUES ${named}) AS v(id)
+               ) u ORDER BY u.id DESC LIMIT 1 OFFSET ${NEWEST_PAGE - 1})
+         ON CONFLICT DO NOTHING`,
+        [conversationId, userId, ...ids, ...ids]
+    );
+    const earlier = Number(swept && swept.changes) || 0;
     // A message becomes seen when someone other than its sender is actually delivered it; no actor is stored.
     await db.run(
         `UPDATE dm_messages SET seen_at = ov_now()
