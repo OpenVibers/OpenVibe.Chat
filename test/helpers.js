@@ -602,7 +602,10 @@ async function boot({ env = {} } = {}) {
     /** The environment a process this test spawns needs to reach the same database (a script, a second Chat). */
     h.childDbEnv = async () => (globalThis.__ovChatTestChildEnv ? await globalThis.__ovChatTestChildEnv() : {});
     h.freePort = () => new Promise((r) => { const s = http.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
-    h.spawnChat = async ({ port, env = {} } = {}) => {
+    // port 0 (or none): the system picks a free one as the child listens (no window in which another test's server takes
+    // it); child.port says which. Ready means this child said it listens on that port: test files run side by side, and a
+    // /health answer alone may come from another file's Chat that holds the port (this child then dies of EADDRINUSE).
+    h.spawnChat = async ({ port = 0, env = {} } = {}) => {
         const { spawn } = require('child_process');
         // The same database as this process (test/helpers/pg-preload.mjs): the run's schema, or this PGlite over a socket.
         const dbEnv = await h.childDbEnv();
@@ -616,14 +619,21 @@ async function boot({ env = {} } = {}) {
         child.stderr.on('data', (c) => { child.log += c; });
         child.exited = new Promise((r) => child.on('exit', (code, signal) => r({ code, signal })));
         h.children.push(child);
-        h.port = port;
-        h.base = `http://127.0.0.1:${port}`;
+        const listening = () => {
+            const m = /\[Chat\] listening on http:\/\/127\.0\.0\.1:(\d+) /.exec(child.log);
+            return m && (!port || Number(m[1]) === port) ? Number(m[1]) : null;
+        };
         const until = Date.now() + 20000;
         for (;;) {
-            try { const r = await fetch(`${h.base}/health`); if (r.ok) break; } catch { /* not up yet */ }
-            if (child.exitCode != null || Date.now() > until) throw new Error(`Chat did not start:\n${child.log}`);
+            if (child.exitCode != null || child.signalCode != null || Date.now() > until) throw new Error(`Chat did not start:\n${child.log}`);
+            const own = listening();
+            if (own) {
+                try { const r = await fetch(`http://127.0.0.1:${own}/health`); if (r.ok) { child.port = own; break; } } catch { /* not up yet */ }
+            }
             await new Promise((r) => setTimeout(r, 100));
         }
+        h.port = child.port;
+        h.base = `http://127.0.0.1:${child.port}`;
         return child;
     };
     /** SIGTERM a spawned Chat and wait for it to exit. */

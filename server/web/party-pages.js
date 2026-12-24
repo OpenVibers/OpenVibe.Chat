@@ -28,6 +28,7 @@ const { createSessionRoutes } = require('./session');
 const { viewerOf } = require('./pages');
 const parties = require('../rooms/parties');
 const radio = require('../rooms/radio');
+const syncClock = require('../rooms/sync-clock');
 const partyPool = require('../rooms/party-pool');
 const { isOwner } = require('../auth/permissions');
 const radioSource = (v) => ({ creator: 'Creator upload', creative_commons: 'Creative Commons', public_domain: 'Public domain', ai: 'AI-made music' })[v] || v;
@@ -84,51 +85,93 @@ function createPartyRoutes({ config }) {
     // A person pastes a watch page (openvibe.video/watch?v=…), not a file: Video says which file plays, its title and its
     // picture, for anything anyone with the link may watch (public or unlisted, ready, no content label). The home's
     // grid is Video's latest. Both are read from the server with a short timeout and cached a minute; Video slow or down
-    // leaves the grid out and a pasted page unresolved (the person is told), never a broken party.
+    // leaves the grid out and a pasted page unresolved (the person is told to try again), never a broken party.
     // A test names its own stand-in; a test that does not never reaches the real site.
     const videoUrl = () => String(process.env.CHAT_PARTY_VIDEO_URL || (process.env.NODE_ENV === 'test' ? '' : 'https://openvibe.video')).replace(/\/+$/, '');
     const PAGE_HOSTS = new Set(['openvibe.video', 'www.openvibe.video', 'openvibe.live', 'www.openvibe.live']);
-    const watchCache = new Map();   // key → { at, value }
-    async function fromVideo(what, path) {
+    const watchCache = new Map();   // key → { at, value, seq }
+    let watchSeq = 0;   // the order the questions were sent in: a slow answer never replaces one asked after it
+    /**
+     * Video's answer: { value } when it answered (null when it says no: its own 404 problem, code video.not_watchable,
+     * the one answer for private, processing, labelled and unknown alike), or { down: true } when it did not (no answer
+     * in time, a network error, a 5xx, not JSON, a 404 that is not Video's problem, a 200 that is not the answer
+     * `isAnswer` names). Neither path uses an old answer: a pasted link's failure is not kept, so the next try asks
+     * again; the home's grid (`keepFailure`) is left out for the minute, so a video made private while Video is down is
+     * neither started nor offered from an old answer. An answer that comes back after a later question's answer was
+     * kept (Video slow, then the video made private) is not kept and not used: the later answer is.
+     */
+    const saysNotWatchable = (body) => !!body && typeof body === 'object' && body.code === 'video.not_watchable';
+    async function fromVideo(what, path, { keepFailure = false, isAnswer = () => true } = {}) {
         const at = videoUrl();
-        if (!at) return null;
+        if (!at) return { down: true };
         const key = `${at} ${what}`;
         const hit = watchCache.get(key);
-        if (hit && Date.now() - hit.at < 60_000) return hit.value;
+        if (hit && Date.now() - hit.at < 60_000) return { value: hit.value };
+        const seq = ++watchSeq;
         let value = null;
         try {
             const r = await fetch(`${at}${path}`, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(2500) });
-            value = r.ok ? await r.json() : null;
-        } catch { value = hit ? hit.value : null; }
+            if (r.status === 404 && saysNotWatchable(await r.json())) value = null;
+            else if (r.ok) {
+                value = await r.json();
+                if (!isAnswer(value)) throw new Error('Video answered something else');
+            } else throw new Error(`Video answered ${r.status}`);
+        } catch {
+            if (!keepFailure) return { down: true };
+            value = null;
+        }
+        const later = watchCache.get(key);
+        if (later && later.seq > seq) return { value: later.value };
         if (watchCache.size > 500) watchCache.clear();
-        watchCache.set(key, { at: Date.now(), value });
-        return value;
+        watchCache.set(key, { at: Date.now(), value, seq });
+        return { value };
     }
     const httpsOrNull = (v) => (typeof v === 'string' && /^https:\/\/[^\s"'<>]{1,2048}$/.test(v) ? v : null);
-    /** A watch page's party media: { media, title, source_url, thumbnail_url } — or null when it is not one Video vouches for. */
+    /**
+     * A watch page's party media: { page: { media, title, source_url, thumbnail_url } }, or { refused } with why:
+     * 'down' (Video did not answer) or 'not_watchable' (Video says no anyone-with-the-link video is there).
+     */
     async function watchablePage(url) {
         let u;
-        try { u = new URL(url); } catch { return null; }
-        if (u.protocol !== 'https:' || !PAGE_HOSTS.has(u.hostname.toLowerCase())) return null;
-        const item = await fromVideo(`one:${url}`, `/api/v1/video/watchable?url=${encodeURIComponent(url)}`);
+        try { u = new URL(url); } catch { return { refused: 'not_openvibe' }; }
+        if (!PAGE_HOSTS.has(u.hostname.toLowerCase())) return { refused: 'not_openvibe' };
+        if (u.protocol === 'http:') u.protocol = 'https:';   // a pasted http:// watch page is the same page
+        if (u.protocol !== 'https:') return { refused: 'not_openvibe' };
+        const page = u.toString();
+        const answer = await fromVideo(`one:${page}`, `/api/v1/video/watchable?url=${encodeURIComponent(page)}`,
+            { isAnswer: (b) => !!b && typeof b === 'object' && !Array.isArray(b) && typeof b.file_url === 'string' });
+        if (answer.down) return { refused: 'down' };
+        const item = answer.value;
         const media = item && httpsOrNull(item.file_url);
-        if (!media) return null;
-        return { media, title: String(item.title || '').slice(0, 200), source_url: httpsOrNull(item.page_url) || url, thumbnail_url: httpsOrNull(item.thumbnail_url) };
+        if (!media) return { refused: 'not_watchable' };
+        return { page: { media, title: String(item.title || '').slice(0, 200), source_url: httpsOrNull(item.page_url) || page, thumbnail_url: httpsOrNull(item.thumbnail_url) } };
     }
     const isWatchPage = (url) => { try { const u = new URL(url); return PAGE_HOSTS.has(u.hostname.toLowerCase()); } catch { return false; } };
     async function latestWatchable() {
-        const doc = await fromVideo('latest', '/api/v1/video/watchable/latest?limit=8');
+        const doc = (await fromVideo('latest', '/api/v1/video/watchable/latest?limit=8', { keepFailure: true, isAnswer: (b) => !!b && typeof b === 'object' && Array.isArray(b.items) })).value;
         return (doc && Array.isArray(doc.items) ? doc.items : [])
             .filter((x) => x && httpsOrNull(x.page_url) && isWatchPage(x.page_url) && typeof x.title === 'string')
             .slice(0, 8);
     }
-    /** What a person asked to watch, made playable: a watch page becomes its file; a file stays as it is. */
+    /**
+     * What a person asked to watch, made playable: a watch page becomes its file; a file stays as it is. Refused, it is
+     * { refused } with one plain reason (REFUSED), never whether a private video is there.
+     */
     async function playable({ media, title, source }) {
-        if (!isWatchPage(media)) return { media, title, source, thumb: null };
-        const page = await watchablePage(media);
-        if (!page) return null;
+        if (!isWatchPage(media)) {
+            try { syncClock._mediaOf(media); } catch { return { refused: 'not_openvibe' }; }
+            return { media, title, source, thumb: null };
+        }
+        const { page, refused } = await watchablePage(media);
+        if (refused) return { refused };
         return { media: page.media, title: title || page.title, source: page.source_url, thumb: page.thumbnail_url };
     }
+    const REFUSED = Object.freeze({
+        not_openvibe: 'That is not an OpenVibe link. Paste a video link from OpenVibe.Video.',
+        down: 'OpenVibe.Video didn’t answer. Try again in a moment.',
+        not_watchable: 'That video can’t be watched together. It may be private, still processing or labelled.',
+    });
+    const refusedTo = (res, reason) => res.redirect(303, `/?error=${encodeURIComponent(REFUSED[reason] || REFUSED.not_watchable)}`);
     const sized = (thumb, w) => {
         if (!thumb) return null;
         try { return new URL(thumb).hostname === 'openvibe.media' ? `${thumb}${thumb.includes('?') ? '&' : '?'}w=${w}&fmt=webp` : thumb; } catch { return null; }
@@ -254,7 +297,7 @@ ${grid}
         const asked = String(req.query.media || '').trim();
         if (!asked) return res.redirect(303, `/?error=${encodeURIComponent('Paste an OpenVibe link to start a party')}`);
         const want = await playable({ media: asked, title: String(req.query.title || '').replace(/\s+/g, ' ').trim().slice(0, 200), source: req.query.source_url ? String(req.query.source_url).slice(0, 2048) : '' });
-        if (!want) return res.redirect(303, `/?error=${encodeURIComponent('That link is not a video anyone can watch together: it may be private, still processing, or not on OpenVibe.')}`);
+        if (want.refused) return refusedTo(res, want.refused);
         const media = want.media;
         const title = want.title || titleFromMedia(media);
         const source = want.source || '';
@@ -305,7 +348,7 @@ ${source ? `<input type="hidden" name="source_url" value="${esc(source)}">` : ''
         if (!asked) return res.redirect(303, `/?error=${encodeURIComponent('Paste an OpenVibe link to start a party')}`);
         // A watch page posted here directly (not through the confirmation) is made playable the same way.
         const want = await playable({ media: asked, title: String((req.body && req.body.title) || '').replace(/\s+/g, ' ').trim().slice(0, 200), source: (req.body && req.body.source_url) || '' });
-        if (!want) return res.redirect(303, `/?error=${encodeURIComponent('That link is not a video anyone can watch together: it may be private, still processing, or not on OpenVibe.')}`);
+        if (want.refused) return refusedTo(res, want.refused);
         const media = want.media;
         const title = want.title || titleFromMedia(media);
         try {
