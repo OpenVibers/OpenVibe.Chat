@@ -59,7 +59,16 @@ async function setVisibility(userId, choice) {
 }
 
 async function forget(userId, optOut = true) {
-    const last = await db.get('SELECT COALESCE(MAX(id), 0) AS id FROM chat_messages WHERE user_id = ?', [userId]);
+    // The choice first, under the notes lock (every forget: off or back on /settings, a withdrawn consent, a removal on
+    // request): a job's guarded write either came before it (and is deleted below) or sees it and keeps nothing.
+    await db.transaction(async () => {
+        await lockNotes(userId);
+        const last = await db.get('SELECT COALESCE(MAX(id), 0) AS id FROM chat_messages WHERE user_id = ?', [userId]);
+        await db.run(`INSERT INTO person_chat_memory_settings (user_id, opted_out, resume_after_id, updated_at) VALUES (?, ?, ?, ov_now())
+            ON CONFLICT (user_id) DO UPDATE SET opted_out = excluded.opted_out,
+            resume_after_id = GREATEST(person_chat_memory_settings.resume_after_id, excluded.resume_after_id),
+            updated_at = excluded.updated_at`, [userId, optOut ? 1 : 0, Number(last?.id || 0)]);
+    });
     const user = await db.get('SELECT username FROM ctx_users WHERE id = ?', [userId]);
     if (user?.username) {
         const linked = await db.all('SELECT user_id, channel_user_id, level, period_start, people FROM person_chat_memory WHERE people @> ?::jsonb',
@@ -73,15 +82,11 @@ async function forget(userId, optOut = true) {
     // The former rolling cache must also go: otherwise the old profile remains visible.
     await db.run("DELETE FROM chat_ai_summaries WHERE scope = 'user' AND subject_id = ?", [userId]);
     await db.run("DELETE FROM chat_timeline_events WHERE scope = 'user' AND subject_id = ?", [userId]);
-    await db.run(`INSERT INTO person_chat_memory_settings (user_id, opted_out, resume_after_id, updated_at) VALUES (?, ?, ?, ov_now())
-        ON CONFLICT (user_id) DO UPDATE SET opted_out = excluded.opted_out,
-        resume_after_id = GREATEST(person_chat_memory_settings.resume_after_id, excluded.resume_after_id),
-        updated_at = excluded.updated_at`, [userId, optOut ? 1 : 0, Number(last?.id || 0)]);
 }
 
-// One writer at a time for a person's notes: a removal on request (server/archive/removal.js) and both note jobs (this file's
-// day records, chat-ai.js's rolling profile) take this lock inside their transaction, so a job that read before a removal
-// cannot save after it.
+// One writer at a time for a person's notes: every forget (a removal on request, server/archive/removal.js; off or back on
+// /settings) and both note jobs (this file's day records, chat-ai.js's rolling profile) take this lock inside their transaction,
+// so a job that read before a forget cannot save after it.
 const NOTES_LOCK = 71_440_217;
 async function lockNotes(userId) {
     await db.get('SELECT pg_advisory_xact_lock(?, hashtext(?)) AS locked', [NOTES_LOCK, String(userId)]);

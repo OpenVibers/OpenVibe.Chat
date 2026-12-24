@@ -142,3 +142,25 @@ t('a forget that fails fails the removal: the line stays and so do the notes', a
     assert.strictEqual((await db.get('SELECT status FROM archive_removal_requests WHERE id = ?', [id])).status, 'open', 'the request is still open');
     assert.ok(await db.getChatAiSummary('user', other.id, 'rolling'), 'the notes are still there, so nothing claims they are gone');
 });
+
+t('off on /settings while the profile job is writing: the job keeps nothing (the same lock as a removal)', async () => {
+    await db.run("DELETE FROM chat_ai_summaries WHERE scope = 'user' AND subject_id = ?", [other.id]);
+    // Off lands while the job's AI answers. Right after off deletes the profile, the job's write gets its turn; only then
+    // does off finish.
+    const realRun = db.run;
+    let job = null, off = null, reached;
+    const deleted = new Promise((resolve) => { reached = resolve; });
+    db.run = async (sql, params) => {
+        const r = await realRun(sql, params);
+        if (/^DELETE FROM chat_ai_summaries WHERE scope = 'user'/.test(sql) && Number(params[0]) === other.id && job) { reached(); await job; }
+        return r;
+    };
+    stubAi(async () => { if (!off) { off = memory.setVisibility(other.id, 'off'); await deleted; } });
+    try {
+        job = chatAi._refreshUser(other.id, 9507);
+        assert.strictEqual(await job, false, 'the write is refused');
+        await off;
+    } finally { db.run = realRun; }
+    assert.strictEqual(await memory.visibility(other.id), 'off');
+    assert.strictEqual(await db.getChatAiSummary('user', other.id, 'rolling'), null, 'no profile kept after off');
+});
