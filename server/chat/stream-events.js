@@ -11,7 +11,7 @@ const KINDS = new Set(['device', 'orientation', 'source', 'reconnect']);
 const DEVICES = new Set(['desktop', 'phone', 'tablet']);
 const ORIENTATIONS = new Set(['portrait', 'landscape']);
 const SOURCES = new Set(['camera', 'screen', 'audio', 'app']);
-const FRAME_FIELDS = ['type', 'kind', 'name', 'device', 'from_device', 'to_device', 'orientation', 'from_source', 'to_source', 'gap_s', 'timestamp'];
+const FRAME_FIELDS = ['type', 'kind', 'name', 'device', 'from_device', 'to_device', 'orientation', 'from_source', 'to_source', 'gap_s', 'timestamp', 'broadcast_id'];
 const MAX_NAME = 80;
 
 const cleanText = (v, max = MAX_NAME) => {
@@ -39,6 +39,12 @@ function normalizeFrame(f) {
     // timestamp-free retry hash differently and return 409 against its own first request.
     if (typeof f.timestamp !== 'string' || !Number.isFinite(Date.parse(f.timestamp))) return null;
     event.timestamp = new Date(f.timestamp).toISOString();
+    // The broadcast chain key (the first part's stream id, as Live's streams.broadcast_id holds it):
+    // carried through so the stored detail and the delivered event attach this part to its broadcast.
+    if (f.broadcast_id != null) {
+        if (!Number.isSafeInteger(f.broadcast_id) || f.broadcast_id <= 0) return null;
+        event.broadcast_id = f.broadcast_id;
+    }
     const pick = (key, set, max = 24) => {
         if (f[key] == null) return null;
         if (typeof f[key] !== 'string' || f[key].length > max || !set.has(f[key])) return undefined;
@@ -97,8 +103,10 @@ async function record(streamId, event, { broadcastId = null } = {}) {
     const ts = sqlStamp(event.timestamp);
     // A resumed part stamps the broadcast chain key (the first part's stream id, as Live's
     // streams.broadcast_id holds it) in the row's broadcast_id column so replay can merge every
-    // part's events into one timeline.
-    const chainId = chainKey(broadcastId);
+    // part's events into one timeline. A key the frame carried (normalizeFrame checked it; Live sends it
+    // with the event) stamps the column, so the stored row and the event delivered from it agree with the
+    // detail; without one, the stream's projected chain (Live's ctx_streams.broadcast_id) is used.
+    const chainId = chainKey(event.broadcast_id) || chainKey(broadcastId);
     const { type, ...facts } = event;
     const row = await db.recordStreamEvent(streamId, { ts, kind: event.kind, detail: JSON.stringify(event), broadcastId: chainId });
     // The reply is the stored row: a retry under a new key that lands on an earlier row (same time and

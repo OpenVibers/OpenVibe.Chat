@@ -185,7 +185,9 @@ async function deliverMessage(chatServer, b, result) {
     // including the Global mirror and the TTS queue.
     if (!(await require('./relay-visibility').filter([frame])).length) return;
     if (result.channel_user_id || result.stream_id) await chatServer.broadcastToChannelRoom(result.channel_user_id, result.stream_id, frame);
-    else await chatServer.broadcastGlobal(frame);
+    // A Global card line from Live: older go-live cards of the channel end where a new one begins, and a recording
+    // that joins its ended go-live card changes that card instead of standing beside it (live-cards.js).
+    else if (!(await require('./live-cards').globalLine(chatServer, frame))) await chatServer.broadcastGlobal(frame);
     if (b.mirror && result.stream_id) {
         await chatServer.forwardToGlobal(result.stream_id, frame);
         await chatServer.forwardToStreamerRooms(result.stream_id, frame);
@@ -193,9 +195,12 @@ async function deliverMessage(chatServer, b, result) {
     if (b.tts) await chatServer.synthesizeAndBroadcastTTS(result.stream_id, b.username, b.message, b.tts.voice || null, b.source_platform || null, b.tts.identity_key || null, result.channel_user_id, b.tts.key || `m${result.id}`);
 }
 
-const TARGETS = new Set(['stream', 'channel', 'owner-streams', 'global', 'all', 'user']);
-const FRAMES = new Set(['chat', 'system', 'donation', 'goal-update', 'goal-reached', 'update', 'voice-channels', 'alert', 'channel-sound', 'server_restart',
-    'media_queue_update', 'media_now_playing', 'redemption', 'vibe-coding', 'vc-call-invite', 'vc-call-response', 'overlay-alert', 'stream-event']);
+const TARGETS = new Set(['stream', 'channel', 'owner-streams', 'global', 'all']);
+// Live no longer sends call frames (`voice-channels`, `vc-call-invite`, `vc-call-response`: Chat's
+// own call server pushes them) or `vibe-coding` (feeds moved here and Chat cleans and delays them
+// itself, server/feeds/), so those types are refused rather than delivered past Chat's own checks.
+const FRAMES = new Set(['chat', 'system', 'donation', 'goal-update', 'goal-reached', 'update', 'alert', 'channel-sound', 'server_restart',
+    'media_queue_update', 'media_now_playing', 'redemption', 'overlay-alert', 'stream-event']);
 // The overlay alert feed (Live's server/overlay/overlay-alerts.js): one moment per message, in the
 // streamer's own room. The shape is closed — a name, an avatar, an amount and a tipper's words, and
 // nothing else: no account, no email, no internals.
@@ -224,19 +229,10 @@ function validateOverlayFrame(f, target) {
     // The room is the channel's own: the overlay feed never reaches a global room or another channel.
     if (target.kind !== 'channel' || !int(target.id)) bad('Overlay alert target must be a channel');
 }
-// Transient call frames for one user's sockets; nothing is persisted.
-const CALL_FRAME = ['type', 'channelId', 'channelName', 'fromUserId', 'fromUsername', 'fromDisplayName', 'fromAvatarUrl', 'createdAt'];
-function validateCallFrame(f) {
-    fields(f, f.type === 'vc-call-response' ? [...CALL_FRAME, 'status'] : CALL_FRAME);
-    if (!str(f.channelId, 120) || (f.channelName != null && !str(f.channelName, 120)) || !int(f.fromUserId) || !str(f.fromUsername, 120)
-        || (f.fromDisplayName != null && !str(f.fromDisplayName, 120)) || (f.fromAvatarUrl != null && !str(f.fromAvatarUrl, 500))
-        || !int(f.createdAt)) bad('Invalid call frame');
-    if (f.type === 'vc-call-response' && !['accepted', 'declined', 'busy', 'no-answer', 'canceled'].includes(f.status)) bad('Invalid call response');
-}
 function validateEvent(b) {
     fields(b, ['key', 'target', 'frame']);
     fields(b.target, ['kind', 'id']);
-    if (!TARGETS.has(b.target.kind) || (['stream', 'channel', 'owner-streams', 'user'].includes(b.target.kind) ? !int(b.target.id) : b.target.id != null)) bad('Invalid target');
+    if (!TARGETS.has(b.target.kind) || (['stream', 'channel', 'owner-streams'].includes(b.target.kind) ? !int(b.target.id) : b.target.id != null)) bad('Invalid target');
     if (!obj(b.frame) || !FRAMES.has(b.frame.type) || JSON.stringify(b.frame).length > 16384 || Object.keys(b.frame).some((k) => /^(?:__proto__|constructor|prototype)$/.test(k))) bad('Invalid frame');
     if (['system', 'server_restart'].includes(b.frame.type) && !str(b.frame.message, 4000)) bad('Invalid frame message');
     // The transient news card (Live news-service): a chat frame that is never saved, so only news.
@@ -249,33 +245,28 @@ function validateEvent(b) {
     }
     if (b.frame.type === 'alert' && (!int(b.frame.streamerId) || !optionalId(b.frame.streamId) || !['goal', 'donation'].includes(b.frame.kind))) bad('Invalid alert');
     if (b.frame.type === 'overlay-alert') validateOverlayFrame(b.frame, b.target);
-    if (b.frame.type === 'voice-channels' && (!Array.isArray(b.frame.channels) || b.frame.channels.length > 128)) bad('Invalid voice channels');
     if (b.frame.type === 'channel-sound' && (!int(b.frame.streamId) || !str(b.frame.command, 120) || (b.frame.userId != null && !int(b.frame.userId)) || (b.frame.anonId != null && !str(b.frame.anonId, 80)) || (b.frame.args != null && (!Array.isArray(b.frame.args) || b.frame.args.length > 20 || b.frame.args.some((a) => !str(a, 120)))) || (b.frame.relay != null && (!obj(b.frame.relay) || !str(b.frame.relay.username, 120))))) bad('Invalid channel sound');
     if (b.frame.type === 'alert' && (b.target.kind !== 'channel' || b.target.id !== b.frame.streamerId)) bad('Alert target must be its channel owner');
     if (b.frame.type === 'channel-sound' && (b.target.kind !== 'stream' || b.target.id !== b.frame.streamId)) bad('Sound target must be its stream');
-    if (b.frame.type === 'voice-channels' && b.target.kind !== 'all') bad('Voice channels target must be all');
     if (b.frame.type === 'media_queue_update' && !obj(b.frame.state)) bad('Invalid media queue');
     if (b.frame.type === 'media_now_playing' && b.frame.request !== null && !obj(b.frame.request)) bad('Invalid media request');
     if (b.frame.type.startsWith('media_') && b.target.kind !== 'owner-streams') bad('Media target must be the owner streams');
     if (b.frame.type === 'redemption' && (!str(b.frame.username, 120) || !str(b.frame.reward_title, 200) || !Number.isFinite(b.frame.cost) || (b.frame.user_input != null && typeof b.frame.user_input !== 'string'))) bad('Invalid redemption');
-    if (b.frame.type === 'vibe-coding' && (!int(b.frame.managed_stream_id) || !obj(b.frame.event))) bad('Invalid vibe-coding event');
-    if (['redemption', 'vibe-coding'].includes(b.frame.type) && b.target.kind !== 'stream') bad('Stream event target must be a stream');
+    if (b.frame.type === 'redemption' && b.target.kind !== 'stream') bad('Stream event target must be a stream');
     if (b.frame.type === 'stream-event') {
         if (b.target.kind !== 'stream') bad('Stream event target must be a stream');
         const event = streamEvents.normalizeFrame(b.frame);
         if (!event) bad('Invalid stream event');
         b.frame = { type: 'stream-event', ...event };
     }
-    const call = b.frame.type.startsWith('vc-call-');
-    if (call) validateCallFrame(b.frame);
-    if (call !== (b.target.kind === 'user')) bad('Only call frames target a user');
 }
 async function writeEvent(b) {
     if (!b.frame || b.frame.type !== 'stream-event') return {};
     const streamId = b.target.id;
     const stream = await ctx.ensureStream(streamId);
     if (!stream) missing('Stream not found');
-    // The chain key comes from Live's projection (streams.broadcast_id), never the frame text.
+    // The chain key: the one Live put in the frame (validated in normalizeFrame), else Live's projection
+    // (streams.broadcast_id) of this part.
     const event = await streamEvents.record(streamId, b.frame, { broadcastId: stream.broadcast_id });
     return { id: event.id, event };
 }
@@ -305,7 +296,6 @@ async function deliverEvent(chatServer, b, saved) {
         for (const stream of await ctx.getLiveStreamsByUserId(id) || []) await chatServer.broadcastToStream(stream.id, f);
         return;
     }
-    if (kind === 'user') return chatServer.sendDm(id, f);
     if (kind === 'global') return chatServer.broadcastGlobal(f);
     return chatServer.broadcastAll(f);
 }

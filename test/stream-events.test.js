@@ -279,6 +279,40 @@ t('production ingress stamps Live broadcast chain and replay/history/events merg
     assert.deepStrictEqual(ev.body.events.map((e) => [e.kind, e.broadcast_id]), want, 'events on part 2 includes part 1 event');
 });
 
+t('a frame may carry the broadcast chain key: it persists, delivers, and bad keys are refused', async () => {
+    const frame = { kind: 'device', name: 'Alex', device: 'phone', from_device: 'desktop', timestamp: '2026-12-17T12:30:00.000Z', broadcast_id: streamId };
+    const r = await post(frame, 'stream-ev:chain:1');
+    assert.strictEqual(r.status, 200, r.text);
+    const got = await room.next((m) => m.type === 'stream-event' && m.id === r.body.id);
+    assert.strictEqual(got.broadcast_id, streamId, 'the delivered event carries the chain key');
+    const row = await h.db.get('SELECT detail FROM chat_timeline_events WHERE id = ?', [r.body.id]);
+    assert.strictEqual(JSON.parse(row.detail).broadcast_id, streamId, 'the stored detail carries the chain key');
+    let n = 0;
+    for (const bad of ['x', -3, 1.5]) {
+        const refused = await post({ ...frame, broadcast_id: bad, timestamp: '2026-12-17T12:31:00.000Z' }, `stream-ev:chain:bad:${++n}`);
+        assert.strictEqual(refused.status, 400, `broadcast_id ${bad} refused`);
+    }
+});
+
+t('a chain key in the frame stamps the row: a part Chat has not synced yet still joins its broadcast', async () => {
+    const root = await newRoot();
+    await chain(root);
+    // Part 2 is new to Chat's projection (no broadcast_id there yet); Live's frame names the chain.
+    const part2 = h.addStream(streamer.id, channelId);
+    await h.ctx.refreshStream(part2);
+    const r0 = await post({ kind: 'device', device: 'desktop', timestamp: '2026-12-17T17:00:00.000Z' }, 'stream-ev:frame:root', { kind: 'stream', id: root });
+    assert.strictEqual(r0.status, 200, r0.text);
+    const r = await post({ kind: 'reconnect', gap_s: 7, timestamp: '2026-12-17T17:05:00.000Z', broadcast_id: root }, 'stream-ev:frame:part2', { kind: 'stream', id: part2 });
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.body.event.broadcast_id, root, 'the reply (and the frame delivered from it) carries the frame\'s key');
+    const stored = await h.db.get('SELECT broadcast_id, detail FROM chat_timeline_events WHERE id = ?', [r.body.id]);
+    assert.strictEqual(Number(stored.broadcast_id), root, 'the column is stamped, not only the detail');
+    assert.strictEqual(JSON.parse(stored.detail).broadcast_id, root);
+    const ev = await h.http('GET', `/api/chat/${root}/events`);
+    assert.strictEqual(ev.status, 200, ev.text);
+    assert.deepStrictEqual(ev.body.events.map((e) => [e.kind, e.stream_id]), [['device', root], ['reconnect', part2]], 'the broadcast\'s timeline has part 2');
+});
+
 t.run(async () => {
     if (room) room.close();
     if (h) await h.close();

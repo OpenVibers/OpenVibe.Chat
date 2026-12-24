@@ -940,6 +940,10 @@ async function syncTable(kind, table, cols, { full = false } = {}) {
 const _liveListeners = new Set();
 const _announcedLive = new Set();
 function onStreamLive(fn) { _liveListeners.add(fn); return () => _liveListeners.delete(fn); }
+// And everyone who wants to know it ended (Global's go-live cards turn into the past, chat/live-cards.js): once, when a
+// stream this process saw live leaves Live's active list.
+const _endedListeners = new Set();
+function onStreamEnded(fn) { _endedListeners.add(fn); return () => _endedListeners.delete(fn); }
 
 async function syncActiveStreams() {
     const data = await read('/streams/active');
@@ -950,12 +954,18 @@ async function syncActiveStreams() {
     for (const r of await db.all('SELECT id FROM ctx_streams WHERE is_live = 1')) {
         if (!liveNow.has(Number(r.id))) await db.run('UPDATE ctx_streams SET is_live = 0 WHERE id = ?', [r.id]);
     }
-    for (const id of _announcedLive) if (!liveNow.has(id)) _announcedLive.delete(id);
+    const ended = [];
+    for (const id of _announcedLive) if (!liveNow.has(id)) { _announcedLive.delete(id); ended.push(id); }
     for (const r of data.rows || []) {
         if (!r.is_live || _announcedLive.has(Number(r.id))) continue;
         _announcedLive.add(Number(r.id));
         for (const fn of _liveListeners) {
             try { await fn(r); } catch (err) { console.warn('[LiveContext] stream live listener:', err.message); }
+        }
+    }
+    for (const id of ended) {
+        for (const fn of _endedListeners) {
+            try { await fn(id); } catch (err) { console.warn('[LiveContext] stream ended listener:', err.message); }
         }
     }
 }
@@ -1146,7 +1156,7 @@ module.exports = {
     emoteSources, setChannelEmoteSources,
     // policy
     getChannelModerationSettings, isChannelModerator, channelLanguage, getChannelAlertSoundsByUser, ensurePolicy, invalidateChannel,
-    reloadPolicy, onChannelSettings, onStreamLive, defaultModerationSettings,
+    reloadPolicy, onChannelSettings, onStreamLive, onStreamEnded, defaultModerationSettings,
     // subscriptions (sub-only chat)
     isSubscriber, subscriberState, ensureSubscriber,
     // bans, follows, approvals, decor
