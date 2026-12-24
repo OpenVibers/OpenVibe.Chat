@@ -1511,19 +1511,23 @@ async function getUsersNeedingChatAi({ threshold = 15, staleCutoffIso, sinceTs, 
 }
 
 // Relay messages for AI batching (mirrors getChatMessagesForAi).
-async function getRelayChatMessagesForAi({ platform, rawUsername, sinceTs = null, limit = 300, order = 'asc' } = {}) {
+// afterTs: only lines after it (a relay name back from off, server/ai/relay-notes.js); a line in that same second is left out.
+async function getRelayChatMessagesForAi({ platform, rawUsername, sinceTs = null, afterTs = null, limit = 300, order = 'asc' } = {}) {
     let sql = `SELECT cm.id, cm.username, cm.message, cm.message_type, cm.timestamp, cm.source_platform
                FROM chat_messages cm
                WHERE ${_CHAT_AI_WHERE} AND ${_RELAY_MATCH}`;
     const params = _relayMatchParams(platform, rawUsername);
     if (sinceTs != null) { sql += ' AND cm.timestamp >= ?'; params.push(sinceTs); }
+    if (afterTs != null) { sql += ' AND cm.timestamp > ?'; params.push(afterTs); }
     sql += ` ORDER BY cm.id ${order === 'desc' ? 'DESC' : 'ASC'} LIMIT ?`;
     params.push(Math.max(1, Math.min(2000, limit)));
     const rows = await all(sql, params);
     return order === 'desc' ? rows.reverse() : rows;
 }
 
-// Relay users with new activity since their last AI summary (or never summarised).
+// Relay users with new activity since their last AI summary (or never summarised), but not a name whose owner turned its
+// AI notes off on /logs/mine (server/ai/relay-notes.js), or back from off with no line since: that name would otherwise come
+// first on every tick.
 async function getRelayUsersNeedingChatAi({ lookbackIso, threshold = 8, limit = 2 } = {}) {
     return await all(`
         SELECT r.id, r.platform, r.username, r.display_name, r.message_count, r.last_seen,
@@ -1534,6 +1538,8 @@ async function getRelayUsersNeedingChatAi({ lookbackIso, threshold = 8, limit = 
         WHERE r.last_seen >= ?
           AND r.message_count >= ?
           AND (cs.updated_at IS NULL OR cs.updated_at < r.last_seen)
+          AND NOT EXISTS (SELECT 1 FROM relay_name_claims c WHERE (c.notes = 'off' OR c.notes_since >= r.last_seen) AND c.verified_at IS NOT NULL AND c.name_key = r.username
+              AND c.platform = CASE r.platform WHEN 'robotstreamer' THEN 'rs' WHEN 'yt' THEN 'youtube' ELSE r.platform END)
         ORDER BY (cs.updated_at IS NULL) DESC, r.last_seen DESC
         LIMIT ?`, [lookbackIso, threshold, Math.max(1, limit)]);
 }

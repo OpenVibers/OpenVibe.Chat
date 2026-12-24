@@ -13,8 +13,9 @@
  *   GET /timeline/:username        → the channel timeline shell
  *
  * Visibility is Live's: these six are public reads (Live put no auth in front of them; the UI only
- * offers the insight cards to staff). No Cache-Control, as Live, except the two that answer a person's
- * own notes: when the person made them private only they see them, so those answers are per viewer.
+ * offers the insight cards to staff). No Cache-Control, as Live, except the three that answer a person's
+ * own notes: when the person (or a relayed name's proven owner) made them private only they see them, so those answers
+ * are per viewer.
  * Live's server reads them as a stranger (server/chat/insight-client.js, cached 60 s).
  *
  * The captions and VOD-transcript routes in Live's file are Live's stream features (whisper, VOD
@@ -27,6 +28,7 @@ const router = express.Router();
 const db = require('../db/database');
 const ctx = require('../live-context');
 const chatAi = require('../ai/chat-ai');
+const relayNotes = require('../ai/relay-notes');
 const { optionalAuth } = require('../auth/auth');
 const PER_VIEWER = 'private, no-store';
 
@@ -87,12 +89,15 @@ router.get('/anon/:anonId', async (req, res) => {
     }
 });
 
-// A bridged external (relay) chatter's insight, keyed by platform + username.
-router.get('/relay/:platform/:username', async (req, res) => {
+// A bridged external (relay) chatter's insight, keyed by platform + username. A name proven on /logs/mine can make it
+// private (only the owner, signed in, reads it) or off (server/ai/relay-notes.js); then strangers get insight: null.
+router.get('/relay/:platform/:username', optionalAuth, async (req, res) => {
     try {
+        res.set('Cache-Control', PER_VIEWER);
         const ru = await db.getRelayUser(req.params.platform, req.params.username);
         if (!ru) return res.json({ insight: null, user: null });
-        const insight = await chatAi.getRelayUserInsight(ru.id);
+        const shown = await relayNotes.shownTo(ru.platform, ru.username, req.user ? req.user.subject_id : null);
+        const insight = shown ? await chatAi.getRelayUserInsight(ru.id) : null;
         res.json({
             insight: insight || null,
             user: { platform: ru.platform, username: ru.display_name || ru.username, message_count: ru.message_count || 0, first_seen: ru.first_seen || null },
