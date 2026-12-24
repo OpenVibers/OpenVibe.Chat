@@ -92,6 +92,7 @@ function createRemovalRequests({ database = require('../db/database'), archive =
         const row = await database.get(`SELECT
             (SELECT COUNT(*)::text FROM archive_removal_requests WHERE status = 'removed') AS removed,
             (SELECT COUNT(*)::text || '/' || COUNT(undone_at)::text FROM archive_self_removals) AS self_removed,
+            (SELECT COUNT(*)::text || '/' || COUNT(on_at)::text FROM archive_name_offs) AS name_offs,
             COALESCE((SELECT md5(string_agg(subject_id, ${sep} ORDER BY subject_id)) FROM archive_opt_outs), '') AS optouts,
             COALESCE((SELECT md5(string_agg(
                 id::text || ${sep} || visibility || ${sep} || COALESCE(archived_at, '') || ${sep} || kind || ${sep}
@@ -102,7 +103,7 @@ function createRemovalRequests({ database = require('../db/database'), archive =
             COALESCE((SELECT md5(string_agg(
                 id::text || ${sep} || COALESCE(channel_id::text, '') || ${sep} || COALESCE(platform, '') || ${sep}
                 || lower(COALESCE(external_username, '')), ${sep} ORDER BY id)) FROM hidden_relay_users), '') AS hidden_relay`);
-        return [row.removed, row.self_removed, row.optouts, row.rooms, row.servers, row.hidden_relay].join(':');
+        return [row.removed, row.self_removed, row.name_offs, row.optouts, row.rooms, row.servers, row.hidden_relay].join(':');
     }
 
     async function decide(id, decision, { by = null, note = null } = {}) {

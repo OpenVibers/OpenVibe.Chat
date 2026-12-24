@@ -15,7 +15,8 @@
  *     rooms or servers, whispers, or the support inbox.
  *   - removed stays removed: is_deleted, archive_removed_at (archive-only removal approval),
  *     is_filtered and any auto_delete_at row never appears; an opted-out person (archive_opt_outs, by subject) loses
- *     every message at once. Native account messages with no subject stay out too —
+ *     every message at once; a relayed name whose log was switched off (archive_name_offs) loses the lines it said
+ *     while it was off. Native account messages with no subject stay out too —
  *     projection present or missing (neither table requires a matching ctx_users row):
  *     relay and guest rows (no user_id) and explicit AI room replies are unaffected.
  *     A deleted account's rows stay in under their stamped subject.
@@ -167,6 +168,9 @@ function createChatArchive(db) {
     const relayPlatform = `COALESCE(${sourcePlatform}, ${bracketPlatform}, ${colonPlatform})`;
     const relayHandle = `CASE WHEN ${bracketPlatform} IS NOT NULL THEN substring(${relayName} from '^\\[[A-Za-z]+\\]${wsClass}*(.*)$') WHEN ${colonPlatform} IS NOT NULL THEN substring(${relayName} from '^[A-Za-z]+:(.*)$') ELSE ${relayName} END`;
     const relayChannel = `COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = COALESCE((SELECT s.user_id FROM ctx_streams s WHERE s.id = cm.stream_id), cm.channel_user_id)))`;
+    // "Switch the log off for this name" (/logs/mine, migration 0117): a relayed name's line said while its log was off
+    // stays out. A log line counts by the time it was sent and the time it was logged, so a late retry stays out too.
+    const offDuring = (ts) => `(ov_ts(${ts}) >= ov_ts(nf.off_at) AND (nf.on_at IS NULL OR ov_ts(${ts}) < ov_ts(nf.on_at)))`;
     const CHAT_PUBLIC = `cm.is_deleted = 0 AND cm.archive_removed_at IS NULL AND COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL AND cm.message_type = 'chat'
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(cm.subject_id, cu.subject_id))
         AND (cm.user_id IS NULL OR COALESCE(cm.subject_id, cu.subject_id) IS NOT NULL)
@@ -174,7 +178,9 @@ function createChatArchive(db) {
             WHERE (hr.channel_id IS NULL OR hr.channel_id = ${relayChannel})
               AND ${platform('hr.platform')} = ${relayPlatform}
               AND lower(${trim('hr.external_username')}) = lower(${trim(relayHandle)}))
-        AND (${relayPlatform} IS NULL OR (cm.stream_id IS NULL AND cm.channel_user_id IS NULL) OR ${relayChannel} IS NOT NULL)`;
+        AND (${relayPlatform} IS NULL OR (cm.stream_id IS NULL AND cm.channel_user_id IS NULL) OR ${relayChannel} IS NOT NULL)
+        AND (cm.user_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM archive_name_offs nf
+            WHERE nf.platform = ${relayPlatform} AND nf.name_key = lower(${trim(relayHandle)}) AND ${offDuring('cm.timestamp')}))`;
     // Only global chat is archived today: a channel/stream ID does not prove publicity.
     const CHAT_SCOPED = '(cm.is_global = 1)';
     const platformFilter = (v, parts, params) => {
@@ -216,7 +222,9 @@ function createChatArchive(db) {
             rl.message AS text, NULL::bigint AS reply_to_id, NULL AS edited_at,
             rl.external_channel AS _relay_channel, rl.external_channel_name AS _relay_channel_name`;
     const LOG_FROM = 'relay_log rl';
-    const LOG_PUBLIC = "rl.platform IN ('rs', 'twitch', 'kick', 'youtube') AND rl.archive_removed_at IS NULL";
+    const LOG_PUBLIC = `rl.platform IN ('rs', 'twitch', 'kick', 'youtube') AND rl.archive_removed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM archive_name_offs nf WHERE nf.platform = rl.platform AND nf.name_key = rl.username_key
+            AND (${offDuring('rl.sent_at')} OR ${offDuring('rl.logged_at')}))`;
 
     function authorOf(row) {
         if (row._ctx_username || row._ctx_display) {
