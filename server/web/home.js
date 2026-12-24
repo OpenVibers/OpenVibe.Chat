@@ -6,7 +6,8 @@
  * live ones first), and the public servers and rooms. A part that is empty is left out of the page.
  *
  * Only chat lines count (no system lines, commands, tips or sounds), never deleted or filtered ones, and never the
- * channel of a banned account. A person is counted once per week, by account or by anonymous id.
+ * channel of a banned account, nor a line said in an unlisted stream. A person is counted once per week, by account or by
+ * anonymous id. An unlisted stream is never live here (not in the count, not in the list).
  *
  *   activity() → { weekMessages, weekPeople, totalMessages, streams: [...], rooms: [...], servers: [...] }
  *   sections(activity, { app }) → the HTML pieces the page places around global chat; app (someone signed in): the
@@ -17,6 +18,7 @@ const db = require('../db/database');
 const { esc } = require('./layout');
 const ui = require('./ui');
 const { ICONS } = require('./icons');
+const { listedSql } = require('../live-context');
 
 const TTL_MS = 60_000;
 const WEEK_MS = 7 * 24 * 3600 * 1000;
@@ -47,14 +49,19 @@ async function read() {
     const week = await db.get(`SELECT COUNT(*) AS messages, COUNT(DISTINCT COALESCE(CAST(m.user_id AS text), m.anon_id)) AS people
         FROM chat_messages m WHERE m.timestamp >= ? AND ${chatLine}`, [since]) || {};
     const total = await db.get(`SELECT COUNT(*) AS n FROM chat_messages m WHERE ${chatLine}`) || {};
-    // The stream chats on Live that people wrote in this week, by the channel's owner (channel_user_id).
+    // The stream chats on Live that people wrote in this week, by the channel's owner (channel_user_id). A line said in an
+    // unlisted stream is not counted, and an unlisted stream is not live here: only someone with its link knows of it
+    // (Live #1887 says which; live-context.js listedSql).
+    const unlistedLine = `EXISTS (SELECT 1 FROM ctx_streams s LEFT JOIN ctx_managed_streams ms ON ms.id = s.managed_stream_id
+        WHERE s.id = m.stream_id AND NOT (${listedSql('s', 'ms')}))`;
     const busy = await db.all(`SELECT u.username, u.display_name, COUNT(*) AS messages,
             COUNT(DISTINCT COALESCE(CAST(m.user_id AS text), m.anon_id)) AS people, MAX(m.timestamp) AS last
         FROM chat_messages m JOIN ctx_users u ON u.id = m.channel_user_id
-        WHERE m.timestamp >= ? AND ${chatLine} AND COALESCE(m.is_global, 0) = 0 AND COALESCE(u.is_banned, 0) = 0
+        WHERE m.timestamp >= ? AND ${chatLine} AND COALESCE(m.is_global, 0) = 0 AND COALESCE(u.is_banned, 0) = 0 AND NOT ${unlistedLine}
         GROUP BY u.username, u.display_name ORDER BY messages DESC LIMIT ?`, [since, STREAMS_MAX * 2]);
     const live = await db.all(`SELECT u.username, u.display_name, s.title, s.started_at FROM ctx_streams s JOIN ctx_users u ON u.id = s.user_id
-        WHERE s.is_live = 1 AND COALESCE(u.is_banned, 0) = 0 ORDER BY s.started_at DESC LIMIT ?`, [STREAMS_MAX]);
+        LEFT JOIN ctx_managed_streams ms ON ms.id = s.managed_stream_id
+        WHERE s.is_live = 1 AND COALESCE(u.is_banned, 0) = 0 AND ${listedSql('s', 'ms')} ORDER BY s.started_at DESC LIMIT ?`, [STREAMS_MAX]);
     const byName = new Map();
     for (const r of live) {
         if (!USERNAME_RE.test(String(r.username || ''))) continue;
