@@ -69,6 +69,38 @@ t('archive API scope=channel uses the same rule', async () => {
     assert.strictEqual(bad.status, 400);
 });
 
+t('scope=channel follows main\'s time bounds: a bare day covers that day, a bad bound answers 400', async () => {
+    const day = await (await fetch(`${h.base}/api/v1/archive/messages?scope=channel&channel=chowner&after=${DAY}&before=${DAY}`)).json();
+    assert.deepStrictEqual(day.messages.map((m) => m.text), ['confirmed channel token'], 'before=<day> runs to the end of that day');
+    for (const path of ['messages?scope=channel&channel=chowner&after=2026-13-45', 'messages?scope=channel&channel=chowner&before=lastweek',
+        'messages?scope=channel&channel=chowner&before=%20', 'search?q=channel&scope=channel&channel=chowner&after=garbage']) {
+        const r = await fetch(`${h.base}/api/v1/archive/${path}`);
+        const body = await r.json();
+        assert.strictEqual(r.status, 400, `${path} is refused, not answered with an empty list`);
+        assert.strictEqual(body.ok, false);
+        assert.match(body.error, /ISO date/);
+    }
+});
+
+t('a relayed name whose log is switched off stays out of confirmed channel chat', async () => {
+    const db = require('../server/db/database');
+    const cm = (row) => db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, row);
+    await cm([9820, 9701, null, null, 'LoudFan', 'relayed off channel token', 'chat', 0, 0, 0, 'rs', null, null, T(20), 9701]);
+    await cm([9821, 9701, null, null, 'QuietFan', 'relayed kept channel token', 'chat', 0, 0, 0, 'rs', null, null, T(21), 9701]);
+    await db.run("INSERT INTO archive_name_offs (claim_id, platform, name_key, off_at, on_at) VALUES (1, 'rs', 'loudfan', ?, NULL)", [T(10)]);
+    const windowQ = `after=${DAY}&before=${DAY}`;
+    const list = await (await fetch(`${h.base}/api/v1/archive/messages?scope=channel&channel=chowner&${windowQ}`)).json();
+    const texts = list.messages.map((m) => m.text);
+    assert.ok(texts.includes('relayed kept channel token'), 'another relayed name in the channel is listed');
+    assert.ok(!texts.includes('relayed off channel token'), 'the switched-off name\'s channel line stays out');
+    const page = await get(`/logs/@chowner/${DAY}`);
+    assert.ok(page.text.includes('relayed kept channel token'));
+    assert.ok(!page.text.includes('relayed off channel token'));
+    await db.run('DELETE FROM chat_messages WHERE id IN (9820, 9821)');
+    await db.run("DELETE FROM archive_name_offs WHERE name_key = 'loudfan'");
+});
+
 t('channel list and search honor the requested person', async () => {
     const db = require('../server/db/database');
     await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
