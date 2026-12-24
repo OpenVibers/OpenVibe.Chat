@@ -683,8 +683,9 @@ async function getGlobalInsight() {
     };
 }
 
-async function getUserInsight(userId) {
-    if (await require('./person-memory').optedOut(userId)) return null;
+// A person's profile, as `viewerId` may see it: a stranger (null, the default) gets nothing when the notes are private or off.
+async function getUserInsight(userId, { viewerId = null } = {}) {
+    if (!(await require('./person-memory').shownTo(userId, viewerId))) return null;
     const row = await db.getChatAiSummary('user', userId, 'rolling');
     return row ? _parseOverviews(row) : null;
 }

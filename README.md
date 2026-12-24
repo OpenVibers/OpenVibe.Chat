@@ -143,6 +143,10 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     `GET /api/v1/people/:username/memory?channel=&level=day|week|month` returns public
     fields; the person and channel owner see the private fields. A person's `DELETE` erases
     their records and opts out; `PUT .../preferences` with `{"opted_out":false}` opts back in.
+    `{"visibility":"public"|"private"|"off"}` (or "Your AI notes" in Chat's settings) picks who reads them:
+    public (the default), private (still made, read only by the person: the name card `/api/chat/ai/user/:id`,
+    `/api/chat/ai/timeline/:name` and this API answer strangers and the channel owner as if there were none)
+    or off (deleted, none made).
 
 ## How it fits the network
 
@@ -1040,7 +1044,7 @@ left OpenVibe.Sites, and this repository's vhost serves it.
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.491.0
-- openvibe-sdk: v0.240.0
+- openvibe-contracts: v0.493.0
+- openvibe-sdk: v0.242.0
 - openvibe-shared: v4.500.0
 <!-- versions:end -->

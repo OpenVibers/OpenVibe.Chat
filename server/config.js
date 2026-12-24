@@ -211,6 +211,10 @@ module.exports = {
         enabled: bool(process.env.CHAT_ARCHIVE_PAGES === 'staff' ? '0' : process.env.CHAT_ARCHIVE_PAGES, true),
         staffOnly: process.env.CHAT_ARCHIVE_PAGES === 'staff',
     },
+    // "Your lines in the log" (/logs/mine, server/archive/mine.js): a relayed name proves itself with a claim code and
+    // takes its own lines out. ON by default since 2026-12-23, like the log itself. CHAT_LOGS_MINE=0 leaves it to signed-in
+    // staff: for everybody else there is no such page and no link to it.
+    logsMine: { open: bool(process.env.CHAT_LOGS_MINE, true) },
 
     // Custom emotes (Live's /api/emotes moved here, plan T3 step 1). Uploaded image bytes go to
     // OpenVibe.Media (media, below); the limits and provider cache TTLs are Live's own values.
