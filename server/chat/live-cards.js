@@ -10,8 +10,9 @@
  *   live     its stream is live, or a later stream of the same channel is. That later stream must be in the same
  *            slot, start within RESUME_MS of the last one's end, and have no card of its own. This is how Live joins a
  *            resumed part to its broadcast (Live's broadcastPath), and a resumed part gets no new card.
- *   ended    "<name> was live · 15 min". Its button leads to the recording when the channel's chat was told of one,
- *            else to the channel. A Global recording line said within JOIN_MS of the end joins the card.
+ *   ended    "<name> was live · 15 min". Its button leads to the recording when the channel's chat was told of one
+ *            and Global was too (and its Global line still stands), else to the channel. A Global recording line said
+ *            within JOIN_MS of the end joins the card.
  *   unknown  the stream is not in the copy, or a read failed: the card stays as Live posted it (never "ended" by error).
  */
 const db = require('../db/database');
@@ -76,15 +77,17 @@ async function statesOf(cards, now = Date.now()) {
         out.set(c.id, st);
         ended.push({ st, streams: chain.map((s) => Number(s.id)) });
     }
-    // The recording: the line Live said in the channel's own chat (it has the stream; Global's copy does not).
+    // The recording: the line Live said in the channel's own chat (it has the stream; Global's copy does not). Only one
+    // Live said in Global too, and that still stands there: Live keeps an 18+ stream's recording out of Global
+    // (vod-notify.js), and a Global line a moderator removed is not brought back by its card.
     const all = ended.flatMap((e) => e.streams);
     if (all.length) {
-        const said = await db.all(`SELECT stream_id, metadata FROM chat_messages WHERE stream_id IN (${marks(all.length)}) AND message_type = 'system'
+        const said = await db.all(`SELECT stream_id, metadata, timestamp FROM chat_messages WHERE stream_id IN (${marks(all.length)}) AND message_type = 'system'
             AND is_global = 0 AND is_deleted = 0 AND metadata LIKE '%vod_link%' AND (auto_delete_at IS NULL OR datetime(auto_delete_at) > ov_now())
             ORDER BY id DESC`, all);
         for (const e of ended) {
             const row = said.find((r) => e.streams.includes(Number(r.stream_id)) && kindOf(r) === 'vod_link' && httpsUrl(metaOf(r).url));
-            if (!row) continue;
+            if (!row || !(await saidInGlobal(row))) continue;
             const meta = metaOf(row);
             e.st.url = meta.url;
             if (httpsUrl(meta.thumbnail_url)) e.st.thumb = meta.thumbnail_url;
@@ -92,6 +95,15 @@ async function statesOf(cards, now = Date.now()) {
         }
     }
     return out;
+}
+
+/** Is a channel's recording line also said in Global, and not removed there? Live says both in one go (vod-notify.js). */
+async function saidInGlobal(row) {
+    const at = msOf(row.timestamp), url = metaOf(row).url;
+    if (!Number.isFinite(at)) return false;
+    const rows = await db.all(`SELECT metadata FROM chat_messages WHERE timestamp >= ? AND timestamp <= ? AND is_global = 1 AND message_type = 'system'
+        AND is_deleted = 0 AND metadata LIKE '%vod_link%' AND (auto_delete_at IS NULL OR datetime(auto_delete_at) > ov_now())`, [stamp(at - 60_000), stamp(at + JOIN_MS)]);
+    return rows.some((r) => kindOf(r) === 'vod_link' && metaOf(r).url === url);
 }
 
 /** Does this Global recording line join an ended card's state? */
@@ -105,15 +117,23 @@ function joins(vod, st) {
 /** A Global read's rows (in place): each card gets its live_card, a recording that joined a card leaves the list. */
 async function attach(messages) {
     const cards = messages.filter((m) => cardOf(m));
-    if (!cards.length) return messages;
-    let states;
-    try { states = await statesOf(cards); } catch (err) { console.warn('[LiveCards] state read failed:', err.message); return messages; }
+    const vods = messages.filter((m) => isGlobalSystem(m) && kindOf(m) === 'vod_link');
+    if (!cards.length && !vods.length) return messages;
+    let states = new Map();
+    if (cards.length) {
+        try { states = await statesOf(cards); } catch (err) { console.warn('[LiveCards] state read failed:', err.message); return messages; }
+    }
     for (const m of cards) if (states.has(Number(m.id))) m.live_card = states.get(Number(m.id));
     const ended = [...states.values()].filter((st) => !st.live);
-    for (let i = messages.length - 1; i >= 0; i--) {
-        const m = messages[i];
-        if (isGlobalSystem(m) && kindOf(m) === 'vod_link' && ended.some((st) => joins(m, st))) messages.splice(i, 1);
+    const joined = new Set();
+    for (const m of vods) {
+        const url = (metaOf(m) || {}).url;
+        // Its card is in this read: it decides. Else (a delta after the card, a page that ends between them) the
+        // channel's own cards do, as when the line came in (globalLine): one card, whichever way the page reads it.
+        if (ended.some((st) => st.url === url)) { if (ended.some((st) => joins(m, st))) joined.add(m); continue; }
+        try { if ((await cardJoinedBy(m)).joined) joined.add(m); } catch (err) { console.warn('[LiveCards] recording read failed:', err.message); }
     }
+    for (let i = messages.length - 1; i >= 0; i--) if (joined.has(messages[i])) messages.splice(i, 1);
     return messages;
 }
 
@@ -161,6 +181,22 @@ async function streamChanged(chatServer, streamId) {
 }
 
 /**
+ * A Global recording line: the channel it is of (the channel's own line of it, which Live says just before) and whether
+ * it joins one of that channel's ended cards.
+ */
+async function cardJoinedBy(vod) {
+    const url = httpsUrl((metaOf(vod) || {}).url), said = msOf(vod.timestamp);
+    if (!url || kindOf(vod) !== 'vod_link' || !Number.isFinite(said)) return { userId: null, joined: false };
+    const like = `%"url":${JSON.stringify(url).replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    const twin = await db.get(`SELECT stream_id FROM chat_messages WHERE id < ? AND timestamp >= ? AND stream_id IS NOT NULL AND is_global = 0
+        AND message_type = 'system' AND is_deleted = 0 AND metadata LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 1`, [Number(vod.id), stamp(said - JOIN_MS), like]);
+    const userId = twin && await ownerOf(Number(twin.stream_id));
+    if (!userId) return { userId: null, joined: false };
+    const { states } = await recentFor(userId, said);
+    return { userId, joined: [...states.values()].some((st) => joins(vod, st)) };
+}
+
+/**
  * A Global system line Live just said (internal-ingress.js deliverMessage), before it is sent. A go-live line: the
  * channel's older cards end where it begins. A recording line that joins its ended card: the card changes, and the
  * line is not sent on its own (true).
@@ -169,14 +205,8 @@ async function globalLine(chatServer, frame) {
     try {
         const kind = isGlobalSystem(frame) && kindOf(frame);
         if (kind === 'live_link') { await push(chatServer, await ownerOf(cardOf(frame))); return false; }
-        if (kind !== 'vod_link' || !httpsUrl(metaOf(frame).url)) return false;
-        const like = `%"url":${JSON.stringify(metaOf(frame).url).replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-        const twin = await db.get(`SELECT stream_id FROM chat_messages WHERE id < ? AND stream_id IS NOT NULL AND is_global = 0 AND message_type = 'system'
-            AND is_deleted = 0 AND metadata LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 1`, [Number(frame.id), like]);
-        const userId = twin && await ownerOf(Number(twin.stream_id));
-        if (!userId) return false;
-        const { states } = await recentFor(userId);
-        if (![...states.values()].some((st) => joins(frame, st))) return false;
+        const { userId, joined } = await cardJoinedBy(frame);
+        if (!joined) return false;
         await push(chatServer, userId, frame);
         return true;
     } catch (err) {

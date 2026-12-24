@@ -11,7 +11,9 @@
  *     again, counted from the first part; a new broadcast with its own card ends the old card and is live itself;
  *   - the recording said within minutes joins the card (one card, its button the recording, the Global line never
  *     sent alone); said later it stays its own card, and the ended card still leads to it;
- *   - a card whose stream Chat does not know stays as Live posted it (unknown is never "ended").
+ *   - a card whose stream Chat does not know stays as Live posted it (unknown is never "ended");
+ *   - a recording Live said only in the channel's chat (18+), or whose Global line a moderator removed, is not shown
+ *     on the Global card; a reader back from a socket gap gets no joined recording line in its delta, a retry neither.
  *   node test/global-live-card-ended.test.js
  */
 const assert = require('assert');
@@ -29,11 +31,13 @@ const goLive = async (name, streamId, { thumb = `${LIVE}/api/thumbnails/first-${
     assert.strictEqual(r.status, 200, r.text);
     return r.body.id;
 };
+let lastGlobalLine = null;
 const recording = async (name, streamId, userId, vodId, { channel = true } = {}) => {
     const meta = { kind: 'vod_link', url: `${LIVE}/vod/${vodId}`, vod_id: vodId, title: 'Fixing a lamp', name, duration: 1500, thumbnail_url: `https://openvibe.media/t/vod-${vodId}.jpg` };
     const line = { user_id: null, username: 'OpenVibe.Live', message_type: 'system', metadata: meta, message: `\u{1F4FC} ${name} saved a broadcast: “Fixing a lamp” (25 min) at ${meta.url}` };
     if (channel) assert.strictEqual((await post({ ...line, stream_id: streamId, channel_user_id: userId, key: `vod:link:${vodId}` })).status, 200);
-    const g = await post({ ...line, is_global: true, key: `vod:link:${vodId}:global` });
+    lastGlobalLine = { ...line, is_global: true, key: `vod:link:${vodId}:global` };
+    const g = await post(lastGlobalLine);
     assert.strictEqual(g.status, 200, g.text);
     return g.body.id;
 };
@@ -204,6 +208,60 @@ t('unknown is never ended: a card whose stream Chat does not know stays as Live 
     const row = rowOf(await history(), card);
     assert.strictEqual(row.live_card, undefined);
     assert.strictEqual(eventOf(row).kind, 'live');
+});
+
+t('a recording Live kept out of Global (18+, or a moderator removed its Global line) never shows on the Global card', async () => {
+    // Live says an 18+ stream's recording only in its channel's chat (vod-notify.js: !nsfw), though its go-live card
+    // was said when the stream was not yet 18+. The card ends, and must not show that recording's picture or link.
+    const adult = h.addUser('turned18', { role: 'streamer' });
+    const a1 = h.addStream(adult.id, h.addChannel(adult.id));
+    setStream(a1, { started_at: sqliteNow(-30 * 60e3) });
+    await h.ctx.sync();
+    const card = await goLive('turned18', a1);
+    setStream(a1, { is_live: 0, ended_at: sqliteNow(-60e3) });
+    await h.ctx.sync();
+    const meta = { kind: 'vod_link', url: `${LIVE}/vod/80`, vod_id: 80, title: 'After dark', name: 'turned18', duration: 1700, thumbnail_url: 'https://openvibe.media/t/vod-80.jpg' };
+    assert.strictEqual((await post({ user_id: null, username: 'OpenVibe.Live', message_type: 'system', metadata: meta, message: `\u{1F4FC} turned18 saved a broadcast at ${meta.url}`,
+        stream_id: a1, channel_user_id: adult.id, key: 'vod:link:80' })).status, 200);
+    const ev = eventOf(rowOf(await history(), card));
+    assert.deepStrictEqual([ev.kick, ev.url, ev.action, ev.badge], ['Ended', `${LIVE}/@turned18`, 'Visit channel', ''], 'the channel, not the channel-only recording');
+    assert.ok(!String(ev.thumb).includes('vod-80'), 'not the recording\u2019s picture');
+    // A recording said in Global too, whose Global line a moderator then removed: the card no longer leads to it.
+    const mod = h.addUser('modgone', { role: 'streamer' });
+    const m1 = h.addStream(mod.id, h.addChannel(mod.id));
+    setStream(m1, { started_at: sqliteNow(-80 * 60e3) });
+    await h.ctx.sync();
+    const modCard = await goLive('modgone', m1);
+    setStream(m1, { is_live: 0, ended_at: sqliteNow(-40 * 60e3) });
+    await h.ctx.sync();
+    const vod = await recording('modgone', m1, mod.id, 81);
+    assert.strictEqual(eventOf(rowOf(await history(), modCard)).url, `${LIVE}/vod/81`, 'while its Global line stands, the card leads to it');
+    const del = await h.http('POST', '/internal/chat/moderation', { token: h.serviceToken(['chat.moderation.write']),
+        body: { key: `mod:del:${vod}`, action: 'delete-message', id: vod, deleted_by: 'staff' } });
+    assert.strictEqual(del.status, 200, del.text);
+    const after = eventOf(rowOf(await history(), modCard));
+    assert.deepStrictEqual([after.url, after.action], [`${LIVE}/@modgone`, 'Visit channel'], 'a removed recording line is not brought back by the card');
+});
+
+t('a reader back from a socket gap: a recording that joined its card is not in the delta on its own either', async () => {
+    const gap = h.addUser('gapreader', { role: 'streamer' });
+    const g1 = h.addStream(gap.id, h.addChannel(gap.id));
+    setStream(g1, { started_at: sqliteNow(-25 * 60e3) });
+    await h.ctx.sync();
+    const card = await goLive('gapreader', g1);
+    setStream(g1, { is_live: 0, ended_at: sqliteNow(-60e3) });
+    await h.ctx.sync();
+    const vod = await recording('gapreader', g1, gap.id, 82);
+    // The page saw the card (its cursor is the card) and its socket was away while the recording came.
+    const delta = await history(`?after_id=${card}`);
+    assert.ok(!rowOf(delta, vod), 'the joined recording line is not drawn as its own card after a reconnect');
+    const back = (delta.live_cards || []).find((m) => m.id === card);
+    assert.strictEqual(back && back.live_card.url, `${LIVE}/vod/82`, 'the card itself now leads to the recording');
+    assert.ok(!rowOf(await history(), vod), 'and one card on load');
+    // Live's repair sends the same line again (same key): nothing new, still one card.
+    const again = await post(lastGlobalLine);
+    assert.deepStrictEqual([again.status, again.body.id], [200, vod]);
+    assert.ok(!rowOf(await history(`?after_id=${card}`), vod), 'a retry does not bring the line back');
 });
 
 t.run(async () => {
