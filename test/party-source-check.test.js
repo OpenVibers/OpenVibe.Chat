@@ -58,7 +58,9 @@ t('boot', async () => {
         if (u.pathname === '/api/v1/video/watchable' && page === PAGE) return res.end(JSON.stringify({ title: 'Robots paint', page_url: PAGE, file_url: FILE, thumbnail_url: 'https://openvibe.media/thumb/5151.jpg' }));
         if (u.pathname === '/api/v1/video/watchable' && page === LATER) return res.end(JSON.stringify({ title: 'Made private later', page_url: LATER, file_url: FILE, thumbnail_url: null }));
         if (u.pathname === '/api/v1/video/watchable' && page === ELSEWHERE) return res.end(JSON.stringify({ title: 'Someone else', page_url: ELSEWHERE, file_url: OTHER_FILE, thumbnail_url: null }));
-        res.writeHead(404); res.end('{}');
+        // Video's own answer for a private, processing, labelled or unknown page.
+        res.writeHead(404);
+        res.end(JSON.stringify({ type: 'https://openvibe.network/problems/video.not_watchable', title: 'Not watchable', status: 404, code: 'video.not_watchable' }));
     });
     await new Promise((r) => video.listen(0, '127.0.0.1', r));
     process.env.CHAT_PARTY_VIDEO_URL = `http://127.0.0.1:${video.address().port}`;

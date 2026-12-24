@@ -51,6 +51,12 @@ h1 { font-size: 1.6rem; line-height: 1.25; margin: .3em 0 .2em; }
 .oc-notice { padding: 8px 12px; border-left: 4px solid var(--oc-accent); background: var(--oc-panel); border-radius: 0 8px 8px 0; }
 .oc-notice.oc-error { border-color: var(--oc-red); }
 .oc-notice.oc-ok { border-color: var(--oc-ok); }
+/* A room's sends the room did not take (chat.js hold()): each its own row above the box, apart from what is typed. */
+.oc-held { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.oc-held-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 10px; border-left: 4px solid var(--oc-red); background: var(--oc-panel); border-radius: 0 8px 8px 0; }
+.oc-held-item.oc-held-unknown { border-color: var(--oc-accent); }
+.oc-held-state, .oc-held-files { color: var(--oc-muted); font-size: .85em; }
+.oc-held-text { flex: 1 1 12em; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .oc-feed { list-style: none; margin: 12px 0; padding: 8px 4px; background: var(--oc-panel); border: 1px solid var(--oc-line); border-radius: 12px; max-height: min(60vh, 720px); max-height: min(60svh, 720px); overflow-y: auto; overscroll-behavior-y: auto; } /* at its end a finger drag carries on into the page (Shared docs/kit.md "Scrolling on touch screens") */
 .oc-msg { padding: 5px 10px; border-radius: 8px; line-height: 1.45; }
 .oc-msg:hover { background: var(--oc-panel-2); }
@@ -863,6 +869,11 @@ div.oc-set-row { cursor: default; }
 .oc-set-row { flex-wrap: wrap; scroll-margin-bottom: 80px; }
 .oc-seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .oc-set-text small { color: var(--oc-muted); font-size: .8rem; }
+/* A choice of one (Your AI notes): the rows of a fieldset, each a 52 px target with its radio on the right. */
+.oc-set-group { border: 0; border-top: 1px solid var(--oc-line); margin: 0; padding: 0; min-width: 0; }
+.oc-set-legend { float: left; width: 100%; box-sizing: border-box; padding: 10px 14px 4px; }
+.oc-set-legend + .oc-set-row { clear: both; border-top: 0; }
+.oc-set-row input[type=radio] { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--accent-strong, var(--oc-accent)); }
 .oc-set-row select { flex: none; max-width: 50%; margin: 0; }
 .oc-set-range input[type=range] { flex: 0 1 45%; min-width: 120px; accent-color: var(--accent-strong, var(--oc-accent)); padding: 0; border: 0; background: transparent; }
 .oc-set-actions { display: flex; gap: 6px; flex: none; }
@@ -1142,6 +1153,11 @@ html[data-ov-motion="off"] .oc-msg.oc-was-new { transition: none; }
 .oc-embed-boot { display: grid; place-items: center; min-height: 100vh; margin: 0; }
 .oc-embed-boot main { display: grid; gap: 10px; justify-items: center; padding: 24px; text-align: center; }
 .oc-embed-wait { color: var(--text-secondary, #9aa4b2); }
+/* The sign-in that does not get through (12-23, embed-app.js): plain words and a Try again a thumb can hit. */
+.oc-embed-trouble:not([hidden]) { display: grid; gap: 8px; justify-items: center; max-width: 100%; color: var(--oc-text); overflow-wrap: anywhere; }
+.oc-embed-trouble p { margin: 0; }
+.oc-embed-trouble p + p { color: var(--oc-muted); }
+.oc-embed-retry { min-height: 44px; min-width: 44px; margin-top: 6px; }
 /* In a frame, signed out (12-11): the room fills the frame and its lines scroll inside it; the host has the big title. */
 .oc-embedded .oc-main { padding-top: 6px; padding-bottom: 6px; }
 .oc-embedded .oc-room--fill { display: flex; flex-direction: column; height: calc(100vh - 12px); height: calc(100dvh - 12px); }

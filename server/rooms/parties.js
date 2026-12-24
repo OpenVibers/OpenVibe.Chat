@@ -151,6 +151,7 @@ async function detail(row, party, { user = null, key = null, now = Date.now() } 
     };
     if (kindOfParty(party) === 'media' || kindOfParty(party) === 'radio' || kindOfParty(party) === 'desktop') {
         const room = { id: row.id, slug: row.slug };
+        if (party.ended_at) await settleEnd(row, party.host_subject, party.ended_at, { wrote: false });
         if (kindOfParty(party) !== 'desktop') out.clock = await syncClock.get(room);
         if (member) {
             out.lease = await controlLease.state(room);
@@ -334,6 +335,7 @@ async function setSync(row, party, user, { position_s: position, playing } = {})
     if (!user || Number(user.id) !== Number(party.host_user_id)) fail(403, 'party.not_host', 'Only the host moves the party');
     if (kindOfParty(party) === 'media' || kindOfParty(party) === 'radio') fail(409, 'party.clock', 'A media party follows the room\'s shared clock; the remote moves it');
     if (party.mode === 'live') fail(409, 'party.live_edge', 'A live party follows the live edge; there is no position to set');
+    if (party.ended_at) fail(410, 'party.ended', 'This party has ended');
     let pos = party.position_s;
     if (position !== undefined) {
         const n = Number(position);
@@ -341,7 +343,8 @@ async function setSync(row, party, user, { position_s: position, playing } = {})
         pos = n;
     }
     const play = playing === undefined ? party.playing : !!playing;
-    await db.run('UPDATE room_parties SET position_s = ?, playing = ?, position_at = now() WHERE room_id = ?', [pos, play, party.room_id]);
+    const moved = await db.get('UPDATE room_parties SET position_s = ?, playing = ?, position_at = now() WHERE room_id = ? AND ended_at IS NULL RETURNING room_id', [pos, play, party.room_id]);
+    if (!moved) fail(410, 'party.ended', 'This party has ended');
     const fresh = await bySlug(row.slug);
     return view(fresh, partyOf(fresh));
 }
@@ -353,12 +356,46 @@ async function count(agentStreamId) {
     return { count: Number(row && row.n) || 0 };
 }
 
+/**
+ * The host ends the party. ended_at is the terminal state: from the moment it is written, the room's clock, its
+ * remote, its music, its Radio queue and its chat refuse every move (each checks it in the statement that writes), and
+ * a move still on its way loses. Then, behind any move already queued, the clock pauses where it stands and nobody
+ * holds the remote, and every page still open on the room is told (`party_ended`) so it stops offering controls.
+ *
+ * That follow-up runs straight after the write, before anything that may fail (the pool, the answer's reads), and an
+ * End repeated on an ended party (the host's retry after a timeout or a 5xx) finishes whatever an earlier one left
+ * undone: the clock still running, the remote still held, the open pages never told.
+ */
 async function end(row, party, user) {
     if (!user || Number(user.id) !== Number(party.host_user_id)) fail(403, 'party.not_host', 'Only the host ends the party');
-    await db.run("UPDATE room_parties SET ended_at = now(), playing = false, music_state = NULL, music_version = music_version + 1, desktop_state = CASE WHEN party_kind = 'desktop' THEN 'stopped' ELSE desktop_state END WHERE room_id = ? AND ended_at IS NULL", [party.room_id]);
+    const wrote = await db.get("UPDATE room_parties SET ended_at = now(), playing = false, music_state = NULL, music_version = music_version + 1, desktop_state = CASE WHEN party_kind = 'desktop' THEN 'stopped' ELSE desktop_state END WHERE room_id = ? AND ended_at IS NULL RETURNING ended_at", [party.room_id]);
+    const stored = wrote || await db.get('SELECT ended_at FROM room_parties WHERE room_id = ?', [party.room_id]);
+    if (stored && stored.ended_at) await settleEnd(row, user.subject_id || String(user.id), stored.ended_at, { wrote: !!wrote });
     if (party.party_kind === 'desktop') await pool.releaseRoom(party.room_id, 'ended');
     const fresh = await bySlug(row.slug);
     return view(fresh, partyOf(fresh), { where: await pool.where(party.room_id) });
+}
+
+/**
+ * What End leaves behind: the clock paused where it stood at ended_at, nobody holding the remote, the room told. Each
+ * step is a no-op once done, so a repeated End changes nothing and tells nobody again unless it had something left to
+ * finish. Reading an ended party (detail) runs it too: a party ended before End did this (the previous release), or
+ * whose End could not pause the clock or free the remote, is settled the first time it is read.
+ */
+async function settleEnd(row, subject, endedAtRaw, { wrote }) {
+    const room = { id: row.id, slug: row.slug };
+    const endedAt = new Date(endedAtRaw);
+    let changed = wrote;
+    // The End that wrote ended_at pauses at this moment; a later settle pauses at ended_at, not at its own time.
+    const at = wrote ? Date.now() : endedAt.getTime();
+    try { if (await syncClock.stop(room, subject, { at })) changed = true; } catch (err) { console.warn('[Parties] end clock:', err && err.message); }
+    try { if ((await controlLease.end(room)).changed) changed = true; } catch (err) { console.warn('[Parties] end remote:', err && err.message); }
+    if (!changed) return;
+    try {
+        require('../chat/chat-server').broadcastToRoom(row.id, { type: 'party_ended', room: row.slug, ended_at: endedAt.toISOString() });
+    } catch (err) {
+        console.warn('[Parties] end broadcast:', err && err.message);
+    }
 }
 
 /**
@@ -367,19 +404,26 @@ async function end(row, party, user) {
  * one: people already in the party stay in it; a link with the old key no longer opens it. → { join_url }
  */
 async function newInvite(row, party, user) {
-    if (!row || !party || party.ended_at) fail(404, 'rooms.not_found', 'No such room');
+    if (!row || !party) fail(404, 'rooms.not_found', 'No such room');
     if (!user || Number(user.id) !== Number(party.host_user_id)) fail(403, 'party.not_host', 'Only the host makes a new invite link');
+    // The host's page may still be open when End lands: it is told the truth (party.ended), not "No such room".
+    if (party.ended_at) fail(410, 'party.ended', 'This party has ended');
     const raw = secret();
-    await db.run('UPDATE room_parties SET join_secret_hash = ? WHERE room_id = ? AND ended_at IS NULL', [sha256(raw), party.room_id]);
+    // End may land between the read above and this write: the key is then never kept, so no link is handed out for it.
+    const kept = await db.get('UPDATE room_parties SET join_secret_hash = ? WHERE room_id = ? AND ended_at IS NULL RETURNING room_id', [sha256(raw), party.room_id]);
+    if (!kept) fail(410, 'party.ended', 'This party has ended');
     const fresh = await bySlug(row.slug);
     return { join_url: joinUrl(fresh, kindOfParty(partyOf(fresh)), raw) };
 }
 
 async function setDesktopLayout(row, party, user, layout) {
-    if (!row || !party || party.party_kind !== 'desktop' || party.ended_at) fail(404, 'rooms.not_found', 'No such room');
+    if (!row || !party || party.party_kind !== 'desktop') fail(404, 'rooms.not_found', 'No such room');
     if (!user || user.subject_id !== party.host_subject) fail(403, 'party.not_host', 'Only the host changes the party layout');
+    if (party.ended_at) fail(410, 'party.ended', 'This party has ended');
     if (layout !== 'watch' && layout !== 'listen') fail(422, 'party.layout', 'Choose Watch or Listen');
-    await db.run('UPDATE room_parties SET desktop_layout = ? WHERE room_id = ? AND ended_at IS NULL', [layout, party.room_id]);
+    // As for the invite: a layout End overtook is refused, not answered as if it had changed.
+    const moved = await db.get('UPDATE room_parties SET desktop_layout = ? WHERE room_id = ? AND ended_at IS NULL RETURNING room_id', [layout, party.room_id]);
+    if (!moved) fail(410, 'party.ended', 'This party has ended');
     const fresh = await bySlug(row.slug);
     return view(fresh, partyOf(fresh), { where: await pool.where(party.room_id) });
 }

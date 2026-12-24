@@ -28,6 +28,7 @@ const { createSessionRoutes } = require('./session');
 const { viewerOf } = require('./pages');
 const parties = require('../rooms/parties');
 const radio = require('../rooms/radio');
+const syncClock = require('../rooms/sync-clock');
 const partyPool = require('../rooms/party-pool');
 const watchPages = require('../rooms/watch-pages');
 const { isOwner } = require('../auth/permissions');
@@ -85,23 +86,31 @@ function createPartyRoutes({ config }) {
     // The lookup, its minute cache and its timeout are server/rooms/watch-pages.js, shared with parties.createMedia.
     const { watchablePage, vouchedSource, isWatchPage, latestWatchable } = watchPages;
     /**
-     * What a person asked to watch, made playable: a watch page becomes its file; a file stays as it is. A file that
-     * names a watch page as its source keeps that page only when Video says the page plays this very file: a link
-     * could otherwise dress any file up as someone's recording. Video saying no, or not answering, drops the source;
-     * the party still plays the file.
+     * What a person asked to watch, made playable: a watch page becomes its file; a file stays as it is. Refused, it is
+     * { refused } with one plain reason (REFUSED), never whether a private video is there. A file that names a watch
+     * page as its source keeps that page only when Video says the page plays this very file: a link could otherwise
+     * dress any file up as someone's recording. Video saying no, or not answering, drops the source; the party still
+     * plays the file.
      */
     async function playable({ media, title, source }) {
         if (!isWatchPage(media)) {
+            try { syncClock._mediaOf(media); } catch { return { refused: 'not_openvibe' }; }
             if (!source || !isWatchPage(source)) return { media, title, source, thumb: null };
-            const page = await vouchedSource(media, source);
-            return page
-                ? { media, title: title || page.title, source: page.source_url, thumb: page.thumbnail_url }
+            const vouched = await vouchedSource(media, source);
+            return vouched
+                ? { media, title: title || vouched.title, source: vouched.source_url, thumb: vouched.thumbnail_url }
                 : { media, title, source: '', thumb: null };
         }
-        const page = await watchablePage(media);
-        if (!page) return null;
+        const { page, refused } = await watchablePage(media);
+        if (refused) return { refused };
         return { media: page.media, title: title || page.title, source: page.source_url, thumb: page.thumbnail_url };
     }
+    const REFUSED = Object.freeze({
+        not_openvibe: 'That is not an OpenVibe link. Paste a video link from OpenVibe.Video.',
+        down: 'OpenVibe.Video didn’t answer. Try again in a moment.',
+        not_watchable: 'That video can’t be watched together. It may be private, still processing or labelled.',
+    });
+    const refusedTo = (res, reason) => res.redirect(303, `/?error=${encodeURIComponent(REFUSED[reason] || REFUSED.not_watchable)}`);
     const sized = (thumb, w) => {
         if (!thumb) return null;
         try { return new URL(thumb).hostname === 'openvibe.media' ? `${thumb}${thumb.includes('?') ? '&' : '?'}w=${w}&fmt=webp` : thumb; } catch { return null; }
@@ -117,7 +126,11 @@ function createPartyRoutes({ config }) {
         const actor = await viewerOf(req);
         const signedIn = actor.kind === 'user';
         const error = req.query.error ? notice('error', String(req.query.error).slice(0, 200)) : '';
-        const [picks, tracks] = await Promise.all([latestWatchable(), radio.catalogue()]);
+        // null is Radio not answering, which the page names; [] is a catalogue with nothing published yet.
+        const [picks, tracks] = await Promise.all([latestWatchable(), radio.catalogue().catch((err) => {
+            if (err instanceof parties.PartyError && err.code === 'radio.unavailable') return null;
+            throw err;
+        })]);
         const mine = signedIn ? await parties.mine(actor.user, { limit: 6 }).catch(() => []) : [];
         const since = (iso) => {
             const days = Math.floor((Date.now() - Date.parse(iso)) / 86400_000);
@@ -177,7 +190,7 @@ ${desktopStart}
 ${yours}
 <section class="pty-other" aria-labelledby="pty-other-h"><h2 id="pty-other-h">Other ways to watch</h2>${start}</section>
 <section class="pty-radio" aria-labelledby="pty-radio-h"><h2 id="pty-radio-h">OpenVibe Radio</h2><p>Listen together using music its creator has shared for streaming. Every track shows its source and licence.</p>
-${tracks.length ? `<ul class="pty-radio-list">${tracks.slice(0, 12).map((t) => `<li><div><strong>${esc(t.title)}</strong><span>${esc(t.artist)}${t.ai_made ? ' · AI-made music' : ''}</span><small>Source: ${esc(radioSource(t.source))} · <a href="${esc(t.licence_url)}">${esc(radioLicence(t.licence))}</a>${t.source_url ? ` · <a href="${esc(t.source_url)}">Original source</a>` : ''}</small></div><a class="oc-button" href="/new?radio=${encodeURIComponent(t.id)}">Listen together</a></li>`).join('')}</ul>` : '<p>No Radio tracks are published yet. Creators can mark their own audio uploads as music on OpenVibe.Download.</p>'}
+${!tracks ? '<p>OpenVibe Radio is not answering right now. Its tracks show here again when it is back.</p>' : tracks.length ? `<ul class="pty-radio-list">${tracks.slice(0, 12).map((t) => `<li><div><strong>${esc(t.title)}</strong><span>${esc(t.artist)}${t.ai_made ? ' · AI-made music' : ''}</span><small>Source: ${esc(radioSource(t.source))} · <a href="${esc(t.licence_url)}">${esc(radioLicence(t.licence))}</a>${t.source_url ? ` · <a href="${esc(t.source_url)}">Original source</a>` : ''}</small></div><a class="oc-button" href="/new?radio=${encodeURIComponent(t.id)}">Listen together</a></li>`).join('')}</ul>` : '<p>No Radio tracks are published yet. Creators can mark their own audio uploads as music on OpenVibe.Download.</p>'}
 <p>To listen to Spotify or YouTube Music together, start a shared computer and open the service inside it.</p></section>
 ${grid}
 <section class="pty-how" aria-labelledby="pty-how-h">
@@ -223,7 +236,7 @@ ${grid}
         const asked = String(req.query.media || '').trim();
         if (!asked) return res.redirect(303, `/?error=${encodeURIComponent('Paste an OpenVibe link to start a party')}`);
         const want = await playable({ media: asked, title: String(req.query.title || '').replace(/\s+/g, ' ').trim().slice(0, 200), source: req.query.source_url ? String(req.query.source_url).slice(0, 2048) : '' });
-        if (!want) return res.redirect(303, `/?error=${encodeURIComponent('That link is not a video anyone can watch together: it may be private, still processing, or not on OpenVibe.')}`);
+        if (want.refused) return refusedTo(res, want.refused);
         const media = want.media;
         const title = want.title || titleFromMedia(media);
         const source = want.source || '';
@@ -275,7 +288,7 @@ ${source ? `<input type="hidden" name="source_url" value="${esc(source)}">` : ''
         // A watch page posted here directly (not through the confirmation) is made playable the same way.
         // So is a file with a watch page as its source: checked again here, since the page may have changed since.
         const want = await playable({ media: asked, title: String((req.body && req.body.title) || '').replace(/\s+/g, ' ').trim().slice(0, 200), source: String((req.body && req.body.source_url) || '').slice(0, 2048) });
-        if (!want) return res.redirect(303, `/?error=${encodeURIComponent('That link is not a video anyone can watch together: it may be private, still processing, or not on OpenVibe.')}`);
+        if (want.refused) return refusedTo(res, want.refused);
         const media = want.media;
         const title = want.title || titleFromMedia(media);
         try {
@@ -391,12 +404,17 @@ ${holdRows}
             }
             const out = row && party ? await parties.detail(row, party, { user, key }) : null;
             if (!out) return await notFound(req, res);
+            // The Share step (12-05, at 390x844: the host copied the bare room address and the guest got the 404). Only
+            // the host, on a link whose key still opens the party, before it ends: the page fills in that link (the key
+            // is never echoed into the HTML), so what the host copies is what lets a guest in.
+            const shareStep = !!(user && !out.ended_at && Number(user.id) === Number(party.host_user_id) && parties.keyMatches(party, key));
             await page(req, res, 200, {
-                actor, title: out.title, path: `/p/${out.id}`, robots: 'noindex, nofollow', footer: 'compact',
+                // No canonical (nor og:url) on a party: a phone's own Share sends the canonical, which is the bare address.
+                actor, title: out.title, path: `/p/${out.id}`, canonical: false, robots: 'noindex, nofollow', footer: 'compact',
                 description: 'Watch together on OpenVibe.',
                 mainAttrs: `data-party="${esc(out.id)}"`, party: true, wide: true,
                 body: `<article class="oc-party${out.kind === 'radio' ? ' is-radio' : ''}">
-<header class="oc-party-head"><h1>${esc(out.title)}</h1><p class="oc-muted">Started by ${esc(out.host_name || 'someone')}</p>${out.ended_at ? `<p class="oc-party-ended" role="status">This party has ended. Its chat stays here to read. <a href="/">Start a party</a></p>` : ''}${out.kind === 'desktop' && out.desktop && out.desktop.where ? `<p class="oc-party-where" data-party-where>${esc(out.desktop.where.line)}</p>` : ''}</header>
+<header class="oc-party-head"><h1>${esc(out.title)}</h1><p class="oc-muted">Started by ${esc(out.host_name || 'someone')}</p>${out.ended_at ? `<p class="oc-party-ended" role="status">This party has ended. Its chat stays here to read. <a href="/">Start a party</a></p>` : ''}${out.kind === 'desktop' && out.desktop && out.desktop.where ? `<p class="oc-party-where" data-party-where>${esc(out.desktop.where.line)}</p>` : ''}${shareStep ? '<section class="oc-party-share" data-party-share hidden aria-labelledby="party-share-h"><h2 id="party-share-h">Your party is ready</h2><p>Send this link. Only people who have it can join.</p></section>' : ''}</header>
 <div class="oc-party-stage" data-party-stage aria-label="${out.kind === 'radio' ? 'The music stage' : 'The video'}">${out.kind === 'radio' ? '' : '<div class="oc-party-music" data-party-music aria-label="Music"></div>'}</div>
 <div class="oc-party-people" data-party-people aria-label="People here"></div>
 <div class="oc-party-chat" data-party-chat aria-label="Chat"></div>

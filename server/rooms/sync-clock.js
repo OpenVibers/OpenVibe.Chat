@@ -170,6 +170,29 @@ async function get(room) {
 }
 
 /**
+ * Store a clock. An `open` write (every move a person makes) lands only while the room is not a party its host has
+ * ended, checked in the same statement, so a move still on its way when End lands cannot move the party after it.
+ * End's own pause (stop) is the one write that is not `open`. → true when it was written
+ */
+async function write(roomId, state, { open = false } = {}) {
+    const values = [roomId, JSON.stringify(state.media), state.position_ms, state.rate, state.paused, state.at_ms, state.set_by, state.seq];
+    const conflict = `ON CONFLICT (room_id) DO UPDATE SET
+                media = excluded.media, position_ms = excluded.position_ms, rate = excluded.rate,
+                paused = excluded.paused, at_ms = excluded.at_ms, set_by = excluded.set_by,
+                seq = excluded.seq, updated_at = now()`;
+    if (!open) {
+        await db.run(`INSERT INTO room_sync_clocks (room_id, media, position_ms, rate, paused, at_ms, set_by, seq)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) ${conflict}`, values);
+        return true;
+    }
+    const row = await db.get(`INSERT INTO room_sync_clocks (room_id, media, position_ms, rate, paused, at_ms, set_by, seq)
+             SELECT ?::bigint, ?::text, ?::bigint, ?::double precision, ?::boolean, ?::bigint, ?::text, ?::bigint
+             WHERE NOT EXISTS (SELECT 1 FROM room_parties WHERE room_id = ? AND ended_at IS NOT NULL)
+             ${conflict} RETURNING room_id`, [...values, roomId]);
+    return !!row;
+}
+
+/**
  * Accept one change. `input` is the frame's media, position_ms, rate, paused (all but position may be left out; a
  * missing position pauses/resumes where the timeline is now). Chat has already checked the caller holds the lease.
  */
@@ -192,15 +215,26 @@ async function set(room, subject, input, { now = Date.now() } = {}) {
             set_by: String(subject),
             seq: (previous ? previous.seq : 0) + 1,
         };
-        await db.run(
-            `INSERT INTO room_sync_clocks (room_id, media, position_ms, rate, paused, at_ms, set_by, seq)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT (room_id) DO UPDATE SET
-                media = excluded.media, position_ms = excluded.position_ms, rate = excluded.rate,
-                paused = excluded.paused, at_ms = excluded.at_ms, set_by = excluded.set_by,
-                seq = excluded.seq, updated_at = now()`,
-            [room.id, JSON.stringify(media), position, rate, paused, now, state.set_by, state.seq]
-        );
+        if (!(await write(room.id, state, { open: true }))) throw new SyncError('party.ended', 'This party has ended');
+        _cache.set(room.id, state);
+        return snapshot(state);
+    });
+}
+
+/**
+ * The party has ended: pause the room's clock where it stood when it ended (End, server/rooms/parties.js). It runs
+ * behind any move already queued for the room, so the paused clock is the last word. `at` is the end's own time
+ * (ended_at): a pause that comes later (a retried End, a party ended before End paused its clock) still stops the
+ * timeline there, not where it would have run to since; a clock set after `at` stops where it was set.
+ * → the clock, or null (none, or already paused)
+ */
+async function stop(room, subject, { now = Date.now(), at = now } = {}) {
+    return await serial(room.id, async () => {
+        const previous = await load(room);
+        if (!previous || previous.paused) return null;
+        const stoppedAt = Math.min(now, Math.max(Number(at) || now, previous.at_ms));
+        const state = { ...previous, room: room.slug, position_ms: Math.min(MAX_POSITION_MS, positionOf(undefined, previous, stoppedAt)), paused: true, at_ms: now, set_by: String(subject), seq: previous.seq + 1 };
+        await write(room.id, state);
         _cache.set(room.id, state);
         return snapshot(state);
     });
@@ -216,7 +250,7 @@ function evict(roomId) { _cache.delete(roomId); }
 function close() { _cache.clear(); _queues.clear(); }
 
 module.exports = {
-    MAX_POSITION_MS, MAX_RATE, SyncError, set, get, evict, close,
+    MAX_POSITION_MS, MAX_RATE, SyncError, set, stop, get, evict, close,
     // Exposed for the WS layer, the party row and their tests; the validation stays here.
     onOpenVibe, providerUrl, _mediaOf: mediaOf, _positionOf: positionOf, _rateOf: rateOf, _pausedOf: pausedOf,
 };
