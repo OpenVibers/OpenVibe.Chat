@@ -155,4 +155,63 @@ t('a person deciding a removal request: a relay log line and a relayed chat line
     assert.ok(!reads.includes('orchid in global'), 'a removed chat line is never read for notes');
 });
 
+t('a name with no relay_users row yet: the removal makes one carrying it, and its next lines never bring the old ones back', async () => {
+    const removal = require('../server/archive/removal').createRemovalRequests({ database: db });
+    await relayLog('GhostFan', 'ghost first', 'twitch', new Date(Date.now() - 90 * 60e3).toISOString());
+    await relayLog('GhostFan', 'ghost secret', 'twitch');
+    await chatLine('Twitch', 'GhostFan', 'twitch', 'ghost secret', minutesAgo(60));
+    assert.strictEqual(await db.getRelayUser('twitch', 'ghostfan'), null, 'its relay-record never landed');
+    const secret = await db.get("SELECT id, sent_at FROM relay_log WHERE username_key = 'ghostfan' AND message = 'ghost secret'");
+    await db.run("INSERT INTO archive_removal_requests (ref, source, reason) VALUES (?, 'relay', 'private')", [`l${secret.id}`]);
+    const req = await db.get('SELECT id FROM archive_removal_requests WHERE ref = ?', [`l${secret.id}`]);
+    assert.strictEqual((await removal.decide(req.id, 'remove', { by: 'mod' })).status, 'removed');
+    const made = await db.getRelayUser('twitch', 'ghostfan');
+    assert.ok(made && made.ai_notes_from, 'the row carries the removal');
+    assert.strictEqual(Number(made.message_count), 0);
+    assert.ok(made.first_seen < secret.sent_at, 'its join date is its first logged line');
+    const ru = await relayUser('twitch', 'GhostFan');
+    assert.strictEqual(ru.first_seen, made.first_seen, 'the next line keeps the join date');
+    reads.length = 0;
+    await chatAi._refreshRelayUser(ru);
+    assert.ok(!reads.includes('ghost secret'), 'the chat copy of the removed line is never read for notes');
+});
+
+t('removed before this release: names whose lines left the log earlier lose their notes, and the job never reads those lines', async () => {
+    const file = require('node:fs').readFileSync(require('node:path').join(__dirname, '../migrations/0118_relay_notes_forget_backfill.sql'), 'utf8');
+    // As the release before 0117 left them: removals stamped, notes kept, ai_notes_from NULL.
+    const chatOut = await relayUser('kick', 'ChatOutFan');
+    await notes(chatOut.id, 'quotes the removed chat line');
+    const c = (await chatLine('Kick', 'ChatOutFan', 'kick', 'removed chat line', minutesAgo(40))).lastInsertRowid;
+    await db.run('UPDATE chat_messages SET archive_removed_at = ov_now() WHERE id = ?', [c]);
+    const logOut = await relayUser('youtube', 'Log Out_Fan');
+    await notes(logOut.id, 'quotes the removed log line');
+    await chatLine('YouTube', 'Log Out_Fan', 'youtube', 'removed log line', minutesAgo(40));
+    await relayLog('Log Out_Fan', 'removed log line', 'youtube');
+    await db.run("UPDATE relay_log SET archive_removed_at = ov_now() WHERE username_key = 'log out_fan'");
+    await relayLog('NoRowFan', 'removed while unknown', 'kick');
+    await db.run("UPDATE relay_log SET archive_removed_at = ov_now() WHERE username_key = 'norowfan'");
+    await chatLine('Kick', 'NoRowFan', 'kick', 'removed while unknown', minutesAgo(40));
+    const n = (await chatLine('Kick', 'NoChatRowFan', 'kick', 'removed chat line, no row', minutesAgo(40))).lastInsertRowid;
+    await db.run('UPDATE chat_messages SET archive_removed_at = ov_now() WHERE id = ?', [n]);
+    const keeps = await relayUser('kick', 'KeepFan');
+    await notes(keeps.id, 'nothing of this name was removed');
+    await chatLine('Kick', 'KeepFan', 'kick', 'kept line', minutesAgo(40));
+    for (const u of [chatOut, logOut, keeps]) await db.run('UPDATE relay_users SET ai_notes_from = NULL, ai_notes_forgets = 0 WHERE id = ?', [u.id]);
+
+    for (const stmt of file.split(/;\s*\n/).map((x) => x.trim()).filter((x) => x.replace(/--.*$/gm, '').trim())) await db.run(stmt);
+
+    assert.strictEqual(await insight('kick', 'chatoutfan'), null);
+    assert.strictEqual(await insight('youtube', encodeURIComponent('log out_fan')), null);
+    assert.ok(await insight('kick', 'keepfan'), 'a name with nothing removed keeps its notes');
+    assert.strictEqual((await db.getRelayUser('kick', 'keepfan')).ai_notes_from, null);
+    assert.ok((await db.getRelayUser('kick', 'norowfan')).ai_notes_from, 'a removed name with no row gets one carrying the removal');
+    await relayUser('kick', 'NoRowFan');
+    await relayUser('kick', 'NoChatRowFan');
+    reads.length = 0;
+    for (const [pf, name] of [['kick', 'chatoutfan'], ['youtube', 'log out_fan'], ['kick', 'norowfan'], ['kick', 'nochatrowfan']]) {
+        await chatAi._refreshRelayUser(await db.getRelayUser(pf, name));
+    }
+    assert.deepStrictEqual(reads.filter((m) => /^removed/.test(m)), [], 'no removed line is read for notes');
+});
+
 t.run(() => h && h.close());

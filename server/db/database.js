@@ -598,8 +598,18 @@ async function forgetRelayNotes(platform, username) {
     const name = String(username || '').replace(/^\s*\[[A-Za-z]+\]\s*/, '').trim().toLowerCase();
     if (!p || !name) return 0;
     const platforms = _RELAY_PLATFORM_ALIASES[p] || [p];
-    const ids = await all(`UPDATE relay_users SET ai_notes_from = ov_now(), ai_notes_forgets = ai_notes_forgets + 1 WHERE platform IN (${platforms.map(() => '?').join(', ')}) AND username = ? RETURNING id`,
+    let ids = await all(`UPDATE relay_users SET ai_notes_from = ov_now(), ai_notes_forgets = ai_notes_forgets + 1 WHERE platform IN (${platforms.map(() => '?').join(', ')}) AND username = ? RETURNING id`,
         [...platforms, name]);
+    const canonical = platforms[0];
+    if (!ids.length && RELAY_LOG_PLATFORMS.has(canonical)) {
+        // No row yet (the name's relay-record never landed, or it only spoke while hidden): one is made now, carrying the
+        // removal, so the row its next line updates (recordRelayUser) still starts its notes after this moment. Its join
+        // date is its first logged line; no messages are counted, so it is not a notes candidate until it speaks again.
+        ids = await all(`INSERT INTO relay_users (platform, username, display_name, first_seen, last_seen, message_count, ai_notes_from, ai_notes_forgets)
+            VALUES (?, ?, ?, COALESCE((SELECT MIN(sent_at) FROM relay_log WHERE platform = ? AND username_key = ?), ov_now()), ov_now(), 0, ov_now(), 1)
+            ON CONFLICT (platform, username) DO UPDATE SET ai_notes_from = ov_now(), ai_notes_forgets = relay_users.ai_notes_forgets + 1
+            RETURNING id`, [canonical, name, name, canonical, name]);
+    }
     let gone = 0;
     for (const { id } of ids) gone += (await run("DELETE FROM chat_ai_summaries WHERE scope = 'relay' AND subject_id = ?", [Number(id)])).changes || 0;
     return gone;
@@ -1537,7 +1547,8 @@ async function getUsersNeedingChatAi({ threshold = 15, staleCutoffIso, sinceTs, 
 }
 
 // Relay messages for AI batching (mirrors getChatMessagesForAi).
-// `notesFrom` (relay_users.ai_notes_from): lines said at or before a removal of the name's lines are never read again.
+// `notesFrom` (relay_users.ai_notes_from): lines said at or before a removal of the name's lines are never read again,
+// nor any line taken out of the log (also one removed before migration 0117, or while the name had no relay_users row).
 async function getRelayChatMessagesForAi({ platform, rawUsername, sinceTs = null, notesFrom = null, limit = 300, order = 'asc' } = {}) {
     let sql = `SELECT cm.id, cm.username, cm.message, cm.message_type, cm.timestamp, cm.source_platform
                FROM chat_messages cm
@@ -1545,6 +1556,7 @@ async function getRelayChatMessagesForAi({ platform, rawUsername, sinceTs = null
     const params = _relayMatchParams(platform, rawUsername);
     if (sinceTs != null) { sql += ' AND cm.timestamp >= ?'; params.push(sinceTs); }
     if (notesFrom != null) { sql += ' AND ov_ts(cm.timestamp) > ov_ts(?)'; params.push(String(notesFrom)); }
+    sql += ' AND cm.archive_removed_at IS NULL';   // a line taken out of the public log is never read for notes
     sql += ` ORDER BY cm.id ${order === 'desc' ? 'DESC' : 'ASC'} LIMIT ?`;
     params.push(Math.max(1, Math.min(2000, limit)));
     const rows = await all(sql, params);
