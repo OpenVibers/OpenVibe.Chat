@@ -54,4 +54,35 @@ assert.ok(out.iceServers.every((s) => s.username === out.iceServers[0].username 
 out = turn.iceServers('u7', { url: 'turn:turn.example.org:3478', tlsUrl: 'turns:turn.example.org:443' });
 assert.deepStrictEqual(out.iceServers, []);
 
+// An unusable TURN_TLS_URL leaves the plain list exactly as it is: one bad URL makes Chromium refuse the whole
+// RTCPeerConnection (call.js and support-call.js hand it every entry) before the valid plain relay is tried.
+const plainList = ['turn:turn.example.org:3478', 'turn:turn.example.org:3478?transport=tcp'];
+for (const bad of [
+    'turns:[::1]:bad', 'turns:[zz]:443', 'turns:[::1', 'turns:turn.example.org:bad', 'turns:turn.example.org:0', 'turns:turn.example.org:65536',
+    'turns:turn.example.org:443?transport=tcp&transport=udp', 'turns:turn.example.org:443?transport=tcp&transport=tcp',
+    'turns:turn.example.org:443?transport=tls', 'turns:turn.example.org:443?foo=bar', 'turns:turn.example.org:443?',
+    'turns:-turn.example.org:443', 'turns:turn..example.org:443', 'turns:turn.example.org:443/path', 'turns:turn.example.org:443#x',
+]) {
+    assert.strictEqual(turn.normalizeTurnsUrl(bad), '', `${bad} is not a usable turns: URL`);
+    assert.strictEqual(turn.turnConfig({ TURN_TLS_URL: bad }).tlsUrl, '', `${bad} never reaches the config`);
+    out = turn.iceServers('u7', { ...plain, tlsUrl: bad });
+    assert.deepStrictEqual(out.iceServers.map((s) => s.urls), plainList, `the plain list survives TURN_TLS_URL=${bad}`);
+    out = turn.iceServers('u7', turn.turnConfig({ TURN_URL: 'turn:turn.example.org:3478', TURN_TLS_URL: bad, TURN_AUTH_SECRET: 'fixture' }));
+    assert.deepStrictEqual(out.iceServers.map((s) => s.urls), plainList, `the plain list survives TURN_TLS_URL=${bad} from the environment`);
+}
+// Valid forms still join: a bracketed IPv6 address, one transport.
+assert.strictEqual(turn.normalizeTurnsUrl('turns:[2001:db8::1]:443'), 'turns:[2001:db8::1]:443');
+assert.strictEqual(turn.normalizeTurnsUrl('turns:turn.example.org:443?transport=tcp'), 'turns:turn.example.org:443?transport=tcp');
+assert.strictEqual(turn.normalizeTurnsUrl('turns:192.0.2.7'), 'turns:192.0.2.7');
+
+// The same rule holds for TURN_URL itself: a bad one gives no list at all rather than one the browser refuses.
+for (const bad of ['turn:[::1]:bad', 'turn:turn.example.org:3478?transport=tcp&transport=udp', 'turn:turn.example.org:99999', 'turn:[zz]']) {
+    assert.strictEqual(turn.normalizeTurnUrl(bad), '', `${bad} is not a usable turn: URL`);
+    assert.deepStrictEqual(turn.iceServers('u7', { ...plain, url: bad }).iceServers, [], `TURN_URL=${bad} is left out`);
+}
+
+// The party desktop's TLS-on-443 check reads the exact port.
+assert.strictEqual(turn.turnUrlParts('turns:turn.example.org:4430').port, 4430);
+assert.strictEqual(turn.turnUrlParts('turns:turn.example.org').port, null);
+
 console.log('turn over tls: all checks passed');

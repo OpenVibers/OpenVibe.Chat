@@ -18,65 +18,49 @@
  * joins the list with the same credential and never replaces the plain entry.
  */
 const crypto = require('crypto');
+const net = require('net');
 const express = require('express');
 const cache = require('openvibe-shared/cache-policy');
 
 const TTL_SECONDS = 3600;
 
-/** turn:host[:port][?query] or turns:…, no credentials in it; '' when unusable. */
-function normalizeTurnUrl(raw) {
-    const v = String(raw || '').trim();
-    if (!v) return '';
-    const m = /^(turns?):(?:\/\/)?([^/?#@\s]+)([?][^#\s]*)?$/i.exec(v);
-    if (!m) return '';
-    const scheme = m[1].toLowerCase();
-    const hostport = m[2];
-    const query = m[3] || '';
-    // Validate host:port (port, if present, must be numeric 1-65535).
-    const hp = hostport.split('@').pop(); // strip any userinfo (shouldn't be there)
-    const portMatch = hp.match(/:(\d+)$/);
-    if (portMatch) {
-        const port = Number(portMatch[1]);
-        if (!Number.isInteger(port) || port < 1 || port > 65535) return '';
-    } else if (/:/.test(hp) && !/^\[/.test(hp)) {
-        // a colon that isn't an IPv6 bracket or port → invalid
-        const afterColon = hp.slice(hp.lastIndexOf(':') + 1);
-        if (!/^\d+$/.test(afterColon)) return '';
-    }
-    // Validate query parameters: only transport=tcp|udp allowed.
-    if (query) {
-        const params = new URLSearchParams(query.slice(1));
-        for (const [k, val] of params) {
-            if (k.toLowerCase() !== 'transport') return '';
-            if (!/^(tcp|udp)$/i.test(val)) return '';
-        }
-    }
-    return `${scheme}:${hostport}${query}`;
+const LABEL = '[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?';   // a DNS label (an underscore resolves in practice)
+const TURN_URL = new RegExp(`^(turns?):(?://)?(?:\\[([0-9A-Fa-f:.]+)\\]|(${LABEL}(?:\\.${LABEL})*))(?::(\\d{1,5}))?(?:\\?transport=(udp|tcp))?$`, 'i');
+
+/**
+ * The parts of a turn:/turns: URL a browser accepts, or null: a host name, an IPv4 address or a bracketed IPv6
+ * address, an optional numeric port 1-65535, and at most one transport=udp|tcp (Chromium refuses the whole
+ * RTCPeerConnection on a bad port, a bad address or a second parameter, before any other relay is tried).
+ * No credentials, path, fragment or other parameter.
+ */
+function turnUrlParts(raw) {
+    const m = TURN_URL.exec(String(raw || '').trim());
+    if (!m) return null;
+    if (m[2] !== undefined && !net.isIPv6(m[2])) return null;
+    const port = m[4] === undefined ? null : Number(m[4]);
+    if (port !== null && (port < 1 || port > 65535)) return null;
+    return {
+        scheme: m[1].toLowerCase(),
+        host: m[2] !== undefined ? `[${m[2].toLowerCase()}]` : m[3].toLowerCase(),
+        port,
+        transport: m[5] ? m[5].toLowerCase() : null,
+    };
 }
 
-/** turns:host[:port][?query] — the TURN-over-TLS sibling; '' when it is not a usable turns: URL. */
+function formatTurnUrl(p) {
+    return `${p.scheme}:${p.host}${p.port === null ? '' : `:${p.port}`}${p.transport ? `?transport=${p.transport}` : ''}`;
+}
+
+/** turn:host[:port][?transport=udp|tcp] or turns:…, no credentials in it; '' when unusable. */
+function normalizeTurnUrl(raw) {
+    const p = turnUrlParts(raw);
+    return p ? formatTurnUrl(p) : '';
+}
+
+/** turns:host[:port][?transport=…] — the TURN-over-TLS sibling; '' when it is not a usable turns: URL. */
 function normalizeTurnsUrl(raw) {
-    const v = String(raw || '').trim();
-    const m = /^(turns):(?:\/\/)?([^/?#@\s]+)([?][^#\s]*)?$/i.exec(v);
-    if (!m) return '';
-    const hostport = m[2];
-    const query = m[3] || '';
-    const portMatch = hostport.match(/:(\d+)$/);
-    if (portMatch) {
-        const port = Number(portMatch[1]);
-        if (!Number.isInteger(port) || port < 1 || port > 65535) return '';
-    } else if (/:/.test(hostport) && !/^\[/.test(hostport)) {
-        const afterColon = hostport.slice(hostport.lastIndexOf(':') + 1);
-        if (!/^\d+$/.test(afterColon)) return '';
-    }
-    if (query) {
-        const params = new URLSearchParams(query.slice(1));
-        for (const [k, val] of params) {
-            if (k.toLowerCase() !== 'transport') return '';
-            if (!/^(tcp|udp)$/i.test(val)) return '';
-        }
-    }
-    return `turns:${hostport}${query}`;
+    const p = turnUrlParts(raw);
+    return p && p.scheme === 'turns' ? formatTurnUrl(p) : '';
 }
 
 function turnConfig(env = process.env) {
@@ -102,24 +86,21 @@ function turnCredentials(tag = 'anon', cfg = turnConfig(), now = Date.now(), ttl
 function iceServers(tag = 'anon', cfg = turnConfig(), now = Date.now(), ttlSeconds = TTL_SECONDS) {
     const servers = [];
     let ephemeral = false;
-    if (cfg.url) {
+    // Every entry is checked here too (a caller may hand in its own cfg): one URL a browser refuses fails the
+    // whole RTCPeerConnection, so a bad entry is left out rather than passed along.
+    const primary = turnUrlParts(cfg.url);
+    if (primary) {
         const c = turnCredentials(tag, cfg, now, ttlSeconds);
         if (c) {
-            // The fallback replaces an explicit UDP transport rather than adding a second
-            // transport parameter (Chromium rejects invalid TURN URIs before it can connect).
-            const split = cfg.url.indexOf('?');
-            const base = split < 0 ? cfg.url : cfg.url.slice(0, split);
-            const query = new URLSearchParams(split < 0 ? '' : cfg.url.slice(split + 1));
-            const configuredTcp = query.getAll('transport').length === 1 && query.get('transport').toLowerCase() === 'tcp';
-            query.set('transport', 'tcp');
-            const tcp = `${base}?${query}`;
-            for (const urls of configuredTcp ? [cfg.url] : [cfg.url, tcp]) servers.push({ urls, username: c.username, credential: c.credential });
-            // The same relay over TLS, when one is configured: a turns: URL, never a turn: one, and never a
-            // second copy of an address the list already carries.
+            // The TCP fallback replaces an explicit UDP transport rather than adding a second one.
+            const urls = [formatTurnUrl(primary)];
+            if (primary.transport !== 'tcp') urls.push(formatTurnUrl({ ...primary, transport: 'tcp' }));
+            // The same relay over TLS, when one is configured: a valid turns: URL, never a turn: one, only next to a
+            // plain TURN_URL, and never a second copy of an address the list already carries. An unusable
+            // TURN_TLS_URL leaves the plain list exactly as it is.
             const tls = normalizeTurnsUrl(cfg.tlsUrl);
-            if (tls && !/^turns:/i.test(cfg.url) && !servers.some((s) => s.urls === tls)) {
-                servers.push({ urls: tls, username: c.username, credential: c.credential });
-            }
+            if (tls && primary.scheme === 'turn' && !urls.includes(tls)) urls.push(tls);
+            for (const u of urls) servers.push({ urls: u, username: c.username, credential: c.credential });
             ephemeral = c.ephemeral;
         }
     }
@@ -136,4 +117,4 @@ function createIceRoutes() {
     return router;
 }
 
-module.exports = { createIceRoutes, iceServers, turnCredentials, normalizeTurnUrl, normalizeTurnsUrl, turnConfig, TTL_SECONDS };
+module.exports = { createIceRoutes, iceServers, turnCredentials, normalizeTurnUrl, normalizeTurnsUrl, turnUrlParts, turnConfig, TTL_SECONDS };
