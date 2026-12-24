@@ -841,8 +841,9 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
             try {
                 const owner = await ctx.getUserById(broadcasterId);
                 channel = owner ? owner.username : null;
+                // An unlisted slot is named only to a reader already in it (Live #1887).
                 liveSlots = (await ctx.getManagedStreamsByUserId(broadcasterId) || [])
-                    .filter(ms => ms.is_currently_live)
+                    .filter(ms => ms.is_currently_live && (!Number(ms.is_unlisted) || (stream && Number(stream.managed_stream_id) === Number(ms.id))))
                     .map(ms => ({
                         managed_stream_id: ms.id,
                         slug: ms.slug,
@@ -890,7 +891,7 @@ async function channelHistory(req, res) {
             channelSubject = owner?.subject_id || null;
             channel = owner ? owner.username : null;
             liveSlots = (await ctx.getManagedStreamsByUserId(userId) || [])
-                .filter(ms => ms.is_currently_live)
+                .filter(ms => ms.is_currently_live && !Number(ms.is_unlisted))
                 .map(ms => ({ managed_stream_id: ms.id, slug: ms.slug, title: ms.title, live_session_id: ms.live_session_id }));
         } catch { /* non-critical */ }
         res.json({ ...out, liveSlots, channel, channel_subject_id: channelSubject, activeStreamId: null, activeManagedId: null });

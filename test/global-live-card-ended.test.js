@@ -189,7 +189,7 @@ t('a card a moderator removed is never sent again, and its recording then stands
 t('a failed state read is not "ended": the card stays as posted and the page still answers', async () => {
     const db = require('../server/db/database');
     const all = db.all;
-    db.all = async (sql, params) => { if (/FROM ctx_streams WHERE id IN/.test(sql)) throw new Error('fixture: read failed'); return all(sql, params); };
+    db.all = async (sql, params) => { if (/FROM ctx_streams s\s+LEFT JOIN ctx_managed_streams ms ON ms\.id = s\.managed_stream_id WHERE s\.id IN/.test(sql)) throw new Error('fixture: read failed'); return all(sql, params); };
     try {
         const r = await h.http('GET', '/api/chat/global/history');
         assert.strictEqual(r.status, 200);

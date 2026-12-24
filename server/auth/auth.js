@@ -54,6 +54,19 @@ function apiTokenAllows(req, scopes) {
 }
 
 /**
+ * What an hbt_ API token may do on /ws/chat (docs/api-tokens.md on Live: `chat` sends and receives, `read` reads).
+ * 'read' (join a stream's chat, a room or an inbox and read it) takes `read` or `chat`; 'send' (a line, a command, a
+ * room message, deleting one's own lines, the room's clock and remote) takes the scope /api/chat writes take. Any
+ * other token (`control`, `stream` only, no scopes) does neither.
+ */
+function apiTokenAllowsSocket(scopes, action) {
+    const list = Array.isArray(scopes) ? scopes : [];
+    const send = TOKEN_WRITE_SCOPES.find(([prefix]) => prefix === '/api/chat')[1];
+    const allowed = action === 'send' ? send : action === 'read' ? ['read', ...send] : [];
+    return allowed.some((sc) => list.includes(sc));
+}
+
+/**
  * Extract the token and where it came from: the Bearer header or the Network `ov_token` cookie. Live's legacy
  * `token` cookie is not read (Live no longer sets it; compatibility register C-05). Internal: extractToken returns
  * the token alone.
@@ -252,6 +265,7 @@ async function requireAdmin(req, res, next) {
 module.exports = {
     isDmPath, isDmRead,
     apiTokenAllows,
+    apiTokenAllowsSocket,
     extractToken,
     requestUser,
     extractWsToken,
