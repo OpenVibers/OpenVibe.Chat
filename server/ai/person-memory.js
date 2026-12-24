@@ -30,6 +30,34 @@ async function optedOut(userId) {
     return !!(row && Number(row.opted_out));
 }
 
+// Who may read a person's notes: 'public' (the default, also for every row and account made before the choice existed), 'private'
+// (made as before, read only by the person) or 'off' (none kept, none made). A lookup that fails throws: a caller never takes it
+// for public.
+async function visibility(userId) {
+    const row = await db.get('SELECT opted_out, private_notes FROM person_chat_memory_settings WHERE user_id = ?', [userId]);
+    if (row && Number(row.opted_out)) return 'off';
+    return row && Number(row.private_notes) ? 'private' : 'public';
+}
+
+// The one gate every read that is not the person's own goes through: the name card, the channel timeline and the people API
+// (Live's search documents and its AI read them as a stranger). The viewer is a Chat user id, or null for a stranger.
+async function shownTo(userId, viewerId = null) {
+    if (viewerId != null && Number(viewerId) === Number(userId)) return !(await optedOut(userId));
+    return (await visibility(userId)) === 'public';
+}
+
+// The person's choice. 'off' forgets as before; coming back from off forgets what was said while it was off. The private flag is
+// written first, so a note the worker saves in between is never public for a moment.
+async function setVisibility(userId, choice) {
+    if (!['public', 'private', 'off'].includes(choice)) throw new Error('visibility must be public, private or off');
+    if (choice === 'off') return forget(userId, true);
+    const wasOff = await optedOut(userId);
+    await db.run(`INSERT INTO person_chat_memory_settings (user_id, private_notes, updated_at) VALUES (?, ?, ov_now())
+        ON CONFLICT (user_id) DO UPDATE SET private_notes = excluded.private_notes, updated_at = excluded.updated_at`,
+    [userId, choice === 'private' ? 1 : 0]);
+    if (wasOff) await forget(userId, false);
+}
+
 async function forget(userId, optOut = true) {
     const last = await db.get('SELECT COALESCE(MAX(id), 0) AS id FROM chat_messages WHERE user_id = ?', [userId]);
     const user = await db.get('SELECT username FROM ctx_users WHERE id = ?', [userId]);
@@ -223,4 +251,4 @@ function start() {
 }
 function stop() { if (timer) clearInterval(timer); timer = null; }
 
-module.exports = { ENABLED, CAP_USD, tick, start, stop, read, forget, optedOut, spentToday, week, month };
+module.exports = { ENABLED, CAP_USD, tick, start, stop, read, forget, optedOut, visibility, shownTo, setVisibility, spentToday, week, month };
