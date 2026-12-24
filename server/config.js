@@ -214,7 +214,9 @@ module.exports = {
     // "Your lines in the log" (/logs/mine, server/archive/mine.js): a relayed name proves itself with a claim code and
     // takes its own lines out. ON by default since 2026-12-23, like the log itself. CHAT_LOGS_MINE=0 leaves it to signed-in
     // staff: for everybody else there is no such page and no link to it.
-    logsMine: { open: bool(process.env.CHAT_LOGS_MINE, true) },
+    // CHAT_LOGS_MINE_OFF=1 lets a proven name switch the log off for its new lines too; off by default (only signed-in
+    // staff see the switch, and a name whose log is already off can still switch it back on).
+    logsMine: { open: bool(process.env.CHAT_LOGS_MINE, true), logOff: bool(process.env.CHAT_LOGS_MINE_OFF, false) },
 
     // Custom emotes (Live's /api/emotes moved here, plan T3 step 1). Uploaded image bytes go to
     // OpenVibe.Media (media, below); the limits and provider cache TTLs are Live's own values.
