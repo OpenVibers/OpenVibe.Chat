@@ -153,9 +153,15 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     public (the default), private (still made, read only by the person: the name card `/api/chat/ai/user/:id`,
     `/api/chat/ai/timeline/:name` and this API answer strangers and the channel owner as if there were none)
     or off (deleted, none made).
+    When a moderator removes a chat line from someone with an account on request (`server/archive/removal.js`), that
+    account's notes are deleted in the same transaction (the profile and timeline, scope `user`, and the day/week/month
+    records). The person's own choice stays. Both jobs then read only lines said after that, and a job that was writing
+    while the removal came in keeps nothing.
     A relayed name proven on `/logs/mine` gets the same three for its relay insight (`/api/chat/ai/relay/:platform/:username`),
     on the name's page there: private answers `insight: null` to everybody but the owner signed in, off deletes it and the AI
-    makes no more, and back from off it reads only the lines said after (`server/ai/relay-notes.js`).
+    makes no more, and back from off it reads only the lines said after (`server/ai/relay-notes.js`). While off, the Global,
+    room and channel summaries leave its lines out too, the way they leave out a person who turned AI off, and back from off
+    they read only what it said after (`sharedRows`, through `consent.roomRows`).
 
 ## How it fits the network
 
@@ -1055,5 +1061,5 @@ Part of the [OpenVibe network](https://openvibe.network). Built in the open by [
 <!-- versions:start -->
 - openvibe-contracts: v0.494.0
 - openvibe-sdk: v0.243.0
-- openvibe-shared: v4.502.0
+- openvibe-shared: v4.506.0
 <!-- versions:end -->
