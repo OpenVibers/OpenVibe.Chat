@@ -874,6 +874,14 @@ async function authenticate(token) {
     const user = await p;
     return user ? { ...user } : null;
 }
+/**
+ * Whether Live itself answered for this token within its cache time (a user, or "no such token"), as opposed to Live
+ * being unreachable: authenticate() answers null for both, and a caller that acts on "revoked" must tell them apart.
+ */
+function authAnswered(token) {
+    const hit = token ? _auth.get(tokenKey(token)) : null;
+    return !!hit && hit.until > Date.now();
+}
 /** Why the last resolution of this token failed: 'invalid' (bad/expired) or 'unresolved' (no account). */
 function authFailureReason(token) {
     const hit = token ? _auth.get(tokenKey(token)) : null;
@@ -1148,7 +1156,7 @@ module.exports = {
     // lifecycle
     start, stop, sync, tick, warm, syncStatus,
     // identity + users
-    authenticate, authFailureReason, upsertUser, refreshUser, reconcileUserNames, invalidateUser, subjectFor,
+    authenticate, authAnswered, authFailureReason, upsertUser, refreshUser, reconcileUserNames, invalidateUser, subjectFor,
     getUserById, getUserByUsername, getUserBySubject, getUserByDisplayName, ensureUsers, ensureUserByUsername,
     // streams + channels
     getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot,

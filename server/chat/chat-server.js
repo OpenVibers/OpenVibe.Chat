@@ -58,6 +58,8 @@ const TOKEN_REFUSALS = {
     send: 'This API token cannot send messages. It needs the chat scope.',
     gone: 'This API token no longer works, so nothing was sent.',
 };
+// A socket whose API token may not read (no read or chat scope, revoked, or now another account) is closed with this.
+const TOKEN_REFUSED_CLOSE = 4003;
 
 const DEBUG_DM_DELIVERY = process.env.DEBUG_DM_DELIVERY === '1';
 
@@ -371,6 +373,13 @@ class ChatServer {
             ws.off('close', onEarlyClose);
             ws.off('error', onEarlyClose);
             if (closedEarly || ws.readyState !== WebSocket.OPEN) return;
+            // The address's ?stream= (and, without one, the global feed) is a join: a token that may not read is
+            // refused here, before it is in any room or receives anything of the account (apiTokenAllowsSocket).
+            if (isApiTokenUser(user) && !apiTokenAllowsSocket(user.scopes, 'read')) {
+                try { ws.send(JSON.stringify({ type: 'error', code: 'token.scope', message: TOKEN_REFUSALS.read, for: 'connect' })); } catch { /* closing anyway */ }
+                try { ws.close(TOKEN_REFUSED_CLOSE, 'API token scope'); } catch { /* already gone */ }
+                return;
+            }
             this._registerConnection(ws, req, { ip, streamId, user, early, tokenIat: user ? session.tokenIat(token) : null, apiToken: isApiTokenUser(user) ? token : null });
             if (tokenInUrl) {
                 this.sendTo(ws, { type: 'system', code: 'token_in_url', message: 'A token in the address is ignored, so this socket is not signed in. Send it as an "Authorization: Bearer" header when connecting, or as "token" in your join message: https://openvibe.live/docs/api-tokens#websocket-chat' });
@@ -509,6 +518,13 @@ class ChatServer {
         if (same && apiTokenAllowsSocket(fresh.scopes, action)) return false;
         const ref = msg && typeof msg.ref === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(msg.ref) ? msg.ref : undefined;
         this.sendTo(ws, { type: 'error', code: same ? 'token.scope' : 'token.invalid', message: same ? TOKEN_REFUSALS[action] : TOKEN_REFUSALS.gone, for: msg && msg.type, ref });
+        // A token that may not read any more (revoked, another account, cut to `control`) must not keep the stream, the
+        // room or the account's DMs this socket already receives: it is closed. Only when Live answered so: while Live
+        // cannot be reached the send is refused, and the socket stays as it was.
+        if (!(same && apiTokenAllowsSocket(fresh.scopes, 'read')) && (same || ctx.authAnswered(token))) {
+            client.tokenRefused = true;
+            try { ws.close(TOKEN_REFUSED_CLOSE, 'API token scope'); } catch { /* already gone */ }
+        }
         return true;
     }
 
@@ -538,7 +554,7 @@ class ChatServer {
             return;
         }
         const client = this.clients.get(ws);
-        if (!client) return;
+        if (!client || client.tokenRefused) return;
         // An API token sends only with the chat scope, asked again before every send.
         if (TOKEN_SENDS.has(msg.type) && await this._tokenRefuses(ws, client, 'send', msg)) return;
 

@@ -105,9 +105,13 @@ kind, the type, the poster, the playback, the length, the size) beside the messa
   2026-10-10); a token in the URL gets a `system` frame saying to use the header or `join`.
 - An `hbt_` API token on `/ws/chat` does what its scopes say (`apiTokenAllowsSocket` in server/auth/auth.js):
   `read` or `chat` joins a stream's chat, a room or an inbox; only `chat` sends (lines, commands, room messages,
-  self-delete, the room's clock and remote). The token is resolved again before every join and send, so one revoked
-  while connected stops within Live's one-minute auth cache. A refusal is one `error` frame (`token.scope`,
-  `token.invalid`) and nothing is stored. People with a session are not affected.
+  self-delete, the room's clock and remote). The upgrade is a join too (`?stream=`, or the global feed): a token that
+  may not read gets one `error` frame (`for: 'connect'`) and the socket is closed with 4003. The token is resolved
+  again before every join and send, so one revoked while connected stops at its next join or send once Live's
+  one-minute auth cache runs out. A refusal is one `error` frame (`token.scope`, `token.invalid`) and nothing is
+  stored; when the token may not read any more (revoked, cut to `control`) the socket is closed with 4003 as well, but
+  not while Live cannot be reached (`live-context.authAnswered`): then the send is only refused. People with a session
+  are not affected.
 - The `ov_token` cookie only exempts staff from a network/IP ban at upgrade.
 - Services use client-credentials tokens for audience `openvibe.chat`, checked per capability
   (`chat.live_bridge.write`, `chat.message.send`, `chat.presence.read`, `chat.moderation.read`, …).
