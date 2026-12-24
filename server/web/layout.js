@@ -185,7 +185,8 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
  * pick block is written for the page, because there is one per block), site ({ name, service, links }: a page served
  * on another of Chat's hosts, openvibe.party, in the same Frame under its own name), mainAttrs (attributes for the
  * <main>, e.g. openvibe.party's data-party="<slug>"), party (a watch party's page: Shared's player.css/player.js and
- * ov-sync.js, then public/web/party.css and party.js, Opus's design).
+ * ov-sync.js, then public/web/party.css and party.js, Opus's design), canonical: false (no canonical link or og:url:
+ * a party's address carries its key, and a phone's Share would send the bare one).
  */
 function renderPage(o) {
     const { config } = o;
@@ -197,7 +198,7 @@ function renderPage(o) {
     // fullTitle: a page that names the site itself (the front page) takes no suffix.
     const title = o.fullTitle || (o.title ? `${o.title} · ${siteName}` : siteName);
     let head = sharedSeo.headTags({
-        title, description: o.description || DEFAULT_DESCRIPTION, canonical: `${config.web.baseUrl}${o.path || '/'}`,
+        title, description: o.description || DEFAULT_DESCRIPTION, canonical: o.canonical === false ? undefined : `${config.web.baseUrl}${o.path || '/'}`,
         robots: o.robots, siteName, type: 'website', jsonLd: o.jsonLd,
         // train: given only by a page that asked (the chat log, server/archive/ai-training.js); anything but true adds
         // noai, noimageai. Not given keeps the site's default.

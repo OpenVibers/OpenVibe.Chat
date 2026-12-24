@@ -293,6 +293,10 @@ function apiBridge(apiRouter, apiPath, { body, ok, fail }) {
  * A file address (robots.txt, sitemap.xml, /.well-known/…), not a page: it never has a Markdown twin. A trailing slash
  * does not make it a page: Express routes /robots.txt/ to /robots.txt, so it is the same file (SEARCH-02 review, 12-22).
  */
+// A request this router sent to the agent layer for its Markdown-first Accept alone, and one the layer sent back.
+const PREFERS_MARKDOWN = Symbol('prefers Markdown');
+const TWIN_DECLINED = Symbol('no twin, the page');
+
 const isFilePath = (p) => { const f = p.replace(/\/+$/, ''); return /\.[a-z0-9]{1,12}$/i.test(f) || /^\/\.well-known\//i.test(f); };
 
 function createWebRoutes({ config }) {
@@ -302,13 +306,25 @@ function createWebRoutes({ config }) {
     // rest of /.well-known/ is this router's — security.txt above all).
     // A preference alone is for pages: a file (robots.txt, llms.txt, sitemap.xml, security.txt) has no twin, and
     // sent to the layer it answered an agent's Markdown-first Accept with the JSON 404 (SEARCH-02, 12-22).
+    // A page the layer has no twin for (a signed-in person's /messages, /settings, a private room) comes back here by
+    // pagesAfterTwin below and is the page itself, in HTML: before 12-23 the layer's "no twin" went on to the JSON 404.
     router.use((req, res, next) => {
+        if (req[TWIN_DECLINED]) return next();
         const p = String(req.path || '');
         const agentPath = p === '/.well-known/agent.json' || p === '/.well-known/mcp.json' || p === '/.well-known/mcp';
-        if (agentPath || p.endsWith('.md') || (req.query && req.query.format === 'markdown')
-            || (!isFilePath(p) && req.accepts(['html', 'text/markdown']) === 'text/markdown')) return next('router');
+        if (agentPath || p.endsWith('.md') || (req.query && req.query.format === 'markdown')) return next('router');
+        if (!isFilePath(p) && req.accepts(['html', 'text/markdown']) === 'text/markdown') {
+            req[PREFERS_MARKDOWN] = true;
+            return next('router');
+        }
         return next();
     });
+    /** Mounted after the agent layer: a reader who only preferred Markdown, and got no twin, gets the page. */
+    router.pagesAfterTwin = (req, res, next) => {
+        if (!req[PREFERS_MARKDOWN] || req[TWIN_DECLINED] || res.headersSent) return next();
+        req[TWIN_DECLINED] = true;
+        return router(req, res, next);
+    };
     const site = config.web.baseUrl;
     const siteOrigin = (() => { try { return new URL(site).origin; } catch { return null; } })();
     const webConfig = { ...config, baseUrl: site };
@@ -638,7 +654,7 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
         const requests = contacts.requests || [];
         // A friend request is answered in place (2026-11-15 redo): Accept or Decline, and the page comes back here.
         const answerForm = (r, act, label, quiet) => `<form class="oc-inline" method="post" action="/messages/contacts/${Number(r.id)}/${act}"><input type="hidden" name="next" value="/activity"><button type="submit"${quiet ? ' class="oc-button--quiet"' : ''}>${label}</button></form>`;
-        const requestRows = requests.map((r) => `<li class="oc-row oc-act-row"><span class="oc-act-who">${ui.initials(r.display_name || r.username || '?', null, { avatarUrl: r.avatar_url })}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(r, r.username)}>${esc(r.display_name || r.username || '?')}</strong></span><span class="oc-row-sub">@${esc(r.username || '')} asked to be your friend</span></span></span><span class="oc-act-answer">${answerForm(r, 'accept', 'Accept', false)}${answerForm(r, 'remove', 'Decline', true)}</span></li>`);
+        const requestRows = requests.map((r) => `<li class="oc-row oc-act-row"><span class="oc-act-who">${ui.initials(r.display_name || r.username || '?', null, { avatarUrl: r.avatar_url, subject: shell.subjectOf(r) })}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(r, r.username)}>${esc(r.display_name || r.username || '?')}</strong></span><span class="oc-row-sub">@${esc(r.username || '')} asked to be your friend</span></span></span><span class="oc-act-answer">${answerForm(r, 'accept', 'Accept', false)}${answerForm(r, 'remove', 'Decline', true)}</span></li>`);
         const convRows = dms.filter((d) => d.unread).map((d) => convRow({ href: `/messages/${d.id}`, title: d.title, preview: d.preview, at: d.at, unread: d.unread, personPresence: d.presence, avatarUrl: d.avatarUrl, who: d.who || null }));
         const serverBlocks = busy.map((sv, i) => `<li class="oc-act-server"><a class="oc-act-server-head" href="/s/${esc(sv.slug)}">${ui.serverMark(sv)}<strong>${esc(sv.name)}</strong></a>
 <ul class="oc-act-chans">${busyChannels[i].map((ch) => `<li><a class="oc-chan is-unread" href="/s/${esc(sv.slug)}/${esc(ch.slug)}">${ch.kind === 'voice' ? IC.voice : '<span class="oc-chan-hash" aria-hidden="true">#</span>'}<span class="oc-chan-name">${esc(ch.name)}</span><span class="oc-chan-dot" aria-label="${ch.unread} unread">${ch.unread > 99 ? '99+' : ch.unread}</span></a></li>`).join('')}</ul></li>`);

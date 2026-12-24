@@ -450,6 +450,8 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
         descriptor: require('./agent-descriptor'),
         render: require('./web/agent-pages').createAgentPages({ router: webRoutes }).renderPublicPage,
     });
+    // A page asked for with Markdown first in Accept that has no twin (a signed-in person's /messages) is the page itself.
+    app.use(webRoutes.pagesAfterTwin);
 
     app.use((req, res) => res.status(404).json({ error: 'Not found' }));
     app.use((err, req, res, _next) => {

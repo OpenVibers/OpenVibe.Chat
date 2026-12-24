@@ -108,6 +108,12 @@
 .oc-chan .oc-i { width: 16px; height: 16px; }
 .oc-voice-people { list-style: none; margin: 0 0 4px; padding: 0 8px 0 32px; }
 .oc-voice-people li { font-size: .8rem; color: var(--oc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Each person by their face and name (plan 06 ID-02); one with a known subject links to their page. */
+.oc-voice-person { display: flex; align-items: center; gap: 6px; min-height: 28px; min-width: 0; color: inherit; text-decoration: none; }
+.oc-voice-person > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.oc-voice-person .oc-av { width: 20px; height: 20px; font-size: .55rem; }
+a.oc-voice-person:hover, a.oc-voice-person:focus-visible { color: var(--oc-text); }
+@media (pointer: coarse) { a.oc-voice-person { min-height: 44px; } }
 
 /* The you-bar at the foot of the side column. */
 /* The you-bar spans the column (the side's 8 px padding was a gap the rows showed through) and casts a soft edge, so the

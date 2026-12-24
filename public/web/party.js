@@ -1002,26 +1002,66 @@
           ib.disabled = false; flash('A new invite link could not be made. Try again.');
         });
       }
-      // The sheet opens only on a live party; the one it opened is kept, so End can close it (shareSheet).
-      var open = function () {
-        if (ended) return;
-        window.OVShare.open({ url: url, title: data.title || 'Watch with me', kind: 'party', id: slug });
-        var sheets = document.querySelectorAll('dialog.ov-share');
-        shareSheet = sheets.length ? sheets[sheets.length - 1] : null;
-      };
-      if (window.OVShare) return open();
-      var s = document.createElement('script');
-      s.src = '/shared/ov-share.js';
-      s.onload = function () { if (window.OVShare) open(); };
-      s.onerror = function () {
-        if (ended) return;
-        var note = function (text) { if (!ended) flash(text); };
-        if (navigator.clipboard) navigator.clipboard.writeText(url).then(function () { note('Invite link copied'); }, function () { note(url); });
-        else flash(url);
-      };
-      document.head.appendChild(s);
+      openSheet(url);
     });
     invite.appendChild(ib);
+  }
+  // Shared's share sheet (the link and a QR code); without it, the link is copied. Used by Invite and the Share step.
+  // The sheet opens only on a live party; the one it opened is kept, so End can close it (shareSheet).
+  function openSheet(url) {
+    var open = function () {
+      if (ended) return;
+      window.OVShare.open({ url: url, title: data.title || 'Watch with me', kind: 'party', id: slug });
+      var sheets = document.querySelectorAll('dialog.ov-share');
+      shareSheet = sheets.length ? sheets[sheets.length - 1] : null;
+    };
+    if (window.OVShare) return open();
+    var s = document.createElement('script');
+    s.src = '/shared/ov-share.js';
+    s.onload = function () { if (window.OVShare) open(); };
+    s.onerror = function () {
+      if (ended) return;
+      var note = function (text) { if (!ended) flash(text); };
+      if (navigator.clipboard) navigator.clipboard.writeText(url).then(function () { note('Invite link copied'); }, function () { note(url); });
+      else flash(url);
+    };
+    document.head.appendChild(s);
+  }
+
+  // ── the Share step, right after the host starts the party ────────────────────
+  // 12-05 at 390x844: the host's room opened, but the bare address they copied gave the guest a 404. The shell draws
+  // this step only for the host, on a link whose key opens the party; it shows that link (the key included), with
+  // Copy and Share. Done hides it for this tab.
+  var shareStep = root.querySelector('[data-party-share]');
+  var shareLink = shareStep && !guest && !data.ended_at ? inviteUrl() : '';
+  var SHARED_KEY = 'ov-party-shared:' + slug, shareDone = false;
+  try { shareDone = sessionStorage.getItem(SHARED_KEY) === '1'; } catch (e) { /* storage blocked */ }
+  if (shareStep && /[?&]k=/.test(shareLink) && !shareDone) {
+    var linkBox = el('input', 'pt-share-link');
+    linkBox.type = 'text'; linkBox.readOnly = true; linkBox.value = shareLink;
+    linkBox.setAttribute('aria-label', 'Invite link');
+    linkBox.addEventListener('focus', function () { linkBox.select(); });
+    var shareRow = el('div', 'pt-share-row');
+    var copyBtn = el('button', 'pt-share-copy', 'Copy link'); copyBtn.type = 'button';
+    var sendBtn = el('button', 'pt-share-send', 'Share'); sendBtn.type = 'button';
+    var doneBtn = el('button', 'pt-share-done', 'Done'); doneBtn.type = 'button';
+    var copyLine = el('p', 'pt-share-said'); copyLine.setAttribute('role', 'status');
+    copyBtn.addEventListener('click', function () {
+      var said = function (ok) {
+        copyLine.textContent = ok ? 'Link copied. Send it to your friends.' : 'Copy did not work. Press and hold the link to copy it.';
+        if (!ok) { linkBox.focus(); linkBox.select(); }
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(shareLink).then(function () { said(true); }, function () { said(false); });
+      else said(false);
+    });
+    sendBtn.addEventListener('click', function () { openSheet(shareLink); });
+    doneBtn.addEventListener('click', function () {
+      shareStep.hidden = true;
+      try { sessionStorage.setItem(SHARED_KEY, '1'); } catch (e) { /* storage blocked */ }
+    });
+    shareRow.appendChild(copyBtn); shareRow.appendChild(sendBtn); shareRow.appendChild(doneBtn);
+    shareStep.appendChild(linkBox); shareStep.appendChild(shareRow); shareStep.appendChild(copyLine);
+    shareStep.hidden = false;
   }
 
   // ── the end, while the page is open ──────────────────────────────────────────
@@ -1059,7 +1099,8 @@
     shareSheet = null;
     // A Radio party's card says what played no more: it is the empty card a reopened page shows.
     if (np) { np.textContent = ''; frame.classList.remove('is-empty'); }
-    [bar, musicBox, radioBox, form, ib, endBtn, layoutButton, noteJoin].forEach(function (node) { if (node && node.remove) node.remove(); });
+    // The Share step goes too: its link opens an ended party no more (the reopened page draws no step).
+    [bar, musicBox, radioBox, form, ib, endBtn, layoutButton, noteJoin, shareStep].forEach(function (node) { if (node && node.remove) node.remove(); });
     drift.hidden = true;
     if (empty.parentNode) empty.textContent = 'Nobody wrote here.';
     var line = head.querySelector('.oc-party-ended');

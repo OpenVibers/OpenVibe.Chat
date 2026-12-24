@@ -324,11 +324,16 @@ router.patch('/messages/:id', requireAuth, limits('chat.message.edit', { minute:
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id < 1) return res.status(404).json({ error: 'No such message' });
     try {
-        const message = await messageEdits.edit(id, req.user, req.body && req.body.message);
+        const { global_shown: shown, global_retract: retract, ...message } = await messageEdits.edit(id, req.user, req.body && req.body.message);
         const frame = { type: 'chat_edited', id, message };
         const chatServer = require('./chat-server');
         if (message.channel_user_id || message.stream_id) await chatServer.broadcastToChannelRoom(message.channel_user_id, message.stream_id, frame);
-        await chatServer.broadcastGlobal(frame);
+        // A mirrored line edited into what Global does not show stays edited in its own room and leaves Global, as a
+        // new line's run guard retracts it (chat-server): the new words never reach a Global socket. An edit that
+        // completes a slur spelled across the author's short lines takes those lines off Global with it.
+        const gone = [...(shown ? [] : [id]), ...retract];
+        if (gone.length) await chatServer.broadcastGlobal({ type: 'delete-messages', ids: gone });
+        if (shown) await chatServer.broadcastGlobal(frame);
         return res.json({ message });
     } catch (err) { return res.status(err.status || 500).json({ error: err.status ? err.message : 'Failed to edit message' }); }
 });
