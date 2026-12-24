@@ -574,9 +574,9 @@ async function logRelayMessage({ platform, channel = null, channelName = null, u
     if (!RELAY_LOG_PLATFORMS.has(p) || !name || !text.trim()) return { changes: 0 };
     const ch = channel == null || channel === '' ? null : String(channel).slice(0, 120);
     const at = sentAt && !Number.isNaN(Date.parse(sentAt)) ? new Date(sentAt).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '').replace('Z', '') : null;
-    // The raw name, folded as a claim folds it (the claim proof on this path reads the same raw name): "[VIP] LoudFan" is
-    // its own person, though the shown name and username_key lose the bracket. The "log off" switch compares this.
-    const sender = String(username || '').trim().toLowerCase();
+    // The sender as a claim folds it: "[VIP] LoudFan" is its own person, though the shown name and username_key lose the
+    // bracket; a listener that passes Live's "[RS] LoudFan" means LoudFan. The "log off" switch compares this.
+    const sender = require('../archive/claims').senderKeyOf(p, username);
     return await run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, sender_key, message, avatar_url, sent_at, via_stream_id, hidden_on_openvibe)
         SELECT ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ov_now()), ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM relay_log l WHERE l.platform = ? AND l.external_channel IS NOT DISTINCT FROM ? AND l.username_key = ?

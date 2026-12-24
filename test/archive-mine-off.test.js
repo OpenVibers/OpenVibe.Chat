@@ -139,14 +139,15 @@ t('a raw name in brackets is its own name: "[VIP] BoldFan" and "BoldFan" each sw
     // name loses the bracket, but the switch is the proven raw name's alone.
     const vip = await prove('[VIP] BoldFan'), plainName = await prove('BoldFan');
     const vipLines = async (tag) => [await relayLog('[VIP] BoldFan', `tulip vip ${tag}`), await chatCopy('[RS] [VIP] BoldFan', `tulip vip copy ${tag}`)];
-    const plainLines = async (tag) => [await relayLog('BoldFan', `tulip bold ${tag}`), await chatCopy('[RS] BoldFan', `tulip bold copy ${tag}`)];
+    // A listener that passes Live's own "[RS] BoldFan" means BoldFan too.
+    const plainLines = async (tag) => [await relayLog('BoldFan', `tulip bold ${tag}`), await relayLog('[RS] BoldFan', `tulip bold labelled ${tag}`), await chatCopy('[RS] BoldFan', `tulip bold copy ${tag}`)];
     assert.match((await go('POST', `${plainName.path}/log`, { jar: plainName.jar, form: { log: 'off' } })).loc, /done=off&n=1/);
     for (const ref of await plainLines('while bold off')) assert.ok(await hidden(ref), `BoldFan's own: ${ref}`);
     for (const ref of await vipLines('while bold off')) assert.ok(await visible(ref), `[VIP] BoldFan is someone else: ${ref}`);
     assert.match((await go('POST', `${vip.path}/log`, { jar: vip.jar, form: { log: 'off' } })).loc, /done=off&n=1/);
     for (const ref of await vipLines('while both off')) assert.ok(await hidden(ref), `[VIP] BoldFan's own: ${ref}`);
     const found = (await go('GET', '/logs/search?q=tulip')).text;
-    assert.ok(!/tulip bold (copy )?while bold off|tulip vip (copy )?while both off/.test(found), 'search');
+    assert.ok(!/tulip bold (copy |labelled )?while bold off|tulip vip (copy )?while both off/.test(found), 'search');
     assert.deepStrictEqual((await h.db.all("SELECT name_key FROM archive_name_offs WHERE name_key LIKE '%boldfan' ORDER BY id")).map((r) => r.name_key), ['boldfan', '[vip] boldfan']);
 });
 
