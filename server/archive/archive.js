@@ -1,6 +1,6 @@
 'use strict';
 
-const { publicArchiveChat, relaySourcePlatform } = require('./chat-eligibility');
+const { publicArchiveChat, relaySourcePlatform, offDuring, LOG_OFF_SETTLE_MIN } = require('./chat-eligibility');
 /**
  * The public chat archive (plan-public-chat-1218, piece 1): the one layer every
  * surface (crawlable pages, the public API, the SDK) reads through, with the
@@ -17,7 +17,8 @@ const { publicArchiveChat, relaySourcePlatform } = require('./chat-eligibility')
  *     rooms or servers, whispers, or the support inbox.
  *   - removed stays removed: is_deleted, archive_removed_at (archive-only removal approval),
  *     is_filtered and any auto_delete_at row never appears; an opted-out person (archive_opt_outs, by subject) loses
- *     every message at once. Native account messages with no subject stay out too —
+ *     every message at once; a relayed name whose log was switched off (archive_name_offs) loses the lines it said
+ *     while it was off. Native account messages with no subject stay out too —
  *     projection present or missing (neither table requires a matching ctx_users row):
  *     relay and guest rows (no user_id) and explicit AI room replies are unaffected.
  *     A deleted account's rows stay in under their stamped subject.
@@ -55,6 +56,7 @@ const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ROOM_KINDS = "('community', 'party')";
 
 const PUBLIC_DAYS_MAX = 10000;
+// LOG_OFF_SETTLE_MIN (server/archive/chat-eligibility.js): how long a relayed name's chat copies stay out after its log is back on.
 
 // after/before (chat.archive-request@1): an ISO date or instant, read inclusively. A bare date as the
 // upper bound runs to the end of that day, so "from 2026-12-22 to 2026-12-22" is that whole day, not
@@ -196,7 +198,9 @@ function createChatArchive(db) {
             rl.message AS text, NULL::bigint AS reply_to_id, NULL AS edited_at,
             rl.external_channel AS _relay_channel, rl.external_channel_name AS _relay_channel_name`;
     const LOG_FROM = 'relay_log rl';
-    const LOG_PUBLIC = "rl.platform IN ('rs', 'twitch', 'kick', 'youtube') AND rl.archive_removed_at IS NULL";
+    const LOG_PUBLIC = `rl.platform IN ('rs', 'twitch', 'kick', 'youtube') AND rl.archive_removed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM archive_name_offs nf WHERE nf.platform = rl.platform AND nf.name_key = COALESCE(rl.sender_key, rl.username_key)
+            AND (${offDuring('rl.sent_at')} OR ${offDuring('rl.logged_at')}))`;
 
     function authorOf(row) {
         if (row._ctx_username || row._ctx_display) {
@@ -546,4 +550,4 @@ function createChatArchive(db) {
     return { messages, search, message, person, personPage, relayDays, publicDays, busiestRooms };
 }
 
-module.exports = { createChatArchive, timeBound, PUBLIC_DAYS_MAX };
+module.exports = { createChatArchive, timeBound, PUBLIC_DAYS_MAX, LOG_OFF_SETTLE_MIN };

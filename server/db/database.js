@@ -575,12 +575,16 @@ async function logRelayMessage({ platform, channel = null, channelName = null, u
     if (!RELAY_LOG_PLATFORMS.has(p) || !name || !text.trim()) return { changes: 0 };
     const ch = channel == null || channel === '' ? null : String(channel).slice(0, 120);
     const at = sentAt && !Number.isNaN(Date.parse(sentAt)) ? new Date(sentAt).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '').replace('Z', '') : null;
-    return await run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, message, avatar_url, sent_at, via_stream_id, hidden_on_openvibe)
-        SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ov_now()), ?, ?
+    // The sender as a claim folds it: "[VIP] LoudFan" is its own person, though the shown name and username_key lose the
+    // bracket; a listener that passes Live's "[RS] LoudFan" means LoudFan. The "log off" switch compares this.
+    const sender = require('../archive/claims').senderKeyOf(p, username);
+    return await run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, sender_key, message, avatar_url, sent_at, via_stream_id, hidden_on_openvibe)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ov_now()), ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM relay_log l WHERE l.platform = ? AND l.external_channel IS NOT DISTINCT FROM ? AND l.username_key = ?
+            AND (l.sender_key IS NULL OR l.sender_key = ?)
             AND l.message = ? AND abs(extract(epoch FROM ov_ts(l.sent_at) - ov_ts(COALESCE(?, ov_now())))) < 5)`,
-        [p, ch, channelName ? String(channelName).slice(0, 120) : null, name, name.toLowerCase(), text, avatarUrl ? String(avatarUrl).slice(0, 500) : null, at,
-            viaStreamId == null ? null : Number(viaStreamId), !!hidden, p, ch, name.toLowerCase(), text, at]);
+        [p, ch, channelName ? String(channelName).slice(0, 120) : null, name, name.toLowerCase(), sender, text, avatarUrl ? String(avatarUrl).slice(0, 500) : null, at,
+            viaStreamId == null ? null : Number(viaStreamId), !!hidden, p, ch, name.toLowerCase(), sender, text, at]);
 }
 async function getRelayUser(platform, username) {
     if (!platform || !username) return null;
@@ -588,6 +592,48 @@ async function getRelayUser(platform, username) {
     // their chat-AI insight in chat_ai_summaries.
     return await get('SELECT * FROM relay_users WHERE platform = ? AND username = ?',
         [String(platform).toLowerCase(), String(username).toLowerCase()]) || null;
+}
+
+// Lines of a relayed name left the public log: its AI notes go now, and the notes job makes new ones only from lines said
+// after this moment (relay_users.ai_notes_from, migration 0119). Run it inside the removal's transaction: the UPDATE takes
+// the row lock the job's guarded write (upsertRelayChatAiSummary) waits on, so notes it read before cannot come back.
+// `nameKey` is the name as the log keys it (relay_log.username_key, a claim's name_key): it is used as it is, never
+// stripped of a "[Label] " again (a name can itself start with one); a chat copy's caller strips its label first.
+// One name on one platform can have a row under each of the platform's spellings ('youtube' and 'yt'): the notes job
+// reads the cutoff of all of them (getRelayNotesCutoff), so a row made later under another spelling still starts after it.
+const _RELAY_PLATFORM_ALIASES = { rs: ['rs', 'robotstreamer'], robotstreamer: ['rs', 'robotstreamer'], youtube: ['youtube', 'yt'], yt: ['youtube', 'yt'] };
+const _relayAliases = (platform) => { const p = String(platform || '').trim().toLowerCase(); return _RELAY_PLATFORM_ALIASES[p] || [p]; };
+const _inList = (xs) => xs.map(() => '?').join(', ');
+async function forgetRelayNotes(platform, nameKey) {
+    const p = String(platform || '').trim().toLowerCase();
+    const name = String(nameKey || '').trim().toLowerCase();
+    if (!p || !name) return 0;
+    const platforms = _relayAliases(p);
+    const ids = await all(`UPDATE relay_users SET ai_notes_from = ov_now(), ai_notes_forgets = ai_notes_forgets + 1 WHERE platform IN (${_inList(platforms)}) AND username = ? RETURNING id`,
+        [...platforms, name]);
+    const canonical = platforms[0];
+    if (!ids.length && RELAY_LOG_PLATFORMS.has(canonical)) {
+        // No row yet (the name's relay-record never landed, or it only spoke while hidden): one is made now, carrying the
+        // removal, so the row its next line updates (recordRelayUser) still starts its notes after this moment. Its join
+        // date is its first logged line; no messages are counted, so it is not a notes candidate until it speaks again.
+        await all(`INSERT INTO relay_users (platform, username, display_name, first_seen, last_seen, message_count, ai_notes_from, ai_notes_forgets)
+            VALUES (?, ?, ?, COALESCE((SELECT MIN(sent_at) FROM relay_log WHERE platform = ? AND username_key = ?), ov_now()), ov_now(), 0, ov_now(), 1)
+            ON CONFLICT (platform, username) DO UPDATE SET ai_notes_from = ov_now(), ai_notes_forgets = relay_users.ai_notes_forgets + 1
+            RETURNING id`, [canonical, name, name, canonical, name]);
+    }
+    // The notes of every row of the name, also one another spelling's relay-record made while this ran.
+    return (await run(`DELETE FROM chat_ai_summaries WHERE scope = 'relay' AND subject_id IN
+        (SELECT id FROM relay_users WHERE platform IN (${_inList(platforms)}) AND username = ?)`, [...platforms, name])).changes || 0;
+}
+
+// The removal cutoff of a relayed name as the notes job reads it: the latest ai_notes_from and the count of removals over
+// every row of the name (each spelling of its platform). null when the name has no row at all.
+async function getRelayNotesCutoff(platform, username) {
+    const platforms = _relayAliases(platform);
+    const row = await get(`SELECT COUNT(*) AS n, MAX(ai_notes_from) AS notes_from, COALESCE(SUM(ai_notes_forgets), 0) AS forgets
+        FROM relay_users WHERE platform IN (${_inList(platforms)}) AND username = ?`, [...platforms, String(username || '').toLowerCase()]);
+    if (!row || !Number(row.n)) return null;
+    return { notesFrom: row.notes_from ?? null, forgets: Number(row.forgets || 0) };
 }
 
 // Relay chat messages are stored with a "[Label] name" username + source_platform and a
@@ -1319,6 +1365,22 @@ async function upsertChatAiSummary(sfx) {
     });
 }
 
+// The notes job's write for a relayed name: only when no removal of the name's lines came in since the job read the
+// removal count (`readForgets`, getRelayNotesCutoff: every row of the name, each spelling of its platform); the row locks
+// make a removal committing meanwhile wait or win.
+async function upsertRelayChatAiSummary(readForgets, summary) {
+    return await transaction(async () => {
+        const own = await get('SELECT platform, username FROM relay_users WHERE id = ?', [Number(summary && summary.subject_id)]);
+        if (!own) return null;
+        const platforms = _relayAliases(own.platform);
+        const rows = await all(`SELECT ai_notes_forgets FROM relay_users WHERE platform IN (${_inList(platforms)}) AND username = ? ORDER BY id FOR UPDATE`,
+            [...platforms, own.username]);
+        const forgets = rows.reduce((n, r) => n + Number(r.ai_notes_forgets || 0), 0);
+        if (forgets !== Number(readForgets)) return null;
+        return await upsertChatAiSummary({ ...summary, scope: 'relay' });
+    });
+}
+
 async function addChatTimelineEvents(scope, subjectId, events) {
     if (!Array.isArray(events) || !events.length) return _writeResult(0, 'chat_timeline_events');
     return await transaction(async () => {
@@ -1556,14 +1618,25 @@ async function getUsersNeedingChatAi({ threshold = 15, staleCutoffIso, sinceTs, 
 }
 
 // Relay messages for AI batching (mirrors getChatMessagesForAi).
+// `notesFrom` (relay_users.ai_notes_from): lines said at or before a removal of the name's lines are never read again,
+// nor any line taken out of the log (also one removed before migration 0119, or while the name had no relay_users row).
 // afterTs: only lines after it (a relay name back from off, server/ai/relay-notes.js); a line in that same second is left out.
-async function getRelayChatMessagesForAi({ platform, rawUsername, sinceTs = null, afterTs = null, limit = 300, order = 'asc' } = {}) {
+async function getRelayChatMessagesForAi({ platform, rawUsername, sinceTs = null, afterTs = null, notesFrom = null, limit = 300, order = 'asc' } = {}) {
     let sql = `SELECT cm.id, cm.username, cm.message, cm.message_type, cm.timestamp, cm.source_platform
                FROM chat_messages cm
                WHERE ${_CHAT_AI_WHERE} AND ${_RELAY_MATCH}`;
     const params = _relayMatchParams(platform, rawUsername);
     if (sinceTs != null) { sql += ' AND cm.timestamp >= ?'; params.push(sinceTs); }
     if (afterTs != null) { sql += ' AND cm.timestamp > ?'; params.push(afterTs); }
+    if (notesFrom != null) { sql += ' AND ov_ts(cm.timestamp) > ov_ts(?)'; params.push(String(notesFrom)); }
+    sql += ' AND cm.archive_removed_at IS NULL';   // a line taken out of the public log is never read for notes
+    // Nor the chat copy of a log line taken out: its historical copy (migration 0100, source_ref 'c<id>'), and the copy of
+    // a live line, matched by name and text, as logRelayMessage keeps it. A copy is stamped when it lands, so one that lands
+    // late (after the line was taken out) would pass the cutoff above.
+    sql += ` AND NOT EXISTS (SELECT 1 FROM relay_log l WHERE l.source_ref = 'c' || cm.id AND l.archive_removed_at IS NOT NULL)
+             AND NOT EXISTS (SELECT 1 FROM relay_log l WHERE l.platform = ? AND l.username_key = ? AND l.message = left(cm.message, 4000)
+                 AND l.archive_removed_at IS NOT NULL)`;
+    params.push(_relayAliases(platform)[0], String(rawUsername).toLowerCase());
     sql += ` ORDER BY cm.id ${order === 'desc' ? 'DESC' : 'ASC'} LIMIT ?`;
     params.push(Math.max(1, Math.min(2000, limit)));
     const rows = await all(sql, params);
@@ -1575,13 +1648,16 @@ async function getRelayChatMessagesForAi({ platform, rawUsername, sinceTs = null
 // first on every tick.
 async function getRelayUsersNeedingChatAi({ lookbackIso, threshold = 8, limit = 2 } = {}) {
     return await all(`
-        SELECT r.id, r.platform, r.username, r.display_name, r.message_count, r.last_seen,
+        SELECT r.id, r.platform, r.username, r.display_name, r.message_count, r.last_seen, r.ai_notes_from,
                cs.updated_at AS last_update
         FROM relay_users r
         LEFT JOIN chat_ai_summaries cs
           ON cs.scope = 'relay' AND cs."window" = 'rolling' AND cs.subject_id = r.id
         WHERE r.last_seen >= ?
           AND r.message_count >= ?
+          AND NOT EXISTS (SELECT 1 FROM relay_users a WHERE a.username = r.username AND a.ai_notes_from >= r.last_seen
+              AND (CASE a.platform WHEN 'robotstreamer' THEN 'rs' WHEN 'yt' THEN 'youtube' ELSE a.platform END)
+                = (CASE r.platform WHEN 'robotstreamer' THEN 'rs' WHEN 'yt' THEN 'youtube' ELSE r.platform END))
           AND (cs.updated_at IS NULL OR cs.updated_at < r.last_seen)
           AND NOT EXISTS (SELECT 1 FROM relay_name_claims c WHERE (c.notes = 'off' OR c.notes_since >= r.last_seen) AND c.verified_at IS NOT NULL AND c.name_key = r.username
               AND c.platform = CASE r.platform WHEN 'robotstreamer' THEN 'rs' WHEN 'yt' THEN 'youtube' ELSE r.platform END)
@@ -1664,6 +1740,9 @@ module.exports = {
     recordRelayUser,
     logRelayMessage,
     getRelayUser,
+    forgetRelayNotes,
+    getRelayNotesCutoff,
+    upsertRelayChatAiSummary,
     getRelayUserChatHistory,
     hideRelayUser,
     isRelayUserHidden,

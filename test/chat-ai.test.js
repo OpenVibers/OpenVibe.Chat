@@ -437,6 +437,42 @@ t('Global timeline browser filters and links public moments and refuses invalid 
 
 });
 
+// main's #1093 "switch the log off for this name": a relayed name's lines said while its log was off stay out of every
+// public read, the Global timeline and its reply counts included; its chat copies stay out LOG_OFF_SETTLE_MIN longer.
+t('Global timeline leaves out a relayed name\'s lines said while its log was off', async () => {
+    const { LOG_OFF_SETTLE_MIN } = require('../server/archive/archive');
+    assert.strictEqual(LOG_OFF_SETTLE_MIN, 15);
+    const kale = (message, timestamp) => msg({ username: '[Kick] KaleFan', is_global: true, message, timestamp });
+    const before = await kale('Kale said before the off', '2026-12-11 09:00:00');
+    const during = await kale('Kale said while off', '2026-12-11 10:30:00');
+    const settling = await kale('Kale copy landed late', '2026-12-11 11:05:00');
+    const after = await kale('Kale said after it was back on', '2026-12-11 11:30:00');
+    const offReply = await msg({ username: '[Kick] KaleFan', is_global: true, message: 'a reply while off', timestamp: '2026-12-11 10:40:00' });
+    const onReply = await msg({ user_id: bob.id, username: 'bob', is_global: true, message: 'a reply from an account' });
+    await db.run('UPDATE chat_messages SET reply_to_id = ? WHERE id IN (?, ?)', [before, offReply, onReply]);
+    await db.run("INSERT INTO archive_name_offs (claim_id, platform, name_key, off_at, on_at) VALUES (0, 'kick', 'kalefan', '2026-12-11T10:00:00.000Z', '2026-12-11T11:00:00.000Z')");
+    await db.addChatTimelineEvents('global', 0, [
+        { ts: '2026-12-11 09:00:00', label: 'Kale before', message_id: before },
+        { ts: '2026-12-11 10:30:00', label: 'Kale during', message_id: during },
+        { ts: '2026-12-11 11:05:00', label: 'Kale settling', message_id: settling },
+        { ts: '2026-12-11 11:30:00', label: 'Kale after', message_id: after },
+    ]);
+    try {
+        const r = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=kale&sort=oldest');
+        assert.strictEqual(r.status, 200, r.text);
+        assert.deepStrictEqual(r.body.events.map((e) => e.label), ['Kale said before the off', 'Kale said after it was back on']);
+        assert.strictEqual(r.body.events[0].messages, 2, 'the reply said while the log was off is not counted');
+        const legacy = await h.http('GET', '/api/chat/ai/timeline?limit=25&q=kale');
+        assert.strictEqual(legacy.status, 200, legacy.text);
+        assert.ok(!legacy.body.events.some((e) => /while off|landed late/.test(e.label)), JSON.stringify(legacy.body.events));
+        const sources = (await db.getPublicGlobalTimelineSources([before, during, settling, after])).map((row) => Number(row.id));
+        assert.deepStrictEqual(sources.sort((a, b) => a - b), [before, after].map(Number).sort((a, b) => a - b));
+    } finally {
+        await db.run("DELETE FROM archive_name_offs WHERE name_key = 'kalefan'");
+        await db.run('DELETE FROM chat_timeline_events WHERE message_id IN (?, ?, ?, ?)', [before, during, settling, after]);
+    }
+});
+
 t('Global model and fallback reuse one source key without losing distinct same-time moments', async () => {
     const sourceTime = sqliteNow(-10 * 60e3);
     const firstSource = Number(await msg({ message: 'Ceramic kiln first opening', timestamp: sourceTime, stream_id: null, channel_user_id: null }));

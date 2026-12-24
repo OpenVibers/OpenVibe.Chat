@@ -8,6 +8,15 @@ const wsClass = `[${WS_CHARS}]`;
 const trim = (expr) => `btrim(${expr}, ${wsSql})`;
 const platform = (expr) => `CASE lower(${trim(expr)}) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END`;
 
+// A relayed name's log switched back on (archive_name_offs.on_at): its chat copies stay out this many minutes longer, since a
+// copy carries only its arrival time and Live's retries of a send end within about nine minutes (chat-client RETRY_MS).
+const LOG_OFF_SETTLE_MIN = 15;
+// "Switch the log off for this name" (/logs/mine, migration 0121): a relayed name's line said while its log was off
+// stays out. A log line counts by the time it was sent and the time it was logged, so a late retry stays out too.
+// A chat copy carries only the time it reached Chat: a copy of a line said while off can first arrive after the switch
+// back on (Live retries a send for about nine minutes), so for a copy the time off ends LOG_OFF_SETTLE_MIN minutes later.
+const offDuring = (ts, settle = '') => `(ov_ts(${ts}) >= ov_ts(nf.off_at) AND (nf.on_at IS NULL OR ov_ts(${ts}) < ov_ts(nf.on_at)${settle}))`;
+
 const relaySourcePlatform = (alias) => platform(`coalesce(${alias}.source_platform, '')`);
 
 function publicArchiveChat(alias, contextSubject = `(SELECT u.subject_id FROM ctx_users u WHERE u.id = ${alias}.user_id)`) {
@@ -18,6 +27,9 @@ function publicArchiveChat(alias, contextSubject = `(SELECT u.subject_id FROM ct
     const relayPlatform = `COALESCE(${sourcePlatform}, ${bracketPlatform}, ${colonPlatform})`;
     const relayHandle = `CASE WHEN ${bracketPlatform} IS NOT NULL THEN substring(${relayName} from '^\\[[A-Za-z]+\\]${wsClass}*(.*)$') WHEN ${colonPlatform} IS NOT NULL THEN substring(${relayName} from '^[A-Za-z]+:(.*)$') ELSE ${relayName} END`;
     const relayChannel = `COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = ${alias}.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = COALESCE((SELECT s.user_id FROM ctx_streams s WHERE s.id = ${alias}.stream_id), ${alias}.channel_user_id)))`;
+    // name_key is folded by JavaScript (nameKeyOf, logRelayMessage); username is COLLATE "C", whose lower() folds ASCII
+    // only, so the chat copy's handle is folded with the ICU root collation (as server/chat/internal-reads.js does).
+    const relayKey = `lower((${trim(relayHandle)}) COLLATE "und-x-icu")`;
     return `${alias}.is_deleted = 0 AND ${alias}.archive_removed_at IS NULL AND COALESCE(${alias}.is_filtered, 0) = 0 AND ${alias}.auto_delete_at IS NULL AND ${alias}.is_global = 1
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(${alias}.subject_id, ${contextSubject}))
         AND (${alias}.user_id IS NULL OR COALESCE(${alias}.subject_id, ${contextSubject}) IS NOT NULL)
@@ -25,7 +37,9 @@ function publicArchiveChat(alias, contextSubject = `(SELECT u.subject_id FROM ct
             WHERE (hr.channel_id IS NULL OR hr.channel_id = ${relayChannel})
               AND ${platform('hr.platform')} = ${relayPlatform}
               AND lower(${trim('hr.external_username')}) = lower(${trim(relayHandle)}))
-        AND (${relayPlatform} IS NULL OR (${alias}.stream_id IS NULL AND ${alias}.channel_user_id IS NULL) OR ${relayChannel} IS NOT NULL)`;
+        AND (${relayPlatform} IS NULL OR (${alias}.stream_id IS NULL AND ${alias}.channel_user_id IS NULL) OR ${relayChannel} IS NOT NULL)
+        AND (${alias}.user_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM archive_name_offs nf
+            WHERE nf.platform = ${relayPlatform} AND nf.name_key = ${relayKey} AND ${offDuring(`${alias}.timestamp`, ` + interval '${LOG_OFF_SETTLE_MIN} minutes'`)}))`;
 }
 
-module.exports = { publicArchiveChat, relaySourcePlatform };
+module.exports = { publicArchiveChat, relaySourcePlatform, offDuring, LOG_OFF_SETTLE_MIN };

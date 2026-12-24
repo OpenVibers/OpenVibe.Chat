@@ -46,6 +46,7 @@ const TABLES = [
     'archive_opt_outs',                      // 0096: public-archive per-person opt-outs (R1218-1642-1)
     'archive_removal_requests',              // 0102: public-archive message removal requests
     'archive_self_removals',                 // 0115: lines a proven name took out by itself (undo for a day)
+    'archive_name_offs',                     // 0121: times a proven name switched the log off for its new lines
     'relay_name_claims',                     // 0114: relayed-name claims (one-time code hashes only)
     'archive_blackouts',                     // 0113: words the public log covers
     'room_memory',                           // 0071: what a room keeps between summaries
@@ -93,8 +94,9 @@ t('every migration has its own number (two with one number stop the boot)', asyn
     assert.deepStrictEqual(twice, [], `migration numbers used twice: ${twice.join(', ')}`);
 });
 
-// A database that already ran main's migrations (through 0118, relay AI notes) must take the Global timeline's
-// after them: the runner refuses a file numbered below an applied one, so they cannot keep 0104-0108, 0114-0118 or 0117-0121.
+// A database that already ran main's migrations (through 0121, the log switched off for a name) must take the Global
+// timeline's after them: the runner refuses a file numbered below an applied one, so they cannot keep 0104-0108,
+// 0114-0118, 0117-0121 or 0119-0123. The bound is the highest number of every other migration.
 t('a database migrated without the Global timeline takes its migrations afterwards', async () => {
     const TIMELINE = /_(global_insight_sources|global_timeline_[a-z_]+)\.sql$/;
     const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql'));
@@ -109,7 +111,9 @@ t('a database migrated without the Global timeline takes its migrations afterwar
             const r = await owner.migrate({ dir: MIGRATIONS, windowDays: 0, log: quiet });
             const ids = r.applied.map((a) => a.id);
             assert.deepStrictEqual(ids, files.filter((f) => TIMELINE.test(f)).map((f) => f.slice(0, f.indexOf('_'))), 'only the timeline migrations are new');
-            assert.ok(ids.every((id) => Number(id) > 118), `numbered after main's last migration: ${ids.join(', ')}`);
+            const last = Math.max(...files.filter((f) => !TIMELINE.test(f)).map((f) => Number(f.slice(0, f.indexOf('_')))));
+            assert.ok(last >= 121, 'main\'s migrations through 0121 are here');
+            assert.ok(ids.every((id) => Number(id) > last), `numbered after main's last migration (${last}): ${ids.join(', ')}`);
         } finally { if (owner !== tst.db) await owner.close(); }
     } finally {
         await tst.close();

@@ -92,6 +92,7 @@ function createRemovalRequests({ database = require('../db/database'), archive =
         const row = await database.get(`SELECT
             (SELECT COUNT(*)::text FROM archive_removal_requests WHERE status = 'removed') AS removed,
             (SELECT COUNT(*)::text || '/' || COUNT(undone_at)::text FROM archive_self_removals) AS self_removed,
+            (SELECT COUNT(*)::text || '/' || COUNT(on_at)::text FROM archive_name_offs) AS name_offs,
             COALESCE((SELECT md5(string_agg(subject_id, ${sep} ORDER BY subject_id)) FROM archive_opt_outs), '') AS optouts,
             COALESCE((SELECT md5(string_agg(
                 id::text || ${sep} || visibility || ${sep} || COALESCE(archived_at, '') || ${sep} || kind || ${sep}
@@ -102,7 +103,7 @@ function createRemovalRequests({ database = require('../db/database'), archive =
             COALESCE((SELECT md5(string_agg(
                 id::text || ${sep} || COALESCE(channel_id::text, '') || ${sep} || COALESCE(platform, '') || ${sep}
                 || lower(COALESCE(external_username, '')), ${sep} ORDER BY id)) FROM hidden_relay_users), '') AS hidden_relay`);
-        return [row.removed, row.self_removed, row.optouts, row.rooms, row.servers, row.hidden_relay].join(':');
+        return [row.removed, row.self_removed, row.name_offs, row.optouts, row.rooms, row.servers, row.hidden_relay].join(':');
     }
 
     async function decide(id, decision, { by = null, note = null } = {}) {
@@ -131,9 +132,14 @@ function createRemovalRequests({ database = require('../db/database'), archive =
             let removed = null;
             if (canonical.prefix === 'c') {
                 // Archive-only suppression: keep native chat history and a moderator's is_deleted untouched.
-                const msg = await database.get('SELECT id, stream_id, channel_user_id FROM chat_messages WHERE id = ?', [numeric]);
+                const msg = await database.get('SELECT id, stream_id, channel_user_id, user_id, source_platform, username FROM chat_messages WHERE id = ?', [numeric]);
                 if (msg) {
                     await database.run('UPDATE chat_messages SET archive_removed_at = ov_now() WHERE id = ?', [Number(msg.id)]);
+                    // A relayed line: the AI notes about its name were made from it and leave with it. A chat copy's name
+                    // carries Live's one "[Label] " for its platform: only that is taken off (the name may start with one too).
+                    if (msg.user_id == null && msg.source_platform) {
+                        await database.forgetRelayNotes(msg.source_platform, String(msg.username || '').replace(/^\s*\[[A-Za-z]+\]\s*/, ''));
+                    }
                     // Its historical relay copy (migration 0100) leaves with it: never resurrected.
                     await database.run("DELETE FROM relay_log WHERE source_ref = ?", ['c' + Number(msg.id)]);
                     removed = { source: 'chat', id: Number(msg.id), stream_id: msg.stream_id == null ? null : Number(msg.stream_id), channel_user_id: msg.channel_user_id == null ? null : Number(msg.channel_user_id) };
@@ -144,6 +150,9 @@ function createRemovalRequests({ database = require('../db/database'), archive =
             } else {
                 // relay_log is the archive-only outside-platform copy; archive_removed_at hides it from every archive read.
                 await database.run('UPDATE relay_log SET archive_removed_at = ov_now() WHERE id = ?', [numeric]);
+                const line = await database.get('SELECT platform, username_key FROM relay_log WHERE id = ?', [numeric]);
+                // username_key is the name as the log keys it (migration 0100 took the chat copy's label off already).
+                if (line) await database.forgetRelayNotes(line.platform, line.username_key);
                 removed = { source: 'relay', id: numeric };
             }
             await database.run("UPDATE archive_removal_requests SET status = 'removed', decided_at = ov_now(), decided_by = ?, decision_note = ? WHERE id = ?",
