@@ -10,6 +10,8 @@
  *   GET /api/v1/archive/messages/stream    SSE: `messages` frames as public messages land
  *   GET /api/v1/archive/messages/:id       one message with its neighbours
  *   GET /api/v1/archive/people/:name       one person's identity, counts and newest page
+ *   POST /api/v1/archive/claims            reserved for private relay-name claims (disabled in the app)
+ *   GET /api/v1/archive/claims             reserved for the caller's private claims (disabled in the app)
  *
  * Mounted in app.js with the shared API middleware (CORS, the per-address /api limiter,
  * ban checks, then limits.identify + limits.reads('chat.archive.read')): anonymous reads
@@ -24,6 +26,7 @@
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const { createChatArchive, timeBound } = require('./archive');
+const { mountRelayClaimRoutes } = require('./claims-api');
 
 const ANON_PER_ADDRESS_MINUTE = 60;
 
@@ -143,7 +146,7 @@ function pageOpts({ order, limit, platform, cursor }) {
     return { opts: { order, limit: count, platform: platform || undefined, cursor: cursor || undefined } };
 }
 
-function createArchiveApi() {
+function createArchiveApi({ relayClaims = null } = {}) {
     const archive = createChatArchive(require('../db/database'));
     const router = express.Router();
 
@@ -499,6 +502,8 @@ function createArchiveApi() {
         const { person, messages, nextCursor } = await archive.personPage(name, opts);
         return send(res, { ok: true, person: personV1(person), messages: messages.map(messageV1), nextCursor });
     }));
+
+    mountRelayClaimRoutes(router, relayClaims || undefined);
 
     // Read failures answer the contracts envelope too (never internals).
     router.use((err, req, res, next) => {
