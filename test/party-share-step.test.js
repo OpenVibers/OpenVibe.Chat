@@ -58,7 +58,8 @@ function run(html, address, who, { clipboard = 'ok', session = {} } = {}) {
     const u = new URL(address);
     const copied = [], sheets = [], store = {};
     const sessionStore = { ...session };
-    function WebSocket() { this.readyState = 0; this.send = () => {}; this.close = () => {}; }
+    const sockets = [];
+    function WebSocket() { this.readyState = 0; this.send = () => {}; this.close = () => {}; sockets.push(this); }
     const clip = clipboard === 'none' ? undefined : {
         writeText: (text) => { copied.push(text); return clipboard === 'ok' ? Promise.resolve() : Promise.reject(new Error('denied')); },
     };
@@ -72,12 +73,20 @@ function run(html, address, who, { clipboard = 'ok', session = {} } = {}) {
         setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
     });
     ctx.window.WebSocket = WebSocket;
-    ctx.window.OVShare = { open: (o) => { sheets.push(o); return Promise.resolve(null); } };
+    // Shared's sheet as the page sees it: a <dialog class="ov-share"> that locks the page's scroll.
+    ctx.window.OVShare = {
+        open: (o) => {
+            const d = document.createElement('dialog'); d.className = 'ov-share'; document.body.appendChild(d);
+            document.documentElement.classList.add('ov-share-locked');
+            sheets.push(o); return Promise.resolve(null);
+        },
+    };
     vm.runInContext(PARTY_JS, ctx);
     const step = document.querySelector('[data-party-share]');
     const click = (sel) => step.querySelector(sel).dispatchEvent(new window.Event('click', { bubbles: true }));
+    const frame = (m) => { const ws = sockets[sockets.length - 1]; if (ws && ws.onmessage) ws.onmessage({ data: JSON.stringify(m) }); };
     return {
-        document, copied, sheets, sessionStore, click,
+        document, copied, sheets, sessionStore, click, frame,
         shown: !!(step && !step.hidden),
         link: step && step.querySelector('.pt-share-link') ? step.querySelector('.pt-share-link').value : null,
         said: () => (step.querySelector('.pt-share-said') || {}).textContent || '',
@@ -139,6 +148,23 @@ t('Copy copies the keyed link, Share opens the sheet with it, Done hides it for 
     assert.strictEqual(page.sessionStore[`ov-party-shared:${slug}`], '1');
     const again = run(shell.text, startedAt, ann, { session: page.sessionStore });
     assert.strictEqual(again.shown, false, 'Done holds for the tab');
+});
+
+t('End while the step is open takes the step and the sheet it opened with it (main #1019: no link to an ended party)', async () => {
+    const shell = await raw('GET', new URL(startedAt).pathname + new URL(startedAt).search, { u: ann });
+    const page = run(shell.text, startedAt, ann);
+    assert.ok(page.shown, 'the Share step is shown');
+    page.click('.pt-share-send');
+    assert.strictEqual(page.sheets.length, 1);
+    assert.ok(page.document.querySelector('dialog.ov-share'), 'the sheet is open');
+    page.step.querySelector('.pt-share-copy').focus();
+    page.frame({ type: 'party_ended', room: slug, ended_at: new Date().toISOString() });
+    assert.ok(page.document.querySelector('.oc-party-ended'), 'the page is the ended one');
+    // Booleans, not nodes: a failed strictEqual on a DOM node would try to print the whole document.
+    assert.strictEqual(!!page.document.querySelector('[data-party-share]'), false, 'the Share step is gone, its keyed link with it');
+    assert.strictEqual(!!page.document.querySelector('.pt-share-link'), false);
+    assert.strictEqual(!!page.document.querySelector('dialog.ov-share'), false, 'the sheet the step opened is closed');
+    assert.ok(!page.document.documentElement.classList.contains('ov-share-locked'), 'the page scrolls again');
 });
 
 t('a Copy that fails says so and selects the link, never "copied"', async () => {
