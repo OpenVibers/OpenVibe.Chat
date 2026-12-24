@@ -27,6 +27,7 @@ const { createHash } = require('node:crypto');
 const globalTimeline = require('../chat/global-timeline');
 const consent = require('../net/consent');
 const memory = require('../rooms/memory');
+const forgetWords = require('./forget-words');
 
 // ── Tunables (Live's) ────────────────────────────────────────────────────────
 const TICK_MS = config.ai.tickMs;
@@ -130,7 +131,10 @@ function _serializeTimeline(events) {
     return JSON.stringify(events.slice(-TIMELINE_MAX));
 }
 function _mergeTimeline(priorJson, additions, fallbackTs, nowMs) {
-    return _serializeTimeline([..._readTimeline(priorJson), ..._stampAdditions(additions, fallbackTs, nowMs)]);
+    return _mergeStamped(priorJson, _stampAdditions(additions, fallbackTs, nowMs));
+}
+function _mergeStamped(priorJson, stamped, keep = (x) => x) {
+    return _serializeTimeline(keep([..._readTimeline(priorJson), ...stamped]));
 }
 function _isPlaceholder(s) { return /^(short title|one sentence|label|title|detail|\.\.\.)$/i.test(String(s || '').trim()); }
 function _cleanTimeline(arr) {
@@ -196,15 +200,37 @@ async function getVerifiedGlobalSummary() {
     return { ...row, overview: '', memory_json: '', topics_json: '[]', people: 0, message_count: 0, window_message_count: 0 };
 }
 
-// A shared summary writes only if every line it read may still be read: the AI took its time, and meanwhile a person may
-// have turned AI off, or a proven relayed name its notes. The rows are read again in the write's transaction, the relayed
-// names' claims FOR SHARE (a choice saved now waits for it to end); a row gone, or a read that failed, writes nothing and the
-// next pass reads without it.
-async function _writeShared(rows, write) {
+// A global, room or channel summary's write: one transaction under the summary's lock (server/ai/forget-words.js). The
+// words of a line taken out of the log while the AI was answering are dropped here, and the timeline is merged onto the
+// summary as it is now, so a removal that came in meanwhile is not undone. Answers the memory as kept.
+//
+// It writes only if every line it read may still be read: a person may have turned AI off meanwhile, or a proven relayed name
+// its notes. The rows are read again first, in this transaction, the relayed names' claims FOR SHARE (a choice saved now waits
+// for it to end; a removal takes the claim before the summary too, so the order is the same). A row gone, or a read that
+// failed, writes nothing and answers null: the next pass reads without it.
+// events: a pass may narrow the new moments first (Global keeps only those that cite one of the lines it read).
+async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed, priorMemory, now, newCount, fields, events = (x) => x }) {
+    const nowIso = _sqlTime(now);
     return await db.transaction(async () => {
-        if ((await consent.roomRows(rows, { lock: true })).length !== rows.length) return false;
-        await write();
-        return true;
+        if ((await consent.roomRows(rows, { lock: true })).length !== rows.length) return null;
+        const g = await forgetWords.guard(db, scope, subjectId, { readIds: rows.map((r) => r.id), startedAt });
+        const fresh = await db.getChatAiSummary(scope, subjectId, window);
+        const added = g.timeline(events(_stampAdditions(parsed.timeline, nowIso, now)));
+        const learned = g.text(parsed.memory || '');
+        await db.addChatTimelineEvents(scope, subjectId, added);
+        await db.upsertChatAiSummary({
+            scope, subject_id: subjectId, window,
+            overview: _clip(g.text(parsed.recent_overview || ''), 2000),
+            memory_json: _clip(learned || g.text(priorMemory), MEMORY_MAX_CHARS),
+            timeline_json: _mergeStamped(fresh ? fresh.timeline_json : '[]', added, g.timeline),
+            message_count: (fresh ? (fresh.message_count || 0) : 0) + newCount,
+            window_message_count: rows.length,
+            window_end: nowIso,
+            people: _people(rows),
+            topics_json: JSON.stringify(_topics(rows)),
+            ...fields,
+        });
+        return learned;
     });
 }
 
@@ -245,6 +271,7 @@ async function _refreshGlobalNotices() {
 }
 
 async function _refreshGlobal() {
+    const startedAt = Date.now();
     const prior = await db.getChatAiSummary('global', 0, 'global');
     const hw = prior ? (prior.last_message_id || 0) : 0;
     const maxId = await db.getMaxChatMessageId();
@@ -281,30 +308,22 @@ async function _refreshGlobal() {
         }) || {};
     }
 
-    const nowIso = _sqlTime(now);
-    const additions = _stampAdditions(parsed.timeline, nowIso, now).flatMap(event => {
-        const source = sources.get(event.message_id);
-        return source ? [{ ...event, kind: source.kind }] : [];
-    });
     // The overview and the moments come from chatRows only: those are the lines that must still be readable at the write.
-    const wrote = await _writeShared(chatRows, async () => {
-        await db.addChatTimelineEvents('global', 0, additions);
-        await db.upsertChatAiSummary({
-            scope: 'global', subject_id: 0, window: 'global',
-            overview: _clip(parsed.recent_overview || '', 2000),
-            memory_json: _clip(parsed.memory, MEMORY_MAX_CHARS),
+    // The Global timeline lives in chat_timeline_events (server/chat/global-timeline.js), so the row keeps none of its own.
+    const learned = await _saveSummary('global', 0, 'global', {
+        rows: chatRows, startedAt, parsed, priorMemory: '', now, newCount,
+        events: (stamped) => stamped.flatMap(event => {
+            const source = sources.get(event.message_id);
+            return source ? [{ ...event, kind: source.kind }] : [];
+        }),
+        fields: {
+            timeline_json: '[]',
             global_sources_json: JSON.stringify(chatRows.map(row => [Number(row.id), sourceStamp(row, sources.get(Number(row.id)))])),
             message_count: chatRows.length,
-            window_message_count: chatRows.length,
-            last_message_id: maxId,
-            window_label: windowLabel,
-            window_start: windowStart,
-            window_end: nowIso,
-            people: _people(chatRows),
-            topics_json: JSON.stringify(_topics(chatRows)),
-        });
+            last_message_id: maxId, window_label: windowLabel, window_start: windowStart,
+        },
     });
-    if (!wrote) return false;
+    if (learned === null) return false;
     console.log(`[ChatAI] global refreshed (${newCount} new, ${rows.length} read, window=${windowLabel})`);
     return true;
 }
@@ -324,6 +343,7 @@ function _windowOf(rows, now) {
 }
 
 async function _refreshRoom(room) {
+    const startedAt = Date.now();
     const prior = await db.getChatAiSummary('room', room.id, 'rolling');
     const raw = await db.getRoomMessagesForAi({ roomId: room.id, limit: ROOM_BATCH });
     if (!raw.length) return false;
@@ -345,32 +365,18 @@ async function _refreshRoom(room) {
     if (!parsed) parsed = extractive.globalFrom(rows, { windowLabel, priorMemory, now });
     if (!parsed) return false;
 
-    const nowIso = _sqlTime(now);
     const newCount = _newSince(rows, prior);
-    const wrote = await _writeShared(rows, async () => {
-        await db.addChatTimelineEvents('room', room.id, _stampAdditions(parsed.timeline, nowIso, now));
-        await db.upsertChatAiSummary({
-            scope: 'room', subject_id: room.id, window: 'rolling',
-            overview: _clip(parsed.recent_overview || '', 2000),
-            memory_json: _clip(parsed.memory || priorMemory, MEMORY_MAX_CHARS),
-            timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, nowIso, now),
-            message_count: (prior ? (prior.message_count || 0) : 0) + newCount,
-            window_message_count: rows.length,
-            last_message_id: Number(room.max_id) || (rows[rows.length - 1] || {}).id || 0,
-            window_label: windowLabel,
-            window_start: windowStart,
-            window_end: nowIso,
-            people: _people(rows),
-            topics_json: JSON.stringify(_topics(rows)),
-        });
+    const learned = await _saveSummary('room', room.id, 'rolling', {
+        rows, startedAt, parsed, priorMemory, now, newCount,
+        fields: { last_message_id: Number(room.max_id) || (rows[rows.length - 1] || {}).id || 0, window_label: windowLabel, window_start: windowStart },
     });
-    if (!wrote) return false;
+    if (learned === null) return false;
     // Keep what the summary learned about the room, with the messages it came from. A removed entry is not
-    // recreated (memory.remember skips known and removed text).
+    // recreated (memory.remember skips known and removed text). The words of a line taken out meanwhile are not kept.
     let remembered = 0;
-    if (parsed.memory) {
+    if (learned) {
         remembered = await memory.remember(room, {
-            memory: parsed.memory,
+            memory: learned,
             source_message_ids: rows.slice(-30).map((r) => r.id),
             source_subjects: [...new Set(rows.map((r) => r.subject_id).filter(Boolean))],
             confidence: 45,
@@ -395,6 +401,7 @@ async function _roomPass() {
 async function _refreshChannel(channel) {
     const subjectId = Number(channel.channel_id);
     if (!subjectId) return false;
+    const startedAt = Date.now();
     const prior = await db.getChatAiSummary('channel', subjectId, 'rolling');
     const raw = await db.getChannelMessagesForAi({ channelUserId: subjectId, limit: ROOM_BATCH });
     if (!raw.length) return false;
@@ -414,26 +421,12 @@ async function _refreshChannel(channel) {
     if (!parsed) parsed = extractive.globalFrom(rows, { windowLabel, priorMemory, now });
     if (!parsed) return false;
 
-    const nowIso = _sqlTime(now);
     const newCount = _newSince(rows, prior);
-    const wrote = await _writeShared(rows, async () => {
-        await db.addChatTimelineEvents('channel', subjectId, _stampAdditions(parsed.timeline, nowIso, now));
-        await db.upsertChatAiSummary({
-            scope: 'channel', subject_id: subjectId, window: 'rolling',
-            overview: _clip(parsed.recent_overview || '', 2000),
-            memory_json: _clip(parsed.memory || priorMemory, MEMORY_MAX_CHARS),
-            timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, nowIso, now),
-            message_count: (prior ? (prior.message_count || 0) : 0) + newCount,
-            window_message_count: rows.length,
-            last_message_id: Number(channel.max_id) || (rows[rows.length - 1] || {}).id || 0,
-            window_label: windowLabel,
-            window_start: windowStart,
-            window_end: nowIso,
-            people: _people(rows),
-            topics_json: JSON.stringify(_topics(rows)),
-        });
+    const learned = await _saveSummary('channel', subjectId, 'rolling', {
+        rows, startedAt, parsed, priorMemory, now, newCount,
+        fields: { last_message_id: Number(channel.max_id) || (rows[rows.length - 1] || {}).id || 0, window_label: windowLabel, window_start: windowStart },
     });
-    if (!wrote) return false;
+    if (learned === null) return false;
     console.log(`[ChatAI] channel ${subjectId} refreshed (${newCount} new, ${rows.length} read, window=${windowLabel})`);
     return true;
 }
