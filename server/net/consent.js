@@ -91,9 +91,10 @@ async function filterRows(rows) {
  * Rundown's write-ups of what streamers said are not). Every message in the window, except the people who turned
  * "leave my chat out of AI" on: Chat's own switch, person_chat_memory_settings.opted_out, the one that also forgets
  * their chat memory; and the relayed names whose proven owner set their AI notes to off (server/ai/relay-notes.js
- * sharedRows). Fail-closed: if either cannot be read, nobody is read. lock: see sharedRows.
+ * sharedRows). Fail-closed: if either cannot be read, nobody is read. lock: see sharedRows. strict: a read that fails throws
+ * instead, for a caller that must not take it for "every line left out" (server/ai/chat-ai.js marks such a window read).
  */
-async function roomRows(rows, { lock = false } = {}) {
+async function roomRows(rows, { lock = false, strict = false } = {}) {
     const list = Array.isArray(rows) ? rows : [];
     const ids = [...new Set(list.map((r) => Number(r && r.user_id)).filter((n) => Number.isInteger(n) && n > 0))];
     try {
@@ -107,6 +108,7 @@ async function roomRows(rows, { lock = false } = {}) {
         return await require('../ai/relay-notes').sharedRows(list.filter((r) => r && !out.has(Number(r.user_id))), { lock });
     } catch (err) {
         _log(`the AI opt-out could not be read, leaving everyone out: ${(err && err.message) || err}`);
+        if (strict) throw err;
         return [];
     }
 }

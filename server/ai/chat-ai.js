@@ -183,6 +183,21 @@ async function _writeShared(rows, write) {
     });
 }
 
+// What a room's or a channel's summary may read of its window. Every line left out (people who turned AI off, relayed names
+// whose notes are off): nothing goes to the AI, and the window counts as read up to lastId, or the discovery would pick this
+// one again every pass (newest first, one a pass) and no other room or channel would be summarised. The summary itself stays
+// as it was. A read that fails is not "every line left out": null, nothing read, nothing marked.
+async function _readable(scope, subjectId, raw, lastId) {
+    let rows;
+    try { rows = await consent.roomRows(raw, { strict: true }); } catch { return null; }
+    if (!rows.length && Number(lastId) > 0) {
+        await db.run(`INSERT INTO chat_ai_summaries (scope, subject_id, "window", last_message_id) VALUES (?, ?, 'rolling', ?)
+            ON CONFLICT (scope, subject_id, "window") DO UPDATE SET last_message_id = GREATEST(chat_ai_summaries.last_message_id, excluded.last_message_id)`,
+            [scope, subjectId, Number(lastId)]);
+    }
+    return rows;
+}
+
 // ── GLOBAL ───────────────────────────────────────────────────────────────────
 async function _refreshGlobal() {
     const prior = await db.getChatAiSummary('global', 0, 'global');
@@ -263,8 +278,8 @@ async function _refreshRoom(room) {
     const prior = await db.getChatAiSummary('room', room.id, 'rolling');
     const raw = await db.getRoomMessagesForAi({ roomId: room.id, limit: ROOM_BATCH });
     if (!raw.length) return false;
-    const rows = await consent.roomRows(raw);
-    if (!rows.length) return false;
+    const rows = await _readable('room', room.id, raw, Number(room.max_id) || raw[raw.length - 1].id);
+    if (!rows || !rows.length) return false;
     const now = Date.now();
     const { label: windowLabel, start: windowStart } = _windowOf(rows, now);
     // The room's memory is part of what the summariser reads: standing facts from earlier summaries.
@@ -334,8 +349,8 @@ async function _refreshChannel(channel) {
     const prior = await db.getChatAiSummary('channel', subjectId, 'rolling');
     const raw = await db.getChannelMessagesForAi({ channelUserId: subjectId, limit: ROOM_BATCH });
     if (!raw.length) return false;
-    const rows = await consent.roomRows(raw);
-    if (!rows.length) return false;
+    const rows = await _readable('channel', subjectId, raw, Number(channel.max_id) || raw[raw.length - 1].id);
+    if (!rows || !rows.length) return false;
     const now = Date.now();
     const { label: windowLabel, start: windowStart } = _windowOf(rows, now);
     const priorMemory = prior ? (prior.memory_json || '') : '';
@@ -681,7 +696,7 @@ async function getAnonInsight(anonId) {
 }
 
 module.exports = {
-    start, stop, _tick, _msgData, _topics, _people, _refreshGlobal, _refreshRoom, _refreshChannel, _refreshUser, _refreshRelayUser, WORKFLOW_GLOBAL,
+    start, stop, _tick, _msgData, _topics, _people, _refreshGlobal, _refreshRoom, _refreshChannel, _roomPass, _channelPass, _refreshUser, _refreshRelayUser, WORKFLOW_GLOBAL,
     getGlobalInsight, getUserInsight, getRelayUserInsight, getAnonInsight,
     WORKFLOW_PROFILE,
 };

@@ -10,7 +10,7 @@ const { boot, suite, sqliteNow } = require('./helpers');
 
 const t = suite('relay-notes-summaries');
 const SITE = 'https://openvibe.chat';
-let h, db, chatAi, aiClient, plain, alice, streamer, streamId;
+let h, db, chatAi, aiClient, plain, alice, bob, streamer, streamId;
 
 const go = async (method, p, { who = null, form = null } = {}) => {
     const r = await fetch(`${h.base}${p}`, { method, redirect: 'manual', body: form ? new URLSearchParams(form).toString() : undefined,
@@ -62,6 +62,7 @@ t('boot', async () => {
     aiClient = require('../server/ai/client');
     plain = h.addUser('plainperson', { subject: `usr_${'A'.repeat(26)}` });
     alice = h.addUser('alice', { subject: `usr_${'C'.repeat(26)}` });
+    bob = h.addUser('bob', { subject: `usr_${'B'.repeat(26)}` });
     streamer = h.addUser('streamer', { role: 'streamer', subject: `usr_${'D'.repeat(26)}` });
     streamId = h.addStream(streamer.id, h.addChannel(streamer.id));
     await h.ctx.sync();
@@ -134,6 +135,64 @@ t('a claims lookup that fails reads nobody: no summary, the AI not asked', async
         const r = await run();
         assert.deepStrictEqual([r.global, r.channel, r.sent.length], [false, false, 0]);
     } finally { db.all = all; }
+});
+
+// A pass summarises one channel (and one room), the one with the most new lines first. A window whose every line is left out
+// must not stay first forever: the AI is not asked, the window counts as read, and the next one gets its turn.
+const stub = (sent) => aiClient._setClient({ runs: { create: async (workflow, input) => {
+    sent.push(input.messages.map((m) => m.text).join('\n'));
+    return { run: { status: 'succeeded', output: { recent_overview: `summary ${sent.length}`, memory: '', timeline: [] } } };
+} } });
+const QUIET_CH = 990001, OTHER_CH = 990002;
+async function channelLine(channelUserId, o) {
+    return (await db.run(`INSERT INTO chat_messages (user_id, username, message, message_type, is_global, channel_user_id, timestamp, subject_id, source_platform)
+        VALUES (?, ?, ?, 'chat', 0, ?, ?, ?, ?)`, [o.user ? o.user.id : null, o.username || o.user.username, o.text, channelUserId, sqliteNow(),
+        o.user ? o.user.subject_id : null, o.platform || null])).lastInsertRowid;
+}
+
+t('a channel whose lines are all an off name: not sent, counted as read, and the next channel is summarised', async () => {
+    await save('off');
+    let last = 0;
+    for (let i = 0; i < 40; i++) last = await channelLine(QUIET_CH, { username: '[Twitch] QuietFan', platform: 'twitch', text: `quiet only ${i}` });
+    for (let i = 0; i < 31; i++) await channelLine(OTHER_CH, { user: alice, text: `alice elsewhere ${i}` });
+    const sent = [];
+    stub(sent);
+    try { await chatAi._channelPass(); await chatAi._channelPass(); } finally { aiClient._reset(); }
+    assert.ok(!sent.some((s) => s.includes('quiet only')), 'its lines never went to the AI');
+    const other = await db.getChatAiSummary('channel', OTHER_CH, 'rolling');
+    assert.ok(other && /^summary/.test(other.overview), 'the next channel had its turn');
+    const quiet = await db.getChatAiSummary('channel', QUIET_CH, 'rolling');
+    assert.deepStrictEqual([Number(quiet.last_message_id), quiet.overview, Number(quiet.people)], [Number(last), '', 0], 'read, nothing written');
+});
+
+t('a lookup that fails while a channel is all an off name: nothing sent and the window is not counted as read', async () => {
+    const before = Number((await db.getChatAiSummary('channel', QUIET_CH, 'rolling')).last_message_id);
+    const last = await channelLine(QUIET_CH, { username: '[Twitch] QuietFan', platform: 'twitch', text: 'quiet only again' });
+    const all = db.all, sent = [];
+    db.all = async (sql, params) => (/relay_name_claims/.test(sql) ? Promise.reject(new Error('down')) : all(sql, params));
+    stub(sent);
+    try {
+        assert.strictEqual(await chatAi._refreshChannel({ channel_id: QUIET_CH, max_id: last }), false);
+    } finally { db.all = all; aiClient._reset(); }
+    assert.deepStrictEqual([sent.length, Number((await db.getChatAiSummary('channel', QUIET_CH, 'rolling')).last_message_id)], [0, before]);
+});
+
+t('a room whose lines are all a person who turned AI off: the next room is summarised', async () => {
+    const rooms = require('../server/rooms/rooms');
+    const quiet = await rooms.create(streamer, { name: 'Quiet Room', slug: 'quiet-room', visibility: 'public' });
+    const other = await rooms.create(streamer, { name: 'Other Room', slug: 'other-room', visibility: 'public' });
+    await db.run('INSERT INTO person_chat_memory_settings (user_id, opted_out) VALUES (?, 1)', [bob.id]);
+    const say = async (room, user, text) => (await db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message, created_at) VALUES (?, ?, ?, ?, ?)',
+        [room.id, user.id, user.subject_id, text, sqliteNow()])).lastInsertRowid;
+    let last = 0;
+    for (let i = 0; i < 30; i++) last = await say(quiet, bob, `bob only ${i}`);
+    for (let i = 0; i < 21; i++) await say(other, alice, `alice room ${i}`);
+    const sent = [];
+    stub(sent);
+    try { await chatAi._roomPass(); await chatAi._roomPass(); } finally { aiClient._reset(); }
+    assert.ok(!sent.some((s) => s.includes('bob only')));
+    assert.ok(/^summary/.test(((await db.getChatAiSummary('room', other.id, 'rolling')) || {}).overview || ''), 'the next room had its turn');
+    assert.strictEqual(Number((await db.getChatAiSummary('room', quiet.id, 'rolling')).last_message_id), Number(last));
 });
 
 t.run(() => h && h.close());
