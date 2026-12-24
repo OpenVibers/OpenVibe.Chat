@@ -1471,7 +1471,7 @@ async function countChatMessagesSince(afterId, userId = null) {
 // Fetch analyzable messages for AI batching (with the channel/broadcaster label).
 async function getChatMessagesForAi({ afterId = null, sinceTs = null, userId = null, channelUserId = null, limit = 400, order = 'asc' } = {}) {
     let sql = `SELECT cm.id, cm.user_id, cm.subject_id, cm.username, cm.message, cm.message_type, cm.timestamp,
-                      cm.stream_id, cm.channel_user_id, cm.is_global,
+                      cm.stream_id, cm.channel_user_id, cm.is_global, cm.source_platform,
                       ch.username AS channel_username, ch.display_name AS channel_display
                FROM chat_messages cm
                LEFT JOIN ctx_users ch ON cm.channel_user_id = ch.id
