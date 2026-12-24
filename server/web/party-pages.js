@@ -421,12 +421,17 @@ ${holdRows}
             }
             const out = row && party ? await parties.detail(row, party, { user, key }) : null;
             if (!out) return await notFound(req, res);
+            // The Share step (12-05, at 390x844: the host copied the bare room address and the guest got the 404). Only
+            // the host, on a link whose key still opens the party, before it ends: the page fills in that link (the key
+            // is never echoed into the HTML), so what the host copies is what lets a guest in.
+            const shareStep = !!(user && !out.ended_at && Number(user.id) === Number(party.host_user_id) && parties.keyMatches(party, key));
             await page(req, res, 200, {
-                actor, title: out.title, path: `/p/${out.id}`, robots: 'noindex, nofollow', footer: 'compact',
+                // No canonical (nor og:url) on a party: a phone's own Share sends the canonical, which is the bare address.
+                actor, title: out.title, path: `/p/${out.id}`, canonical: false, robots: 'noindex, nofollow', footer: 'compact',
                 description: 'Watch together on OpenVibe.',
                 mainAttrs: `data-party="${esc(out.id)}"`, party: true, wide: true,
                 body: `<article class="oc-party${out.kind === 'radio' ? ' is-radio' : ''}">
-<header class="oc-party-head"><h1>${esc(out.title)}</h1><p class="oc-muted">Started by ${esc(out.host_name || 'someone')}</p>${out.ended_at ? `<p class="oc-party-ended" role="status">This party has ended. Its chat stays here to read. <a href="/">Start a party</a></p>` : ''}${out.kind === 'desktop' && out.desktop && out.desktop.where ? `<p class="oc-party-where" data-party-where>${esc(out.desktop.where.line)}</p>` : ''}</header>
+<header class="oc-party-head"><h1>${esc(out.title)}</h1><p class="oc-muted">Started by ${esc(out.host_name || 'someone')}</p>${out.ended_at ? `<p class="oc-party-ended" role="status">This party has ended. Its chat stays here to read. <a href="/">Start a party</a></p>` : ''}${out.kind === 'desktop' && out.desktop && out.desktop.where ? `<p class="oc-party-where" data-party-where>${esc(out.desktop.where.line)}</p>` : ''}${shareStep ? '<section class="oc-party-share" data-party-share hidden aria-labelledby="party-share-h"><h2 id="party-share-h">Your party is ready</h2><p>Send this link. Only people who have it can join.</p></section>' : ''}</header>
 <div class="oc-party-stage" data-party-stage aria-label="${out.kind === 'radio' ? 'The music stage' : 'The video'}">${out.kind === 'radio' ? '' : '<div class="oc-party-music" data-party-music aria-label="Music"></div>'}</div>
 <div class="oc-party-people" data-party-people aria-label="People here"></div>
 <div class="oc-party-chat" data-party-chat aria-label="Chat"></div>
