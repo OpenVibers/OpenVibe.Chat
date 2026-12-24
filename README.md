@@ -144,6 +144,10 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     public (the default), private (still made, read only by the person: the name card `/api/chat/ai/user/:id`,
     `/api/chat/ai/timeline/:name` and this API answer strangers and the channel owner as if there were none)
     or off (deleted, none made).
+    When a moderator removes a chat line from someone with an account on request (`server/archive/removal.js`), that
+    account's notes are deleted in the same transaction (the profile and timeline, scope `user`, and the day/week/month
+    records). The person's own choice stays. Both jobs then read only lines said after that, and a job that was writing
+    while the removal came in keeps nothing.
     A relayed name proven on `/logs/mine` gets the same three for its relay insight (`/api/chat/ai/relay/:platform/:username`),
     on the name's page there: private answers `insight: null` to everybody but the owner signed in, off deletes it and the AI
     makes no more, and back from off it reads only the lines said after (`server/ai/relay-notes.js`).

@@ -79,6 +79,41 @@ async function forget(userId, optOut = true) {
         updated_at = excluded.updated_at`, [userId, optOut ? 1 : 0, Number(last?.id || 0)]);
 }
 
+// One writer at a time for a person's notes: a removal on request (server/archive/removal.js) and both note jobs (this file's
+// day records, chat-ai.js's rolling profile) take this lock inside their transaction, so a job that read before a removal
+// cannot save after it.
+const NOTES_LOCK = 71_440_217;
+async function lockNotes(userId) {
+    await db.get('SELECT pg_advisory_xact_lock(?, hashtext(?)) AS locked', [NOTES_LOCK, String(userId)]);
+}
+
+// What the notes may read: none when off, else only lines after `after` (what forget() already forgot is never read again).
+// A lookup that fails throws.
+async function notesFrom(userId) {
+    const row = await db.get('SELECT opted_out, resume_after_id FROM person_chat_memory_settings WHERE user_id = ?', [userId]);
+    return { off: !!(row && Number(row.opted_out)), after: Number(row?.resume_after_id || 0) };
+}
+
+// Runs write() only when nothing forgot the notes since `began` (notesFrom before the read). → true when it wrote.
+async function writeIfUnchanged(userId, began, write) {
+    return db.transaction(async () => {
+        await lockNotes(userId);
+        const now = await notesFrom(userId);
+        if (now.off || now.after !== began.after) return false;
+        await write();
+        return true;
+    });
+}
+
+// A line of this account was removed from the public log on request: its notes go, as with "off" on /settings, and are made
+// again only from lines said after this. The person's own choice (off, private, public) stays as it was.
+async function forgetRemovedLine(userId) {
+    return db.transaction(async () => {
+        await lockNotes(userId);
+        await forget(userId, (await notesFrom(userId)).off);
+    });
+}
+
 async function spentToday() {
     const row = await db.get('SELECT spent_usd, calls FROM person_chat_memory_spend WHERE day = ?', [new Date().toISOString().slice(0, 10)]);
     return { usd: Number(row?.spent_usd || 0), calls: Number(row?.calls || 0) };
@@ -115,8 +150,8 @@ function build(source, model, prior, count, lastId) {
         message_count: count, last_message_id: lastId };
 }
 
-async function save(userId, channelId, level, period, row) {
-    await db.run(`INSERT INTO person_chat_memory
+async function save(userId, channelId, level, period, row, began) {
+    return writeIfUnchanged(userId, began, () => db.run(`INSERT INTO person_chat_memory
         (user_id, channel_user_id, level, period_start, summary, topics, highlights, tone, catchphrases, people, message_count, last_message_id, updated_at)
         VALUES (?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?::jsonb, ?::jsonb, ?, ?, ov_now())
         ON CONFLICT (user_id, channel_user_id, level, period_start) DO UPDATE SET
@@ -124,30 +159,31 @@ async function save(userId, channelId, level, period, row) {
         tone = excluded.tone, catchphrases = excluded.catchphrases, people = excluded.people,
         message_count = excluded.message_count, last_message_id = excluded.last_message_id, updated_at = excluded.updated_at`,
     [userId, channelId, level, period, row.summary, JSON.stringify(row.topics), JSON.stringify(row.highlights), row.tone,
-        JSON.stringify(row.catchphrases), JSON.stringify(row.people), row.message_count, row.last_message_id]);
+        JSON.stringify(row.catchphrases), JSON.stringify(row.people), row.message_count, row.last_message_id]));
 }
 
-async function rollup(userId, channelId, level, period, childLevel) {
+async function rollup(userId, channelId, level, period, childLevel, began) {
     const start = level === 'week' ? week(period) : month(period);
     const end = new Date(`${start}T00:00:00Z`);
     if (level === 'week') end.setUTCDate(end.getUTCDate() + (7 - ((end.getUTCDay() + 6) % 7)));
     else end.setUTCMonth(end.getUTCMonth() + 1);
     const rows = await db.all(`SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = ? AND level = ?
         AND period_start >= ? AND period_start < ? ORDER BY period_start`, [userId, channelId, childLevel, start, end.toISOString().slice(0, 10)]);
-    if (!rows.length) return;
+    if (!rows.length) return true;
     const prior = await db.get('SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = ? AND level = ? AND period_start = ?', [userId, channelId, level, start]);
     const source = rows.map(r => ({ summary: r.summary, period_start: r.period_start, people: json(r.people) }));
     const model = await summarize(source, prior, level, start);
     const count = rows.reduce((n, r) => n + Number(r.message_count || 0), 0);
-    await save(userId, channelId, level, start, build(source, model, prior, count, Math.max(...rows.map(r => Number(r.last_message_id || 0)))));
+    return save(userId, channelId, level, start, build(source, model, prior, count, Math.max(...rows.map(r => Number(r.last_message_id || 0)))), began);
 }
 
 async function processDay(c) {
-    if (await optedOut(c.user_id)) return;
+    const began = await notesFrom(c.user_id);
+    if (began.off) return;
     const messages = await db.all(`SELECT id, message, timestamp, stream_id, subject_id, reply_to_id FROM chat_messages
         WHERE user_id = ? AND COALESCE(channel_user_id, 0) = ? AND left(timestamp, 10) = ? AND id > ?
         AND is_deleted = 0 AND is_filtered = 0 AND message_type = 'chat'
-        ORDER BY id ASC LIMIT ?`, [c.user_id, c.channel_user_id, c.period_start, Math.max(Number(c.last_message_id || 0), Number(c.resume_after_id || 0)), MAX_MESSAGES]);
+        ORDER BY id ASC LIMIT ?`, [c.user_id, c.channel_user_id, c.period_start, Math.max(Number(c.last_message_id || 0), began.after), MAX_MESSAGES]);
     const allowed = await consent.filterRows(messages);
     const prior = await db.get('SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = ? AND level = ? AND period_start = ?', [c.user_id, c.channel_user_id, 'day', c.period_start]);
     if (!allowed.length) {
@@ -169,27 +205,22 @@ async function processDay(c) {
         if (names.length) source[0].people = names;
     }
     const model = await summarize(source, prior, 'day', c.period_start);
-    await save(c.user_id, c.channel_user_id, 'day', c.period_start,
-        build(source, model, prior, Number(prior?.message_count || 0) + allowed.length, messages[messages.length - 1].id));
+    if (!await save(c.user_id, c.channel_user_id, 'day', c.period_start,
+        build(source, model, prior, Number(prior?.message_count || 0) + allowed.length, messages[messages.length - 1].id), began)) return;
     // A closed day is due for rollup only after its final raw batch. This avoids five
     // extra model calls for each 180-message batch of a historical day.
     const settled = c.period_start < new Date().toISOString().slice(0, 10) && messages.length < MAX_MESSAGES;
-    if (settled) {
-        await rollup(c.user_id, c.channel_user_id, 'week', c.period_start, 'day');
-        await rollup(c.user_id, c.channel_user_id, 'month', c.period_start, 'week');
-    }
+    if (settled && !(await rollup(c.user_id, c.channel_user_id, 'week', c.period_start, 'day', began)
+        && await rollup(c.user_id, c.channel_user_id, 'month', c.period_start, 'week', began))) return;
     if (c.channel_user_id !== -1) {
         const daily = await db.all("SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id >= 0 AND level = 'day' AND period_start = ? AND message_count > 0", [c.user_id, c.period_start]);
         const source = daily.map(r => ({ summary: r.summary, period_start: r.period_start, people: json(r.people) }));
         const priorAll = await db.get("SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = -1 AND level = 'day' AND period_start = ?", [c.user_id, c.period_start]);
         const allModel = settled ? await summarize(source, priorAll, 'day', c.period_start)
             : { summary: source.map(r => r.summary).filter(Boolean).join(' · ').slice(0, 500), topics: [], highlights: [], tone: '', catchphrases: [] };
-        await save(c.user_id, -1, 'day', c.period_start, build(source, allModel, priorAll,
-            daily.reduce((n, r) => n + Number(r.message_count), 0), Math.max(...daily.map(r => Number(r.last_message_id)))));
-        if (settled) {
-            await rollup(c.user_id, -1, 'week', c.period_start, 'day');
-            await rollup(c.user_id, -1, 'month', c.period_start, 'week');
-        }
+        if (!await save(c.user_id, -1, 'day', c.period_start, build(source, allModel, priorAll,
+            daily.reduce((n, r) => n + Number(r.message_count), 0), Math.max(...daily.map(r => Number(r.last_message_id)))), began)) return;
+        if (settled && await rollup(c.user_id, -1, 'week', c.period_start, 'day', began)) await rollup(c.user_id, -1, 'month', c.period_start, 'week', began);
     }
 }
 
@@ -251,4 +282,4 @@ function start() {
 }
 function stop() { if (timer) clearInterval(timer); timer = null; }
 
-module.exports = { ENABLED, CAP_USD, tick, start, stop, read, forget, optedOut, visibility, shownTo, setVisibility, spentToday, week, month };
+module.exports = { ENABLED, CAP_USD, tick, start, stop, read, forget, forgetRemovedLine, notesFrom, writeIfUnchanged, optedOut, visibility, shownTo, setVisibility, spentToday, week, month };

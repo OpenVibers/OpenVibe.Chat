@@ -131,11 +131,14 @@ function createRemovalRequests({ database = require('../db/database'), archive =
             let removed = null;
             if (canonical.prefix === 'c') {
                 // Archive-only suppression: keep native chat history and a moderator's is_deleted untouched.
-                const msg = await database.get('SELECT id, stream_id, channel_user_id FROM chat_messages WHERE id = ?', [numeric]);
+                const msg = await database.get('SELECT id, stream_id, channel_user_id, user_id FROM chat_messages WHERE id = ?', [numeric]);
                 if (msg) {
                     await database.run('UPDATE chat_messages SET archive_removed_at = ov_now() WHERE id = ?', [Number(msg.id)]);
                     // Its historical relay copy (migration 0100) leaves with it: never resurrected.
                     await database.run("DELETE FROM relay_log WHERE source_ref = ?", ['c' + Number(msg.id)]);
+                    // A line from someone with an account: that account's AI notes (scope 'user', and its day records) go too,
+                    // in this transaction. If that fails, the removal fails with it and the line stays.
+                    if (msg.user_id != null) await require('../ai/person-memory').forgetRemovedLine(Number(msg.user_id));
                     removed = { source: 'chat', id: Number(msg.id), stream_id: msg.stream_id == null ? null : Number(msg.stream_id), channel_user_id: msg.channel_user_id == null ? null : Number(msg.channel_user_id) };
                 }
             } else if (canonical.prefix === 'r') {
