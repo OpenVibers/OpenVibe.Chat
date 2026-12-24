@@ -148,6 +148,23 @@ t('message detail neighbors stay in the target scope in both directions', async 
     }
 });
 
+t('a deleted confirmed channel line reads as taken out; a deleted unconfirmed one as never public', async () => {
+    // main's removed() asks the place rules (CHAT_SCOPED included) with the kept rule negated, so a confirmed
+    // stream-channel line that was public and was deleted is "taken out", and an unconfirmed stream's line never was.
+    const db = require('../server/db/database');
+    const archive = require('../server/archive/archive').createChatArchive(db);
+    const cm = (row) => db.run(`INSERT INTO chat_messages (id, stream_id, user_id, username, message, message_type, is_global, is_deleted, subject_id, timestamp, channel_user_id)
+        VALUES (?, ?, 9701, 'chowner', ?, 'chat', 0, ?, ?, ?, 9701)`, row);
+    await cm([9830, 9701, 'confirmed then deleted', 1, TS, T(40)]);
+    await cm([9831, 9702, 'unconfirmed then deleted', 1, TS, T(41)]);
+    await cm([9832, 9702, 'unconfirmed kept', 0, TS, T(42)]);
+    assert.strictEqual(await archive.removed('c9830'), true, 'a public confirmed channel line that was deleted was taken out');
+    assert.strictEqual(await archive.removed('c9831'), false, 'an unconfirmed stream line was never public');
+    assert.strictEqual(await archive.removed('c9832'), false, 'an unconfirmed kept line was never public either');
+    assert.strictEqual(await archive.removed('c9801'), false, 'a kept confirmed line is not taken out');
+    assert.strictEqual(await archive.message('c9830'), null);
+});
+
 t('withdrawn stream eligibility clears across list, search, profile and direct message links', async () => {
     const windowQ = `after=${encodeURIComponent(`${DAY}T00:00:00.000Z`)}&before=${encodeURIComponent(`${DAY}T23:59:59.999Z`)}`;
     const beforeList = await (await fetch(`${h.base}/api/v1/archive/messages?scope=channel&channel=chowner&${windowQ}`)).json();
