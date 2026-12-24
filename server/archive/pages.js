@@ -527,7 +527,9 @@ function createLogRoutes({ config }) {
     router.post('/logs/mine/:platform/:name/undo', ...mineWrite(async (owner, pf, key, b) => ({ ...await mine.undo(owner, pf, key, b.batch), done: 'back' })));
     router.post('/logs/mine/:platform/:name/log', ...mineWrite(async (owner, pf, key, b, req) => {
         if (b.log !== 'off' && b.log !== 'on') return { ok: false };
-        if (!logOffFor(req.mineActor, await mine.logOffSince(pf, key))) return { ok: false };
+        // "Off" asks for the setting or staff only, never for "already off": that was read before the write, so "back on"
+        // pressed at the same moment would make the way back a way to switch the log off again while the setting is off.
+        if (!logOffFor(req.mineActor, b.log === 'on' ? await mine.logOffSince(pf, key) : null)) return { ok: false };
         return { ...await mine.setLog(owner, pf, key, b.log === 'on'), done: b.log };
     }));
 

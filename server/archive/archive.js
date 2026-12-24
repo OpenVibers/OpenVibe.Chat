@@ -171,6 +171,9 @@ function createChatArchive(db) {
     // "Switch the log off for this name" (/logs/mine, migration 0117): a relayed name's line said while its log was off
     // stays out. A log line counts by the time it was sent and the time it was logged, so a late retry stays out too.
     const offDuring = (ts) => `(ov_ts(${ts}) >= ov_ts(nf.off_at) AND (nf.on_at IS NULL OR ov_ts(${ts}) < ov_ts(nf.on_at)))`;
+    // name_key is folded by JavaScript (nameKeyOf, logRelayMessage); cm.username is COLLATE "C", whose lower() folds ASCII
+    // only, so the chat copy's handle is folded with the ICU root collation (as server/chat/internal-reads.js does).
+    const relayKey = `lower((${trim(relayHandle)}) COLLATE "und-x-icu")`;
     const CHAT_PUBLIC = `cm.is_deleted = 0 AND cm.archive_removed_at IS NULL AND COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL AND cm.message_type = 'chat'
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(cm.subject_id, cu.subject_id))
         AND (cm.user_id IS NULL OR COALESCE(cm.subject_id, cu.subject_id) IS NOT NULL)
@@ -180,7 +183,7 @@ function createChatArchive(db) {
               AND lower(${trim('hr.external_username')}) = lower(${trim(relayHandle)}))
         AND (${relayPlatform} IS NULL OR (cm.stream_id IS NULL AND cm.channel_user_id IS NULL) OR ${relayChannel} IS NOT NULL)
         AND (cm.user_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM archive_name_offs nf
-            WHERE nf.platform = ${relayPlatform} AND nf.name_key = lower(${trim(relayHandle)}) AND ${offDuring('cm.timestamp')}))`;
+            WHERE nf.platform = ${relayPlatform} AND nf.name_key = ${relayKey} AND ${offDuring('cm.timestamp')}))`;
     // Only global chat is archived today: a channel/stream ID does not prove publicity.
     const CHAT_SCOPED = '(cm.is_global = 1)';
     const platformFilter = (v, parts, params) => {

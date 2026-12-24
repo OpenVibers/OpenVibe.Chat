@@ -110,6 +110,18 @@ t('back on: new lines log again; what was said while off stays out; twice change
     assert.ok((await go('GET', '/logs/mine/rs/loudfan', { jar: cookie })).text.includes('Switch the log off for this name'));
 });
 
+t('a name with capitals beyond ASCII: its Global chat copy stays out too', async () => {
+    // The stored names are COLLATE "C", whose lower() folds ASCII only; the name key is folded like JavaScript does.
+    const r = await go('POST', '/logs/mine', { form: { name: 'ÖlFan', platform: 'rs' } });
+    const jar = (/ov_logs_key=[A-Za-z0-9_-]{43}/.exec(r.setCookie) || [])[0];
+    await relayLog('ÖlFan', `here ${(/ov-claim-[A-Z2-9]{4}/.exec(r.text) || [])[0]}`);
+    const p = `/logs/mine/rs/${encodeURIComponent('ölfan')}`;
+    assert.match((await go('POST', `${p}/log`, { jar, form: { log: 'off' } })).loc, /done=off&n=1/);
+    assert.ok(!await visible(await relayLog('ÖlFan', 'tulip umlaut while off')), 'the log row');
+    assert.ok(!await visible(await chatCopy('[RS] ÖlFan', 'tulip umlaut copy while off')), 'its Global chat copy');
+    assert.ok(!/tulip umlaut/.test((await go('GET', '/logs/search?q=tulip')).text), 'search');
+});
+
 t('a claim taken back before the write switches nothing', async () => {
     await h.db.run("INSERT INTO relay_name_claims (platform, name_key, subject_id, code_hash, expires_at, verified_at) VALUES ('rs', 'gonefan', 'key:gone', 'x', ?, ?)",
         [ago(-60e3), ago(0)]);
@@ -138,6 +150,25 @@ t('off by default: only staff see the switch; a name already off can still switc
         assert.ok((await go('GET', '/logs/mine/rs/loudfan', { jar: cookie, base })).text.includes('Switch the log back on'));
         assert.match((await sw('on', { base })).loc, /done=on&n=1/);
         assert.ok(!(await go('GET', '/logs/mine/rs/loudfan', { who: plain, base })).text.includes('/log"'), 'and nobody else');
+        // "Back on" and "off" pressed at once: the way back must not become a way to switch it off again. The "on" write
+        // waits until the "off" press has been checked, then both finish.
+        await h.db.run("INSERT INTO archive_name_offs (claim_id, platform, name_key, off_at) VALUES (0, 'rs', 'loudfan', ?)", [ago(0)]);
+        const database = require('../server/db/database'), { get, transaction } = database;
+        let checks = 0, held = false, release, atWrite;
+        const checked = new Promise((r) => { release = r; }), writing = new Promise((r) => { atWrite = r; });
+        database.get = (sql, ...a) => get(sql, ...a).then((row) => { if (/^SELECT off_at FROM archive_name_offs/.test(sql) && ++checks === 2) release(); return row; });
+        database.transaction = async (fn, o) => {
+            if (!held && /setLog/.test(new Error().stack)) { held = true; atWrite(); await checked; }
+            return transaction(fn, o);
+        };
+        try {
+            const on = sw('on', { base });
+            await writing;
+            await sw('off', { base });
+            release();
+            assert.match((await on).loc, /done=on&n=1/);
+        } finally { Object.assign(database, { get, transaction }); }
+        assert.deepStrictEqual((await offRows()).filter((row) => !row.on_at), [], 'the log is on, and stays on');
     } finally { server.close(); }
 });
 
