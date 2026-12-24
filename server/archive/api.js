@@ -24,7 +24,7 @@
  */
 const express = require('express');
 const rateLimit = require('express-rate-limit');
-const { createChatArchive } = require('./archive');
+const { createChatArchive, timeBound } = require('./archive');
 const { mountRelayClaimRoutes } = require('./claims-api');
 
 const ANON_PER_ADDRESS_MINUTE = 60;
@@ -168,6 +168,9 @@ function createArchiveApi({ relayClaims = null } = {}) {
         }
         const page = pageOpts(query);
         if (page.error) return page;
+        if (timeBound(after, 'after') === undefined || timeBound(before, 'before') === undefined) {
+            return { error: 'after and before must be an ISO date (2026-12-01) or instant (2026-12-01T10:00:00Z)' };
+        }
         if (scope === 'global' && hasRoomFilter) return { error: 'room filters need scope=room or no scope, not scope=global' };
         if (roomSlug && serverSlug) return { error: 'roomSlug names a standalone room; pair serverSlug with channelSlug instead' };
         if (channelSlug && !serverSlug) return { error: 'channelSlug needs serverSlug' };

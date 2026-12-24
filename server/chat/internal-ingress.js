@@ -217,7 +217,9 @@ async function deliverMessage(chatServer, b, result) {
     // including the Global mirror and the TTS queue.
     if (!(await require('./relay-visibility').filter([frame])).length) return;
     if (result.channel_user_id || result.stream_id) await chatServer.broadcastToChannelRoom(result.channel_user_id, result.stream_id, frame);
-    else await chatServer.broadcastGlobal(frame);
+    // A Global card line from Live: older go-live cards of the channel end where a new one begins, and a recording
+    // that joins its ended go-live card changes that card instead of standing beside it (live-cards.js).
+    else if (!(await require('./live-cards').globalLine(chatServer, frame))) await chatServer.broadcastGlobal(frame);
     if (b.mirror && result.stream_id) {
         await chatServer.forwardToGlobal(result.stream_id, frame);
         await chatServer.forwardToStreamerRooms(result.stream_id, frame);
