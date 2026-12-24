@@ -24,7 +24,7 @@ const db = require('../db/database');
 const ctx = require('../live-context');
 const { requireAuth } = require('../auth/auth');
 const permissions = require('../auth/permissions');
-const { positiveInt } = require('./route-params');
+const { positiveInt, pageInt } = require('./route-params');
 const { publicRows } = require('./public-rows');
 
 const router = express.Router();
@@ -245,8 +245,8 @@ router.put('/:channelId/moderation', requireAuth, requireChannelAccess, async (r
 // ── View moderation action log ───────────────────────────────
 router.get('/:channelId/moderation/logs', requireAuth, requireChannelAccess, async (req, res) => {
     try {
-        const limit = Math.min(parseInt(req.query.limit || '50', 10), 200);
-        const offset = Math.max(parseInt(req.query.offset || '0', 10), 0);
+        const limit = pageInt(req.query.limit, 50, 200);
+        const offset = pageInt(req.query.offset, 0);
         res.json({ actions: await db.getModerationActions({ scopeType: 'channel', scopeId: req.channel.id, limit, offset }) });
     } catch (err) {
         res.status(500).json({ error: 'Failed to load channel moderation log' });
@@ -256,8 +256,8 @@ router.get('/:channelId/moderation/logs', requireAuth, requireChannelAccess, asy
 // ── Search channel chat messages ─────────────────────────────
 router.get('/:channelId/moderation/chat-search', requireAuth, requireChannelAccess, async (req, res) => {
     try {
-        const limit = Math.min(parseInt(req.query.limit || '50', 10), 200);
-        const offset = Math.max(parseInt(req.query.offset || '0', 10), 0);
+        const limit = pageInt(req.query.limit, 50, 200);
+        const offset = pageInt(req.query.offset, 0);
         const q = (req.query.q || '').trim();
         const userId = req.query.user_id ? parseInt(req.query.user_id, 10) : null;
         const result = await db.searchChannelChatMessages(req.channel, { query: q, userId, limit, offset });

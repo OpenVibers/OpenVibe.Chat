@@ -22,7 +22,7 @@ const streamEvents = require('./stream-events');
 const linkCards = require('./link-cards');
 const networkBlocks = require('./network-blocks');
 const { limits } = require('../net/actor-limits');
-const { positiveInt } = require('./route-params');
+const { positiveInt, pageInt } = require('./route-params');
 const messageEdits = require('./message-edits');
 const { publicRows } = require('./public-rows');
 
@@ -497,8 +497,8 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
 // ── Search Chat Messages (admin or self) ─────────────────────
 router.get('/search', requireAuth, searchLimit, async (req, res) => {
     try {
-        const limit = Math.min(parseInt(req.query.limit || '50'), 200);
-        const offset = parseInt(req.query.offset || '0');
+        const limit = pageInt(req.query.limit, 50, 200);
+        const offset = pageInt(req.query.offset, 0);
         const query = req.query.q || '';
         const userId = req.query.user_id ? parseInt(req.query.user_id) : null;
         const streamId = req.query.stream_id ? parseInt(req.query.stream_id) : null;
@@ -526,8 +526,8 @@ router.get('/user/:userId/history', requireAuth, async (req, res) => {
     try {
         const userId = positiveInt(req.params.userId);
         if (userId === null) return res.status(400).json({ error: 'invalid user id' });
-        const limit = Math.min(parseInt(req.query.limit || '50'), 200);
-        const offset = parseInt(req.query.offset || '0');
+        const limit = pageInt(req.query.limit, 50, 200);
+        const offset = pageInt(req.query.offset, 0);
 
         // Admin / global_mod can view anyone; others view only their own
         if (!permissions.canViewOtherUserLogs(req.user) && req.user.id !== userId) {
@@ -586,8 +586,8 @@ router.get('/anon/:anonId/logs', requireAuth, async (req, res) => {
         if (!permissions.canViewOtherUserLogs(req.user)) return res.status(403).json({ error: 'Not authorized' });
         const anonId = String(req.params.anonId || '');
         if (!/^anon\d+$/i.test(anonId)) return res.status(400).json({ error: 'Invalid anon id' });
-        const limit = Math.min(parseInt(req.query.limit || '50', 10), 200);
-        const offset = Math.max(parseInt(req.query.offset || '0', 10), 0);
+        const limit = pageInt(req.query.limit, 50, 200);
+        const offset = pageInt(req.query.offset, 0);
         const query = String(req.query.q || '').trim();
         const r = await db.getAnonChatHistory(anonId, { limit, offset, query });
         publicRows(r.messages);
@@ -601,8 +601,8 @@ router.get('/anon/:anonId/logs', requireAuth, async (req, res) => {
 router.get('/relay-user/:platform/:username/logs', requireAuth, async (req, res) => {
     try {
         if (!permissions.canViewOtherUserLogs(req.user)) return res.status(403).json({ error: 'Not authorized' });
-        const limit = Math.min(parseInt(req.query.limit || '50', 10), 200);
-        const offset = Math.max(parseInt(req.query.offset || '0', 10), 0);
+        const limit = pageInt(req.query.limit, 50, 200);
+        const offset = pageInt(req.query.offset, 0);
         const query = String(req.query.q || '').trim();
         const r = await db.getRelayUserChatHistory(req.params.platform, req.params.username, { limit, offset, query });
         publicRows(r.messages);
@@ -678,7 +678,7 @@ router.get('/global/history', optionalAuth, async (req, res) => {
         // after_id = cursor read: only what the caller has not seen (oldest→newest, PK range scan).
         // Anything else = a page: the newest rows, optionally before an exclusive message id.
         const out = afterId != null
-            ? await historyStore.delta('global', { afterId, limit, channelUsername })
+            ? await historyStore.delta('global', { afterId, limit, channelUsername, withLiveCards: true })
             : await historyStore.page('global', { limit, before, channelUsername });
         // What OpenVibe's global room shows of other rooms' lines (global-standard.js), then not the reader's blocked people.
         out.messages = await withoutBlocked(req, res, require('./global-standard').filterFeed(out.messages));
@@ -758,7 +758,7 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
     try {
         const streamId = positiveInt(req.params.streamId);
         if (streamId === null) return res.status(400).json({ error: 'Invalid stream ID' });
-        const limit = Math.min(parseInt(req.query.limit || '500'), 500);
+        const limit = pageInt(req.query.limit, 500, 500);
         // A time cursor: the pages give times as ISO (#542) and the column keeps 'YYYY-MM-DD HH:MM:SS' UTC text.
         const before = req.query.before != null && req.query.before !== '' ? require('../iso-times').storedTime(String(req.query.before)) : null;
         if (req.query.before != null && req.query.before !== '' && !before) return res.status(400).json({ error: 'before is a time, like 2026-11-12T10:00:00Z' });
@@ -1033,15 +1033,16 @@ router.get('/admin/logs', requireAuth, searchLimit, async (req, res) => {
             }
         }
 
+        const pageNo = pageInt(page, 1) || 1;
         const result = await db.getChatLogs({
             streamId: effectiveStreamId,
             username, search, from, to, messageType,
-            page: parseInt(page) || 1,
-            limit: Math.min(parseInt(limit) || 50, 200),
+            page: pageNo,
+            limit: pageInt(limit, 50, 200) || 50,
             includeDeleted: includeDeleted === 'true' && permissions.can(req.user, 'staff.moderation.purge'),
         });
         // Staff browsing beyond their own stream: the first page of each view is recorded.
-        if (permissions.can(req.user, 'staff.moderation.purge') && (parseInt(page) || 1) === 1) {
+        if (permissions.can(req.user, 'staff.moderation.purge') && pageNo === 1) {
             const own = effectiveStreamId && (await ctx.getStreamsByUserId(req.user.id, 50) || []).some((st) => st.id === effectiveStreamId);
             if (!own) await auditLogAccess(req, 'chat_log_view', { scope_type: effectiveStreamId ? 'stream' : 'site', scope_id: effectiveStreamId || null,
                 details: { username: username || null, search: search ? String(search).slice(0, 100) : null, from: from || null, to: to || null, include_deleted: includeDeleted === 'true', total: result.total } });
