@@ -1024,14 +1024,24 @@
   function ownUrl(u) { return httpsUrl(u) && OWN_HOST.test(u) ? u : null; }
   // A live card's picture: the stream's first frame (Live keeps it 30 days); a line saved with a live frame points there.
   function liveThumb(u) { var own = ownUrl(u); if (!own) return null; var x = /^(https:\/\/[^/]+)\/api\/thumbnails\/stream-(\d{1,12})-\d+\.jpg$/.exec(own); return x ? x[1] + '/api/thumbnails/first-' + x[2] + '.jpg' : own; }
+  function spanOf(s) { s = Math.max(0, Math.round(Number(s) || 0)); var h = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60); return h ? h + 'h ' + (mm < 10 ? '0' : '') + mm + 'm' : Math.max(1, mm) + ' min'; }
   function lengthOf(s) { s = Math.max(0, Math.round(Number(s) || 0)); var h = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60); return h ? h + 'h ' + (mm < 10 ? '0' : '') + mm + 'm' : mm + 'm'; }
+  var liveCardSeen = {};
   function eventOf(m) {
     if (!m || (m.message_type || 'chat') !== 'system') return null;
     var meta = m.metadata; if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
     meta = meta || {};
     // 12-16: the streamer, never the poster (OpenVibe.Live): the metadata's name, else the name the line says (event-cards.js).
     var said = function (re) { return String(meta.name || (re.exec(String(m.message || '')) || [])[1] || m.display_name || m.username || 'Someone').trim().slice(0, 80); };
-    if (meta.kind === 'live_link' && httpsUrl(meta.url)) return { kind: 'live', url: meta.url, thumb: liveThumb(meta.thumb), title: said(/^\u{1F534}\s*(.{1,80}?) is live\b/u) + ' is live', sub: String(meta.title || m.source_stream_title || '').slice(0, 160), action: 'Watch' };
+    if (meta.kind === 'live_link' && httpsUrl(meta.url)) {
+      var who = said(/^\u{1F534}\s*(.{1,80}?) is live\b/u), about = String(meta.title || m.source_stream_title || '').slice(0, 160);
+      // 12-23: the stream ended: a card of the past, its button to the recording or the channel (event-cards.js, live-cards.js).
+      var seen = liveCardSeen[Number(m.id)], lc = seen && !(m.live_card && Number(m.live_card.checked_at) > Number(seen.checked_at)) ? seen : m.live_card;
+      var was = lc && lc.live === false ? lc : null;
+      if (was) return { kind: 'vod', ended: true, url: httpsUrl(was.url) || meta.url, thumb: ownUrl(was.thumb) || liveThumb(meta.thumb), kick: 'Ended',
+        title: who + ' was live' + (was.seconds > 0 ? ' · ' + spanOf(was.seconds) : ''), sub: about, badge: was.rec_seconds > 0 ? lengthOf(was.rec_seconds) : '', action: httpsUrl(was.url) ? 'Watch again' : 'Visit channel' };
+      return { kind: 'live', url: meta.url, thumb: liveThumb(meta.thumb), title: who + ' is live', sub: about, action: 'Watch' };
+    }
     var name = said(/^\u{1F4FC}\s*(.{1,80}?) saved a broadcast\b/u);
     if (meta.kind === 'vod_link' && httpsUrl(meta.url)) return { kind: 'vod', url: meta.url, thumb: ownUrl(meta.thumbnail_url), title: meta.title ? String(meta.title).slice(0, 160) : 'A saved broadcast', sub: name + ' saved a broadcast', badge: meta.duration ? lengthOf(meta.duration) : '', action: 'Watch' };
     if (meta.kind === 'deploy' && Array.isArray(meta.commits) && meta.commits.length) {
@@ -1043,7 +1053,7 @@
     return null;
   }
   function cardFor(ev) {
-    var a = el('a', 'oc-ev oc-ev--' + ev.kind + (ev.thumb ? '' : ' oc-ev--nopic')); a.href = ev.url; a.target = '_blank'; a.rel = 'noopener';
+    var a = el('a', 'oc-ev oc-ev--' + ev.kind + (ev.ended ? ' oc-ev--ended' : '') + (ev.thumb ? '' : ' oc-ev--nopic')); a.href = ev.url; a.target = '_blank'; a.rel = 'noopener';
     if (ev.thumb) {
       var pic = el('span', 'oc-ev-pic'); var img = el('img'); img.src = ev.thumb; img.alt = ''; img.loading = 'lazy'; img.decoding = 'async'; img.width = 128; img.height = 72; pic.appendChild(img);
       if (ev.kind === 'live') pic.appendChild(el('span', 'oc-ev-live', 'LIVE'));
@@ -1051,7 +1061,7 @@
       a.appendChild(pic);
     } else { var ico = el('span', 'oc-ev-ico'); ico.setAttribute('aria-hidden', 'true'); ico.innerHTML = EV_ICON[ev.kind]; a.appendChild(ico); }
     var body = el('span', 'oc-ev-body');
-    body.appendChild(el('span', 'oc-ev-kick', EV_KICKER[ev.kind]));
+    body.appendChild(el('span', 'oc-ev-kick', ev.kick || EV_KICKER[ev.kind]));
     body.appendChild(el('span', 'oc-ev-title', ev.title));
     if (ev.sub) body.appendChild(el('span', 'oc-ev-sub', ev.sub));
     if (ev.items) { var ul = el('ul', 'oc-ev-items'); ev.items.forEach(function (s) { ul.appendChild(el('li', null, s)); }); if (ev.more) ul.appendChild(el('li', 'oc-ev-more', 'and ' + ev.more + ' more')); body.appendChild(ul); }
@@ -1115,6 +1125,17 @@
       var bp = el('span', 'channel-sound-mod'); bp.appendChild(el('i', 'fa-solid fa-music')); bp.appendChild(document.createTextNode(' ' + (ps > 0 ? '+' : '') + Math.round(ps))); pill.appendChild(bp);
     }
     return pill;
+  }
+  // A go-live card's state as the server last said it (live-card frames, a delta's live_cards; checked_at orders them): a
+  // row drawn later from an older read still shows the newest (eventOf reads liveCardSeen), and a card on screen is
+  // drawn again when it changes.
+  function liveCardNews(msg) {
+    var st = msg && msg.live_card, id = Number(msg && msg.id), was = liveCardSeen[id];
+    if (!id || !st || typeof st !== 'object' || (was && Number(was.checked_at) > Number(st.checked_at))) return;
+    liveCardSeen[id] = st;
+    var old = feed && feed.querySelector('.oc-ev-row[data-id="' + id + '"]');
+    var row = old && globalItem(msg);
+    if (row && row.classList.contains('oc-ev-row')) old.replaceWith(row);
   }
   function globalItem(m, room) {
     var ev = eventOf(m);
@@ -1617,6 +1638,9 @@
         removeIds(m.ids || m.message_ids);
       } else if (m.type === 'decor-updated') {
         applyDecorUpdate(m);
+      } else if (m.type === 'live-card' && m.message) {
+        liveCardNews(m.message);
+        if (Array.isArray(m.joined)) removeIds(m.joined);
       } else if (m.type === 'error' && m.message) {
         showError(m.message);
       } else if (m.type === 'auth_revoked') {
@@ -1654,6 +1678,7 @@
               if (historyGlobal(m) && !pending.removed.has(Number(m.id))) append(renderGlobal(m), m.id);
             });
             removeIds(d.deleted_ids);
+            if (Array.isArray(d.live_cards)) d.live_cards.forEach(liveCardNews);
             latest = next;
             pending.removed.forEach(function (id) { if (id <= latest) pending.removed.delete(id); });
             notifyNewLines();
