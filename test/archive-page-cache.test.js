@@ -2,8 +2,8 @@
 /**
  * Plan 142: the public archive pages (/logs…) revalidate like the site's other public pages. A 200 page says
  * `private, no-cache`, so this browser keeps it and asks again each time: unchanged is a 304, and a removed message
- * changes the page and its ETag at once. Not-found pages, the administrators' covered words and the sitemap stay
- * no-store. (Before the archive opens, CHAT_ARCHIVE_PAGES=staff, it all stays no-store: archive-staff-look.test.js.)
+ * changes the page and its ETag at once. Not-found pages, the administrators' covered words, a person's own pages
+ * (/logs/mine) and the sitemap stay no-store. (Before the archive opens, CHAT_ARCHIVE_PAGES=staff, it all stays no-store: archive-staff-look.test.js.)
  */
 const assert = require('node:assert/strict');
 const http = require('node:http');
@@ -79,4 +79,13 @@ t('not-found pages, the covered words and the sitemap stay no-store', async () =
     const words = await get('/logs/blackouts', { who: admin });
     assert.deepEqual([words.status, words.cache], [200, 'no-store'], 'the list of covered words is never kept');
     assert.equal((await get('/logs/sitemap.xml')).cache, 'no-store');
+});
+
+t('a person\'s own pages (/logs/mine) are not public pages: no-store, for a guest and when signed in', async () => {
+    for (const who of [null, person]) {
+        const own = await get('/logs/mine', { who });
+        assert.deepEqual([own.status, own.cache], [200, 'no-store'], `${who ? 'signed in' : 'guest'}: /logs/mine is never kept`);
+        const name = await get('/logs/mine/rs/somebody', { who });
+        assert.deepEqual([name.status, name.cache], [200, 'no-store'], `${who ? 'signed in' : 'guest'}: a name's own page is never kept`);
+    }
 });

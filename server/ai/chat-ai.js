@@ -171,6 +171,33 @@ function _people(rows) {
 
 // Chat is the only writer of the two summaries tables since the C-04 cutover: no authority gate.
 
+// A shared summary writes only if every line it read may still be read: the AI took its time, and meanwhile a person may
+// have turned AI off, or a proven relayed name its notes. The rows are read again in the write's transaction, the relayed
+// names' claims FOR SHARE (a choice saved now waits for it to end); a row gone, or a read that failed, writes nothing and the
+// next pass reads without it.
+async function _writeShared(rows, write) {
+    return await db.transaction(async () => {
+        if ((await consent.roomRows(rows, { lock: true })).length !== rows.length) return false;
+        await write();
+        return true;
+    });
+}
+
+// What a room's or a channel's summary may read of its window. Every line left out (people who turned AI off, relayed names
+// whose notes are off): nothing goes to the AI, and the window counts as read up to lastId, or the discovery would pick this
+// one again every pass (newest first, one a pass) and no other room or channel would be summarised. The summary itself stays
+// as it was. A read that fails is not "every line left out": null, nothing read, nothing marked.
+async function _readable(scope, subjectId, raw, lastId) {
+    let rows;
+    try { rows = await consent.roomRows(raw, { strict: true }); } catch { return null; }
+    if (!rows.length && Number(lastId) > 0) {
+        await db.run(`INSERT INTO chat_ai_summaries (scope, subject_id, "window", last_message_id) VALUES (?, ?, 'rolling', ?)
+            ON CONFLICT (scope, subject_id, "window") DO UPDATE SET last_message_id = GREATEST(chat_ai_summaries.last_message_id, excluded.last_message_id)`,
+            [scope, subjectId, Number(lastId)]);
+    }
+    return rows;
+}
+
 // ── GLOBAL ───────────────────────────────────────────────────────────────────
 async function _refreshGlobal() {
     const prior = await db.getChatAiSummary('global', 0, 'global');
@@ -211,21 +238,24 @@ async function _refreshGlobal() {
     if (!parsed) return false;
 
     const nowIso = _sqlTime(now);
-    await db.addChatTimelineEvents('global', 0, _stampAdditions(parsed.timeline, nowIso, now));
-    await db.upsertChatAiSummary({
-        scope: 'global', subject_id: 0, window: 'global',
-        overview: _clip(parsed.recent_overview || '', 2000),
-        memory_json: _clip(parsed.memory || priorMemory, MEMORY_MAX_CHARS),
-        timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, nowIso, now),
-        message_count: (prior ? (prior.message_count || 0) : 0) + newCount,
-        window_message_count: rows.length,
-        last_message_id: maxId,
-        window_label: windowLabel,
-        window_start: windowStart,
-        window_end: nowIso,
-        people: _people(rows),
-        topics_json: JSON.stringify(_topics(rows)),
+    const wrote = await _writeShared(rows, async () => {
+        await db.addChatTimelineEvents('global', 0, _stampAdditions(parsed.timeline, nowIso, now));
+        await db.upsertChatAiSummary({
+            scope: 'global', subject_id: 0, window: 'global',
+            overview: _clip(parsed.recent_overview || '', 2000),
+            memory_json: _clip(parsed.memory || priorMemory, MEMORY_MAX_CHARS),
+            timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, nowIso, now),
+            message_count: (prior ? (prior.message_count || 0) : 0) + newCount,
+            window_message_count: rows.length,
+            last_message_id: maxId,
+            window_label: windowLabel,
+            window_start: windowStart,
+            window_end: nowIso,
+            people: _people(rows),
+            topics_json: JSON.stringify(_topics(rows)),
+        });
     });
+    if (!wrote) return false;
     console.log(`[ChatAI] global refreshed (${newCount} new, ${rows.length} read, window=${windowLabel})`);
     return true;
 }
@@ -248,8 +278,8 @@ async function _refreshRoom(room) {
     const prior = await db.getChatAiSummary('room', room.id, 'rolling');
     const raw = await db.getRoomMessagesForAi({ roomId: room.id, limit: ROOM_BATCH });
     if (!raw.length) return false;
-    const rows = await consent.roomRows(raw);
-    if (!rows.length) return false;
+    const rows = await _readable('room', room.id, raw, Number(room.max_id) || raw[raw.length - 1].id);
+    if (!rows || !rows.length) return false;
     const now = Date.now();
     const { label: windowLabel, start: windowStart } = _windowOf(rows, now);
     // The room's memory is part of what the summariser reads: standing facts from earlier summaries.
@@ -268,21 +298,24 @@ async function _refreshRoom(room) {
 
     const nowIso = _sqlTime(now);
     const newCount = _newSince(rows, prior);
-    await db.addChatTimelineEvents('room', room.id, _stampAdditions(parsed.timeline, nowIso, now));
-    await db.upsertChatAiSummary({
-        scope: 'room', subject_id: room.id, window: 'rolling',
-        overview: _clip(parsed.recent_overview || '', 2000),
-        memory_json: _clip(parsed.memory || priorMemory, MEMORY_MAX_CHARS),
-        timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, nowIso, now),
-        message_count: (prior ? (prior.message_count || 0) : 0) + newCount,
-        window_message_count: rows.length,
-        last_message_id: Number(room.max_id) || (rows[rows.length - 1] || {}).id || 0,
-        window_label: windowLabel,
-        window_start: windowStart,
-        window_end: nowIso,
-        people: _people(rows),
-        topics_json: JSON.stringify(_topics(rows)),
+    const wrote = await _writeShared(rows, async () => {
+        await db.addChatTimelineEvents('room', room.id, _stampAdditions(parsed.timeline, nowIso, now));
+        await db.upsertChatAiSummary({
+            scope: 'room', subject_id: room.id, window: 'rolling',
+            overview: _clip(parsed.recent_overview || '', 2000),
+            memory_json: _clip(parsed.memory || priorMemory, MEMORY_MAX_CHARS),
+            timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, nowIso, now),
+            message_count: (prior ? (prior.message_count || 0) : 0) + newCount,
+            window_message_count: rows.length,
+            last_message_id: Number(room.max_id) || (rows[rows.length - 1] || {}).id || 0,
+            window_label: windowLabel,
+            window_start: windowStart,
+            window_end: nowIso,
+            people: _people(rows),
+            topics_json: JSON.stringify(_topics(rows)),
+        });
     });
+    if (!wrote) return false;
     // Keep what the summary learned about the room, with the messages it came from. A removed entry is not
     // recreated (memory.remember skips known and removed text).
     let remembered = 0;
@@ -316,8 +349,8 @@ async function _refreshChannel(channel) {
     const prior = await db.getChatAiSummary('channel', subjectId, 'rolling');
     const raw = await db.getChannelMessagesForAi({ channelUserId: subjectId, limit: ROOM_BATCH });
     if (!raw.length) return false;
-    const rows = await consent.roomRows(raw);
-    if (!rows.length) return false;
+    const rows = await _readable('channel', subjectId, raw, Number(channel.max_id) || raw[raw.length - 1].id);
+    if (!rows || !rows.length) return false;
     const now = Date.now();
     const { label: windowLabel, start: windowStart } = _windowOf(rows, now);
     const priorMemory = prior ? (prior.memory_json || '') : '';
@@ -334,21 +367,24 @@ async function _refreshChannel(channel) {
 
     const nowIso = _sqlTime(now);
     const newCount = _newSince(rows, prior);
-    await db.addChatTimelineEvents('channel', subjectId, _stampAdditions(parsed.timeline, nowIso, now));
-    await db.upsertChatAiSummary({
-        scope: 'channel', subject_id: subjectId, window: 'rolling',
-        overview: _clip(parsed.recent_overview || '', 2000),
-        memory_json: _clip(parsed.memory || priorMemory, MEMORY_MAX_CHARS),
-        timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, nowIso, now),
-        message_count: (prior ? (prior.message_count || 0) : 0) + newCount,
-        window_message_count: rows.length,
-        last_message_id: Number(channel.max_id) || (rows[rows.length - 1] || {}).id || 0,
-        window_label: windowLabel,
-        window_start: windowStart,
-        window_end: nowIso,
-        people: _people(rows),
-        topics_json: JSON.stringify(_topics(rows)),
+    const wrote = await _writeShared(rows, async () => {
+        await db.addChatTimelineEvents('channel', subjectId, _stampAdditions(parsed.timeline, nowIso, now));
+        await db.upsertChatAiSummary({
+            scope: 'channel', subject_id: subjectId, window: 'rolling',
+            overview: _clip(parsed.recent_overview || '', 2000),
+            memory_json: _clip(parsed.memory || priorMemory, MEMORY_MAX_CHARS),
+            timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, nowIso, now),
+            message_count: (prior ? (prior.message_count || 0) : 0) + newCount,
+            window_message_count: rows.length,
+            last_message_id: Number(channel.max_id) || (rows[rows.length - 1] || {}).id || 0,
+            window_label: windowLabel,
+            window_start: windowStart,
+            window_end: nowIso,
+            people: _people(rows),
+            topics_json: JSON.stringify(_topics(rows)),
+        });
     });
+    if (!wrote) return false;
     console.log(`[ChatAI] channel ${subjectId} refreshed (${newCount} new, ${rows.length} read, window=${windowLabel})`);
     return true;
 }
@@ -367,14 +403,18 @@ async function _channelPass() {
 
 // ── PER-USER ─────────────────────────────────────────────────────────────────
 async function _refreshUser(uid, maxId) {
-    if (await require('./person-memory').optedOut(uid)) return false;
+    // Off: none made. Only lines after the last forget (back from off, or a line removed on request): a removed line is never
+    // read back in. A lookup that fails throws, so nothing is made then either.
+    const notes = require('./person-memory');
+    const began = await notes.notesFrom(uid);
+    if (began.off) return false;
     const prior = await db.getChatAiSummary('user', uid, 'rolling');
     const now = Date.now();
 
     const dayStart = _sqlTime(now - 24 * 60 * 60 * 1000);
-    let dayRows = await db.getChatMessagesForAi({ sinceTs: dayStart, userId: uid, order: 'asc', limit: MAX_BATCH_MESSAGES });
+    let dayRows = await db.getChatMessagesForAi({ afterId: began.after, sinceTs: dayStart, userId: uid, order: 'asc', limit: MAX_BATCH_MESSAGES });
     let has24h = dayRows.length > 0;
-    if (!dayRows.length) dayRows = await db.getChatMessagesForAi({ userId: uid, order: 'desc', limit: 80 });
+    if (!dayRows.length) dayRows = await db.getChatMessagesForAi({ afterId: began.after, userId: uid, order: 'desc', limit: 80 });
     if (!dayRows.length) return false;
 
     // A personal profile is still AI training use: respect the same Network consent as the shared
@@ -400,7 +440,9 @@ async function _refreshUser(uid, maxId) {
     const nowIso = _sqlTime(now);
     const _lastRow = dayRows[dayRows.length - 1] || {};
     const activityTs = _lastRow.timestamp || _lastRow.created_at || nowIso;
-    await db.upsertChatAiSummary({
+    const lastId = maxId || await db.getMaxChatMessageId();
+    // A forget that came in while the AI wrote (a removal on request, off on /settings) wins: nothing is kept.
+    const kept = await notes.writeIfUnchanged(uid, began, () => db.upsertChatAiSummary({
         scope: 'user', subject_id: uid, window: 'rolling',
         overview: JSON.stringify({
             today: _clip(parsed.overview_24h || '', 1200),
@@ -411,11 +453,12 @@ async function _refreshUser(uid, maxId) {
         timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, activityTs, now),
         message_count: totalSeen + newCount,
         window_message_count: dayRows.length,
-        last_message_id: maxId || await db.getMaxChatMessageId(),
+        last_message_id: lastId,
         window_label: has24h ? 'past 24h' : 'recent',
         window_start: has24h ? dayStart : null,
         window_end: nowIso,
-    });
+    }));
+    if (!kept) return false;
     console.log(`[ChatAI] user ${uid} (${uname}) refreshed (${newCount} new, 24h=${has24h})`);
     return true;
 }
@@ -436,13 +479,23 @@ async function _userPass() {
 
 // ── PER RELAY-USER (external platform chatters bridged in) ────────────────────
 async function _refreshRelayUser(ru) {
+    // Off on /logs/mine (server/ai/relay-notes.js): none made. A lookup that fails throws, so nothing is made then either.
+    // Back from off: only the lines after that (since), none said while it was off.
+    const notes = require('./relay-notes');
+    const began = await notes.stateOf(ru.platform, ru.username);
+    if (began.notes === 'off') return false;
+    // Read before the notes and the lines: a removal of the name's lines after this point makes the write below a no-op.
+    // Every row of the name counts (each spelling of its platform: a removal recorded under 'youtube' holds for a 'yt' row).
+    const cutoff = await db.getRelayNotesCutoff(ru.platform, ru.username);
+    if (!cutoff) return false;
+    const { notesFrom, forgets } = cutoff;
     const prior = await db.getChatAiSummary('relay', ru.id, 'rolling');
     const now = Date.now();
     const dayStart = _sqlTime(now - 24 * 60 * 60 * 1000);
 
-    let dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, sinceTs: dayStart, order: 'asc', limit: MAX_BATCH_MESSAGES });
+    let dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, sinceTs: dayStart, afterTs: began.since, notesFrom, order: 'asc', limit: MAX_BATCH_MESSAGES });
     let has24h = dayRows.length > 0;
-    if (!dayRows.length) dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, order: 'desc', limit: 80 });
+    if (!dayRows.length) dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, afterTs: began.since, notesFrom, order: 'desc', limit: 80 });
     if (!dayRows.length) return false;
 
     const uname = ru.display_name || ru.username;
@@ -456,7 +509,7 @@ async function _refreshRelayUser(ru) {
     if (!parsed) return false;
 
     const nowIso = _sqlTime(now);
-    await db.upsertChatAiSummary({
+    const written = await db.upsertRelayChatAiSummary(forgets, {
         scope: 'relay', subject_id: ru.id, window: 'rolling',
         overview: JSON.stringify({
             today: _clip(parsed.overview_24h || '', 1200),
@@ -472,6 +525,11 @@ async function _refreshRelayUser(ru) {
         window_start: has24h ? dayStart : null,
         window_end: nowIso,
     });
+    if (!written) return false;   // the name's lines were taken out of the log meanwhile: these notes are not kept
+    // Turned off while the AI wrote, or off and back again (a new since: this write read lines and notes from before the off):
+    // the owner's delete may have run before this write, so delete again.
+    const ended = await notes.stateOf(ru.platform, ru.username);
+    if (ended.notes === 'off' || ended.since !== began.since) { await notes.forget(ru.platform, ru.username); return false; }
     console.log(`[ChatAI] relay ${ru.platform}:${ru.username} refreshed (24h=${has24h}, ${dayRows.length} msgs)`);
     return true;
 }
@@ -633,8 +691,9 @@ async function getGlobalInsight() {
     };
 }
 
-async function getUserInsight(userId) {
-    if (await require('./person-memory').optedOut(userId)) return null;
+// A person's profile, as `viewerId` may see it: a stranger (null, the default) gets nothing when the notes are private or off.
+async function getUserInsight(userId, { viewerId = null } = {}) {
+    if (!(await require('./person-memory').shownTo(userId, viewerId))) return null;
     const row = await db.getChatAiSummary('user', userId, 'rolling');
     return row ? _parseOverviews(row) : null;
 }
@@ -650,7 +709,7 @@ async function getAnonInsight(anonId) {
 }
 
 module.exports = {
-    start, stop, _tick, _msgData, _topics, _people, _refreshRoom, _refreshChannel, _refreshUser, WORKFLOW_GLOBAL,
+    start, stop, _tick, _msgData, _topics, _people, _refreshGlobal, _refreshRoom, _refreshChannel, _roomPass, _channelPass, _refreshUser, _refreshRelayUser, WORKFLOW_GLOBAL,
     getGlobalInsight, getUserInsight, getRelayUserInsight, getAnonInsight,
     WORKFLOW_PROFILE,
 };
