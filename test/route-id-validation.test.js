@@ -99,4 +99,32 @@ t('tts queue report: bad :id is 400', async () => {
     }
 });
 
+t('list routes: a negative, non-numeric or huge limit/offset/page reads the default page, never a 500', async () => {
+    // PostgreSQL refuses a negative LIMIT/OFFSET: a raw parseInt made `?limit=-1` "Search failed" (security-secrets' crawl).
+    const { ids } = require('openvibe-contracts');
+    const ann = h.addUser('page-ann', { subject: ids.newId('user') });
+    const bob = h.addUser('page-bob', { subject: ids.newId('user') });
+    for (const u of [ann, bob]) { await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); }
+    let r = await h.http('POST', '/api/dm/conversations', { token: ann.token, body: { user_ids: [bob.id] } });
+    assert.ok([200, 201].includes(r.status), r.text);
+    const conv = r.body.conversation ? r.body.conversation.id : (r.body.id || r.body.conversation_id);
+    const stream = h.addStream(admin.id, cid);
+    r = await h.http('POST', '/api/chat/inboxes', { token: ann.token, body: { name: 'Paging Inbox' } });
+    assert.strictEqual(r.status, 201, r.text);
+    const inbox = r.body.inbox.id;
+    const lists = [
+        [admin, '/api/chat/search?q=x&'], [admin, `/api/chat/user/${admin.id}/history?`], [admin, '/api/chat/anon/anon1/logs?'],
+        [admin, '/api/chat/relay-user/twitch/someone/logs?'], [admin, `/api/chat/${stream}/history?`],
+        [admin, `/api/chat/channels/${cid}/moderation/logs?`], [admin, `/api/chat/channels/${cid}/moderation/chat-search?q=x&`],
+        [ann, `/api/dm/conversations/${conv}/messages?`], [ann, '/api/chat/support/?'], [ann, `/api/chat/inboxes/${inbox}/conversations?`],
+        [admin, '/api/chat/admin/logs?'], [admin, '/api/chat/admin/logs?page=-1&'], [admin, '/api/chat/admin/logs?page=abc&'],
+    ];
+    for (const [who, list] of lists) {
+        for (const q of ['limit=-1', 'limit=abc', 'offset=-1', 'offset=abc', 'limit=99999999999', 'offset=99999999999999999999', 'limit=-1&offset=-5']) {
+            r = await h.http('GET', `${list}${q}`, { token: who.token });
+            assert.strictEqual(r.status, 200, `GET ${list}${q} -> ${r.status} ${r.text}`);
+        }
+    }
+});
+
 t.run(async () => { if (h) await h.close(); });

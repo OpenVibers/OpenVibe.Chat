@@ -132,6 +132,15 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     Routes (Live's paths, parameters, shapes and public visibility, now under `/api/chat/ai/`):
     `GET /global`, `/timeline` (`?before=&since=&q=&limit=`), `/user/:id`, `/anon/:anonId`,
     `/relay/:platform/:username`, `/timeline/:username`.
+    A relayed name's notes leave with its lines: when lines of the name are taken out of the public log
+    (by its proven owner at `/logs/mine` or by a person deciding a removal request), the name's `relay`
+    notes are deleted in the same transaction and the job makes new ones only from lines said after that
+    (`relay_users.ai_notes_from`, migration 0119); a run that read the lines before the removal keeps nothing.
+    A name with no `relay_users` row yet gets one carrying the removal, the job never reads a line taken out
+    of the log, and migration 0120 forgets the names whose lines were taken out before 0119.
+    The name is the log's key as it is (a name may itself start with "[YT] "; only a chat copy's own label comes off),
+    the cutoff holds for every spelling of the platform's rows (`youtube` and `yt`, `rs` and `robotstreamer`), and the
+    chat copy of a log line taken out is never read, also one that lands after the removal.
   - **Person chat memory** (`server/ai/person-memory.js`) is a separate default-off worker
     (`CHAT_PERSON_MEMORY_ENABLED=1`). It summarizes new messages into channel day records,
     folds days into weeks and weeks into months, and keeps an own-view cross-channel rollup.
@@ -140,6 +149,13 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     `GET /api/v1/people/:username/memory?channel=&level=day|week|month` returns public
     fields; the person and channel owner see the private fields. A person's `DELETE` erases
     their records and opts out; `PUT .../preferences` with `{"opted_out":false}` opts back in.
+    `{"visibility":"public"|"private"|"off"}` (or "Your AI notes" in Chat's settings) picks who reads them:
+    public (the default), private (still made, read only by the person: the name card `/api/chat/ai/user/:id`,
+    `/api/chat/ai/timeline/:name` and this API answer strangers and the channel owner as if there were none)
+    or off (deleted, none made).
+    A relayed name proven on `/logs/mine` gets the same three for its relay insight (`/api/chat/ai/relay/:platform/:username`),
+    on the name's page there: private answers `insight: null` to everybody but the owner signed in, off deletes it and the AI
+    makes no more, and back from off it reads only the lines said after (`server/ai/relay-notes.js`).
 
 ## How it fits the network
 
@@ -1037,7 +1053,7 @@ left OpenVibe.Sites, and this repository's vhost serves it.
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.487.0
-- openvibe-sdk: v0.237.0
-- openvibe-shared: v4.490.0
+- openvibe-contracts: v0.494.0
+- openvibe-sdk: v0.243.0
+- openvibe-shared: v4.502.0
 <!-- versions:end -->

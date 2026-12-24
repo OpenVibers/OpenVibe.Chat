@@ -18,13 +18,14 @@
 const assert = require('assert');
 const { boot, suite } = require('./helpers');
 const { ids } = require('openvibe-contracts');
-const { getPaths, crawl, noNetwork, fastHttp } = require('./security-crawl');
+const { getPaths, crawl, noNetwork, fastHttp, assertCoverage, unavailable, checkDependencies, outbound } = require('./security-crawl');
 const { runPartitionWorker } = require('./helpers/partition-worker');
 
 // Partitioned across forked worker processes (OV_M3_PART set): each worker boots its own seeded
 // world and crawls the full ordered path list as one of the four people, so per-person request
 // sequences and outcomes match the unpartitioned crawl; the parent forks the workers, merges
-// their crawl summaries and re-asserts the totals. Every path x every person is requested once.
+// their crawl summaries and re-asserts the totals. Every path x every person is requested once, and each
+// worker holds its own share to complete, expected replies; the parent checks the dependencies over all of them.
 const WORKERS = 4;
 const PART = process.env.OV_M3_PART === undefined ? null : Number(process.env.OV_M3_PART);
 const OF = Number(process.env.OV_M3_OF || WORKERS);
@@ -115,10 +116,22 @@ t('every GET route and page: nothing of the private rooms or the DM reaches anon
     crawlPaths = paths;
     const allPeople = { anonymous: null, stranger: cat, blocked: dan, staff: mod };
     const myPeople = Object.fromEntries(Object.entries(allPeople).filter((_, i) => i % OF === PART));
-    const r = await crawl(h, paths, myPeople, (who) => (who === 'staff' ? { dmWords: SECRET.dmWords } : everything), { scrub: scrubReflected });
-    crawlResult = r;
-    process.stdout.write(`    (${paths.length} paths × ${Object.keys(myPeople).length} of 4 people; answers ${JSON.stringify(r.statuses)})\n`);
+    const expected = paths.length * Object.keys(myPeople).length;
+    // The routes whose dependency is down here answer their own "unavailable" reply, named whole; any other 5xx fails.
+    const config = require('../server/config');
+    const down = [
+        { path: /^\/api\/chat\/gif\/(trending|search)(\?|$)/, status: 503, body: { error: 'klipy API key not configured' } },
+        { path: /^\/api\/emotes\/search\?/, status: 502, body: { error: 'Search failed', emotes: [] }, origin: 'https://api.frankerfacez.com' },
+        { path: /^\/api\/vibe\/models(\?|$)/, status: 503, body: { error: 'Models are unavailable right now' }, origin: new URL(config.ai.internalUrl).origin },
+        { path: /^\/api\/vibe\/choices(\?|$)/, status: 503, body: { detail: 'Models are unavailable right now.' }, origin: new URL(config.ai.internalUrl).origin },
+        { path: /^\/api\/vibe\/import(\?|$)/, status: 503, body: { error: 'Exchange chat import is unavailable' }, origin: new URL(config.exchange.internalUrl).origin },
+        { path: /^\/api\/chat\/me\/ai-key(\?|$)/, status: 502, body: { error: 'OpenVibe.AI did not answer. Try again in a minute.', code: 'credentials.unreachable' }, origin: new URL(config.ai.internalUrl).origin },
+    ];
+    const r = await crawl(h, paths, myPeople, (who) => (who === 'staff' ? { dmWords: SECRET.dmWords } : everything), { expect: unavailable(down), scrub: scrubReflected });
+    crawlResult = { ...r, expected, dependencies: down.filter((d) => d.origin).map((d) => ({ path: String(d.path), origin: d.origin })) };
+    process.stdout.write(`    (${paths.length} paths × ${Object.keys(myPeople).length} of 4 people; ${r.answered}/${expected} answers ${JSON.stringify(r.statuses)})\n`);
     assert.ok(r.answered > 0, `${r.answered} answers`);
+    assertCoverage(r, expected, `private GET matrix (part ${PART + 1} of ${OF})`);
     assert.deepStrictEqual(r.found, []);
 });
 
@@ -195,7 +208,7 @@ t('a stranger\'s every write to the private room or the DM is refused and change
 });
 
 t.run(async () => {
-    if (process.send && crawlResult) await new Promise((resolve) => process.send({ answered: crawlResult.answered, statuses: crawlResult.statuses, totalPaths: crawlTotalPaths, paths: crawlPaths || [] }, () => { process.disconnect(); resolve(); }));
+    if (process.send && crawlResult) await new Promise((resolve) => process.send({ asked: crawlResult.asked, answered: crawlResult.answered, expected: crawlResult.expected, statuses: crawlResult.statuses, totalPaths: crawlTotalPaths, paths: crawlPaths || [], outbound: [...outbound], dependencies: crawlResult.dependencies }, () => { process.disconnect(); resolve(); }));
     if (request) request.close(); if (h) await h.close();
 });
 } else {
@@ -221,13 +234,22 @@ t.run(async () => {
             const basePaths = JSON.stringify(parts[0].paths || []);
             for (const part of parts) assert.strictEqual(JSON.stringify(part.paths || []), basePaths, 'workers agree on the path inventory');
             const statuses = {};
-            let answered = 0;
+            let asked = 0, answered = 0;
             for (const part of parts) {
+                asked += part.asked;
                 answered += part.answered;
+                assert.strictEqual(part.answered, part.expected, 'each worker had every one of its requests answered as expected');
                 for (const [k, v] of Object.entries(part.statuses)) statuses[k] = (statuses[k] || 0) + v;
+                for (const origin of part.outbound || []) outbound.add(origin);
             }
-            process.stdout.write(`    (${totalPaths} paths × 4 people; answers ${JSON.stringify(statuses)})\n`);
-            assert.ok(answered >= totalPaths * 3, `${answered} answers for ${totalPaths * 4} requests`);
+            process.stdout.write(`    (${totalPaths} paths × 4 people; ${answered}/${totalPaths * 4} answers ${JSON.stringify(statuses)})\n`);
+            // Every path as every person, each one answered with the reply the fixture expected (no 5xx, no missing reply).
+            assert.strictEqual(asked, totalPaths * 4, `${asked} requests asked for ${totalPaths * 4}`);
+            assert.strictEqual(answered, totalPaths * 4, `${answered} expected answers for ${totalPaths * 4} requests`);
+            // A dependency some person's requests reach (anonymous may be refused before it) was asked by one of the workers.
+            for (const part of parts) assert.deepStrictEqual(part.dependencies, parts[0].dependencies, 'workers agree on the dependencies');
+            assert.ok(Array.isArray(parts[0].dependencies) && parts[0].dependencies.length > 0, 'the workers name the dependencies they answered as down');
+            checkDependencies(parts[0].dependencies);
             console.log('security: private rooms and DMs: 7 checks passed (4 workers)');
             cleanup();
             process.exit(0);
