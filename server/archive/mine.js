@@ -10,6 +10,7 @@
 const crypto = require('crypto');
 const { platformOf, nameKeyOf } = require('./claims');
 const { canonicalRef } = require('./removal');
+const forgetWords = require('../ai/forget-words');
 
 const UNDO_MS = 24 * 60 * 60 * 1000;
 const ALL_MAX = 5000;                    // one press of "take out all"; a larger history takes another press
@@ -86,15 +87,19 @@ function createMine({ database = require('../db/database'), archive, now = () =>
             const claim = await claimRow(owner, pf, k, true);
             if (!claim || !claim.verified_at) return { ok: false, error: 'claim' };
             let count = 0;
+            const gone = { chat: [], relay: [] };
             for (const ref of chosen) {
                 const c = canonicalRef(ref);
                 const r = await database.run(`UPDATE ${TABLE[c.prefix]} SET archive_removed_at = ? WHERE id = ? AND archive_removed_at IS NULL`, [at, Number(c.digits)]);
                 if (!r.changes) continue;
                 await database.run('INSERT INTO archive_self_removals (claim_id, batch, ref, removed_at) VALUES (?, ?, ?, ?)', [claim.id, batch, c.ref, at]);
+                gone[c.prefix === 'c' ? 'chat' : 'relay'].push(Number(c.digits));
                 count++;
             }
             // The name's AI notes were made from these lines: they leave with them, in the same transaction.
             if (count) await database.forgetRelayNotes(pf, k);
+            // Their words leave the AI summaries that quote them, in this transaction; putting them back does not return them.
+            if (count) await forgetWords.lines(database, gone);
             return { ok: true, batch, count };
         });
         if (out.count) require('./pages').invalidateSitemap();

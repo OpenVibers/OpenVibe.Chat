@@ -162,6 +162,10 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     makes no more, and back from off it reads only the lines said after (`server/ai/relay-notes.js`). While off, the Global,
     room and channel summaries leave its lines out too, the way they leave out a person who turned AI off, and back from off
     they read only what it said after (`sharedRows`, through `consent.roomRows`).
+    A line taken out of the public log (a removal request a moderator approves, or a proven name at `/logs/mine`) leaves
+    the global, channel and room summaries that quote it, their timeline events and the room's memory entries, in the same
+    transaction; the job never reads it again, also after it is put back, nor a relayed line's chat copy that lands later
+    (`server/ai/forget-words.js`). Lines taken out before this release are forgotten once at boot.
 
 ## How it fits the network
 
