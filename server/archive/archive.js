@@ -15,7 +15,8 @@
  *     rooms or servers, whispers, or the support inbox.
  *   - removed stays removed: is_deleted, archive_removed_at (archive-only removal approval),
  *     is_filtered and any auto_delete_at row never appears; an opted-out person (archive_opt_outs, by subject) loses
- *     every message at once. Native account messages with no subject stay out too —
+ *     every message at once; a relayed name whose log was switched off (archive_name_offs) loses the lines it said
+ *     while it was off. Native account messages with no subject stay out too —
  *     projection present or missing (neither table requires a matching ctx_users row):
  *     relay and guest rows (no user_id) and explicit AI room replies are unaffected.
  *     A deleted account's rows stay in under their stamped subject.
@@ -48,11 +49,14 @@
  * (timestamp, ref); after/before are inclusive ISO timestamp bounds.
  */
 const { platformOf } = require('../chat/relay-visibility');
-const { createBlackouts } = require('./blackouts');
+const { createBlackouts, BAR } = require('./blackouts');
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ROOM_KINDS = "('community', 'party')";
 
 const PUBLIC_DAYS_MAX = 10000;
+// A relayed name's log switched back on (archive_name_offs.on_at): its chat copies stay out this many minutes longer, since a
+// copy carries only its arrival time and Live's retries of a send end within about nine minutes (chat-client RETRY_MS).
+const LOG_OFF_SETTLE_MIN = 15;
 
 // after/before (chat.archive-request@1): an ISO date or instant, read inclusively. A bare date as the
 // upper bound runs to the end of that day, so "from 2026-12-22 to 2026-12-22" is that whole day, not
@@ -167,14 +171,30 @@ function createChatArchive(db) {
     const relayPlatform = `COALESCE(${sourcePlatform}, ${bracketPlatform}, ${colonPlatform})`;
     const relayHandle = `CASE WHEN ${bracketPlatform} IS NOT NULL THEN substring(${relayName} from '^\\[[A-Za-z]+\\]${wsClass}*(.*)$') WHEN ${colonPlatform} IS NOT NULL THEN substring(${relayName} from '^[A-Za-z]+:(.*)$') ELSE ${relayName} END`;
     const relayChannel = `COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = COALESCE((SELECT s.user_id FROM ctx_streams s WHERE s.id = cm.stream_id), cm.channel_user_id)))`;
-    const CHAT_PUBLIC = `cm.is_deleted = 0 AND cm.archive_removed_at IS NULL AND COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL AND cm.message_type = 'chat'
-        AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(cm.subject_id, cu.subject_id))
+    // "Switch the log off for this name" (/logs/mine, migration 0121): a relayed name's line said while its log was off
+    // stays out. A log line counts by the time it was sent and the time it was logged, so a late retry stays out too.
+    // A chat copy carries only the time it reached Chat: a copy of a line said while off can first arrive after the switch
+    // back on (Live retries a send for about nine minutes), so for a copy the time off ends LOG_OFF_SETTLE_MIN minutes later.
+    const offDuring = (ts, settle = '') => `(ov_ts(${ts}) >= ov_ts(nf.off_at) AND (nf.on_at IS NULL OR ov_ts(${ts}) < ov_ts(nf.on_at)${settle}))`;
+    // name_key is folded by JavaScript (nameKeyOf, logRelayMessage); cm.username is COLLATE "C", whose lower() folds ASCII
+    // only, so the chat copy's handle is folded with the ICU root collation (as server/chat/internal-reads.js does).
+    const relayKey = `lower((${trim(relayHandle)}) COLLATE "und-x-icu")`;
+    // A chat copy whose relayed name's log was not off when it was said (and so was public, or was until it was taken out).
+    const CHAT_LOG_ON = `(cm.user_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM archive_name_offs nf
+            WHERE nf.platform = ${relayPlatform} AND nf.name_key = ${relayKey} AND ${offDuring('cm.timestamp', ` + interval '${LOG_OFF_SETTLE_MIN} minutes'`)}))`;
+    // A public line is one the place rules let in (CHAT_PLACE) and that was not taken out (CHAT_KEPT): not deleted, not
+    // removed, its person did not leave the log. removed() asks the place rules unchanged and the kept rule negated.
+    const CHAT_KEPT = `cm.is_deleted = 0 AND cm.archive_removed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(cm.subject_id, cu.subject_id))`;
+    const CHAT_PLACE = `COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL AND cm.message_type = 'chat'
         AND (cm.user_id IS NULL OR COALESCE(cm.subject_id, cu.subject_id) IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM hidden_relay_users hr
             WHERE (hr.channel_id IS NULL OR hr.channel_id = ${relayChannel})
               AND ${platform('hr.platform')} = ${relayPlatform}
               AND lower(${trim('hr.external_username')}) = lower(${trim(relayHandle)}))
-        AND (${relayPlatform} IS NULL OR (cm.stream_id IS NULL AND cm.channel_user_id IS NULL) OR ${relayChannel} IS NOT NULL)`;
+        AND (${relayPlatform} IS NULL OR (cm.stream_id IS NULL AND cm.channel_user_id IS NULL) OR ${relayChannel} IS NOT NULL)
+        AND ${CHAT_LOG_ON}`;
+    const CHAT_PUBLIC = `${CHAT_KEPT} AND ${CHAT_PLACE}`;
     // Only global chat is archived today: a channel/stream ID does not prove publicity.
     const CHAT_SCOPED = '(cm.is_global = 1)';
     const platformFilter = (v, parts, params) => {
@@ -187,10 +207,12 @@ function createChatArchive(db) {
     // An original public post may stay archived after the room closes, but only when
     // its current text was also written publicly. Both proofs are set by database
     // triggers; reopening the room does not make private or legacy revisions public.
-    const ROOM_PUBLIC = `rm.is_deleted = 0 AND rm.archive_removed_at IS NULL AND rm.was_public = 1 AND rm.archive_revision_public AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
+    const ROOM_KEPT = `rm.is_deleted = 0 AND rm.archive_removed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(rm.subject_id, cu.subject_id))`;
+    const ROOM_PLACE = `rm.was_public = 1 AND rm.archive_revision_public AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
         AND COALESCE(r.assistant, 0) = 0 AND NOT (COALESCE(r.workspace, 0) = 1 AND r.slug = 'staff')
-        AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(rm.subject_id, cu.subject_id))
         AND (rm.user_id IS NULL OR (rm.user_id = 0 AND rm.ai_member_id IS NOT NULL) OR COALESCE(rm.subject_id, cu.subject_id) IS NOT NULL)`;
+    const ROOM_PUBLIC = `${ROOM_KEPT} AND ${ROOM_PLACE}`;
 
     const CHAT_COLS = `SELECT 'c' || cm.id AS ref, cm.id AS numeric_id, 'chat' AS source, cm.timestamp AS ts,
             cm.stream_id AS stream_id, cm.channel_user_id AS channel_user_id, NULL::bigint AS room_id, NULL::bigint AS server_id,
@@ -205,7 +227,7 @@ function createChatArchive(db) {
             rm.user_id AS _uid, rm.subject_id AS _subject, NULL AS _snap_name,
             cu.username AS _ctx_username, cu.display_name AS _ctx_display, cu.subject_id AS _ctx_subject,
             NULL AS _platform, false AS _is_anon, NULL AS _is_global,
-            rm.message AS text, NULL::bigint AS reply_to_id, NULL AS edited_at,
+            rm.message AS text, NULL::bigint AS reply_to_id, rm.edited_at AS edited_at,
             NULL AS _relay_channel, NULL AS _relay_channel_name`;
 
     const LOG_COLS = `SELECT 'l' || rl.id AS ref, rl.id AS numeric_id, 'log' AS source, rl.sent_at AS ts,
@@ -216,7 +238,12 @@ function createChatArchive(db) {
             rl.message AS text, NULL::bigint AS reply_to_id, NULL AS edited_at,
             rl.external_channel AS _relay_channel, rl.external_channel_name AS _relay_channel_name`;
     const LOG_FROM = 'relay_log rl';
-    const LOG_PUBLIC = "rl.platform IN ('rs', 'twitch', 'kick', 'youtube') AND rl.archive_removed_at IS NULL";
+    // A relay log row whose name's log was not off when it was sent or logged.
+    const LOG_ON = `NOT EXISTS (SELECT 1 FROM archive_name_offs nf WHERE nf.platform = rl.platform AND nf.name_key = COALESCE(rl.sender_key, rl.username_key)
+            AND (${offDuring('rl.sent_at')} OR ${offDuring('rl.logged_at')}))`;
+    const LOG_KEPT = 'rl.archive_removed_at IS NULL';
+    const LOG_PLACE = `rl.platform IN ('rs', 'twitch', 'kick', 'youtube') AND ${LOG_ON}`;
+    const LOG_PUBLIC = `${LOG_KEPT} AND ${LOG_PLACE}`;
 
     function authorOf(row) {
         if (row._ctx_username || row._ctx_display) {
@@ -370,7 +397,7 @@ function createChatArchive(db) {
         return db.transaction(() => messageSnapshot(ref, opts), { isolation: 'repeatable read' });
     }
 
-    async function messageSnapshot(ref, { context = 10 } = {}) {
+    async function messageSnapshot(ref, { context = 10, origin = false } = {}) {
         const parsed = parseRef(ref);
         if (!parsed) return null;
         const target = await fetchRaw(parsed.source, parsed.id);
@@ -398,7 +425,45 @@ function createChatArchive(db) {
             }
         }
         const { cover } = await blackouts.load();
-        return { message: shape(target, cover), before: before.reverse().map((r) => shape(r, cover)), after: after.map((r) => shape(r, cover)) };
+        return { message: shape(target, cover), before: before.reverse().map((r) => shape(r, cover)), after: after.map((r) => shape(r, cover)),
+            ...(origin ? { origin: await originOf(target, cover) } : {}) };
+    }
+
+    // Where one line came from, for its own page, in the same snapshot as the line: the room's name (a room line), the
+    // OpenVibe.Chat message a relay log row was copied from (source_ref; rows logged straight from a relay have none),
+    // and whether a bar covers words in it, its name or its room. A bar the writer typed is not a cover.
+    async function originOf(row, cover) {
+        let room = null, copiedFrom = null;
+        if (row.source === 'room') {
+            const r = await db.get('SELECT r.name, r.slug, s.name AS server_name FROM rooms r LEFT JOIN chat_servers s ON s.id = r.server_id WHERE r.id = ?', [row.room_id]);
+            if (r) room = { name: r.name || r.slug, server: r.server_name || null };
+        } else if (row.source === 'log') {
+            const l = await db.get('SELECT source_ref FROM relay_log WHERE id = ?', [row.numeric_id]);
+            copiedFrom = l && /^c\d+$/.test(String(l.source_ref || '')) ? l.source_ref : null;
+        }
+        const bars = (t) => String(t).normalize('NFC').split(BAR).length;
+        const covered = [row.text, authorOf(row).name, row._relay_channel_name, room && room.name, room && room.server]
+            .some((t) => typeof t === 'string' && bars(cover(t)) > bars(t));
+        return { covered, copiedFrom, room: room && { name: cover(room.name), server: room.server && cover(room.server) } };
+    }
+
+    // A line that was in the public log and was taken out: removed (a moderator, an approved request, "Your lines in the log"),
+    // deleted, or its person left the log. Only the place rules are asked here, never the words, the name or the time, and
+    // never for a line that was not public: a private room's line, a whisper, a filtered line or a relayed name's line said
+    // while its log was off (archive_name_offs) reads as never there.
+    async function removed(ref) {
+        const p = parseRef(ref);
+        if (!p) return false;
+        // Every rule of the public log but the kept one, so a line that would not be public with its removal undone (an
+        // account with no Network subject, a hidden relayed name, a relay copy from a stream that is not known, an edit
+        // made while its room was private, a closed room) is never "taken out".
+        if (p.source === 'log') return !!(await db.get(`SELECT 1 AS x FROM ${LOG_FROM} WHERE rl.id = ? AND ${LOG_PLACE} AND NOT (${LOG_KEPT})`, [p.id]));
+        if (p.source === 'room') {
+            return !!(await db.get(`SELECT 1 AS x FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id
+                WHERE rm.id = ? AND ${ROOM_PLACE} AND NOT (${ROOM_KEPT})`, [p.id]));
+        }
+        return !!(await db.get(`SELECT 1 AS x FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id
+            WHERE cm.id = ? AND ${CHAT_SCOPED} AND ${CHAT_PLACE} AND NOT (${CHAT_KEPT})`, [p.id]));
     }
 
     async function person(name, opts = {}) {
@@ -564,7 +629,7 @@ function createChatArchive(db) {
         })).filter((r) => r.slug && r.day && r.messages > 0);
     }
 
-    return { messages, search, message, person, personPage, relayDays, publicDays, busiestRooms };
+    return { messages, search, message, removed, person, personPage, relayDays, publicDays, busiestRooms };
 }
 
-module.exports = { createChatArchive, timeBound, PUBLIC_DAYS_MAX };
+module.exports = { createChatArchive, timeBound, PUBLIC_DAYS_MAX, LOG_OFF_SETTLE_MIN };

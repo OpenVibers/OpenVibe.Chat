@@ -12,9 +12,15 @@ async function visibleChannelRows(user, rows) {
     return standard.filterFeed(visible, { channel: true });
 }
 
+// The channel's newest live stream that is listed (live-context isStreamListed, read fresh). The frame joins it for
+// anyone who opens the channel, so an unlisted stream is never named, joined or shown live here (Live #1887): the
+// frame stays in the channel room as if offline. A failed check counts as unlisted.
 async function channelStream(channelUserId) {
     if (!channelUserId) return null;
-    return (await ctx.getLiveStreamsByUserId(channelUserId))[0] || null;
+    for (const row of await ctx.getLiveStreamsByUserId(channelUserId)) {
+        if (await ctx.isStreamListed(row.id).catch(() => false)) return row;
+    }
+    return null;
 }
 
 module.exports = { visibleChannelRows, channelStream };

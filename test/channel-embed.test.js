@@ -533,4 +533,51 @@ t('command outcomes and private replies do not become public messages or durable
     }
 });
 
+t('an unlisted live stream is not named, joined or shown live (main #1106: a slot is named only to a reader in it)', async () => {
+    const quiet = h.addUser('quietstar', { display_name: 'Quiet Star', subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(quiet.id)); h.netModules.subjects.add(quiet.subject_id);
+    await h.db.run("INSERT INTO ctx_managed_streams (id, user_id, slug, title) VALUES (9811, ?, 'back-room', 'Back room')", [quiet.id]);
+    await h.db.run('INSERT INTO ctx_streams (id, user_id, channel_id, managed_stream_id, is_live, unlisted) VALUES (9801, ?, NULL, 9811, 1, 1)', [quiet.id]);
+    const join = async (seq) => {
+        const ws = await h.ws({ token: alice.token });
+        try {
+            ws.send(JSON.stringify({ type: 'join', channel: 'quietstar', channelUserId: quiet.id, streamId: 9801, channel_embed: true, join_id: seq }));
+            return await ws.next((m) => m.type === 'auth' && m.join_id === seq);
+        } finally { ws.close(); }
+    };
+    const seen = async (seq) => {
+        await h.db.run('UPDATE ctx_streams SET is_live = 1 WHERE id = 9801');
+        const page = await req('GET', '/channel/quietstar', cookie(alice));
+        assert.strictEqual(page.status, 200);
+        return { page: page.text, auth: await join(seq) };
+    };
+
+    let { page, auth } = await seen(201);
+    assert.ok(page.includes('"streamId":null') && !page.includes('9801'), 'the page does not carry the unlisted stream id');
+    assert.ok(!page.includes('Live now'), 'nor say the channel is live');
+    assert.strictEqual(auth.stream_id, null, 'the frame joins the channel room, not the unlisted stream, whatever streamId it sends');
+    assert.strictEqual(Number(auth.channel_user_id), quiet.id);
+
+    // Listed stream, unlisted slot: still hidden (live-context listedSql reads both).
+    await h.db.run('UPDATE ctx_streams SET unlisted = 0 WHERE id = 9801');
+    await h.db.run('UPDATE ctx_managed_streams SET unlisted = 1 WHERE id = 9811');
+    ({ page, auth } = await seen(202));
+    assert.ok(!page.includes('9801') && auth.stream_id === null, 'a stream in an unlisted slot is hidden too');
+
+    // A failed listed check hides it (never "listed" by error).
+    await h.db.run('UPDATE ctx_managed_streams SET unlisted = 0 WHERE id = 9811');
+    const orig = h.ctx.isStreamListed;
+    h.ctx.isStreamListed = async () => { throw new Error('copy down'); };
+    try {
+        ({ page, auth } = await seen(203));
+        assert.ok(!page.includes('9801') && auth.stream_id === null, 'a failed check counts as unlisted');
+    } finally { h.ctx.isStreamListed = orig; }
+
+    // Listed again: the frame names and joins it as before.
+    ({ page, auth } = await seen(204));
+    assert.ok(page.includes('"streamId":9801') && page.includes('Live now'), 'a listed live stream rides the page');
+    assert.strictEqual(Number(auth.stream_id), 9801, 'and the frame joins it');
+    await h.db.run('UPDATE ctx_streams SET is_live = 0 WHERE id = 9801');
+});
+
 t.run(async () => { if (h && h.close) await h.close(); });

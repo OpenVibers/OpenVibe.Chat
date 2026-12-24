@@ -366,6 +366,17 @@ async function checkedAttachments(attachments, user) {
     return out;
 }
 
+/**
+ * An ended party's chat is read, not written (410 party.ended). With `lock`, inside the message's transaction, the
+ * party's row is held while the message is written: an End already writing is waited for and seen, and an End that
+ * comes after waits for the message, so no message lands after ended_at. Every other room passes.
+ */
+async function refuseEndedParty(room, { lock = false } = {}) {
+    if (kindOf(room) !== 'party') return;
+    const party = await db.get(`SELECT ended_at FROM room_parties WHERE room_id = ?${lock ? ' FOR SHARE' : ''}`, [room.id]);
+    if (party && party.ended_at) fail(410, 'party.ended', 'This party has ended; its chat stays here to read');
+}
+
 async function post(room, user, text, options) {
     // Until the insert starts nothing of this send is written, so a failure there (a read of the room's rules, the files,
     // the names; not a rule of the room, which is a RoomError) carries `unsent`: the socket answers it as refused and the
@@ -392,6 +403,10 @@ async function postSteps(room, user, text, { now = Date.now(), ai = true, timezo
         if (!a.role) fail(403, 'rooms.join_first', a.kind === 'system' ? 'Only OpenVibe staff post announcements here' : 'Join the room to post');
         fail(403, 'rooms.read_only', a.kind === 'system' ? 'Only OpenVibe staff post announcements here' : 'Your role in this room is read-only');
     }
+    // An ended party's chat stays to read, not to write (its page draws no box): a message from a page still open
+    // when End landed is refused, like its remote and its clock. Asked here so a refused message never reaches Media,
+    // and again in the message's own transaction (refuseEndedParty), for a message End overtook on its way.
+    await refuseEndedParty(room);
     const body = String(text || '').replace(/\r\n/g, '\n').trim();
     // A message may be a file with no words (a picture alone is a message, as on any social app).
     if (!body && !(Array.isArray(attachments) && attachments.length)) fail(422, 'rooms.empty', 'Write something first');
@@ -434,6 +449,7 @@ async function postSteps(room, user, text, { now = Date.now(), ai = true, timezo
     ]);
     at.inserting = true;
     const id = await db.tx(async () => {
+        await refuseEndedParty(room, { lock: true });
         const r = await db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message, card, reply_to_id, files, mentions) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)', [room.id, user.id, user.subject_id || null, message, linkCards.toJson(card), replyToId, JSON.stringify(attached), recipients.length ? JSON.stringify(refs.publicRefs(recipients)) : null]);
         await db.run('UPDATE rooms SET message_count = message_count + 1, last_message_at = ov_now() WHERE id = ?', [room.id]);
         await db.run('UPDATE room_members SET last_read_id = ?, last_seen_at = ov_now() WHERE room_id = ? AND user_id = ?', [r.lastInsertRowid, room.id, user.id]);
@@ -500,6 +516,8 @@ async function postAsAi(room, member, text, { now = Date.now(), how = null, card
     // Vibe's answers in its own chats may run longer than a person's message (a recipe, a plan, code).
     const message = String(text || '').trim().slice(0, Number(room.assistant) === 1 ? MAX_AI_TEXT_VIBE : MAX_TEXT);
     const id = await db.tx(async () => {
+        // An AI member's answer (or a hook's line) that arrives after its party ended stays out, like a person's.
+        await refuseEndedParty(room, { lock: true });
         const r = await db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message, ai_member_id, how, card) VALUES (?, 0, NULL, ?, ?, ?, ?)', [room.id, message, member.id, how ? JSON.stringify(how) : null, card ? JSON.stringify(card) : null]);
         await db.run('UPDATE rooms SET message_count = message_count + 1, last_message_at = ov_now() WHERE id = ?', [room.id]);
         await announceMessage(room, { subject_id: null, username: member.handle, display_name: member.name }, Number(r.lastInsertRowid), message, now);

@@ -128,6 +128,9 @@ async function boot({ env = {} } = {}) {
     // which authors allowed ai.train on kind chat. Tests put subjects in h.consent.allowed; h.consent.down
     // makes the call fail, which must leave everyone out (fail closed).
     const netConsent = { allowed: new Set(), calls: [], down: false };
+    // "Use my public posts for AI training" (network.ai_training.read): subject -> { use, revision }; a person not in
+    // h.aiTraining.people is on at revision 0, as every account starts. h.aiTraining.down makes the check fail.
+    const netAiTraining = { people: new Map(), calls: [], down: false };
     // The Network's unread count for a person (the menu's bell, and the Activity dot): null means the Network does
     // not answer it, so Chat falls back to its own count.
     let netUnread = null;
@@ -171,6 +174,20 @@ async function boot({ env = {} } = {}) {
             const allowed = {};
             for (const s of Array.isArray(body.subjects) ? body.subjects : []) allowed[s] = netConsent.allowed.has(s);
             return res.end(JSON.stringify({ purpose: body.purpose, kind: body.kind, allowed, checked_at: new Date().toISOString() }));
+        }
+        if (req.url === '/internal/ai-training/check') {
+            const v = serviceAuth2(req.headers.authorization);
+            if (!v.ok) { res.statusCode = 401; return res.end(JSON.stringify({ error: v.code })); }
+            if (!(v.claims.cap || []).includes('network.ai_training.read')) { res.statusCode = 403; return res.end(JSON.stringify({ error: 'capability.denied' })); }
+            if (netAiTraining.down) { req.socket.destroy(); return; }
+            let body = {}; try { body = JSON.parse(raw || '{}'); } catch { body = {}; }
+            netAiTraining.calls.push(body);
+            const subjects = {};
+            for (const s of Array.isArray(body.subjects) ? body.subjects : []) {
+                const p = netAiTraining.people.get(s) || { use: true, revision: 0 };
+                subjects[s] = { use_for_training: p.use, revision: p.revision };
+            }
+            return res.end(JSON.stringify({ subjects, checked_at: new Date().toISOString() }));
         }
         if (req.url === '/internal/identity/resolve' || req.url.startsWith('/internal/identity/resolve?')) {
             const url = new URL(req.url, ISS);
@@ -441,6 +458,7 @@ async function boot({ env = {} } = {}) {
     const h = {
         tmp, keys, live, network, liveServer, tokenRequests, serviceToken, ISS, netModules, netPresence,
         consent: netConsent,
+        aiTraining: netAiTraining,
         /** What the Network answers for a person's unread count (null: it does not answer). */
         setNetUnread(n) { netUnread = n; },
         netIdentity,

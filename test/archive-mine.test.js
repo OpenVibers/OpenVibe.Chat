@@ -40,10 +40,10 @@ t('boot', async () => {
     assert.strictEqual(refs.length, 3);
 });
 
-t('off by default: only staff reach it, and nobody else sees a link to it', async () => {
+t('on by default; switched off, only staff reach it, and nobody else sees a link to it', async () => {
     const env = { ...process.env }; delete env.CHAT_LOGS_MINE;
     const dflt = JSON.parse(execFileSync(process.execPath, ['-e', "process.stdout.write(JSON.stringify(require('./server/config').logsMine))"], { cwd: path.join(__dirname, '..'), env }).toString());
-    assert.deepStrictEqual(dflt, { open: false });
+    assert.deepStrictEqual(dflt, { open: true, logOff: false });
     const express = require('express'), config = require('../server/config');
     const app = express(); app.use(require('cookie-parser')()); app.use(express.urlencoded({ extended: false }));
     app.use(require('../server/archive/pages').createLogRoutes({ config: { ...config, logsMine: { open: false } } }));

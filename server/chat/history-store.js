@@ -24,6 +24,7 @@ const db = require('../db/database');
 const linkCards = require('./link-cards');
 const linkPreviews = require('./link-previews');
 const liveCards = require('./live-cards');
+const { listedSql, isStreamListed } = require('../live-context');
 
 const PAGE_MEMO_MS = 2000;
 const MAX_LIMIT = 500;
@@ -45,7 +46,8 @@ const GLOBAL_SELECT = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.dis
        LEFT JOIN ctx_users cu ON cm.channel_user_id = cu.id
        LEFT JOIN ctx_managed_streams ms ON s.managed_stream_id = ms.id
        WHERE cm.is_deleted = 0 AND cm.message_type IN ${GLOBAL_TYPES}
-         AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > datetime('now'))`;
+         AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > datetime('now'))
+         AND ${listedSql('s', 'ms')}`;   // not a line said in an unlisted stream (Live #1884; chat-server forwardToGlobal)
 
 const CHANNEL_SELECT = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.display_name,
               u.username AS core_username, COALESCE(cm.subject_id, u.subject_id) AS subject,
@@ -191,12 +193,15 @@ async function deletedIds(room, afterId) {
     const scope = r.kind === 'global' ? { where: `message_type IN ${GLOBAL_TYPES}`, params: [] }
         : r.kind === 'channel' ? { where: 'channel_user_id = ?', params: [r.userId] }
             : { where: 'stream_id = ?', params: [r.streamId] };
+    // Global also leaves out the lines of a stream unlisted since the reader had them (GLOBAL_SELECT).
+    const unlisted = r.kind === 'global' ? `OR EXISTS (SELECT 1 FROM ctx_streams s LEFT JOIN ctx_managed_streams ms ON ms.id = s.managed_stream_id
+            WHERE s.id = recent.stream_id AND NOT (${listedSql('s', 'ms')}))` : '';
     // Visible = what page()/delta() return; everything else in the window is reported.
     return (await db.all(`SELECT id FROM (
-            SELECT id, is_deleted, is_filtered, auto_delete_at FROM chat_messages
+            SELECT id, is_deleted, is_filtered, auto_delete_at, stream_id FROM chat_messages
             WHERE ${scope.where} AND id <= ? ORDER BY id DESC LIMIT ?) AS recent
         WHERE NOT (is_deleted = 0 AND ${r.kind === 'channel' ? 'COALESCE(is_filtered, 0) = 0 AND' : ''}
-            (auto_delete_at IS NULL OR COALESCE(datetime(auto_delete_at) > datetime('now'), false)))
+            (auto_delete_at IS NULL OR COALESCE(datetime(auto_delete_at) > datetime('now'), false))) ${unlisted}
         ORDER BY id`, [...scope.params, after, DELETED_WINDOW])).map((x) => x.id);
 }
 
@@ -216,6 +221,7 @@ async function shownInGlobal(id) {
     if (!Number.isSafeInteger(n) || n < 1) return null;
     const row = await db.get(`SELECT ${FEED_COLUMNS} FROM chat_messages WHERE id = ? AND ${FEED_LIVE}`, [n]);
     if (!row || !(await relayVisibility.filter([row])).length) return null;
+    if (row.stream_id && !(await isStreamListed(row.stream_id))) return null;   // said in an unlisted stream (GLOBAL_SELECT)
     const standard = require('./global-standard');
     let feed = [row];
     if ((row.message_type || 'chat') === 'chat' && standard.isShort(row.message)) {

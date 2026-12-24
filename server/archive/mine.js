@@ -4,11 +4,13 @@
  * lines out of the public log, and can put each batch back for a day. The owner is the signed-in Network subject, or
  * without an account the browser's own key (only its hash is kept, as `key:<sha256>`). Every read of the lines goes
  * through the archive (./archive.js), so only what is public shows and only that can be taken out; every write checks
- * again, in its own transaction, that this owner still holds the proven name.
+ * again, in its own transaction, that this owner still holds the proven name. The owner can also switch the log off for
+ * the name, so the lines it says from then on stay out too (archive_name_offs, read by every archive query).
  */
 const crypto = require('crypto');
 const { platformOf, nameKeyOf } = require('./claims');
 const { canonicalRef } = require('./removal');
+const forgetWords = require('../ai/forget-words');
 
 const UNDO_MS = 24 * 60 * 60 * 1000;
 const ALL_MAX = 5000;                    // one press of "take out all"; a larger history takes another press
@@ -17,14 +19,23 @@ const TABLE = { c: 'chat_messages', l: 'relay_log' };
 const ownerOfKey = (key) => `key:${crypto.createHash('sha256').update(String(key), 'utf8').digest('hex')}`;
 const newKey = () => crypto.randomBytes(32).toString('base64url');
 
-/** Is this archive line said by exactly this name in this place? A chat copy carries Live's "[Label] " for its platform. */
-function saidBy(m, platform, key) {
+/** The relayed name of an archive line, { platform, key }, or null when it is not a relayed line. A chat copy carries
+ *  Live's "[Label] " for its platform. */
+function relayNameOf(m) {
     const a = (m && m.author) || {};
-    if (a.kind !== 'relay' || platformOf(a.platform) !== platform || !TABLE[String(m.ref || '')[0]]) return false;
+    const platform = a.kind === 'relay' ? platformOf(a.platform) : null;
+    if (!platform) return null;
     let name = String(a.name || '');
     const label = /^\[([^\]]{1,20})\] /.exec(name);
     if (label && platformOf(label[1]) === platform) name = name.slice(label[0].length);
-    return nameKeyOf(name) === key;
+    return { platform, key: nameKeyOf(name) };
+}
+
+/** Is this archive line said by exactly this name in this place? */
+function saidBy(m, platform, key) {
+    if (!TABLE[String((m && m.ref) || '')[0]]) return false;
+    const said = relayNameOf(m);
+    return !!said && said.platform === platform && said.key === key;
 }
 
 function createMine({ database = require('../db/database'), archive, now = () => Date.now() } = {}) {
@@ -76,13 +87,19 @@ function createMine({ database = require('../db/database'), archive, now = () =>
             const claim = await claimRow(owner, pf, k, true);
             if (!claim || !claim.verified_at) return { ok: false, error: 'claim' };
             let count = 0;
+            const gone = { chat: [], relay: [] };
             for (const ref of chosen) {
                 const c = canonicalRef(ref);
                 const r = await database.run(`UPDATE ${TABLE[c.prefix]} SET archive_removed_at = ? WHERE id = ? AND archive_removed_at IS NULL`, [at, Number(c.digits)]);
                 if (!r.changes) continue;
                 await database.run('INSERT INTO archive_self_removals (claim_id, batch, ref, removed_at) VALUES (?, ?, ?, ?)', [claim.id, batch, c.ref, at]);
+                gone[c.prefix === 'c' ? 'chat' : 'relay'].push(Number(c.digits));
                 count++;
             }
+            // The name's AI notes were made from these lines: they leave with them, in the same transaction.
+            if (count) await database.forgetRelayNotes(pf, k);
+            // Their words leave the AI summaries that quote them, in this transaction; putting them back does not return them.
+            if (count) await forgetWords.lines(database, gone);
             return { ok: true, batch, count };
         });
         if (out.count) require('./pages').invalidateSitemap();
@@ -120,7 +137,34 @@ function createMine({ database = require('../db/database'), archive, now = () =>
         return rows.map((r) => ({ batch: r.batch, at: r.at, count: Number(r.n) }));
     }
 
-    return { state, lines, remove, undo, batches };
+    /** Since when the log is off for this name, or null while its new lines go in the log. */
+    async function logOffSince(platform, key) {
+        const row = await database.get('SELECT off_at FROM archive_name_offs WHERE platform = ? AND name_key = ? AND on_at IS NULL',
+            [platformOf(platform), nameKeyOf(key)]);
+        return row ? row.off_at : null;
+    }
+
+    /** Switch the log off (on = false) or back on for the name. Off keeps the lines it says from now on out of every
+     *  archive read; back on logs its new lines again, and what it said while off stays out. Asking twice changes nothing
+     *  the second time. The write checks again, in its own transaction, that this owner still holds the proven name. */
+    async function setLog(owner, platform, key, on) {
+        const pf = platformOf(platform), k = nameKeyOf(key);
+        const out = await database.transaction(async () => {
+            const claim = owner ? await claimRow(owner, pf, k, true) : null;
+            if (!claim || !claim.verified_at) return { ok: false, error: 'claim' };
+            // Lines are stamped to the second (ov_now): the time off starts at its whole second and ends at the next one,
+            // so a line in the same second as either press stays out.
+            const r = on
+                ? await database.run('UPDATE archive_name_offs SET on_at = ? WHERE platform = ? AND name_key = ? AND on_at IS NULL', [iso(Math.ceil(now() / 1000) * 1000), pf, k])
+                : await database.run(`INSERT INTO archive_name_offs (claim_id, platform, name_key, off_at) VALUES (?, ?, ?, ?)
+                    ON CONFLICT (platform, name_key) WHERE on_at IS NULL DO NOTHING`, [claim.id, pf, k, iso(Math.floor(now() / 1000) * 1000)]);
+            return { ok: true, count: r.changes ? 1 : 0 };
+        });
+        if (out.count) require('./pages').invalidateSitemap();
+        return out;
+    }
+
+    return { state, lines, remove, undo, batches, logOffSince, setLog };
 }
 
-module.exports = { createMine, ownerOfKey, newKey, saidBy, UNDO_MS };
+module.exports = { createMine, ownerOfKey, newKey, saidBy, relayNameOf, UNDO_MS };
