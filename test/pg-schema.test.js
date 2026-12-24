@@ -46,7 +46,7 @@ const TABLES = [
     'archive_opt_outs',                      // 0096: public-archive per-person opt-outs (R1218-1642-1)
     'archive_removal_requests',              // 0102: public-archive message removal requests
     'archive_self_removals',                 // 0115: lines a proven name took out by itself (undo for a day)
-    'archive_name_offs',                     // 0117: times a proven name switched the log off for its new lines
+    'archive_name_offs',                     // 0119: times a proven name switched the log off for its new lines
     'relay_name_claims',                     // 0114: relayed-name claims (one-time code hashes only)
     'archive_blackouts',                     // 0113: words the public log covers
     'room_memory',                           // 0071: what a room keeps between summaries

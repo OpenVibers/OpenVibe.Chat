@@ -19,7 +19,8 @@
  *   GET /logs/sitemap.xml                       global, room, channel and relay day pages with visible messages (62 days)
  *   GET /logs/mine (POST: a code)               "Your lines in the log": prove a relayed name, take its lines out (config.logsMine;
  *   GET /logs/mine/state, /logs/mine/:p/:name   off = staff only), POST …/remove, …/undo and …/log (server/archive/mine.js;
- *                                               …/log switches the log off for the name: config.logsMine.logOff, off = staff)
+ *                                               …/log switches the log off for the name: config.logsMine.logOff, off = staff),
+ *                                               POST …/notes: who reads the name's AI notes (server/ai/relay-notes.js)
  *
  * Times render in UTC unless ?tz=<IANA zone> asks for the reader's zone (validated;
  * an unknown zone is ignored). The day a page covers stays the UTC day; only the clocks move.
@@ -40,6 +41,7 @@ const { createChatArchive, timeBound } = require('./archive');
 const { createBlackouts, MIN, MAX, BAR } = require('./blackouts');
 const { createRelayClaims, platformOf, nameKeyOf } = require('./claims');
 const { createMine, ownerOfKey, newKey } = require('./mine');
+const relayNotes = require('../ai/relay-notes');
 const { canonicalRef } = require('./removal');
 
 // Places a name can prove itself: the relay sees a code come from exactly that name there. YouTube names are not one
@@ -496,7 +498,7 @@ function createLogRoutes({ config }) {
         const [{ messages: rows, nextCursor }, done, info, offSince] = [await mine.lines(pf, key, { cursor: req.query.cursor || undefined }), await mine.batches(owner, pf, key), await archive.person(key, { platform: pf }), await mine.logOffSince(pf, key)];
         const n = Math.max(0, Number(req.query.n) || 0), lines = (k) => `${k} line${k === 1 ? '' : 's'}`;
         const said = { out: `Took out ${lines(n)}. You can put ${n === 1 ? 'it' : 'them'} back for a day.`, back: `Put back ${lines(n)}.`, none: 'Nothing was taken out. Pick a line first.',
-            off: 'The log is off for this name.', on: 'The log is back on for this name.' }[req.query.done];
+            off: 'The log is off for this name.', on: 'The log is back on for this name.', notes: 'Saved who reads your AI notes.' }[req.query.done];
         const logSwitch = !logOffFor(req.mineActor, offSince) ? '' : `<h2>${icon(offSince ? 'eye-off' : 'eye')} New lines</h2><form class="ov-mine-log" method="post" action="${esc(here)}/log">`
             + `<p>${offSince ? `The log is off for ${esc(key)} since ${esc(whenWords(offSince))} UTC. What you say now stays out of it. If you switch it back on, what you said while it was off still stays out.` : `What you say as ${esc(key)} goes in the public log. Switch it off and what you say from now on stays out of it.`}</p>`
             + `<button class="ov-logs-chip" type="submit" name="log" value="${offSince ? 'on' : 'off'}">${icon(offSince ? 'eye' : 'eye-off')} ${offSince ? 'Switch the log back on' : 'Switch the log off for this name'}</button></form>`;
@@ -509,9 +511,30 @@ function createLogRoutes({ config }) {
                 + (rows.length ? `<form method="post" action="${esc(here)}/remove"><ul class="ov-logs-list">${rows.map((m) => `<li><label class="ov-mine-pick"><input type="checkbox" name="ref" value="${esc(m.ref)}"><time class="ov-logs-at" datetime="${esc(isoOf(m.timestamp))}">${esc(dayChip(isoOf(m.timestamp).slice(0, 10)))}</time><span class="ov-logs-text">${bars(esc(m.text))}</span></label></li>`).join('')}</ul>`
                     + `<div class="ov-logs-acts"><button class="ov-logs-chip" type="submit">Take out the ones I picked</button><button class="ov-logs-chip" type="submit" name="all" value="1">Take out all ${lines(info.counts.total)}</button></div></form>`
                     : '<p class="ov-logs-empty">None of your lines are in the public log.</p>')
+                + await notesSection(pf, key, here)
                 + `<nav class="ov-logs-nav">${nextCursor ? chip(`${here}?cursor=${encodeURIComponent(nextCursor)}`, 'arrow-down', 'Older lines') : ''}${chip('/logs/mine', 'arrow-left', 'Your names')}</nav>`,
         });
     }));
+
+    // Your AI notes for a proven name (server/ai/relay-notes.js): what the AI wrote about it, and who reads that. Only the
+    // owner reaches this. A failed lookup says so and offers no choice, never one of the three.
+    const NOTES = [['public', 'Public'], ['private', 'Private: only I see them'], ['off', 'Off']];
+    async function notesSection(pf, key, here) {
+        let choice = null, text = '';
+        try {
+            choice = await relayNotes.visibility(pf, key);
+            const ru = await require('../db/database').getRelayUser(pf, key);
+            const notes = ru ? await require('../ai/chat-ai').getRelayUserInsight(ru.id) : null;
+            text = notes ? notes.overview_alltime || notes.overview_24h || '' : '';
+        } catch (err) { console.warn('[Logs] AI notes lookup failed:', err.message); }
+        const head = `<h2>${icon('brain')} Your AI notes</h2><p class="ov-logs-sub">What the AI writes about how you chat as ${esc(key)}. When public, search and the AI read it too.</p>`;
+        if (!choice) return `${head}<p class="ov-logs-note" role="status">We could not check this right now. Try again in a minute.</p>`;
+        return head + (text ? `<p class="ov-logs-note">${esc(text)}</p>` : '')
+            + `<form class="ov-logs-form" method="post" action="${esc(here)}/notes"><fieldset class="ov-logs-pick wide"><legend>Who reads them</legend>`
+            + NOTES.map(([v, t]) => `<label><input type="radio" name="notes" value="${v}"${v === choice ? ' checked' : ''}>${esc(t)}</label>`).join('')
+            + `</fieldset><p class="ov-logs-sub wide">Public: anyone. Private: still made, shown only to you when you are signed in, gone from public places within a minute. Off: deletes them and makes no more.</p>`
+            + '<button type="submit">Save</button></form>';
+    }
 
     const mineWrite = (fn) => [ours, wrap(async (req, res) => {
         const pf = PROVABLE.has(req.params.platform) ? req.params.platform : null, name = nameOf(req.params.name);
@@ -523,6 +546,10 @@ function createLogRoutes({ config }) {
     router.post('/logs/mine/:platform/:name/remove', ...mineWrite(async (owner, pf, key, b) => {
         const out = await mine.remove(owner, pf, key, { refs: [].concat(b.ref || []).map(String), all: b.all === '1' });
         return { ...out, done: out.count ? 'out' : 'none' };
+    }));
+    router.post('/logs/mine/:platform/:name/notes', ...mineWrite(async (owner, pf, key, b) => {
+        const choice = relayNotes.CHOICES.includes(String(b.notes)) ? String(b.notes) : null;
+        return { ok: !!choice && await relayNotes.setVisibility(owner, pf, key, choice), done: 'notes', count: 0 };
     }));
     router.post('/logs/mine/:platform/:name/undo', ...mineWrite(async (owner, pf, key, b) => ({ ...await mine.undo(owner, pf, key, b.batch), done: 'back' })));
     router.post('/logs/mine/:platform/:name/log', ...mineWrite(async (owner, pf, key, b, req) => {
