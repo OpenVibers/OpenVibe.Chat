@@ -165,6 +165,47 @@ t('a deleted confirmed channel line reads as taken out; a deleted unconfirmed on
     assert.strictEqual(await archive.message('c9830'), null);
 });
 
+t('a confirmed stream that is unlisted (its row or its slot) stays out of every archive read', async () => {
+    // main #1106: unlisted streams stay out of Chat's public places (live-context listedSql). The archive is one of them,
+    // even when the stream's archive_public = 1 is still cached (a slot switched to unlisted shows at the next slot sync).
+    const db = require('../server/db/database');
+    const cm = (row) => db.run(`INSERT INTO chat_messages (id, stream_id, user_id, username, message, message_type, is_global, is_deleted, subject_id, timestamp, channel_user_id)
+        VALUES (?, ?, 9701, 'chowner', ?, 'chat', 0, 0, ?, ?, 9701)`, row);
+    await db.run("INSERT INTO ctx_managed_streams (id, user_id, slug, title, unlisted) VALUES (9750, 9701, 'back', 'Back room', 1), (9751, 9701, 'front', 'Front room', NULL)");
+    await db.run(`INSERT INTO ctx_streams (id, user_id, channel_id, managed_stream_id, archive_public, unlisted) VALUES
+        (9705, 9701, 46, NULL, 1, 1), (9706, 9701, 47, 9750, 1, 0), (9707, 9701, 48, 9751, 1, NULL)`);
+    await cm([9840, 9705, 'unlistedrow hush token', TS, T(45)]);
+    await cm([9841, 9706, 'unlistedslot hush token', TS, T(46)]);
+    await cm([9842, 9707, 'listedslot shown token', TS, T(47)]);
+    const strip = (html) => html.replace(/<[^>]+>/g, '');
+    try {
+        const windowQ = `after=${DAY}&before=${DAY}`;
+        const list = (await (await fetch(`${h.base}/api/v1/archive/messages?scope=channel&channel=chowner&${windowQ}`)).json()).messages.map((m) => m.text);
+        assert.ok(list.includes('listedslot shown token'), 'a listed slot\'s confirmed chat is archived');
+        assert.ok(!list.includes('unlistedrow hush token'), 'a stream unlisted on its own row stays out of the channel list');
+        assert.ok(!list.includes('unlistedslot hush token'), 'a stream on an unlisted slot stays out of the channel list');
+        const all = (await (await fetch(`${h.base}/api/v1/archive/messages?${windowQ}&limit=200`)).json()).messages.map((m) => m.text);
+        assert.ok(all.includes('listedslot shown token') && !all.some((x) => /hush token/.test(x)), 'unscoped list');
+        const search = (await (await fetch(`${h.base}/api/v1/archive/search?q=token&scope=channel&channel=chowner&${windowQ}`)).json()).messages.map((m) => m.text);
+        assert.ok(search.includes('listedslot shown token') && !search.some((x) => /hush token/.test(x)), 'channel search');
+        const person = (await (await fetch(`${h.base}/api/v1/archive/people/chowner`)).json()).messages.map((m) => m.text);
+        assert.ok(!person.some((x) => /hush token/.test(x)), 'person listing');
+        for (const id of [9840, 9841]) assert.strictEqual((await fetch(`${h.base}/api/v1/archive/messages/c${id}`)).status, 404, `c${id} has no public link`);
+        assert.strictEqual((await fetch(`${h.base}/api/v1/archive/messages/c9842`)).status, 200);
+        const near = await (await fetch(`${h.base}/api/v1/archive/messages/c9842?context=10`)).json();
+        assert.ok(![...near.before, ...near.after].some((m) => /hush token/.test(m.text)), 'neighbors leave unlisted lines out');
+        const page = strip((await get(`/logs/@chowner/${DAY}`)).text);
+        assert.ok(page.includes('listedslot shown token'));
+        assert.ok(!page.includes('hush token'), 'the channel day page');
+        assert.ok(!strip((await get('/logs/search?q=hush')).text).includes('hush token'), 'the search page');
+        assert.ok(!strip((await get('/logs/u/chowner')).text).includes('hush token'), 'the person page');
+    } finally {
+        await db.run('DELETE FROM chat_messages WHERE id BETWEEN 9840 AND 9842');
+        await db.run('DELETE FROM ctx_streams WHERE id IN (9705, 9706, 9707)');
+        await db.run('DELETE FROM ctx_managed_streams WHERE id IN (9750, 9751)');
+    }
+});
+
 t('withdrawn stream eligibility clears across list, search, profile and direct message links', async () => {
     const windowQ = `after=${encodeURIComponent(`${DAY}T00:00:00.000Z`)}&before=${encodeURIComponent(`${DAY}T23:59:59.999Z`)}`;
     const beforeList = await (await fetch(`${h.base}/api/v1/archive/messages?scope=channel&channel=chowner&${windowQ}`)).json();

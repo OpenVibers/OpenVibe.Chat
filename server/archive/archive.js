@@ -50,6 +50,7 @@
  */
 const { platformOf } = require('../chat/relay-visibility');
 const { createBlackouts, BAR } = require('./blackouts');
+const { listedSql } = require('../live-context');
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ROOM_KINDS = "('community', 'party')";
 
@@ -198,9 +199,13 @@ function createChatArchive(db) {
     // Live confirms which streams are public broadcasts (ctx_streams.archive_public = 1 from Live's
     // chat-context projection): global chat and confirmed stream-channel chat enter the archive,
     // unconfirmed stream rows stay out. A stream or channel id alone still proves no publicity.
+    // An unlisted stream (its own row or its slot now, live-context listedSql, migration 0130) stays out
+    // too, like everywhere else public: a slot switched to unlisted hides its chat from the next slot
+    // sync, before Live's next read of the stream rows withdraws archive_public.
     const STREAM_OWNER = `COALESCE((SELECT s2.user_id FROM ctx_streams s2 WHERE s2.id = cm.stream_id), cm.channel_user_id)`;
     const CHANNEL_HANDLE = `lower(COALESCE((SELECT u2.username FROM ctx_users u2 WHERE u2.id = ${STREAM_OWNER}), ''))`;
-    const CHAT_SCOPED = '(cm.is_global = 1 OR (cm.is_global = 0 AND cm.stream_id IS NOT NULL AND EXISTS (SELECT 1 FROM ctx_streams cs WHERE cs.id = cm.stream_id AND cs.archive_public = 1)))';
+    const CHAT_SCOPED = `(cm.is_global = 1 OR (cm.is_global = 0 AND cm.stream_id IS NOT NULL AND EXISTS (SELECT 1 FROM ctx_streams cs LEFT JOIN ctx_managed_streams cms ON cms.id = cs.managed_stream_id
+        WHERE cs.id = cm.stream_id AND cs.archive_public = 1 AND ${listedSql('cs', 'cms')})))`;
     const platformFilter = (v, parts, params) => {
         const want = platformOf(v);
         if (want) { parts.push(`${sourcePlatform} = ?`); params.push(want); } else parts.push('1 = 0');
