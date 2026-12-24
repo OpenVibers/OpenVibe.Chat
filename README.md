@@ -132,6 +132,10 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     Routes (Live's paths, parameters, shapes and public visibility, now under `/api/chat/ai/`):
     `GET /global`, `/timeline` (`?before=&since=&q=&limit=`), `/user/:id`, `/anon/:anonId`,
     `/relay/:platform/:username`, `/timeline/:username`.
+    A relayed name's notes leave with its lines: when lines of the name are taken out of the public log
+    (by its proven owner at `/logs/mine` or by a person deciding a removal request), the name's `relay`
+    notes are deleted in the same transaction and the job makes new ones only from lines said after that
+    (`relay_users.ai_notes_from`, migration 0117); a run that read the lines before the removal keeps nothing.
   - **Person chat memory** (`server/ai/person-memory.js`) is a separate default-off worker
     (`CHAT_PERSON_MEMORY_ENABLED=1`). It summarizes new messages into channel day records,
     folds days into weeks and weeks into months, and keeps an own-view cross-channel rollup.

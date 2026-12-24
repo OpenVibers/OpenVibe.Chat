@@ -131,9 +131,11 @@ function createRemovalRequests({ database = require('../db/database'), archive =
             let removed = null;
             if (canonical.prefix === 'c') {
                 // Archive-only suppression: keep native chat history and a moderator's is_deleted untouched.
-                const msg = await database.get('SELECT id, stream_id, channel_user_id FROM chat_messages WHERE id = ?', [numeric]);
+                const msg = await database.get('SELECT id, stream_id, channel_user_id, user_id, source_platform, username FROM chat_messages WHERE id = ?', [numeric]);
                 if (msg) {
                     await database.run('UPDATE chat_messages SET archive_removed_at = ov_now() WHERE id = ?', [Number(msg.id)]);
+                    // A relayed line: the AI notes about its name were made from it and leave with it.
+                    if (msg.user_id == null && msg.source_platform) await database.forgetRelayNotes(msg.source_platform, msg.username);
                     // Its historical relay copy (migration 0100) leaves with it: never resurrected.
                     await database.run("DELETE FROM relay_log WHERE source_ref = ?", ['c' + Number(msg.id)]);
                     removed = { source: 'chat', id: Number(msg.id), stream_id: msg.stream_id == null ? null : Number(msg.stream_id), channel_user_id: msg.channel_user_id == null ? null : Number(msg.channel_user_id) };
@@ -144,6 +146,8 @@ function createRemovalRequests({ database = require('../db/database'), archive =
             } else {
                 // relay_log is the archive-only outside-platform copy; archive_removed_at hides it from every archive read.
                 await database.run('UPDATE relay_log SET archive_removed_at = ov_now() WHERE id = ?', [numeric]);
+                const line = await database.get('SELECT platform, username_key FROM relay_log WHERE id = ?', [numeric]);
+                if (line) await database.forgetRelayNotes(line.platform, line.username_key);
                 removed = { source: 'relay', id: numeric };
             }
             await database.run("UPDATE archive_removal_requests SET status = 'removed', decided_at = ov_now(), decided_by = ?, decision_note = ? WHERE id = ?",

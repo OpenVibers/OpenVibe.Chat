@@ -436,13 +436,17 @@ async function _userPass() {
 
 // ── PER RELAY-USER (external platform chatters bridged in) ────────────────────
 async function _refreshRelayUser(ru) {
+    // Read before the notes and the lines: a removal of the name's lines after this point makes the write below a no-op.
+    const current = await db.getRelayUser(ru.platform, ru.username);
+    if (!current) return false;
+    const notesFrom = current.ai_notes_from ?? null, forgets = Number(current.ai_notes_forgets || 0);
     const prior = await db.getChatAiSummary('relay', ru.id, 'rolling');
     const now = Date.now();
     const dayStart = _sqlTime(now - 24 * 60 * 60 * 1000);
 
-    let dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, sinceTs: dayStart, order: 'asc', limit: MAX_BATCH_MESSAGES });
+    let dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, sinceTs: dayStart, notesFrom, order: 'asc', limit: MAX_BATCH_MESSAGES });
     let has24h = dayRows.length > 0;
-    if (!dayRows.length) dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, order: 'desc', limit: 80 });
+    if (!dayRows.length) dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, notesFrom, order: 'desc', limit: 80 });
     if (!dayRows.length) return false;
 
     const uname = ru.display_name || ru.username;
@@ -456,7 +460,7 @@ async function _refreshRelayUser(ru) {
     if (!parsed) return false;
 
     const nowIso = _sqlTime(now);
-    await db.upsertChatAiSummary({
+    const written = await db.upsertRelayChatAiSummary(forgets, {
         scope: 'relay', subject_id: ru.id, window: 'rolling',
         overview: JSON.stringify({
             today: _clip(parsed.overview_24h || '', 1200),
@@ -472,6 +476,7 @@ async function _refreshRelayUser(ru) {
         window_start: has24h ? dayStart : null,
         window_end: nowIso,
     });
+    if (!written) return false;   // the name's lines were taken out of the log meanwhile: these notes are not kept
     console.log(`[ChatAI] relay ${ru.platform}:${ru.username} refreshed (24h=${has24h}, ${dayRows.length} msgs)`);
     return true;
 }
@@ -651,7 +656,7 @@ async function getAnonInsight(anonId) {
 }
 
 module.exports = {
-    start, stop, _tick, _msgData, _topics, _people, _refreshRoom, _refreshChannel, _refreshUser, WORKFLOW_GLOBAL,
+    start, stop, _tick, _msgData, _topics, _people, _refreshRoom, _refreshChannel, _refreshUser, _refreshRelayUser, WORKFLOW_GLOBAL,
     getGlobalInsight, getUserInsight, getRelayUserInsight, getAnonInsight,
     WORKFLOW_PROFILE,
 };

@@ -589,6 +589,22 @@ async function getRelayUser(platform, username) {
         [String(platform).toLowerCase(), String(username).toLowerCase()]) || null;
 }
 
+// Lines of a relayed name left the public log: its AI notes go now, and the notes job makes new ones only from lines said
+// after this moment (relay_users.ai_notes_from, migration 0117). Run it inside the removal's transaction: the UPDATE takes
+// the row lock the job's guarded write (upsertRelayChatAiSummary) waits on, so notes it read before cannot come back.
+const _RELAY_PLATFORM_ALIASES = { rs: ['rs', 'robotstreamer'], robotstreamer: ['rs', 'robotstreamer'], youtube: ['youtube', 'yt'], yt: ['youtube', 'yt'] };
+async function forgetRelayNotes(platform, username) {
+    const p = String(platform || '').trim().toLowerCase();
+    const name = String(username || '').replace(/^\s*\[[A-Za-z]+\]\s*/, '').trim().toLowerCase();
+    if (!p || !name) return 0;
+    const platforms = _RELAY_PLATFORM_ALIASES[p] || [p];
+    const ids = await all(`UPDATE relay_users SET ai_notes_from = ov_now(), ai_notes_forgets = ai_notes_forgets + 1 WHERE platform IN (${platforms.map(() => '?').join(', ')}) AND username = ? RETURNING id`,
+        [...platforms, name]);
+    let gone = 0;
+    for (const { id } of ids) gone += (await run("DELETE FROM chat_ai_summaries WHERE scope = 'relay' AND subject_id = ?", [Number(id)])).changes || 0;
+    return gone;
+}
+
 // Relay chat messages are stored with a "[Label] name" username + source_platform and a
 // NULL user_id. Match a specific relay user by the trailing "] name" (LIKE is
 // case-insensitive for ASCII in SQLite), scoped to their platform.
@@ -1317,6 +1333,16 @@ async function upsertChatAiSummary(sfx) {
     });
 }
 
+// The notes job's write for a relayed name: only when no removal of the name's lines came in since the job read
+// relay_users.ai_notes_forgets (`readForgets`); the row lock makes a removal committing meanwhile wait or win.
+async function upsertRelayChatAiSummary(readForgets, summary) {
+    return await transaction(async () => {
+        const row = await get('SELECT ai_notes_forgets FROM relay_users WHERE id = ? FOR UPDATE', [Number(summary && summary.subject_id)]);
+        if (!row || Number(row.ai_notes_forgets) !== Number(readForgets)) return null;
+        return await upsertChatAiSummary({ ...summary, scope: 'relay' });
+    });
+}
+
 async function addChatTimelineEvents(scope, subjectId, events) {
     if (!Array.isArray(events) || !events.length) return _writeResult(0, 'chat_timeline_events');
     return await transaction(async () => {
@@ -1511,12 +1537,14 @@ async function getUsersNeedingChatAi({ threshold = 15, staleCutoffIso, sinceTs, 
 }
 
 // Relay messages for AI batching (mirrors getChatMessagesForAi).
-async function getRelayChatMessagesForAi({ platform, rawUsername, sinceTs = null, limit = 300, order = 'asc' } = {}) {
+// `notesFrom` (relay_users.ai_notes_from): lines said at or before a removal of the name's lines are never read again.
+async function getRelayChatMessagesForAi({ platform, rawUsername, sinceTs = null, notesFrom = null, limit = 300, order = 'asc' } = {}) {
     let sql = `SELECT cm.id, cm.username, cm.message, cm.message_type, cm.timestamp, cm.source_platform
                FROM chat_messages cm
                WHERE ${_CHAT_AI_WHERE} AND ${_RELAY_MATCH}`;
     const params = _relayMatchParams(platform, rawUsername);
     if (sinceTs != null) { sql += ' AND cm.timestamp >= ?'; params.push(sinceTs); }
+    if (notesFrom != null) { sql += ' AND ov_ts(cm.timestamp) > ov_ts(?)'; params.push(String(notesFrom)); }
     sql += ` ORDER BY cm.id ${order === 'desc' ? 'DESC' : 'ASC'} LIMIT ?`;
     params.push(Math.max(1, Math.min(2000, limit)));
     const rows = await all(sql, params);
@@ -1526,13 +1554,14 @@ async function getRelayChatMessagesForAi({ platform, rawUsername, sinceTs = null
 // Relay users with new activity since their last AI summary (or never summarised).
 async function getRelayUsersNeedingChatAi({ lookbackIso, threshold = 8, limit = 2 } = {}) {
     return await all(`
-        SELECT r.id, r.platform, r.username, r.display_name, r.message_count, r.last_seen,
+        SELECT r.id, r.platform, r.username, r.display_name, r.message_count, r.last_seen, r.ai_notes_from,
                cs.updated_at AS last_update
         FROM relay_users r
         LEFT JOIN chat_ai_summaries cs
           ON cs.scope = 'relay' AND cs."window" = 'rolling' AND cs.subject_id = r.id
         WHERE r.last_seen >= ?
           AND r.message_count >= ?
+          AND (r.ai_notes_from IS NULL OR r.last_seen > r.ai_notes_from)
           AND (cs.updated_at IS NULL OR cs.updated_at < r.last_seen)
         ORDER BY (cs.updated_at IS NULL) DESC, r.last_seen DESC
         LIMIT ?`, [lookbackIso, threshold, Math.max(1, limit)]);
@@ -1613,6 +1642,8 @@ module.exports = {
     recordRelayUser,
     logRelayMessage,
     getRelayUser,
+    forgetRelayNotes,
+    upsertRelayChatAiSummary,
     getRelayUserChatHistory,
     hideRelayUser,
     isRelayUserHidden,
