@@ -178,9 +178,15 @@ function _people(rows) {
 // A global, room or channel summary's write: one transaction under the summary's lock (server/ai/forget-words.js). The
 // words of a line taken out of the log while the AI was answering are dropped here, and the timeline is merged onto the
 // summary as it is now, so a removal that came in meanwhile is not undone. Answers the memory as kept.
+//
+// It writes only if every line it read may still be read: a person may have turned AI off meanwhile, or a proven relayed name
+// its notes. The rows are read again first, in this transaction, the relayed names' claims FOR SHARE (a choice saved now waits
+// for it to end; a removal takes the claim before the summary too, so the order is the same). A row gone, or a read that
+// failed, writes nothing and answers null: the next pass reads without it.
 async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed, priorMemory, now, newCount, fields }) {
     const nowIso = _sqlTime(now);
     return await db.transaction(async () => {
+        if ((await consent.roomRows(rows, { lock: true })).length !== rows.length) return null;
         const g = await forgetWords.guard(db, scope, subjectId, { readIds: rows.map((r) => r.id), startedAt });
         const fresh = await db.getChatAiSummary(scope, subjectId, window);
         const added = g.timeline(_stampAdditions(parsed.timeline, nowIso, now));
@@ -200,6 +206,21 @@ async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed,
         });
         return learned;
     });
+}
+
+// What a room's or a channel's summary may read of its window. Every line left out (people who turned AI off, relayed names
+// whose notes are off): nothing goes to the AI, and the window counts as read up to lastId, or the discovery would pick this
+// one again every pass (newest first, one a pass) and no other room or channel would be summarised. The summary itself stays
+// as it was. A read that fails is not "every line left out": null, nothing read, nothing marked.
+async function _readable(scope, subjectId, raw, lastId) {
+    let rows;
+    try { rows = await consent.roomRows(raw, { strict: true }); } catch { return null; }
+    if (!rows.length && Number(lastId) > 0) {
+        await db.run(`INSERT INTO chat_ai_summaries (scope, subject_id, "window", last_message_id) VALUES (?, ?, 'rolling', ?)
+            ON CONFLICT (scope, subject_id, "window") DO UPDATE SET last_message_id = GREATEST(chat_ai_summaries.last_message_id, excluded.last_message_id)`,
+            [scope, subjectId, Number(lastId)]);
+    }
+    return rows;
 }
 
 // ── GLOBAL ───────────────────────────────────────────────────────────────────
@@ -242,10 +263,11 @@ async function _refreshGlobal() {
     if (!parsed) parsed = extractive.globalFrom(rows, { windowLabel, priorMemory, now });
     if (!parsed) return false;
 
-    await _saveSummary('global', 0, 'global', {
+    const learned = await _saveSummary('global', 0, 'global', {
         rows, startedAt, parsed, priorMemory, now, newCount,
         fields: { last_message_id: maxId, window_label: windowLabel, window_start: windowStart },
     });
+    if (learned === null) return false;
     console.log(`[ChatAI] global refreshed (${newCount} new, ${rows.length} read, window=${windowLabel})`);
     return true;
 }
@@ -269,8 +291,8 @@ async function _refreshRoom(room) {
     const prior = await db.getChatAiSummary('room', room.id, 'rolling');
     const raw = await db.getRoomMessagesForAi({ roomId: room.id, limit: ROOM_BATCH });
     if (!raw.length) return false;
-    const rows = await consent.roomRows(raw);
-    if (!rows.length) return false;
+    const rows = await _readable('room', room.id, raw, Number(room.max_id) || raw[raw.length - 1].id);
+    if (!rows || !rows.length) return false;
     const now = Date.now();
     const { label: windowLabel, start: windowStart } = _windowOf(rows, now);
     // The room's memory is part of what the summariser reads: standing facts from earlier summaries.
@@ -292,6 +314,7 @@ async function _refreshRoom(room) {
         rows, startedAt, parsed, priorMemory, now, newCount,
         fields: { last_message_id: Number(room.max_id) || (rows[rows.length - 1] || {}).id || 0, window_label: windowLabel, window_start: windowStart },
     });
+    if (learned === null) return false;
     // Keep what the summary learned about the room, with the messages it came from. A removed entry is not
     // recreated (memory.remember skips known and removed text). The words of a line taken out meanwhile are not kept.
     let remembered = 0;
@@ -326,8 +349,8 @@ async function _refreshChannel(channel) {
     const prior = await db.getChatAiSummary('channel', subjectId, 'rolling');
     const raw = await db.getChannelMessagesForAi({ channelUserId: subjectId, limit: ROOM_BATCH });
     if (!raw.length) return false;
-    const rows = await consent.roomRows(raw);
-    if (!rows.length) return false;
+    const rows = await _readable('channel', subjectId, raw, Number(channel.max_id) || raw[raw.length - 1].id);
+    if (!rows || !rows.length) return false;
     const now = Date.now();
     const { label: windowLabel, start: windowStart } = _windowOf(rows, now);
     const priorMemory = prior ? (prior.memory_json || '') : '';
@@ -343,10 +366,11 @@ async function _refreshChannel(channel) {
     if (!parsed) return false;
 
     const newCount = _newSince(rows, prior);
-    await _saveSummary('channel', subjectId, 'rolling', {
+    const learned = await _saveSummary('channel', subjectId, 'rolling', {
         rows, startedAt, parsed, priorMemory, now, newCount,
         fields: { last_message_id: Number(channel.max_id) || (rows[rows.length - 1] || {}).id || 0, window_label: windowLabel, window_start: windowStart },
     });
+    if (learned === null) return false;
     console.log(`[ChatAI] channel ${subjectId} refreshed (${newCount} new, ${rows.length} read, window=${windowLabel})`);
     return true;
 }
@@ -664,7 +688,7 @@ async function getAnonInsight(anonId) {
 }
 
 module.exports = {
-    start, stop, _tick, _msgData, _topics, _people, _refreshGlobal, _refreshRoom, _refreshChannel, _refreshUser, _refreshRelayUser, WORKFLOW_GLOBAL,
+    start, stop, _tick, _msgData, _topics, _people, _refreshGlobal, _refreshRoom, _refreshChannel, _roomPass, _channelPass, _refreshUser, _refreshRelayUser, WORKFLOW_GLOBAL,
     getGlobalInsight, getUserInsight, getRelayUserInsight, getAnonInsight,
     WORKFLOW_PROFILE,
 };
