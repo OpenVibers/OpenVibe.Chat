@@ -103,6 +103,11 @@ kind, the type, the poster, the playback, the length, the size) beside the messa
   socket starts anonymous and presents its token in the first message (`join`, `join_room`,
   `auth-update`). **Neither the `ov_token` cookie nor `?token=` in the URL signs a socket in** (removed
   2026-10-10); a token in the URL gets a `system` frame saying to use the header or `join`.
+- An `hbt_` API token on `/ws/chat` does what its scopes say (`apiTokenAllowsSocket` in server/auth/auth.js):
+  `read` or `chat` joins a stream's chat, a room or an inbox; only `chat` sends (lines, commands, room messages,
+  self-delete, the room's clock and remote). The token is resolved again before every join and send, so one revoked
+  while connected stops within Live's one-minute auth cache. A refusal is one `error` frame (`token.scope`,
+  `token.invalid`) and nothing is stored. People with a session are not affected.
 - The `ov_token` cookie only exempts staff from a network/IP ban at upgrade.
 - Services use client-credentials tokens for audience `openvibe.chat`, checked per capability
   (`chat.live_bridge.write`, `chat.message.send`, `chat.presence.read`, `chat.moderation.read`, …).

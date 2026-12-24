@@ -23,7 +23,7 @@ const crypto = require('crypto');
 const db = require('../db/database');
 const config = require('../config');
 const ctx = require('../live-context');
-const { extractWsToken, embedWsToken, authenticateWs } = require('../auth/auth');
+const { extractWsToken, embedWsToken, authenticateWs, apiTokenAllowsSocket } = require('../auth/auth');
 const session = require('../auth/network-session');
 const { clientIpOf } = require('../net/client-ip');
 const permissions = require('../auth/permissions');
@@ -47,6 +47,17 @@ const tags = { getTagProfile: (userId) => ctx.getTagProfile(userId) };
 // carrier NAT puts many people behind one address; this only stops one host opening thousands.
 const MAX_CHAT_SOCKETS_PER_IP = 48;
 const MAX_EARLY_MESSAGES = 200;       // pre-admission buffer cap; past it the socket is closed
+// The hbt_ API token a socket signed in with (client → token), so its scopes are asked again before each join and send.
+// Kept off the client object: nothing that lists or logs a client can carry it.
+const API_TOKENS = new WeakMap();
+const isApiTokenUser = (u) => !!u && (u.auth_source === 'api_token' || u._authSource === 'api_token');
+// What each socket message needs of an API token (auth.js apiTokenAllowsSocket). Joins are checked after their token.
+const TOKEN_SENDS = new Set(['chat', 'self-delete-history', 'room_message', 'sync', 'lease.request', 'lease.grant', 'lease.release', 'lease.take', 'lease.take_back', 'lease.revoke']);
+const TOKEN_REFUSALS = {
+    read: 'This API token cannot join chat. It needs the read or chat scope.',
+    send: 'This API token cannot send messages. It needs the chat scope.',
+    gone: 'This API token no longer works, so nothing was sent.',
+};
 
 const DEBUG_DM_DELIVERY = process.env.DEBUG_DM_DELIVERY === '1';
 
@@ -360,7 +371,7 @@ class ChatServer {
             ws.off('close', onEarlyClose);
             ws.off('error', onEarlyClose);
             if (closedEarly || ws.readyState !== WebSocket.OPEN) return;
-            this._registerConnection(ws, req, { ip, streamId, user, early, tokenIat: user ? session.tokenIat(token) : null });
+            this._registerConnection(ws, req, { ip, streamId, user, early, tokenIat: user ? session.tokenIat(token) : null, apiToken: isApiTokenUser(user) ? token : null });
             if (tokenInUrl) {
                 this.sendTo(ws, { type: 'system', code: 'token_in_url', message: 'A token in the address is ignored, so this socket is not signed in. Send it as an "Authorization: Bearer" header when connecting, or as "token" in your join message: https://openvibe.live/docs/api-tokens#websocket-chat' });
             }
@@ -371,7 +382,7 @@ class ChatServer {
     }
 
     /** The rest of Live's handleConnection, once the socket's identity is known. */
-    _registerConnection(ws, req, { ip, streamId, user, early, tokenIat = null }) {
+    _registerConnection(ws, req, { ip, streamId, user, early, tokenIat = null, apiToken = null }) {
         const perIp = this._ipSockets.get(ip) || 0;
         if (ip && ip !== 'unknown' && perIp >= MAX_CHAT_SOCKETS_PER_IP && !permissions.can(user, 'staff.limits.exempt')) {
             ws.close(4029, 'Too many connections');
@@ -401,6 +412,7 @@ class ChatServer {
             tokenIat,
         };
         this.clients.set(ws, clientInfo);
+        if (apiToken) API_TOKENS.set(clientInfo, apiToken);
 
         // Log IP for tracking (Live's ip_log; Live adds the geo enrichment)
         try {
@@ -469,6 +481,7 @@ class ChatServer {
         }
         const wasAnonymous = !client.user;
         client.user = user;
+        if (isApiTokenUser(user)) API_TOKENS.set(client, String(msg.token)); else API_TOKENS.delete(client);
         await this._hiddenFromUserList(user);   // warm chat.presence_prefs before the next user list
         client.tokenIat = session.tokenIat(msg.token);
         client.anonId = null; // no longer anonymous
@@ -478,6 +491,24 @@ class ChatServer {
             try { ctx.effects.logIp({ userId: user.id, anonId: null, ip: client.ip, action: 'chat' }); } catch { /* non-critical */ }
             this.broadcastUsersList(client.streamId);
         }
+        return true;
+    }
+
+    /**
+     * Whether an hbt_ API token on this socket is refused `action` ('read' or 'send'); a refusal is answered with one
+     * plain error frame and nothing is joined or sent. The token is resolved again each time (Live's answer, cached at
+     * most a minute), so a token revoked while connected stops at its next line; one that no longer resolves, or now
+     * names another account, is refused. People signed in with a session, and anonymous sockets, are never refused here.
+     */
+    async _tokenRefuses(ws, client, action, msg) {
+        if (!isApiTokenUser(client.user)) return false;
+        const token = API_TOKENS.get(client);
+        const fresh = token ? await authenticateWs(token).catch(() => null) : null;
+        const same = isApiTokenUser(fresh) && Number(fresh.id) === Number(client.user.id);
+        if (same) client.user = { ...client.user, scopes: fresh.scopes };
+        if (same && apiTokenAllowsSocket(fresh.scopes, action)) return false;
+        const ref = msg && typeof msg.ref === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(msg.ref) ? msg.ref : undefined;
+        this.sendTo(ws, { type: 'error', code: same ? 'token.scope' : 'token.invalid', message: same ? TOKEN_REFUSALS[action] : TOKEN_REFUSALS.gone, for: msg && msg.type, ref });
         return true;
     }
 
@@ -508,6 +539,8 @@ class ChatServer {
         }
         const client = this.clients.get(ws);
         if (!client) return;
+        // An API token sends only with the chat scope, asked again before every send.
+        if (TOKEN_SENDS.has(msg.type) && await this._tokenRefuses(ws, client, 'send', msg)) return;
 
         // Rate limiting (only for chat messages, not join/leave)
         if (msg.type === 'chat') {
@@ -547,6 +580,7 @@ class ChatServer {
             case 'join_stream': {
                 // (Re-)authenticate if a token is provided
                 await this._applyJoinToken(client, msg);
+                if (await this._tokenRefuses(ws, client, 'read', msg)) break;
                 const oldStream = client.streamId;
                 const nextStreamId = parseInt(msg.streamId || msg.stream_id) || null;
                 let requestedChannel = parseInt(msg.channelUserId || msg.channel_user_id) || null;
@@ -639,6 +673,7 @@ class ChatServer {
                 // A room socket can still arrive anonymous or as a guest: authenticate a token the
                 // same way as join, so room access is resolved with the member's identity.
                 await this._applyJoinToken(client, msg);
+                if (await this._tokenRefuses(ws, client, 'read', msg)) break;
                 const rooms = require('../rooms/rooms');
                 const room = await rooms.bySlug(msg.room);
                 const a = room ? await rooms.access(room, client.user) : null;
@@ -760,6 +795,7 @@ class ChatServer {
                     client.inboxAgent = null;
                 } else {
                     await this._applyJoinToken(client, msg);
+                    if (await this._tokenRefuses(ws, client, 'read', msg)) break;
                     // A visitor signed in to OpenVibe follows a conversation of their own (their openvibe.chat Messages).
                     const mine = msg.conversation && client.user ? await inboxes.conversation(inbox, msg.conversation) : null;
                     if (mine && mine.visitor_user_id != null && Number(mine.visitor_user_id) === Number(client.user.id)) {
