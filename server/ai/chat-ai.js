@@ -436,6 +436,9 @@ async function _userPass() {
 
 // ── PER RELAY-USER (external platform chatters bridged in) ────────────────────
 async function _refreshRelayUser(ru) {
+    // Off on /logs/mine (server/ai/relay-notes.js): none made. A lookup that fails throws, so nothing is made then either.
+    const notes = require('./relay-notes');
+    if (await notes.visibility(ru.platform, ru.username) === 'off') return false;
     const prior = await db.getChatAiSummary('relay', ru.id, 'rolling');
     const now = Date.now();
     const dayStart = _sqlTime(now - 24 * 60 * 60 * 1000);
@@ -472,6 +475,8 @@ async function _refreshRelayUser(ru) {
         window_start: has24h ? dayStart : null,
         window_end: nowIso,
     });
+    // Turned off while the AI wrote: the owner's delete may have run before this write, so delete again.
+    if (await notes.visibility(ru.platform, ru.username) === 'off') { await notes.forget(ru.platform, ru.username); return false; }
     console.log(`[ChatAI] relay ${ru.platform}:${ru.username} refreshed (24h=${has24h}, ${dayRows.length} msgs)`);
     return true;
 }
@@ -651,7 +656,7 @@ async function getAnonInsight(anonId) {
 }
 
 module.exports = {
-    start, stop, _tick, _msgData, _topics, _people, _refreshRoom, _refreshChannel, _refreshUser, WORKFLOW_GLOBAL,
+    start, stop, _tick, _msgData, _topics, _people, _refreshRoom, _refreshChannel, _refreshUser, _refreshRelayUser, WORKFLOW_GLOBAL,
     getGlobalInsight, getUserInsight, getRelayUserInsight, getAnonInsight,
     WORKFLOW_PROFILE,
 };
