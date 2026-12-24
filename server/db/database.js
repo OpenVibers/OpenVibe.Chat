@@ -1465,7 +1465,9 @@ function publicGlobalTimelineSource(alias) {
 
 async function getPublicGlobalTimelineSources(ids) {
     if (!ids.length) return [];
+    // source_platform and timestamp: consent.roomRows reads them to leave out a relayed name whose AI notes are off.
     return await all(`SELECT cm.id, cm.message, cm.message_type, cm.metadata, cm.username, cm.user_id, cm.subject_id, cm.edited_at,
+               cm.source_platform, cm.timestamp,
                ch.subject_id AS channel_subject, ch.username AS channel_username
         FROM chat_messages cm LEFT JOIN ctx_users ch ON ch.id = ${globalTimelineChannel('cm')}
         WHERE cm.id = ANY(?) AND ${publicGlobalTimelineSource('cm')}`, [ids]);
@@ -1475,7 +1477,7 @@ async function getPublicGlobalTimelineSources(ids) {
 // the overview's watermark: chat bursts, a failed write, and a lower ID which
 // commits after the scan must not use up a recording notice.
 async function getUnrecordedGlobalNotices(afterId = 0) {
-    return await all(`SELECT cm.id, cm.timestamp, cm.message, cm.message_type, cm.metadata, cm.username, cm.user_id
+    return await all(`SELECT cm.id, cm.timestamp, cm.message, cm.message_type, cm.metadata, cm.username, cm.user_id, cm.source_platform
         FROM chat_messages cm
         WHERE cm.id > ? AND cm.timestamp IS NOT NULL AND cm.is_global = 1 AND cm.message_type = 'system' AND cm.metadata LIKE '%vod_link%'
           AND ${publicArchiveChat('cm')}
