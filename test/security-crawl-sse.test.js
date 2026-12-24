@@ -9,7 +9,8 @@
  */
 const assert = require('assert');
 const { suite } = require('./helpers');
-const { crawl, fastHttp, getPaths } = require('./security-crawl');
+const http = require('http');
+const { crawl, fastHttp, getPaths, coverage, assertCoverage } = require('./security-crawl');
 const { bootArchiveApi } = require('./archive-api-fixture');
 
 const t = suite('security crawl: SSE routes');
@@ -34,6 +35,38 @@ t('the crawl lists the archive stream, reads its first event and frees every slo
     assert.strictEqual(r.answered, 80);
     assert.strictEqual(r.found.length, 80, `each answer carries the seed frame (found ${r.found.length})`);
     assert.ok(r.found.every((f) => f.includes(`GET ${path} → 200 carries seed in its body`)), r.found[0]);
+});
+
+t('an SSE reply counts like any other: raw headers and redirects carried, a stream cut before its first event is no reply', async () => {
+    // The crawl's coverage() (main's #966) counts a reply only with its raw header lines and
+    // redirects; a truncated one is missed. Three streams on a bare server, no Chat boot.
+    const server = http.createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Fixture': 'sse-raw' });
+        if (req.url === '/open') res.write('event: messages\ndata: {"seed":"first"}\n\n');   // then held open
+        else if (req.url === '/cut') { res.write('event: messages\ndata: {"half'); setImmediate(() => res.socket.destroy()); }
+        else res.end();   // a clean, complete end (as the archive's HEAD answers)
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const bare = fastHttp({ base: `http://127.0.0.1:${server.address().port}` });
+    try {
+        const open = await bare('GET', '/open');
+        assert.strictEqual(open.status, 200);
+        assert.strictEqual(open.text, 'event: messages\ndata: {"seed":"first"}\n\n', 'the first complete event');
+        assert.ok(Array.isArray(open.rawHeaders) && open.rawHeaders.includes('sse-raw'), 'raw header lines carried for the leak scan');
+        assert.deepStrictEqual(open.redirects, [], 'the redirects followed (none) are carried');
+        const ended = await bare('GET', '/ended');
+        assert.deepStrictEqual([ended.status, ended.text, Array.isArray(ended.rawHeaders), Array.isArray(ended.redirects)], [200, '', true, true]);
+        const cut = await bare('GET', '/cut');
+        assert.strictEqual(cut.status, 0, `a stream cut mid-event is no reply (got ${cut.status} ${JSON.stringify(cut.text)})`);
+        const { counts, observe } = coverage();
+        for (const p of ['/open', '/ended', '/cut']) await observe(`anonymous: GET ${p}`, () => bare('GET', p));
+        assert.deepStrictEqual([counts.answered, counts.missed], [2, ['anonymous: GET /cut']]);
+        assert.throws(() => assertCoverage(counts, 3, 'sse fixture'), /missed anonymous: GET \/cut/);
+    } finally {
+        bare.close();
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+    }
 });
 
 t.run(async () => { if (request) request.close(); if (h) await h.close(); });

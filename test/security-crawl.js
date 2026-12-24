@@ -141,20 +141,25 @@ function fastHttp(h) {
                 // A server-sent event stream (the archive's messages/stream) never ends on its own:
                 // waiting for 'end' would hold the crawl until the stream's lifetime. Read its first
                 // complete event (what a person is first sent, checked for leaks like any body),
-                // then close this socket so the server stops and frees the stream's slot.
+                // then close this socket so the server stops and frees the stream's slot. Like any
+                // reply it carries its raw header lines and the redirects it came through, and a
+                // stream cut before its first complete event is no reply (a clean, complete end,
+                // as HEAD answers, still is one).
                 let settled = false;
-                const done = () => {
+                const finish = (ended) => {
                     if (settled) return;
                     settled = true;
                     const text = Buffer.concat(chunks).toString();
                     const cut = text.indexOf('\n\n');
                     res.destroy(); req.destroy();
-                    resolve({ status: res.statusCode, body: null, text: cut >= 0 ? text.slice(0, cut + 2) : text, headers: res.headers });
+                    if (cut < 0 && !ended) return reject(new Error('incomplete crawl response'));
+                    resolve({ status: res.statusCode, body: null, text: cut >= 0 ? text.slice(0, cut + 2) : text, headers: res.headers, rawHeaders: res.rawHeaders, redirects: hops });
                 };
-                res.on('data', (c) => { chunks.push(c); if (Buffer.concat(chunks).includes('\n\n')) done(); });
-                res.on('end', done);
-                res.on('close', done);
-                res.on('error', done);
+                res.on('data', (c) => { chunks.push(c); if (Buffer.concat(chunks).includes('\n\n')) finish(false); });
+                res.on('end', () => finish(res.complete));
+                res.on('aborted', () => finish(false));
+                res.on('error', () => finish(false));
+                res.on('close', () => finish(false));
                 return;
             }
             res.on('data', (c) => chunks.push(c));

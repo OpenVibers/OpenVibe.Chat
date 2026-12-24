@@ -22,6 +22,16 @@ t('messages/stream: SSE frames carry new public messages oldest-first; exclusion
     const badStream = await req('/api/v1/archive/messages/stream?scope=channel&channel=zedalpha');
     assert.strictEqual(badStream.status, 400);
     assert.deepStrictEqual([badStream.body.ok, typeof badStream.body.error], [false, 'string']);
+    // main's time-bound rule (#1052) holds on the stream too: a bound that is not a time refuses
+    // before headers instead of opening a stream that reads as an empty archive.
+    for (const bound of ['after=garbage', 'before=2026-02-30', 'before=%20']) {
+        const acBound = new AbortController();
+        const rb = await fetch(`${h.base}/api/v1/archive/messages/stream?scope=global&${bound}`, { signal: acBound.signal, headers: { 'x-forwarded-for': 'stream-test-bound' } });
+        const body = rb.status === 400 ? await rb.json() : null;
+        acBound.abort();
+        assert.strictEqual(rb.status, 400, `${bound} must refuse, not stream an empty archive`);
+        assert.deepStrictEqual([body.ok, typeof body.error], [false, 'string'], bound);
+    }
     const ac = new AbortController();
     const r = await fetch(`${h.base}/api/v1/archive/messages/stream?scope=global`, { signal: ac.signal, headers: { 'x-forwarded-for': 'stream-test-1' } });
     assert.strictEqual(r.status, 200);
