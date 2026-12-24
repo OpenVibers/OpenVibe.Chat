@@ -1423,9 +1423,12 @@ async function getStreamEvents(streamId, options = {}) {
 // ── Chat AI reads (the job and its routes) ────────────────────
 // Live's server/db/database.js helpers, moved: same SQL, but Live's `users`/`streams` joins read
 // the ctx_* projections here (Live's rows are not in this database).
-// A line out of the public log, or forgotten with it (server/ai/forget-words.js), is never read again.
+// A line out of the public log, or forgotten with it (server/ai/forget-words.js), is never read again; nor is a chat copy
+// of a relay log line taken out or forgotten, also one that lands after the removal (a relay retry) or after a put-back.
 const _CHAT_AI_WHERE = `cm.is_deleted = 0 AND cm.message_type != 'system'
     AND cm.archive_removed_at IS NULL AND cm.ai_forgotten_at IS NULL
+    AND (cm.user_id IS NOT NULL OR cm.source_platform IS NULL OR NOT EXISTS (SELECT 1 FROM relay_log l
+        WHERE (l.ai_forgotten_at IS NOT NULL OR l.archive_removed_at IS NOT NULL) AND ${require('../ai/forget-words').COPY_OF_LOG_LINE}))
     AND COALESCE(cm.source_platform,'') != 'ai'
     AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())`;
 

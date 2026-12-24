@@ -157,8 +157,9 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     on the name's page there: private answers `insight: null` to everybody but the owner signed in, off deletes it and the AI
     makes no more, and back from off it reads only the lines said after (`server/ai/relay-notes.js`).
     A line taken out of the public log (a removal request a moderator approves, or a proven name at `/logs/mine`) leaves
-    the global, channel and room summaries that quote it and their timeline events, in the same transaction; the job
-    never reads it again, also after it is put back (`server/ai/forget-words.js`).
+    the global, channel and room summaries that quote it, their timeline events and the room's memory entries, in the same
+    transaction; the job never reads it again, also after it is put back, nor a relayed line's chat copy that lands later
+    (`server/ai/forget-words.js`). Lines taken out before this release are forgotten once at boot.
 
 ## How it fits the network
 

@@ -13,7 +13,10 @@
  *
  * A chat line (and every chat copy of a relayed log line) is stamped ai_forgotten_at (migration 0124): the AI job reads
  * no stamped line again (server/db/database.js _CHAT_AI_WHERE), and its write runs under the same per-summary lock and
- * drops words of a line forgotten while it was waiting on the AI (guard()).
+ * drops words of a line forgotten while it was waiting on the AI (guard()). The relay log line and the room line are
+ * stamped too: the job reads no chat copy of a forgotten log line (COPY_OF_LOG_LINE), also one that lands later, and a
+ * room's memory entries that quote a room line are removed with it. Lines taken out before this release are forgotten
+ * once at boot (catchUp()).
  */
 const WORDS = 3;
 const COMMON = new Set(('that this with have what when there their they them just like about would could should really been from '
@@ -41,6 +44,7 @@ function matcher(lines) {
         if (w.length <= WORDS && n.length >= WHOLE_MIN) short.push(n);
     }
     const all = [...whole];
+    const long = all.filter((l) => l.length >= WHOLE_MIN);
     const quotes = (piece) => {
         const n = norm(piece);
         if (!n || !all.length) return false;
@@ -48,8 +52,12 @@ function matcher(lines) {
         for (let i = 0; i + WORDS <= w.length; i++) if (runs.has(w.slice(i, i + WORDS).join(' '))) return true;
         const padded = ` ${n} `;
         if (short.some((s) => padded.includes(` ${s} `))) return true;
-        // The piece is the line, or the line's start clipped (a label "×3" for a repeated one), or holds it in quote marks.
-        const units = [n, norm(String(piece).replace(/\s×\d+\s*$/, ''))];
+        // The piece holds the whole line ("Latest: my bank pin is 8841 lol", the extractive memory), whatever its words.
+        if (long.some((l) => padded.includes(` ${l} `))) return true;
+        // The piece is the line, or the line's start clipped (a label "×3" for a repeated one, the extractive memory's
+        // "Latest: " and its " · " list), or holds it in quote marks.
+        const raw = String(piece);
+        const units = [n, norm(raw.replace(/\s×\d+\s*$/, '')), ...raw.replace(/^\s*latest:\s*/i, '').split(' · ').map(norm)];
         for (const m of String(piece).matchAll(/[“"«]([^”"»]{1,400})[”"»]/g)) units.push(norm(m[1]));
         return units.some((u) => u && (whole.has(u) || (u.length >= WHOLE_MIN && all.some((l) => l.startsWith(u)))));
     };
@@ -97,6 +105,13 @@ async function scrub(database, scope, subjectId, lines) {
         await database.run('UPDATE chat_ai_summaries SET overview = ?, memory_json = ?, timeline_json = ? WHERE scope = ? AND subject_id = ? AND "window" = ?',
             [next.overview, next.memory_json, next.timeline_json, scope, sid, row.window]);
     }
+    // A room's memory entries are read back into its summary on every run (memory.forPrompt): an entry that quotes the
+    // line is removed too, kept as a removed row so the job does not learn it again (memory.remember skips those).
+    if (scope === 'room') {
+        const kept = await database.all('SELECT id, text FROM room_memory WHERE room_id = ? AND removed_at IS NULL', [sid]);
+        const drop = kept.filter((r) => m.quotes(r.text)).map((r) => Number(r.id));
+        if (drop.length) await database.run("UPDATE room_memory SET removed_at = ov_now(), removed_by = 'log-removal' WHERE id = ANY(?)", [drop]);
+    }
     const earliest = Math.min(...lines.map((l) => parseTs(l.ts) || 0));
     const since = sqlTime(Math.max(0, (earliest || 0) - EVENT_SLACK_MS));
     const events = await database.all('SELECT id, label, detail, message_id FROM chat_timeline_events WHERE scope = ? AND subject_id = ? AND (message_id = ANY(?) OR ts >= ?)',
@@ -105,21 +120,28 @@ async function scrub(database, scope, subjectId, lines) {
     if (gone.length) await database.run('DELETE FROM chat_timeline_events WHERE id = ANY(?)', [gone]);
 }
 
-const PLATFORMS = { rs: ['rs', 'robotstreamer'], youtube: ['youtube', 'yt'], twitch: ['twitch'], kick: ['kick'] };
+// A chat copy (cm) of a relay log line (l), as logRelayMessage keys the line: the platform's one spelling, the name without
+// Live's one "[Label] ", the text as the log keeps it, said within a day. The job's read (server/db/database.js
+// _CHAT_AI_WHERE) leaves out every copy of a forgotten line by this same rule, so a copy that lands after the removal (a
+// relay retry) or after the line is put back is not read either.
+const COPY_OF_LOG_LINE = `cm.user_id IS NULL
+    AND l.platform = (CASE lower(btrim(COALESCE(cm.source_platform, ''))) WHEN 'robotstreamer' THEN 'rs' WHEN 'yt' THEN 'youtube'
+        ELSE lower(btrim(COALESCE(cm.source_platform, ''))) END)
+    AND l.username_key = lower(left(regexp_replace(regexp_replace(COALESCE(cm.username, ''), '^\\s*\\[[A-Za-z]+\\]\\s*', ''), '^\\s+|\\s+$', '', 'g'), 80))
+    AND l.message = left(cm.message, 4000)
+    AND abs(extract(epoch FROM ov_ts(l.sent_at) - ov_ts(cm.timestamp))) <= 86400`;
 
 /** The chat copies of relay_log lines: the source_ref it was copied from, and the same text by the same name within a day. */
 async function relayCopies(database, relayIds) {
     const out = [];
     const extra = [];
     for (const id of relayIds) {
-        const rl = await database.get('SELECT id, platform, username_key, message, sent_at, via_stream_id, source_ref FROM relay_log WHERE id = ?', [Number(id)]);
+        const rl = await database.get('SELECT id, message, sent_at, via_stream_id, source_ref FROM relay_log WHERE id = ?', [Number(id)]);
         if (!rl) continue;
+        // The same rule, inside the day around the line (the chat_messages timestamp index bounds the read).
         const at = parseTs(rl.sent_at);
-        const name = String(rl.username_key || '').replace(/[\\%_]/g, '\\$&');
-        const copies = await database.all(`SELECT id FROM chat_messages cm WHERE cm.user_id IS NULL AND cm.message = ?
-                AND lower(COALESCE(cm.source_platform, '')) = ANY(?) AND (lower(btrim(cm.username)) = ? OR lower(cm.username) LIKE ? ESCAPE '\\')
-                AND cm.timestamp >= ? AND cm.timestamp <= ?`,
-        [rl.message, PLATFORMS[rl.platform] || [rl.platform], String(rl.username_key || ''), `%] ${name}`, sqlTime(at - EVENT_SLACK_MS), sqlTime(at + EVENT_SLACK_MS)]);
+        const copies = await database.all(`SELECT cm.id FROM relay_log l JOIN chat_messages cm ON ${COPY_OF_LOG_LINE}
+            WHERE l.id = ? AND cm.timestamp >= ? AND cm.timestamp <= ?`, [Number(rl.id), sqlTime(at - EVENT_SLACK_MS), sqlTime(at + EVENT_SLACK_MS)]);
         out.push(...copies.map((c) => Number(c.id)));
         if (/^c\d+$/.test(String(rl.source_ref || ''))) out.push(Number(String(rl.source_ref).slice(1)));
         // A line with no chat copy is still looked for in Global and in the channel it was relayed into, by its words.
@@ -148,12 +170,15 @@ async function lines(database, { chat = [], relay = [], room = [] } = {}) {
             if (!Number(r.is_global) && r.channel_user_id != null) add('channel', Number(r.channel_user_id), line);
         }
     }
+    // The log line itself is stamped too: its later chat copies stay unread, also after a /logs/mine put-back.
+    if (relay.length) await database.run('UPDATE relay_log SET ai_forgotten_at = ov_now() WHERE id = ANY(?) AND ai_forgotten_at IS NULL', [relay.map(Number)]);
     for (const x of copies.extra) {
         add('global', 0, x);
         if (x.channel != null) add('channel', x.channel, x);
     }
     if (room.length) {
         const rows = await database.all('SELECT id, room_id, message, created_at FROM room_messages WHERE id = ANY(?)', [room.map(Number)]);
+        await database.run('UPDATE room_messages SET ai_forgotten_at = ov_now() WHERE id = ANY(?) AND ai_forgotten_at IS NULL', [room.map(Number)]);
         for (const r of rows) add('room', Number(r.room_id), { id: Number(r.id), text: r.message, ts: r.created_at });
     }
     // One order for every caller, so two removals at once never wait on each other's locks.
@@ -174,4 +199,37 @@ async function guard(database, scope, subjectId, { readIds = [], startedAt = Dat
     return matcher(rows.map((r) => ({ id: r.id, text: r.message })));
 }
 
-module.exports = { lines, guard, matcher, scrub };
+/**
+ * Lines taken out of the log before this release (or by a release rolled back to) were never forgotten: their words stay
+ * in the summaries' memory and timelines, which the job keeps run after run. At boot every line a removal request or a
+ * proven name took out (and did not put back) that carries no ai_forgotten_at is forgotten now, a batch per transaction,
+ * each line read again under its row lock so one put back meanwhile is left alone. Answers how many lines it forgot.
+ */
+async function catchUp(database, { batch = 200 } = {}) {
+    // The refs come from the two small removal tables; each line is then read by its primary key.
+    const refs = await database.all(`SELECT lower(ref) AS ref FROM archive_removal_requests WHERE status = 'removed'
+        UNION SELECT lower(ref) FROM archive_self_removals WHERE undone_at IS NULL`);
+    const ids = { c: [], l: [], r: [] };
+    for (const { ref } of refs) {
+        const m = /^([crl])([0-9]{1,16})$/.exec(String(ref || ''));
+        if (m && Number.isSafeInteger(Number(m[2]))) ids[m[1]].push(Number(m[2]));
+    }
+    const pending = async (table, list) => list.length ? (await database.all(`SELECT id FROM ${table} WHERE id = ANY(?)
+        AND archive_removed_at IS NOT NULL AND ai_forgotten_at IS NULL ORDER BY id FOR UPDATE`, [list])).map((r) => Number(r.id)) : [];
+    let total = 0;
+    for (let i = 0; i < Math.max(ids.c.length, ids.l.length, ids.r.length); i += batch) {
+        total += await database.transaction(async () => {
+            const gone = {
+                chat: await pending('chat_messages', ids.c.slice(i, i + batch)),
+                relay: await pending('relay_log', ids.l.slice(i, i + batch)),
+                room: await pending('room_messages', ids.r.slice(i, i + batch)),
+            };
+            const count = gone.chat.length + gone.relay.length + gone.room.length;
+            if (count) await lines(database, gone);
+            return count;
+        });
+    }
+    return total;
+}
+
+module.exports = { lines, guard, matcher, scrub, catchUp, COPY_OF_LOG_LINE };

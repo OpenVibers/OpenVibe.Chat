@@ -3,8 +3,10 @@
  * A line taken out of the public log leaves the global, channel and room AI summaries that quote it, and their timeline
  * events (server/ai/forget-words.js). The summaries are made by the real job (the extractive fallback, which quotes lines
  * word for word) or are rows an older release wrote. Both removal paths: a moderator deciding a request (relay log line,
- * room line) and a proven name taking its own line out at /logs/mine. Also: the job never reads the line again, a removal
- * during the AI call wins, and a forget that fails fails the removal.
+ * room line) and a proven name taking its own line out at /logs/mine. Also: the job never reads the line again (nor a
+ * relayed line's chat copy that lands after the removal or the put-back), a removal during the AI call wins, a forget that
+ * fails fails the removal, the extractive "Latest:" memory and the room's memory entries lose the line, and lines taken out
+ * before this release are forgotten once by the boot catch-up.
  */
 const assert = require('assert');
 const { boot, suite, sqliteNow } = require('./helpers');
@@ -160,4 +162,109 @@ t('a short line is taken out only where it is the quote, not every sentence that
     const m = forgetWords.matcher([{ id: 1, text: 'lol' }]);
     assert.strictEqual(m.text('People laughed, lol was everywhere. The latest line was “lol”.'), 'People laughed, lol was everywhere.');
     assert.deepStrictEqual(m.timeline([{ label: 'lol ×3' }, { label: 'lol at the cat' }]).map((e) => e.label), ['lol at the cat']);
+});
+
+t('a chat copy of a removed relay line that lands after the removal is never read by the job', async () => {
+    const TEXT = 'my locker combo is 31 07 22 do not share';
+    await db.logRelayMessage({ platform: 'kick', channel: 'desk', username: 'LateCopy', message: TEXT, sentAt: new Date(Date.now() - 20e3).toISOString(), viaStreamId: streamId });
+    const logId = Number((await db.get("SELECT id FROM relay_log WHERE username_key = 'latecopy'")).id);
+    const asked = await removals.request({ ref: `l${logId}`, reason: 'private' });
+    assert.strictEqual((await decide('forget-latecopy-1', asked.id)).status, 200);
+    // Live's relay retries: the line's chat copy in Global lands only now, after the line left the log.
+    const copy = await chat({ username: '[Kick] LateCopy', message: TEXT, is_global: 1, source_platform: 'kick', timestamp: sqliteNow() });
+    assert.ok(!(await db.getChatMessagesForAi({ limit: 2000 })).some((m) => Number(m.id) === copy), 'the job does not read the late copy');
+    await chat({ username: 'alice', user_id: alice.id, subject_id: alice.subject_id, message: 'kites again after lunch', is_global: 1, timestamp: sqliteNow() });
+    await aged('global');
+    assert.ok(await chatAi._refreshGlobal());
+    assert.ok(!said(await summary('global', 0, 'global'), 'locker'), 'the global summary does not quote it');
+    assert.ok(!(await events('global', 0)).some((e) => /locker/i.test(e.label + e.detail)), 'nor its timeline');
+});
+
+t('a relay line a proven name takes out and puts back stays forgotten, also for a chat copy that lands after', async () => {
+    const TEXT = 'the spare key sits under the 3rd blue pot';
+    await db.logRelayMessage({ platform: 'rs', channel: '9747', username: 'LoudFan', message: TEXT, sentAt: new Date(Date.now() - 15e3).toISOString() });
+    const logId = Number((await db.get('SELECT id FROM relay_log WHERE message = ?', [TEXT])).id);
+    const owner = `usr_${'L'.repeat(26)}`;
+    const mine = require('../server/archive/mine').createMine({ archive: require('../server/archive/archive').createChatArchive(db) });
+    const out = await mine.remove(owner, 'rs', 'LoudFan', { refs: [`l${logId}`] });
+    assert.deepStrictEqual([out.ok, out.count], [true, 1]);
+    assert.strictEqual((await mine.undo(owner, 'rs', 'LoudFan', out.batch)).count, 1, 'the line is back in the log');
+    const copy = await chat({ username: '[RS] LoudFan', message: TEXT, is_global: 1, source_platform: 'rs', timestamp: sqliteNow() });
+    assert.ok(!(await db.getChatMessagesForAi({ limit: 2000 })).some((m) => Number(m.id) === copy), 'the job does not read the copy');
+    await chat({ username: 'alice', user_id: alice.id, subject_id: alice.subject_id, message: 'kites at dusk are best', is_global: 1, timestamp: sqliteNow() });
+    await aged('global');
+    assert.ok(await chatAi._refreshGlobal());
+    assert.ok(!said(await summary('global', 0, 'global'), 'spare key'));
+});
+
+const room = async (id, lines) => {
+    await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id) VALUES (?, ?, ?, 'community', 'public', ?)", [id, `forget-${id}`, `forget-${id}`, alice.id]);
+    for (const [i, text] of lines.entries()) {
+        await db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (?, ?, ?, ?, ?, ?, 0)',
+            [id + i, id, alice.id, alice.subject_id, text, sqliteNow(-(lines.length - i) * 60e3)]);
+    }
+    return { id, slug: `forget-${id}` };
+};
+
+t('a line with no telling run of words leaves the "Latest:" memory the job wrote from it', async () => {
+    const r = await room(9320, ['my bank pin is 8841 lol', 'the garden needs water']);
+    assert.ok(await chatAi._refreshRoom(r));
+    assert.ok(said(await summary('room', 9320, 'rolling'), '8841'), 'the job quoted it');
+    const asked = await removals.request({ ref: 'r9320', reason: 'private' });
+    assert.strictEqual((await decide('forget-pin-1', asked.id)).status, 200);
+    const row = await summary('room', 9320, 'rolling');
+    assert.ok(!said(row, '8841'), JSON.stringify(row));
+    assert.ok(said(row, 'garden'), 'the other line stays');
+});
+
+t('a removed room line does not come back from the room memory on the next run', async () => {
+    const r = await room(9330, [SECRET, 'the hedge wants trimming']);
+    assert.ok(await chatAi._refreshRoom(r));
+    assert.ok((await db.all('SELECT text FROM room_memory WHERE room_id = 9330 AND removed_at IS NULL')).some((m) => /linden/i.test(m.text)), 'the job remembered it');
+    const asked = await removals.request({ ref: 'r9330', reason: 'private' });
+    assert.strictEqual((await decide('forget-memory-1', asked.id)).status, 200);
+    assert.ok(!said(await summary('room', 9330, 'rolling'), 'linden'));
+    // The next run, ten minutes on: the removal is no longer the job's news.
+    await db.run("UPDATE room_messages SET archive_removed_at = ?, ai_forgotten_at = ? WHERE id = 9330", [sqliteNow(-10 * 60e3), sqliteNow(-10 * 60e3)]);
+    await db.run("INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (9332, 9330, ?, ?, 'the roses are out', ?, 0)", [alice.id, alice.subject_id, sqliteNow()]);
+    assert.ok(await chatAi._refreshRoom(r));
+    const row = await summary('room', 9330, 'rolling');
+    assert.ok(!said(row, 'linden'), JSON.stringify(row));
+    assert.ok(!(await db.all('SELECT text FROM room_memory WHERE room_id = 9330 AND removed_at IS NULL')).some((m) => /linden/i.test(m.text)), 'nor is it kept in the room memory');
+});
+
+t('lines taken out of the log before this release leave the summaries too, once', async () => {
+    // What the release before this one did: the line left the log, the summaries kept quoting it.
+    const line = await chat({ username: 'alice', user_id: alice.id, subject_id: alice.subject_id, message: 'my bank pin is 8841 lol', is_global: 1, timestamp: sqliteNow(-50e3) });
+    await db.run('UPDATE chat_messages SET archive_removed_at = ov_now() WHERE id = ?', [line]);
+    await db.run("INSERT INTO archive_removal_requests (ref, source, reason, status, decided_at) VALUES (?, 'chat', 'private', 'removed', ov_now())", [`c${line}`]);
+    await db.logRelayMessage({ platform: 'twitch', channel: 'desk', username: 'OldFan', message: 'my flat is number 27 on Rowan Street', sentAt: new Date(Date.now() - 40e3).toISOString() });
+    const logId = Number((await db.get("SELECT id FROM relay_log WHERE username_key = 'oldfan'")).id);
+    await db.run('UPDATE relay_log SET archive_removed_at = ov_now() WHERE id = ?', [logId]);
+    await db.run("INSERT INTO archive_removal_requests (ref, source, reason, status, decided_at) VALUES (?, 'relay', 'private', 'removed', ov_now())", [`l${logId}`]);
+    await db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted, archive_removed_at) VALUES (9303, 9301, ?, ?, ?, ?, 0, ov_now())',
+        [alice.id, alice.subject_id, 'the alarm code is 2291 tonight', sqliteNow(-30e3)]);
+    await db.run("INSERT INTO archive_removal_requests (ref, source, reason, status, decided_at) VALUES ('r9303', 'room', 'private', 'removed', ov_now())");
+    await db.run(`UPDATE chat_ai_summaries SET memory_json = ?, timeline_json = ? WHERE scope = 'global' AND subject_id = 0`, [
+        'Latest: my bank pin is 8841 lol. Someone lives at number 27 on Rowan Street. Kites are popular.',
+        JSON.stringify([{ ts: sqliteNow(-50e3), label: 'my bank pin is 8841 lol', detail: 'alice', message_id: line }, { ts: sqliteNow(-20e3), label: 'kites over the bay', detail: 'alice' }])]);
+    await db.addChatTimelineEvents('global', 0, [{ ts: sqliteNow(-40e3), label: 'OldFan: number 27 on Rowan Street', detail: 'an address' }]);
+    await db.run("UPDATE chat_ai_summaries SET memory_json = 'The alarm code is 2291 tonight, said alice. Plants need water.' WHERE scope = 'room' AND subject_id = 9301");
+
+    // A line a proven name took out and put back before this release is in the log again: it is not forgotten.
+    const back = await chat({ username: '[RS] LoudFan', message: 'back in the log on purpose today', is_global: 1, source_platform: 'rs', timestamp: sqliteNow(-45e3) });
+    await db.run("INSERT INTO archive_self_removals (claim_id, batch, ref, removed_at, undone_at) VALUES (1, 'old', ?, ?, ?)", [`c${back}`, new Date().toISOString(), new Date().toISOString()]);
+
+    assert.strictEqual(await forgetWords.catchUp(db), 3, 'the three lines taken out are forgotten');
+    assert.strictEqual((await db.get('SELECT ai_forgotten_at FROM chat_messages WHERE id = ?', [back])).ai_forgotten_at, null, 'the line put back is not');
+    const g = await summary('global', 0, 'global');
+    assert.ok(!said(g, '8841') && !said(g, 'rowan'), JSON.stringify(g));
+    assert.ok(said(g, 'kites'), 'the rest stays');
+    assert.ok(!(await events('global', 0)).some((e) => /rowan|8841/i.test(e.label + e.detail)));
+    assert.strictEqual((await summary('room', 9301, 'rolling')).memory_json, 'Plants need water.');
+    assert.ok((await db.get('SELECT ai_forgotten_at FROM chat_messages WHERE id = ?', [line])).ai_forgotten_at, 'stamped: done once');
+    // A second pass finds nothing left to do (it does not scrub again).
+    await db.run("UPDATE chat_ai_summaries SET memory_json = 'Latest: my bank pin is 8841 lol.' WHERE scope = 'global' AND subject_id = 0");
+    assert.strictEqual(await forgetWords.catchUp(db), 0);
+    assert.ok(said(await summary('global', 0, 'global'), '8841'), 'nothing is scrubbed twice');
 });
