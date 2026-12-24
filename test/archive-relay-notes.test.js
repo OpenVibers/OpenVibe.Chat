@@ -177,8 +177,8 @@ t('a name with no relay_users row yet: the removal makes one carrying it, and it
 });
 
 t('removed before this release: names whose lines left the log earlier lose their notes, and the job never reads those lines', async () => {
-    const file = require('node:fs').readFileSync(require('node:path').join(__dirname, '../migrations/0118_relay_notes_forget_backfill.sql'), 'utf8');
-    // As the release before 0117 left them: removals stamped, notes kept, ai_notes_from NULL.
+    const file = require('node:fs').readFileSync(require('node:path').join(__dirname, '../migrations/0120_relay_notes_forget_backfill.sql'), 'utf8');
+    // As the release before 0119 left them: removals stamped, notes kept, ai_notes_from NULL.
     const chatOut = await relayUser('kick', 'ChatOutFan');
     await notes(chatOut.id, 'quotes the removed chat line');
     const c = (await chatLine('Kick', 'ChatOutFan', 'kick', 'removed chat line', minutesAgo(40))).lastInsertRowid;

@@ -436,6 +436,11 @@ async function _userPass() {
 
 // ── PER RELAY-USER (external platform chatters bridged in) ────────────────────
 async function _refreshRelayUser(ru) {
+    // Off on /logs/mine (server/ai/relay-notes.js): none made. A lookup that fails throws, so nothing is made then either.
+    // Back from off: only the lines after that (since), none said while it was off.
+    const notes = require('./relay-notes');
+    const began = await notes.stateOf(ru.platform, ru.username);
+    if (began.notes === 'off') return false;
     // Read before the notes and the lines: a removal of the name's lines after this point makes the write below a no-op.
     const current = await db.getRelayUser(ru.platform, ru.username);
     if (!current) return false;
@@ -444,9 +449,9 @@ async function _refreshRelayUser(ru) {
     const now = Date.now();
     const dayStart = _sqlTime(now - 24 * 60 * 60 * 1000);
 
-    let dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, sinceTs: dayStart, notesFrom, order: 'asc', limit: MAX_BATCH_MESSAGES });
+    let dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, sinceTs: dayStart, afterTs: began.since, notesFrom, order: 'asc', limit: MAX_BATCH_MESSAGES });
     let has24h = dayRows.length > 0;
-    if (!dayRows.length) dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, notesFrom, order: 'desc', limit: 80 });
+    if (!dayRows.length) dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, afterTs: began.since, notesFrom, order: 'desc', limit: 80 });
     if (!dayRows.length) return false;
 
     const uname = ru.display_name || ru.username;
@@ -477,6 +482,10 @@ async function _refreshRelayUser(ru) {
         window_end: nowIso,
     });
     if (!written) return false;   // the name's lines were taken out of the log meanwhile: these notes are not kept
+    // Turned off while the AI wrote, or off and back again (a new since: this write read lines and notes from before the off):
+    // the owner's delete may have run before this write, so delete again.
+    const ended = await notes.stateOf(ru.platform, ru.username);
+    if (ended.notes === 'off' || ended.since !== began.since) { await notes.forget(ru.platform, ru.username); return false; }
     console.log(`[ChatAI] relay ${ru.platform}:${ru.username} refreshed (24h=${has24h}, ${dayRows.length} msgs)`);
     return true;
 }

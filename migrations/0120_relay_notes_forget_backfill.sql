@@ -1,5 +1,5 @@
 -- phase: migrate
--- Lines taken out of the public log before migration 0117 (a removal request decided since 12-19, or the owner at
+-- Lines taken out of the public log before migration 0119 (a removal request decided since 12-19, or the owner at
 -- /logs/mine) left the name's AI notes in place, and those rows have ai_notes_from NULL: the notes job would go on making
 -- notes from all of the name's lines. Each such name is forgotten now, as db.forgetRelayNotes does at a removal: its
 -- relay notes are deleted and ai_notes_from is this moment. A name with a removed log line and no relay_users row gets

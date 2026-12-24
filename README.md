@@ -135,9 +135,9 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     A relayed name's notes leave with its lines: when lines of the name are taken out of the public log
     (by its proven owner at `/logs/mine` or by a person deciding a removal request), the name's `relay`
     notes are deleted in the same transaction and the job makes new ones only from lines said after that
-    (`relay_users.ai_notes_from`, migration 0117); a run that read the lines before the removal keeps nothing.
+    (`relay_users.ai_notes_from`, migration 0119); a run that read the lines before the removal keeps nothing.
     A name with no `relay_users` row yet gets one carrying the removal, the job never reads a line taken out
-    of the log, and migration 0118 forgets the names whose lines were taken out before 0117.
+    of the log, and migration 0120 forgets the names whose lines were taken out before 0119.
   - **Person chat memory** (`server/ai/person-memory.js`) is a separate default-off worker
     (`CHAT_PERSON_MEMORY_ENABLED=1`). It summarizes new messages into channel day records,
     folds days into weeks and weeks into months, and keeps an own-view cross-channel rollup.
@@ -150,6 +150,9 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     public (the default), private (still made, read only by the person: the name card `/api/chat/ai/user/:id`,
     `/api/chat/ai/timeline/:name` and this API answer strangers and the channel owner as if there were none)
     or off (deleted, none made).
+    A relayed name proven on `/logs/mine` gets the same three for its relay insight (`/api/chat/ai/relay/:platform/:username`),
+    on the name's page there: private answers `insight: null` to everybody but the owner signed in, off deletes it and the AI
+    makes no more, and back from off it reads only the lines said after (`server/ai/relay-notes.js`).
 
 ## How it fits the network
 

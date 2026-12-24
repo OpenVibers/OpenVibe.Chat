@@ -590,7 +590,7 @@ async function getRelayUser(platform, username) {
 }
 
 // Lines of a relayed name left the public log: its AI notes go now, and the notes job makes new ones only from lines said
-// after this moment (relay_users.ai_notes_from, migration 0117). Run it inside the removal's transaction: the UPDATE takes
+// after this moment (relay_users.ai_notes_from, migration 0119). Run it inside the removal's transaction: the UPDATE takes
 // the row lock the job's guarded write (upsertRelayChatAiSummary) waits on, so notes it read before cannot come back.
 const _RELAY_PLATFORM_ALIASES = { rs: ['rs', 'robotstreamer'], robotstreamer: ['rs', 'robotstreamer'], youtube: ['youtube', 'yt'], yt: ['youtube', 'yt'] };
 async function forgetRelayNotes(platform, username) {
@@ -1548,13 +1548,15 @@ async function getUsersNeedingChatAi({ threshold = 15, staleCutoffIso, sinceTs, 
 
 // Relay messages for AI batching (mirrors getChatMessagesForAi).
 // `notesFrom` (relay_users.ai_notes_from): lines said at or before a removal of the name's lines are never read again,
-// nor any line taken out of the log (also one removed before migration 0117, or while the name had no relay_users row).
-async function getRelayChatMessagesForAi({ platform, rawUsername, sinceTs = null, notesFrom = null, limit = 300, order = 'asc' } = {}) {
+// nor any line taken out of the log (also one removed before migration 0119, or while the name had no relay_users row).
+// afterTs: only lines after it (a relay name back from off, server/ai/relay-notes.js); a line in that same second is left out.
+async function getRelayChatMessagesForAi({ platform, rawUsername, sinceTs = null, afterTs = null, notesFrom = null, limit = 300, order = 'asc' } = {}) {
     let sql = `SELECT cm.id, cm.username, cm.message, cm.message_type, cm.timestamp, cm.source_platform
                FROM chat_messages cm
                WHERE ${_CHAT_AI_WHERE} AND ${_RELAY_MATCH}`;
     const params = _relayMatchParams(platform, rawUsername);
     if (sinceTs != null) { sql += ' AND cm.timestamp >= ?'; params.push(sinceTs); }
+    if (afterTs != null) { sql += ' AND cm.timestamp > ?'; params.push(afterTs); }
     if (notesFrom != null) { sql += ' AND ov_ts(cm.timestamp) > ov_ts(?)'; params.push(String(notesFrom)); }
     sql += ' AND cm.archive_removed_at IS NULL';   // a line taken out of the public log is never read for notes
     sql += ` ORDER BY cm.id ${order === 'desc' ? 'DESC' : 'ASC'} LIMIT ?`;
@@ -1563,7 +1565,9 @@ async function getRelayChatMessagesForAi({ platform, rawUsername, sinceTs = null
     return order === 'desc' ? rows.reverse() : rows;
 }
 
-// Relay users with new activity since their last AI summary (or never summarised).
+// Relay users with new activity since their last AI summary (or never summarised), but not a name whose owner turned its
+// AI notes off on /logs/mine (server/ai/relay-notes.js), or back from off with no line since: that name would otherwise come
+// first on every tick.
 async function getRelayUsersNeedingChatAi({ lookbackIso, threshold = 8, limit = 2 } = {}) {
     return await all(`
         SELECT r.id, r.platform, r.username, r.display_name, r.message_count, r.last_seen, r.ai_notes_from,
@@ -1575,6 +1579,8 @@ async function getRelayUsersNeedingChatAi({ lookbackIso, threshold = 8, limit = 
           AND r.message_count >= ?
           AND (r.ai_notes_from IS NULL OR r.last_seen > r.ai_notes_from)
           AND (cs.updated_at IS NULL OR cs.updated_at < r.last_seen)
+          AND NOT EXISTS (SELECT 1 FROM relay_name_claims c WHERE (c.notes = 'off' OR c.notes_since >= r.last_seen) AND c.verified_at IS NOT NULL AND c.name_key = r.username
+              AND c.platform = CASE r.platform WHEN 'robotstreamer' THEN 'rs' WHEN 'yt' THEN 'youtube' ELSE r.platform END)
         ORDER BY (cs.updated_at IS NULL) DESC, r.last_seen DESC
         LIMIT ?`, [lookbackIso, threshold, Math.max(1, limit)]);
 }
