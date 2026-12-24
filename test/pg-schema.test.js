@@ -45,6 +45,8 @@ const TABLES = [
     'chat_server_timeouts', 'chat_command_polls', 'chat_command_poll_votes', 'chat_command_reminders', 'chat_registered_commands',
     'archive_opt_outs',                      // 0096: public-archive per-person opt-outs (R1218-1642-1)
     'archive_removal_requests',              // 0102: public-archive message removal requests
+    'archive_self_removals',                 // 0115: lines a proven name took out by itself (undo for a day)
+    'relay_name_claims',                     // 0114: relayed-name claims (one-time code hashes only)
     'archive_blackouts',                     // 0113: words the public log covers
     'room_memory',                           // 0071: what a room keeps between summaries
     'room_message_attachments',              // 0081: the files a room message carries (Media's composer attachments)
