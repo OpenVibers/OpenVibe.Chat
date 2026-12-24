@@ -94,6 +94,10 @@ t('direct renderer: a twin is rendered in-process, with no fallback, and keeps t
     assert.strictEqual(res.headers.Vary, 'Origin, Accept', 'the captured page keeps Vary: Origin and adds Accept, once');
     res.vary('accept');
     assert.strictEqual(res.headers.Vary, 'Origin, Accept', 'a second vary on the same field adds nothing');
+    // The page also adds to headers (res.append: Global's Server-Timing clock), kept as Express keeps it.
+    const added = agentPages.captureResponse();
+    added.append('Server-Timing', 'a;dur=1').append('server-timing', 'b;dur=2');
+    assert.deepStrictEqual(added.headers['Server-Timing'], ['a;dur=1', 'b;dur=2'], 'res.append keeps both values under one name');
     // Over HTTP with the layer's fallback shut (x-ov-twin: a twin request never asks the site again): only the direct
     // renderer can answer.
     for (const p of ['/updates.md', '/updates']) {
