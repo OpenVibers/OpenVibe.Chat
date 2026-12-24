@@ -111,6 +111,10 @@ class ChatServer {
         this._anonDbLoaded = false;
         /** @type {Map<string, number>} `${ip}:${streamId}` → last message time (rate limiting) */
         this.rateLimits = new Map();
+        // Room messages this process told their room were deleted (broadcastToRoom), so a send still finishing
+        // never shows one to the room again. Bounded: the window is a send's few seconds, not the message's life.
+        /** @type {Set<string>} `${roomId}:${messageId}` */
+        this._roomDeleted = new Set();
         this.DEFAULT_RATE_LIMIT_MS = 1000; // 1 message per second
         /** Injectable time source for rate/slow-mode decisions; tests advance it instead of waiting. */
         this._now = () => (process.env.NODE_ENV === 'test' && typeof this._testNow === 'function' ? this._testNow() : Date.now());
@@ -128,6 +132,9 @@ class ChatServer {
         this._blockMemo = new WeakMap();
         ctx.onChannelSettings(async (channelId, settings) => await this._channelSettingsSeen(channelId, settings));
         ctx.onStreamLive(async (stream) => await this._followNewStream(stream));
+        // Global's go-live cards follow their stream: past when it ends, live again when it resumes (live-cards.js).
+        ctx.onStreamLive(async (stream) => await require('./live-cards').streamChanged(this, stream && stream.id));
+        ctx.onStreamEnded(async (streamId) => { await ctx.refreshStream(streamId); await require('./live-cards').streamChanged(this, streamId); });
         this.heartbeatInterval = null;
         // TTS and sound requests queue in Chat's database (./audio-queue.js), one room at a time.
         /** @type {Map<string, number>} `${streamId}:${userKey}` → last soundboard trigger */
@@ -640,7 +647,10 @@ class ChatServer {
                 client.roomId = room.id;
                 client.roomSlug = room.slug;
                 if (previous) await this._afterPresence(previous.id, previous.slug);
-                this.sendTo(ws, { type: 'room_joined', room: room.slug, kind: a.kind, role: a.role, subject: client.user?.subject_id || null, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk } });
+                // answers_by_ref: this release answers every room_message that carries a ref (room_sent or room_error with
+                // the ref), so the page may keep a send until its answer. The previous release does not say it and never
+                // answers by ref; a page keeping sends for it would list every stored one as not confirmed.
+                this.sendTo(ws, { type: 'room_joined', room: room.slug, kind: a.kind, role: a.role, subject: client.user?.subject_id || null, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk }, answers_by_ref: true });
                 // The shared clock and the control lease are the room's, not the socket's: a member joining
                 // gets the current timeline and the current holder (common.sync-clock@1, common.control-lease@1).
                 await this.sendRoomState(room, ws);
@@ -775,19 +785,51 @@ class ChatServer {
             }
             case 'room_message': {
                 const rooms = require('../rooms/rooms');
-                const room = client.roomId ? await rooms.bySlug(client.roomSlug) : null;
-                if (!room || room.id !== client.roomId) { this.sendTo(ws, { type: 'room_error', code: 'rooms.not_joined', message: 'Open a room first' }); break; }
+                // The sender's own mark for this send (a short word), handed back with a refusal so the box gets these words back.
+                const ref = typeof msg.ref === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(msg.ref) ? msg.ref : undefined;
+                // The room is read before anything is written: if that read fails the send is answered (refused, nothing
+                // stored) rather than left unanswered, so the sender's words never wait unseen for an answer that never comes.
+                let room;
+                try { room = client.roomId ? await rooms.bySlug(client.roomSlug) : null; }
+                catch (err) {
+                    console.warn('[Chat] the room could not be read for a send: ' + (err && err.message));
+                    this.sendTo(ws, { type: 'room_error', code: 'rooms.not_sent', message: 'Your message was not sent. Try again.', outcome: 'refused', ref });
+                    break;
+                }
+                // Every answer to a send with a ref says which of three it was: `room_sent` (accepted: it is stored),
+                // `room_error` with outcome 'refused' (a rule of the room said no and nothing was stored, so the box may
+                // offer the words again), or outcome 'unknown' (something failed and it may be stored: the box must not
+                // offer it as unsent). The server never sends it again by itself.
+                if (!room || room.id !== client.roomId) { this.sendTo(ws, { type: 'room_error', code: 'rooms.not_joined', message: 'Open a room first', outcome: 'refused', ref }); break; }
+                let message;
                 try {
                     const command = await require('./room-slash').parse(room, client.user, msg.message);
-                    if (command.handled && !command.text) { this.sendTo(ws, { type: 'system', message: command.reply }); break; }
-                    const message = await rooms.post(room, client.user, command.handled ? command.text : msg.message, {
+                    if (command.handled && !command.text) { this.sendTo(ws, { type: 'system', message: command.reply }); if (ref) this.sendTo(ws, { type: 'room_sent', room: room.slug, ref }); break; }
+                    message = await rooms.post(room, client.user, command.handled ? command.text : msg.message, {
                         // The files Media stored for the sender (the room's box): at most four, each one theirs.
                         attachments: require('../rooms/attachments').namedAttachments(msg.attachments),
                     });
-                    this.broadcastToRoom(room.id, { type: 'room_message', room: room.slug, message });
                 } catch (err) {
-                    this.sendTo(ws, { type: 'room_error', room: room.slug, code: err.code || 'rooms.error', message: err.code ? err.message : 'Your message could not be sent' });
+                    if (err && err.stored) {
+                        // Stored, then a read or the activity failed: it is sent. The room gets it if it can be read now,
+                        // and only while it is still a live message of this room: one deleted meanwhile is never sent out.
+                        console.warn('[Chat] room message ' + err.stored + ' was stored; what followed failed: ' + (err && err.message));
+                        try { message = await rooms.messageById(err.stored); } catch { message = null; }
+                        if (message && !message.is_deleted && Number(message.room_id) === Number(room.id)) this.broadcastToRoom(room.id, { type: 'room_message', room: room.slug, message });
+                        if (ref) this.sendTo(ws, { type: 'room_sent', room: room.slug, ref, id: err.stored });
+                    } else if (err instanceof rooms.RoomError) {
+                        this.sendTo(ws, { type: 'room_error', room: room.slug, code: err.code, message: err.message, outcome: 'refused', ref });
+                    } else if (err && err.unsent) {
+                        // It failed before anything was written (a read of the room's rules, the files, the names): refused.
+                        console.warn('[Chat] a room send failed before it was stored: ' + err.message);
+                        this.sendTo(ws, { type: 'room_error', room: room.slug, code: 'rooms.not_sent', message: 'Your message was not sent. Try again.', outcome: 'refused', ref });
+                    } else {
+                        this.sendTo(ws, { type: 'room_error', room: room.slug, code: 'rooms.unconfirmed', message: 'Your message may not have been sent. Check the room before you send it again.', outcome: 'unknown', ref });
+                    }
+                    break;
                 }
+                this.broadcastToRoom(room.id, { type: 'room_message', room: room.slug, message });
+                if (ref) this.sendTo(ws, { type: 'room_sent', room: room.slug, ref, id: message.id });
                 break;
             }
             case 'get-users':
@@ -1128,7 +1170,9 @@ class ChatServer {
         let replyTo = null;
         if (replyToId) {
             try {
-                const parent = await db.getChatMessageById(replyToId);
+                // A line said in Global quotes only what Global shows (history-store shownInGlobal), as the REST send does.
+                const inGlobal = !client.streamId && !client.channelUserId;
+                const parent = inGlobal ? await require('./history-store').shownInGlobal(replyToId) : await db.getChatMessageById(replyToId);
                 const parentStillVisible = parent && !parent.is_deleted && (await require('./relay-visibility').filter([parent])).length
                     && !require('./expiry').expired(parent.auto_delete_at);
                 if (parentStillVisible) {
@@ -1227,7 +1271,8 @@ class ChatServer {
                 message: text,
                 message_type: 'chat',
                 is_global: !client.streamId && !client.channelUserId,
-                reply_to_id: replyToId,
+                // In Global, kept only for a line it quotes: Global's history hydrates replies from this id.
+                reply_to_id: (client.streamId || client.channelUserId || replyTo) ? replyToId : null,
                 auto_delete_at: autoDeleteAt,
                 metadata: chatMsg.vip_badge ? { vip_badge: chatMsg.vip_badge } : undefined,
                 mentions: chatMsg.mentions,
@@ -3001,6 +3046,18 @@ class ChatServer {
 
     /** Everyone following a chat room (server/rooms/) on this server. */
     broadcastToRoom(roomId, data) {
+        // Once a room is told a message is deleted it is never shown that message again. The posts that broadcast
+        // their message after it is stored (socket, HTTP, the form, slash commands, recovery) read it before the
+        // deletion and send it after, which put the deleted words back on every open page.
+        const id = data && Number(data.type === 'room_message_deleted' ? data.id : data.type === 'room_message' && data.message ? data.message.id : 0);
+        if (id > 0) {
+            const key = `${Number(roomId)}:${id}`;
+            if (data.type === 'room_message' && this._roomDeleted.has(key)) return;
+            if (data.type === 'room_message_deleted') {
+                this._roomDeleted.add(key);
+                if (this._roomDeleted.size > 5000) this._roomDeleted.delete(this._roomDeleted.values().next().value);
+            }
+        }
         const msg = JSON.stringify(data);
         for (const [ws, client] of this.clients) {
             if (client.roomId === roomId && ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= MAX_SEND_BACKPRESSURE) ws.send(msg);

@@ -23,6 +23,7 @@ const { publicRows } = require('./public-rows');
 const db = require('../db/database');
 const linkCards = require('./link-cards');
 const linkPreviews = require('./link-previews');
+const liveCards = require('./live-cards');
 
 const PAGE_MEMO_MS = 2000;
 const MAX_LIMIT = 500;
@@ -139,6 +140,8 @@ async function page(room, { limit, before, channelUsername, decorate } = {}) {
     const visible = (await relayVisibility.filter(rows)).map((x) => ({ ...x }));
     const messages = decorate ? decorate(visible) : visible;
     if (r.kind === 'global') await require('./global-attachments').hydrate(messages);
+    // Go-live cards as they are now (ended, joined by their recording), not as they were posted (live-cards.js).
+    if (r.kind === 'global') await liveCards.attach(messages);
     await linkCards.hydrate(messages, 'chat_messages');
     await linkPreviews.attach(messages, 'chat');
     for (const message of messages) delete message.edit_history;
@@ -151,7 +154,7 @@ async function page(room, { limit, before, channelUsername, decorate } = {}) {
  * missing; take a fresh page instead of splicing.
  * @returns {{ messages: object[], latest_id: number, complete: boolean }}
  */
-async function delta(room, { afterId, limit, channelUsername, decorate } = {}) {
+async function delta(room, { afterId, limit, channelUsername, decorate, withLiveCards = false } = {}) {
     const r = parseRoom(room);
     const lim = clampLimit(limit, 200);
     const after = Math.max(0, parseInt(afterId, 10) || 0);
@@ -161,11 +164,15 @@ async function delta(room, { afterId, limit, channelUsername, decorate } = {}) {
     const visible = (await relayVisibility.filter(rows)).map((x) => ({ ...x }));
     const messages = decorate ? decorate(visible) : visible;
     if (r.kind === 'global') await require('./global-attachments').hydrate(messages);
+    if (r.kind === 'global') await liveCards.attach(messages);
     await linkCards.hydrate(messages, 'chat_messages');
     await linkPreviews.attach(messages, 'chat');
     for (const message of messages) delete message.edit_history;
     publicRows(messages);
-    return { messages, latest_id: latestIdOf(rows) || after, complete, deleted_ids: await deletedIds(room, after) };
+    const out = { messages, latest_id: latestIdOf(rows) || after, complete, deleted_ids: await deletedIds(room, after) };
+    // And the recent cards' states: a reader whose socket was away when a stream ended hears it here.
+    if (r.kind === 'global' && after && withLiveCards) out.live_cards = await liveCards.recent();
+    return out;
 }
 
 /**
@@ -192,6 +199,37 @@ async function deletedIds(room, afterId) {
         ORDER BY id`, [...scope.params, after, DELETED_WINDOW])).map((x) => x.id);
 }
 
+/**
+ * Whether Global's feed shows message `id` (page()/delta() plus the global room's own rules, global-standard.js), so a
+ * reply said in Global quotes only a line its readers can read there: not a deleted, expired or legacy is_deleted NULL
+ * row, not a type Global leaves out (a command, a TTS line, a clip), not a hidden relay user's line, and not a mirrored
+ * channel line Global hides (a wall, a line with no words, a recording line, a short line of a slur spelled across the
+ * sender's lines). Answers the row (the columns the quote needs) or null.
+ */
+const NEIGHBOURS = 24;   // global-standard's run guard keeps a sender's last 24 short lines
+const FEED_COLUMNS = 'id, user_id, anon_id, username, message, message_type, metadata, source_platform, timestamp, stream_id, channel_user_id, is_global';
+const FEED_LIVE = `is_deleted = 0 AND message_type IN ${GLOBAL_TYPES}
+         AND (auto_delete_at IS NULL OR datetime(auto_delete_at) > datetime('now'))`;
+async function shownInGlobal(id) {
+    const n = Number(id);
+    if (!Number.isSafeInteger(n) || n < 1) return null;
+    const row = await db.get(`SELECT ${FEED_COLUMNS} FROM chat_messages WHERE id = ? AND ${FEED_LIVE}`, [n]);
+    if (!row || !(await relayVisibility.filter([row])).length) return null;
+    const standard = require('./global-standard');
+    let feed = [row];
+    if ((row.message_type || 'chat') === 'chat' && standard.isShort(row.message)) {
+        // A short line can be one piece of a slur spelled across the sender's lines: read it with its neighbours.
+        const who = row.user_id ? ['user_id = ?', row.user_id]
+            : row.anon_id ? ['user_id IS NULL AND anon_id = ?', row.anon_id]
+                : ['user_id IS NULL AND anon_id IS NULL AND username = ?', row.username];
+        const near = (cmp, order) => db.all(`SELECT ${FEED_COLUMNS} FROM chat_messages
+            WHERE ${who[0]} AND id ${cmp} ? AND ${FEED_LIVE} ORDER BY id ${order} LIMIT ?`, [who[1], n, NEIGHBOURS]);
+        const [before, after] = await Promise.all([near('<', 'DESC'), near('>', 'ASC')]);
+        feed = [...before, row, ...after];
+    }
+    return standard.filterFeed(feed).includes(row) ? row : null;
+}
+
 /** Drop memoised pages for a room (or all rooms). Call from write paths when a tier is added. */
 function invalidate(room) {
     if (!room) { memo.clear(); return; }
@@ -215,4 +253,4 @@ async function search(room, { q, before, limit = 30 } = {}) {
     return { messages: publicRows(await relayVisibility.filter(rows.slice(0, n))), more: rows.length > n };
 }
 
-module.exports = { page, delta, deletedIds, invalidate, clampLimit, search, likeOf, SEARCH_WINDOW, PAGE_MEMO_MS, DELETED_WINDOW };
+module.exports = { page, delta, deletedIds, shownInGlobal, invalidate, clampLimit, search, likeOf, SEARCH_WINDOW, PAGE_MEMO_MS, DELETED_WINDOW };

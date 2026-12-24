@@ -22,7 +22,7 @@ const streamEvents = require('./stream-events');
 const linkCards = require('./link-cards');
 const networkBlocks = require('./network-blocks');
 const { limits } = require('../net/actor-limits');
-const { positiveInt } = require('./route-params');
+const { positiveInt, pageInt } = require('./route-params');
 const messageEdits = require('./message-edits');
 const { publicRows } = require('./public-rows');
 
@@ -342,7 +342,8 @@ router.delete('/messages/:id', requireAuth, limits('chat.message.delete', { minu
         const row = await db.get('SELECT id, user_id, stream_id, is_deleted FROM chat_messages WHERE id = ?', [id]);
         if (!row || row.is_deleted) return res.status(404).json({ error: 'No such message' });
         if (!row.user_id || Number(row.user_id) !== Number(req.user.id)) return res.status(403).json({ error: 'You can delete only your own messages' });
-        await db.deleteChatMessage(id, req.user.id);
+        // Two clicks at once both read it undeleted: only the one that deleted it announces and logs it.
+        if (!(await db.deleteChatMessage(id, req.user.id)).changes) return res.status(404).json({ error: 'No such message' });
         const chatServer = require('./chat-server');
         await chatServer._broadcastDeletedMessages(row.stream_id || null, [id]);
         try {
@@ -407,8 +408,11 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
         const replyToId = req.body.reply_to_id ? parseInt(req.body.reply_to_id) : null;
         let replyTo = null;
         if (replyToId) {
-            const parent = await db.getChatMessageById(replyToId);
-            if (parent && (await relayVisibility.filter([parent])).length && !parent.is_deleted) {
+            // This reply goes to Global, so it quotes only a line Global shows (history-store shownInGlobal): not one
+            // that is deleted or past its expiry (even in the seconds before the sweep retires it), and not a channel
+            // line Global hides, which its readers never saw there.
+            const parent = await historyStore.shownInGlobal(replyToId);
+            if (parent) {
                 replyTo = {
                     id: parent.id,
                     username: parent.username,
@@ -465,7 +469,8 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
                 message_type: 'chat',
                 is_global: true,
                 is_filtered: filterResult.safe ? 0 : 1,
-                reply_to_id: replyToId,
+                // Kept only for a line it quotes: Global's history hydrates replies from this id (hydrateReplies).
+                reply_to_id: replyTo ? replyToId : null,
                 auto_delete_at: autoDeleteAt,
                 mentions: chatMsg.mentions,
                 card,
@@ -494,8 +499,8 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
 // ── Search Chat Messages (admin or self) ─────────────────────
 router.get('/search', requireAuth, searchLimit, async (req, res) => {
     try {
-        const limit = Math.min(parseInt(req.query.limit || '50'), 200);
-        const offset = parseInt(req.query.offset || '0');
+        const limit = pageInt(req.query.limit, 50, 200);
+        const offset = pageInt(req.query.offset, 0);
         const query = req.query.q || '';
         const userId = req.query.user_id ? parseInt(req.query.user_id) : null;
         const streamId = req.query.stream_id ? parseInt(req.query.stream_id) : null;
@@ -523,8 +528,8 @@ router.get('/user/:userId/history', requireAuth, async (req, res) => {
     try {
         const userId = positiveInt(req.params.userId);
         if (userId === null) return res.status(400).json({ error: 'invalid user id' });
-        const limit = Math.min(parseInt(req.query.limit || '50'), 200);
-        const offset = parseInt(req.query.offset || '0');
+        const limit = pageInt(req.query.limit, 50, 200);
+        const offset = pageInt(req.query.offset, 0);
 
         // Admin / global_mod can view anyone; others view only their own
         if (!permissions.canViewOtherUserLogs(req.user) && req.user.id !== userId) {
@@ -583,8 +588,8 @@ router.get('/anon/:anonId/logs', requireAuth, async (req, res) => {
         if (!permissions.canViewOtherUserLogs(req.user)) return res.status(403).json({ error: 'Not authorized' });
         const anonId = String(req.params.anonId || '');
         if (!/^anon\d+$/i.test(anonId)) return res.status(400).json({ error: 'Invalid anon id' });
-        const limit = Math.min(parseInt(req.query.limit || '50', 10), 200);
-        const offset = Math.max(parseInt(req.query.offset || '0', 10), 0);
+        const limit = pageInt(req.query.limit, 50, 200);
+        const offset = pageInt(req.query.offset, 0);
         const query = String(req.query.q || '').trim();
         const r = await db.getAnonChatHistory(anonId, { limit, offset, query });
         publicRows(r.messages);
@@ -598,8 +603,8 @@ router.get('/anon/:anonId/logs', requireAuth, async (req, res) => {
 router.get('/relay-user/:platform/:username/logs', requireAuth, async (req, res) => {
     try {
         if (!permissions.canViewOtherUserLogs(req.user)) return res.status(403).json({ error: 'Not authorized' });
-        const limit = Math.min(parseInt(req.query.limit || '50', 10), 200);
-        const offset = Math.max(parseInt(req.query.offset || '0', 10), 0);
+        const limit = pageInt(req.query.limit, 50, 200);
+        const offset = pageInt(req.query.offset, 0);
         const query = String(req.query.q || '').trim();
         const r = await db.getRelayUserChatHistory(req.params.platform, req.params.username, { limit, offset, query });
         publicRows(r.messages);
@@ -675,7 +680,7 @@ router.get('/global/history', optionalAuth, async (req, res) => {
         // after_id = cursor read: only what the caller has not seen (oldest→newest, PK range scan).
         // Anything else = a page: the newest rows, optionally before an exclusive message id.
         const out = afterId != null
-            ? await historyStore.delta('global', { afterId, limit, channelUsername })
+            ? await historyStore.delta('global', { afterId, limit, channelUsername, withLiveCards: true })
             : await historyStore.page('global', { limit, before, channelUsername });
         // What OpenVibe's global room shows of other rooms' lines (global-standard.js), then not the reader's blocked people.
         out.messages = await withoutBlocked(req, res, require('./global-standard').filterFeed(out.messages));
@@ -755,7 +760,7 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
     try {
         const streamId = positiveInt(req.params.streamId);
         if (streamId === null) return res.status(400).json({ error: 'Invalid stream ID' });
-        const limit = Math.min(parseInt(req.query.limit || '500'), 500);
+        const limit = pageInt(req.query.limit, 500, 500);
         // A time cursor: the pages give times as ISO (#542) and the column keeps 'YYYY-MM-DD HH:MM:SS' UTC text.
         const before = req.query.before != null && req.query.before !== '' ? require('../iso-times').storedTime(String(req.query.before)) : null;
         if (req.query.before != null && req.query.before !== '' && !before) return res.status(400).json({ error: 'before is a time, like 2026-11-12T10:00:00Z' });
@@ -1030,15 +1035,16 @@ router.get('/admin/logs', requireAuth, searchLimit, async (req, res) => {
             }
         }
 
+        const pageNo = pageInt(page, 1) || 1;
         const result = await db.getChatLogs({
             streamId: effectiveStreamId,
             username, search, from, to, messageType,
-            page: parseInt(page) || 1,
-            limit: Math.min(parseInt(limit) || 50, 200),
+            page: pageNo,
+            limit: pageInt(limit, 50, 200) || 50,
             includeDeleted: includeDeleted === 'true' && permissions.can(req.user, 'staff.moderation.purge'),
         });
         // Staff browsing beyond their own stream: the first page of each view is recorded.
-        if (permissions.can(req.user, 'staff.moderation.purge') && (parseInt(page) || 1) === 1) {
+        if (permissions.can(req.user, 'staff.moderation.purge') && pageNo === 1) {
             const own = effectiveStreamId && (await ctx.getStreamsByUserId(req.user.id, 50) || []).some((st) => st.id === effectiveStreamId);
             if (!own) await auditLogAccess(req, 'chat_log_view', { scope_type: effectiveStreamId ? 'stream' : 'site', scope_id: effectiveStreamId || null,
                 details: { username: username || null, search: search ? String(search).slice(0, 100) : null, from: from || null, to: to || null, include_deleted: includeDeleted === 'true', total: result.total } });

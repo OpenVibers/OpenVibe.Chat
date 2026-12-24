@@ -517,7 +517,7 @@ ${composer}`,
             });
         })() : '';
         await page(req, res, 200, {
-            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true,
+            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true, scripts: ['emote-picker.js'],
             description: 'Free chat rooms and group chat on OpenVibe.Chat: chat with everyone on the network, start a server with text and voice channels, message friends and call them. Free and open source.',
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
@@ -1046,6 +1046,10 @@ ${composer}`,
             try { archiveOptedOut = !!(await db.get('SELECT 1 AS x FROM archive_opt_outs WHERE subject_id = ?', [sid])); }
             catch (err) { console.warn('[Settings] archive preference lookup failed:', err.message); archiveUnavailable = true; archiveLookupFailed = true; }
         }
+        // Your AI notes: public, private or off. A failed lookup shows the choice as unavailable, never as one of the three.
+        let notesChoice = null;
+        try { notesChoice = await require('../ai/person-memory').visibility(actor.user.id); }
+        catch (err) { console.warn('[Settings] AI notes lookup failed:', err.message); }
         const src = tts.sources || {};
         // A settings row: what it does on the left (with one muted line when it needs saying), the switch on the right.
         const box = (name, label, on, hint = '') => `<label class="oc-set-row"><span class="oc-set-text">${label}${hint ? `<small>${hint}</small>` : ''}</span><input type="checkbox" class="oc-switch" name="${name}" value="1"${on ? ' checked' : ''}></label>`;
@@ -1110,6 +1114,12 @@ ${archiveUnavailable
 ${box('archive_visible', 'Show my public chat messages in the public archive', !archiveOptedOut, 'Anyone can read and search these public messages, and search engines index them. Off hides every message of yours from the archive at once. Direct messages are never archived.')}
 <p class="oc-set-save"><button type="submit">Save archive setting</button></p>
 </form>`}
+${notesChoice
+    ? `<form method="post" action="/settings/ai-notes" id="oc-ai-notes"><fieldset class="oc-set-group"><legend class="oc-set-legend"><span class="oc-set-text">Your AI notes<small>What the AI writes about how you chat: the summary on your name card and channel timeline, which search and the AI read too.</small></span></legend>
+${[['public', 'Public', 'Anyone can read them. The default.'], ['private', 'Private: only I see them', 'Still made, shown only to you. Gone from public places within a minute.'], ['off', 'Off', 'Deletes them and makes no more.']]
+    .map(([v, label, hint]) => `<label class="oc-set-row"><span class="oc-set-text">${label}<small>${hint}</small></span><input type="radio" name="ai_notes" value="${v}"${v === notesChoice ? ' checked' : ''}></label>`).join('')}
+</fieldset><p class="oc-set-save"><button type="submit">Save AI notes setting</button></p></form>`
+    : '<div class="oc-set-row"><span class="oc-set-text">Your AI notes<small>We could not check this setting right now. Try again in a minute.</small></span><span class="oc-set-actions"><span class="oc-pill" aria-disabled="true">Unavailable</span></span></div>'}
 </section>
 ${await aiKeySection(actor, req.query || {})}`,
                 mainLabel: 'Settings',
@@ -1183,6 +1193,17 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
             else await db.run('INSERT INTO archive_opt_outs (subject_id) VALUES (?) ON CONFLICT (subject_id) DO NOTHING', [sid]);
             return res.redirect(303, '/settings?saved=1#oc-set-data');
         } catch (err) { return res.redirect(303, `/settings?error=${encodeURIComponent(err.message || 'Could not save that setting right now')}#oc-set-data`); }
+    });
+
+    // Your AI notes (server/ai/person-memory.js): public, private (only you) or off (deleted, none made).
+    router.post('/settings/ai-notes', formLimit, sameSite, async (req, res) => {
+        const actor = await needUser(req, res); if (!actor) return;
+        const choice = String((req.body || {}).ai_notes || '');
+        if (!['public', 'private', 'off'].includes(choice)) return res.redirect(303, `/settings?error=${encodeURIComponent('Pick public, private or off')}#oc-ai-notes`);
+        try {
+            await require('../ai/person-memory').setVisibility(actor.user.id, choice);
+            return res.redirect(303, '/settings?saved=1#oc-ai-notes');
+        } catch (err) { return res.redirect(303, `/settings?error=${encodeURIComponent('Could not save that setting right now')}#oc-ai-notes`); }
     });
 
     router.post('/settings', formLimit, sameSite, async (req, res) => {
