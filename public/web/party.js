@@ -51,6 +51,7 @@
   var serverOffset = Number(data.server_time_ms) ? Number(data.server_time_ms) - Date.now() : 0;
   var bestClockRtt = Infinity;
   var catalogue = [];
+  var catalogueDown = false;  // the last catalogue load failed: Radio is not answering, which is not an empty catalogue
   var musicAudio = null, musicNeedsTap = false, MUSIC_VOLUME_KEY = 'ov-party-volume', musicVolume = 0.8;
   var lease = data.lease || null, clock = data.clock || null, asked = null, everPlayed = !!(clock && (!clock.paused || clock.position_ms > 0));
   var away = {};                                    // subject -> when they left (their seat waits a minute)
@@ -454,7 +455,7 @@
     });
     else musicNeedsTap = false;
   }
-  function musicAction(action, body) {
+  function musicAction(action, body, tries) {
     var headers = { 'Content-Type': 'application/json' }, t = token();
     if (t) headers.Authorization = 'Bearer ' + t;
     fetch('/api/chat/parties/' + encodeURIComponent(slug) + '/music/' + action, {
@@ -465,7 +466,23 @@
       if (ended) return;   // a late answer never draws the music back over an ended party
       music = v.music || null;
       applyMusic(); paintMusic();
-    }).catch(refused);
+    }).catch(function (e) {
+      // The end of a station's track while OpenVibe Radio is not answering: the room keeps that track, and nobody else
+      // sends its end, so this page sends the same end again until Radio is back (the server ignores a stale one).
+      // An ended party is never retried; a retry that finds the party ended ends the page like any refusal.
+      if (!ended && action === 'ended' && e && e.code === 'radio.unavailable') retryEnded(body, (tries || 0) + 1);
+      if (!tries || (e && e.code === 'party.ended')) refused(e);
+    });
+  }
+  var endedRetry = null;
+  function retryEnded(body, tries) {
+    clearTimeout(endedRetry);
+    if (tries > 20 || ended) return;
+    var expected = body && body.expected_id;
+    endedRetry = setTimeout(function () {
+      endedRetry = null;
+      if (!ended && music && music.track && music.track.id === expected && !music.paused && iHold()) musicAction('ended', body, tries);
+    }, Math.min(60000, 5000 * Math.pow(2, tries - 1)));
   }
   function paintMusic() {
     if (!musicBox || isRadio || ended) return;
@@ -494,7 +511,7 @@
         radioButton.addEventListener('click', function () { musicAction('play', { station: true }); });
         musicBox.appendChild(radioButton);
       } else {
-        musicBox.appendChild(el('p', 'pt-music-note', 'OpenVibe Radio has no published tracks yet.'));
+        musicBox.appendChild(el('p', 'pt-music-note', catalogueDown ? 'OpenVibe Radio is not answering right now. Its tracks show here again when it is back.' : 'OpenVibe Radio has no published tracks yet.'));
       }
       return;
     }
@@ -580,7 +597,7 @@
     if (mayChangeQueue()) {
       var add = el('form', 'pt-radio-add');
       var id = el('select'); id.name = 'track_id'; id.required = true; id.setAttribute('aria-label', 'Choose a Radio track');
-      var placeholder = el('option', null, catalogue.length ? 'Choose a Radio track' : 'No Radio tracks yet'); placeholder.value = ''; id.appendChild(placeholder);
+      var placeholder = el('option', null, catalogue.length ? 'Choose a Radio track' : catalogueDown ? 'OpenVibe Radio is not answering' : 'No Radio tracks yet'); placeholder.value = ''; id.appendChild(placeholder);
       catalogue.forEach(function (t) { var option = el('option', null, t.title + ' · ' + t.artist); option.value = t.id; id.appendChild(option); });
       var submit = el('button', 'pt-remote-btn', 'Add to queue'); submit.type = 'submit'; add.appendChild(id); add.appendChild(submit);
       add.addEventListener('submit', function (event) { event.preventDefault(); radioAction('queue', { track_id: id.value }); id.value = ''; });
@@ -933,8 +950,26 @@
         }).catch(function () { /* retry next poll */ });
     }, 3000));
   }
-  if (!guest && !ended) fetch('/api/chat/parties/radio/tracks').then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (v) { if (ended) return; catalogue = v && v.tracks || []; paintRadio(); paintMusic(); }).catch(function () { /* retry on refresh */ });
+  // A failed load (503 radio.unavailable, a network error) is Radio not answering: the page says so and asks again later,
+  // rather than telling the holder that nothing is published. An ended party loads nothing and asks no more.
+  var catalogueRetry = null;
+  function loadCatalogue(tries) {
+    clearTimeout(catalogueRetry);
+    if (ended) return;
+    fetch('/api/chat/parties/radio/tracks').then(function (r) {
+      if (!r.ok) throw new Error('OpenVibe Radio did not answer');
+      return r.json();
+    }).then(function (v) {
+      if (ended) return;
+      if (!v || !Array.isArray(v.tracks)) throw new Error('OpenVibe Radio did not answer');
+      catalogue = v.tracks; catalogueDown = false; paintRadio(); paintMusic();
+    }).catch(function () {
+      if (ended) return;
+      catalogueDown = true; paintRadio(); paintMusic();
+      if (tries < 20) catalogueRetry = setTimeout(function () { loadCatalogue(tries + 1); }, Math.min(60000, 5000 * Math.pow(2, tries)));
+    });
+  }
+  if (!guest && !ended) loadCatalogue(0);
 
   // ── invite ───────────────────────────────────────────────────────────────────
   var shareSheet = null;   // Invite's share sheet while it is open
@@ -1001,6 +1036,7 @@
     var focused = document.activeElement;
     data.ended_at = at || data.ended_at || new Date().toISOString();
     polls.forEach(function (id) { clearInterval(id); }); polls = [];
+    clearTimeout(endedRetry); endedRetry = null; clearTimeout(catalogueRetry); catalogueRetry = null;
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     if (sync && sync.destroy) { try { sync.destroy(); } catch (e) { /* gone */ } }
     sync = null;
