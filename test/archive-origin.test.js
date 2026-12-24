@@ -59,6 +59,14 @@ t('boot', async () => {
     await db.run("INSERT INTO relay_log (platform, username, username_key, message, sent_at, source_ref) VALUES ('twitch', 'TwFan', 'twfan', 'orchid copied from chat', ?, 'c98006')", [`${DAY}T12:01:00.000Z`]);
     await db.logRelayMessage({ platform: 'rs', channel: '9747', channelName: 'Desktop', username: 'GoneFan', message: 'orchid relay removed', sentAt: `${DAY}T12:02:00Z` });
     await db.run("UPDATE relay_log SET archive_removed_at = ov_now() WHERE username_key = 'gonefan'");
+    // OffFan switched the log off for its name from 10:00 to 13:00 (/logs/mine): its lines said then were never public, so
+    // a moderator's delete or a removal of one later is not "taken out". Its deleted line from before the switch is.
+    await cm(98010, null, 'OffFan', 'orchid said while the log was off', 14, { deleted: 1, platform: 'rs', subject: null });
+    await cm(98011, null, 'OffFan', 'orchid said before the log was off', 15, { deleted: 1, platform: 'rs', subject: null });
+    await db.run('UPDATE chat_messages SET timestamp = ? WHERE id = 98011', [`${DAY}T09:00:00.000Z`]);
+    await db.logRelayMessage({ platform: 'rs', channel: '9747', channelName: 'Desktop', username: 'OffFan', message: 'orchid off relay removed', sentAt: `${DAY}T12:03:00Z` });
+    await db.run("UPDATE relay_log SET archive_removed_at = ov_now() WHERE sender_key = 'offfan'");
+    await db.run("INSERT INTO archive_name_offs (claim_id, platform, name_key, off_at, on_at) VALUES (1, 'rs', 'offfan', ?, ?)", [`${DAY}T10:00:00.000Z`, `${DAY}T13:00:00.000Z`]);
     await require('../server/archive/blackouts').createBlackouts({ database: db }).add({ words: 'Jane Roe' });
 });
 
@@ -140,7 +148,9 @@ t('covered words are said; a bar the writer typed is not a cover', async () => {
 
 t('a line taken out says so, without its words, name or time; a line that was never public does not', async () => {
     const logGone = `l${(await h.db.get("SELECT id FROM relay_log WHERE username_key = 'gonefan'")).id}`;
-    const gone = { c98002: 'orchid deleted line', c98003: 'orchid taken out on request', c98004: 'orchid from a person who left the log', r98104: 'orchid room line removed', [logGone]: 'orchid relay removed' };
+    const logOff = `l${(await h.db.get("SELECT id FROM relay_log WHERE sender_key = 'offfan'")).id}`;
+    const gone = { c98002: 'orchid deleted line', c98003: 'orchid taken out on request', c98004: 'orchid from a person who left the log', r98104: 'orchid room line removed', [logGone]: 'orchid relay removed',
+        c98011: 'orchid said before the log was off' };
     for (const who of [null, writer]) {
         for (const [ref, words] of Object.entries(gone)) {
             const page = await go(`/logs/m/${ref}`, who);
@@ -151,7 +161,7 @@ t('a line taken out says so, without its words, name or time; a line that was ne
             for (const leak of [words, 'orchidwriter', 'Orchid Writer', 'Left Log', 'GoneFan', DAY]) assert.ok(!logPart(page.text).includes(leak), `${ref} does not show ${leak}`);
             assert.ok(!page.text.includes(words), `${ref}: its words are nowhere on the page`);
         }
-        for (const ref of ['c98005', 'c98009', 'r98103', 'c1', 'nope']) {
+        for (const ref of ['c98005', 'c98009', 'r98103', 'c98010', logOff, 'c1', 'nope']) {
             const page = await go(`/logs/m/${ref}`, who);
             assert.strictEqual(page.status, 404, ref);
             assert.ok(page.text.includes('Not in the public archive') && !page.text.includes('taken out'), `${ref} was never public: no "taken out"`);
