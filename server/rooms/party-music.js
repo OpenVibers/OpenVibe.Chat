@@ -134,8 +134,10 @@ async function change(row, party, user, action, input = {}, { now = Date.now() }
     if (party.ended_at) fail(410, 'party.ended', 'This party has ended');
     await holderOf(row, user);
     for (let tries = 0; tries < 5; tries++) {
-        const current = await db.get('SELECT music_state, music_version FROM room_parties WHERE room_id = ?', [party.room_id]);
+        const current = await db.get('SELECT music_state, music_version, ended_at FROM room_parties WHERE room_id = ?', [party.room_id]);
         if (!current) fail(404, 'rooms.not_found', 'No such room');
+        // End bumps the version: a change that lost to it reads the end here and stops, never writes after it.
+        if (current.ended_at) fail(410, 'party.ended', 'This party has ended');
         const stored = decode(current.music_state);
         const version = Number(current.music_version) || 0;
         let next = stored;
@@ -184,7 +186,7 @@ async function change(row, party, user, action, input = {}, { now = Date.now() }
         }
         const updated = await db.get(`UPDATE room_parties
             SET music_state = ?, music_version = music_version + 1
-            WHERE room_id = ? AND music_version = ? RETURNING music_version`,
+            WHERE room_id = ? AND music_version = ? AND ended_at IS NULL RETURNING music_version`,
             [next ? JSON.stringify(next) : null, party.room_id, version]);
         if (!updated) continue;
         const out = await wire(next, { now, version: Number(updated.music_version) });

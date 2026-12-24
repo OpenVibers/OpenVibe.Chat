@@ -702,6 +702,10 @@ class ChatServer {
                 // the ref), so the page may keep a send until its answer. The previous release does not say it and never
                 // answers by ref; a page keeping sends for it would list every stored one as not confirmed.
                 this.sendTo(ws, { type: 'room_joined', room: room.slug, kind: a.kind, role: a.role, subject: client.user?.subject_id || null, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk }, answers_by_ref: true });
+                // An ended party has no timeline or remote to follow: a page that (re)joins one, such as a tab left
+                // open whose socket came back after End, is told so and stops offering controls.
+                const endedAt = room.kind === 'party' ? await this._partyEndedAt(room.id) : null;
+                if (endedAt) { this.sendTo(ws, { type: 'party_ended', room: room.slug, ended_at: endedAt }); break; }
                 // The shared clock and the control lease are the room's, not the socket's: a member joining
                 // gets the current timeline and the current holder (common.sync-clock@1, common.control-lease@1).
                 await this.sendRoomState(room, ws);
@@ -726,6 +730,7 @@ class ChatServer {
                 const access = await rooms.access(room, client.user);
                 const subject = client.user.subject_id;
                 if (!access.read || !subject) { this.sendTo(ws, { type: 'sync_error', room: room.slug, code: 'sync.sign_in', message: 'Sign in to change the room\'s clock' }); break; }
+                if (await this._partyEnded(room.id)) { this.sendTo(ws, { type: 'sync_error', room: room.slug, code: 'party.ended', message: 'This party has ended' }); break; }
                 const radioParty = await db.get("SELECT party_kind, radio_track FROM room_parties WHERE room_id = ? AND party_kind = 'radio'", [room.id]);
                 if (radioParty) {
                     const track = typeof radioParty.radio_track === 'string' ? JSON.parse(radioParty.radio_track) : radioParty.radio_track;
@@ -771,6 +776,7 @@ class ChatServer {
                 const access = await rooms.access(room, client.user);
                 const subject = client.user.subject_id;
                 if (!access.read || !subject) { this.sendTo(ws, { type: 'lease_error', room: room.slug, code: 'lease.sign_in', message: 'Sign in to use the room\'s remote' }); break; }
+                if (await this._partyEnded(room.id)) { this.sendTo(ws, { type: 'lease_error', room: room.slug, code: 'party.ended', message: 'This party has ended' }); break; }
                 const watchers = this.roomWatchers(room.id);
                 try {
                     if (msg.type === 'lease.request') {
@@ -3121,6 +3127,17 @@ class ChatServer {
         if (!client.roomId || !client.roomSlug) return null;
         const room = await require('../rooms/rooms').bySlug(client.roomSlug);
         return room && Number(room.id) === Number(client.roomId) ? room : null;
+    }
+
+    /** True for a party room its host has ended: its remote and its clock stay where they stopped (12-08 recheck). */
+    async _partyEnded(roomId) {
+        return !!(await this._partyEndedAt(roomId));
+    }
+
+    /** When a party room was ended, as an ISO time; null for a live party or any other room. */
+    async _partyEndedAt(roomId) {
+        const row = await db.get('SELECT ended_at FROM room_parties WHERE room_id = ?', [roomId]);
+        return row && row.ended_at ? new Date(row.ended_at).toISOString() : null;
     }
 
     /** The signed-in subjects in a room now: the control lease's watchers, read from the sockets, not stored. */
