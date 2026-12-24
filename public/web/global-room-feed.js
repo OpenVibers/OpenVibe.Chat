@@ -49,6 +49,14 @@
     function foldLine() { return feed.querySelector(':scope > .oc-global-ai-fold'); }
     function foldOpen() { var line = foldLine(); return !!line && line.querySelector('details').open; }
     function isFolded(row) { var card = cardOf(row); return !!card && card.hasAttribute('data-ai-folded') && !foldOpen(); }
+    function focusIn(card) {
+      var to = card && card.querySelector('a.oc-global-room-link, .oc-global-room-toggle:not([hidden])');
+      if (!to) {
+        to = card || feed;
+        if (!to.hasAttribute('tabindex')) to.setAttribute('tabindex', '-1');
+      }
+      to.focus({ preventScroll: true });
+    }
     function fold() {
       if (!quietMs) return;
       var now = Date.now(), next = Infinity, rooms = new Set(), ai = new Set(), last = null;
@@ -63,7 +71,15 @@
         if (folded) { rooms.add(roomOf(card)); last = card; }
       });
       var line = foldLine();
-      if (!last) { if (line) line.remove(); }
+      if (!last) {
+        if (line) {
+          // The last room came out while the line had focus: focus goes to that room (it sits just before the line),
+          // not to the page's start.
+          var had = line.contains(document.activeElement), out = line.previousElementSibling;
+          line.remove();
+          if (had) focusIn(out && out.classList.contains('oc-global-room') ? out : null);
+        }
+      }
       else {
         if (!line) {
           line = node('li', 'oc-global-ai-fold');

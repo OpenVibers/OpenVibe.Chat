@@ -173,6 +173,47 @@ function mockWire() {
                 await browser.send('Target.disposeBrowserContext', { browserContextId: c.id });
             }
         }
+        // By keyboard, scrolled up: the line is a native disclosure with a visible focus ring; a folded room's line is
+        // not news ("N new"), a person's is; and when the last room comes out while the line has focus, focus goes to
+        // that room, not to the page's start.
+        const c = await browser.newContext();
+        try {
+            const pg = await b.openPage(browser, c, { width: 1280, height: 700, block: blocked });
+            await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + mockWire.toString() + ')()' });
+            await pg.goto(h.base + '/', { maxMs: 12000 });
+            const view = (code) => pg.evaluate(code);
+            const send = (f) => view('receiveChat(' + JSON.stringify(f) + ')');
+            const summary = "document.querySelector('#oc-feed > .oc-global-ai-fold summary')";
+            await b.eventually(async () => assert.match(await view(summary + '?.textContent || ""'), /^[67] rooms with AI viewers$/), { timeout: 6000 });
+            const folded = await view("Array.from(document.querySelectorAll('#oc-feed > .oc-global-room[data-ai-folded]')).map((c) => c.dataset.roomSubject)");
+            const pill = () => view("document.querySelector('.oc-new-pill')?.textContent || null");
+            // Scrolled up, away from the end: a line that is news shows the pill (an older page may load above; the
+            // distance from the end stays).
+            const up = () => view("(() => { const f = document.getElementById('oc-feed'); f.scrollTop = Math.max(1, f.scrollHeight - f.clientHeight - 400); })()");
+            await up();
+            await send(frame(rooms.r1, ++nextId, 'Still watching quietly', true));
+            assert.equal(await pill(), null, 'an AI viewer\'s line in a folded room is not news');
+            await view(summary + '.focus()');
+            await pg.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+            await pg.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+            assert.deepEqual(await view(`(() => { const s = ${summary}, cs = getComputedStyle(s);
+                return { open: s.parentNode.open, ring: s.matches(':focus-visible') && cs.outlineStyle === 'solid' && parseFloat(cs.outlineWidth) >= 2 }; })()`),
+            { open: true, ring: true }, 'Enter opens the line, and it shows where focus is');
+            await pg.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+            await pg.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+            assert.equal(await view(summary + '.parentNode.open'), false, 'and closes it');
+            await up();
+            const byKey = Object.fromEntries(Object.values(rooms).map((r) => [r.subject, r]));
+            await send(frame(byKey[folded[0]], ++nextId, 'A person, here at last', false));
+            assert.equal(await pill(), '1 new', 'a person\'s line brings its room out, and that is news');
+            for (const s of folded.slice(1)) await send(frame(byKey[s], ++nextId, 'Another person here', false));
+            await b.eventually(async () => assert.equal(await view(summary), null, 'no room left to fold'));
+            assert.deepEqual(await view(`(() => { const a = document.activeElement, card = a && a.closest('#oc-feed > .oc-global-room');
+                return { link: !!a && a.matches('a.oc-global-room-link'), card: !!card && card.getClientRects().length > 0 }; })()`),
+            { link: true, card: true }, 'focus stays in the feed, on the room that came out last');
+        } finally {
+            await browser.send('Target.disposeBrowserContext', { browserContextId: c.id });
+        }
         console.log('global-ai-rooms-chrome: ok');
     } finally {
         if (browser) await browser.close();
