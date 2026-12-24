@@ -171,7 +171,7 @@ function createChatArchive(db) {
     const relayPlatform = `COALESCE(${sourcePlatform}, ${bracketPlatform}, ${colonPlatform})`;
     const relayHandle = `CASE WHEN ${bracketPlatform} IS NOT NULL THEN substring(${relayName} from '^\\[[A-Za-z]+\\]${wsClass}*(.*)$') WHEN ${colonPlatform} IS NOT NULL THEN substring(${relayName} from '^[A-Za-z]+:(.*)$') ELSE ${relayName} END`;
     const relayChannel = `COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = COALESCE((SELECT s.user_id FROM ctx_streams s WHERE s.id = cm.stream_id), cm.channel_user_id)))`;
-    // "Switch the log off for this name" (/logs/mine, migration 0119): a relayed name's line said while its log was off
+    // "Switch the log off for this name" (/logs/mine, migration 0121): a relayed name's line said while its log was off
     // stays out. A log line counts by the time it was sent and the time it was logged, so a late retry stays out too.
     // A chat copy carries only the time it reached Chat: a copy of a line said while off can first arrive after the switch
     // back on (Live retries a send for about nine minutes), so for a copy the time off ends LOG_OFF_SETTLE_MIN minutes later.
