@@ -144,7 +144,11 @@ function createPartyRoutes({ config }) {
         const actor = await viewerOf(req);
         const signedIn = actor.kind === 'user';
         const error = req.query.error ? notice('error', String(req.query.error).slice(0, 200)) : '';
-        const [picks, tracks] = await Promise.all([latestWatchable(), radio.catalogue()]);
+        // null is Radio not answering, which the page names; [] is a catalogue with nothing published yet.
+        const [picks, tracks] = await Promise.all([latestWatchable(), radio.catalogue().catch((err) => {
+            if (err instanceof parties.PartyError && err.code === 'radio.unavailable') return null;
+            throw err;
+        })]);
         const mine = signedIn ? await parties.mine(actor.user, { limit: 6 }).catch(() => []) : [];
         const since = (iso) => {
             const days = Math.floor((Date.now() - Date.parse(iso)) / 86400_000);
@@ -204,7 +208,7 @@ ${desktopStart}
 ${yours}
 <section class="pty-other" aria-labelledby="pty-other-h"><h2 id="pty-other-h">Other ways to watch</h2>${start}</section>
 <section class="pty-radio" aria-labelledby="pty-radio-h"><h2 id="pty-radio-h">OpenVibe Radio</h2><p>Listen together using music its creator has shared for streaming. Every track shows its source and licence.</p>
-${tracks.length ? `<ul class="pty-radio-list">${tracks.slice(0, 12).map((t) => `<li><div><strong>${esc(t.title)}</strong><span>${esc(t.artist)}${t.ai_made ? ' · AI-made music' : ''}</span><small>Source: ${esc(radioSource(t.source))} · <a href="${esc(t.licence_url)}">${esc(radioLicence(t.licence))}</a>${t.source_url ? ` · <a href="${esc(t.source_url)}">Original source</a>` : ''}</small></div><a class="oc-button" href="/new?radio=${encodeURIComponent(t.id)}">Listen together</a></li>`).join('')}</ul>` : '<p>No Radio tracks are published yet. Creators can mark their own audio uploads as music on OpenVibe.Download.</p>'}
+${!tracks ? '<p>OpenVibe Radio is not answering right now. Its tracks show here again when it is back.</p>' : tracks.length ? `<ul class="pty-radio-list">${tracks.slice(0, 12).map((t) => `<li><div><strong>${esc(t.title)}</strong><span>${esc(t.artist)}${t.ai_made ? ' · AI-made music' : ''}</span><small>Source: ${esc(radioSource(t.source))} · <a href="${esc(t.licence_url)}">${esc(radioLicence(t.licence))}</a>${t.source_url ? ` · <a href="${esc(t.source_url)}">Original source</a>` : ''}</small></div><a class="oc-button" href="/new?radio=${encodeURIComponent(t.id)}">Listen together</a></li>`).join('')}</ul>` : '<p>No Radio tracks are published yet. Creators can mark their own audio uploads as music on OpenVibe.Download.</p>'}
 <p>To listen to Spotify or YouTube Music together, start a shared computer and open the service inside it.</p></section>
 ${grid}
 <section class="pty-how" aria-labelledby="pty-how-h">

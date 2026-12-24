@@ -7,6 +7,8 @@
  * room_messages or relay_log row (kept for audit, filtered by every archive query); native chat history and a separate
  * moderator delete/is_deleted are unchanged.
  */
+const forgetWords = require('../ai/forget-words');
+
 const VALID_REASONS = ['mine', 'about_me', 'private', 'illegal'];
 const STATUSES = ['open', 'removed', 'declined'];
 const REF = /^([crl])([0-9]{1,16})$/i;
@@ -142,6 +144,8 @@ function createRemovalRequests({ database = require('../db/database'), archive =
                     }
                     // Its historical relay copy (migration 0100) leaves with it: never resurrected.
                     await database.run("DELETE FROM relay_log WHERE source_ref = ?", ['c' + Number(msg.id)]);
+                    // Its words leave the AI summaries that quote it, in this transaction (server/ai/forget-words.js).
+                    await forgetWords.lines(database, { chat: [Number(msg.id)] });
                     // A line from someone with an account: that account's AI notes (scope 'user', and its day records) go too,
                     // in this transaction. If that fails, the removal fails with it and the line stays.
                     if (msg.user_id != null) await require('../ai/person-memory').forgetRemovedLine(Number(msg.user_id));
@@ -149,6 +153,7 @@ function createRemovalRequests({ database = require('../db/database'), archive =
                 }
             } else if (canonical.prefix === 'r') {
                 await database.run('UPDATE room_messages SET archive_removed_at = ov_now() WHERE id = ?', [numeric]);
+                await forgetWords.lines(database, { room: [numeric] });
                 removed = { source: 'room', id: numeric };
             } else {
                 // relay_log is the archive-only outside-platform copy; archive_removed_at hides it from every archive read.
@@ -156,6 +161,7 @@ function createRemovalRequests({ database = require('../db/database'), archive =
                 const line = await database.get('SELECT platform, username_key FROM relay_log WHERE id = ?', [numeric]);
                 // username_key is the name as the log keys it (migration 0100 took the chat copy's label off already).
                 if (line) await database.forgetRelayNotes(line.platform, line.username_key);
+                await forgetWords.lines(database, { relay: [numeric] });
                 removed = { source: 'relay', id: numeric };
             }
             await database.run("UPDATE archive_removal_requests SET status = 'removed', decided_at = ov_now(), decided_by = ?, decision_note = ? WHERE id = ?",
