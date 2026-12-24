@@ -389,14 +389,18 @@ async function _channelPass() {
 
 // ── PER-USER ─────────────────────────────────────────────────────────────────
 async function _refreshUser(uid, maxId) {
-    if (await require('./person-memory').optedOut(uid)) return false;
+    // Off: none made. Only lines after the last forget (back from off, or a line removed on request): a removed line is never
+    // read back in. A lookup that fails throws, so nothing is made then either.
+    const notes = require('./person-memory');
+    const began = await notes.notesFrom(uid);
+    if (began.off) return false;
     const prior = await db.getChatAiSummary('user', uid, 'rolling');
     const now = Date.now();
 
     const dayStart = _sqlTime(now - 24 * 60 * 60 * 1000);
-    let dayRows = await db.getChatMessagesForAi({ sinceTs: dayStart, userId: uid, order: 'asc', limit: MAX_BATCH_MESSAGES });
+    let dayRows = await db.getChatMessagesForAi({ afterId: began.after, sinceTs: dayStart, userId: uid, order: 'asc', limit: MAX_BATCH_MESSAGES });
     let has24h = dayRows.length > 0;
-    if (!dayRows.length) dayRows = await db.getChatMessagesForAi({ userId: uid, order: 'desc', limit: 80 });
+    if (!dayRows.length) dayRows = await db.getChatMessagesForAi({ afterId: began.after, userId: uid, order: 'desc', limit: 80 });
     if (!dayRows.length) return false;
 
     // A personal profile is still AI training use: respect the same Network consent as the shared
@@ -422,7 +426,9 @@ async function _refreshUser(uid, maxId) {
     const nowIso = _sqlTime(now);
     const _lastRow = dayRows[dayRows.length - 1] || {};
     const activityTs = _lastRow.timestamp || _lastRow.created_at || nowIso;
-    await db.upsertChatAiSummary({
+    const lastId = maxId || await db.getMaxChatMessageId();
+    // A forget that came in while the AI wrote (a removal on request, off on /settings) wins: nothing is kept.
+    const kept = await notes.writeIfUnchanged(uid, began, () => db.upsertChatAiSummary({
         scope: 'user', subject_id: uid, window: 'rolling',
         overview: JSON.stringify({
             today: _clip(parsed.overview_24h || '', 1200),
@@ -433,11 +439,12 @@ async function _refreshUser(uid, maxId) {
         timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, activityTs, now),
         message_count: totalSeen + newCount,
         window_message_count: dayRows.length,
-        last_message_id: maxId || await db.getMaxChatMessageId(),
+        last_message_id: lastId,
         window_label: has24h ? 'past 24h' : 'recent',
         window_start: has24h ? dayStart : null,
         window_end: nowIso,
-    });
+    }));
+    if (!kept) return false;
     console.log(`[ChatAI] user ${uid} (${uname}) refreshed (${newCount} new, 24h=${has24h})`);
     return true;
 }

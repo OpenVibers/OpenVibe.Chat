@@ -1568,7 +1568,9 @@ async function getUsersNeedingChatAi({ threshold = 15, staleCutoffIso, sinceTs, 
         FROM chat_messages cm
         LEFT JOIN chat_ai_summaries cs
           ON cs.scope = 'user' AND cs.subject_id = cm.user_id AND cs."window" = 'rolling'
+        LEFT JOIN person_chat_memory_settings ps ON ps.user_id = cm.user_id
         WHERE ${_CHAT_AI_WHERE} AND cm.user_id IS NOT NULL AND cm.timestamp >= ?
+          AND COALESCE(ps.opted_out, 0) = 0 AND cm.id > COALESCE(ps.resume_after_id, 0)
         GROUP BY cm.user_id, cs.last_message_id, cs.updated_at
         HAVING SUM(CASE WHEN cm.id > COALESCE(cs.last_message_id, 0) THEN 1 ELSE 0 END) > 0
            AND ( SUM(CASE WHEN cm.id > COALESCE(cs.last_message_id, 0) THEN 1 ELSE 0 END) >= ? OR cs.last_message_id IS NULL OR cs.updated_at IS NULL OR cs.updated_at < ? )

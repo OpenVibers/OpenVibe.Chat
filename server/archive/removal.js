@@ -146,6 +146,9 @@ function createRemovalRequests({ database = require('../db/database'), archive =
                     await database.run("DELETE FROM relay_log WHERE source_ref = ?", ['c' + Number(msg.id)]);
                     // Its words leave the AI summaries that quote it, in this transaction (server/ai/forget-words.js).
                     await forgetWords.lines(database, { chat: [Number(msg.id)] });
+                    // A line from someone with an account: that account's AI notes (scope 'user', and its day records) go too,
+                    // in this transaction. If that fails, the removal fails with it and the line stays.
+                    if (msg.user_id != null) await require('../ai/person-memory').forgetRemovedLine(Number(msg.user_id));
                     removed = { source: 'chat', id: Number(msg.id), stream_id: msg.stream_id == null ? null : Number(msg.stream_id), channel_user_id: msg.channel_user_id == null ? null : Number(msg.channel_user_id) };
                 }
             } else if (canonical.prefix === 'r') {
