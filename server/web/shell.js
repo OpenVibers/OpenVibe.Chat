@@ -153,17 +153,30 @@ ${youBar(o.you || {})}`;
  * A voice channel with the people in it (the plan: "voice channels with who is in them"). When the caller may
  * join from here (o.joinChannel: the call channel id), a Join button rides beside the name: pressing it mounts
  * the call in the page's strip (call.js), without leaving the text channel being read.
- * o: { name, href, occupants: [{ display_name, username }], active, joinChannel, talk }
+ * o: { name, href, occupants: [{ display_name, username, subject, avatar_url, href }], active, joinChannel, talk }
  */
 function voiceRow(o) {
     const occupants = (o.occupants || []).slice(0, 4);
-    const names = occupants.map((p) => `<li><span${nameAttr(p, p.username)}>${esc(p.display_name || p.username || '?')}</span></li>`);
+    const names = occupants.map(voicePerson);
     const join = o.joinChannel
         ? `<button type="button" class="oc-voice-join" data-oc-voice-join="${esc(o.joinChannel)}" data-oc-voice-talk="${o.talk ? '1' : '0'}" aria-label="Join ${esc(o.name)}" aria-pressed="false">Join</button>` : '';
     const count = (o.occupants || []).length ? `<span class="oc-muted oc-voice-count">· ${o.occupants.length} in</span>` : '';
     const dot = o.unread ? `<span class="oc-chan-dot" aria-label="${o.unread} unread">${o.unread > 99 ? '99+' : o.unread}</span>` : '';
     return `<li><a class="oc-chan oc-chan-voice${o.active ? ' is-active' : ''}${o.unread ? ' is-unread' : ''}" href="${esc(o.href)}"${o.active ? ' aria-current="page"' : ''}>${IC.voice}<span class="oc-chan-name">${esc(o.name)}</span>${count}${dot}</a>${join}
 ${names.length ? `<ul class="oc-voice-people">${names.join('')}</ul>` : ''}</li>`;
+}
+
+/**
+ * One person in a voice channel (12-23, plan 06 ID-02): their face and name by their subject. With a known subject the
+ * row links where the caller says (their /u/<subject>) and shows their own Media picture or Network's by that subject;
+ * without one (a guest, an account without a subject, a support name) it is their letters and name, no link, no picture
+ * guessed from a handle.
+ */
+function voicePerson(p) {
+    const subject = typeof p.subject === 'string' && SUBJECT_RE.test(p.subject) ? p.subject : '';
+    const name = p.display_name || p.username || '?';
+    const inner = `${ui.initials(name, null, { avatarUrl: subject ? p.avatar_url : '', subject })}<span${nameAttr(p, p.username)}>${esc(name)}</span>`;
+    return `<li>${subject && p.href ? `<a class="oc-voice-person" href="${esc(p.href)}" data-subject="${subject}">${inner}</a>` : `<span class="oc-voice-person">${inner}</span>`}</li>`;
 }
 
 /**

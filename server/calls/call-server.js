@@ -49,6 +49,7 @@ const chatServer = require('../chat/chat-server');
 const guestLabels = require('../chat/guest-labels');
 const lifecycle = require('./lifecycle');
 const rooms = require('../rooms/rooms');
+const { ids } = require('openvibe-contracts');
 // Cosmetics are Live's (monetization/cosmetics); read through live-context, warmed when a socket joins.
 const cosmetics = { getCosmeticProfile: (userId) => ctx.getCosmeticProfile(userId) };
 
@@ -319,6 +320,10 @@ class CallServer {
             anonId: guestLabels.enabled() ? null : (info.anonId || null),
             displayName: info.supportName || (info.user ? (info.user.display_name || info.user.username) : guestLabels.callNameOf(info.anonId, info.channelId)),
             userId: info.user ? info.user.id : null,
+            // The person's Network subject (plan 06 ID-02), so lists of who is in link and picture them by it, not by a
+            // handle a rename can hand to someone else. None for a guest, an account without one, or someone in the
+            // call under a support name (their own account stays out of sight).
+            subject: !info.supportName && info.user && ids.isSubjectId('user', info.user.subject_id) ? info.user.subject_id : null,
             avatarUrl: info.user ? info.user.avatar_url : null,
             profileColor: info.user ? info.user.profile_color : null,
             isChannelCreator: info.isChannelCreator || false,
