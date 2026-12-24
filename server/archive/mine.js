@@ -4,7 +4,8 @@
  * lines out of the public log, and can put each batch back for a day. The owner is the signed-in Network subject, or
  * without an account the browser's own key (only its hash is kept, as `key:<sha256>`). Every read of the lines goes
  * through the archive (./archive.js), so only what is public shows and only that can be taken out; every write checks
- * again, in its own transaction, that this owner still holds the proven name.
+ * again, in its own transaction, that this owner still holds the proven name. The owner can also switch the log off for
+ * the name, so the lines it says from then on stay out too (archive_name_offs, read by every archive query).
  */
 const crypto = require('crypto');
 const { platformOf, nameKeyOf } = require('./claims');
@@ -83,6 +84,8 @@ function createMine({ database = require('../db/database'), archive, now = () =>
                 await database.run('INSERT INTO archive_self_removals (claim_id, batch, ref, removed_at) VALUES (?, ?, ?, ?)', [claim.id, batch, c.ref, at]);
                 count++;
             }
+            // The name's AI notes were made from these lines: they leave with them, in the same transaction.
+            if (count) await database.forgetRelayNotes(pf, k);
             return { ok: true, batch, count };
         });
         if (out.count) require('./pages').invalidateSitemap();
@@ -120,7 +123,34 @@ function createMine({ database = require('../db/database'), archive, now = () =>
         return rows.map((r) => ({ batch: r.batch, at: r.at, count: Number(r.n) }));
     }
 
-    return { state, lines, remove, undo, batches };
+    /** Since when the log is off for this name, or null while its new lines go in the log. */
+    async function logOffSince(platform, key) {
+        const row = await database.get('SELECT off_at FROM archive_name_offs WHERE platform = ? AND name_key = ? AND on_at IS NULL',
+            [platformOf(platform), nameKeyOf(key)]);
+        return row ? row.off_at : null;
+    }
+
+    /** Switch the log off (on = false) or back on for the name. Off keeps the lines it says from now on out of every
+     *  archive read; back on logs its new lines again, and what it said while off stays out. Asking twice changes nothing
+     *  the second time. The write checks again, in its own transaction, that this owner still holds the proven name. */
+    async function setLog(owner, platform, key, on) {
+        const pf = platformOf(platform), k = nameKeyOf(key);
+        const out = await database.transaction(async () => {
+            const claim = owner ? await claimRow(owner, pf, k, true) : null;
+            if (!claim || !claim.verified_at) return { ok: false, error: 'claim' };
+            // Lines are stamped to the second (ov_now): the time off starts at its whole second and ends at the next one,
+            // so a line in the same second as either press stays out.
+            const r = on
+                ? await database.run('UPDATE archive_name_offs SET on_at = ? WHERE platform = ? AND name_key = ? AND on_at IS NULL', [iso(Math.ceil(now() / 1000) * 1000), pf, k])
+                : await database.run(`INSERT INTO archive_name_offs (claim_id, platform, name_key, off_at) VALUES (?, ?, ?, ?)
+                    ON CONFLICT (platform, name_key) WHERE on_at IS NULL DO NOTHING`, [claim.id, pf, k, iso(Math.floor(now() / 1000) * 1000)]);
+            return { ok: true, count: r.changes ? 1 : 0 };
+        });
+        if (out.count) require('./pages').invalidateSitemap();
+        return out;
+    }
+
+    return { state, lines, remove, undo, batches, logOffSince, setLog };
 }
 
 module.exports = { createMine, ownerOfKey, newKey, saidBy, UNDO_MS };

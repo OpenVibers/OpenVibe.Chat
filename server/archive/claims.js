@@ -46,6 +46,13 @@ function relaySender(platform, username) {
     return { platform: pf, name };
 }
 
+/** The name key of a relayed sender: Live's own "[Label] " for that platform comes off once, any other bracket is part of the name. */
+function senderKeyOf(platform, username) {
+    const name = String(username || '').trim();
+    const label = /^\[([^\]]{1,20})\] /.exec(name);
+    return nameKeyOf(label && platformOf(label[1]) && platformOf(label[1]) === platformOf(platform) ? name.slice(label[0].length) : name);
+}
+
 function defaultCode() {
     let out = '';
     for (let i = 0; i < 4; i++) out += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
@@ -142,4 +149,4 @@ function createRelayClaims(db, { now = () => Date.now(), makeCode = defaultCode 
     return { issue, match, codeMatchesVerified, listForSubject };
 }
 
-module.exports = { createRelayClaims, CLAIM_CODE_RE, CODE_TTL_MS, platformOf, nameKeyOf, relaySender };
+module.exports = { createRelayClaims, CLAIM_CODE_RE, CODE_TTL_MS, platformOf, nameKeyOf, relaySender, senderKeyOf };
