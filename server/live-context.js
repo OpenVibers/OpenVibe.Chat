@@ -236,8 +236,18 @@ class Swr {
 // ── Projections (SQLite) ────────────────────────────────────────────────────────────────────
 
 const USER_COLS = ['id', 'username', 'display_name', 'avatar_url', 'profile_color', 'role', 'is_banned', 'ban_reason', 'is_owner', 'created_at', 'subject_id', 'identity_revision'];
-const STREAM_COLS = ['id', 'user_id', 'channel_id', 'managed_stream_id', 'title', 'is_live', 'started_at', 'ended_at', 'created_at'];
-const MS_COLS = ['id', 'user_id', 'slug', 'title', 'sort_order', 'created_at'];
+const STREAM_COLS = ['id', 'user_id', 'channel_id', 'managed_stream_id', 'title', 'is_live', 'started_at', 'ended_at', 'created_at', 'unlisted'];
+const MS_COLS = ['id', 'user_id', 'slug', 'title', 'sort_order', 'created_at', 'unlisted'];
+
+/**
+ * SQL that is true when a stream may be shown in public lists (migration 0130). `s` is the ctx_streams alias, `ms` the
+ * ctx_managed_streams alias LEFT JOINed on s.managed_stream_id (or null). Unlisted when the stream's own row says so
+ * or its slot does now (a slot switched to unlisted hides its streams at the next slot sync, before their own rows are
+ * read again). A missing value (a row copied before the column, an older Live) is listed.
+ */
+function listedSql(s = 's', ms = 'ms') {
+    return `COALESCE(${s}.unlisted, 0) = 0${ms ? ` AND COALESCE(${ms}.unlisted, 0) = 0` : ''}`;
+}
 const CHANNEL_COLS = ['id', 'user_id', 'title', 'emote_sources'];
 
 // The emote source switches Live keeps on the channels row (emote_sources JSON), every key defaulting
@@ -494,7 +504,9 @@ async function getManagedStreamsByUserId(userId) {
     return await db.all(`
         SELECT ms.*,
                (SELECT s.is_live FROM ctx_streams s WHERE s.managed_stream_id = ms.id AND s.is_live = 1 LIMIT 1) AS is_currently_live,
-               (SELECT s.id FROM ctx_streams s WHERE s.managed_stream_id = ms.id AND s.is_live = 1 LIMIT 1) AS live_session_id
+               (SELECT s.id FROM ctx_streams s WHERE s.managed_stream_id = ms.id AND s.is_live = 1 LIMIT 1) AS live_session_id,
+               CASE WHEN COALESCE(ms.unlisted, 0) = 1 OR EXISTS (SELECT 1 FROM ctx_streams s WHERE s.managed_stream_id = ms.id AND s.is_live = 1
+                   AND COALESCE(s.unlisted, 0) = 1) THEN 1 ELSE 0 END AS is_unlisted
         FROM ctx_managed_streams ms
         WHERE ms.user_id = ?
         ORDER BY ms.sort_order ASC, ms.created_at ASC`, [userId]);
@@ -1159,7 +1171,7 @@ module.exports = {
     authenticate, authAnswered, authFailureReason, upsertUser, refreshUser, reconcileUserNames, invalidateUser, subjectFor,
     getUserById, getUserByUsername, getUserBySubject, getUserByDisplayName, ensureUsers, ensureUserByUsername,
     // streams + channels
-    getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot,
+    getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot, listedSql,
     getChannelById, getChannelByUserId, ensureChannelForUser, createChannel,
     emoteSources, setChannelEmoteSources,
     // policy

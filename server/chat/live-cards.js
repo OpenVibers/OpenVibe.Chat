@@ -13,8 +13,11 @@
  *   ended    "<name> was live · 15 min". Its button leads to the recording when the channel's chat was told of one,
  *            else to the channel. A Global recording line said within JOIN_MS of the end joins the card.
  *   unknown  the stream is not in the copy, or a read failed: the card stays as Live posted it (never "ended" by error).
+ *   hidden   its stream is unlisted (Live #1887; a card posted before its slot was made unlisted, or by an older Live):
+ *            the card is left out of every Global read and delta, and open pages are told to take it down.
  */
 const db = require('../db/database');
+const { listedSql } = require('../live-context');
 
 const RESUME_MS = 30 * 60_000;
 const JOIN_MS = 10 * 60_000;
@@ -42,12 +45,15 @@ async function statesOf(cards, now = Date.now()) {
     const list = cards.map((m) => ({ m, id: Number(m.id), streamId: cardOf(m) })).filter((c) => c.streamId && c.id);
     if (!list.length) return out;
     const ids = [...new Set(list.map((c) => c.streamId))];
-    const owners = await db.all(`SELECT id, user_id FROM ctx_streams WHERE id IN (${marks(ids.length)})`, ids);
+    const owners = await db.all(`SELECT s.id, s.user_id, CASE WHEN ${listedSql('s', 'ms')} THEN 1 ELSE 0 END AS listed FROM ctx_streams s
+        LEFT JOIN ctx_managed_streams ms ON ms.id = s.managed_stream_id WHERE s.id IN (${marks(ids.length)})`, ids);
+    const unlisted = new Set(owners.filter((r) => Number(r.listed) !== 1).map((r) => Number(r.id)));
+    for (const c of list) if (unlisted.has(c.streamId)) out.set(c.id, { hidden: true, checked_at: now });
     const userOf = new Map(owners.filter((r) => r.user_id).map((r) => [Number(r.id), Number(r.user_id)]));
     const from = new Map();   // channel → its oldest card's stream
     for (const c of list) { const u = userOf.get(c.streamId); if (u) from.set(u, Math.min(from.get(u) || Infinity, c.streamId)); }
     const parts = new Map();
-    for (const [u, first] of from) parts.set(u, await db.all('SELECT id, managed_stream_id, is_live, started_at, ended_at FROM ctx_streams WHERE user_id = ? AND id >= ? ORDER BY id LIMIT 200', [u, first]));
+    for (const [u, first] of from) parts.set(u, await db.all('SELECT id, managed_stream_id, is_live, started_at, ended_at, COALESCE(unlisted, 0) AS unlisted FROM ctx_streams WHERE user_id = ? AND id >= ? ORDER BY id LIMIT 200', [u, first]));
     // A later stream with a Global card of its own starts a broadcast of its own. Live says it about a minute after the
     // stream starts, so only the lines of that hour are read (the timestamp index), and only for a stream that follows.
     const carded = new Set(list.map((c) => c.streamId));
@@ -60,13 +66,15 @@ async function statesOf(cards, now = Date.now()) {
     };
     const ended = [];
     for (const c of list) {
+        if (out.has(c.id)) continue;
         const streams = parts.get(userOf.get(c.streamId)) || [];
         const at = streams.findIndex((s) => Number(s.id) === c.streamId);
         if (at < 0) continue;
         const chain = [streams[at]];
         for (const s of streams.slice(at + 1)) {
             const prev = chain[chain.length - 1];
-            if (Number(s.managed_stream_id || 0) !== Number(prev.managed_stream_id || 0) || !(msOf(s.started_at) - msOf(prev.ended_at) <= RESUME_MS) || await ownCard(s)) break;
+            if (Number(s.managed_stream_id || 0) !== Number(prev.managed_stream_id || 0) || !(msOf(s.started_at) - msOf(prev.ended_at) <= RESUME_MS)
+                || Number(s.unlisted) === 1 || await ownCard(s)) break;
             chain.push(s);
         }
         if (chain.some((s) => Number(s.is_live) === 1)) { out.set(c.id, { live: true, checked_at: now }); continue; }
@@ -109,10 +117,11 @@ async function attach(messages) {
     let states;
     try { states = await statesOf(cards); } catch (err) { console.warn('[LiveCards] state read failed:', err.message); return messages; }
     for (const m of cards) if (states.has(Number(m.id))) m.live_card = states.get(Number(m.id));
-    const ended = [...states.values()].filter((st) => !st.live);
+    const ended = [...states.values()].filter((st) => !st.live && !st.hidden);
     for (let i = messages.length - 1; i >= 0; i--) {
         const m = messages[i];
-        if (isGlobalSystem(m) && kindOf(m) === 'vod_link' && ended.some((st) => joins(m, st))) messages.splice(i, 1);
+        if (m.live_card && m.live_card.hidden) messages.splice(i, 1);
+        else if (isGlobalSystem(m) && kindOf(m) === 'vod_link' && ended.some((st) => joins(m, st))) messages.splice(i, 1);
     }
     return messages;
 }
@@ -136,7 +145,7 @@ const publicCard = (m, st) => require('./public-rows').publicRows([{ ...m, is_gl
 async function recent() {
     try {
         const { rows, states } = await recentFor(null);
-        return rows.filter((m) => states.has(Number(m.id))).map((m) => publicCard(m, states.get(Number(m.id))));
+        return rows.filter((m) => states.has(Number(m.id)) && !states.get(Number(m.id)).hidden).map((m) => publicCard(m, states.get(Number(m.id))));
     } catch (err) { console.warn('[LiveCards] recent read failed:', err.message); return []; }
 }
 
@@ -147,6 +156,7 @@ async function push(chatServer, userId, joined = null) {
     for (const m of rows) {
         const st = states.get(Number(m.id));
         if (!st) continue;
+        if (st.hidden) { await chatServer.broadcastGlobal({ type: 'delete-messages', ids: [Number(m.id)] }); continue; }
         const frame = { type: 'live-card', message: publicCard(m, st) };
         if (joined && joins(joined, st)) frame.joined = [Number(joined.id)];
         await chatServer.broadcastGlobal(frame);
@@ -162,13 +172,18 @@ async function streamChanged(chatServer, streamId) {
 
 /**
  * A Global system line Live just said (internal-ingress.js deliverMessage), before it is sent. A go-live line: the
- * channel's older cards end where it begins. A recording line that joins its ended card: the card changes, and the
+ * channel's older cards end where it begins, and the line is not sent when its stream is unlisted (true). A recording line that joins its ended card: the card changes, and the
  * line is not sent on its own (true).
  */
 async function globalLine(chatServer, frame) {
     try {
         const kind = isGlobalSystem(frame) && kindOf(frame);
-        if (kind === 'live_link') { await push(chatServer, await ownerOf(cardOf(frame))); return false; }
+        if (kind === 'live_link') {
+            await push(chatServer, await ownerOf(cardOf(frame)));
+            // A card for an unlisted stream (an older Live posts them) is kept but never sent; reads leave it out too.
+            return !!(await db.get(`SELECT 1 FROM ctx_streams s LEFT JOIN ctx_managed_streams ms ON ms.id = s.managed_stream_id
+                WHERE s.id = ? AND NOT (${listedSql('s', 'ms')})`, [cardOf(frame) || 0]));
+        }
         if (kind !== 'vod_link' || !httpsUrl(metaOf(frame).url)) return false;
         const like = `%"url":${JSON.stringify(metaOf(frame).url).replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
         const twin = await db.get(`SELECT stream_id FROM chat_messages WHERE id < ? AND stream_id IS NOT NULL AND is_global = 0 AND message_type = 'system'
