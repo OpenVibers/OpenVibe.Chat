@@ -83,6 +83,8 @@ function createMine({ database = require('../db/database'), archive, now = () =>
                 await database.run('INSERT INTO archive_self_removals (claim_id, batch, ref, removed_at) VALUES (?, ?, ?, ?)', [claim.id, batch, c.ref, at]);
                 count++;
             }
+            // The name's AI notes were made from these lines: they leave with them, in the same transaction.
+            if (count) await database.forgetRelayNotes(pf, k);
             return { ok: true, batch, count };
         });
         if (out.count) require('./pages').invalidateSitemap();
