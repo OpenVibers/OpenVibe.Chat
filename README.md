@@ -132,6 +132,15 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     Routes (Live's paths, parameters, shapes and public visibility, now under `/api/chat/ai/`):
     `GET /global`, `/timeline` (`?before=&since=&q=&limit=`), `/user/:id`, `/anon/:anonId`,
     `/relay/:platform/:username`, `/timeline/:username`.
+    A relayed name's notes leave with its lines: when lines of the name are taken out of the public log
+    (by its proven owner at `/logs/mine` or by a person deciding a removal request), the name's `relay`
+    notes are deleted in the same transaction and the job makes new ones only from lines said after that
+    (`relay_users.ai_notes_from`, migration 0119); a run that read the lines before the removal keeps nothing.
+    A name with no `relay_users` row yet gets one carrying the removal, the job never reads a line taken out
+    of the log, and migration 0120 forgets the names whose lines were taken out before 0119.
+    The name is the log's key as it is (a name may itself start with "[YT] "; only a chat copy's own label comes off),
+    the cutoff holds for every spelling of the platform's rows (`youtube` and `yt`, `rs` and `robotstreamer`), and the
+    chat copy of a log line taken out is never read, also one that lands after the removal.
   - **Person chat memory** (`server/ai/person-memory.js`) is a separate default-off worker
     (`CHAT_PERSON_MEMORY_ENABLED=1`). It summarizes new messages into channel day records,
     folds days into weeks and weeks into months, and keeps an own-view cross-channel rollup.
@@ -140,6 +149,23 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     `GET /api/v1/people/:username/memory?channel=&level=day|week|month` returns public
     fields; the person and channel owner see the private fields. A person's `DELETE` erases
     their records and opts out; `PUT .../preferences` with `{"opted_out":false}` opts back in.
+    `{"visibility":"public"|"private"|"off"}` (or "Your AI notes" in Chat's settings) picks who reads them:
+    public (the default), private (still made, read only by the person: the name card `/api/chat/ai/user/:id`,
+    `/api/chat/ai/timeline/:name` and this API answer strangers and the channel owner as if there were none)
+    or off (deleted, none made).
+    When a moderator removes a chat line from someone with an account on request (`server/archive/removal.js`), that
+    account's notes are deleted in the same transaction (the profile and timeline, scope `user`, and the day/week/month
+    records). The person's own choice stays. Both jobs then read only lines said after that, and a job that was writing
+    while the removal came in keeps nothing.
+    A relayed name proven on `/logs/mine` gets the same three for its relay insight (`/api/chat/ai/relay/:platform/:username`),
+    on the name's page there: private answers `insight: null` to everybody but the owner signed in, off deletes it and the AI
+    makes no more, and back from off it reads only the lines said after (`server/ai/relay-notes.js`). While off, the Global,
+    room and channel summaries leave its lines out too, the way they leave out a person who turned AI off, and back from off
+    they read only what it said after (`sharedRows`, through `consent.roomRows`).
+    A line taken out of the public log (a removal request a moderator approves, or a proven name at `/logs/mine`) leaves
+    the global, channel and room summaries that quote it, their timeline events and the room's memory entries, in the same
+    transaction; the job never reads it again, also after it is put back, nor a relayed line's chat copy that lands later
+    (`server/ai/forget-words.js`). Lines taken out before this release are forgotten once at boot.
 
 ## How it fits the network
 
@@ -202,6 +228,7 @@ Chat subscribes (consumer `chat`) to these topics (and `network.user.token_valid
 | `live.release.deployed` | Live (`server/events/release-events.js`), subject `{ type: release, id: <head commit> }` | stores or folds the deploy card in global chat (`server/chat/deploy-notice.js`: one rolling card, folded while nobody has spoken in any room and within 3 hours; the broadcast carries the row id; late joiners get it once) |
 | `network.module.updated` | Network (`server/identity/module-events.js`) | for `chat.preferences`, a revision newer than the cached copy drops it (`prefs.handleEvent()`); an older or equal revision and other namespaces change nothing |
 | `network.block.changed` | Network (`server/identity/blocks.js`, platform blocks) | keeps the newest revision per (blocker, blocked) in `network_blocks` (`server/chat/network-blocks.js`); while a block is active neither person can start a DM with the other, message them in a 1:1, add them to a group or call them, and the DM user search hides them, exactly like `dm_blocks` (same errors) |
+| `network.ai_training.changed` | Network (`server/identity/ai-training.js`, "Use my public posts for AI training") | keeps the newest revision per person (openvibe-sdk/ai-training, `server/archive/ai-training.js`); a `/logs` page with a line of somebody who turned it off says `noai, noimageai` (robots meta and `X-Robots-Tag`; its Markdown copy `ai-train=no`). A proven relayed name counts as its account. Every line stays and the page stays indexed. The check is `POST /internal/ai-training/check` (`network.ai_training.read`); when it cannot be read the page says no |
 
 - **One card per deploy** (compatibility register C-84, closed). The event is the only path: the
   bridge op `deployNotice` is retired (T3 J3a); `deploy_releases.first_via` / `bridge_at` keep what
@@ -942,7 +969,7 @@ Events: `chat.message.created`, `chat.message.deleted`, `chat.dm.created`, `chat
 `chat.call.*`, `chat.tts.queued|played|failed`. Consumed at `POST /internal/events` (signature v2,
 `CHAT_EVENTS_SECRET`, openvibe-sdk inbox): `live.release.deployed`, `network.module.updated`,
 `network.user.token_valid_after`, `vip.membership.changed`, `network.block.changed`,
-`network.account.export_requested` and `network.account.deleted` (Chat's own
+`network.ai_training.changed`, `network.account.export_requested` and `network.account.deleted` (Chat's own
 subscriptions, created at boot when missing).
 
 Called elsewhere, as the service principal `chat` ([server/net/service-auth.js](server/net/service-auth.js)):
@@ -1037,7 +1064,7 @@ left OpenVibe.Sites, and this repository's vhost serves it.
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.490.0
-- openvibe-sdk: v0.239.0
-- openvibe-shared: v4.492.0
+- openvibe-contracts: v0.494.0
+- openvibe-sdk: v0.243.0
+- openvibe-shared: v4.507.0
 <!-- versions:end -->

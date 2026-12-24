@@ -19,7 +19,11 @@ const src = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'party.j
 const from = src.indexOf('  function musicAction(');
 const to = src.indexOf('  function paintMusic(');
 assert.ok(from > 0 && to > from, 'musicAction sits before paintMusic in party.js');
-const code = src.slice(from, to);
+// main's refusal helpers (refusalOf, refused): a refusal names its code, and party.ended ends the page.
+const refFrom = src.indexOf('  function refusalOf(');
+const refTo = src.indexOf('\n', src.indexOf('  function refused(')) + 1;
+assert.ok(refFrom > 0 && refTo > refFrom, 'refusalOf and refused in party.js');
+const code = src.slice(from, to) + src.slice(refFrom, refTo);
 
 function page() {
     const timers = [];
@@ -27,7 +31,8 @@ function page() {
     const flashes = [];
     let answers = [];
     const ctx = {
-        slug: 'room1', music: null, holds: true, applied: 0,
+        slug: 'room1', music: null, holds: true, applied: 0, ended: false, endedCalls: 0,
+        becomeEnded: () => { ctx.ended = true; ctx.endedCalls++; },
         token: () => 'tok', iHold: () => ctx.holds,
         applyMusic: () => { ctx.applied++; }, paintMusic: () => {}, flash: (m) => flashes.push(m),
         setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
@@ -52,23 +57,25 @@ function page() {
 
 // The room page's catalogue: loadCatalogue (cut from party.js) and the empty room's music box (paintMusic, no track).
 const loadFrom = src.indexOf('  var catalogueRetry = null;');
-const loadTo = src.indexOf('  if (!guest) loadCatalogue(0);');
+const loadTo = src.indexOf('  if (!guest && !ended) loadCatalogue(0);');
 assert.ok(loadFrom > 0 && loadTo > loadFrom, 'loadCatalogue in party.js');
 const paintFrom = src.indexOf('  function paintMusic(');
 const paintTo = src.indexOf('  function paintRadio(');
 function roomPage() {
     const timers = [];
     let answers = [];
+    let fetches = 0;
     const texts = [];
     const node = (tag, cls, text) => ({ tag, cls, text, children: [], hidden: false, textContent: '', set value(v) { this._v = v; },
         appendChild(c) { this.children.push(c); if (c && c.text) texts.push(c.text); return c; }, addEventListener() {}, setAttribute() {} });
     const ctx = {
-        catalogue: [], catalogueDown: false, music: null, guest: false, self: { subject: 'usr_1' }, isRadio: false,
+        catalogue: [], catalogueDown: false, music: null, ended: false, guest: false, self: { subject: 'usr_1' }, isRadio: false,
         musicBox: node('section'), iHold: () => true, paintRadio: () => {}, el: node,
         setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
         clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].fn = null; },
         Math, Array, Error, JSON,
         fetch: () => {
+            fetches++;
             const [status, body] = answers.shift() || [200, { tracks: [] }];
             return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(body) });
         },
@@ -76,7 +83,7 @@ function roomPage() {
     vm.createContext(ctx);
     vm.runInContext(src.slice(loadFrom, loadTo) + src.slice(paintFrom, paintTo) + '\nthis.loadCatalogue = loadCatalogue; this.paintMusic = paintMusic;', ctx);
     return {
-        ctx, timers, texts, answer: (...list) => { answers = list; },
+        ctx, timers, texts, answer: (...list) => { answers = list; }, fetches: () => fetches,
         settle: () => new Promise((r) => setImmediate(r)),
         async tick() { const t = timers.filter((x) => x.fn); timers.length = 0; for (const x of t) x.fn(); await new Promise((r) => setImmediate(r)); return t; },
     };
@@ -104,6 +111,18 @@ async function catalogueChecks() {
     assert.strictEqual(q.ctx.catalogueDown, false);
     assert.ok(q.texts.some((x) => /no published tracks yet/.test(x)));
     assert.strictEqual((await q.tick()).length, 0, 'no retry for an answer');
+    // The host ends the party while a load waits to ask again: the ended page asks Radio no more and paints nothing.
+    const r = roomPage();
+    r.answer(down);
+    r.ctx.loadCatalogue(0);
+    await r.settle();
+    assert.strictEqual(r.fetches(), 1);
+    r.ctx.ended = true;
+    r.ctx.catalogueDown = false;
+    await r.tick();
+    assert.strictEqual(r.fetches(), 1, 'an ended party loads no catalogue');
+    assert.strictEqual(r.ctx.catalogueDown, false, 'and draws nothing');
+    assert.strictEqual((await r.tick()).length, 0, 'and schedules nothing');
 }
 
 const down = [503, { error: 'OpenVibe Radio did not answer', code: 'radio.unavailable' }];
@@ -177,6 +196,30 @@ const playing = (id) => ({ track: { id }, station: true, paused: false });
         for (let i = 0; i < 40; i++) { const due = await p.tick(); if (!due.length) break; waits.push(due[0].ms); }
         assert.ok(waits.length >= 5 && waits.length <= 30, `a bounded number of retries (${waits.length})`);
         assert.ok(waits[1] >= waits[0] && Math.max(...waits) <= 60000, 'the wait grows and stays at most a minute');
+    }
+    // 6. The host ends the party while the retry waits: the ended page sends no end.
+    {
+        const p = page();
+        p.ctx.music = playing('rad_A');
+        p.answer(down);
+        p.ctx.musicAction('ended', { expected_id: 'rad_A' });
+        await p.settle();
+        p.ctx.ended = true;
+        await p.tick();
+        assert.strictEqual(p.sent.length, 1, 'no end for an ended party');
+    }
+    // 7. A retry the server refuses because the party ended ends the page (main's party.ended rule), and stops.
+    {
+        const p = page();
+        p.ctx.music = playing('rad_A');
+        p.answer(down, [410, { error: 'This party has ended', code: 'party.ended' }]);
+        p.ctx.musicAction('ended', { expected_id: 'rad_A' });
+        await p.settle();
+        await p.tick();
+        assert.strictEqual(p.sent.length, 2);
+        assert.strictEqual(p.ctx.endedCalls, 1, 'the page becomes ended');
+        assert.strictEqual(p.flashes.length, 1, 'with no flash of the refusal');
+        assert.strictEqual((await p.tick()).length, 0, 'and no further retry');
     }
     await catalogueChecks();
     console.log('party music ended retry: all checks passed');
