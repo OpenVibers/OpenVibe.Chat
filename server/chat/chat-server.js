@@ -1170,7 +1170,9 @@ class ChatServer {
         let replyTo = null;
         if (replyToId) {
             try {
-                const parent = await db.getChatMessageById(replyToId);
+                // A line said in Global quotes only what Global shows (history-store shownInGlobal), as the REST send does.
+                const inGlobal = !client.streamId && !client.channelUserId;
+                const parent = inGlobal ? await require('./history-store').shownInGlobal(replyToId) : await db.getChatMessageById(replyToId);
                 const parentStillVisible = parent && !parent.is_deleted && (await require('./relay-visibility').filter([parent])).length
                     && !require('./expiry').expired(parent.auto_delete_at);
                 if (parentStillVisible) {
@@ -1269,7 +1271,8 @@ class ChatServer {
                 message: text,
                 message_type: 'chat',
                 is_global: !client.streamId && !client.channelUserId,
-                reply_to_id: replyToId,
+                // In Global, kept only for a line it quotes: Global's history hydrates replies from this id.
+                reply_to_id: (client.streamId || client.channelUserId || replyTo) ? replyToId : null,
                 auto_delete_at: autoDeleteAt,
                 metadata: chatMsg.vip_badge ? { vip_badge: chatMsg.vip_badge } : undefined,
                 mentions: chatMsg.mentions,

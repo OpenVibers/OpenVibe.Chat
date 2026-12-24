@@ -408,10 +408,11 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
         const replyToId = req.body.reply_to_id ? parseInt(req.body.reply_to_id) : null;
         let replyTo = null;
         if (replyToId) {
-            const parent = await db.getChatMessageById(replyToId);
-            // The same test as the socket's reply and the history's: a line past its expiry is not quoted, even
-            // in the seconds before the sweep retires it.
-            if (parent && (await relayVisibility.filter([parent])).length && !parent.is_deleted && !require('./expiry').expired(parent.auto_delete_at)) {
+            // This reply goes to Global, so it quotes only a line Global shows (history-store shownInGlobal): not one
+            // that is deleted or past its expiry (even in the seconds before the sweep retires it), and not a channel
+            // line Global hides, which its readers never saw there.
+            const parent = await historyStore.shownInGlobal(replyToId);
+            if (parent) {
                 replyTo = {
                     id: parent.id,
                     username: parent.username,
@@ -468,7 +469,8 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
                 message_type: 'chat',
                 is_global: true,
                 is_filtered: filterResult.safe ? 0 : 1,
-                reply_to_id: replyToId,
+                // Kept only for a line it quotes: Global's history hydrates replies from this id (hydrateReplies).
+                reply_to_id: replyTo ? replyToId : null,
                 auto_delete_at: autoDeleteAt,
                 mentions: chatMsg.mentions,
                 card,

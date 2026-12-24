@@ -9,6 +9,10 @@
  *   delete, so the moderator's retry deletes the line and logs it.
  * - A REST reply (POST /api/chat/send) to a line past its expiry carries no quote of it, as the
  *   socket's reply and the history's reply already do, even before the sweep retires the line.
+ * - A legacy line whose is_deleted is NULL (the column allows it) is deleted by its author and by a
+ *   moderator like any live line, and Global never quotes it.
+ * - A reply said in Global, by REST or by socket, quotes only a line Global shows: not a channel line
+ *   Global hides (a wall, a line with no words, a TTS line), and it keeps no reply_to_id to one.
  */
 const assert = require('assert');
 const { boot, suite } = require('./helpers');
@@ -113,6 +117,89 @@ t('a REST reply to a line past its expiry quotes nothing of it', async () => {
     const toLive = await ws.next((m) => m.type === 'chat' && m.message === 'replying to the live one');
     assert.strictEqual(toLive.reply_to && toLive.reply_to.message, 'still here', 'a visible parent is still quoted');
     ws.close();
+});
+
+t('a legacy line whose is_deleted is NULL is deleted by its author and by a moderator, and never quoted', async () => {
+    const ws = await h.ws();
+    ws.sendJson({ type: 'join' });
+    await ws.next((m) => m.type === 'auth');
+    const legacy = async (words) => { const id = await say(words); await h.db.run('UPDATE chat_messages SET is_deleted = NULL WHERE id = ?', [id]); return id; };
+
+    const own = await legacy('a legacy line of mine');
+    let seq = await outboxSeq();
+    let r = await h.http('DELETE', `/api/chat/messages/${own}`, { token: poster.token });
+    assert.strictEqual(r.status, 200, r.text);
+    assert.deepStrictEqual(r.body, { deleted: own });
+    let row = await h.db.get('SELECT is_deleted, deleted_by FROM chat_messages WHERE id = ?', [own]);
+    assert.deepStrictEqual([Number(row.is_deleted), Number(row.deleted_by)], [1, poster.id], 'the author deleted it');
+    assert.strictEqual(await deletionsAfter(seq), 1, 'announced once');
+
+    const modded = await legacy('a legacy line a moderator takes');
+    seq = await outboxSeq();
+    r = await modDelete(modA, modded);
+    assert.strictEqual(r.status, 200, r.text);
+    row = await h.db.get('SELECT is_deleted, deleted_by FROM chat_messages WHERE id = ?', [modded]);
+    assert.deepStrictEqual([Number(row.is_deleted), Number(row.deleted_by)], [1, modA.id], 'the moderator deleted it');
+    assert.deepStrictEqual(await deleteLogs(modded), [modA.id], 'and the log says so');
+    assert.strictEqual(await deletionsAfter(seq), 1, 'announced once');
+
+    const kept = await legacy('legacy words Global does not show');
+    for (const [message, id, words] of [['replying to a deleted legacy line', modded, 'a legacy line a moderator takes'], ['replying to a NULL legacy line', kept, 'legacy words Global does not show']]) {
+        r = await h.http('POST', '/api/chat/send', { token: owner.token, body: { message, reply_to_id: id } });
+        assert.strictEqual(r.status, 200, r.text);
+        const frame = await ws.next((m) => m.type === 'chat' && m.message === message);
+        assert.strictEqual(frame.reply_to, undefined, `${message}: no quote`);
+        assert.ok(!JSON.stringify(frame).includes(words), `${message}: none of its words`);
+    }
+    ws.close();
+});
+
+t('a reply said in Global quotes only a channel line Global shows', async () => {
+    const reader = await h.ws();
+    reader.sendJson({ type: 'join' });
+    await reader.next((m) => m.type === 'auth');
+    const speaker = await h.ws({ token: modB.token });
+    speaker.sendJson({ type: 'join', token: modB.token });
+    await speaker.next((m) => m.type === 'auth');
+
+    const hidden = {
+        wall: await say('▓'.repeat(150)),
+        'no words': await say('.'),
+        tts: await say('read this channel line aloud', { message_type: 'tts' }),
+    };
+    const shown = await say('a channel line Global mirrors');
+    const replyOf = async (message) => Number((await h.db.get('SELECT reply_to_id FROM chat_messages WHERE message = ? ORDER BY id DESC LIMIT 1', [message])).reply_to_id) || null;
+
+    for (const [what, id] of Object.entries(hidden)) {
+        const parentWords = (await h.db.get('SELECT message FROM chat_messages WHERE id = ?', [id])).message;
+        for (const way of ['rest', 'socket']) {
+            const message = `${way} reply to the ${what} line`;
+            if (way === 'rest') {
+                const r = await h.http('POST', '/api/chat/send', { token: owner.token, body: { message, reply_to_id: id } });
+                assert.strictEqual(r.status, 200, r.text);
+            } else { h.chatServer.rateLimits.clear(); speaker.sendJson({ type: 'chat', message, reply_to_id: id }); }   // one line a second is its own test
+            const frame = await reader.next((m) => m.type === 'chat' && m.message === message);
+            assert.strictEqual(frame.reply_to, undefined, `${message}: no quote of a line Global hides`);
+            if (parentWords.length > 3) assert.ok(!JSON.stringify(frame).includes(parentWords), `${message}: none of its words`);
+            assert.strictEqual(await replyOf(message), null, `${message}: Global's history has nothing to quote later`);
+        }
+    }
+    for (const way of ['rest', 'socket']) {
+        const message = `${way} reply to the mirrored line`;
+        if (way === 'rest') {
+            const r = await h.http('POST', '/api/chat/send', { token: owner.token, body: { message, reply_to_id: shown } });
+            assert.strictEqual(r.status, 200, r.text);
+        } else { h.chatServer.rateLimits.clear(); speaker.sendJson({ type: 'chat', message, reply_to_id: shown }); }
+        const frame = await reader.next((m) => m.type === 'chat' && m.message === message);
+        assert.strictEqual(frame.reply_to && frame.reply_to.message, 'a channel line Global mirrors', `${message}: a line Global shows is quoted`);
+        assert.strictEqual(await replyOf(message), shown);
+    }
+    const page = await h.http('GET', '/api/chat/global/history?limit=50');
+    assert.strictEqual(page.status, 200, page.text);
+    for (const m of page.body.messages.filter((x) => / reply to the /.test(x.message || ''))) {
+        assert.strictEqual(!!m.reply_to, /mirrored/.test(m.message), `${m.message}: the history quotes as the live frame did`);
+    }
+    reader.close(); speaker.close();
 });
 
 t.run(async () => { if (h) await h.close(); });
