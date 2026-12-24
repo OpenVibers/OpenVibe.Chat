@@ -13,13 +13,24 @@
     return { kind: 'room', owner: card.dataset.roomOwner || null, subject: card.dataset.roomSubject || null };
   }
   function lines(card) { return card.querySelector('.oc-global-room-lines'); }
+  // The server's clock minus this one: the page's Server-Timing "clock" (a header, so the page's bytes and its ETag stay
+  // the same) against the moment its response arrived here. 0 when there is none.
+  function serverSkew() {
+    try {
+      var nav = performance.getEntriesByType('navigation')[0];
+      var clock = nav && (nav.serverTiming || []).filter(function (t) { return t.name === 'clock'; })[0];
+      var arrived = nav && nav.responseStart > 0 ? performance.timeOrigin + nav.responseStart : Date.now();
+      return clock && clock.duration > 0 ? clock.duration - arrived : 0;
+    } catch (e) { return 0; }
+  }
   root.OvGlobalRoomFeed = function (feed) {
     var filter = document.getElementById('oc-global-filters');
     function cardOf(row) { return row && row.closest('.oc-global-room'); }
-    // Ask 53: rooms where only AI viewers talk fold into one line. The server counted the page (data-room-quiet: ms until
-    // the room's last person goes quiet); from here on a line's stored author says person or AI viewer, never its text.
+    // Ask 53: rooms where only AI viewers talk fold into one line. The server counted the page (data-ai-heard: when a
+    // person last wrote in each room, on its clock, or "?" when not known); from here on a line's stored author says
+    // person or AI viewer, never its text.
     var quietMs = Number(feed.dataset.aiQuiet) || 0;
-    var skew = Number(feed.dataset.aiNow) ? Number(feed.dataset.aiNow) - Date.now() : 0;
+    var skew = serverSkew();
     var people = new Map(), foldTimer = null;
     function keysOf(o) { return [o.owner && 'o' + o.owner, o.subject && 's' + o.subject].filter(Boolean); }
     function heard(o, until) {
@@ -29,8 +40,11 @@
       var s = String(ts || ''), t = Date.parse(s.indexOf('T') > 0 ? s : s.replace(' ', 'T') + 'Z'), now = Date.now();
       return isFinite(t) ? Math.min(now, t - skew) : now;
     }
-    Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-global-room[data-room-quiet]'), function (card) {
-      heard(originOf(card), Date.now() + (Number(card.dataset.roomQuiet) || 0));
+    String(feed.dataset.aiHeard || '').split(' ').forEach(function (pair) {
+      var i = pair.lastIndexOf('='), at = pair.slice(i + 1), until;
+      if (i < 1) return;
+      until = at === '?' ? Date.now() + quietMs : Number(at) - skew + quietMs;
+      if (isFinite(until) && !(people.get(pair.slice(0, i)) >= until)) people.set(pair.slice(0, i), until);
     });
     function foldLine() { return feed.querySelector(':scope > .oc-global-ai-fold'); }
     function foldOpen() { var line = foldLine(); return !!line && line.querySelector('details').open; }

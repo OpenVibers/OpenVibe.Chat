@@ -9,7 +9,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const b = require('openvibe-shared/browser-harness');
-const { mark, renderRows, peopleQuiet } = require('../server/web/global-room-feed');
+const { mark, renderRows, peopleHeard } = require('../server/web/global-room-feed');
 const { boot } = require('./helpers');
 
 assert.equal(typeof mark?.classifyGlobalRoomOrigin, 'function', 'the pinned Shared release has the room cards');
@@ -32,13 +32,15 @@ function mockWire() {
     const room = (owner, name, extra) => ({ id: owner * 10, message_type: 'chat', message: 'Hello there', is_global: false,
         channel_user_id: owner, stream_channel: name, stream_channel_subject: subject('A'), timestamp: sqlTime(Date.now()), ...extra });
     const people = [room(7, 'quietroom', { user_id: 3, username: 'someone', timestamp: sqlTime(Date.now() - 3_600_000) })];
-    const noAi = renderRows(people, (m) => '<li class="oc-msg">' + m.message + '</li>', mark, new Map([['o7', 0], ['s' + subject('A'), 0]]));
+    const noAi = renderRows(people, (m) => '<li class="oc-msg">' + m.message + '</li>', mark,
+        { heardAt: new Map([['o7', 0], ['s' + subject('A'), 0]]), now: Date.now(), quietMs: QUIET });
     assert.doesNotMatch(noAi, /oc-global-ai-fold|data-ai-folded/, 'a room with no AI viewer never folds, however quiet');
     const failing = { all: async () => { throw new Error('database away'); } };
     const ai = [room(8, 'botroom', { username: 'AI-Viewer-1', source_platform: 'ai' })];
-    const counted = await peopleQuiet(ai, { db: failing, quietMs: QUIET });
-    assert.equal(counted.get('o8'), QUIET, 'a failed count is people present, not "only AI"');
-    assert.doesNotMatch(renderRows(ai, (m) => '<li class="oc-msg">' + m.message + '</li>', mark, counted), /data-ai-folded/);
+    const counted = await peopleHeard(ai, { db: failing, quietMs: QUIET });
+    assert.equal(counted.get('o8'), null, 'a failed count is people present, not "only AI"');
+    assert.doesNotMatch(renderRows(ai, (m) => '<li class="oc-msg">' + m.message + '</li>', mark,
+        { heardAt: counted, now: Date.now(), quietMs: QUIET }), /data-ai-folded/);
 
     const h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_GLOBAL_AI_QUIET_MS: String(QUIET) } });
     let browser;
@@ -77,8 +79,19 @@ function mockWire() {
         assert.equal((html.match(/ data-ai-folded/g) || []).length, 6);
         const card = (r) => html.match(new RegExp('<li class="oc-global-room"[^>]*data-room-subject="' + r.subject + '"[^>]*>'))?.[0] || '';
         assert.doesNotMatch(card(rooms.g), /data-ai-folded/, 'a person wrote in G within the quiet while');
-        assert.ok(Number(card(rooms.g).match(/data-room-quiet="(\d+)"/)?.[1]) > QUIET / 2);
-        assert.match(card(rooms.h), /data-room-quiet="0"/);
+        const heardAt = new Map((html.match(/data-ai-heard="([^"]*)"/)?.[1] || '').split(' ').filter(Boolean).map((p) => p.split('=')));
+        assert.ok(Date.now() - Number(heardAt.get('o' + rooms.g.id)) < QUIET / 2, 'G: when its person wrote');
+        assert.equal(heardAt.get('s' + rooms.g.subject), heardAt.get('o' + rooms.g.id));
+        assert.ok(!heardAt.has('o' + rooms.h.id), 'H: no person within the quiet while');
+        // When the person wrote, not a countdown, and the clock in a header: the same page is the same bytes, so its
+        // ETag holds and a revalidation is a 304 (web.test.js), folds and all.
+        const clock = Number(/(?:^|,)\s*clock;dur=(\d+)/.exec(r.headers.get('server-timing') || '')?.[1]);
+        assert.ok(Math.abs(clock - Date.now()) < 10_000, 'the server\'s clock: ' + r.headers.get('server-timing'));
+        assert.doesNotMatch(html, /data-ai-now|data-room-quiet/);
+        const again = await fetch(h.base + '/');
+        assert.equal(await again.text(), html, 'the same page, the same bytes');
+        assert.ok(r.headers.get('etag') && again.headers.get('etag') === r.headers.get('etag'), 'the same page, the same ETag');
+        assert.equal((await fetch(h.base + '/', { headers: { 'if-none-match': r.headers.get('etag'), 'cache-control': 'max-age=0' } })).status, 304);
         assert.doesNotMatch(card(rooms.h), /data-ai-folded/, 'no AI viewer, no fold');
 
         if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
