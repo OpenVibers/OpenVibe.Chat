@@ -146,7 +146,7 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     or off (deleted, none made).
     A relayed name proven on `/logs/mine` gets the same three for its relay insight (`/api/chat/ai/relay/:platform/:username`),
     on the name's page there: private answers `insight: null` to everybody but the owner signed in, off deletes it and the AI
-    makes no more (`server/ai/relay-notes.js`).
+    makes no more, and back from off it reads only the lines said after (`server/ai/relay-notes.js`).
 
 ## How it fits the network
 

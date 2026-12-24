@@ -4,7 +4,8 @@
  * about a relayed chatter. The owner who proved the name on /logs/mine (server/archive/claims.js) picks who reads it:
  * 'public' (the default, also for every name nobody proved and every claim made before the choice existed), 'private'
  * (still made, read only by the owner) or 'off' (deleted, none made). Only a proven claim chooses: a code still waiting
- * chooses nothing. A lookup that fails throws, so a caller never takes it for public.
+ * chooses nothing. A lookup that fails throws, so a caller never takes it for public. Coming back from off stamps notes_since
+ * (migration 0118): the AI reads only lines after it, and a write it began before then is deleted (server/ai/chat-ai.js).
  */
 const db = require('../db/database');
 const { platformOf, nameKeyOf } = require('../archive/claims');
@@ -14,12 +15,18 @@ const CHOICES = ['public', 'private', 'off'];
 async function claimOf(platform, name) {
     const pf = platformOf(platform), key = nameKeyOf(name);
     if (!pf || !key) return null;
-    return await db.get('SELECT id, subject_id, notes FROM relay_name_claims WHERE platform = ? AND name_key = ? AND verified_at IS NOT NULL', [pf, key]) || null;
+    return await db.get('SELECT id, subject_id, notes, notes_since FROM relay_name_claims WHERE platform = ? AND name_key = ? AND verified_at IS NOT NULL', [pf, key]) || null;
 }
 
 async function visibility(platform, name) {
+    return (await stateOf(platform, name)).notes;
+}
+
+// The choice and when the notes last came back from off (null: never off, or a claim from before 0118). The AI worker compares
+// the two it read before writing with the two after: a different notes_since means off came and went while it wrote.
+async function stateOf(platform, name) {
     const claim = await claimOf(platform, name);
-    return claim ? claim.notes : 'public';
+    return claim ? { notes: claim.notes, since: claim.notes_since || null } : { notes: 'public', since: null };
 }
 
 // The one gate for every read of the notes. The viewer is a Network subject (a signed-in person), or null for a stranger.
@@ -45,12 +52,16 @@ async function setVisibility(owner, platform, name, choice) {
     const pf = platformOf(platform), key = nameKeyOf(name);
     if (!owner || !pf || !key) return false;
     return await db.transaction(async () => {
-        const saved = await db.get(`UPDATE relay_name_claims SET notes = ? WHERE platform = ? AND name_key = ? AND subject_id = ? AND verified_at IS NOT NULL
-            RETURNING id`, [choice, pf, key, String(owner)]);
+        // Leaving off stamps the time (the old row's value is read under the row lock, so two saves at once stamp it once), in
+        // ov_now() text plus microseconds: two returns in one second still differ, and a line in that second sorts before it.
+        const saved = await db.get(`UPDATE relay_name_claims SET notes = ?,
+                notes_since = CASE WHEN notes = 'off' AND ? <> 'off' THEN to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') ELSE notes_since END
+            WHERE platform = ? AND name_key = ? AND subject_id = ? AND verified_at IS NOT NULL
+            RETURNING id`, [choice, choice, pf, key, String(owner)]);
         if (!saved) return false;
         if (choice === 'off') await forget(pf, key);
         return true;
     });
 }
 
-module.exports = { CHOICES, visibility, shownTo, setVisibility, forget };
+module.exports = { CHOICES, visibility, stateOf, shownTo, setVisibility, forget };

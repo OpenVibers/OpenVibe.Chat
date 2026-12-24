@@ -3,7 +3,7 @@
  * A relayed name proven on /logs/mine picks who reads its AI notes (the relay insight): public, private or off. Over HTTP:
  * the relay insight answer (GET /api/chat/ai/relay/:platform/:username) as a stranger, a signed-in stranger and the owner;
  * a claim from before the choice; a code still waiting; a failed lookup; two saves at once; the AI worker skipping a name
- * that is off, also when it is turned off while the AI writes.
+ * that is off, also when it is turned off while the AI writes; back from off, the AI reading only the lines said after.
  */
 const assert = require('assert');
 const { boot, suite, sqliteNow } = require('./helpers');
@@ -129,6 +129,45 @@ t('turned off while the AI was writing: nothing is left behind', async () => {
     assert.strictEqual(asked, 1, 'the AI was asked before the change');
     assert.strictEqual(await summary('kick', 'acctfan'), null, 'the late write was deleted');
     assert.strictEqual((await notes('kick', 'AcctFan', plain)).body.insight, null);
+});
+
+const kickLine = (text, ts) => h.db.run("INSERT INTO chat_messages (stream_id, username, message, message_type, is_global, source_platform, timestamp) VALUES (NULL, '[Kick] AcctFan', ?, 'chat', 0, 'kick', ?)", [text, ts]);
+const dueNames = async () => (await db.getRelayUsersNeedingChatAi({ lookbackIso: sqliteNow(-86400e3), threshold: 1, limit: 50 })).map((r) => r.username);
+
+t('back from off: the AI reads nothing said while it was off, and waits for a new line', async () => {
+    await kickLine('said while off', sqliteNow(-2000));
+    await h.db.run("UPDATE relay_users SET message_count = 20, last_seen = ? WHERE platform = 'kick' AND username = 'acctfan'", [sqliteNow(-2000)]);
+    assert.match((await save('kick', 'acctfan', 'public', { who: plain })).loc, /done=notes/);
+    assert.ok(!(await dueNames()).includes('acctfan'), 'no line since it came back: not picked on every tick');
+    const sent = [];
+    aiClient._setClient({ runs: { create: async (...args) => { sent.push(JSON.stringify(args)); return { run: { status: 'succeeded', output: { overview_24h: 'n', overview_alltime: 'back again', memory: '', timeline: [] } } }; } } });
+    try {
+        assert.strictEqual(await chatAi._refreshRelayUser(await db.getRelayUser('kick', 'acctfan')), false, 'nothing to read yet');
+        assert.strictEqual(sent.length, 0, 'the AI is not asked about lines from before');
+        assert.strictEqual(await summary('kick', 'acctfan'), null);
+        await kickLine('said after', sqliteNow(2000));
+        await h.db.run("UPDATE relay_users SET last_seen = ? WHERE platform = 'kick' AND username = 'acctfan'", [sqliteNow(2000)]);
+        assert.ok((await dueNames()).includes('acctfan'), 'a new line: picked again');
+        assert.strictEqual(await chatAi._refreshRelayUser(await db.getRelayUser('kick', 'acctfan')), true);
+        assert.strictEqual(sent.length, 1);
+        assert.ok(sent[0].includes('said after'), 'the new line is read');
+        assert.ok(!sent[0].includes('said while off') && !sent[0].includes('an acct line'), 'no line from before it came back');
+    } finally { aiClient._reset(); }
+    assert.strictEqual((await notes('kick', 'AcctFan')).body.insight.overview_alltime, 'back again');
+});
+
+t('off and back again while the AI was writing: the notes off deleted do not come back', async () => {
+    const ru = await db.getRelayUser('kick', 'acctfan');
+    await h.db.run("UPDATE chat_ai_summaries SET memory_json = 'remembered before off' WHERE scope = 'relay' AND subject_id = ?", [ru.id]);
+    await kickLine('another line', sqliteNow(3000));
+    aiClient._setClient({ runs: { create: async () => {
+        assert.match((await save('kick', 'acctfan', 'off', { who: plain })).loc, /done=notes/);
+        assert.match((await save('kick', 'acctfan', 'public', { who: plain })).loc, /done=notes/);
+        return { run: { status: 'succeeded', output: { overview_24h: 'late', overview_alltime: 'late', memory: '', timeline: [] } } };
+    } } });
+    try { assert.strictEqual(await chatAi._refreshRelayUser(ru), false); } finally { aiClient._reset(); }
+    assert.strictEqual(await summary('kick', 'acctfan'), null, 'the write that began before the off was deleted');
+    assert.strictEqual((await notes('kick', 'AcctFan')).body.insight, null);
 });
 
 t('two saves at once end on one choice, and the answer follows it', async () => {
