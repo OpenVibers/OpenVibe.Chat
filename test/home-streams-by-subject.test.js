@@ -10,7 +10,8 @@
  * Checked on the real page (GET /) and the signed-in compact rows, on the first render and again after the rename and
  * the cache's next read, for: an ordinary renamed owner, another person who took the old name, a decorated display
  * name, a display name that looks like an @mention, an owner with no subject (legacy) or a malformed one, and lines
- * that are not a channel's (Global, system lines).
+ * that are not a channel's (Global, system lines). An unlisted stream stays out by subject as well as by name (main's
+ * rule, #1106): its owner's /u/<subject> is not on the page while it is unlisted, and its lines do not make a row.
  *   node test/home-streams-by-subject.test.js
  */
 const assert = require('assert');
@@ -21,16 +22,17 @@ let h, db, home;
 
 const RENAMED = 'usr_01KKCNDTNGJF6J0A5T9F902Z8A', TAKER = 'usr_01KKCNDTNGJF6J0A5T9F902Z8B';
 const DECOR = 'usr_01KKCNDTNGJF6J0A5T9F902Z8C', MENTION = 'usr_01KKCNDTNGJF6J0A5T9F902Z8D';
+const HIDDEN = 'usr_01KKCNDTNGJF6J0A5T9F902Z8F';
 const LIVE = 'https://openvibe.live';
 const now = () => new Date().toISOString().replace('T', ' ').slice(0, 19);
 
 async function owner(id, username, display_name, subject_id) {
     await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id, created_at) VALUES (?, ?, ?, ?, ?)', [id, username, display_name, subject_id, now()]);
 }
-async function lines(channelId, n, { global = 0, type = 'chat' } = {}) {
+async function lines(channelId, n, { global = 0, type = 'chat', stream = 1 } = {}) {
     for (let i = 0; i < n; i++) {
         await db.run(`INSERT INTO chat_messages (stream_id, user_id, username, message, message_type, is_global, timestamp, channel_user_id)
-            VALUES (1, NULL, 'viewer', 'hi', ?, ?, ?, ?)`, [type, global, now(), channelId]);
+            VALUES (?, NULL, 'viewer', 'hi', ?, ?, ?, ?)`, [stream, type, global, now(), channelId]);
     }
 }
 const section = (html) => (/<section class="oc-home-sec" aria-labelledby="oc-h-streams">[\s\S]*?<\/section>/.exec(html) || [''])[0];
@@ -51,7 +53,7 @@ t('boot', async () => {
     db = require('../server/db/database');
     home = require('../server/web/home');
     // This file's own rows only, so a run on a kept database (plain node, data/pglite) starts from the same place.
-    const ours = [9101, 9102, 9103, 9104, 9105, 9106, 9107];
+    const ours = [9101, 9102, 9103, 9104, 9105, 9106, 9107, 9108];
     await db.run(`DELETE FROM chat_messages WHERE channel_user_id IN (${ours.join(',')})`);
     await db.run(`DELETE FROM ctx_streams WHERE user_id IN (${ours.join(',')})`);
     await db.run(`DELETE FROM ctx_users WHERE id IN (${ours.join(',')})`);
@@ -99,6 +101,20 @@ t('after a rename, and someone else taking the old name: the link and face stay 
     assert.ok(app.includes(`https://openvibe.network/avatar/u/${RENAMED}?s=80`), 'compact row draws the face by subject');
     assert.ok(app.includes(`<a href="${LIVE}/@legacy_chan">`), 'compact row falls back to the name without a subject');
     assert.ok(!/avatar\/u\/usr_not_a_subject|avatar\/(?!u\/)/.test(app), 'no face by name or by a malformed subject');
+});
+
+t('an unlisted stream of an owner with a subject stays out: no /u/<subject> row, its lines not counted', async () => {
+    await owner(9108, 'hidden_chan', 'Hidden Chan', HIDDEN);
+    await db.run("INSERT INTO ctx_streams (id, user_id, title, is_live, unlisted, started_at) VALUES (9801, 9108, 'Back room', 1, 1, ?)", [now()]);
+    await lines(9108, 8, { stream: 9801 });
+    const full = section(await page());
+    assert.ok(!full.includes(`/u/${HIDDEN}`) && !full.includes('Hidden Chan') && !full.includes('Back room'), 'not on the page while unlisted');
+    const app = await compact();
+    assert.ok(!app.includes(`/u/${HIDDEN}`) && !app.includes(`avatar/u/${HIDDEN}`), 'not in the signed-in rows, not even its face');
+    // Listed again: the same owner comes back, by subject.
+    await db.run('UPDATE ctx_streams SET unlisted = 0 WHERE id = 9801');
+    const back = rows(await page()).filter((r) => r.href === `${LIVE}/u/${HIDDEN}`);
+    assert.deepStrictEqual(back.map((r) => r.name), ['Hidden Chan'], 'listed, it is one row opened by its subject');
 });
 
 t.run(async () => { if (h && h.close) await h.close(); });
