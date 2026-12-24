@@ -138,6 +138,9 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     (`relay_users.ai_notes_from`, migration 0119); a run that read the lines before the removal keeps nothing.
     A name with no `relay_users` row yet gets one carrying the removal, the job never reads a line taken out
     of the log, and migration 0120 forgets the names whose lines were taken out before 0119.
+    The name is the log's key as it is (a name may itself start with "[YT] "; only a chat copy's own label comes off),
+    the cutoff holds for every spelling of the platform's rows (`youtube` and `yt`, `rs` and `robotstreamer`), and the
+    chat copy of a log line taken out is never read, also one that lands after the removal.
   - **Person chat memory** (`server/ai/person-memory.js`) is a separate default-off worker
     (`CHAT_PERSON_MEMORY_ENABLED=1`). It summarizes new messages into channel day records,
     folds days into weeks and weeks into months, and keeps an own-view cross-channel rollup.

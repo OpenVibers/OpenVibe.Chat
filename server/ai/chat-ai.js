@@ -442,9 +442,10 @@ async function _refreshRelayUser(ru) {
     const began = await notes.stateOf(ru.platform, ru.username);
     if (began.notes === 'off') return false;
     // Read before the notes and the lines: a removal of the name's lines after this point makes the write below a no-op.
-    const current = await db.getRelayUser(ru.platform, ru.username);
-    if (!current) return false;
-    const notesFrom = current.ai_notes_from ?? null, forgets = Number(current.ai_notes_forgets || 0);
+    // Every row of the name counts (each spelling of its platform: a removal recorded under 'youtube' holds for a 'yt' row).
+    const cutoff = await db.getRelayNotesCutoff(ru.platform, ru.username);
+    if (!cutoff) return false;
+    const { notesFrom, forgets } = cutoff;
     const prior = await db.getChatAiSummary('relay', ru.id, 'rolling');
     const now = Date.now();
     const dayStart = _sqlTime(now - 24 * 60 * 60 * 1000);

@@ -214,4 +214,91 @@ t('removed before this release: names whose lines left the log earlier lose thei
     assert.deepStrictEqual(reads.filter((m) => /^removed/.test(m)), [], 'no removed line is read for notes');
 });
 
+// A name can itself start with "[YT] ": its historical chat copy reads "[YouTube] [YT] Bob", and migration 0100 kept the log
+// line's key as "[yt] bob". Deciding a removal of either takes that name's notes, never those of "Bob".
+t('a name that starts with a label: a decided removal takes its own notes, not those of the name without it', async () => {
+    const removal = require('../server/archive/removal').createRemovalRequests({ database: db });
+    const summary = async (pf, name) => db.getChatAiSummary('relay', (await db.getRelayUser(pf, name)).id, 'rolling');
+    const bracket = await relayUser('youtube', '[YT] Bob');
+    await notes(bracket.id, 'notes about [YT] Bob');
+    const bob = await relayUser('youtube', 'Bob');
+    await notes(bob.id, 'notes about Bob');
+    const c = (await chatLine('YouTube', '[YT] Bob', 'youtube', 'bracket line', minutesAgo(50))).lastInsertRowid;
+    // As migration 0100 copied it: one label off, the rest of the name as it is.
+    const l = (await db.get(`INSERT INTO relay_log (platform, username, username_key, message, sent_at, via_stream_id, source_ref)
+        VALUES ('youtube', '[YT] Bob', '[yt] bob', 'bracket line', ?, 1, ?) RETURNING id`, [minutesAgo(50), `c${c}`])).id;
+    await db.run("INSERT INTO archive_removal_requests (ref, source, reason) VALUES (?, 'relay', 'private')", [`l${l}`]);
+    const req = await db.get('SELECT id FROM archive_removal_requests WHERE ref = ?', [`l${l}`]);
+    assert.strictEqual((await removal.decide(req.id, 'remove', { by: 'mod' })).status, 'removed');
+    assert.strictEqual(await summary('youtube', '[yt] bob'), null, 'the author\'s notes are gone');
+    assert.ok(await summary('youtube', 'bob'), 'Bob keeps his notes');
+    assert.ok((await db.getRelayUser('youtube', '[yt] bob')).ai_notes_from);
+    assert.strictEqual((await db.getRelayUser('youtube', 'bob')).ai_notes_from, null);
+
+    // The chat copy's own request: Live's one label comes off, the name's own stays.
+    const twin = await relayUser('youtube', '[YT] Ann');
+    await notes(twin.id, 'notes about [YT] Ann');
+    const ann = await relayUser('youtube', 'Ann');
+    await notes(ann.id, 'notes about Ann');
+    const c2 = (await chatLine('YouTube', '[YT] Ann', 'youtube', 'ann line', minutesAgo(50))).lastInsertRowid;
+    await db.run("INSERT INTO archive_removal_requests (ref, source, reason) VALUES (?, 'chat', 'private')", [`c${c2}`]);
+    const req2 = await db.get('SELECT id FROM archive_removal_requests WHERE ref = ?', [`c${c2}`]);
+    assert.strictEqual((await removal.decide(req2.id, 'remove', { by: 'mod' })).status, 'removed');
+    assert.strictEqual(await summary('youtube', '[yt] ann'), null);
+    assert.ok(await summary('youtube', 'ann'), 'Ann keeps her notes');
+});
+
+t('the same name taken out by its proven owner at /logs/mine: its own notes go, not those of the name without the label', async () => {
+    const { createMine } = require('../server/archive/mine');
+    const zedBracket = await relayUser('rs', '[RS] Zed');
+    await notes(zedBracket.id, 'notes about [RS] Zed');
+    const zed = await relayUser('rs', 'Zed');
+    await notes(zed.id, 'notes about Zed');
+    const c = (await chatLine('RS', '[RS] Zed', 'rs', 'zed line', minutesAgo(50))).lastInsertRowid;
+    await db.run(`INSERT INTO relay_name_claims (platform, name_key, subject_id, code_hash, created_at, expires_at, verified_at)
+        VALUES ('rs', '[rs] zed', 'key:zed-owner', 'x', ?, ?, ?)`, [new Date().toISOString(), new Date(Date.now() + 60e3).toISOString(), new Date().toISOString()]);
+    // The archive's answer for the chat copy, as archive.message gives it: Live's label, then the name's own.
+    const archive = { message: async (ref) => ({ message: { ref, author: { kind: 'relay', platform: 'rs', name: '[RS] [RS] Zed' } } }) };
+    const out = await createMine({ database: db, archive }).remove('key:zed-owner', 'rs', '[RS] Zed', { refs: [`c${c}`] });
+    assert.deepStrictEqual([out.ok, out.count], [true, 1]);
+    assert.strictEqual(await db.getChatAiSummary('relay', zedBracket.id, 'rolling'), null, 'the owner\'s notes are gone');
+    assert.ok(await db.getChatAiSummary('relay', zed.id, 'rolling'), 'Zed keeps his notes');
+});
+
+t('a removal recorded under "youtube" before any row: a later "yt" row of the name starts its notes after it', async () => {
+    const removal = require('../server/archive/removal').createRemovalRequests({ database: db });
+    await chatLine('YT', 'LateYt', 'yt', 'lateyt older line', minutesAgo(80));
+    await relayLog('LateYt', 'lateyt secret', 'youtube');
+    const line = await db.get("SELECT id FROM relay_log WHERE username_key = 'lateyt'");
+    await db.run("INSERT INTO archive_removal_requests (ref, source, reason) VALUES (?, 'relay', 'private')", [`l${line.id}`]);
+    const req = await db.get('SELECT id FROM archive_removal_requests WHERE ref = ?', [`l${line.id}`]);
+    assert.strictEqual((await removal.decide(req.id, 'remove', { by: 'mod' })).status, 'removed');
+    assert.ok((await db.getRelayUser('youtube', 'lateyt')).ai_notes_from);
+    const yt = await relayUser('yt', 'LateYt');
+    assert.strictEqual(yt.ai_notes_from, null, 'a fresh row under the other spelling');
+    reads.length = 0;
+    assert.strictEqual(await chatAi._refreshRelayUser(yt), false);
+    assert.deepStrictEqual(reads.filter((m) => m.startsWith('lateyt')), [], 'no line said before the removal is read');
+    assert.strictEqual(await db.getChatAiSummary('relay', yt.id, 'rolling'), null);
+});
+
+t('a chat copy that lands after its log line was taken out: never read for notes, though stamped after the cutoff', async () => {
+    const removal = require('../server/archive/removal').createRemovalRequests({ database: db });
+    const ru = await relayUser('kick', 'DelayFan');
+    await relayLog('DelayFan', 'delay secret', 'kick');
+    const line = await db.get("SELECT id FROM relay_log WHERE username_key = 'delayfan'");
+    await db.run("INSERT INTO archive_removal_requests (ref, source, reason) VALUES (?, 'relay', 'private')", [`l${line.id}`]);
+    const req = await db.get('SELECT id FROM archive_removal_requests WHERE ref = ?', [`l${line.id}`]);
+    assert.strictEqual((await removal.decide(req.id, 'remove', { by: 'mod' })).status, 'removed');
+    const from = (await db.getRelayUser('kick', 'delayfan')).ai_notes_from;
+    const later = new Date(Date.parse(`${from.replace(' ', 'T')}Z`) + 2000).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '');
+    // The copy is stamped when it lands (chat_messages.timestamp DEFAULT ov_now()), after the removal.
+    await chatLine('Kick', 'DelayFan', 'kick', 'delay secret', later);
+    await chatLine('Kick', 'DelayFan', 'kick', 'delay fresh', later);
+    reads.length = 0;
+    assert.strictEqual(await chatAi._refreshRelayUser(await db.getRelayUser('kick', 'delayfan')), true);
+    assert.deepStrictEqual([...new Set(reads.filter((m) => m.startsWith('delay')))], ['delay fresh'], 'only the line said after');
+    assert.ok(!/delay secret/.test(JSON.stringify(await db.getChatAiSummary('relay', ru.id, 'rolling'))));
+});
+
 t.run(() => h && h.close());
