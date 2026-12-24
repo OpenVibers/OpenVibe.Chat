@@ -315,6 +315,81 @@ t('acceptance-announcement: a sound or /tts is announced only once the queue tak
     await watch3.next((m) => m.type === 'tts' && m.message === 'now it fits');
 });
 
+t('refusal-costs: a refused sound leaves the stream\'s sound window, a relayed person is one requester, a failed /tts is not shown', async () => {
+    const ctxMod = require('../server/live-context');
+    const sb = require('../server/chat/soundboard-service');
+    const limits = tts.getQueueLimits();
+    const sid = async (title) => { const id = h.addStream(streamer.id, channelId, { title }); await h.ctx.sync(); return id; };
+    // Another live process's clip is playing (a fresh lease: nothing here touches it); `waiting` more wait behind it.
+    const fill = async (stream, waiting, identityKey = null) => {
+        await h.db.run(`INSERT INTO audio_requests (room, stream_id, kind, state, label, payload, identity_key, claimed_by, lease_until, started_at, attempts, created_at)
+                        VALUES (?, ?, 'tts', 'playing', 'filler', '{}', ?, 'proc-elsewhere', ?, ?, 1, ?)`, [`stream:${stream}`, stream, identityKey, Date.now() + 600000, Date.now(), Date.now()]);
+        for (let i = 0; i < waiting; i++) {
+            await h.db.run(`INSERT INTO audio_requests (room, stream_id, kind, state, label, payload, identity_key, created_at)
+                            VALUES (?, ?, 'tts', 'queued', 'filler', '{}', ?, ?)`, [`stream:${stream}`, stream, identityKey, Date.now()]);
+        }
+    };
+    // The waiting ones are skipped; the other process's clip still plays, so nothing here is played (or fetched).
+    const drain = async (stream) => { await h.db.run("UPDATE audio_requests SET state = 'skipped' WHERE room = ? AND state = 'queued'", [`stream:${stream}`]); };
+    const pending = async (stream, where = '1 = 1', params = []) => Number((await h.db.get(
+        `SELECT COUNT(*) AS n FROM audio_requests WHERE room = ? AND state IN ('queued', 'playing') AND ${where}`, [`stream:${stream}`, ...params])).n);
+    const fakeWs = () => { const got = []; return { got, readyState: 1, bufferedAmount: 0, send: (s) => got.push(JSON.parse(s)) }; };
+
+    // 1. Channel !sounds (the ingress entry Live's relays use): 15 refused while the room is full, then it drains.
+    const full = await sid('Full, then free');
+    await fill(full, limits.maxGlobal - 1);
+    const stream = await ctxMod.ensureStream(full);
+    const relayed = (n) => ({ username: `[Twitch] fan${n}`, role: 'external', sourcePlatform: 'twitch' });
+    for (let n = 0; n < 15; n++) await h.chatServer.triggerChannelSound(null, { streamId: full, user: null, anonId: null }, stream, 'honk', [], relayed(n));
+    assert.strictEqual(await pending(full), limits.maxGlobal, 'all 15 were refused');
+    await drain(full);
+    await h.chatServer.triggerChannelSound(null, { streamId: full, user: null, anonId: null }, stream, 'honk', [], relayed(99));
+    assert.strictEqual(await pending(full, "kind = 'channel-sound'"), 1,
+        'the room has places again: the refused 15 did not use up its sound window ("Too many sounds are playing")');
+
+    // 2. 101soundboards clips: the same window, refused the same way.
+    const saved = { isConfigured: sb.isConfigured, getSoundboardAudio: sb.getSoundboardAudio };
+    sb.isConfigured = () => true;
+    sb.getSoundboardAudio = async (id) => ({ soundId: String(id), title: `clip ${id}`, sourceUrl: `https://www.101soundboards.com/sounds/${id}`, audio: wav(0.3).toString('base64'), mimeType: 'audio/wav' });
+    try {
+        const board = await sid('Soundboard, full then free');
+        await fill(board, limits.maxGlobal - 1);
+        let last = null;
+        for (let n = 0; n < 15; n++) {
+            last = fakeWs();
+            await h.chatServer.processSoundboard(last, { streamId: board, channelUserId: streamer.id, user: null, anonId: `sb-anon-${n}` }, `!sb ${1000 + n}`);
+        }
+        assert.ok(last.got.some((m) => m.type === 'system' && /queue here is full/.test(m.message)), 'refused as full');
+        await drain(board);
+        const next = fakeWs();
+        await h.chatServer.processSoundboard(next, { streamId: board, channelUserId: streamer.id, user: null, anonId: 'sb-anon-next' }, '!sb 2000');
+        assert.deepStrictEqual(next.got.filter((m) => m.type === 'system').map((m) => m.message), []);
+        assert.strictEqual(await pending(board, 'identity_key = ?', ['anon:sb-anon-next']), 1, 'the clip is queued');
+    } finally { Object.assign(sb, saved); }
+
+    // 3. A relayed chatter's lines are read under `<platform>:<name>` (Live's relays): their sounds count with them.
+    const rs = await sid('Relayed requester');
+    await fill(rs, limits.maxPerUser - 1, 'rs:robofan');
+    const rsStream = await ctxMod.ensureStream(rs);
+    await h.chatServer.triggerChannelSound(null, { streamId: rs, user: null, anonId: null }, rsStream, 'honk', [], { username: 'robofan', role: 'external', sourcePlatform: 'rs' });
+    assert.strictEqual(await pending(rs), limits.maxPerUser, 'robofan already has their limit waiting: the sound is refused');
+    assert.strictEqual(Number((await h.db.get("SELECT COUNT(*) AS n FROM chat_messages WHERE stream_id = ? AND message_type = 'channel-sound'", [rs])).n), 0, 'and not announced');
+
+    // 4. /tts whose queueing fails is not shown as if it would be read; its requester is told.
+    const broken = await sid('Queue down');
+    const watcher = await joined(h.addUser('watcher5'), '198.51.100.130', broken);
+    const reader = await joined(h.addUser('reader5'), '198.51.100.131', broken);
+    const enqueue = aq.enqueue;
+    aq.enqueue = async (req) => { if (req.kind === 'tts') throw new Error('connection terminated'); return enqueue(req); };
+    try {
+        reader.sendJson({ type: 'chat', message: '/tts this will not be read' });
+        const told = await reader.next((m) => m.type === 'system' && /TTS/.test(m.message));
+        assert.strictEqual(told.message, 'Could not queue that TTS right now: try again.');
+        await h.settle(reader, watcher);
+    } finally { aq.enqueue = enqueue; }
+    assert.ok(!watcher.all.some((m) => m.type === 'tts' && m.message === 'this will not be read'), 'the room is not shown a /tts that will not be read');
+});
+
 // ── A restart, step by step: injected clock, timers, instance id and performer gates, no sleeps ─────────────
 // The same instance id (a restarted process) lives three lives on one database; every wait is a hand-fired timer
 // or a gate the test opens, so each ordering the old code left to chance is forced: a pump asked for while

@@ -2007,6 +2007,7 @@ class ChatServer {
             this.soundboardRateLimits.set(rateKey, now);
             streamWindow.count += 1;
             this.soundboardStreamLimits.set(client.streamId, streamWindow);
+            const windowSlot = { streamId: client.streamId, start: streamWindow.windowStart };
 
             const username = relay ? relay.username
                 : (client.user ? (client.user.display_name || client.user.username) : (guestLabels.nameOf(client) || 'someone'));
@@ -2017,12 +2018,16 @@ class ChatServer {
                 kind: 'channel-sound',
                 streamId: client.streamId,
                 requestedBy: username,
-                identityKey: relay ? `relay:${relay.username}` : (client.user ? `user:${client.user.username}` : `anon:${client.anonId}`),
+                // A relayed chatter's lines are read under `<platform>:<name>` (Live's relays send that identity_key), so
+                // their sounds count against the same per-requester limit as their TTS.
+                identityKey: relay ? `${relay.sourcePlatform || 'relay'}:${relay.username}` : (client.user ? `user:${client.user.username}` : `anon:${client.anonId}`),
                 label: `!${cmd}`,
                 payload: { username, title: `!${cmd}`, file: sound.url, mimeType: sound.mime || 'audio/mpeg', seconds: Number(sound.duration_seconds) || 0, pitch: mods.pitch, speed: mods.speed, pitchShift: mods.pitchShift },
                 start: false,
             });
             if (!admitted.queued) {
+                // Nothing plays: the room's sound window is not spent on it.
+                this._returnSoundWindowSlot(windowSlot);
                 if (ws && admitted.reason === 'full') this.sendTo(ws, { type: 'system', message: audioQueueRefusal(admitted) });
                 return;
             }
@@ -2172,6 +2177,11 @@ class ChatServer {
                     );
                     if (queued && !queued.queued && queued.reason === 'full') {
                         this.sendTo(ws, { type: 'system', message: audioQueueRefusal(queued) });
+                        break;
+                    }
+                    // Queueing it failed (the database): it will not be read, so the room is not shown it either.
+                    if (queued && !queued.queued && queued.reason === 'error') {
+                        this.sendTo(ws, { type: 'system', message: 'Could not queue that TTS right now: try again.' });
                         break;
                     }
                     await this._broadcastToRoom(client, ttsMsg);
@@ -2501,8 +2511,8 @@ class ChatServer {
     // the audio is delivered to the channel room rather than a stream room.
     //
     // Queues the utterance (./audio-queue.js); it is synthesized and sent when its turn comes.
-    // Returns the queue's answer ({ queued, id } or { queued: false, reason }) or undefined when
-    // the message is not read at all.
+    // Returns the queue's answer ({ queued, id } or { queued: false, reason }; reason 'error' when queueing
+    // failed) or undefined when the message is not read at all.
     async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null) {
         // Queue accounting key: per-stream when live, per-channel when offline.
         const queueKey = streamId || (channelUserId ? `ch:${channelUserId}` : null);
@@ -2547,6 +2557,7 @@ class ChatServer {
             return r;
         } catch (err) {
             console.error('[TTS] queue error:', err.message);
+            return { queued: false, reason: 'error' };
         }
     }
 
@@ -2671,6 +2682,15 @@ class ChatServer {
     }
 
     /**
+     * Give back a stream's sound-window slot (SOUNDBOARD_STREAM_MAX_PER_WINDOW) taken for a sound the audio queue then
+     * refused: only in the window it was taken from (a new window has started at 0).
+     */
+    _returnSoundWindowSlot(slot) {
+        const w = slot && this.soundboardStreamLimits.get(slot.streamId);
+        if (w && w.windowStart === slot.start && w.count > 0) w.count -= 1;
+    }
+
+    /**
      * Process a chat message for 101soundboards links or !sb commands.
      * Fetches the audio, caches it, and broadcasts to stream clients.
      */
@@ -2734,6 +2754,7 @@ class ChatServer {
             }
             streamWindow.count++;
             this.soundboardStreamLimits.set(streamId, streamWindow);
+            const windowSlot = { streamId, start: streamWindow.windowStart };
 
             const result = await soundboard.getSoundboardAudio(parsed.soundId);
             if (!result) {
@@ -2761,6 +2782,8 @@ class ChatServer {
                 start: false,
             });
             if (!admitted.queued) {
+                // Nothing plays: the room's sound window is not spent on it.
+                this._returnSoundWindowSlot(windowSlot);
                 if (admitted.reason === 'full') this.sendTo(ws, { type: 'system', message: audioQueueRefusal(admitted) });
                 return;
             }
