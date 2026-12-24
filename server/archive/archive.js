@@ -48,7 +48,7 @@
  * (timestamp, ref); after/before are inclusive ISO timestamp bounds.
  */
 const { platformOf } = require('../chat/relay-visibility');
-const { createBlackouts } = require('./blackouts');
+const { createBlackouts, BAR } = require('./blackouts');
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ROOM_KINDS = "('community', 'party')";
 
@@ -205,7 +205,7 @@ function createChatArchive(db) {
             rm.user_id AS _uid, rm.subject_id AS _subject, NULL AS _snap_name,
             cu.username AS _ctx_username, cu.display_name AS _ctx_display, cu.subject_id AS _ctx_subject,
             NULL AS _platform, false AS _is_anon, NULL AS _is_global,
-            rm.message AS text, NULL::bigint AS reply_to_id, NULL AS edited_at,
+            rm.message AS text, NULL::bigint AS reply_to_id, rm.edited_at AS edited_at,
             NULL AS _relay_channel, NULL AS _relay_channel_name`;
 
     const LOG_COLS = `SELECT 'l' || rl.id AS ref, rl.id AS numeric_id, 'log' AS source, rl.sent_at AS ts,
@@ -370,7 +370,7 @@ function createChatArchive(db) {
         return db.transaction(() => messageSnapshot(ref, opts), { isolation: 'repeatable read' });
     }
 
-    async function messageSnapshot(ref, { context = 10 } = {}) {
+    async function messageSnapshot(ref, { context = 10, origin = false } = {}) {
         const parsed = parseRef(ref);
         if (!parsed) return null;
         const target = await fetchRaw(parsed.source, parsed.id);
@@ -398,7 +398,44 @@ function createChatArchive(db) {
             }
         }
         const { cover } = await blackouts.load();
-        return { message: shape(target, cover), before: before.reverse().map((r) => shape(r, cover)), after: after.map((r) => shape(r, cover)) };
+        return { message: shape(target, cover), before: before.reverse().map((r) => shape(r, cover)), after: after.map((r) => shape(r, cover)),
+            ...(origin ? { origin: await originOf(target, cover) } : {}) };
+    }
+
+    // Where one line came from, for its own page, in the same snapshot as the line: the room's name (a room line), the
+    // OpenVibe.Chat message a relay log row was copied from (source_ref; rows logged straight from a relay have none),
+    // and whether a bar covers words in it, its name or its room. A bar the writer typed is not a cover.
+    async function originOf(row, cover) {
+        let room = null, copiedFrom = null;
+        if (row.source === 'room') {
+            const r = await db.get('SELECT r.name, r.slug, s.name AS server_name FROM rooms r LEFT JOIN chat_servers s ON s.id = r.server_id WHERE r.id = ?', [row.room_id]);
+            if (r) room = { name: r.name || r.slug, server: r.server_name || null };
+        } else if (row.source === 'log') {
+            const l = await db.get('SELECT source_ref FROM relay_log WHERE id = ?', [row.numeric_id]);
+            copiedFrom = l && /^c\d+$/.test(String(l.source_ref || '')) ? l.source_ref : null;
+        }
+        const bars = (t) => String(t).normalize('NFC').split(BAR).length;
+        const covered = [row.text, authorOf(row).name, row._relay_channel_name, room && room.name, room && room.server]
+            .some((t) => typeof t === 'string' && bars(cover(t)) > bars(t));
+        return { covered, copiedFrom, room: room && { name: cover(room.name), server: room.server && cover(room.server) } };
+    }
+
+    // A line that was in the public log and was taken out: removed (a moderator, an approved request, "Your lines in the log"),
+    // deleted, or its person left the log. Only the place rules are asked here, never the words, the name or the time, and
+    // never for a line that was not public: a private room's line, a whisper or a filtered line reads as never there.
+    async function removed(ref) {
+        const p = parseRef(ref);
+        if (!p) return false;
+        const optOut = (t) => `EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(${t}.subject_id, cu.subject_id))`;
+        if (p.source === 'log') return !!(await db.get("SELECT 1 AS x FROM relay_log rl WHERE rl.id = ? AND rl.platform IN ('rs', 'twitch', 'kick', 'youtube') AND rl.archive_removed_at IS NOT NULL", [p.id]));
+        if (p.source === 'room') {
+            return !!(await db.get(`SELECT 1 AS x FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id
+                WHERE rm.id = ? AND rm.was_public = 1 AND r.kind IN ${ROOM_KINDS} AND COALESCE(r.assistant, 0) = 0 AND NOT (COALESCE(r.workspace, 0) = 1 AND r.slug = 'staff')
+                  AND (rm.is_deleted = 1 OR rm.archive_removed_at IS NOT NULL OR ${optOut('rm')})`, [p.id]));
+        }
+        return !!(await db.get(`SELECT 1 AS x FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id
+            WHERE cm.id = ? AND ${CHAT_SCOPED} AND cm.message_type = 'chat' AND COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL
+              AND (cm.is_deleted = 1 OR cm.archive_removed_at IS NOT NULL OR ${optOut('cm')})`, [p.id]));
     }
 
     async function person(name, opts = {}) {
@@ -564,7 +601,7 @@ function createChatArchive(db) {
         })).filter((r) => r.slug && r.day && r.messages > 0);
     }
 
-    return { messages, search, message, person, personPage, relayDays, publicDays, busiestRooms };
+    return { messages, search, message, removed, person, personPage, relayDays, publicDays, busiestRooms };
 }
 
 module.exports = { createChatArchive, timeBound, PUBLIC_DAYS_MAX };

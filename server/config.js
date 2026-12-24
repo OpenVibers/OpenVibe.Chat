@@ -215,6 +215,10 @@ module.exports = {
     // takes its own lines out. ON by default since 2026-12-23, like the log itself. CHAT_LOGS_MINE=0 leaves it to signed-in
     // staff: for everybody else there is no such page and no link to it.
     logsMine: { open: bool(process.env.CHAT_LOGS_MINE, true) },
+    // "Where this line came from" on a line's page (/logs/m/:ref): the site, the room, the time to the second, the id it was
+    // copied from, "we never edit a line", covered words, and "taken out" for a line that was public and was removed. Off by
+    // default: CHAT_LOGS_ORIGIN=1 shows it to everybody; off, signed-in staff see it and the page is as before for the rest.
+    logsOrigin: { open: bool(process.env.CHAT_LOGS_ORIGIN, false) },
 
     // Custom emotes (Live's /api/emotes moved here, plan T3 step 1). Uploaded image bytes go to
     // OpenVibe.Media (media, below); the limits and provider cache TTLs are Live's own values.
