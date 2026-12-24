@@ -14,6 +14,7 @@
  *   GET /logs/u/:name (?platform=)              a person's archived messages, newest first, paged
  *   GET /logs/u?name=                           form entry point, redirects to /logs/u/:name
  *   GET /logs/m/:ref                            one message with context, the permalink
+ *                                               and where it came from (config.logsOrigin; off = staff only), or that it was taken out
  *   GET /logs/search?q=&in=&from=&platform=&after=&before=
  *   GET /logs/blackouts                         the words the log covers with a bar; administrators only, POST adds, POST /:id/delete removes
  *   GET /logs/sitemap.xml                       global, room, channel and relay day pages with visible messages (62 days)
@@ -34,7 +35,7 @@ const rateLimit = require('express-rate-limit');
 const seo = require('openvibe-shared/seo');
 const { renderPage, esc } = require('../web/layout');
 const {
-    CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, dayTitle, dayChip, whenWords, tzQuery, icon,
+    CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
     platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote, bars,
 } = require('./look');
 const { createChatArchive, timeBound, LOG_OFF_SETTLE_MIN } = require('./archive');
@@ -260,9 +261,45 @@ function createLogRoutes({ config }) {
         });
     }));
 
+    // "Where this line came from" (config.logsOrigin; off: signed-in staff only). Off, the line's page is as it was before.
+    const originOpen = !!(config.logsOrigin && config.logsOrigin.open);
+    const originFor = (actor) => {
+        const user = actor && actor.kind === 'user' ? actor.user : null;
+        return originOpen || !!(user && !user.is_banned && require('../auth/permissions').can(user, 'staff.moderation.logs'));
+    };
+    const gone = (req, res, actor) => send(req, res, {
+        actor, status: 404, title: 'Taken out of the log', path: req.path, robots: 'noindex, follow',
+        description: 'This line was in the public chat log and was taken out.',
+        body: `<h1>This line was taken out of the log</h1><p class="ov-logs-sub">It was public. Its writer or a moderator took it out, so the log no longer shows its words, who wrote it or when.</p><div class="ov-logs-acts"><a class="ov-logs-chip" href="/logs">${icon('list')} All chat logs</a></div>`,
+    });
+    // Where it came from: the site, the room, the time to the second, the id it was copied from; that we never edit a line;
+    // and, when it is so, that a bar covers words or that its writer edited it.
+    function originHtml(m, origin, place, tz) {
+        const outside = m.source === 'log' ? m.relayChannel.platform : m.author.kind === 'relay' ? platformOf(m.author.platform) : null;
+        const site = outside ? platformName(outside) : 'OpenVibe.Chat';
+        const room = m.source === 'room' ? (origin.room ? [origin.room.server, origin.room.name].filter(Boolean).join(' · ') : 'A public room') : place.name;
+        const zone = tz || 'UTC';
+        const id = (ref) => `message <code>${esc(ref)}</code> on OpenVibe.Chat`;
+        const notKept = outside ? ` We did not keep ${esc(platformName(outside))}'s own id for it.` : '';
+        const from = m.source !== 'log' ? `The ${id(m.ref)}.${notKept}`
+            : origin.copiedFrom ? `The ${id(origin.copiedFrom)}.${notKept}` : `${notKept.trim()} In this log it is <code>${esc(m.ref)}</code>.`;
+        const row = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
+        return `<section class="ov-logs-from" aria-labelledby="where-from"><h2 id="where-from">${icon('history')} Where this line came from</h2><dl>`
+            + row('Site', esc(site)) + row('Room', bars(esc(room)))
+            + row('Sent', `<time datetime="${esc(isoOf(m.timestamp))}">${esc(exactWords(m.timestamp, tz))} ${esc(zone)}</time>`)
+            + row('Copied from', from) + '</dl>'
+            + '<p><b>We never edit a line.</b> You see it as it came to us.</p>'
+            + (origin.covered ? '<p>Some words are covered with a black bar: they are private, like a real name or an address. Nothing else is changed.</p>' : '')
+            + (m.editedAt ? `<p>Its writer edited it on <time datetime="${esc(isoOf(m.editedAt))}">${esc(exactWords(m.editedAt, tz))} ${esc(zone)}</time>. You see the last version.</p>` : '')
+            + '</section>';
+    }
+
     router.get('/logs/m/:ref', wrap(async (req, res) => {
-        const found = await archive.message(req.params.ref, { context: 10 });
-        if (!found) return notFound(req, res, 'That message');
+        const found = await archive.message(req.params.ref, { context: 10, origin: true });
+        if (!found) {
+            const viewer = await viewerOf(req).catch(() => ({ kind: 'anonymous' }));
+            return originFor(viewer) && await archive.removed(req.params.ref) ? gone(req, res, viewer) : notFound(req, res, 'That message');
+        }
         const m = found.message;
         const where = m.source === 'room' ? 'room message' : m.scope === 'global' ? 'global chat message' : 'channel chat message';
         // The answer to a removal request sits in the removal section: the redirect lands there (#request-removal),
@@ -304,6 +341,7 @@ function createLogRoutes({ config }) {
                 + `<blockquote${m.text.length > 110 ? ' class="long"' : ''}>${bars(esc(m.text))}</blockquote>`
                 + `<div class="ov-logs-acts"><button class="ov-logs-chip" type="button" data-copy="${esc(`${site}/logs/m/${m.ref}`)}" hidden>${icon('link')} <span>Copy link</span></button>`
                 + (by ? chip(by, 'user', `Everything from ${who}`) : '') + (place.href ? chip(place.href, 'calendar', 'The whole day') : '') + '</div></figure>'
+                + (originFor(actor) ? originHtml(m, found.origin, place, tz) : '')
                 + `<h2>${icon('chat')} The chat around it</h2>`
                 + messageList([...found.before, m, ...found.after], { tz, place: place.key, target: m.ref })
                 + `<p class="ov-logs-sub" style="margin-top:1rem">${zoneNote(tz)}</p>`
