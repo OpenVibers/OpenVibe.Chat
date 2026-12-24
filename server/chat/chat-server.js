@@ -132,6 +132,9 @@ class ChatServer {
         this._blockMemo = new WeakMap();
         ctx.onChannelSettings(async (channelId, settings) => await this._channelSettingsSeen(channelId, settings));
         ctx.onStreamLive(async (stream) => await this._followNewStream(stream));
+        // Global's go-live cards follow their stream: past when it ends, live again when it resumes (live-cards.js).
+        ctx.onStreamLive(async (stream) => await require('./live-cards').streamChanged(this, stream && stream.id));
+        ctx.onStreamEnded(async (streamId) => { await ctx.refreshStream(streamId); await require('./live-cards').streamChanged(this, streamId); });
         this.heartbeatInterval = null;
         // TTS and sound requests queue in Chat's database (./audio-queue.js), one room at a time.
         /** @type {Map<string, number>} `${streamId}:${userKey}` → last soundboard trigger */
