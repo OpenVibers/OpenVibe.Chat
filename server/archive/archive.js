@@ -15,7 +15,8 @@
  *     rooms or servers, whispers, or the support inbox.
  *   - removed stays removed: is_deleted, archive_removed_at (archive-only removal approval),
  *     is_filtered and any auto_delete_at row never appears; an opted-out person (archive_opt_outs, by subject) loses
- *     every message at once. Native account messages with no subject stay out too —
+ *     every message at once; a relayed name whose log was switched off (archive_name_offs) loses the lines it said
+ *     while it was off. Native account messages with no subject stay out too —
  *     projection present or missing (neither table requires a matching ctx_users row):
  *     relay and guest rows (no user_id) and explicit AI room replies are unaffected.
  *     A deleted account's rows stay in under their stamped subject.
@@ -54,6 +55,37 @@ const ROOM_KINDS = "('community', 'party')";
 
 const PUBLIC_DAYS_MAX = 10000;
 const LIST_PAGE_MAX = 100;
+// A relayed name's log switched back on (archive_name_offs.on_at): its chat copies stay out this many minutes longer, since a
+// copy carries only its arrival time and Live's retries of a send end within about nine minutes (chat-client RETRY_MS).
+const LOG_OFF_SETTLE_MIN = 15;
+
+// after/before (chat.archive-request@1): an ISO date or instant, read inclusively. A bare date as the
+// upper bound runs to the end of that day, so "from 2026-12-22 to 2026-12-22" is that whole day, not
+// its first millisecond. Anything else (a typo, 2026-13-45, "lastweek", an offset like +99:99) is
+// undefined: callers refuse it, because ov_ts would read it as NULL and the answer would look like an
+// empty archive. What ov_ts reads must pass: years 0001-0099, up to nine fraction digits (Go's
+// RFC3339Nano, .NET's "o"), RFC 3339's lower-case t and z, and offsets up to PostgreSQL's +-15:59.
+// Only ASCII spaces may stand before the zone: JavaScript's \s also takes a no-break or ideographic space,
+// which ov_ts reads as NULL. An absent or empty bound is no bound; a bound of only spaces was supplied and is not
+// a time, so it refuses too (it must never widen the read to every date). A date as the upper bound ends at the last
+// microsecond of the day: ov_ts keeps microseconds, so a .999 cutoff would drop a message stored at .999500.
+const BOUND_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?[ \t\n\v\f\r]*(?:Z|[+-](\d{2})(?::?(\d{2}))?)?)?$/;
+function timeBound(value, edge) {
+    if (value == null) return null;
+    const raw = String(value);
+    if (raw === '') return null;
+    const s = raw.trim().toUpperCase();
+    if (!s) return undefined;
+    const m = BOUND_RE.exec(s);
+    if (!m) return undefined;
+    const [, y, mo, d, hh = '00', mi = '00', ss = '00', oh = '00', om = '00'] = m;
+    const day = new Date(0);
+    day.setUTCFullYear(Number(y), Number(mo) - 1, Number(d));   // Date.UTC would read years 0-99 as 1900-1999
+    if (Number(y) < 1 || day.getUTCFullYear() !== Number(y) || day.getUTCMonth() !== Number(mo) - 1 || day.getUTCDate() !== Number(d)
+        || Number(hh) > 23 || Number(mi) > 59 || Number(ss) > 59 || Number(oh) > 15 || Number(om) > 59) return undefined;
+    if (m[4] === undefined) return `${s}T${edge === 'before' ? '23:59:59.999999' : '00:00:00.000000'}Z`;
+    return s;
+}
 
 function createChatArchive(db) {
     const blackouts = createBlackouts({ database: db });   // words covered with a black bar in every answer
@@ -140,6 +172,14 @@ function createChatArchive(db) {
     const relayPlatform = `COALESCE(${sourcePlatform}, ${bracketPlatform}, ${colonPlatform})`;
     const relayHandle = `CASE WHEN ${bracketPlatform} IS NOT NULL THEN substring(${relayName} from '^\\[[A-Za-z]+\\]${wsClass}*(.*)$') WHEN ${colonPlatform} IS NOT NULL THEN substring(${relayName} from '^[A-Za-z]+:(.*)$') ELSE ${relayName} END`;
     const relayChannel = `COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = COALESCE((SELECT s.user_id FROM ctx_streams s WHERE s.id = cm.stream_id), cm.channel_user_id)))`;
+    // "Switch the log off for this name" (/logs/mine, migration 0121): a relayed name's line said while its log was off
+    // stays out. A log line counts by the time it was sent and the time it was logged, so a late retry stays out too.
+    // A chat copy carries only the time it reached Chat: a copy of a line said while off can first arrive after the switch
+    // back on (Live retries a send for about nine minutes), so for a copy the time off ends LOG_OFF_SETTLE_MIN minutes later.
+    const offDuring = (ts, settle = '') => `(ov_ts(${ts}) >= ov_ts(nf.off_at) AND (nf.on_at IS NULL OR ov_ts(${ts}) < ov_ts(nf.on_at)${settle}))`;
+    // name_key is folded by JavaScript (nameKeyOf, logRelayMessage); cm.username is COLLATE "C", whose lower() folds ASCII
+    // only, so the chat copy's handle is folded with the ICU root collation (as server/chat/internal-reads.js does).
+    const relayKey = `lower((${trim(relayHandle)}) COLLATE "und-x-icu")`;
     const CHAT_PUBLIC = `cm.is_deleted = 0 AND cm.archive_removed_at IS NULL AND COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL AND cm.message_type = 'chat'
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(cm.subject_id, cu.subject_id))
         AND (cm.user_id IS NULL OR COALESCE(cm.subject_id, cu.subject_id) IS NOT NULL)
@@ -147,7 +187,9 @@ function createChatArchive(db) {
             WHERE (hr.channel_id IS NULL OR hr.channel_id = ${relayChannel})
               AND ${platform('hr.platform')} = ${relayPlatform}
               AND lower(${trim('hr.external_username')}) = lower(${trim(relayHandle)}))
-        AND (${relayPlatform} IS NULL OR (cm.stream_id IS NULL AND cm.channel_user_id IS NULL) OR ${relayChannel} IS NOT NULL)`;
+        AND (${relayPlatform} IS NULL OR (cm.stream_id IS NULL AND cm.channel_user_id IS NULL) OR ${relayChannel} IS NOT NULL)
+        AND (cm.user_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM archive_name_offs nf
+            WHERE nf.platform = ${relayPlatform} AND nf.name_key = ${relayKey} AND ${offDuring('cm.timestamp', ` + interval '${LOG_OFF_SETTLE_MIN} minutes'`)}))`;
     // Only global chat is archived today: a channel/stream ID does not prove publicity.
     const CHAT_SCOPED = '(cm.is_global = 1)';
     const platformFilter = (v, parts, params) => {
@@ -189,7 +231,9 @@ function createChatArchive(db) {
             rl.message AS text, NULL::bigint AS reply_to_id, NULL AS edited_at,
             rl.external_channel AS _relay_channel, rl.external_channel_name AS _relay_channel_name`;
     const LOG_FROM = 'relay_log rl';
-    const LOG_PUBLIC = "rl.platform IN ('rs', 'twitch', 'kick', 'youtube') AND rl.archive_removed_at IS NULL";
+    const LOG_PUBLIC = `rl.platform IN ('rs', 'twitch', 'kick', 'youtube') AND rl.archive_removed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM archive_name_offs nf WHERE nf.platform = rl.platform AND nf.name_key = COALESCE(rl.sender_key, rl.username_key)
+            AND (${offDuring('rl.sent_at')} OR ${offDuring('rl.logged_at')}))`;
 
     function authorOf(row) {
         if (row._ctx_username || row._ctx_display) {
@@ -228,10 +272,12 @@ function createChatArchive(db) {
         const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform, relayOnly: scope === 'relay' }) : null;
         // Channel/stream scope: deliberately empty until Live confirms a stream is
         // public (see CHAT_SCOPED) -- a channel id alone proves no visibility.
+        const after = timeBound(opts.after, 'after'), before = timeBound(opts.before, 'before');
         const timePred = (expr, params) => {
             const parts = [];
-            if (opts.after) { parts.push(`ov_ts(${expr}) >= ov_ts(?)`); params.push(String(opts.after)); }
-            if (opts.before) { parts.push(`ov_ts(${expr}) <= ov_ts(?)`); params.push(String(opts.before)); }
+            if (after === undefined || before === undefined) return ['1 = 0'];   // not a time: nothing matches it
+            if (after) { parts.push(`ov_ts(${expr}) >= ov_ts(?)`); params.push(after); }
+            if (before) { parts.push(`ov_ts(${expr}) <= ov_ts(?)`); params.push(before); }
             return parts;
         };
         const searchPred = (expr, params) => {
@@ -538,4 +584,4 @@ function createChatArchive(db) {
     return { messages, search, message, person, personPage, relayDays, publicDays, busiestRooms };
 }
 
-module.exports = { createChatArchive, PUBLIC_DAYS_MAX };
+module.exports = { createChatArchive, timeBound, PUBLIC_DAYS_MAX, LOG_OFF_SETTLE_MIN };

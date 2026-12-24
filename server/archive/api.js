@@ -9,6 +9,8 @@
  *   GET /api/v1/archive/search?q=          whole-word full-text search (q required)
  *   GET /api/v1/archive/messages/:id       one message with its neighbours
  *   GET /api/v1/archive/people/:name       one person's identity, counts and newest page
+ *   POST /api/v1/archive/claims            reserved for private relay-name claims (disabled in the app)
+ *   GET /api/v1/archive/claims             reserved for the caller's private claims (disabled in the app)
  *
  * Mounted in app.js with the shared API middleware (CORS, the per-address /api limiter,
  * ban checks, then limits.identify + limits.reads('chat.archive.read')): anonymous reads
@@ -22,7 +24,8 @@
  */
 const express = require('express');
 const rateLimit = require('express-rate-limit');
-const { createChatArchive } = require('./archive');
+const { createChatArchive, timeBound } = require('./archive');
+const { mountRelayClaimRoutes } = require('./claims-api');
 
 const ANON_PER_ADDRESS_MINUTE = 60;
 
@@ -134,7 +137,7 @@ function pageOpts({ order, limit, platform, cursor }) {
     return { opts: { order, limit: capped, platform: platform || undefined, cursor: cursor || undefined } };
 }
 
-function createArchiveApi() {
+function createArchiveApi({ relayClaims = null } = {}) {
     const archive = createChatArchive(require('../db/database'));
     const router = express.Router();
 
@@ -170,6 +173,9 @@ function createArchiveApi() {
         }
         const page = pageOpts(query);
         if (page.error) return page;
+        if (timeBound(after, 'after') === undefined || timeBound(before, 'before') === undefined) {
+            return { error: 'after and before must be an ISO date (2026-12-01) or instant (2026-12-01T10:00:00Z)' };
+        }
         if (scope === 'global' && hasRoomFilter) return { error: 'room filters need scope=room or no scope, not scope=global' };
         if (roomSlug && serverSlug) return { error: 'roomSlug names a standalone room; pair serverSlug with channelSlug instead' };
         if (channelSlug && !serverSlug) return { error: 'channelSlug needs serverSlug' };
@@ -218,6 +224,8 @@ function createArchiveApi() {
         const { person, messages, nextCursor } = await archive.personPage(name, opts);
         return send(res, { ok: true, person: personV1(person), messages: messages.map(messageV1), nextCursor });
     }));
+
+    mountRelayClaimRoutes(router, relayClaims || undefined);
 
     // Read failures answer the contracts envelope too (never internals).
     router.use((err, req, res, next) => {

@@ -342,7 +342,8 @@ router.delete('/messages/:id', requireAuth, limits('chat.message.delete', { minu
         const row = await db.get('SELECT id, user_id, stream_id, is_deleted FROM chat_messages WHERE id = ?', [id]);
         if (!row || row.is_deleted) return res.status(404).json({ error: 'No such message' });
         if (!row.user_id || Number(row.user_id) !== Number(req.user.id)) return res.status(403).json({ error: 'You can delete only your own messages' });
-        await db.deleteChatMessage(id, req.user.id);
+        // Two clicks at once both read it undeleted: only the one that deleted it announces and logs it.
+        if (!(await db.deleteChatMessage(id, req.user.id)).changes) return res.status(404).json({ error: 'No such message' });
         const chatServer = require('./chat-server');
         await chatServer._broadcastDeletedMessages(row.stream_id || null, [id]);
         try {
@@ -407,8 +408,11 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
         const replyToId = req.body.reply_to_id ? parseInt(req.body.reply_to_id) : null;
         let replyTo = null;
         if (replyToId) {
-            const parent = await db.getChatMessageById(replyToId);
-            if (parent && (await relayVisibility.filter([parent])).length && !parent.is_deleted) {
+            // This reply goes to Global, so it quotes only a line Global shows (history-store shownInGlobal): not one
+            // that is deleted or past its expiry (even in the seconds before the sweep retires it), and not a channel
+            // line Global hides, which its readers never saw there.
+            const parent = await historyStore.shownInGlobal(replyToId);
+            if (parent) {
                 replyTo = {
                     id: parent.id,
                     username: parent.username,
@@ -465,7 +469,8 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
                 message_type: 'chat',
                 is_global: true,
                 is_filtered: filterResult.safe ? 0 : 1,
-                reply_to_id: replyToId,
+                // Kept only for a line it quotes: Global's history hydrates replies from this id (hydrateReplies).
+                reply_to_id: replyTo ? replyToId : null,
                 auto_delete_at: autoDeleteAt,
                 mentions: chatMsg.mentions,
                 card,
@@ -675,7 +680,7 @@ router.get('/global/history', optionalAuth, async (req, res) => {
         // after_id = cursor read: only what the caller has not seen (oldest→newest, PK range scan).
         // Anything else = a page: the newest rows, optionally before an exclusive message id.
         const out = afterId != null
-            ? await historyStore.delta('global', { afterId, limit, channelUsername })
+            ? await historyStore.delta('global', { afterId, limit, channelUsername, withLiveCards: true })
             : await historyStore.page('global', { limit, before, channelUsername });
         // What OpenVibe's global room shows of other rooms' lines (global-standard.js), then not the reader's blocked people.
         out.messages = await withoutBlocked(req, res, require('./global-standard').filterFeed(out.messages));

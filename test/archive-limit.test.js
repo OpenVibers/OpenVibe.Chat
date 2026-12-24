@@ -59,3 +59,21 @@ t('invalid limits still refuse, and /logs day pages keep their internal 200-row 
     assert.ok(html.includes(`c${FIRST + COUNT - 1}`), 'the day page renders all 105 rows under its own 200 cap');
     assert.ok(!html.includes('Later messages that day'), 'no cursor is needed for 105 rows on the day page');
 });
+t('"take out all" on /logs/mine keeps its own 200-row internal page under the 100 default', async () => {
+    const db = require('../server/db/database');
+    const LINES = 150;
+    for (let i = 0; i < LINES; i++) {
+        await db.logRelayMessage({ platform: 'rs', channel: '9747', username: 'CapFan', message: `capfan line ${i}`, sentAt: new Date(Date.UTC(2026, 9, 27, 10, 0, i)).toISOString() });
+    }
+    await db.run("INSERT INTO relay_name_claims (platform, name_key, subject_id, code_hash, expires_at, verified_at) VALUES ('rs', 'capfan', 'key:capfan', 'x', ?, ?)",
+        [new Date(Date.now() + 60e3).toISOString(), new Date().toISOString()]);
+    const archive = require('../server/archive/archive').createChatArchive(db);
+    const sizes = [];
+    const counting = { ...archive, messages: async (o) => { const page = await archive.messages(o); sizes.push(page.messages.length); return page; } };
+    const out = await require('../server/archive/mine').createMine({ archive: counting }).remove('key:capfan', 'rs', 'capfan', { all: true });
+    assert.strictEqual(out.ok, true);
+    assert.strictEqual(out.count, LINES, 'every line of the name is taken out');
+    assert.deepStrictEqual(sizes, [LINES], 'one 200-row page reads all 150 lines, not a 100-row page and a second read');
+    const direct = await archive.messages({ person: 'capfan', platform: 'rs', limit: 200 });
+    assert.ok(direct.messages.length <= 100, 'without its own cap a caller still gets at most 100 rows');
+});

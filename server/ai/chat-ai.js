@@ -436,13 +436,23 @@ async function _userPass() {
 
 // ── PER RELAY-USER (external platform chatters bridged in) ────────────────────
 async function _refreshRelayUser(ru) {
+    // Off on /logs/mine (server/ai/relay-notes.js): none made. A lookup that fails throws, so nothing is made then either.
+    // Back from off: only the lines after that (since), none said while it was off.
+    const notes = require('./relay-notes');
+    const began = await notes.stateOf(ru.platform, ru.username);
+    if (began.notes === 'off') return false;
+    // Read before the notes and the lines: a removal of the name's lines after this point makes the write below a no-op.
+    // Every row of the name counts (each spelling of its platform: a removal recorded under 'youtube' holds for a 'yt' row).
+    const cutoff = await db.getRelayNotesCutoff(ru.platform, ru.username);
+    if (!cutoff) return false;
+    const { notesFrom, forgets } = cutoff;
     const prior = await db.getChatAiSummary('relay', ru.id, 'rolling');
     const now = Date.now();
     const dayStart = _sqlTime(now - 24 * 60 * 60 * 1000);
 
-    let dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, sinceTs: dayStart, order: 'asc', limit: MAX_BATCH_MESSAGES });
+    let dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, sinceTs: dayStart, afterTs: began.since, notesFrom, order: 'asc', limit: MAX_BATCH_MESSAGES });
     let has24h = dayRows.length > 0;
-    if (!dayRows.length) dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, order: 'desc', limit: 80 });
+    if (!dayRows.length) dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, afterTs: began.since, notesFrom, order: 'desc', limit: 80 });
     if (!dayRows.length) return false;
 
     const uname = ru.display_name || ru.username;
@@ -456,7 +466,7 @@ async function _refreshRelayUser(ru) {
     if (!parsed) return false;
 
     const nowIso = _sqlTime(now);
-    await db.upsertChatAiSummary({
+    const written = await db.upsertRelayChatAiSummary(forgets, {
         scope: 'relay', subject_id: ru.id, window: 'rolling',
         overview: JSON.stringify({
             today: _clip(parsed.overview_24h || '', 1200),
@@ -472,6 +482,11 @@ async function _refreshRelayUser(ru) {
         window_start: has24h ? dayStart : null,
         window_end: nowIso,
     });
+    if (!written) return false;   // the name's lines were taken out of the log meanwhile: these notes are not kept
+    // Turned off while the AI wrote, or off and back again (a new since: this write read lines and notes from before the off):
+    // the owner's delete may have run before this write, so delete again.
+    const ended = await notes.stateOf(ru.platform, ru.username);
+    if (ended.notes === 'off' || ended.since !== began.since) { await notes.forget(ru.platform, ru.username); return false; }
     console.log(`[ChatAI] relay ${ru.platform}:${ru.username} refreshed (24h=${has24h}, ${dayRows.length} msgs)`);
     return true;
 }
@@ -633,8 +648,9 @@ async function getGlobalInsight() {
     };
 }
 
-async function getUserInsight(userId) {
-    if (await require('./person-memory').optedOut(userId)) return null;
+// A person's profile, as `viewerId` may see it: a stranger (null, the default) gets nothing when the notes are private or off.
+async function getUserInsight(userId, { viewerId = null } = {}) {
+    if (!(await require('./person-memory').shownTo(userId, viewerId))) return null;
     const row = await db.getChatAiSummary('user', userId, 'rolling');
     return row ? _parseOverviews(row) : null;
 }
@@ -650,7 +666,7 @@ async function getAnonInsight(anonId) {
 }
 
 module.exports = {
-    start, stop, _tick, _msgData, _topics, _people, _refreshRoom, _refreshChannel, _refreshUser, WORKFLOW_GLOBAL,
+    start, stop, _tick, _msgData, _topics, _people, _refreshRoom, _refreshChannel, _refreshUser, _refreshRelayUser, WORKFLOW_GLOBAL,
     getGlobalInsight, getUserInsight, getRelayUserInsight, getAnonInsight,
     WORKFLOW_PROFILE,
 };

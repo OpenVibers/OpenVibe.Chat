@@ -196,6 +196,39 @@ t('permalink: target marked with context; deleted and garbage refs 404', async (
     assert.strictEqual((await req('/logs/m/r9002')).status, 404, 'a private-room message has no permalink');
 });
 
+t('search by days: one day from and to finds that day; a day that is not a day says how to write it', async () => {
+    const one = await req(`/logs/search?q=orchid&after=${DAY}&before=${DAY}`);
+    assert.strictEqual(one.status, 200);
+    assert.ok(one.text.includes('visible global'), 'From day = To day searches that whole day');
+    const bad = await req('/logs/search?q=orchid&before=2026-13-45');
+    assert.strictEqual(bad.status, 200);
+    assert.ok(bad.text.includes('Write each day like 2026-12-01.'), 'a bad day is named');
+    assert.ok(!bad.text.includes('No public archived messages match'), 'not shown as an empty archive');
+    const offset = await req(`/logs/search?q=orchid&after=${DAY}T00:00:00%2B99:99`);
+    assert.ok(offset.text.includes('Write each day like 2026-12-01.'), 'an offset that is no offset is named too, not shown as no match');
+    const nbsp = await req(`/logs/search?q=orchid&after=${DAY}T00:00:00%C2%A0Z`);
+    assert.ok(nbsp.text.includes('Write each day like 2026-12-01.'), 'a no-break space before the zone (ov_ts reads it as NULL) is named, not shown as no match');
+    const nano = await req(`/logs/search?q=orchid&before=${DAY}T10:00:00.000000000Z`);
+    assert.ok(nano.text.includes('visible global'), 'nine fraction digits still search');
+});
+
+t('a day page and a one-day search reach the last microsecond of the day', async () => {
+    const db = require('../server/db/database');
+    await db.run(`INSERT INTO chat_messages (id, user_id, username, message, message_type, is_global, is_deleted, is_filtered, subject_id, timestamp)
+        VALUES (9091, 9101, 'zedalpha', 'lastmicro orchid', 'chat', 1, 0, 0, ?, ?)`, [SA, `${DAY}T23:59:59.999500Z`]);
+    try {
+        const page = await req(`/logs/global/${DAY}`);
+        assert.strictEqual(page.status, 200);
+        assert.ok(page.text.includes('lastmicro orchid'), 'the day page lists a message stored at 23:59:59.999500');
+        const next = await req(`/logs/global/${TODAY}`);
+        assert.ok(!next.text.includes('lastmicro orchid'), 'the next day does not');
+        const search = await req(`/logs/search?q=orchid&after=${DAY}&before=${DAY}`);
+        assert.ok(search.text.includes('lastmicro'), 'From day = To day finds it too');
+    } finally {
+        await db.run('DELETE FROM chat_messages WHERE id = 9091');
+    }
+});
+
 t('day page times honour ?tz= (reader zone), fall back to UTC, and prev/next keep the zone', async () => {
     const zoned = await req(`/logs/global/${DAY}?tz=America/New_York`);
     assert.strictEqual(zoned.status, 200);
