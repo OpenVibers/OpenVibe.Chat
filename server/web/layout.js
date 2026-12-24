@@ -166,7 +166,7 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
 
 /**
  * o: title, description, path, robots (required), body, active, actor, config, page (JSON for chat.js), nonce (the
- * response's CSP nonce: every inline <script> carries it),
+ * response's CSP nonce: every inline <script> carries it), train (false: a person on the page said no to AI training),
  * prefs (the person's chat preferences: timestamps, compact, font_scale, show_badges), counts (unread
  * rooms/messages for the navigation), script / callScript / ringScript (public/web/chat.js, call.js, ring.js: a call
  * coming in, on every page of a signed-in person while calls are on), app (Vibe's full-window app, server/web/vibe-pages.js:
@@ -196,6 +196,9 @@ function renderPage(o) {
     let head = sharedSeo.headTags({
         title, description: o.description || DEFAULT_DESCRIPTION, canonical: `${config.web.baseUrl}${o.path || '/'}`,
         robots: o.robots, siteName, type: 'website', jsonLd: o.jsonLd,
+        // train: given only by a page that asked (the chat log, server/archive/ai-training.js); anything but true adds
+        // noai, noimageai. Not given keeps the site's default.
+        ...(Object.hasOwn(o, 'train') ? { train: o.train } : {}),
         // Indexable pages share the site's card (openvibe-shared/social); private ones advertise nothing.
         image: /^index/.test(o.robots) ? social.url('chat') : undefined, imageAlt: /^index/.test(o.robots) ? siteName : undefined,
     });
