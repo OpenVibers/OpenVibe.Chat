@@ -42,6 +42,8 @@ const { createRelayClaims, platformOf, nameKeyOf } = require('./claims');
 const { createMine, ownerOfKey, newKey } = require('./mine');
 const relayNotes = require('../ai/relay-notes');
 const { canonicalRef } = require('./removal');
+const aiTraining = require('./ai-training');
+const { noTraining } = require('openvibe-shared/agent-layer');
 
 // Places a name can prove itself: the relay sees a code come from exactly that name there. YouTube names are not one
 // person's, and a guest name is anybody's, so those stay a request a person reads.
@@ -119,11 +121,15 @@ function createLogRoutes({ config }) {
         const zone = tzOf(req);
         o.body = `<div class="ov-logs"${zone ? ` data-tz="${esc(zone)}"` : ''}>${o.body}</div>${SCRIPT}`;
         const actor = o.actor || await viewerOf(req).catch(() => ({ kind: 'anonymous' }));
+        // o.lines: the archive lines the page shows. A person on it who said no to AI training makes the page say no
+        // (./ai-training.js); the lines all stay and the page stays indexed.
+        const train = o.lines ? await aiTraining.pageTrains(o.lines, { subjects: o.subjects }) : undefined;
         const html = renderPage({
             config, title: o.title, fullTitle: o.fullTitle, description: o.description,
             path: o.path, robots: o.robots, body: o.body, jsonLd: o.jsonLd, actor,
-            inlineStyles: [CSS, ...(o.styles || [])],
+            inlineStyles: [CSS, ...(o.styles || [])], ...(train === undefined ? {} : { train }),
         });
+        if (train === false) noTraining(res);
         res.status(o.status || 200)
             .set('Cache-Control', o.cache || 'no-store')
             .set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), "'self'"))
@@ -159,7 +165,7 @@ function createLogRoutes({ config }) {
             title: `${called} — ${dayTitle(day)}`, path: `${base}/${day}`,
             robots: page.messages.length ? 'index, follow' : 'noindex, follow',
             description: `${heading} on ${day}, from the public OpenVibe.Chat archive: ${page.messages.length ? `the day's messages, oldest first` : 'no archived messages this day'}.`,
-            cache,
+            cache, lines: page.messages,
             jsonLd: [{
                 '@context': 'https://schema.org', '@type': 'DiscussionForumPosting',
                 headline: jsonLdHeadline || `${heading} — ${day}`, url: `${site}${base}/${day}`,
@@ -246,6 +252,7 @@ function createLogRoutes({ config }) {
         const who = person.displayName || name;
         return send(req, res, {
             title: `${who} in the chat archive`, path: `/logs/u/${encodeURIComponent(name)}`,
+            lines: page.messages, subjects: [person.subjectId],
             robots: person.counts.total ? 'index, follow' : 'noindex, follow',
             description: `${esc(who)} has ${person.counts.total} public archived message${person.counts.total === 1 ? '' : 's'} on OpenVibe.Chat.`,
             body: (person.platform ? `<p class="ov-logs-eyebrow">${platformMark(person.platform)} ${esc(platformName(person.platform))}</p>` : '')
@@ -290,6 +297,7 @@ function createLogRoutes({ config }) {
             + `<button type="submit">Send removal request</button></form></details>`;
         return send(req, res, {
             actor, title: `${who}: “${quoted}”`, path: `/logs/m/${m.ref}`, robots: 'index, follow',
+            lines: [...found.before, m, ...found.after],
             description: `A public ${where}${place.platform ? ` in ${place.name} on ${platformName(place.platform)}` : ''}, ${whenWords(m.timestamp, tz)}${tz ? '' : ' UTC'}, with the chat around it.`,
             jsonLd: [{
                 '@context': 'https://schema.org', '@type': 'Comment', text: m.text,
@@ -347,6 +355,7 @@ function createLogRoutes({ config }) {
             ? `<nav class="ov-logs-nav">${chip(`?${new URLSearchParams({ q, ...(scope ? { in: scope } : {}), ...(from ? { from } : {}), ...(platform ? { platform } : {}), ...(after ? { after } : {}), ...(before ? { before } : {}), ...tzParam, cursor: page.nextCursor }).toString()}`, 'arrow-down', 'More results')}</nav>` : '';
         return send(req, res, {
             title: q.trim() ? `Search: ${q.trim()}` : 'Search the chat archive', path: '/logs/search', robots: 'noindex, follow',
+            lines: page.messages,
             description: 'Search the public OpenVibe.Chat archive. Removed, private and opted-out messages never appear.',
             body: `<h1>Search the logs</h1>`
                 + `<form class="ov-logs-form" method="get" action="/logs/search" role="search">${tz ? `<input type="hidden" name="tz" value="${esc(tz)}">` : ''}`
