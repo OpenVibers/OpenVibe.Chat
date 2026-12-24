@@ -182,8 +182,11 @@ function createChatArchive(db) {
     // A chat copy whose relayed name's log was not off when it was said (and so was public, or was until it was taken out).
     const CHAT_LOG_ON = `(cm.user_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM archive_name_offs nf
             WHERE nf.platform = ${relayPlatform} AND nf.name_key = ${relayKey} AND ${offDuring('cm.timestamp', ` + interval '${LOG_OFF_SETTLE_MIN} minutes'`)}))`;
-    const CHAT_PUBLIC = `cm.is_deleted = 0 AND cm.archive_removed_at IS NULL AND COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL AND cm.message_type = 'chat'
-        AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(cm.subject_id, cu.subject_id))
+    // A public line is one the place rules let in (CHAT_PLACE) and that was not taken out (CHAT_KEPT): not deleted, not
+    // removed, its person did not leave the log. removed() asks the place rules unchanged and the kept rule negated.
+    const CHAT_KEPT = `cm.is_deleted = 0 AND cm.archive_removed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(cm.subject_id, cu.subject_id))`;
+    const CHAT_PLACE = `COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL AND cm.message_type = 'chat'
         AND (cm.user_id IS NULL OR COALESCE(cm.subject_id, cu.subject_id) IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM hidden_relay_users hr
             WHERE (hr.channel_id IS NULL OR hr.channel_id = ${relayChannel})
@@ -191,6 +194,7 @@ function createChatArchive(db) {
               AND lower(${trim('hr.external_username')}) = lower(${trim(relayHandle)}))
         AND (${relayPlatform} IS NULL OR (cm.stream_id IS NULL AND cm.channel_user_id IS NULL) OR ${relayChannel} IS NOT NULL)
         AND ${CHAT_LOG_ON}`;
+    const CHAT_PUBLIC = `${CHAT_KEPT} AND ${CHAT_PLACE}`;
     // Only global chat is archived today: a channel/stream ID does not prove publicity.
     const CHAT_SCOPED = '(cm.is_global = 1)';
     const platformFilter = (v, parts, params) => {
@@ -203,10 +207,12 @@ function createChatArchive(db) {
     // An original public post may stay archived after the room closes, but only when
     // its current text was also written publicly. Both proofs are set by database
     // triggers; reopening the room does not make private or legacy revisions public.
-    const ROOM_PUBLIC = `rm.is_deleted = 0 AND rm.archive_removed_at IS NULL AND rm.was_public = 1 AND rm.archive_revision_public AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
+    const ROOM_KEPT = `rm.is_deleted = 0 AND rm.archive_removed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(rm.subject_id, cu.subject_id))`;
+    const ROOM_PLACE = `rm.was_public = 1 AND rm.archive_revision_public AND r.archived_at IS NULL AND r.kind IN ${ROOM_KINDS}
         AND COALESCE(r.assistant, 0) = 0 AND NOT (COALESCE(r.workspace, 0) = 1 AND r.slug = 'staff')
-        AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(rm.subject_id, cu.subject_id))
         AND (rm.user_id IS NULL OR (rm.user_id = 0 AND rm.ai_member_id IS NOT NULL) OR COALESCE(rm.subject_id, cu.subject_id) IS NOT NULL)`;
+    const ROOM_PUBLIC = `${ROOM_KEPT} AND ${ROOM_PLACE}`;
 
     const CHAT_COLS = `SELECT 'c' || cm.id AS ref, cm.id AS numeric_id, 'chat' AS source, cm.timestamp AS ts,
             cm.stream_id AS stream_id, cm.channel_user_id AS channel_user_id, NULL::bigint AS room_id, NULL::bigint AS server_id,
@@ -235,8 +241,9 @@ function createChatArchive(db) {
     // A relay log row whose name's log was not off when it was sent or logged.
     const LOG_ON = `NOT EXISTS (SELECT 1 FROM archive_name_offs nf WHERE nf.platform = rl.platform AND nf.name_key = COALESCE(rl.sender_key, rl.username_key)
             AND (${offDuring('rl.sent_at')} OR ${offDuring('rl.logged_at')}))`;
-    const LOG_PUBLIC = `rl.platform IN ('rs', 'twitch', 'kick', 'youtube') AND rl.archive_removed_at IS NULL
-        AND ${LOG_ON}`;
+    const LOG_KEPT = 'rl.archive_removed_at IS NULL';
+    const LOG_PLACE = `rl.platform IN ('rs', 'twitch', 'kick', 'youtube') AND ${LOG_ON}`;
+    const LOG_PUBLIC = `${LOG_KEPT} AND ${LOG_PLACE}`;
 
     function authorOf(row) {
         if (row._ctx_username || row._ctx_display) {
@@ -447,16 +454,16 @@ function createChatArchive(db) {
     async function removed(ref) {
         const p = parseRef(ref);
         if (!p) return false;
-        const optOut = (t) => `EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(${t}.subject_id, cu.subject_id))`;
-        if (p.source === 'log') return !!(await db.get(`SELECT 1 AS x FROM relay_log rl WHERE rl.id = ? AND rl.platform IN ('rs', 'twitch', 'kick', 'youtube') AND rl.archive_removed_at IS NOT NULL AND ${LOG_ON}`, [p.id]));
+        // Every rule of the public log but the kept one, so a line that would not be public with its removal undone (an
+        // account with no Network subject, a hidden relayed name, a relay copy from a stream that is not known, an edit
+        // made while its room was private, a closed room) is never "taken out".
+        if (p.source === 'log') return !!(await db.get(`SELECT 1 AS x FROM ${LOG_FROM} WHERE rl.id = ? AND ${LOG_PLACE} AND NOT (${LOG_KEPT})`, [p.id]));
         if (p.source === 'room') {
             return !!(await db.get(`SELECT 1 AS x FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id
-                WHERE rm.id = ? AND rm.was_public = 1 AND r.kind IN ${ROOM_KINDS} AND COALESCE(r.assistant, 0) = 0 AND NOT (COALESCE(r.workspace, 0) = 1 AND r.slug = 'staff')
-                  AND (rm.is_deleted = 1 OR rm.archive_removed_at IS NOT NULL OR ${optOut('rm')})`, [p.id]));
+                WHERE rm.id = ? AND ${ROOM_PLACE} AND NOT (${ROOM_KEPT})`, [p.id]));
         }
         return !!(await db.get(`SELECT 1 AS x FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id
-            WHERE cm.id = ? AND ${CHAT_SCOPED} AND cm.message_type = 'chat' AND COALESCE(cm.is_filtered, 0) = 0 AND cm.auto_delete_at IS NULL AND ${CHAT_LOG_ON}
-              AND (cm.is_deleted = 1 OR cm.archive_removed_at IS NOT NULL OR ${optOut('cm')})`, [p.id]));
+            WHERE cm.id = ? AND ${CHAT_SCOPED} AND ${CHAT_PLACE} AND NOT (${CHAT_KEPT})`, [p.id]));
     }
 
     async function person(name, opts = {}) {

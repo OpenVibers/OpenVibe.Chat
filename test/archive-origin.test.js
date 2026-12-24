@@ -68,6 +68,20 @@ t('boot', async () => {
     await db.run("UPDATE relay_log SET archive_removed_at = ov_now() WHERE sender_key = 'offfan'");
     await db.run("INSERT INTO archive_name_offs (claim_id, platform, name_key, off_at, on_at) VALUES (1, 'rs', 'offfan', ?, ?)", [`${DAY}T10:00:00.000Z`, `${DAY}T13:00:00.000Z`]);
     await require('../server/archive/blackouts').createBlackouts({ database: db }).add({ words: 'Jane Roe' });
+    // Lines the public log never let in, whatever their removal: an account with no Network subject, a relayed name an
+    // admin hid, a relayed copy from a stream that is not known, and a room line by the account with no subject. Each
+    // has a twin that was never deleted, which reads "Not in the public archive" too; deleted, they are not "taken out".
+    await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9802, ?, ?, NULL)', ['nosubject', 'No Subject']);
+    await cm(98012, 9802, 'nosubject', 'orchid from an account with no subject', 16, { deleted: 1, subject: null });
+    await cm(98013, 9802, 'nosubject', 'orchid kept from an account with no subject', 17, { subject: null });
+    await cm(98014, null, 'HiddenFan', 'orchid from a hidden name', 18, { deleted: 1, platform: 'kick', subject: null });
+    await cm(98015, null, 'HiddenFan', 'orchid kept from a hidden name', 19, { platform: 'kick', subject: null });
+    await db.run("INSERT INTO hidden_relay_users (channel_id, platform, external_username) VALUES (NULL, 'kick', 'HiddenFan')");
+    await cm(98016, null, 'StrayFan', 'orchid from a stream that is not known', 20, { deleted: 1, platform: 'kick', subject: null });
+    await cm(98017, null, 'StrayFan', 'orchid kept from a stream that is not known', 21, { platform: 'kick', subject: null });
+    await db.run('UPDATE chat_messages SET stream_id = 987654 WHERE id IN (98016, 98017)');
+    await db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (98105, 9851, 9802, NULL, ?, ?, 1), (98106, 9851, 9802, NULL, ?, ?, 0)',
+        ['orchid room line, no subject', `${DAY}T11:00:05.000Z`, 'orchid room line kept, no subject', `${DAY}T11:00:06.000Z`]);
 });
 
 t('off by default: strangers and the writer see the page as before, staff see where it came from', async () => {
@@ -161,7 +175,7 @@ t('a line taken out says so, without its words, name or time; a line that was ne
             for (const leak of [words, 'orchidwriter', 'Orchid Writer', 'Left Log', 'GoneFan', DAY]) assert.ok(!logPart(page.text).includes(leak), `${ref} does not show ${leak}`);
             assert.ok(!page.text.includes(words), `${ref}: its words are nowhere on the page`);
         }
-        for (const ref of ['c98005', 'c98009', 'r98103', 'c98010', logOff, 'c1', 'nope']) {
+        for (const ref of ['c98005', 'c98009', 'r98103', 'c98010', logOff, 'c98012', 'c98013', 'c98014', 'c98015', 'c98016', 'c98017', 'r98105', 'r98106', 'c1', 'nope']) {
             const page = await go(`/logs/m/${ref}`, who);
             assert.strictEqual(page.status, 404, ref);
             assert.ok(page.text.includes('Not in the public archive') && !page.text.includes('taken out'), `${ref} was never public: no "taken out"`);
@@ -171,7 +185,7 @@ t('a line taken out says so, without its words, name or time; a line that was ne
 
 t('a lookup that fails is an error, never "not in the archive"', async () => {
     const db = h.db, real = db.get;
-    db.get = async (sql, ...rest) => { if (/is_deleted = 1 OR cm\.archive_removed_at/.test(sql)) throw new Error('down'); return real.call(db, sql, ...rest); };
+    db.get = async (sql, ...rest) => { if (/NOT \(cm\.is_deleted = 0/.test(sql)) throw new Error('down'); return real.call(db, sql, ...rest); };
     try {
         const page = await go('/logs/m/c98002');
         assert.strictEqual(page.status, 500);
