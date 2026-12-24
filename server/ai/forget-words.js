@@ -9,7 +9,10 @@
  * or memory, a timeline label or detail) that holds three of the line's words in a row of which two are telling (a
  * number, or a word of four letters or more that is not a common one: "12 Linden Road" is, "i think that" is not), holds
  * the whole of a short line of at least 12 characters, or is the line itself (also clipped, as the extractive summary
- * clips at 80 and 120). A quoting sentence is dropped whole. Topic word counts are not quotes and stay.
+ * clips at 80 and 120) or a stretch of 12 characters or more of it. A quoting sentence is dropped whole. A line with a
+ * full stop of its own ("haha lol. my pin is 8841") is looked for across sentences too, and every sentence it touches
+ * goes; the room memory, which keeps such a line as two entries, is read the same way. Topic word counts are not quotes
+ * and stay.
  *
  * A chat line (and every chat copy of a relayed log line) is stamped ai_forgotten_at (migration 0124): the AI job reads
  * no stamped line again (server/db/database.js _CHAT_AI_WHERE), and its write runs under the same per-summary lock and
@@ -44,6 +47,7 @@ function matcher(lines) {
         if (w.length <= WORDS && n.length >= WHOLE_MIN) short.push(n);
     }
     const all = [...whole];
+    const lead = (raw) => raw.replace(/^\s*(?:[-•*]\s*)?(?:\[[\w-]{1,20}\]\s*)?(?:latest:\s*)?/i, '');
     const long = all.filter((l) => l.length >= WHOLE_MIN);
     const quotes = (piece) => {
         const n = norm(piece);
@@ -54,16 +58,16 @@ function matcher(lines) {
         if (short.some((s) => padded.includes(` ${s} `))) return true;
         // The piece holds the whole line ("Latest: my bank pin is 8841 lol", the extractive memory), whatever its words.
         if (long.some((l) => padded.includes(` ${l} `))) return true;
-        // The piece is the line, or the line's start clipped (a label "×3" for a repeated one, the extractive memory's
-        // "Latest: " and its " · " list), or holds it in quote marks.
+        // The piece is the line, the line's start clipped (a label "×3" for a repeated one, the extractive memory's
+        // "Latest: " and its " · " list, a room memory entry as the job reads it back, "- [fact] "), a sentence of the line
+        // (the room memory keeps a line with a full stop in it as two entries), or holds it in quote marks.
         const raw = String(piece);
-        const units = [n, norm(raw.replace(/\s×\d+\s*$/, '')), ...raw.replace(/^\s*latest:\s*/i, '').split(' · ').map(norm)];
+        const units = [n, norm(raw.replace(/\s×\d+\s*$/, '')), ...lead(raw).split(' · ').map(norm)];
         for (const m of String(piece).matchAll(/[“"«]([^”"»]{1,400})[”"»]/g)) units.push(norm(m[1]));
-        return units.some((u) => u && (whole.has(u) || (u.length >= WHOLE_MIN && all.some((l) => l.startsWith(u)))));
+        return units.some((u) => u && (whole.has(u) || (u.length >= WHOLE_MIN && long.some((l) => l.startsWith(u) || ` ${l} `.includes(` ${u} `)))));
     };
     // Sentences end at . ! ? or a new line outside quote marks, so a quote with a full stop in it goes as one.
-    const text = (prose) => {
-        const s = String(prose == null ? '' : prose);
+    const split = (s) => {
         const parts = [];
         let start = 0, inQuote = false;
         for (let i = 0; i < s.length; i++) {
@@ -77,12 +81,50 @@ function matcher(lines) {
             }
         }
         if (start < s.length) parts.push(s.slice(start));
-        const kept = parts.filter((p) => !quotes(p));
+        return parts;
+    };
+    // The last entry of a piece as the extractive memory writes it ("Latest: a · b"), normalised.
+    const lastUnit = (raw) => norm(lead(raw).split(' · ').pop());
+    const startsLine = (u) => !!u && all.some((l) => ` ${l}`.includes(` ${u}`));
+    // Consecutive sentences (or room memory entries) → which of them quote a line. A line with a sentence end of its own
+    // ("haha lol. my pin is 8841") is cut in two by split(): no one piece holds it, so it is also looked for across them,
+    // and every piece it touches goes.
+    const drop = (parts) => {
+        const gone = parts.map((p) => quotes(p));
+        if (parts.length > 1) {
+            // A telling run, or a whole line, across the sentences' words.
+            const words = [], owner = [];
+            parts.forEach((p, k) => { const n = norm(lead(p)); if (n) for (const w of n.split(' ')) { words.push(w); owner.push(k); } });
+            const mark = (a, b) => { for (let k = owner[a]; k <= owner[b]; k++) gone[k] = true; };
+            for (let i = 0; i + WORDS <= words.length; i++) if (runs.has(words.slice(i, i + WORDS).join(' '))) mark(i, i + WORDS - 1);
+            const joined = ` ${words.join(' ')} `;
+            const wordAt = (pos) => joined.slice(0, pos + 1).split(' ').length - 2;   // the word that starts after the space at pos
+            for (const l of [...short, ...long]) {
+                const len = l.split(' ').length;
+                for (let pos = joined.indexOf(` ${l} `); pos !== -1; pos = joined.indexOf(` ${l} `, pos + 1)) { const a = wordAt(pos); mark(a, a + len - 1); }
+            }
+            // The line, or its clipped start, as a run of whole sentences ("Latest: haha lol. my pin is 88…"): a window that
+            // starts where a line starts grows a sentence at a time while it still reads as that line's start.
+            for (let i = 0; i < parts.length; i++) {
+                let raw = parts[i];
+                for (let j = i + 1; j < parts.length && startsLine(lastUnit(raw)); j++) {
+                    raw += lead(parts[j]);
+                    if (quotes(raw)) { for (let k = i; k <= j; k++) gone[k] = true; break; }
+                }
+            }
+        }
+        return gone;
+    };
+    const text = (prose) => {
+        const s = String(prose == null ? '' : prose);
+        const parts = split(s);
+        const gone = drop(parts);
+        const kept = parts.filter((p, k) => !gone[k]);
         return kept.length === parts.length ? s : kept.join('').trim();
     };
     const event = (e) => !!e && ((e.message_id != null && ids.has(Number(e.message_id))) || quotes(e.label) || quotes(e.detail));
     const timeline = (arr) => (Array.isArray(arr) ? arr.filter((e) => !event(e)) : arr);
-    return { ids, quotes, text, event, timeline, empty: !all.length && !ids.size };
+    return { ids, quotes, drop, text, event, timeline, empty: !all.length && !ids.size };
 }
 
 async function lock(database, scope, subjectId) {
@@ -108,8 +150,10 @@ async function scrub(database, scope, subjectId, lines) {
     // A room's memory entries are read back into its summary on every run (memory.forPrompt): an entry that quotes the
     // line is removed too, kept as a removed row so the job does not learn it again (memory.remember skips those).
     if (scope === 'room') {
-        const kept = await database.all('SELECT id, text FROM room_memory WHERE room_id = ? AND removed_at IS NULL', [sid]);
-        const drop = kept.filter((r) => m.quotes(r.text)).map((r) => Number(r.id));
+        // The job keeps a memory with a full stop in it as one entry per sentence, in order: they are read as one text.
+        const kept = await database.all('SELECT id, text FROM room_memory WHERE room_id = ? AND removed_at IS NULL ORDER BY id', [sid]);
+        const flags = m.drop(kept.map((r) => `${r.text}\n`));
+        const drop = kept.filter((r, k) => flags[k]).map((r) => Number(r.id));
         if (drop.length) await database.run("UPDATE room_memory SET removed_at = ov_now(), removed_by = 'log-removal' WHERE id = ANY(?)", [drop]);
     }
     const earliest = Math.min(...lines.map((l) => parseTs(l.ts) || 0));

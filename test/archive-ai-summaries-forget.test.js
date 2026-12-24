@@ -233,6 +233,57 @@ t('a removed room line does not come back from the room memory on the next run',
     assert.ok(!(await db.all('SELECT text FROM room_memory WHERE room_id = 9330 AND removed_at IS NULL')).some((m) => /linden/i.test(m.text)), 'nor is it kept in the room memory');
 });
 
+const activeMemory = (roomId) => db.all('SELECT text FROM room_memory WHERE room_id = ? AND removed_at IS NULL ORDER BY id', [roomId]);
+
+t('a line with a full stop of its own leaves the "Latest:" memory, the room memory and the next run', async () => {
+    const PIN = 'haha lol. my pin is 8841';
+    const r = await room(9340, [PIN, 'the garden needs water']);
+    assert.ok(await chatAi._refreshRoom(r));
+    assert.ok(said(await summary('room', 9340, 'rolling'), '8841'), 'the job quoted it');
+    assert.ok((await activeMemory(9340)).some((m) => /8841/.test(m.text)), 'the room memory kept it (as one entry per sentence)');
+    const asked = await removals.request({ ref: 'r9340', reason: 'private' });
+    assert.strictEqual((await decide('forget-dot-1', asked.id)).status, 200);
+    const row = await summary('room', 9340, 'rolling');
+    assert.ok(!said(row, '8841') && !said(row, 'haha lol'), JSON.stringify(row));
+    assert.ok(said(row, 'garden'), 'the other line stays');
+    assert.ok(!(await activeMemory(9340)).some((m) => /8841|haha lol/i.test(m.text)), JSON.stringify(await activeMemory(9340)));
+    // The next run, ten minutes on: nothing it carries over brings the pin back.
+    await db.run('UPDATE room_messages SET archive_removed_at = ?, ai_forgotten_at = ? WHERE id = 9340', [sqliteNow(-10 * 60e3), sqliteNow(-10 * 60e3)]);
+    await db.run("INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (9342, 9340, ?, ?, 'the tulips are early', ?, 0)", [alice.id, alice.subject_id, sqliteNow()]);
+    assert.ok(await chatAi._refreshRoom(r));
+    assert.ok(!said(await summary('room', 9340, 'rolling'), '8841'));
+    assert.ok(!(await activeMemory(9340)).some((m) => /8841/.test(m.text)));
+});
+
+t('a line with a full stop of its own, removed while the AI is answering, is not written', async () => {
+    const r = await room(9350, ['haha lol. my pin is 5530', 'the fern wants shade']);
+    const asked = await removals.request({ ref: 'r9350', reason: 'private' });
+    let removed = null;
+    const structured = aiClient.structured;
+    aiClient.structured = async () => {
+        removed = await decide('forget-dot-late-1', asked.id);   // the job has read the line; the AI has not answered yet
+        return { recent_overview: 'Plants are the talk. The latest line was haha lol. My pin is 5530.', memory: 'Ferns like shade. Latest: haha lol. my pin is 5530',
+            timeline: [{ label: 'fern care', detail: '', mins_ago: 0 }] };
+    };
+    try { assert.ok(await chatAi._refreshRoom(r)); } finally { aiClient.structured = structured; }
+    assert.strictEqual(removed && removed.status, 200);
+    const row = await summary('room', 9350, 'rolling');
+    assert.strictEqual(row.overview, 'Plants are the talk.');
+    assert.strictEqual(row.memory_json, 'Ferns like shade.');
+    assert.deepStrictEqual((await activeMemory(9350)).map((m) => m.text), ['Ferns like shade.']);
+});
+
+t('a line with a full stop of its own is found across sentences, clipped, and in the memory as the job reads it back', () => {
+    const m = forgetWords.matcher([{ id: 1, text: 'haha lol. my pin is 8841' }]);
+    assert.strictEqual(m.text('Latest: haha lol. my pin is 8841'), '');
+    assert.strictEqual(m.text('Kites are up. Latest: haha lol. my pin is 88…'), 'Kites are up.');
+    assert.strictEqual(m.text('Kites are up. Someone said haha lol. My pin is 8841. Plants need water.'), 'Kites are up. Plants need water.');
+    assert.strictEqual(m.text('- [fact] Latest: haha lol.\n- [fact] my pin is 8841\n- [fact] Plants need water.'), '- [fact] Plants need water.');
+    assert.strictEqual(m.text('My pin is 8841.'), '', 'a sentence of the line is a quote of it');
+    assert.strictEqual(m.text('Kites are up. Haha lol. Plants need water.'), 'Kites are up. Haha lol. Plants need water.', 'two common words are not the line');
+    assert.deepStrictEqual(m.drop(['Latest: haha lol.\n', 'my pin is 8841\n', 'Plants need water.\n']), [true, true, false]);
+});
+
 t('lines taken out of the log before this release leave the summaries too, once', async () => {
     // What the release before this one did: the line left the log, the summaries kept quoting it.
     const line = await chat({ username: 'alice', user_id: alice.id, subject_id: alice.subject_id, message: 'my bank pin is 8841 lol', is_global: 1, timestamp: sqliteNow(-50e3) });
