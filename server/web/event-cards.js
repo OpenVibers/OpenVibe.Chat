@@ -19,6 +19,8 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&':
 const httpsUrl = (u) => (typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/.test(u) ? u : null);
 const ownUrl = (u) => (httpsUrl(u) && OWN_HOST.test(u) ? u : null);
 const length = (s) => { s = Math.max(0, Math.round(Number(s) || 0)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`; };
+// How long a stream ran, as Live says a recording's length ("15 min", "1h 02m").
+const span = (s) => { s = Math.max(0, Math.round(Number(s) || 0)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h ? `${h}h ${String(m).padStart(2, '0')}m` : `${Math.max(1, m)} min`; };
 const metaOf = (m) => { const v = m && m.metadata; if (!v) return null; if (typeof v === 'object') return v; try { return JSON.parse(v); } catch { return null; } };
 // 12-16 (the owner: "the live notifications dont work properly it just says 'openvibe.live is live' incorrectly"): the line
 // is posted by OpenVibe.Live, so its own name is the poster's, never the streamer's. The streamer is the metadata's name
@@ -37,7 +39,13 @@ function eventOf(m) {
     const meta = metaOf(m) || {};
     if (meta.kind === 'live_link' && httpsUrl(meta.url)) {
         const name = streamerOf(m, meta, LIVE_NAME_RE);
-        return { kind: 'live', url: meta.url, thumb: liveThumb(meta.thumb), title: `${name} is live`, sub: String(meta.title || m.source_stream_title || '').slice(0, 160), action: 'Watch' };
+        const sub = String(meta.title || m.source_stream_title || '').slice(0, 160);
+        // 12-23: a stream that ended is a card of the past (server/chat/live-cards.js): no LIVE, how long it ran, and
+        // its button leads to the recording when there is one, else to the channel. public/web/chat.js draws the same.
+        const was = m.live_card && m.live_card.live === false ? m.live_card : null;
+        if (was) return { kind: 'vod', ended: true, url: httpsUrl(was.url) || meta.url, thumb: ownUrl(was.thumb) || liveThumb(meta.thumb), kick: 'Ended',
+            title: `${name} was live${was.seconds > 0 ? ` · ${span(was.seconds)}` : ''}`, sub, badge: was.rec_seconds > 0 ? length(was.rec_seconds) : '', action: httpsUrl(was.url) ? 'Watch again' : 'Visit channel' };
+        return { kind: 'live', url: meta.url, thumb: liveThumb(meta.thumb), title: `${name} is live`, sub, action: 'Watch' };
     }
     if (meta.kind === 'vod_link' && httpsUrl(meta.url)) {
         const creator = [meta.name, VOD_NAME_RE.exec(String(m.message || ''))?.[1]]
@@ -71,7 +79,7 @@ function cardHtml(ev) {
         ? `<span class="oc-ev-pic"><img src="${esc(ev.thumb)}" alt="" loading="lazy" decoding="async" width="128" height="72">${ev.kind === 'live' ? '<span class="oc-ev-live">LIVE</span>' : ''}${ev.badge ? `<span class="oc-ev-len">${esc(ev.badge)}</span>` : ''}</span>`
         : `<span class="oc-ev-ico" aria-hidden="true">${ICON[ev.kind]}</span>`;
     const list = ev.items ? `<ul class="oc-ev-items">${ev.items.map((s) => `<li>${esc(s)}</li>`).join('')}${ev.more ? `<li class="oc-ev-more">and ${ev.more} more</li>` : ''}</ul>` : '';
-    return `<a class="oc-ev oc-ev--${ev.kind}${ev.thumb ? '' : ' oc-ev--nopic'}" href="${esc(ev.url)}" target="_blank" rel="noopener">${media}<span class="oc-ev-body"><span class="oc-ev-kick">${esc(KICKER[ev.kind])}</span><span class="oc-ev-title">${esc(ev.title)}</span>${ev.sub ? `<span class="oc-ev-sub">${esc(ev.sub)}</span>` : ''}${list}</span><span class="oc-ev-go">${esc(ev.action)}</span></a>`;
+    return `<a class="oc-ev oc-ev--${ev.kind}${ev.ended ? ' oc-ev--ended' : ''}${ev.thumb ? '' : ' oc-ev--nopic'}" href="${esc(ev.url)}" target="_blank" rel="noopener">${media}<span class="oc-ev-body"><span class="oc-ev-kick">${esc(ev.kick || KICKER[ev.kind])}</span><span class="oc-ev-title">${esc(ev.title)}</span>${ev.sub ? `<span class="oc-ev-sub">${esc(ev.sub)}</span>` : ''}${list}</span><span class="oc-ev-go">${esc(ev.action)}</span></a>`;
 }
 
 /** A Global row for a card: the kind's mark, who it is from and when (time: { iso, text }), then the card. */
