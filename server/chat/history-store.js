@@ -200,6 +200,37 @@ async function deletedIds(room, afterId) {
         ORDER BY id`, [...scope.params, after, DELETED_WINDOW])).map((x) => x.id);
 }
 
+/**
+ * Whether Global's feed shows message `id` (page()/delta() plus the global room's own rules, global-standard.js), so a
+ * reply said in Global quotes only a line its readers can read there: not a deleted, expired or legacy is_deleted NULL
+ * row, not a type Global leaves out (a command, a TTS line, a clip), not a hidden relay user's line, and not a mirrored
+ * channel line Global hides (a wall, a line with no words, a recording line, a short line of a slur spelled across the
+ * sender's lines). Answers the row (the columns the quote needs) or null.
+ */
+const NEIGHBOURS = 24;   // global-standard's run guard keeps a sender's last 24 short lines
+const FEED_COLUMNS = 'id, user_id, anon_id, username, message, message_type, metadata, source_platform, timestamp, stream_id, channel_user_id, is_global';
+const FEED_LIVE = `is_deleted = 0 AND message_type IN ${GLOBAL_TYPES}
+         AND (auto_delete_at IS NULL OR datetime(auto_delete_at) > datetime('now'))`;
+async function shownInGlobal(id) {
+    const n = Number(id);
+    if (!Number.isSafeInteger(n) || n < 1) return null;
+    const row = await db.get(`SELECT ${FEED_COLUMNS} FROM chat_messages WHERE id = ? AND ${FEED_LIVE}`, [n]);
+    if (!row || !(await relayVisibility.filter([row])).length) return null;
+    const standard = require('./global-standard');
+    let feed = [row];
+    if ((row.message_type || 'chat') === 'chat' && standard.isShort(row.message)) {
+        // A short line can be one piece of a slur spelled across the sender's lines: read it with its neighbours.
+        const who = row.user_id ? ['user_id = ?', row.user_id]
+            : row.anon_id ? ['user_id IS NULL AND anon_id = ?', row.anon_id]
+                : ['user_id IS NULL AND anon_id IS NULL AND username = ?', row.username];
+        const near = (cmp, order) => db.all(`SELECT ${FEED_COLUMNS} FROM chat_messages
+            WHERE ${who[0]} AND id ${cmp} ? AND ${FEED_LIVE} ORDER BY id ${order} LIMIT ?`, [who[1], n, NEIGHBOURS]);
+        const [before, after] = await Promise.all([near('<', 'DESC'), near('>', 'ASC')]);
+        feed = [...before, row, ...after];
+    }
+    return standard.filterFeed(feed).includes(row) ? row : null;
+}
+
 /** Drop memoised pages for a room (or all rooms). Call from write paths when a tier is added. */
 function invalidate(room) {
     if (!room) { memo.clear(); return; }
@@ -223,4 +254,4 @@ async function search(room, { q, before, limit = 30 } = {}) {
     return { messages: publicRows(await relayVisibility.filter(rows.slice(0, n))), more: rows.length > n };
 }
 
-module.exports = { page, delta, deletedIds, invalidate, clampLimit, search, likeOf, SEARCH_WINDOW, PAGE_MEMO_MS, DELETED_WINDOW };
+module.exports = { page, delta, deletedIds, shownInGlobal, invalidate, clampLimit, search, likeOf, SEARCH_WINDOW, PAGE_MEMO_MS, DELETED_WINDOW };
