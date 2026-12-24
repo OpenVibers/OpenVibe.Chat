@@ -290,16 +290,24 @@ function apiBridge(apiRouter, apiPath, { body, ok, fail }) {
     };
 }
 
+/**
+ * A file address (robots.txt, sitemap.xml, /.well-known/…), not a page: it never has a Markdown twin. A trailing slash
+ * does not make it a page: Express routes /robots.txt/ to /robots.txt, so it is the same file (SEARCH-02 review, 12-22).
+ */
+const isFilePath = (p) => { const f = p.replace(/\/+$/, ''); return /\.[a-z0-9]{1,12}$/i.test(f) || /^\/\.well-known\//i.test(f); };
+
 function createWebRoutes({ config }) {
     const router = express.Router();
     // Markdown twin requests and the agent manifest/MCP card go to openvibe-shared/agent-layer, mounted after this
     // router: .md paths, ?format=markdown, an explicit text/markdown preference, and the manifest/MCP paths (the
     // rest of /.well-known/ is this router's — security.txt above all).
+    // A preference alone is for pages: a file (robots.txt, llms.txt, sitemap.xml, security.txt) has no twin, and
+    // sent to the layer it answered an agent's Markdown-first Accept with the JSON 404 (SEARCH-02, 12-22).
     router.use((req, res, next) => {
         const p = String(req.path || '');
         const agentPath = p === '/.well-known/agent.json' || p === '/.well-known/mcp.json' || p === '/.well-known/mcp';
         if (agentPath || p.endsWith('.md') || (req.query && req.query.format === 'markdown')
-            || req.accepts(['html', 'text/markdown']) === 'text/markdown') return next('router');
+            || (!isFilePath(p) && req.accepts(['html', 'text/markdown']) === 'text/markdown')) return next('router');
         return next();
     });
     const site = config.web.baseUrl;
@@ -368,6 +376,8 @@ function createWebRoutes({ config }) {
         const embedded = !!origins;
         const html = renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce: null, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...o, ...(embedded ? { embedded: true, embedOrigins: origins } : {}) });
         if (!sharedSeo.isCrawler(req.get('user-agent') || '')) res.set('Speculation-Rules', '"/speculation-rules.json"');
+        // One address, two answers: the HTML here and its Markdown twin by Accept (the agent layer). A cache keys on Accept.
+        res.vary('Accept');
         res.status(status).set('Cache-Control', o.cache || pageCache(req, actor)).set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), embedded ? origins.join(' ') : "'self'")).type('html')
             .send(html);
     };
@@ -506,7 +516,7 @@ ${composer}`,
             });
         })() : '';
         await page(req, res, 200, {
-            actor, scripts: ['global-timeline.js'], fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true,
+            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true, scripts: ['global-timeline.js', 'emote-picker.js'],
             description: 'Free chat rooms and group chat on OpenVibe.Chat: chat with everyone on the network, start a server with text and voice channels, message friends and call them. Free and open source.',
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
@@ -986,7 +996,7 @@ ${composer}`,
             body: `<p><a href="${backLink}">${ICONS.back} Back to the conversation</a></p>
 <section class="oc-call oc-call-page" aria-labelledby="oc-call-h" id="oc-call">
 <h1 id="oc-call-h">${esc(title)} <span class="oc-muted oc-call-count" id="oc-call-count">${ch.participantCount ? `· ${ch.participantCount} in` : ''}</span></h1>
-<p class="oc-muted" id="oc-call-how">Peer to peer: your microphone, and your camera if you turn it on, go only to the people in the call.</p>
+<p class="oc-muted" id="oc-call-how">Through OpenVibe's relay: your microphone, and your camera if you turn it on, go only to the people in the call, and nobody sees your address.</p>
 <ul class="oc-call-people" id="oc-call-people">${people}</ul>
 <p class="oc-call-controls"><button type="button" id="oc-call-join" hidden>Turn on microphone</button> <button type="button" id="oc-call-mute" hidden aria-pressed="false">Mute</button> <button type="button" id="oc-call-leave" hidden>Leave the call</button></p>
 <p class="oc-muted oc-call-join-note">Join the voice call with the people listed above. Nothing is asked until you press it.</p>

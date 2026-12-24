@@ -45,12 +45,14 @@ const TABLES = [
     'chat_server_timeouts', 'chat_command_polls', 'chat_command_poll_votes', 'chat_command_reminders', 'chat_registered_commands',
     'archive_opt_outs',                      // 0096: public-archive per-person opt-outs (R1218-1642-1)
     'archive_removal_requests',              // 0102: public-archive message removal requests
+    'archive_blackouts',                     // 0113: words the public log covers
     'room_memory',                           // 0071: what a room keeps between summaries
     'room_message_attachments',              // 0081: the files a room message carries (Media's composer attachments)
     'global_message_attachments',            // 0092: the verified files carried by a Global message
     'broadcast_card_projections', 'broadcast_card_receipts',   // 0093: broadcast cards and event receipts
     'room_audience_opens',                   // 0090: who opened a room each day (signed-in subject key or anonymous day hash)
     'dm_message_attachments',                // 0083: the files a direct message carries (any kind Media keeps)
+    'dm_message_reads',                      // 0109: which DM messages each reader has read (exact unread, Chat#984)
     'chat_activity_notifications',            // 0082: the activity rows Chat told the Network about
     'tts_provider_usage',                     // 0089: paid voices' characters per provider and month (the Google cap)
 ];
@@ -66,6 +68,7 @@ const INDEXES = [
     'idx_chat_tl_global_source', 'idx_chat_messages_reply_to', 'idx_chat_messages_global_vod_notices',
     'idx_link_previews_message',
     'global_message_attachments_id', 'global_message_attachments_message',
+    'idx_dm_message_reads_message', 'idx_dm_messages_conv_id',   // 0109: DM read rows
 ];
 const MIRRORED = ['chat_messages', 'dm_conversations', 'dm_participants', 'dm_messages', 'dm_blocks', 'tts_voice_overrides',
     'channel_sounds', 'relay_users', 'hidden_relay_users', 'pending_ip_messages', 'stream_first_chats', 'moderation_actions'];
@@ -80,6 +83,36 @@ t('migrate', async () => {
     try { await owner.migrate({ dir: MIGRATIONS, windowDays: 0, log: quiet }); }
     finally { if (owner !== db) await owner.close(); }
     assert.ok(db, 'a database handle');
+});
+
+t('every migration has its own number (two with one number stop the boot)', async () => {
+    const numbers = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).map((f) => f.slice(0, f.indexOf('_')));
+    const twice = numbers.filter((n, i) => numbers.indexOf(n) !== i);
+    assert.deepStrictEqual(twice, [], `migration numbers used twice: ${twice.join(', ')}`);
+});
+
+// A database that already ran main's migrations (through 0113, the archive's black bars) must take the Global
+// timeline's after them: the runner refuses a file numbered below an applied one, so they cannot keep 0104-0108.
+t('a database migrated without the Global timeline takes its migrations afterwards', async () => {
+    const TIMELINE = /_(global_insight_sources|global_timeline_[a-z_]+)\.sql$/;
+    const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql'));
+    assert.strictEqual(files.filter((f) => TIMELINE.test(f)).length, 5, 'the five Global timeline migrations');
+    const before = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ov-chat-n1-migrations-'));
+    for (const f of files.filter((f) => !TIMELINE.test(f))) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
+    const tst = await createTestDb({ migrations: before, service: 'chat' });
+    try {
+        const owner = tst.directUrl ? createDb({ url: tst.directUrl, service: 'chat-test-migrate', max: 1, log: quiet }) : tst.db;
+        try {
+            await owner.migrate({ dir: before, windowDays: 0, log: quiet });
+            const r = await owner.migrate({ dir: MIGRATIONS, windowDays: 0, log: quiet });
+            const ids = r.applied.map((a) => a.id);
+            assert.deepStrictEqual(ids, files.filter((f) => TIMELINE.test(f)).map((f) => f.slice(0, f.indexOf('_'))), 'only the timeline migrations are new');
+            assert.ok(ids.every((id) => Number(id) > 113), `numbered after main's last migration: ${ids.join(', ')}`);
+        } finally { if (owner !== tst.db) await owner.close(); }
+    } finally {
+        await tst.close();
+        fs.rmSync(before, { recursive: true, force: true });
+    }
 });
 
 t('every table exists', async () => {

@@ -68,6 +68,7 @@ const SUB_ONLY_REFUSED = 'This chat is in sub-only mode: only subscribers of thi
 const SUB_ONLY_ANON = 'This chat is in sub-only mode: sign in and subscribe to chat.';
 // A person's own lines: what someone who blocked them on the network no longer gets (network-blocks.js).
 const { publicFrameJson } = require('./public-rows');
+const guestLabels = require('./guest-labels');
 const LINE_FRAMES = new Set(['chat', 'tts', 'tts-audio']);
 const DEFAULT_SLUR_NUDGE = 'This streamer enabled Anti-Slur Nudge for this chat. Free speech is still alive, but this lane is closed today. Try a different word and keep it funny.';
 // Global chat is OpenVibe's own room, read on every site: the built-in slur list always applies there. Stream and
@@ -110,6 +111,10 @@ class ChatServer {
         this._anonDbLoaded = false;
         /** @type {Map<string, number>} `${ip}:${streamId}` → last message time (rate limiting) */
         this.rateLimits = new Map();
+        // Room messages this process told their room were deleted (broadcastToRoom), so a send still finishing
+        // never shows one to the room again. Bounded: the window is a send's few seconds, not the message's life.
+        /** @type {Set<string>} `${roomId}:${messageId}` */
+        this._roomDeleted = new Set();
         this.DEFAULT_RATE_LIMIT_MS = 1000; // 1 message per second
         /** Injectable time source for rate/slow-mode decisions; tests advance it instead of waiting. */
         this._now = () => (process.env.NODE_ENV === 'test' && typeof this._testNow === 'function' ? this._testNow() : Date.now());
@@ -584,7 +589,7 @@ class ChatServer {
                 // A deploy notice from this boot reaches late joiners too (once per socket; see deploy-notice.js).
                 setTimeout(() => { try { require('./deploy-notice').replayTo(ws); } catch { /* optional */ } }, 1200);
                 // Send identity confirmation so the client knows who it is
-                const displayName = client.user ? (client.user.display_name || client.user.username) : client.anonId;
+                const displayName = client.user ? (client.user.display_name || client.user.username) : guestLabels.nameOf(client);
                 const roomStreamId = client.streamId || await this._moderationStreamFor(client);
                 const streamSlowSec = Math.round(await this.slowModeMs(roomStreamId) / 1000);
                 const streamSettings = await this._getChannelChatSettings(client.streamId);
@@ -639,7 +644,10 @@ class ChatServer {
                 client.roomId = room.id;
                 client.roomSlug = room.slug;
                 if (previous) await this._afterPresence(previous.id, previous.slug);
-                this.sendTo(ws, { type: 'room_joined', room: room.slug, kind: a.kind, role: a.role, subject: client.user?.subject_id || null, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk } });
+                // answers_by_ref: this release answers every room_message that carries a ref (room_sent or room_error with
+                // the ref), so the page may keep a send until its answer. The previous release does not say it and never
+                // answers by ref; a page keeping sends for it would list every stored one as not confirmed.
+                this.sendTo(ws, { type: 'room_joined', room: room.slug, kind: a.kind, role: a.role, subject: client.user?.subject_id || null, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk }, answers_by_ref: true });
                 // The shared clock and the control lease are the room's, not the socket's: a member joining
                 // gets the current timeline and the current holder (common.sync-clock@1, common.control-lease@1).
                 await this.sendRoomState(room, ws);
@@ -774,19 +782,51 @@ class ChatServer {
             }
             case 'room_message': {
                 const rooms = require('../rooms/rooms');
-                const room = client.roomId ? await rooms.bySlug(client.roomSlug) : null;
-                if (!room || room.id !== client.roomId) { this.sendTo(ws, { type: 'room_error', code: 'rooms.not_joined', message: 'Open a room first' }); break; }
+                // The sender's own mark for this send (a short word), handed back with a refusal so the box gets these words back.
+                const ref = typeof msg.ref === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(msg.ref) ? msg.ref : undefined;
+                // The room is read before anything is written: if that read fails the send is answered (refused, nothing
+                // stored) rather than left unanswered, so the sender's words never wait unseen for an answer that never comes.
+                let room;
+                try { room = client.roomId ? await rooms.bySlug(client.roomSlug) : null; }
+                catch (err) {
+                    console.warn('[Chat] the room could not be read for a send: ' + (err && err.message));
+                    this.sendTo(ws, { type: 'room_error', code: 'rooms.not_sent', message: 'Your message was not sent. Try again.', outcome: 'refused', ref });
+                    break;
+                }
+                // Every answer to a send with a ref says which of three it was: `room_sent` (accepted: it is stored),
+                // `room_error` with outcome 'refused' (a rule of the room said no and nothing was stored, so the box may
+                // offer the words again), or outcome 'unknown' (something failed and it may be stored: the box must not
+                // offer it as unsent). The server never sends it again by itself.
+                if (!room || room.id !== client.roomId) { this.sendTo(ws, { type: 'room_error', code: 'rooms.not_joined', message: 'Open a room first', outcome: 'refused', ref }); break; }
+                let message;
                 try {
                     const command = await require('./room-slash').parse(room, client.user, msg.message);
-                    if (command.handled && !command.text) { this.sendTo(ws, { type: 'system', message: command.reply }); break; }
-                    const message = await rooms.post(room, client.user, command.handled ? command.text : msg.message, {
+                    if (command.handled && !command.text) { this.sendTo(ws, { type: 'system', message: command.reply }); if (ref) this.sendTo(ws, { type: 'room_sent', room: room.slug, ref }); break; }
+                    message = await rooms.post(room, client.user, command.handled ? command.text : msg.message, {
                         // The files Media stored for the sender (the room's box): at most four, each one theirs.
                         attachments: require('../rooms/attachments').namedAttachments(msg.attachments),
                     });
-                    this.broadcastToRoom(room.id, { type: 'room_message', room: room.slug, message });
                 } catch (err) {
-                    this.sendTo(ws, { type: 'room_error', room: room.slug, code: err.code || 'rooms.error', message: err.code ? err.message : 'Your message could not be sent' });
+                    if (err && err.stored) {
+                        // Stored, then a read or the activity failed: it is sent. The room gets it if it can be read now,
+                        // and only while it is still a live message of this room: one deleted meanwhile is never sent out.
+                        console.warn('[Chat] room message ' + err.stored + ' was stored; what followed failed: ' + (err && err.message));
+                        try { message = await rooms.messageById(err.stored); } catch { message = null; }
+                        if (message && !message.is_deleted && Number(message.room_id) === Number(room.id)) this.broadcastToRoom(room.id, { type: 'room_message', room: room.slug, message });
+                        if (ref) this.sendTo(ws, { type: 'room_sent', room: room.slug, ref, id: err.stored });
+                    } else if (err instanceof rooms.RoomError) {
+                        this.sendTo(ws, { type: 'room_error', room: room.slug, code: err.code, message: err.message, outcome: 'refused', ref });
+                    } else if (err && err.unsent) {
+                        // It failed before anything was written (a read of the room's rules, the files, the names): refused.
+                        console.warn('[Chat] a room send failed before it was stored: ' + err.message);
+                        this.sendTo(ws, { type: 'room_error', room: room.slug, code: 'rooms.not_sent', message: 'Your message was not sent. Try again.', outcome: 'refused', ref });
+                    } else {
+                        this.sendTo(ws, { type: 'room_error', room: room.slug, code: 'rooms.unconfirmed', message: 'Your message may not have been sent. Check the room before you send it again.', outcome: 'unknown', ref });
+                    }
+                    break;
                 }
+                this.broadcastToRoom(room.id, { type: 'room_message', room: room.slug, message });
+                if (ref) this.sendTo(ws, { type: 'room_sent', room: room.slug, ref, id: message.id });
                 break;
             }
             case 'get-users':
@@ -1081,7 +1121,7 @@ class ChatServer {
                                     ctx.approveIp(channel.id, client.ip, null, 'auto_existing');
                                 } else {
                                     // Hold the message for streamer approval
-                                    const username = client.user ? client.user.display_name : client.anonId;
+                                    const username = client.user ? client.user.display_name : guestLabels.nameOf(client);
                                     await db.holdMessageForApproval({
                                         channelId: channel.id,
                                         streamId: modStreamId,
@@ -1115,7 +1155,7 @@ class ChatServer {
             if (refused) { this.sendTo(ws, { type: 'system', message: refused }); return; }
         }
 
-        const username = client.user ? client.user.display_name : client.anonId;
+        const username = client.user ? client.user.display_name : guestLabels.nameOf(client);
         const coreUsername = client.user ? client.user.username : null;
         const role = client.user ? client.user.role : 'anon';
 
@@ -1129,7 +1169,7 @@ class ChatServer {
             try {
                 const parent = await db.getChatMessageById(replyToId);
                 const parentStillVisible = parent && !parent.is_deleted && (await require('./relay-visibility').filter([parent])).length
-                    && (!parent.auto_delete_at || new Date(parent.auto_delete_at).getTime() > Date.now());
+                    && !require('./expiry').expired(parent.auto_delete_at);
                 if (parentStillVisible) {
                     replyTo = {
                         id: parent.id,
@@ -1279,7 +1319,7 @@ class ChatServer {
         // (it recorded it for the resolved channel), so there is nothing left to check here.
         if (client.streamId && firstChat) {
             try {
-                const welcomeName = client.user?.display_name || client.user?.username || client.anonId || 'stranger';
+                const welcomeName = client.user?.display_name || client.user?.username || guestLabels.nameOf(client) || 'stranger';
                 await this.broadcastToStream(client.streamId, {
                     type: 'system',
                     message: `Welcome ${welcomeName} to the chat! 👋`,
@@ -1596,7 +1636,7 @@ class ChatServer {
         }
 
         if (cmd === '!gotti') {
-            const username = client.user ? client.user.display_name : client.anonId;
+            const username = client.user ? client.user.display_name : guestLabels.nameOf(client);
             const coreUsername = client.user ? client.user.username : null;
             const role = client.user ? client.user.role : 'anon';
             const gottiMsg = {
@@ -1608,6 +1648,8 @@ class ChatServer {
                 anon_id: client.anonId,
                 role,
                 stream_id: client.streamId,
+                // The room a guest's label belongs to (guest-labels.js scopeOf), as on a chat line.
+                channel_user_id: client.channelUserId || null,
                 is_global: !client.streamId,
                 avatar_url: client.user?.avatar_url || null,
                 profile_color: client.user?.profile_color || '#999',
@@ -1949,7 +1991,7 @@ class ChatServer {
             this.soundboardStreamLimits.set(client.streamId, streamWindow);
 
             const username = relay ? relay.username
-                : (client.user ? (client.user.display_name || client.user.username) : (client.anonId || 'someone'));
+                : (client.user ? (client.user.display_name || client.user.username) : (guestLabels.nameOf(client) || 'someone'));
 
             // Announce as a RICH chat message (same identity/cosmetics/tag as a normal
             // message) so it shows the user's nametag, badges, avatar and cosmetics —
@@ -1966,6 +2008,8 @@ class ChatServer {
                 message_type: 'channel-sound',
                 sound: { command: cmd, pitch: mods.pitch, speed: mods.speed, pitchShift: mods.pitchShift, args: (args || []).join(' '), emoteCode: sound.emote_code || '' },
                 stream_id: client.streamId,
+                // The channel's room, as the saved row has it: a guest's label is the same live and in history.
+                channel_user_id: stream.user_id || null,
                 is_global: !client.streamId,
                 avatar_url: (relay ? relay.avatar_url : client.user?.avatar_url) || null,
                 profile_color: (relay ? relay.profile_color : client.user?.profile_color) || '#999',
@@ -2065,7 +2109,7 @@ class ChatServer {
                 {
                     const ttsMsg = {
                         type: 'tts',
-                        username: client.user?.display_name || client.anonId,
+                        username: client.user?.display_name || guestLabels.nameOf(client),
                         core_username: client.user?.username || null,
                         user_id: client.user?.id || null,
                         subject: client.user?.subject_id || null,
@@ -2160,7 +2204,7 @@ class ChatServer {
                     break;
                 }
                 if (await this._commandTextBlocked(ws, client, args)) break;
-                const username = client.user?.display_name || client.anonId;
+                const username = client.user?.display_name || guestLabels.nameOf(client);
                 await this._broadcastToRoom(client, {
                     type: 'chat',
                     username,
@@ -2178,7 +2222,7 @@ class ChatServer {
             case 'shrug': {
                 const content = `${args ? `${args} ` : ''}¯\\_(ツ)_/¯`;
                 if (await this._commandTextBlocked(ws, client, content)) break;
-                const username = client.user?.display_name || client.anonId;
+                const username = client.user?.display_name || guestLabels.nameOf(client);
                 await this._broadcastToRoom(client, { type:'chat', username, core_username:client.user?.username || null,
                     user_id:client.user?.id || null, subject: client.user?.subject_id || null, role:client.user?.role || 'anon', message:content,
                     timestamp:new Date().toISOString() });
@@ -2330,7 +2374,8 @@ class ChatServer {
 
         switch (action) {
             case 'ban': {
-                const targetUser = await require('./references').one(target);
+                // A guest label (guest-labels.js) names the guest in this room, never an account that took the same name.
+                const targetUser = guestLabels.isLabel(target) ? null : await require('./references').one(target);
                 if (targetUser) {
                     // Prevent non-admins from banning admins
                     if (permissions.isGlobalModOrAbove(targetUser) && targetUser.role === 'admin' && !permissions.isAdmin(client.user)) {
@@ -2347,15 +2392,16 @@ class ChatServer {
                     // Ban by anon ID
                     const anonTarget = this.findClientByAnonId(target, client.streamId);
                     if (!anonTarget) return this.sendTo(ws, { type: 'system', message: 'No verified target found.' });
-                    await banEffect({ action: 'ban', ip_address: anonTarget.ip, anon_id: target, reason: 'Banned by moderator', banned_by: client.user.id });
+                    await banEffect({ action: 'ban', ip_address: anonTarget.ip, anon_id: anonTarget.anonId, reason: 'Banned by moderator', banned_by: client.user.id });
                     this.sendTo(ws, { type: 'system', message: `${target} has been banned.` });
-                    await this.logChatModeration(client, scoped ? 'channel_anon_ban' : 'site_anon_ban', { anon_id: target });
+                    await this.logChatModeration(client, scoped ? 'channel_anon_ban' : 'site_anon_ban', { anon_id: anonTarget.anonId });
                 }
                 break;
             }
             case 'timeout': {
                 const duration = parseInt(args.split(' ')[1]) || 300; // Default 5 min
-                const targetUser = await require('./references').one(target);
+                // As for /ban: a guest label never names an account that took the same name.
+                const targetUser = guestLabels.isLabel(target) ? null : await require('./references').one(target);
                 const expires = new Date(Date.now() + duration * 1000).toISOString();
                 if (targetUser) {
                     await banEffect({ action: 'ban', user_id: targetUser.id, reason: `Timeout ${duration}s`, banned_by: client.user.id, expires_at: expires });
@@ -2366,7 +2412,7 @@ class ChatServer {
                 break;
             }
             case 'unban': {
-                const targetUser = await require('./references').one(target);
+                const targetUser = guestLabels.isLabel(target) ? null : await require('./references').one(target);
                 if (targetUser) {
                     await banEffect({ action: 'unban', user_id: targetUser.id });
                     await this.logChatModeration(client, scoped ? 'channel_unban' : 'site_unban', { username: targetUser.username }, targetUser.id);
@@ -2482,6 +2528,8 @@ class ChatServer {
         let voiceId = null;
         if (p.voiceFX?.itemId && ttsEngine.VOICE_CATALOG[p.voiceFX.itemId]) {
             voiceId = p.voiceFX.itemId;
+        } else if (p.voiceFX?.itemId) {
+            ttsEngine.warnUnknownVoice(p.voiceFX.itemId);
         }
 
         // Honor the channel's configured TTS length (streamers can raise it up to 1200);
@@ -2666,7 +2714,7 @@ class ChatServer {
 
             this.soundboardRateLimits.set(rateKey, now);
 
-            const username = client.user?.display_name || client.user?.username || client.anonId || 'anon';
+            const username = client.user?.display_name || client.user?.username || guestLabels.nameOf(client) || 'anon';
             const coreUsername = client.user?.username || null;
             const role = client.user ? client.user.role : 'anon';
 
@@ -2679,6 +2727,8 @@ class ChatServer {
                 anon_id: client.anonId,
                 role,
                 stream_id: streamId,
+                // The channel's room, live and saved: a guest's label is the one its chat lines show (guest-labels.js).
+                channel_user_id: client.channelUserId || null,
                 avatar_url: client.user?.avatar_url || null,
                 profile_color: client.user?.profile_color || '#999',
                 message_type: 'soundboard',
@@ -2697,6 +2747,7 @@ class ChatServer {
             try {
                 const saved = await db.saveChatMessage({
                     stream_id: streamId,
+                    channel_user_id: client.channelUserId || null,
                     user_id: client.user?.id,
                     anon_id: client.anonId,
                     username,
@@ -2743,9 +2794,12 @@ class ChatServer {
         return await this.canModerate(client);
     }
 
+    /** A guest in this stream's room by its anon id, or by the label it shows there today (guest-labels.js). */
     findClientByAnonId(anonId, streamId) {
+        const label = guestLabels.enabled() && guestLabels.isLabel(anonId);
         for (const [, info] of this.clients) {
-            if (info.anonId === anonId && info.streamId === streamId) {
+            if (info.user || !info.anonId || info.streamId !== streamId) continue;
+            if (label ? guestLabels.nameOf(info).toUpperCase() === anonId.toUpperCase() : info.anonId === anonId) {
                 return info;
             }
         }
@@ -2783,7 +2837,7 @@ class ChatServer {
         const nameLower = name.toLowerCase();
         for (const [ws, info] of this.clients) {
             if (info.streamId !== streamId) continue;
-            const uname = info.user?.display_name || info.user?.username || info.anonId;
+            const uname = info.user?.display_name || info.user?.username || guestLabels.nameOf(info);
             if (uname && uname.toLowerCase() === nameLower) return ws;
         }
         return null;
@@ -2986,6 +3040,18 @@ class ChatServer {
 
     /** Everyone following a chat room (server/rooms/) on this server. */
     broadcastToRoom(roomId, data) {
+        // Once a room is told a message is deleted it is never shown that message again. The posts that broadcast
+        // their message after it is stored (socket, HTTP, the form, slash commands, recovery) read it before the
+        // deletion and send it after, which put the deleted words back on every open page.
+        const id = data && Number(data.type === 'room_message_deleted' ? data.id : data.type === 'room_message' && data.message ? data.message.id : 0);
+        if (id > 0) {
+            const key = `${Number(roomId)}:${id}`;
+            if (data.type === 'room_message' && this._roomDeleted.has(key)) return;
+            if (data.type === 'room_message_deleted') {
+                this._roomDeleted.add(key);
+                if (this._roomDeleted.size > 5000) this._roomDeleted.delete(this._roomDeleted.values().next().value);
+            }
+        }
         const msg = JSON.stringify(data);
         for (const [ws, client] of this.clients) {
             if (client.roomId === roomId && ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= MAX_SEND_BACKPRESSURE) ws.send(msg);

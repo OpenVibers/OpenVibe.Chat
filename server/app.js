@@ -371,7 +371,7 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // mounted here, behind CORS, the per-address /api limiter and the ban checks above.
     // Anonymous reads and ordinary Live bot tokens keep the lower per-address limit;
     // a signed-in Network user counts against the higher per-person tier. Gated with the /logs pages
-    // (config.archivePages) until the settings opt-out write path exists.
+    // (config.archivePages), on by default now the settings opt-out write path exists.
     if (config.archivePages.enabled) {
         const archiveApi = require('./archive/api');
         app.use('/api/v1/archive', archiveApi.noStore, limits.identify, archiveApi.tierEligible,
@@ -438,8 +438,9 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // The public chat archive's crawlable pages (server/archive/pages.js, plan-public-chat-1218 piece 2):
     // readable without JavaScript; every visibility rule lives in server/archive/archive.js. Mounted BEFORE
     // the web router: its catch-all renders the not-found card for HTML navigations, which would shadow /logs.
-    // Off (config.archivePages.enabled) until the settings opt-out write path exists.
-    if (config.archivePages.enabled) app.use(require('./archive/pages').createLogRoutes({ config }));
+    // On by default (config.archivePages.enabled; CHAT_ARCHIVE_PAGES=0 turns it off) now that the
+    // settings opt-out write path exists.
+    if (config.archivePages.enabled || config.archivePages.staffOnly) app.use(require('./archive/pages').createLogRoutes({ config }));
     const webRoutes = require('./web/pages').createWebRoutes({ config });
     app.use(webRoutes);
     // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the Markdown twins of the public
@@ -452,6 +453,13 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
 
     app.use((req, res) => res.status(404).json({ error: 'Not found' }));
     app.use((err, req, res, _next) => {
+        // A body the parser refused (malformed JSON, too large, a charset it can't read) is the caller's error, not
+        // the server's: its own 4xx, with a fixed message (the parser's can quote the body).
+        // (body-parser's errors carry a `type` and an exposable 4xx status.)
+        if (err && typeof err.type === 'string' && err.expose === true && Number.isInteger(err.status) && err.status >= 400 && err.status < 500) {
+            if (!res.headersSent) res.status(err.status).json({ error: err.status === 413 ? 'Request body too large' : 'Invalid request body' });
+            return;
+        }
         if (err.name === 'MulterError' || (err.message && err.message.includes('file'))) {
             return res.status(400).json({ error: err.message || 'File upload error' });
         }

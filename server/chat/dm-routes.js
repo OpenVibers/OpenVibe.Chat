@@ -24,7 +24,7 @@ const ctx = require('../live-context');
 const prefStores = require('../prefs/stores');
 const database = require('../db/database');
 const presence = require('../presence');
-const { idParam } = require('./route-params');
+const { idParam, pageInt } = require('./route-params');
 
 /**
  * The target's chat.dm_settings (Network user module): does this person accept a new direct
@@ -258,7 +258,7 @@ router.get('/conversations/:id/messages', async (req, res) => {
         if (!await dm.isParticipant(convId, req.user.id)) {
             return res.status(403).json({ error: 'Not a participant' });
         }
-        const limit = Math.min(parseInt(req.query.limit) || 50, 100);
+        const limit = pageInt(req.query.limit, 50, 100) || 50;
         const after = parseInt(req.query.after) || null;
         if (after != null) {
             const messages = (await dm.getMessages(convId, limit, null, after)).map(publicMessage);
@@ -361,13 +361,27 @@ router.post('/conversations/:id/read', readLimit, async (req, res) => {
         if (!await dm.isParticipant(convId, req.user.id)) {
             return res.status(403).json({ error: 'Not a participant' });
         }
+        // Three shapes (Chat#984):
+        //   - { message_ids: [...] } (or ids): exactly the delivered messages become read (Chat's pages, the Dock).
+        //   - an explicit read: a request with no body at all (Live's messenger opening a thread, the legacy REST
+        //     call) or { all: true }: everything this reader can see now becomes read.
+        //   - any other body ({} — an older Dock's poll — { message_ids: [] }, { last_id }) names nothing and reads
+        //     nothing: a poll never clears what was not shown.
         const rawIds = req.body && (req.body.message_ids !== undefined ? req.body.message_ids : req.body.ids);
         const hasDeliveredIds = Array.isArray(rawIds);
-        const accepted = await dm.markRead(convId, req.user.id, hasDeliveredIds ? rawIds : null);
+        const length = Number(req.headers['content-length'] || 0);
+        const noBody = req.headers['transfer-encoding'] === undefined && !(length > 0);
+        const readAll = !hasDeliveredIds && (noBody || (!!req.body && req.body.all === true));
+        let accepted = [];
+        let covered = 0;
+        if (hasDeliveredIds) ({ accepted, covered } = await dm.readDelivered(convId, req.user.id, rawIds));
+        else if (readAll) await dm.markRead(convId, req.user.id, null);
 
-        // Clear matching DM notifications on the Network (through Live's utils/notify)
+        // Clear this conversation's DM notifications on the Network (through Live's utils/notify) only after a read
+        // that took something (an explicit read, or an ack naming someone else's message here) and left nothing
+        // unread: a poll, an empty ack or a partial one keeps the notice of what is still unread.
         try {
-            ctx.effects.markDmRead(req.user.id, convId);
+            if ((readAll || covered > 0) && !(await dm.unreadInConversation(convId, req.user.id))) ctx.effects.markDmRead(req.user.id, convId);
         } catch { /* non-critical */ }
 
         // A bare mark-read call keeps its legacy `{ ok: true }` response; a delivered-id call returns the ids accepted.
