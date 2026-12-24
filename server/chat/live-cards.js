@@ -17,7 +17,7 @@
  *            the card is left out of every Global read and delta, and open pages are told to take it down.
  */
 const db = require('../db/database');
-const { listedSql } = require('../live-context');
+const { listedSql, isStreamListed } = require('../live-context');
 
 const RESUME_MS = 30 * 60_000;
 const JOIN_MS = 10 * 60_000;
@@ -179,10 +179,12 @@ async function globalLine(chatServer, frame) {
     try {
         const kind = isGlobalSystem(frame) && kindOf(frame);
         if (kind === 'live_link') {
+            // A card for an unlisted stream (an older Live posts them) is kept but never sent; reads leave it out too. A
+            // check that fails sends nothing either (the next read shows a listed card).
+            let listed = false;
+            try { listed = await isStreamListed(cardOf(frame)); } catch (err) { console.warn('[LiveCards] unlisted check:', err.message); }
             await push(chatServer, await ownerOf(cardOf(frame)));
-            // A card for an unlisted stream (an older Live posts them) is kept but never sent; reads leave it out too.
-            return !!(await db.get(`SELECT 1 FROM ctx_streams s LEFT JOIN ctx_managed_streams ms ON ms.id = s.managed_stream_id
-                WHERE s.id = ? AND NOT (${listedSql('s', 'ms')})`, [cardOf(frame) || 0]));
+            return !listed;
         }
         if (kind !== 'vod_link' || !httpsUrl(metaOf(frame).url)) return false;
         const like = `%"url":${JSON.stringify(metaOf(frame).url).replace(/[\\%_]/g, (c) => `\\${c}`)}%`;

@@ -246,7 +246,9 @@ const MS_COLS = ['id', 'user_id', 'slug', 'title', 'sort_order', 'created_at', '
  * read again). A missing value (a row copied before the column, an older Live) is listed.
  */
 function listedSql(s = 's', ms = 'ms') {
-    return `COALESCE(${s}.unlisted, 0) = 0${ms ? ` AND COALESCE(${ms}.unlisted, 0) = 0` : ''}`;
+    // `<> 1`, not `= 0`: the planner reads an equality on an expression as rare and gave Global's page a full sort
+    // (test/history-latency.test.js); the two mean the same for 1, 0 and NULL.
+    return `COALESCE(${s}.unlisted, 0) <> 1${ms ? ` AND COALESCE(${ms}.unlisted, 0) <> 1` : ''}`;
 }
 const CHANNEL_COLS = ['id', 'user_id', 'title', 'emote_sources'];
 
@@ -499,6 +501,18 @@ async function liveStreamForSlot(managedStreamId) {
     if (!managedStreamId) return null;
     return await db.get(`SELECT s.id, ms.slug FROM ctx_streams s LEFT JOIN ctx_managed_streams ms ON ms.id = s.managed_stream_id
         WHERE s.managed_stream_id = ? AND s.is_live = 1 ORDER BY s.id DESC LIMIT 1`, [managedStreamId]) || null;
+}
+/**
+ * Is a stream listed in the copy now (listedSql: its own row and its slot)? Read fresh on every call, so a slot switched to
+ * unlisted counts from the next sync. A stream not in the copy is listed, like a row without the field; a failed read
+ * throws (never "listed" by error).
+ */
+async function isStreamListed(streamId) {
+    const sid = parseInt(streamId, 10);
+    if (!sid) return true;
+    const row = await db.get(`SELECT CASE WHEN ${listedSql('s', 'ms')} THEN 1 ELSE 0 END AS listed FROM ctx_streams s
+        LEFT JOIN ctx_managed_streams ms ON ms.id = s.managed_stream_id WHERE s.id = ?`, [sid]);
+    return !row || Number(row.listed) === 1;
 }
 async function getManagedStreamsByUserId(userId) {
     return await db.all(`
@@ -1171,7 +1185,7 @@ module.exports = {
     authenticate, authAnswered, authFailureReason, upsertUser, refreshUser, reconcileUserNames, invalidateUser, subjectFor,
     getUserById, getUserByUsername, getUserBySubject, getUserByDisplayName, ensureUsers, ensureUserByUsername,
     // streams + channels
-    getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot, listedSql,
+    getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot, listedSql, isStreamListed,
     getChannelById, getChannelByUserId, ensureChannelForUser, createChannel,
     emoteSources, setChannelEmoteSources,
     // policy

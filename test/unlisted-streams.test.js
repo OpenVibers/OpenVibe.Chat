@@ -9,7 +9,10 @@
  *     that is unlisted itself or on an unlisted slot, and the lines said in it;
  *   - a Global go-live card for an unlisted stream is not sent, not in a read and not in a delta; a slot made unlisted
  *     while live takes its card down on open pages when the stream changes;
- *   - a chat's list of the channel's live slots names an unlisted slot only to a reader already in it.
+ *   - a chat's list of the channel's live slots names an unlisted slot only to a reader already in it;
+ *   - a line said in an unlisted stream stays out of Global: not forwarded to its sockets, not in a page, a delta, a
+ *     search, a reply's quote or the server-rendered page; a reader that had it before its slot was made unlisted
+ *     drops it at the next delta; a failed check sends nothing (a line or a go-live card).
  *   node test/unlisted-streams.test.js
  */
 const assert = require('assert');
@@ -121,6 +124,19 @@ t('Global: a go-live card for an unlisted stream is not sent, not read and not i
     assert.ok(!page.includes(`data-id="${hidden}"`), 'not on the server-rendered Global');
 });
 
+t('Global: when the check of a go-live card fails, the card is not sent', async () => {
+    const all = db.get;
+    db.get = async (sql, params) => { if (/unlisted/.test(sql)) throw new Error('fixture: read failed'); return all(sql, params); };
+    const before = globalRoom.all.length;
+    let card;
+    try { card = await goLive('slotone', slotOnly.id); } finally { db.get = all; }
+    const tick = await post({ key: `unlisted:tick:${process.pid}-${Date.now()}`, user_id: null, username: 'OpenVibe', message: 'tick', is_global: true });
+    await globalRoom.next((m) => m.id === tick.body.id);
+    assert.ok(!globalRoom.all.slice(before).some((m) => (m.id === card || (m.message && m.message.id === card)) && m.type !== 'delete-messages'),
+        'a failed check is not "listed"');
+    assert.ok(!(await history('?limit=47')).messages.some((m) => m.id === card), 'and reads leave it out');
+});
+
 t('a slot made unlisted while live: its card leaves reads, and open pages take it down when the stream changes', async () => {
     const card = await goLive('twoslots', bothListed);
     assert.ok((await history()).messages.some((m) => m.id === card));
@@ -147,6 +163,66 @@ t('a chat names an unlisted live slot only to a reader already in it', async () 
     assert.deepStrictEqual(slugs(listedChat), ['main'], 'the listed slot\'s readers are not told of the back room');
     assert.deepStrictEqual(slugs(await h.http('GET', `/api/chat/${bothHidden}/history?limit=5`)), ['back-room', 'main'], 'the back room\'s own readers see both');
     assert.deepStrictEqual(slugs(await h.http('GET', `/api/chat/channel/${both.id}/history?limit=5`)), ['main'], 'the channel page lists the listed slot only');
+});
+
+t('Global: a line said in an unlisted stream is not forwarded, not read, not found and not quoted; a listed one is', async () => {
+    const RUN = `${process.pid}-${Date.now()}`;
+    let n = 0;
+    const say = async (streamId, message) => {
+        const r = await post({ key: `unlisted:line:${RUN}:${++n}`, stream_id: streamId, username: 'guest', message, mirror: true });
+        assert.strictEqual(r.status, 200, r.text);
+        return r.body.id;
+    };
+    const before = globalRoom.all.length;
+    const hidden = await say(bothHidden, 'whisper in the back room');
+    const quietLine = await say(quiet.id, 'whisper on no slot');
+    const shown = await say(bothListed, 'hello from the main room');
+    await globalRoom.next((m) => m.type === 'chat' && m.id === shown);
+    const heard = globalRoom.all.slice(before);
+    assert.ok(!heard.some((m) => m.id === hidden || m.id === quietLine), 'the unlisted lines were not forwarded to Global');
+    // The frames Global hears about a line (a translation, a badge) stay in the stream's room too.
+    const mark = globalRoom.all.length;
+    await h.chatServer.forwardToGlobal(bothHidden, { type: 'chat_translation', id: hidden, text: 'back room words' });
+    await h.chatServer.forwardToGlobal(bothListed, { type: 'chat_translation', id: shown, text: 'main room words' });
+    await globalRoom.next((m) => m.type === 'chat_translation' && m.id === shown);
+    assert.ok(!globalRoom.all.slice(mark).some((m) => m.id === hidden), 'no follow-up frame of an unlisted line');
+    const ids = (out) => out.messages.map((m) => m.id);
+    const page = await history();
+    assert.ok(ids(page).includes(shown) && !ids(page).includes(hidden) && !ids(page).includes(quietLine), 'not in a Global page');
+    const delta = await history(`?after_id=${hidden - 1}`);
+    assert.ok(ids(delta).includes(shown) && !ids(delta).includes(hidden) && !ids(delta).includes(quietLine), 'not in a Global delta');
+    assert.ok(!page.messages.some((m) => m.source_slug === 'back-room' || m.source_stream_title === 'Back room'), 'the slot is not named');
+    const found = (await h.http('GET', '/api/chat/global/search?q=whisper')).body;
+    assert.deepStrictEqual(found.messages.map((m) => m.id), [], 'not found by Global search');
+    const historyStore = require('../server/chat/history-store');
+    assert.strictEqual(await historyStore.shownInGlobal(hidden), null, 'a Global reply cannot quote it');
+    assert.strictEqual(Number((await historyStore.shownInGlobal(shown)).id), shown);
+    const ssr = await homePage();
+    assert.ok(!ssr.includes('whisper') && ssr.includes('hello from the main room'), 'not on the server-rendered Global');
+    // The stream's own room still has it.
+    assert.ok(ids((await h.http('GET', `/api/chat/${bothHidden}/history?limit=50`)).body).includes(hidden));
+    // The slot is made unlisted after a Global reader had its line: the reader's next delta takes it down.
+    h.live.managed.get(81).unlisted = 1;
+    live(bothListed).unlisted = 1;
+    await h.ctx.sync();
+    const away = await history(`?after_id=${shown}`);
+    assert.ok((away.deleted_ids || []).includes(shown), 'a reader that had it drops it');
+    assert.ok(!ids(await history('?limit=49')).includes(shown), 'and a fresh page leaves it out (past the 2 s page memo)');
+    h.live.managed.get(81).unlisted = 0;
+    live(bothListed).unlisted = 0;
+    await h.ctx.sync();
+    assert.ok(ids(await history('?limit=48')).includes(shown), 'listed again, it is back');
+    // A failed check is not "listed": the line stays out of Global.
+    const all = db.get;
+    db.get = async (sql, params) => { if (/unlisted/.test(sql)) throw new Error('fixture: read failed'); return all(sql, params); };
+    try {
+        const mark2 = globalRoom.all.length;
+        const later = await say(bothHidden, 'whisper while the copy fails');
+        db.get = all;
+        const after = await say(bothListed, 'main room once the copy answers');
+        await globalRoom.next((m) => m.type === 'chat' && m.id === after);
+        assert.ok(!globalRoom.all.slice(mark2).some((m) => m.id === later), 'a failed read forwards nothing');
+    } finally { db.get = all; }
 });
 
 t.run(async () => {

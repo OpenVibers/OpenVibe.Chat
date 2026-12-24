@@ -3261,6 +3261,15 @@ class ChatServer {
      * so the global chat feed shows activity from every stream.
      */
     async forwardToGlobal(streamId, data) {
+        // An unlisted stream's lines, and what follows them (a translation, a badge, a sound), stay in its own room: only
+        // someone with its link knows of it (Live #1884, "no line in chat or global chat"; history-store leaves them out
+        // of Global's reads). A read that fails sends nothing. A delete always goes out: a page may hold the line from
+        // before its slot was made unlisted.
+        if (!data || data.type !== 'delete-messages') {
+            let listed = false;
+            try { listed = await ctx.isStreamListed(streamId); } catch (err) { console.warn(`[Chat] global forward of stream ${streamId}: ${err.message}`); }
+            if (!listed) return;
+        }
         // Look up stream owner username + slot title/slug (cached per stream)
         if (!this._streamNameCache) this._streamNameCache = new Map();
         let info = this._streamNameCache.get(streamId);
