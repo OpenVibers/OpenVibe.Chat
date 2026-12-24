@@ -54,6 +54,13 @@
         row.hidden = hidden.has(row);
         row.classList.toggle('oc-global-room-fade', row === fade);
       });
+      // A "N hidden lines" pill below the faded row belongs to the folded part: it waits there until the run opens
+      // (shown, it sat loose under the fade and revealed a line that stayed folded away).
+      var folded = false;
+      Array.prototype.forEach.call(list.children, function (n) {
+        if (n === fade) folded = true;
+        else if (n.classList.contains('oc-hidden-row')) n.hidden = folded;
+      });
       var toggle = card.querySelector('.oc-global-room-toggle');
       if (!toggle && showToggle) {
         toggle = node('button', 'oc-global-room-toggle');

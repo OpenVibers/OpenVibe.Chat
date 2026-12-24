@@ -49,6 +49,8 @@ t('the bootstrap: only OpenVibe sites may frame it, and it asks the host for the
     assert.match(r.text, /embed-app\.js/);
     assert.match(r.text, /data-embed-origins="[^"]*https:\/\/openvibe\.live/);
     assert.match(r.text, /data-path="\/"/);
+    // 12-23: a sign-in that does not get through says so, with a button (embed-app.js; test/embed-signin-retry.test.js).
+    assert.match(r.text, /<div class="oc-embed-trouble" role="alert" hidden><p><b>Chat is not answering\.<\/b><\/p><p>It keeps trying by itself\.<\/p><button type="button" class="oc-embed-retry">Try again<\/button><\/div>/);
     const evil = await get('/embed/app?path=//evil.example/x');
     assert.match(evil.text, /data-path="\/"/, 'another host is never opened');
     const scheme = await get('/embed/app?path=javascript:alert(1)');
@@ -110,7 +112,7 @@ t('an embedded page: framed by the site that signed it in, no bar of its own; a 
         const handlers = {};
         const win = { addEventListener: (t, f) => { handlers[t] = f; }, parent: { postMessage() {} } };
         const ctx = { window: win, document: { documentElement: { getAttribute: () => 'https://openvibe.live' }, getElementById: () => null, addEventListener() {}, hidden: false },
-            location: { replace() {} }, fetch: async () => ({ ok: true, json: async () => ({ signed_in: true }) }), setTimeout: () => 0 };
+            location: { replace() {} }, fetch: async () => ({ ok: true, json: async () => ({ signed_in: true }) }), setTimeout: () => 0, clearTimeout() {} };
         win.window = win;
         vm.runInNewContext(script, ctx);
         assert.strictEqual(typeof win.OpenVibeNavbar.viewerToken, 'function', 'the composer can ask for the token');

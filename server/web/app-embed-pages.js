@@ -120,6 +120,7 @@ function mountAppEmbedPages(router, { viewerOf, config }) {
 <title>OpenVibe.Chat</title><link rel="stylesheet" href="${asset('chat.css')}"></head>
 <body class="oc-embedded oc-embed-boot"><main id="oc-embed-boot" data-path="${esc(path)}">
 <p class="oc-embed-wait" role="status">Opening OpenVibe.Chat…</p>
+<div class="oc-embed-trouble" role="alert" hidden><p><b>Chat is not answering.</b></p><p>It keeps trying by itself.</p><button type="button" class="oc-embed-retry">Try again</button></div>
 <p class="oc-embed-fallback" hidden>This browser keeps no sign-in inside another site. <a href="${esc(config.web.baseUrl)}${esc(path)}" target="_blank" rel="noopener">Open OpenVibe.Chat</a></p>
 </main><script src="${asset('embed-app.js')}"></script></body></html>`);
     });

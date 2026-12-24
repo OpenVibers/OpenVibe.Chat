@@ -64,38 +64,108 @@
   function fallback() {
     if (!boot) return;
     var wait = boot.querySelector('.oc-embed-wait'); if (wait) wait.hidden = true;
+    var bad = boot.querySelector('.oc-embed-trouble'); if (bad) bad.hidden = true;
     var fb = boot.querySelector('.oc-embed-fallback'); if (fb) fb.hidden = false;
   }
-  function signIn(token, origin, source) {
-    return fetch('/embed/session', {
-      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: typeof token === 'string' && token ? token : null, origin: origin }),
+  // 12-23 (the owner on openvibe.live/chat at 390 px with POST /embed/session blocked: "Opening chat" still spinning after
+  // 14 s, nothing to press). A sign-in that fails is tried again by itself after 1, 3 and 8 s, then when the network
+  // comes back or the page is shown again. One request is out at a time: a newer token (another account) or Try again
+  // stops the one out (or waits for it where it cannot be stopped), so a late answer never signs the frame in as someone
+  // else and never opens the page twice. After
+  // 6 s without Chat the page says so with a Try again button, and tells the host ('ov-chat-trouble'), which may ask for
+  // another try ('ov-chat-retry').
+  var RETRY_MS = [1000, 3000, 8000];
+  var TROUBLE_MS = 6000;
+  var ATTEMPT_MS = 15000;   // a request that hangs this long counts as failed
+  var job = null;           // the newest sign-in: { token, origin, source, tries, done }
+  var flight = null;        // the request now out
+  var retryTimer = 0, troubleTimer = 0;
+  function trouble() {
+    troubleTimer = 0;
+    if (!boot || !job || job.done) return;
+    var wait = boot.querySelector('.oc-embed-wait'); if (wait) wait.hidden = true;
+    var bad = boot.querySelector('.oc-embed-trouble'); if (bad) bad.hidden = false;
+    try { job.source.postMessage({ type: 'ov-chat-trouble' }, job.origin); } catch (e) { /* the host left */ }
+  }
+  function attempt() {
+    var j = job;
+    if (!j || j.done) return;
+    clearTimeout(retryTimer); retryTimer = 0;
+    // A browser that cannot stop a request: the newest one goes when that one is back, so its cookie is the last set.
+    if (flight && !flight.ctl) return;
+    if (flight) { clearTimeout(flight.timer); try { flight.ctl.abort(); } catch (e) { /* gone */ } }
+    var f = { ctl: typeof AbortController === 'function' ? new AbortController() : null, timer: 0 };
+    flight = f;
+    var signal = f.ctl ? f.ctl.signal : undefined;
+    if (f.ctl) f.timer = setTimeout(function () { try { f.ctl.abort(); } catch (e) { /* gone */ } }, ATTEMPT_MS);
+    // This request's answer counts only while it is the newest; one that is not hands over to the newest.
+    var mine = function () {
+      if (flight !== f) return false;
+      if (job === j && !j.done) return true;
+      clearTimeout(f.timer); flight = null; attempt();
+      return false;
+    };
+    fetch('/embed/session', {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, signal: signal,
+      body: JSON.stringify({ token: typeof j.token === 'string' && j.token ? j.token : null, origin: j.origin }),
     }).then(function (r) {
       if (!r.ok) throw new Error('refused');
-      return fetch('/embed/whoami', { credentials: 'same-origin', cache: 'no-store' });
-    }).then(function (r) { return r.json(); }).then(function (who) {
-      try { source.postMessage({ type: 'ov-chat-ready', signed_in: !!(who && who.signed_in) }, origin); } catch (e) { /* the host left */ }
+      if (flight !== f || job !== j) throw new Error('stale');
+      return fetch('/embed/whoami', { credentials: 'same-origin', cache: 'no-store', signal: signal });
+    }).then(function (r) {
+      if (!r.ok) throw new Error('no answer');
+      return r.json();
+    }).then(function (who) {
+      if (!mine()) return;
+      clearTimeout(f.timer); flight = null; j.done = true;
+      clearTimeout(troubleTimer); troubleTimer = 0;
+      try { j.source.postMessage({ type: 'ov-chat-ready', signed_in: !!(who && who.signed_in) }, j.origin); } catch (e) { /* the host left */ }
       if (!boot) return;
       var dest = boot.getAttribute('data-path') || '/';
       // A public channel room stays readable signed-out: when the session did not hold (a browser that
       // keeps no cookies at all), still land there read-only instead of the fallback. Elsewhere the
       // fallback stands — those pages need the sign-in this frame cannot keep.
-      var target = new URL(dest, location.origin);
-      var publicRoom = /^\/channel\/[A-Za-z0-9._-]{1,80}\/?$/.test(target.pathname);
-      if (token && !(who && who.signed_in) && !publicRoom) { fallback(); return; }
+      // The path is this site's own (the server lets only "/<path>" through), split by hand: no URL object, so nothing
+      // here can throw and leave the frame on "Opening chat" after the sign-in already counted as done.
+      var hashAt = dest.indexOf('#');
+      var hash = hashAt < 0 ? '' : dest.slice(hashAt);
+      var head = hashAt < 0 ? dest : dest.slice(0, hashAt);
+      var queryAt = head.indexOf('?');
+      var pathname = queryAt < 0 ? head : head.slice(0, queryAt);
+      var publicRoom = /^\/channel\/[A-Za-z0-9._-]{1,80}\/?$/.test(pathname);
+      if (j.token && !(who && who.signed_in) && !publicRoom) { fallback(); return; }
       // Other destinations still use the partitioned embed cookie, including Global's exact / URL.
-      // Public channel pages may name the allowed parent without a cookie. Add the query before
-      // the hash so a deep link keeps its fragment.
-      if (publicRoom) { target.searchParams.set('oc_from', origin); dest = target.pathname + target.search + target.hash; }
+      // Public channel pages may name the allowed parent without a cookie (one oc_from, this host's). Add the query
+      // before the hash so a deep link keeps its fragment.
+      if (publicRoom) {
+        var query = (queryAt < 0 ? '' : head.slice(queryAt + 1)).split('&').filter(function (kv) { return kv && kv.split('=')[0] !== 'oc_from'; });
+        query.push('oc_from=' + encodeURIComponent(j.origin));
+        dest = pathname + '?' + query.join('&') + hash;
+      }
       location.replace(dest);
-    }).catch(function () {
-      // No answer from the session check must still answer the host: ov-chat-ready signed_in:false is
-      // what lets it give up into its fallback instead of spinning on "Opening chat" forever (the
-      // frame's own fallback link is invisible until the host marks the frame ready).
-      try { source.postMessage({ type: 'ov-chat-ready', signed_in: false }, origin); } catch (e) { /* the host left */ }
-      fallback();
+    }, function () {
+      // No answer: tried again after 1, 3 and 8 s; at 6 s the page and the host are told ('ov-chat-trouble'), so the
+      // host gives up into its fallback instead of spinning on "Opening chat".
+      if (!mine()) return;
+      clearTimeout(f.timer); flight = null;
+      if (j.tries < RETRY_MS.length) retryTimer = setTimeout(attempt, RETRY_MS[j.tries++]);
     });
   }
+  function signIn(token, origin, source) {
+    job = { token: token, origin: origin, source: source, tries: 0, done: false };
+    if (boot && !troubleTimer) troubleTimer = setTimeout(trouble, TROUBLE_MS);
+    attempt();
+  }
+  /** Try again now: by the button or the host (from the start of the 1, 3, 8 s), or when the network or the page is back. */
+  function again(now) {
+    if (!job || job.done) return;
+    if (now) { job.tries = 0; attempt(); return; }
+    if (!flight) attempt();
+  }
+  window.addEventListener('online', function () { again(false); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) again(false); });
+  var retryButton = boot && boot.querySelector('.oc-embed-retry');
+  if (retryButton) retryButton.addEventListener('click', function () { again(true); });
   // The person's token, as the host last sent it: the composer sends a picked file to Media with it. An embedded page
   // has no navbar (the host has one), so the composer's OpenVibeNavbar.viewerToken() is this; without it the Add sheet
   // offered no Images or Files (the owner's phone, 12-12: "can't attach images or files").
@@ -132,6 +202,7 @@
     if (allowed.indexOf(e.origin) < 0 || !e.data) return;
     // Only the embedding parent can say it navigates; another window on a listed site cannot turn interception on.
     if (e.data.type === 'ov-chat-capabilities') { if (e.source === window.parent) hostNavigates = e.data.navigate === true; return; }
+    if (e.data.type === 'ov-chat-retry') { if (e.source === window.parent) again(true); return; }
     if (e.data.type === 'ov-chat-sidebar-host') {
       if (e.source !== window.parent) return;
       hostSidebar = { active: e.data.active === true, open: e.data.open === true };
@@ -177,5 +248,6 @@
   }, true);
   // Say hello to the host: only the site that is really the parent receives it.
   allowed.forEach(function (o) { try { window.parent.postMessage({ type: 'ov-chat-hello', path: location.pathname }, o); } catch (e) { /* not this one */ } });
-  if (boot) setTimeout(function () { if (!document.hidden && boot.isConnected) fallback(); }, 8000);
+  // No host answered at all: Chat on its own. A sign-in that started has its own words (trouble, above).
+  if (boot) setTimeout(function () { if (!job && !document.hidden && boot.isConnected) fallback(); }, 8000);
 })();
