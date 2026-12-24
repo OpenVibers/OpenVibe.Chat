@@ -342,6 +342,35 @@ t('time bounds read what ov_ts reads: a bad offset answers 400, nanoseconds, yea
     }
 });
 
+t('time bounds: a bound of only spaces refuses (it is not "no bound"); a date as before reaches the last microsecond of that day', async () => {
+    const req4 = (path) => req(path, { 'x-forwarded-for': '192.0.2.25' });   // its own address, like the cases above
+    for (const bound of ['before=%20', 'before=%20%20', 'after=%09', 'after=%20&before=%20']) {
+        const r = await req4(`/api/v1/archive/messages?scope=global&${bound}`);
+        assert.strictEqual(r.status, 400, `${bound} was supplied and is not a time: it must refuse, not drop the bound (${r.text})`);
+        assert.deepStrictEqual([r.body.ok, typeof r.body.error], [false, 'string'], bound);
+    }
+    const searched = await req4('/api/v1/archive/search?q=orchid&before=%20');
+    assert.strictEqual(searched.status, 400, 'search refuses a blank bound too');
+    const empty = await req4('/api/v1/archive/messages?scope=global&before=');
+    assert.strictEqual(empty.status, 200, 'an empty value is still no bound');
+    assert.ok(empty.body.messages.some((m) => m.text === 'orchid visible global'));
+    const { createChatArchive } = require('../server/archive/archive');
+    const db = require('../server/db/database');
+    const model = await createChatArchive(db).messages({ scope: 'global', before: ' ' });
+    assert.deepStrictEqual(model.messages, [], 'the archive layer itself fails closed on a blank bound');
+    await db.run(`INSERT INTO chat_messages (id, user_id, username, message, message_type, is_global, is_deleted, is_filtered, subject_id, timestamp)
+        VALUES (9091, 9101, 'zedalpha', 'lastmicro orchid', 'chat', 1, 0, 0, ?, ?)`, [SA, `${DAY}T23:59:59.999500Z`]);
+    try {
+        const day = await req4(`/api/v1/archive/messages?scope=global&after=${DAY}&before=${DAY}`);
+        assert.strictEqual(day.status, 200, day.text);
+        assert.ok(day.body.messages.some((m) => m.text === 'lastmicro orchid'), 'a message at 23:59:59.999500 belongs to that day');
+        const next = await req4('/api/v1/archive/messages?scope=global&after=2026-10-27');
+        assert.ok(!next.body.messages.some((m) => m.text === 'lastmicro orchid'), 'and not to the next one');
+    } finally {
+        await db.run('DELETE FROM chat_messages WHERE id = 9091');
+    }
+});
+
 t('shared refusals: CORS and ban answers for this path carry the envelope and no-store', async () => {
     const cors = await req('/api/v1/archive/messages?limit=1', { origin: 'https://evil.example' });
     assert.strictEqual(cors.status, 403, cors.text);

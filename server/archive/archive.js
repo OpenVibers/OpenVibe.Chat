@@ -61,12 +61,16 @@ const PUBLIC_DAYS_MAX = 10000;
 // empty archive. What ov_ts reads must pass: years 0001-0099, up to nine fraction digits (Go's
 // RFC3339Nano, .NET's "o"), RFC 3339's lower-case t and z, and offsets up to PostgreSQL's +-15:59.
 // Only ASCII spaces may stand before the zone: JavaScript's \s also takes a no-break or ideographic space,
-// which ov_ts reads as NULL.
+// which ov_ts reads as NULL. An absent or empty bound is no bound; a bound of only spaces was supplied and is not
+// a time, so it refuses too (it must never widen the read to every date). A date as the upper bound ends at the last
+// microsecond of the day: ov_ts keeps microseconds, so a .999 cutoff would drop a message stored at .999500.
 const BOUND_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?[ \t\n\v\f\r]*(?:Z|[+-](\d{2})(?::?(\d{2}))?)?)?$/;
 function timeBound(value, edge) {
     if (value == null) return null;
-    const s = String(value).trim().toUpperCase();
-    if (!s) return null;
+    const raw = String(value);
+    if (raw === '') return null;
+    const s = raw.trim().toUpperCase();
+    if (!s) return undefined;
     const m = BOUND_RE.exec(s);
     if (!m) return undefined;
     const [, y, mo, d, hh = '00', mi = '00', ss = '00', oh = '00', om = '00'] = m;
@@ -74,7 +78,7 @@ function timeBound(value, edge) {
     day.setUTCFullYear(Number(y), Number(mo) - 1, Number(d));   // Date.UTC would read years 0-99 as 1900-1999
     if (Number(y) < 1 || day.getUTCFullYear() !== Number(y) || day.getUTCMonth() !== Number(mo) - 1 || day.getUTCDate() !== Number(d)
         || Number(hh) > 23 || Number(mi) > 59 || Number(ss) > 59 || Number(oh) > 15 || Number(om) > 59) return undefined;
-    if (m[4] === undefined) return `${s}T${edge === 'before' ? '23:59:59.999' : '00:00:00.000'}Z`;
+    if (m[4] === undefined) return `${s}T${edge === 'before' ? '23:59:59.999999' : '00:00:00.000000'}Z`;
     return s;
 }
 

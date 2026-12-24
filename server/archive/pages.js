@@ -51,8 +51,8 @@ function shiftDay(day, delta) {
     return d.toISOString().slice(0, 10);
 }
 const todayUtc = () => new Date().toISOString().slice(0, 10);
-/** Inclusive UTC bounds for one day, in the ISO form the archive's ov_ts reads. */
-const dayBounds = (day) => ({ after: `${day}T00:00:00.000Z`, before: `${day}T23:59:59.999Z` });
+/** Inclusive UTC bounds for one day, in the ISO form the archive's ov_ts reads, to the microsecond it keeps. */
+const dayBounds = (day) => ({ after: `${day}T00:00:00.000000Z`, before: `${day}T23:59:59.999999Z` });
 /** A reader-supplied IANA zone (?tz=), or null: unknown zones are ignored, never an error. */
 function tzOf(req) {
     const tz = req && req.query ? String(req.query.tz || '').slice(0, 64) : '';

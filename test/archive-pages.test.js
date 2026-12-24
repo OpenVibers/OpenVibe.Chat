@@ -212,6 +212,23 @@ t('search by days: one day from and to finds that day; a day that is not a day s
     assert.ok(nano.text.includes('visible global'), 'nine fraction digits still search');
 });
 
+t('a day page and a one-day search reach the last microsecond of the day', async () => {
+    const db = require('../server/db/database');
+    await db.run(`INSERT INTO chat_messages (id, user_id, username, message, message_type, is_global, is_deleted, is_filtered, subject_id, timestamp)
+        VALUES (9091, 9101, 'zedalpha', 'lastmicro orchid', 'chat', 1, 0, 0, ?, ?)`, [SA, `${DAY}T23:59:59.999500Z`]);
+    try {
+        const page = await req(`/logs/global/${DAY}`);
+        assert.strictEqual(page.status, 200);
+        assert.ok(page.text.includes('lastmicro orchid'), 'the day page lists a message stored at 23:59:59.999500');
+        const next = await req(`/logs/global/${TODAY}`);
+        assert.ok(!next.text.includes('lastmicro orchid'), 'the next day does not');
+        const search = await req(`/logs/search?q=orchid&after=${DAY}&before=${DAY}`);
+        assert.ok(search.text.includes('lastmicro'), 'From day = To day finds it too');
+    } finally {
+        await db.run('DELETE FROM chat_messages WHERE id = 9091');
+    }
+});
+
 t('day page times honour ?tz= (reader zone), fall back to UTC, and prev/next keep the zone', async () => {
     const zoned = await req(`/logs/global/${DAY}?tz=America/New_York`);
     assert.strictEqual(zoned.status, 200);
