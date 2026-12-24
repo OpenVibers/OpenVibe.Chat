@@ -35,6 +35,17 @@ function nameKeyOf(name) {
     return String(name || '').trim().toLowerCase();
 }
 
+// The relayed person's own name from Live's "[Label] name": only the platform's own label is taken
+// off, once ("[YT] [YT] Bob" is the YouTube name "[YT] Bob"). A raw name is never stripped, so a
+// name that merely starts with brackets cannot prove someone else's claim.
+function relaySender(platform, username) {
+    const name = String(username || '');
+    const m = /^\[([^\]]{1,20})\] /.exec(name);
+    const pf = platformOf(platform) || (m ? platformOf(m[1]) : null);
+    if (m && pf && platformOf(m[1]) === pf) return { platform: pf, name: name.slice(m[0].length) };
+    return { platform: pf, name };
+}
+
 function defaultCode() {
     let out = '';
     for (let i = 0; i < 4; i++) out += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
@@ -131,4 +142,4 @@ function createRelayClaims(db, { now = () => Date.now(), makeCode = defaultCode 
     return { issue, match, codeMatchesVerified, listForSubject };
 }
 
-module.exports = { createRelayClaims, CLAIM_CODE_RE, CODE_TTL_MS, platformOf, nameKeyOf };
+module.exports = { createRelayClaims, CLAIM_CODE_RE, CODE_TTL_MS, platformOf, nameKeyOf, relaySender };

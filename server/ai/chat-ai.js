@@ -171,6 +171,18 @@ function _people(rows) {
 
 // Chat is the only writer of the two summaries tables since the C-04 cutover: no authority gate.
 
+// A shared summary writes only if every line it read may still be read: the AI took its time, and meanwhile a person may
+// have turned AI off, or a proven relayed name its notes. The rows are read again in the write's transaction, the relayed
+// names' claims FOR SHARE (a choice saved now waits for it to end); a row gone, or a read that failed, writes nothing and the
+// next pass reads without it.
+async function _writeShared(rows, write) {
+    return await db.transaction(async () => {
+        if ((await consent.roomRows(rows, { lock: true })).length !== rows.length) return false;
+        await write();
+        return true;
+    });
+}
+
 // ── GLOBAL ───────────────────────────────────────────────────────────────────
 async function _refreshGlobal() {
     const prior = await db.getChatAiSummary('global', 0, 'global');
@@ -211,21 +223,24 @@ async function _refreshGlobal() {
     if (!parsed) return false;
 
     const nowIso = _sqlTime(now);
-    await db.addChatTimelineEvents('global', 0, _stampAdditions(parsed.timeline, nowIso, now));
-    await db.upsertChatAiSummary({
-        scope: 'global', subject_id: 0, window: 'global',
-        overview: _clip(parsed.recent_overview || '', 2000),
-        memory_json: _clip(parsed.memory || priorMemory, MEMORY_MAX_CHARS),
-        timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, nowIso, now),
-        message_count: (prior ? (prior.message_count || 0) : 0) + newCount,
-        window_message_count: rows.length,
-        last_message_id: maxId,
-        window_label: windowLabel,
-        window_start: windowStart,
-        window_end: nowIso,
-        people: _people(rows),
-        topics_json: JSON.stringify(_topics(rows)),
+    const wrote = await _writeShared(rows, async () => {
+        await db.addChatTimelineEvents('global', 0, _stampAdditions(parsed.timeline, nowIso, now));
+        await db.upsertChatAiSummary({
+            scope: 'global', subject_id: 0, window: 'global',
+            overview: _clip(parsed.recent_overview || '', 2000),
+            memory_json: _clip(parsed.memory || priorMemory, MEMORY_MAX_CHARS),
+            timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, nowIso, now),
+            message_count: (prior ? (prior.message_count || 0) : 0) + newCount,
+            window_message_count: rows.length,
+            last_message_id: maxId,
+            window_label: windowLabel,
+            window_start: windowStart,
+            window_end: nowIso,
+            people: _people(rows),
+            topics_json: JSON.stringify(_topics(rows)),
+        });
     });
+    if (!wrote) return false;
     console.log(`[ChatAI] global refreshed (${newCount} new, ${rows.length} read, window=${windowLabel})`);
     return true;
 }
@@ -268,21 +283,24 @@ async function _refreshRoom(room) {
 
     const nowIso = _sqlTime(now);
     const newCount = _newSince(rows, prior);
-    await db.addChatTimelineEvents('room', room.id, _stampAdditions(parsed.timeline, nowIso, now));
-    await db.upsertChatAiSummary({
-        scope: 'room', subject_id: room.id, window: 'rolling',
-        overview: _clip(parsed.recent_overview || '', 2000),
-        memory_json: _clip(parsed.memory || priorMemory, MEMORY_MAX_CHARS),
-        timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, nowIso, now),
-        message_count: (prior ? (prior.message_count || 0) : 0) + newCount,
-        window_message_count: rows.length,
-        last_message_id: Number(room.max_id) || (rows[rows.length - 1] || {}).id || 0,
-        window_label: windowLabel,
-        window_start: windowStart,
-        window_end: nowIso,
-        people: _people(rows),
-        topics_json: JSON.stringify(_topics(rows)),
+    const wrote = await _writeShared(rows, async () => {
+        await db.addChatTimelineEvents('room', room.id, _stampAdditions(parsed.timeline, nowIso, now));
+        await db.upsertChatAiSummary({
+            scope: 'room', subject_id: room.id, window: 'rolling',
+            overview: _clip(parsed.recent_overview || '', 2000),
+            memory_json: _clip(parsed.memory || priorMemory, MEMORY_MAX_CHARS),
+            timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, nowIso, now),
+            message_count: (prior ? (prior.message_count || 0) : 0) + newCount,
+            window_message_count: rows.length,
+            last_message_id: Number(room.max_id) || (rows[rows.length - 1] || {}).id || 0,
+            window_label: windowLabel,
+            window_start: windowStart,
+            window_end: nowIso,
+            people: _people(rows),
+            topics_json: JSON.stringify(_topics(rows)),
+        });
     });
+    if (!wrote) return false;
     // Keep what the summary learned about the room, with the messages it came from. A removed entry is not
     // recreated (memory.remember skips known and removed text).
     let remembered = 0;
@@ -334,21 +352,24 @@ async function _refreshChannel(channel) {
 
     const nowIso = _sqlTime(now);
     const newCount = _newSince(rows, prior);
-    await db.addChatTimelineEvents('channel', subjectId, _stampAdditions(parsed.timeline, nowIso, now));
-    await db.upsertChatAiSummary({
-        scope: 'channel', subject_id: subjectId, window: 'rolling',
-        overview: _clip(parsed.recent_overview || '', 2000),
-        memory_json: _clip(parsed.memory || priorMemory, MEMORY_MAX_CHARS),
-        timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, nowIso, now),
-        message_count: (prior ? (prior.message_count || 0) : 0) + newCount,
-        window_message_count: rows.length,
-        last_message_id: Number(channel.max_id) || (rows[rows.length - 1] || {}).id || 0,
-        window_label: windowLabel,
-        window_start: windowStart,
-        window_end: nowIso,
-        people: _people(rows),
-        topics_json: JSON.stringify(_topics(rows)),
+    const wrote = await _writeShared(rows, async () => {
+        await db.addChatTimelineEvents('channel', subjectId, _stampAdditions(parsed.timeline, nowIso, now));
+        await db.upsertChatAiSummary({
+            scope: 'channel', subject_id: subjectId, window: 'rolling',
+            overview: _clip(parsed.recent_overview || '', 2000),
+            memory_json: _clip(parsed.memory || priorMemory, MEMORY_MAX_CHARS),
+            timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, nowIso, now),
+            message_count: (prior ? (prior.message_count || 0) : 0) + newCount,
+            window_message_count: rows.length,
+            last_message_id: Number(channel.max_id) || (rows[rows.length - 1] || {}).id || 0,
+            window_label: windowLabel,
+            window_start: windowStart,
+            window_end: nowIso,
+            people: _people(rows),
+            topics_json: JSON.stringify(_topics(rows)),
+        });
     });
+    if (!wrote) return false;
     console.log(`[ChatAI] channel ${subjectId} refreshed (${newCount} new, ${rows.length} read, window=${windowLabel})`);
     return true;
 }
@@ -660,7 +681,7 @@ async function getAnonInsight(anonId) {
 }
 
 module.exports = {
-    start, stop, _tick, _msgData, _topics, _people, _refreshRoom, _refreshChannel, _refreshUser, _refreshRelayUser, WORKFLOW_GLOBAL,
+    start, stop, _tick, _msgData, _topics, _people, _refreshGlobal, _refreshRoom, _refreshChannel, _refreshUser, _refreshRelayUser, WORKFLOW_GLOBAL,
     getGlobalInsight, getUserInsight, getRelayUserInsight, getAnonInsight,
     WORKFLOW_PROFILE,
 };

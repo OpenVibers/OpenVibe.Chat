@@ -10,7 +10,7 @@ const dm = require('./dm');
 const expiry = require('./expiry');
 const serviceAuth = require('../net/service-auth');
 const streamEvents = require('./stream-events');
-const { createRelayClaims, CLAIM_CODE_RE, platformOf } = require('../archive/claims');
+const { createRelayClaims, CLAIM_CODE_RE, platformOf, relaySender } = require('../archive/claims');
 const relayClaims = createRelayClaims(db);
 
 const locks = new Map();
@@ -148,17 +148,6 @@ async function isClaimProof(platform, name, text) {
     if (!platformOf(platform) || !text || !CLAIM_CODE_RE.test(text)) return false;
     if (await relayClaims.match({ platform, name, codeText: text })) return true;
     return relayClaims.codeMatchesVerified(platform, name, text);
-}
-
-// The relayed person's own name from Live's "[Label] name": only the platform's own label is taken
-// off, once ("[YT] [YT] Bob" is the YouTube name "[YT] Bob"). A raw name is never stripped, so a
-// name that merely starts with brackets cannot prove someone else's claim.
-function relaySender(platform, username) {
-    const name = String(username || '');
-    const m = /^\[([^\]]{1,20})\] /.exec(name);
-    const pf = platformOf(platform) || (m ? platformOf(m[1]) : null);
-    if (m && pf && platformOf(m[1]) === pf) return { platform: pf, name: name.slice(m[0].length) };
-    return { platform: pf, name };
 }
 
 async function writeMessage(b) {
