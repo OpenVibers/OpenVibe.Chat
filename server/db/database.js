@@ -1361,7 +1361,9 @@ async function getStreamEvents(streamId, options = {}) {
 // ── Chat AI reads (the job and its routes) ────────────────────
 // Live's server/db/database.js helpers, moved: same SQL, but Live's `users`/`streams` joins read
 // the ctx_* projections here (Live's rows are not in this database).
+// A line out of the public log, or forgotten with it (server/ai/forget-words.js), is never read again.
 const _CHAT_AI_WHERE = `cm.is_deleted = 0 AND cm.message_type != 'system'
+    AND cm.archive_removed_at IS NULL AND cm.ai_forgotten_at IS NULL
     AND COALESCE(cm.source_platform,'') != 'ai'
     AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())`;
 
@@ -1441,7 +1443,7 @@ async function getRoomMessagesForAi({ roomId, limit = 120 } = {}) {
     const rows = await all(`SELECT m.id, m.room_id, m.user_id, m.subject_id, m.message, m.created_at,
                                    u.username, u.display_name
                             FROM room_messages m LEFT JOIN ctx_users u ON u.id = m.user_id
-                            WHERE m.room_id = ? AND m.is_deleted = 0 AND m.ai_member_id IS NULL AND m.agent_stream = false
+                            WHERE m.room_id = ? AND m.is_deleted = 0 AND m.archive_removed_at IS NULL AND m.ai_member_id IS NULL AND m.agent_stream = false
                             ORDER BY m.id DESC LIMIT ?`,
         [Number(roomId), Math.max(1, Math.min(400, Number(limit) || 120))]);
     return (rows || []).reverse();

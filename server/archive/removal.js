@@ -7,6 +7,8 @@
  * room_messages or relay_log row (kept for audit, filtered by every archive query); native chat history and a separate
  * moderator delete/is_deleted are unchanged.
  */
+const forgetWords = require('../ai/forget-words');
+
 const VALID_REASONS = ['mine', 'about_me', 'private', 'illegal'];
 const STATUSES = ['open', 'removed', 'declined'];
 const REF = /^([crl])([0-9]{1,16})$/i;
@@ -136,14 +138,18 @@ function createRemovalRequests({ database = require('../db/database'), archive =
                     await database.run('UPDATE chat_messages SET archive_removed_at = ov_now() WHERE id = ?', [Number(msg.id)]);
                     // Its historical relay copy (migration 0100) leaves with it: never resurrected.
                     await database.run("DELETE FROM relay_log WHERE source_ref = ?", ['c' + Number(msg.id)]);
+                    // Its words leave the AI summaries that quote it, in this transaction (server/ai/forget-words.js).
+                    await forgetWords.lines(database, { chat: [Number(msg.id)] });
                     removed = { source: 'chat', id: Number(msg.id), stream_id: msg.stream_id == null ? null : Number(msg.stream_id), channel_user_id: msg.channel_user_id == null ? null : Number(msg.channel_user_id) };
                 }
             } else if (canonical.prefix === 'r') {
                 await database.run('UPDATE room_messages SET archive_removed_at = ov_now() WHERE id = ?', [numeric]);
+                await forgetWords.lines(database, { room: [numeric] });
                 removed = { source: 'room', id: numeric };
             } else {
                 // relay_log is the archive-only outside-platform copy; archive_removed_at hides it from every archive read.
                 await database.run('UPDATE relay_log SET archive_removed_at = ov_now() WHERE id = ?', [numeric]);
+                await forgetWords.lines(database, { relay: [numeric] });
                 removed = { source: 'relay', id: numeric };
             }
             await database.run("UPDATE archive_removal_requests SET status = 'removed', decided_at = ov_now(), decided_by = ?, decision_note = ? WHERE id = ?",
