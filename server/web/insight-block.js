@@ -62,7 +62,9 @@ function utcDate(ts) {
     return new Date(`${s.includes('T') ? s : s.replace(' ', 'T')}Z`);
 }
 
-function dayStrip(events, now = new Date()) {
+/** fullDay: the viewer can open /logs (server/archive/access.js canOpenArchive). Off by default, so a caller that does not
+ *  ask never offers a Full day link that answers 404 (archive off, or staff-only and this viewer is not let in). */
+function dayStrip(events, now = new Date(), { fullDay = false } = {}) {
     const dayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
     const day = new Date(dayStart).toISOString().slice(0, 10);
     // The DB read returns newest first (ORDER BY ts DESC, id DESC), limited to the latest 60 rows.
@@ -86,7 +88,7 @@ function dayStrip(events, now = new Date()) {
     }).join('');
     return '<nav class="oc-global-dayline" aria-label="Today in Global chat: AI timeline">'
         + '<span class="oc-global-dayline-label">Today</span><ol>' + items + '</ol>'
-        + '<a href="/logs/global/' + day + '">Full day</a></nav>';
+        + (fullDay ? '<a href="/logs/global/' + day + '">Full day</a>' : '') + '</nav>';
 }
 
 module.exports = { insightBlock, insightTicker, dayStrip };

@@ -104,10 +104,9 @@ function createLogRoutes({ config }) {
     // leaves this router, so the site's own not-found page answers.
     const staffOnly = !!(config.archivePages && config.archivePages.staffOnly);
     if (staffOnly) {
-        const { can } = require('../auth/permissions');
+        const { staffArchiveReader } = require('./access');
         router.use('/logs', (req, res, next) => viewerOf(req).then((actor) => {
-            const user = actor && actor.kind === 'user' ? actor.user : null;
-            if (!user || user.is_banned || !can(user, 'staff.moderation.logs')) return next('router');
+            if (!staffArchiveReader(actor)) return next('router');
             res.set('X-Robots-Tag', 'noindex, nofollow');
             return next();
         }, () => next('router')));

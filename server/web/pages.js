@@ -461,7 +461,9 @@ ${about ? `<p>${esc(about)}</p>
         // events since UTC midnight, one local read; quiet days render nothing.
         const dayNow = new Date();
         const dayStartMs = Date.UTC(dayNow.getUTCFullYear(), dayNow.getUTCMonth(), dayNow.getUTCDate());
-        const dayLineHtml = dayStrip(await db.getChatTimelineEvents({ scope: 'global', since: dayStartMs, limit: 60 }).catch(() => []), dayNow);
+        // Full day goes to /logs/global/<day> only for a viewer that page opens for (archive on, or staff-only and let in).
+        const fullDay = require('../archive/access').canOpenArchive(config, actor);
+        const dayLineHtml = dayStrip(await db.getChatTimelineEvents({ scope: 'global', since: dayStartMs, limit: 60 }).catch(() => []), dayNow, { fullDay });
         // Around the room: the real activity (server/web/home.js, read once a minute). Someone signed in gets the app: the
         // room first at the screen's height, Ask Vibe in one line, compact lists, and no introduction or questions (those,
         // the hero and the full footer, are for people who are new here, and for search).
