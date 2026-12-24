@@ -228,6 +228,7 @@ Chat subscribes (consumer `chat`) to these topics (and `network.user.token_valid
 | `live.release.deployed` | Live (`server/events/release-events.js`), subject `{ type: release, id: <head commit> }` | stores or folds the deploy card in global chat (`server/chat/deploy-notice.js`: one rolling card, folded while nobody has spoken in any room and within 3 hours; the broadcast carries the row id; late joiners get it once) |
 | `network.module.updated` | Network (`server/identity/module-events.js`) | for `chat.preferences`, a revision newer than the cached copy drops it (`prefs.handleEvent()`); an older or equal revision and other namespaces change nothing |
 | `network.block.changed` | Network (`server/identity/blocks.js`, platform blocks) | keeps the newest revision per (blocker, blocked) in `network_blocks` (`server/chat/network-blocks.js`); while a block is active neither person can start a DM with the other, message them in a 1:1, add them to a group or call them, and the DM user search hides them, exactly like `dm_blocks` (same errors) |
+| `network.ai_training.changed` | Network (`server/identity/ai-training.js`, "Use my public posts for AI training") | keeps the newest revision per person (openvibe-sdk/ai-training, `server/archive/ai-training.js`); a `/logs` page with a line of somebody who turned it off says `noai, noimageai` (robots meta and `X-Robots-Tag`; its Markdown copy `ai-train=no`). A proven relayed name counts as its account. Every line stays and the page stays indexed. The check is `POST /internal/ai-training/check` (`network.ai_training.read`); when it cannot be read the page says no |
 
 - **One card per deploy** (compatibility register C-84, closed). The event is the only path: the
   bridge op `deployNotice` is retired (T3 J3a); `deploy_releases.first_via` / `bridge_at` keep what
@@ -968,7 +969,7 @@ Events: `chat.message.created`, `chat.message.deleted`, `chat.dm.created`, `chat
 `chat.call.*`, `chat.tts.queued|played|failed`. Consumed at `POST /internal/events` (signature v2,
 `CHAT_EVENTS_SECRET`, openvibe-sdk inbox): `live.release.deployed`, `network.module.updated`,
 `network.user.token_valid_after`, `vip.membership.changed`, `network.block.changed`,
-`network.account.export_requested` and `network.account.deleted` (Chat's own
+`network.ai_training.changed`, `network.account.export_requested` and `network.account.deleted` (Chat's own
 subscriptions, created at boot when missing).
 
 Called elsewhere, as the service principal `chat` ([server/net/service-auth.js](server/net/service-auth.js)):
