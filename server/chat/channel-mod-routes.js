@@ -287,7 +287,25 @@ router.post('/:channelId/moderation/messages/:messageId/delete', requireAuth, re
             if (!inScope) return res.status(403).json({ error: 'Message is outside this channel scope' });
         }
 
-        await db.deleteChatMessage(messageId, req.user.id);
+        // Already gone (a double click, another moderator first, its expiry): the same answer, but no second
+        // broadcast and no second log line naming this moderator as the one who deleted it. The delete and its
+        // log line commit together: a log write that fails undoes the delete, so the moderator's retry deletes
+        // it and logs it, instead of finding it gone and leaving the staff log without it.
+        const deleted = await db.tx(async () => {
+            const res = await db.deleteChatMessage(messageId, req.user.id);
+            if (res.changes) {
+                await db.logModerationAction({
+                    scope_type: 'channel',
+                    scope_id: req.channel.id,
+                    actor_user_id: req.user.id,
+                    target_user_id: message.user_id,
+                    action_type: 'channel_message_delete',
+                    details: { message_id: messageId, stream_id: message.stream_id },
+                });
+            }
+            return res;
+        });
+        if (!deleted.changes) return res.json({ message: 'Message deleted', ids: [messageId] });
 
         require('./history-store').invalidate();   // the first-paint memo (12-13)
         const delPayload = { type: 'delete-messages', ids: [messageId] };
@@ -300,14 +318,6 @@ router.post('/:channelId/moderation/messages/:messageId/delete', requireAuth, re
             else await chatServer.broadcastGlobal(delPayload);
         } catch { /* chat server may not be initialized */ }
 
-        await db.logModerationAction({
-            scope_type: 'channel',
-            scope_id: req.channel.id,
-            actor_user_id: req.user.id,
-            target_user_id: message.user_id,
-            action_type: 'channel_message_delete',
-            details: { message_id: messageId, stream_id: message.stream_id },
-        });
         res.json({ message: 'Message deleted', ids: [messageId] });
     } catch (err) {
         res.status(500).json({ error: 'Failed to delete message' });
