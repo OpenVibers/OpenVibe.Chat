@@ -23,6 +23,7 @@ const { publicRows } = require('./public-rows');
 const db = require('../db/database');
 const linkCards = require('./link-cards');
 const linkPreviews = require('./link-previews');
+const liveCards = require('./live-cards');
 
 const PAGE_MEMO_MS = 2000;
 const MAX_LIMIT = 500;
@@ -139,6 +140,8 @@ async function page(room, { limit, before, channelUsername, decorate, fresh } = 
     const visible = (await relayVisibility.filter(rows)).map((x) => ({ ...x }));
     const messages = decorate ? decorate(visible) : visible;
     if (r.kind === 'global') await require('./global-attachments').hydrate(messages);
+    // Go-live cards as they are now (ended, joined by their recording), not as they were posted (live-cards.js).
+    if (r.kind === 'global') await liveCards.attach(messages);
     await linkCards.hydrate(messages, 'chat_messages');
     await linkPreviews.attach(messages, 'chat');
     for (const message of messages) delete message.edit_history;
@@ -151,7 +154,7 @@ async function page(room, { limit, before, channelUsername, decorate, fresh } = 
  * missing; take a fresh page instead of splicing.
  * @returns {{ messages: object[], latest_id: number, complete: boolean }}
  */
-async function delta(room, { afterId, limit, channelUsername, decorate } = {}) {
+async function delta(room, { afterId, limit, channelUsername, decorate, withLiveCards = false } = {}) {
     const r = parseRoom(room);
     const lim = clampLimit(limit, 200);
     const after = Math.max(0, parseInt(afterId, 10) || 0);
@@ -161,11 +164,15 @@ async function delta(room, { afterId, limit, channelUsername, decorate } = {}) {
     const visible = (await relayVisibility.filter(rows)).map((x) => ({ ...x }));
     const messages = decorate ? decorate(visible) : visible;
     if (r.kind === 'global') await require('./global-attachments').hydrate(messages);
+    if (r.kind === 'global') await liveCards.attach(messages);
     await linkCards.hydrate(messages, 'chat_messages');
     await linkPreviews.attach(messages, 'chat');
     for (const message of messages) delete message.edit_history;
     publicRows(messages);
-    return { messages, latest_id: latestIdOf(rows) || after, complete, deleted_ids: await deletedIds(room, after) };
+    const out = { messages, latest_id: latestIdOf(rows) || after, complete, deleted_ids: await deletedIds(room, after) };
+    // And the recent cards' states: a reader whose socket was away when a stream ended hears it here.
+    if (r.kind === 'global' && after && withLiveCards) out.live_cards = await liveCards.recent();
+    return out;
 }
 
 /**

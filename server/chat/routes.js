@@ -676,7 +676,7 @@ router.get('/global/history', optionalAuth, async (req, res) => {
         // after_id = cursor read: only what the caller has not seen (oldest→newest, PK range scan).
         // Anything else = a page: the newest rows, optionally before an exclusive message id.
         const out = afterId != null
-            ? await historyStore.delta('global', { afterId, limit, channelUsername })
+            ? await historyStore.delta('global', { afterId, limit, channelUsername, withLiveCards: true })
             : await historyStore.page('global', { limit, before, channelUsername });
         // What OpenVibe's global room shows of other rooms' lines (global-standard.js), then not the reader's blocked people.
         out.messages = await withoutBlocked(req, res, require('./global-standard').filterFeed(out.messages));
