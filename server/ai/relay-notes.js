@@ -8,7 +8,7 @@
  * (migration 0118): the AI reads only lines after it, and a write it began before then is deleted (server/ai/chat-ai.js).
  */
 const db = require('../db/database');
-const { platformOf, nameKeyOf } = require('../archive/claims');
+const { platformOf, nameKeyOf, relaySender } = require('../archive/claims');
 
 const CHOICES = ['public', 'private', 'off'];
 
@@ -64,4 +64,42 @@ async function setVisibility(owner, platform, name, choice) {
     });
 }
 
-module.exports = { CHOICES, visibility, stateOf, shownTo, setVisibility, forget };
+const CLAIM_BATCH = 250;
+const lineTime = (r) => String((r && (r.timestamp || r.created_at)) || '').replace('T', ' ').replace(/Z$/, '');
+
+/**
+ * What a shared summary (Global, a room, a Live channel; server/net/consent.js roomRows) may read of relayed lines: every row,
+ * except the lines of a proven name whose notes are off and, back from off, its lines up to notes_since (also those said while
+ * it was off), as the name's own notes read only after it. A line in that same second stays out. Lines from a signed-in person
+ * are not relayed and pass. A lookup that fails throws. lock takes the claims FOR SHARE, so a choice saved meanwhile waits for
+ * the caller's transaction to end.
+ */
+async function sharedRows(rows, { lock = false } = {}) {
+    const list = Array.isArray(rows) ? rows : [];
+    const keyOf = new Map();
+    for (const r of list) {
+        if (!r || r.user_id != null) continue;
+        const who = relaySender(r.source_platform, r.username);
+        const key = who.platform && nameKeyOf(who.name);
+        if (key) keyOf.set(r, [who.platform, key]);
+    }
+    if (!keyOf.size) return list;
+    const pairs = [...new Map([...keyOf.values()].map((p) => [p.join(' '), p])).values()];
+    const rule = new Map();
+    for (let i = 0; i < pairs.length; i += CLAIM_BATCH) {
+        const part = pairs.slice(i, i + CLAIM_BATCH);
+        const found = await db.all(`SELECT platform, name_key, notes, notes_since FROM relay_name_claims
+            WHERE verified_at IS NOT NULL AND (notes = 'off' OR notes_since IS NOT NULL)
+              AND (platform, name_key) IN (${part.map(() => '(?, ?)').join(', ')})${lock ? ' FOR SHARE' : ''}`, part.flat());
+        for (const c of found) {
+            const k = `${c.platform} ${c.name_key}`, was = rule.get(k) || { off: false, since: '' };
+            rule.set(k, { off: was.off || c.notes === 'off', since: String(c.notes_since || '') > was.since ? String(c.notes_since) : was.since });
+        }
+    }
+    return list.filter((r) => {
+        const p = keyOf.get(r), c = p && rule.get(p.join(' '));
+        return !c || (!c.off && lineTime(r) > c.since);
+    });
+}
+
+module.exports = { CHOICES, visibility, stateOf, shownTo, setVisibility, forget, sharedRows };

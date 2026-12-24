@@ -19,7 +19,18 @@ const offDuring = (ts, settle = '') => `(ov_ts(${ts}) >= ov_ts(nf.off_at) AND (n
 
 const relaySourcePlatform = (alias) => platform(`coalesce(${alias}.source_platform, '')`);
 
-function publicArchiveChat(alias, contextSubject = `(SELECT u.subject_id FROM ctx_users u WHERE u.id = ${alias}.user_id)`) {
+const ctxSubjectOf = (alias) => `(SELECT u.subject_id FROM ctx_users u WHERE u.id = ${alias}.user_id)`;
+
+// A public Global line is one the place rules let in (archiveChatPlace) and that was not taken out (archiveChatKept): not
+// deleted, not removed, its person did not leave the log. The archive's removed() asks the place rules unchanged and the kept
+// rule negated, so the two halves stay separate here.
+function archiveChatKept(alias, contextSubject = ctxSubjectOf(alias)) {
+    return `${alias}.is_deleted = 0 AND ${alias}.archive_removed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(${alias}.subject_id, ${contextSubject}))`;
+}
+
+// Only global chat is archived today: a channel/stream ID does not prove publicity.
+function archiveChatPlace(alias, contextSubject = ctxSubjectOf(alias)) {
     const sourcePlatform = relaySourcePlatform(alias);
     const relayName = trim(`coalesce(${alias}.username, '')`);
     const bracketPlatform = platform(`substring(${relayName} from '^\\[([A-Za-z]+)\\]')`);
@@ -30,8 +41,7 @@ function publicArchiveChat(alias, contextSubject = `(SELECT u.subject_id FROM ct
     // name_key is folded by JavaScript (nameKeyOf, logRelayMessage); username is COLLATE "C", whose lower() folds ASCII
     // only, so the chat copy's handle is folded with the ICU root collation (as server/chat/internal-reads.js does).
     const relayKey = `lower((${trim(relayHandle)}) COLLATE "und-x-icu")`;
-    return `${alias}.is_deleted = 0 AND ${alias}.archive_removed_at IS NULL AND COALESCE(${alias}.is_filtered, 0) = 0 AND ${alias}.auto_delete_at IS NULL AND ${alias}.is_global = 1
-        AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(${alias}.subject_id, ${contextSubject}))
+    return `COALESCE(${alias}.is_filtered, 0) = 0 AND ${alias}.auto_delete_at IS NULL AND ${alias}.is_global = 1
         AND (${alias}.user_id IS NULL OR COALESCE(${alias}.subject_id, ${contextSubject}) IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM hidden_relay_users hr
             WHERE (hr.channel_id IS NULL OR hr.channel_id = ${relayChannel})
@@ -42,4 +52,8 @@ function publicArchiveChat(alias, contextSubject = `(SELECT u.subject_id FROM ct
             WHERE nf.platform = ${relayPlatform} AND nf.name_key = ${relayKey} AND ${offDuring(`${alias}.timestamp`, ` + interval '${LOG_OFF_SETTLE_MIN} minutes'`)}))`;
 }
 
-module.exports = { publicArchiveChat, relaySourcePlatform, offDuring, LOG_OFF_SETTLE_MIN };
+function publicArchiveChat(alias, contextSubject = ctxSubjectOf(alias)) {
+    return `${archiveChatKept(alias, contextSubject)} AND ${archiveChatPlace(alias, contextSubject)}`;
+}
+
+module.exports = { publicArchiveChat, archiveChatKept, archiveChatPlace, relaySourcePlatform, offDuring, LOG_OFF_SETTLE_MIN };
