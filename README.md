@@ -147,6 +147,9 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     public (the default), private (still made, read only by the person: the name card `/api/chat/ai/user/:id`,
     `/api/chat/ai/timeline/:name` and this API answer strangers and the channel owner as if there were none)
     or off (deleted, none made).
+    A relayed name proven on `/logs/mine` gets the same three for its relay insight (`/api/chat/ai/relay/:platform/:username`),
+    on the name's page there: private answers `insight: null` to everybody but the owner signed in, off deletes it and the AI
+    makes no more, and back from off it reads only the lines said after (`server/ai/relay-notes.js`).
 
 ## How it fits the network
 
@@ -1046,5 +1049,5 @@ Part of the [OpenVibe network](https://openvibe.network). Built in the open by [
 <!-- versions:start -->
 - openvibe-contracts: v0.493.0
 - openvibe-sdk: v0.242.0
-- openvibe-shared: v4.500.0
+- openvibe-shared: v4.502.0
 <!-- versions:end -->
