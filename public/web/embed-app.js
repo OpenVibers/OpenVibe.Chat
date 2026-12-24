@@ -69,17 +69,23 @@
   }
   // 12-23 (the owner on openvibe.live/chat at 390 px with POST /embed/session blocked: "Opening chat" still spinning after
   // 14 s, nothing to press). A sign-in that fails is tried again by itself after 1, 3 and 8 s, then when the network
-  // comes back or the page is shown again. One request is out at a time: a newer token (another account) or Try again
-  // stops the one out (or waits for it where it cannot be stopped), so a late answer never signs the frame in as someone
-  // else and never opens the page twice. After
-  // 6 s without Chat the page says so with a Try again button, and tells the host ('ov-chat-trouble'), which may ask for
-  // another try ('ov-chat-retry').
+  // comes back or the page is shown again. A newer token (another account) or Try again stops the request out, so a late
+  // answer never signs the frame in as someone else and never opens the page twice. After 6 s without Chat the page says
+  // so with a Try again button and a link to open Chat on its own, and tells the host ('ov-chat-trouble'), which may ask
+  // for another try ('ov-chat-retry').
+  // A browser without AbortController cannot stop a request (12-23 review): one that hangs 15 s counts as failed all the
+  // same, and Try again sends a new one at once while the old is still out, when both carry the same token for the same
+  // host (a late answer then sets the same cookies). Only a request out for another token or host makes the newest wait
+  // until it is back, since its cookies could land last; the link is there meanwhile.
   var RETRY_MS = [1000, 3000, 8000];
   var TROUBLE_MS = 6000;
   var ATTEMPT_MS = 15000;   // a request that hangs this long counts as failed
   var job = null;           // the newest sign-in: { token, origin, source, tries, done }
-  var flight = null;        // the request now out
+  var flight = null;        // the newest request out
+  var stuck = [];           // requests this browser cannot stop that are not back yet
+  var held = false;         // the newest sign-in waits for a stuck request for another token
   var retryTimer = 0, troubleTimer = 0;
+  function tokenOf(j) { return typeof j.token === 'string' && j.token ? j.token : null; }
   function trouble() {
     troubleTimer = 0;
     if (!boot || !job || job.done) return;
@@ -87,27 +93,40 @@
     var bad = boot.querySelector('.oc-embed-trouble'); if (bad) bad.hidden = false;
     try { job.source.postMessage({ type: 'ov-chat-trouble' }, job.origin); } catch (e) { /* the host left */ }
   }
+  function later(j) {
+    if (j.tries < RETRY_MS.length) retryTimer = setTimeout(attempt, RETRY_MS[j.tries++]);
+  }
   function attempt() {
     var j = job;
     if (!j || j.done) return;
     clearTimeout(retryTimer); retryTimer = 0;
-    // A browser that cannot stop a request: the newest one goes when that one is back, so its cookie is the last set.
-    if (flight && !flight.ctl) return;
-    if (flight) { clearTimeout(flight.timer); try { flight.ctl.abort(); } catch (e) { /* gone */ } }
-    var f = { ctl: typeof AbortController === 'function' ? new AbortController() : null, timer: 0 };
+    var token = tokenOf(j);
+    for (var i = 0; i < stuck.length; i++) { if (stuck[i].token !== token || stuck[i].origin !== j.origin) { held = true; return; } }
+    held = false;
+    if (flight) { clearTimeout(flight.timer); if (flight.ctl) { try { flight.ctl.abort(); } catch (e) { /* gone */ } } }
+    var f = { ctl: typeof AbortController === 'function' ? new AbortController() : null, timer: 0, token: token, origin: j.origin };
     flight = f;
+    if (!f.ctl) stuck.push(f);
     var signal = f.ctl ? f.ctl.signal : undefined;
-    if (f.ctl) f.timer = setTimeout(function () { try { f.ctl.abort(); } catch (e) { /* gone */ } }, ATTEMPT_MS);
+    f.timer = setTimeout(function () {
+      if (f.ctl) { try { f.ctl.abort(); } catch (e) { /* gone */ } return; }
+      // Cannot be stopped: it stays in stuck until it is back, and no longer holds up a try for the same token.
+      if (flight !== f) return;
+      flight = null;
+      if (job === j && !j.done) later(j); else attempt();
+    }, ATTEMPT_MS);
     // This request's answer counts only while it is the newest; one that is not hands over to the newest.
     var mine = function () {
-      if (flight !== f) return false;
-      if (job === j && !j.done) return true;
-      clearTimeout(f.timer); flight = null; attempt();
+      var k = stuck.indexOf(f); if (k >= 0) stuck.splice(k, 1);
+      var newest = flight === f;
+      if (newest) { clearTimeout(f.timer); flight = null; }
+      if (newest && job === j && !j.done) return true;
+      if (held && !flight) attempt();
       return false;
     };
     fetch('/embed/session', {
       method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, signal: signal,
-      body: JSON.stringify({ token: typeof j.token === 'string' && j.token ? j.token : null, origin: j.origin }),
+      body: JSON.stringify({ token: token, origin: j.origin }),
     }).then(function (r) {
       if (!r.ok) throw new Error('refused');
       if (flight !== f || job !== j) throw new Error('stale');
@@ -117,7 +136,7 @@
       return r.json();
     }).then(function (who) {
       if (!mine()) return;
-      clearTimeout(f.timer); flight = null; j.done = true;
+      j.done = true;
       clearTimeout(troubleTimer); troubleTimer = 0;
       try { j.source.postMessage({ type: 'ov-chat-ready', signed_in: !!(who && who.signed_in) }, j.origin); } catch (e) { /* the host left */ }
       if (!boot) return;
@@ -125,8 +144,7 @@
       location.replace(boot.getAttribute('data-path') || '/');
     }, function () {
       if (!mine()) return;
-      clearTimeout(f.timer); flight = null;
-      if (j.tries < RETRY_MS.length) retryTimer = setTimeout(attempt, RETRY_MS[j.tries++]);
+      later(j);
     });
   }
   function signIn(token, origin, source) {
@@ -198,6 +216,9 @@
       return;
     }
     if (e.data.type !== 'ov-chat-token') return;
+    // Only the embedding parent signs the frame in: another window on a listed site holding a reference to this frame
+    // (a popup, a sibling frame) could otherwise switch it to another account (12-23 review).
+    if (e.source !== window.parent) return;
     var t = e.data.token;
     if (t != null && (typeof t !== 'string' || t.length > 8192)) return;
     latest = typeof t === 'string' ? t : '';
@@ -226,6 +247,6 @@
   }, true);
   // Say hello to the host: only the site that is really the parent receives it.
   allowed.forEach(function (o) { try { window.parent.postMessage({ type: 'ov-chat-hello', path: location.pathname }, o); } catch (e) { /* not this one */ } });
-  // No host answered at all: Chat on its own. A sign-in that started has its own words (trouble, above).
+  // No host answered at all: Chat on its own. A sign-in that started has its own words and the same link (trouble, above).
   if (boot) setTimeout(function () { if (!job && !document.hidden && boot.isConnected) fallback(); }, 8000);
 })();

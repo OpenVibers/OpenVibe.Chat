@@ -10,7 +10,10 @@
  *     a request that hangs 15 s is stopped and tried again;
  *   - a newer token (another account) while one is out stops the one out, and its late answer opens nothing (also where
  *     a request cannot be stopped);
- *   - it comes back after an offline spell: the page opens on 'online'.
+ *   - it comes back after an offline spell: the page opens on 'online';
+ *   - a browser that cannot stop a request (no AbortController) and a request that hangs: tried again at 15 s, and Try
+ *     again works at once, while one for another token is waited for (12-23 review);
+ *   - only the embedding parent's token signs the frame in, never another window on a listed site (12-23 review).
  *   node test/embed-signin-retry.test.js
  */
 const assert = require('assert');
@@ -32,8 +35,8 @@ function boot({ abort = true } = {}) {
     const parts = { '.oc-embed-wait': node('wait', false), '.oc-embed-fallback': node('fallback', true), '.oc-embed-trouble': node('trouble', true), '.oc-embed-retry': node('retry', false) };
     const bootEl = { isConnected: true, getAttribute: (k) => (k === 'data-path' ? '/messages' : null), querySelector: (s) => parts[s] || null };
     const handlers = {}, docHandlers = {}, toHost = [], calls = [], replaced = [];
-    const parent = { postMessage() {} };
-    const source = { postMessage: (msg, to) => toHost.push({ msg, to }) };
+    // The embedding parent: tokens come from it, and what the frame tells the host goes to it.
+    const parent = { postMessage: (msg, to) => toHost.push({ msg, to }) };
     const win = { parent, addEventListener: (t, f) => { handlers[t] = f; }, sessionStorage: { getItem: () => null, setItem() {} } };
     win.window = win;
     const html = { getAttribute: () => HOST, style: { setProperty() {}, getPropertyValue: () => '', getPropertyPriority: () => '' }, classList: { add() {}, remove() {} } };
@@ -52,11 +55,11 @@ function boot({ abort = true } = {}) {
     };
     vm.runInNewContext(script, ctx);
     const t = {
-        parts, toHost, calls, replaced, document, handlers, parent,
+        parts, toHost, calls, replaced, document, handlers, parent, window: win,
         auto: null,
         get now() { return now; },
         sessions: () => calls.filter((c) => c.url === '/embed/session'),
-        token: async (token, from = HOST) => { handlers.message({ origin: from, source, data: { type: 'ov-chat-token', token } }); await settle(); },
+        token: async (token, from = HOST, source = parent) => { handlers.message({ origin: from, source, data: { type: 'ov-chat-token', token } }); await settle(); },
         hostRetry: async () => { handlers.message({ origin: HOST, source: parent, data: { type: 'ov-chat-retry' } }); await settle(); },
         online: async () => { handlers.online(); await settle(); },
         shown: async () => { document.hidden = false; docHandlers.visibilitychange(); await settle(); },
@@ -226,5 +229,62 @@ function boot({ abort = true } = {}) {
         await settle();
         assert.strictEqual(t.sessions().length, 1, 'another site, or another window, is not heard');
     }
-    console.log('embed-signin-retry: fails once, always, slowly, a newer token, offline spell: all open or say so');
+    // 12-23 review: no AbortController and a request that never comes back. Main's code waited for it for good: neither
+    // the 15 s nor Try again sent anything, and the page sat on "Chat is not answering" with nothing that worked.
+    {
+        const t = boot({ abort: false });
+        await t.token('fixture-person-a');
+        const hung = t.sessions()[0];
+        await t.advance(6000);
+        assert.strictEqual(t.parts['.oc-embed-trouble'].hidden, false, 'the words (and the link) at 6 s');
+        t.parts['.oc-embed-retry'].click(); await settle();
+        assert.strictEqual(t.sessions().length, 2, 'Try again sends at once, though the old one cannot be stopped');
+        assert.strictEqual(JSON.parse(t.sessions()[1].init.body).token, 'fixture-person-a', 'with the same token');
+        await t.answer('ok');
+        assert.deepStrictEqual(t.replaced, ['/messages'], 'and it opens');
+        hung.done = true; hung.ok(); await settle();
+        assert.deepStrictEqual(t.replaced, ['/messages'], 'the old one coming back late opens nothing more');
+        assert.strictEqual(t.calls.filter((c) => c.url === '/embed/whoami').length, 1);
+    }
+    {   // Nobody presses anything: a hang counts as failed at 15 s, and it is tried again 1 s later.
+        const t = boot({ abort: false });
+        await t.token('fixture-person-a');
+        await t.advance(15999);
+        assert.strictEqual(t.sessions().length, 1, 'nothing more before 16 s');
+        await t.advance(1);
+        assert.strictEqual(t.sessions().length, 2, 'tried again after the 15 s and the 1 s');
+        await t.answer('ok');
+        assert.deepStrictEqual(t.replaced, ['/messages']);
+    }
+    {   // A hung request for another account still holds up the newest token, whose cookie must be the last set.
+        const t = boot({ abort: false });
+        await t.token('fixture-person-a');
+        const hung = t.sessions()[0];
+        await t.token('fixture-person-b');
+        t.parts['.oc-embed-retry'].click(); await settle();
+        await t.advance(60000);
+        assert.strictEqual(t.sessions().length, 1, "person b's sign-in waits while person a's cannot be stopped");
+        assert.strictEqual(t.parts['.oc-embed-trouble'].hidden, false, 'meanwhile the page says so, with the link');
+        hung.done = true; hung.fail(); await settle();
+        assert.strictEqual(t.sessions().length, 2, 'then the newest goes');
+        assert.strictEqual(JSON.parse(t.sessions()[1].init.body).token, 'fixture-person-b');
+        await t.answer('ok');
+        assert.deepStrictEqual(t.replaced, ['/messages'], 'and opens, once');
+    }
+    // 12-23 review: another window on a listed site that holds a reference to the frame cannot switch its account.
+    {
+        const t = boot();
+        await t.token('fixture-person-b', HOST, { postMessage() {} });
+        assert.strictEqual(t.sessions().length, 0, 'a token from a window that is not the parent signs nothing in');
+        assert.strictEqual(t.window.OpenVibeNavbar.viewerToken(), '', 'nor becomes the token the composer uses');
+        await t.token('fixture-person-a');
+        assert.strictEqual(t.sessions().length, 1, "the parent's token does");
+        await t.token('fixture-person-b', HOST, { postMessage() {} });
+        assert.strictEqual(t.sessions().length, 1, 'and another window cannot replace it');
+        assert.strictEqual(JSON.parse(t.sessions()[0].init.body).token, 'fixture-person-a');
+        assert.strictEqual(t.sessions()[0].aborted, false, "the parent's sign-in goes on");
+        await t.answer('ok');
+        assert.deepStrictEqual(t.replaced, ['/messages']);
+    }
+    console.log('embed-signin-retry: fails once, always, slowly, a newer token, offline spell, a request that cannot be stopped, another window: all open or say so');
 })().catch((e) => { console.error(e); process.exit(1); });

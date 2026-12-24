@@ -39,7 +39,7 @@ t('the bootstrap: only OpenVibe sites may frame it, and it asks the host for the
     assert.match(r.text, /data-embed-origins="[^"]*https:\/\/openvibe\.live/);
     assert.match(r.text, /data-path="\/"/);
     // 12-23: a sign-in that does not get through says so, with a button (embed-app.js; test/embed-signin-retry.test.js).
-    assert.match(r.text, /<div class="oc-embed-trouble" role="alert" hidden><p><b>Chat is not answering\.<\/b><\/p><p>It keeps trying by itself\.<\/p><button type="button" class="oc-embed-retry">Try again<\/button><\/div>/);
+    assert.match(r.text, /<div class="oc-embed-trouble" role="alert" hidden><p><b>Chat is not answering\.<\/b><\/p><p>It keeps trying by itself\.<\/p><button type="button" class="oc-embed-retry">Try again<\/button><a href="[^"]*\/" target="_blank" rel="noopener">Open OpenVibe\.Chat<\/a><\/div>/, 'and the link to open Chat on its own, as main showed at 8 s');
     const evil = await get('/embed/app?path=//evil.example/x');
     assert.match(evil.text, /data-path="\/"/, 'another host is never opened');
     const scheme = await get('/embed/app?path=javascript:alert(1)');
@@ -106,9 +106,11 @@ t('an embedded page: framed by the site that signed it in, no bar of its own; a 
         vm.runInNewContext(script, ctx);
         assert.strictEqual(typeof win.OpenVibeNavbar.viewerToken, 'function', 'the composer can ask for the token');
         assert.strictEqual(win.OpenVibeNavbar.viewerToken(), '', 'none before the host sends it');
-        handlers.message({ origin: 'https://openvibe.live', data: { type: 'ov-chat-token', token: 'tok-from-host' }, source: { postMessage() {} } });
+        handlers.message({ origin: 'https://openvibe.live', data: { type: 'ov-chat-token', token: 'from-another-window' }, source: { postMessage() {} } });
+        assert.strictEqual(win.OpenVibeNavbar.viewerToken(), '', 'another window on a listed site is not the host (12-23 review)');
+        handlers.message({ origin: 'https://openvibe.live', data: { type: 'ov-chat-token', token: 'tok-from-host' }, source: win.parent });
         assert.strictEqual(win.OpenVibeNavbar.viewerToken(), 'tok-from-host', 'the host\'s latest token');
-        handlers.message({ origin: 'https://evil.example', data: { type: 'ov-chat-token', token: 'stolen' }, source: { postMessage() {} } });
+        handlers.message({ origin: 'https://evil.example', data: { type: 'ov-chat-token', token: 'stolen' }, source: win.parent });
         assert.strictEqual(win.OpenVibeNavbar.viewerToken(), 'tok-from-host', 'another origin never sets it');
     }
     assert.match((await get('/')).text, /class="oc-hero"/, 'on openvibe.chat itself the welcome stays');
