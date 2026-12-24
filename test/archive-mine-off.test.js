@@ -3,8 +3,9 @@
  * "Switch the log off for this name" on /logs/mine, over HTTP: a stranger proves a relayed name, switches the log off,
  * and from then on what that name says stays out of the public log (the relay log and the Global chat copy, every page,
  * the search, the API), a late retry of a line too, while what it said before stays in. Switched back on, new lines log
- * again and what it said while off stays out. Twice changes nothing; nobody else can switch it; the claim is checked
- * again in the write. Off by default: only staff see the switch, and a name already off can still switch it back on.
+ * again and what it said while off stays out, a Global chat copy of it that first arrives after the switch back on too.
+ * The raw name is the name: "[VIP] BoldFan" and "BoldFan" each switch only their own lines. Twice changes nothing;
+ * nobody else can switch it; the claim is checked again in the write. Off by default: only staff see the switch, and a name already off can still switch it back on.
  */
 const assert = require('assert');
 const { boot, suite } = require('./helpers');
@@ -36,8 +37,21 @@ const chatCopy = async (username, message, platform = 'rs') => {
 const visible = async (ref) => (await go('GET', `/logs/m/${ref}`)).status === 200;
 const offRows = async () => h.db.all("SELECT off_at, on_at FROM archive_name_offs WHERE platform = 'rs' AND name_key = 'loudfan' ORDER BY id");
 // Lines are stamped to the second, and the second of a press counts as off: move every line 10 s into the past.
-const back = (col) => `${col} = to_char(ov_ts(${col}) - interval '10 seconds', 'YYYY-MM-DD HH24:MI:SS')`;
+const back = (col, s = 10) => `${col} = to_char(ov_ts(${col}) - interval '${s} seconds', 'YYYY-MM-DD HH24:MI:SS')`;
 const clockOn = async () => { await h.db.run(`UPDATE relay_log SET ${back('sent_at')}, ${back('logged_at')}`); await h.db.run(`UPDATE chat_messages SET ${back('timestamp')}`); };
+// Everything so far, lines and switches alike, moves s seconds into the past.
+const isoBack = (col, s) => `${col} = to_char(ov_ts(${col}) - interval '${s} seconds', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+const clockOnAll = async (s) => {
+    await h.db.run(`UPDATE relay_log SET ${back('sent_at', s)}, ${back('logged_at', s)}`); await h.db.run(`UPDATE chat_messages SET ${back('timestamp', s)}`);
+    await h.db.run(`UPDATE archive_name_offs SET ${isoBack('off_at', s)}, on_at = CASE WHEN on_at IS NULL THEN NULL ELSE to_char(ov_ts(on_at) - interval '${s} seconds', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END`);
+};
+const prove = async (name) => {
+    const r = await go('POST', '/logs/mine', { form: { name, platform: 'rs' } });
+    const jar = (/ov_logs_key=[A-Za-z0-9_-]{43}/.exec(r.setCookie) || [])[0];
+    assert.strictEqual(await relayLog(name, `here ${(/ov-claim-[A-Z2-9]{4}/.exec(r.text) || [])[0]}`), null, 'the proof is not logged');
+    return { jar, path: `/logs/mine/rs/${encodeURIComponent(name.trim().toLowerCase())}` };
+};
+const hidden = async (ref) => !await visible(ref) && (await go('GET', `/api/v1/archive/messages/${ref}`)).status === 404;
 const sw = (log, o = {}) => go('POST', '/logs/mine/rs/loudfan/log', { jar: cookie, form: { log }, ...o });
 
 t('boot: a stranger proves LoudFan on RobotStreamer', async () => {
@@ -105,9 +119,35 @@ t('back on: new lines log again; what was said while off stays out; twice change
     await clockOn();
     for (const ref of said) assert.ok(!await visible(ref), `said while off: ${ref}`);
     for (const ref of before) assert.ok(await visible(ref), `said before: ${ref}`);
-    assert.ok(await visible(await relayLog('LoudFan', 'tulip after')));
+    // Lines said while off that first reach Chat now, after the switch back on: Live's retry of the Global chat copy (it
+    // carries only the time it arrives) and of the relay log row (it carries the time it was sent).
+    const [{ off_at: offAt }] = await offRows();
+    const late = [await chatCopy('[RS] LoudFan', 'tulip copy late retry'), await relayLog('LoudFan', 'tulip log late retry', { at: offAt })];
+    for (const ref of late) assert.ok(await hidden(ref), `said while off, arrived after: ${ref}`);
+    assert.ok(await visible(await relayLog('LoudFan', 'tulip after')), 'a relay log line sent after shows at once');
+    // The Global chat copy goes back in the log 15 minutes after the switch back on; the late copy stays out after that.
+    await clockOnAll(16 * 60);
+    for (const ref of [...late, ...said]) assert.ok(await hidden(ref), `said while off: ${ref}`);
+    for (const ref of before) assert.ok(await visible(ref), `said before: ${ref}`);
     assert.ok(await visible(await chatCopy('[RS] LoudFan', 'tulip copy after')));
+    assert.ok(!/tulip (copy|log) late retry/.test((await go('GET', '/logs/search?q=tulip')).text), 'search');
     assert.ok((await go('GET', '/logs/mine/rs/loudfan', { jar: cookie })).text.includes('Switch the log off for this name'));
+});
+
+t('a raw name in brackets is its own name: "[VIP] BoldFan" and "BoldFan" each switch only their own lines off', async () => {
+    // RobotStreamer gives the raw name "[VIP] BoldFan" on the log and Live's copy "[RS] [VIP] BoldFan"; the log's shown
+    // name loses the bracket, but the switch is the proven raw name's alone.
+    const vip = await prove('[VIP] BoldFan'), plainName = await prove('BoldFan');
+    const vipLines = async (tag) => [await relayLog('[VIP] BoldFan', `tulip vip ${tag}`), await chatCopy('[RS] [VIP] BoldFan', `tulip vip copy ${tag}`)];
+    const plainLines = async (tag) => [await relayLog('BoldFan', `tulip bold ${tag}`), await chatCopy('[RS] BoldFan', `tulip bold copy ${tag}`)];
+    assert.match((await go('POST', `${plainName.path}/log`, { jar: plainName.jar, form: { log: 'off' } })).loc, /done=off&n=1/);
+    for (const ref of await plainLines('while bold off')) assert.ok(await hidden(ref), `BoldFan's own: ${ref}`);
+    for (const ref of await vipLines('while bold off')) assert.ok(await visible(ref), `[VIP] BoldFan is someone else: ${ref}`);
+    assert.match((await go('POST', `${vip.path}/log`, { jar: vip.jar, form: { log: 'off' } })).loc, /done=off&n=1/);
+    for (const ref of await vipLines('while both off')) assert.ok(await hidden(ref), `[VIP] BoldFan's own: ${ref}`);
+    const found = (await go('GET', '/logs/search?q=tulip')).text;
+    assert.ok(!/tulip bold (copy )?while bold off|tulip vip (copy )?while both off/.test(found), 'search');
+    assert.deepStrictEqual((await h.db.all("SELECT name_key FROM archive_name_offs WHERE name_key LIKE '%boldfan' ORDER BY id")).map((r) => r.name_key), ['boldfan', '[vip] boldfan']);
 });
 
 t('a name with capitals beyond ASCII: its Global chat copy stays out too', async () => {

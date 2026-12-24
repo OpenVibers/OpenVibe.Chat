@@ -14,3 +14,7 @@ CREATE TABLE IF NOT EXISTS archive_name_offs (
 CREATE INDEX IF NOT EXISTS idx_archive_name_offs_name ON archive_name_offs (platform, name_key);
 -- One open row per name: a second press (or a retried POST) of "off" adds nothing.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_archive_name_offs_open ON archive_name_offs (platform, name_key) WHERE on_at IS NULL;
+-- The sender's raw name as the platform gave it, folded like relay_name_claims.name_key (claims.nameKeyOf). username_key
+-- drops any leading "[Word] " (a Live label), so the RobotStreamer name "[VIP] LoudFan" and the name "LoudFan" share it;
+-- the switch compares this instead, so each proven name keeps only its own new lines out. NULL on rows logged before.
+ALTER TABLE relay_log ADD COLUMN IF NOT EXISTS sender_key text COLLATE "C";

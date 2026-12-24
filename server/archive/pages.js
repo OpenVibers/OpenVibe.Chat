@@ -37,7 +37,7 @@ const {
     CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, dayTitle, dayChip, whenWords, tzQuery, icon,
     platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote, bars,
 } = require('./look');
-const { createChatArchive, timeBound } = require('./archive');
+const { createChatArchive, timeBound, LOG_OFF_SETTLE_MIN } = require('./archive');
 const { createBlackouts, MIN, MAX, BAR } = require('./blackouts');
 const { createRelayClaims, platformOf, nameKeyOf } = require('./claims');
 const { createMine, ownerOfKey, newKey } = require('./mine');
@@ -500,7 +500,7 @@ function createLogRoutes({ config }) {
         const said = { out: `Took out ${lines(n)}. You can put ${n === 1 ? 'it' : 'them'} back for a day.`, back: `Put back ${lines(n)}.`, none: 'Nothing was taken out. Pick a line first.',
             off: 'The log is off for this name.', on: 'The log is back on for this name.', notes: 'Saved who reads your AI notes.' }[req.query.done];
         const logSwitch = !logOffFor(req.mineActor, offSince) ? '' : `<h2>${icon(offSince ? 'eye-off' : 'eye')} New lines</h2><form class="ov-mine-log" method="post" action="${esc(here)}/log">`
-            + `<p>${offSince ? `The log is off for ${esc(key)} since ${esc(whenWords(offSince))} UTC. What you say now stays out of it. If you switch it back on, what you said while it was off still stays out.` : `What you say as ${esc(key)} goes in the public log. Switch it off and what you say from now on stays out of it.`}</p>`
+            + `<p>${offSince ? `The log is off for ${esc(key)} since ${esc(whenWords(offSince))} UTC. What you say now stays out of it. If you switch it back on, what you said while it was off still stays out, and your lines in Global chat go back in the log ${LOG_OFF_SETTLE_MIN} minutes later, so a copy that comes late stays out too.` : `What you say as ${esc(key)} goes in the public log. Switch it off and what you say from now on stays out of it.`}</p>`
             + `<button class="ov-logs-chip" type="submit" name="log" value="${offSince ? 'on' : 'off'}">${icon(offSince ? 'eye' : 'eye-off')} ${offSince ? 'Switch the log back on' : 'Switch the log off for this name'}</button></form>`;
         return mineSend(req, res, {
             body: `<p class="ov-logs-eyebrow">${platformMark(pf)} ${esc(PLATFORM_NAMES[pf])}</p><h1>Your lines as ${esc(key)}</h1>`

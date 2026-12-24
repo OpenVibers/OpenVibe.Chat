@@ -54,6 +54,9 @@ const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ROOM_KINDS = "('community', 'party')";
 
 const PUBLIC_DAYS_MAX = 10000;
+// A relayed name's log switched back on (archive_name_offs.on_at): its chat copies stay out this many minutes longer, since a
+// copy carries only its arrival time and Live's retries of a send end within about nine minutes (chat-client RETRY_MS).
+const LOG_OFF_SETTLE_MIN = 15;
 
 // after/before (chat.archive-request@1): an ISO date or instant, read inclusively. A bare date as the
 // upper bound runs to the end of that day, so "from 2026-12-22 to 2026-12-22" is that whole day, not
@@ -170,7 +173,9 @@ function createChatArchive(db) {
     const relayChannel = `COALESCE((SELECT s.channel_id FROM ctx_streams s WHERE s.id = cm.stream_id), (SELECT c.id FROM ctx_channels c WHERE c.user_id = COALESCE((SELECT s.user_id FROM ctx_streams s WHERE s.id = cm.stream_id), cm.channel_user_id)))`;
     // "Switch the log off for this name" (/logs/mine, migration 0119): a relayed name's line said while its log was off
     // stays out. A log line counts by the time it was sent and the time it was logged, so a late retry stays out too.
-    const offDuring = (ts) => `(ov_ts(${ts}) >= ov_ts(nf.off_at) AND (nf.on_at IS NULL OR ov_ts(${ts}) < ov_ts(nf.on_at)))`;
+    // A chat copy carries only the time it reached Chat: a copy of a line said while off can first arrive after the switch
+    // back on (Live retries a send for about nine minutes), so for a copy the time off ends LOG_OFF_SETTLE_MIN minutes later.
+    const offDuring = (ts, settle = '') => `(ov_ts(${ts}) >= ov_ts(nf.off_at) AND (nf.on_at IS NULL OR ov_ts(${ts}) < ov_ts(nf.on_at)${settle}))`;
     // name_key is folded by JavaScript (nameKeyOf, logRelayMessage); cm.username is COLLATE "C", whose lower() folds ASCII
     // only, so the chat copy's handle is folded with the ICU root collation (as server/chat/internal-reads.js does).
     const relayKey = `lower((${trim(relayHandle)}) COLLATE "und-x-icu")`;
@@ -183,7 +188,7 @@ function createChatArchive(db) {
               AND lower(${trim('hr.external_username')}) = lower(${trim(relayHandle)}))
         AND (${relayPlatform} IS NULL OR (cm.stream_id IS NULL AND cm.channel_user_id IS NULL) OR ${relayChannel} IS NOT NULL)
         AND (cm.user_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM archive_name_offs nf
-            WHERE nf.platform = ${relayPlatform} AND nf.name_key = ${relayKey} AND ${offDuring('cm.timestamp')}))`;
+            WHERE nf.platform = ${relayPlatform} AND nf.name_key = ${relayKey} AND ${offDuring('cm.timestamp', ` + interval '${LOG_OFF_SETTLE_MIN} minutes'`)}))`;
     // Only global chat is archived today: a channel/stream ID does not prove publicity.
     const CHAT_SCOPED = '(cm.is_global = 1)';
     const platformFilter = (v, parts, params) => {
@@ -226,7 +231,7 @@ function createChatArchive(db) {
             rl.external_channel AS _relay_channel, rl.external_channel_name AS _relay_channel_name`;
     const LOG_FROM = 'relay_log rl';
     const LOG_PUBLIC = `rl.platform IN ('rs', 'twitch', 'kick', 'youtube') AND rl.archive_removed_at IS NULL
-        AND NOT EXISTS (SELECT 1 FROM archive_name_offs nf WHERE nf.platform = rl.platform AND nf.name_key = rl.username_key
+        AND NOT EXISTS (SELECT 1 FROM archive_name_offs nf WHERE nf.platform = rl.platform AND nf.name_key = COALESCE(rl.sender_key, rl.username_key)
             AND (${offDuring('rl.sent_at')} OR ${offDuring('rl.logged_at')}))`;
 
     function authorOf(row) {
@@ -578,4 +583,4 @@ function createChatArchive(db) {
     return { messages, search, message, person, personPage, relayDays, publicDays, busiestRooms };
 }
 
-module.exports = { createChatArchive, timeBound, PUBLIC_DAYS_MAX };
+module.exports = { createChatArchive, timeBound, PUBLIC_DAYS_MAX, LOG_OFF_SETTLE_MIN };

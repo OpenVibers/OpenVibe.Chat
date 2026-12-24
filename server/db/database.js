@@ -574,12 +574,16 @@ async function logRelayMessage({ platform, channel = null, channelName = null, u
     if (!RELAY_LOG_PLATFORMS.has(p) || !name || !text.trim()) return { changes: 0 };
     const ch = channel == null || channel === '' ? null : String(channel).slice(0, 120);
     const at = sentAt && !Number.isNaN(Date.parse(sentAt)) ? new Date(sentAt).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '').replace('Z', '') : null;
-    return await run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, message, avatar_url, sent_at, via_stream_id, hidden_on_openvibe)
-        SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ov_now()), ?, ?
+    // The raw name, folded as a claim folds it (the claim proof on this path reads the same raw name): "[VIP] LoudFan" is
+    // its own person, though the shown name and username_key lose the bracket. The "log off" switch compares this.
+    const sender = String(username || '').trim().toLowerCase();
+    return await run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, sender_key, message, avatar_url, sent_at, via_stream_id, hidden_on_openvibe)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ov_now()), ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM relay_log l WHERE l.platform = ? AND l.external_channel IS NOT DISTINCT FROM ? AND l.username_key = ?
+            AND (l.sender_key IS NULL OR l.sender_key = ?)
             AND l.message = ? AND abs(extract(epoch FROM ov_ts(l.sent_at) - ov_ts(COALESCE(?, ov_now())))) < 5)`,
-        [p, ch, channelName ? String(channelName).slice(0, 120) : null, name, name.toLowerCase(), text, avatarUrl ? String(avatarUrl).slice(0, 500) : null, at,
-            viaStreamId == null ? null : Number(viaStreamId), !!hidden, p, ch, name.toLowerCase(), text, at]);
+        [p, ch, channelName ? String(channelName).slice(0, 120) : null, name, name.toLowerCase(), sender, text, avatarUrl ? String(avatarUrl).slice(0, 500) : null, at,
+            viaStreamId == null ? null : Number(viaStreamId), !!hidden, p, ch, name.toLowerCase(), sender, text, at]);
 }
 async function getRelayUser(platform, username) {
     if (!platform || !username) return null;
