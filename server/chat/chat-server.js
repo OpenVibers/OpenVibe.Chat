@@ -133,6 +133,9 @@ class ChatServer {
         this._blockMemo = new WeakMap();
         ctx.onChannelSettings(async (channelId, settings) => await this._channelSettingsSeen(channelId, settings));
         ctx.onStreamLive(async (stream) => await this._followNewStream(stream));
+        // Global's go-live cards follow their stream: past when it ends, live again when it resumes (live-cards.js).
+        ctx.onStreamLive(async (stream) => await require('./live-cards').streamChanged(this, stream && stream.id));
+        ctx.onStreamEnded(async (streamId) => { await ctx.refreshStream(streamId); await require('./live-cards').streamChanged(this, streamId); });
         this.heartbeatInterval = null;
         // TTS and sound requests queue in Chat's database (./audio-queue.js), one room at a time.
         /** @type {Map<string, number>} `${streamId}:${userKey}` → last soundboard trigger */
@@ -1173,7 +1176,9 @@ class ChatServer {
         let replyTo = null;
         if (replyToId) {
             try {
-                const parent = await db.getChatMessageById(replyToId);
+                // A line said in Global quotes only what Global shows (history-store shownInGlobal), as the REST send does.
+                const inGlobal = !client.streamId && !client.channelUserId;
+                const parent = inGlobal ? await require('./history-store').shownInGlobal(replyToId) : await db.getChatMessageById(replyToId);
                 const parentStillVisible = parent && !parent.is_deleted && (await require('./relay-visibility').filter([parent])).length
                     && !require('./expiry').expired(parent.auto_delete_at);
                 if (parentStillVisible) {
@@ -1272,7 +1277,8 @@ class ChatServer {
                 message: text,
                 message_type: 'chat',
                 is_global: !client.streamId && !client.channelUserId,
-                reply_to_id: replyToId,
+                // In Global, kept only for a line it quotes: Global's history hydrates replies from this id.
+                reply_to_id: (client.streamId || client.channelUserId || replyTo) ? replyToId : null,
                 auto_delete_at: autoDeleteAt,
                 metadata: chatMsg.vip_badge ? { vip_badge: chatMsg.vip_badge } : undefined,
                 mentions: chatMsg.mentions,
