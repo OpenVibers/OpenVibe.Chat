@@ -133,6 +133,8 @@ function createRemovalRequests({ database = require('../db/database'), archive =
                 const msg = await database.get('SELECT id, stream_id, channel_user_id FROM chat_messages WHERE id = ?', [numeric]);
                 if (msg) {
                     await database.run('UPDATE chat_messages SET archive_removed_at = ov_now() WHERE id = ?', [Number(msg.id)]);
+                    // Its historical relay copy (migration 0100) leaves with it: never resurrected.
+                    await database.run("DELETE FROM relay_log WHERE source_ref = ?", ['c' + Number(msg.id)]);
                     removed = { source: 'chat', id: Number(msg.id), stream_id: msg.stream_id == null ? null : Number(msg.stream_id), channel_user_id: msg.channel_user_id == null ? null : Number(msg.channel_user_id) };
                 }
             } else if (canonical.prefix === 'r') {
