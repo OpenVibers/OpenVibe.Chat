@@ -669,4 +669,56 @@ t('Global recording attribution uses Live creator names and an honest legacy fal
     }
 });
 
+// Main #1106: a line said in an unlisted stream (its own row, or its slot) stays out of Global. The timeline and the
+// overview publish Global lines, so they leave it out too: no moment, no reply count, no batch line, no recording notice,
+// and an overview whose batch holds a line of a stream made unlisted since is not shown.
+t('Global timeline and overview leave out the lines of an unlisted stream', async () => {
+    const slot = h.addStream(streamer.id, channelId, { title: 'Back room', managed: { id: 9910, slug: 'back-room', title: 'Back room', unlisted: 1 } });
+    const quiet = h.addStream(streamer.id, channelId, { title: 'Quiet room' });
+    h.live.streams.get(quiet).unlisted = 1;
+    h.live.streams.get(streamId).unlisted = 0;
+    await h.ctx.sync();
+    const said = (stream_id, message) => msg({ user_id: alice.id, username: 'alice', stream_id, message });
+    const listed = Number(await said(streamId, 'Saffron fixture listed line'));
+    const inSlot = Number(await said(slot, 'Saffron fixture slot line'));
+    const inQuiet = Number(await said(quiet, 'Saffron fixture quiet line'));
+    const reply = Number(await said(quiet, 'a reply from the quiet room'));
+    await db.run('UPDATE chat_messages SET reply_to_id = ? WHERE id = ?', [listed, reply]);
+    const notice = Number(await msg({ stream_id: slot, username: 'OpenVibe.Live', message_type: 'system', message: 'Saffron fixture saved a broadcast' }));
+    await db.run('UPDATE chat_messages SET metadata = ? WHERE id = ?', [JSON.stringify({ kind: 'vod_link', url: 'https://openvibe.live/vod/19910', vod_id: 19910, title: 'Saffron fixture VOD' }), notice]);
+    await db.addChatTimelineEvents('global', 0, [
+        { ts: sqliteNow(), label: 'listed', message_id: listed },
+        { ts: sqliteNow(), label: 'slot', message_id: inSlot },
+        { ts: sqliteNow(), label: 'quiet', message_id: inQuiet },
+    ]);
+    try {
+        const browser = await h.http('GET', '/api/chat/ai/timeline?view=browser&q=Saffron%20fixture');
+        assert.strictEqual(browser.status, 200, browser.text);
+        assert.deepStrictEqual(browser.body.events.map((e) => e.label), ['Saffron fixture listed line']);
+        assert.strictEqual(browser.body.events[0].messages, 1, 'a reply said in an unlisted stream is not counted');
+        const legacy = await h.http('GET', '/api/chat/ai/timeline?limit=25&q=Saffron%20fixture');
+        assert.strictEqual(legacy.status, 200, legacy.text);
+        assert.deepStrictEqual(legacy.body.events.map((e) => Number(e.message_id)), [listed]);
+        const sources = (await db.getPublicGlobalTimelineSources([listed, inSlot, inQuiet, notice])).map((row) => Number(row.id));
+        assert.deepStrictEqual(sources, [listed], 'the overview check and the moments cite listed lines only');
+        const batch = (await db.getChatMessagesForAi({ afterId: listed - 1, publicGlobal: true })).map((row) => Number(row.id));
+        assert.deepStrictEqual(batch, [listed], 'the Global AI reads no line of an unlisted stream');
+        assert.ok(!(await db.getUnrecordedGlobalNotices(listed)).some((row) => Number(row.id) === notice), 'nor its recording notice');
+
+        aiClient._setClient({ runs: { create: async (workflow) => workflow !== chatAi.WORKFLOW_GLOBAL ? { run: { status: 'failed' } }
+            : { run: { status: 'succeeded', output: { recent_overview: 'Saffron fixture overview', timeline: [] } } } } });
+        await db.run("UPDATE chat_ai_summaries SET updated_at = ? WHERE scope = 'global'", [sqliteNow(-40 * 60e3)]);
+        await chatAi._tick();
+        assert.strictEqual((await h.http('GET', '/api/chat/ai/global')).body.insight.overview, 'Saffron fixture overview');
+        h.live.streams.get(streamId).unlisted = 1;
+        await h.ctx.sync();
+        assert.strictEqual((await h.http('GET', '/api/chat/ai/global')).body.insight.overview, '', 'its batch now holds an unlisted line');
+        assert.deepStrictEqual((await h.http('GET', '/api/chat/ai/timeline?view=browser&q=Saffron%20fixture')).body.events, []);
+    } finally {
+        h.live.streams.get(streamId).unlisted = 0;
+        await h.ctx.sync();
+        await db.run('DELETE FROM chat_timeline_events WHERE message_id = ANY(?)', [[listed, inSlot, inQuiet, notice]]);
+    }
+});
+
 t.run(async () => { try { chatAi.stop(); } catch { /* */ } });

@@ -1463,11 +1463,16 @@ function globalTimelineChannel(alias) {
     return `COALESCE(${alias}.channel_user_id, (SELECT s.user_id FROM ctx_streams s WHERE s.id = ${alias}.stream_id))`;
 }
 
-// Shared by the Global timeline, its reply counts and the AI source check.
+// Shared by the Global timeline, its reply counts and the AI source check. A line said in an unlisted stream (its own
+// row or its slot, live-context listedSql) is not one: Global's own reads leave it out (history-store GLOBAL_SELECT,
+// chat-server forwardToGlobal), so the timeline does not cite it and the overview does not read it.
 function publicGlobalTimelineSource(alias) {
     return `${publicArchiveChat(alias)}
         AND (${alias}.message_type IN ('chat', 'clip') OR (${alias}.message_type = 'system'
-             AND ${alias}.metadata LIKE '%vod_link%'))`;
+             AND ${alias}.metadata LIKE '%vod_link%'))
+        AND (${alias}.stream_id IS NULL OR NOT EXISTS (SELECT 1 FROM ctx_streams tl_s
+            LEFT JOIN ctx_managed_streams tl_ms ON tl_ms.id = tl_s.managed_stream_id
+            WHERE tl_s.id = ${alias}.stream_id AND NOT (${_ctx().listedSql('tl_s', 'tl_ms')})))`;
 }
 
 // What the Global AI may read or cite: a public Global source (alias cm) that was not forgotten (server/ai/forget-words.js).
@@ -1492,7 +1497,7 @@ async function getUnrecordedGlobalNotices(afterId = 0) {
     return await all(`SELECT cm.id, cm.timestamp, cm.message, cm.message_type, cm.metadata, cm.username, cm.user_id, cm.source_platform
         FROM chat_messages cm
         WHERE cm.id > ? AND cm.timestamp IS NOT NULL AND cm.is_global = 1 AND cm.message_type = 'system' AND cm.metadata LIKE '%vod_link%'
-          AND ${publicArchiveChat('cm')} AND ${_CHAT_AI_NOT_FORGOTTEN}
+          AND ${_globalAiSource()}
           AND NOT EXISTS (SELECT 1 FROM chat_timeline_events e
             WHERE e.scope = 'global' AND e.subject_id = 0 AND e.message_id = cm.id)
         ORDER BY cm.id ASC LIMIT 100`, [afterId]);
