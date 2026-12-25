@@ -419,8 +419,9 @@ t('the front page shows real activity: this week\'s numbers, the busiest stream 
     const r = await req('GET', '/');
     assert.strictEqual(r.status, 200);
     const streams = (/<section class="oc-home-sec" aria-labelledby="oc-h-streams">[\s\S]*?<\/section>/.exec(r.text) || [''])[0];
-    assert.ok(streams.includes('href="https://openvibe.live/@streamer_one"') && streams.includes('3 messages from 2 people this week'), streams.slice(0, 600));
-    assert.ok(streams.indexOf('@quiet_one') !== -1 && streams.indexOf('@quiet_one') < streams.indexOf('@streamer_one'), 'a live stream comes first, however quiet');
+    // A channel opens by its owner's subject (plan 06 ID-02; test/home-streams-by-subject.test.js has the rename cases).
+    assert.ok(streams.includes(`href="https://openvibe.live/u/${streamer.subject_id}"`) && streams.includes('3 messages from 2 people this week'), streams.slice(0, 600));
+    assert.ok(streams.indexOf(`/u/${quiet.subject_id}`) !== -1 && streams.indexOf(`/u/${quiet.subject_id}`) < streams.indexOf(`/u/${streamer.subject_id}`), 'a live stream comes first, however quiet');
     assert.ok(streams.includes('Live now') && streams.includes('Quiet but live'));
     assert.ok(!streams.includes('banned_one'), 'a banned channel is not shown');
     assert.match(r.text, /<dt>messages this week<\/dt><dd>\d[\d,]*<\/dd>/, 'the week\'s count');
