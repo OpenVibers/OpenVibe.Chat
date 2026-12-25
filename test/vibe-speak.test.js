@@ -24,6 +24,7 @@ const t = suite('vibe speak');
 const SPEAK_JS = fs.readFileSync(require.resolve('openvibe-shared/ov-speak'), 'utf8');
 const PAGE_JS = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'vibe-speak.js'), 'utf8');
 const VIBE_JS = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'vibe.js'), 'utf8');
+const MD_JS = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'vibe-md.js'), 'utf8');
 const LOCAL = { name: 'Daniel (English)', lang: 'en-GB', localService: true };
 let h, ann, room, html, startHtml;
 const tick = () => new Promise((r) => setImmediate(r));
@@ -291,7 +292,7 @@ t('new-room-and-comparison: a new chat\'s first answer, and one answer of models
     const named = (fn) => (wrap, m) => fn(wrap, { ...m, answers: m.answers.map((x, i) => ({ model: ['openai/gpt-x', 'acme/fast-1'][i], ...x })) });
     const handed = [];
     app.addEventListener('vb-answer', (e) => handed.push(e.detail));
-    const block = VIBE_JS.slice(VIBE_JS.indexOf('    var comparing = {};'), VIBE_JS.indexOf('    function refreshCompare() {'));
+    const block = VIBE_JS.slice(VIBE_JS.indexOf('    var pendingCompare = {};'), VIBE_JS.indexOf('    function refreshCompare() {'));
     assert.ok(block.includes('function compareEnded('), 'vibe.js hands over an ended comparison');
     const run = named(vm.runInNewContext(`(function () { ${block}; return compareEnded; })()`, {
         app, compareRows: app.querySelectorAll('[data-vb-question]'), CustomEvent: dom.window.CustomEvent,
@@ -685,6 +686,98 @@ t('account-switched-mid-reading: OpenVibe voices are paid only by the account th
     await settle();
     assert.equal(p.fetches.length, 3, 'a renewed token of the same account reads on');
     assert.equal(auth(p.fetches[2]), `Bearer ${jwt('usr_ann', 1)}`);
+});
+
+/**
+ * The whole of vibe.js on a page the server drew, in a window of its own: what it posts, the chats list it is answered
+ * (GET /api/vibe/chat, as the test sets it), its 1.5 s comparison refresh to run by hand, and what it hands to read aloud.
+ */
+function runVibe(page) {
+    const dom = parseHTML(page);
+    const document = dom.document;
+    const chat = JSON.parse(/window\.__OV_PAGE = (.*);\n/.exec(page)[1]).chat;
+    const posts = [], refresh = [], handed = [];
+    const state = { messages: [] };
+    const win = {
+        document, __OV_PAGE: { chat }, navigator: {}, Intl, URLSearchParams,
+        location: { protocol: 'https:', host: 'openvibe.chat', search: '', href: '', pathname: `/vibe/${chat.room}` },
+        localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+        CustomEvent: dom.window.CustomEvent, Event: dom.window.Event,
+        setTimeout: () => 0, clearTimeout() {}, setInterval: (fn) => { refresh.push(fn); return 0; }, clearInterval() {},
+        addEventListener() {}, scrollTo() {}, innerHeight: 800, scrollY: 0,
+        fetch: async (url, init = {}) => {
+            const p = String(url).split('?')[0];
+            if (init.method === 'POST') posts.push({ path: p, body: init.body ? JSON.parse(init.body) : null });
+            const body = p === '/api/vibe/chat' ? { messages: state.messages } : p === '/api/vibe/ask' ? { chat: { slug: chat.room } } : {};
+            return { ok: true, status: 200, json: async () => body };
+        },
+    };
+    win.window = win;
+    vm.createContext(win);
+    vm.runInContext(MD_JS, win);   // window.VibeMarkdown, as the page loads it first
+    vm.runInContext(VIBE_JS, win);
+    const app = document.getElementById('vb');
+    app.addEventListener('vb-answer', (e) => handed.push(e.detail));
+    const form = document.getElementById('vb-composer');
+    return {
+        app, posts, handed, state,
+        tick: async () => { refresh.forEach((fn) => fn()); await settle(); },
+        click: async (node) => { node.dispatchEvent(new dom.window.Event('click', { bubbles: true, cancelable: true })); await settle(); },
+        choose: async (detail) => { app.querySelector('.vb-model-picker [data-ai-choice]').dispatchEvent(new dom.window.CustomEvent('ai-choice', { detail })); await settle(); },
+        send: async (text) => {
+            form.querySelector('[data-ovt-text]').value = text;
+            form.dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+            await settle();
+            return posts.filter((x) => x.path === '/api/vibe/ask').at(-1);
+        },
+    };
+}
+
+t('comparison-history-preserves-model-choice: a comparison on the page neither drops the saved model nor loses its reading to a new choice', async () => {
+    const db = require('../server/db/database');
+    const rooms = require('../server/rooms/rooms');
+    const user = h.live.users.get(ann.id);
+    const saved = await require('../server/rooms/vibe').createRoom(user, 'Saved Economy');
+    await require('../server/rooms/vibe-compare').saveSettings(saved, { models: ['openvibe/economy'] });
+    // Earlier Compare history: a question two models are still answering when the page opens.
+    const asked = await rooms.post(saved, user, 'Which is faster?', { ai: false });
+    for (const [i, model] of ['openai/gpt-x', 'acme/fast-1'].entries()) {
+        await db.run('INSERT INTO vibe_model_turns (message_id, room_id, model, position) VALUES (?, ?, ?, ?)', [asked.id, saved.id, model, i]);
+    }
+    const page = await (await fetch(`${h.base}/vibe/${saved.slug}`, { headers: { cookie: `ov_token=${ann.token}` } })).text();
+    assert.match(page, new RegExp(`data-vb-question="${Number(asked.id)}"[\\s\\S]*?vb-pulse`), 'the comparison is drawn still being written');
+    const writing = { id: Number(asked.id), answers: [{ model: 'openai/gpt-x', status: 'writing', text: '' }, { model: 'acme/fast-1', status: 'writing', text: '' }] };
+    const ended = { id: Number(asked.id), answers: [{ model: 'openai/gpt-x', status: 'finished', text: 'GPT says fast.' }, { model: 'acme/fast-1', status: 'finished', text: 'Acme says cheap.' }] };
+
+    // The saved standalone Economy is what the next message asks for, not an empty comparison.
+    const a = runVibe(page);
+    a.state.messages = [writing];
+    await a.tick();
+    assert.deepEqual((await a.send('And which is cheaper?')).body.models, ['openvibe/economy'], 'the saved Economy is kept');
+
+    // Continue with one model while the comparison is still written: that model is the choice, and the comparison is
+    // still read once it ends.
+    const b = runVibe(page);
+    b.state.messages = [writing];
+    await b.tick();
+    await b.click(b.app.querySelector('[data-vb-pick="acme/fast-1"]'));
+    assert.deepEqual(b.posts.map((x) => x.path), ['/api/vibe/pick']);
+    b.state.messages = [ended];
+    await b.tick();
+    await b.tick();
+    assert.deepEqual(b.handed.map((d) => [d.compare, d.model, d.message]), [[Number(asked.id), 'gpt-x', 'GPT says fast.']], 'read once, after the pick');
+    assert.deepEqual((await b.send('Go on.')).body.models, ['acme/fast-1'], 'the picked model is the choice');
+
+    // A choice made in the picker while it is written: the same.
+    const c = runVibe(page);
+    c.state.messages = [writing];
+    await c.tick();
+    await c.choose({ model: 'openvibe/balanced', name: 'Balanced' });
+    assert.deepEqual(c.posts.map((x) => [x.path, x.body.models]), [['/api/vibe/settings', ['openvibe/balanced']]]);
+    c.state.messages = [ended];
+    await c.tick();
+    assert.equal(c.handed.length, 1, 'read after a picker choice too');
+    assert.deepEqual((await c.send('Go on.')).body.models, ['openvibe/balanced']);
 });
 
 t.run(async () => { if (h && h.close) await h.close(); });

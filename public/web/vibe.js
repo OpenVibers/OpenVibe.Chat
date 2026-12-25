@@ -1015,13 +1015,14 @@
     });
     // Read aloud (public/web/vibe-speak.js decides whether): a comparison still being written when the page opened is
     // handed over once every model is done, as one answer: the open tab's when it finished, else the first finished.
-    var comparing = {};
-    compareRows.forEach(function (w) { if (w.querySelector('.vb-pulse')) comparing[w.getAttribute('data-vb-question')] = true; });
+    // Its own name: `comparing` (above) is the model choice, and a var here would be that same variable.
+    var pendingCompare = {};
+    compareRows.forEach(function (w) { if (w.querySelector('.vb-pulse')) pendingCompare[w.getAttribute('data-vb-question')] = true; });
     function compareEnded(wrap, m) {
       var key = String(Number(m.id));
-      if (!comparing[key]) return;
+      if (!pendingCompare[key]) return;
       for (var k = 0; k < m.answers.length; k++) if (m.answers[k].status !== 'finished' && m.answers[k].status !== 'failed') return;
-      delete comparing[key];
+      delete pendingCompare[key];
       var tab = wrap.querySelector('[data-vb-tab].is-active'), at = tab ? Number(tab.getAttribute('data-vb-tab')) : 0;
       var one = m.answers[at] && m.answers[at].status === 'finished' ? m.answers[at] : m.answers.filter(function (a) { return a.status === 'finished'; })[0];
       if (!one) return;
