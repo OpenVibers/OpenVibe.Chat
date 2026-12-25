@@ -344,6 +344,8 @@ function createWebRoutes({ config }) {
         // never wrong for a person the Network does not know.
         let network = null;
         try {
+            // A block whose clear the Network did not take is tried again here, so the dot does not keep counting it.
+            require('../chat/activity-notify').withdrawLater(actor.user.id);
             const v = await require('../chat/activity-notify').networkUnread(actor);
             network = v == null ? null : Number(v) || 0;
         } catch { network = null; }
