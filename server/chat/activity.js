@@ -166,8 +166,8 @@ async function roleGiven({ targetUserId, actor, role, serverId = null, roomId = 
 // ── Reading: the access checks ────────────────────────────────────────────────
 
 /**
- * The current-access clauses for a reader, on alias `a`: their room membership (and server membership unless
- * blocked), their DM participation, a server that still exists, a message that was not deleted, and no block
+ * The current-access clauses for a reader, on alias `a`: their room membership unless blocked from the room (and
+ * server membership unless blocked), their DM participation, a server that still exists, a message that was not deleted, and no block
  * between them and the actor (Network blocks, one way, and Chat's own DM blocks, both ways).
  * → { sql, params } whose placeholders follow the caller's own in the same order.
  */
@@ -184,7 +184,7 @@ function visibleTo(user) {
         OR (b.blocked_id = ? AND b.blocker_id = a.actor_user_id))`);
     params.push(me, me);
     clauses.push(`(a.room_id IS NULL OR (EXISTS (SELECT 1 FROM rooms r WHERE r.id = a.room_id AND r.archived_at IS NULL)
-        AND EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = a.room_id AND rm.user_id = ?)
+        AND EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = a.room_id AND rm.user_id = ? AND rm.role != 'blocked')
         AND (EXISTS (SELECT 1 FROM rooms r2 WHERE r2.id = a.room_id AND r2.server_id IS NULL)
              OR EXISTS (SELECT 1 FROM rooms r3 JOIN chat_server_members sm ON sm.server_id = r3.server_id
                         WHERE r3.id = a.room_id AND sm.user_id = ? AND sm.role != 'blocked'))))`);
@@ -323,6 +323,19 @@ async function list(user, { before = null, limit = DEFAULT_LIMIT, kind = null } 
     };
 }
 
+/**
+ * Whether this person may still see one activity row, under the same access checks as the feed. A row they may no
+ * longer read is never told to the Network. A failed read throws: it is never taken as "visible".
+ */
+async function visibleNow(user, activityId) {
+    const me = Number(user && user.id) || 0;
+    const id = Number(activityId) || 0;
+    if (!me || !id) return false;
+    const vis = visibleTo(user);
+    const row = await db.get(`SELECT 1 AS ok FROM chat_activity a WHERE a.id = ? AND a.user_id = ? AND ${vis.sql}`, [id, me, ...vis.params]);
+    return !!(row && row.ok);
+}
+
 /** How many activities this person has not read yet, under the same access checks. */
 async function unreadCount(user) {
     const me = Number(user && user.id) || 0;
@@ -360,7 +373,7 @@ module.exports = {
     record,
     mentionsInRoom, replyInRoom, mentionsInDm, replyInDm, mentionsInChat, replyInChat,
     reaction, removeReaction, serverInvite, friendAccept, roleGiven,
-    list, unreadCount, markRead,
+    list, unreadCount, markRead, visibleNow,
     placeOf, dmLabels,
     _handleSet: handleSet, _visibleTo: visibleTo,
 };

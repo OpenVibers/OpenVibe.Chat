@@ -133,6 +133,20 @@ async function push(activityId) {
     if (row.actor_user_id) {
         try { notification.actor_subject = await ctx.subjectFor(row.actor_user_id); } catch { /* no subject, no block check */ }
     }
+    // Right before the send: the person must still be able to read it (a room they were blocked from or removed
+    // from, a deleted message, a blocked actor). A reply never went through the mention check, so this is its check.
+    let visible = false;
+    try {
+        visible = await require('./activity').visibleNow({ id: Number(row.user_id), subject_id: subjectId }, row.id);
+    } catch (err) {
+        console.warn(`[Activity] notify ${row.kind}: access check failed: ${err && err.message}`);
+        await db.run(`DELETE FROM chat_activity_notifications WHERE activity_id = ?`, [Number(row.id)]).catch(() => {});
+        return { sent: false, failed: true };
+    }
+    if (!visible) {
+        await db.run(`UPDATE chat_activity_notifications SET status = 'skipped' WHERE activity_id = ?`, [Number(row.id)]);
+        return { sent: false, skipped: true, hidden: true };
+    }
     try {
         const r = await require('../inbox/notify').pushOne({ subjectId, ...notification });
         const skipped = !!(r && r.skipped);
