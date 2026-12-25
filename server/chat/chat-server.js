@@ -1966,12 +1966,16 @@ class ChatServer {
      * A robot command for the channel's OpenVibe.Bot robot, through Live (it forwards to Bot as this viewer, plan T15).
      * The viewer is named by Network subject (none when not signed in: Bot only takes commands from people). Live's
      * refusal comes back as a sentence for this viewer alone; a quiet refusal (a cooldown) says nothing.
+     * Live is told the stream this viewer watches (`stream_id`, plan card 84), so a channel with a robot per stream can
+     * send to the robot over that video; this and _robotButton both send it. It is the stream the word was typed on
+     * (`stream`, whose owner is `streamer_user_id`), not the socket's stream when Live is asked: this is not awaited, so
+     * the socket's next join or leave_stream may already have run by then.
      */
     async _hardwareCommand(ws, stream, command, client) {
         try {
             const subject = client.user ? await this._subjectOfUser(client.user) : null;
             const r = await ctx.effects.hardwareCommand(stream.user_id, command, client.user?.display_name || `anon${client.anonId || ''}`,
-                { subject, userId: client.user?.id || null });
+                { subject, userId: client.user?.id || null, streamId: stream.id });
             if (r && !r.ok && r.message) this.sendTo(ws, { type: 'system', message: r.message });
         } catch (err) {
             this.sendTo(ws, { type: 'system', message: err.message || 'The robot command failed.' });
@@ -1995,7 +1999,7 @@ class ChatServer {
         if (!client.user && !line) return;
         const work = (client.user ? this._subjectOfUser(client.user) : Promise.resolve(null))
             .then((subject) => ctx.effects.hardwareCommand(stream.user_id, `button:${word}`, client.user ? (client.user.display_name || client.user.username || '') : `anon${client.anonId || ''}`,
-                { subject, userId: client.user ? client.user.id || null : null }))
+                { subject, userId: client.user ? client.user.id || null : null, streamId: stream.id }))
             // The line's words, and the robot's stage (12-03: "!2" votes in its poll, "!feed" presses a stage button):
             // their answers are said to the viewer; a plain button stays quiet.
             .then((r) => { if ((line || (r && r.result === 'stage')) && ws && r && r.message && r.reason !== 'no_robot') this.sendTo(ws, { type: 'system', message: r.message }); })
