@@ -60,9 +60,15 @@ t('signed out, the gated page is its sign-in page for a Markdown-first reader, a
     assert.match(md.type, /^text\/html/, 'the sign-in page, not the JSON 404');
     assert.ok(md.text.includes('Sign in to see your messages'));
     assert.ok(/noindex/.test(md.text), 'still noindex');
+    // A named twin is made signed out, even with ann's cookie: the shared agent layer (openvibe-shared 4.506, Ask 39)
+    // answers it with the page's own signed-out refusal, in Markdown and no-store, and nothing of the page.
+    assert.strictEqual(plain.status, 401, '/messages signed out is a 401 page');
     const named = await get('/messages.md', MARKDOWN_FIRST, 'GET', ann);
-    assert.strictEqual(named.status, 404, 'a named twin of a private page is still a 404');
-    assert.ok(!named.text.includes('ann'), 'and says nothing of the person');
+    assert.strictEqual(named.status, plain.status, 'a named twin of a private page is its signed-out refusal, never the page');
+    assert.match(named.type, /^text\/markdown/, 'the refusal is in Markdown');
+    assert.match(named.cache, /no-store/, 'and is never kept');
+    assert.ok(/^# Sign-in needed\b/.test(named.text), `it says sign-in is needed (got ${named.text.slice(0, 80)})`);
+    assert.ok(!named.text.includes('ann') && !named.text.includes('Sign in to see your messages'), 'and says nothing of the person or the page');
     const nowhere = await get('/no-such-page', MARKDOWN_FIRST);
     assert.strictEqual(nowhere.status, 404);
     assert.match(nowhere.type, /^text\/html/, 'an unknown page is the site\'s 404 page, as a browser gets it');
