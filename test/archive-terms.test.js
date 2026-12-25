@@ -1,19 +1,19 @@
 'use strict';
 /**
- * The public archive pages are wired to the shared registry terms linker (openvibe-shared/ov-terms-linker): the words
- * people wrote link on public, indexed pages, names do not, OpenVibe.Chat never links to itself, a noindex
- * page (search) stays as it is, and a permalink's JSON-LD names only the line's own terms. The linker's own rules and
- * registry handling are tested in OpenVibe.Shared.
+ * The public archive pages are wired to the shared registry terms linker (openvibe-shared/ov-terms-linker), and only the
+ * prose people wrote goes to it: a name with no profile link, a place name, inline code and a link label never link,
+ * OpenVibe.Chat never links to itself, a noindex page (search) stays as it is, and a permalink's JSON-LD names only the
+ * line's own terms. The linker's own rules and registry handling are tested in OpenVibe.Shared.
  */
 const assert = require('assert');
 const { boot, suite } = require('./helpers');
 
 const t = suite('archive-terms');
-let h;
-const get = async (path) => { const r = await fetch(`${h.base}${path}`); return { status: r.status, text: await r.text() }; };
+let h, server, linker, base;
+const get = async (path) => { const r = await fetch(`${base}${path}`); return { status: r.status, text: await r.text() }; };
 const DAY = '2026-10-26';
 const N = 900000 + Math.floor(Math.random() * 90000); // the database can outlive one run
-const TS = `usr_${String(N).padStart(26, 'T')}`;
+const COVER = `Qz${N}x`;
 const TERMS = {
     version: 'terms-1', count: 3,
     terms: [
@@ -22,44 +22,94 @@ const TERMS = {
         { id: 'site:party', label: 'OpenVibe.Party', url: 'https://openvibe.party', summary: 'Watch together' },
     ],
 };
-const live = /data-ov-term="site:live"/g;
+const count = (text, id) => (text.match(new RegExp(`data-ov-term="${id}"`, 'g')) || []).length;
+const textOf = (html) => [...html.matchAll(/<span class="ov-logs-text">(.*?)<\/span><\/div>/g)].map((m) => m[1]);
 
-t('archive pages link registry terms in what people wrote', async () => {
+t('archive pages link registry terms in what people wrote, and nowhere else', async () => {
     h = await boot({ env: { CHAT_ARCHIVE_PAGES: '1', CHAT_WEB_URL: 'https://openvibe.chat' } });
     h.setTerms(TERMS);
     const db = require('../server/db/database');
-    await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', [N, `livefan${N}`, 'OpenVibe.Live fan', TS]);
-    await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id) VALUES (?, ?, ?, 'community', 'public', ?, NULL)", [N, `term-room-${N}`, `term-room-${N}`, N]);
-    const say = (id, text, at) => db.run('INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (?, ?, ?, ?, ?, ?, 0)', [id, N, N, TS, text, `${DAY}T${at}:00.000Z`]);
+    // A covered word in a relayed name: the name draws as plain text (no profile link), so only the prose rule keeps it out.
+    await db.run('INSERT INTO archive_blackouts (words) VALUES (?)', [COVER]);
+    const say = (channel, username, message, at) => db.logRelayMessage({ platform: 'rs', channel, channelName: 'Desk', username, message, sentAt: `${DAY}T${at}:00Z` });
+    const main = `tm${N}`, code = `tc${N}`, label = `tl${N}`;
     // The shared density rule allows one link per 60 words, so the first line is long.
-    await say(N, `Meet me at OpenVibe.Party tonight ${'and bring snacks '.repeat(22)}`, '10:14');
-    await say(N + 1, 'Watch OpenVibe.Live now, OpenVibe.Chat is home. <b>hi</b>', '10:15');
+    await say(main, `[RS] PartyHost${N}`, `Meet me at OpenVibe.Party tonight ${'and bring snacks '.repeat(22)}`, '10:14');
+    await say(main, `[RS] Fan of OpenVibe.Live ${COVER}`, 'Watch OpenVibe.Live now, OpenVibe.Chat is home. <b>hi</b>', '10:15');
+    await say(code, `[RS] Coder${N}`, 'Try `OpenVibe.Live` or ```OpenVibe.Live``` today, OpenVibe.Party later', '11:00');
+    await say(label, `[RS] Linker${N}`, 'See [OpenVibe.Live](https://example.test/x) then OpenVibe.Party', '11:05');
+    const refOf = async (like) => `l${(await db.get('SELECT id FROM relay_log WHERE message LIKE ?', [like])).id}`;
+    const watchRef = await refOf('Watch OpenVibe.Live now%');
 
-    // link() never waits on the network: the first page starts the registry read, a later one has the terms.
-    const day = `/logs/rooms/term-room-${N}/${DAY}`;
+    // The routes with a linker whose first registry read is held: link() never waits on the network, so pages draw plain.
+    const { createLinker } = require('openvibe-shared/ov-terms-linker');
+    const config = require('../server/config');
+    let open, reads = 0;
+    const gate = new Promise((ok) => { open = ok; });
+    linker = createLinker({ url: config.networkInternalUrl, site: 'chat', fetch: async (...a) => { reads++; await gate; return fetch(...a); } });
+    const express = require('express');
+    const app = express(); app.use(require('cookie-parser')()); app.use(express.urlencoded({ extended: false }));
+    app.use(require('../server/archive/pages').createLogRoutes({ config, terms: linker }));
+    app.use((req, res) => res.status(404).send('not found'));
+    server = await new Promise((ok) => { const s = app.listen(0, '127.0.0.1', () => ok(s)); });
+    base = `http://127.0.0.1:${server.address().port}`;
+
+    const day = `/logs/relay/rs/${main}/${DAY}`;
+    const slow = await Promise.all([get(day), get(day)]);
+    for (const r of slow) {
+        assert.strictEqual(r.status, 200);
+        assert.ok(r.text.includes('Watch OpenVibe.Live now') && !r.text.includes('data-ov-term='), 'before the registry answers the text stays plain');
+    }
+    assert.strictEqual(reads, 1, 'pages at once share one registry read');
+    open();
+    await linker.refresh();   // the read already under way, not another
+
     let r = await get(day);
-    for (let i = 0; i < 40 && !r.text.includes('data-ov-term='); i++) { await new Promise((ok) => setTimeout(ok, 50)); r = await get(day); }
     assert.strictEqual(r.status, 200);
-    assert.ok(r.text.includes('<span class="ov-logs-text">Watch <a class="ov-term" href="https://openvibe.live" data-ov-term="site:live"'), 'the line links OpenVibe.Live');
-    assert.strictEqual((r.text.match(live) || []).length, 1, 'once: not in the author name');
+    assert.ok(r.text.includes(`Fan of OpenVibe.Live <span class="ov-logs-black"`), 'the covered name draws plain');
+    assert.ok(r.text.includes('<span class="ov-logs-text">Watch <a class="ov-term" href="https://openvibe.live" data-ov-term="site:live"'), 'the line links OpenVibe.Live, not its author');
+    assert.strictEqual(count(r.text, 'site:live'), 1, 'once: not in the name');
+    assert.strictEqual(count(r.text, 'site:party'), 1);
     assert.ok(!r.text.includes('data-ov-term="site:chat"'), 'OpenVibe.Chat does not link to itself');
     assert.ok(r.text.includes('&lt;b&gt;hi&lt;/b&gt;'), 'what people wrote stays escaped');
     assert.ok(/"mentions":\[\{"@type":"DefinedTerm","name":"OpenVibe.Party"/.test(r.text), 'the day carries its terms as JSON-LD');
+    for (const html of textOf(r.text)) assert.ok(!/<a (?!class="ov-term")/.test(html), 'only term anchors inside a line');
 
-    const before = r.text.slice(0, r.text.indexOf('OpenVibe.Live</a> now'));
-    const ref = /href="\/logs\/m\/([^"#?]+)"/.exec(before.slice(before.lastIndexOf('<li class="ov-logs-line')))[1];
-    const line = await get(`/logs/m/${ref}`);
+    r = await get(`/logs/relay/rs/${code}/${DAY}`);
+    assert.strictEqual(r.status, 200);
+    assert.ok(r.text.includes('Try `OpenVibe.Live` or ```OpenVibe.Live``` today, <a class="ov-term" href="https://openvibe.party"'), 'inline code stays as typed; the prose after it links');
+    assert.strictEqual(count(r.text, 'site:live'), 0, 'nothing in code links');
+
+    r = await get(`/logs/relay/rs/${label}/${DAY}`);
+    assert.strictEqual(r.status, 200);
+    assert.ok(r.text.includes('See [OpenVibe.Live](https://example.test/x) then <a class="ov-term" href="https://openvibe.party"'), 'a link label stays as typed; the prose after it links');
+    assert.strictEqual(count(r.text, 'site:live'), 0, 'a link label does not link');
+
+    const person = await get(`/logs/u/PartyHost${N}?platform=rs`);
+    assert.strictEqual(person.status, 200);
+    assert.ok(person.text.includes('Meet me at <a class="ov-term" href="https://openvibe.party"'), 'a person page links the prose too');
+
+    const line = await get(`/logs/m/${watchRef}`);
     assert.strictEqual(line.status, 200);
     assert.ok(line.text.includes('data-ov-term="site:party"'), 'the chat around a line links too');
+    assert.strictEqual(count(line.text, 'site:live'), 1, 'the line itself, not the name in its heading or the list');
     const ld = /"@type":"Comment".*?<\/script>/s.exec(line.text)[0];
     assert.ok(ld.includes('"name":"OpenVibe.Live"') && !ld.includes('"name":"OpenVibe.Party"'), 'the line names only its own terms');
+    const coded = await get(`/logs/m/${await refOf('Try %')}`);
+    const codedLd = /"@type":"Comment".*?<\/script>/s.exec(coded.text)[0];
+    assert.ok(codedLd.includes('"name":"OpenVibe.Party"') && !codedLd.includes('"name":"OpenVibe.Live"'), 'code is not a mention in JSON-LD either');
 
     const search = await get('/logs/search?q=snacks');
     assert.strictEqual(search.status, 200);
     assert.ok(search.text.includes('<mark>snacks</mark>') && search.text.includes('OpenVibe.Party'), 'search finds the line');
     assert.ok(!search.text.includes('data-ov-term='), 'a noindex page gets no links');
     await Promise.all([get(day), get(day)]);
-    assert.strictEqual(h.netTerms.calls, 1, 'one registry read for every page, two at once included');
+    assert.strictEqual(reads, 1, 'one registry read for every page');
+    assert.strictEqual(h.netTerms.calls, 1);
 });
 
-t.run(async () => { if (h) await h.close(); });
+t.run(async () => {
+    if (linker) linker.close();
+    if (server) await new Promise((ok) => server.close(ok));
+    if (h) await h.close();
+});

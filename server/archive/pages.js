@@ -36,7 +36,7 @@ const seo = require('openvibe-shared/seo');
 const { renderPage, esc } = require('../web/layout');
 const {
     CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
-    platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote, bars,
+    platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts,
 } = require('./look');
 const { createChatArchive, timeBound, LOG_OFF_SETTLE_MIN } = require('./archive');
 const { createBlackouts, MIN, MAX, BAR } = require('./blackouts');
@@ -116,11 +116,12 @@ function createLogRoutes({ config, terms = null }) {
         }, () => next('router')));
     }
 
-    // Registry term links (openvibe-shared/ov-terms-linker): the words people wrote on a public, indexed archive page are
-    // prose; the page never links OpenVibe.Chat itself, and the staff-only archive and noindex pages stay as they are.
+    // Registry term links (openvibe-shared/ov-terms-linker): only the prose of the messages on a public, indexed archive page
+    // links (look.js linkedTexts: never a name, a place, inline code or a link label); the page never links OpenVibe.Chat
+    // itself, and the staff-only archive and noindex pages stay as they are.
     const linker = terms || createLinker({ url: config.networkInternalUrl, site: 'chat', log: console });
     const SELF = [site, 'https://openvibe.chat'];
-    const prose = (html, robots) => linker.link(html, { self: SELF, public: !staffOnly, noindex: /noindex/i.test(robots) });
+    const prose = (rows, robots) => linkedTexts(rows, (html) => linker.link(html, { self: SELF, public: !staffOnly, noindex: /noindex/i.test(robots) }));
 
     // Express 4 does not forward rejected promises from async handlers: without this a
     // failed archive read hangs the request. Every handler goes through wrap -> next(err),
@@ -172,7 +173,8 @@ function createLogRoutes({ config, terms = null }) {
         // An outside channel is a number; its name comes with the lines (the newest one of this page).
         const last = page.messages[page.messages.length - 1], called = (named && last && named(last)) || heading;
         const robots = page.messages.length ? 'index, follow' : 'noindex, follow';
-        const list = page.messages.length ? prose(messageList(page.messages, { tz, place: placeOf(page.messages[0]).key }), robots)
+        const linked = prose(page.messages, robots);
+        const list = page.messages.length ? { html: messageList(page.messages, { tz, place: placeOf(page.messages[0]).key, texts: linked.texts }), mentions: linked.mentions }
             : { html: '<p class="ov-logs-empty">No public archived messages this day.</p>', mentions: [] };
         return send(req, res, {
             title: `${called} — ${dayTitle(day)}`, path: `${base}/${day}`, robots,
@@ -272,7 +274,7 @@ function createLogRoutes({ config, terms = null }) {
             body: (person.platform ? `<p class="ov-logs-eyebrow">${platformMark(person.platform)} ${esc(platformName(person.platform))}</p>` : '')
                 + `<h1>${esc(who)}</h1>`
                 + `<p class="ov-logs-sub">${person.counts.total.toLocaleString('en-US')} public archived message${person.counts.total === 1 ? '' : 's'}${person.kind === 'deleted' ? ' (account deleted)' : ''}, newest first. ${zoneNote(tzOf(req))}</p>`
-                + (page.messages.length ? prose(messageList(page.messages, { tz: tzOf(req) }), robots).html : '<p class="ov-logs-empty">Nothing public is archived for this name.</p>')
+                + (page.messages.length ? messageList(page.messages, { tz: tzOf(req), texts: prose(page.messages, robots).texts }) : '<p class="ov-logs-empty">Nothing public is archived for this name.</p>')
                 + `<nav class="ov-logs-nav" aria-label="More">`
                 + (page.nextCursor ? chip(`?cursor=${encodeURIComponent(page.nextCursor)}${platform ? `&platform=${encodeURIComponent(platform)}` : ''}${tzOf(req) ? `&tz=${encodeURIComponent(tzOf(req))}` : ''}`, 'arrow-down', 'Older messages') : '')
                 + chip(`/logs${tzQuery(tzOf(req))}`, 'list', 'All chat logs') + '</nav>',
@@ -331,7 +333,8 @@ function createLogRoutes({ config, terms = null }) {
         const said = typeof req.query.removal === 'string' && Object.hasOwn(answers, req.query.removal) ? answers[req.query.removal] : '';
         const note = said ? `<p class="ov-logs-note" role="status">${said}</p>` : '';
         const tz = tzOf(req);
-        const named = prose(esc(m.text), 'index, follow').mentions; // the line's own terms, not its neighbours'
+        const named = prose([m], 'index, follow').mentions; // the line's own terms, not its neighbours'
+        const around = [...found.before, m, ...found.after];
         const place = placeOf(m, tz), who = m.author.name || 'guest', by = authorHref(m.author, tz);
         const quoted = m.text.length > 110 ? `${m.text.slice(0, 107).trimEnd()}…` : m.text;
         // "It is mine" on a relayed line that can prove itself opens /logs/mine with the name filled in; the other reasons stay a request.
@@ -348,7 +351,7 @@ function createLogRoutes({ config, terms = null }) {
             + `<button type="submit">Send removal request</button></form></details>`;
         return send(req, res, {
             actor, title: `${who}: “${quoted}”`, path: `/logs/m/${m.ref}`, robots: 'index, follow',
-            lines: [...found.before, m, ...found.after],
+            lines: around,
             description: `A public ${where}${place.platform ? ` in ${place.name} on ${platformName(place.platform)}` : ''}, ${whenWords(m.timestamp, tz)}${tz ? '' : ' UTC'}, with the chat around it.`,
             jsonLd: [{
                 '@context': 'https://schema.org', '@type': 'Comment', text: m.text,
@@ -364,7 +367,7 @@ function createLogRoutes({ config, terms = null }) {
                 + (by ? chip(by, 'user', `Everything from ${who}`) : '') + (place.href ? chip(place.href, 'calendar', 'The whole day') : '') + '</div></figure>'
                 + (originFor(actor) ? originHtml(m, found.origin, place, tz) : '')
                 + `<h2>${icon('chat')} The chat around it</h2>`
-                + prose(messageList([...found.before, m, ...found.after], { tz, place: place.key, target: m.ref }), 'index, follow').html
+                + messageList(around, { tz, place: place.key, target: m.ref, texts: prose(around, 'index, follow').texts })
                 + `<p class="ov-logs-sub" style="margin-top:1rem">${zoneNote(tz)}</p>`
                 + removalForm,
         });
