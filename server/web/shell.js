@@ -93,10 +93,19 @@ ${place('oc-rail-explore', '/servers', 'Explore', IC.search, o.explore)}
 ${servers.length ? serverSheet(servers) : ''}</nav>`;
 }
 
-/** One person in a list: their mark, their name and a muted line under it. */
+/**
+ * A person's Network subject, when the row carries a valid one (12-23, plan 06 ID-02): their face is asked for by it
+ * (ui.initials: Network's /avatar/u/<subject>), so it survives a rename. Never resolved from a handle: '' otherwise.
+ */
+const subjectOf = (p) => {
+    const s = p && (p.subject_id || p.subject);
+    return typeof s === 'string' && SUBJECT_RE.test(s) ? s : '';
+};
+
+/** One person in a list: their mark (by subject where known), their name and a muted line under it. */
 function personRow(person, { href = '', extra = '', title = '', sub = '' } = {}) {
     const name = person.display_name || person.username || '?';
-    const mark = ui.initials(name, person.presence, { avatarUrl: person.avatar_url });
+    const mark = ui.initials(name, person.presence, { avatarUrl: person.avatar_url, subject: subjectOf(person) });
     const body = `<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(person, person.username)}>${esc(name)}</strong>${title}</span>${sub ? `<span class="oc-row-sub">${sub}</span>` : ''}</span>`;
     const inner = href
         ? `<a href="${esc(href)}"${person.id ? ` data-oc-user="${Number(person.id)}"` : ''}>${mark}${body}</a>`
@@ -117,7 +126,7 @@ function sideHome(o = {}) {
     const friends = o.friends || [];
     const requests = o.requests || [];
     const agent = String(o.agentName || 'Actor').slice(0, 40);
-    const friendList = friends.length ? `<ul class="oc-side-list">${friends.map((f) => `<li class="oc-row"><form method="post" action="/messages/new"><input type="hidden" name="username" value="${esc(f.username || '')}"><button type="submit" class="oc-side-person">${ui.initials(f.display_name || f.username || '?', f.presence, { avatarUrl: f.avatar_url })}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(f, f.username)}>${esc(f.display_name || f.username || '?')}</strong></span><span class="oc-row-sub">@${esc(f.username || '')}</span></span></button></form></li>`).join('')}</ul>`
+    const friendList = friends.length ? `<ul class="oc-side-list">${friends.map((f) => `<li class="oc-row"><form method="post" action="/messages/new"><input type="hidden" name="username" value="${esc(f.username || '')}"><button type="submit" class="oc-side-person">${ui.initials(f.display_name || f.username || '?', f.presence, { avatarUrl: f.avatar_url, subject: subjectOf(f) })}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(f, f.username)}>${esc(f.display_name || f.username || '?')}</strong></span><span class="oc-row-sub">@${esc(f.username || '')}</span></span></button></form></li>`).join('')}</ul>`
         : dms.length ? '<p class="oc-side-none">No friends yet: add someone by their username.</p>'
             // Nothing at all yet (owner ask 81): the kit's empty state, not a bare line.
             : `<div class="oc-side-empty">${kit.empty({ icon: 'user', title: 'No friends yet', text: 'Start a conversation and add the people you talk to.' })}</div>`;
@@ -144,17 +153,30 @@ ${youBar(o.you || {})}`;
  * A voice channel with the people in it (the plan: "voice channels with who is in them"). When the caller may
  * join from here (o.joinChannel: the call channel id), a Join button rides beside the name: pressing it mounts
  * the call in the page's strip (call.js), without leaving the text channel being read.
- * o: { name, href, occupants: [{ display_name, username }], active, joinChannel, talk }
+ * o: { name, href, occupants: [{ display_name, username, subject, avatar_url, href }], active, joinChannel, talk }
  */
 function voiceRow(o) {
     const occupants = (o.occupants || []).slice(0, 4);
-    const names = occupants.map((p) => `<li><span${nameAttr(p, p.username)}>${esc(p.display_name || p.username || '?')}</span></li>`);
+    const names = occupants.map(voicePerson);
     const join = o.joinChannel
         ? `<button type="button" class="oc-voice-join" data-oc-voice-join="${esc(o.joinChannel)}" data-oc-voice-talk="${o.talk ? '1' : '0'}" aria-label="Join ${esc(o.name)}" aria-pressed="false">Join</button>` : '';
     const count = (o.occupants || []).length ? `<span class="oc-muted oc-voice-count">· ${o.occupants.length} in</span>` : '';
     const dot = o.unread ? `<span class="oc-chan-dot" aria-label="${o.unread} unread">${o.unread > 99 ? '99+' : o.unread}</span>` : '';
     return `<li><a class="oc-chan oc-chan-voice${o.active ? ' is-active' : ''}${o.unread ? ' is-unread' : ''}" href="${esc(o.href)}"${o.active ? ' aria-current="page"' : ''}>${IC.voice}<span class="oc-chan-name">${esc(o.name)}</span>${count}${dot}</a>${join}
 ${names.length ? `<ul class="oc-voice-people">${names.join('')}</ul>` : ''}</li>`;
+}
+
+/**
+ * One person in a voice channel (12-23, plan 06 ID-02): their face and name by their subject. With a known subject the
+ * row links where the caller says (their /u/<subject>) and shows their own Media picture or Network's by that subject;
+ * without one (a guest, an account without a subject, a support name) it is their letters and name, no link, no picture
+ * guessed from a handle.
+ */
+function voicePerson(p) {
+    const subject = typeof p.subject === 'string' && SUBJECT_RE.test(p.subject) ? p.subject : '';
+    const name = p.display_name || p.username || '?';
+    const inner = `${ui.initials(name, null, { avatarUrl: subject ? p.avatar_url : '', subject })}<span${nameAttr(p, p.username)}>${esc(name)}</span>`;
+    return `<li>${subject && p.href ? `<a class="oc-voice-person" href="${esc(p.href)}" data-subject="${subject}">${inner}</a>` : `<span class="oc-voice-person">${inner}</span>`}</li>`;
 }
 
 /**
@@ -316,4 +338,4 @@ ${o.members ? `<aside class="oc-col oc-col-members" data-ov-scroll="overlay" ari
 </div>`;
 }
 
-module.exports = { APP_BAR, toList, rail, railServers, serverData, composer, sideHome, sideServer, sideRooms, sideSettings, sideInbox, membersColumn, channelHeader, youBar, shell, personRow };
+module.exports = { APP_BAR, toList, rail, railServers, serverData, composer, sideHome, sideServer, sideRooms, sideSettings, sideInbox, membersColumn, channelHeader, youBar, shell, personRow, subjectOf };

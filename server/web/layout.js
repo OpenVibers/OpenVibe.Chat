@@ -166,7 +166,7 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
 
 /**
  * o: title, description, path, robots (required), body, active, actor, config, page (JSON for chat.js), nonce (the
- * response's CSP nonce: every inline <script> carries it),
+ * response's CSP nonce: every inline <script> carries it), train (false: a person on the page said no to AI training),
  * prefs (the person's chat preferences: timestamps, compact, font_scale, show_badges), counts (unread
  * rooms/messages for the navigation), script / callScript / ringScript (public/web/chat.js, call.js, ring.js: a call
  * coming in, on every page of a signed-in person while calls are on), app (Vibe's full-window app, server/web/vibe-pages.js:
@@ -182,7 +182,8 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
  * pick block is written for the page, because there is one per block), site ({ name, service, links }: a page served
  * on another of Chat's hosts, openvibe.party, in the same Frame under its own name), mainAttrs (attributes for the
  * <main>, e.g. openvibe.party's data-party="<slug>"), party (a watch party's page: Shared's player.css/player.js and
- * ov-sync.js, then public/web/party.css and party.js, Opus's design).
+ * ov-sync.js, then public/web/party.css and party.js, Opus's design), canonical: false (no canonical link or og:url:
+ * a party's address carries its key, and a phone's Share would send the bare one).
  */
 function renderPage(o) {
     const { config } = o;
@@ -194,8 +195,11 @@ function renderPage(o) {
     // fullTitle: a page that names the site itself (the front page) takes no suffix.
     const title = o.fullTitle || (o.title ? `${o.title} · ${siteName}` : siteName);
     let head = sharedSeo.headTags({
-        title, description: o.description || DEFAULT_DESCRIPTION, canonical: `${config.web.baseUrl}${o.path || '/'}`,
+        title, description: o.description || DEFAULT_DESCRIPTION, canonical: o.canonical === false ? undefined : `${config.web.baseUrl}${o.path || '/'}`,
         robots: o.robots, siteName, type: 'website', jsonLd: o.jsonLd,
+        // train: given only by a page that asked (the chat log, server/archive/ai-training.js); anything but true adds
+        // noai, noimageai. Not given keeps the site's default.
+        ...(Object.hasOwn(o, 'train') ? { train: o.train } : {}),
         // Indexable pages share the site's card (openvibe-shared/social); private ones advertise nothing.
         image: /^index/.test(o.robots) ? social.url('chat') : undefined, imageAlt: /^index/.test(o.robots) ? siteName : undefined,
     });

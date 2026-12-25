@@ -335,6 +335,8 @@ html.vb-has-messenger, html.vb-has-messenger body { overflow: hidden; }
 /* A guest's answer (vibe.js guestAsk, plan §V.1): how many are left and the sign-in, quiet under the answer. */
 .vb-guest-note { margin: 8px 0 0; font-size: .82rem; color: var(--oc-muted); }
 .vb-guest-note.oc-error { color: inherit; }
+/* A refusal or an empty reply (plan #329): in the answer's place, muted, never drawn as an answer. */
+.vb-guest-note.is-none { margin-top: 0; font-size: .95rem; color: var(--oc-muted); }
 .vb-guest-signin { font-weight: 600; white-space: nowrap; }
 
 /* The model is Shared's chip (ov-ai-choice, 12-12); beside it a small settings menu for the answer's instructions and
