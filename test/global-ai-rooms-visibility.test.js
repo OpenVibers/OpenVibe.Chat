@@ -79,7 +79,7 @@ const sqlTime = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' '
         const rooms = {};
         for (const [key, c] of [['relay', 'B'], ['expired', 'C'], ['unlisted', 'D'], ['wall', 'E'], ['blocked', 'F'], ['open', 'G'], ['off', 'H'],
             ['spelled', 'J'], ['early', 'K'], ['busy', 'M'], ['a1', 'N'], ['a2', 'P'], ['a3', 'Q'], ['a4', 'R'], ['a5', 'S'], ['a6', 'T'], ['cut', 'V'],
-            ['long', 'W'], ['endless', 'X'], ['busy2', '1'], ['labelA', '2'], ['labelB', '3']]) {
+            ['long', 'W'], ['endless', 'X'], ['busy2', '1'], ['labelA', '2'], ['labelB', '3'], ['labelC', '4']]) {
             const user = h.addUser('room' + key, { subject: subject(c), role: 'streamer' });
             const channel = h.addChannel(user.id);
             rooms[key] = { id: user.id, channel, subject: subject(c) };
@@ -152,6 +152,38 @@ const sqlTime = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' '
         assert.equal(signed.folded(rooms.blocked), true, 'blocked: the room folds for the reader who blocked its person');
         assert.ok(!signed.heard.has('o' + rooms.blocked.id), 'blocked: and its time is not on their page');
         assert.equal(signed.folded(rooms.open), false, 'the open room stays out for them too');
+
+        // Guest labels on: a relay line under the same public label as a guest is the same sender on the page. The guest
+        // spelled the first three letters before the quiet while and only the relay's last letter falls inside it: the
+        // page hides all four, and the count has no guest anon id to look the label up by (its name read finds name-only
+        // lines), so room "labelC" is not known; the relay line neither counts nor gives its time away.
+        process.env.CHAT_GUEST_LABELS = '1';
+        try {
+            const { labelFor } = require('../server/chat/guest-labels');
+            const label = labelFor('anon5353', 'c:' + rooms.labelC.id, sqlTime(Date.now()));
+            for (const [l, ago] of [[letters[0], QUIET + 30_000], [letters[1], QUIET + 20_000], [letters[2], QUIET + 10_000]]) {
+                const id = await save({ channel_user_id: rooms.labelC.id, anon_id: 'anon5353', username: 'anon5353', message: l });
+                await db.run('UPDATE chat_messages SET timestamp = ? WHERE id = ?', [sqlTime(Date.now() - ago), id]);
+            }
+            const relayId = await save({ channel_user_id: rooms.labelC.id, username: label, source_platform: 'kick', message: letters[3] });
+            await db.run('UPDATE chat_messages SET timestamp = ? WHERE id = ?', [sqlTime(Date.now() - QUIET + 20_000), relayId]);
+            await save({ channel_user_id: rooms.labelC.id, username: 'AI-Viewer-labelC', source_platform: 'ai', message: 'The stream looks good' });
+            const relayed = await page();
+            assert.ok(!relayed.heard.has('*'), 'relay label: the shared count was complete');
+            assert.ok(relayed.card(rooms.labelC), 'relay label: room C has a card');
+            assert.ok(!relayed.html.includes(label), 'relay label: the page hides the guest\'s run and the relay line with it');
+            for (const k of ['o' + rooms.labelC.id, 's' + rooms.labelC.subject]) {
+                assert.equal(relayed.heard.get(k), '?', 'relay label: not known, and the hidden line\'s time does not reach the page (' + k + ')');
+            }
+            assert.equal(relayed.folded(rooms.labelC), false, 'relay label: a room the count cannot settle does not fold on a guess');
+            // The read on its own, scoped to the room as the page's fallbacks read it: the relay line is unsure, not a person.
+            const own = await require('../server/chat/history-store').roomPeopleSince({ since: sqlTime(Date.now() - QUIET),
+                rooms: { owners: [rooms.labelC.id], subjects: [] } });
+            assert.ok(!own.rows.some((r) => Number(r.id) === relayId), 'relay label: the room\'s own read does not count the relay line');
+            assert.ok(own.unsure.some((r) => Number(r.id) === relayId), 'relay label: it reads as unsure');
+        } finally {
+            delete process.env.CHAT_GUEST_LABELS;
+        }
 
         // A slur spelled at the start of a run of short lines that goes on, a line every 45 seconds, for 28 minutes, ending
         // with a short line in room "long": the whole run (43 lines) is on the 50-line page, which hides all of it; the
@@ -240,6 +272,7 @@ const sqlTime = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' '
                 assert.ok(!labelled.heard.has(k) || labelled.heard.get(k) === '0', 'labels: nor does its time reach the page (' + k + ')');
             }
             assert.ok(Date.now() - Number(labelled.heard.get('o' + rooms.labelB.id)) < QUIET, 'labels: the long line in B counts');
+
         } finally {
             delete process.env.CHAT_GUEST_LABELS;
         }

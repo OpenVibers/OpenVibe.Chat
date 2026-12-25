@@ -255,6 +255,8 @@ const atMs = (s) => { s = String(s || ''); const t = Date.parse(s.includes('T') 
  * CHAT_GUEST_LABELS=1 a guest is its label for that room and UTC day, not its anon id (a guest's long line in one room
  * does not split its run of short lines in another, which the page hides whole). An old anon-numbered name the page
  * reads as a plain "Guest" (one sender for all of them) cannot be followed by name: such short lines are `unsure`.
+ * Nor can a guest's label (it comes from the anon id): a label-named short line (a relay's) with no guest anon id of that
+ * label among the short lines to look up is `unsure`.
  * Newest first by id, as page() reads (plan T3 decision 2; global-standard's runs go by id too); the time window bounds
  * each read (idx_chat_timestamp).
  * `more`: there were more lines than `limit`, so a room with none here is not known to be quiet.
@@ -262,7 +264,7 @@ const atMs = (s) => { s = String(s || ''); const t = Date.parse(s.includes('T') 
  */
 async function roomPeopleSince({ since, hidden = [], limit = 500, rooms = null } = {}) {
     const standard = require('./global-standard');
-    const { publicGuest, enabled: labelsOn } = require('./guest-labels');
+    const { publicGuest, isLabel, enabled: labelsOn } = require('./guest-labels');
     // The sender as the page's filterFeed sees it (its rows are publicRows'), and a row in that form for filterFeed.
     const pub = new Map();
     const publicOf = (r) => { if (!pub.has(r)) pub.set(r, publicGuest(r)); return pub.get(r); };
@@ -284,6 +286,13 @@ async function roomPeopleSince({ since, hidden = [], limit = 500, rooms = null }
         let open = new Set(short.map(senderOf));
         // The page's plain "Guest" (old anon-numbered names, labels on) is one sender no name read can gather.
         if (labelsOn() && open.delete('n:Guest')) unsureOf.add('n:Guest');
+        // A guest's label is worked out from its anon id, room and day (guest-labels), so a name read cannot find the
+        // guest's lines under it: a line named like a label (a relay's) whose sender has no guest anon id among these
+        // short lines to look up may be one guest's run the page hides whole, and this read cannot gather it (#1079 review).
+        if (labelsOn()) {
+            const looked = new Set(short.filter((r) => !r.user_id && r.anon_id).map(senderOf));
+            for (const k of [...open]) if (k.startsWith('n:') && isLabel(k.slice(2)) && !looked.has(k)) { open.delete(k); unsureOf.add(k); }
+        }
         const sinceMs = Date.parse(String(since).replace(' ', 'T') + (String(since).includes('T') ? '' : 'Z'));
         const span = NEIGHBOURS * standard.RUN_MS;
         let lo = (Number.isFinite(sinceMs) ? sinceMs : Date.now()) - span, hi = null;
