@@ -1005,6 +1005,13 @@
         .then(function () { if (pick) { comparing = false; chosenModels = [model]; syncModelChip(); } else { button.textContent = 'Preference recorded'; button.disabled = true; } })
         .catch(function (err) { notice(err.message); });
     });
+    // A refused answer's receipt (what OpenVibe AI said, its code, the run or request), folded under it as the page draws it.
+    function receiptUnder(body, lines) {
+      if (!Array.isArray(lines) || !lines.length || body.parentNode.querySelector('.vb-how')) return;
+      var details = el('details', 'vb-how'); details.appendChild(el('summary', null, 'How Vibe did this'));
+      var list = el('ul'); lines.forEach(function (l) { list.appendChild(el('li', null, String(l))); }); details.appendChild(list);
+      body.parentNode.insertBefore(details, body.nextSibling);
+    }
     function refreshCompare() {
       if (!room) return;
       fetch('/api/vibe/chat?slug=' + encodeURIComponent(room), { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
@@ -1016,7 +1023,7 @@
             var panel = wrap.querySelector('[data-vb-answer="' + i + '"]'); if (!panel) return;
             var body = panel.querySelector('[data-vb-text]');
             if (a.status === 'finished') body.innerHTML = MD.render(a.text);
-            else if (a.status === 'failed') body.textContent = a.error || 'Could not answer';
+            else if (a.status === 'failed') { body.textContent = a.error || 'Could not answer'; receiptUnder(body, a.receipt); }
             var head = panel.querySelector('small'); if (head && a.status === 'finished') head.textContent = [a.provider, a.cost_usd == null ? null : '$' + Number(a.cost_usd).toFixed(4), a.ms == null ? null : (a.ms / 1000).toFixed(1) + 's'].filter(Boolean).join(' · ');
             var dot = wrap.querySelector('[data-vb-tab="' + i + '"] span'); if (dot) dot.textContent = a.status === 'finished' ? '●' : '○';
           });
