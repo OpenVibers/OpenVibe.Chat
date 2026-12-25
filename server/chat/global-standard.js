@@ -112,4 +112,4 @@ function createRunGuard({ now = Date.now } = {}) {
     };
 }
 
-module.exports = { lineOk, filterFeed, createRunGuard, isWall, SHORT, RUN_MS };
+module.exports = { lineOk, filterFeed, createRunGuard, isWall, isShort, SHORT, RUN_MS };
