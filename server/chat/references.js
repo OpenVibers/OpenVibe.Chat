@@ -77,13 +77,14 @@ async function forNames(names, senderSubject) {
 }
 
 // Preserve the existing scope and blocking rules. In particular, writing a name
-// in a private DM never identifies anyone outside the conversation.
+// in a private DM never identifies anyone outside the conversation, and a person
+// blocked from a room (their row kept with role 'blocked') is not one of its members.
 async function bind(text, actorId, { roomId, conversationId } = {}) {
     const wanted = handleSet(text);
     if (!actorId || !wanted.size) return [];
     try {
         const membership = roomId
-            ? 'AND EXISTS (SELECT 1 FROM room_members m WHERE m.room_id = ? AND m.user_id = u.id)'
+            ? 'AND EXISTS (SELECT 1 FROM room_members m WHERE m.room_id = ? AND m.user_id = u.id AND m.role != \'blocked\')'
             : conversationId
                 ? 'AND EXISTS (SELECT 1 FROM dm_participants p WHERE p.conversation_id = ? AND p.user_id = u.id AND (p.subject_id IS NULL OR p.subject_id = u.subject_id))'
                 : '';
