@@ -91,6 +91,11 @@
   var prefs = loadPrefs();    // { mic, speaker, cam }: device ids picked in this browser
 
   function status(text) { if (statusEl) statusEl.textContent = text || ''; }
+  // Why this person only listens (no microphone in this browser, or it was refused). While the caller still rings alone
+  // the page keeps saying "Ringing …"; the note shows once someone answers, in place of "You are in the call."
+  var micNote = '';
+  function ringingAlone() { return !!ringing && people.size <= 1; }
+  function micStatus(text) { micNote = text; if (!ringingAlone()) status(text); }
   function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
   // The session token (the ov_token cookie is JS-readable), presented in the socket's first message.
   function sessionToken() {
@@ -468,6 +473,7 @@
   }
   function stopMic() {
     micRequest = null;
+    micNote = '';
     stopMeter();
     eachAudioSender(null);
     if (localStream) { localStream.getTracks().forEach(function (t) { t.stop(); }); localStream = null; }
@@ -478,7 +484,7 @@
     // A 1:1 call seats a speaker unmuted: until a microphone is open (the browser's prompt unanswered, refused, or no
     // microphone in this browser) the others must see this person muted, not someone talking who makes no sound.
     send({ type: 'mute', muted: true });
-    if (!md) { status('This browser cannot open a microphone: you will listen.'); return; }
+    if (!md) { micStatus('This browser cannot open a microphone: you will listen.'); return; }
     var request = micRequest = {};
     md.getUserMedia({ audio: micConstraints(prefs.mic, false), video: false }).then(function (s) {
       var track = tracksOf(s, 'audio')[0];
@@ -488,6 +494,7 @@
         return;
       }
       micRequest = null;
+      micNote = '';
       localStream = s;
       applyMute();
       eachAudioSender(track);
@@ -496,7 +503,7 @@
     }, function () {
       if (micRequest !== request) return;
       micRequest = null;
-      status('No microphone: you will listen until you allow it and join again.');
+      micStatus('No microphone: you will listen until you allow it and join again.');
     });
   }
 
@@ -623,7 +630,7 @@
       }
       case 'peer-joined':
         people.set(m.peerId, m); createPeer(m.peerId, false); render();
-        if (ringing) { stopRinging(); status('You are in the call.'); }
+        if (ringing) { stopRinging(); status(micNote || 'You are in the call.'); }
         break;
       case 'peer-left':
         people.delete(m.peerId); closePeer(m.peerId); render();
