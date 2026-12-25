@@ -252,7 +252,7 @@ t('command outcomes and private replies do not become public messages or durable
     const legacy = await h.ws({ token: alice.token });
     const mod = await h.ws({ token: them.token });
     const sound = require('../server/chat/soundboard-service'), audio = require('../server/chat/audio-queue');
-    const oldSound = [sound.isConfigured, sound.getSoundboardAudio, audio.enqueue];
+    const oldSound = [sound.isConfigured, sound.getSoundboardAudio, audio.enqueue, audio.setKey, audio.pump, chat.synthesizeAndBroadcastTTS];
     const overrides = h.live.commandResponses;
     const target = h.addUser('fixture_mod_target', { subject: ids.newId('user') });
     await h.ctx.upsertUser(h.live.users.get(target.id));
@@ -470,7 +470,33 @@ t('command outcomes and private replies do not become public messages or durable
                 duration_seconds: 1, created_by: them.id, created_by_name: them.username });
         }
         const queued = [];
-        audio.enqueue = async (data) => { queued.push(data); return { queued: true, id: 2 }; };
+        // Main's queue-first rule (#1021): a sound or /tts the queue refuses is announced nowhere and stored nowhere,
+        // so the correlated send is a refusal with the queue's words (the draft may be retried), not "uncertain".
+        const announced = async () => Number((await h.db.get("SELECT COUNT(*) AS n FROM chat_messages WHERE message_type IN ('channel-sound', 'soundboard')")).n);
+        const full = { queued: false, reason: 'full', limit: 'room', max: 3 };
+        audio.setKey = async () => {};
+        audio.pump = async () => {};
+        audio.enqueue = async (data) => { queued.push(data); return full; };
+        await verify('a full queue refuses a channel !sound before anything is announced', async () => {
+            const before = await announced();
+            await command('!fixturelullaby', 'refused', /TTS\/sound queue here is full/, mod);
+            sound.isConfigured = () => true;
+            sound.getSoundboardAudio = async () => ({ title: 'Fixture Clip', soundId: '54320' });
+            await command('!sb 54320', 'refused', /TTS\/sound queue here is full/, author);
+            assert.equal(await announced(), before, 'a refused sound is not stored as played');
+            assert.ok(!author.all.concat(guest.all).some(m => m.type === 'chat' && /^played /.test(m.message || '')), 'nothing says it played');
+        });
+        for (const [answer, copy] of [[full, /TTS\/sound queue here is full/], [{ queued: false, reason: 'error' }, /Could not queue that TTS/]]) {
+            await verify('a /tts the queue does not take is refused (' + answer.reason + ')', async () => {
+                chat.synthesizeAndBroadcastTTS = async () => answer;
+                const words = 'Fixture tts refused ' + answer.reason;
+                await command('/tts ' + words, 'refused', copy);
+                assert.ok(!guest.all.some(m => m.type === 'tts' && m.message === words), 'the room is not shown a /tts that will not be read');
+            });
+        }
+        chat.synthesizeAndBroadcastTTS = oldSound[5];
+        queued.length = 0;
+        audio.enqueue = async (data) => { queued.push(data); return { queued: true, id: 2, room: 'stream:' + active }; };
         await command('!fixturesilent', 'refused', /clip is unavailable/);
         await command('!fixturelullaby', 'performed', /Sound queued/);
         assert.equal(queued.filter(r => r.kind === 'channel-sound').length, 1);
@@ -525,7 +551,7 @@ t('command outcomes and private replies do not become public messages or durable
     } finally {
         h.live.colorResponse = null;
         for (const key of Object.keys(overrides)) delete overrides[key];
-        [sound.isConfigured, sound.getSoundboardAudio, audio.enqueue] = oldSound;
+        [sound.isConfigured, sound.getSoundboardAudio, audio.enqueue, audio.setKey, audio.pump, chat.synthesizeAndBroadcastTTS] = oldSound;
         author.close(); guest.close(); legacy.close(); mod.close();
         chat._testNow = clock;
         h.live.streams.delete(active);
