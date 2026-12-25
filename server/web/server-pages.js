@@ -35,6 +35,16 @@ const YOU_ARE = { owner: 'the owner', admin: 'an admin', mod: 'a moderator', mem
 const SEARCH_ICON = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM20 20l-4.8-4.8"/></svg>';
 const VOICE_ICON = '<svg class="oc-ico" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M3 9v6h4l5 4V5L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg>';
 
+/**
+ * The people in a voice channel's call, as the side column shows them (plan 06 ID-02): each by their subject (a link
+ * to /u/<subject>, Network's picture by it), never by a /@name a rename can hand to someone else; a guest, an account
+ * without a subject, or someone there under a support name has no link at all.
+ */
+const occupantsOf = (call) => ((call || {}).people || []).map((p) => {
+    const subject = typeof p.subject === 'string' && SUBJECT_RE.test(p.subject) ? p.subject : null;
+    return { username: p.username, display_name: p.display_name, subject, avatar_url: subject ? p.avatar_url || null : null, href: subject ? `${LIVE}/u/${subject}` : null };
+});
+
 const initials = ui.serverLetters;
 /** A steady hue per server, so its icon is recognisable in the rail (and in every list: ui.serverMark). */
 const hueOf = ui.hueOf;
@@ -289,7 +299,7 @@ ${sheet}`,
         const callOf = (c) => { try { return require('../rooms/routes').callOf({ kind: 'call', slug: c.room }) || null; } catch { return null; } };
         // The people in each voice channel (the plan: "voice channels with who is in them").
         const occupants = {};
-        for (const c of chans) if (c.kind === 'voice' || c.kind === 'stage') occupants[c.slug] = ((callOf(c) || {}).people || []).map((p) => ({ username: p.username, display_name: p.display_name }));
+        for (const c of chans) if (c.kind === 'voice' || c.kind === 'stage') occupants[c.slug] = occupantsOf(callOf(c));
         // Voice rooms joinable without leaving this page (the sidebar Join buttons and the strip on top of the
         // messages): each with its own access, so asking to join one needs no navigation to its own page.
         const voiceChannels = [];
@@ -446,7 +456,7 @@ ${composer}`,
         const occupants = {};
         for (const c of chans) {
             if (!['voice', 'stage'].includes(c.kind)) continue;
-            try { occupants[c.slug] = ((require('../rooms/routes').callOf({ kind: 'call', slug: c.room }) || {}).people || []).map((p) => ({ username: p.username, display_name: p.display_name })); } catch { occupants[c.slug] = []; }
+            try { occupants[c.slug] = occupantsOf(require('../rooms/routes').callOf({ kind: 'call', slug: c.room })); } catch { occupants[c.slug] = []; }
         }
         const mine = me ? (await servers.list(me)).mine : [];
         const dmUnread = me ? await require('../chat/dm').getTotalUnread(me.id) : 0;
@@ -584,7 +594,7 @@ ${roles.length ? `<fieldset class="oc-set oc-role-set"><legend id="oc-onboard-ro
         const occupants = {};
         for (const c of chans) {
             if (c.kind !== 'voice') continue;
-            try { occupants[c.slug] = ((require('../rooms/routes').callOf({ kind: 'call', slug: c.room }) || {}).people || []).map((p) => ({ username: p.username, display_name: p.display_name })); } catch { occupants[c.slug] = []; }
+            try { occupants[c.slug] = occupantsOf(require('../rooms/routes').callOf({ kind: 'call', slug: c.room })); } catch { occupants[c.slug] = []; }
         }
         const railServers = me ? (await servers.list(me)).mine : [];
         const dmUnread = me ? await require('../chat/dm').getTotalUnread(me.id) : 0;

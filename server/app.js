@@ -450,9 +450,18 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
         descriptor: require('./agent-descriptor'),
         render: require('./web/agent-pages').createAgentPages({ router: webRoutes }).renderPublicPage,
     });
+    // A page asked for with Markdown first in Accept that has no twin (a signed-in person's /messages) is the page itself.
+    app.use(webRoutes.pagesAfterTwin);
 
     app.use((req, res) => res.status(404).json({ error: 'Not found' }));
     app.use((err, req, res, _next) => {
+        // A body the parser refused (malformed JSON, too large, a charset it can't read) is the caller's error, not
+        // the server's: its own 4xx, with a fixed message (the parser's can quote the body).
+        // (body-parser's errors carry a `type` and an exposable 4xx status.)
+        if (err && typeof err.type === 'string' && err.expose === true && Number.isInteger(err.status) && err.status >= 400 && err.status < 500) {
+            if (!res.headersSent) res.status(err.status).json({ error: err.status === 413 ? 'Request body too large' : 'Invalid request body' });
+            return;
+        }
         if (err.name === 'MulterError' || (err.message && err.message.includes('file'))) {
             return res.status(400).json({ error: err.message || 'File upload error' });
         }

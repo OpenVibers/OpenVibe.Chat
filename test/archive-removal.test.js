@@ -78,6 +78,14 @@ t('a valid request is stored once and the permalink confirms it', async () => {
     for (const bad of ['z1', 'c0', 'c', '', null]) assert.strictEqual(canonicalRef(bad), null, `${bad} is not a canonical message ref`);
     const notice = await req('GET', '/logs/m/c9001?removal=requested');
     assert.ok(notice.text.includes('Removal request received. A moderator will review it.'));
+    assert.ok(notice.text.indexOf('Removal request received.') > notice.text.indexOf('id="request-removal"'),
+        'the answer shows in the removal section the redirect lands on, not off screen at the top');
+    // Only the three answers draw a note: a name every object has is not one of them.
+    for (const odd of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+        const page = await req('GET', `/logs/m/c9001?removal=${odd}`);
+        assert.strictEqual(page.status, 200);
+        assert.ok(!page.text.includes('<p class="ov-logs-note"'), `?removal=${odd} draws no note`);
+    }
 });
 
 t('invalid, deleted and private targets are refused without creating a request', async () => {
@@ -140,6 +148,14 @@ t('declining keeps the message public and closes the request', async () => {
         'a declined message does not re-enter the open queue');
     const again = await decide('decline-1-again', id, 'remove');
     assert.strictEqual(again.status, 409, 'a decided request cannot change');
+    // The form is still on the page: a person sending it again is told it was already reviewed, not that it is queued.
+    const viaForm = await req('POST', '/logs/m/c9001/request-removal', { form: { reason: 'about_me', note: 'please' }, headers: { 'x-forwarded-for': '192.0.2.41' } });
+    assert.strictEqual(viaForm.status, 303);
+    assert.strictEqual(viaForm.loc, '/logs/m/c9001?removal=reviewed#request-removal', 'a repeat after a decline is not answered as queued');
+    const page = await req('GET', viaForm.loc.split('#')[0]);
+    assert.ok(!page.text.includes('A moderator will review it'), 'no false promise of a review');
+    assert.ok(page.text.indexOf('A moderator already reviewed this message and kept it up.') > page.text.indexOf('id="request-removal"'),
+        'the reviewed answer shows in the removal section');
 });
 
 t('approving hides chat, room and relay messages from archive pages and search', async () => {
