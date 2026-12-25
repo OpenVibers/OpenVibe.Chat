@@ -140,12 +140,12 @@ t('a failed access check sends nothing and gives the claim back', async () => {
     const id = Number((await h.db.get("SELECT id FROM chat_activity WHERE user_id = ? AND kind = 'mention' ORDER BY id DESC LIMIT 1", [ann.id])).id);
     await h.db.run('DELETE FROM chat_activity_notifications WHERE activity_id = ?', [id]);
     const before = pushed.length;
-    const real = activity.visibleNow;
-    activity.visibleNow = async () => { throw new Error('the database is away'); };
+    const real = activity.visibleTo;
+    activity.visibleTo = () => { throw new Error('the database is away'); };
     try {
         const r = await notify.push(id);
         assert.strictEqual(r.failed, true, 'an error is not "visible"');
-    } finally { activity.visibleNow = real; }
+    } finally { activity.visibleTo = real; }
     assert.strictEqual(pushed.length, before, 'nothing was sent');
     assert.ok(!(await h.db.get('SELECT 1 FROM chat_activity_notifications WHERE activity_id = ?', [id])), 'the claim was given back');
 });

@@ -81,6 +81,14 @@ async function rowOf(activityId) {
         WHERE a.id = ?`, [id]);
 }
 
+/** Whether the row's person still sees it in their feed: the same clauses (activity.visibleTo) the feed reads with. */
+async function stillVisible(row, subjectId) {
+    const vis = require('./activity').visibleTo({ id: Number(row.user_id), subject_id: subjectId || null });
+    const hit = await db.get(`SELECT a.id FROM chat_activity a WHERE a.id = ? AND a.user_id = ? AND ${vis.sql}`,
+        [Number(row.id), Number(row.user_id), ...vis.params]);
+    return !!hit;
+}
+
 /** The notification one activity row is, or null when the row is gone. → { type, title, message, url, ... } */
 async function notificationOf(row) {
     if (!row) return null;
@@ -133,13 +141,14 @@ async function push(activityId) {
     if (row.actor_user_id) {
         try { notification.actor_subject = await ctx.subjectFor(row.actor_user_id); } catch { /* no subject, no block check */ }
     }
-    // Right before the send: the person must still be able to read it (a room they were blocked from or removed
-    // from, a deleted message, a blocked actor). A reply never went through the mention check, so this is its check.
-    let visible = false;
+    // The person must still be able to read it, by the feed's own check (activity.visibleTo), right before the send:
+    // a person who left the room or the conversation, a deleted message, a block. Not visible is skipped for good.
+    let visible;
     try {
-        visible = await require('./activity').visibleNow({ id: Number(row.user_id), subject_id: subjectId }, row.id);
+        visible = await stillVisible(row, subjectId);
     } catch (err) {
-        console.warn(`[Activity] notify ${row.kind}: access check failed: ${err && err.message}`);
+        console.warn(`[Activity] notify ${row.kind}: visibility ${err && err.message}`);
+        // The check could not be made: nothing is sent, and the claim is given back so the row may be told later.
         await db.run(`DELETE FROM chat_activity_notifications WHERE activity_id = ?`, [Number(row.id)]).catch(() => {});
         return { sent: false, failed: true };
     }

@@ -213,6 +213,25 @@ class CallServer {
     /** Whether a conversation has a support call open. */
     supportCallOpen(convId) { return this.channels.has(`support-${convId}`); }
 
+    /**
+     * Someone the inbox's owner removed (server/inbox/inbox.js removeMember) leaves the inbox's open support calls at
+     * once: told as a kick, and the others see them leave. → how many sockets left.
+     */
+    supportMemberRemoved(inboxId, userId) {
+        let n = 0;
+        for (const [channelId, ch] of this.channels) {
+            if (!ch.support || ch.support.inboxId !== inboxId) continue;
+            for (const [pid, info] of this.rooms.get(channelId) || []) {
+                if (info.supportRole !== 'agent' || !info.user || Number(info.user.id) !== Number(userId)) continue;
+                n++;
+                try { if (info.ws.readyState === WebSocket.OPEN) info.ws.send(JSON.stringify({ type: 'kicked' })); } catch { /* gone */ }
+                this._handleDisconnect(info.ws, channelId, pid).catch(() => {});
+                try { info.ws.close(); } catch { /* gone */ }
+            }
+        }
+        return n;
+    }
+
     /** The call room behind a `room-<slug>` channel id, or null. */
     async _roomOf(channelId) {
         const m = ROOM_CHANNEL.exec(String(channelId || ''));
@@ -470,6 +489,16 @@ class CallServer {
         };
         this.clients.set(ws, { channelId: resolvedId, peerId });
         room.set(peerId, clientInfo);
+        // One of the inbox's people removed while this join was being checked (supportMemberRemoved drops only those
+        // already in the call): asked again now they are in it, and a lookup that fails counts as not one of them.
+        if (support && support.role === 'agent') {
+            const still = await require('../inbox/inbox').access({ id: channel.support.inboxId }, user).then((a) => a.role, () => null);
+            if (!still || !this.clients.has(ws)) {
+                await this._handleDisconnect(ws, resolvedId, peerId);
+                if (ws.readyState === WebSocket.OPEN) { ws.send(JSON.stringify({ type: 'error', message: 'Voice channel not found' })); ws.close(); }
+                return;
+            }
+        }
 
         // Mark channel as active (reset inactivity timer)
         if (channel && !channel.permanent && !channel.streamId) {

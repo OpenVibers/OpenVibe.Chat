@@ -8,6 +8,8 @@
  *   a person who switched Chat notifications off gets none (the Network skips the push, as for a direct message)
  *   reading the activity on /activity clears its notification on the Network
  *   the page carries the shared list's mount for a signed-in person
+ *   a person who left a group conversation or a room gets no reply to their old message; a current one still does
+ *   a row its person can no longer read is skipped at the push, by the feed's own check
  */
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -132,6 +134,90 @@ t('the Activity dot counts what the menu counts', async () => {
     assert.match(page.text, /"label":"Activity"[^}]*"dot":false/, 'and no dot when the Network says none');
     h.setNetUnread(null);
     notify._reset();
+});
+
+// The pushes for one person, and their claims, after a point.
+const pushesFor = (u, from) => pushed.slice(from).filter((n) => n.subjectId === u.subject_id);
+const claimsFor = async (u) => (await h.db.all('SELECT activity_id, status FROM chat_activity_notifications WHERE user_id = ?', [u.id]));
+const repliesFor = async (u, where) => (await h.db.all(`SELECT id FROM chat_activity WHERE user_id = ? AND kind = 'reply' AND ${where.room ? 'room_id' : 'conversation_id'} = ?`,
+    [u.id, where.room || where.conversation]));
+let cat;
+
+t('a person removed from a group conversation gets no reply to their old message; a current one does', async () => {
+    cat = h.addUser('cat', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(cat.id));
+    let r = await api('POST', '/api/dm/conversations', ann, { user_ids: [bob.id, cat.id], name: 'Planning' });
+    assert.strictEqual(r.status, 200, r.text);
+    const conv = r.body.conversation.id;
+    const say = async (u, message, reply_to_id) => {
+        const s = await api('POST', `/api/dm/conversations/${conv}/messages`, u, { message, reply_to_id });
+        assert.strictEqual(s.status, 200, s.text);
+        return s.body.message.id;
+    };
+    const catLine = await say(cat, 'my plan for Friday');
+    const bobLine = await say(bob, 'mine too');
+    await notify.settled();
+    // ann, who started it, takes cat out of the conversation.
+    r = await api('DELETE', `/api/dm/conversations/${conv}/participants/${cat.id}`, ann);
+    assert.strictEqual(r.status, 200, r.text);
+    const before = pushed.length;
+    const catClaims = (await claimsFor(cat)).length;
+    await say(ann, 'about your plan, cat', catLine);
+    await say(ann, 'about yours, bob', bobLine);
+    await notify.settled();
+    assert.deepStrictEqual(await repliesFor(cat, { conversation: conv }), [], 'no reply is recorded for cat');
+    assert.strictEqual((await claimsFor(cat)).length, catClaims, 'no notification row for cat');
+    assert.strictEqual(pushesFor(cat, before).length, 0, 'nothing is pushed to cat');
+    const toBob = pushesFor(bob, before);
+    assert.strictEqual(toBob.length, 1, 'bob, still in it, gets the reply');
+    assert.strictEqual(toBob[0].type, 'chat.reply');
+    assert.strictEqual(toBob[0].message, 'about yours, bob');
+});
+
+t('a person who left a private room, or was blocked in it, gets no reply to their old message', async () => {
+    let r = await room('POST', '/', ann, { name: 'Quiet Lab', visibility: 'private' });
+    assert.strictEqual(r.status, 201, r.text);
+    const slug = r.body.room.slug;
+    for (const u of ['bob', 'cat']) {
+        r = await room('POST', `/${slug}/members`, ann, { username: u, role: 'member' });
+        assert.strictEqual(r.status, 200, r.text);
+    }
+    const line = async (u, message, reply_to_id) => {
+        const s = await room('POST', `/${slug}/messages`, u, { message, reply_to_id });
+        assert.strictEqual(s.status, 201, s.text);
+        return s.body.message.id;
+    };
+    const catLine = await line(cat, 'a draft for the room');
+    const bobLine = await line(bob, 'a second draft');
+    await notify.settled();
+    assert.strictEqual((await room('POST', `/${slug}/leave`, cat)).status, 200, 'cat leaves');
+    r = await room('POST', `/${slug}/members`, ann, { username: 'bob', role: 'blocked' });
+    assert.strictEqual(r.status, 200, r.text);
+    const before = pushed.length;
+    await line(ann, 'replying to cat', catLine);
+    await line(ann, 'replying to bob', bobLine);
+    await notify.settled();
+    const roomId = (await h.db.get('SELECT id FROM rooms WHERE slug = ?', [slug])).id;
+    assert.deepStrictEqual(await repliesFor(cat, { room: roomId }), [], 'no reply for cat, who left');
+    assert.deepStrictEqual(await repliesFor(bob, { room: roomId }), [], 'no reply for bob, blocked in the room');
+    assert.strictEqual(pushesFor(cat, before).length + pushesFor(bob, before).length, 0, 'nothing pushed to either');
+});
+
+t('a row its person can no longer read is skipped at the push', async () => {
+    // A reply row made while cat was still in the conversation, pushed after they left: the push reads it with the
+    // feed's own check and sends nothing.
+    const conv = (await h.db.get("SELECT id FROM dm_conversations WHERE name = 'Planning'")).id;
+    const msg = (await h.db.get('SELECT id FROM dm_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1', [conv])).id;
+    const before = pushed.length;
+    const id = await require('../server/chat/activity').record({ userId: cat.id, kind: 'reply', actor: ann,
+        conversationId: conv, messageId: msg, scope: 'dm', excerpt: 'said after cat left' });
+    assert.ok(id, 'the row is written');
+    await notify.settled();
+    assert.strictEqual(pushesFor(cat, before).length, 0, 'nothing is pushed to cat');
+    const claim = await h.db.get('SELECT status FROM chat_activity_notifications WHERE activity_id = ?', [id]);
+    assert.strictEqual(claim && claim.status, 'skipped', 'the row is marked skipped, so it is never sent later');
+    assert.strictEqual((await notify.push(id)).duplicate, true, 'a second push sends nothing either');
+    assert.strictEqual(pushesFor(cat, before).length, 0);
 });
 
 t.run();
