@@ -701,6 +701,8 @@ async function setRole(room, actor, targetUserId, role) {
                     : role === 'speaker' && current !== 'speaker' ? 'room_speaker_add'
                         : current === 'speaker' && role !== 'speaker' ? 'room_speaker_remove' : null;
     if (action) await db.logModerationAction({ scope_type: 'room', scope_id: room.slug, actor_user_id: actor.id, target_user_id: targetUserId, action_type: action, details: { from: current, to: role } });
+    // Blocked: what the Network was already told from this room comes out of their dot and their bell.
+    if (role === 'blocked') require('../chat/activity-notify').withdrawLater(targetUserId);
     if (role !== 'blocked' && role !== 'none' && current !== role && Number(targetUserId) !== Number(actor.id)) {
         await require('../chat/activity').roleGiven({ targetUserId, actor, role, roomId: room.id });
     }
