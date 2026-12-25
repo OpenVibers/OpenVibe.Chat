@@ -63,7 +63,23 @@ function stopped(sofar, mark) {
     return `${held(sofar, { words: words - require('../chat/internal-vibe').wordCount(mark), notice: '' })}${mark}`;
 }
 
-/** The text so far of an answer being written (room_ai_delta), held to the cap without a notice. */
-const streaming = (sofar) => held(sofar, { notice: '' });
+/**
+ * One answer as it is written (room_ai_delta): a function of its text so far → that text held to the cap, without a
+ * notice. Once a step is cut, the steps after it that only add to the same text show that same cut, and nothing is
+ * counted again: the text is up to 8000 characters every DELTA_MS, and counting it again on each step kept Chat's one
+ * event loop busy (a long answer past a cap of 300: 14% of it; four at once, 59%). A new tool round (a text that does
+ * not go on from the cut one) is held afresh.
+ */
+function streamer() {
+    let from = null;
+    let shown = null;
+    return (sofar) => {
+        const s = String(sofar == null ? '' : sofar);
+        if (from !== null && s.startsWith(from)) return shown;
+        const out = held(s, { notice: '' });
+        [from, shown] = out === s ? [null, null] : [s, out];
+        return out;
+    };
+}
 
-module.exports = { NOTICE, held, stopped, streaming };
+module.exports = { NOTICE, held, stopped, streamer };

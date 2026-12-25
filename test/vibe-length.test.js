@@ -119,6 +119,47 @@ t('set: a stopped answer is held too, and still reads as stopped', async () => {
     } finally { config.ai.vibeChatMaxWords = keep; }
 });
 
+t('set: once the stream is cut, the steps after it are not cut again (Chat\'s one event loop)', async () => {
+    // Each step was counted and cut afresh: up to 8000 characters every DELTA_MS for an answer that could not show
+    // more, which kept the event loop busy (a cap of 300: 14% for one answer, 59% for four at once).
+    const internal = require('../server/chat/internal-vibe');
+    const capWords = internal.capWords;
+    const realNow = Date.now;
+    const keep = config.ai.vibeChatMaxWords;
+    let cuts = 0;
+    try {
+        config.ai.vibeChatMaxWords = 20;
+        pieces = Array.from({ length: 60 }, (_, i) => `word${i} `);
+        gap = 0;
+        let clock = realNow();
+        Date.now = () => (clock += 121);   // the clock moved on: every step of the stream is past DELTA_MS
+        internal.capWords = (...args) => { cuts += 1; return capWords(...args); };
+        const { reply, deltas } = await ask('a long list, fast');
+        Date.now = realNow;
+        internal.capWords = capWords;
+        assert.ok(deltas.length >= 2, `streamed in steps (${deltas.length})`);
+        for (const d of deltas) assert.ok(wordCount(d) <= 20, `a streamed step past the cap: ${wordCount(d)}`);
+        assert.ok(wordCount(reply) <= 20 && reply.endsWith(vibeLength.NOTICE), JSON.stringify(reply));
+        // One cut for the stream, then the posted answer's (a word fewer when a closing fence would not fit).
+        assert.ok(cuts <= 3, `the 60-step answer was cut ${cuts} times`);
+    } finally { Date.now = realNow; internal.capWords = capWords; config.ai.vibeChatMaxWords = keep; }
+});
+
+t('set: a new tool round streams afresh, not the cut of the round before', () => {
+    const keep = config.ai.vibeChatMaxWords;
+    try {
+        config.ai.vibeChatMaxWords = 20;
+        const hold = vibeLength.streamer();
+        const first = Array.from({ length: 30 }, (_, i) => `one${i}`).join(' ');
+        const cut = hold(first);
+        assert.ok(wordCount(cut) <= 20 && cut.startsWith('one0 '), cut);
+        assert.strictEqual(hold(`${first} more and more`), cut, 'the same text going on shows the same cut');
+        assert.strictEqual(hold('Looking that up now.'), 'Looking that up now.', 'the next round is its own text');
+        const second = Array.from({ length: 30 }, (_, i) => `two${i}`).join(' ');
+        assert.ok(hold(second).startsWith('two0 ') && wordCount(hold(second)) <= 20, 'and is held to the cap itself');
+    } finally { config.ai.vibeChatMaxWords = keep; }
+});
+
 t('set: each model\'s answer in a comparison is held', async () => {
     const compare = require('../server/rooms/vibe-compare');
     const vibe = require('../server/rooms/vibe');

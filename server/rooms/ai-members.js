@@ -448,13 +448,14 @@ async function afterPost(room, message, user, deps = {}) {
         let lastDelta = 0;
         let pending = null;
         let shown = null;
+        const hold = vibe ? vibeLength.streamer() : null;
         const onText = vibe ? (sofar) => {
             pending = sofar;
             const now = Date.now();
             if (now - lastDelta < DELTA_MS) return;
             lastDelta = now;
             // Never past CHAT_VIBE_CHAT_MAX_WORDS, so the chat never shows words the posted answer takes back.
-            const text = vibeLength.streaming(String(pending).slice(0, 8000));
+            const text = hold(String(pending).slice(0, 8000));
             if (text === shown) return;
             shown = text;
             broadcast({ type: 'room_ai_delta', room: room.slug, name: member.name, text });
