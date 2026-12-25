@@ -51,7 +51,7 @@ function mockWire() {
         const db = require('../server/db/database');
         const author = h.addUser('speaker');
         const rooms = {};
-        for (const [key, c] of [['r1', 'B'], ['r2', 'C'], ['r3', 'D'], ['r4', 'E'], ['r5', 'F'], ['r6', 'G'], ['g', 'H'], ['h', 'J'], ['k', 'K'], ['n', 'M']]) {
+        for (const [key, c] of [['r1', 'B'], ['r2', 'C'], ['r3', 'D'], ['r4', 'E'], ['r5', 'F'], ['r6', 'G'], ['g', 'H'], ['h', 'J'], ['k', 'K'], ['n', 'M'], ['p', 'P']]) {
             const user = h.addUser('room' + key, { subject: subject(c), role: 'streamer', display_name: 'Room ' + key.toUpperCase() });
             h.addChannel(user.id);
             rooms[key] = { id: user.id, subject: subject(c), handle: 'room' + key, label: 'Room ' + key.toUpperCase() };
@@ -160,6 +160,40 @@ function mockWire() {
                 assert.deepEqual(await view(`(() => { const card = document.querySelector('#oc-feed > .oc-global-room[data-room-subject="${rooms.n.subject}"]');
                     return { card: !!card, folded: !!card && card.hasAttribute('data-ai-folded'), line: !!document.querySelector('#oc-feed > .oc-global-ai-fold') }; })()`),
                 { card: true, folded: false, line: false }, 'N: not known, so not folded');
+                // Nor does a late replay of an old person's line settle room P, which the count did not list: its first AI
+                // line after that does not fold it, and is news.
+                await up(view);
+                await view('receiveChat(' + JSON.stringify({ ...frame(rooms.p, ++nextId, 'Back from an hour ago', false),
+                    timestamp: new Date(Date.now() - 3_600_000).toISOString() }) + ')');
+                assert.equal(await pill(view), '1 new');
+                await view('receiveChat(' + JSON.stringify(frame(rooms.p, ++nextId, 'An AI viewer says hi', true)) + ')');
+                assert.deepEqual(await view(`(() => { const card = document.querySelector('#oc-feed > .oc-global-room[data-room-subject="${rooms.p.subject}"]');
+                    return { card: !!card, folded: !!card && card.hasAttribute('data-ai-folded') }; })()`),
+                { card: true, folded: false }, 'P: not known, an old line notwithstanding');
+                assert.equal(await pill(view), '2 new', 'P\'s AI line is news');
+            } finally {
+                await browser.send('Target.disposeBrowserContext', { browserContextId: c.id });
+            }
+        }
+        {
+            // The shared count read more lines than it reads (one busy room is enough): the page's rooms are settled on
+            // their own, so the six still fold into one line, for the browser too, and a room the page does not have is
+            // not known ("*=?").
+            const store = require('../server/chat/history-store');
+            const real = store.roomPeopleSince;
+            const c = await browser.newContext();
+            try {
+                const pg = await b.openPage(browser, c, { width: 1280, height: 700, block: [...blocked, h.base + '/api/chat/global/history?before=*'] });
+                await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + mockWire.toString() + ')()' });
+                store.roomPeopleSince = async (o) => (o.rooms ? real(o) : { ...(await real(o)), more: true });
+                try { await pg.goto(h.base + '/', { maxMs: 12000 }); } finally { store.roomPeopleSince = real; }
+                const view = (code) => pg.evaluate(code);
+                await b.eventually(async () => assert.match(await view("document.getElementById('oc-feed').dataset.aiHeard"), /(^| )\*=\?( |$)/), { timeout: 6000 });
+                assert.deepEqual(await view(`(() => ({ line: document.querySelector('#oc-feed > .oc-global-ai-fold summary')?.textContent || null,
+                    folded: document.querySelectorAll('#oc-feed > .oc-global-room[data-ai-folded]').length,
+                    shown: Array.from(document.querySelectorAll('#oc-feed > .oc-global-room')).filter((c) => c.getClientRects().length > 0)
+                        .map((c) => c.dataset.roomLabel).filter((l, i, a) => l !== 'Room K' && a.indexOf(l) === i).sort() }))()`),
+                { line: '6 rooms with AI viewers', folded: 6, shown: ['Room G', 'Room H'] }, 'a cut-short count still folds the page\'s rooms');
             } finally {
                 await browser.send('Target.disposeBrowserContext', { browserContextId: c.id });
             }

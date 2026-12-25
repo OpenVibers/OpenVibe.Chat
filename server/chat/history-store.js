@@ -239,21 +239,54 @@ async function shownInGlobal(id) {
 /**
  * Ask 53 (Global's AI-room fold): the people's lines Global shows from rooms (stream and channel chat mirrored there) said
  * at or after `since` ('YYYY-MM-DD HH:MM:SS', UTC), newest first, at most `limit`, every room, not only the rooms of the
- * first page. Global's own rules, as page()/delta() and the front page apply them: not deleted or expired, not said in
- * an unlisted stream (GLOBAL_SELECT), not a hidden relay user's line (relay-visibility), not a line the global room does
- * not show (global-standard), not an AI viewer's line, not a line of the people in `hidden` (the reader's blocks).
+ * first page, or only `rooms` ({ owners: channel owner ids, subjects: room subjects }) when given. Global's own rules, as
+ * page()/delta() and the front page apply them: not deleted or expired, not said in an unlisted stream (GLOBAL_SELECT),
+ * not a hidden relay user's line (relay-visibility), not a line the global room does not show (global-standard), not an
+ * AI viewer's line, not a line of the people in `hidden` (the reader's blocks).
+ * global-standard hides a slur spelled across one sender's short lines wherever they were said, Global included, so a
+ * short line is checked with that sender's other lines (any room, Global's own, from a run's length before `since`), as
+ * the page checks it with its neighbours; a short line whose sender has more of those than one read takes is `unsure`
+ * (its room is not known), never counted.
  * Newest by time (idx_chat_timestamp: the read ends inside the window, never walks the table back by id).
  * `more`: there were more lines than `limit`, so a room with none here is not known to be quiet.
- * @returns {{ rows: object[], more: boolean }}
+ * @returns {{ rows: object[], unsure: object[], more: boolean }}
  */
-async function roomPeopleSince({ since, hidden = [], limit = 500 } = {}) {
+async function roomPeopleSince({ since, hidden = [], limit = 500, rooms = null } = {}) {
+    const standard = require('./global-standard');
     const n = Math.min(Math.max(1, parseInt(limit, 10) || 500), MAX_LIMIT);
+    const blocked = [...hidden].map(Number);
+    const scope = rooms ? ' AND (cm.channel_user_id = ANY(?) OR COALESCE(su.subject_id, cu.subject_id) = ANY(?))' : '';
+    const scoped = rooms ? [[...new Set(rooms.owners || [])].map(Number).filter(Number.isSafeInteger), [...new Set(rooms.subjects || [])].map(String)] : [];
     const rows = await db.all(`${GLOBAL_SELECT} AND cm.message_type = 'chat' AND COALESCE(cm.is_global, 0) = 0
-             AND COALESCE(cm.source_platform, '') <> 'ai' AND NOT (COALESCE(cm.user_id, 0) = ANY(?))
+             AND COALESCE(cm.source_platform, '') <> 'ai' AND NOT (COALESCE(cm.user_id, 0) = ANY(?))${scope}
              AND cm.timestamp >= ? AND ov_ts(cm.timestamp) >= ov_ts(?)
-           ORDER BY cm.timestamp DESC LIMIT ?`, [[...hidden].map(Number), String(since), String(since), n + 1]);
+           ORDER BY cm.timestamp DESC LIMIT ?`, [blocked, ...scoped, String(since), String(since), n + 1]);
     const visible = await relayVisibility.filter(rows.slice(0, n));
-    return { rows: require('./global-standard').filterFeed(visible), more: rows.length > n };
+    const short = visible.filter((r) => standard.isShort(r.message));
+    let context = [], cut = false;
+    if (short.length) {
+        // The senders of the short lines, as global-standard tells senders apart (user, else guest, else name).
+        const uniq = (list) => [...new Set(list)];
+        const users = uniq(short.filter((r) => r.user_id).map((r) => Number(r.user_id)));
+        const guests = uniq(short.filter((r) => !r.user_id && r.anon_id).map((r) => String(r.anon_id)));
+        const names = uniq(short.filter((r) => !r.user_id && !r.anon_id).map((r) => String(r.username || '')));
+        const sinceMs = Date.parse(String(since).replace(' ', 'T') + (String(since).includes('T') ? '' : 'Z'));
+        const from = new Date((Number.isFinite(sinceMs) ? sinceMs : Date.now()) - NEIGHBOURS * standard.RUN_MS)
+            .toISOString().slice(0, 19).replace('T', ' ');
+        const got = await db.all(`${GLOBAL_SELECT} AND cm.message_type = 'chat'
+                 AND (cm.user_id = ANY(?) OR (cm.user_id IS NULL AND cm.anon_id = ANY(?))
+                      OR (cm.user_id IS NULL AND cm.anon_id IS NULL AND COALESCE(cm.username, '') = ANY(?)))
+                 AND cm.timestamp >= ? AND ov_ts(cm.timestamp) >= ov_ts(?)
+               ORDER BY cm.timestamp DESC LIMIT ?`, [users, guests, names, from, from, MAX_LIMIT + 1]);
+        cut = got.length > MAX_LIMIT;
+        context = await relayVisibility.filter(got.slice(0, MAX_LIMIT));
+    }
+    const byId = new Map(context.map((r) => [Number(r.id), r]));
+    for (const r of visible) byId.set(Number(r.id), r);
+    const kept = new Set(standard.filterFeed([...byId.values()]));
+    const shown = visible.filter((r) => kept.has(r));
+    const unsure = cut ? shown.filter((r) => standard.isShort(r.message)) : [];
+    return { rows: shown.filter((r) => !unsure.includes(r)), unsure, more: rows.length > n };
 }
 
 /** Drop memoised pages for a room (or all rooms). Call from write paths when a tier is added. */

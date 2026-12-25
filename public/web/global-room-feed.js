@@ -31,7 +31,9 @@
     // it does not list is not known either); from here on a line's stored author says person or AI viewer, never its text.
     var quietMs = Number(feed.dataset.aiQuiet) || 0;
     var skew = serverSkew();
-    var people = new Map(), foldTimer = null, unknownUntil = 0;
+    // listed: the rooms the server counted (a time, "?", or "0" for a page room it knows is quiet). A room it did not list
+    // waits out unknownUntil whatever this page hears later: a late replay of an old person's line does not settle it.
+    var people = new Map(), listed = new Set(), foldTimer = null, unknownUntil = 0;
     function keysOf(o) { return [o.owner && 'o' + o.owner, o.subject && 's' + o.subject].filter(Boolean); }
     function heard(o, until) {
       keysOf(o).forEach(function (k) { if (!(people.get(k) >= until)) people.set(k, until); });
@@ -45,6 +47,7 @@
       if (i < 1) return;
       until = at === '?' ? Date.now() + quietMs : Number(at) - skew + quietMs;
       if (pair.slice(0, i) === '*') { if (isFinite(until)) unknownUntil = until; return; }
+      listed.add(pair.slice(0, i));
       if (isFinite(until) && !(people.get(pair.slice(0, i)) >= until)) people.set(pair.slice(0, i), until);
     });
     function foldLine() { return feed.querySelector(':scope > .oc-global-ai-fold'); }
@@ -67,8 +70,8 @@
       cards.forEach(function (card) {
         var keys = keysOf(originOf(card));
         // A room the server did not list had no person within the quiet while, unless it said it could not know ("*=?").
-        var until = keys.some(function (k) { return people.has(k); })
-          ? Math.max.apply(null, [0].concat(keys.map(function (k) { return people.get(k) || 0; }))) : unknownUntil;
+        var floor = keys.some(function (k) { return listed.has(k); }) ? 0 : unknownUntil;
+        var until = Math.max.apply(null, [floor].concat(keys.map(function (k) { return people.get(k) || 0; })));
         if (until > now) next = Math.min(next, until);
         var folded = until <= now && ai.has(roomOf(card));
         card.toggleAttribute('data-ai-folded', folded);
