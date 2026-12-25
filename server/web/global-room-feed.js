@@ -33,49 +33,54 @@ const atOf = (s) => { s = String(s || ''); const t = Date.parse(s.includes('T') 
 const plural = (n) => n + (n === 1 ? ' room' : ' rooms') + ' with AI viewers';
 
 /**
- * Ask 53: when a person last wrote in each room of these Global rows, in ms on this server's clock (0: no person within
- * the quiet while; null: not known, which counts as people present, so nothing folds on a guess). Counted from the stored
- * author (source_platform 'ai' is an AI viewer, anyone else a person), never from the text, over the room's whole recent
- * chat, not only the lines on this page. `hidden` are the people this reader blocked. Times, not a countdown: a page
- * that has not changed stays the same bytes, so its ETag holds (web.test.js).
+ * Ask 53: when a person last wrote in each room of Global, in ms on this server's clock (0: no person within the quiet
+ * while; null: not known, which counts as people present, so nothing folds on a guess). Counted from the stored author
+ * (source_platform 'ai' is an AI viewer, anyone else a person), never from the text, over every room's recent lines
+ * that Global shows this reader (`read`: history-store roomPeopleSince, which applies Global's rules: deleted, expired,
+ * unlisted, hidden relay users, the global standard), not only the lines and rooms of this page: a room just off the page
+ * whose first AI line arrives after load must be known too. The key '*' set to null says a room missing here is not
+ * known (the read failed, or found more lines than it reads). `rows` are this page's rows, already Global's; `hidden`
+ * are the people this reader blocked. Times, not a countdown: a page that has not changed stays the same bytes, so its
+ * ETag holds (web.test.js).
  */
-async function peopleHeard(rows, { db, hidden = new Set(), now = Date.now(), quietMs, presentation = mark } = {}) {
+async function peopleHeard(rows, { read, hidden = new Set(), now = Date.now(), quietMs, presentation = mark } = {}) {
     const heardAt = new Map();
     if (!presentation) return heardAt;
-    const owners = new Map(), streams = new Map();
     const heard = (keys, at) => { if (at > now - quietMs) for (const k of keys) heardAt.set(k, Math.max(heardAt.get(k) || 0, at)); };
+    const person = (m) => isChat(m) && !m.is_deleted && !presentation.isMessage(m) && !(m.user_id && hidden.has(Number(m.user_id)));
+    const page = [];
     for (const m of rows) {
         const o = m && presentation.classifyGlobalRoomOrigin(m);
         if (!o || o.kind !== 'room') continue;
         const keys = roomKeys(o);
+        page.push(...keys);
         for (const k of keys) if (!heardAt.has(k)) heardAt.set(k, 0);
-        if (o.owner) owners.set(Number(o.owner), keys);
-        const stream = Number(m.source_stream_id || m.stream_id);
-        if (stream) streams.set(stream, keys);
-        if (isChat(m) && !presentation.isMessage(m) && !(m.user_id && hidden.has(Number(m.user_id)))) heard(keys, Math.min(now, atOf(m.timestamp)));
+        if (person(m)) heard(keys, Math.min(now, atOf(m.timestamp)));
     }
-    if (!owners.size && !streams.size) return heardAt;
+    const unknown = () => {
+        heardAt.set('*', null);
+        for (const k of page) if (!heardAt.get(k)) heardAt.set(k, null);
+    };
     try {
         const since = new Date(now - quietMs).toISOString().slice(0, 19).replace('T', ' ');
-        const found = await db.all(`SELECT channel_user_id, stream_id, MAX(extract(epoch FROM ov_ts(timestamp)) * 1000) AS at
-            FROM chat_messages
-            WHERE (channel_user_id = ANY(?) OR stream_id = ANY(?)) AND timestamp >= ? AND ov_ts(timestamp) >= ov_ts(?)
-              AND is_deleted = 0 AND message_type = 'chat' AND COALESCE(is_global, 0) = 0
-              AND COALESCE(source_platform, '') <> 'ai' AND NOT (COALESCE(user_id, 0) = ANY(?))
-            GROUP BY channel_user_id, stream_id`,
-        [[...owners.keys()], [...streams.keys()], since.slice(0, 10), since, [...hidden].map(Number)]);
-        for (const r of found) {
-            const keys = owners.get(Number(r.channel_user_id)) || streams.get(Number(r.stream_id));
-            if (keys) heard(keys, Math.min(now, Math.round(Number(r.at)) || 0));
+        const found = await read({ since, hidden: [...hidden] });
+        for (const m of found.rows) {
+            const o = m && person(m) && presentation.classifyGlobalRoomOrigin(m);
+            if (o && o.kind === 'room') heard(roomKeys(o), Math.min(now, atOf(m.timestamp)));
         }
+        if (found.more) unknown();
     } catch (err) {
         console.warn('[global] AI room fold: people count failed, nothing folds:', err.message);
         for (const k of heardAt.keys()) heardAt.set(k, null);
+        unknown();
     }
     return heardAt;
 }
 
-/** The feed's data-ai-heard: "key=ms" for each room a person wrote in within the quiet while, "key=?" when not known. */
+/**
+ * The feed's data-ai-heard: "key=ms" for each room a person wrote in within the quiet while, "key=?" when not known, and
+ * "*=?" when a room missing from the list is not known either.
+ */
 const heardAttr = (heardAt) => [...heardAt].filter(([, at]) => at !== 0).map(([k, at]) => k + '=' + (at === null ? '?' : at)).join(' ');
 
 /** The one line Global's AI-only rooms fold into; a native disclosure, so it opens without scripts too. */

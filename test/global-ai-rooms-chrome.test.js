@@ -13,7 +13,9 @@ const { mark, renderRows, peopleHeard } = require('../server/web/global-room-fee
 const { boot } = require('./helpers');
 
 assert.equal(typeof mark?.classifyGlobalRoomOrigin, 'function', 'the pinned Shared release has the room cards');
-const QUIET = 30_000;
+// Long enough for the whole run on a slow machine (the rooms G and K must still count as having people at its end);
+// the last step moves Chrome's clock past it at once.
+const QUIET = 120_000;
 const SITE = 'https://openvibe.chat';
 const subject = (c) => 'usr_01KKCNDTNGJF6J0A5T9F902Z8' + c;
 const sqlTime = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
@@ -37,7 +39,7 @@ function mockWire() {
     assert.doesNotMatch(noAi, /oc-global-ai-fold|data-ai-folded/, 'a room with no AI viewer never folds, however quiet');
     const failing = { all: async () => { throw new Error('database away'); } };
     const ai = [room(8, 'botroom', { username: 'AI-Viewer-1', source_platform: 'ai' })];
-    const counted = await peopleHeard(ai, { db: failing, quietMs: QUIET });
+    const counted = await peopleHeard(ai, { read: failing.all, quietMs: QUIET });
     assert.equal(counted.get('o8'), null, 'a failed count is people present, not "only AI"');
     assert.doesNotMatch(renderRows(ai, (m) => '<li class="oc-msg">' + m.message + '</li>', mark,
         { heardAt: counted, now: Date.now(), quietMs: QUIET }), /data-ai-folded/);
@@ -49,7 +51,7 @@ function mockWire() {
         const db = require('../server/db/database');
         const author = h.addUser('speaker');
         const rooms = {};
-        for (const [key, c] of [['r1', 'B'], ['r2', 'C'], ['r3', 'D'], ['r4', 'E'], ['r5', 'F'], ['r6', 'G'], ['g', 'H'], ['h', 'J']]) {
+        for (const [key, c] of [['r1', 'B'], ['r2', 'C'], ['r3', 'D'], ['r4', 'E'], ['r5', 'F'], ['r6', 'G'], ['g', 'H'], ['h', 'J'], ['k', 'K'], ['n', 'M']]) {
             const user = h.addUser('room' + key, { subject: subject(c), role: 'streamer', display_name: 'Room ' + key.toUpperCase() });
             h.addChannel(user.id);
             rooms[key] = { id: user.id, subject: subject(c), handle: 'room' + key, label: 'Room ' + key.toUpperCase() };
@@ -60,6 +62,9 @@ function mockWire() {
         // Room G: a person wrote a moment ago, but 50 Global lines since push that line off the page: the server
         // counts the room's own recent chat, not the lines it happens to show.
         await save({ channel_user_id: rooms.g.id, user_id: author.id, username: 'speaker', message: 'I am here watching with you' });
+        // Room K: the same, but no AI line yet: its first one arrives after the page loaded (below). The page must know K
+        // had a person too, though K is not on it.
+        await save({ channel_user_id: rooms.k.id, user_id: author.id, username: 'speaker', message: 'Just me here for now' });
         for (let i = 0; i < 50; i++) await save({ is_global: true, user_id: author.id, username: 'speaker', message: 'A Global line number ' + i });
         // Room H: one person, an hour ago, no AI viewer at all.
         const old = await save({ channel_user_id: rooms.h.id, user_id: author.id, username: 'speaker', message: 'Anyone around tonight' });
@@ -83,6 +88,8 @@ function mockWire() {
         assert.ok(Date.now() - Number(heardAt.get('o' + rooms.g.id)) < QUIET / 2, 'G: when its person wrote');
         assert.equal(heardAt.get('s' + rooms.g.subject), heardAt.get('o' + rooms.g.id));
         assert.ok(!heardAt.has('o' + rooms.h.id), 'H: no person within the quiet while');
+        assert.ok(!html.includes('data-room-subject="' + rooms.k.subject + '"'), 'K is not on the first page');
+        assert.ok(Date.now() - Number(heardAt.get('o' + rooms.k.id)) < QUIET / 2, 'K: when its person wrote, though K is off the page');
         // When the person wrote, not a countdown, and the clock in a header: the same page is the same bytes, so its
         // ETag holds and a revalidation is a 304 (web.test.js), folds and all.
         const clock = Number(/(?:^|,)\s*clock;dur=(\d+)/.exec(r.headers.get('server-timing') || '')?.[1]);
@@ -105,6 +112,58 @@ function mockWire() {
             timestamp: new Date().toISOString(), channel_user_id: r.id, stream_channel: r.handle,
             stream_channel_name: r.label, stream_channel_subject: r.subject, source_channel: r.handle });
         let nextId = 9000;
+        const pill = (view) => view("document.querySelector('.oc-new-pill')?.textContent || null");
+        const up = (view) => view("(() => { const f = document.getElementById('oc-feed'); f.scrollTop = Math.max(1, f.scrollHeight - f.clientHeight - 400); })()");
+        {
+            // Room K's first AI line arrives after load, its person's line just off the page: K stays out, and it is news,
+            // as a reload would show it. This reader has the first page only: no older page brings K's person's line in.
+            const c = await browser.newContext();
+            try {
+                const pg = await b.openPage(browser, c, { width: 1280, height: 700, block: [...blocked, h.base + '/api/chat/global/history?before=*'] });
+                await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + mockWire.toString() + ')()' });
+                await pg.goto(h.base + '/', { maxMs: 12000 });
+                const view = (code) => pg.evaluate(code);
+                await b.eventually(async () => assert.equal(await view("document.querySelector('#oc-feed > .oc-global-ai-fold summary')?.textContent || ''"),
+                    '6 rooms with AI viewers'), { timeout: 6000 });
+                await up(view);
+                await view('receiveChat(' + JSON.stringify(frame(rooms.k, ++nextId, 'Hello from an AI viewer', true)) + ')');
+                assert.deepEqual(await view(`(() => { const card = document.querySelector('#oc-feed > .oc-global-room[data-room-subject="${rooms.k.subject}"]');
+                    return { card: !!card, folded: !!card && card.hasAttribute('data-ai-folded'), shown: !!card && card.getClientRects().length > 0 }; })()`),
+                { card: true, folded: false, shown: true }, 'K: a person wrote there within the quiet while');
+                assert.equal(await pill(view), '1 new', 'K\'s line is news');
+                assert.equal(await view("document.querySelector('#oc-feed > .oc-global-ai-fold summary').textContent"), '6 rooms with AI viewers');
+                // Room N never had a person: its first AI line after load folds it, and is not news.
+                await view('receiveChat(' + JSON.stringify(frame(rooms.n, ++nextId, 'First one here', true)) + ')');
+                await b.eventually(async () => assert.equal(await view("document.querySelector('#oc-feed > .oc-global-ai-fold summary').textContent"),
+                    '7 rooms with AI viewers'));
+                assert.equal(await view(`document.querySelector('#oc-feed > .oc-global-room[data-room-subject="${rooms.n.subject}"]').hasAttribute('data-ai-folded')`), true);
+                assert.equal(await pill(view), '1 new');
+            } finally {
+                await browser.send('Target.disposeBrowserContext', { browserContextId: c.id });
+            }
+        }
+        {
+            // The count failed ("*=?"): nothing folds, and a room the page does not have is not known either, so N's first
+            // AI line does not fold it.
+            const store = require('../server/chat/history-store');
+            const real = store.roomPeopleSince;
+            const c = await browser.newContext();
+            try {
+                const pg = await b.openPage(browser, c, { width: 1280, height: 700, block: [...blocked, h.base + '/api/chat/global/history?before=*'] });
+                await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + mockWire.toString() + ')()' });
+                store.roomPeopleSince = async () => { throw new Error('database away'); };
+                try { await pg.goto(h.base + '/', { maxMs: 12000 }); } finally { store.roomPeopleSince = real; }
+                const view = (code) => pg.evaluate(code);
+                await b.eventually(async () => assert.match(await view("document.getElementById('oc-feed').dataset.aiHeard"), /(^| )\*=\?( |$)/), { timeout: 6000 });
+                assert.equal(await view("document.querySelectorAll('#oc-feed > .oc-global-ai-fold, #oc-feed > .oc-global-room[data-ai-folded]').length"), 0);
+                await view('receiveChat(' + JSON.stringify(frame(rooms.n, ++nextId, 'First one here', true)) + ')');
+                assert.deepEqual(await view(`(() => { const card = document.querySelector('#oc-feed > .oc-global-room[data-room-subject="${rooms.n.subject}"]');
+                    return { card: !!card, folded: !!card && card.hasAttribute('data-ai-folded'), line: !!document.querySelector('#oc-feed > .oc-global-ai-fold') }; })()`),
+                { card: true, folded: false, line: false }, 'N: not known, so not folded');
+            } finally {
+                await browser.send('Target.disposeBrowserContext', { browserContextId: c.id });
+            }
+        }
         for (const [width, theme] of [[390, 'dark'], [1280, 'light']]) {
             const c = await browser.newContext();
             try {
@@ -119,8 +178,9 @@ function mockWire() {
                     const box = summary && summary.getBoundingClientRect();
                     return {
                         line: shown(summary) ? summary.textContent : null,
+                        // Not K: its only line (a person's) is on the older page, which comes in or not with the scroll.
                         rooms: Array.from(document.querySelectorAll('#oc-feed > .oc-global-room'))
-                            .filter(shown).map((c) => c.dataset.roomLabel).filter((l, i, a) => a.indexOf(l) === i).sort(),
+                            .filter(shown).map((c) => c.dataset.roomLabel).filter((l, i, a) => l !== 'Room K' && a.indexOf(l) === i).sort(),
                         target: !!box && box.height >= 44 && box.width >= 44,
                         overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
                     };
@@ -186,13 +246,11 @@ function mockWire() {
             const summary = "document.querySelector('#oc-feed > .oc-global-ai-fold summary')";
             await b.eventually(async () => assert.match(await view(summary + '?.textContent || ""'), /^[67] rooms with AI viewers$/), { timeout: 6000 });
             const folded = await view("Array.from(document.querySelectorAll('#oc-feed > .oc-global-room[data-ai-folded]')).map((c) => c.dataset.roomSubject)");
-            const pill = () => view("document.querySelector('.oc-new-pill')?.textContent || null");
             // Scrolled up, away from the end: a line that is news shows the pill (an older page may load above; the
             // distance from the end stays).
-            const up = () => view("(() => { const f = document.getElementById('oc-feed'); f.scrollTop = Math.max(1, f.scrollHeight - f.clientHeight - 400); })()");
-            await up();
+            await up(view);
             await send(frame(rooms.r1, ++nextId, 'Still watching quietly', true));
-            assert.equal(await pill(), null, 'an AI viewer\'s line in a folded room is not news');
+            assert.equal(await pill(view), null, 'an AI viewer\'s line in a folded room is not news');
             await view(summary + '.focus()');
             await pg.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
             await pg.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
@@ -202,10 +260,10 @@ function mockWire() {
             await pg.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
             await pg.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
             assert.equal(await view(summary + '.parentNode.open'), false, 'and closes it');
-            await up();
+            await up(view);
             const byKey = Object.fromEntries(Object.values(rooms).map((r) => [r.subject, r]));
             await send(frame(byKey[folded[0]], ++nextId, 'A person, here at last', false));
-            assert.equal(await pill(), '1 new', 'a person\'s line brings its room out, and that is news');
+            assert.equal(await pill(view), '1 new', 'a person\'s line brings its room out, and that is news');
             for (const s of folded.slice(1)) await send(frame(byKey[s], ++nextId, 'Another person here', false));
             await b.eventually(async () => assert.equal(await view(summary), null, 'no room left to fold'));
             assert.deepEqual(await view(`(() => { const a = document.activeElement, card = a && a.closest('#oc-feed > .oc-global-room');

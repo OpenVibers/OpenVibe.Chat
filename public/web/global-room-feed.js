@@ -26,12 +26,12 @@
   root.OvGlobalRoomFeed = function (feed) {
     var filter = document.getElementById('oc-global-filters');
     function cardOf(row) { return row && row.closest('.oc-global-room'); }
-    // Ask 53: rooms where only AI viewers talk fold into one line. The server counted the page (data-ai-heard: when a
-    // person last wrote in each room, on its clock, or "?" when not known); from here on a line's stored author says
-    // person or AI viewer, never its text.
+    // Ask 53: rooms where only AI viewers talk fold into one line. The server counted every room Global shows, not only
+    // this page's (data-ai-heard: when a person last wrote in each room, on its clock, or "?" when not known; "*=?": a room
+    // it does not list is not known either); from here on a line's stored author says person or AI viewer, never its text.
     var quietMs = Number(feed.dataset.aiQuiet) || 0;
     var skew = serverSkew();
-    var people = new Map(), foldTimer = null;
+    var people = new Map(), foldTimer = null, unknownUntil = 0;
     function keysOf(o) { return [o.owner && 'o' + o.owner, o.subject && 's' + o.subject].filter(Boolean); }
     function heard(o, until) {
       keysOf(o).forEach(function (k) { if (!(people.get(k) >= until)) people.set(k, until); });
@@ -44,6 +44,7 @@
       var i = pair.lastIndexOf('='), at = pair.slice(i + 1), until;
       if (i < 1) return;
       until = at === '?' ? Date.now() + quietMs : Number(at) - skew + quietMs;
+      if (pair.slice(0, i) === '*') { if (isFinite(until)) unknownUntil = until; return; }
       if (isFinite(until) && !(people.get(pair.slice(0, i)) >= until)) people.set(pair.slice(0, i), until);
     });
     function foldLine() { return feed.querySelector(':scope > .oc-global-ai-fold'); }
@@ -64,7 +65,10 @@
       var roomOf = function (card) { return card.dataset.roomOwner || card.dataset.roomSubject; };
       cards.forEach(function (card) { if (card.querySelector('.oc-msg[data-ai]')) ai.add(roomOf(card)); });
       cards.forEach(function (card) {
-        var until = Math.max.apply(null, [0].concat(keysOf(originOf(card)).map(function (k) { return people.get(k) || 0; })));
+        var keys = keysOf(originOf(card));
+        // A room the server did not list had no person within the quiet while, unless it said it could not know ("*=?").
+        var until = keys.some(function (k) { return people.has(k); })
+          ? Math.max.apply(null, [0].concat(keys.map(function (k) { return people.get(k) || 0; }))) : unknownUntil;
         if (until > now) next = Math.min(next, until);
         var folded = until <= now && ai.has(roomOf(card));
         card.toggleAttribute('data-ai-folded', folded);

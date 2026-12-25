@@ -492,13 +492,14 @@ ${about ? `<p>${esc(about)}</p>
         ].filter((pane) => pane.html);
         const explore = pickBlock({ key: 'explore', label: 'Explore OpenVibe.Chat', head: 'Explore OpenVibe.Chat', panes });
         const inlineStyles = [];
-        // Rooms where only AI viewers talk fold into one line (Ask 53), counted here from who wrote; the browser carries on
-        // from the same count (data-ai-heard: when a person last wrote in each room, on this server's clock). The clock
+        // Rooms where only AI viewers talk fold into one line (Ask 53), counted here from who wrote, in every room's lines
+        // Global shows this reader (history-store roomPeopleSince), not only this page's; the browser carries on from the
+        // same count (data-ai-heard: when a person last wrote in each room, on this server's clock). The clock
         // itself goes in the Server-Timing header, not the page: a "now" in the bytes made every response new, so the
         // page's ETag never held (web.test.js).
         const quietMs = require('../config').globalAiRooms.quietMs;
         const foldNow = Date.now();
-        const heardAt = globalRooms.mark ? await globalRooms.peopleHeard(shown, { db, hidden, now: foldNow, quietMs }) : null;
+        const heardAt = globalRooms.mark ? await globalRooms.peopleHeard(shown, { read: historyStore.roomPeopleSince, hidden, now: foldNow, quietMs }) : null;
         const rows = globalRooms.renderRows(shown.slice().reverse(), globalMessage, globalRooms.mark, heardAt && { heardAt, now: foldNow, quietMs });
         if (heardAt) res.append('Server-Timing', 'clock;dur=' + foldNow);
         const feedList = `${globalRooms.mark ? globalRooms.filterHtml() : ''}<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" data-oc-global-feed${globalRooms.mark ? ` data-room-filter="all" data-ai-quiet="${quietMs}" data-ai-heard="${esc(globalRooms.heardAttr(heardAt))}"` : ''} aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${rows || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;

@@ -236,6 +236,26 @@ async function shownInGlobal(id) {
     return standard.filterFeed(feed).includes(row) ? row : null;
 }
 
+/**
+ * Ask 53 (Global's AI-room fold): the people's lines Global shows from rooms (stream and channel chat mirrored there) said
+ * at or after `since` ('YYYY-MM-DD HH:MM:SS', UTC), newest first, at most `limit`, every room, not only the rooms of the
+ * first page. Global's own rules, as page()/delta() and the front page apply them: not deleted or expired, not said in
+ * an unlisted stream (GLOBAL_SELECT), not a hidden relay user's line (relay-visibility), not a line the global room does
+ * not show (global-standard), not an AI viewer's line, not a line of the people in `hidden` (the reader's blocks).
+ * Newest by time (idx_chat_timestamp: the read ends inside the window, never walks the table back by id).
+ * `more`: there were more lines than `limit`, so a room with none here is not known to be quiet.
+ * @returns {{ rows: object[], more: boolean }}
+ */
+async function roomPeopleSince({ since, hidden = [], limit = 500 } = {}) {
+    const n = Math.min(Math.max(1, parseInt(limit, 10) || 500), MAX_LIMIT);
+    const rows = await db.all(`${GLOBAL_SELECT} AND cm.message_type = 'chat' AND COALESCE(cm.is_global, 0) = 0
+             AND COALESCE(cm.source_platform, '') <> 'ai' AND NOT (COALESCE(cm.user_id, 0) = ANY(?))
+             AND cm.timestamp >= ? AND ov_ts(cm.timestamp) >= ov_ts(?)
+           ORDER BY cm.timestamp DESC LIMIT ?`, [[...hidden].map(Number), String(since), String(since), n + 1]);
+    const visible = await relayVisibility.filter(rows.slice(0, n));
+    return { rows: require('./global-standard').filterFeed(visible), more: rows.length > n };
+}
+
 /** Drop memoised pages for a room (or all rooms). Call from write paths when a tier is added. */
 function invalidate(room) {
     if (!room) { memo.clear(); return; }
@@ -259,4 +279,4 @@ async function search(room, { q, before, limit = 30 } = {}) {
     return { messages: publicRows(await relayVisibility.filter(rows.slice(0, n))), more: rows.length > n };
 }
 
-module.exports = { page, delta, deletedIds, shownInGlobal, invalidate, clampLimit, search, likeOf, SEARCH_WINDOW, PAGE_MEMO_MS, DELETED_WINDOW };
+module.exports = { page, delta, deletedIds, shownInGlobal, roomPeopleSince, invalidate, clampLimit, search, likeOf, SEARCH_WINDOW, PAGE_MEMO_MS, DELETED_WINDOW };
