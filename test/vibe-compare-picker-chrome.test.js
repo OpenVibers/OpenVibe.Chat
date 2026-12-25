@@ -12,8 +12,8 @@ if (process.env.OV_SKIP_BROWSER === '1' || !chrome.findChrome()) {
     console.log('vibe-compare-picker-chrome: skipped (Chrome unavailable)');
     process.exit(0);
 }
-const AUTO = 'openvibe/auto', ECONOMY = 'openvibe/economy', BALANCED = 'openvibe/balanced';
-const options = [[AUTO, 'Auto'], [ECONOMY, 'Economy'], [BALANCED, 'Balanced']].map(([model, name]) => ({ model, name, source: 'openvibe' }));
+const AUTO = 'openvibe/auto', ECONOMY = 'openvibe/economy', BALANCED = 'openvibe/balanced', SECOND = 'fixture/second-model';
+const options = [[AUTO, 'Auto'], [ECONOMY, 'Economy'], [BALANCED, 'Balanced'], [SECOND, 'Second fixture model']].map(([model, name]) => ({ model, name, source: 'openvibe' }));
 const byPath = new Map();
 const shared = path.dirname(require.resolve('openvibe-shared/browser-harness'));
 for (const name of ['ov-ai-choice.js', 'ov-ai-choice.css', 'theme-loader.js', 'kit.css']) byPath.set('/' + name, fs.readFileSync(path.join(shared, name)));
@@ -59,19 +59,21 @@ const server = http.createServer(async (req, res) => {
         + '<script src="/ov-ai-choice.js" defer></script><script src="/web/vibe.js" defer></script>');
 });
 
-const MODES = { edits: ['compare', 'Economy'], raw: [AUTO, ECONOMY], settings: [[], []], models: [] };
+// Compare offers concrete models only; Auto and Economy remain standalone routes.
+const MODES = { edits: ['compare'], raw: AUTO, settings: [[]], models: [] };
+const CONCRETE = { edits: ['compare', 'Balanced', 'Second fixture model'], raw: [BALANCED, SECOND], settings: [[], [BALANCED], [BALANCED, SECOND]], models: [BALANCED, SECOND] };
 const extras = [
-    { edits: ['compare', 'Economy', 'Balanced'], raw: [AUTO, ECONOMY, BALANCED], settings: [[], [], [BALANCED]], models: [BALANCED] },
+    CONCRETE,
     { edits: ['Economy'], raw: ECONOMY, settings: [[ECONOMY]], models: [ECONOMY] },
-    { edits: ['Economy', 'compare'], raw: [ECONOMY], settings: [[ECONOMY], []], models: [] },
-    { ...MODES, resume: true, models: [ECONOMY] },
+    { edits: ['Economy', 'compare'], raw: ECONOMY, settings: [[ECONOMY], [ECONOMY]], models: [ECONOMY] },
+    { ...CONCRETE, resume: true, models: [ECONOMY] },
 ];
-const RESEARCH = { ...MODES, mode: true };
+const RESEARCH = { ...CONCRETE, mode: true };
 const CLEAR = { edits: ['Economy', 'Auto'], raw: AUTO, settings: [[ECONOMY], []], clear: true };
 // New chat has no room to save into, and its send must start a new chat rather than resume the latest one.
 const NEW_CHAT = [
-    { page: newPath, edits: ['compare', 'Economy'], raw: [AUTO, ECONOMY], settings: [], models: [], fresh: true },
-    { page: newPath, edits: ['compare', 'Economy', 'Balanced'], raw: [AUTO, ECONOMY, BALANCED], settings: [], models: [BALANCED], fresh: true },
+    { ...MODES, page: newPath, settings: [], fresh: true },
+    { ...CONCRETE, page: newPath, settings: [], fresh: true },
 ];
 
 (async () => {
@@ -92,14 +94,17 @@ const NEW_CHAT = [
                         assert.deepEqual(await tab.evaluate('[innerWidth, document.documentElement.dataset.themeMode]'), [width, themeMode]);
                     });
                     await tab.evaluate('document.querySelector("[data-ai-open]").click()');
-                    await chrome.eventually(async () => assert.equal(await tab.evaluate('document.querySelectorAll(".ov-ai-option").length'), 3));
+                    await chrome.eventually(async () => assert.equal(await tab.evaluate('document.querySelectorAll(".ov-ai-option").length'), 4));
                     assert.equal(posts.length, start, 'mount and open are not room edits');
                     for (const edit of test.edits) {
-                        if (edit === 'compare') await tab.evaluate('document.querySelector(".ov-ai-switch").click()');
+                        if (edit === 'compare') {
+                            await tab.evaluate('document.querySelector(".ov-ai-switch").click()');
+                            await chrome.eventually(async () => assert.deepEqual(await tab.evaluate('[...document.querySelectorAll(".ov-ai-option")].map(b => b.querySelector("strong").firstChild.textContent.trim()).sort()'), ['Balanced', 'Second fixture model'], 'Compare lists concrete models only'));
+                        }
                         else await tab.evaluate('[...document.querySelectorAll(".ov-ai-option")].find(b => b.querySelector("strong").firstChild.textContent.trim() === ' + JSON.stringify(edit) + ').click()');
                     }
                     const selected = await tab.evaluate('JSON.parse(document.querySelector("[data-ai-value]").value)');
-                    assert.deepEqual(Array.isArray(selected) ? selected.map(c => c.model) : selected.model, test.raw, 'the actual pinned picker produced the original selection');
+                    assert.deepEqual(Array.isArray(selected) ? selected.map(c => c.model) : selected.model, test.raw, 'the pinned picker produced the expected route or concrete selection');
                     await chrome.eventually(() => assert.equal(posts.length, start + test.settings.length));
                     await tab.evaluate('document.querySelector(".ov-ai-x").click()');
                     if (test.resume) {
