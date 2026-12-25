@@ -109,4 +109,34 @@ t('removed while their watch is being checked: the watch does not take', async (
     bobWs.close(); danWs.close();
 });
 
+t('a conversation they had taken: the visitor\'s next line is told to the inbox\'s people, never to them', async () => {
+    const notify = require('../server/inbox/notify');
+    const chat = require('../server/chat/chat-server');
+    // Nobody follows the inbox live now (the sockets above are closed), so its people are told by notification.
+    for (let i = 0; i < 1000 && chat.inboxWatchers(inbox.id) > 0; i++) await new Promise((r) => setImmediate(r));
+    assert.strictEqual(chat.inboxWatchers(inbox.id), 0);
+    assert.strictEqual((await api('POST', `/${inbox.id}/members`, ann, { username: 'bob' })).status, 200);
+    const token = (await widget('POST', '/visit', {})).body.token;
+    const cid = (await widget('POST', '/messages', { token, message: 'Can someone help?' })).body.conversation.id;
+    // Bob answers, so the conversation is his; then the owner removes him.
+    assert.strictEqual((await api('POST', `/${inbox.id}/conversations/${cid}/messages`, bob, { message: 'Bob here' })).status, 201);
+    const conv = await inboxes.conversation(inbox, cid);
+    assert.strictEqual(Number(conv.assignee_id), bob.id);
+    assert.strictEqual((await api('DELETE', `/${inbox.id}/members/${bob.id}`, ann)).status, 200);
+
+    const pushed = [];
+    notify._setPush(async (n) => { pushed.push(n); return { sent: true }; });
+    try {
+        assert.strictEqual((await widget('POST', '/messages', { token, message: 'Only for the team' })).status, 201);
+        const told = async () => pushed.filter((n) => n.message === 'Only for the team');
+        for (let i = 0; i < 2000 && (await told()).length < 2; i++) await new Promise((r) => setImmediate(r));
+        // The same decision, asked directly: a conversation still assigned to someone removed (also one removed before
+        // this release) goes to the inbox's people.
+        assert.strictEqual(await notify.people({ ...conv, status: 'open' }, 'waiting'), 2);
+        const subjects = pushed.filter((n) => n.message === 'Only for the team').map((n) => n.subjectId);
+        assert.ok(!subjects.includes(bob.subject_id), `the removed person is not told: ${JSON.stringify(subjects)}`);
+        assert.deepStrictEqual([...new Set(subjects)].sort(), [ann.subject_id, dan.subject_id].sort());
+    } finally { notify._setPush(async () => ({ sent: true })); }
+});
+
 t.run(async () => { require('../server/inbox/notify')._setPush(null); if (h && h.close) await h.close(); });

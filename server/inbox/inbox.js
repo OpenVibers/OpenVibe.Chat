@@ -191,8 +191,12 @@ async function addMember(inbox, user, username) {
 async function removeMember(inbox, user, userId) {
     if ((await access(inbox, user)).role !== 'owner') fail(403, 'inbox.owner_only', 'Only the inbox\'s owner removes people');
     const gone = await db.get("DELETE FROM inbox_members WHERE inbox_id = ? AND user_id = ? AND role <> 'owner' RETURNING user_id", [inbox.id, Number(userId) || 0]);
-    // Their open inbox pages stop getting the inbox's conversations now, not when the tab closes.
-    if (gone) { try { require('../chat/chat-server').inboxMemberRemoved(inbox.id, Number(gone.user_id)); } catch { /* no socket server (tests) */ } }
+    // Their open inbox pages stop getting the inbox's conversations now, not when the tab closes, and they leave the
+    // inbox's open support calls.
+    if (gone) {
+        try { require('../chat/chat-server').inboxMemberRemoved(inbox.id, Number(gone.user_id)); } catch { /* no socket server (tests) */ }
+        try { require('../calls/call-server').supportMemberRemoved(inbox.id, Number(gone.user_id)); } catch { /* no call server (tests) */ }
+    }
     return await members(inbox);
 }
 
