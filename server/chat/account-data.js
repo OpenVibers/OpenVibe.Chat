@@ -328,6 +328,8 @@ async function apply(ev, { send = networkCall, log = console, onErased = null } 
         const { ids, ...counts } = await erase(d, subjects);
         await d.prepare('INSERT INTO account_data_events (id, kind, subject, outcome) VALUES (?, ?, ?, ?)').run(p.deletion_id, 'deletion', p.subject, JSON.stringify(counts));
         log.log(`[AccountData] deletion ${p.deletion_id}: ${JSON.stringify(counts)}`);
+        // The element-state frames Chat keeps for a deck's reconnect name the channel: an erased channel's go now.
+        for (const id of ids) require('./element-states').forgetChannel(id, { revisions: true });
         if (onErased) { try { onErased(subjects, ids); } catch { /* caches refill anyway */ } }
         rec = await d.prepare('SELECT * FROM account_data_events WHERE id = ?').get(p.deletion_id);
         result = 'erased';

@@ -32,6 +32,7 @@ const globalStandard = require('./global-standard');
 const ttsEngine = require('./tts-engine');
 const soundboard = require('./soundboard-service');
 const audioQueue = require('./audio-queue');
+const elementStates = require('./element-states');
 const dm = require('./dm');
 const linkCards = require('./link-cards');
 const linkPreviews = require('./link-previews');
@@ -624,9 +625,10 @@ class ChatServer {
                 // With a stream, the room is that stream's owner — whatever the client says. Taking the
                 // client's value let a viewer join stream A's session while posting into channel B's
                 // room, where B's bans and chat rules (checked against the stream) never applied.
+                let streamIsLive = false;
                 if (client.streamId) {
                     channelUserId = null;
-                    try { const s = await ctx.getStreamById(client.streamId); if (s) channelUserId = s.user_id; } catch { /* ignore */ }
+                    try { const s = await ctx.getStreamById(client.streamId); if (s) { channelUserId = s.user_id; streamIsLive = !!Number(s.is_live); } } catch { /* ignore */ }
                 }
                 client.channelUserId = channelUserId;
                 client._modStream = null;
@@ -679,6 +681,10 @@ class ChatServer {
                     // streamer" when it isn't English (see server/i18n/translate.js).
                     channel_language: await this._channelLanguage(client.channelUserId),
                 });
+                // The element-state frames of the last moments: the Viewer Deck re-joins after every refresh of its
+                // element list, and that list may be older than a frame it already drew (element-states.js). Only a
+                // socket in the channel's live stream gets them, as the deck listens only then.
+                if (client.channelUserId && streamIsLive) this._replayElementStates(ws, client.channelUserId);
                 break;
             }
             case 'leave_stream':
@@ -2917,6 +2923,36 @@ class ChatServer {
             if (uname && uname.toLowerCase() === nameLower) return ws;
         }
         return null;
+    }
+
+    /**
+     * Hand a joining socket each of its channel's element-state frames (element-states.js), one after another.
+     * They go out after what the socket already has pending is written (the ping's callback), and each after the one
+     * before it, so a large frame or a busy socket delays them instead of dropping them. A socket has one replay: a
+     * join while one runs points it at the newest join's frames instead of starting another, so a socket never holds
+     * more than one of them unwritten however often it joins. Each is read again when its turn comes: the newest
+     * revision then, and nothing once it expired, Live invalidated the channel, or the socket left the channel's room.
+     */
+    _replayElementStates(ws, channelUserId) {
+        const client = this.clients.get(ws);
+        if (!client) return;
+        const replay = client._elementReplay || (client._elementReplay = { running: false });
+        replay.channelUserId = channelUserId;
+        replay.ids = elementStates.idsFor(channelUserId, this._now());
+        replay.next = 0;
+        if (replay.running || !replay.ids.length) return;
+        replay.running = true;
+        const stop = () => { replay.running = false; };
+        const step = () => {
+            while (replay.next < replay.ids.length) {
+                // A socket that moved to another room since its join gets none of this channel's.
+                if (ws.readyState !== WebSocket.OPEN || this.clients.get(ws) !== client || client.channelUserId !== replay.channelUserId) return stop();
+                const json = elementStates.frameFor(replay.channelUserId, replay.ids[replay.next++], this._now());
+                if (json) { ws.send(json, (err) => (err ? stop() : step())); return; }
+            }
+            stop();
+        };
+        try { ws.ping(undefined, undefined, (err) => (err ? stop() : step())); } catch { stop(); }
     }
 
     sendTo(ws, data) {
