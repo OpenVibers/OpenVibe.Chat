@@ -251,6 +251,10 @@ const atMs = (s) => { s = String(s || ''); const t = Date.parse(s.includes('T') 
  * began, however long before `since` (the page hides a whole run it holds, #1079 review); a short line whose run goes
  * back further than RUN_BACK reads, or whose sender has more lines in one read than it takes, is `unsure` (its room is
  * not known), never counted.
+ * Senders are told apart as the page tells them apart: by the public identity its rows carry (publicRows), so with
+ * CHAT_GUEST_LABELS=1 a guest is its label for that room and UTC day, not its anon id (a guest's long line in one room
+ * does not split its run of short lines in another, which the page hides whole). An old anon-numbered name the page
+ * reads as a plain "Guest" (one sender for all of them) cannot be followed by name: such short lines are `unsure`.
  * Newest first by id, as page() reads (plan T3 decision 2; global-standard's runs go by id too); the time window bounds
  * each read (idx_chat_timestamp).
  * `more`: there were more lines than `limit`, so a room with none here is not known to be quiet.
@@ -258,6 +262,11 @@ const atMs = (s) => { s = String(s || ''); const t = Date.parse(s.includes('T') 
  */
 async function roomPeopleSince({ since, hidden = [], limit = 500, rooms = null } = {}) {
     const standard = require('./global-standard');
+    const { publicGuest, enabled: labelsOn } = require('./guest-labels');
+    // The sender as the page's filterFeed sees it (its rows are publicRows'), and a row in that form for filterFeed.
+    const pub = new Map();
+    const publicOf = (r) => { if (!pub.has(r)) pub.set(r, publicGuest(r)); return pub.get(r); };
+    const senderOf = (r) => standard.senderOf(publicOf(r));
     const n = Math.min(Math.max(1, parseInt(limit, 10) || 500), MAX_LIMIT);
     const blocked = [...hidden].map(Number);
     const scope = rooms ? ' AND (cm.channel_user_id = ANY(?) OR COALESCE(su.subject_id, cu.subject_id) = ANY(?))' : '';
@@ -272,7 +281,9 @@ async function roomPeopleSince({ since, hidden = [], limit = 500, rooms = null }
     const unsureOf = new Set();  // senders whose short lines this read could not check
     if (short.length) {
         // The senders of the short lines, as global-standard tells senders apart (user, else guest, else name).
-        let open = new Set(short.map(standard.senderOf));
+        let open = new Set(short.map(senderOf));
+        // The page's plain "Guest" (old anon-numbered names, labels on) is one sender no name read can gather.
+        if (labelsOn() && open.delete('n:Guest')) unsureOf.add('n:Guest');
         const sinceMs = Date.parse(String(since).replace(' ', 'T') + (String(since).includes('T') ? '' : 'Z'));
         const span = NEIGHBOURS * standard.RUN_MS;
         let lo = (Number.isFinite(sinceMs) ? sinceMs : Date.now()) - span, hi = null;
@@ -280,10 +291,12 @@ async function roomPeopleSince({ since, hidden = [], limit = 500, rooms = null }
         // `lo` is followed back, a span at a time, while a sender's oldest line read may still be part of it; a run longer
         // than RUN_BACK spans, or a span with more lines than one read takes, leaves its sender's short lines unsure.
         for (let round = 0; open.size; round++) {
-            const of = (pick) => short.filter((r) => open.has(standard.senderOf(r)) && pick(r));
+            const of = (pick) => short.filter((r) => open.has(senderOf(r)) && pick(r));
             const users = [...new Set(of((r) => r.user_id).map((r) => Number(r.user_id)))];
             const guests = [...new Set(of((r) => !r.user_id && r.anon_id).map((r) => String(r.anon_id)))];
-            const names = [...new Set(of((r) => !r.user_id && !r.anon_id).map((r) => String(r.username || '')))];
+            // A name-only sender, and a labelled guest's label: a name-only line under the same name is the same sender
+            // on the page.
+            const names = [...new Set(of((r) => !r.user_id).map((r) => String(publicOf(r).username || '')))];
             const from = sqlTime(lo);
             const got = await db.all(`${GLOBAL_SELECT} AND cm.message_type = 'chat'
                      AND (cm.user_id = ANY(?) OR (cm.user_id IS NULL AND cm.anon_id = ANY(?))
@@ -296,7 +309,7 @@ async function roomPeopleSince({ since, hidden = [], limit = 500, rooms = null }
             // run may go on before it.
             const oldest = new Map();
             for (const r of [...context.values(), ...short]) {
-                const k = standard.senderOf(r);
+                const k = senderOf(r);
                 if (open.has(k) && (!oldest.has(k) || Number(r.id) < Number(oldest.get(k).id))) oldest.set(k, r);
             }
             open = new Set([...open].filter((k) => { const r = oldest.get(k); return r && standard.isShort(r.message) && atMs(r.timestamp) - lo <= standard.RUN_MS; }));
@@ -306,9 +319,9 @@ async function roomPeopleSince({ since, hidden = [], limit = 500, rooms = null }
     }
     const byId = new Map(context);
     for (const r of visible) byId.set(Number(r.id), r);
-    const kept = new Set(standard.filterFeed([...byId.values()]));
-    const shown = visible.filter((r) => kept.has(r));
-    const unsure = shown.filter((r) => standard.isShort(r.message) && unsureOf.has(standard.senderOf(r)));
+    const kept = new Set(standard.filterFeed([...byId.values()].map(publicOf)));
+    const shown = visible.filter((r) => kept.has(publicOf(r)));
+    const unsure = shown.filter((r) => standard.isShort(r.message) && unsureOf.has(senderOf(r)));
     return { rows: shown.filter((r) => !unsure.includes(r)), unsure, more: rows.length > n };
 }
 

@@ -79,7 +79,7 @@ const sqlTime = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' '
         const rooms = {};
         for (const [key, c] of [['relay', 'B'], ['expired', 'C'], ['unlisted', 'D'], ['wall', 'E'], ['blocked', 'F'], ['open', 'G'], ['off', 'H'],
             ['spelled', 'J'], ['early', 'K'], ['busy', 'M'], ['a1', 'N'], ['a2', 'P'], ['a3', 'Q'], ['a4', 'R'], ['a5', 'S'], ['a6', 'T'], ['cut', 'V'],
-            ['long', 'W'], ['endless', 'X'], ['busy2', '1']]) {
+            ['long', 'W'], ['endless', 'X'], ['busy2', '1'], ['labelA', '2'], ['labelB', '3']]) {
             const user = h.addUser('room' + key, { subject: subject(c), role: 'streamer' });
             const channel = h.addChannel(user.id);
             rooms[key] = { id: user.id, channel, subject: subject(c) };
@@ -217,6 +217,32 @@ const sqlTime = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' '
         const cut = await page();
         assert.equal(cut.heard.get('o' + rooms.cut.id), '?', 'cut: not known');
         assert.equal(cut.heard.get('s' + rooms.cut.subject), '?');
+
+        // Guest labels on (CHAT_GUEST_LABELS=1): the page tells a guest apart by its label for the room and day, so a
+        // guest's long line in room "labelB" does not split its slur spelled one letter a line in room "labelA", and the
+        // page hides all four letters. The count must tell senders apart the same way: no person in A, no time of A.
+        process.env.CHAT_GUEST_LABELS = '1';
+        try {
+            const guestSays = (r, message) => save({ channel_user_id: r.id, anon_id: 'anon4242', username: 'anon4242', message });
+            await guestSays(rooms.labelA, letters[0]);
+            await guestSays(rooms.labelA, letters[1]);
+            await guestSays(rooms.labelB, 'I am here with you');
+            await guestSays(rooms.labelA, letters[2]);
+            await guestSays(rooms.labelA, letters[3]);
+            await save({ channel_user_id: rooms.labelA.id, username: 'AI-Viewer-labelA', source_platform: 'ai', message: 'The stream looks good' });
+            const labelled = await page();
+            assert.ok(labelled.card(rooms.labelA), 'labels: room A has a card');
+            assert.ok(!labelled.html.includes('anon4242'), 'labels: the page shows the label, not the anon id');
+            for (const l of letters) assert.ok(!labelled.html.includes('>' + l + '<'), 'labels: the page hides the spelled run');
+            assert.equal(labelled.folded(rooms.labelA), true, 'labels: a run the page hides does not bring room A out');
+            // (The shared count was cut short by the busy rooms above, so a page room known to be quiet is listed as 0.)
+            for (const k of ['o' + rooms.labelA.id, 's' + rooms.labelA.subject]) {
+                assert.ok(!labelled.heard.has(k) || labelled.heard.get(k) === '0', 'labels: nor does its time reach the page (' + k + ')');
+            }
+            assert.ok(Date.now() - Number(labelled.heard.get('o' + rooms.labelB.id)) < QUIET, 'labels: the long line in B counts');
+        } finally {
+            delete process.env.CHAT_GUEST_LABELS;
+        }
         console.log('global-ai-rooms-visibility: ok');
     } finally {
         await h.close();
