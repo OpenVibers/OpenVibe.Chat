@@ -44,6 +44,14 @@ function captureResponse() {
             this.headers.Vary = have.join(', ');
             return this;
         },
+        // The page adds to a header (res.append, pages.js: Global's Server-Timing clock), as Express does: a second value
+        // makes a list. Without it Global's render threw and / had no in-process twin.
+        append(name, value) {
+            const key = Object.keys(this.headers).find((k) => k.toLowerCase() === String(name).toLowerCase()) || String(name);
+            const prev = this.headers[key];
+            this.headers[key] = prev === undefined ? value : [].concat(prev, value);
+            return this;
+        },
         type(value) { this.headers['Content-Type'] = value === 'html' ? 'text/html; charset=utf-8' : String(value); return this; },
         location(url) { this.headers.Location = url; return this; },
         send(body) { this.body = body; this.headersSent = true; return this; },

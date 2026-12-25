@@ -100,10 +100,17 @@
     li.dataset.id = String(m.id);
     return li;
   }
+  function claimWaiting(waiting, m) {
+    for (var i = 0; i < waiting.length; i++) if (waiting[i].ovSent === m.body) { waiting[i].dataset.id = String(m.id); waiting[i].ovTook = m; return true; }
+    return false;
+  }
+  // A turn whose send failed goes; a line the socket gave it (it is on the server) is drawn as its own.
+  function dropWaiting(pending) { var took = pending.ovTook; pending.remove(); if (took) appendToThread(took); }
   function appendToThread(m) {
     if (!thread || thread.querySelector('[data-id="' + m.id + '"]')) return;
-    // One's own reply, back over the socket before the POST answered: it is the one already shown.
-    if (m.author === 'agent') { var p = thread.querySelector('[data-author="agent"]:not([data-id])'); if (p) { p.dataset.id = String(m.id); latest = Math.max(latest, Number(m.id)); return; } }
+    // One's own reply, back over the socket before the POST answered: the waiting turn with the same words is it. A
+    // teammate's reply that lands meanwhile is its own turn; the POST's answer below puts back one that took ours.
+    if (m.author === 'agent' && claimWaiting(thread.querySelectorAll('[data-author="agent"]:not([data-id])'), m)) { latest = Math.max(latest, Number(m.id)); return; }
     clearTyping();
     var li = turn(m);
     if (window.OVThread) window.OVThread.add(li); else { thread.appendChild(li); bottom(); }
@@ -293,19 +300,23 @@
       var text = input.value.trim(); if (!text) { e.preventDefault(); return; }
       if (!window.fetch) return;
       e.preventDefault();
-      var pending = turn({ id: 0, author: 'agent', author_name: 'You', body: text }); pending.removeAttribute('data-id');
+      var pending = turn({ id: 0, author: 'agent', author_name: 'You', body: text }); pending.removeAttribute('data-id'); pending.ovSent = text;
       if (window.OVThread) window.OVThread.add(pending); else { thread.appendChild(pending); bottom(); }
       input.value = ''; grow();
       fetch('/api/chat/inboxes/' + cfg.inbox + '/conversations/' + cfg.conversation + '/messages', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text }) })
         .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
         .then(function (x) {
-          if (!x.ok) { pending.remove(); input.value = text; grow(); window.alert((x.d && x.d.error) || 'That did not send.'); return; }
+          if (!x.ok) { dropWaiting(pending); input.value = text; grow(); window.alert((x.d && x.d.error) || 'That did not send.'); return; }
           // The socket may have answered first and given this very turn its id: only another turn with it is a copy.
-          var copy = thread.querySelector('[data-id="' + x.d.message.id + '"]');
-          if (copy && copy !== pending) pending.remove(); else pending.dataset.id = String(x.d.message.id);
+          // A teammate's reply in the very same words may have taken this turn: it is drawn as its own once more.
+          var own = String(x.d.message.id), took = pending.ovTook && String(pending.ovTook.id) !== own ? pending.ovTook : null;
+          var copy = thread.querySelector('[data-id="' + own + '"]');
+          pending.ovTook = null;
+          if (copy && copy !== pending) pending.remove(); else pending.dataset.id = own;
+          if (took) appendToThread(took);
           touchList(cfg.conversation, text, 'open');
         })
-        .catch(function () { pending.remove(); input.value = text; grow(); });
+        .catch(function () { dropWaiting(pending); input.value = text; grow(); });
     });
   }
   // "Answered by": choosing a person assigns at once.

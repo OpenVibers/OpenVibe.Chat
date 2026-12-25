@@ -24,7 +24,7 @@ const ctx = require('../live-context');
 const prefStores = require('../prefs/stores');
 const database = require('../db/database');
 const presence = require('../presence');
-const { idParam } = require('./route-params');
+const { idParam, pageInt } = require('./route-params');
 
 /**
  * The target's chat.dm_settings (Network user module): does this person accept a new direct
@@ -258,7 +258,7 @@ router.get('/conversations/:id/messages', async (req, res) => {
         if (!await dm.isParticipant(convId, req.user.id)) {
             return res.status(403).json({ error: 'Not a participant' });
         }
-        const limit = Math.min(parseInt(req.query.limit) || 50, 100);
+        const limit = pageInt(req.query.limit, 50, 100) || 50;
         const after = parseInt(req.query.after) || null;
         if (after != null) {
             const messages = (await dm.getMessages(convId, limit, null, after)).map(publicMessage);

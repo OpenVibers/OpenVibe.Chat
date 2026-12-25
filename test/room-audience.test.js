@@ -1,7 +1,7 @@
 'use strict';
 /**
  * Room audience (views plan step 5, Task 20, 12-16): a room page records one open per person and UTC day in Chat
- * itself (never DMs), GET /api/rooms/:id/audience answers { opened, chatted, lurked } for today and the 7 days to
+ * itself (never DMs), GET /api/rooms/:id/audience breaks down openers by account and anonymous visitor-day for today and the 7 days to
  * the owner, the mods and admins only, and the numbers add up (opened = chatted + lurked).
  */
 const assert = require('assert');
@@ -67,14 +67,14 @@ t('the audience route refuses a stranger, answers the owner and mods/admins, and
     // Before any message: two opened, none chatted.
     let r = await h.http('GET', `/api/rooms/${room.id}/audience`, { token: ann.token });
     assert.strictEqual(r.status, 200, r.text);
-    assert.deepStrictEqual(r.body, { today: { opened: 2, chatted: 0, lurked: 2 }, week: { opened: 2, chatted: 0, lurked: 2 } });
+    assert.deepStrictEqual(r.body, { today: { opened: 2, chatted: 0, lurked: 2, signedInOpeners: 2, anonymousVisitorDays: 0 }, week: { opened: 2, chatted: 0, lurked: 2, signedInOpeners: 2, anonymousVisitorDays: 0 } });
     addsUp(r.body.today); addsUp(r.body.week);
 
     // Bob sends two messages: still one chatter.
     assert.strictEqual((await api('POST', '/audience-room/messages', bob, { message: 'hello' })).status, 201);
     assert.strictEqual((await api('POST', '/audience-room/messages', bob, { message: 'again' })).status, 201);
     r = await h.http('GET', `/api/rooms/${room.id}/audience`, { token: ann.token });
-    assert.deepStrictEqual(r.body.today, { opened: 2, chatted: 1, lurked: 1 });
+    assert.deepStrictEqual(r.body.today, { opened: 2, chatted: 1, lurked: 1, signedInOpeners: 2, anonymousVisitorDays: 0 });
     assert.strictEqual(r.headers.get('cache-control'), 'private, no-store');
     addsUp(r.body.today); addsUp(r.body.week);
 
@@ -94,8 +94,8 @@ t('the audience route refuses a stranger, answers the owner and mods/admins, and
     await h.db.run('INSERT INTO room_audience_opens (room_key, day, person) VALUES (?, ?, ?)', [String(room.id), dayOf(now - 10 * DAY), 'u:9002']);
     await h.db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message, created_at) VALUES (?, ?, ?, ?, ?)', [room.id, 9001, null, 'three days ago', `${dayOf(now - 3 * DAY)} 12:00:00`]);
     r = await h.http('GET', `/api/rooms/${room.id}/audience`, { token: ann.token });
-    assert.deepStrictEqual(r.body.today, { opened: 2, chatted: 1, lurked: 1 }, 'today is unchanged');
-    assert.deepStrictEqual(r.body.week, { opened: 3, chatted: 2, lurked: 1 }, '7 days includes the 3-day-old opener and excludes 10 days ago');
+    assert.deepStrictEqual(r.body.today, { opened: 2, chatted: 1, lurked: 1, signedInOpeners: 2, anonymousVisitorDays: 0 }, 'today is unchanged');
+    assert.deepStrictEqual(r.body.week, { opened: 3, chatted: 2, lurked: 1, signedInOpeners: 3, anonymousVisitorDays: 0 }, '7 days includes the 3-day-old opener and excludes 10 days ago');
     addsUp(r.body.today); addsUp(r.body.week);
 });
 
@@ -108,6 +108,23 @@ t('a server channel page records its room open and carries the room ref', async 
     assert.ok(page.text.includes(`"openRef":{"service":"chat","kind":"room","id":"${chan.id}","site":"chat","creator":"${ann.subject_id}"}`), 'the channel page opens its room');
     const opens = Number((await h.db.get('SELECT COUNT(*) AS n FROM room_audience_opens WHERE room_key = ?', [String(chan.id)])).n);
     assert.strictEqual(opens, 1, 'the channel open was recorded for the audience');
+});
+
+t('a returning guest counts in visitor-days, a returning account counts once per window', async () => {
+    const { noteOpen } = require('../server/rooms/audience');
+    const created = await api('POST', '/', ann, { name: 'Visitor Days' });
+    assert.strictEqual(created.status, 201, created.text);
+    const { id } = created.body.room;
+    const req = { ip: '192.0.2.42', headers: { 'user-agent': 'Mozilla/5.0' } };
+    const now = Date.now();
+    for (const when of [now - 7 * DAY, now - DAY, now, now]) {
+        await noteOpen(req, id, null, { now: when });
+        await noteOpen(req, id, ann, { now: when });
+    }
+    const r = await h.http('GET', `/api/rooms/${id}/audience`, { token: ann.token });
+    assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual(r.body.today, { opened: 2, chatted: 0, lurked: 2, signedInOpeners: 1, anonymousVisitorDays: 1 });
+    assert.deepStrictEqual(r.body.week, { opened: 3, chatted: 0, lurked: 3, signedInOpeners: 1, anonymousVisitorDays: 2 });
 });
 
 t('the audience route never caches (private, no-store)', async () => {
