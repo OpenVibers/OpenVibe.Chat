@@ -40,8 +40,9 @@ const plural = (n) => n + (n === 1 ? ' room' : ' rooms') + ' with AI viewers';
  * unlisted, hidden relay users, the global standard with each short line's Global context), not only the lines and rooms
  * of this page: a room just off the page whose first AI line arrives after load must be known too. The key '*' set to
  * null says a room missing here is not known (the read failed, or found more lines than it reads). When the shared read
- * found more lines than it reads (one busy room is enough), the page's own rooms it did not reach are read again on their
- * own, so they still fold; only what that read cannot settle either is not known. A line the read could not check
+ * found more lines than it reads (one busy room is enough), the page's own rooms it did not reach are read again together,
+ * and when that read is cut short too (a second busy room), each one still open alone, so they still fold; only a room
+ * whose own read cannot settle it is not known. A line the read could not check
  * (`unsure`) makes its room not known. `rows` are this page's rows, already Global's; `hidden` are the people this
  * reader blocked. Times, not a countdown: a page that has not changed stays the same bytes, so its ETag holds
  * (web.test.js).
@@ -84,7 +85,16 @@ async function peopleHeard(rows, { read, hidden = new Set(), now = Date.now(), q
                 const mine = await read({ since, hidden: [...hidden], rooms: {
                     owners: left.map((o) => o.owner).filter(Boolean), subjects: left.map((o) => o.subject).filter(Boolean) } });
                 take(mine);
-                if (mine.more) for (const o of open()) for (const k of roomKeys(o)) heardAt.set(k, null);
+                if (mine.more) {
+                    // One busy room among them filled that read too: each room still open is read on its own, so one
+                    // room's lines never decide another's. Only a room whose own read is cut short is not known.
+                    const rest = [...new Map(open().map((o) => [roomKeys(o)[0], o])).values()];
+                    const alone = await Promise.all(rest.map((o) => read({ since, hidden: [...hidden], rooms: {
+                        owners: o.owner ? [o.owner] : [], subjects: o.subject ? [o.subject] : [] } })));
+                    alone.forEach((found) => take(found));
+                    const settled = (o) => roomKeys(o).some((k) => heardAt.get(k) || unsure.has(k));
+                    rest.forEach((o, i) => { if (alone[i].more && !settled(o)) for (const k of roomKeys(o)) heardAt.set(k, null); });
+                }
             }
         }
         for (const k of unsure) heardAt.set(k, null);

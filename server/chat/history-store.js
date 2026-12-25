@@ -236,6 +236,9 @@ async function shownInGlobal(id) {
     return standard.filterFeed(feed).includes(row) ? row : null;
 }
 
+const RUN_BACK = 6;   // how many NEIGHBOURS × RUN_MS spans roomPeopleSince follows a run of short lines back
+const sqlTime = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+const atMs = (s) => { s = String(s || ''); const t = Date.parse(s.includes('T') ? s : s.replace(' ', 'T') + 'Z'); return Number.isFinite(t) ? t : 0; };
 /**
  * Ask 53 (Global's AI-room fold): the people's lines Global shows from rooms (stream and channel chat mirrored there) said
  * at or after `since` ('YYYY-MM-DD HH:MM:SS', UTC), newest first, at most `limit`, every room, not only the rooms of the
@@ -244,9 +247,10 @@ async function shownInGlobal(id) {
  * not a hidden relay user's line (relay-visibility), not a line the global room does not show (global-standard), not an
  * AI viewer's line, not a line of the people in `hidden` (the reader's blocks).
  * global-standard hides a slur spelled across one sender's short lines wherever they were said, Global included, so a
- * short line is checked with that sender's other lines (any room, Global's own, from a run's length before `since`), as
- * the page checks it with its neighbours; a short line whose sender has more of those than one read takes is `unsure`
- * (its room is not known), never counted.
+ * short line is checked with that sender's other lines (any room, Global's own), back to where its run of short lines
+ * began, however long before `since` (the page hides a whole run it holds, #1079 review); a short line whose run goes
+ * back further than RUN_BACK reads, or whose sender has more lines in one read than it takes, is `unsure` (its room is
+ * not known), never counted.
  * Newest by time (idx_chat_timestamp: the read ends inside the window, never walks the table back by id).
  * `more`: there were more lines than `limit`, so a room with none here is not known to be quiet.
  * @returns {{ rows: object[], unsure: object[], more: boolean }}
@@ -263,29 +267,47 @@ async function roomPeopleSince({ since, hidden = [], limit = 500, rooms = null }
            ORDER BY cm.timestamp DESC LIMIT ?`, [blocked, ...scoped, String(since), String(since), n + 1]);
     const visible = await relayVisibility.filter(rows.slice(0, n));
     const short = visible.filter((r) => standard.isShort(r.message));
-    let context = [], cut = false;
+    const context = new Map();   // id → a line of a short line's sender, Global's rules applied
+    const unsureOf = new Set();  // senders whose short lines this read could not check
     if (short.length) {
         // The senders of the short lines, as global-standard tells senders apart (user, else guest, else name).
-        const uniq = (list) => [...new Set(list)];
-        const users = uniq(short.filter((r) => r.user_id).map((r) => Number(r.user_id)));
-        const guests = uniq(short.filter((r) => !r.user_id && r.anon_id).map((r) => String(r.anon_id)));
-        const names = uniq(short.filter((r) => !r.user_id && !r.anon_id).map((r) => String(r.username || '')));
+        let open = new Set(short.map(standard.senderOf));
         const sinceMs = Date.parse(String(since).replace(' ', 'T') + (String(since).includes('T') ? '' : 'Z'));
-        const from = new Date((Number.isFinite(sinceMs) ? sinceMs : Date.now()) - NEIGHBOURS * standard.RUN_MS)
-            .toISOString().slice(0, 19).replace('T', ' ');
-        const got = await db.all(`${GLOBAL_SELECT} AND cm.message_type = 'chat'
-                 AND (cm.user_id = ANY(?) OR (cm.user_id IS NULL AND cm.anon_id = ANY(?))
-                      OR (cm.user_id IS NULL AND cm.anon_id IS NULL AND COALESCE(cm.username, '') = ANY(?)))
-                 AND cm.timestamp >= ? AND ov_ts(cm.timestamp) >= ov_ts(?)
-               ORDER BY cm.timestamp DESC LIMIT ?`, [users, guests, names, from, from, MAX_LIMIT + 1]);
-        cut = got.length > MAX_LIMIT;
-        context = await relayVisibility.filter(got.slice(0, MAX_LIMIT));
+        const span = NEIGHBOURS * standard.RUN_MS;
+        let lo = (Number.isFinite(sinceMs) ? sinceMs : Date.now()) - span, hi = null;
+        // A run of short lines has no length limit (consecutive lines at most RUN_MS apart), so one that started before
+        // `lo` is followed back, a span at a time, while a sender's oldest line read may still be part of it; a run longer
+        // than RUN_BACK spans, or a span with more lines than one read takes, leaves its sender's short lines unsure.
+        for (let round = 0; open.size; round++) {
+            const of = (pick) => short.filter((r) => open.has(standard.senderOf(r)) && pick(r));
+            const users = [...new Set(of((r) => r.user_id).map((r) => Number(r.user_id)))];
+            const guests = [...new Set(of((r) => !r.user_id && r.anon_id).map((r) => String(r.anon_id)))];
+            const names = [...new Set(of((r) => !r.user_id && !r.anon_id).map((r) => String(r.username || '')))];
+            const from = sqlTime(lo);
+            const got = await db.all(`${GLOBAL_SELECT} AND cm.message_type = 'chat'
+                     AND (cm.user_id = ANY(?) OR (cm.user_id IS NULL AND cm.anon_id = ANY(?))
+                          OR (cm.user_id IS NULL AND cm.anon_id IS NULL AND COALESCE(cm.username, '') = ANY(?)))
+                     AND cm.timestamp >= ? AND ov_ts(cm.timestamp) >= ov_ts(?)${hi === null ? '' : ' AND ov_ts(cm.timestamp) < ov_ts(?)'}
+                   ORDER BY cm.timestamp DESC LIMIT ?`, [users, guests, names, from, from, ...(hi === null ? [] : [sqlTime(hi)]), MAX_LIMIT + 1]);
+            if (got.length > MAX_LIMIT) { open.forEach((k) => unsureOf.add(k)); break; }
+            for (const r of await relayVisibility.filter(got)) context.set(Number(r.id), r);
+            // Each open sender's oldest line read (global-standard runs go by id): short and within RUN_MS of `lo`, the
+            // run may go on before it.
+            const oldest = new Map();
+            for (const r of [...context.values(), ...short]) {
+                const k = standard.senderOf(r);
+                if (open.has(k) && (!oldest.has(k) || Number(r.id) < Number(oldest.get(k).id))) oldest.set(k, r);
+            }
+            open = new Set([...open].filter((k) => { const r = oldest.get(k); return r && standard.isShort(r.message) && atMs(r.timestamp) - lo <= standard.RUN_MS; }));
+            if (open.size && round + 1 >= RUN_BACK) { open.forEach((k) => unsureOf.add(k)); break; }
+            hi = lo; lo -= span;
+        }
     }
-    const byId = new Map(context.map((r) => [Number(r.id), r]));
+    const byId = new Map(context);
     for (const r of visible) byId.set(Number(r.id), r);
     const kept = new Set(standard.filterFeed([...byId.values()]));
     const shown = visible.filter((r) => kept.has(r));
-    const unsure = cut ? shown.filter((r) => standard.isShort(r.message)) : [];
+    const unsure = shown.filter((r) => standard.isShort(r.message) && unsureOf.has(standard.senderOf(r)));
     return { rows: shown.filter((r) => !unsure.includes(r)), unsure, more: rows.length > n };
 }
 
