@@ -368,10 +368,14 @@ t('media commands go to Live’s queue with the same replies', async () => {
     aliceWs.sendJson({ type: 'chat', message: '!skip' });
     await aliceWs.next((x) => x.type === 'system' && x.message === 'Only the streamer or a moderator can skip media.');
     await h.tick(1100);
+    const before = h.live.effects.length;
     aliceWs.sendJson({ type: 'chat', message: '!forward' });
     // The robot command goes to Live with the viewer's Network subject (Live forwards it to OpenVibe.Bot as them),
     // and Live's refusal is shown to the viewer as it said it.
     await aliceWs.next((x) => x.type === 'system' && x.message === `No robot here (asked as usr_01J9AAAAAAAAAAAAAAAAAAAAAA, user ${alice.id}).`);
+    // Live is told the stream Alice watches, so it can pick the robot over that video (plan card 84).
+    const sent = h.live.effects.slice(before).filter((e) => e.name === 'hardware');
+    assert.deepStrictEqual(sent.map((e) => [e.body.command, e.body.stream_id]), [['forward', streamId]]);
 });
 
 t('Bench votes reach Live once with signed-in viewer and stream ids', async () => {
@@ -401,13 +405,15 @@ t('!drive gets in the robot\'s line and Live\'s answer is said to the viewer; a 
     aliceWs.sendJson({ type: 'chat', message: '!drive' });
     await aliceWs.next((x) => x.type === 'system' && x.message === 'You are #2 in line for the robot.');
     const sent = h.live.effects.slice(before).filter((e) => e.name === 'hardware');
-    assert.deepStrictEqual(sent.map((e) => [e.body.command, e.body.from_subject]), [['button:drive', 'usr_01J9AAAAAAAAAAAAAAAAAAAAAA']]);
+    assert.deepStrictEqual(sent.map((e) => [e.body.command, e.body.from_subject, e.body.stream_id]), [['button:drive', 'usr_01J9AAAAAAAAAAAAAAAAAAAAAA', streamId]]);
     const anon = await h.ws({ ip: '198.51.100.72', stream: streamId });
     try {
         anon.sendJson({ type: 'join', streamId });
         await anon.next((m) => m.type === 'auth');
         anon.sendJson({ type: 'chat', message: '!drive' });
         await anon.next((x) => x.type === 'system' && x.message === 'Sign in to take a turn driving the robot.');
+        // A signed-out viewer's line word names the stream too.
+        assert.deepStrictEqual(h.live.effects.slice(before).filter((e) => e.name === 'hardware').map((e) => e.body.stream_id), [streamId, streamId]);
     } finally { anon.close(); }
 });
 
@@ -417,7 +423,8 @@ t('a refused camera word (!lookleft) is said to the viewer like !headup; a done 
     const hardware = () => h.live.effects.slice(before).filter((e) => e.name === 'hardware');
     aliceWs.sendJson({ type: 'chat', message: '!lookleft' });
     await aliceWs.next((x) => x.type === 'system' && x.message === 'It is not your turn at the robot yet.');
-    assert.deepStrictEqual(hardware().map((e) => [e.body.command, e.body.from_subject]), [['button:lookleft', 'usr_01J9AAAAAAAAAAAAAAAAAAAAAA']]);
+    // It names the stream the viewer watches, like every robot word (plan card 84).
+    assert.deepStrictEqual(hardware().map((e) => [e.body.command, e.body.from_subject, e.body.stream_id]), [['button:lookleft', 'usr_01J9AAAAAAAAAAAAAAAAAAAAAA', streamId]]);
     // A done look says nothing, and neither does a channel with no robot.
     const seen = aliceWs.all.length;
     await h.tick(1100);
@@ -470,7 +477,7 @@ t('a !word the robot\'s stage takes (a poll\'s vote) is answered to the viewer, 
     aliceWs.sendJson({ type: 'chat', message: '!algae' });
     await aliceWs.next((x) => x.type === 'system' && x.message === 'You voted Algae wafer.');
     const sent = h.live.effects.slice(before).filter((e) => e.name === 'hardware');
-    assert.deepStrictEqual(sent.map((e) => [e.body.command, e.body.from_subject]), [['button:algae', 'usr_01J9AAAAAAAAAAAAAAAAAAAAAA']]);
+    assert.deepStrictEqual(sent.map((e) => [e.body.command, e.body.from_subject, e.body.stream_id]), [['button:algae', 'usr_01J9AAAAAAAAAAAAAAAAAAAAAA', streamId]]);
 });
 
 t('a !word that is not a channel sound is pressed as the robot button of that name, quietly', async () => {
@@ -480,7 +487,7 @@ t('a !word that is not a channel sound is pressed as the robot button of that na
     const seen = aliceWs.all.length;
     aliceWs.sendJson({ type: 'chat', message: '!ir_light' });
     await h.waitFor(() => hardware().length === 1, 'hardware button effect');
-    assert.deepStrictEqual(hardware().map((e) => [e.body.command, e.body.from_subject, e.body.from_user_id]), [['button:ir_light', 'usr_01J9AAAAAAAAAAAAAAAAAAAAAA', alice.id]]);
+    assert.deepStrictEqual(hardware().map((e) => [e.body.command, e.body.from_subject, e.body.from_user_id, e.body.stream_id]), [['button:ir_light', 'usr_01J9AAAAAAAAAAAAAAAAAAAAAA', alice.id, streamId]]);
     // Live's "no robot" is not said: most channels have no robot and most words are no button.
     await h.settle(aliceWs);
     assert.ok(!aliceWs.all.slice(seen).some((m) => m.type === 'system' && /No robot here/.test(m.message)));

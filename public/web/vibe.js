@@ -833,9 +833,10 @@
     return a;
   }
   function guestAsk(text) {
+    // Busy from the first send, before the script has loaded: a second send then would ask (and count) twice.
     if (guestBusy) return;
+    guestBusy = true;
     guestLib().then(function (G) {
-      guestBusy = true;
       var li = meTurn(text, null); threadEl().appendChild(li);
       var reply = botOf(li);
       var work = el('details', 'ovt-work'); work.open = true;
@@ -852,19 +853,36 @@
         var models = modelsForTurn();
         var picked = models.length > 1 ? 'the ' + models.length + ' models you picked' : models.length ? modelLabel(models[0]) : '';
         var left = d.left == null ? 'Answered as a guest. ' : d.left > 0 ? d.left + ' more today as a guest. ' : 'Your last guest question today. ';
+        // Network's receipt (plan #329): an answer it did not count says so, not that one was spent.
+        if (d.counted === false) left = 'That one did not count. ' + (d.left == null ? '' : left);
         var note = el('p', 'vb-guest-note', picked ? 'Answered by Auto as a guest, not ' + picked + '. ' + left : left);
         note.appendChild(signInLink(picked ? 'Sign in (free) to ask ' + (models.length > 1 ? 'them side by side' : 'it') : 'Sign in (free) for 100 a day'));
         reply.appendChild(note);
       }, function (err) {
         work.remove();
         if (err && err.code === 'guest.cancelled') return;
-        var p = el('p', 'oc-notice oc-error vb-guest-note', (err && err.message) || 'Vibe could not answer right now. Try again in a moment.');
-        p.setAttribute('role', 'alert');
-        if (G.limited(err)) { p.appendChild(document.createTextNode(' ')); p.appendChild(signInLink('Sign in (free)')); }
-        else if (!input.value) { input.value = text; changed(); }
+        // Plan #329 (12-22): a refusal or an empty reply is not an answer, so it is drawn muted, not as an error.
+        // A refusal counted, and the same words would be refused and counted again: they stay out of the box. An empty
+        // reply did not count: the words go back to be asked another way. Nothing left today: only the sign-in.
+        // (An ov-guest-ask.js without kind(): limited or failed, as before.)
+        var kind = typeof G.kind === 'function' ? G.kind(err) : G.limited(err) ? 'limited' : 'failed';
+        // Muted by its code too: a refusal or an empty reply that left none today is still not an answer.
+        var code = err && err.code;
+        var none = kind === 'refused' || kind === 'empty' || code === 'guest.answer_refused' || code === 'guest.answer_empty';
+        var words = (err && err.message) || 'Vibe could not answer right now. Try again in a moment.';
+        // Network's words carry the receipt; where they do not (only its fields came), say it from them.
+        if (err && typeof err.counted === 'boolean' && !/\bcount/i.test(words)) {
+          words += err.left == null ? (err.counted ? ' That counted.' : ' That did not count.')
+            : ' That ' + (err.counted ? 'counted' : 'did not count') + ': ' + (err.left === 0 ? 'no' : err.left) + ' guest question' + (err.left === 1 ? '' : 's') + ' left today.';
+        }
+        var p = el('p', none ? 'vb-guest-note is-none' : 'oc-notice oc-error vb-guest-note', words);
+        p.setAttribute('role', none ? 'status' : 'alert');
+        if (kind !== 'failed') { p.appendChild(document.createTextNode(' ')); p.appendChild(signInLink(kind === 'limited' ? 'Sign in (free)' : 'Sign in (free) to ask more')); }
+        if ((kind === 'empty' || kind === 'failed') && !input.value) { input.value = text; changed(); }
         reply.appendChild(p);
       }).then(function () { guestBusy = false; toBottom(); });
     }, function () {
+      guestBusy = false;
       // No guest core here: sign in as before, the draft kept.
       store(function (s) { s.setItem(DRAFT, text); });
       location.href = '/auth/login?next=' + encodeURIComponent(location.pathname);
