@@ -280,6 +280,11 @@ module.exports = {
         // speaks; the whole answer stays in the person's Vibe chat. 0 (the default) =
         // no word cap, only the 4000-character contract limit. Between 20 and 400 when set.
         vibeVoiceMaxWords: ((n) => (n > 0 ? Math.min(400, Math.max(20, n)) : 0))(int(process.env.CHAT_VIBE_VOICE_MAX_WORDS, 0)),
+        // A person's own Vibe chat (server/rooms/vibe-length.js): the most words Vibe's answer there may have, as it
+        // streams, when it is posted or stopped, and each model's in a comparison, enforced on the answer itself, its
+        // closing notice counted in them. Separate from a room's AI members and from the spoken answer's cap. 0 (the
+        // default) = no word cap, only the 8000 characters an answer is held to. Between 20 and 1500 when set.
+        vibeChatMaxWords: ((n) => (n > 0 ? Math.min(1500, Math.max(20, n)) : 0))(int(process.env.CHAT_VIBE_CHAT_MAX_WORDS, 0)),
     },
     bench: {
         url: strip(process.env.OV_BENCH_URL || 'https://bench.openvibe.services'),

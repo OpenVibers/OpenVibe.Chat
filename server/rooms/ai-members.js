@@ -25,7 +25,9 @@
  *   - Off with CHAT_AI_MEMBERS=0, and without the OAuth client secret (no token to call AI with).
  *   - A Vibe chat (server/rooms/vibe.js, rooms.assistant = 1): its member, Vibe, answers every message without being
  *     named, with Vibe's own instructions (vibePrompt), a longer transcript and answer, PER_PERSON_HOUR_VIBE an hour and
- *     config.ai.vibeRepliesPerDay a day for the person across all their Vibe chats instead of the room's cap.
+ *     config.ai.vibeRepliesPerDay a day for the person across all their Vibe chats instead of the room's cap. With
+ *     CHAT_VIBE_CHAT_MAX_WORDS set, its answer is held to that many words as it streams, when it is posted and when it
+ *     is stopped (server/rooms/vibe-length.js).
  *
  * Room messages written by an AI member have user_id 0 and the member's name (rooms.js MSG_SELECT joins it).
  */
@@ -35,6 +37,7 @@ const aiClient = require('../ai/client');
 const credentials = require('../ai/credentials');
 const aiTools = require('./ai-tools');
 const vibeResults = require('./vibe-results');
+const vibeLength = require('./vibe-length');
 
 const MAX_PER_ROOM = 3;
 const TRANSCRIPT = 30;
@@ -444,12 +447,17 @@ async function afterPost(room, message, user, deps = {}) {
         // DELTA_MS), until the finished message replaces it.
         let lastDelta = 0;
         let pending = null;
+        let shown = null;
         const onText = vibe ? (sofar) => {
             pending = sofar;
             const now = Date.now();
             if (now - lastDelta < DELTA_MS) return;
             lastDelta = now;
-            broadcast({ type: 'room_ai_delta', room: room.slug, name: member.name, text: String(pending).slice(0, 8000) });
+            // Never past CHAT_VIBE_CHAT_MAX_WORDS, so the chat never shows words the posted answer takes back.
+            const text = vibeLength.streaming(String(pending).slice(0, 8000));
+            if (text === shown) return;
+            shown = text;
+            broadcast({ type: 'room_ai_delta', room: room.slug, name: member.name, text });
         } : null;
         // Stop (stop(), the chat's Stop button): the answer so far is kept, marked as stopped, and the run is cancelled.
         const controller = vibe ? new AbortController() : null;
@@ -462,20 +470,22 @@ async function afterPost(room, message, user, deps = {}) {
         if (controller && controller.signal.aborted) {
             const sofar = clean(pending || '', 7900);
             if (sofar && !own) await require('./vibe').countReply(user);
-            return await say(sofar ? `${sofar}${STOPPED_MARK}` : STOPPED_EMPTY, steps && steps.steps.length ? steps : null);
+            return await say(sofar ? vibeLength.stopped(sofar, STOPPED_MARK) : STOPPED_EMPTY, steps && steps.steps.length ? steps : null);
         }
         // A plain "remember that …" is kept even when the model only promised it (small models often do).
         if (memory !== null && text && !called.has('remember')) {
             const note = vibeMemory.fromRequest(message.message);
             if (note && (await vibeMemory.add(user, note, { source: 'vibe', roomId: room.id }).catch(() => ({}))).note && steps) require('./how').step(steps, 'remember');
         }
+        // Chat's own lines after the answer (a reminder or a timer really set): kept whole, after the answer is held to length.
+        let receipts = '';
         // A plain "remind me …" is set even when the model only promised it (small models often do); the answer says so.
         if (vibe && text && Number(room.owner_id) === Number(user.id) && !called.has('set_reminder')) {
             const words = require('./vibe-reminders').fromRequest(message.message);
             if (words) {
                 const set = await require('./vibe-reminders').create(user.subject_id || null, { text: words, timezone: deps.timezone || null }).catch(() => ({}));
                 if (set && set.reminder) {
-                    text = `${text}\n\n⏰ Reminder set: **${set.reminder.title}**, ${String(set.reminder.when).replace(/^./, (c) => c.toLowerCase())}. Snooze or stop it on [openvibe.today](https://openvibe.today/me#reminders).`;
+                    receipts += `\n\n⏰ Reminder set: **${set.reminder.title}**, ${String(set.reminder.when).replace(/^./, (c) => c.toLowerCase())}. Snooze or stop it on [openvibe.today](https://openvibe.today/me#reminders).`;
                     const entry = vibeResults.ofTool('set_reminder', { reminder: set.reminder });
                     if (entry) results.push(entry);
                 }
@@ -491,12 +501,12 @@ async function afterPost(room, message, user, deps = {}) {
                     ? timer.stop(user.subject_id || null).catch(() => ({}))
                     : timer.start(user.subject_id || null, want).catch(() => ({})));
                 if (set && set.timer) {
-                    text = `${text}\n\n⏱ ${set.said}`;
+                    receipts += `\n\n⏱ ${set.said}`;
                     // What Vibe really did (the timer it started): kept with the answer, as the chips.
                     const entry = vibeResults.ofTool('start_timer', set);
                     if (entry) results.push(entry);
                 } else if (set && set.stopped) {
-                    text = `${text}\n\n⏱ ${set.said}`;
+                    receipts += `\n\n⏱ ${set.said}`;
                     const entry = vibeResults.ofTool('stop_timer', set);
                     if (entry) results.push(entry);
                 }
@@ -525,6 +535,12 @@ async function afterPost(room, message, user, deps = {}) {
             return await say(vibe
                 ? 'I could not reach your model just now (your key may be out of today\'s budget, or the provider did not answer). Try again later, or switch me back to OpenVibe\'s model in Settings, under "Your AI key".'
                 : 'I could not reach my model just now (its key may be out of today\'s budget, or the provider did not answer). Try again later, or the room\'s owner can switch me to OpenVibe\'s model.');
+        }
+        if (vibe) {
+            // A person's own Vibe chat: held to CHAT_VIBE_CHAT_MAX_WORDS here, whatever the model wrote (vibe-length.js).
+            const answer = vibeLength.held(text);
+            if (answer !== text) console.log(`[Vibe] room ${room.id}: an answer held to ${config.ai.vibeChatMaxWords} words`);
+            text = `${answer}${receipts}`;
         }
         if (!own) await countReply(room);
         if (vibe && !own) await require('./vibe').countReply(user);

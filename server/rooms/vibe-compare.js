@@ -65,7 +65,7 @@ async function run(room, user, asked, models, prefs) {
             const messages = [...(prefs.system_prompt ? [{ role: 'system', content: prefs.system_prompt }] : []), ...previous, { role: 'user', content: asked.message }];
             const result = await ai.complete({ model, messages, subject: user.subject_id, temperature: prefs.temperature });
             await db.run(`UPDATE vibe_model_turns SET status = 'finished', text = ?, provider = ?, cost_usd = ?, ms = ?, run_id = ?
-                WHERE message_id = ? AND model = ?`, [result.text.slice(0, 8000), result.provider, result.cost_usd, result.ms, result.run_id, asked.id, model]);
+                WHERE message_id = ? AND model = ?`, [require('./vibe-length').held(result.text.slice(0, 8000)), result.provider, result.cost_usd, result.ms, result.run_id, asked.id, model]);
         } catch (err) {
             await db.run("UPDATE vibe_model_turns SET status = 'failed', error = ? WHERE message_id = ? AND model = ?",
                 [String(err.message || 'The model could not answer').slice(0, 250), asked.id, model]);

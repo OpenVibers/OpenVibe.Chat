@@ -107,17 +107,19 @@ function wordCount(text) {
  * more than Bot speaks (SPOKEN_MAX characters, the notice kept inside it). Too long: cut back to the last sentence's end
  * when that keeps at least half, else after the last whole word with "…" (inside one word only when a single word is
  * longer than Bot speaks, and then between graphemes), then the notice: REST, or STOPPED_REST for a stopped answer.
+ * `notice` given (a Vibe chat's own answer, server/rooms/vibe-length.js): that notice instead ('' for none), and no
+ * stopped answers; `chars`: a character bound other than what Bot speaks.
  */
-function capWords(text, max, { stopped = false } = {}) {
+function capWords(text, max, { stopped = false, notice: own = null, chars = SPOKEN_MAX } = {}) {
     const s = String(text || '').trim();
     if (!(max > 0)) return s;
-    if (s.length <= SPOKEN_MAX && wordCount(s) <= max) return s;
-    stopped = stopped || s.endsWith(STOPPED_TAIL);
+    if (s.length <= chars && wordCount(s) <= max) return s;
+    stopped = own === null && (stopped || s.endsWith(STOPPED_TAIL));
     const body = stopped && s.endsWith(STOPPED_TAIL) ? s.slice(0, -STOPPED_TAIL.length).trimEnd() : s;
-    let notice = stopped ? STOPPED_REST : REST;
+    let notice = own !== null ? own : stopped ? STOPPED_REST : REST;
     if (wordCount(notice) >= max) notice = '';   // config keeps max at 20 or more; below the notice's own words, no notice
     const words = max - wordCount(notice);
-    const room = SPOKEN_MAX - notice.length - 2;   // the line break before the notice, and "…"
+    const room = chars - notice.length - 2;   // the line break before the notice, and "…"
     let n = 0;
     let inRun = false;
     let inWords = 0;
@@ -301,3 +303,4 @@ module.exports.capWords = capWords;
 module.exports.wordCount = wordCount;
 module.exports.spoken = spoken;
 module.exports.chatFor = chatFor;   // dm-vibe.js: "Vibe in your chat with …"
+module.exports.wordCount = wordCount;
