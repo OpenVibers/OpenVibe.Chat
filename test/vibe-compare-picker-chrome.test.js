@@ -1,5 +1,7 @@
 'use strict';
-// The pinned Shared picker used to turn [Auto, Economy] into a singleton Economy POST.
+// The pinned Shared picker used to turn [Auto, Economy] into a singleton Economy POST. In the pinned release the
+// routing modes (Auto, Economy) are no Compare rows at all: Compare lists models only, and until one is picked the
+// chip, the saved choice and the message keep the one mode that was chosen before.
 // Run the actual Shared assets and Chat composer against inert local handlers.
 const assert = require('node:assert/strict');
 const http = require('node:http');
@@ -12,8 +14,8 @@ if (process.env.OV_SKIP_BROWSER === '1' || !chrome.findChrome()) {
     console.log('vibe-compare-picker-chrome: skipped (Chrome unavailable)');
     process.exit(0);
 }
-const AUTO = 'openvibe/auto', ECONOMY = 'openvibe/economy', BALANCED = 'openvibe/balanced';
-const options = [[AUTO, 'Auto'], [ECONOMY, 'Economy'], [BALANCED, 'Balanced']].map(([model, name]) => ({ model, name, source: 'openvibe' }));
+const AUTO = 'openvibe/auto', ECONOMY = 'openvibe/economy', BALANCED = 'openvibe/balanced', QUALITY = 'openvibe/quality';
+const options = [[AUTO, 'Auto'], [ECONOMY, 'Economy'], [BALANCED, 'Balanced'], [QUALITY, 'Quality']].map(([model, name]) => ({ model, name, source: 'openvibe' }));
 const byPath = new Map();
 const shared = path.dirname(require.resolve('openvibe-shared/browser-harness'));
 for (const name of ['ov-ai-choice.js', 'ov-ai-choice.css', 'theme-loader.js', 'kit.css']) byPath.set('/' + name, fs.readFileSync(path.join(shared, name)));
@@ -21,7 +23,7 @@ byPath.set('/web/vibe.js', fs.readFileSync(path.join(__dirname, '../public/web/v
 const picker = render({ task: 'chat.reply', label: 'Vibe', endpoint: '/api/vibe/choices', saveEndpoint: '/api/vibe/choices', compare: 3, sources: ['openvibe'] });
 const posts = [];
 const pageState = { chat: { view: 'vibe', signedIn: true, room: 'fixture', models: [], enabled: true } };
-const roomPath = '/vibe/fixture', newPath = '/vibe', messagesPath = '/api/chat/rooms/fixture/messages', agentPath = '/api/chat/vibe/fixture/ask';
+const roomPath = '/vibe/fixture', newPath = '/vibe', messagesPath = '/api/chat/rooms/fixture/messages', agentPath = '/api/chat/vibe/fixture/ask', startPath = '/api/chat/vibe';
 const server = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://fixture.test'), p = u.pathname;
     const json = (body, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
@@ -32,7 +34,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p === '/api/vibe/choices') {
         return json({ choice: options[0], recommended: options[0], options: { openvibe: options } });
     }
-    if (req.method === 'POST' && ['/api/vibe/settings', '/api/vibe/ask', '/api/vibe/pick', messagesPath, agentPath].includes(p)) {
+    if (req.method === 'POST' && ['/api/vibe/settings', '/api/vibe/ask', '/api/vibe/pick', messagesPath, agentPath, startPath].includes(p)) {
         let raw = '';
         for await (const chunk of req) raw += chunk;
         posts.push({ path: p, body: JSON.parse(raw) });
@@ -59,19 +61,22 @@ const server = http.createServer(async (req, res) => {
         + '<script src="/ov-ai-choice.js" defer></script><script src="/web/vibe.js" defer></script>');
 });
 
-const MODES = { edits: ['compare', 'Economy'], raw: [AUTO, ECONOMY], settings: [[], []], models: [] };
+// raw: what the picker holds; settings: what each edit saves to the room; models: what the message carries (none: Auto).
+const MODES = { edits: ['compare'], raw: AUTO, settings: [[]] };
 const extras = [
-    { edits: ['compare', 'Economy', 'Balanced'], raw: [AUTO, ECONOMY, BALANCED], settings: [[], [], [BALANCED]], models: [BALANCED] },
+    { edits: ['compare', 'Balanced', 'Quality'], raw: [BALANCED, QUALITY], settings: [[], [BALANCED], [BALANCED, QUALITY]], models: [BALANCED, QUALITY] },
     { edits: ['Economy'], raw: ECONOMY, settings: [[ECONOMY]], models: [ECONOMY] },
-    { edits: ['Economy', 'compare'], raw: [ECONOMY], settings: [[ECONOMY], []], models: [] },
+    { edits: ['Economy', 'compare'], raw: ECONOMY, settings: [[ECONOMY], [ECONOMY]], models: [ECONOMY] },
     { ...MODES, resume: true, models: [ECONOMY] },
 ];
 const RESEARCH = { ...MODES, mode: true };
-const CLEAR = { edits: ['Economy', 'Auto'], raw: AUTO, settings: [[ECONOMY], []], clear: true };
+const CLEAR = { edits: ['Economy', 'Auto'], raw: AUTO, settings: [[ECONOMY], []] };
+// A mode chosen first is no lane beside a model picked in Compare.
+const LANE = { edits: ['Economy', 'compare', 'Balanced'], raw: [BALANCED], settings: [[ECONOMY], [ECONOMY], [BALANCED]], models: [BALANCED] };
 // New chat has no room to save into, and its send must start a new chat rather than resume the latest one.
 const NEW_CHAT = [
-    { page: newPath, edits: ['compare', 'Economy'], raw: [AUTO, ECONOMY], settings: [], models: [], fresh: true },
-    { page: newPath, edits: ['compare', 'Economy', 'Balanced'], raw: [AUTO, ECONOMY, BALANCED], settings: [], models: [BALANCED], fresh: true },
+    { page: newPath, edits: ['compare'], raw: AUTO, settings: [] },
+    { page: newPath, edits: ['compare', 'Balanced'], raw: [BALANCED], settings: [], models: [BALANCED], fresh: true },
 ];
 
 (async () => {
@@ -84,7 +89,7 @@ const NEW_CHAT = [
         for (const [i, [width, theme, themeMode]] of views.entries()) {
             const ctx = await browser.newContext(), tab = await chrome.openPage(browser, ctx, { width, height: 844, block: ['https://*/*'] });
             try {
-                for (const [j, test] of [MODES, extras[i], ...(i === 0 ? [CLEAR] : []), ...(i === 3 ? [RESEARCH] : []), ...NEW_CHAT].entries()) {
+                for (const [j, test] of [MODES, extras[i], ...(i === 0 ? [CLEAR, LANE] : []), ...(i === 3 ? [RESEARCH] : []), ...NEW_CHAT].entries()) {
                     const start = posts.length;
                     await tab.goto(origin + (test.page || roomPath) + '?' + new URLSearchParams({ theme, case: j }), { quietMs: 125, maxMs: 7000 });
                     await chrome.eventually(async () => {
@@ -92,10 +97,14 @@ const NEW_CHAT = [
                         assert.deepEqual(await tab.evaluate('[innerWidth, document.documentElement.dataset.themeMode]'), [width, themeMode]);
                     });
                     await tab.evaluate('document.querySelector("[data-ai-open]").click()');
-                    await chrome.eventually(async () => assert.equal(await tab.evaluate('document.querySelectorAll(".ov-ai-option").length'), 3));
+                    await chrome.eventually(async () => assert.equal(await tab.evaluate('document.querySelectorAll(".ov-ai-option").length'), 4));
                     assert.equal(posts.length, start, 'mount and open are not room edits');
                     for (const edit of test.edits) {
-                        if (edit === 'compare') await tab.evaluate('document.querySelector(".ov-ai-switch").click()');
+                        if (edit === 'compare') {
+                            await tab.evaluate('document.querySelector(".ov-ai-switch").click()');
+                            assert.deepEqual(await tab.evaluate('[...document.querySelectorAll(".ov-ai-option strong")].map(n => n.firstChild.textContent.trim()).sort()'),
+                                ['Balanced', 'Quality'], 'Compare offers models only, never Auto or Economy');
+                        }
                         else await tab.evaluate('[...document.querySelectorAll(".ov-ai-option")].find(b => b.querySelector("strong").firstChild.textContent.trim() === ' + JSON.stringify(edit) + ').click()');
                     }
                     const selected = await tab.evaluate('JSON.parse(document.querySelector("[data-ai-value]").value)');
@@ -111,10 +120,11 @@ const NEW_CHAT = [
                     if (test.mode) await tab.evaluate('document.querySelector("input[value=research]").checked = true');
                     await tab.evaluate('(() => { const form = document.getElementById("vb-composer"); form.querySelector("[data-ovt-text]").value = "Fictional test message"; form.requestSubmit(form.querySelector("[data-ovt-send]")); })()');
                     await chrome.eventually(() => assert.equal(posts.length, beforeSend + 1));
-                    assert.equal(posts[beforeSend].path, test.clear ? messagesPath : test.mode ? agentPath : '/api/vibe/ask');
+                    const plain = !test.models && !test.mode;   // Auto: an ordinary message of the room, or the one that starts a new chat
+                    assert.equal(posts[beforeSend].path, plain ? (test.page === newPath ? startPath : messagesPath) : test.mode ? agentPath : '/api/vibe/ask');
                     assert.deepEqual(posts[beforeSend].body.models, test.mode ? undefined : test.models, [width, themeMode, test.edits].join(' '));
                     if (test.mode) assert.equal(posts[beforeSend].body.mode, 'research');
-                    else if (!test.clear) {
+                    else if (!plain) {
                         assert.equal(posts[beforeSend].body.slug, test.page === newPath ? null : 'fixture');
                         assert.equal(posts[beforeSend].body.fresh, test.fresh, 'New chat asks for a new chat; a room page names its room');
                     }

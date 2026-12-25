@@ -77,9 +77,37 @@ async function mentionsInRoom({ room, message, actor, recipients = [] }) {
     for (const p of recipients) await record({ userId: p.id, kind: 'mention', actor, roomId: room.id, messageId: message.id, scope: 'room', excerpt: message.message });
 }
 
+/**
+ * Whether a person may still read the place a reply lands in, with the room and conversation clauses of the feed's
+ * own check (visibleTo): a non-blocked member of a room that is not archived (and of its server, for a channel), or a
+ * participant of the conversation. A person who left or was removed has no row there any more. A lookup that fails
+ * counts as "no": the reply is not recorded for them.
+ */
+async function stillIn(userId, { roomId = null, conversationId = null } = {}) {
+    const me = Number(userId) || 0;
+    if (!me) return false;
+    try {
+        if (roomId) {
+            return !!await db.get(`SELECT 1 AS ok FROM rooms r
+                JOIN room_members rm ON rm.room_id = r.id AND rm.user_id = ? AND rm.role != 'blocked'
+                WHERE r.id = ? AND r.archived_at IS NULL
+                  AND (r.server_id IS NULL OR EXISTS (SELECT 1 FROM chat_server_members sm
+                       WHERE sm.server_id = r.server_id AND sm.user_id = ? AND sm.role != 'blocked'))`, [me, Number(roomId), me]);
+        }
+        if (conversationId) {
+            return !!await db.get('SELECT 1 AS ok FROM dm_participants WHERE conversation_id = ? AND user_id = ?', [Number(conversationId), me]);
+        }
+        return false;
+    } catch (err) {
+        console.warn(`[Activity] membership check: ${err && err.message}`);
+        return false;
+    }
+}
+
 /** A reply in a room or a server channel. `parent` is the message being answered. */
 async function replyInRoom({ room, message, parent, actor }) {
     if (!room || !message || !parent || !actor || !parent.user_id) return;
+    if (!await stillIn(parent.user_id, { roomId: room.id })) return;      // they left the room: nothing for them
     await record({ userId: parent.user_id, kind: 'reply', actor, roomId: room.id, messageId: message.id, parentId: parent.id, scope: 'room', excerpt: message.message });
 }
 
@@ -90,6 +118,7 @@ async function mentionsInDm({ conversationId, message, actor, recipients = [] })
 /** A reply in a direct message. `parent` is the message being answered. */
 async function replyInDm({ conversationId, message, parent, actor }) {
     if (!conversationId || !message || !parent || !actor || !parent.sender_id) return;
+    if (!await stillIn(parent.sender_id, { conversationId })) return;   // they left the conversation: nothing for them
     await record({ userId: parent.sender_id, kind: 'reply', actor, conversationId, messageId: message.id, parentId: parent.id, scope: 'dm', excerpt: message.message });
 }
 
@@ -166,8 +195,8 @@ async function roleGiven({ targetUserId, actor, role, serverId = null, roomId = 
 // ── Reading: the access checks ────────────────────────────────────────────────
 
 /**
- * The current-access clauses for a reader, on alias `a`: their room membership (and server membership unless
- * blocked), their DM participation, a server that still exists, a message that was not deleted, and no block
+ * The current-access clauses for a reader, on alias `a`: their room membership unless blocked (and server membership
+ * unless blocked), their DM participation, a server that still exists, a message that was not deleted, and no block
  * between them and the actor (Network blocks, one way, and Chat's own DM blocks, both ways).
  * → { sql, params } whose placeholders follow the caller's own in the same order.
  */
@@ -184,7 +213,7 @@ function visibleTo(user) {
         OR (b.blocked_id = ? AND b.blocker_id = a.actor_user_id))`);
     params.push(me, me);
     clauses.push(`(a.room_id IS NULL OR (EXISTS (SELECT 1 FROM rooms r WHERE r.id = a.room_id AND r.archived_at IS NULL)
-        AND EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = a.room_id AND rm.user_id = ?)
+        AND EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = a.room_id AND rm.user_id = ? AND rm.role != 'blocked')
         AND (EXISTS (SELECT 1 FROM rooms r2 WHERE r2.id = a.room_id AND r2.server_id IS NULL)
              OR EXISTS (SELECT 1 FROM rooms r3 JOIN chat_server_members sm ON sm.server_id = r3.server_id
                         WHERE r3.id = a.room_id AND sm.user_id = ? AND sm.role != 'blocked'))))`);
@@ -361,6 +390,6 @@ module.exports = {
     mentionsInRoom, replyInRoom, mentionsInDm, replyInDm, mentionsInChat, replyInChat,
     reaction, removeReaction, serverInvite, friendAccept, roleGiven,
     list, unreadCount, markRead,
-    placeOf, dmLabels,
+    placeOf, dmLabels, visibleTo,
     _handleSet: handleSet, _visibleTo: visibleTo,
 };

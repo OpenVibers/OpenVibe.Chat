@@ -50,7 +50,8 @@ async function answers(room, messageIds) {
 
 async function run(room, user, asked, models, prefs) {
     const history = await rooms.history(room, { before: asked.id, limit: 24 });
-    const earlier = await answers(room, history.filter((m) => !m.ai_member_id).map((m) => Number(m.id)));
+    // A question edited after it was compared keeps none of its answers: they were to its earlier wording (vibe-turns.js).
+    const earlier = await answers(room, history.filter((m) => !m.ai_member_id && !m.edited_at).map((m) => Number(m.id)));
     await Promise.allSettled(models.map(async (model) => {
         try {
             const previous = [];

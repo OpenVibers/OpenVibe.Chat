@@ -78,7 +78,7 @@ const STALE_MS = 5 * 60 * 1000;      // a request still queued this long after i
 const MAX_ATTEMPTS = 2;              // claims of one request: its owner may die undelivered once (one replay)
 const LEASE_MS = 30 * 1000;          // a playing row's owner is dead once its lease is this old…
 const HEARTBEAT_MS = 10 * 1000;      // …and a live owner renews it this often (and sweeps dead owners' rows)
-const LOCK_SPACE = 71_440_216;       // pg_advisory_xact_lock(LOCK_SPACE, hashtext(room)): one claim per room at a time
+const LOCK_SPACE = 71_440_216;       // pg_advisory_xact_lock(LOCK_SPACE, hashtext(room)): one claim or enqueue per room at a time
 const KEEP_MS = 7 * 24 * 3600 * 1000;
 const RESUME_GRACE_MS = 8000;        // after a restart, a room with waiting requests resumes by then…
 const RESUME_SETTLE_MS = 1000;       // …or this long after a socket rejoins it
@@ -162,6 +162,7 @@ async function transition(id, to, { error = null, actor = null, durationMs = nul
 // ── Runtime ─────────────────────────────────────────────────────────────────────────────────────
 const performers = {};   // kind → async (row, payload) → { frame, durationMs } | null
 let deliver = null;      // (row, frame) → void
+let limits = null;       // () → { maxRoom, maxPerRequester }: the one pending policy every kind of request is admitted under
 let instanceId = process.env.CHAT_AUDIO_INSTANCE_ID || `${os.hostname()}:${process.env.PORT || 4400}`;
 let clock = () => Date.now();
 let timers = { setTimeout, clearTimeout };   // the pacing, hold and deferral timers (tests drive them by hand)
@@ -201,10 +202,12 @@ function roomJoined(room) {
  * `instanceId` names this process's claims (default: host and port); `clock` (ms) is for tests.
  * `heartbeat: false` leaves lease renewal and the sweep to the caller (tests call tick()); `timers`
  * ({ setTimeout, clearTimeout }) replaces the pacing, hold and deferral timers (tests fire them by hand).
+ * `limits` (() → { maxRoom, maxPerRequester }) is the pending policy enqueue() admits every kind of request under.
  */
-function init({ performers: p, deliver: d, instanceId: id = null, clock: c = null, timers: t = null, heartbeat: beat = true }) {
+function init({ performers: p, deliver: d, instanceId: id = null, clock: c = null, timers: t = null, heartbeat: beat = true, limits: l = null }) {
     Object.assign(performers, p || {});
     deliver = d;
+    if (typeof l === 'function') limits = l;
     if (id) instanceId = String(id);
     if (c) clock = c;
     if (t) timers = { ...timers, ...t };
@@ -254,24 +257,35 @@ async function stop({ graceMs = 3000 } = {}) {
 }
 
 /**
- * Accept a request. Returns { id, queued: true } or { queued: false, reason } — `duplicate` (this
- * room already has this key), `full` (the room or this requester is at its limit).
+ * Accept a request. Returns { id, queued: true, room } or { queued: false, reason } — `duplicate` (this
+ * room already has this key), `full` (the room or this requester is at its limit: `limit` says which, `max` how many).
+ * The limits are the queue's one policy (init's `limits`), read at each request and applied to every kind alike (TTS,
+ * channel !sounds, soundboard clips), and the room's pending count is every kind: whichever kind arrives first, the
+ * room never holds more than maxRoom nor a requester more than maxPerRequester. A caller's own maxRoom/maxPerRequester
+ * replaces the policy's. `start: false` leaves the room's pump to the caller (it announces the request first, then calls pump(room)).
  */
-async function enqueue({ kind, streamId = null, channelUserId = null, requestedBy = null, identityKey = null, label = null, payload = {}, dedupeKey = null, maxRoom = null, maxPerRequester = null, now = Date.now() }) {
+async function enqueue({ kind, streamId = null, channelUserId = null, requestedBy = null, identityKey = null, label = null, payload = {}, dedupeKey = null, maxRoom = null, maxPerRequester = null, start = true, now = Date.now() }) {
     if (!KINDS.includes(kind)) throw new Error(`audio-queue: unknown kind ${kind}`);
     const room = roomKey({ streamId, channelUserId });
     if (!room) return { queued: false, reason: 'no_room' };
+    const policy = (limits && limits()) || {};
+    if (maxRoom == null) maxRoom = policy.maxRoom || null;
+    if (maxPerRequester == null) maxPerRequester = policy.maxPerRequester || null;
     // One transaction: the caps are counted in it, and the unique (room, dedupe_key) index decides a duplicate
     // (ON CONFLICT DO NOTHING: no row back), so two processes enqueueing the same key store one row.
+    // It first takes the room's advisory lock (the one claim() takes): at read committed two requests counted at
+    // once would both see the room's last place free, so the count and the insert happen one request at a time
+    // per room, across every Chat process, and the room and requester limits hold.
     const result = await db.tx(async () => {
+        await db.get('SELECT pg_advisory_xact_lock(?, hashtext(?)) AS locked', [LOCK_SPACE, room]);
         if (dedupeKey && await db.get('SELECT 1 FROM audio_requests WHERE room = ? AND dedupe_key = ?', [room, dedupeKey])) return { queued: false, reason: 'duplicate' };
         if (maxRoom) {
             const n = (await db.get("SELECT COUNT(*) AS n FROM audio_requests WHERE room = ? AND state IN ('queued', 'playing')", [room])).n;
-            if (n >= maxRoom) return { queued: false, reason: 'full' };
+            if (n >= maxRoom) return { queued: false, reason: 'full', limit: 'room', max: Number(maxRoom) };
         }
         if (maxPerRequester && identityKey) {
             const n = (await db.get("SELECT COUNT(*) AS n FROM audio_requests WHERE room = ? AND identity_key = ? AND state IN ('queued', 'playing')", [room, identityKey])).n;
-            if (n >= maxPerRequester) return { queued: false, reason: 'full' };
+            if (n >= maxPerRequester) return { queued: false, reason: 'full', limit: 'requester', max: Number(maxPerRequester) };
         }
         const r = await db.run(
             `INSERT INTO audio_requests (room, stream_id, channel_user_id, kind, state, requested_by, identity_key, label, payload, dedupe_key, created_at)
@@ -282,8 +296,18 @@ async function enqueue({ kind, streamId = null, channelUserId = null, requestedB
         if (!r.changes) return { queued: false, reason: 'duplicate' };
         return { queued: true, id: Number(r.lastInsertRowid), room };
     });
-    if (result.queued) timers.setTimeout(() => { pump(result.room).catch((err) => console.warn('[AudioQueue] pump:', err.message)); }, 0);
+    if (result.queued && start) timers.setTimeout(() => { pump(result.room).catch((err) => console.warn('[AudioQueue] pump:', err.message)); }, 0);
     return result;
+}
+
+/**
+ * Key a request accepted without one (a sound is accepted before its announcement is stored, and is keyed by it):
+ * only a request that has no key yet. → whether it was keyed.
+ */
+async function setKey(id, dedupeKey) {
+    if (!id || !dedupeKey) return false;
+    const r = await db.run('UPDATE audio_requests SET dedupe_key = ? WHERE id = ? AND dedupe_key IS NULL', [dedupeKey, id]);
+    return !!r.changes;
 }
 
 /**
@@ -498,6 +522,6 @@ async function settleAtBoot(now, graceMs) {
 module.exports = {
     STATES, TRANSITIONS, KINDS, STALE_MS, GAP_MS, RESUME_GRACE_MS, RESUME_SETTLE_MS, MAX_ATTEMPTS, LEASE_MS, HEARTBEAT_MS,
     canTransition, roomKey, estimatePlayMs, mp3Bitrate,
-    init, stop, idle, enqueue, pump, claim, skip, clear, report, list, recover, tick, reclaimDead, roomJoined, getRequest, transition,
+    init, stop, idle, enqueue, setKey, pump, claim, skip, clear, report, list, recover, tick, reclaimDead, roomJoined, getRequest, transition,
     get instanceId() { return instanceId; },
 };
