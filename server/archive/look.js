@@ -6,10 +6,10 @@
  * Every page reads without JavaScript: the server prints UTC (or the ?tz= zone), the script only rewrites the times,
  * puts the day headings where the reader's midnight is, copies a link and opens the removal form.
  */
+const { BAR } = require('./blackouts');
 const brands = require('openvibe-shared/brands');
 const glyphs = require('openvibe-shared/glyphs');
 const { esc } = require('../web/layout');
-const { linkProse } = require('./terms-linker');
 
 const PLATFORM_NAMES = { youtube: 'YouTube', kick: 'Kick', twitch: 'Twitch', rs: 'RobotStreamer' };
 const platformName = (slug) => PLATFORM_NAMES[String(slug || '').toLowerCase()] || String(slug || '');
@@ -29,6 +29,8 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-author{font-weight:650;margin-right:.25rem}
 .ov-logs-author a{color:inherit}
 .ov-logs-text{overflow-wrap:anywhere;white-space:pre-wrap}
+.ov-logs-black{display:inline-block;height:1.05em;line-height:1.05em;border-radius:.2em;background:currentColor;opacity:.8;vertical-align:-.16em;user-select:none;overflow:hidden;white-space:nowrap}
+.ov-logs-list.ov-logs-words .ov-logs-line{grid-template-columns:minmax(0,1fr) auto;align-items:center}.ov-logs-words form{margin:0}.ov-logs-words small{display:block;color:var(--dim)}
 .ov-logs-remove-link{display:grid;place-items:center;width:1.75rem;height:1.75rem;margin-top:-.1rem;border-radius:.45rem;color:var(--dim);opacity:.5;font-size:.86rem}
 .ov-logs-remove-link:hover,.ov-logs-remove-link:focus-visible{opacity:1;background:var(--soft);text-decoration:none}
 .ov-logs-day,.ov-logs-in{display:flex;align-items:center;gap:.7rem;font-size:.82rem;color:var(--dim)}
@@ -64,12 +66,16 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-pick label:has(:focus-visible){outline:2px solid var(--accent,currentColor);outline-offset:2px}
 .ov-logs-form button{min-height:2.75rem;justify-self:start}
 .ov-logs mark{background:color-mix(in srgb,#f5c542 42%,transparent);color:inherit;padding:0 .1em;border-radius:.2em}
-.ov-logs .ov-term{color:inherit;text-decoration:underline;text-decoration-style:dotted;text-underline-offset:2px}
+.ov-logs .ov-term{color:inherit;text-decoration:underline dotted;text-underline-offset:2px}
 .ov-logs-removal{margin-top:1.6rem;border-top:1px solid var(--l)}
 .ov-logs-removal summary{display:flex;align-items:center;gap:.5rem;min-height:2.75rem;cursor:pointer;color:var(--dim);list-style:none}
 .ov-logs-removal summary::-webkit-details-marker{display:none}
 .ov-logs-note{margin:0 0 1rem;padding:.7rem .85rem;border:1px solid var(--l);border-radius:.7rem;background:var(--soft)}
 .ov-logs-empty{padding:1.4rem 0;color:var(--dim)}
+.ov-logs-from{margin:0 0 1.4rem}
+.ov-logs-from dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:.6rem 1.25rem;margin:0 0 .9rem}
+.ov-logs-from dt{color:var(--dim);font-size:.86rem}.ov-logs-from dd{margin:0;overflow-wrap:anywhere}
+.ov-logs-from p{margin:0 0 .5rem;line-height:1.5}
 .ov-logs-vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media (max-width:480px){.ov-logs-line{grid-template-columns:minmax(0,1fr) 1.75rem;padding:.4rem .25rem}.ov-logs-body{grid-column:1;grid-row:1}.ov-logs-at{float:right;padding:.16rem 0 0 .6rem}.ov-logs-remove-link{grid-column:2;grid-row:1}}`;
 
@@ -90,6 +96,8 @@ const dayWords = (ts, tz = null) => fmt(isoOf(ts), tz, LONG_DAY);
 const dayTitle = (day) => fmt(`${day}T12:00:00Z`, null, { ...LONG_DAY, year: 'numeric' });
 const dayChip = (day) => fmt(`${day}T12:00:00Z`, null, { month: 'short', day: 'numeric' });
 const whenWords = (ts, tz = null) => fmt(isoOf(ts), tz, { month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+/** To the second, for "Where this line came from": 'December 20, 2026 at 10:20:05' in UTC or the ?tz= zone. */
+const exactWords = (ts, tz = null) => fmt(isoOf(ts), tz, { month: 'long', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 const tzQuery = (tz) => (tz ? `?tz=${encodeURIComponent(tz)}` : '');
 const icon = (name) => glyphs.svg(name, { size: 16 });
 
@@ -102,6 +110,7 @@ function platformMark(slug) {
 }
 
 function authorHref(a, tz = null) {
+    if (String(a.name || '').includes(BAR)) return null;   // the address would be the covered name
     if (a.kind === 'relay') return `/logs/u/${encodeURIComponent(a.name || '')}?platform=${encodeURIComponent(a.platform || '')}${tz ? `&tz=${encodeURIComponent(tz)}` : ''}`;
     // An account links by its stable subject only: old messages of a renamed account still land on the same page. Rows without
     // a subject have no durable identity (a name link could open the wrong person's history), so the name stays plain.
@@ -109,65 +118,27 @@ function authorHref(a, tz = null) {
     return null;
 }
 function authorHtml(m, tz = null) {
-    const a = m.author || {}, href = authorHref(a, tz), name = esc(a.name || 'guest');
+    const a = m.author || {}, href = authorHref(a, tz), name = bars(esc(a.name || 'guest'));
     return `${a.kind === 'relay' ? `${platformMark(a.platform)} ` : ''}${href ? `<a href="${esc(href)}">${name}</a>` : name}`;
 }
 
-/** Query highlight spans on the raw text (so a phrase can span a link boundary). */
-function highlightSpans(text, q) {
-    const src = String(text == null ? '' : text);
-    const needle = q ? String(q).trim() : '';
-    if (!needle) return [];
-    const lower = src.toLowerCase(), want = needle.toLowerCase();
-    const spans = [];
-    let i = 0;
+/** Covered words (server/archive/blackouts.js) as a bar, with a name for a screen reader. Takes escaped text. */
+const bars = (safe) => safe.split(BAR).join(`<span class="ov-logs-black" role="img" aria-label="covered" title="Covered: private">${BAR}</span>`);
+
+/** Escape text, then mark the (escaped) query's matches. Split/join keeps escaping honest. */
+function markedText(text, q) {
+    const safe = esc(text || '');
+    const needle = q ? esc(String(q).trim()) : '';
+    if (!needle) return safe;
+    const lower = safe.toLowerCase(), want = needle.toLowerCase();
+    let out = '', i = 0;
     for (;;) {
         const at = lower.indexOf(want, i);
-        if (at < 0) break;
-        spans.push([at, at + needle.length]);
+        if (at < 0) { out += safe.slice(i); break; }
+        out += `${safe.slice(i, at)}<mark>${safe.slice(at, at + needle.length)}</mark>`;
         i = at + needle.length;
     }
-    return spans;
-}
-/** Escape a source range and wrap the intersections with highlight spans in <mark>. */
-function markedRange(src, start, end, spans) {
-    let out = '', pos = start;
-    for (const [a, b] of spans || []) {
-        const s = Math.max(a, start), e = Math.min(b, end);
-        if (e <= s || e <= pos) continue;
-        const from = Math.max(s, pos);
-        if (from > pos) out += esc(src.slice(pos, from));
-        out += `<mark>${esc(src.slice(from, e))}</mark>`;
-        pos = e;
-    }
-    if (pos < end) out += esc(src.slice(pos, end));
     return out;
-}
-/** Escape text, then mark the query's matches (plain-text fallback, no term links). */
-function markedText(text, q) {
-    const src = String(text == null ? '' : text);
-    const spans = highlightSpans(src, q);
-    if (!spans.length) return esc(src);
-    return markedRange(src, 0, src.length, spans);
-}
-function linkedTextHtml(text, { q = '', matcher = null, self = null, mentions = null } = {}) {
-    const src = String(text == null ? '' : text);
-    let parts;
-    if (!matcher || !matcher.size) parts = [{ start: 0, end: src.length, text: src }];
-    else {
-        try { parts = linkProse(src, { matcher, self }); }
-        catch { parts = [{ start: 0, end: src.length, text: src }]; }
-    }
-    const spans = highlightSpans(src, q);
-    let html = '';
-    for (const part of parts) {
-        const inner = markedRange(src, part.start, part.end, spans);
-        if (part.term && part.term.url) {
-            html += `<a class="ov-term" href="${esc(part.term.url)}" data-ov-term="${esc(part.term.id)}" data-ov-tip="${esc(part.term.label)}"${part.term.summary ? ` data-ov-tip-sub="${esc(part.term.summary)}"` : ''}>${inner}</a>`;
-            if (mentions && !mentions.has(part.term.id)) mentions.set(part.term.id, part.term);
-        } else html += inner;
-    }
-    return html;
 }
 
 /** Where a line was said: { key, name, href, platform }. A channel on an outside platform links to its day. */
@@ -184,11 +155,11 @@ function placeOf(m, tz = null) {
 }
 const placeHtml = (p) => `${p.platform ? platformMark(p.platform) : icon(p.key === 'global' ? 'globe' : 'hash')} ${p.href ? `<a href="${esc(p.href)}">${esc(p.name)}</a>` : esc(p.name)}${p.platform ? ` on ${esc(platformName(p.platform))}` : ''}`;
 
-function line(m, { q = '', target = false, tz = null, matcher = null, self = null, mentions = null, mentionsOnlyTarget = false } = {}) {
+function line(m, { q = '', target = false, tz = null } = {}) {
     const href = `/logs/m/${esc(m.ref)}${tzQuery(tz)}`;
     const at = `<a class="ov-logs-at" href="${href}" title="Open this line"><time datetime="${esc(isoOf(m.timestamp))}">${esc(clockOf(m.timestamp, tz))}</time></a>`;
     return `<li class="ov-logs-line${target ? ' ov-logs-target" id="target"' : `" id="${esc(m.ref)}"`}>${at}`
-        + `<div class="ov-logs-body"><span class="ov-logs-author">${authorHtml(m, tz)}</span> <span class="ov-logs-text">${linkedTextHtml(m.text, { q, matcher, self, mentions: mentionsOnlyTarget && !target ? null : mentions })}</span></div>`
+        + `<div class="ov-logs-body"><span class="ov-logs-author">${authorHtml(m, tz)}</span> <span class="ov-logs-text">${bars(markedText(m.text, q))}</span></div>`
         + `<a class="ov-logs-remove-link" href="${href}#request-removal" title="Request removal">${icon('flag')}<span class="ov-logs-vh">Request removal</span></a></li>`;
 }
 
@@ -196,13 +167,13 @@ function line(m, { q = '', target = false, tz = null, matcher = null, self = nul
  * The lines, with a heading where the day changes and where the channel does. `place`: the key of the place the page is
  * already about, so its own name is not repeated; `target`: the ref to mark.
  */
-function messageList(rows, { q = '', tz = null, place = null, target = null, matcher = null, self = null, mentions = null, mentionsOnlyTarget = false } = {}) {
+function messageList(rows, { q = '', tz = null, place = null, target = null } = {}) {
     let day = null, at = place, out = '';
     for (const m of rows) {
         const d = dayWords(m.timestamp, tz), p = placeOf(m, tz);
         if (d !== day) { out += `<li class="ov-logs-day">${esc(d)}</li>`; day = d; }
         if (p.key !== at) { out += `<li class="ov-logs-in">${placeHtml(p)}</li>`; at = p.key; }
-        out += line(m, { q, tz, target: target === m.ref, matcher, self, mentions, mentionsOnlyTarget });
+        out += line(m, { q, tz, target: target === m.ref });
     }
     return `<ul class="ov-logs-list">${out}</ul>`;
 }
@@ -232,6 +203,6 @@ var c=r.querySelector('[data-copy]');if(c&&navigator.clipboard){c.hidden=false;c
 })()</script>`;
 
 module.exports = {
-    CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, clockOf, dayTitle, dayChip, whenWords, tzQuery, icon,
-    platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote,
+    CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, clockOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
+    platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote, bars,
 };

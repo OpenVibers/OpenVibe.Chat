@@ -124,12 +124,15 @@ async function boot({ env = {} } = {}) {
     // Presence for the Network endpoint Chat reads (network.presence.read). Tests set rows here; the
     // visibility rule itself is Network's and is tested there, so the stub answers the subjects asked for.
     // The public term registry (plan-link-graph-1218): GET /api/v1/terms is open (no token).
-    const netTerms = { doc: { version: 'test-1', terms: [] }, calls: 0, down: false };
+    const netTerms = { doc: { version: 'test-1', count: 0, terms: [] }, calls: 0, down: false };
     const netPresence = { rows: new Map(), calls: [] };
     // The consent check (network.consent@1, capability network.consent.read): Chat's room insight asks
     // which authors allowed ai.train on kind chat. Tests put subjects in h.consent.allowed; h.consent.down
     // makes the call fail, which must leave everyone out (fail closed).
     const netConsent = { allowed: new Set(), calls: [], down: false };
+    // "Use my public posts for AI training" (network.ai_training.read): subject -> { use, revision }; a person not in
+    // h.aiTraining.people is on at revision 0, as every account starts. h.aiTraining.down makes the check fail.
+    const netAiTraining = { people: new Map(), calls: [], down: false };
     // The Network's unread count for a person (the menu's bell, and the Activity dot): null means the Network does
     // not answer it, so Chat falls back to its own count.
     let netUnread = null;
@@ -173,6 +176,20 @@ async function boot({ env = {} } = {}) {
             const allowed = {};
             for (const s of Array.isArray(body.subjects) ? body.subjects : []) allowed[s] = netConsent.allowed.has(s);
             return res.end(JSON.stringify({ purpose: body.purpose, kind: body.kind, allowed, checked_at: new Date().toISOString() }));
+        }
+        if (req.url === '/internal/ai-training/check') {
+            const v = serviceAuth2(req.headers.authorization);
+            if (!v.ok) { res.statusCode = 401; return res.end(JSON.stringify({ error: v.code })); }
+            if (!(v.claims.cap || []).includes('network.ai_training.read')) { res.statusCode = 403; return res.end(JSON.stringify({ error: 'capability.denied' })); }
+            if (netAiTraining.down) { req.socket.destroy(); return; }
+            let body = {}; try { body = JSON.parse(raw || '{}'); } catch { body = {}; }
+            netAiTraining.calls.push(body);
+            const subjects = {};
+            for (const s of Array.isArray(body.subjects) ? body.subjects : []) {
+                const p = netAiTraining.people.get(s) || { use: true, revision: 0 };
+                subjects[s] = { use_for_training: p.use, revision: p.revision };
+            }
+            return res.end(JSON.stringify({ subjects, checked_at: new Date().toISOString() }));
         }
         if (req.url === '/internal/identity/resolve' || req.url.startsWith('/internal/identity/resolve?')) {
             const url = new URL(req.url, ISS);
@@ -438,6 +455,7 @@ async function boot({ env = {} } = {}) {
     const h = {
         tmp, keys, live, network, liveServer, tokenRequests, serviceToken, ISS, netModules, netPresence, netTerms,
         consent: netConsent,
+        aiTraining: netAiTraining,
         /** What the Network answers for a person's unread count (null: it does not answer). */
         setNetUnread(n) { netUnread = n; },
         /** The term registry the stub Network serves at GET /api/v1/terms. */
@@ -593,7 +611,10 @@ async function boot({ env = {} } = {}) {
     /** The environment a process this test spawns needs to reach the same database (a script, a second Chat). */
     h.childDbEnv = async () => (globalThis.__ovChatTestChildEnv ? await globalThis.__ovChatTestChildEnv() : {});
     h.freePort = () => new Promise((r) => { const s = http.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
-    h.spawnChat = async ({ port, env = {} } = {}) => {
+    // port 0 (or none): the system picks a free one as the child listens (no window in which another test's server takes
+    // it); child.port says which. Ready means this child said it listens on that port: test files run side by side, and a
+    // /health answer alone may come from another file's Chat that holds the port (this child then dies of EADDRINUSE).
+    h.spawnChat = async ({ port = 0, env = {} } = {}) => {
         const { spawn } = require('child_process');
         // The same database as this process (test/helpers/pg-preload.mjs): the run's schema, or this PGlite over a socket.
         const dbEnv = await h.childDbEnv();
@@ -607,14 +628,21 @@ async function boot({ env = {} } = {}) {
         child.stderr.on('data', (c) => { child.log += c; });
         child.exited = new Promise((r) => child.on('exit', (code, signal) => r({ code, signal })));
         h.children.push(child);
-        h.port = port;
-        h.base = `http://127.0.0.1:${port}`;
+        const listening = () => {
+            const m = /\[Chat\] listening on http:\/\/127\.0\.0\.1:(\d+) /.exec(child.log);
+            return m && (!port || Number(m[1]) === port) ? Number(m[1]) : null;
+        };
         const until = Date.now() + 20000;
         for (;;) {
-            try { const r = await fetch(`${h.base}/health`); if (r.ok) break; } catch { /* not up yet */ }
-            if (child.exitCode != null || Date.now() > until) throw new Error(`Chat did not start:\n${child.log}`);
+            if (child.exitCode != null || child.signalCode != null || Date.now() > until) throw new Error(`Chat did not start:\n${child.log}`);
+            const own = listening();
+            if (own) {
+                try { const r = await fetch(`http://127.0.0.1:${own}/health`); if (r.ok) { child.port = own; break; } } catch { /* not up yet */ }
+            }
             await new Promise((r) => setTimeout(r, 100));
         }
+        h.port = child.port;
+        h.base = `http://127.0.0.1:${child.port}`;
         return child;
     };
     /** SIGTERM a spawned Chat and wait for it to exit. */

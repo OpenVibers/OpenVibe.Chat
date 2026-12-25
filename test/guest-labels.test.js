@@ -89,6 +89,7 @@ const frames = (ws) => ws.got.map((m) => JSON.parse(m));
     db.saveChatMessage = async (row) => { saved.push(row); return { lastInsertRowid: 90 + saved.length }; };
     ctx.getStreamById = async (id) => ({ id, user_id: 5, username: 'owner' });
     ctx.isIpBanned = () => false;
+    ctx.isStreamListed = async () => true;   // no database here: a listed stream, as most are (migration 0130)
     audioQueue.enqueue = async () => {};
     chatServer._getChannelChatSettings = async () => ({});
     soundboard.isConfigured = () => true;

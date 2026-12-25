@@ -293,6 +293,10 @@ function apiBridge(apiRouter, apiPath, { body, ok, fail }) {
  * A file address (robots.txt, sitemap.xml, /.well-known/…), not a page: it never has a Markdown twin. A trailing slash
  * does not make it a page: Express routes /robots.txt/ to /robots.txt, so it is the same file (SEARCH-02 review, 12-22).
  */
+// A request this router sent to the agent layer for its Markdown-first Accept alone, and one the layer sent back.
+const PREFERS_MARKDOWN = Symbol('prefers Markdown');
+const TWIN_DECLINED = Symbol('no twin, the page');
+
 const isFilePath = (p) => { const f = p.replace(/\/+$/, ''); return /\.[a-z0-9]{1,12}$/i.test(f) || /^\/\.well-known\//i.test(f); };
 
 function createWebRoutes({ config }) {
@@ -302,13 +306,25 @@ function createWebRoutes({ config }) {
     // rest of /.well-known/ is this router's — security.txt above all).
     // A preference alone is for pages: a file (robots.txt, llms.txt, sitemap.xml, security.txt) has no twin, and
     // sent to the layer it answered an agent's Markdown-first Accept with the JSON 404 (SEARCH-02, 12-22).
+    // A page the layer has no twin for (a signed-in person's /messages, /settings, a private room) comes back here by
+    // pagesAfterTwin below and is the page itself, in HTML: before 12-23 the layer's "no twin" went on to the JSON 404.
     router.use((req, res, next) => {
+        if (req[TWIN_DECLINED]) return next();
         const p = String(req.path || '');
         const agentPath = p === '/.well-known/agent.json' || p === '/.well-known/mcp.json' || p === '/.well-known/mcp';
-        if (agentPath || p.endsWith('.md') || (req.query && req.query.format === 'markdown')
-            || (!isFilePath(p) && req.accepts(['html', 'text/markdown']) === 'text/markdown')) return next('router');
+        if (agentPath || p.endsWith('.md') || (req.query && req.query.format === 'markdown')) return next('router');
+        if (!isFilePath(p) && req.accepts(['html', 'text/markdown']) === 'text/markdown') {
+            req[PREFERS_MARKDOWN] = true;
+            return next('router');
+        }
         return next();
     });
+    /** Mounted after the agent layer: a reader who only preferred Markdown, and got no twin, gets the page. */
+    router.pagesAfterTwin = (req, res, next) => {
+        if (!req[PREFERS_MARKDOWN] || req[TWIN_DECLINED] || res.headersSent) return next();
+        req[TWIN_DECLINED] = true;
+        return router(req, res, next);
+    };
     const site = config.web.baseUrl;
     const siteOrigin = (() => { try { return new URL(site).origin; } catch { return null; } })();
     const webConfig = { ...config, baseUrl: site };
@@ -512,7 +528,7 @@ ${composer}`,
             });
         })() : '';
         await page(req, res, 200, {
-            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true,
+            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true, scripts: ['emote-picker.js'],
             description: 'Free chat rooms and group chat on OpenVibe.Chat: chat with everyone on the network, start a server with text and voice channels, message friends and call them. Free and open source.',
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
@@ -638,7 +654,7 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
         const requests = contacts.requests || [];
         // A friend request is answered in place (2026-11-15 redo): Accept or Decline, and the page comes back here.
         const answerForm = (r, act, label, quiet) => `<form class="oc-inline" method="post" action="/messages/contacts/${Number(r.id)}/${act}"><input type="hidden" name="next" value="/activity"><button type="submit"${quiet ? ' class="oc-button--quiet"' : ''}>${label}</button></form>`;
-        const requestRows = requests.map((r) => `<li class="oc-row oc-act-row"><span class="oc-act-who">${ui.initials(r.display_name || r.username || '?', null, { avatarUrl: r.avatar_url })}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(r, r.username)}>${esc(r.display_name || r.username || '?')}</strong></span><span class="oc-row-sub">@${esc(r.username || '')} asked to be your friend</span></span></span><span class="oc-act-answer">${answerForm(r, 'accept', 'Accept', false)}${answerForm(r, 'remove', 'Decline', true)}</span></li>`);
+        const requestRows = requests.map((r) => `<li class="oc-row oc-act-row"><span class="oc-act-who">${ui.initials(r.display_name || r.username || '?', null, { avatarUrl: r.avatar_url, subject: shell.subjectOf(r) })}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(r, r.username)}>${esc(r.display_name || r.username || '?')}</strong></span><span class="oc-row-sub">@${esc(r.username || '')} asked to be your friend</span></span></span><span class="oc-act-answer">${answerForm(r, 'accept', 'Accept', false)}${answerForm(r, 'remove', 'Decline', true)}</span></li>`);
         const convRows = dms.filter((d) => d.unread).map((d) => convRow({ href: `/messages/${d.id}`, title: d.title, preview: d.preview, at: d.at, unread: d.unread, personPresence: d.presence, avatarUrl: d.avatarUrl, who: d.who || null }));
         const serverBlocks = busy.map((sv, i) => `<li class="oc-act-server"><a class="oc-act-server-head" href="/s/${esc(sv.slug)}">${ui.serverMark(sv)}<strong>${esc(sv.name)}</strong></a>
 <ul class="oc-act-chans">${busyChannels[i].map((ch) => `<li><a class="oc-chan is-unread" href="/s/${esc(sv.slug)}/${esc(ch.slug)}">${ch.kind === 'voice' ? IC.voice : '<span class="oc-chan-hash" aria-hidden="true">#</span>'}<span class="oc-chan-name">${esc(ch.name)}</span><span class="oc-chan-dot" aria-label="${ch.unread} unread">${ch.unread > 99 ? '99+' : ch.unread}</span></a></li>`).join('')}</ul></li>`);
@@ -1041,6 +1057,10 @@ ${composer}`,
             try { archiveOptedOut = !!(await db.get('SELECT 1 AS x FROM archive_opt_outs WHERE subject_id = ?', [sid])); }
             catch (err) { console.warn('[Settings] archive preference lookup failed:', err.message); archiveUnavailable = true; archiveLookupFailed = true; }
         }
+        // Your AI notes: public, private or off. A failed lookup shows the choice as unavailable, never as one of the three.
+        let notesChoice = null;
+        try { notesChoice = await require('../ai/person-memory').visibility(actor.user.id); }
+        catch (err) { console.warn('[Settings] AI notes lookup failed:', err.message); }
         const src = tts.sources || {};
         // A settings row: what it does on the left (with one muted line when it needs saying), the switch on the right.
         const box = (name, label, on, hint = '') => `<label class="oc-set-row"><span class="oc-set-text">${label}${hint ? `<small>${hint}</small>` : ''}</span><input type="checkbox" class="oc-switch" name="${name}" value="1"${on ? ' checked' : ''}></label>`;
@@ -1105,6 +1125,12 @@ ${archiveUnavailable
 ${box('archive_visible', 'Show my public chat messages in the public archive', !archiveOptedOut, 'Anyone can read and search these public messages, and search engines index them. Off hides every message of yours from the archive at once. Direct messages are never archived.')}
 <p class="oc-set-save"><button type="submit">Save archive setting</button></p>
 </form>`}
+${notesChoice
+    ? `<form method="post" action="/settings/ai-notes" id="oc-ai-notes"><fieldset class="oc-set-group"><legend class="oc-set-legend"><span class="oc-set-text">Your AI notes<small>What the AI writes about how you chat: the summary on your name card and channel timeline, which search and the AI read too.</small></span></legend>
+${[['public', 'Public', 'Anyone can read them. The default.'], ['private', 'Private: only I see them', 'Still made, shown only to you. Gone from public places within a minute.'], ['off', 'Off', 'Deletes them and makes no more.']]
+    .map(([v, label, hint]) => `<label class="oc-set-row"><span class="oc-set-text">${label}<small>${hint}</small></span><input type="radio" name="ai_notes" value="${v}"${v === notesChoice ? ' checked' : ''}></label>`).join('')}
+</fieldset><p class="oc-set-save"><button type="submit">Save AI notes setting</button></p></form>`
+    : '<div class="oc-set-row"><span class="oc-set-text">Your AI notes<small>We could not check this setting right now. Try again in a minute.</small></span><span class="oc-set-actions"><span class="oc-pill" aria-disabled="true">Unavailable</span></span></div>'}
 </section>
 ${await aiKeySection(actor, req.query || {})}`,
                 mainLabel: 'Settings',
@@ -1178,6 +1204,17 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
             else await db.run('INSERT INTO archive_opt_outs (subject_id) VALUES (?) ON CONFLICT (subject_id) DO NOTHING', [sid]);
             return res.redirect(303, '/settings?saved=1#oc-set-data');
         } catch (err) { return res.redirect(303, `/settings?error=${encodeURIComponent(err.message || 'Could not save that setting right now')}#oc-set-data`); }
+    });
+
+    // Your AI notes (server/ai/person-memory.js): public, private (only you) or off (deleted, none made).
+    router.post('/settings/ai-notes', formLimit, sameSite, async (req, res) => {
+        const actor = await needUser(req, res); if (!actor) return;
+        const choice = String((req.body || {}).ai_notes || '');
+        if (!['public', 'private', 'off'].includes(choice)) return res.redirect(303, `/settings?error=${encodeURIComponent('Pick public, private or off')}#oc-ai-notes`);
+        try {
+            await require('../ai/person-memory').setVisibility(actor.user.id, choice);
+            return res.redirect(303, '/settings?saved=1#oc-ai-notes');
+        } catch (err) { return res.redirect(303, `/settings?error=${encodeURIComponent('Could not save that setting right now')}#oc-ai-notes`); }
     });
 
     router.post('/settings', formLimit, sameSite, async (req, res) => {
