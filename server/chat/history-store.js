@@ -251,7 +251,8 @@ const atMs = (s) => { s = String(s || ''); const t = Date.parse(s.includes('T') 
  * began, however long before `since` (the page hides a whole run it holds, #1079 review); a short line whose run goes
  * back further than RUN_BACK reads, or whose sender has more lines in one read than it takes, is `unsure` (its room is
  * not known), never counted.
- * Newest by time (idx_chat_timestamp: the read ends inside the window, never walks the table back by id).
+ * Newest first by id, as page() reads (plan T3 decision 2; global-standard's runs go by id too); the time window bounds
+ * each read (idx_chat_timestamp).
  * `more`: there were more lines than `limit`, so a room with none here is not known to be quiet.
  * @returns {{ rows: object[], unsure: object[], more: boolean }}
  */
@@ -264,7 +265,7 @@ async function roomPeopleSince({ since, hidden = [], limit = 500, rooms = null }
     const rows = await db.all(`${GLOBAL_SELECT} AND cm.message_type = 'chat' AND COALESCE(cm.is_global, 0) = 0
              AND COALESCE(cm.source_platform, '') <> 'ai' AND NOT (COALESCE(cm.user_id, 0) = ANY(?))${scope}
              AND cm.timestamp >= ? AND ov_ts(cm.timestamp) >= ov_ts(?)
-           ORDER BY cm.timestamp DESC LIMIT ?`, [blocked, ...scoped, String(since), String(since), n + 1]);
+           ORDER BY cm.id DESC LIMIT ?`, [blocked, ...scoped, String(since), String(since), n + 1]);
     const visible = await relayVisibility.filter(rows.slice(0, n));
     const short = visible.filter((r) => standard.isShort(r.message));
     const context = new Map();   // id → a line of a short line's sender, Global's rules applied
@@ -288,7 +289,7 @@ async function roomPeopleSince({ since, hidden = [], limit = 500, rooms = null }
                      AND (cm.user_id = ANY(?) OR (cm.user_id IS NULL AND cm.anon_id = ANY(?))
                           OR (cm.user_id IS NULL AND cm.anon_id IS NULL AND COALESCE(cm.username, '') = ANY(?)))
                      AND cm.timestamp >= ? AND ov_ts(cm.timestamp) >= ov_ts(?)${hi === null ? '' : ' AND ov_ts(cm.timestamp) < ov_ts(?)'}
-                   ORDER BY cm.timestamp DESC LIMIT ?`, [users, guests, names, from, from, ...(hi === null ? [] : [sqlTime(hi)]), MAX_LIMIT + 1]);
+                   ORDER BY cm.id DESC LIMIT ?`, [users, guests, names, from, from, ...(hi === null ? [] : [sqlTime(hi)]), MAX_LIMIT + 1]);
             if (got.length > MAX_LIMIT) { open.forEach((k) => unsureOf.add(k)); break; }
             for (const r of await relayVisibility.filter(got)) context.set(Number(r.id), r);
             // Each open sender's oldest line read (global-standard runs go by id): short and within RUN_MS of `lo`, the
