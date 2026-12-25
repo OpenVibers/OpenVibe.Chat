@@ -420,7 +420,9 @@ async function answerWithTools({ room, member, context, transcript, askedBy, tex
 
 /**
  * After a person's message is stored and broadcast (rooms.post). Never throws: an AI member that cannot answer
- * stays quiet or says why. `deps` lets tests inject the poster and the broadcast.
+ * stays quiet or says why. `deps` lets tests inject the poster and the broadcast. `deps.shared`: the answer goes to
+ * people other than the chat's owner (dm-vibe.js delivers it to everyone in a direct conversation), so the answers the
+ * owner compared in private (vibe-turns.js) stay out of the prompt.
  */
 async function afterPost(room, message, user, deps = {}) {
     if (!enabled() || !message || message.ai_member_id || !user) return null;
@@ -470,8 +472,9 @@ async function afterPost(room, message, user, deps = {}) {
         const context = await contextFor(member);
         const opts = { force: true, attribution: { service: 'chat', type: 'room', id: String(room.id), label: String(room.name || room.slug).slice(0, 200) }, idempotencyKey: `chat-ai-${room.id}-${message.id}${deps.retryOf ? `-r${Number(deps.retryOf)}` : ''}`,
             ...(own ? { credential: { subject: member.engine_subject } } : {}) };
-        // In a Vibe chat the answers the person compared side by side follow their questions (vibe-turns.js).
-        const seen = vibe ? await require('./vibe-turns').withAnswers(room, history).catch(() => history) : history;
+        // In a Vibe chat the answers the person compared side by side follow their questions (vibe-turns.js), only
+        // while the answer is for the owner alone: an answer others read (deps.shared) never quotes them.
+        const seen = vibe && !deps.shared ? await require('./vibe-turns').withAnswers(room, history).catch(() => history) : history;
         const transcript = transcriptOf(seen, vibe ? { each: 6000, total: 24000 } : {}) || '(no earlier messages)';
         // The plain reply (chat.member.reply, below) takes at most PLAIN_TRANSCRIPT characters (OpenVibe.AI
         // workflows/chat.js): its own transcript, the same turns kept whole or shortened by the same rule.

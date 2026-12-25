@@ -6,7 +6,8 @@
  * others keep their slots. Another chat's answers never show, a question edited after it was compared keeps none of
  * them, and long answers never cut a question or an answer's label: turns are kept whole, or the newest that does not
  * fit keeps its question and every slot with the start of each text. The plain reply's transcript stays within the
- * 12000 characters OpenVibe.AI's chat.member.reply takes.
+ * 12000 characters OpenVibe.AI's chat.member.reply takes. @vibe in a direct conversation, answered from the same Vibe
+ * chat but read by everyone there, never carries the answers the asker compared in private.
  */
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -228,6 +229,36 @@ t('real-workflow-cap: the plain reply gets a labelled transcript within chat.mem
     assert.ok(plain, 'Vibe fell back to the plain reply');
     // OpenVibe.AI server/workflows/chat.js: chat.member.reply's input_schema has transcript: { maxLength: 12000 }.
     assertGroupKept(plain.input.transcript.split('\n'), 'Plan a long train trip', 'Which is cheaper?', 12000);
+});
+
+t('dm-shared-audience: @vibe in a direct conversation never quotes the answers the asker compared in its Vibe chat', async () => {
+    await person('ivy');
+    const jon = h.addUser('jon', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(jon.id));
+    const made = await h.http('POST', '/api/dm/conversations', { token: ann.token, body: { user_ids: [jon.id] } });
+    const conv = (made.body.conversation || made.body).id;
+    assert.ok(conv, made.text);
+    const asker = await h.db.get('SELECT * FROM ctx_users WHERE id = ?', [ann.id]);
+    // The conversation's own Vibe chat ("Vibe in your chat with Jon"), where Ann compares models in private.
+    const room = await require('../server/chat/internal-vibe').chatFor(asker, { kind: 'dm', id: String(conv), name: 'Jon' });
+    const first = await h.http('POST', '/api/vibe/ask', { token: ann.token, body: { message: 'Plan my private Saturday', slug: room.slug, models: ['maker/one', 'maker/two'] } });
+    assert.strictEqual(first.status, 201, first.text);
+    assert.strictEqual(first.body.chat.slug, room.slug, 'compared in the conversation\'s Vibe chat');
+    await settled(room.slug, first.body.message.id);
+    const auto = await h.http('POST', '/api/vibe/settings', { token: ann.token, body: { slug: room.slug, models: [] } });
+    assert.strictEqual(auto.status, 200, auto.text);
+
+    // @vibe in the conversation: Jon reads the answer, so the prompt holds none of the compared answers.
+    const before = prompts.length;
+    const delivered = await require('../server/chat/dm-vibe').answer({ id: conv }, { id: 0, message: '@vibe which plan is best?' }, asker);
+    assert.ok(delivered && delivered.ai_name === 'Vibe', 'Vibe answered in the conversation');
+    const seen = prompts.slice(before).join('\n');
+    assert.match(seen, /which plan is best\?/, 'the DM question went to Vibe');
+    assert.doesNotMatch(seen, /Plan from maker|answer \d of \d/, 'no compared answer reaches a prompt whose answer the whole conversation reads');
+
+    // The same chat in private, back on Auto: Ann's own answer still reads them.
+    const lines = await backOnAuto(room.slug, 'Make the second one shorter');
+    assert.ok(lines.includes('Vibe (AI) (answer 2 of 2, maker/two): Plan from maker/two: walk, then lunch'), lines.join('\n'));
 });
 
 t('done', async () => { aiClient._setComplete(null); aiClient._setClient(null); await h.close(); });
