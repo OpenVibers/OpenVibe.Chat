@@ -68,8 +68,9 @@ t('a refused turn\'s receipt reaches the Dock with its reason, code and request'
     script = [() => say('OpenVibe AI could not take that request.')];
     const { slug, asked, answer } = await ask('Hello?');
     assert.ok(!('how' in answer), 'no step, no receipt');
-    // The receipt ai-members.js keeps for a turn OpenVibe AI refused (how.refused): its lines are the steps.
-    const receipt = { steps: ['OpenVibe AI did not answer: That model is not available for this request.', 'Code ai.model_unavailable · HTTP 422', 'Request req_01TEST', 'Not counted toward your free answers today'], sources: [] };
+    // The receipt ai-members.js keeps for a turn OpenVibe AI refused, made by how.refused as it makes it.
+    const receipt = require('../server/rooms/how').refused(null, { words: 'That model is not available for this request.', code: 'ai.model_unavailable', status: 422, request_id: 'req_01TEST' });
+    assert.deepStrictEqual(receipt.steps.slice(1, 3), ['Code ai.model_unavailable · HTTP 422', 'Request req_01TEST']);
     await db.run('UPDATE room_messages SET how = ? WHERE id = ?', [JSON.stringify(receipt), answer.id]);
     const polled = (await chat(ann.token, slug, asked.id)).body.messages.find((m) => m.id === answer.id);
     assert.deepStrictEqual(polled.how.lines, receipt.steps);

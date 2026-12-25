@@ -20,6 +20,16 @@ a stream that does not exist is 404: do not retry a 4xx.
 | `POST /internal/chat/invalidate` | `chat.cache.invalidate` | `{key,user?,user_data?,approvals?,bans?,channel?}`; a cache hint, returns `{ok:true}`. Include a typed `user_data` object when Live edited the account, so Chat updates sockets and stored message names. |
 | `GET /internal/chat/presence` | `chat.presence.read` | Who is connected where: counts, per-stream viewers, slow modes, users/anons with their addresses (`server/chat/presence.js`). |
 
+A relayed name's claim proof (plan-public-chat piece 6) is suppressed on every surface of the same
+provider message: a `/messages` line with `source_platform`, a relayed `channel-sound` event (its
+`relay.username` and `relay.sourcePlatform`) and the `relay-log` moderation action (the raw name).
+Whichever arrives first verifies the claim; every other arrival, in either order and however late
+a retry, is matched against the code that verified it. A suppressed line or sound is neither saved,
+broadcast, logged nor played and answers `{ok:true,suppressed:true}` (no `id`, no `first_chat`), the
+same on a retry with the same key; a suppressed `relay-log` writes no row (`changes: 0`). A caller must treat `suppressed` as "not accepted": no follow-ups
+(AI viewers, PowerChat, a welcome) for that message. Live's `[Label] ` prefix is taken off only when
+it is that platform's own label (`Twitch`, `Kick`, `YT`, `RS`), once; a raw name is never stripped.
+
 Live's reads of Chat's tables, in place of the read mirror retired on 2026-10-05 (`server/chat/internal-reads.js`, plan
 T3 J4b N1–N5, contracts in `openvibe-contracts` 0.95.0). Unknown or malformed parameters are 400;
 deleted, moderation-filtered and expired messages are never returned; `since`/`until` are epoch ms (`until`
@@ -85,6 +95,47 @@ or null) and `text` (the tipper's words, ≤ 200 characters, or null) — and it
 (the blocked-word filter censors them, the channel's own filters drop them) and broadcasts the
 frame to that channel's room. Nothing is persisted, nothing reaches the global room, and the
 frame carries no account, no email and no internals.
+
+The `element-state` frame is an element's state after a press moved it (Live's Elements,
+`server/elements/press.js`); the Viewer Deck on the channel page redraws the element's state line
+from it. The frame is `type` plus exactly the public `live.element.state@1` payload
+(openvibe-contracts): `channel` (`{username, display_name}`), `element_id`, `revision`, `values`
+and `updated_at`, all required, nothing else. `values` is the element's own store as
+`ui.element-state@1` bounds it: at most 32 lower-case keys, each a boolean, a number, a string of
+200 characters or a list of 64 of those, never an object, so no account or other nested data can
+ride along. That contract is the frame's bound instead of the 16 KB cap the other frames keep: an
+ordinary store (a wheel of 64 long entries) is well over 16 KB, and the largest one the contract
+admits is about 2.4 MB of JSON, so `POST /internal/chat/events` reads up to 2,500 KB, and only after
+the caller's service token checked (every other internal chat route reads 64 KB). A larger body is
+answered 413.
+
+It targets the element's `channel`, and Chat checks that the channel the frame names is the target's
+(letter case aside): another channel's name, or a channel Chat does not know, is refused. Chat
+broadcasts it to that channel's room and saves nothing. The deck listens only while the channel is
+live: it opens `/ws/chat?stream=<id>` with no token and joins with `{ type: 'join', streamId,
+channel }`; offline it shows the state its element list answered.
+
+A deck refresh replaces its whole element list, and a list read just before a press committed can
+answer after that press's frame, an older revision over a newer one; the refresh then closes the deck's
+socket and opens a new one. Chat hands that new socket the frames its channel's room had in the last
+15 seconds, the newest revision of each element (`server/chat/element-states.js`), and the deck, which
+takes a frame whose revision is not below its own, ends on the newer state. The replay goes out after
+whatever the socket already has pending is written, one frame after another, so megabytes of other
+elements' frames delay it instead of dropping it, and the socket never holds more than one of them
+unwritten.
+
+Chat cannot know whether the streamer has since turned an element off, removed it or closed the deck
+(that is Live's), so the replay covers only the reconnect and keeps nothing that could outlive the
+element's publication for long: past the 15 seconds the deck's own next list is the answer. A
+channel's frames are also forgotten at once when Live invalidates the channel or its owner
+(`POST /internal/chat/invalidate` with `user` or `channel`; the frame names the channel) and when the
+owner's account is erased, and only a socket joining the channel's live stream gets them (the deck
+listens only while the channel is live). Revisions only go up: the highest revision of each element is
+kept (a number, no values) after its frame expired, so a late, lower revision is never handed over as
+the newest. At most 2,000 frames and 32 MB, the least recently changed dropped first; nothing is saved
+and a restart forgets it. A deck whose replay is empty (a restart, the window passed) keeps the list it
+read until its next refresh; drawing the higher of the revision it holds and the list's is the deck's
+own (Live `public/js/viewer-deck.js` `load()`).
 
 Before Live repoints, the separate **OpenVibe.Contracts** repository must register
 `chat.event.publish`, `chat.moderation.write`, and `chat.cache.invalidate` and add them to

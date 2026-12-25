@@ -17,6 +17,13 @@
     });
     return loading;
   }
+  // Removing a message, replacing a reply or hiding its preview can detach a whole
+  // subtree. A quiet stream (or a finished one) may never wake up to notice.
+  var cards = new Map();
+  var removals = new MutationObserver(function (changes) {
+    if (!changes.some(function (change) { return change.removedNodes.length; })) return;
+    cards.forEach(function (stop, host) { if (!host.isConnected) stop(); });
+  });
   function mountAll(from) {
     Array.prototype.forEach.call((from || document).querySelectorAll('.oc-agent-run:not([data-mounted])'), function (host) {
       host.dataset.mounted = '1';
@@ -26,17 +33,33 @@
         if (!ready || !host.isConnected) return;
         return fetch(runUrl, { credentials: 'omit', headers: { Authorization: 'Bearer ' + bearer, Accept: 'application/json' } }).then(function (r) { return r.ok ? r.json() : null; }).then(function (run) {
           if (!run || !host.isConnected) return;
-          var href = host.querySelector('a') && host.querySelector('a').href;
+          var link = host.querySelector('a'), href = link && link.href;
           var view = root.OpenVibeAgentSession.mount(host, { mode: 'card', href: href, title: run.title || host.dataset.ovRunTitle, status: run.status || 'running' });
-          var last = 0;
+          var last = 0, retry, controller = new AbortController();
+          function stop() {
+            if (controller.signal.aborted) return;
+            cards.delete(host);
+            if (!cards.size) removals.disconnect();
+            clearTimeout(retry);
+            controller.abort();
+            view.destroy();
+            delete host.dataset.mounted;
+            if (link) host.appendChild(link);
+          }
+          if (!cards.size) removals.observe(document, { childList: true, subtree: true });
+          cards.set(host, stop);
+          function reconnect() {
+            if (!controller.signal.aborted && host.isConnected && /running|queued|placed/.test(run.status || '')) retry = setTimeout(follow, 1500);
+          }
           function follow() {
-            if (!host.isConnected) { view.destroy(); return; }
-            return fetch(eventsUrl, { credentials: 'omit', headers: { Authorization: 'Bearer ' + bearer, Accept: 'text/event-stream', 'Last-Event-ID': String(last) } }).then(function (r) {
-              if (!r.ok || !r.body) return;
+            if (controller.signal.aborted) return;
+            if (!host.isConnected) { stop(); return; }
+            return fetch(eventsUrl, { credentials: 'omit', signal: controller.signal, headers: { Authorization: 'Bearer ' + bearer, Accept: 'text/event-stream', 'Last-Event-ID': String(last) } }).then(function (r) {
+              if (controller.signal.aborted || !r.ok || !r.body) return;
               var reader = r.body.getReader(), decoder = new TextDecoder(), buffer = '', done = false;
-              function read() { if (!host.isConnected) { reader.cancel(); view.destroy(); return Promise.resolve(); } return reader.read().then(function (part) {
-                if (part.done) return;
-                if (!host.isConnected) { reader.cancel(); view.destroy(); return; }
+              function read() { return reader.read().then(function (part) {
+                if (part.done || controller.signal.aborted) return;
+                if (!host.isConnected) { stop(); return; }
                 buffer = (buffer + decoder.decode(part.value, { stream: true })).replace(/\r\n/g, '\n');
                 var cut;
                 while ((cut = buffer.indexOf('\n\n')) !== -1) {
@@ -48,10 +71,8 @@
                 }
                 return read();
               }); }
-              return read().then(function () { if (!done && host.isConnected && /running|queued|placed/.test(run.status || '')) setTimeout(follow, 1500); });
-            }).catch(function () {
-              if (host.isConnected && /running|queued|placed/.test(run.status || '')) setTimeout(follow, 1500);
-            });
+              return read().then(function () { if (!done) reconnect(); });
+            }).catch(reconnect);
           }
           follow();
         });

@@ -145,7 +145,10 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     const bearerDockVibePath = (p) => p.startsWith('/api/vibe/') || p.startsWith('/api/chat/vibe/') || p === '/api/chat/vibe/picture' || /^\/api\/chat\/rooms\/[^/]+\/pictures$/.test(p);
 
     // ── Internal (loopback; never routed by nginx) ─────────────
-    app.use('/internal/chat', express.json({ limit: '64kb' }), createInternalIngress({ chatServer }));
+    // POST /internal/chat/events reads its own, larger body after its service token checks (an element's whole store,
+    // internal-ingress.js EVENTS_BODY_LIMIT); every other internal chat route reads 64 KB here.
+    const internalJson = express.json({ limit: '64kb' });
+    app.use('/internal/chat', (req, res, next) => (req.method === 'POST' && req.path === '/events' ? next() : internalJson(req, res, next)), createInternalIngress({ chatServer }));
     // Live's reads of the chat tables Chat owns, in place of its mirrored copy (plan T3 J4b, server/chat/internal-reads.js).
     // Live makes the Co-pilot room of a public or unlisted agent stream (Agent Streams S5).
     app.use('/internal/chat', express.json({ limit: '64kb' }), require('./chat/agent-room-internal'));
@@ -450,9 +453,18 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
         descriptor: require('./agent-descriptor'),
         render: require('./web/agent-pages').createAgentPages({ router: webRoutes }).renderPublicPage,
     });
+    // A page asked for with Markdown first in Accept that has no twin (a signed-in person's /messages) is the page itself.
+    app.use(webRoutes.pagesAfterTwin);
 
     app.use((req, res) => res.status(404).json({ error: 'Not found' }));
     app.use((err, req, res, _next) => {
+        // A body the parser refused (malformed JSON, too large, a charset it can't read) is the caller's error, not
+        // the server's: its own 4xx, with a fixed message (the parser's can quote the body).
+        // (body-parser's errors carry a `type` and an exposable 4xx status.)
+        if (err && typeof err.type === 'string' && err.expose === true && Number.isInteger(err.status) && err.status >= 400 && err.status < 500) {
+            if (!res.headersSent) res.status(err.status).json({ error: err.status === 413 ? 'Request body too large' : 'Invalid request body' });
+            return;
+        }
         if (err.name === 'MulterError' || (err.message && err.message.includes('file'))) {
             return res.status(400).json({ error: err.message || 'File upload error' });
         }
