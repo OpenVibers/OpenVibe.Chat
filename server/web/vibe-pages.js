@@ -313,7 +313,7 @@ ${MARK}
             center: !room, label: room ? 'Your chat with Vibe' : 'A new chat with Vibe',
         })}</div>`;
         await page(req, res, status, {
-            actor, app: true, kit: true, shell: true, upload: true, canvas: !!room, active: 'vibe', path: room ? `/vibe/${room.slug}` : '/vibe',
+            actor, app: true, kit: true, shell: true, upload: true, canvas: !!room, active: 'vibe', privatePage: true, path: room ? `/vibe/${room.slug}` : '/vibe',
             // Signed in, /vibe is the network's messenger full-page (openvibe-shared ov-run.js OpenVibeRun.page, 4.250.0;
             // plan §AB.47): your agents and conversations beside the open one, the same as the menu's Vibe on every site.
             // public/web/vibe-messenger.js swaps it in once it loads with the person's token; until then, and without
@@ -367,7 +367,7 @@ ${notes.length ? `<h2 class="vb-group">${notes.length} of ${memory.MAX_NOTES} no
 </div>`,
         })}</div>`;
         await page(req, res, status, {
-            actor, app: true, kit: true, shell: true, active: 'vibe', path: '/vibe/memory', title: 'Memory · Vibe', robots: 'noindex, nofollow', body: await inShell(user, body),
+            actor, app: true, kit: true, shell: true, active: 'vibe', path: '/vibe/memory', privatePage: true, title: 'Memory · Vibe', robots: 'noindex, nofollow', body: await inShell(user, body),
             page: { view: 'vibe', memory: true, room: null, me: user.id, latest: 0, waiting: false, enabled: vibe.enabled(), signedIn: true },
         });
     }
