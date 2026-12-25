@@ -829,6 +829,14 @@ class ChatServer {
                     if (!(await inboxes.access(inbox, client.user)).role) { this.sendTo(ws, { type: 'inbox_error', code: 'inbox.not_agent', message: 'Only the inbox\'s people follow it' }); break; }
                     client.inboxAgent = inbox.id;
                     client.inboxConv = null;
+                    // Removed from the inbox while this watch was being checked (removeMember drops only the watches
+                    // already in place): asked again now this one is, and a lookup that fails counts as not one of them.
+                    const still = await inboxes.access(inbox, client.user).then((a) => a.role, () => null);
+                    if (!still) {
+                        if (client.inboxAgent === inbox.id) client.inboxAgent = null;
+                        this.sendTo(ws, { type: 'inbox_error', code: 'inbox.not_agent', message: 'Only the inbox\'s people follow it' });
+                        break;
+                    }
                 }
                 this.sendTo(ws, { type: 'inbox_watching', inbox: inbox.id, conversation: client.inboxConv || null });
                 break;
@@ -3076,6 +3084,21 @@ class ChatServer {
     inboxWatchers(inboxId) {
         let n = 0;
         for (const [ws, client] of this.clients) if (client.inboxAgent === inboxId && ws.readyState === WebSocket.OPEN) n++;
+        return n;
+    }
+
+    /**
+     * Someone the inbox's owner removed stops following it at once: each of their sockets watching it stops getting its
+     * frames and is told so. Returns how many sockets stopped.
+     */
+    inboxMemberRemoved(inboxId, userId) {
+        let n = 0;
+        for (const [ws, client] of this.clients) {
+            if (client.inboxAgent !== inboxId || !client.user || Number(client.user.id) !== Number(userId)) continue;
+            client.inboxAgent = null;
+            n++;
+            if (ws.readyState === WebSocket.OPEN) this.sendTo(ws, { type: 'inbox_error', inbox: inboxId, code: 'inbox.removed', message: 'You were removed from this inbox' });
+        }
         return n;
     }
 
