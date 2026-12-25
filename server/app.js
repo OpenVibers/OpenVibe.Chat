@@ -145,7 +145,10 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     const bearerDockVibePath = (p) => p.startsWith('/api/vibe/') || p.startsWith('/api/chat/vibe/') || p === '/api/chat/vibe/picture' || /^\/api\/chat\/rooms\/[^/]+\/pictures$/.test(p);
 
     // ── Internal (loopback; never routed by nginx) ─────────────
-    app.use('/internal/chat', express.json({ limit: '64kb' }), createInternalIngress({ chatServer }));
+    // POST /internal/chat/events reads its own, larger body after its service token checks (an element's whole store,
+    // internal-ingress.js EVENTS_BODY_LIMIT); every other internal chat route reads 64 KB here.
+    const internalJson = express.json({ limit: '64kb' });
+    app.use('/internal/chat', (req, res, next) => (req.method === 'POST' && req.path === '/events' ? next() : internalJson(req, res, next)), createInternalIngress({ chatServer }));
     // Live's reads of the chat tables Chat owns, in place of its mirrored copy (plan T3 J4b, server/chat/internal-reads.js).
     // Live makes the Co-pilot room of a public or unlisted agent stream (Agent Streams S5).
     app.use('/internal/chat', express.json({ limit: '64kb' }), require('./chat/agent-room-internal'));

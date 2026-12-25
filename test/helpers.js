@@ -9,7 +9,7 @@
  *   const ws = await h.ws({ ip, token, stream });   ws.next(pred), ws.send(obj), ws.all
  *   await h.http('GET', '/api/chat/…', { token })
  *   h.userToken(userId), h.serviceToken(caps, { aud })
- *   h.netModules — the stub Network's user modules (records, subjects, calls, down, beforeWrite)
+ *   h.netModules — the stub Network's user modules (records, subjects, calls, down, failGet, beforeWrite)
  */
 const fs = require('fs');
 const os = require('os');
@@ -77,7 +77,8 @@ async function boot({ env = {} } = {}) {
     // revisions that never go back, If-Match, schema/quota checks, service tokens for openvibe.network.
     // subjects = the usr_ ids Network knows; beforeWrite(req) may change a record to stage a race.
     const { modules: nsLib } = require('openvibe-contracts');
-    const netModules = { records: new Map(), revisions: new Map(), subjects: new Set(), calls: [], down: false, beforeWrite: null };
+    // failGet: namespaces whose reads answer 503 (one module failing while the others answer).
+    const netModules = { records: new Map(), revisions: new Map(), subjects: new Set(), calls: [], down: false, failGet: new Set(), beforeWrite: null };
     netModules.key = (ns, subject) => `${ns}|${subject}`;
     netModules.set = (ns, subject, data, by = 'user:' + subject) => {
         const k = netModules.key(ns, subject);
@@ -92,6 +93,7 @@ async function boot({ env = {} } = {}) {
         const send = (status, body) => { res.statusCode = status; res.end(body === null ? undefined : JSON.stringify(body)); };
         netModules.calls.push({ method: req.method, ns, subject, ifMatch: req.headers['if-match'] });
         if (netModules.down) { req.socket.destroy(); return; }
+        if (req.method === 'GET' && netModules.failGet.has(ns)) return send(503, { code: 'unavailable' });
         const auth = String(req.headers.authorization || '');
         const v = auth.startsWith('Bearer ') ? serviceAuth.verifyServiceToken(auth.slice(7), { publicKey: keys.publicKey, issuer: ISS, audience: 'openvibe.network' }) : { ok: false, code: 'token.missing' };
         if (!v.ok) return send(401, { code: v.code });

@@ -344,6 +344,8 @@ function createWebRoutes({ config }) {
         // never wrong for a person the Network does not know.
         let network = null;
         try {
+            // A block whose clear the Network did not take is tried again here, so the dot does not keep counting it.
+            require('../chat/activity-notify').withdrawLater(actor.user.id);
             const v = await require('../chat/activity-notify').networkUnread(actor);
             network = v == null ? null : Number(v) || 0;
         } catch { network = null; }
@@ -492,8 +494,17 @@ ${about ? `<p>${esc(about)}</p>
         ].filter((pane) => pane.html);
         const explore = pickBlock({ key: 'explore', label: 'Explore OpenVibe.Chat', head: 'Explore OpenVibe.Chat', panes });
         const inlineStyles = [];
-        const rows = globalRooms.renderRows(shown.slice().reverse(), globalMessage);
-        const feedList = `${globalRooms.mark ? globalRooms.filterHtml() : ''}<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" data-oc-global-feed${globalRooms.mark ? ' data-room-filter="all"' : ''} aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${rows || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
+        // Rooms where only AI viewers talk fold into one line (Ask 53), counted here from who wrote, in every room's lines
+        // Global shows this reader (history-store roomPeopleSince), not only this page's; the browser carries on from the
+        // same count (data-ai-heard: when a person last wrote in each room, on this server's clock). The clock
+        // itself goes in the Server-Timing header, not the page: a "now" in the bytes made every response new, so the
+        // page's ETag never held (web.test.js).
+        const quietMs = require('../config').globalAiRooms.quietMs;
+        const foldNow = Date.now();
+        const heardAt = globalRooms.mark ? await globalRooms.peopleHeard(shown, { read: historyStore.roomPeopleSince, hidden, now: foldNow, quietMs }) : null;
+        const rows = globalRooms.renderRows(shown.slice().reverse(), globalMessage, globalRooms.mark, heardAt && { heardAt, now: foldNow, quietMs });
+        if (heardAt) res.append('Server-Timing', 'clock;dur=' + foldNow);
+        const feedList = `${globalRooms.mark ? globalRooms.filterHtml() : ''}<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" data-oc-global-feed${globalRooms.mark ? ` data-room-filter="all" data-ai-quiet="${quietMs}" data-ai-heard="${esc(globalRooms.heardAttr(heardAt))}"` : ''} aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${rows || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
         // Someone signed in gets the app shell (the plan, 2026-11-09, stage V2): Global chat is a destination on the
         // rail, the side column is Home's, and the feed fills the middle with the composer at its foot.
         // 12-16 (the owner: "make it so you can still access all the other features of our chat system like friends,
@@ -1047,7 +1058,11 @@ ${composer}`,
     router.get('/settings', async (req, res) => {
         const actor = await needUser(req, res); if (!actor) return;
         const sid = actor.user.subject_id;
-        const [p, tts, dmSet, pres, viewDefaults] = await Promise.all([prefsOf(actor), prefStores.settingsOf(prefStores.tts, sid), prefStores.settingsOf(prefStores.dm, sid), prefStores.settingsOf(prefStores.presence, sid), require('../chat/view-defaults').of(actor.user.id)]);
+        // Each Network store as it really is, or null when it could not be read: that part of the page says it is
+        // unavailable and has no fields, and the save leaves it alone (only the stores named in `stores` are written).
+        const [p, tts, dmSet, pres, viewDefaults] = await Promise.all([prefStores.loadedOf(prefStores.preferences, sid), prefStores.loadedOf(prefStores.tts, sid), prefStores.loadedOf(prefStores.dm, sid), prefStores.loadedOf(prefStores.presence, sid), require('../chat/view-defaults').of(actor.user.id)]);
+        const shownStores = Object.entries({ preferences: p, dm: dmSet, presence: pres, tts }).filter(([, v]) => v).map(([k]) => k).join(' ');
+        const unavailableRow = (label) => `<div class="oc-set-row"><span class="oc-set-text">${label}<small>We could not load these right now, so they stay as they were. Try again in a minute.</small></span><span class="oc-set-actions"><span class="oc-pill" aria-disabled="true">Unavailable</span></span></div>`;
         const dmPreviews = await require('../chat/dm-preview-settings').enabledFor(actor.user.id);
         // Archive visibility state, isolated: a lookup failure (or a subjectless account,
         // which has no opt-out identity) shows the control as unavailable — never as on,
@@ -1061,13 +1076,14 @@ ${composer}`,
         let notesChoice = null;
         try { notesChoice = await require('../ai/person-memory').visibility(actor.user.id); }
         catch (err) { console.warn('[Settings] AI notes lookup failed:', err.message); }
-        const src = tts.sources || {};
+        const src = (tts && tts.sources) || {};
         // A settings row: what it does on the left (with one muted line when it needs saying), the switch on the right.
         const box = (name, label, on, hint = '') => `<label class="oc-set-row"><span class="oc-set-text">${label}${hint ? `<small>${hint}</small>` : ''}</span><input type="checkbox" class="oc-switch" name="${name}" value="1"${on ? ' checked' : ''}></label>`;
         const volume = (name, label, v) => { const val = Number.isInteger(v) ? v : 80; return `<label class="oc-set-row oc-set-range"><span class="oc-set-text">${label}</span><input type="range" name="${name}" min="0" max="100" step="5" value="${val}" aria-valuetext="${val} percent"></label>`; };
-        const size = p.font_scale == null ? 'default' : p.font_scale < 0.95 ? 'small' : p.font_scale > 1.05 ? 'large' : 'default';
+        const size = !p || p.font_scale == null ? 'default' : p.font_scale < 0.95 ? 'small' : p.font_scale > 1.05 ? 'large' : 'default';
         const sizes = ['small', 'default', 'large'].map((v) => `<label class="oc-seg-opt"><input type="radio" name="font_size" value="${v}"${v === size ? ' checked' : ''}><span>${v[0].toUpperCase()}${v.slice(1)}</span></label>`).join('');
-        const saved = req.query.saved ? notice('ok', 'Saved. These settings follow you to Live chat and every device.') : '';
+        const saved = req.query.saved === 'partial' ? notice('ok', 'Saved. The parts marked unavailable were left as they were.')
+            : req.query.saved ? notice('ok', 'Saved. These settings follow you to Live chat and every device.') : '';
         const error = req.query.error ? notice('error', String(req.query.error).slice(0, 200)) : '';
         const mineServers = (await require('../rooms/servers').list(actor.user)).mine;
         const dmUnread = await dm.getTotalUnread(actor.user.id);
@@ -1087,33 +1103,34 @@ ${composer}`,
                 sideLabel: 'Settings',
                 main: `${ui.head({ title: 'Settings', sub: 'Saved to your account: here, in Live chat and on every device' })}${saved}${error}
 <form class="oc-settings" method="post" action="/settings">
+<input type="hidden" name="stores" value="${shownStores}">
 <section class="oc-set" aria-labelledby="oc-set-look"><h2 id="oc-set-look">Messages look</h2>
-${box('timestamps', 'Times next to messages', p.timestamps === true)}
+${p ? `${box('timestamps', 'Times next to messages', p.timestamps === true)}
 ${box('compact', 'Compact messages', p.compact === true)}
 ${box('show_badges', 'Staff and moderator badges', p.show_badges !== false)}
 ${box('hide_emotes', 'Hide emotes', p.hide_emotes === true)}
-<div class="oc-set-row"><span class="oc-set-text" id="oc-size-l">Text size</span><span class="oc-seg" role="radiogroup" aria-labelledby="oc-size-l">${sizes}</span></div>
+<div class="oc-set-row"><span class="oc-set-text" id="oc-size-l">Text size</span><span class="oc-seg" role="radiogroup" aria-labelledby="oc-size-l">${sizes}</span></div>` : unavailableRow('Times, compact messages, badges, emotes and text size')}
 <h3>Conversation view</h3>
 ${[['one_to_one','One-to-one chats','bubbles'],['ai','Chats with Vibe','bubbles'],['group','Group conversations','room'],['channel','Channels and stream chat','room']].map(([key,label,fallback]) => `<label class="oc-set-row"><span class="oc-set-text">${label}</span><select name="view_${key}"><option value="bubbles"${((viewDefaults && viewDefaults[key]) || fallback) === 'bubbles' ? ' selected' : ''}>Bubbles</option><option value="room"${((viewDefaults && viewDefaults[key]) || fallback) === 'room' ? ' selected' : ''}>Chat room</option></select></label>`).join('')}
 </section>
 <section class="oc-set" aria-labelledby="oc-set-dm"><h2 id="oc-set-dm">Direct messages</h2>
-<label class="oc-set-row"><span class="oc-set-text">Who can start one with you</span><select name="new_conversations"><option value="everyone"${dmSet.new_conversations !== 'nobody' ? ' selected' : ''}>Everyone</option><option value="nobody"${dmSet.new_conversations === 'nobody' ? ' selected' : ''}>Nobody</option></select></label>
+${dmSet ? `<label class="oc-set-row"><span class="oc-set-text">Who can start one with you</span><select name="new_conversations"><option value="everyone"${dmSet.new_conversations !== 'nobody' ? ' selected' : ''}>Everyone</option><option value="nobody"${dmSet.new_conversations === 'nobody' ? ' selected' : ''}>Nobody</option></select></label>
 ${box('group_invites', 'People can add me to groups', dmSet.group_invites !== false)}
-${box('previews', 'Message text in notifications', dmSet.previews !== false)}
+${box('previews', 'Message text in notifications', dmSet.previews !== false)}` : unavailableRow('Who can start one with you, group invites and message text in notifications')}
 ${box('dm_link_previews', 'Link previews in direct messages', dmPreviews, 'Only when everyone in the conversation has them on')}
-${box('show_in_user_list', 'My name in chat user lists', pres.show_in_user_list !== false, 'Off: you are counted, not named')}
+${pres ? box('show_in_user_list', 'My name in chat user lists', pres.show_in_user_list !== false, 'Off: you are counted, not named') : unavailableRow('My name in chat user lists')}
 </section>
 <section class="oc-set" aria-labelledby="oc-set-agents"><h2 id="oc-set-agents">AI agents</h2>
-${box('agents_skip_me', "Agents don't read my messages", p.agents_read_messages === false, 'On: co-pilot rooms leave you out of what the agent reads')}
-<input type="hidden" name="agents_form" value="2">
+${p ? `${box('agents_skip_me', "Agents don't read my messages", p.agents_read_messages === false, 'On: co-pilot rooms leave you out of what the agent reads')}
+<input type="hidden" name="agents_form" value="2">` : unavailableRow("Agents don't read my messages")}
 </section>
 <section class="oc-set" aria-labelledby="oc-set-sound"><h2 id="oc-set-sound">Speech and sounds</h2>
-${box('tts_send', 'Read my messages aloud', tts.send !== false, 'Where the streamer has text-to-speech on')}
+${tts ? `${box('tts_send', 'Read my messages aloud', tts.send !== false, 'Where the streamer has text-to-speech on')}
 ${box('tts_send_while_live', 'Also while I broadcast', tts.send_while_live !== false)}
 ${volume('tts_volume', 'Speech volume', tts.volume)}
 ${box('tts_sounds', 'Chat sounds', tts.sounds !== false)}
 ${volume('tts_sound_volume', 'Sound volume', tts.sound_volume)}
-<div class="oc-set-row oc-set-chips"><span class="oc-set-text">Read messages from</span><span class="oc-chips">${TTS_SOURCES.map(([k, label]) => `<label class="oc-chip"><input type="checkbox" name="tts_src_${k}" value="1"${src[k] !== false ? ' checked' : ''}><span>${label}</span></label>`).join('')}</span></div>
+<div class="oc-set-row oc-set-chips"><span class="oc-set-text">Read messages from</span><span class="oc-chips">${TTS_SOURCES.map(([k, label]) => `<label class="oc-chip"><input type="checkbox" name="tts_src_${k}" value="1"${src[k] !== false ? ' checked' : ''}><span>${label}</span></label>`).join('')}</span></div>` : unavailableRow('Speech and sounds')}
 </section>
 <p class="oc-set-save"><button type="submit">Save settings</button></p>
 </form>
@@ -1220,6 +1237,10 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
     router.post('/settings', formLimit, sameSite, async (req, res) => {
         const actor = await needUser(req, res); if (!actor) return;
         const b = req.body || {};
+        // Only the stores the page showed are written: one Network could not read is not on the page, and its
+        // missing fields must not count as "off". A page from before this field names none, so it saves nothing.
+        if (typeof b.stores !== 'string') return res.redirect(303, `/settings?error=${encodeURIComponent('This page was out of date, so nothing was saved. Check your settings and save again.')}`);
+        const shown = new Set(b.stores.split(/\s+/).filter(Boolean));
         const patch = {
             timestamps: b.timestamps === '1' ? true : null,
             compact: b.compact === '1' ? true : null,
@@ -1237,7 +1258,7 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
         const sid = actor.user.subject_id;
         try {
             await require('../chat/dm-preview-settings').setEnabled(actor.user.id, on('dm_link_previews'));
-            await prefs.update(sid, patch);
+            if (shown.has('preferences')) await prefs.update(sid, patch);
             // The view defaults are Chat's own (server/chat/view-defaults.js): the Network module has no field for
             // them yet, and a refused patch would lose the whole save.
             await require('../chat/view-defaults').save(actor.user.id, {
@@ -1246,13 +1267,16 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
                 group: b.view_group === 'bubbles' ? 'bubbles' : 'room',
                 channel: b.view_channel === 'bubbles' ? 'bubbles' : 'room',
             });
-            await prefStores.dm.update(sid, { new_conversations: b.new_conversations === 'nobody' ? 'nobody' : null, group_invites: on('group_invites') ? null : false, previews: on('previews') ? null : false });
-            await prefStores.presence.update(sid, { show_in_user_list: on('show_in_user_list') ? null : false });
-            await prefStores.tts.update(sid, {
-                send: on('tts_send') ? null : false, send_while_live: on('tts_send_while_live') ? null : false, volume: pct('tts_volume'),
-                sounds: on('tts_sounds') ? null : false, sound_volume: pct('tts_sound_volume'), sources: Object.keys(sources).length ? sources : null,
-            });
-            return res.redirect(303, '/settings?saved=1');
+            if (shown.has('dm')) await prefStores.dm.update(sid, { new_conversations: b.new_conversations === 'nobody' ? 'nobody' : null, group_invites: on('group_invites') ? null : false, previews: on('previews') ? null : false });
+            if (shown.has('presence')) await prefStores.presence.update(sid, { show_in_user_list: on('show_in_user_list') ? null : false });
+            if (shown.has('tts')) {
+                await prefStores.tts.update(sid, {
+                    send: on('tts_send') ? null : false, send_while_live: on('tts_send_while_live') ? null : false, volume: pct('tts_volume'),
+                    sounds: on('tts_sounds') ? null : false, sound_volume: pct('tts_sound_volume'), sources: Object.keys(sources).length ? sources : null,
+                });
+            }
+            const all = ['preferences', 'dm', 'presence', 'tts'].every((k) => shown.has(k));
+            return res.redirect(303, `/settings?saved=${all ? '1' : 'partial'}`);
         } catch (err) { return res.redirect(303, `/settings?error=${encodeURIComponent(err.message || 'Could not save right now')}`); }
     });
 

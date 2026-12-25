@@ -1169,8 +1169,11 @@ const effects = {
     // bridge path the body carries none and Live's sendToConn answers the connection itself.
     arenaCommand: (client, cmd, parts) => effect('arena-command', { client: clientHandle(client), cmd, parts }),
     mediaQueue: async (op, args) => await effect('media-queue', { op, ...args }),
-    hardwareCommand: async (streamerUserId, command, fromUser, { subject = null, userId = null } = {}) => await effect('hardware', {
+    // `streamId` is the stream the chatter watches (plan card 84): Live may send to the robot that stream shows rather
+    // than the channel's guess. Left out when there is none, as before.
+    hardwareCommand: async (streamerUserId, command, fromUser, { subject = null, userId = null, streamId = null } = {}) => await effect('hardware', {
         streamer_user_id: streamerUserId, command, from_user: fromUser, ...(subject ? { from_subject: subject } : {}), ...(userId ? { from_user_id: userId } : {}),
+        ...(Number.isSafeInteger(Number(streamId)) && Number(streamId) > 0 ? { stream_id: Number(streamId) } : {}),
     }),
     // A TTS clip for the channel's robot speaker, as it plays (robotSpeech above).
     robotSpeech,
