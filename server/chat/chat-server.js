@@ -304,9 +304,9 @@ class ChatServer {
         // where its frame goes. recover() resumes what a restart interrupted.
         audioQueue.init({
             performers: {
-                tts: async (row, p) => await this._makeTtsAudio(p),
-                'channel-sound': async (row, p) => await this._makeChannelSoundAudio(p),
-                soundboard: async (row, p) => await this._makeSoundboardAudio(p),
+                tts: async (row, p) => await this._makeTtsAudio(await this._relabelQueuedGuest(row, p)),
+                'channel-sound': async (row, p) => await this._makeChannelSoundAudio(await this._relabelQueuedGuest(row, p)),
+                soundboard: async (row, p) => await this._makeSoundboardAudio(await this._relabelQueuedGuest(row, p)),
             },
             deliver: async (row, frame) => await this._broadcastTtsPayload(row.stream_id, row.channel_user_id, frame),
             // One pending policy for every kind (TTS, channel !sounds, soundboard clips): the TTS settings' room limit
@@ -1440,7 +1440,7 @@ class ChatServer {
         if (client.streamId) {
 
             // Trigger server-side TTS synthesis (async, non-blocking).
-            // identityKey uses the immutable login handle (or anon id) so the
+            // identityKey uses the immutable login handle (a guest: its room's name, guest-labels speakerKeyOf) so the
             // per-user voice is stable even if the display name changes.
             await this.synthesizeAndBroadcastTTS(
                 client.streamId,
@@ -1448,10 +1448,11 @@ class ChatServer {
                 text,
                 chatMsg.voiceFX,
                 null,
-                client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                guestLabels.speakerKeyOf(client),
                 null,
                 chatMsg.id ? `m${chatMsg.id}` : null,
-                client.user ? client.user.id : null
+                client.user ? client.user.id : null,
+                guestLabels.overrideKeyOf(client)
             );
 
             // Check for 101soundboards links in the message (async, non-blocking)
@@ -1486,10 +1487,11 @@ class ChatServer {
                 text,
                 chatMsg.voiceFX,
                 null,
-                client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                guestLabels.speakerKeyOf(client),
                 client.channelUserId,
                 chatMsg.id ? `m${chatMsg.id}` : null,
-                client.user ? client.user.id : null
+                client.user ? client.user.id : null,
+                guestLabels.overrideKeyOf(client)
             );
         }
 
@@ -1510,7 +1512,8 @@ class ChatServer {
                 stream_id: client.streamId || null,
                 channel_user_id: client.channelUserId || null,
                 user_id: client.user?.id || null,
-                anon_id: client.user ? null : (client.anonId || null),
+                // With guest labels on, Live gets the label (username) and no anon id: nothing it reads there needs one.
+                anon_id: client.user || guestLabels.enabled() ? null : (client.anonId || null),
                 username,
                 message: text,
                 msg_id: chatMsg && chatMsg.id ? chatMsg.id : null,
@@ -1518,7 +1521,8 @@ class ChatServer {
                 is_streamer: !!(client.user && client.user.id === client.channelUserId),
                 powerchat_chat: {
                     chatterName: username,
-                    externalChatterId: client.user?.id ? ('u' + client.user.id) : ('a' + (client.anonId || 'anon')),
+                    // PowerChat is another service: a guest is its label for this channel today (anon id while labels are off).
+                    externalChatterId: client.user?.id ? ('u' + client.user.id) : ('a' + (guestLabels.nameOf(client) || 'anon')),
                     message: text,
                     avatarUrl: client.user?.avatar_url || undefined,
                     isModerator: isChannelMod,
@@ -2095,8 +2099,8 @@ class ChatServer {
                 streamId: client.streamId,
                 requestedBy: username,
                 // A relayed chatter's lines are read under `<platform>:<name>` (Live's relays send that identity_key), so
-                // their sounds count against the same per-requester limit as their TTS.
-                identityKey: relay ? `${relay.sourcePlatform || 'relay'}:${relay.username}` : (client.user ? `user:${client.user.username}` : `anon:${client.anonId}`),
+                // their sounds count against the same per-requester limit as their TTS. A guest: guest-labels speakerKeyOf.
+                identityKey: relay ? `${relay.sourcePlatform || 'relay'}:${relay.username}` : guestLabels.speakerKeyOf(client),
                 label: `!${cmd}`,
                 payload: { username, title: `!${cmd}`, file: sound.url, mimeType: sound.mime || 'audio/mpeg', seconds: Number(sound.duration_seconds) || 0, pitch: mods.pitch, speed: mods.speed, pitchShift: mods.pitchShift },
                 start: false,
@@ -2246,10 +2250,11 @@ class ChatServer {
                         args,
                         voiceFX,
                         null,
-                        client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                        guestLabels.speakerKeyOf(client),
                         null,
                         null,
-                        client.user ? client.user.id : null
+                        client.user ? client.user.id : null,
+                        guestLabels.overrideKeyOf(client)
                     );
                     if (queued && !queued.queued && queued.reason === 'full') {
                         this.sendTo(ws, { type: 'system', message: audioQueueRefusal(queued) });
@@ -2589,7 +2594,7 @@ class ChatServer {
     // Queues the utterance (./audio-queue.js); it is synthesized and sent when its turn comes.
     // Returns the queue's answer ({ queued, id } or { queued: false, reason }; reason 'error' when queueing
     // failed) or undefined when the message is not read at all.
-    async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null) {
+    async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null, overrideKey = null) {
         // Queue accounting key: per-stream when live, per-channel when offline.
         const queueKey = streamId || (channelUserId ? `ch:${channelUserId}` : null);
         // Duplicate suppression by MESSAGE IDENTITY, not content: the same chat
@@ -2626,7 +2631,7 @@ class ChatServer {
                 requestedBy: username || null,
                 identityKey: identityKey || null,
                 label: String(text || '').slice(0, 300),
-                payload: { streamId: streamId || null, channelUserId: channelUserId || null, username, text, voiceFX: voiceFX || null, sourcePlatform: sourcePlatform || null, identityKey: identityKey || null, ttsKey: ttsKey || null, personSubject: personSubject || null },
+                payload: { streamId: streamId || null, channelUserId: channelUserId || null, username, text, voiceFX: voiceFX || null, sourcePlatform: sourcePlatform || null, identityKey: identityKey || null, ttsKey: ttsKey || null, personSubject: personSubject || null, ...(overrideKey ? { overrideKey } : {}) },
                 dedupeKey: ttsKey ? `tts:${ttsKey}` : null,
             });
             if (!r.queued && r.reason === 'duplicate') console.log(`[TTS] deduped duplicate synth for ${username} in ${queueKey} (same message id)`);
@@ -2635,6 +2640,18 @@ class ChatServer {
             console.error('[TTS] queue error:', err.message);
             return { queued: false, reason: 'error' };
         }
+    }
+
+    /**
+     * A request queued while guest labels were off (its key `anon:anon<N>`), played with them on: the room and the robot get
+     * the guest's label for that room today, never the anon number (guest-labels relabelQueued). The room is the channel's,
+     * as nameOf has it for the guest; when the stream cannot be read, the stream's own scope (a label all the same).
+     */
+    async _relabelQueuedGuest(row, p) {
+        if (!guestLabels.enabled() || !/^anon:anon\d+$/i.test(String(row && row.identity_key || ''))) return p;
+        let owner = row.channel_user_id || null;
+        if (!owner && row.stream_id) { try { owner = (await ctx.getStreamById(row.stream_id))?.user_id || null; } catch { owner = null; } }
+        return guestLabels.relabelQueued(row.identity_key, p, guestLabels.scopeOf({ channel_user_id: owner, stream_id: row.stream_id }));
     }
 
     /** The queue's TTS performer: synthesize now, return the tts-audio frame (./audio-queue.js). */
@@ -2659,7 +2676,8 @@ class ChatServer {
         let result;
         // An admin-set voice wins over everything (12-02: it applied only to chatters with no equipped voice while
         // per-user voices were on, so an admin's change to someone with a voice of their own did nothing).
-        const override = await ttsEngine.overrideFor(p.identityKey || p.username);
+        // A guest with labels on: a voice set under its label today, else one set under its anon id (guest-labels overrideKeyOf).
+        const override = await ttsEngine.overrideFor(p.identityKey || p.username) || (p.overrideKey ? await ttsEngine.overrideFor(p.overrideKey) : null);
         if (override) result = await ttsEngine.synthesizeWithOverride(p.text, override, p.username, ttsMaxOverride, p.personSubject);
         else if (!voiceId && settings.perUserVoices) {
             // No equipped cosmetic voice → give this chatter a stable per-username voice.
@@ -2852,7 +2870,7 @@ class ChatServer {
                 kind: 'soundboard',
                 streamId,
                 requestedBy: username,
-                identityKey: client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                identityKey: guestLabels.speakerKeyOf(client),
                 label: result.title,
                 payload: { username, soundId: result.soundId, pitch: parsed.pitch, speed: parsed.speed, pitchShift: parsed.pitchShift },
                 start: false,
