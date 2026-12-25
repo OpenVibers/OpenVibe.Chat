@@ -289,25 +289,61 @@ async function publish(feed, input, deps = {}) {
     if (list.length > MAX_BATCH) fail(413, 'feeds.batch', `At most ${MAX_BATCH} events at once`);
     const events = list.map((e) => normalizeEvent(e, input && input.sessionKey));
     const deliver = deliverer(deps);
+    const schedule = deps.schedule || ((fn, ms) => setTimeout(fn, ms).unref());
     const now = Date.now();
     const out = [];
+    const fresh = [];
     for (const event of events) {
+        // A step sent again with other words waits the feed's delay from now: the owner has not had the delay to catch
+        // those words. The same step sent again (a retry) keeps its place.
         const r = await db.get(`INSERT INTO feed_events (feed_id, session_key, event_id, seq, type, summary, payload, received_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (feed_id, event_id) DO UPDATE SET seq = excluded.seq, type = excluded.type, summary = excluded.summary, payload = excluded.payload
+            ON CONFLICT (feed_id, event_id) DO UPDATE SET seq = excluded.seq, type = excluded.type, summary = excluded.summary, payload = excluded.payload,
+                received_ms = CASE WHEN (feed_events.payload - 'occurredAt') IS DISTINCT FROM (excluded.payload - 'occurredAt') THEN excluded.received_ms ELSE feed_events.received_ms END
             RETURNING (xmax = 0) AS fresh`, [feed.id, event.sessionKey, event.eventId, event.sequence, event.eventType, event.summary.slice(0, 2000), JSON.stringify(event), now]);
         await db.run(`INSERT INTO feed_sessions (feed_id, session_key, publisher, status, last_event_at) VALUES (?, ?, ?, 'active', ov_now())
             ON CONFLICT (feed_id, session_key) DO UPDATE SET last_event_at = ov_now()${event.eventType === 'session.status' && /\bend(ed)?\b/i.test(event.summary) ? ", status = 'ended', ended_at = ov_now()" : ''}`,
         [feed.id, event.sessionKey, JSON.stringify(event.publisher || {})]);
-        const fresh = !!(r && r.fresh);
-        const viewed = fresh ? project(event, feed.settings) : null;
-        // The delay is the server's: a viewer cannot read ahead of it (the history waits for it too, in view()).
-        if (viewed && feed.settings.delay_ms) setTimeout(() => deliver(feed, viewed), feed.settings.delay_ms).unref();
-        else if (viewed) deliver(feed, viewed);
-        out.push({ eventId: event.eventId, delivered: !!viewed });
+        if (r && r.fresh) fresh.push(event);
     }
     await db.run('UPDATE feeds SET last_event_at = ov_now() WHERE id = ?', [feed.id]);
+    // What viewers get is decided by the feed as it is now, not as it was when the request began: one read after the
+    // events are stored. A feed deleted meanwhile sends nothing.
+    const current = fresh.length ? await get(feed.id) : null;
+    const later = [];
+    for (const event of events) {
+        const viewed = current && fresh.includes(event) ? project(event, current.settings) : null;
+        // The delay is the server's: a viewer cannot read ahead of it (the history waits for it too, in view()).
+        if (viewed && current.settings.delay_ms) later.push(event.eventId);
+        else if (viewed) deliver(current, viewed);
+        out.push({ eventId: event.eventId, delivered: !!viewed });
+    }
+    if (later.length) schedule(() => deliverLater(feed.id, later, deliver, schedule), current.settings.delay_ms);
     if (Math.random() < 0.02) await prune(feed.id);
     return out;
+}
+/**
+ * The end of a feed's delay: the delay is there so its owner can stop a step, so the feed and the stored steps are read
+ * again and the feed's settings now decide. Paused, turned off, that kind hidden, or the feed deleted: nothing is sent.
+ * Each step waits the feed's delay as it is now from when Chat got its words (a longer delay, or a step sent again with
+ * other words, is waited out); the steps go out in order. A failed read sends nothing.
+ */
+async function deliverLater(feedId, eventIds, deliver, schedule) {
+    let feed, rows;
+    try {
+        feed = await get(feedId);
+        if (!feed) return;
+        rows = await db.all(`SELECT event_id, payload, received_ms FROM feed_events WHERE feed_id = ? AND event_id IN (${eventIds.map(() => '?').join(',')})`, [feedId, ...eventIds]);
+    } catch (err) { console.warn('[Feeds] delayed delivery skipped:', err.message); return; }
+    const stored = new Map(rows.map((r) => [r.event_id, r]));
+    const now = Date.now();
+    for (let i = 0; i < eventIds.length; i++) {
+        const row = stored.get(eventIds[i]);
+        if (!row) continue;
+        const wait = Number(row.received_ms) + feed.settings.delay_ms - now;
+        if (wait > 0) { const rest = eventIds.slice(i); schedule(() => deliverLater(feedId, rest, deliver, schedule), wait); return; }
+        const viewed = project(json(row.payload, null), feed.settings);
+        if (viewed) deliver(feed, viewed);
+    }
 }
 async function prune(feedId) {
     await db.run(`DELETE FROM feed_events WHERE feed_id = ? AND id < (SELECT id FROM feed_events WHERE feed_id = ? ORDER BY id DESC OFFSET ? LIMIT 1)`, [feedId, feedId, KEEP_EVENTS - 1]);

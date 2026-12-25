@@ -4,6 +4,8 @@
  * still gets the crawl files: robots.txt, llms.txt, llms-full.txt, sitemap.xml and security.txt answer it as they
  * answer a browser, never the JSON 404. A page that also has a Markdown twin says `Vary: Accept` on its HTML, so a
  * cache that keeps one format never hands it to a reader who asked for the other (plan card 37, SEARCH-02).
+ * A page with no twin (a signed-in person's /messages, /settings, /inbox) stays that page, in HTML, for a reader whose
+ * Accept puts Markdown first: before 12-23 it was the JSON 404.
  */
 const assert = require('assert');
 const { boot, suite } = require('./helpers');
@@ -16,15 +18,60 @@ const FILES = ['/robots.txt', '/llms.txt', '/llms-full.txt', '/sitemap.xml', '/.
 // The pages whose twin llms.txt names (test/discovery.test.js checks that list).
 const TWINNED = ['/', '/rooms', '/servers', '/updates', '/vibe', '/developers'];
 
-const get = async (path, accept, method = 'GET') => {
-    const headers = accept ? { accept } : {};
+const get = async (path, accept, method = 'GET', user = null) => {
+    const headers = { ...(accept ? { accept } : {}), ...(user ? { cookie: `ov_token=${user.token}` } : {}) };
     const r = await fetch(`${h.base}${path}`, { method, headers, redirect: 'manual' });
-    return { status: r.status, type: r.headers.get('content-type') || '', vary: r.headers.get('vary') || '', text: await r.text() };
+    return { status: r.status, type: r.headers.get('content-type') || '', vary: r.headers.get('vary') || '', cache: r.headers.get('cache-control') || '', text: await r.text() };
 };
 const varies = (vary) => vary.split(/,\s*/).some((v) => v.toLowerCase() === 'accept' || v === '*');
 
+let ann;
+const title = (html) => (String(html).match(/<title>([^<]*)<\/title>/) || [])[1];
+
 t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: SITE } });
+    ann = h.addUser('ann', { subject: require('openvibe-contracts').ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(ann.id));
+});
+
+t('signed in, a page with no twin stays the page in HTML for a Markdown-first reader, never the JSON 404', async () => {
+    for (const p of ['/messages', '/settings', '/inbox', '/activity']) {
+        const plain = await get(p, 'text/html', 'GET', ann);
+        assert.strictEqual(plain.status, 200, `${p} answers ann in HTML: ${plain.type} ${title(plain.text) || plain.text.slice(0, 200)}`);
+        for (const accept of [MARKDOWN_FIRST, 'text/markdown']) {
+            const r = await get(p, accept, 'GET', ann);
+            assert.strictEqual(r.status, 200, `${p} with Accept ${accept} is not a 404 (got ${r.status} ${r.type})`);
+            assert.match(r.type, /^text\/html/, `${p} with Accept ${accept} is the page, not JSON or a twin`);
+            assert.strictEqual(title(r.text), title(plain.text), `${p} with Accept ${accept} is the same page`);
+            assert.ok(!/<h1>Sign in to/.test(r.text), `${p} is ann's own signed-in page, not the sign-in page`);
+            assert.match(r.cache, /no-store/, `${p} keeps its own private cache rule`);
+            assert.ok(varies(r.vary), `${p} says Vary: Accept`);
+            const head = await get(p, accept, 'HEAD', ann);
+            assert.strictEqual(head.status, 200, `HEAD ${p} with Accept ${accept} answers`);
+            assert.match(head.type, /^text\/html/);
+        }
+    }
+});
+
+t('signed out, the gated page is its sign-in page for a Markdown-first reader, and has no twin', async () => {
+    const plain = await get('/messages', 'text/html');
+    const md = await get('/messages', MARKDOWN_FIRST);
+    assert.strictEqual(md.status, plain.status, 'the same status as a browser gets');
+    assert.match(md.type, /^text\/html/, 'the sign-in page, not the JSON 404');
+    assert.ok(md.text.includes('Sign in to see your messages'));
+    assert.ok(/noindex/.test(md.text), 'still noindex');
+    // A named twin is made signed out, even with ann's cookie: the shared agent layer (openvibe-shared 4.506, Ask 39)
+    // answers it with the page's own signed-out refusal, in Markdown and no-store, and nothing of the page.
+    assert.strictEqual(plain.status, 401, '/messages signed out is a 401 page');
+    const named = await get('/messages.md', MARKDOWN_FIRST, 'GET', ann);
+    assert.strictEqual(named.status, plain.status, 'a named twin of a private page is its signed-out refusal, never the page');
+    assert.match(named.type, /^text\/markdown/, 'the refusal is in Markdown');
+    assert.match(named.cache, /no-store/, 'and is never kept');
+    assert.ok(/^# Sign-in needed\b/.test(named.text), `it says sign-in is needed (got ${named.text.slice(0, 80)})`);
+    assert.ok(!named.text.includes('ann') && !named.text.includes('Sign in to see your messages'), 'and says nothing of the person or the page');
+    const nowhere = await get('/no-such-page', MARKDOWN_FIRST);
+    assert.strictEqual(nowhere.status, 404);
+    assert.match(nowhere.type, /^text\/html/, 'an unknown page is the site\'s 404 page, as a browser gets it');
 });
 
 t('the crawl files answer a Markdown-first reader as they answer a browser', async () => {

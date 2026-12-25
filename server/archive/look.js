@@ -71,6 +71,10 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-removal summary::-webkit-details-marker{display:none}
 .ov-logs-note{margin:0 0 1rem;padding:.7rem .85rem;border:1px solid var(--l);border-radius:.7rem;background:var(--soft)}
 .ov-logs-empty{padding:1.4rem 0;color:var(--dim)}
+.ov-logs-from{margin:0 0 1.4rem}
+.ov-logs-from dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:.6rem 1.25rem;margin:0 0 .9rem}
+.ov-logs-from dt{color:var(--dim);font-size:.86rem}.ov-logs-from dd{margin:0;overflow-wrap:anywhere}
+.ov-logs-from p{margin:0 0 .5rem;line-height:1.5}
 .ov-logs-vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media (max-width:480px){.ov-logs-line{grid-template-columns:minmax(0,1fr) 1.75rem;padding:.4rem .25rem}.ov-logs-body{grid-column:1;grid-row:1}.ov-logs-at{float:right;padding:.16rem 0 0 .6rem}.ov-logs-remove-link{grid-column:2;grid-row:1}}`;
 
@@ -91,6 +95,8 @@ const dayWords = (ts, tz = null) => fmt(isoOf(ts), tz, LONG_DAY);
 const dayTitle = (day) => fmt(`${day}T12:00:00Z`, null, { ...LONG_DAY, year: 'numeric' });
 const dayChip = (day) => fmt(`${day}T12:00:00Z`, null, { month: 'short', day: 'numeric' });
 const whenWords = (ts, tz = null) => fmt(isoOf(ts), tz, { month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+/** To the second, for "Where this line came from": 'December 20, 2026 at 10:20:05' in UTC or the ?tz= zone. */
+const exactWords = (ts, tz = null) => fmt(isoOf(ts), tz, { month: 'long', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 const tzQuery = (tz) => (tz ? `?tz=${encodeURIComponent(tz)}` : '');
 const icon = (name) => glyphs.svg(name, { size: 16 });
 
@@ -196,6 +202,6 @@ var c=r.querySelector('[data-copy]');if(c&&navigator.clipboard){c.hidden=false;c
 })()</script>`;
 
 module.exports = {
-    CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, clockOf, dayTitle, dayChip, whenWords, tzQuery, icon,
+    CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, clockOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
     platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote, bars,
 };
