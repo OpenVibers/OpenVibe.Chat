@@ -45,6 +45,7 @@ const TABLES = [
     'chat_server_timeouts', 'chat_command_polls', 'chat_command_poll_votes', 'chat_command_reminders', 'chat_registered_commands',
     'archive_opt_outs',                      // 0096: public-archive per-person opt-outs (R1218-1642-1)
     'archive_removal_requests',              // 0102: public-archive message removal requests
+    'channel_send_receipts',                 // 0133: private send acknowledgement keys
     'archive_self_removals',                 // 0115: lines a proven name took out by itself (undo for a day)
     'archive_name_offs',                     // 0121: times a proven name switched the log off for its new lines
     'relay_name_claims',                     // 0114: relayed-name claims (one-time code hashes only)
@@ -69,6 +70,7 @@ const INDEXES = [
     'idx_relay_log_person', 'idx_relay_log_channel', 'idx_relay_log_sent', 'idx_relay_log_tsv',   // 0099: the relay log
     'idx_archive_removal_ref', 'idx_archive_removal_status',   // 0102: archive removal requests
     'idx_archive_removal_open_ref', 'idx_archive_removal_ref_reason',   // 0131: one open request per message, each reason once
+    'channel_send_receipts_message',   // 0133: private send acknowledgement keys
     'idx_link_previews_message',
     'global_message_attachments_id', 'global_message_attachments_message',
     'idx_dm_message_reads_message', 'idx_dm_messages_conv_id',   // 0109: DM read rows
@@ -94,14 +96,14 @@ t('every migration has its own number (two with one number stop the boot)', asyn
     assert.deepStrictEqual(twice, [], `migration numbers used twice: ${twice.join(', ')}`);
 });
 
-// The broadcast chain migrations were first written as 0131–0133 beside main's 0131 (archive removal
+// The broadcast chain migrations were first written as 0131–0134 beside main's 0131 (archive removal
 // reopen) and 0132 (model refusals): the SDK migrator throws on the duplicate and Chat never boots.
 // They apply under their own numbers after main's, and leave the columns and indexes the chain reads.
 t('the broadcast chain migrations apply after main\'s 0131 and 0132 under their own numbers', async () => {
-    const rows = await all(`SELECT id, name FROM ov_migrations WHERE id IN ('0131', '0132', '0133', '0134', '0135') ORDER BY id`);
+    const rows = await all(`SELECT id, name FROM ov_migrations WHERE id IN ('0131', '0132', '0134', '0135', '0136') ORDER BY id`);
     assert.deepStrictEqual(rows.map((r) => `${r.id}_${r.name}`), [
         '0131_archive_removal_reopen', '0132_vibe_model_turn_refusal',
-        '0133_ctx_streams_broadcast_id', '0134_chat_timeline_broadcast_idx', '0135_ctx_streams_broadcast_idx',
+        '0134_ctx_streams_broadcast_id', '0135_chat_timeline_broadcast_idx', '0136_ctx_streams_broadcast_idx',
     ]);
     for (const table of ['ctx_streams', 'chat_timeline_events']) {
         const col = await get(`SELECT 1 AS ok FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = 'broadcast_id'`, [table]);

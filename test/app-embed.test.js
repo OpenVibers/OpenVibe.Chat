@@ -27,6 +27,17 @@ t('boot', async () => {
     await h.ctx.upsertUser(h.live.users.get(ann.id));
 });
 
+t('only the public channel room may apply the cookieless frame origin', async () => {
+    const { frameAncestorsFor } = require('../server/web/app-embed-pages');
+    const config = { isProduction: true };
+    const state = { headers: { 'sec-fetch-dest': 'iframe' }, query: { oc_from: 'https://openvibe.live' } };
+    assert.deepEqual(frameAncestorsFor({ ...state, path: '/channel/ann' }, config), ['https://openvibe.live']);
+    for (const path of ['/', '/settings', '/messages', '/r/fixture', '/channel/ann/attachments']) {
+        assert.equal(frameAncestorsFor({ ...state, path }, config), null, path);
+    }
+    assert.equal(frameAncestorsFor({ ...state, path: '/channel/ann', headers: { 'sec-fetch-dest': 'document' } }, config), null);
+});
+
 t('the bootstrap: only OpenVibe sites may frame it, and it asks the host for the token', async () => {
     const fromCodes = await get('/embed/app?path=/', { referer: 'https://openvibe.codes/' });
     assert.match(fromCodes.headers.get('content-security-policy'), /frame-ancestors https:\/\/openvibe\.codes;/, 'a known site: itself alone');
