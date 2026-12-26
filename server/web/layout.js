@@ -28,14 +28,21 @@ const frame = require('openvibe-shared/frame');
 // stylesheet. Not in a frame: embed-app.js puts the host's look on there.
 // A link's look is taken only when it is newer than this browser's own choice, as theme-loader.js's adoptLook keeps it:
 // Shared's look-boot paints the link's look first, so a link from an older OpenVibe tab painted its old colours over the
-// theme just picked here until the loader ran (review of #1143). The link wins when its theme or display date is newer
-// and neither is older than the ones kept here (ov_theme, ov_display, with the loader's clamp of a date from the
-// future); otherwise this browser's last paint. Should Shared's script change shape, Chat leaves look-boot out (the
-// critical script still paints a picked theme, as before it) rather than paint a stale link.
+// theme just picked here until the loader ran (review of #1143). The loader takes the link's theme and its display each
+// on its own date (ov_theme, ov_display, with its clamp of a date from the future; a display only when the link carries
+// one), so the link's paint is the finished page's when it brings something newer and nothing it brings is replaced:
+// each of its theme and display is either not older than this browser's, or the same as this browser's (the same
+// built-in theme id; every display setting equal). With Paper on both, a newer theme here and a newer display on the
+// link (Auto to Manual on a dark device), the page finishes in the link's light Paper, not in the dark Paper painted
+// here last (review of #1143, point 3). Otherwise this browser's last paint. Should Shared's script change shape, Chat
+// leaves look-boot out (the critical script still paints a picked theme, as before it) rather than paint a stale link.
 const LINK_TAKEN = 'if(L&&L.v===1)P=L.p}';
 const LINK_IF_NEWER = 'if(L&&L.v===1){var N=Date.now(),C=function(x){x=Number(x)||0;return x>N+6e4?N:x},'
-    + "S=function(k){try{var o=JSON.parse(localStorage.getItem(k)||'null');return o&&Number(o.at)>0?Number(o.at):0}catch(e){return 0}},"
-    + "T=C(L.ta),D=C(L.da),t=S('ov_theme'),s=S('ov_display');if((T>t||D>s)&&T>=t&&D>=s)P=L.p}}";
+    + "R=function(k){try{var o=JSON.parse(localStorage.getItem(k)||'null');return o&&typeof o==='object'?o:null}catch(e){return null}},"
+    + "G=function(o){return o&&Number(o.at)>0?Number(o.at):0},o=R('ov_theme'),q=R('ov_display'),E=L.d&&typeof L.d==='object',"
+    + 'T=C(L.ta),D=E?C(L.da):0,t=G(o),s=G(q),H=!!(o&&L.t&&!L.c&&!o.custom&&(o.id||o.slug)===L.t),Q=!!(E&&q),j;'
+    + "if(Q)for(j in L.d)if(j!=='at'&&String(L.d[j])!==String(q[j]))Q=false;"
+    + 'if((T>t||D>s)&&(T>=t||H)&&(D>=s||Q))P=L.p}}';
 const SHARED_BOOT = require('openvibe-shared/look-boot').BOOT;
 const BOOT = SHARED_BOOT.split(LINK_TAKEN).length === 2 ? SHARED_BOOT.replace(LINK_TAKEN, () => LINK_IF_NEWER) : '';
 const LOOK_BOOT = BOOT ? `<script>${BOOT}</script>` : '';

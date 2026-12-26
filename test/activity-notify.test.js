@@ -123,10 +123,19 @@ t('the page carries the shared list for a signed-in person', async () => {
     assert.ok(!/id="oc-notif-list"/.test(out.text), 'and no list of anyone\'s');
 });
 
+// The Network answers { ok: true, count } (review of #1143, point 4): Chat read `unread`, which it never sends, so a
+// person with only Network notifications (Chat's own count zero: what was read above) saw the bell's count and no dot.
 t('the Activity dot counts what the menu counts', async () => {
     notify._reset();
-    h.setNetUnread(7);
+    h.setNetUnread(null);
     let page = await web('/messages', ann);
+    assert.match(page.text, /"label":"Activity"[^}]*"dot":false/, 'nothing unread in Chat\'s own count');
+    h.setNetUnread({ raw: '{"ok":true,"count":7}' });
+    notify._reset();
+    assert.strictEqual(await notify.networkUnread({ kind: 'user', user: { id: ann.id, subject_id: ann.subject_id }, token: ann.token }), 7, 'the Network\'s count, as it sends it');
+    h.setNetUnread(7);
+    notify._reset();
+    page = await web('/messages', ann);
     assert.match(page.text, /"label":"Activity"[^}]*"dot":true/, 'the Network\'s unread count');
     h.setNetUnread(0);
     notify._reset();
@@ -146,7 +155,7 @@ t('a Network answer without a count leaves the dot to Chat\'s own count', async 
     notify._reset();
     let page = await web('/messages', ann);
     assert.match(page.text, /"label":"Activity"[^}]*"dot":true/, 'Chat\'s own count has the mention');
-    for (const raw of ['null', '{"unread":null}', '{"unread":""}', '{"unread":false}', '{"unread":[]}', '{"unread":"0"}', '{"ok":true}', 'not json']) {
+    for (const raw of ['null', '{"count":null}', '{"count":""}', '{"count":false}', '{"count":[]}', '{"count":"0"}', '{"count":-1}', '{"count":1.5}', '{"ok":true}', '{"ok":true,"unread":0}', 'not json']) {
         h.setNetUnread({ raw });
         notify._reset();
         assert.strictEqual(await notify.networkUnread({ kind: 'user', user: { id: ann.id, subject_id: ann.subject_id }, token: ann.token }), null, `${raw}: no count`);
@@ -154,7 +163,7 @@ t('a Network answer without a count leaves the dot to Chat\'s own count', async 
         page = await web('/messages', ann);
         assert.match(page.text, /"label":"Activity"[^}]*"dot":true/, `${raw}: the dot stays (Chat's own count)`);
     }
-    h.setNetUnread({ raw: '{"unread":0}' });
+    h.setNetUnread({ raw: '{"ok":true,"count":0}' });
     notify._reset();
     page = await web('/messages', ann);
     assert.match(page.text, /"label":"Activity"[^}]*"dot":false/, 'a real zero is still no dot');

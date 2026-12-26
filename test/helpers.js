@@ -244,7 +244,8 @@ async function boot({ env = {} } = {}) {
             if (netUnread == null) { res.statusCode = 404; return res.end('{}'); }
             // { raw }: the Network answers 200 with exactly that body (a malformed answer).
             if (typeof netUnread === 'object') return res.end(netUnread.raw);
-            return res.end(JSON.stringify({ unread: netUnread }));
+            // The Network's own shape (OpenVibe.Network server/notifications/routes.js, GET /unread-count).
+            return res.end(JSON.stringify({ ok: true, count: netUnread }));
         }
         res.statusCode = 404; res.end('{}');
     });

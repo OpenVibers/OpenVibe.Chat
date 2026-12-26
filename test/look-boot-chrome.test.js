@@ -9,7 +9,10 @@
 //     not the ov_theme the critical script knows;
 //   - a browser from before this change, which kept only ov_theme and no painted look (ov_paint): Paper still;
 //   - a visitor who picked Paper here and then follows a link from an older OpenVibe tab (?ov_look= with older dates):
-//     Paper, the choice theme-loader.js keeps, not the link's old colours (review of #1143).
+//     Paper, the choice theme-loader.js keeps, not the link's old colours (review of #1143);
+//   - Paper on both tabs, the theme newer here and the display newer on the link (Auto to Manual, on a dark device):
+//     the loader keeps this theme and takes the link's display, so the page finishes in light Paper, and the first
+//     paint is that, not the dark Paper painted here last (review of #1143, point 3).
 // An embedded frame is left to embed-app.js (the host's look) and carries no look-boot.
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -60,7 +63,21 @@ assert.equal(paintOf(), '#abc', 'no link: this browser\'s last paint');
 assert.equal(paintOf({ link: { ta: NOW - HOUR, da: NOW - HOUR }, local: { ov_theme: picked(NOW), ov_display: JSON.stringify({ at: NOW }) } }), '#abc',
     'a link from an older tab: the theme just picked here, not the link\'s');
 assert.equal(paintOf({ link: { ta: NOW - HOUR, da: 0 }, local: { ov_theme: picked(NOW) } }), '#abc', 'an older theme on the link, no display dates');
-assert.equal(paintOf({ link: { ta: NOW - HOUR, da: NOW }, local: { ov_theme: picked(NOW - 1000) } }), '#abc', 'a newer display does not bring an older theme');
+assert.equal(paintOf({ link: { t: 'default', ta: NOW - HOUR, da: NOW }, local: { ov_theme: picked(NOW - 1000) } }), '#abc', 'a newer display does not bring an older, other theme');
+// Mixed dates (review of #1143, point 3): the loader takes the theme and the display each on its own date, so the link's
+// paint is the finished page's when what it would lose is the same as what is kept here.
+const display = (o, at) => JSON.stringify({ motion: 'auto', text: '100', scheme: 'auto', ...o, at });
+assert.equal(paintOf({ link: { ta: NOW - HOUR, da: NOW, d: { scheme: 'manual' } }, local: { ov_theme: picked(NOW), ov_display: display({}, NOW - HOUR) } }), '#123',
+    'the same theme, newer here; a newer display on the link: the link\'s paint (this theme, its display)');
+assert.equal(paintOf({ link: { t: 'paper', c: 1, ta: NOW - HOUR, da: NOW }, local: { ov_theme: picked(NOW) } }), '#abc', 'a custom theme on the link is not the same theme');
+assert.equal(paintOf({ link: { ta: NOW - HOUR, da: NOW }, local: { ov_theme: JSON.stringify({ id: 'paper', variables: {}, custom: true, at: NOW }) } }), '#abc', 'nor is a custom one here');
+assert.equal(paintOf({ link: { t: 'default', ta: NOW, da: NOW - HOUR, d: { scheme: 'auto', motion: 'auto' } }, local: { ov_theme: picked(NOW - HOUR), ov_display: display({}, NOW) } }), '#123',
+    'a newer theme on the link, the same display newer here: the link\'s paint');
+assert.equal(paintOf({ link: { t: 'default', ta: NOW, da: NOW - HOUR, d: { scheme: 'manual' } }, local: { ov_theme: picked(NOW - HOUR), ov_display: display({}, NOW) } }), '#abc',
+    'a newer theme on the link, another display newer here: this browser\'s paint');
+assert.equal(paintOf({ link: { t: 'default', ta: NOW - HOUR, da: NOW, d: { scheme: 'manual' } }, local: { ov_theme: picked(NOW), ov_display: display({}, NOW - HOUR) } }), '#abc',
+    'another theme newer here, a newer display on the link: this browser\'s paint');
+assert.equal(paintOf({ link: { ta: 0, da: NOW, d: null }, local: { ov_display: display({}, NOW - HOUR) } }), '#abc', 'a display date without a display is no newer display, as in the loader');
 assert.equal(paintOf({ link: { ta: NOW, da: NOW }, local: { ov_theme: picked(NOW), ov_display: JSON.stringify({ at: NOW }) } }), '#abc', 'the same dates: kept here, as the loader does');
 assert.equal(paintOf({ link: { ta: NOW, da: 0 }, local: { ov_theme: picked(NOW - HOUR) } }), '#123', 'a newer link: the link\'s look');
 assert.equal(paintOf({ link: { ta: NOW, da: 0 } }), '#123', 'a newer link, nothing picked here: the link\'s look');
@@ -89,6 +106,7 @@ const paper = BUILTIN_THEMES.find((t) => t.id === 'paper');
 assert.ok(paper && paper.variables['--accent'], 'Paper is a built-in theme');
 const PICK = `localStorage.setItem('ov_theme', ${JSON.stringify(JSON.stringify({ id: paper.id, variables: paper.variables, at: Date.now() }))});`;
 const AUTO = `localStorage.setItem('ov_display', ${JSON.stringify(JSON.stringify({ scheme: 'auto', at: Date.now() }))});`;
+const DAY = 86400e3;
 
 (async () => {
     const server = app.listen(0, '127.0.0.1');
@@ -105,6 +123,21 @@ const AUTO = `localStorage.setItem('ov_display', ${JSON.stringify(JSON.stringify
             await p.goto(url, { maxMs: 8000, quietMs: 200 });
             if (held) assert.equal(loaderHits, hits, 'the theme loader was held back');
             if (before) await p.evaluate(before);
+            return await p.evaluate(READ);
+        } finally { await p.close(); }
+    };
+    // A visit that arrives by a link from an OpenVibe page carrying `look` (?ov_look=).
+    const visitLinked = async (context, width, url, look, { held = false, dark = false } = {}) => {
+        const linked = url + (url.includes('?') ? '&' : '?') + 'ov_look=' + Buffer.from(JSON.stringify(look)).toString('base64url');
+        const p = await h.openPage(browser, context, { width, height: 844, block: held ? HOLD : null });
+        try {
+            if (dark) await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+            const hits = loaderHits;
+            p.state.doc = null; p.state.loading = true;
+            await p.send('Page.navigate', { url: linked, referrer: 'https://openvibe.live/', referrerPolicy: 'unsafeUrl' });
+            await p.settle({ maxMs: 8000, quietMs: 200 });
+            if (held) assert.equal(loaderHits, hits, 'the theme loader was held back');
+            assert.equal(await p.evaluate('document.referrer'), 'https://openvibe.live/', 'the visit came from an OpenVibe page');
             return await p.evaluate(READ);
         } finally { await p.close(); }
     };
@@ -128,21 +161,42 @@ const AUTO = `localStorage.setItem('ov_display', ${JSON.stringify(JSON.stringify
                 const context = await browser.newContext();
                 await visit(context, width, url, { held: true, before: PICK });
                 const first = await visit(context, width, url);
-                const old = Date.now() - 86400e3;
-                const look = Buffer.from(JSON.stringify({ v: 1, d: {}, da: old, t: 'default', c: 0, ta: old, p: { k: KEYS.map(() => '#123'), a: {} } })).toString('base64url');
-                const linked = url + (url.includes('?') ? '&' : '?') + 'ov_look=' + look;
-                const p = await h.openPage(browser, context, { width, height: 844, block: HOLD });
-                try {
-                    const hits = loaderHits;
-                    p.state.doc = null; p.state.loading = true;
-                    await p.send('Page.navigate', { url: linked, referrer: 'https://openvibe.live/', referrerPolicy: 'unsafeUrl' });
-                    await p.settle({ maxMs: 8000, quietMs: 200 });
-                    assert.equal(loaderHits, hits, 'the theme loader was held back');
-                    assert.equal(await p.evaluate('document.referrer'), 'https://openvibe.live/', 'the visit came from an OpenVibe page');
-                    const linkedPaint = await p.evaluate(READ);
-                    assert.deepEqual(linkedPaint, first, `${url} ${width}: a link from an older tab keeps the newer choice made here`);
-                } finally { await p.close(); }
+                const old = Date.now() - DAY;
+                const linkedPaint = await visitLinked(context, width, url, { v: 1, d: {}, da: old, t: 'default', c: 0, ta: old, p: { k: KEYS.map(() => '#123'), a: {} } }, { held: true });
+                assert.deepEqual(linkedPaint, first, `${url} ${width}: a link from an older tab keeps the newer choice made here`);
                 await context.dispose();
+            }
+            // Paper on both tabs (review of #1143, point 3): Paper picked here now, light and dark on Auto an hour ago, on a
+            // dark device, so this browser last painted dark Paper; the link (Paper a day ago, Manual a minute ago, the
+            // light Paper the other tab painted) has the newer display. The loader keeps this theme and takes the link's
+            // display: the page finishes in light Paper, and the first paint, with the loader held back, is that.
+            {
+                const lightCtx = await browser.newContext();
+                await visit(lightCtx, width, url, { held: true, before: PICK, dark: true });
+                await visit(lightCtx, width, url, { dark: true });
+                const lightPaint = await (async () => {
+                    const p = await h.openPage(browser, lightCtx, { width, height: 844, block: HOLD });
+                    try { await p.goto(url, { maxMs: 8000, quietMs: 200 }); return JSON.parse(await p.evaluate("localStorage.getItem('ov_paint')")); } finally { await p.close(); }
+                })();
+                await lightCtx.dispose();
+                assert.ok(lightPaint && Array.isArray(lightPaint.k), `${width}: the other tab kept its paint`);
+                const now = Date.now();
+                const setup = `localStorage.setItem('ov_theme', ${JSON.stringify(JSON.stringify({ id: paper.id, variables: paper.variables, at: now }))});`
+                    + `localStorage.setItem('ov_display', ${JSON.stringify(JSON.stringify({ motion: 'auto', text: '100', seasonal: 'on', scheme: 'auto', at: now - 3600e3 }))});`;
+                const look = { v: 1, d: { scheme: 'manual' }, da: now - 60e3, t: paper.id, c: 0, ta: now - DAY, p: lightPaint };
+                const arrive = async (held) => {
+                    const context = await browser.newContext();
+                    try {
+                        await visit(context, width, url, { held: true, before: setup, dark: true });
+                        const here = await visit(context, width, url, { dark: true });
+                        assert.notEqual(here.bg.toLowerCase(), paper.variables['--bg-primary'].toLowerCase(), `${width}: this browser painted dark Paper`);
+                        return await visitLinked(context, width, url, look, { held, dark: true });
+                    } finally { await context.dispose(); }
+                };
+                const finished = await arrive(false);
+                assert.equal(finished.bg.toLowerCase(), paper.variables['--bg-primary'].toLowerCase(), `${url} ${width}: the page finishes in light Paper`);
+                const firstPaint = await arrive(true);
+                assert.deepEqual(firstPaint, finished, `${url} ${width}: Paper on both, the newer display on the link: the first paint is the finished page's`);
             }
             // A browser from before this change: only ov_theme, no ov_paint yet; it paints the picked theme as before.
             const context = await browser.newContext();
@@ -152,7 +206,7 @@ const AUTO = `localStorage.setItem('ov_display', ${JSON.stringify(JSON.stringify
             assert.equal(old.bg.toLowerCase(), paper.variables['--bg-primary'].toLowerCase(), `${width}: ov_theme alone, Paper's ground first`);
             await context.dispose();
         }
-        console.log('look-boot-chrome: with every outside script held back, the second visit paints the finished --accent and --bg-primary (default, picked, picked on Auto), ov_theme alone still paints, and a link from an older tab keeps the newer choice, at 390 and 1280 and on /terms');
+        console.log('look-boot-chrome: with every outside script held back, the second visit paints the finished --accent and --bg-primary (default, picked, picked on Auto), ov_theme alone still paints, a link from an older tab keeps the newer choice, and a link with the newer display paints the finished light Paper, at 390 and 1280 and on /terms');
     } finally {
         if (browser) await browser.close();
         server.close();
