@@ -129,6 +129,8 @@ module.exports = {
     },
     cookies: { secure: process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE === 'true' : isProduction },
     slashCommands: { enabled: bool(process.env.CHAT_SLASH_COMMANDS_ENABLED, true) },
+    // Global folds a room where only AI viewers talk; a person's line brings it out for this long (Ask 53).
+    globalAiRooms: { quietMs: Math.max(1000, int(process.env.CHAT_GLOBAL_AI_QUIET_MS, 10 * 60_000)) },
 
     // OpenVibe.Live — users, streams, channels, bans and every side effect chat triggers.
     live: {
@@ -285,6 +287,11 @@ module.exports = {
         // closing notice counted in them. Separate from a room's AI members and from the spoken answer's cap. 0 (the
         // default) = no word cap, only the 8000 characters an answer is held to. Between 20 and 1500 when set.
         vibeChatMaxWords: ((n) => (n > 0 ? Math.min(1500, Math.max(20, n)) : 0))(int(process.env.CHAT_VIBE_CHAT_MAX_WORDS, 0)),
+        // A room's AI members (server/rooms/ai-members.js, not a person's own Vibe chat): the most words an answer posted
+        // in a room may have, enforced on the answer itself rather than trusted to the prompt's "a few sentences" and
+        // max_tokens, its closing notice counted in them. 0 (the default) = no word cap, only the 2000 characters an
+        // answer is held to. Between 20 and 400 when set.
+        memberMaxWords: ((n) => (n > 0 ? Math.min(400, Math.max(20, n)) : 0))(int(process.env.CHAT_AI_MEMBER_MAX_WORDS, 0)),
     },
     bench: {
         url: strip(process.env.OV_BENCH_URL || 'https://bench.openvibe.services'),

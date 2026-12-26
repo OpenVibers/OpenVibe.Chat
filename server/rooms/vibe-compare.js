@@ -4,6 +4,7 @@ const db = require('../db/database');
 const ai = require('../ai/client');
 const rooms = require('./rooms');
 const config = require('../config');
+const how = require('./how');
 let benchOverride = null;
 
 const modelIds = (value) => Array.isArray(value) && value.length >= 1 && value.length <= 3
@@ -35,6 +36,17 @@ async function saveSettings(room, { models, ...options }) {
     return settings(room);
 }
 
+/**
+ * A failed turn OpenVibe AI refused keeps its receipt (how.refused): what AI said, its code and status, the run or the
+ * request to trace it. Only what AI sent; a turn that failed without an answer from AI (a transport error) has none.
+ */
+function receiptOf(r) {
+    if (r.status !== 'failed' || !r.refusal) return {};
+    let refusal = r.refusal;
+    if (typeof refusal === 'string') { try { refusal = JSON.parse(refusal); } catch { return {}; } }
+    return refusal && typeof refusal === 'object' ? { receipt: how.refused({ steps: [], sources: [] }, refusal).steps } : {};
+}
+
 async function answers(room, messageIds) {
     if (!messageIds.length) return new Map();
     const rows = await db.all('SELECT * FROM vibe_model_turns WHERE room_id = ? AND message_id = ANY(?::bigint[]) ORDER BY message_id, position', [room.id, messageIds]);
@@ -43,14 +55,15 @@ async function answers(room, messageIds) {
         if (!by.has(Number(r.message_id))) by.set(Number(r.message_id), []);
         by.get(Number(r.message_id)).push({ model: r.model, status: r.status, text: r.text || '', provider: r.provider || null,
             cost_usd: r.cost_usd == null ? null : Number(r.cost_usd), ms: r.ms == null ? null : Number(r.ms), run_id: r.run_id || null,
-            ...(r.error ? { error: r.error } : {}) });
+            ...(r.error ? { error: r.error } : {}), ...receiptOf(r) });
     }
     return by;
 }
 
 async function run(room, user, asked, models, prefs) {
     const history = await rooms.history(room, { before: asked.id, limit: 24 });
-    const earlier = await answers(room, history.filter((m) => !m.ai_member_id).map((m) => Number(m.id)));
+    // A question edited after it was compared keeps none of its answers: they were to its earlier wording (vibe-turns.js).
+    const earlier = await answers(room, history.filter((m) => !m.ai_member_id && !m.edited_at).map((m) => Number(m.id)));
     await Promise.allSettled(models.map(async (model) => {
         try {
             const previous = [];
@@ -67,8 +80,10 @@ async function run(room, user, asked, models, prefs) {
             await db.run(`UPDATE vibe_model_turns SET status = 'finished', text = ?, provider = ?, cost_usd = ?, ms = ?, run_id = ?
                 WHERE message_id = ? AND model = ?`, [require('./vibe-length').held(result.text.slice(0, 8000)), result.provider, result.cost_usd, result.ms, result.run_id, asked.id, model]);
         } catch (err) {
-            await db.run("UPDATE vibe_model_turns SET status = 'failed', error = ? WHERE message_id = ? AND model = ?",
-                [String(err.message || 'The model could not answer').slice(0, 250), asked.id, model]);
+            const refusal = err && err.refusal && typeof err.refusal === 'object' ? err.refusal : null;
+            await db.run("UPDATE vibe_model_turns SET status = 'failed', error = ?, refusal = ?::jsonb, run_id = ? WHERE message_id = ? AND model = ?",
+                [String(err.message || 'The model could not answer').slice(0, 250), refusal ? JSON.stringify(refusal) : null,
+                    (refusal && refusal.run_id) || null, asked.id, model]);
         }
     }));
 }

@@ -107,8 +107,8 @@ function wordCount(text) {
  * more than Bot speaks (SPOKEN_MAX characters, the notice kept inside it). Too long: cut back to the last sentence's end
  * when that keeps at least half, else after the last whole word with "…" (inside one word only when a single word is
  * longer than Bot speaks, and then between graphemes), then the notice: REST, or STOPPED_REST for a stopped answer.
- * `notice` given (a Vibe chat's own answer, server/rooms/vibe-length.js): that notice instead ('' for none), and no
- * stopped answers; `chars`: a character bound other than what Bot speaks.
+ * `notice` given (a room AI member's answer, server/rooms/ai-members.js, or a Vibe chat's own, server/rooms/vibe-length.js):
+ * that notice instead ('' for none), and no stopped answers; `chars`: a character bound other than what Bot speaks.
  */
 function capWords(text, max, { stopped = false, notice: own = null, chars = SPOKEN_MAX } = {}) {
     const s = String(text || '').trim();
