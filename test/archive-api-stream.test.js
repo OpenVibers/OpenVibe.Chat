@@ -19,7 +19,7 @@ t('boot', async () => {
 });
 
 t('messages/stream: SSE frames carry new public messages oldest-first; exclusions hold; bad filters refuse before any frame', async () => {
-    const badStream = await req('/api/v1/archive/messages/stream?scope=channel&channel=zedalpha');
+    const badStream = await req('/api/v1/archive/messages/stream?scope=channel&channel=zedalpha&roomSlug=orchid-room');
     assert.strictEqual(badStream.status, 400);
     assert.deepStrictEqual([badStream.body.ok, typeof badStream.body.error], [false, 'string']);
     // main's time-bound rule (#1052) holds on the stream too: a bound that is not a time refuses

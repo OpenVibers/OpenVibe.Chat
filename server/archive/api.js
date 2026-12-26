@@ -133,6 +133,44 @@ const STREAM_MAX_PAGES_PER_TICK = 20;
 const STREAM_SEEN_MAX = Math.max(200, Number(process.env.CHAT_STREAM_SEEN_MAX) || 10000);
 const STREAM_SEEN_KEEP = process.env.CHAT_STREAM_SEEN_MAX ? Math.floor(STREAM_SEEN_MAX / 2) : 5000;
 const STREAM_MAX_PENDING_BYTES = 1024 * 1024;
+// Runs of delivered ids a stream cursor carries per source above its safe mark (see the
+// stream route): enough for a resume to skip what it already sent, small enough for a URL.
+const STREAM_RESUME_RUNS = 32;
+// The timestamp forms ov_ts reads (migrations/0001_initial.sql), parsed by the stream route.
+// Only ASCII spaces may stand before the zone, as in archive.js's BOUND_RE.
+const TS_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?:[ \t\n\v\f\r]*(Z|z|[+-]\d{2}(?::?\d{2})?))?)?$/;
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+// Days since 1970-01-01 of a proleptic Gregorian date (any year: Date.UTC reads 0-99 as 19xx).
+function civilDays(y, m, d) {
+    const yy = m <= 2 ? y - 1 : y;
+    const era = Math.floor(yy / 400);
+    const yoe = yy - era * 400;
+    const doy = Math.floor((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1;
+    return era * 146097 + yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy - 719468;
+}
+// Sorted, disjoint [lo, hi] runs of ids: the stream's delivered-above-the-mark memory.
+function runIndex(runs, n) {
+    let lo = 0, hi = runs.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (runs[mid][1] < n - 1) lo = mid + 1; else hi = mid; }
+    return lo;
+}
+function runsAdd(runs, n) {
+    const i = runIndex(runs, n);
+    const r = runs[i];
+    if (!r || r[0] > n + 1) { runs.splice(i, 0, [n, n]); return; }
+    if (n < r[0]) r[0] = n;
+    if (n > r[1]) r[1] = n;
+    const next = runs[i + 1];
+    if (next && next[0] <= r[1] + 1) { r[1] = Math.max(r[1], next[1]); runs.splice(i + 1, 1); }
+}
+function runsHas(runs, n) {
+    const r = runs[runIndex(runs, n + 1)];
+    return !!r && r[0] <= n && n <= r[1];
+}
+function runsAbove(runs, mark) {
+    while (runs.length && runs[0][1] <= mark) runs.shift();
+    if (runs.length && runs[0][0] <= mark) runs[0][0] = mark + 1;
+}
 const SEARCH_FIELDS = [...LIST_FIELDS, 'q'];
 // Public API list/search/person pages hold at most 100 rows (plan-relay-log piece 4). The v1
 // request contracts accept limit 1-200 and say the server clamps, so over-size pages are trimmed
@@ -228,28 +266,53 @@ function createArchiveApi({ relayClaims = null } = {}) {
     // needs (bounded per tick and by backpressure, with a gap frame when more is pending) — so
     // a burst, a slow read or a paused drain cannot skip rows the way re-reading a newest-50
     // window did, and a shrinking window can never replay rows already delivered. Frames carry
-    // a wrapped cursor (archive cursor + this connection's floor, walk position and per-source
-    // delivered-id marks); reconnect with ?cursor= to resume without replay and without losing
-    // late arrivals that landed while away. Rows archived late, behind the cursor but at/after
-    // the seed floor, are reconciled by walking that range (bounded per tick; dedupe memory is
-    // capped, and past the eviction watermark a very late row is the documented loss — refetch
-    // via /messages) and marked late:true. Removals and opt-outs apply on every poll, so a
+    // a wrapped cursor (archive cursor + this connection's floor, walk position, per-source
+    // safe marks and delivered-id runs); reconnect with ?cursor= from any frame to resume
+    // without losing late arrivals that landed while away or were still to be walked, and
+    // without replay (past STREAM_RESUME_RUNS runs, the oldest may come again as late; refs
+    // dedupe). A failed read cuts the connection instead of ending it. Rows archived late,
+    // behind the cursor but at/after the seed floor, are reconciled by walking that range
+    // (bounded per tick; dedupe memory is capped, and past the eviction watermark a very late
+    // row is the documented loss — refetch via /messages) and marked late:true. Removals and opt-outs apply on every poll, so a
     // line deleted after it streamed simply never appears again; frames already sent cannot
     // unsend.
     let streamConnections = 0;
     // ov_ts(...) in JS: the exact instant the SQL keyset orders by, across the stored formats
-    // (SQLite text, ISO Z, ISO offsets). Raw text order disagrees (space < 'T', offsets shift
-    // the hour), which dropped late rows and misranged the walk. No-offset values are UTC, as
-    // stored (ov_now); unparseable values are NaN and sort last, as ov_ts NULLs do in SQL ASC.
-    const tsMs = (t) => {
-        const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:?\d{2})?$/.exec(String(t || ''));
-        if (!m) { const p = Date.parse(String(t || '')); return Number.isFinite(p) ? p : NaN; }
-        let ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0), m[7] ? Number(m[7].padEnd(3, '0').slice(0, 3)) : 0);
-        if (m[8] && m[8] !== 'Z') {
-            const digits = m[8].slice(1).replace(':', '');
-            ms -= (m[8][0] === '-' ? -1 : 1) * ((+digits.slice(0, 2)) * 3600000 + (+digits.slice(2, 4) || 0) * 60000);
+    // (SQLite text, ISO Z, ISO offsets), in integer microseconds like PostgreSQL's timestamp.
+    // Raw text order disagrees (space < 'T', offsets shift the hour), and millisecond
+    // truncation would tie .000900 with .000100 and let the id break the tie the other way
+    // round from SQL, skipping late rows. Fractions round to the microsecond half-to-even the
+    // way PostgreSQL does (rint of the parsed double). A date ov_ts reads as NULL (February 30,
+    // year 0, 24:00:01, :61, an offset past +-15:59) is null here too. No-offset values are UTC,
+    // as stored (ov_now); null sorts last, as ov_ts NULLs do in SQL ASC.
+    const strictTsUs = (t) => {
+        const m = TS_RE.exec(String(t ?? ''));
+        if (!m) return null;
+        const y = +m[1], mo = +m[2], d = +m[3], hh = +(m[4] || 0), mi = +(m[5] || 0), ss = +(m[6] || 0);
+        const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+        if (y < 1 || mo < 1 || mo > 12 || d < 1 || d > (mo === 2 && leap ? 29 : MONTH_DAYS[mo - 1])) return null;
+        let us = 0;
+        if (m[7]) {
+            const x = Number(`0.${m[7]}`) * 1e6;
+            us = Math.round(x);
+            if (us - x === 0.5 && us % 2) us -= 1;
         }
-        return ms;
+        if (hh > 24 || mi > 59 || ss > 60 || (hh === 24 && (mi || ss || us))) return null;
+        let offset = 0;
+        const zone = m[8];
+        if (zone && zone !== 'Z' && zone !== 'z') {
+            const digits = zone.slice(1).replace(':', '');
+            const oh = +digits.slice(0, 2), om = +(digits.slice(2, 4) || 0);
+            if (oh > 15 || om > 59) return null;
+            offset = (zone[0] === '-' ? -1 : 1) * (oh * 3600 + om * 60);
+        }
+        return BigInt(civilDays(y, mo, d) * 86400 + hh * 3600 + mi * 60 + ss - offset) * 1000000n + BigInt(us);
+    };
+    const tsUs = (t) => {
+        const strict = strictTsUs(t);
+        if (strict !== null) return strict;
+        const p = Date.parse(String(t || ''));
+        return Number.isFinite(p) ? BigInt(p) * 1000n : null;
     };
     const parseCursorJson = (s) => { try { return JSON.parse(Buffer.from(String(s || ''), 'base64url').toString('utf8')); } catch { return null; } };
     // A complete archive cursor: every field the archive layer's decodeCursor requires,
@@ -258,34 +321,43 @@ function createArchiveApi({ relayClaims = null } = {}) {
     // ignored by the archive layer and restart the stream from the beginning (a replay).
     const completeArchiveCursor = (s) => {
         const o = parseCursorJson(s);
-        if (!o || typeof o.t !== 'string' || !Number.isFinite(tsMs(o.t)) || typeof o.r !== 'string'
+        if (!o || typeof o.t !== 'string' || strictTsUs(o.t) === null || typeof o.r !== 'string'
             || !/^([crl])(\d+)$/.test(o.r) || !Number.isSafeInteger(o.n) || o.n < 1
             || Number(o.r.slice(1)) !== o.n || !['chat', 'room', 'log'].includes(o.s)) return null;
         return o;
     };
     // The stream's emitted cursor wraps the archive cursor with this connection's floor, walk
-    // position and per-source delivered-id high-water marks, so a reconnect resumes the late
-    // walk instead of losing it (or replaying the seed). A bare archive cursor (older frames)
-    // still decodes: floor/walk start at it, high-water marks at 0.
+    // position and, per source, a safe mark m and the runs d of ids delivered above it, so a
+    // reconnect resumes the late walk instead of losing it (or replaying the seed). m means
+    // "every row in [floor, cursor] with an id at or below it was sent in this frame or an
+    // earlier one"; d names what was sent above it. A forward row can land in a frame before
+    // a lower-id row behind the cursor is walked (c102 ahead, c101 late), so delivery alone
+    // never raises m: m rises only to the ids already seen when a whole walk cycle from the
+    // floor began, once that cycle ends. A bare archive cursor (older frames) still decodes:
+    // floor/walk start at it, marks at 0.
+    const SOURCES = ['chat', 'room', 'log'];
+    const validRuns = (runs) => Array.isArray(runs) && runs.length <= STREAM_RESUME_RUNS && runs.every((r, i) => Array.isArray(r) && r.length === 2
+        && Number.isSafeInteger(r[0]) && Number.isSafeInteger(r[1]) && r[0] >= 1 && r[0] <= r[1] && (i === 0 || r[0] > runs[i - 1][1] + 1));
     const decodeStreamCursor = (raw) => {
         const o = parseCursorJson(raw);
         if (!o || typeof o !== 'object') return null;
         if (o.c === undefined) {
-            return completeArchiveCursor(raw) ? { c: raw, f: raw, w: raw, m: {} } : null;
+            return completeArchiveCursor(raw) ? { c: raw, f: raw, w: raw, m: {}, d: {} } : null;
         }
         if (!completeArchiveCursor(o.c)) return null;
         if (o.f !== undefined && !completeArchiveCursor(o.f)) return null;
         if (o.w !== undefined && !completeArchiveCursor(o.w)) return null;
-        if (o.m !== undefined && (typeof o.m !== 'object' || o.m === null || Object.entries(o.m).some(([k, v]) => !['chat', 'room', 'log'].includes(k) || !Number.isSafeInteger(v) || v < 0))) return null;
-        return { c: o.c, f: o.f || o.c, w: o.w || o.f || o.c, m: o.m || {} };
+        if (o.m !== undefined && (typeof o.m !== 'object' || o.m === null || Array.isArray(o.m) || Object.entries(o.m).some(([k, v]) => !SOURCES.includes(k) || !Number.isSafeInteger(v) || v < 0))) return null;
+        if (o.d !== undefined && (typeof o.d !== 'object' || o.d === null || Array.isArray(o.d) || Object.entries(o.d).some(([k, v]) => !SOURCES.includes(k) || !validRuns(v)))) return null;
+        return { c: o.c, f: o.f || o.c, w: o.w || o.f || o.c, m: o.m || {}, d: o.d || {} };
     };
     const keyOf = (m) => {
         const match = /^([crl])(\d+)$/.exec(String(m.ref || ''));
         return match && m.timestamp && m.source ? { t: m.timestamp, n: Number(match[2]), s: m.source } : null;
     };
     const keyCmp = (a, b) => {
-        const ta = tsMs(a.t), tb = tsMs(b.t);
-        const taOk = Number.isFinite(ta), tbOk = Number.isFinite(tb);
+        const ta = tsUs(a.t), tb = tsUs(b.t);
+        const taOk = ta !== null, tbOk = tb !== null;
         if (taOk !== tbOk) return taOk ? -1 : 1;
         if (taOk && ta !== tb) return ta < tb ? -1 : 1;
         return (a.n - b.n) || (a.s < b.s ? -1 : a.s > b.s ? 1 : 0);
@@ -310,12 +382,29 @@ function createArchiveApi({ relayClaims = null } = {}) {
         let floorCursor = resumed?.f || null;
         let walkCursor = resumed?.w || floorCursor;
         let floor = floorCursor ? decodeKey(floorCursor) : null;
-        // Per-source numeric-id high-water marks: what this connection's late walk may deliver
-        // is bounded below by the marks carried in the resume cursor (rows inserted after those
-        // marks are genuinely late; everything at/below them was already delivered), and the
-        // marks advance with every delivery so the next resume carries them forward.
+        // Per source: what this connection's late walk may deliver is bounded below by the
+        // resume cursor's safe mark and excludes the runs it names as already sent (startIds,
+        // carried). safeIds/sentRuns are what this connection's own frames carry forward (see
+        // decodeStreamCursor); maxIds is the highest id seen, snapshotted when a walk cycle
+        // starts at the floor (cycleIds) and promoted to the safe mark when that cycle ends.
         const startIds = { ...(resumed?.m || {}) };
+        const carried = {};
+        const safeIds = { ...startIds };
+        const sentRuns = {};
         const maxIds = { ...startIds };
+        for (const s of SOURCES) {
+            carried[s] = (resumed?.d?.[s] || []).map((r) => [r[0], r[1]]);
+            runsAbove(carried[s], startIds[s] || 0);
+            sentRuns[s] = carried[s].map((r) => [r[0], r[1]]);
+            const top = carried[s].length ? carried[s][carried[s].length - 1][1] : 0;
+            if (top > (maxIds[s] || 0)) maxIds[s] = top;
+        }
+        let cycleIds = null;
+        const promote = (snap) => {
+            for (const [s, n] of Object.entries(snap)) {
+                if (n > (safeIds[s] || 0)) { safeIds[s] = n; runsAbove(sentRuns[s], n); }
+            }
+        };
         const seen = new Map(); // ref -> key, for the eviction watermark below
         let evictedFloor = null;
         const pending = [];
@@ -328,6 +417,12 @@ function createArchiveApi({ relayClaims = null } = {}) {
             const k = keyOf(m);
             seen.set(m.ref, k);
             if (k && !(maxIds[k.s] >= k.n)) maxIds[k.s] = k.n;
+            if (k && sentRuns[k.s] && k.n > (safeIds[k.s] || 0)) {
+                runsAdd(sentRuns[k.s], k.n);
+                // Past the run cap the lowest runs go: a resume from a later frame may then send
+                // those rows again as late (a replay, never a loss).
+                while (sentRuns[k.s].length > STREAM_RESUME_RUNS) sentRuns[k.s].shift();
+            }
             if (seen.size > STREAM_SEEN_MAX) {
                 // Eviction must not resurrect delivered rows on the next walk cycle and must keep the
                 // newest bounded late window. Choose by key order, never Map insertion order (the seed
@@ -369,7 +464,13 @@ function createArchiveApi({ relayClaims = null } = {}) {
             const o = { c: cursor };
             if (floorCursor) o.f = floorCursor;
             if (walkCursor) o.w = walkCursor;
-            if (Object.keys(maxIds).length) o.m = maxIds;
+            const m = {}, d = {};
+            for (const s of SOURCES) {
+                if (safeIds[s]) m[s] = safeIds[s];
+                if (sentRuns[s].length) d[s] = sentRuns[s];
+            }
+            if (Object.keys(m).length) o.m = m;
+            if (Object.keys(d).length) o.d = d;
             return Buffer.from(JSON.stringify(o), 'utf8').toString('base64url');
         };
         const frame = (messages, late = false) =>
@@ -440,16 +541,20 @@ function createArchiveApi({ relayClaims = null } = {}) {
                 if (reachedTail && !stopped && !waitingForDrain && pendingBytes <= STREAM_MAX_PENDING_BYTES && floor) {
                     const cursorKey = decodeKey(cursor);
                     let walkedPast = false;
+                    // A cycle that starts at the floor covers every row seen so far; a resumed
+                    // walk starting mid-range does not, and promotes nothing when it ends.
+                    if (!cycleIds && walkCursor === floorCursor) cycleIds = { ...maxIds };
                     for (let p = 0; p < STREAM_MAX_PAGES_PER_TICK && !stopped && !waitingForDrain && pendingBytes <= STREAM_MAX_PENDING_BYTES; p++) {
                         const page = await archive.messages({ ...opts, order: 'asc', limit: STREAM_PAGE, cursor: walkCursor });
                         if (stopped) return;
                         // Late = in [floor, cursor] under the SQL keyset ordering (normalized
-                        // instants), inserted after this connection's resume marks, and not
-                        // already delivered (seen set, or below the eviction watermark).
+                        // instants), above the resume cursor's safe mark and outside the runs it
+                        // names as sent, and not already delivered (seen set, or below the
+                        // eviction watermark).
                         const inRange = page.messages.filter((m) => {
                             const k = keyOf(m);
                             return k && (!cursorKey || keyCmp(k, cursorKey) <= 0)
-                                && k.n > (startIds[k.s] || 0)
+                                && k.n > (startIds[k.s] || 0) && !runsHas(carried[k.s] || [], k.n)
                                 && (!evictedFloor || keyCmp(k, evictedFloor) > 0);
                         });
                         const late = inRange.filter((m) => markSeen(m));
@@ -459,10 +564,19 @@ function createArchiveApi({ relayClaims = null } = {}) {
                         if (!page.nextCursor || !lastKey || (cursorKey && keyCmp(lastKey, cursorKey) > 0)) { walkedPast = true; break; }
                     }
                     if (!walkedPast && !stopped) { enqueue(gapFrame); generated = true; }
-                    else if (cursorKey) { walkCursor = floorCursor; }
+                    else if (cursorKey) {
+                        walkCursor = floorCursor;
+                        if (cycleIds) promote(cycleIds);
+                        cycleIds = null;
+                    }
                 }
                 if (!generated && !pending.length) enqueue(': keep-alive\n\n');
-            } catch { end(); }
+            } catch {
+                // A failed read is not the end of the stream: cut the connection, so no client
+                // (and no crawl) takes the 200 already flushed as a complete, empty answer.
+                stop();
+                if (!res.destroyed) res.destroy();
+            }
             finally { busy = false; if (stopped) release(); }
         }
         timer = setInterval(tick, STREAM_POLL_MS);

@@ -142,9 +142,11 @@ function fastHttp(h) {
                 // waiting for 'end' would hold the crawl until the stream's lifetime. Read its first
                 // complete event (what a person is first sent, checked for leaks like any body),
                 // then close this socket so the server stops and frees the stream's slot. Like any
-                // reply it carries its raw header lines and the redirects it came through, and a
-                // stream cut before its first complete event is no reply (a clean, complete end,
-                // as HEAD answers, still is one).
+                // reply it carries its raw header lines and the redirects it came through. A GET
+                // stream that stops before its first complete event is no reply, cut or cleanly
+                // ended: the 200 is flushed before the first read, so an empty body means that
+                // read never answered and nothing was checked. Only HEAD's clean, complete end
+                // (no body by definition) is one.
                 let settled = false;
                 const finish = (ended) => {
                     if (settled) return;
@@ -152,7 +154,7 @@ function fastHttp(h) {
                     const text = Buffer.concat(chunks).toString();
                     const cut = text.indexOf('\n\n');
                     res.destroy(); req.destroy();
-                    if (cut < 0 && !ended) return reject(new Error('incomplete crawl response'));
+                    if (cut < 0 && !(ended && method === 'HEAD')) return reject(new Error('incomplete crawl response'));
                     resolve({ status: res.statusCode, body: null, text: cut >= 0 ? text.slice(0, cut + 2) : text, headers: res.headers, rawHeaders: res.rawHeaders, redirects: hops });
                 };
                 res.on('data', (c) => { chunks.push(c); if (Buffer.concat(chunks).includes('\n\n')) finish(false); });
