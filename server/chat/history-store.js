@@ -23,6 +23,8 @@ const { publicRows } = require('./public-rows');
 const db = require('../db/database');
 const linkCards = require('./link-cards');
 const linkPreviews = require('./link-previews');
+const liveCards = require('./live-cards');
+const { listedSql, isStreamListed } = require('../live-context');
 
 const PAGE_MEMO_MS = 2000;
 const MAX_LIMIT = 500;
@@ -44,7 +46,8 @@ const GLOBAL_SELECT = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.dis
        LEFT JOIN ctx_users cu ON cm.channel_user_id = cu.id
        LEFT JOIN ctx_managed_streams ms ON s.managed_stream_id = ms.id
        WHERE cm.is_deleted = 0 AND cm.message_type IN ${GLOBAL_TYPES}
-         AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > datetime('now'))`;
+         AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > datetime('now'))
+         AND ${listedSql('s', 'ms')}`;   // not a line said in an unlisted stream (Live #1884; chat-server forwardToGlobal)
 
 const CHANNEL_SELECT = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.display_name,
               u.username AS core_username, COALESCE(cm.subject_id, u.subject_id) AS subject,
@@ -57,7 +60,7 @@ const CHANNEL_SELECT = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.di
        LEFT JOIN ctx_managed_streams ms ON s.managed_stream_id = ms.id
        LEFT JOIN ctx_users bu ON s.user_id = bu.id
        LEFT JOIN ctx_users cu ON cm.channel_user_id = cu.id
-       WHERE cm.channel_user_id = ? AND cm.is_deleted = 0
+       WHERE cm.channel_user_id = ? AND cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0
          AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > datetime('now'))`;
 
 function clampLimit(v, dflt = 500) {
@@ -123,12 +126,12 @@ async function readDelta(r, { afterId, limit, channelUsername }) {
  * Newest rows of a room, newest→oldest. `before` is an exclusive message id cursor.
  * @returns {{ messages: object[], latest_id: number, more: boolean, next_before?: number }}
  */
-async function page(room, { limit, before, channelUsername, decorate } = {}) {
+async function page(room, { limit, before, channelUsername, decorate, fresh } = {}) {
     const r = parseRoom(room);
     const lim = clampLimit(limit);
     // The newest row id is part of the memo key, so a memoised page can never miss a message:
     // one primary-key lookup instead of the five-table join for every repeat reader in the window.
-    const key = !before ? `${room}|${lim}|${channelUsername || ''}|${await tipId()}` : null;
+    const key = !before && !fresh ? `${room}|${lim}|${channelUsername || ''}|${await tipId()}` : null;
     let page = key ? memoGet(key) : null;
     if (!page) {
         page = await readPage(r, { limit: lim, before, channelUsername });
@@ -139,6 +142,8 @@ async function page(room, { limit, before, channelUsername, decorate } = {}) {
     const visible = (await relayVisibility.filter(rows)).map((x) => ({ ...x }));
     const messages = decorate ? decorate(visible) : visible;
     if (r.kind === 'global') await require('./global-attachments').hydrate(messages);
+    // Go-live cards as they are now (ended, joined by their recording), not as they were posted (live-cards.js).
+    if (r.kind === 'global') await liveCards.attach(messages);
     await linkCards.hydrate(messages, 'chat_messages');
     await linkPreviews.attach(messages, 'chat');
     for (const message of messages) delete message.edit_history;
@@ -152,7 +157,7 @@ async function page(room, { limit, before, channelUsername, decorate } = {}) {
  * missing; take a fresh page instead of splicing.
  * @returns {{ messages: object[], latest_id: number, complete: boolean }}
  */
-async function delta(room, { afterId, limit, channelUsername, decorate } = {}) {
+async function delta(room, { afterId, limit, channelUsername, decorate, withLiveCards = false } = {}) {
     const r = parseRoom(room);
     const lim = clampLimit(limit, 200);
     const after = Math.max(0, parseInt(afterId, 10) || 0);
@@ -162,11 +167,15 @@ async function delta(room, { afterId, limit, channelUsername, decorate } = {}) {
     const visible = (await relayVisibility.filter(rows)).map((x) => ({ ...x }));
     const messages = decorate ? decorate(visible) : visible;
     if (r.kind === 'global') await require('./global-attachments').hydrate(messages);
+    if (r.kind === 'global') await liveCards.attach(messages);
     await linkCards.hydrate(messages, 'chat_messages');
     await linkPreviews.attach(messages, 'chat');
     for (const message of messages) delete message.edit_history;
     publicRows(messages);
-    return { messages, latest_id: latestIdOf(rows) || after, complete, deleted_ids: await deletedIds(room, after) };
+    const out = { messages, latest_id: latestIdOf(rows) || after, complete, deleted_ids: await deletedIds(room, after) };
+    // And the recent cards' states: a reader whose socket was away when a stream ended hears it here.
+    if (r.kind === 'global' && after && withLiveCards) out.live_cards = await liveCards.recent();
+    return out;
 }
 
 /**
@@ -185,12 +194,146 @@ async function deletedIds(room, afterId) {
     const scope = r.kind === 'global' ? { where: `message_type IN ${GLOBAL_TYPES}`, params: [] }
         : r.kind === 'channel' ? { where: 'channel_user_id = ?', params: [r.userId] }
             : { where: 'stream_id = ?', params: [r.streamId] };
+    // Global also leaves out the lines of a stream unlisted since the reader had them (GLOBAL_SELECT).
+    const unlisted = r.kind === 'global' ? `OR EXISTS (SELECT 1 FROM ctx_streams s LEFT JOIN ctx_managed_streams ms ON ms.id = s.managed_stream_id
+            WHERE s.id = recent.stream_id AND NOT (${listedSql('s', 'ms')}))` : '';
     // Visible = what page()/delta() return; everything else in the window is reported.
     return (await db.all(`SELECT id FROM (
-            SELECT id, is_deleted, auto_delete_at FROM chat_messages
+            SELECT id, is_deleted, is_filtered, auto_delete_at, stream_id FROM chat_messages
             WHERE ${scope.where} AND id <= ? ORDER BY id DESC LIMIT ?) AS recent
-        WHERE NOT (is_deleted = 0 AND (auto_delete_at IS NULL OR COALESCE(datetime(auto_delete_at) > datetime('now'), false)))
+        WHERE NOT (is_deleted = 0 AND ${r.kind === 'channel' ? 'COALESCE(is_filtered, 0) = 0 AND' : ''}
+            (auto_delete_at IS NULL OR COALESCE(datetime(auto_delete_at) > datetime('now'), false))) ${unlisted}
         ORDER BY id`, [...scope.params, after, DELETED_WINDOW])).map((x) => x.id);
+}
+
+/**
+ * Whether Global's feed shows message `id` (page()/delta() plus the global room's own rules, global-standard.js), so a
+ * reply said in Global quotes only a line its readers can read there: not a deleted, expired or legacy is_deleted NULL
+ * row, not a type Global leaves out (a command, a TTS line, a clip), not a hidden relay user's line, and not a mirrored
+ * channel line Global hides (a wall, a line with no words, a recording line, a short line of a slur spelled across the
+ * sender's lines). Answers the row (the columns the quote needs) or null.
+ */
+const NEIGHBOURS = 24;   // global-standard's run guard keeps a sender's last 24 short lines
+const FEED_COLUMNS = 'id, user_id, anon_id, username, message, message_type, metadata, source_platform, timestamp, stream_id, channel_user_id, is_global';
+const FEED_LIVE = `is_deleted = 0 AND message_type IN ${GLOBAL_TYPES}
+         AND (auto_delete_at IS NULL OR datetime(auto_delete_at) > datetime('now'))`;
+async function shownInGlobal(id) {
+    const n = Number(id);
+    if (!Number.isSafeInteger(n) || n < 1) return null;
+    const row = await db.get(`SELECT ${FEED_COLUMNS} FROM chat_messages WHERE id = ? AND ${FEED_LIVE}`, [n]);
+    if (!row || !(await relayVisibility.filter([row])).length) return null;
+    if (row.stream_id && !(await isStreamListed(row.stream_id))) return null;   // said in an unlisted stream (GLOBAL_SELECT)
+    const standard = require('./global-standard');
+    let feed = [row];
+    if ((row.message_type || 'chat') === 'chat' && standard.isShort(row.message)) {
+        // A short line can be one piece of a slur spelled across the sender's lines: read it with its neighbours.
+        const who = row.user_id ? ['user_id = ?', row.user_id]
+            : row.anon_id ? ['user_id IS NULL AND anon_id = ?', row.anon_id]
+                : ['user_id IS NULL AND anon_id IS NULL AND username = ?', row.username];
+        const near = (cmp, order) => db.all(`SELECT ${FEED_COLUMNS} FROM chat_messages
+            WHERE ${who[0]} AND id ${cmp} ? AND ${FEED_LIVE} ORDER BY id ${order} LIMIT ?`, [who[1], n, NEIGHBOURS]);
+        const [before, after] = await Promise.all([near('<', 'DESC'), near('>', 'ASC')]);
+        feed = [...before, row, ...after];
+    }
+    return standard.filterFeed(feed).includes(row) ? row : null;
+}
+
+const RUN_BACK = 6;   // how many NEIGHBOURS × RUN_MS spans roomPeopleSince follows a run of short lines back
+const sqlTime = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+const atMs = (s) => { s = String(s || ''); const t = Date.parse(s.includes('T') ? s : s.replace(' ', 'T') + 'Z'); return Number.isFinite(t) ? t : 0; };
+/**
+ * Ask 53 (Global's AI-room fold): the people's lines Global shows from rooms (stream and channel chat mirrored there) said
+ * at or after `since` ('YYYY-MM-DD HH:MM:SS', UTC), newest first, at most `limit`, every room, not only the rooms of the
+ * first page, or only `rooms` ({ owners: channel owner ids, subjects: room subjects }) when given. Global's own rules, as
+ * page()/delta() and the front page apply them: not deleted or expired, not said in an unlisted stream (GLOBAL_SELECT),
+ * not a hidden relay user's line (relay-visibility), not a line the global room does not show (global-standard), not an
+ * AI viewer's line, not a line of the people in `hidden` (the reader's blocks).
+ * global-standard hides a slur spelled across one sender's short lines wherever they were said, Global included, so a
+ * short line is checked with that sender's other lines (any room, Global's own), back to where its run of short lines
+ * began, however long before `since` (the page hides a whole run it holds, #1079 review); a short line whose run goes
+ * back further than RUN_BACK reads, or whose sender has more lines in one read than it takes, is `unsure` (its room is
+ * not known), never counted.
+ * Senders are told apart as the page tells them apart: by the public identity its rows carry (publicRows), so with
+ * CHAT_GUEST_LABELS=1 a guest is its label for that room and UTC day, not its anon id (a guest's long line in one room
+ * does not split its run of short lines in another, which the page hides whole). An old anon-numbered name the page
+ * reads as a plain "Guest" (one sender for all of them) cannot be followed by name: such short lines are `unsure`.
+ * Nor can a guest's label (it comes from the anon id): a label-named short line (a relay's) with no guest anon id of that
+ * label among the short lines to look up is `unsure`.
+ * Newest first by id, as page() reads (plan T3 decision 2; global-standard's runs go by id too); the time window bounds
+ * each read (idx_chat_timestamp).
+ * `more`: there were more lines than `limit`, so a room with none here is not known to be quiet.
+ * @returns {{ rows: object[], unsure: object[], more: boolean }}
+ */
+async function roomPeopleSince({ since, hidden = [], limit = 500, rooms = null } = {}) {
+    const standard = require('./global-standard');
+    const { publicGuest, isLabel, enabled: labelsOn } = require('./guest-labels');
+    // The sender as the page's filterFeed sees it (its rows are publicRows'), and a row in that form for filterFeed.
+    const pub = new Map();
+    const publicOf = (r) => { if (!pub.has(r)) pub.set(r, publicGuest(r)); return pub.get(r); };
+    const senderOf = (r) => standard.senderOf(publicOf(r));
+    const n = Math.min(Math.max(1, parseInt(limit, 10) || 500), MAX_LIMIT);
+    const blocked = [...hidden].map(Number);
+    const scope = rooms ? ' AND (cm.channel_user_id = ANY(?) OR COALESCE(su.subject_id, cu.subject_id) = ANY(?))' : '';
+    const scoped = rooms ? [[...new Set(rooms.owners || [])].map(Number).filter(Number.isSafeInteger), [...new Set(rooms.subjects || [])].map(String)] : [];
+    const rows = await db.all(`${GLOBAL_SELECT} AND cm.message_type = 'chat' AND COALESCE(cm.is_global, 0) = 0
+             AND COALESCE(cm.source_platform, '') <> 'ai' AND NOT (COALESCE(cm.user_id, 0) = ANY(?))${scope}
+             AND cm.timestamp >= ? AND ov_ts(cm.timestamp) >= ov_ts(?)
+           ORDER BY cm.id DESC LIMIT ?`, [blocked, ...scoped, String(since), String(since), n + 1]);
+    const visible = await relayVisibility.filter(rows.slice(0, n));
+    const short = visible.filter((r) => standard.isShort(r.message));
+    const context = new Map();   // id → a line of a short line's sender, Global's rules applied
+    const unsureOf = new Set();  // senders whose short lines this read could not check
+    if (short.length) {
+        // The senders of the short lines, as global-standard tells senders apart (user, else guest, else name).
+        let open = new Set(short.map(senderOf));
+        // The page's plain "Guest" (old anon-numbered names, labels on) is one sender no name read can gather.
+        if (labelsOn() && open.delete('n:Guest')) unsureOf.add('n:Guest');
+        // A guest's label is worked out from its anon id, room and day (guest-labels), so a name read cannot find the
+        // guest's lines under it: a line named like a label (a relay's) whose sender has no guest anon id among these
+        // short lines to look up may be one guest's run the page hides whole, and this read cannot gather it (#1079 review).
+        if (labelsOn()) {
+            const looked = new Set(short.filter((r) => !r.user_id && r.anon_id).map(senderOf));
+            for (const k of [...open]) if (k.startsWith('n:') && isLabel(k.slice(2)) && !looked.has(k)) { open.delete(k); unsureOf.add(k); }
+        }
+        const sinceMs = Date.parse(String(since).replace(' ', 'T') + (String(since).includes('T') ? '' : 'Z'));
+        const span = NEIGHBOURS * standard.RUN_MS;
+        let lo = (Number.isFinite(sinceMs) ? sinceMs : Date.now()) - span, hi = null;
+        // A run of short lines has no length limit (consecutive lines at most RUN_MS apart), so one that started before
+        // `lo` is followed back, a span at a time, while a sender's oldest line read may still be part of it; a run longer
+        // than RUN_BACK spans, or a span with more lines than one read takes, leaves its sender's short lines unsure.
+        for (let round = 0; open.size; round++) {
+            const of = (pick) => short.filter((r) => open.has(senderOf(r)) && pick(r));
+            const users = [...new Set(of((r) => r.user_id).map((r) => Number(r.user_id)))];
+            const guests = [...new Set(of((r) => !r.user_id && r.anon_id).map((r) => String(r.anon_id)))];
+            // A name-only sender, and a labelled guest's label: a name-only line under the same name is the same sender
+            // on the page.
+            const names = [...new Set(of((r) => !r.user_id).map((r) => String(publicOf(r).username || '')))];
+            const from = sqlTime(lo);
+            const got = await db.all(`${GLOBAL_SELECT} AND cm.message_type = 'chat'
+                     AND (cm.user_id = ANY(?) OR (cm.user_id IS NULL AND cm.anon_id = ANY(?))
+                          OR (cm.user_id IS NULL AND cm.anon_id IS NULL AND COALESCE(cm.username, '') = ANY(?)))
+                     AND cm.timestamp >= ? AND ov_ts(cm.timestamp) >= ov_ts(?)${hi === null ? '' : ' AND ov_ts(cm.timestamp) < ov_ts(?)'}
+                   ORDER BY cm.id DESC LIMIT ?`, [users, guests, names, from, from, ...(hi === null ? [] : [sqlTime(hi)]), MAX_LIMIT + 1]);
+            if (got.length > MAX_LIMIT) { open.forEach((k) => unsureOf.add(k)); break; }
+            for (const r of await relayVisibility.filter(got)) context.set(Number(r.id), r);
+            // Each open sender's oldest line read (global-standard runs go by id): short and within RUN_MS of `lo`, the
+            // run may go on before it.
+            const oldest = new Map();
+            for (const r of [...context.values(), ...short]) {
+                const k = senderOf(r);
+                if (open.has(k) && (!oldest.has(k) || Number(r.id) < Number(oldest.get(k).id))) oldest.set(k, r);
+            }
+            open = new Set([...open].filter((k) => { const r = oldest.get(k); return r && standard.isShort(r.message) && atMs(r.timestamp) - lo <= standard.RUN_MS; }));
+            if (open.size && round + 1 >= RUN_BACK) { open.forEach((k) => unsureOf.add(k)); break; }
+            hi = lo; lo -= span;
+        }
+    }
+    const byId = new Map(context);
+    for (const r of visible) byId.set(Number(r.id), r);
+    const kept = new Set(standard.filterFeed([...byId.values()].map(publicOf)));
+    const shown = visible.filter((r) => kept.has(publicOf(r)));
+    const unsure = shown.filter((r) => standard.isShort(r.message) && unsureOf.has(senderOf(r)));
+    return { rows: shown.filter((r) => !unsure.includes(r)), unsure, more: rows.length > n };
 }
 
 /** Drop memoised pages for a room (or all rooms). Call from write paths when a tier is added. */
@@ -218,4 +361,4 @@ async function search(room, { q, before, limit = 30 } = {}) {
         ...(scanned.length ? { next_before: scanned.at(-1).id } : {}) };
 }
 
-module.exports = { page, delta, deletedIds, invalidate, clampLimit, search, likeOf, SEARCH_WINDOW, PAGE_MEMO_MS, DELETED_WINDOW };
+module.exports = { page, delta, deletedIds, shownInGlobal, roomPeopleSince, invalidate, clampLimit, search, likeOf, SEARCH_WINDOW, PAGE_MEMO_MS, DELETED_WINDOW };

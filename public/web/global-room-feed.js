@@ -13,9 +13,93 @@
     return { kind: 'room', owner: card.dataset.roomOwner || null, subject: card.dataset.roomSubject || null };
   }
   function lines(card) { return card.querySelector('.oc-global-room-lines'); }
+  // The server's clock minus this one: the page's Server-Timing "clock" (a header, so the page's bytes and its ETag stay
+  // the same) against the moment its response arrived here. 0 when there is none.
+  function serverSkew() {
+    try {
+      var nav = performance.getEntriesByType('navigation')[0];
+      var clock = nav && (nav.serverTiming || []).filter(function (t) { return t.name === 'clock'; })[0];
+      var arrived = nav && nav.responseStart > 0 ? performance.timeOrigin + nav.responseStart : Date.now();
+      return clock && clock.duration > 0 ? clock.duration - arrived : 0;
+    } catch (e) { return 0; }
+  }
   root.OvGlobalRoomFeed = function (feed) {
     var filter = document.getElementById('oc-global-filters');
     function cardOf(row) { return row && row.closest('.oc-global-room'); }
+    // Ask 53: rooms where only AI viewers talk fold into one line. The server counted every room Global shows, not only
+    // this page's (data-ai-heard: when a person last wrote in each room, on its clock, or "?" when not known; "*=?": a room
+    // it does not list is not known either); from here on a line's stored author says person or AI viewer, never its text.
+    var quietMs = Number(feed.dataset.aiQuiet) || 0;
+    var skew = serverSkew();
+    // listed: the rooms the server counted (a time, "?", or "0" for a page room it knows is quiet). A room it did not list
+    // waits out unknownUntil whatever this page hears later: a late replay of an old person's line does not settle it.
+    var people = new Map(), listed = new Set(), foldTimer = null, unknownUntil = 0;
+    function keysOf(o) { return [o.owner && 'o' + o.owner, o.subject && 's' + o.subject].filter(Boolean); }
+    function heard(o, until) {
+      keysOf(o).forEach(function (k) { if (!(people.get(k) >= until)) people.set(k, until); });
+    }
+    function clientAt(ts) {
+      var s = String(ts || ''), t = Date.parse(s.indexOf('T') > 0 ? s : s.replace(' ', 'T') + 'Z'), now = Date.now();
+      return isFinite(t) ? Math.min(now, t - skew) : now;
+    }
+    String(feed.dataset.aiHeard || '').split(' ').forEach(function (pair) {
+      var i = pair.lastIndexOf('='), at = pair.slice(i + 1), until;
+      if (i < 1) return;
+      until = at === '?' ? Date.now() + quietMs : Number(at) - skew + quietMs;
+      if (pair.slice(0, i) === '*') { if (isFinite(until)) unknownUntil = until; return; }
+      listed.add(pair.slice(0, i));
+      if (isFinite(until) && !(people.get(pair.slice(0, i)) >= until)) people.set(pair.slice(0, i), until);
+    });
+    function foldLine() { return feed.querySelector(':scope > .oc-global-ai-fold'); }
+    function foldOpen() { var line = foldLine(); return !!line && line.querySelector('details').open; }
+    function isFolded(row) { var card = cardOf(row); return !!card && card.hasAttribute('data-ai-folded') && !foldOpen(); }
+    function focusIn(card) {
+      var to = card && card.querySelector('a.oc-global-room-link, .oc-global-room-toggle:not([hidden])');
+      if (!to) {
+        to = card || feed;
+        if (!to.hasAttribute('tabindex')) to.setAttribute('tabindex', '-1');
+      }
+      to.focus({ preventScroll: true });
+    }
+    function fold() {
+      if (!quietMs) return;
+      var now = Date.now(), next = Infinity, rooms = new Set(), ai = new Set(), last = null;
+      var cards = Array.from(feed.querySelectorAll(':scope > .oc-global-room'));
+      var roomOf = function (card) { return card.dataset.roomOwner || card.dataset.roomSubject; };
+      cards.forEach(function (card) { if (card.querySelector('.oc-msg[data-ai]')) ai.add(roomOf(card)); });
+      cards.forEach(function (card) {
+        var keys = keysOf(originOf(card));
+        // A room the server did not list had no person within the quiet while, unless it said it could not know ("*=?").
+        var floor = keys.some(function (k) { return listed.has(k); }) ? 0 : unknownUntil;
+        var until = Math.max.apply(null, [floor].concat(keys.map(function (k) { return people.get(k) || 0; })));
+        if (until > now) next = Math.min(next, until);
+        var folded = until <= now && ai.has(roomOf(card));
+        card.toggleAttribute('data-ai-folded', folded);
+        if (folded) { rooms.add(roomOf(card)); last = card; }
+      });
+      var line = foldLine();
+      if (!last) {
+        if (line) {
+          // The last room came out while the line had focus: focus goes to that room (it sits just before the line),
+          // not to the page's start.
+          var had = line.contains(document.activeElement), out = line.previousElementSibling;
+          line.remove();
+          if (had) focusIn(out && out.classList.contains('oc-global-room') ? out : null);
+        }
+      }
+      else {
+        if (!line) {
+          line = node('li', 'oc-global-ai-fold');
+          line.appendChild(node('details')).appendChild(node('summary', 'oc-global-ai-fold-toggle'));
+        }
+        var summary = line.querySelector('summary'), focused = summary === document.activeElement;
+        var text = rooms.size + (rooms.size === 1 ? ' room' : ' rooms') + ' with AI viewers';
+        if (summary.textContent !== text) summary.textContent = text;
+        if (last.nextElementSibling !== line) { last.after(line); if (focused) summary.focus({ preventScroll: true }); }
+      }
+      clearTimeout(foldTimer);
+      if (next < Infinity) foldTimer = setTimeout(fold, next - now + 50);
+    }
     function update(card) {
       var list = lines(card);
       var disclosure = card.querySelector(':scope > .oc-global-room-disclosure');
@@ -104,11 +188,13 @@
     }
     function visualAnchor(row) {
       var card = cardOf(row);
+      if (isFolded(row)) return foldLine();
       return card && (row.hidden || row.classList.contains('oc-global-room-fade') || row.classList.contains('oc-hidden-line'))
         ? card.querySelector('.oc-global-room-toggle:not([hidden])') || card : row;
     }
     function reveal(row) {
       var card = cardOf(row);
+      if (isFolded(row)) foldLine().querySelector('details').open = true;
       if (card && (row.hidden || row.classList.contains('oc-global-room-fade') || card.querySelector('.oc-global-room-toggle:not([hidden])'))) {
         setExpanded(card, true, false);
       }
@@ -127,6 +213,8 @@
       if (origin.kind === 'room') {
         if (message.message_type === 'channel-sound') row.dataset.roomAnnouncement = '';
         else row.__roomOrigin = origin;
+        // A person's line brings the room out of the fold, and keeps it out for the quiet while.
+        if ((message.message_type || 'chat') === 'chat' && !mark.isMessage(message)) heard(origin, clientAt(message.timestamp) + quietMs);
       }
       if (mark.isMessage(message)) {
         row.dataset.ai = '1';
@@ -178,6 +266,7 @@
     }
     function refresh() {
       Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-global-room'), update);
+      fold();
     }
     feed.addEventListener('click', function (e) {
       var row = e.target.closest('.oc-global-room-fade');
@@ -206,6 +295,7 @@
         filter.querySelectorAll('button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === btn)); });
       });
     }
-    return { render: render, tail: tail, older: older, refresh: refresh, cardOf: cardOf, visualAnchor: visualAnchor, reveal: reveal };
+    fold();
+    return { render: render, tail: tail, older: older, refresh: refresh, cardOf: cardOf, visualAnchor: visualAnchor, reveal: reveal, isFolded: isFolded };
   };
 })(window);

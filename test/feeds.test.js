@@ -103,6 +103,89 @@ t('the delay is the server\'s: the history waits for it too', async () => {
     assert.ok((await view()).events.some((e) => e.eventId === 'e-late'));
 });
 
+t('within the delay the owner can stop a step: paused, prompts off, deleted; a longer delay is waited out', async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const DELAY = 150;
+    const sent = [];
+    const deps = { deliver: (f, e) => sent.push([f.id, e.eventId, f.settings.paused]) };
+    const step = (id, text = 'my card number is 4111') => ({ eventId: id, eventType: 'prompt', text });
+    await patch({ delay_ms: DELAY });
+    // Left alone, the step arrives after the delay, to the feed as it is then.
+    assert.deepStrictEqual((await feeds.publish(await feeds.get(feed.id), step('d-ok', 'Fine to show'), deps)).map((e) => e.delivered), [true]);
+    assert.deepStrictEqual(sent, [], 'not before the delay');
+    await sleep(DELAY + 250);
+    assert.deepStrictEqual(sent.splice(0), [[feed.id, 'd-ok', 0]], 'a step nobody stopped arrives');
+    // Paused within the delay.
+    await feeds.publish(await feeds.get(feed.id), step('d-pause'), deps);
+    await patch({ paused: 1 });
+    await sleep(DELAY + 250);
+    assert.deepStrictEqual(sent, [], 'paused before the delay ended: never sent');
+    await patch({ paused: 0 });
+    await sleep(50);
+    assert.deepStrictEqual(sent, [], 'nor sent when the feed is resumed');
+    // Prompts turned off within the delay.
+    await feeds.publish(await feeds.get(feed.id), step('d-off'), deps);
+    await patch({ show_prompts: 0 });
+    await sleep(DELAY + 250);
+    assert.deepStrictEqual(sent, [], 'prompts off before the delay ended: never sent');
+    await patch({ show_prompts: 1 });
+    // The delay made longer within the delay: the step waits for the new one.
+    await feeds.publish(await feeds.get(feed.id), step('d-longer', 'Fine later'), deps);
+    await patch({ delay_ms: DELAY + 600 });
+    await sleep(DELAY + 250);
+    assert.deepStrictEqual(sent, [], 'not at the old delay');
+    await sleep(600);
+    assert.deepStrictEqual(sent.splice(0), [[feed.id, 'd-longer', 0]], 'at the new one');
+    // Deleted within the delay (a feed of its own, so the rest of the file keeps this one).
+    const other = (await api('POST', '', ann, { title: 'Scratch feed', slot: 77, settings: { delay_ms: DELAY } })).body.feed;
+    await feeds.publish(await feeds.get(other.id), step('d-gone'), deps);
+    assert.strictEqual((await api('DELETE', `/${other.id}`, ann)).status, 204);
+    await sleep(DELAY + 250);
+    assert.deepStrictEqual(sent, [], 'deleted before the delay ended: never sent');
+    // No delay: the feed as it is once the step is stored decides, not the copy the request began with.
+    await patch({ delay_ms: 0 });
+    const before = await feeds.get(feed.id);
+    await patch({ paused: 1 });
+    assert.deepStrictEqual((await feeds.publish(before, step('d-now'), deps)).map((e) => e.delivered), [false]);
+    assert.deepStrictEqual(sent, [], 'paused while the request ran: not sent');
+    await patch({ paused: 0 });
+});
+
+
+t('a step sent again with other words within the delay waits the delay again; the same step sent again keeps its place', async () => {
+    const DELAY = 60000;
+    const sent = [];
+    const jobs = [];
+    const deps = { deliver: (f, e) => sent.push([e.eventId, e.summary]), schedule: (fn, ms) => jobs.push({ fn, ms }) };
+    // The clock moved on: every stored step of this feed was received `ms` earlier.
+    const later = (ms) => h.db.run('UPDATE feed_events SET received_ms = received_ms - ? WHERE feed_id = ?', [ms, feed.id]);
+    const shown = async (id) => (await view('?limit=100')).events.filter((e) => e.eventId === id).map((e) => e.summary);
+    await patch({ delay_ms: DELAY });
+    await feeds.publish(await feeds.get(feed.id), { eventId: 'r-1', eventType: 'prompt', text: 'Fine to show' }, deps);
+    await later(DELAY - 1000);
+    // 59 s on, the publisher sends the same step again with words the owner has not had the delay to catch.
+    assert.deepStrictEqual((await feeds.publish(await feeds.get(feed.id), { eventId: 'r-1', eventType: 'prompt', text: 'my card number is 4111' }, deps)).map((e) => e.delivered), [false]);
+    await later(2000);   // 61 s after the first words, 2 s after the new ones
+    assert.deepStrictEqual(await shown('r-1'), [], 'the history waits the delay for the new words');
+    assert.deepStrictEqual(jobs.map((j) => j.ms), [DELAY], 'one wait, from the first publish');
+    await jobs.shift().fn();
+    assert.deepStrictEqual(sent, [], 'the watchers wait the delay for the new words');
+    assert.strictEqual(jobs.length, 1, 'and the step waits on');
+    assert.ok(jobs[0].ms > DELAY - 3000 && jobs[0].ms <= DELAY - 2000, String(jobs[0].ms));
+    await later(DELAY);
+    await jobs.shift().fn();
+    assert.deepStrictEqual(sent.splice(0), [['r-1', 'my card number is 4111']], 'sent once the delay has passed for them');
+    assert.deepStrictEqual(await shown('r-1'), ['my card number is 4111']);
+    // The same step sent again (a retry; Chat stamps a missing occurredAt itself) keeps its place in the history.
+    await feeds.publish(await feeds.get(feed.id), { eventId: 'r-2', eventType: 'response', text: 'Same words' }, deps);
+    await later(DELAY + 1000);
+    assert.deepStrictEqual(await shown('r-2'), ['Same words']);
+    await feeds.publish(await feeds.get(feed.id), { eventId: 'r-2', eventType: 'response', text: 'Same words' }, deps);
+    assert.deepStrictEqual(await shown('r-2'), ['Same words'], 'a retry is not hidden again');
+    jobs.splice(0);
+    await patch({ delay_ms: 0 });
+});
+
 t('the socket: watchers and the Live slot\'s chat hear new steps', async () => {
     const watcher = await h.ws({});
     watcher.sendJson({ type: 'feed_watch', feed: feed.id });
