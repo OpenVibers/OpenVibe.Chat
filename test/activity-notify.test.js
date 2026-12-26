@@ -171,6 +171,48 @@ t('a Network answer without a count leaves the dot to Chat\'s own count', async 
     notify._reset();
 });
 
+t('a malformed answer from the Network is no answer: the dot falls back to Chat\'s own count', async () => {
+    // Unread Chat activity for ann (a fresh mention, not read on /activity).
+    const r = await room('POST', `/${roomSlug}/messages`, bob, { message: '@ann one more thing' });
+    assert.strictEqual(r.status, 201, r.text);
+    await notify.settled();
+    assert.ok(await require('../server/chat/activity').unreadCount(ann) > 0, 'ann has unread activity in Chat');
+    const actor = { kind: 'user', token: ann.token, user: { id: ann.id, subject_id: ann.subject_id } };
+    // A 200 whose count is not a whole, non-negative number ({ ok: true, count: '' }, false, [], '0', '3', -1, 1.5, {}).
+    for (const bad of ['', false, [], '0', '3', -1, 1.5, {}]) {
+        h.setNetUnread(bad);
+        notify._reset();
+        assert.strictEqual(await notify.networkUnread(actor), null, `count ${JSON.stringify(bad)} is not a count`);
+        notify._reset();
+        const page = await web('/messages', ann);
+        assert.match(page.text, /"label":"Activity"[^}]*"dot":true/, `count ${JSON.stringify(bad)}: the dot is Chat's own count`);
+    }
+    h.setNetUnread(2);
+    notify._reset();
+    assert.strictEqual(await notify.networkUnread(actor), 2, 'a whole number is the count');
+    h.setNetUnread(null);
+    notify._reset();
+});
+
+t('the dot reads the Network\'s own answer, { ok: true, count }, even where Chat counts otherwise', async () => {
+    // ann still has unread Chat activity (the mention above); the menu's bell, the Network's count, is what the dot shows.
+    assert.ok(await require('../server/chat/activity').unreadCount(ann) > 0, 'ann has unread activity in Chat');
+    const actor = { kind: 'user', token: ann.token, user: { id: ann.id, subject_id: ann.subject_id } };
+    h.setNetUnread(4);
+    notify._reset();
+    const res = await fetch(`${require('../server/config').networkInternalUrl}/api/notifications/unread-count`, { headers: { Authorization: `Bearer ${ann.token}` } });
+    assert.deepStrictEqual(await res.json(), { ok: true, count: 4 }, 'the stub answers what the Network answers');
+    assert.strictEqual(await notify.networkUnread(actor), 4, 'the Network\'s count is read');
+    h.setNetUnread(0);
+    notify._reset();
+    assert.strictEqual(await notify.networkUnread(actor), 0, 'and its zero is a zero');
+    notify._reset();
+    const page = await web('/messages', ann);
+    assert.match(page.text, /"label":"Activity"[^}]*"dot":false/, 'the Network says none: no dot, as the menu\'s bell shows none');
+    h.setNetUnread(null);
+    notify._reset();
+});
+
 // Reading Chat's activity clears its notifications on the Network, so the Network's count drops with it. The dot reads
 // that count through a 15-second cache that the read did not drop: a person who opened /activity still saw the dot
 // there and on the next page, though nothing was unread any more (main's dot, Chat's own count, was off at once).
@@ -203,6 +245,8 @@ t('reading the activity takes the dot off at once, on /activity and the page aft
 // the read, and it was kept for 15 seconds: the count waits for the read to land.
 t('a count asked for while a read is on its way to the Network waits for it', async () => {
     const notifyNet = require('../server/inbox/notify');
+    // bob's room posting budget (six in ten seconds): with main's tests beside these he has posted that many by now.
+    require('../server/rooms/rooms')._reset();
     const r = await room('POST', `/${roomSlug}/messages`, bob, { message: '@ann the second dot test' });
     assert.strictEqual(r.status, 201, r.text);
     await notify.settled();

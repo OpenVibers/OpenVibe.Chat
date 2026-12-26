@@ -284,14 +284,12 @@ async function networkUnread(actor) {
             signal: AbortSignal.timeout(1500),
         });
         if (res.ok) {
-            // The Network answers { ok: true, count } (OpenVibe.Network server/notifications/routes.js, unread-count):
-            // the number its bell shows. Reading `unread`, which it never sends, left a person with only Network
-            // notifications without the dot (review of #1143, point 4). Only a count: an answer without one (null, '',
-            // false, [] or a body that is not JSON) is no answer, so the page takes Chat's own count rather than a zero
-            // that would hide the dot for the cache's lifetime.
+            // The Network answers { ok: true, count } (OpenVibe.Network server/notifications/routes.js). Only a whole,
+            // non-negative number is a count: a 200 with no body, an empty, a negative, a fraction or a string is no
+            // answer (null, Chat's own count), never zero (that would hide the dot of unread activity).
             const body = await res.json().catch(() => null);
             const n = body && typeof body === 'object' ? body.count : undefined;
-            if (Number.isInteger(n) && n >= 0) value = n;
+            if (Number.isSafeInteger(n) && n >= 0) value = n;
         }
     } catch { value = null; }
     if (unreadCache.size > 500) unreadCache.clear();

@@ -19,7 +19,10 @@
 //   - Chat on Paper with Auto on a dark device; the other tab saves a newer customized Ocean Deep on Manual, previews Paper
 //     and follows its link: the loader keeps that custom theme with the link's (Paper's) colours, so the first paint is
 //     Paper, not the dark Paper (Hacker) painted here last (review of #1143, point 3 of the third round).
-// An embedded frame is left to embed-app.js (the host's look) and carries no look-boot.
+// Merged with main's first paint (#1142): the head starts with one script, Shared's look-boot weighed by main's rule
+// for a link's theme and display, then Shared's ov_theme script only when look-boot painted nothing; this PR's check
+// that a link's paint is a paint of the theme the loader keeps (a preview is not) sits inside that rule, and Shared's
+// legal pages get the same script in place of their own ov_theme script.
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const vm = require('node:vm');
@@ -36,18 +39,32 @@ const { renderPage, legalPages, inlineScriptHashes } = require('../server/web/la
 const config = { web: { baseUrl: 'https://openvibe.chat' } };
 const page = (o = {}) => renderPage({ title: 'Global chat', path: '/', robots: 'noindex, follow', shell: true, body: '<p>Global chat</p>', config, ...o });
 
-// The markup: look-boot after the critical ov_theme script (so the painted look wins) and before any stylesheet and
-// the theme loader; the page's policy allows it either way; a frame has none.
+// The markup: one script paints first (look-boot, then the ov_theme script only when look-boot painted nothing), before
+// any stylesheet and the theme loader; no other script paints ov_theme over it; the page's policy allows it either way.
 const html = page();
-// Chat's look-boot: the inline script that reads ov_paint (Shared's, taking a link's look only when it is newer).
-const BOOT = html.split('<script>').map((x) => x.split('</script>')[0]).find((x) => x.includes("getItem('ov_paint')") && x.includes('ov_look')) || '';
+const inline = (doc) => doc.split(/<script(?: nonce="[^"]*")?>/).slice(1).map((x) => x.split('</script>')[0]);
+// Chat's look-boot: the inline script that reads ov_paint (Shared's, taking a link's look only when the loader keeps it).
+const BOOT = inline(html).find((x) => x.includes("getItem('ov_paint')") && x.includes('ov_look')) || '';
 const boot = BOOT ? html.indexOf(BOOT) : -1;
 assert.ok(boot > 0, 'the page carries look-boot');
-assert.ok(boot > html.indexOf("localStorage.getItem('ov_theme')"), 'after the critical ov_theme script');
+assert.ok(BOOT.includes("var r=localStorage.getItem('ov_theme')"), 'with the ov_theme script inside it, for a browser that kept no paint');
+assert.deepEqual(inline(html).filter((x) => x.includes("getItem('ov_theme')")), [BOOT], 'and no other script paints ov_theme over the kept look');
 assert.ok(boot < html.indexOf('rel="stylesheet"') && boot < html.indexOf('theme-loader.js'), 'before any stylesheet and the theme loader');
 assert.ok(inlineScriptHashes(html).includes(`'sha256-${crypto.createHash('sha256').update(BOOT, 'utf8').digest('base64')}'`), 'the hash policy names look-boot');
 assert.ok(page({ nonce: 'abc' }).includes(`<script nonce="abc">${BOOT}</script>`), 'a nonce page gives look-boot its nonce');
-assert.ok(!page({ embedded: true }).includes(BOOT), 'an embedded frame keeps the host look (embed-app.js)');
+// Shared's legal pages: the same script in place of their own ov_theme script, before their deferred theme loader.
+const legalHtml = (url) => {
+    let out = null;
+    const res = { send: (b) => { out = b; return res; }, set: () => res, setHeader() {}, type: () => res, status: () => res, end() {} };
+    legalPages()({ path: url, url, originalUrl: url, method: 'GET', headers: {}, get: () => '', query: {} }, res, () => {});
+    return String(out || '');
+};
+for (const url of ['/terms', '/privacy', '/dmca']) {
+    const doc = legalHtml(url);
+    assert.ok(doc.includes(`<script>${BOOT}</script>`), `${url} carries look-boot`);
+    assert.deepEqual(inline(doc).filter((x) => x.includes("getItem('ov_theme')")), [BOOT], `${url}: no other script paints ov_theme over it`);
+    assert.ok(doc.indexOf(BOOT) < doc.indexOf('/shared/theme-loader.js'), `${url}: before its deferred theme loader`);
+}
 
 // What look-boot paints when a link from another OpenVibe page carries a look (?ov_look=, read after an OpenVibe page):
 // the link's look only when it is newer than this browser's choice, as theme-loader.js's adoptLook keeps it; otherwise
@@ -55,7 +72,8 @@ assert.ok(!page({ embedded: true }).includes(BOOT), 'an embedded frame keeps the
 // The link's paint names what its tab painted (data-theme): by default the link's own theme; `painted` replaces that.
 const paintOf = ({ link = null, local = {}, referrer = 'https://openvibe.live/', painted = null, dark = null, colours = null } = {}) => {
     const props = {};
-    const root = { style: { setProperty: (k, v) => { props[k] = v; } }, setAttribute() {} };
+    const style = { length: 0, setProperty: (k, v) => { if (!(k in props)) style.length += 1; props[k] = v; } };
+    const root = { style, setAttribute() {} };
     const store = { ov_paint: JSON.stringify({ k: KEYS.map((k) => (k === '--accent' ? '#abc' : '')), a: {}, at: 1 }), ...local };
     const L = link && { v: 1, d: {}, t: 'paper', c: 0, ...link };
     const token = L && Buffer.from(JSON.stringify({ ...L, p: { k: colours || KEYS.map((k) => (k === '--accent' ? '#123' : '')), a: painted || { 'data-theme': L.t } } })).toString('base64url');
@@ -67,27 +85,28 @@ const paintOf = ({ link = null, local = {}, referrer = 'https://openvibe.live/',
     return props['--accent'] || null;
 };
 const NOW = Date.now(), HOUR = 3600e3;
-const picked = (at) => JSON.stringify({ id: 'paper', variables: {}, at });
+// The theme picked here (ov_theme); its accent #def is what Shared's ov_theme script paints when look-boot paints nothing.
+const picked = (at) => JSON.stringify({ id: 'paper', variables: { '--accent': '#def' }, at });
 assert.equal(paintOf(), '#abc', 'no link: this browser\'s last paint');
 assert.equal(paintOf({ link: { ta: NOW - HOUR, da: NOW - HOUR }, local: { ov_theme: picked(NOW), ov_display: JSON.stringify({ at: NOW }) } }), '#abc',
     'a link from an older tab: the theme just picked here, not the link\'s');
 assert.equal(paintOf({ link: { ta: NOW - HOUR, da: 0 }, local: { ov_theme: picked(NOW) } }), '#abc', 'an older theme on the link, no display dates');
-assert.equal(paintOf({ link: { t: 'default', ta: NOW - HOUR, da: NOW }, local: { ov_theme: picked(NOW - 1000) } }), '#abc', 'a newer display does not bring an older, other theme');
+assert.equal(paintOf({ link: { t: 'default', ta: NOW - HOUR, da: NOW }, local: { ov_theme: picked(NOW - 1000) } }), '#def', 'a newer display does not bring an older, other theme: the theme picked here (main\'s rule, #1142)');
 // Mixed dates (review of #1143, point 3): the loader takes the theme and the display each on its own date, so the link's
 // paint is the finished page's when what it would lose is the same as what is kept here.
 const display = (o, at) => JSON.stringify({ motion: 'auto', text: '100', scheme: 'auto', ...o, at });
 assert.equal(paintOf({ link: { ta: NOW - HOUR, da: NOW, d: { scheme: 'manual' } }, local: { ov_theme: picked(NOW), ov_display: display({}, NOW - HOUR) } }), '#123',
     'the same theme, newer here; a newer display on the link: the link\'s paint (this theme, its display)');
-assert.equal(paintOf({ link: { t: 'paper', c: 1, ta: NOW - HOUR, da: NOW }, local: { ov_theme: picked(NOW) } }), '#abc', 'a custom theme on the link is not the same theme');
-assert.equal(paintOf({ link: { ta: NOW - HOUR, da: NOW }, local: { ov_theme: JSON.stringify({ id: 'paper', variables: {}, custom: true, at: NOW }) } }), '#abc', 'nor is a custom one here');
+assert.equal(paintOf({ link: { t: 'paper', c: 1, ta: NOW - HOUR, da: NOW }, local: { ov_theme: picked(NOW) } }), '#def', 'a custom theme on the link is not the same theme: the theme picked here');
+assert.equal(paintOf({ link: { ta: NOW - HOUR, da: NOW }, local: { ov_theme: JSON.stringify({ id: 'paper', variables: { '--accent': '#def' }, custom: true, at: NOW }) } }), '#def', 'nor is a custom one here: the theme picked here');
 assert.equal(paintOf({ link: { t: 'default', ta: NOW, da: NOW - HOUR, d: { scheme: 'auto', motion: 'auto' } }, local: { ov_theme: picked(NOW - HOUR), ov_display: display({}, NOW) } }), '#123',
     'a newer theme on the link, the same display newer here: the link\'s paint');
-assert.equal(paintOf({ link: { t: 'default', ta: NOW, da: NOW - HOUR, d: { scheme: 'manual' } }, local: { ov_theme: picked(NOW - HOUR), ov_display: display({}, NOW) } }), '#abc',
-    'a newer theme on the link, another display newer here: this browser\'s paint');
-assert.equal(paintOf({ link: { t: 'default', ta: NOW - HOUR, da: NOW, d: { scheme: 'manual' } }, local: { ov_theme: picked(NOW), ov_display: display({}, NOW - HOUR) } }), '#abc',
-    'another theme newer here, a newer display on the link: this browser\'s paint');
-assert.equal(paintOf({ link: { ta: 0, da: NOW, d: null }, local: { ov_display: display({}, NOW - HOUR) } }), '#abc', 'a display date without a display is no newer display, as in the loader');
-assert.equal(paintOf({ link: { ta: NOW, da: NOW }, local: { ov_theme: picked(NOW), ov_display: JSON.stringify({ at: NOW }) } }), '#abc', 'the same dates: kept here, as the loader does');
+assert.equal(paintOf({ link: { t: 'default', ta: NOW, da: NOW - HOUR, d: { scheme: 'manual' } }, local: { ov_theme: picked(NOW - HOUR), ov_display: display({}, NOW) } }), '#123',
+    'a newer theme on the link, another display newer here: the link\'s paint, the theme that will show (main\'s rule, #1142)');
+assert.equal(paintOf({ link: { t: 'default', ta: NOW - HOUR, da: NOW, d: { scheme: 'manual' } }, local: { ov_theme: picked(NOW), ov_display: display({}, NOW - HOUR) } }), '#def',
+    'another theme newer here, a newer display on the link: the theme picked here, not the stale kept paint (main\'s rule, #1142)');
+assert.equal(paintOf({ link: { ta: 0, da: NOW, d: null }, local: { ov_display: display({}, NOW - HOUR) } }), '#123', 'a display date is weighed as main\'s rule weighs it (#1142): the link\'s paint');
+assert.equal(paintOf({ link: { ta: NOW, da: NOW }, local: { ov_theme: picked(NOW), ov_display: JSON.stringify({ at: NOW }) } }), '#123', 'the same dates: the link\'s paint of the same theme (main\'s rule, #1142)');
 assert.equal(paintOf({ link: { ta: NOW, da: 0 }, local: { ov_theme: picked(NOW - HOUR) } }), '#123', 'a newer link: the link\'s look');
 assert.equal(paintOf({ link: { ta: NOW, da: 0 } }), '#123', 'a newer link, nothing picked here: the link\'s look');
 assert.equal(paintOf({ link: { ta: NOW + 10 * HOUR, da: 0 }, local: { ov_theme: picked(NOW + 5 * HOUR) } }), '#abc', 'a date from the future counts as now, as the loader clamps it');
@@ -99,7 +118,7 @@ const clockLink = { ta: NOW - HOUR, da: NOW, d: { scheme: 'manual', clock: '24' 
 const clockHere = { ov_theme: picked(NOW), ov_display: display({ scheme: 'manual', clock: 'auto' }, NOW - HOUR) };
 assert.equal(paintOf({ link: clockLink, local: clockHere, painted: { 'data-theme': 'vibe', 'data-theme-mode': 'dark' } }), '#abc', 'a preview of Vibe on the link: this browser\'s Paper');
 assert.equal(paintOf({ link: clockLink, local: clockHere, painted: { 'data-theme': 'paper', 'data-theme-mode': 'light' } }), '#123', 'the same link without a preview: the link\'s Paper');
-assert.equal(paintOf({ link: clockLink, local: clockHere, painted: {} }), '#abc', 'a paint that names no theme is not taken');
+assert.equal(paintOf({ link: clockLink, local: clockHere, painted: {} }), '#123', 'a paint that names no theme is left to main\'s rule (#1142): the same theme, the link\'s newer display');
 assert.equal(paintOf({ link: { ta: NOW, da: 0, t: 'paper' }, painted: { 'data-theme': 'vibe' } }), '#abc', 'a newer theme on the link, a preview painted: not taken either');
 // On Auto the paint may be the theme's other half in this device's mode, or a season's; a preview is neither.
 const autoLink = { ta: NOW, da: NOW, d: { scheme: 'auto' } };
@@ -120,12 +139,12 @@ const paperAuto = { ov_theme: picked(NOW - HOUR), ov_display: display({}, NOW - 
 const previewPaper = { 'data-theme': 'paper', 'data-theme-mode': 'light' };
 assert.equal(paintOf({ link: customLink, local: paperAuto, painted: previewPaper, colours: fullPaint, dark: true }), '#123', 'a newer custom theme on Manual: the link\'s paint, which the loader keeps as that theme');
 assert.equal(paintOf({ link: customLink, local: paperAuto, painted: previewPaper, dark: true }), '#abc', 'too few colours on the link: the loader keeps none, this browser\'s paint');
-assert.equal(paintOf({ link: { ...customLink, ta: NOW - 2 * HOUR }, local: paperAuto, painted: previewPaper, colours: fullPaint, dark: true }), '#abc', 'an older custom theme on the link: this browser\'s paint');
+assert.equal(paintOf({ link: { ...customLink, ta: NOW - 2 * HOUR }, local: paperAuto, painted: previewPaper, colours: fullPaint, dark: true }), '#def', 'an older custom theme on the link, its display newer: the theme picked here (main\'s rule)');
 assert.equal(paintOf({ link: { ...customLink, t: 'Not An Id' }, local: paperAuto, painted: previewPaper, colours: fullPaint, dark: true }), '#abc', 'an id the loader refuses: this browser\'s paint');
 assert.equal(paintOf({ link: { ...customLink, d: { scheme: 'auto' } }, local: paperAuto, painted: previewPaper, colours: fullPaint, dark: true }), '#123', 'Auto, the dark custom Ocean Deep on a dark device: the link\'s paint');
 assert.equal(paintOf({ link: { ...customLink, d: { scheme: 'auto' } }, local: paperAuto, painted: previewPaper, colours: fullPaint, dark: false }), '#abc', 'Auto on a light device: the loader shows Shallows, not the link\'s paint');
 assert.equal(paintOf({ link: { ...customLink, t: 'my-theme', d: { scheme: 'auto' } }, local: paperAuto, painted: previewPaper, colours: fullPaint, dark: false }), '#123', 'Auto: a custom theme of no built-in mode is light by its --color-scheme');
-assert.equal(paintOf({ link: { ...customLink, da: NOW - 2 * HOUR, d: { scheme: 'manual' } }, local: paperAuto, painted: previewPaper, colours: fullPaint, dark: true }), '#abc', 'another display newer here: this browser\'s paint');
+assert.equal(paintOf({ link: { ...customLink, da: NOW - 2 * HOUR, d: { scheme: 'manual' } }, local: paperAuto, painted: previewPaper, colours: fullPaint, dark: true }), '#123', 'another display newer here (Auto, a dark device, the dark Ocean Deep): the custom theme the loader keeps, the link\'s paint');
 assert.match(fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8'), /router\.get\(require\('openvibe-shared\/legal'\)\.PATHS, legalPages\(\)\)/, 'Chat serves its legal pages through legalPages');
 
 if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('look-boot-chrome: skipped (no Chrome)'); process.exit(0); }

@@ -204,6 +204,33 @@ t('late decor reads cannot overwrite a newer equip, swap or clear', async () => 
     assert.deepStrictEqual(h.ctx.getCosmeticProfile(racer.id), {}, 'late old read did not overwrite the clear');
 });
 
+// ensureDecor shares a read already on its way (a second caller, a peek) and still lets an announcement win over it.
+t('a read two callers share asks Live once, and its late answer loses to the announcement', async () => {
+    const sharer = h.addUser('decor-sharer', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(sharer.id));
+    const SHARER = Number(sharer.id);
+    h.live.decor.set(SHARER, { cosmetic: { hatFX: { itemId: 'hat_basic_cap', hatChar: '🧢', cssClass: '🧢', animated: null } }, tag: null });
+    const crown = { hatFX: { itemId: 'hat_crown', hatChar: '👑', cssClass: '👑', animated: 'pulse' } };
+    let reads = 0, hit, release;
+    const asked = new Promise((resolve) => { hit = resolve; });
+    const held = new Promise((resolve) => { release = resolve; });
+    // Live's answer is taken (the old cap) before it is held, so a late answer really is the older set.
+    h.live.decorHold = async (snapshot) => { if (!snapshot[SHARER]) return; reads++; hit(snapshot); await held; };
+    try {
+        const first = h.ctx.ensureDecor([sharer.id]);
+        const snapshot = await asked;
+        assert.strictEqual(snapshot[SHARER].cosmetic.hatFX.hatChar, '🧢', 'the held read saw the old cap');
+        const second = h.ctx.ensureDecor([sharer.id]);
+        assert.deepStrictEqual(h.ctx.getCosmeticProfile(sharer.id), {}, 'a peek during the read waits for it, it does not ask again');
+        assert.strictEqual((await invalidate({ key: 'decor:shared:equip', user: sharer.id, decor: crown })).status, 200);
+        release();
+        await Promise.all([first, second]);
+    } finally { h.live.decorHold = null; release(); }
+    assert.strictEqual(reads, 1, 'Live was asked once for both callers and the peek');
+    assert.strictEqual(h.ctx.getCosmeticProfile(sharer.id).hatFX.hatChar, '👑', 'the shared late answer did not overwrite the announced crown');
+    assert.strictEqual(h.ctx.cachedCosmetic(sharer.id).hatFX.hatChar, '👑', 'and the rows rooms.js decorates wear the crown');
+});
+
 t.run(async () => {
     if (room) room.close();
     if (globalRoom) globalRoom.close();

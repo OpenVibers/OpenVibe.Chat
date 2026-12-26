@@ -243,8 +243,8 @@ async function boot({ env = {} } = {}) {
         if (req.url === '/api/notifications/unread-count') {
             if (netUnread == null) { res.statusCode = 404; return res.end('{}'); }
             // { raw }: the Network answers 200 with exactly that body (a malformed answer).
-            if (typeof netUnread === 'object') return res.end(netUnread.raw);
-            // The Network's own shape (OpenVibe.Network server/notifications/routes.js, GET /unread-count).
+            if (netUnread && typeof netUnread === 'object' && 'raw' in netUnread) return res.end(netUnread.raw);
+            // The Network's own answer (OpenVibe.Network server/notifications/routes.js: res.json({ ok: true, count })).
             return res.end(JSON.stringify({ ok: true, count: netUnread }));
         }
         res.statusCode = 404; res.end('{}');
@@ -265,6 +265,7 @@ async function boot({ env = {} } = {}) {
         bans: [],                  // rows
         settings: { tts_enabled: true, tts_per_user_voices: true, gif_tenor_api_key: '' },
         decor: new Map(),          // userId → { cosmetic, tag }
+        onDecor: null,             // async (ids) => 'fail' | void: hold or fail a /decor read
         anon: new Map(),           // ip → { num, first_seen }
         effects: [],               // { name, body }
         down: false,               // Live refuses: every connection is dropped at once
@@ -356,6 +357,8 @@ async function boot({ env = {} } = {}) {
                 return send(200, { version, bans: live.bans });
             }
             if (q === '/decor') {
+                // A test may hold a decor read (Live slow) or fail it (Live erring): live.onDecor(ids) → 'fail' | anything.
+                if (live.onDecor && (await live.onDecor((body.user_ids || []).map(Number))) === 'fail') return send(503, { error: 'decor unavailable' });
                 const decor = {};
                 for (const id of body.user_ids || []) decor[id] = live.decor.get(Number(id)) || { cosmetic: {}, tag: null };
                 if (live.decorHold) await live.decorHold(decor);
@@ -506,10 +509,10 @@ async function boot({ env = {} } = {}) {
             }
             await h.ctx.invalidateChannel(Number(channelId));
         },
-        addStream(userId, channelId, { title = 'Live now', is_live = 1, managed = null } = {}) {
+        addStream(userId, channelId, { title = 'Live now', is_live = 1, managed = null, broadcast_id = null } = {}) {
             const id = 500 + live.streams.size;
             if (managed) live.managed.set(managed.id, { user_id: userId, sort_order: 0, created_at: sqliteNow(), ...managed });
-            live.streams.set(id, { id, user_id: userId, channel_id: channelId, managed_stream_id: managed ? managed.id : null, title, is_live, started_at: sqliteNow(-3600e3), ended_at: null, created_at: sqliteNow(-3600e3) });
+            live.streams.set(id, { id, user_id: userId, channel_id: channelId, managed_stream_id: managed ? managed.id : null, title, is_live, started_at: sqliteNow(-3600e3), ended_at: null, created_at: sqliteNow(-3600e3), broadcast_id });
             return id;
         },
     };
