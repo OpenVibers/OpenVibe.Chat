@@ -197,7 +197,8 @@ function robotSpeech(channelUserId, frame) {
 // ── TTL cache with stale-while-revalidate ─────────────────────────────────────────────────────
 
 class Swr {
-    constructor(ttl, loader, { max = 20000 } = {}) { this.ttl = ttl; this.loader = loader; this.max = max; this.map = new Map(); this.inflight = new Map(); }
+    constructor(ttl, loader, { max = 20000 } = {}) { this.ttl = ttl; this.loader = loader; this.max = max; this.map = new Map(); this.inflight = new Map(); this.gen = new Map(); }
+    version(key) { return this.gen.get(key) || 0; }
     /** The cached value (possibly stale; a stale one triggers a background refresh), or undefined. */
     peek(key) {
         const hit = this.map.get(key);
@@ -213,8 +214,12 @@ class Swr {
     }
     refresh(key) {
         if (this.inflight.has(key)) return this.inflight.get(key);
-        const p = Promise.resolve().then(() => this.loader(key)).then((value) => { this.set(key, value); return value; })
-            .finally(() => this.inflight.delete(key));
+        const version = this.version(key);
+        const p = Promise.resolve().then(() => this.loader(key)).then((value) => {
+            // A delete/invalidate/announcement while this read was in flight wins; never cache its old answer.
+            if (this.version(key) === version) this.set(key, value);
+            return this.map.has(key) ? this.map.get(key).value : value;
+        }).finally(() => { if (this.inflight.get(key) === p) this.inflight.delete(key); });
         this.inflight.set(key, p);
         return p;
     }
@@ -222,15 +227,23 @@ class Swr {
         this.map.set(key, { value, at: Date.now() });
         if (this.map.size > this.max) this.map.delete(this.map.keys().next().value);
     }
+    /** Drop the value and any in-flight answer that started before this. */
+    drop(key) {
+        this.map.delete(key);
+        this.gen.set(key, this.version(key) + 1);
+        this.inflight.delete(key);
+    }
     /** Mark stale and reload in the background; the old value keeps answering until then (no gap). */
     invalidate(key) {
         const hit = this.map.get(key);
+        this.gen.set(key, this.version(key) + 1);
+        this.inflight.delete(key);
         if (!hit) return;
         hit.at = 0;
         this.refresh(key).catch(() => {});
     }
-    delete(key) { this.map.delete(key); }
-    clear() { this.map.clear(); }
+    delete(key) { this.drop(key); }
+    clear() { for (const key of new Set([...this.map.keys(), ...this.inflight.keys()])) this.drop(key); this.map.clear(); }
 }
 
 // ── Projections (SQLite) ────────────────────────────────────────────────────────────────────
@@ -765,14 +778,30 @@ const _decor = new Swr(TTL.decor, async (userId) => {
     const data = await read('/decor', { user_ids: [userId] });
     return (data.decor || {})[userId] || { cosmetic: {}, tag: null };
 });
+/**
+ * Live announced a person's decor changed (equip/unequip): drop the old cached entry and keep
+ * the announced cosmetic profile, so their next message and every open chat use it at once.
+ */
+function invalidateDecor(userId, decor) {
+    const id = Number(userId);
+    if (!id) return;
+    const old = _decor.map.get(id);
+    _decor.delete(id);
+    if (decor && typeof decor === 'object') _decor.set(id, { cosmetic: decor, tag: old?.value?.tag || null });
+}
 async function ensureDecor(ids) {
     const want = [...new Set((ids || []).map(Number).filter(Boolean))];
     const stale = want.filter((id) => { const h = _decor.map.get(id); return !h || Date.now() - h.at > TTL.decor; });
     for (let i = 0; i < stale.length; i += 200) {
         const chunk = stale.slice(i, i + 200);
+        const versions = new Map(chunk.map((id) => [id, _decor.version(id)]));
         try {
             const data = await read('/decor', { user_ids: chunk });
-            for (const id of chunk) _decor.set(id, (data.decor || {})[id] || { cosmetic: {}, tag: null });
+            for (const id of chunk) {
+                // An equip/unequip announcement landed while Live was answering: keep the announced decor.
+                if (_decor.version(id) !== versions.get(id)) continue;
+                _decor.set(id, (data.decor || {})[id] || { cosmetic: {}, tag: null });
+            }
         } catch (err) { console.warn('[LiveContext] decor:', err.message); break; }
     }
 }
@@ -1210,7 +1239,7 @@ module.exports = {
     // bans, follows, approvals, decor
     isUserBanned, getIpBan, isIpBanned, invalidateBans, refreshBans,
     isFollowing, isIpApproved, approveIp, invalidateApprovals,
-    getCosmeticProfile, getTagProfile, ensureDecor,
+    getCosmeticProfile, getTagProfile, ensureDecor, invalidateDecor,
     // settings, anon
     getSetting, ensureSettings, setSettings,
     resolveAnon, peekAnon, getAnonFirstSeen, ensureAnonFirstSeen, anonFirstSeenByNum, fetchTtsAudio,
