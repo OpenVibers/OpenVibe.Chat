@@ -153,7 +153,7 @@ a.oc-voice-person:hover, a.oc-voice-person:focus-visible { color: var(--oc-text)
 .oc-side-join button, .oc-side-join .oc-button { width: 100%; text-align: center; }
 
 /* One icon button size: 40 px on a computer, 44 px on a phone. */
-.oc-icon-btn { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: transparent; color: var(--oc-muted); text-decoration: none; cursor: pointer; border: 0; }
+.oc-icon-btn { display: inline-grid; place-items: center; width: 44px; height: 44px; border-radius: 10px; background: transparent; color: var(--oc-muted); text-decoration: none; cursor: pointer; border: 0; }
 .oc-icon-btn:hover { background: var(--oc-panel-2); color: var(--oc-text); }
 .oc-icon-btn .oc-i { width: 60%; height: 60%; }
 
