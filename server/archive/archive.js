@@ -1,6 +1,7 @@
 'use strict';
 
 const { archiveChatKept, archiveChatPlace, relaySourcePlatform, offDuring, LOG_OFF_SETTLE_MIN } = require('./chat-eligibility');
+const { archivePageQuery } = require('./page-query');
 /**
  * The public chat archive (plan-public-chat-1218, piece 1): the one layer every
  * surface (crawlable pages, the public API, the SDK) reads through, with the
@@ -88,7 +89,7 @@ function timeBound(value, edge) {
     return s;
 }
 
-function createChatArchive(db) {
+function createChatArchive(db, { pageQuery = archivePageQuery } = {}) {
     const blackouts = createBlackouts({ database: db });   // words covered with a black bar in every answer
     const clampLimit = (v, dflt = 50, max = LIST_PAGE_MAX) => {
         const n = Number(v);
@@ -261,13 +262,6 @@ function createChatArchive(db) {
         // Channel/stream scope: only streams Live confirms public (CHAT_SCOPED, in
         // CHAT_PUBLIC) -- a channel id alone proves no visibility.
         const after = timeBound(opts.after, 'after'), before = timeBound(opts.before, 'before');
-        const timePred = (expr, params) => {
-            const parts = [];
-            if (after === undefined || before === undefined) return ['1 = 0'];   // not a time: nothing matches it
-            if (after) { parts.push(`ov_ts(${expr}) >= ov_ts(?)`); params.push(after); }
-            if (before) { parts.push(`ov_ts(${expr}) <= ov_ts(?)`); params.push(before); }
-            return parts;
-        };
         const searchPred = (expr, params) => {
             const t = q == null ? '' : String(q).trim();
             if (!t) return [];
@@ -299,7 +293,7 @@ function createChatArchive(db) {
             }
             if (personP) { if (personP.chatSql) { parts.push(personP.chatSql); params.push(...personP.chatParams); } else parts.push('1 = 0'); }
             if (platform) platformFilter(platform, parts, params);
-            parts.push(...timePred('cm.timestamp', params), ...searchPred('cm.message', params));
+            parts.push(...searchPred('cm.message', params));
             branches.push({ cols: CHAT_COLS, from: 'chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id', parts, params, tsExpr: 'cm.timestamp', idExpr: 'cm.id', srcLit: `'chat'` });
         }
         if (wantRoom) {
@@ -314,7 +308,7 @@ function createChatArchive(db) {
             if (opts.channelSlug) { parts.push('r.channel_slug = ?'); params.push(String(opts.channelSlug)); }
             if (opts.serverSlug) { parts.push('s.slug = ?'); params.push(String(opts.serverSlug)); }
             if (personP) { if (personP.roomSql) { parts.push(personP.roomSql); params.push(...personP.roomParams); } else parts.push('1 = 0'); }
-            parts.push(...timePred('rm.created_at', params), ...searchPred('rm.message', params));
+            parts.push(...searchPred('rm.message', params));
             branches.push({ cols: ROOM_COLS, from: 'room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id', parts, params, tsExpr: 'rm.created_at', idExpr: 'rm.id', srcLit: `'room'` });
         }
         if (wantLog) {
@@ -323,28 +317,14 @@ function createChatArchive(db) {
             if (platform) { const want = platformOf(platform); if (want) { parts.push('rl.platform = ?'); params.push(want); } else parts.push('1 = 0'); }
             if (opts.relayChannel != null && opts.relayChannel !== '') { parts.push('rl.external_channel = ?'); params.push(String(opts.relayChannel)); }
             if (personP) { if (personP.logSql) { parts.push(personP.logSql); params.push(...personP.logParams); } else parts.push('1 = 0'); }
-            parts.push(...timePred('rl.sent_at', params), ...searchPred('rl.message', params));
+            parts.push(...searchPred('rl.message', params));
             branches.push({ cols: LOG_COLS, from: LOG_FROM, parts, params, tsExpr: 'rl.sent_at', idExpr: 'rl.id', srcLit: `'log'` });
         }
         if (!branches.length) return { messages: [], nextCursor: null };
 
         const cursor = decodeCursor(opts.cursor);
-        const cmp = dir === 'ASC' ? '>' : '<';
-        const sqlParts = [];
-        const allParams = [];
-        for (const b of branches) {
-            const parts = [...b.parts];
-            const params = [...b.params];
-            if (cursor) {
-                parts.push(`(ov_ts(${b.tsExpr}) ${cmp} ov_ts(?) OR (ov_ts(${b.tsExpr}) = ov_ts(?) AND (${b.idExpr} ${cmp} ? OR (${b.idExpr} = ? AND ${b.srcLit} ${cmp} ?))))`);
-                params.push(cursor.t, cursor.t, cursor.n, cursor.n, cursor.s);
-            }
-            sqlParts.push(`${b.cols} FROM ${b.from} WHERE ${parts.join(' AND ')}`);
-            allParams.push(...params);
-        }
-        const sql = `SELECT * FROM (${sqlParts.join(' UNION ALL ')}) AS _u ORDER BY ov_ts(_u.ts) ${dir}, _u.numeric_id ${dir}, _u.source ${dir} LIMIT ?`;
-        allParams.push(limit + 1);
-        const rows = await db.all(sql, allParams);
+        const { sql, params } = pageQuery(branches, { after, before, cursor, dir, limit });
+        const rows = await db.all(sql, params);
         const page = rows.slice(0, limit);
         return {
             messages: page.map((r) => shape(r, black.cover)),
