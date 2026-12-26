@@ -33,12 +33,14 @@ t('export, then erase and confirm', async () => {
     const d = require('../server/db/database').getDb();
     {
         const missing = await uncovered(d, {
-            taskKeyed: ['channel_send_receipts', 'calls', 'channel_moderators', 'channel_sounds', 'chat_app_callbacks', 'chat_app_link_tokens', 'chat_messages', 'chat_server_invites', 'chat_server_members',
+            tables: ['channel_send_receipts', 'calls', 'channel_moderators', 'channel_sounds', 'chat_app_callbacks', 'chat_app_link_tokens', 'chat_messages', 'chat_server_invites', 'chat_server_members',
                 'chat_stage_speakers', 'chat_command_poll_votes', 'chat_command_reminders', 'chat_server_timeouts',
                 'ctx_channels', 'ctx_managed_streams', 'ctx_streams', 'dm_conversations', 'dm_contacts', 'dm_participants', 'dm_view_defaults', 'dm_view_preferences', 'dm_link_preview_settings', 'emotes', 'inbox_actions',
                 'person_chat_memory', 'person_chat_memory_settings',
                 'inbox_members', 'inbox_saved_replies', 'inbox_webhooks', 'pending_ip_messages', 'room_hooks', 'room_members', 'global_reads', 'room_messages', 'agent_room_poll_votes', 'room_message_reactions', 'chat_activity', 'chat_activity_notifications',
-                'room_audience_opens', 'user_tags', 'vibe_asks', 'vibe_deliveries', 'vibe_canvases', 'vibe_canvas_versions', 'vibe_memory', 'vibe_memory_off', 'vibe_own_engine', 'vibe_usage', 'vibe_model_preferences', 'vibe_import_notices'],
+                'room_audience_opens', 'user_tags', 'vibe_asks', 'vibe_deliveries', 'vibe_canvases', 'vibe_canvas_versions', 'vibe_memory', 'vibe_memory_off', 'vibe_own_engine', 'vibe_usage', 'vibe_model_preferences', 'vibe_import_notices',
+                'chat_ai_summaries', 'chat_timeline_events', 'chat_servers', 'rooms', 'room_memory', 'feeds', 'inboxes', 'inbox_messages', 'ctx_users',
+                'archive_opt_outs', 'relay_name_claims', 'ticket_messages'],
             exempt: {
                 account_data_events: 'the ledger of requests itself: which export and deletion Chat applied',
                 config_snapshots: 'D11 owner settings: created_by/activated_by is the acting administrator (usr_...) for the config audit trail; the values are network configuration, not the person\'s account data, and are kept for rollback/history',
@@ -46,6 +48,8 @@ t('export, then erase and confirm', async () => {
                 room_member_timeouts: 'a moderation record of a room timeout, kept for accountability like moderation_actions',
                 agent_play_requests: "a chat plays request of a room: it belongs to the person who asked and to the room's queue, and the room's messages are exported",
                 agent_play_votes: "a vote in a chat plays queue: it belongs to the person who voted and to the room",
+                token_revocations: "Network's cutoff for a subject's tokens (network.user.token_valid_after): kept so a token issued before it stays refused, after the account is gone too",
+                'party_pool_settings.updated_by': 'the one owner switch of the party pool: updated_by is the acting administrator, for the audit of who turned it on or off',
             },
         });
         // room_audience_opens is covered above: signed-in rows use the person's subject key and are exported (room,
@@ -70,6 +74,16 @@ t('export, then erase and confirm', async () => {
     const future = new Date(Date.now() + 600000).toISOString();
     await d.prepare("INSERT INTO chat_app_link_tokens (token_hash, app, service_user_id, service_username, state, subject, expires_at) VALUES ('h-dana', 'telegram', '123', 'dana_tg', 'used', ?, ?)").run(dana.subject_id, future);
     await d.prepare("INSERT INTO chat_app_callbacks (id, app, chat_id, user_id, subject, action, approval_id, state, expires_at) VALUES ('cb-dana', 'telegram', '123', '123', ?, 'approve', 'apr1', 'used', ?)").run(dana.subject_id, future);
+    // The assistant's profile and timeline of her, her archive opt-out, a relayed name she proved, and a service's
+    // ticket conversations: one she opened (with otto's staff reply), and otto's, where she replied as staff.
+    await d.prepare("INSERT INTO chat_ai_summaries (scope, subject_id, \"window\", overview) VALUES ('user', ?, 'rolling', 'dana chats about trains'), ('user', ?, 'rolling', 'otto chats about boats')").run(dana.id, otto.id);
+    await d.prepare("INSERT INTO chat_timeline_events (scope, subject_id, ts, label) VALUES ('user', ?, '2026-12-20T10:00:00Z', 'dana joined')").run(dana.id);
+    await d.prepare('INSERT INTO archive_opt_outs (subject_id) VALUES (?)').run(dana.subject_id);
+    await d.prepare("INSERT INTO relay_name_claims (platform, name_key, subject_id, code_hash, expires_at, verified_at) VALUES ('twitch', 'dana_tw', ?, 'secret-hash', ?, ?)").run(dana.subject_id, future, future);
+    const t1 = (await d.prepare("INSERT INTO ticket_conversations (ticket_id, service) VALUES ('tk-dana', 'help') RETURNING id").get()).id;
+    const t2 = (await d.prepare("INSERT INTO ticket_conversations (ticket_id, service) VALUES ('tk-otto', 'help') RETURNING id").get()).id;
+    await d.prepare("INSERT INTO ticket_messages (conversation_id, author_kind, author, body, created_at) VALUES (?, 'person', ?, 'my export is missing', '2026-12-20T10:00:00Z'), (?, 'staff', ?, 'looking into it', '2026-12-20T10:01:00Z'), (?, 'person', ?, 'my sound is off', '2026-12-20T10:02:00Z'), (?, 'staff', ?, 'try again now', '2026-12-20T10:03:00Z')")
+        .run(t1, `user:${dana.subject_id}`, t1, `user:${otto.subject_id}`, t2, `user:${otto.subject_id}`, t2, `user:${dana.subject_id}`);
     await d.prepare("INSERT INTO chat_app_deliveries (app, id, message, state) VALUES ('telegram', 'd-dana', ?::jsonb, 'done')").run(JSON.stringify({ app: 'telegram', userId: '123', text: 'her queued text' }));
 
     const sent = [];
@@ -92,6 +106,11 @@ t('export, then erase and confirm', async () => {
     assert.deepStrictEqual(files['chat_app_approvals.json'].map((c) => c.approval_id), ['apr1'], 'the button made for her');
     assert.deepStrictEqual(files['dm_link_preview_settings.json'].map((r) => Boolean(r.enabled)), [false], 'her direct-message preview choice');
     assert.deepStrictEqual(files['room_opens.json'], [{ room: '7', day: '2026-12-15' }], 'her room opens: room and day only');
+    assert.deepStrictEqual(files['ai_profile.json'].map((r) => r.overview), ['dana chats about trains'], "the assistant's profile of her, not otto's");
+    assert.deepStrictEqual(files['ai_timeline.json'].map((r) => r.label), ['dana joined']);
+    assert.strictEqual(files['archive_opt_out.json'].length, 1, 'her archive opt-out');
+    assert.deepStrictEqual(files['relay_name_claims.json'].map((r) => [r.platform, r.name_key, Boolean(r.verified_at), 'code_hash' in r]), [['twitch', 'dana_tw', true, false]], 'her relayed name, never the code hash');
+    assert.deepStrictEqual(files['ticket_messages.json'].map((r) => [r.ticket_id, r.author_kind, r.body]), [['tk-otto', 'staff', 'try again now'], ['tk-dana', 'person', 'my export is missing']], 'what she wrote in tickets, nobody else');
     assert.strictEqual(await accountData.apply(exp, { send }), 'unchanged');
     assert.strictEqual(sent.length, 1);
 
@@ -113,10 +132,18 @@ t('export, then erase and confirm', async () => {
     assert.strictEqual((await q('SELECT * FROM chat_app_deliveries')).length, 0, 'her queued chat text goes');
     assert.deepStrictEqual((await q('SELECT person FROM room_audience_opens')).map((r) => r.person), ['a:0123456789abcdef0123456789abcdef'], 'her and the alias\'s opens go; the anonymous hash stays untied');
     assert.strictEqual((await d.prepare('SELECT username FROM ctx_users WHERE id = ?').get(dana.id)).username, `deleted-${dana.id}`);
+    assert.deepStrictEqual((await q("SELECT overview FROM chat_ai_summaries WHERE scope = 'user'")).map((r) => r.overview), ['otto chats about boats'], 'her profile goes');
+    assert.strictEqual((await q("SELECT * FROM chat_timeline_events WHERE scope = 'user'")).length, 0, 'her timeline goes');
+    assert.strictEqual((await q('SELECT * FROM archive_opt_outs WHERE subject_id = ?', dana.subject_id)).length, 1, 'her opt-out stays: what is left of her stays out of the archive');
+    assert.strictEqual((await q('SELECT * FROM relay_name_claims WHERE subject_id = ?', dana.subject_id)).length, 1, 'her relayed name stays hers: its lines stay out of AI training');
+    assert.deepStrictEqual((await q('SELECT ticket_id FROM ticket_conversations ORDER BY id')).map((r) => r.ticket_id), ['tk-otto'], 'the ticket she opened goes with every message in it');
+    assert.deepStrictEqual((await q('SELECT author, body FROM ticket_messages ORDER BY id')).map((r) => [r.author, r.body]),
+        [[`user:${otto.subject_id}`, 'my sound is off'], ['user:deleted', 'try again now']], "her reply in otto's ticket stays for him, without her subject");
     assert.strictEqual(await accountData.apply(del, { send }), 'confirmed', 'the retry confirms without erasing again');
     const conf = sent[1];
     assert.ok(validate('network.account-deletion-confirmation@1', conf.body).valid, JSON.stringify(validate('network.account-deletion-confirmation@1', conf.body).errors));
     assert.deepStrictEqual([conf.body.erased.messages, conf.body.erased.direct_messages, conf.body.erased.tags, conf.body.retained.moderation_actions], [2, 1, 1, 1]);
+    assert.deepStrictEqual([conf.body.erased.ticket_conversations, conf.body.retained.archive_opt_out, conf.body.retained.relay_name_claims], [1, 1, 1]);
     assert.strictEqual(await accountData.apply(del, { send }), 'unchanged');
     assert.strictEqual(sent.length, 2);
 });

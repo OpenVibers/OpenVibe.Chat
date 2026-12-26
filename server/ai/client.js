@@ -21,6 +21,29 @@ let _lastProblem = null;
 const problemOf = (run) => (run && run.error && run.error.code === 'ai.resting' ? 'ai.resting' : null);
 function lastProblem() { return _lastProblem; }
 
+/**
+ * What AI said when it did not answer a run (an HTTP problem, or a run that ended failed with an error), for the
+ * person's receipt (12-09: a signed-in Vibe Auto turn AI refused with 422 left no receipt at all):
+ * { status, code, words, request_id, run_id }. It goes to the refused call's own opts.onRefusal and is never kept in
+ * this module, so one person's refusal can never reach another person's answer.
+ */
+const clipped = (v, max) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
+function refusalOf({ status = null, code = null, detail = null, requestId = null, runId = null }) {
+    let c = clipped(code, 80);
+    if (c && (!/^[a-z0-9_.-]+$/i.test(c) || /^(?:http|sdk)\./.test(c))) c = null;   // the SDK's stand-ins say nothing
+    return { status: Number(status) || null, code: c, words: aiWords(c, clipped(detail, 400), Number(status) || null),
+        request_id: clipped(requestId, 80), run_id: clipped(runId, 80) };
+}
+function tell(opts, refusal) {
+    if (opts && typeof opts.onRefusal === 'function') { try { opts.onRefusal(refusal); } catch { /* a listener never breaks the call */ } }
+}
+const failedRun = (run) => (run && run.status === 'failed' && run.error && typeof run.error === 'object' ? run.error : null);
+// An SDK error AI itself answered: its URL is AI's. Network's token endpoint (Chat's own credential, 401 invalid_client or
+// a 503) fails the same call with a status too, but AI never saw the turn, so that is no refusal of AI's to tell.
+const answeredByAi = (err) => {
+    try { return new URL(String(err.url)).origin === new URL(config.ai.internalUrl).origin; } catch { return false; }
+};
+
 /** The HTTP client behind ai() (Chat's token for openvibe.ai), for calls the SDK's AI client has no method for. */
 function http() { ai(); return _http; }
 
@@ -94,12 +117,16 @@ async function structured(workflow, input, opts = {}) {
             run = await runs.waitFor(run.id, { intervalMs: 2000, timeoutMs: 150000 });
         }
         _lastProblem = problemOf(run);
+        if (failedRun(run)) tell(opts, refusalOf({ code: failedRun(run).code, detail: failedRun(run).detail || failedRun(run).message, runId: run.id }));
         // Meter completed failed runs too: providers can bill even when no output is returned.
         if (run && !run.synthetic && opts.onRun) await opts.onRun(run);
         if (!run || run.status !== 'succeeded' || run.synthetic) return null;
         return run.output || null;
     } catch (err) {
         console.warn(`[AI] ${workflow}: ${err && err.message}`);
+        // AI answered and refused (an SDK error carries its status and AI's URL): a transport error, a missing key or a
+        // token Network would not give is no refusal.
+        if (err && Number(err.status) >= 400 && answeredByAi(err)) tell(opts, refusalOf({ status: err.status, code: err.code, detail: err.detail, requestId: err.requestId }));
         return null;
     }
 }
@@ -125,11 +152,13 @@ async function stream(workflow, input, opts = {}, onText = () => {}) {
             signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
         });
         if (!res.ok) {
-            if (res.status === 503) {
-                const problem = await res.json().catch(() => null);
-                _lastProblem = problem && problem.code === 'ai.resting' ? 'ai.resting' : null;
-            }
-            console.warn(`[AI] ${workflow}: AI answered ${res.status}`);
+            const problem = await res.json().catch(() => null);
+            if (res.status === 503) _lastProblem = problem && problem.code === 'ai.resting' ? 'ai.resting' : null;
+            console.warn(`[AI] ${workflow}: AI answered ${res.status}${problem && problem.code ? ` ${String(problem.code).slice(0, 80)}` : ''}`);
+            // AI names the request in the problem's request_id and its X-OpenVibe-Request-Id header (openvibe-contracts http),
+            // as the SDK reads it for structured(); it sends no x-request-id.
+            tell(opts, refusalOf({ status: res.status, code: problem && problem.code, detail: problem && (problem.detail || problem.title),
+                requestId: (problem && problem.request_id) || res.headers.get('x-openvibe-request-id') || res.headers.get('x-request-id') }));
             return null;
         }
         // Stopped by the person (opts.signal): the run is cancelled at AI, so it spends nothing more.
@@ -160,6 +189,7 @@ async function stream(workflow, input, opts = {}, onText = () => {}) {
             }
         }
         _lastProblem = problemOf(run);
+        if (failedRun(run)) tell(opts, refusalOf({ code: failedRun(run).code, detail: failedRun(run).detail || failedRun(run).message, runId: run.id }));
         if (!run || run.status !== 'succeeded' || run.synthetic) return null;
         return run.output || null;
     } catch (err) {
@@ -207,6 +237,14 @@ async function complete({ model, messages, subject, temperature = null }) {
         const problem = (run && run.error) || body || {};
         const err = new Error(aiWords(problem.code, problem.detail || problem.message, res.status));
         err.code = problem.code || null;
+        // The receipt of an explicit model turn (vibe-compare.js; 12-22: /vibe?models=openvibe/auto kept only these words):
+        // what AI said, its code and status, and the run or the request to trace it, as structured() and stream() give.
+        // A run still going when the wait ended, or an empty body, is no refusal: AI said nothing to keep.
+        if (!res.ok || (run && run.status === 'failed')) {
+            err.refusal = refusalOf({ status: res.ok ? null : res.status, code: problem.code, detail: problem.detail || problem.message,
+                requestId: (body && body.request_id) || res.headers.get('x-openvibe-request-id') || res.headers.get('x-request-id'),
+                runId: res.ok && typeof run.id === 'string' ? run.id : null });
+        }
         throw err;
     }
     const choice = run.output && run.output.choices && run.output.choices[0];
@@ -238,5 +276,5 @@ async function catalog({ kind = null } = {}) {
     return res.json();
 }
 
-module.exports = { structured, stream, complete, catalog, asPerson, enabled, bearer, http, lastProblem, aiWords, _setClient(c) { _ai = c; }, _setCatalog(c) { _catalog = c; }, _setComplete(c) { _complete = c; }, _setHttp(h) { _http = h; }, _setTokens(t) { _tokens = t; },
+module.exports = { structured, stream, complete, catalog, asPerson, enabled, bearer, http, lastProblem, aiWords, refusalOf, _setClient(c) { _ai = c; }, _setCatalog(c) { _catalog = c; }, _setComplete(c) { _complete = c; }, _setHttp(h) { _http = h; }, _setTokens(t) { _tokens = t; },
     _setProblem(p) { _lastProblem = p; }, _reset() { _ai = null; _http = null; _tokens = null; _complete = null; _catalog = null; _lastProblem = null; } };

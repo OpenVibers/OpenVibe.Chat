@@ -118,6 +118,11 @@ const _channelByName = new Map();
 
 // The robot line's chat words (Live's /internal/chat-effects/hardware takes them as button:<word> and answers in words).
 const ROBOT_LINE_WORDS = new Set(['drive', 'join', 'line', 'turn', 'leave']);
+// The robot camera's chat words (plan 177; Live's server/bot/chat-look.js WORDS, less Chat's own !headup/!headdown):
+// Live points the head at one fixed spot for each, and its refusal is said to the viewer, as !headup's is.
+const ROBOT_LOOK_WORDS = new Set(['lookup', 'lookdown', 'lookleft', 'lookright', 'lookcenter', 'lookcentre', 'headcenter', 'headcentre']);
+// Said for a line or camera word when Live failed or answered nothing (Live's own words for a robot service that did not answer).
+const ROBOT_NO_ANSWER = 'The robot service did not answer. Try again in a moment.';
 
 // Live's media effect wraps both validation and post-queue errors in HTTP 400.
 // Only recognized rejections that happened before queuing/payment are safe to retry.
@@ -332,9 +337,9 @@ class ChatServer {
         // where its frame goes. recover() resumes what a restart interrupted.
         audioQueue.init({
             performers: {
-                tts: async (row, p) => await this._makeTtsAudio(p),
-                'channel-sound': async (row, p) => await this._makeChannelSoundAudio(p),
-                soundboard: async (row, p) => await this._makeSoundboardAudio(p),
+                tts: async (row, p) => await this._makeTtsAudio(await this._relabelQueuedGuest(row, p)),
+                'channel-sound': async (row, p) => await this._makeChannelSoundAudio(await this._relabelQueuedGuest(row, p)),
+                soundboard: async (row, p) => await this._makeSoundboardAudio(await this._relabelQueuedGuest(row, p)),
             },
             deliver: async (row, frame) => await this._broadcastTtsPayload(row.stream_id, row.channel_user_id, frame),
             // One pending policy for every kind (TTS, channel !sounds, soundboard clips): the TTS settings' room limit
@@ -1572,7 +1577,7 @@ class ChatServer {
         if (client.streamId) {
 
             // Trigger server-side TTS synthesis (async, non-blocking).
-            // identityKey uses the immutable login handle (or anon id) so the
+            // identityKey uses the immutable login handle (a guest: its room's name, guest-labels speakerKeyOf) so the
             // per-user voice is stable even if the display name changes.
             await this.synthesizeAndBroadcastTTS(
                 client.streamId,
@@ -1580,10 +1585,11 @@ class ChatServer {
                 text,
                 chatMsg.voiceFX,
                 null,
-                client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                guestLabels.speakerKeyOf(client),
                 null,
                 chatMsg.id ? `m${chatMsg.id}` : null,
-                client.user ? client.user.id : null
+                client.user ? client.user.id : null,
+                guestLabels.overrideKeyOf(client)
             );
 
             // Check for 101soundboards links in the message (async, non-blocking)
@@ -1618,10 +1624,11 @@ class ChatServer {
                 text,
                 chatMsg.voiceFX,
                 null,
-                client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                guestLabels.speakerKeyOf(client),
                 client.channelUserId,
                 chatMsg.id ? `m${chatMsg.id}` : null,
-                client.user ? client.user.id : null
+                client.user ? client.user.id : null,
+                guestLabels.overrideKeyOf(client)
             );
         }
 
@@ -1642,7 +1649,8 @@ class ChatServer {
                 stream_id: client.streamId || null,
                 channel_user_id: client.channelUserId || null,
                 user_id: client.user?.id || null,
-                anon_id: client.user ? null : (client.anonId || null),
+                // With guest labels on, Live gets the label (username) and no anon id: nothing it reads there needs one.
+                anon_id: client.user || guestLabels.enabled() ? null : (client.anonId || null),
                 username,
                 message: text,
                 msg_id: chatMsg && chatMsg.id ? chatMsg.id : null,
@@ -1650,7 +1658,8 @@ class ChatServer {
                 is_streamer: !!(client.user && client.user.id === client.channelUserId),
                 powerchat_chat: {
                     chatterName: username,
-                    externalChatterId: client.user?.id ? ('u' + client.user.id) : ('a' + (client.anonId || 'anon')),
+                    // PowerChat is another service: a guest is its label for this channel today (anon id while labels are off).
+                    externalChatterId: client.user?.id ? ('u' + client.user.id) : ('a' + (guestLabels.nameOf(client) || 'anon')),
                     message: text,
                     avatarUrl: client.user?.avatar_url || undefined,
                     isModerator: isChannelMod,
@@ -2220,6 +2229,10 @@ class ChatServer {
      * (Live: `button:<word>`; a robot made of buttons, Maticus 2026-10-26: "!ir_light does nothing"). Signed-in viewers
      * only, a plain word only, and always quiet: most channels have no robot and most words are no button, so a
      * refusal says nothing (the eight movement words and !say keep their own replies).
+     * The camera's words (plan 177: !lookup, !lookleft, !lookcenter …) are said like !headup's: a signed-out viewer is
+     * asked too (Live answers "Sign in …"), Live's refusal is said to the viewer, and a done look or a channel with no
+     * robot says nothing. So a Live that failed or answered nothing is said for these and the line's words (ROBOT_NO_ANSWER),
+     * never left quiet like a done look.
      * The robot's line (11-23): !drive, !join, !line, !turn get the viewer in the line of a robot that takes turns and
      * !leave takes them out (Live answers in words: "You are #3 in line …"). Those answers are said to the viewer, a
      * signed-out viewer hears to sign in, and a channel with no robot stays quiet.
@@ -2227,16 +2240,21 @@ class ChatServer {
      * chat word presses it, and Live's answer (result: 'stage') is said to the viewer too.
      */
     _robotButton(stream, word, client, ws = null) {
-        const line = ROBOT_LINE_WORDS.has(word);
+        const said = ROBOT_LINE_WORDS.has(word) || ROBOT_LOOK_WORDS.has(word);
         if (!stream?.user_id || !/^[a-z0-9][a-z0-9_.-]{0,39}$/.test(word)) return;
-        if (!client.user && !line) return;
+        if (!client.user && !said) return;
         const work = (client.user ? this._subjectOfUser(client.user) : Promise.resolve(null))
             .then((subject) => ctx.effects.hardwareCommand(stream.user_id, `button:${word}`, client.user ? (client.user.display_name || client.user.username || '') : `anon${client.anonId || ''}`,
                 { subject, userId: client.user ? client.user.id || null : null, streamId: stream.id }))
-            // The line's words, and the robot's stage (12-03: "!2" votes in its poll, "!feed" presses a stage button):
-            // their answers are said to the viewer; a plain button stays quiet.
-            .then((r) => { if ((line || (r && r.result === 'stage')) && ws && r && r.message && r.reason !== 'no_robot') this.sendTo(ws, { type: 'system', message: r.message }); })
-            .catch(() => { /* quiet by design */ });
+            // The line's and the camera's words, and the robot's stage (12-03: "!2" votes in its poll, "!feed" presses a
+            // stage button): their answers are said to the viewer; a plain button stays quiet.
+            .then((r) => {
+                // A said word whose answer is no answer (Live 5xx, a timeout, a body that is not JSON) is said as such: a done
+                // look says nothing, so a quiet failure would read as done. A plain button stays quiet (most channels have none).
+                if (!r || typeof r !== 'object') throw new Error('no answer');
+                if ((said || r.result === 'stage') && ws && r.message && r.reason !== 'no_robot') this.sendTo(ws, { type: 'system', message: r.message });
+            })
+            .catch(() => { if (said && ws) this.sendTo(ws, { type: 'system', message: ROBOT_NO_ANSWER }); });
         if (process.env.NODE_ENV === 'test' && typeof this._testTrack === 'function') this._testTrack(work);
     }
 
@@ -2315,8 +2333,8 @@ class ChatServer {
                 streamId: client.streamId,
                 requestedBy: username,
                 // A relayed chatter's lines are read under `<platform>:<name>` (Live's relays send that identity_key), so
-                // their sounds count against the same per-requester limit as their TTS.
-                identityKey: relay ? `${relay.sourcePlatform || 'relay'}:${relay.username}` : (client.user ? `user:${client.user.username}` : `anon:${client.anonId}`),
+                // their sounds count against the same per-requester limit as their TTS. A guest: guest-labels speakerKeyOf.
+                identityKey: relay ? `${relay.sourcePlatform || 'relay'}:${relay.username}` : guestLabels.speakerKeyOf(client),
                 label: `!${cmd}`,
                 payload: { username, title: `!${cmd}`, file: sound.url, mimeType: sound.mime || 'audio/mpeg', seconds: Number(sound.duration_seconds) || 0, pitch: mods.pitch, speed: mods.speed, pitchShift: mods.pitchShift },
                 start: false,
@@ -2486,10 +2504,11 @@ class ChatServer {
                         args,
                         voiceFX,
                         null,
-                        client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                        guestLabels.speakerKeyOf(client),
                         null,
                         null,
-                        client.user ? client.user.id : null
+                        client.user ? client.user.id : null,
+                        guestLabels.overrideKeyOf(client)
                     );
                     // Neither is shown to the room: a correlated send is refused with the same words (its draft is kept).
                     if (queued && !queued.queued && queued.reason === 'full') {
@@ -2854,7 +2873,7 @@ class ChatServer {
     // Queues the utterance (./audio-queue.js); it is synthesized and sent when its turn comes.
     // Returns the queue's answer ({ queued, id } or { queued: false, reason }; reason 'error' when queueing
     // failed) or undefined when the message is not read at all.
-    async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null) {
+    async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null, overrideKey = null) {
         // Queue accounting key: per-stream when live, per-channel when offline.
         const queueKey = streamId || (channelUserId ? `ch:${channelUserId}` : null);
         // Duplicate suppression by MESSAGE IDENTITY, not content: the same chat
@@ -2891,7 +2910,7 @@ class ChatServer {
                 requestedBy: username || null,
                 identityKey: identityKey || null,
                 label: String(text || '').slice(0, 300),
-                payload: { streamId: streamId || null, channelUserId: channelUserId || null, username, text, voiceFX: voiceFX || null, sourcePlatform: sourcePlatform || null, identityKey: identityKey || null, ttsKey: ttsKey || null, personSubject: personSubject || null },
+                payload: { streamId: streamId || null, channelUserId: channelUserId || null, username, text, voiceFX: voiceFX || null, sourcePlatform: sourcePlatform || null, identityKey: identityKey || null, ttsKey: ttsKey || null, personSubject: personSubject || null, ...(overrideKey ? { overrideKey } : {}) },
                 dedupeKey: ttsKey ? `tts:${ttsKey}` : null,
             });
             if (!r.queued && r.reason === 'duplicate') console.log(`[TTS] deduped duplicate synth for ${username} in ${queueKey} (same message id)`);
@@ -2900,6 +2919,18 @@ class ChatServer {
             console.error('[TTS] queue error:', err.message);
             return { queued: false, reason: 'error' };
         }
+    }
+
+    /**
+     * A request queued while guest labels were off (its key `anon:anon<N>`), played with them on: the room and the robot get
+     * the guest's label for that room today, never the anon number (guest-labels relabelQueued). The room is the channel's,
+     * as nameOf has it for the guest; when the stream cannot be read, the stream's own scope (a label all the same).
+     */
+    async _relabelQueuedGuest(row, p) {
+        if (!guestLabels.enabled() || !/^anon:anon\d+$/i.test(String(row && row.identity_key || ''))) return p;
+        let owner = row.channel_user_id || null;
+        if (!owner && row.stream_id) { try { owner = (await ctx.getStreamById(row.stream_id))?.user_id || null; } catch { owner = null; } }
+        return guestLabels.relabelQueued(row.identity_key, p, guestLabels.scopeOf({ channel_user_id: owner, stream_id: row.stream_id }));
     }
 
     /** The queue's TTS performer: synthesize now, return the tts-audio frame (./audio-queue.js). */
@@ -2924,7 +2955,8 @@ class ChatServer {
         let result;
         // An admin-set voice wins over everything (12-02: it applied only to chatters with no equipped voice while
         // per-user voices were on, so an admin's change to someone with a voice of their own did nothing).
-        const override = await ttsEngine.overrideFor(p.identityKey || p.username);
+        // A guest with labels on: a voice set under its label today, else one set under its anon id (guest-labels overrideKeyOf).
+        const override = await ttsEngine.overrideFor(p.identityKey || p.username) || (p.overrideKey ? await ttsEngine.overrideFor(p.overrideKey) : null);
         if (override) result = await ttsEngine.synthesizeWithOverride(p.text, override, p.username, ttsMaxOverride, p.personSubject);
         else if (!voiceId && settings.perUserVoices) {
             // No equipped cosmetic voice → give this chatter a stable per-username voice.
@@ -3112,7 +3144,7 @@ class ChatServer {
                 kind: 'soundboard',
                 streamId,
                 requestedBy: username,
-                identityKey: client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                identityKey: guestLabels.speakerKeyOf(client),
                 label: result.title,
                 payload: { username, soundId: result.soundId, pitch: parsed.pitch, speed: parsed.speed, pitchShift: parsed.pitchShift },
                 start: false,

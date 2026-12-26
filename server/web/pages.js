@@ -379,8 +379,21 @@ function createWebRoutes({ config }) {
     // servers, feeds, the docs) now say `private, no-cache`: kept in this browser only (never at Cloudflare), and asked
     // again every time, which a page that has not changed answers with 304. A signed-in person's own pages (inbox,
     // messages, settings, activity, work, calls) stay no-store.
-    const REVALIDATE = /^\/(?:$|r\/|s\/|servers|rooms|feeds|updates|support|developers|vibe|join|embed|widget)/;
-    const pageCache = (req, actor) => (actor.kind !== 'user' || REVALIDATE.test(req.path) ? 'private, no-cache' : cache.htmlHeaders({ private: true }));
+    // 12-22 (plan 142): that list named path prefixes, and a path does not say who a page was drawn for. A signed-in
+    // person's page carries their name, preferences and unread counts in the frame, and around a public room or server
+    // their own rooms, servers and conversations (private ones too) in the rail and the side list; the path list kept
+    // all of that on disk. Now the audience decides: only a page drawn for nobody (no session, no Authorization), that
+    // shows nothing private (`privatePage`: a private room, server or invite, Vibe) and answers a GET or HEAD with a
+    // 200 revalidates; everything else is `private, no-store`. No page may name its own policy (the `cache` option is
+    // gone: /updates said `public, max-age=300` for a signed-in person's page too).
+    // "Nobody" is a request that carries no credential at all: an ov_token cookie the session check could not resolve
+    // (Network or Live slow or failing, an hbt_ token) still reaches the services a page reads with it (the forum view
+    // asks Community with the cookie), so that page is the person's even though its frame is a guest's.
+    const pageCache = (req, actor, status, o = {}) => {
+        const nobody = actor.kind !== 'user' && !(req.cookies && req.cookies.ov_token) && !req.get('authorization');
+        const read = req.method === 'GET' || req.method === 'HEAD';
+        return nobody && read && status === 200 && !o.privatePage ? 'private, no-cache' : cache.htmlHeaders({ private: true });
+    };
     const page = async (req, res, status, o) => {
         const actor = o.actor || await viewerOf(req);
         if (/^index/.test(o.robots || '')) {
@@ -393,9 +406,11 @@ function createWebRoutes({ config }) {
         const embedded = !!origins;
         const html = renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce: null, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...o, ...(embedded ? { embedded: true, embedOrigins: origins } : {}) });
         if (!sharedSeo.isCrawler(req.get('user-agent') || '')) res.set('Speculation-Rules', '"/speculation-rules.json"');
-        // One address, two answers: the HTML here and its Markdown twin by Accept (the agent layer). A cache keys on Accept.
-        res.vary('Accept');
-        res.status(status).set('Cache-Control', o.cache || pageCache(req, actor)).set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), embedded ? origins.join(' ') : "'self'")).type('html')
+        // One address, several answers: the HTML here and its Markdown twin by Accept (the agent layer), and the page
+        // drawn for whoever the cookies (ov_token, ov_embed) or an Authorization header name. A cache keys on all three,
+        // so a kept guest page and its ETag are never offered for a signed-in request (plan 142).
+        res.vary('Accept').vary('Cookie').vary('Authorization');
+        res.status(status).set('Cache-Control', pageCache(req, actor, status, o)).set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), embedded ? origins.join(' ') : "'self'")).type('html')
             .send(html);
     };
     // `about`: one line on what the page does, for a signed-out visitor and a crawler (the owner, 11-21: a sign-in
@@ -1553,7 +1568,8 @@ ${people}
         const listed = await rooms.list(me);
         const dmUnread = me ? await require('../chat/dm').getTotalUnread(me.id) : 0;
         await page(req, res, 200, {
-            actor, title: room.name, path: `/r/${room.slug}`, active: 'rooms', robots: room.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true, callScript: callReady, feedView: !!feed,
+            actor, title: room.name, path: `/r/${room.slug}`, active: 'rooms', robots: room.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true,
+            privatePage: room.visibility !== 'public' || Number(room.assistant) === 1, callScript: callReady, feedView: !!feed,
             footer: 'none', shell: true, upload: pictures.enabled(), player: true, scripts: [...(ais.length ? ['vibe-md.js'] : []), ...(pictures.enabled() ? ['picture-upload.js'] : [])],
             description,
             // Only a public room gets structured data a crawler may use; a private room's page carries none.
@@ -2080,7 +2096,7 @@ ${composer}`,
     require('./server-pages').mountServerPages(router, { page, needUser, viewerOf, sameSite, formLimit, notice, roomMessage, callPanel, applyRoomChange, pictureComposer, config });
 
     router.get('/updates', async (req, res) => await page(req, res, 200, {
-        title: `What shipped on ${SITE_NAME} and Party`, path: '/updates', robots: 'index, follow', cache: cache.htmlHeaders({ maxAge: 300 }),
+        title: `What shipped on ${SITE_NAME} and Party`, path: '/updates', robots: 'index, follow',
         body: frame.updatesBody({ service: 'chat', siteName: `${SITE_NAME} and Party` }) + `<script src="${ovServe.url('shipped.js')}" defer></script>`,
     }));
     // ── Terms, privacy and DMCA for this site (openvibe-shared/legal): the Frame's footer links them here ──

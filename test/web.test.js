@@ -65,7 +65,8 @@ t('global chat reads without JavaScript; signing in shows the composer', async (
     // As a browser revalidates (max-age=0); fetch() would otherwise add its own Cache-Control: no-cache, which asks for
     // the whole page.
     assert.strictEqual((await req('GET', '/', { headers: { 'if-none-match': etag, 'cache-control': 'max-age=0' } })).status, 304, 'an unchanged page is a 304');
-    assert.strictEqual((await req('GET', '/', { headers: cookie(alice) })).headers.get('cache-control'), 'private, no-cache', 'the global room, signed in');
+    // Plan 142: signed in, the global room carries the person's conversations and counts, so it is never kept either.
+    assert.strictEqual((await req('GET', '/', { headers: cookie(alice) })).headers.get('cache-control'), 'private, no-store', 'the global room, signed in');
     assert.strictEqual((await req('GET', '/settings', { headers: cookie(alice) })).headers.get('cache-control'), 'private, no-store', 'your own settings are never kept');
     assert.strictEqual((await req('GET', '/messages', { headers: cookie(alice) })).headers.get('cache-control'), 'private, no-store', 'nor your messages');
     assert.strictEqual(r.headers.get('speculation-rules'), '"/speculation-rules.json"', 'the prefetch rules by header');

@@ -411,15 +411,25 @@ async function boot({ env = {} } = {}) {
                     if (body.op === 'skip') return send(200, { ended: live.mediaState.now_playing, next: live.mediaState.queue[0] || null });
                     return send(400, { error: 'unknown op' });
                 // Live forwards a robot command to the channel's OpenVibe.Bot robot as the viewer: the stub says who it was asked as.
-                case 'hardware':
+                case 'hardware': {
+                    // A test may say what Live answers ({ status, body } or { status, raw }: a failing or garbled Live).
+                    const told = typeof live.hardwareAnswer === 'function' ? await live.hardwareAnswer(body) : null;
+                    if (told) { res.statusCode = told.status; res.setHeader('Content-Type', told.raw != null ? 'text/html' : 'application/json'); return res.end(told.raw != null ? told.raw : JSON.stringify(told.body)); }
                     // The robot's line (11-23): Live answers in words, a person signed in or not.
                     if (body.command === 'button:drive') {
                         return send(200, body.from_subject ? { ok: true, result: 'join', message: 'You are #2 in line for the robot.' }
                             : { ok: false, reason: 'login_required', message: 'Sign in to take a turn driving the robot.' });
                     }
+                    // The robot camera's words (plan 177): Live's refusal is in words; a done look has none.
+                    if (body.command === 'button:lookleft') {
+                        return send(200, body.from_subject ? { ok: false, reason: 'bot.not_your_turn', message: 'It is not your turn at the robot yet.' }
+                            : { ok: false, reason: 'login_required', message: 'Sign in to drive the robot.' });
+                    }
+                    if (body.command === 'button:lookup') return send(200, { ok: true, result: 'ack' });
                     // The robot's stage (12-03): a poll's answer word is the stage's, said in words.
                     if (body.command === 'button:algae') return send(200, { ok: true, result: 'stage', message: 'You voted Algae wafer.' });
                     return send(200, { ok: false, reason: 'no_robot', message: `No robot here (asked as ${body.from_subject || 'nobody'}, user ${body.from_user_id || '-'}).` });
+                }
                 // A TTS clip for the channel's robot speaker (12-02): a test says what Live answers; no robot by default.
                 case 'robot-speech': return send(200, live.robotSpeech ? live.robotSpeech(body) : { ok: false, reason: 'no_robot' });
                 case 'bench-vote': return send(200, { ok: true, message: 'Your Bench vote is counted.' });
