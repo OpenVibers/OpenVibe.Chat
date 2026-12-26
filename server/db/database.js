@@ -193,7 +193,7 @@ function firstChatKey({ message_type, source_platform, user_id, anon_id, usernam
     return anon_id ? `anon:${anon_id}` : null;
 }
 
-async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, filtered, reply_to_id, source_platform, auto_delete_at, metadata, card, first_chat_key, mentions, globalFiles }) {
+async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, filtered, reply_to_id, source_platform, auto_delete_at, metadata, card, first_chat_key, mentions, globalFiles, channelSendId }) {
     // channel_user_id = the broadcaster's user id — set for all channel/stream
     // messages so a streamer's chat history survives across sessions AND offline
     // periods (independent of the live-session stream row's lifetime).
@@ -230,6 +230,14 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)`,
             [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, filteredFlag, reply_to_id || null, source_platform || null, expiresAt, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null]
         );
+        if (channelSendId) {
+            // A losing simultaneous retry rolls its message back with the receipt; the original
+            // then supplies its acknowledgement. No second public delivery or Live reactions.
+            const receipt = await run(`INSERT INTO channel_send_receipts (channel_user_id, user_id, send_id, message_id)
+                VALUES (?, ?, ?, ?) ON CONFLICT (channel_user_id, user_id, send_id) DO NOTHING`,
+                [chanUid, user_id, channelSendId, res.lastInsertRowid]);
+            if (receipt.changes !== 1) throw Object.assign(new Error('This channel send is already recorded'), { code: 'CHAT_SEND_DUPLICATE' });
+        }
         if (globalFiles?.length) res.media_attachments = await require('../chat/global-attachments').persist(Number(res.lastInsertRowid), globalFiles, subject);
         res.auto_delete_at = expiresAt;
         res.expired = false;

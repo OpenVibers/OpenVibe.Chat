@@ -45,6 +45,7 @@ const TABLES = [
     'chat_server_timeouts', 'chat_command_polls', 'chat_command_poll_votes', 'chat_command_reminders', 'chat_registered_commands',
     'archive_opt_outs',                      // 0096: public-archive per-person opt-outs (R1218-1642-1)
     'archive_removal_requests',              // 0102: public-archive message removal requests
+    'channel_send_receipts',                 // 0133: private send acknowledgement keys
     'archive_self_removals',                 // 0115: lines a proven name took out by itself (undo for a day)
     'archive_name_offs',                     // 0121: times a proven name switched the log off for its new lines
     'relay_name_claims',                     // 0114: relayed-name claims (one-time code hashes only)
@@ -69,6 +70,7 @@ const INDEXES = [
     'idx_relay_log_person', 'idx_relay_log_channel', 'idx_relay_log_sent', 'idx_relay_log_tsv',   // 0099: the relay log
     'idx_archive_removal_ref', 'idx_archive_removal_status',   // 0102: archive removal requests
     'idx_archive_removal_open_ref', 'idx_archive_removal_ref_reason',   // 0131: one open request per message, each reason once
+    'channel_send_receipts_message',   // 0133: private send acknowledgement keys
     'idx_link_previews_message',
     'global_message_attachments_id', 'global_message_attachments_message',
     'idx_dm_message_reads_message', 'idx_dm_messages_conv_id',   // 0109: DM read rows
