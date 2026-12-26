@@ -23,10 +23,12 @@ input::placeholder, textarea::placeholder { color: var(--oc-muted); opacity: 1; 
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--oc-bg); color: var(--oc-text); font: calc(16px * var(--oc-scale))/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-/* The shared server-rendered navigation is replaced once navbar.js runs. Without JavaScript its links stay in the
-   server flex row; let them wrap so the real no-JS page fits a phone instead of overflowing (Global overflowed by
-   107 px at 390 px). The scripted bar replaces this node and keeps its own responsive layout. */
-#navbar-mount > .openvibe-navbar[data-ov-server-nav] { flex-wrap: wrap; }
+/* The shared server-rendered navigation is replaced once navbar.js runs; until then its links are one flex row that
+   overflowed a phone by 107 px (Global, 390 px). While scripts load it stays one row the height of the scripted bar
+   and scrolls inside itself, so the page neither scrolls sideways nor jumps 44 px when the real bar arrives. Only a
+   page without JavaScript, where this row stays, wraps its links onto a second line. */
+#navbar-mount > .openvibe-navbar[data-ov-server-nav] { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+@media (scripting: none) { #navbar-mount > .openvibe-navbar[data-ov-server-nav] { flex-wrap: wrap; } }
 a { color: var(--oc-accent); }
 a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
 .oc-skip { position: absolute; left: -9999px; }
@@ -39,7 +41,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .oc-tabs a { color: var(--oc-muted); text-decoration: none; padding: 4px 10px; border-radius: 999px; }
 .oc-tabs a[aria-current="page"], .oc-tabs a:hover { color: var(--oc-text); background: var(--oc-panel); }
 .oc-account { font-size: 14px; color: var(--oc-muted); margin-left: auto; }
-.oc-main { max-width: 960px; margin: 0 auto; padding: 12px 16px 0; overflow-wrap: anywhere; }
+/* The page's side gutters, named so a full-bleed row can reach the screen's edges without passing them. */
+.oc-main { --oc-gutter-l: 16px; --oc-gutter-r: 16px; max-width: 960px; margin: 0 auto; padding: 12px var(--oc-gutter-r) 0 var(--oc-gutter-l); overflow-wrap: anywhere; }
 /* The front page's showcase section under the room: the page column already has the gutter. */
 .oc-main .sc-sec { padding-left: 0; padding-right: 0; margin-top: 40px; }
 h1 { font-size: 1.6rem; line-height: 1.25; margin: .3em 0 .2em; }
@@ -48,6 +51,12 @@ h1 { font-size: 1.6rem; line-height: 1.25; margin: .3em 0 .2em; }
 .oc-notice { padding: 8px 12px; border-left: 4px solid var(--oc-accent); background: var(--oc-panel); border-radius: 0 8px 8px 0; }
 .oc-notice.oc-error { border-color: var(--oc-red); }
 .oc-notice.oc-ok { border-color: var(--oc-ok); }
+/* A room's sends the room did not take (chat.js hold()): each its own row above the box, apart from what is typed. */
+.oc-held { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.oc-held-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 10px; border-left: 4px solid var(--oc-red); background: var(--oc-panel); border-radius: 0 8px 8px 0; }
+.oc-held-item.oc-held-unknown { border-color: var(--oc-accent); }
+.oc-held-state, .oc-held-files { color: var(--oc-muted); font-size: .85em; }
+.oc-held-text { flex: 1 1 12em; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .oc-feed { list-style: none; margin: 12px 0; padding: 8px 4px; background: var(--oc-panel); border: 1px solid var(--oc-line); border-radius: 12px; max-height: min(60vh, 720px); max-height: min(60svh, 720px); overflow-y: auto; overscroll-behavior-y: auto; } /* at its end a finger drag carries on into the page (Shared docs/kit.md "Scrolling on touch screens") */
 .oc-msg { padding: 5px 10px; border-radius: 8px; line-height: 1.45; }
 .oc-msg:hover { background: var(--oc-panel-2); }
@@ -128,7 +137,7 @@ button[disabled] { opacity: .6; cursor: default; }
 .oc-ai-form:not(:has(select[name="provider"] option[value="openai"]:checked)) .oc-if-openai { display: none; }
 @media (max-width: 560px) {
   /* 16 px at the sides on a phone (the house gutter; 12-11 audit: the home's text sat 12 px from the edge). */
-  .oc-main { padding: 12px max(16px, env(safe-area-inset-right, 0px)) 0 max(16px, env(safe-area-inset-left, 0px)); }
+  .oc-main { --oc-gutter-l: max(16px, env(safe-area-inset-left, 0px)); --oc-gutter-r: max(16px, env(safe-area-inset-right, 0px)); }
   .oc-feed { max-height: 60vh; }
   .oc-account { margin-left: 0; }
 }
@@ -680,6 +689,15 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 /* A room (server/web/pages.js /r/:slug): a compact header with icon buttons, the messages filling the screen, the
    composer docked under them with the picture button beside it. */
 .oc-room-head { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; }
+/* Today's AI timeline strip under Global's head (insight-block dayStrip): one
+   horizontally scrolling row of moments; the Full day link lands on the
+   archive day page. Native scroll stays the scroller (ov-scroll overlays it). */
+.oc-global-dayline { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; padding: 6px 0 2px; border-bottom: 1px solid var(--oc-line, color-mix(in srgb, currentColor 12%, transparent)); font-size: 0.82rem; }
+.oc-global-dayline-label { flex: none; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; font-size: 0.7rem; opacity: 0.75; }
+.oc-global-dayline ol { display: flex; gap: 14px; margin: 0; padding: 0 0 4px; list-style: none; overflow-x: auto; white-space: nowrap; scrollbar-width: thin; }
+.oc-global-dayline li { flex: none; }
+.oc-global-dayline time { font-variant-numeric: tabular-nums; opacity: 0.7; margin-right: 4px; }
+.oc-global-dayline a { flex: none; }
 .oc-room-head > .oc-icon-btn { margin-left: -8px; }
 .oc-room-id { flex: 1; min-width: 0; }
 .oc-room-id h1 { margin: 0; font-size: clamp(1.1rem, 4vw, 1.4rem); min-width: 0; overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
@@ -860,6 +878,11 @@ div.oc-set-row { cursor: default; }
 .oc-set-row { flex-wrap: wrap; scroll-margin-bottom: 80px; }
 .oc-seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .oc-set-text small { color: var(--oc-muted); font-size: .8rem; }
+/* A choice of one (Your AI notes): the rows of a fieldset, each a 52 px target with its radio on the right. */
+.oc-set-group { border: 0; border-top: 1px solid var(--oc-line); margin: 0; padding: 0; min-width: 0; }
+.oc-set-legend { float: left; width: 100%; box-sizing: border-box; padding: 10px 14px 4px; }
+.oc-set-legend + .oc-set-row { clear: both; border-top: 0; }
+.oc-set-row input[type=radio] { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--accent-strong, var(--oc-accent)); }
 .oc-set-row select { flex: none; max-width: 50%; margin: 0; }
 .oc-set-range input[type=range] { flex: 0 1 45%; min-width: 120px; accent-color: var(--accent-strong, var(--oc-accent)); padding: 0; border: 0; background: transparent; }
 .oc-set-actions { display: flex; gap: 6px; flex: none; }
@@ -1139,6 +1162,11 @@ html[data-ov-motion="off"] .oc-msg.oc-was-new { transition: none; }
 .oc-embed-boot { display: grid; place-items: center; min-height: 100vh; margin: 0; }
 .oc-embed-boot main { display: grid; gap: 10px; justify-items: center; padding: 24px; text-align: center; }
 .oc-embed-wait { color: var(--text-secondary, #9aa4b2); }
+/* The sign-in that does not get through (12-23, embed-app.js): plain words and a Try again a thumb can hit. */
+.oc-embed-trouble:not([hidden]) { display: grid; gap: 8px; justify-items: center; max-width: 100%; color: var(--oc-text); overflow-wrap: anywhere; }
+.oc-embed-trouble p { margin: 0; }
+.oc-embed-trouble p + p { color: var(--oc-muted); }
+.oc-embed-retry { min-height: 44px; min-width: 44px; margin-top: 6px; }
 /* In a frame, signed out (12-11): the room fills the frame and its lines scroll inside it; the host has the big title. */
 .oc-embedded .oc-main { padding-top: 6px; padding-bottom: 6px; }
 .oc-embedded .oc-room--fill { display: flex; flex-direction: column; height: calc(100vh - 12px); height: calc(100dvh - 12px); }
@@ -1485,17 +1513,20 @@ html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { 
 .oc-global-filters button[aria-pressed=true] { color: var(--on-accent-strong, #fff); }
 .oc-global-filters button[aria-pressed=true]::before { background: var(--accent-strong, #3472d8); }
 .oc-global-filters button:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: -2px; }
-.oc-global-room :is(button, a, summary):focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
-.oc-global-room, .oc-global-room-lines { list-style: none; margin: 0; padding: 0; }
+:is(.oc-global-room, .oc-global-ai-fold) :is(button, a, summary):focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
+.oc-global-room, .oc-global-room-lines, .oc-global-ai-fold { list-style: none; margin: 0; padding: 0; }
 .oc-global-room-link { color: var(--oc-muted); font-size: .75rem; text-decoration: none; }
 a.oc-global-room-link { display: inline-grid; align-items: center; box-sizing: border-box; min-inline-size: 44px; min-block-size: 44px; max-inline-size: 100%; overflow-wrap: anywhere; vertical-align: middle; }
 a.oc-global-room-link:hover { text-decoration: underline; }
 .oc-global-room-fade { max-height: 3.8rem; min-height: 38px; overflow: hidden; mask-image: linear-gradient(#000 40%, transparent); cursor: pointer; }
-.oc-global-room-lines > .oc-msg[hidden], .oc-global-room-toggle[hidden] { display: none !important; }
-.oc-global-room-toggle { box-sizing: border-box; width: fit-content; min-inline-size: 44px; min-block-size: 44px; max-inline-size: calc(100% - 20px); overflow-wrap: anywhere; margin: 2px 10px; padding: 4px 10px; border: 1px solid var(--oc-line); border-radius: 999px; background: transparent; color: var(--oc-muted); font: inherit; font-size: .78rem; cursor: pointer; }
-.oc-global-room-toggle:hover { color: var(--oc-text); background: var(--oc-panel-2); }
-summary.oc-global-room-toggle { list-style-position: inside; padding-block: 12px; }
-.oc-feed[data-room-filter=global] > :is(.oc-global-room, .oc-msg[data-room-announcement]),
+.oc-global-room-lines > :is(.oc-msg, .oc-hidden-row)[hidden], .oc-global-room-toggle[hidden] { display: none !important; }
+.oc-global-room-toggle, .oc-global-ai-fold-toggle { box-sizing: border-box; width: fit-content; min-inline-size: 44px; min-block-size: 44px; max-inline-size: calc(100% - 20px); overflow-wrap: anywhere; margin: 2px 10px; padding: 4px 10px; border: 1px solid var(--oc-line); border-radius: 999px; background: transparent; color: var(--oc-muted); font: inherit; font-size: .78rem; cursor: pointer; }
+:is(.oc-global-room-toggle, .oc-global-ai-fold-toggle):hover { color: var(--oc-text); background: var(--oc-panel-2); }
+summary:is(.oc-global-room-toggle, .oc-global-ai-fold-toggle) { list-style-position: inside; padding-block: 12px; }
+/* Ask 53: rooms where only AI viewers talk wait under one line until it opens (a native disclosure, no script needed). */
+.oc-feed:not(:has(> .oc-global-ai-fold > details[open])) > .oc-global-room[data-ai-folded] { display: none; }
+.oc-global-ai-fold-toggle { margin: 8px 14px; max-inline-size: calc(100% - 28px); }
+.oc-feed[data-room-filter=global] > :is(.oc-global-room, .oc-global-ai-fold, .oc-msg[data-room-announcement]),
 .oc-feed[data-room-filter=rooms] > :is(.oc-msg:not([data-room-announcement]), .oc-hidden-row, .oc-where-div, .oc-day, .oc-new-pill-row, .oc-new-line) { display: none !important; }
 
 /* Live announcements from either renderer: the still is the card. The whole picture-and-caption is one Watch link.
@@ -1576,3 +1607,47 @@ summary.oc-global-room-toggle { list-style-position: inside; padding-block: 12px
    the size stays 12 px; the wide letter-spacing and the badge's inset give way instead. */
 .oc-feed.is-grouped > .oc-ev-row .oc-ev-kick { letter-spacing: .01em; line-height: 1.35; }
 .oc-feed.is-grouped > .oc-ev-row .oc-ev-len { right: 3px; bottom: 3px; padding: 1px 3px; letter-spacing: -.02em; white-space: nowrap; max-width: calc(100% - 6px); }
+
+/* Global overview and archive: the native dialog supplies modal focus and Escape. */
+.oc-timeline-dialog {
+  position: fixed; inset: 0 0 0 auto; margin: 0; width: min(500px, 100%); max-width: none;
+  height: 100%; height: 100dvh; max-height: none; padding: 0; border: 0;
+  color: var(--oc-text); background: var(--oc-panel); box-shadow: 0 0 32px #0005;
+}
+.oc-timeline-dialog::backdrop { background: rgb(4 8 16 / .55); }
+.oc-timeline-dialog[open] { animation: oc-timeline-enter .22s ease-out both; }
+.oc-timeline-dialog > section { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.oc-timeline-head { flex: none; display: grid; gap: 8px; border-bottom: 1px solid var(--oc-line); padding: 14px 16px; }
+.oc-timeline-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.oc-timeline-title [data-timeline-close] { width: 44px; height: 44px; flex: 0 0 44px; }
+.oc-timeline-title h2 { font-size: 1.12rem; margin: 0; }
+.oc-timeline-swipe { display: none; }
+.oc-timeline-form { display: grid; gap: 8px; }
+.oc-timeline-form :is(input, select) { min-width: 0; min-height: 44px; padding: 5px 10px; }
+.oc-timeline-form summary { cursor: pointer; min-height: 44px; align-content: center; }
+.oc-timeline-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.oc-timeline-fields label { display: grid; gap: 3px; font-size: .86rem; }
+.oc-timeline-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 16px max(20px, env(safe-area-inset-bottom)); }
+.oc-timeline-scroll :is(p, ul, ol) { margin: 0; }
+.oc-timeline-topics:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 0; list-style: none; }
+.oc-timeline-topics button { min-height: 44px; border: 1px solid var(--oc-line); border-radius: 999px; font-size: .86rem; }
+.oc-timeline-topics button[aria-pressed=false] { color: var(--oc-text); background: var(--oc-panel-2); }
+.oc-timeline-list { padding: 0; list-style: none; }
+.oc-timeline-list li { padding: 10px 0; border-top: 1px solid var(--oc-line); overflow-wrap: anywhere; }
+.oc-timeline-meta { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--oc-muted); font-size: .8rem; }
+.oc-timeline-more { min-height: 44px; }
+.oc-timeline-more[hidden] { display: none; }
+@keyframes oc-timeline-enter { from { transform: translateX(100%); } }
+@media (max-width: 600px) {
+  .oc-timeline-dialog {
+    inset: auto 0 0; width: 100%; height: min(80vh, 660px); height: min(80dvh, 660px);
+    border-radius: 18px 18px 0 0;
+  }
+  .oc-timeline-head { padding-top: 0; }
+  .oc-timeline-swipe { display: grid; height: 24px; place-items: center; touch-action: none; }
+  .oc-timeline-swipe::before { content: ""; width: 40px; height: 4px; border-radius: 999px; background: var(--oc-muted); }
+  @keyframes oc-timeline-enter { from { transform: translateY(100%); } }
+}
+html[data-ov-motion=calm] .oc-timeline-dialog[open] { animation-duration: .1s; }
+html[data-ov-motion=off] .oc-timeline-dialog[open] { animation: none; }
+@media (prefers-reduced-motion: reduce) { .oc-timeline-dialog[open] { animation: none; } }

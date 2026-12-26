@@ -44,7 +44,7 @@ async function publicPages(config) {
         { path: '/updates', title: 'What shipped on OpenVibe.Chat and Party', text: 'The shared changelog for OpenVibe.Chat, newest first.', changefreq: 'daily', priority: 0.5 },
         { path: '/developers', title: 'Developers', text: 'Add a support inbox or a room to any website with one tag, use the visitor API, openvibe-sdk/chat, feeds from Claude Code and signed webhooks; the limits are stated here.', changefreq: 'weekly', priority: 0.6 },
     ];
-    // The archive index joins the catalogue only with the pages themselves (off until the opt-out control exists).
+    // The archive index joins the catalogue only with the pages themselves (on by default; CHAT_ARCHIVE_PAGES=0 drops both).
     if (config?.archivePages?.enabled) out.push({ path: '/logs', title: 'Chat logs archive', text: 'Every public message on OpenVibe.Chat — global chat and public rooms — searchable and crawlable; direct messages, private rooms and removed messages are never here.', changefreq: 'daily', priority: 0.8 });
     for (const r of pages) {
         out.push({

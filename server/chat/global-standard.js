@@ -70,9 +70,9 @@ function twinDrops(list) {
 }
 
 /** Rows of the global feed without what the global room does not show, in the order given. */
-function filterFeed(rows) {
+function filterFeed(rows, { channel = false } = {}) {
     const list = Array.isArray(rows) ? rows : [];
-    const drop = twinDrops(list);
+    const drop = channel ? new Set() : twinDrops(list);
     const runs = new Map();   // sender → its current run of short lines, oldest first
     const close = (run) => { if (run && run.length > 1 && containsCoreSlur(run.map((r) => r.message).join(' '), [])) run.forEach((r) => drop.add(r)); };
     for (const r of [...list].sort((a, b) => Number(a.id) - Number(b.id))) {
@@ -84,7 +84,7 @@ function filterFeed(rows) {
         else { close(run); runs.set(key, [r]); }
     }
     for (const run of runs.values()) close(run);
-    return list.filter((r) => !drop.has(r) && ((r.message_type || 'chat') !== 'chat' || lineOk(r.message, { mirrored: mirroredRow(r) })));
+    return list.filter((r) => !drop.has(r) && ((r.message_type || 'chat') !== 'chat' || lineOk(r.message, { mirrored: !channel && mirroredRow(r) })));
 }
 
 /**
@@ -112,4 +112,4 @@ function createRunGuard({ now = Date.now } = {}) {
     };
 }
 
-module.exports = { lineOk, filterFeed, createRunGuard, isWall, SHORT, RUN_MS };
+module.exports = { lineOk, filterFeed, createRunGuard, isWall, isShort, senderOf, SHORT, RUN_MS };

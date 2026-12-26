@@ -371,6 +371,8 @@ async function setRole(server, actor, targetUserId, role) {
             : role === 'none' && current ? 'server_kick'
                 : role !== current ? `server_role_${role}` : null;
     if (action) await db.logModerationAction({ scope_type: 'server', scope_id: server.slug, actor_user_id: actor.id, target_user_id: target.id, action_type: action, details: { from: current, to: role } });
+    // Banned: what the Network was already told from its channels comes out of their dot and their bell.
+    if (role === 'blocked') require('../chat/activity-notify').withdrawLater(target.id);
     if (current !== role && current !== 'blocked' && role !== 'blocked' && role !== 'none' && target.id !== actor.id) {
         await require('../chat/activity').roleGiven({ targetUserId: target.id, actor, role, serverId: server.id });
     }

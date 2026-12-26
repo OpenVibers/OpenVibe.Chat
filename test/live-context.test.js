@@ -114,6 +114,18 @@ t('a ban written through Live is in Chat’s cache when the effect answers, even
     assert.strictEqual(h.ctx.isUserBanned(target.id, streamId), false);
 });
 
+t('a robot command names the watched stream to Live only when there is one (plan card 84)', async () => {
+    const before = h.live.effects.length;
+    await h.ctx.effects.hardwareCommand(streamer.id, 'forward', 'Alice', { userId: alice.id, streamId });
+    await h.ctx.effects.hardwareCommand(streamer.id, 'forward', 'Alice', { userId: alice.id, streamId: null });
+    await h.ctx.effects.hardwareCommand(streamer.id, 'forward', 'Alice', { userId: alice.id, streamId: 'nope' });
+    await h.ctx.effects.hardwareCommand(streamer.id, 'forward', 'Alice', { userId: alice.id });
+    const sent = h.live.effects.slice(before).filter((e) => e.name === 'hardware').map((e) => e.body);
+    assert.deepStrictEqual(sent.map((b) => b.stream_id), [streamId, undefined, undefined, undefined]);
+    assert.ok(sent.slice(1).every((b) => !('stream_id' in b)), 'no stream, no stream_id field: Live keeps the channel robot');
+    assert.ok(sent.every((b) => b.streamer_user_id === streamer.id && b.from_user_id === alice.id));
+});
+
 t('followers-only uses the viewer’s warm follow list', async () => {
     await h.setChannelSettings(channelId, { followers_only: 1 });
     const stranger = h.addUser('stranger');

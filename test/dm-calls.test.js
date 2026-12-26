@@ -22,7 +22,7 @@ const form = (u, fields = {}) => ({ headers: { ...cookie(u), 'content-type': 'ap
 const pageJson = (html) => JSON.parse((/window\.__OV_PAGE = (\{.*?\});\n/.exec(html) || [])[1].replace(/\\u003c/g, '<')).chat;
 
 /** A page script in a small fake DOM: elements by id (kept), created nodes, sockets, fetches and timers. */
-function runScript(file, page, { docCookie = '', leaveVisible = false } = {}) {
+function runScript(file, page, { docCookie = '', leaveVisible = false, navigator = {} } = {}) {
     const byId = {}, created = [], sockets = [], fetches = [], timers = [];
     const node = (id = null) => {
         const n = { id, hidden: id === 'oc-call-leave' ? !leaveVisible : false, disabled: false, textContent: '', className: '', children: [], attrs: {}, handlers: {},
@@ -46,7 +46,7 @@ function runScript(file, page, { docCookie = '', leaveVisible = false } = {}) {
     RTCPeerConnection.prototype.close = function () {};
     const ctx = {
         window: { __OV_PAGE: { chat: page }, RTCPeerConnection, WebSocket, fetch: true, addEventListener() {} },
-        WebSocket, RTCPeerConnection, navigator: {}, location, document, JSON, Number, String, Map, Promise,
+        WebSocket, RTCPeerConnection, navigator, location, document, JSON, Number, String, Map, Promise,
         fetch: async (url, opts) => { fetches.push({ url, body: opts && opts.body ? JSON.parse(opts.body) : null }); return { ok: true, json: async () => (/ice-servers/.test(String(url)) ? { iceServers: [{ urls: 'turn:relay.test:3478', username: 'u', credential: 'c' }] } : {}) }; },   // relay-only calls need a TURN server (12-18)
         setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout: (i) => { if (timers[i - 1]) timers[i - 1].cleared = true; }, setInterval: () => 0,
     };
@@ -190,7 +190,9 @@ t('call.js on the caller\'s page: ringing until the answer; a decline, busy or n
         assert.strictEqual(s.byId['oc-call-status'].textContent, text);
         assert.ok(chat.closed && call.closed, `${status}: the call is left and the ring socket closed`);
     }
-    const s = runScript('call.js', { view: 'call', call: { channel: 'user-1-abc', join: true, talk: true, ring: { id: 2, name: 'Bob' } } }, { docCookie: signed });
+    // A microphone whose prompt is still open: in the call, and the page says so once Bob joins.
+    const asking = { mediaDevices: { getUserMedia: () => new Promise(() => {}) } };
+    const s = runScript('call.js', { view: 'call', call: { channel: 'user-1-abc', join: true, talk: true, ring: { id: 2, name: 'Bob' } } }, { docCookie: signed, navigator: asking });
     const chat = s.sockets[0];
     s.byId['oc-call-join'].handlers.click();
     await tick(); await tick();
@@ -202,6 +204,31 @@ t('call.js on the caller\'s page: ringing until the answer; a decline, busy or n
     assert.strictEqual(s.byId['oc-call-status'].textContent, 'You are in the call.');
     assert.ok(chat.closed, 'answered: the ring socket closes');
     assert.strictEqual(s.byId['oc-call-leave'].textContent, 'Leave the call');
+});
+
+t('call.js on the caller\'s page without a microphone: "Ringing" stays until the answer, then why this person only listens', async () => {
+    const signed = `ov_token=${encodeURIComponent(alice.token)}`;
+    const refused = { mediaDevices: { getUserMedia: () => Promise.reject(Object.assign(new Error('refused'), { name: 'NotAllowedError' })) } };
+    for (const [label, nav, note] of [
+        ['no microphone in this browser', {}, 'This browser cannot open a microphone: you will listen.'],
+        ['microphone refused', refused, 'No microphone: you will listen until you allow it and join again.'],
+    ]) {
+        const s = runScript('call.js', { view: 'call', call: { channel: 'user-1-abc', join: true, talk: true, ring: { id: 2, name: 'Bob' } } }, { docCookie: signed, navigator: nav });
+        const chat = s.sockets[0];
+        s.byId['oc-call-join'].handlers.click();
+        await tick(); await tick();
+        const call = s.sockets.find((x) => /\/ws\/call/.test(x.url));
+        call.onmessage({ data: JSON.stringify({ type: 'welcome', peerId: 'p1', participants: [{ peerId: 'p1' }] }) });
+        await tick(); await tick();
+        assert.deepStrictEqual(call.sent.filter((m) => m.type === 'mute').pop(), { type: 'mute', muted: true }, `${label}: muted to the others`);
+        assert.strictEqual(s.byId['oc-call-status'].textContent, 'Ringing Bob…', `${label}: still ringing`);
+        chat.onmessage({ data: JSON.stringify({ type: 'vc-call-response', status: 'accepted', channelId: 'user-1-abc', fromUserId: 2 }) });
+        assert.strictEqual(s.byId['oc-call-status'].textContent, 'Bob answered. Connecting…', `${label}: answered`);
+        call.onmessage({ data: JSON.stringify({ type: 'peer-joined', peerId: 'p2', displayName: 'Bob' }) });
+        assert.strictEqual(s.byId['oc-call-status'].textContent, note, `${label}: once Bob is in, the page says this person listens`);
+        s.byId['oc-call-leave'].handlers.click();
+        assert.strictEqual(s.byId['oc-call-status'].textContent, 'You left the call.', `${label}: left`);
+    }
 });
 
 t.run(async () => { if (h && h.close) await h.close(); });
