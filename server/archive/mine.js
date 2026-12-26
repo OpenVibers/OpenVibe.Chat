@@ -14,6 +14,7 @@ const forgetWords = require('../ai/forget-words');
 
 const UNDO_MS = 24 * 60 * 60 * 1000;
 const ALL_MAX = 5000;                    // one press of "take out all"; a larger history takes another press
+const ALL_PAGE = 200;                    // the internal page "take out all" reads; the archive's own default stops at 100
 const TABLE = { c: 'chat_messages', l: 'relay_log' };
 
 const ownerOfKey = (key) => `key:${crypto.createHash('sha256').update(String(key), 'utf8').digest('hex')}`;
@@ -52,8 +53,8 @@ function createMine({ database = require('../db/database'), archive, now = () =>
     }
 
     /** The public lines of the name, newest first, through the archive's own filters. */
-    async function lines(platform, key, { limit = 100, cursor } = {}) {
-        const page = await archive.messages({ person: key, platform, order: 'desc', limit, cursor });
+    async function lines(platform, key, { limit = 100, limitMax, cursor } = {}) {
+        const page = await archive.messages({ person: key, platform, order: 'desc', limit, limitMax, cursor });
         return { messages: page.messages.filter((m) => saidBy(m, platform, key)), nextCursor: page.nextCursor };
     }
 
@@ -63,7 +64,7 @@ function createMine({ database = require('../db/database'), archive, now = () =>
             const out = [];
             let cursor;
             do {
-                const page = await lines(platform, key, { limit: 200, cursor });
+                const page = await lines(platform, key, { limit: ALL_PAGE, limitMax: ALL_PAGE, cursor });
                 out.push(...page.messages.map((m) => m.ref));
                 cursor = page.nextCursor;
             } while (cursor && out.length < ALL_MAX);
