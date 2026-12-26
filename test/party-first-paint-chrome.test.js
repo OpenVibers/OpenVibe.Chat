@@ -31,6 +31,8 @@ const READ = `(() => { const s = getComputedStyle(document.documentElement);
     return { accent: s.getPropertyValue('--accent').trim(), bg: s.getPropertyValue('--bg-primary').trim(), ground: s.backgroundColor,
         paint: !!localStorage.getItem('ov_paint') }; })()`;
 const HOLD = ['*.js', '*.js?*'];
+// A kept paint record's colours in theme-loader.js's token order (THEME_KEYS): --bg-primary 0, --text-primary 6, --accent 9.
+const kOf = (at) => Array.from({ length: 32 }, (_, i) => at[i] || '');
 const LIGHT = { id: 'picked-light', variables: { '--bg-primary': '#f6f4ee', '--accent': '#0b6e4f', '--text-primary': '#14161a', '--color-scheme': 'light' } };
 
 (async () => {
@@ -93,7 +95,55 @@ const LIGHT = { id: 'picked-light', variables: { '--bg-primary': '#f6f4ee', '--a
         const fresh = await visit(both, 390, HOLD);
         assert.equal(fresh.accent, finished.accent, 'a stale ov_theme does not paint over the kept look (--accent)');
         assert.equal(fresh.bg, finished.bg, 'a stale ov_theme does not paint over the kept look (--bg-primary)');
-        console.log('party-first-paint-chrome: the second visit with every outside script held back paints the finished --accent and --bg-primary (default and light, 390 and 1280); ov_theme-only browsers still get their theme, and a stale one never paints over the kept look');
+        // A selected theme beside a kept look of a season that is over: look-boot leaves the season for the loader, so
+        // the theme the visitor picked paints at first paint (a kept record alone must not hold it back).
+        const season = await browser.newContext();
+        const PICKED = { ...LIGHT, at: Date.now() - 3600_000 };
+        await seed(season, 390, { ov_theme: PICKED, ov_paint: { k: kOf({ 0: '#202020', 9: '#c2410c' }), a: { 'data-ov-season': 'winter' }, ts: '', u: Date.now() - 86_400_000, at: Date.now() - 86_400_000 } });
+        const over = await visit(season, 390, HOLD);
+        assert.equal(over.accent, LIGHT.variables['--accent'], 'an expired seasonal ov_paint: the selected theme still paints (--accent)');
+        assert.equal(over.bg, LIGHT.variables['--bg-primary'], 'an expired seasonal ov_paint: the selected theme still paints (--bg-primary)');
+
+        // A link from another OpenVibe tab (?ov_look=, read only after an OpenVibe page). theme-loader.js adopts its
+        // theme only when the link's choice is newer than the one kept here, so the first paint does the same: an older
+        // tab's #112233 does not paint over the newer light look kept here, and a newer tab's look does paint.
+        const token = (ta) => Buffer.from(JSON.stringify({ v: 1, d: {}, da: 0, t: 'link-theme', c: 1, ta,
+            p: { k: kOf({ 0: '#112233', 6: '#eeeeee', 9: '#123123' }), a: {}, ts: '', u: 0, at: ta } })).toString('base64url');
+        const viaLink = async (context, ta) => {
+            const p = await h.openPage(browser, context, { width: 390, height: 844, block: HOLD });
+            p.state.loading = true;
+            await p.send('Page.navigate', { url: `${url}?ov_look=${token(ta)}`, referrer: 'https://openvibe.live/', referrerPolicy: 'unsafeUrl' });
+            await p.settle({ maxMs: 8000, quietMs: 150 });
+            const s = await p.evaluate(`(() => { const s = getComputedStyle(document.documentElement);
+                return { accent: s.getPropertyValue('--accent').trim(), bg: s.getPropertyValue('--bg-primary').trim(), referrer: document.referrer }; })()`);
+            await p.close();
+            return s;
+        };
+        const tabs = await browser.newContext();
+        await seed(tabs, 390, { ov_theme: { ...LIGHT, at: Date.now() } });
+        await visit(tabs, 390, null);
+        const keptLight = await (async () => {
+            const q = await h.openPage(browser, tabs, { width: 390, height: 844, block: HOLD });
+            await q.goto(url, { maxMs: 5000, quietMs: 80 });
+            const r = await q.evaluate(`localStorage.getItem('ov_paint')`);
+            await q.close();
+            return JSON.parse(r);
+        })();
+        await seed(tabs, 390, { ov_theme: { ...LIGHT, at: Date.now() }, ov_paint: keptLight });
+        const older = await viaLink(tabs, Date.now() - 86_400_000);
+        assert.match(older.referrer, /openvibe\.live/, 'the link arrives from an OpenVibe page');
+        assert.equal(older.accent, LIGHT.variables['--accent'], 'an older tab\'s link does not paint over the newer look kept here (--accent)');
+        assert.equal(older.bg, LIGHT.variables['--bg-primary'], 'an older tab\'s link does not paint over the newer look kept here (--bg-primary)');
+        // Kept only ov_theme (no ov_paint yet): the older link is not shown, the newer selected theme is.
+        await seed(tabs, 390, { ov_theme: { ...LIGHT, at: Date.now() } });
+        const olderNoPaint = await viaLink(tabs, Date.now() - 86_400_000);
+        assert.equal(olderNoPaint.accent, LIGHT.variables['--accent'], 'an older link beside ov_theme only: the newer selected theme paints');
+        // A newer tab's link is the look the loader is about to adopt, and it paints, with no kept ov_theme painting over it.
+        await seed(tabs, 390, { ov_theme: { ...LIGHT, at: Date.now() - 86_400_000 } });
+        const newer = await viaLink(tabs, Date.now());
+        assert.equal(newer.bg, '#112233', 'a newer tab\'s link paints its look (--bg-primary)');
+        assert.equal(newer.accent, '#123123', 'a newer tab\'s link paints its look (--accent)');
+        console.log('party-first-paint-chrome: the second visit with every outside script held back paints the finished --accent and --bg-primary (default and light, 390 and 1280); ov_theme-only browsers still get their theme, and a stale one never paints over the kept look; an expired seasonal ov_paint leaves the selected theme to paint; an older tab\'s link never paints over a newer look kept here, a newer one does');
     } finally {
         if (browser) await browser.close();
         server.close();

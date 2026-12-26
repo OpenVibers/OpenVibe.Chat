@@ -21,13 +21,20 @@ const INSTALL_LINKS = [
 const frame = require('openvibe-shared/frame');
 const lookBoot = require('openvibe-shared/look-boot');
 // The look before first paint (the owner, 12-25: openvibe.party's pages flashed). theme-loader.js loads deferred, so
-// the head starts with look-boot: the look this browser last painted here (ov_paint, which theme-loader.js writes
-// after every paint), the default look too. Shared's head tags carry a second early script that knows only a theme the
-// visitor picked (ov_theme); it would paint over look-boot, so it runs only for a browser with no ov_paint yet (one
-// that has not been back since its loader started keeping it), and changes nothing else.
-const LOOK_BOOT = lookBoot.tag();
-const FRAME_HEAD = appIcon.headTags({ site: 'network' }).replace(/<script>([\s\S]*?)<\/script>/,
-    (m, js) => `<script>(function(){try{if(localStorage.getItem('ov_paint'))return}catch(e){return}${js}})();</script>`);
+// the head starts with one script that paints what the loader is about to paint:
+// - Shared's look-boot: the look this browser last painted here (ov_paint, which theme-loader.js writes after every
+//   paint), or the one a link from another OpenVibe page carried (?ov_look=).
+// - A link whose theme choice is older than the one kept here is not shown: theme-loader.js keeps the newer choice
+//   (adoptLook: the link's only when its date is later), so look-boot reads the address as if it had no ov_look.
+// - Shared's ov_theme script (the theme the visitor picked, from its head tags) runs only when look-boot painted
+//   nothing: no ov_paint yet, a season whose dates are over (look-boot leaves it for the loader), a record with no
+//   colour. It never paints over what look-boot painted, and it is taken out of the head tags so it runs only here.
+let THEME_JS = '';
+const FRAME_HEAD = appIcon.headTags({ site: 'network' }).replace(/<script>([\s\S]*?)<\/script>/, (m, js) => { THEME_JS = js; return ''; });
+const LINK_IF_NEWER = "var m=/[?&]ov_look=([^&#]+)/.exec(location.search);if(m){var L=JSON.parse(atob(decodeURIComponent(m[1]).replace(/-/g,'+').replace(/_/g,'/'))),"
+    + "T=JSON.parse(localStorage.getItem('ov_theme')||'null'),at=T&&Number(T.at)>0?Number(T.at):0,ta=Number(L&&L.ta)||0,now=Date.now();if(ta>now+60000)ta=now;if(at>ta)loc={search:''}}";
+const LOOK_BOOT = `<script>(function(){var d=document.documentElement,n=d.style.length,loc=location;try{${LINK_IF_NEWER}}catch(e){}`
+    + `(function(location){${lookBoot.BOOT}})(loc);if(d.style.length>n)return;${THEME_JS}})();</script>`;
 
 const SITE_NAME = 'OpenVibe.Chat';
 const NETWORK_URL = 'https://openvibe.network';

@@ -251,9 +251,11 @@ async function networkUnread(actor) {
             signal: AbortSignal.timeout(1500),
         });
         if (res.ok) {
+            // Only a whole, non-negative number is a count: a 200 with no body, an empty, a negative, a fraction or a
+            // string is no answer (null, Chat's own count), never zero (that would hide the dot of unread activity).
             const body = await res.json().catch(() => null);
-            const n = Number(body && body.unread);
-            if (Number.isFinite(n) && n >= 0) value = n;
+            const n = body && typeof body === 'object' ? body.unread : undefined;
+            if (Number.isSafeInteger(n) && n >= 0) value = n;
         }
     } catch { value = null; }
     if (unreadCache.size > 500) unreadCache.clear();
