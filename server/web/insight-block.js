@@ -45,4 +45,50 @@ function insightTicker(insight) {
     return `<button type="button" class="oc-ticker" data-oc-ticker aria-label="AI overview: ${esc(o.text).slice(0, 200)}" style="--oc-tick-dur:${dur}s">${IC.pulse}<span class="oc-ticker-win"><span class="oc-ticker-run">${esc(line)}</span></span></button>`;
 }
 
-module.exports = { insightBlock, insightTicker };
+
+/** The AI day timeline (plan-chat-overhaul §3): today's global timeline events
+ *  (chat_timeline_events rows) as one chronological strip under Global's head —
+ *  the "what happened today" row Live's /chat used to carry. Server-rendered
+ *  from the stored events (no extra AI call); empty when the day is quiet.
+ *  Rows outside the UTC day or with an unparseable ts never render. */
+/** Parse a stored timestamp as UTC even when the server's local timezone is not UTC (DB text has no zone). */
+function utcDate(ts) {
+    if (ts instanceof Date) return new Date(ts.getTime());
+    if (typeof ts === 'number') return new Date(ts);
+    if (typeof ts !== 'string') return new Date(NaN);
+    const s = ts.trim();
+    if (!s) return new Date(NaN);
+    if (/[zZ]|[+-]\d{2}:?\d{2}$/.test(s)) return new Date(s.replace(' ', 'T'));
+    return new Date(`${s.includes('T') ? s : s.replace(' ', 'T')}Z`);
+}
+
+/** fullDay: the viewer can open /logs (server/archive/access.js canOpenArchive). Off by default, so a caller that does not
+ *  ask never offers a Full day link that answers 404 (archive off, or staff-only and this viewer is not let in). */
+function dayStrip(events, now = new Date(), { fullDay = false } = {}) {
+    const dayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const day = new Date(dayStart).toISOString().slice(0, 10);
+    // The DB read returns newest first (ORDER BY ts DESC, id DESC), limited to the latest 60 rows.
+    // Take the newest 24 rows first, then put only those in chronological order for the strip; sorting
+    // ascending before the slice would keep the oldest 24 and drop the newest moments of a busy day.
+    const rows = (Array.isArray(events) ? events : [])
+        .map((e) => {
+            const at = utcDate(e && e.ts);
+            const id = e && e.id != null && Number.isFinite(Number(e.id)) ? Number(e.id) : 0;
+            return { id, at, label: String((e && e.label) || ''), detail: String((e && e.detail) || '').slice(0, 90) };
+        })
+        .filter((r) => Number.isFinite(r.at.getTime()) && r.at.getTime() >= dayStart && r.at.getTime() < dayStart + 86400000 && r.label)
+        .sort((a, b) => (b.at - a.at) || (b.id - a.id))
+        .slice(0, 24)
+        .sort((a, b) => (a.at - b.at) || (a.id - b.id));
+    if (!rows.length) return '';
+    const items = rows.map((r) => {
+        const hhmm = r.at.toISOString().slice(11, 16);
+        return '<li><time datetime="' + r.at.toISOString() + '">' + hhmm + '</time> <span>' + esc(r.label) + '</span>'
+            + (r.detail ? ' <span class="oc-muted">' + esc(r.detail) + '</span>' : '') + '</li>';
+    }).join('');
+    return '<nav class="oc-global-dayline" aria-label="Today in Global chat: AI timeline">'
+        + '<span class="oc-global-dayline-label">Today</span><ol>' + items + '</ol>'
+        + (fullDay ? '<a href="/logs/global/' + day + '">Full day</a>' : '') + '</nav>';
+}
+
+module.exports = { insightBlock, insightTicker, dayStrip };

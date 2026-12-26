@@ -88,8 +88,9 @@ t('boot the stubs, then Chat as its own process', async () => {
     channelId = h.addChannel(streamer.id);
     streamId = h.addStream(streamer.id, channelId);
     await h.detach();
-    port = await h.freePort();
-    chat = await h.spawnChat({ port });
+    // The first Chat takes a port the system picks; the restarted one listens on the same port.
+    chat = await h.spawnChat();
+    port = chat.port;
     // detach() closed the parent's handle; reopen it before the parent asserts rows again.
     await require('../server/db/database').initDb();
 });
@@ -134,6 +135,7 @@ t('the stream reader drops off; messages keep coming; Chat restarts (SIGTERM, ne
     assert.ok(readers.global.ws.all.some((m) => m.type === 'server_restart'), 'clients were told Chat is restarting');
 
     chat = await h.spawnChat({ port });
+    assert.strictEqual(chat.port, port, 'the restarted Chat listens where the old one did');
 });
 
 t('after the restart: a retried ingress message, new messages', async () => {
@@ -194,6 +196,15 @@ t('a live frame after the resume continues from the cursor', async () => {
     await r.ws.next((m) => m.type === 'chat' && m.message === 'after resume');
     assert.ok(id > before);
     assert.strictEqual(r.cursor, id);
+});
+
+t('a Chat that cannot take its port is not taken for the one that holds it', async () => {
+    // Test files run side by side: the port may be held by another Chat (here, the one this file runs). The new child
+    // dies of EADDRINUSE; the helper must say so, not hand the test the other process because it answers /health.
+    const held = chat;
+    await assert.rejects(h.spawnChat({ port }), (e) => /Chat did not start/.test(e.message) && /EADDRINUSE/.test(e.message));
+    assert.strictEqual(h.base, `http://127.0.0.1:${held.port}`, 'requests still go to the Chat this file started');
+    assert.strictEqual(held.exitCode, null);
 });
 
 t.run(async () => {

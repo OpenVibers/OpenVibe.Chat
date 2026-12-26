@@ -114,6 +114,16 @@ async function tellCallerNoAnswer(row, channelName, target) {
     });
 }
 
+const _callerTurns = new Map(); // userId → the end of that caller's queue of rings being set up
+/** Runs `fn` after the caller's earlier ring has its channel and invite; → fn's result. */
+function inCallerTurn(userId, fn) {
+    const run = (_callerTurns.get(userId) || Promise.resolve()).then(fn);
+    const tail = run.catch(() => {});
+    _callerTurns.set(userId, tail);
+    tail.then(() => { if (_callerTurns.get(userId) === tail) _callerTurns.delete(userId); });
+    return run;
+}
+
 const _callUserRate = new Map(); // userId → [timestamps]
 router.post('/voice-channels/call-user', requireAuth, ringLimit, async (req, res) => {
     let call = null;
@@ -133,16 +143,22 @@ router.post('/voice-channels/call-user', requireAuth, ringLimit, async (req, res
 
         // Reuse caller's existing temp channel if present; otherwise create a private one — a
         // 1:1 call is not something the whole site should see listed and be able to walk into.
-        const existing = (await callServer.listChannels(req.user) || []).find(ch => !ch.permanent && !ch.streamId && ch.createdBy === req.user.id) || null;
-        const channel = existing || callServer.createChannel({
-            name: `${req.user.display_name || req.user.username}'s call`,
-            mode: 'mic+cam',
-            createdBy: req.user.id,
-            maxParticipants: 8,
-            isPrivate: true,
+        // One caller's rings take turns here, so two at once cannot drop each other's invite.
+        let existing = null, channel = null;
+        await inCallerTurn(req.user.id, async () => {
+            existing = (await callServer.listChannels(req.user) || []).find(ch => !ch.permanent && !ch.streamId && ch.createdBy === req.user.id) || null;
+            channel = existing || callServer.createChannel({
+                name: `${req.user.display_name || req.user.username}'s call`,
+                mode: 'mic+cam',
+                createdBy: req.user.id,
+                maxParticipants: 8,
+                isPrivate: true,
+            });
+            // A call rung again: the people it no longer asks in (declined, missed, ended) lose the invite.
+            if (existing) callServer.keepAskedInvites(channel.id, await lifecycle.stillAsked(channel.id));
+            call = await lifecycle.openDirect({ callerId: req.user.id, targetId: targetUser.id, channelId: channel.id });
+            if (!callServer.invite(channel.id, targetUser.id)) throw new Error('the call channel is gone');
         });
-        call = await lifecycle.openDirect({ callerId: req.user.id, targetId: targetUser.id, channelId: channel.id });
-        if (!callServer.invite(channel.id, targetUser.id)) throw new Error('the call channel is gone');
 
         const callerName = req.user.display_name || req.user.username || 'Someone';
         const payload = {

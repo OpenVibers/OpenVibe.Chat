@@ -45,7 +45,13 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
   socket stays anonymous, exactly an anonymous viewer in that room.
 - **For bots on `/ws/chat`** (Maticus, 2026-10-26): a `!word` that is not a channel sound is sent to Live as
   `button:<word>` for a signed-in viewer, so it presses the channel robot's button of that name, and says nothing when
-  there is none. A token in the socket's address (`?token=`) is never read; the socket gets a `system` frame with
+  there is none. The robot camera's words (`!lookup`, `!lookdown`, `!lookleft`, `!lookright`, `!lookcenter`,
+  `!lookcentre`, `!headcenter`, `!headcentre`) go too for a signed-out viewer, and Live's refusal of one is said to the
+  viewer, as for `!headup`; a done look, or a channel with no robot, says nothing, so a Live that failed or answered nothing
+  is said too ("The robot service did not answer …"), for the camera's and the line's words. Every robot word
+  (`!forward … !say`, the camera's words and these buttons) also tells Live the stream the chatter watches (`stream_id`),
+  so a channel with a robot per stream can answer with the robot over that video. A token in the socket's address
+  (`?token=`) is never read; the socket gets a `system` frame with
   `code: "token_in_url"` saying to send an `Authorization: Bearer` header or the join's `token`. When a channel goes
   live again, sockets still on one of its ended streams (same slot) move to the new stream and get
   `{ type: "stream_changed", stream_id, previous_stream_id, channel_user_id }`, so a bot stays in the viewer list,
@@ -1064,7 +1070,7 @@ left OpenVibe.Sites, and this repository's vhost serves it.
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.494.0
-- openvibe-sdk: v0.243.0
-- openvibe-shared: v4.507.0
+- openvibe-contracts: v0.503.0
+- openvibe-sdk: v0.249.0
+- openvibe-shared: v4.526.0
 <!-- versions:end -->

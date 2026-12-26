@@ -1412,7 +1412,7 @@ async function recordStreamEvent(streamId, { ts, kind, detail, broadcastId = nul
     return await get(STORED, [sid, ts, kind]) || null;
 }
 // One broadcast across its resumed parts (Live's streams.broadcast_id, the first part's stream id):
-// rows stamped with the chain key (indexed column, migration 0132), the first part's own rows (its id
+// rows stamped with the chain key (indexed column, migration 0134), the first part's own rows (its id
 // is the chain key, and its early rows predate Live setting it), and the rows of every part Chat's
 // projection knows in the chain (stored before the stream sync carried the id). Each arm is indexed.
 async function getStreamEventsByBroadcast(broadcastId, options = {}) {
