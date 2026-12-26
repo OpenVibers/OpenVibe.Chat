@@ -818,7 +818,8 @@
     applyKnownDecorRow(li);
     if (cfg.view === 'global') {
       rebuildHiddenRows();
-      if (li.classList.contains('oc-hidden-line')) { if (stick) toBottom(); }
+      // A line folded away (a hidden author, a room only AI viewers talk in) is not news.
+      if (li.classList.contains('oc-hidden-line') || (roomFeed && roomFeed.isFolded(li))) { if (stick) toBottom(); }
       else if (stick) { clearNewPill(); toBottom(); }
       else showNewPill(newCount + 1);
     } else if (stick) toBottom();

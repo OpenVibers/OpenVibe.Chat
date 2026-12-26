@@ -3,12 +3,11 @@
  * A room's audience — lurkers vs chatters (views plan step 5, Task 20, 12-16). This lives in Chat itself, not in
  * Media: the Media view store only gets the public `open` events from the page (window.OpenVibeViews.open).
  *
- * room_audience_opens keeps one row per room, UTC day and person who opened the room page: signed-in people are
- * 'u:<user id>', anonymous visitors are an HMAC of address and user agent with a day-rotating key (no address is
- * stored). Distinct people are counted once per day and across the 7-day window. A chatter is one of those people
- * who also sent a message in the room in the same window (room_messages); lurkers are the rest, so
- * opened = chatted + lurked. DMs are never noted here. Rows older than the 7-day window (8 days) are pruned so the
- * daily-salted anonymous keys are not kept forever.
+ * room_audience_opens keeps one row per room, UTC day and opener key. Signed-in accounts count once per
+ * window. Guest keys are day-rotating HMACs of address and user agent (no address stored), so a returning
+ * guest counts once per UTC day, not once a week. Guest visitor-days are estimates, not distinct people.
+ * For compatibility opened = signedInOpeners + anonymousVisitorDays = chatted + lurked. Only signed-in
+ * openers can match room_messages. DMs are never noted; old keys are pruned after the retention window.
  */
 const crypto = require('crypto');
 const db = require('../db/database');
@@ -72,17 +71,25 @@ async function chatterPeople(roomId, sinceDay) {
     return new Set(rows.map((r) => r.person));
 }
 
-/** { today: { opened, chatted, lurked }, week: { opened, chatted, lurked } } for a room row. */
+function counts(openers, chatters) {
+    let anonymousVisitorDays = 0;
+    let chatted = 0;
+    for (const key of openers) {
+        if (key.startsWith('a:')) anonymousVisitorDays++;
+        else if (chatters.has(key)) chatted++;
+    }
+    const opened = openers.size;
+    return { opened, chatted, lurked: opened - chatted, signedInOpeners: opened - anonymousVisitorDays, anonymousVisitorDays };
+}
+
 async function audienceOf(room, { now = Date.now() } = {}) {
-    if (!room || room.id == null) return { today: { opened: 0, chatted: 0, lurked: 0 }, week: { opened: 0, chatted: 0, lurked: 0 } };
+    if (!room || room.id == null) return { today: counts(new Set(), new Set()), week: counts(new Set(), new Set()) };
     const today = dayOf(now);
     const since = dayOf(now - 6 * DAY_MS);
     const { todaySet, weekSet } = await openPeople(room.id, today, since);
     const todayChatters = await chatterPeople(room.id, today);
     const weekChatters = await chatterPeople(room.id, since);
-    const inSet = (people, set) => { let n = 0; for (const p of people) if (set.has(p)) n++; return n; };
-    const shape = (openedSet, chatters) => { const opened = openedSet.size; const chatted = inSet(openedSet, chatters); return { opened, chatted, lurked: opened - chatted }; };
-    return { today: shape(todaySet, todayChatters), week: shape(weekSet, weekChatters) };
+    return { today: counts(todaySet, todayChatters), week: counts(weekSet, weekChatters) };
 }
 
 /** Drop room-open rows older than 8 days: enough for the 7-day window, and the daily hash does not live forever. */

@@ -35,6 +35,7 @@ const PAGE_SQL = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.display_
        LEFT JOIN ctx_managed_streams ms ON s.managed_stream_id = ms.id
        WHERE cm.is_deleted = 0 AND cm.message_type IN ('chat', 'system', 'channel-sound', 'soundboard', 'donation')
          AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > datetime('now'))
+         AND COALESCE(s.unlisted, 0) <> 1 AND COALESCE(ms.unlisted, 0) <> 1
        ORDER BY cm.id DESC LIMIT $1`;
 
 const N = 60000;
@@ -58,6 +59,8 @@ t('the page order is id DESC alone on PostgreSQL', () => {
     assert.ok(src.includes("ORDER BY cm.id DESC LIMIT ?"), 'readPage orders by the primary key alone (decision 2)');
     assert.ok(!src.includes('ORDER BY cm.timestamp DESC'), 'the timestamp order is gone from the page read');
     assert.ok(src.includes("datetime('now')"), 'the visibility predicate uses the portable datetime(\'now\')');
+    assert.ok(src.includes("AND ${listedSql('s', 'ms')}`;"), 'Global leaves out unlisted streams\' lines, as PAGE_SQL here does');
+    assert.ok(PAGE_SQL.includes(`AND ${require('../server/live-context').listedSql('s', 'ms')}\n`), 'PAGE_SQL has the same rule');
 });
 
 t(`page('global') over ${N} rows is an index scan`, async () => {

@@ -249,8 +249,20 @@ class Swr {
 // ── Projections (SQLite) ────────────────────────────────────────────────────────────────────
 
 const USER_COLS = ['id', 'username', 'display_name', 'avatar_url', 'profile_color', 'role', 'is_banned', 'ban_reason', 'is_owner', 'created_at', 'subject_id', 'identity_revision'];
-const STREAM_COLS = ['id', 'user_id', 'channel_id', 'managed_stream_id', 'title', 'is_live', 'started_at', 'ended_at', 'created_at'];
-const MS_COLS = ['id', 'user_id', 'slug', 'title', 'sort_order', 'created_at'];
+const STREAM_COLS = ['id', 'user_id', 'channel_id', 'managed_stream_id', 'title', 'is_live', 'started_at', 'ended_at', 'created_at', 'unlisted'];
+const MS_COLS = ['id', 'user_id', 'slug', 'title', 'sort_order', 'created_at', 'unlisted'];
+
+/**
+ * SQL that is true when a stream may be shown in public lists (migration 0130). `s` is the ctx_streams alias, `ms` the
+ * ctx_managed_streams alias LEFT JOINed on s.managed_stream_id (or null). Unlisted when the stream's own row says so
+ * or its slot does now (a slot switched to unlisted hides its streams at the next slot sync, before their own rows are
+ * read again). A missing value (a row copied before the column, an older Live) is listed.
+ */
+function listedSql(s = 's', ms = 'ms') {
+    // `<> 1`, not `= 0`: the planner reads an equality on an expression as rare and gave Global's page a full sort
+    // (test/history-latency.test.js); the two mean the same for 1, 0 and NULL.
+    return `COALESCE(${s}.unlisted, 0) <> 1${ms ? ` AND COALESCE(${ms}.unlisted, 0) <> 1` : ''}`;
+}
 const CHANNEL_COLS = ['id', 'user_id', 'title', 'emote_sources'];
 
 // The emote source switches Live keeps on the channels row (emote_sources JSON), every key defaulting
@@ -492,7 +504,7 @@ async function latestStreamIdForUser(userId) {
     return (await db.get('SELECT id FROM ctx_streams WHERE user_id = ? ORDER BY id DESC LIMIT 1', [userId]))?.id || null;
 }
 async function getLiveStreamsByUserId(userId) {
-    return await db.all(`${STREAM_SELECT} WHERE s.user_id = ? AND s.is_live = 1 ORDER BY s.started_at DESC`, [userId]);
+    return await db.all(`${STREAM_SELECT} WHERE s.user_id = ? AND s.is_live = 1 ORDER BY s.started_at DESC, s.id DESC`, [userId]);
 }
 async function getStreamsByUserId(userId, limit = 50) {
     return await db.all(`${STREAM_SELECT} WHERE s.user_id = ? ORDER BY s.created_at DESC LIMIT ?`, [userId, limit]);
@@ -503,11 +515,25 @@ async function liveStreamForSlot(managedStreamId) {
     return await db.get(`SELECT s.id, ms.slug FROM ctx_streams s LEFT JOIN ctx_managed_streams ms ON ms.id = s.managed_stream_id
         WHERE s.managed_stream_id = ? AND s.is_live = 1 ORDER BY s.id DESC LIMIT 1`, [managedStreamId]) || null;
 }
+/**
+ * Is a stream listed in the copy now (listedSql: its own row and its slot)? Read fresh on every call, so a slot switched to
+ * unlisted counts from the next sync. A stream not in the copy is listed, like a row without the field; a failed read
+ * throws (never "listed" by error).
+ */
+async function isStreamListed(streamId) {
+    const sid = parseInt(streamId, 10);
+    if (!sid) return true;
+    const row = await db.get(`SELECT CASE WHEN ${listedSql('s', 'ms')} THEN 1 ELSE 0 END AS listed FROM ctx_streams s
+        LEFT JOIN ctx_managed_streams ms ON ms.id = s.managed_stream_id WHERE s.id = ?`, [sid]);
+    return !row || Number(row.listed) === 1;
+}
 async function getManagedStreamsByUserId(userId) {
     return await db.all(`
         SELECT ms.*,
                (SELECT s.is_live FROM ctx_streams s WHERE s.managed_stream_id = ms.id AND s.is_live = 1 LIMIT 1) AS is_currently_live,
-               (SELECT s.id FROM ctx_streams s WHERE s.managed_stream_id = ms.id AND s.is_live = 1 LIMIT 1) AS live_session_id
+               (SELECT s.id FROM ctx_streams s WHERE s.managed_stream_id = ms.id AND s.is_live = 1 LIMIT 1) AS live_session_id,
+               CASE WHEN COALESCE(ms.unlisted, 0) = 1 OR EXISTS (SELECT 1 FROM ctx_streams s WHERE s.managed_stream_id = ms.id AND s.is_live = 1
+                   AND COALESCE(s.unlisted, 0) = 1) THEN 1 ELSE 0 END AS is_unlisted
         FROM ctx_managed_streams ms
         WHERE ms.user_id = ?
         ORDER BY ms.sort_order ASC, ms.created_at ASC`, [userId]);
@@ -903,6 +929,14 @@ async function authenticate(token) {
     const user = await p;
     return user ? { ...user } : null;
 }
+/**
+ * Whether Live itself answered for this token within its cache time (a user, or "no such token"), as opposed to Live
+ * being unreachable: authenticate() answers null for both, and a caller that acts on "revoked" must tell them apart.
+ */
+function authAnswered(token) {
+    const hit = token ? _auth.get(tokenKey(token)) : null;
+    return !!hit && hit.until > Date.now();
+}
 /** Why the last resolution of this token failed: 'invalid' (bad/expired) or 'unresolved' (no account). */
 function authFailureReason(token) {
     const hit = token ? _auth.get(tokenKey(token)) : null;
@@ -973,6 +1007,9 @@ function onStreamLive(fn) { _liveListeners.add(fn); return () => _liveListeners.
 // stream this process saw live leaves Live's active list.
 const _endedListeners = new Set();
 function onStreamEnded(fn) { _endedListeners.add(fn); return () => _endedListeners.delete(fn); }
+// And everyone who checks after each sync (the embedded channel rooms' stream identity, chat-server.js), after the ended ones.
+const _streamSyncListeners = new Set();
+function onStreamSync(fn) { _streamSyncListeners.add(fn); return () => _streamSyncListeners.delete(fn); }
 
 async function syncActiveStreams() {
     const data = await read('/streams/active');
@@ -996,6 +1033,9 @@ async function syncActiveStreams() {
         for (const fn of _endedListeners) {
             try { await fn(id); } catch (err) { console.warn('[LiveContext] stream ended listener:', err.message); }
         }
+    }
+    for (const fn of _streamSyncListeners) {
+        try { await fn(); } catch (err) { console.warn('[LiveContext] stream sync listener:', err.message); }
     }
 }
 
@@ -1116,7 +1156,12 @@ const effects = {
     logIp(entry) { if (entry && entry.ip && entry.ip !== 'unknown') { _ipLog.push(entry); if (_ipLog.length > 5000) _ipLog.splice(0, _ipLog.length - 5000); } },
     viewerCount(streamId, count) { if (streamId) _viewerCounts.set(String(streamId), count); },
     viewerSnapshot(streamId, count, chatActivity) { _snapshots.push({ stream_id: streamId, viewer_count: count, chat_messages_5m: chatActivity }); },
-    setUserColor: (userId, color) => effect('user-color', { user_id: userId, color }).then(async (r) => { await db.run('UPDATE ctx_users SET profile_color = ? WHERE id = ?', [color, userId]); return r; }),
+    setUserColor: async (userId, color) => {
+        const result = await effect('user-color', { user_id: userId, color });
+        if (result?.ok !== true) throw new LiveError(0, 'Live did not confirm the color change');
+        await db.run('UPDATE ctx_users SET profile_color = ? WHERE id = ?', [color, userId]);
+        return result;
+    },
     // The ban is in Chat's cache before the moderator is answered (and before their next check).
     ban: (body) => effect('ban', body).then((r) => invalidateBans().then(() => r)),
     // /slow and alert sounds: Chat writes channel_moderation_settings itself (C-04 done; the callers
@@ -1153,8 +1198,11 @@ const effects = {
     // bridge path the body carries none and Live's sendToConn answers the connection itself.
     arenaCommand: (client, cmd, parts) => effect('arena-command', { client: clientHandle(client), cmd, parts }),
     mediaQueue: async (op, args) => await effect('media-queue', { op, ...args }),
-    hardwareCommand: async (streamerUserId, command, fromUser, { subject = null, userId = null } = {}) => await effect('hardware', {
+    // `streamId` is the stream the chatter watches (plan card 84): Live may send to the robot that stream shows rather
+    // than the channel's guess. Left out when there is none, as before.
+    hardwareCommand: async (streamerUserId, command, fromUser, { subject = null, userId = null, streamId = null } = {}) => await effect('hardware', {
         streamer_user_id: streamerUserId, command, from_user: fromUser, ...(subject ? { from_subject: subject } : {}), ...(userId ? { from_user_id: userId } : {}),
+        ...(Number.isSafeInteger(Number(streamId)) && Number(streamId) > 0 ? { stream_id: Number(streamId) } : {}),
     }),
     // A TTS clip for the channel's robot speaker, as it plays (robotSpeech above).
     robotSpeech,
@@ -1177,15 +1225,15 @@ module.exports = {
     // lifecycle
     start, stop, sync, tick, warm, syncStatus,
     // identity + users
-    authenticate, authFailureReason, upsertUser, refreshUser, reconcileUserNames, invalidateUser, subjectFor,
+    authenticate, authAnswered, authFailureReason, upsertUser, refreshUser, reconcileUserNames, invalidateUser, subjectFor,
     getUserById, getUserByUsername, getUserBySubject, getUserByDisplayName, ensureUsers, ensureUserByUsername,
     // streams + channels
-    getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot,
+    getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot, listedSql, isStreamListed,
     getChannelById, getChannelByUserId, ensureChannelForUser, createChannel,
     emoteSources, setChannelEmoteSources,
     // policy
     getChannelModerationSettings, isChannelModerator, channelLanguage, getChannelAlertSoundsByUser, ensurePolicy, invalidateChannel,
-    reloadPolicy, onChannelSettings, onStreamLive, onStreamEnded, defaultModerationSettings,
+    reloadPolicy, onChannelSettings, onStreamLive, onStreamEnded, onStreamSync, defaultModerationSettings,
     // subscriptions (sub-only chat)
     isSubscriber, subscriberState, ensureSubscriber,
     // bans, follows, approvals, decor
