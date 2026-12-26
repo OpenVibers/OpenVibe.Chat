@@ -10,22 +10,33 @@
 const crypto = require('crypto');
 const { platformOf, nameKeyOf } = require('./claims');
 const { canonicalRef } = require('./removal');
+const forgetWords = require('../ai/forget-words');
 
 const UNDO_MS = 24 * 60 * 60 * 1000;
 const ALL_MAX = 5000;                    // one press of "take out all"; a larger history takes another press
+const ALL_PAGE = 200;                    // the internal page "take out all" reads; the archive's own default stops at 100
 const TABLE = { c: 'chat_messages', l: 'relay_log' };
 
 const ownerOfKey = (key) => `key:${crypto.createHash('sha256').update(String(key), 'utf8').digest('hex')}`;
 const newKey = () => crypto.randomBytes(32).toString('base64url');
 
-/** Is this archive line said by exactly this name in this place? A chat copy carries Live's "[Label] " for its platform. */
-function saidBy(m, platform, key) {
+/** The relayed name of an archive line, { platform, key }, or null when it is not a relayed line. A chat copy carries
+ *  Live's "[Label] " for its platform. */
+function relayNameOf(m) {
     const a = (m && m.author) || {};
-    if (a.kind !== 'relay' || platformOf(a.platform) !== platform || !TABLE[String(m.ref || '')[0]]) return false;
+    const platform = a.kind === 'relay' ? platformOf(a.platform) : null;
+    if (!platform) return null;
     let name = String(a.name || '');
     const label = /^\[([^\]]{1,20})\] /.exec(name);
     if (label && platformOf(label[1]) === platform) name = name.slice(label[0].length);
-    return nameKeyOf(name) === key;
+    return { platform, key: nameKeyOf(name) };
+}
+
+/** Is this archive line said by exactly this name in this place? */
+function saidBy(m, platform, key) {
+    if (!TABLE[String((m && m.ref) || '')[0]]) return false;
+    const said = relayNameOf(m);
+    return !!said && said.platform === platform && said.key === key;
 }
 
 function createMine({ database = require('../db/database'), archive, now = () => Date.now() } = {}) {
@@ -42,8 +53,8 @@ function createMine({ database = require('../db/database'), archive, now = () =>
     }
 
     /** The public lines of the name, newest first, through the archive's own filters. */
-    async function lines(platform, key, { limit = 100, cursor } = {}) {
-        const page = await archive.messages({ person: key, platform, order: 'desc', limit, cursor });
+    async function lines(platform, key, { limit = 100, limitMax, cursor } = {}) {
+        const page = await archive.messages({ person: key, platform, order: 'desc', limit, limitMax, cursor });
         return { messages: page.messages.filter((m) => saidBy(m, platform, key)), nextCursor: page.nextCursor };
     }
 
@@ -53,7 +64,7 @@ function createMine({ database = require('../db/database'), archive, now = () =>
             const out = [];
             let cursor;
             do {
-                const page = await lines(platform, key, { limit: 200, cursor });
+                const page = await lines(platform, key, { limit: ALL_PAGE, limitMax: ALL_PAGE, cursor });
                 out.push(...page.messages.map((m) => m.ref));
                 cursor = page.nextCursor;
             } while (cursor && out.length < ALL_MAX);
@@ -77,15 +88,19 @@ function createMine({ database = require('../db/database'), archive, now = () =>
             const claim = await claimRow(owner, pf, k, true);
             if (!claim || !claim.verified_at) return { ok: false, error: 'claim' };
             let count = 0;
+            const gone = { chat: [], relay: [] };
             for (const ref of chosen) {
                 const c = canonicalRef(ref);
                 const r = await database.run(`UPDATE ${TABLE[c.prefix]} SET archive_removed_at = ? WHERE id = ? AND archive_removed_at IS NULL`, [at, Number(c.digits)]);
                 if (!r.changes) continue;
                 await database.run('INSERT INTO archive_self_removals (claim_id, batch, ref, removed_at) VALUES (?, ?, ?, ?)', [claim.id, batch, c.ref, at]);
+                gone[c.prefix === 'c' ? 'chat' : 'relay'].push(Number(c.digits));
                 count++;
             }
             // The name's AI notes were made from these lines: they leave with them, in the same transaction.
             if (count) await database.forgetRelayNotes(pf, k);
+            // Their words leave the AI summaries that quote them, in this transaction; putting them back does not return them.
+            if (count) await forgetWords.lines(database, gone);
             return { ok: true, batch, count };
         });
         if (out.count) require('./pages').invalidateSitemap();
@@ -153,4 +168,4 @@ function createMine({ database = require('../db/database'), archive, now = () =>
     return { state, lines, remove, undo, batches, logOffSince, setLog };
 }
 
-module.exports = { createMine, ownerOfKey, newKey, saidBy, UNDO_MS };
+module.exports = { createMine, ownerOfKey, newKey, saidBy, relayNameOf, UNDO_MS };

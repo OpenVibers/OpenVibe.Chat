@@ -366,6 +366,17 @@ async function checkedAttachments(attachments, user) {
     return out;
 }
 
+/**
+ * An ended party's chat is read, not written (410 party.ended). With `lock`, inside the message's transaction, the
+ * party's row is held while the message is written: an End already writing is waited for and seen, and an End that
+ * comes after waits for the message, so no message lands after ended_at. Every other room passes.
+ */
+async function refuseEndedParty(room, { lock = false } = {}) {
+    if (kindOf(room) !== 'party') return;
+    const party = await db.get(`SELECT ended_at FROM room_parties WHERE room_id = ?${lock ? ' FOR SHARE' : ''}`, [room.id]);
+    if (party && party.ended_at) fail(410, 'party.ended', 'This party has ended; its chat stays here to read');
+}
+
 async function post(room, user, text, options) {
     // Until the insert starts nothing of this send is written, so a failure there (a read of the room's rules, the files,
     // the names; not a rule of the room, which is a RoomError) carries `unsent`: the socket answers it as refused and the
@@ -392,6 +403,10 @@ async function postSteps(room, user, text, { now = Date.now(), ai = true, timezo
         if (!a.role) fail(403, 'rooms.join_first', a.kind === 'system' ? 'Only OpenVibe staff post announcements here' : 'Join the room to post');
         fail(403, 'rooms.read_only', a.kind === 'system' ? 'Only OpenVibe staff post announcements here' : 'Your role in this room is read-only');
     }
+    // An ended party's chat stays to read, not to write (its page draws no box): a message from a page still open
+    // when End landed is refused, like its remote and its clock. Asked here so a refused message never reaches Media,
+    // and again in the message's own transaction (refuseEndedParty), for a message End overtook on its way.
+    await refuseEndedParty(room);
     const body = String(text || '').replace(/\r\n/g, '\n').trim();
     // A message may be a file with no words (a picture alone is a message, as on any social app).
     if (!body && !(Array.isArray(attachments) && attachments.length)) fail(422, 'rooms.empty', 'Write something first');
@@ -428,12 +443,16 @@ async function postSteps(room, user, text, { now = Date.now(), ai = true, timezo
     const mediaFiles = await checkedAttachments(attachments, user);
     // The message's known OpenVibe link, with a second's budget: the card is stored on the row and arrives with the
     // broadcast when it is ready; a slower one fills the row later.
+    // What the sender wears, asked of Live now and never waited for: the line wears it if it is back by the time the
+    // line goes out (messageById), and goes out plain otherwise (decorateRows).
+    ctx.ensureDecor([user.id]).catch(() => {});
     const refs = require('../chat/references');
     const [{ card, pending }, recipients] = await Promise.all([
         linkCards.forSend(message), refs.bind(message, user.id, { roomId: room.id }),
     ]);
     at.inserting = true;
     const id = await db.tx(async () => {
+        await refuseEndedParty(room, { lock: true });
         const r = await db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message, card, reply_to_id, files, mentions) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)', [room.id, user.id, user.subject_id || null, message, linkCards.toJson(card), replyToId, JSON.stringify(attached), recipients.length ? JSON.stringify(refs.publicRefs(recipients)) : null]);
         await db.run('UPDATE rooms SET message_count = message_count + 1, last_message_at = ov_now() WHERE id = ?', [room.id]);
         await db.run('UPDATE room_members SET last_read_id = ?, last_seen_at = ov_now() WHERE room_id = ? AND user_id = ?', [r.lastInsertRowid, room.id, user.id]);
@@ -500,6 +519,8 @@ async function postAsAi(room, member, text, { now = Date.now(), how = null, card
     // Vibe's answers in its own chats may run longer than a person's message (a recipe, a plan, code).
     const message = String(text || '').trim().slice(0, Number(room.assistant) === 1 ? MAX_AI_TEXT_VIBE : MAX_TEXT);
     const id = await db.tx(async () => {
+        // An AI member's answer (or a hook's line) that arrives after its party ended stays out, like a person's.
+        await refuseEndedParty(room, { lock: true });
         const r = await db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message, ai_member_id, how, card) VALUES (?, 0, NULL, ?, ?, ?, ?)', [room.id, message, member.id, how ? JSON.stringify(how) : null, card ? JSON.stringify(card) : null]);
         await db.run('UPDATE rooms SET message_count = message_count + 1, last_message_at = ov_now() WHERE id = ?', [room.id]);
         await announceMessage(room, { subject_id: null, username: member.handle, display_name: member.name }, Number(r.lastInsertRowid), message, now);
@@ -569,6 +590,40 @@ const MSG_SELECT = `SELECT m.id, m.room_id, m.user_id, m.message, m.mentions, m.
         m.agent_stream, u.profile_color, u.role AS user_role, COALESCE(m.subject_id, u.subject_id) AS subject
     FROM room_messages m LEFT JOIN ctx_users u ON u.id = m.user_id AND m.ai_member_id IS NULL
     LEFT JOIN room_ai_members a ON a.id = m.ai_member_id`;
+/**
+ * Attach each human author's CURRENT cosmetics (name/hat/community-badge effects) to room rows, so every
+ * producer — initial history, the HTTP catch-up and the live socket broadcast (post/postAsAi return
+ * messageById rows) — renders a person the same way, in rooms and in the embed frame alike. AI members
+ * and unequipped names stay plain. Decor is Live's, cached per author:
+ *   - a read (history, the catch-up) asks Live once for the authors it lacks and waits for that one read under one
+ *     deadline, DECOR_WAIT_MS (the budget chat/routes.js uses), whether the cache is cold, warm, slow or failing; a
+ *     slow Live renders plain names, not a stall, and never a second read;
+ *   - a delivery (`wait: false`, messageById) never waits on Live: it wears what the cache holds and warms it in the
+ *     background. Lines go out in the order they were committed, so a reader's `after` cursor can never pass a line
+ *     whose author's cosmetics were slow and lose it on a reconnect.
+ */
+const DECOR_WAIT_MS = 1500;
+async function decorateRows(rows, { wait = true } = {}) {
+    const list = (Array.isArray(rows) ? rows : [rows]).filter(Boolean);
+    const ids = [...new Set(list.filter((r) => r.ai_member_id == null).map((r) => Number(r.user_id)).filter((id) => Number.isInteger(id) && id > 0))];
+    if (ids.length) {
+        const warm = Promise.resolve().then(() => ctx.ensureDecor(ids)).catch(() => { /* plain names still render */ });
+        if (wait) {
+            let timer;
+            await Promise.race([warm, new Promise((r) => { timer = setTimeout(r, DECOR_WAIT_MS); if (timer.unref) timer.unref(); })]);
+            clearTimeout(timer);
+        }
+    }
+    for (const r of list) {
+        if (!r.user_id || r.ai_member_id != null) continue;
+        const prof = ctx.cachedCosmetic(r.user_id);
+        if (prof.nameFX) r.nameFX = prof.nameFX;
+        if (prof.hatFX) r.hatFX = prof.hatFX;
+        if (prof.badgeFX) r.badgeFX = prof.badgeFX;
+    }
+    return rows;
+}
+
 async function messageById(id) {
     const row = await db.get(`${MSG_SELECT} WHERE m.id = ?`, [id]) || null;
     if (row) {
@@ -577,6 +632,7 @@ async function messageById(id) {
         await linkCards.hydrate([row], 'room_messages');
         const setting = await db.get('SELECT link_previews FROM rooms WHERE id = ?', [row.room_id]);
         await linkPreviews.attach([row], 'room', { enabled: !setting || setting.link_previews !== false });
+        await decorateRows(row, { wait: false });
     }
     return row;
 }
@@ -609,7 +665,7 @@ async function history(room, { before = null, after = null, limit = 60 } = {}) {
     await attachMedia(rows, { freshen: true });
     await linkCards.hydrate(rows, 'room_messages');
     await linkPreviews.attach(rows, 'room', { enabled: room.link_previews !== false });
-    return after != null ? rows : rows.reverse();
+    return await decorateRows(after != null ? rows : rows.reverse());
 }
 
 async function markRead(room, user, lastId) {
@@ -683,6 +739,8 @@ async function setRole(room, actor, targetUserId, role) {
                     : role === 'speaker' && current !== 'speaker' ? 'room_speaker_add'
                         : current === 'speaker' && role !== 'speaker' ? 'room_speaker_remove' : null;
     if (action) await db.logModerationAction({ scope_type: 'room', scope_id: room.slug, actor_user_id: actor.id, target_user_id: targetUserId, action_type: action, details: { from: current, to: role } });
+    // Blocked: what the Network was already told from this room comes out of their dot and their bell.
+    if (role === 'blocked') require('../chat/activity-notify').withdrawLater(targetUserId);
     if (role !== 'blocked' && role !== 'none' && current !== role && Number(targetUserId) !== Number(actor.id)) {
         await require('../chat/activity').roleGiven({ targetUserId, actor, role, roomId: room.id });
     }

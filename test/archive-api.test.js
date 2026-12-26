@@ -240,13 +240,9 @@ t('names resolve using only eligible public rows in API listing, search, and per
 t('Live channel and unknown filters refuse explicitly instead of falling through to another namespace', async () => {
     for (const route of ['messages', 'search']) {
         const url = `${archived}/${route}?${route === 'search' ? 'q=orchid&' : ''}`;
-        const unsupported = await req(url + 'scope=channel&channel=zedalpha');
-        assert.equal(unsupported.status, 400);
-        schemaOf('messages', unsupported.body);
-        assert.match(unsupported.body.error, /Live channel archives are not available/);
-        for (const filter of ['scope=room&channel=orchid-channel&serverSlug=open-lab',
+        for (const filter of ['scope=channel', 'scope=channel&channel=', 'scope=channel&channel=zedalpha&roomSlug=orchid-room',
+            'channel=zedalpha', 'scope=room&channel=orchid-channel&serverSlug=open-lab',
             'scope=channel&serverSlug=open-lab&channelSlug=orchid-channel', 'roomId=9201', 'scope=global&scope=room',
-            'scope=relay&roomSlug=orchid-room', 'scope=relay&channel=zedalpha', 'scope=global&platform=rs&relayChannel=desk-fixture',
             'scope=relay&relayChannel=desk-fixture']) {
             const invalid = await req(url + filter);
             assert.equal(invalid.status, 400, filter + ' ' + invalid.text);

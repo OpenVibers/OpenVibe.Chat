@@ -76,10 +76,17 @@ function _shape(row, events, enabled = true) {
 /** The Global room's insight (scope `global`, written by the site-wide job). */
 async function global() {
     const [row, events] = await Promise.all([
-        db.getChatAiSummary('global', 0, 'global'),
-        db.getChatTimelineEvents({ scope: 'global', subjectId: 0, limit: TIMELINE_LIMIT }),
+        require('../ai/chat-ai').getVerifiedGlobalSummary(),
+        db.getChatTimelineEvents({ scope: 'global', subjectId: 0, limit: TIMELINE_LIMIT, publicGlobal: true }),
     ]);
     return _shape(row, events);
+}
+
+// The timeline already reads its own page. Use the same verified summary and
+// freshness rules as the server-rendered Global overview without fetching history twice.
+async function globalOverview() {
+    const row = await require('../ai/chat-ai').getVerifiedGlobalSummary();
+    return _shape(row, []).overview;
 }
 
 /** A room's (or a server channel's) insight: scope `room`, subject is the rooms row's id. */
@@ -102,4 +109,4 @@ async function channel(channelUserId, { enabled = true } = {}) {
     return _shape(row, events, enabled);
 }
 
-module.exports = { global, room, channel, _shape, _topics, QUIET_AFTER_MS };
+module.exports = { global, globalOverview, room, channel, _shape, _topics, QUIET_AFTER_MS };

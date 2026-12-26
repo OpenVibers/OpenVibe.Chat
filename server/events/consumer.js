@@ -20,6 +20,9 @@
  *   network.block.changed   someone blocked or unblocked someone on the network (platform blocks, Contracts
  *                           0.49.0). ../chat/network-blocks.js keeps the newest revision per (blocker, blocked);
  *                           DMs refuse a conversation, invite or message between them while it is active.
+ *   network.ai_training.changed  someone turned "Use my public posts for AI training" off or on (Contracts 0.494.0):
+ *                           ../archive/ai-training.js keeps the newest revision per person, so the chat log's pages
+ *                           with their lines say noai at once instead of within the reader's 5-minute recheck.
  *
  * Exactly once: the openvibe-sdk inbox claims (consumer, event_id) in the same SQLite transaction as
  * the change, so a redelivery does nothing and a failure rolls both back (Events retries). Broadcasts
@@ -43,11 +46,12 @@ const prefStores = require('../prefs/stores');
 const vipBadges = require('../vip/badges');
 const revocations = require('../auth/revocations');
 const networkBlocks = require('../chat/network-blocks');
+const aiTraining = require('../archive/ai-training');
 const ctx = require('../live-context');
 
 const CONSUMER = 'chat';
 const INBOX_TABLE = 'chat_event_inbox';
-const TOPICS = Object.freeze(['live.release.deployed', 'network.module.updated', 'network.user.token_valid_after', 'vip.membership.changed', 'network.block.changed', 'network.account.export_requested', 'network.account.deleted']);
+const TOPICS = Object.freeze(['live.release.deployed', 'network.module.updated', 'network.user.token_valid_after', 'vip.membership.changed', 'network.block.changed', 'network.ai_training.changed', 'network.account.export_requested', 'network.account.deleted']);
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const EVENT_ID_RE = /^evt_[0-9A-HJKMNP-TV-Z]{26}$/;
 const INBOX_KEEP_MS = 35 * 24 * 3600 * 1000;       // Events keeps events 30 days: nothing older can be redelivered
@@ -111,6 +115,14 @@ function createEventsConsumer({ chatServer, secrets = [], now = () => Date.now()
             const p = networkBlocks.payloadOf(event);
             if (!p) return 'ignored:payload';
             return async () => (await networkBlocks.apply(p, now()) ? (p.active ? 'blocked' : 'unblocked') : 'unchanged');
+        }
+        if (event.event_type === 'network.ai_training.changed') {
+            // "Use my public posts for AI training" changed: the chat log's pages of that person say so from now on
+            // (../archive/ai-training.js keeps the newest revision; an older or repeated one changes nothing).
+            if (event.source !== 'network') return 'ignored:source';
+            const p = event.payload && typeof event.payload === 'object' ? event.payload : {};
+            if (!SUBJECT_RE.test(String(p.subject_id || '')) || !Number.isSafeInteger(p.revision) || typeof p.use_for_training !== 'boolean') return 'ignored:payload';
+            return () => ({ applied: 'changed', stale: 'unchanged' }[aiTraining.onEvent(event)] || 'ignored:payload');
         }
                 if (event.event_type === 'vip.membership.changed') {
             // A membership started, lapsed or was revoked: drop that member's cached badge answers for

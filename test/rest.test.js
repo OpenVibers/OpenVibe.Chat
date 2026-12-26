@@ -129,9 +129,11 @@ t('chat history: global page and cursor delta, deleted and expired rows hidden',
     assert.strictEqual(page.body.latest_id, ids[4]);
     const firstPage = await h.http('GET', '/api/chat/global/history?limit=2');
     assert.strictEqual(firstPage.body.more, true);
+    assert.strictEqual(firstPage.body.next_before, ids[3]);
     assert.deepStrictEqual(firstPage.body.messages.map((m) => m.id), [ids[4], ids[3]]);
     const older = await h.http('GET', `/api/chat/global/history?before=${ids[3]}&limit=2`);
     assert.strictEqual(older.body.more, false);
+    assert.strictEqual(older.body.next_before, ids[0]);
     assert.deepStrictEqual(older.body.messages.map((m) => m.id).filter((id) => ids.includes(id)), [ids[0]]);
     const delta = await h.http('GET', `/api/chat/global/history?after_id=${ids[3]}`);
     assert.deepStrictEqual(delta.body.messages.map((m) => m.message), ['g4']);
@@ -148,6 +150,14 @@ t('chat history: global page and cursor delta, deleted and expired rows hidden',
     const byChan = await h.http('GET', '/api/chat/global/history?username=streamer');
     assert.deepStrictEqual(byChan.body.messages.map((m) => m.message), ['in the stream']);
     assert.strictEqual(byChan.body.messages[0].stream_channel, 'streamer');
+    const hidden = Number((await h.db.saveChatMessage({
+        stream_id: streamId, user_id: bob.id, username: 'Bob', message: '....', message_type: 'chat',
+    })).lastInsertRowid);
+    const empty = await h.http('GET', '/api/chat/global/history?limit=1');
+    assert.deepStrictEqual(empty.body.messages, []);
+    assert.strictEqual(empty.body.more, true);
+    assert.strictEqual(empty.body.next_before, hidden, 'the cursor advances through a server-filtered page');
+    await h.db.run('DELETE FROM chat_messages WHERE id = ?', [hidden]);
     // The stream and channel cursor reads name deletions in their room too.
     const inRoom = [];
     for (const i of [0, 1]) inRoom.push(Number((await h.db.saveChatMessage({ stream_id: streamId, channel_user_id: streamer.id, user_id: bob.id, username: 'Bob', message: `s${i}`, message_type: 'chat' })).lastInsertRowid));

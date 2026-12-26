@@ -42,7 +42,7 @@
  * subscriptions  isSubscriber(uid, streamerId), subscriberState(…) → true | false | null (unknown),
  *                ensureSubscriber(…) (sub-only chat; Live's active channel subscriptions)
  * approvals      isIpApproved(channelId, ip), approveIp(channelId, ip, by, source) (effect)
- * decor          getCosmeticProfile(uid), getTagProfile(uid), ensureDecor(ids)
+ * decor          getCosmeticProfile(uid), getTagProfile(uid), ensureDecor(ids), cachedCosmetic(uid)
  * settings       getSetting(key), ensureSettings(), setSettings(map, actor) (effect)
  * anon           resolveAnon(ip) → { num, first_seen }, getAnonFirstSeen(ip), anonFirstSeenByNum(num)
  * warm-up        warm({ user, streamId, channelUserId, ip })
@@ -197,7 +197,8 @@ function robotSpeech(channelUserId, frame) {
 // ── TTL cache with stale-while-revalidate ─────────────────────────────────────────────────────
 
 class Swr {
-    constructor(ttl, loader, { max = 20000 } = {}) { this.ttl = ttl; this.loader = loader; this.max = max; this.map = new Map(); this.inflight = new Map(); }
+    constructor(ttl, loader, { max = 20000 } = {}) { this.ttl = ttl; this.loader = loader; this.max = max; this.map = new Map(); this.inflight = new Map(); this.gen = new Map(); }
+    version(key) { return this.gen.get(key) || 0; }
     /** The cached value (possibly stale; a stale one triggers a background refresh), or undefined. */
     peek(key) {
         const hit = this.map.get(key);
@@ -213,8 +214,12 @@ class Swr {
     }
     refresh(key) {
         if (this.inflight.has(key)) return this.inflight.get(key);
-        const p = Promise.resolve().then(() => this.loader(key)).then((value) => { this.set(key, value); return value; })
-            .finally(() => this.inflight.delete(key));
+        const version = this.version(key);
+        const p = Promise.resolve().then(() => this.loader(key)).then((value) => {
+            // A delete/invalidate/announcement while this read was in flight wins; never cache its old answer.
+            if (this.version(key) === version) this.set(key, value);
+            return this.map.has(key) ? this.map.get(key).value : value;
+        }).finally(() => { if (this.inflight.get(key) === p) this.inflight.delete(key); });
         this.inflight.set(key, p);
         return p;
     }
@@ -222,22 +227,42 @@ class Swr {
         this.map.set(key, { value, at: Date.now() });
         if (this.map.size > this.max) this.map.delete(this.map.keys().next().value);
     }
+    /** Drop the value and any in-flight answer that started before this. */
+    drop(key) {
+        this.map.delete(key);
+        this.gen.set(key, this.version(key) + 1);
+        this.inflight.delete(key);
+    }
     /** Mark stale and reload in the background; the old value keeps answering until then (no gap). */
     invalidate(key) {
         const hit = this.map.get(key);
+        this.gen.set(key, this.version(key) + 1);
+        this.inflight.delete(key);
         if (!hit) return;
         hit.at = 0;
         this.refresh(key).catch(() => {});
     }
-    delete(key) { this.map.delete(key); }
-    clear() { this.map.clear(); }
+    delete(key) { this.drop(key); }
+    clear() { for (const key of new Set([...this.map.keys(), ...this.inflight.keys()])) this.drop(key); this.map.clear(); }
 }
 
 // ── Projections (SQLite) ────────────────────────────────────────────────────────────────────
 
 const USER_COLS = ['id', 'username', 'display_name', 'avatar_url', 'profile_color', 'role', 'is_banned', 'ban_reason', 'is_owner', 'created_at', 'subject_id', 'identity_revision'];
-const STREAM_COLS = ['id', 'user_id', 'channel_id', 'managed_stream_id', 'title', 'is_live', 'started_at', 'ended_at', 'created_at'];
-const MS_COLS = ['id', 'user_id', 'slug', 'title', 'sort_order', 'created_at'];
+const STREAM_COLS = ['id', 'user_id', 'channel_id', 'managed_stream_id', 'broadcast_id', 'title', 'is_live', 'started_at', 'ended_at', 'created_at', 'unlisted', 'archive_public'];
+const MS_COLS = ['id', 'user_id', 'slug', 'title', 'sort_order', 'created_at', 'unlisted'];
+
+/**
+ * SQL that is true when a stream may be shown in public lists (migration 0130). `s` is the ctx_streams alias, `ms` the
+ * ctx_managed_streams alias LEFT JOINed on s.managed_stream_id (or null). Unlisted when the stream's own row says so
+ * or its slot does now (a slot switched to unlisted hides its streams at the next slot sync, before their own rows are
+ * read again). A missing value (a row copied before the column, an older Live) is listed.
+ */
+function listedSql(s = 's', ms = 'ms') {
+    // `<> 1`, not `= 0`: the planner reads an equality on an expression as rare and gave Global's page a full sort
+    // (test/history-latency.test.js); the two mean the same for 1, 0 and NULL.
+    return `COALESCE(${s}.unlisted, 0) <> 1${ms ? ` AND COALESCE(${ms}.unlisted, 0) <> 1` : ''}`;
+}
 const CHANNEL_COLS = ['id', 'user_id', 'title', 'emote_sources'];
 
 // The emote source switches Live keeps on the channels row (emote_sources JSON), every key defaulting
@@ -309,6 +334,10 @@ async function upsertRows(table, cols, rows) {
                 // the identity_revision CASE in the SQL above keeps the
                 // username/display_name pair atomic against stale syncs.
                 if (typeof r.display_name !== 'string' || !r.display_name.trim()) r = { ...r, display_name: r.username };
+            } else if (table === 'ctx_streams') {
+                // archive_public is NOT NULL: an older Live that omits the field (or a missing
+                // value) leaves the stream unconfirmed (0), never a failed sync and never public.
+                r = { ...r, archive_public: Number(r.archive_public) === 1 ? 1 : 0 };
             }
             await st.run(...cols.map((c) => (r[c] === undefined ? null : (typeof r[c] === 'boolean' ? (r[c] ? 1 : 0) : r[c]))), now);
         }
@@ -454,6 +483,9 @@ const _streamFetch = new Swr(TTL.streamRow, async (sid) => {
         if (data.owner) await upsertUser(data.owner);
         if (data.managed_stream) await upsertRows('ctx_managed_streams', MS_COLS, [data.managed_stream]);
         if (data.channel) await upsertRows('ctx_channels', CHANNEL_COLS, [data.channel]);
+    } else {
+        // Live no longer returns the row (missing/withdrawn): withdraw any cached archive confirmation.
+        await db.run('UPDATE ctx_streams SET archive_public = 0 WHERE id = ?', [sid]).catch(() => {});
     }
     return !!data.stream;
 });
@@ -479,7 +511,7 @@ async function latestStreamIdForUser(userId) {
     return (await db.get('SELECT id FROM ctx_streams WHERE user_id = ? ORDER BY id DESC LIMIT 1', [userId]))?.id || null;
 }
 async function getLiveStreamsByUserId(userId) {
-    return await db.all(`${STREAM_SELECT} WHERE s.user_id = ? AND s.is_live = 1 ORDER BY s.started_at DESC`, [userId]);
+    return await db.all(`${STREAM_SELECT} WHERE s.user_id = ? AND s.is_live = 1 ORDER BY s.started_at DESC, s.id DESC`, [userId]);
 }
 async function getStreamsByUserId(userId, limit = 50) {
     return await db.all(`${STREAM_SELECT} WHERE s.user_id = ? ORDER BY s.created_at DESC LIMIT ?`, [userId, limit]);
@@ -490,11 +522,25 @@ async function liveStreamForSlot(managedStreamId) {
     return await db.get(`SELECT s.id, ms.slug FROM ctx_streams s LEFT JOIN ctx_managed_streams ms ON ms.id = s.managed_stream_id
         WHERE s.managed_stream_id = ? AND s.is_live = 1 ORDER BY s.id DESC LIMIT 1`, [managedStreamId]) || null;
 }
+/**
+ * Is a stream listed in the copy now (listedSql: its own row and its slot)? Read fresh on every call, so a slot switched to
+ * unlisted counts from the next sync. A stream not in the copy is listed, like a row without the field; a failed read
+ * throws (never "listed" by error).
+ */
+async function isStreamListed(streamId) {
+    const sid = parseInt(streamId, 10);
+    if (!sid) return true;
+    const row = await db.get(`SELECT CASE WHEN ${listedSql('s', 'ms')} THEN 1 ELSE 0 END AS listed FROM ctx_streams s
+        LEFT JOIN ctx_managed_streams ms ON ms.id = s.managed_stream_id WHERE s.id = ?`, [sid]);
+    return !row || Number(row.listed) === 1;
+}
 async function getManagedStreamsByUserId(userId) {
     return await db.all(`
         SELECT ms.*,
                (SELECT s.is_live FROM ctx_streams s WHERE s.managed_stream_id = ms.id AND s.is_live = 1 LIMIT 1) AS is_currently_live,
-               (SELECT s.id FROM ctx_streams s WHERE s.managed_stream_id = ms.id AND s.is_live = 1 LIMIT 1) AS live_session_id
+               (SELECT s.id FROM ctx_streams s WHERE s.managed_stream_id = ms.id AND s.is_live = 1 LIMIT 1) AS live_session_id,
+               CASE WHEN COALESCE(ms.unlisted, 0) = 1 OR EXISTS (SELECT 1 FROM ctx_streams s WHERE s.managed_stream_id = ms.id AND s.is_live = 1
+                   AND COALESCE(s.unlisted, 0) = 1) THEN 1 ELSE 0 END AS is_unlisted
         FROM ctx_managed_streams ms
         WHERE ms.user_id = ?
         ORDER BY ms.sort_order ASC, ms.created_at ASC`, [userId]);
@@ -739,19 +785,57 @@ const _decor = new Swr(TTL.decor, async (userId) => {
     const data = await read('/decor', { user_ids: [userId] });
     return (data.decor || {})[userId] || { cosmetic: {}, tag: null };
 });
+/**
+ * Live announced a person's decor changed (equip/unequip): drop the old cached entry and keep
+ * the announced cosmetic profile, so their next message and every open chat use it at once.
+ */
+function invalidateDecor(userId, decor) {
+    const id = Number(userId);
+    if (!id) return;
+    const old = _decor.map.get(id);
+    _decor.delete(id);
+    if (decor && typeof decor === 'object') _decor.set(id, { cosmetic: decor, tag: old?.value?.tag || null });
+}
+/**
+ * Load the decor of these people (one Live read per 200 misses). A person whose read is already on its way (another
+ * caller's batch, or a peek's refresh) waits for that read instead of asking Live again, and each batch is registered
+ * as every one of its people's read in flight, so a peek during it does not start a second read either. An
+ * announcement (invalidateDecor) that lands while Live is answering wins over that answer.
+ */
 async function ensureDecor(ids) {
     const want = [...new Set((ids || []).map(Number).filter(Boolean))];
-    const stale = want.filter((id) => { const h = _decor.map.get(id); return !h || Date.now() - h.at > TTL.decor; });
+    const waiting = [], stale = [];
+    for (const id of want) {
+        const h = _decor.map.get(id);
+        if (h && Date.now() - h.at <= TTL.decor) continue;
+        if (_decor.inflight.has(id)) waiting.push(_decor.inflight.get(id).catch(() => {}));
+        else stale.push(id);
+    }
     for (let i = 0; i < stale.length; i += 200) {
         const chunk = stale.slice(i, i + 200);
-        try {
-            const data = await read('/decor', { user_ids: chunk });
-            for (const id of chunk) _decor.set(id, (data.decor || {})[id] || { cosmetic: {}, tag: null });
-        } catch (err) { console.warn('[LiveContext] decor:', err.message); break; }
+        const versions = new Map(chunk.map((id) => [id, _decor.version(id)]));
+        const batch = read('/decor', { user_ids: chunk }).then((data) => {
+            const got = data.decor || {};
+            for (const id of chunk) {
+                // An equip/unequip announcement landed while Live was answering: keep the announced decor.
+                if (_decor.version(id) !== versions.get(id)) continue;
+                _decor.set(id, got[id] || { cosmetic: {}, tag: null });
+            }
+            return got;
+        });
+        for (const id of chunk) {
+            const one = batch.then((got) => { const hit = _decor.map.get(id); return hit ? hit.value : (got[id] || { cosmetic: {}, tag: null }); });
+            _decor.inflight.set(id, one);
+            one.catch(() => {}).finally(() => { if (_decor.inflight.get(id) === one) _decor.inflight.delete(id); });
+        }
+        try { await batch; } catch (err) { console.warn('[LiveContext] decor:', err.message); break; }
     }
+    await Promise.all(waiting);
 }
 /** cosmetics.getCosmeticProfile(userId): { nameFX, particleFX, hatFX, badgeFX, voiceFX } (empty until warm). */
 function getCosmeticProfile(userId) { const d = _decor.peek(Number(userId)); return (d && d.cosmetic) || {}; }
+/** The cosmetics cached for this person (stale or not), never asking Live: for a caller that already ran ensureDecor. */
+function cachedCosmetic(userId) { const h = _decor.map.get(Number(userId)); return (h && h.value && h.value.cosmetic) || {}; }
 /** tags.getTagProfile(userId): the equipped tag or null. */
 function getTagProfile(userId) { const d = _decor.peek(Number(userId)); return (d && d.tag) || null; }
 
@@ -874,6 +958,14 @@ async function authenticate(token) {
     const user = await p;
     return user ? { ...user } : null;
 }
+/**
+ * Whether Live itself answered for this token within its cache time (a user, or "no such token"), as opposed to Live
+ * being unreachable: authenticate() answers null for both, and a caller that acts on "revoked" must tell them apart.
+ */
+function authAnswered(token) {
+    const hit = token ? _auth.get(tokenKey(token)) : null;
+    return !!hit && hit.until > Date.now();
+}
 /** Why the last resolution of this token failed: 'invalid' (bad/expired) or 'unresolved' (no account). */
 function authFailureReason(token) {
     const hit = token ? _auth.get(tokenKey(token)) : null;
@@ -925,12 +1017,22 @@ async function warm({ user, streamId, channelUserId, ip } = {}) {
 async function syncTable(kind, table, cols, { full = false } = {}) {
     let after = full ? 0 : ((await db.get(`SELECT COALESCE(MAX(id), 0) AS m FROM ${table}`))?.m || 0);
     let total = 0;
+    const seen = full && table === 'ctx_streams' ? new Set() : null;
     for (let pages = 0; pages < 10000; pages++) {
         const data = await read(`/${kind}?after_id=${after}&limit=${PAGE}`);
         const rows = data.rows || [];
+        if (seen) for (const r of rows) if (r && r.id != null) seen.add(Number(r.id));
         total += await upsertRows(table, cols, rows);
         if (rows.length < PAGE) break;
         after = rows[rows.length - 1].id;
+    }
+    if (seen) {
+        // A full stream sync is the complete Live list: any cached positive Live no longer returns
+        // (deleted/missing/withdrawn) is cleared, so stale confirmations cannot keep chat archived.
+        const cached = await db.all('SELECT id FROM ctx_streams WHERE archive_public = 1');
+        for (const r of cached) {
+            if (!seen.has(Number(r.id))) await db.run('UPDATE ctx_streams SET archive_public = 0 WHERE id = ?', [Number(r.id)]);
+        }
     }
     return total;
 }
@@ -944,6 +1046,9 @@ function onStreamLive(fn) { _liveListeners.add(fn); return () => _liveListeners.
 // stream this process saw live leaves Live's active list.
 const _endedListeners = new Set();
 function onStreamEnded(fn) { _endedListeners.add(fn); return () => _endedListeners.delete(fn); }
+// And everyone who checks after each sync (the embedded channel rooms' stream identity, chat-server.js), after the ended ones.
+const _streamSyncListeners = new Set();
+function onStreamSync(fn) { _streamSyncListeners.add(fn); return () => _streamSyncListeners.delete(fn); }
 
 async function syncActiveStreams() {
     const data = await read('/streams/active');
@@ -952,7 +1057,8 @@ async function syncActiveStreams() {
     // polls (and were not "recently ended" either): mark them offline.
     const liveNow = new Set((data.rows || []).filter((r) => r.is_live).map((r) => Number(r.id)));
     for (const r of await db.all('SELECT id FROM ctx_streams WHERE is_live = 1')) {
-        if (!liveNow.has(Number(r.id))) await db.run('UPDATE ctx_streams SET is_live = 0 WHERE id = ?', [r.id]);
+        // A live row Live stopped returning without ever reporting it ended is gone/withdrawn.
+        if (!liveNow.has(Number(r.id))) await db.run('UPDATE ctx_streams SET is_live = 0, archive_public = 0 WHERE id = ?', [r.id]);
     }
     const ended = [];
     for (const id of _announcedLive) if (!liveNow.has(id)) { _announcedLive.delete(id); ended.push(id); }
@@ -967,6 +1073,9 @@ async function syncActiveStreams() {
         for (const fn of _endedListeners) {
             try { await fn(id); } catch (err) { console.warn('[LiveContext] stream ended listener:', err.message); }
         }
+    }
+    for (const fn of _streamSyncListeners) {
+        try { await fn(); } catch (err) { console.warn('[LiveContext] stream sync listener:', err.message); }
     }
 }
 
@@ -1087,7 +1196,12 @@ const effects = {
     logIp(entry) { if (entry && entry.ip && entry.ip !== 'unknown') { _ipLog.push(entry); if (_ipLog.length > 5000) _ipLog.splice(0, _ipLog.length - 5000); } },
     viewerCount(streamId, count) { if (streamId) _viewerCounts.set(String(streamId), count); },
     viewerSnapshot(streamId, count, chatActivity) { _snapshots.push({ stream_id: streamId, viewer_count: count, chat_messages_5m: chatActivity }); },
-    setUserColor: (userId, color) => effect('user-color', { user_id: userId, color }).then(async (r) => { await db.run('UPDATE ctx_users SET profile_color = ? WHERE id = ?', [color, userId]); return r; }),
+    setUserColor: async (userId, color) => {
+        const result = await effect('user-color', { user_id: userId, color });
+        if (result?.ok !== true) throw new LiveError(0, 'Live did not confirm the color change');
+        await db.run('UPDATE ctx_users SET profile_color = ? WHERE id = ?', [color, userId]);
+        return result;
+    },
     // The ban is in Chat's cache before the moderator is answered (and before their next check).
     ban: (body) => effect('ban', body).then((r) => invalidateBans().then(() => r)),
     // /slow and alert sounds: Chat writes channel_moderation_settings itself (C-04 done; the callers
@@ -1124,8 +1238,11 @@ const effects = {
     // bridge path the body carries none and Live's sendToConn answers the connection itself.
     arenaCommand: (client, cmd, parts) => effect('arena-command', { client: clientHandle(client), cmd, parts }),
     mediaQueue: async (op, args) => await effect('media-queue', { op, ...args }),
-    hardwareCommand: async (streamerUserId, command, fromUser, { subject = null, userId = null } = {}) => await effect('hardware', {
+    // `streamId` is the stream the chatter watches (plan card 84): Live may send to the robot that stream shows rather
+    // than the channel's guess. Left out when there is none, as before.
+    hardwareCommand: async (streamerUserId, command, fromUser, { subject = null, userId = null, streamId = null } = {}) => await effect('hardware', {
         streamer_user_id: streamerUserId, command, from_user: fromUser, ...(subject ? { from_subject: subject } : {}), ...(userId ? { from_user_id: userId } : {}),
+        ...(Number.isSafeInteger(Number(streamId)) && Number(streamId) > 0 ? { stream_id: Number(streamId) } : {}),
     }),
     // A TTS clip for the channel's robot speaker, as it plays (robotSpeech above).
     robotSpeech,
@@ -1148,21 +1265,21 @@ module.exports = {
     // lifecycle
     start, stop, sync, tick, warm, syncStatus,
     // identity + users
-    authenticate, authFailureReason, upsertUser, refreshUser, reconcileUserNames, invalidateUser, subjectFor,
+    authenticate, authAnswered, authFailureReason, upsertUser, refreshUser, reconcileUserNames, invalidateUser, subjectFor,
     getUserById, getUserByUsername, getUserBySubject, getUserByDisplayName, ensureUsers, ensureUserByUsername,
     // streams + channels
-    getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot,
+    getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot, listedSql, isStreamListed,
     getChannelById, getChannelByUserId, ensureChannelForUser, createChannel,
     emoteSources, setChannelEmoteSources,
     // policy
     getChannelModerationSettings, isChannelModerator, channelLanguage, getChannelAlertSoundsByUser, ensurePolicy, invalidateChannel,
-    reloadPolicy, onChannelSettings, onStreamLive, onStreamEnded, defaultModerationSettings,
+    reloadPolicy, onChannelSettings, onStreamLive, onStreamEnded, onStreamSync, defaultModerationSettings,
     // subscriptions (sub-only chat)
     isSubscriber, subscriberState, ensureSubscriber,
     // bans, follows, approvals, decor
     isUserBanned, getIpBan, isIpBanned, invalidateBans, refreshBans,
     isFollowing, isIpApproved, approveIp, invalidateApprovals,
-    getCosmeticProfile, getTagProfile, ensureDecor,
+    getCosmeticProfile, getTagProfile, ensureDecor, cachedCosmetic, invalidateDecor,
     // settings, anon
     getSetting, ensureSettings, setSettings,
     resolveAnon, peekAnon, getAnonFirstSeen, ensureAnonFirstSeen, anonFirstSeenByNum, fetchTtsAudio,

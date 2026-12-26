@@ -84,7 +84,10 @@ module.exports = {
         // How many turns one visitor's own widget session may ask for, in an hour and in a UTC day. Inside the
         // inbox's own daily cap (aiRepliesPerDay), which stays the outer limit: one visitor cannot spend the day.
         visitorTurnsPerHour: Math.max(1, int(process.env.CHAT_INBOX_VISITOR_TURNS_PER_HOUR, 10)),
-        visitorTurnsPerDay: Math.max(1, int(process.env.CHAT_INBOX_VISITOR_TURNS_PER_DAY, 40)) },
+        visitorTurnsPerDay: Math.max(1, int(process.env.CHAT_INBOX_VISITOR_TURNS_PER_DAY, 40)),
+        // The most sentences one Vibe reply in a help widget may have (server/inbox/reply-length.js), held on the reply
+        // itself rather than trusted to the prompt's "one to four". 0 (unset) = no cap; else 1 to 12.
+        aiMaxSentences: ((n) => (n > 0 ? Math.min(12, n) : 0))(int(process.env.CHAT_INBOX_AI_MAX_SENTENCES, 0)) },
     // Chat's activity on the Network's notifications (server/chat/activity-notify.js): a mention, a reply, a
     // reaction, a role, an invite and the rest are one OpenVibe notification each, so the menu's Alerts and
     // openvibe.chat/activity show one list. The person's Chat switch governs them, as it governs a direct message.
@@ -129,6 +132,8 @@ module.exports = {
     },
     cookies: { secure: process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE === 'true' : isProduction },
     slashCommands: { enabled: bool(process.env.CHAT_SLASH_COMMANDS_ENABLED, true) },
+    // Global folds a room where only AI viewers talk; a person's line brings it out for this long (Ask 53).
+    globalAiRooms: { quietMs: Math.max(1000, int(process.env.CHAT_GLOBAL_AI_QUIET_MS, 10 * 60_000)) },
 
     // OpenVibe.Live — users, streams, channels, bans and every side effect chat triggers.
     live: {
@@ -280,6 +285,16 @@ module.exports = {
         // speaks; the whole answer stays in the person's Vibe chat. 0 (the default) =
         // no word cap, only the 4000-character contract limit. Between 20 and 400 when set.
         vibeVoiceMaxWords: ((n) => (n > 0 ? Math.min(400, Math.max(20, n)) : 0))(int(process.env.CHAT_VIBE_VOICE_MAX_WORDS, 0)),
+        // A person's own Vibe chat (server/rooms/vibe-length.js): the most words Vibe's answer there may have, as it
+        // streams, when it is posted or stopped, and each model's in a comparison, enforced on the answer itself, its
+        // closing notice counted in them. Separate from a room's AI members and from the spoken answer's cap. 0 (the
+        // default) = no word cap, only the 8000 characters an answer is held to. Between 20 and 1500 when set.
+        vibeChatMaxWords: ((n) => (n > 0 ? Math.min(1500, Math.max(20, n)) : 0))(int(process.env.CHAT_VIBE_CHAT_MAX_WORDS, 0)),
+        // A room's AI members (server/rooms/ai-members.js, not a person's own Vibe chat): the most words an answer posted
+        // in a room may have, enforced on the answer itself rather than trusted to the prompt's "a few sentences" and
+        // max_tokens, its closing notice counted in them. 0 (the default) = no word cap, only the 2000 characters an
+        // answer is held to. Between 20 and 400 when set.
+        memberMaxWords: ((n) => (n > 0 ? Math.min(400, Math.max(20, n)) : 0))(int(process.env.CHAT_AI_MEMBER_MAX_WORDS, 0)),
     },
     bench: {
         url: strip(process.env.OV_BENCH_URL || 'https://bench.openvibe.services'),

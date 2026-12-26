@@ -73,6 +73,27 @@ a { color: var(--accent); }
 .re-msg { padding: 3px 2px; line-height: 1.45; overflow-wrap: anywhere; }
 .re-msg b { font-weight: 700; margin-right: 2px; }
 .re-ai b { color: var(--accent); }
+/* These three Shared light gradients need deeper stops on the room frame's
+   light page. The sheen remains visible at a lower alpha; use the same Shared
+   effect animations, including the reduced-motion rule below. */
+html[data-theme-mode="light"] .re-msg .name-fx-fire {
+    background-image: linear-gradient(0deg, #92400e 0%, #9a3412 30%, #991b1b 55%, #a63d0e 75%, #9a3412 100%);
+}
+html[data-theme-mode="light"] .re-msg .name-fx-golden {
+    background-image: linear-gradient(105deg, transparent 46%, rgba(253, 230, 138, .13) 50%, transparent 54%),
+        linear-gradient(180deg, #80500e 0%, #783f10 45%, #664006 70%, #80490c 100%);
+}
+html[data-theme-mode="light"] .re-msg .name-fx-ice {
+    background-image: linear-gradient(110deg, transparent 46%, rgba(186, 230, 253, .13) 50%, transparent 54%),
+        linear-gradient(180deg, #075681 0%, #075379 50%, #10466c 100%);
+}
+
+/* What a name wears (openvibe-shared items.css): with less motion asked (room-embed-mode.js sets data-ov-motion=off from the
+   system's prefers-reduced-motion) the effect and the hat keep their colour, and nothing loops. Light or dark comes from
+   html[data-theme-mode], set by the same script. */
+html[data-ov-motion=off] .re-msg :is(.ov-fx, .ov-fx *, .ov-hat),
+html[data-ov-motion=off] .re-msg :is(.ov-fx, .ov-fx *)::before,
+html[data-ov-motion=off] .re-msg :is(.ov-fx, .ov-fx *)::after { animation: none !important; transition: none !important; }
 .re-badge { display: inline-block; font-size: .75rem; font-weight: 700; padding: 0 5px; margin-left: 4px; border-radius: 6px; background: var(--panel); color: var(--muted); vertical-align: 1px; }
 .re-dock { padding: 6px 12px 4px; }
 .re-dock:empty { display: none; }
