@@ -20,8 +20,8 @@ const INSTALL_LINKS = [
 ].join('\n');
 const frame = require('openvibe-shared/frame');
 const lookBoot = require('openvibe-shared/look-boot');
-// The look before first paint (the owner, 12-25: openvibe.party's pages flashed). theme-loader.js loads deferred, so
-// the head starts with one script that paints what the loader is about to paint:
+// The look before first paint (the owner, 12-25: openvibe.party's pages flashed, and Chat's: the same page shell).
+// theme-loader.js loads deferred, so the head starts with one script that paints what the loader is about to paint:
 // - Shared's look-boot: the look this browser last painted here (ov_paint, which theme-loader.js writes after every
 //   paint), or the one a link from another OpenVibe page carried (?ov_look=).
 // - theme-loader.js takes the theme and the display (ov_display: a season, light or dark by the device, change the
@@ -38,6 +38,47 @@ const lookBoot = require('openvibe-shared/look-boot');
 //   colour. It never paints over what look-boot painted, and it is taken out of the head tags so it runs only here.
 let THEME_JS = '';
 const FRAME_HEAD = appIcon.headTags({ site: 'network' }).replace(/<script>([\s\S]*?)<\/script>/, (m, js) => { THEME_JS = js; return ''; });
+// A link's paint is what its tab showed, and a tab trying a theme (?ov-try=, the gallery's preview) shows that theme
+// while the link names the saved one (theme-loader.js lookToken: t is _shown.id, p the painted page). The loader here
+// never paints the preview, so where the rule above takes the link's paint, it is taken only when it is a paint of the
+// link's theme (Y): a season's (a preview clears data-ov-season), the theme itself, or, on Auto (the display that
+// wins: the link's when it is newer and carries one, else this site's), its other half (PAIRS, read from the pinned
+// loader; a theme without one gives way to the default's half) in this device's light or dark. A preview of Vibe from
+// a tab on Paper painted Vibe's dark colours here until the loader settled on Paper (review of #1143).
+// A newer custom theme on a link is kept by the loader with the link's painted colours as its own (adoptLook: more than
+// eight safe colours, an id it accepts), a preview's too, so when that theme is what this page shows (Manual, or on Auto
+// its mode is this device's: MODES, else its --color-scheme) the link's paint is the finished page's (Z). A newer
+// customized Ocean Deep on Manual, followed from a tab previewing Paper, must paint Paper (review of #1143).
+// A paint that names another theme than these is not taken: this browser's last paint, as before a link. A paint that
+// names no theme (no data-theme) is left to the rule above. Should the loader's PAIRS, MODES or look-boot's colour test
+// not be readable, of a paint that names a theme only what can still be told is taken (the theme itself or a season).
+const LOADER_SRC = (() => { try { return fs.readFileSync(require.resolve('openvibe-shared/theme-loader'), 'utf8'); } catch { return ''; } })();
+const PAIRS = (() => {
+    try {
+        const m = LOADER_SRC.match(/const PAIRS = (\{[^}]+\});/), d = LOADER_SRC.match(/const DEFAULT_ID = '([a-z0-9-]+)';/);
+        const pairs = JSON.parse(m[1].replace(/'/g, '"'));
+        return d && pairs[d[1]] ? { pairs, def: d[1] } : null;
+    } catch { return null; }
+})();
+const MODES = (() => {
+    try { return JSON.parse(LOADER_SRC.match(/const MODES = (\{[^}]+\});/)[1].replace(/'/g, '"')); } catch { return null; }
+})();
+const SAFE_COLOUR = (lookBoot.BOOT.match(/,ok=(\/\^[^\n]*?\$\/i),m=/) || [])[1] || 'null';
+const SCHEME_AT = lookBoot.KEYS.indexOf('--color-scheme');
+const PAINT_OF_LINK = "if(loc===location){var E=L.d&&typeof L.d==='object',"
+    + "sc=function(o){return o&&typeof o==='object'&&(o.scheme==='auto'||o.scheme==='manual')?o.scheme:''},"
+    + "U=((E&&ld&&sc(L.d))||sc(D)||'manual')==='auto',"
+    + "W=U&&typeof matchMedia==='function'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):'',"
+    + "A=L.p&&typeof L.p==='object'&&L.p.a&&typeof L.p.a==='object'?L.p.a:{},x=A['data-theme'],M=A['data-theme-mode'],"
+    + `F=${PAIRS ? JSON.stringify(PAIRS.pairs) : 'null'},`
+    + "Y=typeof x==='string'&&!!L.t&&(!!A['data-ov-season']||(x===L.t&&!U)||(U&&(!W||!M||M===W)&&(x===L.t||!!F&&(F[L.t]?x===F[L.t]"
+    + `:(x===${JSON.stringify(PAIRS ? PAIRS.def : '')}||x===${JSON.stringify(PAIRS ? PAIRS.pairs[PAIRS.def] : '')}))))),`
+    + `O=${MODES ? JSON.stringify(MODES) : 'null'},K=${JSON.stringify(lookBoot.KEYS)},ok=${SAFE_COLOUR},`
+    + "B=L.p&&typeof L.p==='object'&&Array.isArray(L.p.k)?L.p.k:null,c=0,i,"
+    + "Z=!!L.c&&ta>at&&!!B&&!!ok&&/^[a-z0-9][a-z0-9-]{0,63}$/.test(String(L.t||''))"
+    + `&&(!U||!!O&&(O[L.t]||(String(B[${SCHEME_AT}]||'')==='light'?'light':'dark'))===(W||'dark'));`
+    + "if(Z)for(i=0;i<K.length;i++)if(String(B[i]||'')&&ok.test(String(B[i]||'')))c++;if(c<9)Z=false;"
+    + "if(typeof x==='string'&&!Y&&!Z)loc={search:''}}";
 // Only a link both look-boot and the loader read (after an OpenVibe page, version 1) is weighed: any other is no link.
 const LINK_IF_NEWER = "ls=localStorage;var m=/[?&]ov_look=([^&#]+)/.exec(location.search);"
     + "if(m&&m[1].length<4000&&document.referrer&&/(^|\\.)(openvibe\\.[a-z]{2,12}|openre\\.stream)$/i.test(new URL(document.referrer).hostname)){"
@@ -46,7 +87,7 @@ const LINK_IF_NEWER = "ls=localStorage;var m=/[?&]ov_look=([^&#]+)/.exec(locatio
     + "var D=JSON.parse(localStorage.getItem('ov_display')||'null'),dl=D&&Number(D.at)>0?Number(D.at):0,da=Number(L&&L.da)||0;if(da>now+60000)da=now;"
     + "var id=T&&String(T.id||T.slug||''),same=!!id&&!T.custom&&!L.c&&id===String(L.t||''),ld=da>dl;"
     + "if(at>ta){if(!ld)loc={search:''};else if(!same){loc={search:''};ls={getItem:function(){return null}}}}"
-    + "else if(at===ta){if(dl>da)loc={search:''}}else if(dl>da&&same)loc={search:''}}";
+    + "else if(at===ta){if(dl>da)loc={search:''}}else if(dl>da&&same)loc={search:''};" + PAINT_OF_LINK + "}";
 const LOOK_BOOT = `<script>(function(){var d=document.documentElement,n=d.style.length,loc=location,ls;try{${LINK_IF_NEWER}}catch(e){}`
     + `(function(location,localStorage){${lookBoot.BOOT}})(loc,ls);if(d.style.length>n)return;${THEME_JS}})();</script>`;
 
@@ -320,4 +361,23 @@ document.addEventListener('DOMContentLoaded', function () {
     return o.nonce ? html.replace(/<script>/g, `<script nonce="${o.nonce}">`) : html;
 }
 
-module.exports = { renderPage, contentSecurityPolicy, inlineScriptHashes, SPECULATION_RULES, asset, assetVersion, esc, SITE_NAME, DEFAULT_DESCRIPTION, NETWORK_URL };
+/**
+ * Terms, privacy and DMCA for this site (openvibe-shared/legal, the Frame's footer links them): Shared's page with the
+ * same first paint as renderPage's pages. Its own ov_theme script (Shared's head tags) is swapped for LOOK_BOOT, which
+ * runs that script only when look-boot painted nothing, so it cannot paint over the kept look; a page without it gets
+ * LOOK_BOOT before its deferred theme loader. Anything that is not that page (open stats' JSON) passes as it is.
+ */
+function legalPages() {
+    const legal = require('openvibe-shared/legal');
+    const ovLegal = legal.handler({ id: 'chat', service: 'chat', host: 'openvibe.chat', name: SITE_NAME, profile: 'ugc' });
+    const at = '<script src="/shared/theme-loader.js" defer></script>';
+    const themeTag = THEME_JS ? `<script>${THEME_JS}</script>` : '';
+    const withBoot = (body) => (themeTag && body.includes(themeTag) ? body.replace(themeTag, () => LOOK_BOOT) : body.replace(at, () => LOOK_BOOT + at));
+    return function chatLegal(req, res, next) {
+        const send = res.send.bind(res);
+        res.send = (body) => send(typeof body === 'string' && body.includes(at) ? withBoot(body) : body);
+        return ovLegal(req, res, next);
+    };
+}
+
+module.exports = { renderPage, legalPages, contentSecurityPolicy, inlineScriptHashes, SPECULATION_RULES, asset, assetVersion, esc, SITE_NAME, DEFAULT_DESCRIPTION, NETWORK_URL };
