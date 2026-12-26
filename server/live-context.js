@@ -249,7 +249,7 @@ class Swr {
 // ── Projections (SQLite) ────────────────────────────────────────────────────────────────────
 
 const USER_COLS = ['id', 'username', 'display_name', 'avatar_url', 'profile_color', 'role', 'is_banned', 'ban_reason', 'is_owner', 'created_at', 'subject_id', 'identity_revision'];
-const STREAM_COLS = ['id', 'user_id', 'channel_id', 'managed_stream_id', 'title', 'is_live', 'started_at', 'ended_at', 'created_at', 'unlisted'];
+const STREAM_COLS = ['id', 'user_id', 'channel_id', 'managed_stream_id', 'broadcast_id', 'title', 'is_live', 'started_at', 'ended_at', 'created_at', 'unlisted'];
 const MS_COLS = ['id', 'user_id', 'slug', 'title', 'sort_order', 'created_at', 'unlisted'];
 
 /**
