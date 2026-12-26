@@ -85,6 +85,7 @@ assert.match(pages, /getChatTimelineEvents\(\{ scope: 'global', since: dayStartM
 assert.match(pages, /dayNow, \{ fullDay \}\)/, 'the Full day link follows archive access (canOpenArchive)');
 assert.match(pages, /const \{ insightBlock, insightTicker, dayStrip \}/, 'dayStrip imported');
 assert.equal((pages.match(/\$\{dayLineHtml\}/g) || []).length, 2, 'both Global render paths (shell + public) include the strip');
-assert.ok((pages.match(/insightTicker\(insight\) : ''\}\$\{dayLineHtml\}/g) || []).length === 2, 'the strip sits directly after the ticker in both paths');
+assert.match(pages, /const globalTicker = insightTicker\(insight[,)]/, 'globalTicker is the Global ticker');
+assert.ok((pages.match(/\$\{globalTicker\}\$\{dayLineHtml\}/g) || []).length === 2, 'the strip sits directly after the ticker in both paths');
 
 console.log('chat-global-dayline: all checks passed');

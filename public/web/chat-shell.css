@@ -139,6 +139,9 @@ a.oc-voice-person:hover, a.oc-voice-person:focus-visible { color: var(--oc-text)
 .oc-col-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: color-mix(in srgb, var(--oc-panel-2) 60%, var(--oc-panel)); }
 .oc-chan-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 10px 16px; border-bottom: 1px solid var(--oc-line); }
 .oc-chan-title { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 1.04rem; flex: 1 1 240px; min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+@media (width < 600px) {
+  .oc-chan-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
 .oc-chan-tools { display: flex; align-items: center; gap: 4px; margin-left: auto; }
 .oc-col-main > .oc-notice, .oc-col-main > .oc-ai-here { margin: 10px 18px 0; }
 .oc-col-main > .oc-call { margin: 12px 18px 0; }

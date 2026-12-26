@@ -613,10 +613,11 @@
     s.onerror = function () { /* the card is optional */ };
     document.head.appendChild(s);
   }
-  // A header panel (the room's AI overview, a conversation's more menu) closes on a tap outside it or on Escape;
-  // on a phone the overview is a sheet over a dimmed page, and a tap on the dim closes it (2026-11-15).
+  // The enhanced Global overview has two openers and owns its own dismissal/focus handling in chat.js.
+  // Other header panels continue to close on a tap outside or Escape.
+  var shellOverlays = 'details.oc-more:not(.oc-insight--ticker-bound)[open]';
   document.addEventListener('click', function (e) {
-    var open = document.querySelectorAll('details.oc-more[open]');
+    var open = document.querySelectorAll(shellOverlays);
     for (var i = 0; i < open.length; i++) {
       var d = open[i], pop = d.querySelector('.oc-pop'), sum = d.querySelector('summary');
       if ((pop && pop.contains(e.target)) || (sum && sum.contains(e.target))) continue;
@@ -625,7 +626,7 @@
   });
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
-    var d = document.querySelector('details.oc-more[open]');
+    var d = document.querySelector(shellOverlays);
     if (d) { d.open = false; var s = d.querySelector('summary'); if (s) s.focus(); }
   });
 })();

@@ -91,7 +91,7 @@ t('an embedded page: framed by the site that signed it in, no bar of its own; a 
     const anon = await get('/', { cookie: `ov_embed=${encodeURIComponent('https://openvibe.live')}` });
     // 12-16 (the owner: "access all the other features of our chat system like friends, servers … from the chat tab of
     // live tho, not just global"): signed out in a frame, the app: the rail around Global, Home and New asking to sign in.
-    assert.match(anon.text, /<h1 id="oc-h" class="oc-chan-title">Global chat<\/h1>/, 'signed out in a frame: Global');
+    assert.match(anon.text, /<h1 id="oc-h" class="oc-chan-title">Global<span class="oc-global-title-tail"> chat<\/span><\/h1>/, 'signed out in a frame: Global');
     assert.ok(!/class="oc-hero"/.test(anon.text), "and not Chat's own welcome over it");
     assert.match(anon.text, /<div class="oc-app" data-oc-app/, 'the app around it');
     assert.match(anon.text, /<a class="oc-rail-icon oc-rail-global is-active" href="\/"/, 'Global on the rail');
