@@ -503,14 +503,16 @@ async function afterPost(room, message, user, deps = {}) {
         let lastDelta = 0;
         let pending = null;
         let shown = null;
-        const hold = vibe ? vibeLength.streamer() : null;
+        // One holder for the answer's stream, its posted text and its stopped one (vibe-length.js answer()).
+        const hold = vibe ? vibeLength.answer({ clean: (v) => clean(v, 8000) }) : null;
         const onText = vibe ? (sofar) => {
             pending = sofar;
             const now = Date.now();
             if (now - lastDelta < DELTA_MS) return;
             lastDelta = now;
-            // Never past CHAT_VIBE_CHAT_MAX_WORDS, so the chat never shows words the posted answer takes back.
-            const text = hold(String(pending).slice(0, 8000));
+            // Held to the words CHAT_VIBE_CHAT_MAX_WORDS leaves before the closing notice, so the posted answer (or a
+            // stopped one) never takes back a word the chat showed.
+            const text = hold.stream(String(pending).slice(0, 8000));
             if (text === shown) return;
             shown = text;
             broadcast({ type: 'room_ai_delta', room: room.slug, name: member.name, text });
@@ -526,7 +528,7 @@ async function afterPost(room, message, user, deps = {}) {
         if (controller && controller.signal.aborted) {
             const sofar = clean(pending || '', 7900);
             if (sofar && !own) await require('./vibe').countReply(user);
-            return await say(sofar ? vibeLength.stopped(sofar, STOPPED_MARK) : STOPPED_EMPTY, steps && steps.steps.length ? steps : null);
+            return await say(sofar ? hold.stopped(sofar, STOPPED_MARK) : STOPPED_EMPTY, steps && steps.steps.length ? steps : null);
         }
         // A plain "remember that …" is kept even when the model only promised it (small models often do).
         if (memory !== null && text && !called.has('remember')) {
@@ -598,7 +600,7 @@ async function afterPost(room, message, user, deps = {}) {
         }
         if (vibe) {
             // A person's own Vibe chat: held to CHAT_VIBE_CHAT_MAX_WORDS here, whatever the model wrote (vibe-length.js).
-            const answer = vibeLength.held(text);
+            const answer = hold.final(text);
             if (answer !== text) console.log(`[Vibe] room ${room.id}: an answer held to ${config.ai.vibeChatMaxWords} words`);
             text = `${answer}${receipts}`;
         }
