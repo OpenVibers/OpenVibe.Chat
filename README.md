@@ -588,6 +588,13 @@ socket, sends on Enter and keeps a draft typed while signed out through the sign
   (a stopped answer closes with "Stopped. The rest so far is in your Vibe chat."), and within the 2000 characters Bot
   speaks; cut at a sentence's end or after a whole word. The whole answer stays in the chat, and a replay is held to
   the cap of the moment.
+  `CHAT_VIBE_CHAT_MAX_WORDS` (unset = no cap; 20 to 1500) holds Vibe's answers in a person's own Vibe chat to that many
+  words, separate from the room cap and the voice cap: the answer as it streams, as it is posted (asked on the page,
+  the Dock, by voice, from a DM or as a retry) or stopped, and each model's answer in a comparison. Cut like the voice
+  answer, then "(Shortened to fit. Ask me to go on.)", counted in the words; a code block the cut leaves open is
+  closed. The stream shows only the words the posted answer keeps before that notice, so neither the posted answer nor
+  a stopped one takes back a word the chat showed. Chat's own lines after it (a reminder or a timer it set) stay whole.
+  A log line says when it cut.
 - **API:** `GET /api/chat/vibe` (chats, allowance), `POST /api/chat/vibe { message }` → 201 `{ room, message }`,
   `PATCH /api/chat/vibe/:slug { name }`, `DELETE /api/chat/vibe/:slug`; then the rooms API for messages. People only
   (an API token gets 403).
@@ -626,6 +633,11 @@ for people and for companies, with "direct live support with an agent", "fully m
   most 30 answers a conversation and `CHAT_INBOX_AI_REPLIES_PER_DAY` (500) an inbox a UTC day; then it waits for a
   person. A person's reply takes the conversation (`open`) and Vibe stays quiet in it; resolving it closes it, and the
   visitor's next message starts a new one.
+  `CHAT_INBOX_AI_MAX_SENTENCES` (unset = no cap; 1 to 12) holds each Vibe reply to that many sentences on the reply
+  itself, not only in the prompt: a list counts as one (at most 6 items), a code block or a table counts as one and is
+  kept whole, a line that only gives a source link never counts and survives the cut, and the cut falls between whole
+  sentences (a sentence wrapped over two lines is one, also when the line ends in a title, an abbreviation or an initial).
+  A failed turn's own words, which stand where the reply would, are held to the same cap.
 - **The inbox's people** (an owner and up to 50 agents, added by username; a person makes at most 10 inboxes) work at
   `/inbox/:id`: conversations down the left (Active, Waiting, Resolved), live over the chat socket (`inbox_watch`),
   replies on Enter. The owner's settings page shows the tag, the greeting, colour, Vibe's instructions and pages, and
@@ -1076,7 +1088,7 @@ left OpenVibe.Sites, and this repository's vhost serves it.
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.506.0
+- openvibe-contracts: v0.510.0
 - openvibe-sdk: v0.249.0
-- openvibe-shared: v4.528.0
+- openvibe-shared: v4.532.0
 <!-- versions:end -->

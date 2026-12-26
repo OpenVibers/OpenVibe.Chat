@@ -52,6 +52,7 @@ const wordFilter = require('../chat/word-filter');
 const permissions = require('../auth/permissions');
 const linkCards = require('../chat/link-cards');
 const linkPreviews = require('../chat/link-previews');
+const { uniqueThreadId, threadOf, ensureRoomThreadId } = require('../chat/thread-ref');
 
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/;
 const RESERVED = new Set(['global', 'new', 'rooms', 'settings', 'messages', 'updates', 'auth', 'api', 'admin', 'staff', 'help', 'system', 'ice-servers']);
@@ -107,8 +108,10 @@ function slugify(name) {
 
 async function publicRoom(r, extra = {}) {
     if (!r) return null;
+    const room = await ensureRoomThreadId(db, r);
     return {
-        id: r.id, slug: r.slug, name: r.name, topic: r.topic || null, kind: kindOf(r), visibility: r.visibility,
+        id: room.id, slug: room.slug, name: room.name, topic: room.topic || null, kind: kindOf(room), visibility: room.visibility,
+        thread: threadOf(room),
         ...(kindOf(r) === 'call' ? { join_role: joinRoleOf(r), call_channel: `room-${r.slug}` } : {}),
         slow_seconds: r.slow_seconds, message_count: r.message_count, last_message_at: r.last_message_at,
         link_previews: r.link_previews !== false,
@@ -186,9 +189,10 @@ async function create(user, { name, slug, topic, visibility = 'public', kind = '
     if (owned >= MAX_ROOMS_PER_OWNER && !isStaff(user)) fail(429, 'rooms.too_many', `You can own up to ${MAX_ROOMS_PER_OWNER} rooms`);
     if (await bySlug(s)) fail(409, 'rooms.taken', 'That room address is taken');
     const t = topic ? String(topic).replace(/\s+/g, ' ').trim().slice(0, 200) : null;
+    const threadId = await uniqueThreadId(db);
     const id = await db.tx(async () => {
-        const r = await db.run('INSERT INTO rooms (slug, name, topic, kind, visibility, owner_id, owner_subject, join_role) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-            [s, n, t, kind, visibility, user.id, user.subject_id || null, kind === 'call' ? (join_role || JOIN_ROLE.call) : null]);
+        const r = await db.run('INSERT INTO rooms (slug, name, topic, kind, visibility, owner_id, owner_subject, join_role, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [s, n, t, kind, visibility, user.id, user.subject_id || null, kind === 'call' ? (join_role || JOIN_ROLE.call) : null, threadId]);
         await db.run("INSERT INTO room_members (room_id, user_id, role, last_seen_at) VALUES (?, ?, 'owner', ov_now())", [r.lastInsertRowid, user.id]);
         return Number(r.lastInsertRowid);
     });
