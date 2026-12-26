@@ -46,6 +46,8 @@ function provenChildren(links, tables, keys) {
 // Whether one of Chat's own export or erase statements targets this table and picks a person's rows.
 const TARGET = /^\s*(?:SELECT\b[\s\S]*?\bFROM|DELETE\s+FROM|UPDATE)\s+([a-z_][a-z0-9_]*)/i;
 const handles = (statements, table) => statements.some((text) => (TARGET.exec(text) || [])[1] === table && /@(?:s|ids|persons|authors)\b/.test(text));
+// Whether one of those statements on this table goes by this column.
+const goesBy = (statements, table, column) => statements.some((text) => (TARGET.exec(text) || [])[1] === table && new RegExp(`\\b${column}\\b`).test(text));
 
 t('boot', async () => {
     h = await boot();
@@ -161,21 +163,29 @@ t('a task child is declared only where the schema proves it, never by name alone
     const keys = await cascadingKeys(d);
     assert.ok(COVERAGE.taskKeyed.length > 0, 'at least one proven task child');
     for (const l of COVERAGE.taskKeyed) assert.deepStrictEqual(typeof l === 'object' && Object.keys(l).sort(), ['key', 'parent', 'table'], `${JSON.stringify(l)}: { table, key, parent }, not a bare name`);
-    const proven = provenChildren(COVERAGE.taskKeyed, COVERAGE.tables, keys);
+    const owned = COVERAGE.tables.map((e) => e.table);
+    const proven = provenChildren(COVERAGE.taskKeyed, owned, keys);
     for (const l of COVERAGE.taskKeyed) assert.ok(proven.has(l.table), `${l.table}.${l.key} is a cascading foreign key to ${l.parent}, and ${l.parent} is owned`);
     // Each table named in `tables` is one Chat's own export or erase picks a person's rows from.
-    for (const table of COVERAGE.tables) assert.ok(handles(STATEMENTS, table), `${table}: no export or erase statement in server/chat/account-data.js picks a person's rows from it`);
+    for (const table of owned) assert.ok(handles(STATEMENTS, table), `${table}: no export or erase statement in server/chat/account-data.js picks a person's rows from it`);
+    // Each entry names the columns it is handled by (openvibe-sdk refuses a bare name), and a statement on that table
+    // goes by each of them; a column it exempts is not also claimed as handled.
+    for (const e of COVERAGE.tables) {
+        assert.ok(e && typeof e === 'object' && Array.isArray(e.handles) && e.handles.length && !('subject' in e), `${JSON.stringify(e)}: { table, handles: [columns] }, not a bare name`);
+        for (const c of e.handles) assert.ok(goesBy(STATEMENTS, e.table, c), `${e.table}.${c}: no export or erase statement on ${e.table} goes by it`);
+        for (const c of e.handles) assert.ok(!(`${e.table}.${c}` in COVERAGE.exempt), `${e.table}.${c}: handled and exempted both`);
+    }
     // Each table is covered one way only.
-    const all = [...COVERAGE.tables, ...COVERAGE.taskKeyed.map((l) => l.table), ...Object.keys(COVERAGE.exempt)];
+    const all = [...owned, ...COVERAGE.taskKeyed.map((l) => l.table), ...Object.keys(COVERAGE.exempt)];
     assert.deepStrictEqual(all.filter((x, i) => all.indexOf(x) !== i), [], 'covered one way only');
     for (const [table, why] of Object.entries(COVERAGE.exempt)) assert.ok(typeof why === 'string' && why.trim().length > 20, `${table}: an exemption says why`);
 
     // Controls. A real cascading key to a parent nobody owns (an exempt table) does not hold, nor does a link the
     // schema lacks, nor a chain whose first link is missing.
     assert.ok(keys.has('dm_view_preferences.conversation_id>dm_conversations'), 'the key exists');
-    assert.strictEqual(provenChildren([{ table: 'dm_view_preferences', key: 'conversation_id', parent: 'dm_conversations' }], COVERAGE.tables, keys).size, 0, 'an unowned parent proves nothing');
-    assert.strictEqual(provenChildren([{ table: 'vibe_memory', key: 'user_id', parent: 'rooms' }], COVERAGE.tables, keys).size, 0, 'no foreign key, no child');
-    assert.strictEqual(provenChildren([{ table: 'vibe_canvas_versions', key: 'canvas_id', parent: 'vibe_canvases' }], COVERAGE.tables, keys).size, 0, 'a broken chain proves nothing');
+    assert.strictEqual(provenChildren([{ table: 'dm_view_preferences', key: 'conversation_id', parent: 'dm_conversations' }], owned, keys).size, 0, 'an unowned parent proves nothing');
+    assert.strictEqual(provenChildren([{ table: 'vibe_memory', key: 'user_id', parent: 'rooms' }], owned, keys).size, 0, 'no foreign key, no child');
+    assert.strictEqual(provenChildren([{ table: 'vibe_canvas_versions', key: 'canvas_id', parent: 'vibe_canvases' }], owned, keys).size, 0, 'a broken chain proves nothing');
     // dm_conversations is erased only when left empty, not by a person's rows: it could not pass as handled.
     assert.ok(!handles(STATEMENTS, 'dm_conversations') && 'dm_conversations' in COVERAGE.exempt, 'dm_conversations is exempted with its reason, not claimed');
     // The child is what the guard is about: the version table names a person and needs its cover; the canvas does not.
