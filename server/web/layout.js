@@ -50,6 +50,15 @@ const PAIRS = (() => {
         return d && pairs[d[1]] ? { pairs, def: d[1] } : null;
     } catch { return null; }
 })();
+// A custom theme on a newer link is kept by the loader with the link's painted colours as its own (adoptLook: more than
+// eight safe colours, an id it accepts), so when that theme is what this page shows (Manual, or on Auto its mode is this
+// device's: MODES, else its --color-scheme) the finished page wears the link's paint, a preview's too. A newer Ocean
+// Deep customized on Manual, followed from a tab previewing Paper, painted the dark Paper kept here (Hacker) until the
+// loader painted Paper (review of #1143, point 3 of the third round).
+const MODES = (() => {
+    try { return JSON.parse(LOADER_SRC.match(/const MODES = (\{[^}]+\});/)[1].replace(/'/g, '"')); } catch { return null; }
+})();
+const SCHEME_AT = require('openvibe-shared/look-boot').KEYS.indexOf('--color-scheme');
 const LINK_TAKEN = 'if(L&&L.v===1)P=L.p}';
 const LINK_IF_NEWER = 'if(L&&L.v===1){var N=Date.now(),C=function(x){x=Number(x)||0;return x>N+6e4?N:x},'
     + "R=function(k){try{var o=JSON.parse(localStorage.getItem(k)||'null');return o&&typeof o==='object'?o:null}catch(e){return null}},"
@@ -60,6 +69,10 @@ const LINK_IF_NEWER = 'if(L&&L.v===1){var N=Date.now(),C=function(x){x=Number(x)
     + "W=U&&typeof matchMedia==='function'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):'',"
     + "Y=typeof x==='string'&&!!L.t&&(!!A['data-ov-season']||(x===L.t&&!U)||(U&&(!W||!M||M===W)&&(x===L.t||!!F&&(F[L.t]?x===F[L.t]"
     + `:(x===${JSON.stringify(PAIRS ? PAIRS.def : '')}||x===${JSON.stringify(PAIRS ? PAIRS.pairs[PAIRS.def] : '')})))));`
+    + `var O=${MODES ? JSON.stringify(MODES) : 'null'},B=L.p&&typeof L.p==='object'&&Array.isArray(L.p.k)?L.p.k:null,n=0,i,`
+    + "Z=!!L.c&&T>t&&!!B&&/^[a-z0-9][a-z0-9-]{0,63}$/.test(String(L.t||''))"
+    + `&&(!U||!!O&&(O[L.t]||(String(B[${SCHEME_AT}]||'')==='light'?'light':'dark'))===(W||'dark'));`
+    + "if(Z)for(i=0;i<K.length;i++)if(String(B[i]||'')&&ok.test(String(B[i]||'')))n++;if(n<9)Z=false;Y=Y||Z;"
     + "if(Q)for(j in L.d)if(j!=='at'&&String(L.d[j])!==String(q[j]))Q=false;"
     + 'if(Y&&(T>t||D>s)&&(T>=t||H)&&(D>=s||Q))P=L.p}}';
 const SHARED_BOOT = require('openvibe-shared/look-boot').BOOT;
