@@ -21,6 +21,7 @@ const db = require('../db/database');
 const config = require('../config');
 const wordFilter = require('../chat/word-filter');
 const linkCards = require('../chat/link-cards');
+const { capSentences } = require('./reply-length');
 const { pageInt } = require('../chat/route-params');
 
 class InboxError extends Error { constructor(status, code, message) { super(message); this.status = status; this.code = code; } }
@@ -699,7 +700,10 @@ async function aiAnswer(inbox, convId, deps = {}) {
         const answer = text.replace(HANDOFF_RE, '').trim();
         await db.run(`INSERT INTO inbox_ai_usage (inbox_id, day, replies) VALUES (?, ?, 1) ON CONFLICT (inbox_id, day) DO UPDATE SET replies = inbox_ai_usage.replies + 1`, [inbox.id, today()]);
         await db.run('UPDATE inbox_conversations SET ai_replies = ai_replies + 1 WHERE id = ?', [conv.id]);
-        const posted = answer ? await say(answer) : null;
+        // The widget's "one to four sentences" held on the reply itself (CHAT_INBOX_AI_MAX_SENTENCES; unset = as it came).
+        const held = capSentences(answer, config.inbox.aiMaxSentences);
+        if (held.cut) console.info(`[Inbox] ${inbox.id}: Vibe's reply held to ${config.inbox.aiMaxSentences} sentences`);
+        const posted = held.text ? await say(held.text) : null;
         if (wants && people) await setStatusRow(conv, 'waiting', deps);
         return posted;
     } finally {
@@ -716,7 +720,9 @@ function actorWords(err) {
     if (err && err.code === 'actor.off') return 'The assistant is not available on this site right now. Please try again later.';
     if (err && err.code === 'actor.not_allowed') return 'The answer needs a fresh sign-in. Sign in again and send once more.';
     const detail = err && (err.detail || err.message);
-    if (detail) return String(detail).slice(0, 500);
+    // The task's own words stand where Vibe's reply would: the widget's sentence cap holds them too.
+    const held = detail ? capSentences(String(detail), config.inbox.aiMaxSentences).text.slice(0, 500) : '';
+    if (held) return held;
     return 'Vibe could not answer just now. Nothing was charged. Please try again in a moment.';
 }
 

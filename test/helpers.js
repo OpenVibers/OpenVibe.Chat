@@ -242,7 +242,10 @@ async function boot({ env = {} } = {}) {
         if (req.url === '/api/.well-known/jwks') return res.end(JSON.stringify({ public_key: keys.publicKey }));
         if (req.url === '/api/notifications/unread-count') {
             if (netUnread == null) { res.statusCode = 404; return res.end('{}'); }
-            return res.end(JSON.stringify({ unread: netUnread }));
+            // { raw }: the Network answers 200 with exactly that body (a malformed answer).
+            if (netUnread && typeof netUnread === 'object' && 'raw' in netUnread) return res.end(netUnread.raw);
+            // The Network's own answer (OpenVibe.Network server/notifications/routes.js: res.json({ ok: true, count })).
+            return res.end(JSON.stringify({ ok: true, count: netUnread }));
         }
         res.statusCode = 404; res.end('{}');
     });
@@ -262,6 +265,7 @@ async function boot({ env = {} } = {}) {
         bans: [],                  // rows
         settings: { tts_enabled: true, tts_per_user_voices: true, gif_tenor_api_key: '' },
         decor: new Map(),          // userId → { cosmetic, tag }
+        onDecor: null,             // async (ids) => 'fail' | void: hold or fail a /decor read
         anon: new Map(),           // ip → { num, first_seen }
         effects: [],               // { name, body }
         down: false,               // Live refuses: every connection is dropped at once
@@ -331,12 +335,13 @@ async function boot({ env = {} } = {}) {
                 if (!u) return send(404, { error: 'User not found' });
                 return send(200, { id: u.id, username: u.username, display_name: u.display_name, messageCount: 0, followerCount: 0, followingCount: 0, ...(Number(url.searchParams.get('viewer_id')) === u.id ? { last_seen: 'x' } : {}) });
             }
-            if (q === '/streams') return send(200, { rows: pageOf(live.streams) });
-            if (q === '/streams/active') return send(200, { rows: [...live.streams.values()].filter((s) => s.is_live) });
+            const withPublic = (s) => ({ ...s });
+            if (q === '/streams') return send(200, { rows: pageOf(live.streams).map(withPublic) });
+            if (q === '/streams/active') return send(200, { rows: [...live.streams.values()].filter((s) => s.is_live).map(withPublic) });
             if ((m = /^\/streams\/(\d+)$/.exec(q))) {
                 const s = live.streams.get(Number(m[1]));
                 if (!s) return send(200, { stream: null });
-                return send(200, { stream: s, owner: live.users.get(s.user_id) || null, managed_stream: s.managed_stream_id ? live.managed.get(s.managed_stream_id) || null : null, channel: s.channel_id ? live.channels.get(s.channel_id) : [...live.channels.values()].find((c) => c.user_id === s.user_id) || null });
+                return send(200, { stream: { ...s }, owner: live.users.get(s.user_id) || null, managed_stream: s.managed_stream_id ? live.managed.get(s.managed_stream_id) || null : null, channel: s.channel_id ? live.channels.get(s.channel_id) : [...live.channels.values()].find((c) => c.user_id === s.user_id) || null });
             }
             if (q === '/managed-streams') return send(200, { rows: pageOf(live.managed) });
             if (q === '/channels') return send(200, { rows: pageOf(live.channels) });
@@ -353,6 +358,8 @@ async function boot({ env = {} } = {}) {
                 return send(200, { version, bans: live.bans });
             }
             if (q === '/decor') {
+                // A test may hold a decor read (Live slow) or fail it (Live erring): live.onDecor(ids) → 'fail' | anything.
+                if (live.onDecor && (await live.onDecor((body.user_ids || []).map(Number))) === 'fail') return send(503, { error: 'decor unavailable' });
                 const decor = {};
                 for (const id of body.user_ids || []) decor[id] = live.decor.get(Number(id)) || { cosmetic: {}, tag: null };
                 if (live.decorHold) await live.decorHold(decor);
@@ -473,7 +480,7 @@ async function boot({ env = {} } = {}) {
         consent: netConsent,
         aiTraining: netAiTraining,
         /** What the Network answers for a person's unread count (null: it does not answer). */
-        setNetUnread(n) { netUnread = n; },
+        setNetUnread(n) { netUnread = n; },   // a count, null (404), or { raw } (200 with that body)
         netIdentity,
         netFriends,
         userSeq: 0,

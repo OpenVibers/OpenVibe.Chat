@@ -42,7 +42,7 @@
  * subscriptions  isSubscriber(uid, streamerId), subscriberState(…) → true | false | null (unknown),
  *                ensureSubscriber(…) (sub-only chat; Live's active channel subscriptions)
  * approvals      isIpApproved(channelId, ip), approveIp(channelId, ip, by, source) (effect)
- * decor          getCosmeticProfile(uid), getTagProfile(uid), ensureDecor(ids)
+ * decor          getCosmeticProfile(uid), getTagProfile(uid), ensureDecor(ids), cachedCosmetic(uid)
  * settings       getSetting(key), ensureSettings(), setSettings(map, actor) (effect)
  * anon           resolveAnon(ip) → { num, first_seen }, getAnonFirstSeen(ip), anonFirstSeenByNum(num)
  * warm-up        warm({ user, streamId, channelUserId, ip })
@@ -249,7 +249,7 @@ class Swr {
 // ── Projections (SQLite) ────────────────────────────────────────────────────────────────────
 
 const USER_COLS = ['id', 'username', 'display_name', 'avatar_url', 'profile_color', 'role', 'is_banned', 'ban_reason', 'is_owner', 'created_at', 'subject_id', 'identity_revision'];
-const STREAM_COLS = ['id', 'user_id', 'channel_id', 'managed_stream_id', 'broadcast_id', 'title', 'is_live', 'started_at', 'ended_at', 'created_at', 'unlisted'];
+const STREAM_COLS = ['id', 'user_id', 'channel_id', 'managed_stream_id', 'broadcast_id', 'title', 'is_live', 'started_at', 'ended_at', 'created_at', 'unlisted', 'archive_public'];
 const MS_COLS = ['id', 'user_id', 'slug', 'title', 'sort_order', 'created_at', 'unlisted'];
 
 /**
@@ -334,6 +334,10 @@ async function upsertRows(table, cols, rows) {
                 // the identity_revision CASE in the SQL above keeps the
                 // username/display_name pair atomic against stale syncs.
                 if (typeof r.display_name !== 'string' || !r.display_name.trim()) r = { ...r, display_name: r.username };
+            } else if (table === 'ctx_streams') {
+                // archive_public is NOT NULL: an older Live that omits the field (or a missing
+                // value) leaves the stream unconfirmed (0), never a failed sync and never public.
+                r = { ...r, archive_public: Number(r.archive_public) === 1 ? 1 : 0 };
             }
             await st.run(...cols.map((c) => (r[c] === undefined ? null : (typeof r[c] === 'boolean' ? (r[c] ? 1 : 0) : r[c]))), now);
         }
@@ -479,6 +483,9 @@ const _streamFetch = new Swr(TTL.streamRow, async (sid) => {
         if (data.owner) await upsertUser(data.owner);
         if (data.managed_stream) await upsertRows('ctx_managed_streams', MS_COLS, [data.managed_stream]);
         if (data.channel) await upsertRows('ctx_channels', CHANNEL_COLS, [data.channel]);
+    } else {
+        // Live no longer returns the row (missing/withdrawn): withdraw any cached archive confirmation.
+        await db.run('UPDATE ctx_streams SET archive_public = 0 WHERE id = ?', [sid]).catch(() => {});
     }
     return !!data.stream;
 });
@@ -789,24 +796,46 @@ function invalidateDecor(userId, decor) {
     _decor.delete(id);
     if (decor && typeof decor === 'object') _decor.set(id, { cosmetic: decor, tag: old?.value?.tag || null });
 }
+/**
+ * Load the decor of these people (one Live read per 200 misses). A person whose read is already on its way (another
+ * caller's batch, or a peek's refresh) waits for that read instead of asking Live again, and each batch is registered
+ * as every one of its people's read in flight, so a peek during it does not start a second read either. An
+ * announcement (invalidateDecor) that lands while Live is answering wins over that answer.
+ */
 async function ensureDecor(ids) {
     const want = [...new Set((ids || []).map(Number).filter(Boolean))];
-    const stale = want.filter((id) => { const h = _decor.map.get(id); return !h || Date.now() - h.at > TTL.decor; });
+    const waiting = [], stale = [];
+    for (const id of want) {
+        const h = _decor.map.get(id);
+        if (h && Date.now() - h.at <= TTL.decor) continue;
+        if (_decor.inflight.has(id)) waiting.push(_decor.inflight.get(id).catch(() => {}));
+        else stale.push(id);
+    }
     for (let i = 0; i < stale.length; i += 200) {
         const chunk = stale.slice(i, i + 200);
         const versions = new Map(chunk.map((id) => [id, _decor.version(id)]));
-        try {
-            const data = await read('/decor', { user_ids: chunk });
+        const batch = read('/decor', { user_ids: chunk }).then((data) => {
+            const got = data.decor || {};
             for (const id of chunk) {
                 // An equip/unequip announcement landed while Live was answering: keep the announced decor.
                 if (_decor.version(id) !== versions.get(id)) continue;
-                _decor.set(id, (data.decor || {})[id] || { cosmetic: {}, tag: null });
+                _decor.set(id, got[id] || { cosmetic: {}, tag: null });
             }
-        } catch (err) { console.warn('[LiveContext] decor:', err.message); break; }
+            return got;
+        });
+        for (const id of chunk) {
+            const one = batch.then((got) => { const hit = _decor.map.get(id); return hit ? hit.value : (got[id] || { cosmetic: {}, tag: null }); });
+            _decor.inflight.set(id, one);
+            one.catch(() => {}).finally(() => { if (_decor.inflight.get(id) === one) _decor.inflight.delete(id); });
+        }
+        try { await batch; } catch (err) { console.warn('[LiveContext] decor:', err.message); break; }
     }
+    await Promise.all(waiting);
 }
 /** cosmetics.getCosmeticProfile(userId): { nameFX, particleFX, hatFX, badgeFX, voiceFX } (empty until warm). */
 function getCosmeticProfile(userId) { const d = _decor.peek(Number(userId)); return (d && d.cosmetic) || {}; }
+/** The cosmetics cached for this person (stale or not), never asking Live: for a caller that already ran ensureDecor. */
+function cachedCosmetic(userId) { const h = _decor.map.get(Number(userId)); return (h && h.value && h.value.cosmetic) || {}; }
 /** tags.getTagProfile(userId): the equipped tag or null. */
 function getTagProfile(userId) { const d = _decor.peek(Number(userId)); return (d && d.tag) || null; }
 
@@ -988,12 +1017,22 @@ async function warm({ user, streamId, channelUserId, ip } = {}) {
 async function syncTable(kind, table, cols, { full = false } = {}) {
     let after = full ? 0 : ((await db.get(`SELECT COALESCE(MAX(id), 0) AS m FROM ${table}`))?.m || 0);
     let total = 0;
+    const seen = full && table === 'ctx_streams' ? new Set() : null;
     for (let pages = 0; pages < 10000; pages++) {
         const data = await read(`/${kind}?after_id=${after}&limit=${PAGE}`);
         const rows = data.rows || [];
+        if (seen) for (const r of rows) if (r && r.id != null) seen.add(Number(r.id));
         total += await upsertRows(table, cols, rows);
         if (rows.length < PAGE) break;
         after = rows[rows.length - 1].id;
+    }
+    if (seen) {
+        // A full stream sync is the complete Live list: any cached positive Live no longer returns
+        // (deleted/missing/withdrawn) is cleared, so stale confirmations cannot keep chat archived.
+        const cached = await db.all('SELECT id FROM ctx_streams WHERE archive_public = 1');
+        for (const r of cached) {
+            if (!seen.has(Number(r.id))) await db.run('UPDATE ctx_streams SET archive_public = 0 WHERE id = ?', [Number(r.id)]);
+        }
     }
     return total;
 }
@@ -1018,7 +1057,8 @@ async function syncActiveStreams() {
     // polls (and were not "recently ended" either): mark them offline.
     const liveNow = new Set((data.rows || []).filter((r) => r.is_live).map((r) => Number(r.id)));
     for (const r of await db.all('SELECT id FROM ctx_streams WHERE is_live = 1')) {
-        if (!liveNow.has(Number(r.id))) await db.run('UPDATE ctx_streams SET is_live = 0 WHERE id = ?', [r.id]);
+        // A live row Live stopped returning without ever reporting it ended is gone/withdrawn.
+        if (!liveNow.has(Number(r.id))) await db.run('UPDATE ctx_streams SET is_live = 0, archive_public = 0 WHERE id = ?', [r.id]);
     }
     const ended = [];
     for (const id of _announcedLive) if (!liveNow.has(id)) { _announcedLive.delete(id); ended.push(id); }
@@ -1239,7 +1279,7 @@ module.exports = {
     // bans, follows, approvals, decor
     isUserBanned, getIpBan, isIpBanned, invalidateBans, refreshBans,
     isFollowing, isIpApproved, approveIp, invalidateApprovals,
-    getCosmeticProfile, getTagProfile, ensureDecor, invalidateDecor,
+    getCosmeticProfile, getTagProfile, ensureDecor, cachedCosmetic, invalidateDecor,
     // settings, anon
     getSetting, ensureSettings, setSettings,
     resolveAnon, peekAnon, getAnonFirstSeen, ensureAnonFirstSeen, anonFirstSeenByNum, fetchTtsAudio,

@@ -81,6 +81,30 @@ async function llmsWith(archivePages) {
         const sitemap = await follow('/logs/sitemap.xml');
         assert.equal(sitemap.status, 200, '/logs/sitemap.xml answers');
         assert.match(sitemap.type, /^application\/xml/);
+        // A channel-only day cannot create a Global sitemap URL or take a grouping slot.
+        const now = Date.now();
+        const dayAgo = (n) => new Date(now - n * 86400000).toISOString().slice(0, 10);
+        const channelOnly = dayAgo(1), mixed = dayAgo(2), globalOnly = dayAgo(3);
+        await db.run('INSERT INTO ctx_streams (id, user_id, archive_public) VALUES (9102, 9101, 1)');
+        const seedDay = (day, global) => db.run(`INSERT INTO chat_messages
+            (stream_id, user_id, username, message, message_type, is_global, is_deleted, is_filtered, subject_id, timestamp)
+            VALUES (?, 9101, 'zedalpha', 'sitemap day fixture', 'chat', ?, 0, 0, ?, ?)`,
+        [global ? null : 9102, global ? 1 : 0, SA, `${day}T12:00:00.000Z`]);
+        await seedDay(channelOnly, false);
+        await seedDay(mixed, false);
+        await seedDay(mixed, true);
+        await seedDay(globalOnly, true);
+        const groupedSitemap = await follow('/logs/sitemap.xml');
+        assert.equal(groupedSitemap.status, 200);
+        assert.ok(!groupedSitemap.text.includes(`/logs/global/${channelOnly}`), 'channel-only day is not listed as Global');
+        assert.ok(groupedSitemap.text.includes(`/logs/global/${globalOnly}`), 'Global-only day stays listed');
+        assert.equal(groupedSitemap.text.split(`/logs/global/${mixed}`).length - 1, 1, 'the mixed day is listed once');
+        const archive = require('../server/archive/archive').createChatArchive(db);
+        const days = await archive.publicDays({ since: globalOnly, until: dayAgo(0), limit: 2 });
+        assert.deepEqual(days.global, [mixed, globalOnly], 'channel-only messages do not consume the cap');
+        assert.equal(days.truncated, false);
+        const bounded = await archive.publicDays({ since: mixed, until: channelOnly, limit: 2 });
+        assert.deepEqual(bounded.global, [mixed], 'include the since day and exclude the until day');
         // Execute both emitted archive JSON recipes against the mounted app and follow the seeded result
         // from the API to its HTML permalink.
         const apiRecipes = [...on.text.matchAll(/^curl -fsS "([^"]+)" \| jq '([^']+)'$/gm)]
