@@ -29,8 +29,10 @@ function archiveChatKept(alias, contextSubject = ctxSubjectOf(alias)) {
         AND NOT EXISTS (SELECT 1 FROM archive_opt_outs o WHERE o.subject_id = COALESCE(${alias}.subject_id, ${contextSubject}))`;
 }
 
-// Only global chat is archived today: a channel/stream ID does not prove publicity.
-function archiveChatPlace(alias, contextSubject = ctxSubjectOf(alias)) {
+// The scope defaults to Global chat only: a channel/stream ID does not prove publicity. The public archive passes its own
+// scope (server/archive/archive.js CHAT_SCOPED: Global plus the streams Live confirms public); the Global timeline keeps
+// the default.
+function archiveChatPlace(alias, contextSubject = ctxSubjectOf(alias), scope = `${alias}.is_global = 1`) {
     const sourcePlatform = relaySourcePlatform(alias);
     const relayName = trim(`coalesce(${alias}.username, '')`);
     const bracketPlatform = platform(`substring(${relayName} from '^\\[([A-Za-z]+)\\]')`);
@@ -41,7 +43,7 @@ function archiveChatPlace(alias, contextSubject = ctxSubjectOf(alias)) {
     // name_key is folded by JavaScript (nameKeyOf, logRelayMessage); username is COLLATE "C", whose lower() folds ASCII
     // only, so the chat copy's handle is folded with the ICU root collation (as server/chat/internal-reads.js does).
     const relayKey = `lower((${trim(relayHandle)}) COLLATE "und-x-icu")`;
-    return `COALESCE(${alias}.is_filtered, 0) = 0 AND ${alias}.auto_delete_at IS NULL AND ${alias}.is_global = 1
+    return `COALESCE(${alias}.is_filtered, 0) = 0 AND ${alias}.auto_delete_at IS NULL AND (${scope})
         AND (${alias}.user_id IS NULL OR COALESCE(${alias}.subject_id, ${contextSubject}) IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM hidden_relay_users hr
             WHERE (hr.channel_id IS NULL OR hr.channel_id = ${relayChannel})

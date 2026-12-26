@@ -52,6 +52,7 @@ const { archiveChatKept, archiveChatPlace, relaySourcePlatform, offDuring, LOG_O
  */
 const { platformOf } = require('../chat/relay-visibility');
 const { createBlackouts, BAR } = require('./blackouts');
+const { listedSql } = require('../live-context');
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ROOM_KINDS = "('community', 'party')";
 
@@ -159,9 +160,20 @@ function createChatArchive(db) {
     }
 
     const sourcePlatform = relaySourcePlatform('cm');
-    // The place and kept halves of a public Global line (server/archive/chat-eligibility.js); removed() asks them apart.
+    // Live confirms which streams are public broadcasts (ctx_streams.archive_public = 1 from Live's
+    // chat-context projection): global chat and confirmed stream-channel chat enter the archive,
+    // unconfirmed stream rows stay out. A stream or channel id alone still proves no publicity.
+    // An unlisted stream (its own row or its slot now, live-context listedSql, migration 0130) stays out
+    // too, like everywhere else public: a slot switched to unlisted hides its chat from the next slot
+    // sync, before Live's next read of the stream rows withdraws archive_public.
+    const STREAM_OWNER = `COALESCE((SELECT s2.user_id FROM ctx_streams s2 WHERE s2.id = cm.stream_id), cm.channel_user_id)`;
+    const CHANNEL_HANDLE = `lower(COALESCE((SELECT u2.username FROM ctx_users u2 WHERE u2.id = ${STREAM_OWNER}), ''))`;
+    const CHAT_SCOPED = `(cm.is_global = 1 OR (cm.is_global = 0 AND cm.stream_id IS NOT NULL AND EXISTS (SELECT 1 FROM ctx_streams cs LEFT JOIN ctx_managed_streams cms ON cms.id = cs.managed_stream_id
+        WHERE cs.id = cm.stream_id AND cs.archive_public = 1 AND ${listedSql('cs', 'cms')})))`;
+    // The place and kept halves of a public line (server/archive/chat-eligibility.js); removed() asks them apart. The place
+    // half carries CHAT_SCOPED, so every chat read here is held to Global plus Live-confirmed, listed stream chat.
     const CHAT_KEPT = archiveChatKept('cm', 'cu.subject_id');
-    const CHAT_PLACE = `${archiveChatPlace('cm', 'cu.subject_id')} AND cm.message_type = 'chat'`;
+    const CHAT_PLACE = `${archiveChatPlace('cm', 'cu.subject_id', CHAT_SCOPED)} AND cm.message_type = 'chat'`;
     const CHAT_PUBLIC = `${CHAT_KEPT} AND ${CHAT_PLACE}`;
     const platformFilter = (v, parts, params) => {
         const want = platformOf(v);
@@ -246,8 +258,8 @@ function createChatArchive(db) {
         const black = await blackouts.load();
         const platform = opts.platform ? (platformOf(opts.platform) || String(opts.platform)) : null;
         const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform, relayOnly: scope === 'relay' }) : null;
-        // Channel/stream scope: deliberately empty until Live confirms a stream is
-        // public (see publicArchiveChat) -- a channel id alone proves no visibility.
+        // Channel/stream scope: only streams Live confirms public (CHAT_SCOPED, in
+        // CHAT_PUBLIC) -- a channel id alone proves no visibility.
         const after = timeBound(opts.after, 'after'), before = timeBound(opts.before, 'before');
         const timePred = (expr, params) => {
             const parts = [];
@@ -270,12 +282,21 @@ function createChatArchive(db) {
         // A room/server/channel filter names rooms only: returning global rows beside it
         // would answer a different question than the caller asked.
         const roomFilter = opts.roomId != null || opts.roomSlug || opts.serverSlug || opts.standalone || opts.channelSlug;
-        const wantChat = (!scope || scope === 'global') && !roomFilter;
+        const channelScope = scope === 'channel';
+        const channelName = opts.channel != null && opts.channel !== '' ? String(opts.channel).toLowerCase() : null;
+        const wantChat = !roomFilter && (!scope || scope === 'global' || channelScope);
         const wantRoom = !platform && (!scope || scope === 'room');
         const wantLog = opts.includeRelay !== false && (!scope || scope === 'relay') && !roomFilter;
         if (wantChat) {
             const params = [];
             const parts = [CHAT_PUBLIC];
+            if (channelScope) {
+                parts.push('cm.is_global = 0');
+                if (!channelName) parts.push('1 = 0');
+                else { parts.push(`${CHANNEL_HANDLE} = ?`); params.push(channelName); }
+            } else if (scope === 'global') {
+                parts.push('cm.is_global = 1');
+            }
             if (personP) { if (personP.chatSql) { parts.push(personP.chatSql); params.push(...personP.chatParams); } else parts.push('1 = 0'); }
             if (platform) platformFilter(platform, parts, params);
             parts.push(...timePred('cm.timestamp', params), ...searchPred('cm.message', params));
@@ -381,12 +402,28 @@ function createChatArchive(db) {
                 before = await db.all(`${ROOM_COLS} FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${where} AND (ov_ts(rm.created_at) < ov_ts(?) OR (ov_ts(rm.created_at) = ov_ts(?) AND rm.id < ?)) ORDER BY ov_ts(rm.created_at) DESC, rm.id DESC LIMIT ?`, [target.room_id, target.ts, target.ts, target.numeric_id, n]);
                 after = await db.all(`${ROOM_COLS} FROM room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id WHERE ${where} AND (ov_ts(rm.created_at) > ov_ts(?) OR (ov_ts(rm.created_at) = ov_ts(?) AND rm.id > ?)) ORDER BY ov_ts(rm.created_at) ASC, rm.id ASC LIMIT ?`, [target.room_id, target.ts, target.ts, target.numeric_id, n]);
             } else {
-                // Neighbors stay in the target's PROVEN scope: fetchRaw already
-                // required global visibility, so a global target's channel/stream
-                // ids never widen the context to unverified stream chat.
-                const where = `${CHAT_PUBLIC}`;
-                before = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (ov_ts(cm.timestamp) < ov_ts(?) OR (ov_ts(cm.timestamp) = ov_ts(?) AND cm.id < ?)) ORDER BY ov_ts(cm.timestamp) DESC, cm.id DESC LIMIT ?`, [target.ts, target.ts, target.numeric_id, n]);
-                after = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (ov_ts(cm.timestamp) > ov_ts(?) OR (ov_ts(cm.timestamp) = ov_ts(?) AND cm.id > ?)) ORDER BY ov_ts(cm.timestamp) ASC, cm.id ASC LIMIT ?`, [target.ts, target.ts, target.numeric_id, n]);
+                // Neighbors stay in the target's PROVEN scope in both directions: a global
+                // target sees only global rows; a channel target sees only its channel's
+                // confirmed public rows (never Global or another channel).
+                let scopeWhere;
+                let scopeParams = [];
+                if (target._is_global) {
+                    scopeWhere = 'cm.is_global = 1';
+                } else {
+                    let ownerId = null;
+                    if (target.stream_id != null) {
+                        const srow = await db.get('SELECT user_id FROM ctx_streams WHERE id = ?', [Number(target.stream_id)]);
+                        ownerId = srow && srow.user_id != null ? Number(srow.user_id) : null;
+                    }
+                    if (ownerId == null && target.channel_user_id != null) ownerId = Number(target.channel_user_id);
+                    const urow = ownerId != null ? await db.get('SELECT username FROM ctx_users WHERE id = ?', [ownerId]) : null;
+                    const handle = urow && urow.username ? String(urow.username).toLowerCase() : '';
+                    if (handle) { scopeWhere = `cm.is_global = 0 AND cm.stream_id IS NOT NULL AND ${CHANNEL_HANDLE} = ?`; scopeParams = [handle]; }
+                    else scopeWhere = '1 = 0';
+                }
+                const where = `${CHAT_PUBLIC} AND ${scopeWhere}`;
+                before = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (ov_ts(cm.timestamp) < ov_ts(?) OR (ov_ts(cm.timestamp) = ov_ts(?) AND cm.id < ?)) ORDER BY ov_ts(cm.timestamp) DESC, cm.id DESC LIMIT ?`, [...scopeParams, target.ts, target.ts, target.numeric_id, n]);
+                after = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (ov_ts(cm.timestamp) > ov_ts(?) OR (ov_ts(cm.timestamp) = ov_ts(?) AND cm.id > ?)) ORDER BY ov_ts(cm.timestamp) ASC, cm.id ASC LIMIT ?`, [...scopeParams, target.ts, target.ts, target.numeric_id, n]);
             }
         }
         const { cover } = await blackouts.load();
@@ -512,9 +549,11 @@ function createChatArchive(db) {
         const fetchLimit = max + 1;
         // The raw text range keeps the btree timestamp indexes usable; ov_ts applies the exact UTC bounds
         // (stored timestamps are UTC text in either SQLite or ISO form).
+        // Only Global messages create Global sitemap entries. CHAT_SCOPED also admits
+        // confirmed stream-channel messages for archive reads, not for this grouping.
         const globalRows = await db.all(
             `SELECT substr(cm.timestamp, 1, 10) AS day FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id
-             WHERE ${CHAT_PUBLIC}
+             WHERE ${CHAT_PUBLIC} AND cm.is_global = 1
                AND cm.timestamp >= ? AND cm.timestamp < ?
                AND ov_ts(cm.timestamp) >= ov_ts(?) AND ov_ts(cm.timestamp) < ov_ts(?)
              GROUP BY 1 ORDER BY 1 DESC LIMIT ?`, [from, to, after, before, fetchLimit]);

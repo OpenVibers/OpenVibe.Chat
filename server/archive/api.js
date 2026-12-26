@@ -28,6 +28,8 @@ const { createChatArchive, timeBound } = require('./archive');
 const { mountRelayClaimRoutes } = require('./claims-api');
 
 const ANON_PER_ADDRESS_MINUTE = 60;
+// after/before that are not a time answer 400 in every scope (an empty list would look like an empty archive).
+const BOUND_ERROR = 'after and before must be an ISO date (2026-12-01) or instant (2026-12-01T10:00:00Z)';
 
 /** First middleware at the mount: nothing on this API is ever shared-cacheable. */
 function noStore(req, res, next) {
@@ -164,7 +166,12 @@ function createArchiveApi({ relayClaims = null } = {}) {
         if (scope !== undefined && !['global', 'room', 'channel', 'relay'].includes(scope)) return { error: 'scope must be global, room, channel or relay' };
         if (scope === 'channel') {
             if (hasRoomFilter || relayChannel !== undefined) return { error: 'Live channel scope cannot be combined with room or relay filters' };
-            return { error: 'Live channel archives are not available yet' };
+            const handle = channel === undefined ? '' : channel.trim();
+            if (!handle || handle.length > 120 || /[\u0000-\u001f\u007f]/.test(handle)) return { error: 'scope=channel needs a Live channel username (1 to 120 characters)' };
+            const page = pageOpts(query);
+            if (page.error) return page;
+            if (timeBound(after, 'after') === undefined || timeBound(before, 'before') === undefined) return { error: BOUND_ERROR };
+            return { opts: { ...page.opts, scope, channel: handle, after, before, person, includeRelay: false } };
         }
         if (channel !== undefined) return { error: 'channel is a Live username and requires scope=channel' };
         if (scope === 'relay' && hasRoomFilter) return { error: 'Relay scope cannot be combined with room filters' };
@@ -174,7 +181,7 @@ function createArchiveApi({ relayClaims = null } = {}) {
         const page = pageOpts(query);
         if (page.error) return page;
         if (timeBound(after, 'after') === undefined || timeBound(before, 'before') === undefined) {
-            return { error: 'after and before must be an ISO date (2026-12-01) or instant (2026-12-01T10:00:00Z)' };
+            return { error: BOUND_ERROR };
         }
         if (scope === 'global' && hasRoomFilter) return { error: 'room filters need scope=room or no scope, not scope=global' };
         if (roomSlug && serverSlug) return { error: 'roomSlug names a standalone room; pair serverSlug with channelSlug instead' };
