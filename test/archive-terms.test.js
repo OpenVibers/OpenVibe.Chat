@@ -3,13 +3,14 @@
  * The public archive pages are wired to the shared registry terms linker (openvibe-shared/ov-terms-linker), and only the
  * prose people wrote goes to it: a name with no profile link, a place name, inline code and a link label never link,
  * OpenVibe.Chat never links to itself, a noindex page (search) stays as it is, and a permalink's JSON-LD names only the
- * line's own terms. The linker's own rules and registry handling are tested in OpenVibe.Shared.
+ * line's own terms. A Markdown heading (#) or quote (>) line is not prose either: the linker skips <h1>-<h6> and
+ * <blockquote>, and the archive draws them as typed, so they never link. The linker's own rules and registry handling are tested in OpenVibe.Shared.
  */
 const assert = require('assert');
 const { boot, suite } = require('./helpers');
 
 const t = suite('archive-terms');
-let h, server, linker, base;
+let h, server, linker, base, say, refOf;
 const get = async (path) => { const r = await fetch(`${base}${path}`); return { status: r.status, text: await r.text() }; };
 const DAY = '2026-10-26';
 const N = 900000 + Math.floor(Math.random() * 90000); // the database can outlive one run
@@ -23,7 +24,7 @@ const TERMS = {
     ],
 };
 const count = (text, id) => (text.match(new RegExp(`data-ov-term="${id}"`, 'g')) || []).length;
-const textOf = (html) => [...html.matchAll(/<span class="ov-logs-text">(.*?)<\/span><\/div>/g)].map((m) => m[1]);
+const textOf = (html) => [...html.matchAll(/<span class="ov-logs-text">(.*?)<\/span><\/div>/gs)].map((m) => m[1]);
 
 t('archive pages link registry terms in what people wrote, and nowhere else', async () => {
     h = await boot({ env: { CHAT_ARCHIVE_PAGES: '1', CHAT_WEB_URL: 'https://openvibe.chat' } });
@@ -31,14 +32,14 @@ t('archive pages link registry terms in what people wrote, and nowhere else', as
     const db = require('../server/db/database');
     // A covered word in a relayed name: the name draws as plain text (no profile link), so only the prose rule keeps it out.
     await db.run('INSERT INTO archive_blackouts (words) VALUES (?)', [COVER]);
-    const say = (channel, username, message, at) => db.logRelayMessage({ platform: 'rs', channel, channelName: 'Desk', username, message, sentAt: `${DAY}T${at}:00Z` });
+    say = (channel, username, message, at) => db.logRelayMessage({ platform: 'rs', channel, channelName: 'Desk', username, message, sentAt: `${DAY}T${at}:00Z` });
     const main = `tm${N}`, code = `tc${N}`, label = `tl${N}`;
     // The shared density rule allows one link per 60 words, so the first line is long.
     await say(main, `[RS] PartyHost${N}`, `Meet me at OpenVibe.Party tonight ${'and bring snacks '.repeat(22)}`, '10:14');
     await say(main, `[RS] Fan of OpenVibe.Live ${COVER}`, 'Watch OpenVibe.Live now, OpenVibe.Chat is home. <b>hi</b>', '10:15');
     await say(code, `[RS] Coder${N}`, 'Try `OpenVibe.Live` or ```OpenVibe.Live``` today, OpenVibe.Party later', '11:00');
     await say(label, `[RS] Linker${N}`, 'See [OpenVibe.Live](https://example.test/x) then OpenVibe.Party', '11:05');
-    const refOf = async (like) => `l${(await db.get('SELECT id FROM relay_log WHERE message LIKE ?', [like])).id}`;
+    refOf = async (like) => `l${(await db.get('SELECT id FROM relay_log WHERE message LIKE ?', [like])).id}`;
     const watchRef = await refOf('Watch OpenVibe.Live now%');
 
     // The routes with a linker whose first registry read is held: link() never waits on the network, so pages draw plain.
@@ -106,6 +107,27 @@ t('archive pages link registry terms in what people wrote, and nowhere else', as
     await Promise.all([get(day), get(day)]);
     assert.strictEqual(reads, 1, 'one registry read for every page');
     assert.strictEqual(h.netTerms.calls, 1);
+});
+
+t('markdown-heading-not-prose: a heading or quote line as typed never links; the prose after it does', async () => {
+    const ch = `th${N}`;
+    await say(ch, `[RS] Header${N}`, '# OpenVibe.Party', '12:00');
+    await say(ch, `[RS] Header${N}`, '> OpenVibe.Party is where we watch', '12:01');
+    await say(ch, `[RS] Header${N}`, 'first line\n  ### OpenVibe.Party\n>OpenVibe.Party', '12:02');
+    await say(ch, `[RS] Header${N}`, '#OpenVibe.Party then OpenVibe.Party tonight', '12:03');
+    const r = await get(`/logs/relay/rs/${ch}/${DAY}`);
+    assert.strictEqual(r.status, 200);
+    const lines = textOf(r.text);
+    assert.strictEqual(lines.length, 4);
+    assert.strictEqual(lines[0], '# OpenVibe.Party', 'a heading stays literal, no anchor');
+    assert.strictEqual(lines[1], '&gt; OpenVibe.Party is where we watch', 'a quote stays literal, no anchor');
+    assert.strictEqual(lines[2], 'first line\n  ### OpenVibe.Party\n&gt;OpenVibe.Party', 'heading and quote lines inside a message stay literal');
+    assert.ok(lines[3].startsWith('#OpenVibe.Party then <a class="ov-term" href="https://openvibe.party"'), 'a hashtag is not a heading; the prose after it links');
+    assert.strictEqual(count(r.text, 'site:party'), 1, 'only the prose line links');
+    const heading = await get(`/logs/m/${await refOf('# OpenVibe.Party')}`);
+    assert.strictEqual(heading.status, 200);
+    const ld = /"@type":"Comment".*?<\/script>/s.exec(heading.text)[0];
+    assert.ok(!ld.includes('"mentions"'), 'a heading is not a mention in JSON-LD either');
 });
 
 t.run(async () => {

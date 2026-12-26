@@ -156,9 +156,10 @@ function placeOf(m, tz = null) {
 const placeHtml = (p) => `${p.platform ? platformMark(p.platform) : icon(p.key === 'global' ? 'globe' : 'hash')} ${p.href ? `<a href="${esc(p.href)}">${esc(p.name)}</a>` : esc(p.name)}${p.platform ? ` on ${esc(platformName(p.platform))}` : ''}`;
 
 // What a person typed keeps Chat's Markdown-style syntax as typed and is escaped into one ordinary span, so the term
-// linker's HTML exclusions (code, links) cannot see it. These parts are not the writer's prose: ``` fences, `code` and a
-// [label](address) (label and address both).
-const NOT_PROSE = /```[\s\S]*?(?:```|(?![\s\S]))|`[^`\n]+`|!?\[[^\]\n]*\]\([^)\n]*\)/g;
+// linker's HTML exclusions (code, links, headings, quotes) cannot see it. These parts are not the writer's prose: ```
+// fences, `code`, a [label](address) (label and address both), and a whole heading line (# to ######, then a space) or
+// quote line (>), the Markdown the shared linker skips as <h1>-<h6> and <blockquote>.
+const NOT_PROSE = /```[\s\S]*?(?:```|(?![\s\S]))|`[^`\n]+`|!?\[[^\]\n]*\]\([^)\n]*\)|^[ \t]{0,3}(?:#{1,6}(?=[ \t]|$)|>)[^\n]*/gm;
 /** A message's text as [{ text, prose }] pieces, in order; joined they are the text again. */
 function proseParts(text) {
     const src = String(text || ''), out = [];
