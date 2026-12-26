@@ -132,8 +132,10 @@ t('existing-main-upgrade-and-both-orders: a database at main upgrades, and eithe
     const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort();
     const ours = files.find((f) => /^\d{4,}_room_thread_refs\.sql$/.test(f));
     assert.ok(ours, 'the room thread reference migration exists');
-    const mainFiles = files.filter((f) => f !== ours);
     const idOf = (f) => f.split('_')[0];
+    const numbers = files.map(idOf);
+    assert.deepStrictEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], 'no two migrations share a number (the runner refuses to boot)');
+    const mainFiles = files.filter((f) => f !== ours);
     const last = idOf(mainFiles[mainFiles.length - 1]);
     assert.ok(idOf(ours) > last, `${ours} is numbered after main's last migration ${mainFiles[mainFiles.length - 1]}`);
     const width = idOf(ours).length;
