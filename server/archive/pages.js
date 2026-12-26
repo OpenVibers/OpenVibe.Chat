@@ -73,6 +73,7 @@ setTimeout(ask,3000)})()</script>`;
 const { isAdmin } = require('../auth/permissions');
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DAY_PAGE_ROWS = 200; // internal cursor-paged /logs day size; the public API caps pages at 100
 const SITEMAP_MAX_URLS = 49999; // XML sitemaps allow at most 50,000 URLs; keep one slot margin
 /** A real calendar day in YYYY-MM-DD form (2026-02-31 is not a day). */
 function validDay(day) {
@@ -162,7 +163,7 @@ function createLogRoutes({ config }) {
     async function dayPage(req, res, { base, heading, scopeOpts, jsonLdHeadline, eyebrow = '', named = null }) {
         const day = req.params.day;
         if (!validDay(day)) return notFound(req, res, 'That date');
-        const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: 200, cursor: req.query.cursor || undefined });
+        const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: DAY_PAGE_ROWS, limitMax: DAY_PAGE_ROWS, cursor: req.query.cursor || undefined });
         const comments = page.messages.slice(0, 50).map((m) => ({
             '@type': 'Comment', text: m.text, datePublished: isoOf(m.timestamp),
             url: `${site}/logs/m/${m.ref}`,

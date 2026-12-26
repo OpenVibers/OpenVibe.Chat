@@ -57,6 +57,7 @@ const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ROOM_KINDS = "('community', 'party')";
 
 const PUBLIC_DAYS_MAX = 10000;
+const LIST_PAGE_MAX = 100;
 // LOG_OFF_SETTLE_MIN (server/archive/chat-eligibility.js): how long a relayed name's chat copies stay out after its log is back on.
 
 // after/before (chat.archive-request@1): an ISO date or instant, read inclusively. A bare date as the
@@ -89,7 +90,7 @@ function timeBound(value, edge) {
 
 function createChatArchive(db) {
     const blackouts = createBlackouts({ database: db });   // words covered with a black bar in every answer
-    const clampLimit = (v, dflt = 50, max = 200) => {
+    const clampLimit = (v, dflt = 50, max = LIST_PAGE_MAX) => {
         const n = Number(v);
         return Number.isFinite(n) && n > 0 ? Math.min(max, Math.floor(n)) : dflt;
     };
@@ -253,7 +254,7 @@ function createChatArchive(db) {
     async function list(opts = {}, { q = null } = {}) {
         const scope = opts.scope || null;
         const dir = opts.order === 'desc' ? 'DESC' : 'ASC';
-        const limit = clampLimit(opts.limit);
+        const limit = clampLimit(opts.limit, 50, opts.limitMax || LIST_PAGE_MAX);
         const black = await blackouts.load();
         const platform = opts.platform ? (platformOf(opts.platform) || String(opts.platform)) : null;
         const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform, relayOnly: scope === 'relay' }) : null;
