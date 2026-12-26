@@ -171,6 +171,67 @@ t('a Network answer without a count leaves the dot to Chat\'s own count', async 
     notify._reset();
 });
 
+// Reading Chat's activity clears its notifications on the Network, so the Network's count drops with it. The dot reads
+// that count through a 15-second cache that the read did not drop: a person who opened /activity still saw the dot
+// there and on the next page, though nothing was unread any more (main's dot, Chat's own count, was off at once).
+t('reading the activity takes the dot off at once, on /activity and the page after', async () => {
+    const notifyNet = require('../server/inbox/notify');
+    const r = await room('POST', `/${roomSlug}/messages`, bob, { message: '@ann the dot test' });
+    assert.strictEqual(r.status, 201, r.text);
+    await notify.settled();
+    // The Network counts what is unread, and a read it takes makes that count zero.
+    notifyNet._setMarkRead(async () => { h.setNetUnread(0); return { ok: true, marked: 1 }; });
+    try {
+        h.setNetUnread(1);
+        notify._reset();
+        let page = await web('/messages', ann);
+        assert.match(page.text, /"label":"Activity"[^}]*"dot":true/, 'the mention is unread: the dot (and the count is kept)');
+        page = await web('/activity', ann);
+        assert.strictEqual(page.status, 200);
+        assert.match(page.text, /"label":"Activity"[^}]*"dot":false/, 'on /activity, which read it: no dot');
+        await notify.settled();
+        page = await web('/messages', ann);
+        assert.match(page.text, /"label":"Activity"[^}]*"dot":false/, 'nor on the next page');
+    } finally {
+        notifyNet._setMarkRead(null);
+        h.setNetUnread(null);
+        notify._reset();
+    }
+});
+
+// The read goes to the Network in the background. A count asked for while it is on its way is the count from before
+// the read, and it was kept for 15 seconds: the count waits for the read to land.
+t('a count asked for while a read is on its way to the Network waits for it', async () => {
+    const notifyNet = require('../server/inbox/notify');
+    const r = await room('POST', `/${roomSlug}/messages`, bob, { message: '@ann the second dot test' });
+    assert.strictEqual(r.status, 201, r.text);
+    await notify.settled();
+    // The Network answers its count as it is when the question arrives: 1 until it has taken the read, then 0.
+    let cleared = false, askedEarly = false, release, reached;
+    h.setNetUnread({ get raw() { if (!cleared) askedEarly = true; return JSON.stringify({ ok: true, count: cleared ? 0 : 1 }); } });
+    const gate = new Promise((ok) => { release = ok; });
+    const atNetwork = new Promise((ok) => { reached = ok; });
+    notifyNet._setMarkRead(async () => { reached(); await gate; cleared = true; return { ok: true, marked: 1 }; });
+    try {
+        notify._reset();
+        const read = await api('POST', '/api/v1/activity/read', ann, { all: 1 });
+        assert.strictEqual(read.status, 200, read.text);
+        await atNetwork;
+        const count = notify.networkUnread({ kind: 'user', user: { id: ann.id, subject_id: ann.subject_id }, token: ann.token });
+        // One whole trip to the Network after the count was asked for: a question sent at once has arrived by then.
+        await fetch(`${String(config.networkInternalUrl).replace(/\/+$/, '')}/no-such-path`).then((x) => x.text());
+        release();
+        assert.strictEqual(await count, 0, 'the count after the read, not the one before it');
+        assert.strictEqual(askedEarly, false, 'the Network was not asked while the read was on its way');
+    } finally {
+        release();
+        await notify.settled();
+        notifyNet._setMarkRead(null);
+        h.setNetUnread(null);
+        notify._reset();
+    }
+});
+
 // The pushes for one person, and their claims, after a point.
 const pushesFor = (u, from) => pushed.slice(from).filter((n) => n.subjectId === u.subject_id);
 const claimsFor = async (u) => (await h.db.all('SELECT activity_id, status FROM chat_activity_notifications WHERE user_id = ?', [u.id]));
