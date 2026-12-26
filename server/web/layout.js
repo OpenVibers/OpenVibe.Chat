@@ -263,6 +263,7 @@ ${o.kit ? `<script src="${ovServe.url('kit-web.js')}" defer></script>\n<script s
 ${o.canvas ? `<script src="${ovServe.url('ov-canvas.js')}" defer></script>` : ''}
 ${o.upload ? `<script src="${ovServe.url('ov-upload.js')}" defer></script>` : ''}
 ${o.app ? `<script src="${asset('vibe-md.js')}" defer></script>\n<script src="${asset(o.appScript || 'vibe.js')}" defer></script>` : ''}
+${String(o.body || '').includes('data-vb-speak') ? `<script src="${ovServe.url('ov-speak.js')}" defer></script>\n<script src="${asset('vibe-speak.js')}" defer></script>` : ''}
 </head>
 <body class="${[cls, o.app ? 'oc-app-body' : '', o.embedded ? 'oc-embedded' : ''].filter(Boolean).join(' ')}"${scale}>
 <a class="oc-skip" href="#main">Skip to content</a>

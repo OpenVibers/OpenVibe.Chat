@@ -159,10 +159,29 @@ class CallServer {
     _publicChannel(ch) { const { invited, ...rest } = ch; return rest; }
     async _canSeePrivate(ch, viewer) {
         if (ch.roomSlug) { const room = await this._roomOf(ch.id); return !!room && (await rooms.access(room, viewer)).read; }
+        return this._mayEnterPrivate(ch, viewer);
+    }
+    /** A private call outside call rooms, without awaiting: its creator, the people it invites now, staff. */
+    _mayEnterPrivate(ch, viewer) {
         if (!ch.private) return true;
         if (!viewer) return false;
         if (permissions.can(viewer, 'staff.moderation.calls')) return true;
         return ch.createdBy === viewer.id || !!(ch.invited && ch.invited.has(viewer.id));
+    }
+    /**
+     * The caller rings someone on their own call again: the people asked before keep their invite
+     * while it still stands (`asked`: user ids whose ring is open or whose answered call goes on) or
+     * while they are in the call. A decline, a missed ring or a call that ended no longer lets them
+     * see or join it. → the ids dropped.
+     */
+    keepAskedInvites(channelId, asked) {
+        const ch = this.channels.get(channelId);
+        if (!ch || !ch.invited) return [];
+        const keep = new Set(asked);
+        for (const [, info] of this.rooms.get(channelId) || []) if (info.user) keep.add(info.user.id);
+        const dropped = [...ch.invited].filter((id) => !keep.has(id));
+        for (const id of dropped) ch.invited.delete(id);
+        return dropped;
     }
     /** A caller invited this user to their call (POST /voice-channels/call-user). */
     invite(channelId, userId) {
@@ -212,6 +231,25 @@ class CallServer {
 
     /** Whether a conversation has a support call open. */
     supportCallOpen(convId) { return this.channels.has(`support-${convId}`); }
+
+    /**
+     * Someone the inbox's owner removed (server/inbox/inbox.js removeMember) leaves the inbox's open support calls at
+     * once: told as a kick, and the others see them leave. → how many sockets left.
+     */
+    supportMemberRemoved(inboxId, userId) {
+        let n = 0;
+        for (const [channelId, ch] of this.channels) {
+            if (!ch.support || ch.support.inboxId !== inboxId) continue;
+            for (const [pid, info] of this.rooms.get(channelId) || []) {
+                if (info.supportRole !== 'agent' || !info.user || Number(info.user.id) !== Number(userId)) continue;
+                n++;
+                try { if (info.ws.readyState === WebSocket.OPEN) info.ws.send(JSON.stringify({ type: 'kicked' })); } catch { /* gone */ }
+                this._handleDisconnect(info.ws, channelId, pid).catch(() => {});
+                try { info.ws.close(); } catch { /* gone */ }
+            }
+        }
+        return n;
+    }
 
     /** The call room behind a `room-<slug>` channel id, or null. */
     async _roomOf(channelId) {
@@ -462,6 +500,11 @@ class CallServer {
         if (fromIp >= MAX_SOCKETS_PER_IP && !permissions.can(user, 'staff.limits.exempt')) { ws.send(JSON.stringify({ type: 'error', message: 'Too many connections from your network' })); ws.close(); return; }
         const maxP = channel.maxParticipants || MAX_PARTICIPANTS;
         if (room.size >= maxP) { ws.send(JSON.stringify({ type: 'error', message: `Channel full (max ${maxP})` })); ws.close(); return; }
+        // Asked again with nothing awaited before the seat is taken: the invite may have ended while
+        // the checks above waited (the caller rang someone else and this person was no longer asked).
+        if (channel.private && !channel.roomSlug && !channel.support && !this._mayEnterPrivate(channel, user)) {
+            ws.send(JSON.stringify({ type: 'error', message: 'This is a private call' })); ws.close(); return;
+        }
 
         const clientInfo = {
             ws, user, anonId, ip, peerId, identity, channelId: resolvedId, muted: listenOnly, cameraOff: true, forceMuted: listenOnly, forceCameraOff: listenOnly, speaking: false,
@@ -470,6 +513,16 @@ class CallServer {
         };
         this.clients.set(ws, { channelId: resolvedId, peerId });
         room.set(peerId, clientInfo);
+        // One of the inbox's people removed while this join was being checked (supportMemberRemoved drops only those
+        // already in the call): asked again now they are in it, and a lookup that fails counts as not one of them.
+        if (support && support.role === 'agent') {
+            const still = await require('../inbox/inbox').access({ id: channel.support.inboxId }, user).then((a) => a.role, () => null);
+            if (!still || !this.clients.has(ws)) {
+                await this._handleDisconnect(ws, resolvedId, peerId);
+                if (ws.readyState === WebSocket.OPEN) { ws.send(JSON.stringify({ type: 'error', message: 'Voice channel not found' })); ws.close(); }
+                return;
+            }
+        }
 
         // Mark channel as active (reset inactivity timer)
         if (channel && !channel.permanent && !channel.streamId) {
