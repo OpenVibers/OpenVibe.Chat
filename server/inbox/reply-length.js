@@ -11,8 +11,9 @@
  *   sentence, and keeps at most LIST_ITEMS items;
  * - a fenced code block (```) or a pipe table (| … |) counts as one sentence and is kept whole or not at all: the widget
  *   draws Vibe's reply as Markdown (public/web/vibe-md.js), and half a fence or a table's header alone draws as junk;
- * - a link that only says where a fact came from ("Source: https://…", "[FAQ](https://…)") never counts, and is kept
- *   even after a cut (at most two), because the prompt asks Vibe to name its sources;
+ * - a link that only says where a fact came from ("Source: https://…", "[FAQ](https://…)", a label and its links with
+ *   nothing after them) never counts, and is kept even after a cut (at most two), because the prompt asks Vibe to name
+ *   its sources; a sentence with a link in it ("Read https://… now.") is prose, however short, and counts;
  * - blank lines never count.
  * A cut always falls between sentences, so the visitor reads whole sentences; a line ending in ":" left dangling by
  * the cut (a list's, a block's or a table's lead-in) goes too.
@@ -21,8 +22,6 @@
 const SENTENCES = new Intl.Segmenter('und', { granularity: 'sentence' });
 const LIST_ITEMS = 6;
 const LIST = /^\s*(?:[-*•+]|\d{1,3}[.)])\s+\S/u;
-const URL_RE = /https?:\/\/\S+/giu;
-const MD_LINK = /!?\[([^\]]*)\]\([^)]*\)/gu;
 // The blocks vibe-md.js draws whole: a fence runs from ``` to the next bare ``` (or the end), a table over | lines.
 const FENCE_OPEN = /^\s*```/u;
 const FENCE_CLOSE = /^\s*```\s*$/u;
@@ -43,9 +42,28 @@ const TITLES = 'Mr|Mrs|Ms|Messrs|Mme|Mlle|Dr|Prof|Rev|Fr|Hon|Capt|Lt|Col|Maj|Gen
 const ABBR = new RegExp(`(?:^|[\\s(["'])(?:${TITLES}|(?:\\p{L}\\.){1,}\\p{L}|\\p{Lu})\\.\\s+$`, 'u');
 
 const wordsIn = (t) => t.split(/\s+/u).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+// A source line is a label, its links and nothing else: "Source: https://…", "**Sources:** [FAQ](…) and https://…",
+// "See https://…", a bare link. The label ends in ":" or is one of these pointing words; any other words before the
+// link ("Pay at https://…"), any word after it ("Read https://… now.") or a link whose own text is a sentence make
+// the line prose, which counts like any sentence.
+const LINK = /!?\[([^\]]*)\]\([^)]*\)|<?https?:\/\/[^\s>]+>?/giu;
+const POINTER = /^(?:see(?: also| here)?|sources?|refs?|references?|more(?: info| information)?|read more|learn more|details|via|cf|links?)$/iu;
+const LINK_TEXT_WORDS = 4;
 function isCite(t) {
     if (!/https?:\/\//iu.test(t)) return false;
-    return wordsIn(t.replace(MD_LINK, '$1 ').replace(URL_RE, ' ')) <= 3;
+    const links = [...t.matchAll(LINK)];
+    if (!links.length) return false;
+    const first = links[0].index;
+    const last = links[links.length - 1];
+    if (wordsIn(t.slice(last.index + last[0].length)) > 0) return false;
+    if (links.some((m) => m[1] !== undefined && wordsIn(m[1]) > LINK_TEXT_WORDS)) return false;
+    const between = t.slice(first, last.index + last[0].length).replace(LINK, ' ');
+    if (between.split(/\s+/u).some((w) => /[\p{L}\p{N}]/u.test(w) && !/^(?:and|or|&)$/iu.test(w.replace(/[^\p{L}&]/gu, '')))) return false;
+    const label = t.slice(0, first).replace(/[*_~`#>()[\]"'“”‘’]/gu, ' ').replace(/\s+/gu, ' ').trim();
+    if (!label) return true;
+    if (wordsIn(label) > 3) return false;
+    if (/[:：]$/u.test(label)) return true;
+    return POINTER.test(label.replace(/[\s.,;\-–—]+$/u, ''));
 }
 
 /** Whether a full stop ends no sentence: after a title, a dotted abbreviation or an initial, or a word's before a number. */

@@ -51,6 +51,22 @@ t('source links never count, and survive the cut', () => {
     assert.equal(capSentences('Read https://example.com/a because it explains everything. Two.', 1).text, 'Read https://example.com/a because it explains everything.', 'a real sentence with a link counts');
 });
 
+t('short-linked-sentence-counts: a short sentence with a link in it is prose, not a source', () => {
+    // Under four words with the link taken out, "Read https://example.com/a now." was read as a source: it counted
+    // nothing and was kept past the cap, so at a cap of one the visitor got both sentences.
+    assert.equal(capSentences('Read https://example.com/a now.\nCall us.', 1).text, 'Read https://example.com/a now.');
+    assert.equal(capSentences('Read https://example.com/a now. Call us.', 1).text, 'Read https://example.com/a now.');
+    assert.equal(capSentences('Call us. Read https://example.com/a now.', 1).text, 'Call us.', 'cut after the cap, never carried along as a source');
+    assert.equal(capSentences('Pay at https://example.com/pay.\nCall us.', 1).text, 'Pay at https://example.com/pay.', 'words before the link that are no source label');
+    assert.equal(capSentences('Read [the FAQ](https://example.com/faq) first.\nCall us.', 1).text, 'Read [the FAQ](https://example.com/faq) first.');
+    assert.equal(capSentences('One.\n[Read this before you pay anything](https://example.com/a)\nTwo.', 1).text, 'One.', 'a link whose own text is a sentence');
+    // A source label and its links still count nothing, and still ride past the cut.
+    assert.equal(capSentences('One. Two.\n**Sources:** https://example.com/a and [FAQ](https://example.com/b).', 1).text, 'One.\n**Sources:** https://example.com/a and [FAQ](https://example.com/b).');
+    assert.equal(capSentences('One. Two.\n(Source: https://example.com/a)', 1).text, 'One.\n(Source: https://example.com/a)');
+    assert.equal(capSentences('One. Two.\nLearn more https://example.com/a', 1).text, 'One.\nLearn more https://example.com/a');
+    assert.equal(capSentences('One.\nhttps://example.com/a', 1).cut, false, 'a bare link');
+});
+
 t('a dotted abbreviation or an initial ends no sentence, so the cut never halves one', () => {
     // Intl.Segmenter breaks after "a.m." or "U.S." when a capital follows: the visitor read "We are open 9 a.m." alone.
     assert.equal(capSentences('We are open 9 a.m. Monday to Friday. Two. Three.', 1).text, 'We are open 9 a.m. Monday to Friday.');
