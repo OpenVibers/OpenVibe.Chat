@@ -1539,6 +1539,7 @@ ${people}
         // A person's own Vibe chat opens in the Vibe app (its links in task pages and messages name /r/<slug>).
         if (me && Number(room.assistant) === 1 && await require('../rooms/vibe').ownChat(room.slug, me)) return res.redirect(302, `/vibe/${encodeURIComponent(room.slug)}`);
         if (Number(room.assistant) !== 1) await require('../rooms/audience').noteOpen(req, String(room.id), me);
+        if (room.visibility === 'public') await require('./server-views').syncOwnership([{ kind: 'room', id: String(room.id), owner: room.owner_subject || null }]).catch(() => {});
         const roomPage = await rooms.historyPage(room, { limit: 50 });
         const msgs = roomPage.messages.slice().reverse();
         if (me && can.role) await rooms.markRead(room, me);
@@ -1591,7 +1592,7 @@ ${people}
                 sharedSeo.jsonLd.breadcrumbs([{ name: 'OpenVibe.Chat', url: `${config.web.baseUrl}/` }, { name: 'Free chat rooms', url: `${config.web.baseUrl}/rooms` }, { name: room.name, url: `${config.web.baseUrl}/r/${room.slug}` }]),
             ] : undefined,
             page: { view: 'room', room: room.slug, kind: room.kind, pics: pictures.enabled() ? pictures.publicUrl() : null, ai: ais.map((a) => a.handle), latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: roomPage.more, me: me ? me.id : null, moderate: can.moderate, post: can.post, role: can.role,
-                openRef: { service: 'chat', kind: 'room', id: String(room.id), site: 'chat', ...(typeof room.owner_subject === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(room.owner_subject) ? { creator: room.owner_subject } : {}) },
+                openRef: { service: 'chat', kind: 'room', id: String(room.id), site: 'chat' },
                 ...(callReady ? { call: { channel: `room-${room.slug}`, join: can.join, talk: can.talk } } : {}) },
             body: shell.shell({
                 rail: shell.rail({ dmUnread, servers: shell.railServers(mineServers) }),

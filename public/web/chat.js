@@ -7,10 +7,19 @@
   if (!cfg) return;
   // Room view counts (12-16, Task 20): OpenVibeViews is openvibe-shared 4.457.0's views client (layout.js loads it once
   // the shared pin has it; guarded so this ships before the pin). The page's server passes the ref to open:
-  // chat:room:<room id> with site 'chat' for Global (id 'global'), a server's channel and a public room, with the
-  // room owner's subject as creator when known. A DM never gets a ref here: a DM is private to its two people.
+  // chat:room:<room id> with site 'chat' for Global (id 'global'), a server's channel and a public room. A DM never gets a ref here:
+  // a DM is private to its two people.
   (function openRoomView() {
     var ref = cfg.openRef;
+    if (!ref || !window.OpenVibeViews || typeof window.OpenVibeViews.open !== 'function') return;
+    try { window.OpenVibeViews.open(ref); } catch (e) { /* view counting is optional */ }
+  })();
+  // Server view counts (12-19, plan-views-analytics): a public server's channel page also opens the whole server
+  // (chat:server:<slug>) into Media's separate audience rollup, so the owner's settings can show distinct people who
+  // opened the server beside its rooms. The server sends serverRef only when CHAT_VIEWS_SERVER_OPENS is on (off by
+  // default, until that Media is live). Private servers keep counts in Chat; a DM and standalone room carry no serverRef.
+  (function openServerView() {
+    var ref = cfg.serverRef;
     if (!ref || !window.OpenVibeViews || typeof window.OpenVibeViews.open !== 'function') return;
     try { window.OpenVibeViews.open(ref); } catch (e) { /* view counting is optional */ }
   })();

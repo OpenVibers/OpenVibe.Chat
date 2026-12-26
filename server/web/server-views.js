@@ -1,27 +1,41 @@
 'use strict';
 /**
- * A server owner's real view numbers (12-16, Task 8): GET OpenVibe.Media's /api/v1/views/counts with real=1, using the
- * owner's own Network token (the ov_token cookie's JWT) — never a service token and never anyone else's token.
+ * A server owner's real view numbers (12-16, Task 8): GET OpenVibe.Media's /api/v1/views/counts with real=1.
  *
- * A server's ref is { service: 'chat', kind: 'server', id: <server slug> }; the events sent from the server page carry
- * the owner's subject as `creator`, so Media answers the owner's token with the real counts. The answer is
- * { ref, counts: { views, peak_concurrent, ...real } } (people, watched, engaged, completed, watch_seconds,
- * avg_watch_seconds, click_through, bot_share, by_site). Any failure is null: the settings page still renders.
+ * Ownership is derived server-side on the settings route (can.owner), then Chat reads Media with its own service
+ * principal after the check — never a browser-supplied creator and never another person's token. Media ignores
+ * client-provided chat ownership for the same reason.
+ *
+ * A server's ref is { service: 'chat', kind: 'server', id: <server slug> }; the answer is
+ * { ref, counts: { views, peak_concurrent, ...real } }. Any failure is null: the settings page still renders.
  */
 const config = require('../config');
 
-async function countsForServer(server, token, { fetchImpl = globalThis.fetch, timeoutMs = 1500, mediaUrl } = {}) {
+async function authHeadersFor(opts = {}) {
+    if (typeof opts.authHeaders === 'function') return await opts.authHeaders();
+    if (Object.prototype.hasOwnProperty.call(opts, 'token')) return opts.token ? { Authorization: `Bearer ${opts.token}` } : null;
+    try { return await require('../net/service-auth').headers('openvibe.media', config.media.scope); }
+    catch { return null; }
+}
+
+async function countsForServer(server, tokenOrOpts, maybeOpts = {}) {
+    const opts = typeof tokenOrOpts === 'string' ? { ...maybeOpts, token: tokenOrOpts }
+        : (tokenOrOpts && typeof tokenOrOpts === 'object' ? tokenOrOpts : maybeOpts);
+    const fetchImpl = opts.fetchImpl || globalThis.fetch;
+    const timeoutMs = opts.timeoutMs || 1500;
     const slug = String((server && server.slug) || '');
-    if (!slug || !token) return null;
+    if (!slug) return null;
     try {
-        const base = String(mediaUrl || (config.media && config.media.baseUrl) || 'http://127.0.0.1:4100').replace(/\/+$/, '');
+        const auth = await authHeadersFor(opts);
+        if (!auth) return null;
+        const base = String(opts.mediaUrl || (config.media && config.media.baseUrl) || 'http://127.0.0.1:4100').replace(/\/+$/, '');
         const u = new URL(`${base}/api/v1/views/counts`);
         u.searchParams.set('service', 'chat');
         u.searchParams.set('kind', 'server');
         u.searchParams.set('id', slug);
         u.searchParams.set('real', '1');
         const res = await fetchImpl(u.href, {
-            headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+            headers: { Accept: 'application/json', ...auth },
             signal: AbortSignal.timeout(timeoutMs),
         });
         if (!res || !res.ok) return null;
@@ -32,21 +46,29 @@ async function countsForServer(server, token, { fetchImpl = globalThis.fetch, ti
 }
 
 /**
- * Per-room real opens for a server's rooms, for the owner's audience panel: one /counts call with `ids=` and the
- * owner's own token. Returns { [room id]: counts } (the same counts shape as countsForServer) or null on failure.
+ * Per-room real opens for a server's rooms, for the owner's audience panel: one /counts call with `ids=` using the
+ * same service-principal auth after the route's owner check. Returns { [room id]: counts } or null on failure.
  */
-async function countsForRooms(rooms, token, { fetchImpl = globalThis.fetch, timeoutMs = 1500, mediaUrl, service = 'chat', kind = 'room' } = {}) {
+async function countsForRooms(rooms, tokenOrOpts, maybeOpts = {}) {
+    const opts = typeof tokenOrOpts === 'string' ? { ...maybeOpts, token: tokenOrOpts }
+        : (tokenOrOpts && typeof tokenOrOpts === 'object' ? tokenOrOpts : maybeOpts);
+    const service = opts.service || 'chat';
+    const kind = opts.kind || 'room';
+    const fetchImpl = opts.fetchImpl || globalThis.fetch;
+    const timeoutMs = opts.timeoutMs || 1500;
     const ids = (Array.isArray(rooms) ? rooms : []).map((r) => String(r && r.id != null ? r.id : r || '')).filter((id) => /^\d+$/.test(id));
-    if (!ids.length || !token) return null;
+    if (!ids.length) return null;
     try {
-        const base = String(mediaUrl || (config.media && config.media.baseUrl) || 'http://127.0.0.1:4100').replace(/\/+$/, '');
+        const auth = await authHeadersFor(opts);
+        if (!auth) return null;
+        const base = String(opts.mediaUrl || (config.media && config.media.baseUrl) || 'http://127.0.0.1:4100').replace(/\/+$/, '');
         const u = new URL(`${base}/api/v1/views/counts`);
         u.searchParams.set('service', service);
         u.searchParams.set('kind', kind);
         u.searchParams.set('ids', ids.slice(0, 200).join(','));
         u.searchParams.set('real', '1');
         const res = await fetchImpl(u.href, {
-            headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+            headers: { Accept: 'application/json', ...auth },
             signal: AbortSignal.timeout(timeoutMs),
         });
         if (!res || !res.ok) return null;
@@ -62,4 +84,303 @@ async function countsForRooms(rooms, token, { fetchImpl = globalThis.fetch, time
     } catch { return null; }
 }
 
-module.exports = { countsForServer, countsForRooms };
+
+// Trusted ownership: Chat tells Media's view store who owns a chat server/room ref (only Chat's service
+// principal may call it). A small TTL cache avoids repeating the binding on every page render.
+const OWNER_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+const OWNER_TTL_MS = 5 * 60_000;
+const _ownersSynced = new Map();
+// Per-ref FIFO locks: two ownership updates for the same ref must reach Media in call order (an older slow request
+// cannot complete after a newer owner transfer and restore the former owner) and must not overwrite the newer cache
+// entry. Locks for multi-ref batches are acquired in sorted key order so overlapping batches cannot deadlock.
+const _ownerLocks = new Map();
+
+function acquireOwnerKey(key) {
+    const held = _ownerLocks.get(key);
+    if (!held) {
+        _ownerLocks.set(key, { waiters: [] });
+        return Promise.resolve(() => releaseOwnerKey(key));
+    }
+    return new Promise((resolve) => {
+        held.waiters.push(() => resolve(() => releaseOwnerKey(key)));
+    });
+}
+
+function releaseOwnerKey(key) {
+    const held = _ownerLocks.get(key);
+    if (!held) return;
+    const next = held.waiters.shift();
+    if (next) next();
+    else _ownerLocks.delete(key);
+}
+
+async function acquireOwnerLocks(keys) {
+    const ordered = [...new Set(keys)].sort();
+    const releases = [];
+    try {
+        for (const key of ordered) releases.push(await acquireOwnerKey(key));
+    } catch (err) {
+        while (releases.length) releases.pop()();
+        throw err;
+    }
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        while (releases.length) releases.pop()();
+    };
+}
+
+/**
+ * Bind the trusted owner of chat view refs in Media ({ kind: 'server'|'channel'|'room', id, owner }). Best effort:
+ * returns true when Media accepted it (or every ref was still fresh in cache), false otherwise. Never throws.
+ * Calls sharing a ref are serialized in invocation order so a delayed old-owner request can never land after a newer
+ * transfer or overwrite its cached owner.
+ */
+async function syncOwnership(refs, opts = {}) {
+    const list = (Array.isArray(refs) ? refs : []).map((r) => ({
+        kind: String((r && r.kind) || ''),
+        id: r && r.id != null ? String(r.id) : '',
+        owner: r && r.owner ? String(r.owner) : null,
+    })).filter((r) => ['server', 'channel', 'room'].includes(r.kind) && r.id && r.id.length <= 200 && (!r.owner || OWNER_RE.test(r.owner)));
+    if (!list.length) return false;
+    const release = await acquireOwnerLocks(list.map((r) => `${r.kind}:${r.id}`));
+    try {
+        const now = Date.now();
+        const fresh = list.filter((r) => {
+            const state = _ownersSynced.get(`${r.kind}:${r.id}`);
+            return !(state && state.owner === (r.owner || '') && now - state.at < OWNER_TTL_MS);
+        });
+        if (!fresh.length) return true;
+        const fetchImpl = opts.fetchImpl || globalThis.fetch;
+        const timeoutMs = opts.timeoutMs || 1000;
+        try {
+            const auth = await authHeadersFor(opts);
+            if (!auth) return false;
+            const base = String(opts.mediaUrl || (config.media && config.media.baseUrl) || 'http://127.0.0.1:4100').replace(/\/+$/, '');
+            const res = await fetchImpl(`${base}/internal/views/chat-ownership`, {
+                method: 'POST',
+                headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...auth },
+                body: JSON.stringify({ refs: fresh }),
+                signal: AbortSignal.timeout(timeoutMs),
+            });
+            if (!res || !res.ok) return false;
+            for (const r of fresh) {
+                if (_ownersSynced.size > 5000) _ownersSynced.clear();
+                // One current owner per ref: an A→B→A transfer inside the TTL must still tell Media about the final A.
+                _ownersSynced.set(`${r.kind}:${r.id}`, { owner: r.owner || '', at: now });
+            }
+            return true;
+        } catch { return false; }
+    } finally { release(); }
+}
+
+function resetOwnershipCache() { _ownersSynced.clear(); }
+
+/**
+ * Activate Media's staged Chat ownership reader switch after a complete trusted backfill. Best effort: returns true
+ * when Media accepted it. Never throws.
+ */
+async function activateOwnership(opts = {}) {
+    const fetchImpl = opts.fetchImpl || globalThis.fetch;
+    const timeoutMs = opts.timeoutMs || 1000;
+    try {
+        const auth = await authHeadersFor(opts);
+        if (!auth) return false;
+        const base = String(opts.mediaUrl || (config.media && config.media.baseUrl) || 'http://127.0.0.1:4100').replace(/\/+$/, '');
+        const res = await fetchImpl(`${base}/internal/views/chat-ownership`, {
+            method: 'POST',
+            headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...auth },
+            body: JSON.stringify({ refs: [], activate: true }),
+            signal: AbortSignal.timeout(timeoutMs),
+        });
+        return !!(res && res.ok);
+    } catch { return false; }
+}
+
+/** Refs for one server and its rooms (owner or null per ref) for ownership binding/clearing on lifecycle changes. */
+function ownershipRefsForServer(server, rooms = [], owner = server && server.owner_subject ? String(server.owner_subject) : null) {
+    const refs = [];
+    const slug = server && server.slug ? String(server.slug) : '';
+    if (!slug) return refs;
+    refs.push({ kind: 'server', id: slug, owner });
+    for (const r of Array.isArray(rooms) ? rooms : []) {
+        if (!r || r.id == null) continue;
+        refs.push({ kind: 'room', id: String(r.id), owner });
+        if (r.channel_slug) refs.push({ kind: 'channel', id: `${slug}/${r.channel_slug}`, owner });
+    }
+    return refs;
+}
+
+// Startup backfill bounds: a large deployment could have tens of thousands of chat refs; page the keyset reads
+// (servers, rooms and standalone rooms) and flush to Media in 200-ref batches so memory stays bounded, with an
+// explicit overall ceiling on one startup pass. The position after the last successfully flushed batch is persisted
+// in chat_meta (cursor), so the next startup resumes at the tail instead of repeating the first maxRefs forever; a
+// complete pass resets the cursor to the start for the next cycle.
+const BACKFILL_PAGE_SIZE = 200;
+const BACKFILL_MAX_REFS = 20000;
+const BACKFILL_CURSOR_KEY = 'views.chat_ownership.backfill_cursor';
+
+function freshBackfillCursor() {
+    return { phase: 'servers', nextServerId: 0, currentServerId: null, currentRoomId: -1, pendingChannel: false, standaloneAfterId: -1 };
+}
+
+function normalizeBackfillCursor(raw) {
+    const fresh = freshBackfillCursor();
+    if (!raw || typeof raw !== 'object') return fresh;
+    const n = (v, fallback) => {
+        const x = Number(v);
+        return Number.isSafeInteger(x) && x >= -1 ? x : fallback;
+    };
+    const phase = raw.phase === 'standalone' ? 'standalone' : 'servers';
+    const currentServerId = raw.currentServerId != null && Number.isSafeInteger(Number(raw.currentServerId)) && Number(raw.currentServerId) > 0
+        ? Number(raw.currentServerId) : null;
+    return {
+        phase: currentServerId != null ? 'servers' : phase,
+        nextServerId: n(raw.nextServerId, 0),
+        currentServerId,
+        currentRoomId: n(raw.currentRoomId, -1),
+        pendingChannel: raw.pendingChannel === true,
+        standaloneAfterId: n(raw.standaloneAfterId, -1),
+    };
+}
+
+async function loadBackfillCursor(db) {
+    try {
+        if (typeof db.getMeta !== 'function') return freshBackfillCursor();
+        const raw = await db.getMeta(BACKFILL_CURSOR_KEY);
+        return raw ? normalizeBackfillCursor(JSON.parse(raw)) : freshBackfillCursor();
+    } catch { return freshBackfillCursor(); }
+}
+
+async function saveBackfillCursor(db, cursor) {
+    try {
+        if (typeof db.setMeta === 'function') await db.setMeta(BACKFILL_CURSOR_KEY, JSON.stringify(cursor));
+    } catch { /* best effort: the in-memory pass still completes bounded */ }
+}
+
+/**
+ * Async generator over public server/room/channel refs then standalone public rooms, keyset-paged with cursor state
+ * after each ref so the caller can persist progress after each confirmed Media batch and resume at the exact tail.
+ */
+async function* backfillItems(db, startCursor, pageSize) {
+    const start = normalizeBackfillCursor(startCursor);
+    let phase = start.phase;
+    let nextServerId = start.nextServerId;
+    let standaloneAfterId = phase === 'standalone' ? start.standaloneAfterId : -1;
+    let currentServer = null;
+    let currentRoomId = start.currentRoomId;
+    let pendingChannel = start.pendingChannel;
+    let serverQueue = [];
+    let roomQueue = [];
+    let standaloneQueue = [];
+    if (phase === 'servers' && start.currentServerId != null) {
+        const row = await db.get("SELECT id, slug, owner_subject FROM chat_servers WHERE id = ? AND visibility = 'public' AND archived_at IS NULL", [start.currentServerId]);
+        if (row) currentServer = row;
+        else { nextServerId = start.currentServerId; currentRoomId = -1; pendingChannel = false; }
+    }
+    for (;;) {
+        if (phase === 'servers') {
+            if (!currentServer) {
+                if (!serverQueue.length) {
+                    serverQueue = await db.all("SELECT id, slug, owner_subject FROM chat_servers WHERE visibility = 'public' AND archived_at IS NULL AND id > ? ORDER BY id LIMIT ?", [nextServerId, pageSize]);
+                    if (!serverQueue.length) {
+                        phase = 'standalone';
+                        standaloneAfterId = -1;
+                        continue;
+                    }
+                }
+                currentServer = serverQueue.shift();
+                currentRoomId = -1;
+                pendingChannel = false;
+                roomQueue = [];
+                nextServerId = currentServer.id;
+                yield {
+                    ref: { kind: 'server', id: String(currentServer.slug), owner: currentServer.owner_subject || null },
+                    cursor: { phase: 'servers', nextServerId: currentServer.id, currentServerId: currentServer.id, currentRoomId: -1, pendingChannel: false, standaloneAfterId: -1 },
+                };
+                continue;
+            }
+            if (pendingChannel) {
+                const room = await db.get('SELECT id, channel_slug FROM rooms WHERE id = ? AND server_id = ? AND archived_at IS NULL', [currentRoomId, currentServer.id]);
+                pendingChannel = false;
+                if (room && room.channel_slug) {
+                    yield {
+                        ref: { kind: 'channel', id: `${currentServer.slug}/${room.channel_slug}`, owner: currentServer.owner_subject || null },
+                        cursor: { phase: 'servers', nextServerId: currentServer.id, currentServerId: currentServer.id, currentRoomId, pendingChannel: false, standaloneAfterId: -1 },
+                    };
+                }
+                continue;
+            }
+            if (!roomQueue.length) {
+                roomQueue = await db.all('SELECT id, channel_slug FROM rooms WHERE server_id = ? AND archived_at IS NULL AND id > ? ORDER BY id LIMIT ?', [currentServer.id, currentRoomId, pageSize]);
+                if (!roomQueue.length) {
+                    nextServerId = currentServer.id;
+                    currentServer = null;
+                    currentRoomId = -1;
+                    pendingChannel = false;
+                    continue;
+                }
+            }
+            const room = roomQueue.shift();
+            currentRoomId = room.id;
+            pendingChannel = Boolean(room.channel_slug);
+            yield {
+                ref: { kind: 'room', id: String(room.id), owner: currentServer.owner_subject || null },
+                cursor: { phase: 'servers', nextServerId: currentServer.id, currentServerId: currentServer.id, currentRoomId, pendingChannel, standaloneAfterId: -1 },
+            };
+            continue;
+        }
+        if (!standaloneQueue.length) {
+            standaloneQueue = await db.all("SELECT id, owner_subject FROM rooms WHERE server_id IS NULL AND visibility = 'public' AND archived_at IS NULL AND assistant = 0 AND id > ? ORDER BY id LIMIT ?", [standaloneAfterId, pageSize]);
+            if (!standaloneQueue.length) return;
+        }
+        const room = standaloneQueue.shift();
+        standaloneAfterId = room.id;
+        yield {
+            ref: { kind: 'room', id: String(room.id), owner: room.owner_subject || null },
+            cursor: { phase: 'standalone', nextServerId: 0, currentServerId: null, currentRoomId: -1, pendingChannel: false, standaloneAfterId: room.id },
+        };
+    }
+}
+
+/**
+ * Backfill trusted ownership in Media for existing public Chat servers, their channel rooms, and standalone
+ * public rooms. Best effort, keyset-paged and batched at Media's 200-ref limit; stops after maxRefs refs
+ * (default BACKFILL_MAX_REFS), persists the cursor after each confirmed batch so the next startup resumes at the
+ * tail, and resets the cursor when a full pass completes. Returns { refs, batches, ok, capped }.
+ */
+async function backfillOwnership(opts = {}) {
+    const db = require('../db/database');
+    const pageSizeRaw = parseInt(opts.pageSize, 10);
+    const pageSize = Number.isFinite(pageSizeRaw) && pageSizeRaw > 0 ? Math.min(1000, pageSizeRaw) : BACKFILL_PAGE_SIZE;
+    const maxRaw = parseInt(opts.maxRefs, 10);
+    const maxRefs = Number.isFinite(maxRaw) && maxRaw > 0 ? Math.min(100000, maxRaw) : BACKFILL_MAX_REFS;
+    let refs = 0, batches = 0, ok = true, capped = false, activated = false;
+    const pending = [];
+    const startCursor = opts.resetCursor ? freshBackfillCursor() : await loadBackfillCursor(db);
+    let committedCursor = startCursor;
+    const flush = async (all = false) => {
+        while (pending.length >= 200 || (all && pending.length)) {
+            const chunk = pending.splice(0, 200);
+            batches++;
+            const good = await syncOwnership(chunk.map((x) => x.ref), opts);
+            if (!good) { ok = false; return false; }
+            committedCursor = chunk[chunk.length - 1].cursor;
+            await saveBackfillCursor(db, committedCursor);
+        }
+        return true;
+    };
+    for await (const item of backfillItems(db, startCursor, pageSize)) {
+        if (refs >= maxRefs) { capped = true; break; }
+        pending.push(item);
+        refs++;
+        if (pending.length >= 200 && !await flush()) break;
+    }
+    if (ok) await flush(true);
+    if (ok && !capped) activated = await activateOwnership(opts);
+    if (ok && !capped) await saveBackfillCursor(db, freshBackfillCursor());
+    return { refs, batches, ok, capped, activated };
+}
+
+module.exports = { countsForServer, countsForRooms, syncOwnership, activateOwnership, ownershipRefsForServer, backfillOwnership, resetOwnershipCache };

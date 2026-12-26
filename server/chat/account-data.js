@@ -330,6 +330,7 @@ async function erase(d, subjects) {
     const ids = await liveIds(d, subjects);
     const p = { s: subjects, ids, persons: [...new Set([...subjects.map((s) => `u:${s}`), ...ids.map((id) => `u:${id}`)])], authors: subjects.map((s) => `user:${s}`) };
     const erased = {}; const retained = {};
+    const clearOwners = [];
     const add = (o, k, n) => { if (k && n) o[k] = (o[k] || 0) + n; };
     const del = async ([key, text]) => { const st = d.prepare(text); add(erased, key, (await (text.includes('@') ? st.run(p) : st.run())).changes); };
     await d.tx(async () => {
@@ -337,7 +338,13 @@ async function erase(d, subjects) {
         // Servers (migration 0013): their memberships go; a server they own stays, without an owner, while anyone else
         // is in it, and goes with its channels when nobody is; invites they made stay, without their name.
         add(erased, 'server_memberships', (await d.prepare("DELETE FROM chat_server_members WHERE user_id = ANY(@ids) AND role != 'owner'").run(p)).changes);
-        for (const sv of await d.prepare('SELECT id FROM chat_servers WHERE owner_subject = ANY(@s) OR owner_id = ANY(@ids)').all(p)) {
+        for (const sv of await d.prepare('SELECT id, slug FROM chat_servers WHERE owner_subject = ANY(@s) OR owner_id = ANY(@ids)').all(p)) {
+            const rooms = await d.prepare('SELECT id, channel_slug FROM rooms WHERE server_id = ?').all(sv.id);
+            clearOwners.push({ kind: 'server', id: String(sv.slug), owner: null });
+            for (const r of rooms) {
+                clearOwners.push({ kind: 'room', id: String(r.id), owner: null });
+                if (r.channel_slug) clearOwners.push({ kind: 'channel', id: `${sv.slug}/${r.channel_slug}`, owner: null });
+            }
             const others = await d.prepare("SELECT 1 FROM chat_server_members WHERE server_id = ? AND role != 'owner' AND role != 'blocked' LIMIT 1").get(sv.id);
             await d.prepare("DELETE FROM chat_server_members WHERE server_id = ? AND role = 'owner'").run(sv.id);
             if (others) { await d.prepare('UPDATE chat_servers SET owner_subject = NULL WHERE id = ?').run(sv.id); add(retained, 'servers_without_owner', 1); }
@@ -350,6 +357,7 @@ async function erase(d, subjects) {
         }
         await d.prepare('UPDATE chat_server_invites SET created_by_subject = NULL WHERE created_by_subject = ANY(@s)').run(p);
         for (const r of await d.prepare('SELECT id FROM rooms WHERE (owner_subject = ANY(@s) OR owner_id = ANY(@ids)) AND server_id IS NULL').all(p)) {
+            clearOwners.push({ kind: 'room', id: String(r.id), owner: null });
             const others = await d.prepare('SELECT 1 FROM room_members WHERE room_id = ? LIMIT 1').get(r.id);
             if (others) { await d.prepare('UPDATE rooms SET owner_subject = NULL WHERE id = ?').run(r.id); add(retained, 'rooms_without_owner', 1); }
             else {
@@ -374,6 +382,13 @@ async function erase(d, subjects) {
         add(retained, 'archive_opt_out', Number((await d.prepare('SELECT COUNT(*) AS n FROM archive_opt_outs WHERE subject_id = ANY(@s)').get(p)).n));
         add(retained, 'relay_name_claims', Number((await d.prepare('SELECT COUNT(*) AS n FROM relay_name_claims WHERE subject_id = ANY(@s)').get(p)).n));
     });
+    // Erasure: revoke any Media trusted ownership bindings for the servers/rooms that went or lost their owner.
+    if (clearOwners.length) {
+        try {
+            const sv = require('../web/server-views');
+            for (let i = 0; i < clearOwners.length; i += 200) await sv.syncOwnership(clearOwners.slice(i, i + 200)).catch(() => {});
+        } catch { /* best effort: Media's own account erasure clears by owner subject too */ }
+    }
     return { erased, retained, ids };
 }
 

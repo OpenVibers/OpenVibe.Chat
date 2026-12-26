@@ -2,10 +2,12 @@
 /**
  * Server owners' audience (views plan step 5, 12-16): beside OpenVibe.Media's real "people who opened", Chat counts
  * the distinct people who posted in its own room_messages table, per room and for the whole server — "All time:
- * N opened, M chatted, K only read". Below 5 people it says "All time: Fewer than 5 people" (Report's floor); when
- * Media's opens are below the chatters (people chatting through a relay never open the page) it says "All time:
- * M chatted" alone, never a negative "only read". Only the server owner sees it; moderators/admins and other roles
- * never ask Media.
+ * N opened, M chatted, K only read". Each metric keeps its own 5-person floor: a sub-five opened, chatted or
+ * only-read count is suppressed even when another metric reaches 5, and only-read is not derived from a sub-five
+ * or unknown overlap. When both opened and chatted are below 5 it says "All time: Fewer than 5 people" (Report's
+ * floor); when Media's opens are below the chatters (people chatting through a relay never open the page) it says
+ * "All time: M chatted" alone, never a negative "only read". Only the server owner sees it; moderators/admins and
+ * other roles never ask Media.
  */
 const assert = require('assert');
 const http = require('http');
@@ -55,15 +57,37 @@ t('boot and seed a server with rooms, chatters and a Media stub', async () => {
 });
 
 t('summaries: counts, the 5-person floor, and chatters exceeding opens', async () => {
-    const { summarizeAudience } = require('../server/web/server-audience');
-    assert.deepStrictEqual(summarizeAudience(12, 5), { opened: 12, chatted: 5, onlyRead: 7, hidden: false, line: 'All time: 12 opened, 5 chatted, 7 only read' });
+    const { summarizeAudience, FLOOR } = require('../server/web/server-audience');
+    assert.deepStrictEqual(summarizeAudience(12, 5, 5), { opened: 12, chatted: 5, onlyRead: 7, hidden: false, line: 'All time: 12 opened, 5 chatted, 7 only read' });
+    assert.deepStrictEqual(summarizeAudience(12, 7, 5), { opened: 12, chatted: 7, onlyRead: 7, hidden: false, line: 'All time: 12 opened, 7 chatted, 7 only read' }, 'only read uses the real overlap, never opened minus chatters');
+    assert.deepStrictEqual(summarizeAudience(12, 5, 2), { opened: 12, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 12 opened, 5 chatted' }, 'a sub-five overlap is hidden; only read is not derived from it');
+    assert.deepStrictEqual(summarizeAudience(12, 5), { opened: 12, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 12 opened, 5 chatted' }, 'an unknown overlap never invents an only-read count');
+    assert.deepStrictEqual(summarizeAudience(12, 5, 0), { opened: 12, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 12 opened, 5 chatted' }, 'a zero overlap is also below the floor');
+    assert.deepStrictEqual(summarizeAudience(9, 5, 5), { opened: 9, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 9 opened, 5 chatted' }, 'a sub-five only-read cohort is suppressed even when opened and chatted reach 5');
     assert.deepStrictEqual(summarizeAudience(4, 2), { opened: null, chatted: null, onlyRead: null, hidden: true, line: 'All time: Fewer than 5 people' });
     assert.strictEqual(summarizeAudience(0, 0).line, 'All time: Fewer than 5 people');
     const relay = summarizeAudience(3, 6);
     assert.deepStrictEqual(relay, { opened: null, chatted: 6, onlyRead: null, hidden: false, line: 'All time: 6 chatted' }, 'when Media opens are below chatters, say M chatted alone');
     assert.ok(!/only read/.test(relay.line) && !/-/.test(relay.line), 'never a negative only-read');
-    assert.strictEqual(summarizeAudience(6, 6).line, 'All time: 6 opened, 6 chatted, 0 only read');
+    assert.strictEqual(summarizeAudience(6, 6, 6).line, 'All time: 6 opened, 6 chatted', 'a zero only-read cohort is below the floor too');
     assert.strictEqual(summarizeAudience(null, 8).line, 'All time: 8 chatted');
+    assert.ok(!JSON.stringify(summarizeAudience(4, 2)).includes('4'), 'raw sub-five counts are never included while the cohort is suppressed');
+
+    // Boundary cases around the 5-person floor: each metric is suppressed independently.
+    for (const [o, c, overlap] of [[5, 1, 0], [5, 4, 4], [5, 1, 1]]) {
+        const got = summarizeAudience(o, c, overlap);
+        assert.deepStrictEqual(got, { opened: 5, chatted: null, onlyRead: null, hidden: false, line: 'All time: 5 opened' }, `opened ${o}, chatted ${c}, overlap ${overlap}: sub-five chatted suppressed`);
+    }
+    for (const [o, c, overlap] of [[4, 5, 0], [4, 5, 4]]) {
+        const got = summarizeAudience(o, c, overlap);
+        assert.deepStrictEqual(got, { opened: null, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 5 chatted' }, `opened ${o}, chatted ${c}, overlap ${overlap}: sub-five opened suppressed`);
+    }
+    assert.deepStrictEqual(summarizeAudience(5, 5, 5), { opened: 5, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 5 opened, 5 chatted' }, 'at the floor both broad cohorts show; zero only-read stays hidden');
+    assert.deepStrictEqual(summarizeAudience(5, 5, 4), { opened: 5, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 5 opened, 5 chatted' }, 'sub-five overlap hides only-read at the floor');
+    for (const got of [summarizeAudience(5, 1, 0), summarizeAudience(5, 4, 4), summarizeAudience(4, 5, 0), summarizeAudience(5, 5, 5), summarizeAudience(9, 5, 5), summarizeAudience(12, 5, 2)]) {
+        for (const v of [got.opened, got.chatted, got.onlyRead]) assert.ok(v == null || v >= FLOOR, `no returned metric is below ${FLOOR}: ${JSON.stringify(got)}`);
+        assert.ok(!/\b[0-4]\b/.test(got.line), `the line never shows a sub-five count: ${got.line}`);
+    }
 });
 
 t('owner sees N opened, M chatted, K only read per room and whole server; distinct and deduped', async () => {
@@ -97,23 +121,40 @@ t('owner sees N opened, M chatted, K only read per room and whole server; distin
     for (let i = 0; i < 6; i++) await say(relay.general.id, 4001 + i, ids.newId('user'), `relay line ${i}`);
     roomPeople[relay.general.id] = 2;
     serverPeople['relay-test'] = 2;
+    // Chat's own opener rollup: 12 distinct people across counts-test, 5 of whom also chatted (exact overlap).
+    const today = new Date().toISOString().slice(0, 10);
+    const open = async (roomId, persons) => { for (const person of persons) await h.db.run('INSERT INTO room_audience_opens (room_key, day, person) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', [String(roomId), today, person]); };
+    const openPersons = [
+        ...subj.slice(0, 5).map((x) => `u:${x}`),
+        'u:extra-1', 'u:extra-2', 'u:extra-3', 'u:extra-4', 'u:extra-5', 'u:extra-6', 'u:extra-7',
+    ];
+    await open(counts.general.id, [...openPersons.slice(0, 7)]);
+    await open(lounge.id, [`u:${subj[0]}`, ...openPersons.slice(7)]);
 
     asked.length = 0;
     const page = await getPage('/s/counts-test/settings', ann);
     assert.strictEqual(page.status, 200);
     assert.ok(page.text.includes('id="oc-audience"') && page.text.includes('>Audience</h2>'), 'the owner sees the audience section');
     assert.ok(page.text.includes('All time: 12 opened, 5 chatted, 7 only read'), 'whole server: opened, chatted, only read');
-    assert.ok(page.text.includes('All time: 7 opened, 5 chatted, 2 only read'), 'per room: general');
-    assert.ok(page.text.includes('All time: 6 opened, 1 chatted, 5 only read'), 'per room: the other channel');
+    assert.ok(page.text.includes('All time: 7 opened, 5 chatted'), 'per room: general, sub-five only-read suppressed');
+    assert.ok(page.text.includes('All time: 6 opened'), 'per room: the other channel, sub-five chatted and only-read suppressed');
+    assert.ok(!page.text.includes('1 chatted') && !page.text.includes('2 only read'), 'sub-five room metrics are not shown');
     assert.deepStrictEqual(page.page.views.audience.server, { opened: 12, chatted: 5, onlyRead: 7, hidden: false, line: 'All time: 12 opened, 5 chatted, 7 only read' });
     const general = page.page.views.audience.rooms.find((r) => r.id === counts.general.id);
-    assert.deepStrictEqual(general, { id: counts.general.id, slug: counts.general.slug, channel: 'general', name: 'general', kind: 'community', opened: 7, chatted: 5, onlyRead: 2, hidden: false, line: 'All time: 7 opened, 5 chatted, 2 only read' });
+    assert.deepStrictEqual(general, { id: counts.general.id, slug: counts.general.slug, channel: 'general', name: 'general', kind: 'community', opened: 7, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 7 opened, 5 chatted' });
+    const other = page.page.views.audience.rooms.find((r) => r.id === lounge.id);
+    assert.strictEqual(other.opened, 6);
+    assert.strictEqual(other.chatted, null);
+    assert.strictEqual(other.onlyRead, null);
+    assert.strictEqual(other.line, 'All time: 6 opened');
     assert.strictEqual(page.page.views.audience.server.chatted, 5, 'the person in two rooms counts once for the server');
     const serverCall = asked.find((x) => x.url.includes('kind=server'));
     const roomCall = asked.find((x) => x.url.includes('kind=room'));
     assert.ok(serverCall && roomCall && asked.length === 2, 'two Media calls, both with the owner token');
-    assert.strictEqual(serverCall.auth, `Bearer ${ann.token}`);
-    assert.strictEqual(roomCall.auth, `Bearer ${ann.token}`);
+    assert.match(serverCall.auth, /^Bearer \S+$/);
+    assert.notStrictEqual(serverCall.auth, `Bearer ${ann.token}`, 'ownership is derived server-side; the browser token is not sent to Media');
+    assert.match(roomCall.auth, /^Bearer \S+$/);
+    assert.notStrictEqual(roomCall.auth, `Bearer ${ann.token}`);
 });
 
 t('floor and relay honesty on the owner page', async () => {
@@ -122,6 +163,8 @@ t('floor and relay honesty on the owner page', async () => {
     assert.ok(floor.text.includes('All time: Fewer than 5 people'), 'below 5 people shows the floor');
     assert.ok(!/\b4 opened\b/.test(floor.text), 'the exact small counts are not shown');
     assert.strictEqual(floor.page.views.audience.server.hidden, true);
+    assert.strictEqual(floor.page.views.server, null, 'Media\'s raw server answer is not in the page while the cohort is suppressed');
+    assert.ok(!floor.text.includes('"people":4'), 'the raw sub-five people count is nowhere in the page');
 
     const relay = await getPage('/s/relay-test/settings', ann);
     assert.strictEqual(relay.status, 200);
@@ -129,6 +172,90 @@ t('floor and relay honesty on the owner page', async () => {
     assert.ok(!relay.text.includes('only read'), 'no only-read line when opens are below chatters');
     assert.strictEqual(relay.page.views.audience.server.line, 'All time: 6 chatted');
     assert.strictEqual(relay.page.views.audience.server.onlyRead, null);
+});
+
+t('a shown line from Chat\'s own opens never carries Media\'s raw sub-five server answer', async () => {
+    // Its own owner (each caller may create 5 servers a minute; ann has made hers).
+    const created = await h.http('POST', '/api/chat/servers', { token: stranger.token, body: { name: 'Mixed Floor' } });
+    assert.strictEqual(created.status, 201, created.text);
+    const slug = created.body.server.slug;
+    const general = await h.db.get("SELECT r.id FROM rooms r JOIN chat_servers s ON s.id = r.server_id WHERE s.slug = ? AND r.channel_slug = 'general'", [slug]);
+    const today = new Date().toISOString().slice(0, 10);
+    for (let i = 0; i < 7; i++) await h.db.run('INSERT INTO room_audience_opens (room_key, day, person) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', [String(general.id), today, `u:mixed-${i}`]);
+    serverPeople[slug] = 3;   // Media saw 3 of them (below the floor); Chat recorded 7
+    const page = await getPage(`/s/${slug}/settings`, stranger);
+    assert.strictEqual(page.status, 200);
+    assert.strictEqual(page.page.views.audience.server.line, 'All time: 7 opened', 'the line shows Chat\'s own 7 openers');
+    assert.strictEqual(page.page.views.server, null, 'Media\'s raw answer with its sub-five people is left out');
+    assert.ok(!page.text.includes('"people":3'), 'the raw sub-five people count is nowhere in the page');
+    serverPeople[slug] = 8;
+    const shown = await getPage(`/s/${slug}/settings`, stranger);
+    assert.strictEqual(shown.page.views.server.counts.real.people, 8, 'at or above the floor the owner still gets Media\'s answer');
+});
+
+t('large all-time history is counted with bounded SQL aggregate rows', async () => {
+    const db = require('../server/db/database');
+    const { audienceForServer } = require('../server/web/server-audience');
+    const created = await h.http('POST', '/api/chat/servers', { token: ann.token, body: { name: 'Large History' } });
+    assert.strictEqual(created.status, 201, created.text);
+    const rooms = await h.db.all("SELECT r.id, r.slug, r.channel_slug, r.name, r.kind FROM rooms r JOIN chat_servers s ON s.id = r.server_id WHERE s.slug = ? ORDER BY r.id", [created.body.server.slug]);
+    const general = rooms.find((x) => x.channel_slug === 'general');
+    const other = rooms.find((x) => x.id !== general.id);
+    const today = new Date().toISOString().slice(0, 10);
+    await h.db.run(`INSERT INTO room_audience_opens (room_key, day, person)
+        SELECT CAST(? AS text), ?, 'u:bulk-' || g FROM generate_series(1, 2000) AS g ON CONFLICT DO NOTHING`, [String(general.id), today]);
+    await h.db.run(`INSERT INTO room_audience_opens (room_key, day, person)
+        SELECT CAST(? AS text), ?, 'u:bulk-' || g FROM generate_series(1, 300) AS g ON CONFLICT DO NOTHING`, [String(other.id), today]);
+    await h.db.run(`INSERT INTO room_messages (room_id, user_id, subject_id, message, is_deleted, ai_member_id)
+        SELECT CAST(? AS bigint), 5000 + g, 'bulk-' || g, 'bulk line ' || g, 0, NULL FROM generate_series(1, 1200) AS g`, [general.id]);
+    await h.db.run(`INSERT INTO room_messages (room_id, user_id, subject_id, message, is_deleted, ai_member_id)
+        SELECT CAST(? AS bigint), 5000 + g, 'bulk-' || g, 'bulk line ' || g, 0, NULL FROM generate_series(1, 100) AS g`, [other.id]);
+
+    const seen = [];
+    const originalAll = db.all;
+    db.all = async (sql, params) => {
+        const rows = await originalAll.call(db, sql, params);
+        seen.push({ sql, rows: Array.isArray(rows) ? rows.length : 0 });
+        return rows;
+    };
+    let got;
+    try {
+        got = await audienceForServer(rooms, {
+            serverViews: { counts: { real: { people: 0 } } },
+            roomViews: Object.fromEntries(rooms.map((x) => [String(x.id), { counts: { real: { people: 0 } } }])),
+        });
+    } finally { db.all = originalAll; }
+    assert.ok(seen.length >= 1, 'audience queries ran');
+    assert.ok(seen.every((x) => x.rows <= rooms.length + 1), `aggregate queries return bounded rows, never the 2000 people: ${seen.map((x) => x.rows).join(',')}`);
+    assert.ok(seen.every((x) => /\bCOUNT\s*\(/i.test(x.sql)), 'counts are aggregated in SQL');
+    assert.deepStrictEqual(got.server, { opened: 2000, chatted: 1200, onlyRead: 800, hidden: false, line: 'All time: 2000 opened, 1200 chatted, 800 only read' });
+    const g = got.rooms.find((x) => x.id === general.id);
+    assert.strictEqual(g.line, 'All time: 2000 opened, 1200 chatted, 800 only read');
+    const o = got.rooms.find((x) => x.id === other.id);
+    assert.deepStrictEqual(o, { id: other.id, slug: other.slug, channel: other.channel_slug || null, name: other.name, kind: other.kind, opened: 300, chatted: 100, onlyRead: 200, hidden: false, line: 'All time: 300 opened, 100 chatted, 200 only read' });
+});
+
+t('server-wide overlap counts a person who opened one room and chatted in another', async () => {
+    const created = await h.http('POST', '/api/chat/servers', { token: ann.token, body: { name: 'Cross Room' } });
+    assert.strictEqual(created.status, 201, created.text);
+    const slug = created.body.server.slug;
+    const rooms = await h.db.all("SELECT r.id, r.channel_slug FROM rooms r JOIN chat_servers s ON s.id = r.server_id WHERE s.slug = ? ORDER BY r.id", [slug]);
+    const general = rooms.find((x) => x.channel_slug === 'general');
+    const other = rooms.find((x) => x.id !== general.id);
+    const today = new Date().toISOString().slice(0, 10);
+    await h.db.run(`INSERT INTO room_audience_opens (room_key, day, person)
+        SELECT CAST(? AS text), ?, 'u:cross-' || g FROM generate_series(1, 10) AS g ON CONFLICT DO NOTHING`, [String(general.id), today]);
+    await h.db.run(`INSERT INTO room_messages (room_id, user_id, subject_id, message, is_deleted, ai_member_id)
+        SELECT CAST(? AS bigint), 7000 + g, 'cross-' || g, 'cross room line ' || g, 0, NULL FROM generate_series(1, 10) AS g`, [other.id]);
+    const page = await getPage(`/s/${slug}/settings`, ann);
+    assert.strictEqual(page.status, 200);
+    assert.deepStrictEqual(page.page.views.audience.server, {
+        opened: 10, chatted: 10, onlyRead: null, hidden: false, line: 'All time: 10 opened, 10 chatted',
+    }, 'people who opened room A and chatted in room B count as the server-wide overlap (no inflated only-read)');
+    const generalView = page.page.views.audience.rooms.find((r) => r.id === general.id);
+    assert.strictEqual(generalView.line, 'All time: 10 opened', 'per-room overlap still joins the same room');
+    const otherView = page.page.views.audience.rooms.find((r) => r.id === other.id);
+    assert.strictEqual(otherView.line, 'All time: 10 chatted', 'the room where they chatted has no local openers');
 });
 
 t('non-owners never get it and never make Media calls', async () => {
