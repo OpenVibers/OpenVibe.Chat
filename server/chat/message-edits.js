@@ -77,6 +77,6 @@ async function edit(id, user, text, { now = Date.now() } = {}) {
         if (row.stream_id || row.channel_user_id) await server.broadcastToChannelRoom(row.channel_user_id, row.stream_id, frame);
         if (globalShown) await server.broadcastGlobal(frame);
     } });
-    return { id: Number(id), message, mentions, edited_at: editedAt, card, stream_id: row.stream_id || null, channel_user_id: row.channel_user_id || null, is_global: !!row.is_global, timestamp: row.timestamp, user_id: row.user_id, global_shown: globalShown, global_retract: globalRetract };
+    return { id: Number(id), message, mentions, ...(row.channel_user_id && isFiltered ? { filtered: true } : {}), edited_at: editedAt, card, stream_id: row.stream_id || null, channel_user_id: row.channel_user_id || null, is_global: !!row.is_global, timestamp: row.timestamp, user_id: row.user_id, global_shown: globalShown, global_retract: globalRetract };
 }
 module.exports = { edit, WINDOW_MS };

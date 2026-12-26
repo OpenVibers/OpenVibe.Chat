@@ -1607,3 +1607,47 @@ summary:is(.oc-global-room-toggle, .oc-global-ai-fold-toggle) { list-style-posit
    the size stays 12 px; the wide letter-spacing and the badge's inset give way instead. */
 .oc-feed.is-grouped > .oc-ev-row .oc-ev-kick { letter-spacing: .01em; line-height: 1.35; }
 .oc-feed.is-grouped > .oc-ev-row .oc-ev-len { right: 3px; bottom: 3px; padding: 1px 3px; letter-spacing: -.02em; white-space: nowrap; max-width: calc(100% - 6px); }
+
+/* Global overview and archive: the native dialog supplies modal focus and Escape. */
+.oc-timeline-dialog {
+  position: fixed; inset: 0 0 0 auto; margin: 0; width: min(500px, 100%); max-width: none;
+  height: 100%; height: 100dvh; max-height: none; padding: 0; border: 0;
+  color: var(--oc-text); background: var(--oc-panel); box-shadow: 0 0 32px #0005;
+}
+.oc-timeline-dialog::backdrop { background: rgb(4 8 16 / .55); }
+.oc-timeline-dialog[open] { animation: oc-timeline-enter .22s ease-out both; }
+.oc-timeline-dialog > section { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.oc-timeline-head { flex: none; display: grid; gap: 8px; border-bottom: 1px solid var(--oc-line); padding: 14px 16px; }
+.oc-timeline-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.oc-timeline-title [data-timeline-close] { width: 44px; height: 44px; flex: 0 0 44px; }
+.oc-timeline-title h2 { font-size: 1.12rem; margin: 0; }
+.oc-timeline-swipe { display: none; }
+.oc-timeline-form { display: grid; gap: 8px; }
+.oc-timeline-form :is(input, select) { min-width: 0; min-height: 44px; padding: 5px 10px; }
+.oc-timeline-form summary { cursor: pointer; min-height: 44px; align-content: center; }
+.oc-timeline-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.oc-timeline-fields label { display: grid; gap: 3px; font-size: .86rem; }
+.oc-timeline-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 16px max(20px, env(safe-area-inset-bottom)); }
+.oc-timeline-scroll :is(p, ul, ol) { margin: 0; }
+.oc-timeline-topics:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 0; list-style: none; }
+.oc-timeline-topics button { min-height: 44px; border: 1px solid var(--oc-line); border-radius: 999px; font-size: .86rem; }
+.oc-timeline-topics button[aria-pressed=false] { color: var(--oc-text); background: var(--oc-panel-2); }
+.oc-timeline-list { padding: 0; list-style: none; }
+.oc-timeline-list li { padding: 10px 0; border-top: 1px solid var(--oc-line); overflow-wrap: anywhere; }
+.oc-timeline-meta { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--oc-muted); font-size: .8rem; }
+.oc-timeline-more { min-height: 44px; }
+.oc-timeline-more[hidden] { display: none; }
+@keyframes oc-timeline-enter { from { transform: translateX(100%); } }
+@media (max-width: 600px) {
+  .oc-timeline-dialog {
+    inset: auto 0 0; width: 100%; height: min(80vh, 660px); height: min(80dvh, 660px);
+    border-radius: 18px 18px 0 0;
+  }
+  .oc-timeline-head { padding-top: 0; }
+  .oc-timeline-swipe { display: grid; height: 24px; place-items: center; touch-action: none; }
+  .oc-timeline-swipe::before { content: ""; width: 40px; height: 4px; border-radius: 999px; background: var(--oc-muted); }
+  @keyframes oc-timeline-enter { from { transform: translateY(100%); } }
+}
+html[data-ov-motion=calm] .oc-timeline-dialog[open] { animation-duration: .1s; }
+html[data-ov-motion=off] .oc-timeline-dialog[open] { animation: none; }
+@media (prefers-reduced-motion: reduce) { .oc-timeline-dialog[open] { animation: none; } }
