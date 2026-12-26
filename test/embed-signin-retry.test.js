@@ -22,7 +22,7 @@ const script = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'embe
 const HOST = 'https://openvibe.live';
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(setImmediate); };
 
-function boot({ abort = true } = {}) {
+function boot({ abort = true, path = '/messages', signedIn = true } = {}) {
     let now = 0, seq = 0;
     const timers = new Map();
     const node = (cls, hidden) => {
@@ -30,7 +30,7 @@ function boot({ abort = true } = {}) {
         return { cls, hidden, addEventListener: (t, f) => { fns[t] = f; }, click: () => fns.click && fns.click() };
     };
     const parts = { '.oc-embed-wait': node('wait', false), '.oc-embed-fallback': node('fallback', true), '.oc-embed-trouble': node('trouble', true), '.oc-embed-retry': node('retry', false) };
-    const bootEl = { isConnected: true, getAttribute: (k) => (k === 'data-path' ? '/messages' : null), querySelector: (s) => parts[s] || null };
+    const bootEl = { isConnected: true, getAttribute: (k) => (k === 'data-path' ? path : null), querySelector: (s) => parts[s] || null };
     const handlers = {}, docHandlers = {}, toHost = [], calls = [], replaced = [];
     const parent = { postMessage() {} };
     const source = { postMessage: (msg, to) => toHost.push({ msg, to }) };
@@ -40,7 +40,7 @@ function boot({ abort = true } = {}) {
     const document = { documentElement: html, getElementById: (id) => (id === 'oc-embed-boot' ? bootEl : null), addEventListener: (t, f) => { docHandlers[t] = f; }, hidden: false };
     // The upstream: each call waits until the test answers it; a stopped request rejects like the browser's.
     const fetch = (url, init = {}) => new Promise((resolve, reject) => {
-        const c = { url, init, at: now, ok: () => resolve({ ok: true, json: async () => ({ signed_in: true }) }), fail: () => reject(new TypeError('Failed to fetch')), status: (n) => resolve({ ok: false, status: n, json: async () => ({}) }), aborted: false };
+        const c = { url, init, at: now, ok: () => resolve({ ok: true, json: async () => ({ signed_in: url === '/embed/whoami' ? signedIn : true }) }), fail: () => reject(new TypeError('Failed to fetch')), status: (n) => resolve({ ok: false, status: n, json: async () => ({}) }), aborted: false };
         if (init.signal) init.signal.addEventListener('abort', () => { c.aborted = true; reject(new Error('AbortError')); });
         calls.push(c);
         if (t.auto === 'fail' && url === '/embed/session') { c.done = true; c.fail(); }
@@ -226,5 +226,27 @@ function boot({ abort = true } = {}) {
         await settle();
         assert.strictEqual(t.sessions().length, 1, 'another site, or another window, is not heard');
     }
-    console.log('embed-signin-retry: fails once, always, slowly, a newer token, offline spell: all open or say so');
+    // A public channel room (M8-PIPCHAT): it opens read-only even when the session did not hold (a browser that keeps no
+    // cookies), names the host in one oc_from before the hash, and a failed try is retried, not given up on at once.
+    {
+        const t = boot({ path: '/channel/channelstar?theme=vibe&oc_from=https%3A%2F%2Fevil.example#oc-feed', signedIn: false });
+        await t.token('fixture-person-a');
+        await t.answer('fail');
+        assert.strictEqual(t.parts['.oc-embed-fallback'].hidden, true, 'a failed try is not the fallback');
+        assert.ok(!t.toHost.some((m) => m.msg.type === 'ov-chat-ready'), 'nor "signed out" to the host');
+        await t.advance(1000);
+        await t.answer('ok');
+        assert.deepStrictEqual(t.replaced, ['/channel/channelstar?theme=vibe&oc_from=' + encodeURIComponent(HOST) + '#oc-feed'], 'the room, read-only, for this host');
+        assert.strictEqual(t.parts['.oc-embed-fallback'].hidden, true);
+        assert.ok(t.toHost.some((m) => m.msg.type === 'ov-chat-ready' && m.msg.signed_in === false && m.to === HOST));
+    }
+    // Elsewhere a session that did not hold is the fallback, as before.
+    {
+        const t = boot({ signedIn: false });
+        await t.token('fixture-person-a');
+        await t.answer('ok');
+        assert.deepStrictEqual(t.replaced, [], 'no page');
+        assert.strictEqual(t.parts['.oc-embed-fallback'].hidden, false, 'the fallback');
+    }
+    console.log('embed-signin-retry: fails once, always, slowly, a newer token, offline spell, a public channel room: all open or say so');
 })().catch((e) => { console.error(e); process.exit(1); });
