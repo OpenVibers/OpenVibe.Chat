@@ -66,6 +66,7 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-pick label:has(:focus-visible){outline:2px solid var(--accent,currentColor);outline-offset:2px}
 .ov-logs-form button{min-height:2.75rem;justify-self:start}
 .ov-logs mark{background:color-mix(in srgb,#f5c542 42%,transparent);color:inherit;padding:0 .1em;border-radius:.2em}
+.ov-logs .ov-term{color:inherit;text-decoration:underline dotted;text-underline-offset:2px}
 .ov-logs-removal{margin-top:1.6rem;border-top:1px solid var(--l)}
 .ov-logs-removal summary{display:flex;align-items:center;gap:.5rem;min-height:2.75rem;cursor:pointer;color:var(--dim);list-style:none}
 .ov-logs-removal summary::-webkit-details-marker{display:none}
@@ -154,25 +155,65 @@ function placeOf(m, tz = null) {
 }
 const placeHtml = (p) => `${p.platform ? platformMark(p.platform) : icon(p.key === 'global' ? 'globe' : 'hash')} ${p.href ? `<a href="${esc(p.href)}">${esc(p.name)}</a>` : esc(p.name)}${p.platform ? ` on ${esc(platformName(p.platform))}` : ''}`;
 
-function line(m, { q = '', target = false, tz = null } = {}) {
+// What a person typed keeps Chat's Markdown-style syntax as typed and is escaped into one ordinary span, so the term
+// linker's HTML exclusions (code, links, headings, quotes) cannot see it. These parts are not the writer's prose: ```
+// fences, `code`, a [label](address) (label and address both), and a whole heading line (# to ######, then a space) or
+// quote line (>), the Markdown the shared linker skips as <h1>-<h6> and <blockquote>.
+const NOT_PROSE = /```[\s\S]*?(?:```|(?![\s\S]))|`[^`\n]+`|!?\[[^\]\n]*\]\([^)\n]*\)|^[ \t]{0,3}(?:#{1,6}(?=[ \t]|$)|>)[^\n]*/gm;
+/** A message's text as [{ text, prose }] pieces, in order; joined they are the text again. */
+function proseParts(text) {
+    const src = String(text || ''), out = [];
+    let at = 0;
+    for (const hit of src.matchAll(NOT_PROSE)) {
+        if (!hit[0]) continue;
+        if (hit.index > at) out.push({ text: src.slice(at, hit.index), prose: true });
+        out.push({ text: hit[0], prose: false });
+        at = hit.index + hit[0].length;
+    }
+    if (at < src.length || !out.length) out.push({ text: src.slice(at), prose: true });
+    return out;
+}
+/**
+ * Registry term links for the lines a page shows. `link(html)` is the page's bound linker (openvibe-shared/ov-terms-linker).
+ * Only the prose pieces of each message go to it, each as its own paragraph of one document, so the page-wide rules (a
+ * term's first mention only, one link per 60 words) still hold while names, places, times, code and link labels never
+ * reach it. Returns { texts: Map(row -> html), mentions }; a row without an entry draws as before.
+ */
+function linkedTexts(rows, link) {
+    const texts = new Map(), parts = rows.map((m) => proseParts(m.text));
+    const pieces = [];
+    for (const ps of parts) for (const p of ps) if (p.prose) pieces.push(bars(esc(p.text)));
+    if (!pieces.length) return { texts, mentions: [] };
+    const doc = pieces.map((p) => `<p>${p}</p>`).join('');
+    const out = link(doc);
+    if (!out || typeof out.html !== 'string' || out.html === doc || !out.html.startsWith('<p>') || !out.html.endsWith('</p>')) return { texts, mentions: [] };
+    // Escaped text holds no "<p>"; the linker only adds anchors inside text, so the paragraphs come back one for one.
+    const linked = out.html.slice(3, -4).split('</p><p>');
+    if (linked.length !== pieces.length) return { texts, mentions: [] };
+    let k = 0;
+    rows.forEach((m, i) => texts.set(m, parts[i].map((p) => (p.prose ? linked[k++] : bars(esc(p.text)))).join('')));
+    return { texts, mentions: out.mentions || [] };
+}
+
+function line(m, { q = '', target = false, tz = null, text = null } = {}) {
     const href = `/logs/m/${esc(m.ref)}${tzQuery(tz)}`;
     const at = `<a class="ov-logs-at" href="${href}" title="Open this line"><time datetime="${esc(isoOf(m.timestamp))}">${esc(clockOf(m.timestamp, tz))}</time></a>`;
     return `<li class="ov-logs-line${target ? ' ov-logs-target" id="target"' : `" id="${esc(m.ref)}"`}>${at}`
-        + `<div class="ov-logs-body"><span class="ov-logs-author">${authorHtml(m, tz)}</span> <span class="ov-logs-text">${bars(markedText(m.text, q))}</span></div>`
+        + `<div class="ov-logs-body"><span class="ov-logs-author">${authorHtml(m, tz)}</span> <span class="ov-logs-text">${text == null ? bars(markedText(m.text, q)) : text}</span></div>`
         + `<a class="ov-logs-remove-link" href="${href}#request-removal" title="Request removal">${icon('flag')}<span class="ov-logs-vh">Request removal</span></a></li>`;
 }
 
 /**
  * The lines, with a heading where the day changes and where the channel does. `place`: the key of the place the page is
- * already about, so its own name is not repeated; `target`: the ref to mark.
+ * already about, so its own name is not repeated; `target`: the ref to mark; `texts`: linkedTexts(...).texts.
  */
-function messageList(rows, { q = '', tz = null, place = null, target = null } = {}) {
+function messageList(rows, { q = '', tz = null, place = null, target = null, texts = null } = {}) {
     let day = null, at = place, out = '';
     for (const m of rows) {
         const d = dayWords(m.timestamp, tz), p = placeOf(m, tz);
         if (d !== day) { out += `<li class="ov-logs-day">${esc(d)}</li>`; day = d; }
         if (p.key !== at) { out += `<li class="ov-logs-in">${placeHtml(p)}</li>`; at = p.key; }
-        out += line(m, { q, tz, target: target === m.ref });
+        out += line(m, { q, tz, target: target === m.ref, text: texts && texts.has(m) ? texts.get(m) : null });
     }
     return `<ul class="ov-logs-list">${out}</ul>`;
 }
@@ -203,5 +244,5 @@ var c=r.querySelector('[data-copy]');if(c&&navigator.clipboard){c.hidden=false;c
 
 module.exports = {
     CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, clockOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
-    platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote, bars,
+    platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts,
 };

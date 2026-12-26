@@ -42,8 +42,9 @@ const ROW_LIMIT = 5000;
 // @ids their Live user ids (either can be empty: `= ANY('{}')` matches nothing).
 
 /** The Live user ids of these subjects (Chat's ctx_users mirror). */
+const LIVE_IDS = 'SELECT id FROM ctx_users WHERE subject_id = ANY(@s)';
 async function liveIds(d, subjects) {
-    return (await d.prepare('SELECT id FROM ctx_users WHERE subject_id = ANY(?)').all(subjects)).map((r) => r.id);
+    return (await d.prepare(LIVE_IDS).all({ s: subjects })).map((r) => r.id);
 }
 
 // ── Export ─────────────────────────────────────────────────────
@@ -266,45 +267,59 @@ const ERASE_CHANNEL = [
 const TOMBSTONE = "UPDATE ctx_users SET username = 'deleted-' || id, display_name = NULL, avatar_url = NULL, profile_color = NULL, ban_reason = NULL WHERE id = ANY(@ids)";
 
 // What test/account-data.test.js tells openvibe-sdk's uncovered() (plan W3-RIGHTS-01), beside the statements it is
-// about. `tables` are the tables this module exports or erases itself: each one is the target of a statement above
-// that picks the person's rows (@s, @ids, @persons or @authors), directly or through the owner of its inbox or room. `taskKeyed` names a
-// task child only where the schema proves it: `key` is a foreign key to `parent` declared ON DELETE CASCADE, and the
-// parent is in `tables` or is itself a proven child; no bare name, which would prove nothing. `exempt` is table → why.
+// about. `tables` are the tables this module exports or erases itself, each as { table, handles }: `handles` are the
+// columns a statement above finds the person's rows by (@s, @ids, @persons or @authors), directly or through the owner
+// of its inbox, room or canvas (openvibe-sdk 0.252.0 refuses a bare name). A person column of such a table that no
+// statement goes by is exempted below as 'table.column' with the reason. `taskKeyed` names a task child only where the
+// schema proves it: `key` is a foreign key to `parent` declared ON DELETE CASCADE, and the parent is in `tables` or is
+// itself a proven child; no bare name, which would prove nothing. `exempt` is table (or table.column) → why.
+const by = (cols, ...names) => names.map((table) => Object.freeze({ table, handles: Object.freeze(cols) }));
 const COVERAGE = Object.freeze({
     tables: Object.freeze([
-        'calls', 'channel_moderators', 'channel_sounds', 'chat_app_callbacks', 'chat_app_link_tokens', 'chat_messages',
-        'chat_server_invites', 'chat_server_members', 'chat_stage_speakers', 'chat_command_poll_votes', 'chat_command_reminders',
-        'chat_server_timeouts', 'ctx_channels', 'ctx_managed_streams', 'ctx_streams',
-        'dm_contacts', 'dm_participants', 'dm_view_defaults', 'dm_view_preferences', 'dm_link_preview_settings', 'emotes',
-        'person_chat_memory', 'person_chat_memory_settings', 'inbox_members', 'pending_ip_messages', 'room_hooks', 'room_members',
-        'global_reads', 'room_messages', 'agent_room_poll_votes', 'room_message_reactions', 'chat_activity', 'chat_activity_notifications',
+        ...by(['created_by_subject', 'target_subject', 'created_by', 'target_user_id'], 'calls'),
+        ...by(['user_id', 'channel_id'], 'channel_moderators'),
+        ...by(['created_by_subject_id', 'created_by'], 'channel_sounds'),
+        ...by(['subject'], 'chat_app_callbacks', 'chat_app_link_tokens'),
+        ...by(['subject_id', 'user_id'], 'chat_messages', 'dm_participants', 'room_messages'),
+        ...by(['created_by_subject', 'created_by'], 'chat_server_invites'),
+        ...by(['user_id', 'invited_by'], 'chat_stage_speakers'),
+        ...by(['user_id', 'actor_user_id'], 'chat_server_timeouts', 'chat_activity'),
+        ...by(['user_id', 'contact_id'], 'dm_contacts'),
+        ...by(['user_id'], 'chat_server_members', 'chat_command_poll_votes', 'chat_command_reminders',
+            'ctx_channels', 'ctx_managed_streams', 'ctx_streams',
+            'dm_view_defaults', 'dm_view_preferences', 'dm_link_preview_settings', 'emotes',
+            'person_chat_memory', 'person_chat_memory_settings', 'inbox_members', 'pending_ip_messages', 'room_members',
+            'global_reads', 'agent_room_poll_votes', 'room_message_reactions', 'chat_activity_notifications'),
+        ...by(['created_by'], 'room_hooks'),
         // Signed-in rows are keyed u:<subject> and are exported (room and day only) and erased; the day-salted
         // anonymous 'a:' hashes cannot be tied to anyone and stay as anonymous counters.
-        'room_audience_opens',
-        'user_tags', 'vibe_asks', 'vibe_deliveries', 'vibe_memory', 'vibe_memory_off', 'vibe_own_engine', 'vibe_usage',
-        'vibe_model_preferences', 'vibe_import_notices',
+        ...by(['person'], 'room_audience_opens'),
+        ...by(['user_id'], 'user_tags', 'vibe_asks', 'vibe_deliveries', 'vibe_memory', 'vibe_memory_off', 'vibe_own_engine', 'vibe_usage',
+            'vibe_model_preferences', 'vibe_import_notices'),
         // A team's actions, saved replies and webhooks go with the inbox its owner erases; created_by is the team
-        // member who made one, kept on another person's inbox for that team.
-        'inbox_actions', 'inbox_saved_replies', 'inbox_webhooks',
+        // member who made one, kept on another person's inbox for that team (exempt below).
+        ...by(['inbox_id'], 'inbox_actions', 'inbox_saved_replies', 'inbox_webhooks'),
         // The rooms they own: exported, and erased or left without an owner (erase() below). The parent of the canvases.
-        'rooms',
+        ...by(['owner_subject', 'owner_id'], 'rooms'),
         // A canvas's versions are exported to the room's owner and go with the room (through vibe_canvases). They
         // are here, not a task child: created_by is who wrote a version, a person column a link does not cover.
-        'vibe_canvas_versions',
+        ...by(['canvas_id'], 'vibe_canvas_versions'),
         // The chat assistant's profile and timeline of them: exported and erased.
-        'chat_ai_summaries', 'chat_timeline_events',
+        ...by(['subject_id'], 'chat_ai_summaries', 'chat_timeline_events'),
         // The servers, room memory, feeds and support inboxes they own or wrote: exported and erased.
-        'chat_servers', 'room_memory', 'feeds', 'inboxes', 'inbox_messages',
+        ...by(['owner_subject', 'owner_id'], 'chat_servers', 'feeds', 'inboxes'),
+        ...by(['learned_by', 'source_subjects'], 'room_memory'),
+        ...by(['author_user_id', 'conversation_id'], 'inbox_messages'),
         // The mirror of their Live account: it maps subject to Live id and stays as a tombstone (TOMBSTONE below).
-        'ctx_users',
+        ...by(['subject_id', 'id'], 'ctx_users'),
         // Their archive opt-out and relayed-name claims: exported, and kept on deletion (erase() reports them as
         // retained), because erasing them would put what is left of them back in the archive and into AI training.
-        'archive_opt_outs', 'relay_name_claims',
+        ...by(['subject_id'], 'archive_opt_outs', 'relay_name_claims'),
         // What they wrote in a service's ticket conversation (author 'user:<subject>'): exported and erased.
-        'ticket_messages',
+        ...by(['author'], 'ticket_messages'),
         // The channel room's send receipts: the sender's are exported (without the retry id) and erased, and so are
         // those on the deleted person's channel.
-        'channel_send_receipts',
+        ...by(['user_id', 'channel_user_id'], 'channel_send_receipts'),
     ]),
     taskKeyed: Object.freeze([
         // A Vibe chat's canvases are the room's: they go with it (ON DELETE CASCADE) and are exported to its owner.
@@ -320,11 +335,18 @@ const COVERAGE = Object.freeze({
         dm_conversations: 'a conversation is its participants\': dm_participants is exported and erased per person, and the conversation goes when nobody is left in it; created_by (who opened it) stays while others remain',
         token_revocations: "Network's cutoff for a subject's tokens (network.user.token_valid_after): kept so a token issued before it stays refused, after the account is gone too",
         'party_pool_settings.updated_by': 'the one owner switch of the party pool: updated_by is the acting administrator, for the audit of who turned it on or off',
+        'chat_app_callbacks.user_id': "the chat app's own id of the linked account (a Telegram user id), not an OpenVibe id: the button is found and erased by its subject",
+        'inbox_actions.created_by': "the team member who made the inbox's action: it belongs to the inbox, and goes with it when its owner is erased",
+        'inbox_saved_replies.created_by': "the team member who saved the inbox's reply: it belongs to the inbox, and goes with it when its owner is erased",
+        'inbox_webhooks.created_by': "the team member who added the inbox's webhook: it belongs to the inbox, and goes with it when its owner is erased",
+        'inbox_messages.author': "the kind of author ('visitor', 'agent', 'ai' or 'system', a CHECK), never a person: the person is author_user_id",
+        'room_memory.updated_by': "the room moderator who corrected an entry of the room's memory: a moderation record, kept for accountability like moderation_actions",
+        'vibe_canvas_versions.created_by': "who wrote a version: canvases are written only in a person's own Vibe chat (vibe.ownChat), so it is the room's owner, whose versions are found through canvas_id",
     }),
 });
 
 // The statement texts above, for the test that checks each `tables` entry is one this module really handles.
-const STATEMENTS = Object.freeze([...EXPORTS, ...ERASE_FIRST, ...ERASE_AFTER_ROOMS, ...ERASE_CHANNEL].map(([, text]) => text).concat(TOMBSTONE));
+const STATEMENTS = Object.freeze([...EXPORTS, ...ERASE_FIRST, ...ERASE_AFTER_ROOMS, ...ERASE_CHANNEL].map(([, text]) => text).concat(TOMBSTONE, LIVE_IDS));
 
 async function erase(d, subjects) {
     const ids = await liveIds(d, subjects);
