@@ -147,7 +147,7 @@ const chain = async (root, ...parts) => {
     for (const id of [root, ...parts]) { h.live.streams.get(id).broadcast_id = root; await h.ctx.refreshStream(id); }
 };
 
-t('the broadcast_id migration is numbered after main\'s 0110-0113, and no two migrations share a number', async () => {
+t('the broadcast_id migration is numbered after main\'s 0133-0138, and no two migrations share a number', async () => {
     const fs = require('fs');
     const path = require('path');
     const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
@@ -157,10 +157,11 @@ t('the broadcast_id migration is numbered after main\'s 0110-0113, and no two mi
         assert.ok(!seen.has(n), `two migrations numbered ${n}: ${seen.get(n)} and ${f}`);
         seen.set(n, f);
     }
-    // Production has applied 0110-0113: a broadcast migration at or below them is refused as older than applied.
+    // Main has 0133 (channel send receipts) and 0134-0138 (the Global timeline): a broadcast migration at or below them is
+    // refused as older than applied.
     const mine = files.filter((f) => /_(?:ctx_streams_broadcast_id|chat_timeline_broadcast_idx|ctx_streams_broadcast_idx)\.sql$/.test(f));
     assert.strictEqual(mine.length, 3, 'the broadcast_id column and its two indexes');
-    for (const f of mine) assert.ok(Number(f.slice(0, 4)) >= 114, `${f} is numbered after 0113`);
+    for (const f of mine) assert.ok(Number(f.slice(0, 4)) >= 139, `${f} is numbered after 0138`);
 });
 
 t('events attach to the broadcast chain: a resumed part replays the whole broadcast timeline', async () => {

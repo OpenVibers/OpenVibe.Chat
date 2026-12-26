@@ -16,6 +16,7 @@ const path = require('path');
 const fs = require('fs');
 const { createDb } = require('openvibe-sdk/db');
 const config = require('../config');
+const { publicArchiveChat } = require('../archive/chat-eligibility');
 
 const MIGRATIONS = path.join(__dirname, '..', '..', 'migrations');
 const DEV_PGLITE = path.join(__dirname, '..', '..', 'data', 'pglite');
@@ -1343,14 +1344,14 @@ async function upsertChatAiSummary(sfx) {
         scope, subject_id = 0, window, overview = '', memory_json = '', timeline_json = '[]',
         message_count = 0, window_message_count = 0, last_message_id = 0,
         window_label = '', window_start = null, window_end = null,
-        people = 0, topics_json = '[]',
+        people = 0, topics_json = '[]', global_sources_json = null,
     } = sfx || {};
     return await transaction(async () => {
         const res = await run(
             `INSERT INTO chat_ai_summaries
                 (scope, subject_id, "window", overview, memory_json, timeline_json, message_count,
-                 window_message_count, last_message_id, window_label, window_start, window_end, people, topics_json, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ov_now())
+                 window_message_count, last_message_id, window_label, window_start, window_end, people, topics_json, global_sources_json, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ov_now())
              ON CONFLICT(scope, subject_id, "window") DO UPDATE SET
                 overview = excluded.overview,
                 memory_json = excluded.memory_json,
@@ -1363,9 +1364,10 @@ async function upsertChatAiSummary(sfx) {
                 window_end = excluded.window_end,
                 people = excluded.people,
                 topics_json = excluded.topics_json,
+                global_sources_json = excluded.global_sources_json,
                 updated_at = ov_now()`,
             [scope, subject_id || 0, window, overview, memory_json, timeline_json, message_count,
-                window_message_count, last_message_id, window_label, window_start, window_end, people, topics_json]
+                window_message_count, last_message_id, window_label, window_start, window_end, people, topics_json, global_sources_json]
         );
         return _writeResult(res, 'chat_ai_summaries', [await get('SELECT * FROM chat_ai_summaries WHERE scope = ? AND subject_id = ? AND "window" = ?', [scope, subject_id || 0, window])]);
     });
@@ -1395,9 +1397,14 @@ async function addChatTimelineEvents(scope, subjectId, events) {
         for (const e of events) {
             if (!e || !e.label || !e.ts) continue;
             try {
-                const res = await run('INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind, message_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
-                    [scope || 'global', subjectId || 0, e.ts, String(e.label).slice(0, 120), String(e.detail || '').slice(0, 400),
-                        String(e.kind || 'moment').slice(0, 20), e.message_id == null ? null : Number(e.message_id)]);
+                const sourceId = e.message_id == null ? null : Number(e.message_id);
+                const text = [String(e.label).slice(0, 120), String(e.detail || '').slice(0, 400), String(e.kind || 'moment').slice(0, 20)];
+                const res = (scope || 'global') === 'global' && !subjectId && sourceId != null
+                    ? await run(`INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind, message_id)
+                          SELECT 'global', 0, cm.timestamp, ?, ?, ?, cm.id FROM chat_messages cm
+                          WHERE cm.id = ? AND cm.timestamp IS NOT NULL AND ${_globalAiSource()} ON CONFLICT DO NOTHING`, [...text, sourceId])
+                    : await run('INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind, message_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+                        [scope || 'global', subjectId || 0, e.ts, ...text, sourceId]);
                 if (res.changes) ids.push(Number(res.lastInsertRowid));
                 n++;   // Live counts every event it tried, the duplicates included
             } catch { /* */ }
@@ -1451,10 +1458,12 @@ async function getStreamEvents(streamId, options = {}) {
 // the ctx_* projections here (Live's rows are not in this database).
 // A line out of the public log, or forgotten with it (server/ai/forget-words.js), is never read again; nor is a chat copy
 // of a relay log line taken out or forgotten, also one that lands after the removal (a relay retry) or after a put-back.
-const _CHAT_AI_WHERE = `cm.is_deleted = 0 AND cm.message_type != 'system'
-    AND cm.archive_removed_at IS NULL AND cm.ai_forgotten_at IS NULL
+// The Global timeline's reads (publicGlobalTimelineSource) take this part too: they replace the rest of the rule, not this.
+const _CHAT_AI_NOT_FORGOTTEN = `cm.ai_forgotten_at IS NULL
     AND (cm.user_id IS NOT NULL OR cm.source_platform IS NULL OR NOT EXISTS (SELECT 1 FROM relay_log l
-        WHERE (l.ai_forgotten_at IS NOT NULL OR l.archive_removed_at IS NOT NULL) AND ${require('../ai/forget-words').COPY_OF_LOG_LINE}))
+        WHERE (l.ai_forgotten_at IS NOT NULL OR l.archive_removed_at IS NOT NULL) AND ${require('../ai/forget-words').COPY_OF_LOG_LINE}))`;
+const _CHAT_AI_WHERE = `cm.is_deleted = 0 AND cm.message_type != 'system'
+    AND cm.archive_removed_at IS NULL AND ${_CHAT_AI_NOT_FORGOTTEN}
     AND COALESCE(cm.source_platform,'') != 'ai'
     AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())`;
 
@@ -1475,17 +1484,67 @@ async function deleteChatAiSubjectMemory(subjectId) {
         return true;
     });
 }
+// Prefer the stored channel. Older Global relay messages may carry only a stream id.
+function globalTimelineChannel(alias) {
+    return `COALESCE(${alias}.channel_user_id, (SELECT s.user_id FROM ctx_streams s WHERE s.id = ${alias}.stream_id))`;
+}
+
+// Shared by the Global timeline, its reply counts and the AI source check. A line said in an unlisted stream (its own
+// row or its slot, live-context listedSql) is not one: Global's own reads leave it out (history-store GLOBAL_SELECT,
+// chat-server forwardToGlobal), so the timeline does not cite it and the overview does not read it.
+function publicGlobalTimelineSource(alias) {
+    return `${publicArchiveChat(alias)}
+        AND (${alias}.message_type IN ('chat', 'clip') OR (${alias}.message_type = 'system'
+             AND ${alias}.metadata LIKE '%vod_link%'))
+        AND (${alias}.stream_id IS NULL OR NOT EXISTS (SELECT 1 FROM ctx_streams tl_s
+            LEFT JOIN ctx_managed_streams tl_ms ON tl_ms.id = tl_s.managed_stream_id
+            WHERE tl_s.id = ${alias}.stream_id AND NOT (${_ctx().listedSql('tl_s', 'tl_ms')})))`;
+}
+
+// What the Global AI may read or cite: a public Global source (alias cm) that was not forgotten (server/ai/forget-words.js).
+function _globalAiSource() {
+    return `${publicGlobalTimelineSource('cm')} AND ${_CHAT_AI_NOT_FORGOTTEN}`;
+}
+
+async function getPublicGlobalTimelineSources(ids) {
+    if (!ids.length) return [];
+    // source_platform and timestamp: consent.roomRows reads them to leave out a relayed name whose AI notes are off.
+    return await all(`SELECT cm.id, cm.message, cm.message_type, cm.metadata, cm.username, cm.user_id, cm.subject_id, cm.edited_at,
+               cm.source_platform, cm.timestamp,
+               ch.subject_id AS channel_subject, ch.username AS channel_username
+        FROM chat_messages cm LEFT JOIN ctx_users ch ON ch.id = ${globalTimelineChannel('cm')}
+        WHERE cm.id = ANY(?) AND ${_globalAiSource()}`, [ids]);
+}
+
+// A notice stays pending until its Global source was recorded. Do not share
+// the overview's watermark: chat bursts, a failed write, and a lower ID which
+// commits after the scan must not use up a recording notice.
+async function getUnrecordedGlobalNotices(afterId = 0) {
+    return await all(`SELECT cm.id, cm.timestamp, cm.message, cm.message_type, cm.metadata, cm.username, cm.user_id, cm.source_platform
+        FROM chat_messages cm
+        WHERE cm.id > ? AND cm.timestamp IS NOT NULL AND cm.is_global = 1 AND cm.message_type = 'system' AND cm.metadata LIKE '%vod_link%'
+          AND ${_globalAiSource()}
+          AND NOT EXISTS (SELECT 1 FROM chat_timeline_events e
+            WHERE e.scope = 'global' AND e.subject_id = 0 AND e.message_id = cm.id)
+        ORDER BY cm.id ASC LIMIT 100`, [afterId]);
+}
+
 // Paginated + searchable timeline browse. `before` = epoch ms (exclusive upper bound); `q`
 // filters label/detail; `since` = epoch ms lower bound (for period jumps). Newest first.
-async function getChatTimelineEvents({ scope = 'global', subjectId = 0, before = null, since = null, q = null, limit = 25 } = {}) {
-    const conds = ['scope = ?', 'subject_id = ?'];
+async function getChatTimelineEvents({ scope = 'global', subjectId = 0, before = null, since = null, q = null, limit = 25, publicGlobal = false } = {}) {
+    if (publicGlobal) {
+        const { browse } = require('../chat/global-timeline');
+        return (await browse({ before, since, q, limit, legacy: true, paginate: false })).events;
+    }
+    const conds = ['e.scope = ?', 'e.subject_id = ?'];
     const params = [scope, subjectId || 0];
     if (before) { conds.push("ts < to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(before / 1000)); }
     if (since) { conds.push("ts >= to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(since / 1000)); }
     if (q && String(q).trim()) { const like = '%' + String(q).trim().slice(0, 60) + '%'; conds.push('(label ILIKE ? OR detail ILIKE ?)'); params.push(like, like); }
     params.push(Math.min(60, Math.max(1, limit)));
     try {
-        return await all(`SELECT id, ts, label, detail, kind, message_id FROM chat_timeline_events WHERE ${conds.join(' AND ')} ORDER BY ts DESC, id DESC LIMIT ?`, params) || [];
+        return await all(`SELECT e.id, e.ts, e.label, e.detail, e.kind, e.message_id
+            FROM chat_timeline_events e WHERE ${conds.join(' AND ')} ORDER BY e.ts DESC, e.id DESC LIMIT ?`, params);
     } catch { return []; }
 }
 
@@ -1493,20 +1552,20 @@ async function getMaxChatMessageId() {
     return (await get('SELECT MAX(id) AS m FROM chat_messages'))?.m || 0;
 }
 // Count analyzable messages newer than a high-water id (optionally for one user).
-async function countChatMessagesSince(afterId, userId = null) {
-    let sql = `SELECT COUNT(*) AS c FROM chat_messages cm WHERE ${_CHAT_AI_WHERE} AND cm.id > ?`;
+async function countChatMessagesSince(afterId, userId = null, { publicGlobal = false } = {}) {
+    let sql = `SELECT COUNT(*) AS c FROM chat_messages cm WHERE ${publicGlobal ? _globalAiSource() : _CHAT_AI_WHERE} AND cm.id > ?`;
     const params = [afterId || 0];
     if (userId) { sql += ' AND cm.user_id = ?'; params.push(userId); }
     return (await get(sql, params))?.c || 0;
 }
 // Fetch analyzable messages for AI batching (with the channel/broadcaster label).
-async function getChatMessagesForAi({ afterId = null, sinceTs = null, userId = null, channelUserId = null, limit = 400, order = 'asc' } = {}) {
+async function getChatMessagesForAi({ afterId = null, sinceTs = null, userId = null, channelUserId = null, limit = 400, order = 'asc', publicGlobal = false } = {}) {
     let sql = `SELECT cm.id, cm.user_id, cm.subject_id, cm.username, cm.message, cm.message_type, cm.timestamp,
-                      cm.stream_id, cm.channel_user_id, cm.is_global, cm.source_platform,
-                      ch.username AS channel_username, ch.display_name AS channel_display
+                      cm.stream_id, cm.channel_user_id, cm.is_global, cm.metadata, cm.edited_at, cm.source_platform,
+                      ch.username AS channel_username, ch.display_name AS channel_display, ch.subject_id AS channel_subject
                FROM chat_messages cm
-               LEFT JOIN ctx_users ch ON cm.channel_user_id = ch.id
-               WHERE ${_CHAT_AI_WHERE}`;
+               LEFT JOIN ctx_users ch ON ch.id = ${publicGlobal ? globalTimelineChannel('cm') : 'cm.channel_user_id'}
+               WHERE ${publicGlobal ? _globalAiSource() : _CHAT_AI_WHERE}`;
     const params = [];
     if (afterId != null) { sql += ' AND cm.id > ?'; params.push(afterId); }
     if (sinceTs != null) { sql += ' AND cm.timestamp >= ?'; params.push(sinceTs); }
@@ -1518,8 +1577,8 @@ async function getChatMessagesForAi({ afterId = null, sinceTs = null, userId = n
     return order === 'desc' ? rows.reverse() : rows;
 }
 // Timestamp of the Nth-most-recent analyzable message — drives the adaptive overview window.
-async function getNthRecentChatTs(n, userId = null) {
-    let sql = `SELECT cm.timestamp AS ts FROM chat_messages cm WHERE ${_CHAT_AI_WHERE}`;
+async function getNthRecentChatTs(n, userId = null, { publicGlobal = false } = {}) {
+    let sql = `SELECT cm.timestamp AS ts FROM chat_messages cm WHERE ${publicGlobal ? _globalAiSource() : _CHAT_AI_WHERE}`;
     const params = [];
     if (userId) { sql += ' AND cm.user_id = ?'; params.push(userId); }
     sql += ' ORDER BY cm.id DESC LIMIT 1 OFFSET ?';
@@ -1793,6 +1852,10 @@ module.exports = {
     getChatAiSummaries,
     deleteChatAiSubjectMemory,
     getChatTimelineEvents,
+    getPublicGlobalTimelineSources,
+    getUnrecordedGlobalNotices,
+    publicGlobalTimelineSource,
+    globalTimelineChannel,
     recordStreamEvent,
     getStreamEvents,
     getStreamEventsByBroadcast,

@@ -71,6 +71,7 @@ const INDEXES = [
     'idx_archive_removal_ref', 'idx_archive_removal_status',   // 0102: archive removal requests
     'idx_archive_removal_open_ref', 'idx_archive_removal_ref_reason',   // 0131: one open request per message, each reason once
     'channel_send_receipts_message',   // 0133: private send acknowledgement keys
+    'idx_chat_tl_global_source', 'idx_chat_messages_reply_to', 'idx_chat_messages_global_vod_notices',
     'idx_link_previews_message',
     'global_message_attachments_id', 'global_message_attachments_message',
     'idx_dm_message_reads_message', 'idx_dm_messages_conv_id',   // 0109: DM read rows
@@ -96,21 +97,77 @@ t('every migration has its own number (two with one number stop the boot)', asyn
     assert.deepStrictEqual(twice, [], `migration numbers used twice: ${twice.join(', ')}`);
 });
 
-// The broadcast chain migrations were first written as 0131–0134 beside main's 0131 (archive removal
-// reopen) and 0132 (model refusals): the SDK migrator throws on the duplicate and Chat never boots.
-// They apply under their own numbers after main's, and leave the columns and indexes the chain reads.
-t('the broadcast chain migrations apply after main\'s 0131 and 0132 under their own numbers', async () => {
-    const rows = await all(`SELECT id, name FROM ov_migrations WHERE id IN ('0131', '0132', '0134', '0135', '0136') ORDER BY id`);
-    assert.deepStrictEqual(rows.map((r) => `${r.id}_${r.name}`), [
-        '0131_archive_removal_reopen', '0132_vibe_model_turn_refusal',
-        '0134_ctx_streams_broadcast_id', '0135_chat_timeline_broadcast_idx', '0136_ctx_streams_broadcast_idx',
-    ]);
-    for (const table of ['ctx_streams', 'chat_timeline_events']) {
-        const col = await get(`SELECT 1 AS ok FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = 'broadcast_id'`, [table]);
-        assert.ok(col && col.ok, `${table}.broadcast_id exists`);
+// A database that already ran main's migrations (through 0133, the channel send receipts) must take the Global timeline's
+// after them: the runner refuses a file numbered below an applied one, so they cannot keep 0104-0108, 0114-0118,
+// 0117-0121, 0119-0123, 0122-0126, 0125-0129 or 0133-0137. The earlier database holds only the files numbered below the
+// first timeline migration: a migration anyone numbers after these is new to it too, and does not make this test fail.
+t('a database migrated without the Global timeline takes its migrations afterwards', async () => {
+    const TIMELINE = /_(global_insight_sources|global_timeline_[a-z_]+)\.sql$/;
+    const num = (f) => Number(f.slice(0, f.indexOf('_')));
+    const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort();
+    const timeline = files.filter((f) => TIMELINE.test(f));
+    assert.strictEqual(timeline.length, 5, 'the five Global timeline migrations');
+    const first = Math.min(...timeline.map(num));
+    const earlier = files.filter((f) => num(f) < first);
+    const last = Math.max(...earlier.map(num));
+    assert.ok(last >= 133, `main's migrations through 0133 come before the timeline's (the last one below ${first} is ${last})`);
+    const before = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ov-chat-n1-migrations-'));
+    for (const f of earlier) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
+    const tst = await createTestDb({ migrations: before, service: 'chat' });
+    try {
+        const owner = tst.directUrl ? createDb({ url: tst.directUrl, service: 'chat-test-migrate', max: 1, log: quiet }) : tst.db;
+        try {
+            await owner.migrate({ dir: before, windowDays: 0, log: quiet });
+            const r = await owner.migrate({ dir: MIGRATIONS, windowDays: 0, log: quiet });
+            const ids = r.applied.map((a) => a.id);
+            const want = timeline.map((f) => f.slice(0, f.indexOf('_')));
+            assert.deepStrictEqual(ids.filter((id) => want.includes(id)), want, 'every timeline migration applies, in order');
+            assert.ok(ids.every((id) => Number(id) > last), `only migrations after ${last} are new: ${ids.join(', ')}`);
+        } finally { if (owner !== tst.db) await owner.close(); }
+    } finally {
+        await tst.close();
+        fs.rmSync(before, { recursive: true, force: true });
     }
-    const idx = new Set((await all(`SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND indexname IN ('idx_chat_tl_broadcast', 'idx_ctx_streams_broadcast')`)).map((r) => r.indexname));
-    assert.deepStrictEqual([...idx].sort(), ['idx_chat_tl_broadcast', 'idx_ctx_streams_broadcast']);
+});
+
+// The broadcast chain migrations were first written as 0131-0134, then 0133-0135 and 0134-0136, each time beside numbers
+// main took (0131 archive removal reopen, 0132 model refusals, 0133 channel send receipts, 0134-0138 the Global
+// timeline): the runner throws on a duplicate and refuses a file numbered below an applied one, so Chat never boots. A
+// database that already ran main's migrations takes them afterwards. The earlier database holds only the files numbered
+// below the first chain migration: a migration anyone numbers after these is new to it too, and does not make this fail.
+t('a database migrated without the broadcast chain takes its migrations afterwards', async () => {
+    const CHAIN = /_(ctx_streams_broadcast_id|chat_timeline_broadcast_idx|ctx_streams_broadcast_idx)\.sql$/;
+    const num = (f) => Number(f.slice(0, f.indexOf('_')));
+    const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort();
+    const chain = files.filter((f) => CHAIN.test(f));
+    assert.strictEqual(chain.length, 3, 'the broadcast_id columns and their two indexes');
+    const first = Math.min(...chain.map(num));
+    const earlier = files.filter((f) => num(f) < first);
+    const last = Math.max(...earlier.map(num));
+    assert.ok(last >= 138, `main's migrations through 0138 come before the chain's (the last one below ${first} is ${last})`);
+    const before = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ov-chat-n1-chain-'));
+    for (const f of earlier) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
+    const tst = await createTestDb({ migrations: before, service: 'chat' });
+    try {
+        const owner = tst.directUrl ? createDb({ url: tst.directUrl, service: 'chat-test-migrate', max: 1, log: quiet }) : tst.db;
+        try {
+            await owner.migrate({ dir: before, windowDays: 0, log: quiet });
+            const r = await owner.migrate({ dir: MIGRATIONS, windowDays: 0, log: quiet });
+            const ids = r.applied.map((x) => x.id);
+            const want = chain.map((f) => f.slice(0, f.indexOf('_')));
+            assert.deepStrictEqual(ids.filter((id) => want.includes(id)), want, 'every chain migration applies, in order');
+            assert.ok(ids.every((id) => Number(id) > last), `only migrations after ${last} are new: ${ids.join(', ')}`);
+            for (const table of ['ctx_streams', 'chat_timeline_events']) {
+                const col = await owner.prepare(`SELECT 1 AS ok FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = 'broadcast_id'`).get(table);
+                assert.ok(col && col.ok, `${table}.broadcast_id exists`);
+            }
+            const idx = (await owner.prepare(`SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND indexname IN ('idx_chat_tl_broadcast', 'idx_ctx_streams_broadcast')`).all()).map((x) => x.indexname).sort();
+            assert.deepStrictEqual(idx, ['idx_chat_tl_broadcast', 'idx_ctx_streams_broadcast']);
+        } finally { if (owner !== tst.db) await owner.close(); }
+    } finally {
+        await tst.close();
+        fs.rmSync(before, { recursive: true, force: true });
+    }
 });
 
 t('every table exists', async () => {
