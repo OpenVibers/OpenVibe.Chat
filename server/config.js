@@ -129,6 +129,8 @@ module.exports = {
     },
     cookies: { secure: process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE === 'true' : isProduction },
     slashCommands: { enabled: bool(process.env.CHAT_SLASH_COMMANDS_ENABLED, true) },
+    // Global folds a room where only AI viewers talk; a person's line brings it out for this long (Ask 53).
+    globalAiRooms: { quietMs: Math.max(1000, int(process.env.CHAT_GLOBAL_AI_QUIET_MS, 10 * 60_000)) },
 
     // OpenVibe.Live — users, streams, channels, bans and every side effect chat triggers.
     live: {

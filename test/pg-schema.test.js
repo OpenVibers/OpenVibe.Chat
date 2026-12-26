@@ -68,6 +68,7 @@ const INDEXES = [
     'idx_chat_messages_archive_tsv', 'idx_room_messages_archive_tsv',   // 0097/0098: archive full-text search
     'idx_relay_log_person', 'idx_relay_log_channel', 'idx_relay_log_sent', 'idx_relay_log_tsv',   // 0099: the relay log
     'idx_archive_removal_ref', 'idx_archive_removal_status',   // 0102: archive removal requests
+    'idx_archive_removal_open_ref', 'idx_archive_removal_ref_reason',   // 0131: one open request per message, each reason once
     'idx_link_previews_message',
     'global_message_attachments_id', 'global_message_attachments_message',
     'idx_dm_message_reads_message', 'idx_dm_messages_conv_id',   // 0109: DM read rows
