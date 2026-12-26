@@ -3,11 +3,13 @@
  * The archive SSE tail's keys (server/archive/api.js, GET /api/v1/archive/messages/stream):
  * a reconnect from any frame keeps rows still waiting for the late walk, the stream orders
  * timestamps to the microsecond as ov_ts does, and a cursor naming a date ov_ts cannot read
- * (February 30) refuses before headers on GET and HEAD alike.
+ * (February 30) refuses before headers on GET and HEAD alike. A row whose lower id commits after a
+ * walk passed a higher one still arrives on a resume, and a person's sparse seed (every other id)
+ * is not sent again on a resume from its first frame.
  */
 const assert = require('assert');
 const { suite } = require('./helpers');
-const { SA, T, bootArchiveApi, archiveRequester, streamKit } = require('./archive-api-fixture');
+const { SA, SB, DAY, T, bootArchiveApi, archiveRequester, streamKit } = require('./archive-api-fixture');
 
 const t = suite('archive-api-stream-resume');
 let h, req, kit;
@@ -40,6 +42,23 @@ t('messages/stream: a cursor naming February 30 refuses on GET and HEAD, bare or
     }
     const head = await fetch(`${h.base}/api/v1/archive/messages/stream?scope=global&cursor=${good}`, { method: 'HEAD', headers: { 'x-forwarded-for': 'resume-feb30-head-good' } });
     assert.strictEqual(head.status, 200, 'a real date still resumes');
+});
+
+t('messages/stream: delivered-id runs that do not unpack refuse on GET and HEAD', async () => {
+    const good = b64({ t: T(0), r: 'c9001', n: 9001, s: 'chat' });
+    const runs = (d) => b64({ c: good, d });
+    for (const [label, cursor] of [
+        ['array runs', runs({ chat: [[1, 2]] })], ['truncated varint', runs({ chat: Buffer.from([0x80]).toString('base64url') })],
+        ['padded', runs({ chat: 'AAA=' })], ['unknown source', runs({ dm: 'AAA' })],
+        ['over budget', runs({ chat: Buffer.alloc(2050).toString('base64url') })],
+    ]) {
+        const get = await req(`/api/v1/archive/messages/stream?scope=global&cursor=${cursor}`, { 'x-forwarded-for': `resume-runs-get-${label}` });
+        assert.deepStrictEqual([get.status, get.body && get.body.error], [400, 'cursor is invalid'], `GET ${label}`);
+        const head = await fetch(`${h.base}/api/v1/archive/messages/stream?scope=global&cursor=${cursor}`, { method: 'HEAD', headers: { 'x-forwarded-for': `resume-runs-head-${label}` } });
+        assert.strictEqual(head.status, 400, `HEAD ${label}`);
+    }
+    const ok = await fetch(`${h.base}/api/v1/archive/messages/stream?scope=global&cursor=${runs({ chat: 'AAA' })}`, { method: 'HEAD', headers: { 'x-forwarded-for': 'resume-runs-head-good' } });
+    assert.strictEqual(ok.status, 200, 'packed runs resume');
 });
 
 t('messages/stream: reconnecting from a forward frame keeps the late rows its poll had not walked yet', async () => {
@@ -83,6 +102,62 @@ t('messages/stream: microseconds order like ov_ts, so a late row in the same mil
     assert.ok(await until(s, (x) => lateTexts(x).includes('secondlate line')), 'the walk reaches the late rows');
     assert.ok(lateTexts(s).includes('microlate line'), `the row 800 microseconds behind the cursor reconciles (late: ${lateTexts(s).join(', ')})`);
     await close(s);
+});
+
+t('messages/stream: a lower id committed after a whole walk passed a higher one still arrives on a resume', async () => {
+    const { connect, until, refs, texts } = kit;
+    const s = await connect('scope=global');
+    assert.ok(await until(s, (x) => texts(x).includes('microahead line')), 'seed arrives');
+    // c70102 is archived and whole walk cycles pass it while c70101 (a lower id, its
+    // transaction still open) is not in the archive yet.
+    await insertAll([[70102, 'commitahead line', `${DAY}T12:00:00.000Z`]]);
+    assert.ok(await until(s, (x) => texts(x).includes('commitahead line')), 'c70102 streams forward');
+    assert.ok(await idleTick(s), 'the walk cycle that saw c70102 ends');
+    assert.ok(await idleTick(s), 'and one more');
+    // c70101 commits now, behind the cursor, with c70103 ahead of it in the same commit: the
+    // forward frame carrying c70103 is written before the walk reaches c70101.
+    await insertAll([[70101, 'commitlate line', `${DAY}T11:30:00.000Z`], [70103, 'commitahead2 line', `${DAY}T12:10:00.000Z`]]);
+    assert.ok(await until(s, (x) => texts(x).includes('commitahead2 line')), 'c70103 streams forward');
+    const forward = s.frames.find((f) => f.event === 'messages' && f.data.messages.some((m) => m.ref === 'c70103'));
+    assert.ok(forward && !forward.data.late && !forward.data.messages.some((m) => m.ref === 'c70101'), 'the forward frame comes before the late row');
+    await close(s);
+
+    await insertAll([[70104, 'commitsentinel line', `${DAY}T11:45:00.000Z`]]);
+    const again = await connect(`scope=global&cursor=${encodeURIComponent(forward.data.cursor)}`);
+    assert.ok(await until(again, (x) => texts(x).includes('commitsentinel line')), 'the resumed walk runs');
+    const got = refs(again);
+    assert.ok(got.includes('c70101'), `the row committed after the walk passed c70102 arrives (got ${got.join(',')})`);
+    for (const ref of ['c70102', 'c70103']) assert.ok(!got.includes(ref), `${ref} was sent before that frame and does not come again`);
+    assert.strictEqual(new Set(got).size, got.length, 'nothing arrives twice');
+    await close(again);
+});
+
+t('messages/stream: a person whose seed is every other id gets none of it again on a resume from the seed frame', async () => {
+    const { connect, until, refs, texts } = kit;
+    const base = Date.parse(`${DAY}T13:00:00.000Z`);
+    const at = (i) => new Date(base + i * 1000).toISOString();
+    // Ids 80001..80100: zedb writes the even ones, zedalpha the odd ones in between.
+    const rows = [];
+    for (let i = 1; i <= 100; i++) rows.push(i % 2 ? [80000 + i, `sparseother${i}`, at(i), 9101, 'zedalpha', SA] : [80000 + i, `sparseseed${i}`, at(i), 9102, 'zedb', SB]);
+    const insertPeople = (list) => kit.db2.run(
+        `INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id) VALUES ${list.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').join(',')}`,
+        list.flatMap(([id, text, ts, user, name, subject]) => [id, null, user, null, name, text, 'chat', 1, 0, 0, null, subject, null, ts, null]));
+    await insertPeople(rows);
+    const seedRefs = rows.filter((r) => r[4] === 'zedb').map((r) => `c${r[0]}`);
+    const s = await connect('person=zedb');
+    assert.ok(await until(s, (x) => seedRefs.every((r) => refs(x).includes(r))), 'the 50-row seed arrives');
+    const seedFrame = s.frames.find((f) => f.event === 'messages' && f.data.messages.some((m) => m.ref === 'c80100'));
+    assert.deepStrictEqual(seedFrame.data.messages.map((m) => m.ref).sort(), [...seedRefs].sort(), 'one seed frame holds the 50 even ids');
+    await close(s);
+
+    // A late row behind the seed cursor, after every seed row the walk passes: once it
+    // arrives the resumed walk has passed the whole seed.
+    await insertPeople([[80202, 'sparselate line', new Date(base + 99500).toISOString(), 9102, 'zedb', SB]]);
+    const again = await connect(`person=zedb&cursor=${encodeURIComponent(seedFrame.data.cursor)}`);
+    assert.ok(await until(again, (x) => texts(x).includes('sparselate line')), 'the resumed walk reaches the late row');
+    const replayed = refs(again).filter((r) => seedRefs.includes(r));
+    assert.deepStrictEqual(replayed, [], `no seed row comes again (replayed ${replayed.length}: ${replayed.join(',')})`);
+    await close(again);
 });
 
 t.run();

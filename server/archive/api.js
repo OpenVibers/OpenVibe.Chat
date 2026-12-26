@@ -133,9 +133,10 @@ const STREAM_MAX_PAGES_PER_TICK = 20;
 const STREAM_SEEN_MAX = Math.max(200, Number(process.env.CHAT_STREAM_SEEN_MAX) || 10000);
 const STREAM_SEEN_KEEP = process.env.CHAT_STREAM_SEEN_MAX ? Math.floor(STREAM_SEEN_MAX / 2) : 5000;
 const STREAM_MAX_PENDING_BYTES = 1024 * 1024;
-// Runs of delivered ids a stream cursor carries per source above its safe mark (see the
-// stream route): enough for a resume to skip what it already sent, small enough for a URL.
-const STREAM_RESUME_RUNS = 32;
+// Bytes of delivered-id runs a stream cursor carries over all sources (see the stream
+// route), varint-packed: a whole seed page (50 rows, even if no two ids touch) always fits
+// with room for hundreds of later rows, and the cursor stays a few KB of URL.
+const STREAM_RESUME_BYTES = 2048;
 // The timestamp forms ov_ts reads (migrations/0001_initial.sql), parsed by the stream route.
 // Only ASCII spaces may stand before the zone, as in archive.js's BOUND_RE.
 const TS_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?:[ \t\n\v\f\r]*(Z|z|[+-]\d{2}(?::?\d{2})?))?)?$/;
@@ -148,7 +149,7 @@ function civilDays(y, m, d) {
     const doy = Math.floor((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1;
     return era * 146097 + yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy - 719468;
 }
-// Sorted, disjoint [lo, hi] runs of ids: the stream's delivered-above-the-mark memory.
+// Sorted, disjoint [lo, hi] runs of ids: the stream's delivered-id memory.
 function runIndex(runs, n) {
     let lo = 0, hi = runs.length;
     while (lo < hi) { const mid = (lo + hi) >> 1; if (runs[mid][1] < n - 1) lo = mid + 1; else hi = mid; }
@@ -167,9 +168,46 @@ function runsHas(runs, n) {
     const r = runs[runIndex(runs, n + 1)];
     return !!r && r[0] <= n && n <= r[1];
 }
-function runsAbove(runs, mark) {
-    while (runs.length && runs[0][1] <= mark) runs.shift();
-    if (runs.length && runs[0][0] <= mark) runs[0][0] = mark + 1;
+// Runs packed for a cursor: per run, unsigned LEB128 varints of the space below it (lo - 1
+// for the first, lo - previous hi - 2 after it: runs never touch) and of its length - 1.
+// Canonical by construction, so any well-formed bytes decode to sorted, disjoint runs.
+const varintBytes = (v) => { let n = 1; while (v >= 128) { v = Math.floor(v / 128); n++; } return n; };
+function runsBytes(runs) {
+    let size = 0;
+    for (let i = 0; i < runs.length; i++) size += varintBytes(runs[i][0] - (i ? runs[i - 1][1] + 2 : 1)) + varintBytes(runs[i][1] - runs[i][0]);
+    return size;
+}
+function packRuns(runs) {
+    const out = [];
+    const put = (v) => { while (v >= 128) { out.push((v % 128) | 128); v = Math.floor(v / 128); } out.push(v); };
+    for (let i = 0; i < runs.length; i++) { put(runs[i][0] - (i ? runs[i - 1][1] + 2 : 1)); put(runs[i][1] - runs[i][0]); }
+    return Buffer.from(out).toString('base64url');
+}
+function unpackRuns(text) {
+    if (typeof text !== 'string' || !/^[A-Za-z0-9_-]*$/.test(text)) return null;
+    const bytes = Buffer.from(text, 'base64url');
+    if (bytes.toString('base64url') !== text || bytes.length > STREAM_RESUME_BYTES) return null;
+    const runs = [];
+    let i = 0;
+    const take = () => {
+        let v = 0, scale = 1;
+        for (let k = 0; k < 8; k++) {
+            if (i >= bytes.length) return null;
+            const b = bytes[i++];
+            v += (b & 127) * scale;
+            if (!(b & 128)) return Number.isSafeInteger(v) ? v : null;
+            scale *= 128;
+        }
+        return null;
+    };
+    while (i < bytes.length) {
+        const gap = take(), len = take();
+        if (gap === null || len === null) return null;
+        const lo = (runs.length ? runs[runs.length - 1][1] + 2 : 1) + gap, hi = lo + len;
+        if (!Number.isSafeInteger(hi)) return null;
+        runs.push([lo, hi]);
+    }
+    return runs;
 }
 const SEARCH_FIELDS = [...LIST_FIELDS, 'q'];
 // Public API list/search/person pages hold at most 100 rows (plan-relay-log piece 4). The v1
@@ -266,11 +304,10 @@ function createArchiveApi({ relayClaims = null } = {}) {
     // needs (bounded per tick and by backpressure, with a gap frame when more is pending) — so
     // a burst, a slow read or a paused drain cannot skip rows the way re-reading a newest-50
     // window did, and a shrinking window can never replay rows already delivered. Frames carry
-    // a wrapped cursor (archive cursor + this connection's floor, walk position, per-source
-    // safe marks and delivered-id runs); reconnect with ?cursor= from any frame to resume
-    // without losing late arrivals that landed while away or were still to be walked, and
-    // without replay (past STREAM_RESUME_RUNS runs, the oldest may come again as late; refs
-    // dedupe). A failed read cuts the connection instead of ending it. Rows archived late,
+    // a wrapped cursor (archive cursor + this connection's floor, walk position and per-source
+    // delivered-id runs); reconnect with ?cursor= from any frame to resume without losing late
+    // arrivals that landed while away or were still to be walked, and without replay (past
+    // STREAM_RESUME_BYTES of runs, the lowest may come again as late; refs dedupe). A failed read cuts the connection instead of ending it. Rows archived late,
     // behind the cursor but at/after the seed floor, are reconciled by walking that range
     // (bounded per tick; dedupe memory is capped, and past the eviction watermark a very late
     // row is the documented loss — refetch via /messages) and marked late:true. Removals and opt-outs apply on every poll, so a
@@ -327,29 +364,37 @@ function createArchiveApi({ relayClaims = null } = {}) {
         return o;
     };
     // The stream's emitted cursor wraps the archive cursor with this connection's floor, walk
-    // position and, per source, a safe mark m and the runs d of ids delivered above it, so a
-    // reconnect resumes the late walk instead of losing it (or replaying the seed). m means
-    // "every row in [floor, cursor] with an id at or below it was sent in this frame or an
-    // earlier one"; d names what was sent above it. A forward row can land in a frame before
-    // a lower-id row behind the cursor is walked (c102 ahead, c101 late), so delivery alone
-    // never raises m: m rises only to the ids already seen when a whole walk cycle from the
-    // floor began, once that cycle ends. A bare archive cursor (older frames) still decodes:
-    // floor/walk start at it, marks at 0.
+    // position and, per source, the runs d of ids delivered in this frame or an earlier one, so
+    // a reconnect resumes the late walk instead of losing it (or replaying the seed). d names
+    // only what was actually sent: no id or key mark can stand for "everything below was
+    // sent", because ids are handed out before commit and a lower id can commit after a walk
+    // passed a higher one (c102 walked, c101 commits later behind the cursor). d is
+    // varint-packed (packRuns) and bounded by STREAM_RESUME_BYTES; past that the lowest runs
+    // go, and a resume may send those rows again as late (a replay, never a loss). A bare
+    // archive cursor (older frames) still decodes: floor/walk start at it, nothing carried.
     const SOURCES = ['chat', 'room', 'log'];
-    const validRuns = (runs) => Array.isArray(runs) && runs.length <= STREAM_RESUME_RUNS && runs.every((r, i) => Array.isArray(r) && r.length === 2
-        && Number.isSafeInteger(r[0]) && Number.isSafeInteger(r[1]) && r[0] >= 1 && r[0] <= r[1] && (i === 0 || r[0] > runs[i - 1][1] + 1));
     const decodeStreamCursor = (raw) => {
         const o = parseCursorJson(raw);
         if (!o || typeof o !== 'object') return null;
         if (o.c === undefined) {
-            return completeArchiveCursor(raw) ? { c: raw, f: raw, w: raw, m: {}, d: {} } : null;
+            return completeArchiveCursor(raw) ? { c: raw, f: raw, w: raw, d: {} } : null;
         }
         if (!completeArchiveCursor(o.c)) return null;
         if (o.f !== undefined && !completeArchiveCursor(o.f)) return null;
         if (o.w !== undefined && !completeArchiveCursor(o.w)) return null;
-        if (o.m !== undefined && (typeof o.m !== 'object' || o.m === null || Array.isArray(o.m) || Object.entries(o.m).some(([k, v]) => !SOURCES.includes(k) || !Number.isSafeInteger(v) || v < 0))) return null;
-        if (o.d !== undefined && (typeof o.d !== 'object' || o.d === null || Array.isArray(o.d) || Object.entries(o.d).some(([k, v]) => !SOURCES.includes(k) || !validRuns(v)))) return null;
-        return { c: o.c, f: o.f || o.c, w: o.w || o.f || o.c, m: o.m || {}, d: o.d || {} };
+        const d = {};
+        if (o.d !== undefined) {
+            if (typeof o.d !== 'object' || o.d === null || Array.isArray(o.d)) return null;
+            let bytes = 0;
+            for (const [k, v] of Object.entries(o.d)) {
+                const runs = SOURCES.includes(k) ? unpackRuns(v) : null;
+                if (!runs) return null;
+                bytes += runsBytes(runs);
+                d[k] = runs;
+            }
+            if (bytes > STREAM_RESUME_BYTES) return null;
+        }
+        return { c: o.c, f: o.f || o.c, w: o.w || o.f || o.c, d };
     };
     const keyOf = (m) => {
         const match = /^([crl])(\d+)$/.exec(String(m.ref || ''));
@@ -382,29 +427,15 @@ function createArchiveApi({ relayClaims = null } = {}) {
         let floorCursor = resumed?.f || null;
         let walkCursor = resumed?.w || floorCursor;
         let floor = floorCursor ? decodeKey(floorCursor) : null;
-        // Per source: what this connection's late walk may deliver is bounded below by the
-        // resume cursor's safe mark and excludes the runs it names as already sent (startIds,
-        // carried). safeIds/sentRuns are what this connection's own frames carry forward (see
-        // decodeStreamCursor); maxIds is the highest id seen, snapshotted when a walk cycle
-        // starts at the floor (cycleIds) and promoted to the safe mark when that cycle ends.
-        const startIds = { ...(resumed?.m || {}) };
+        // Per source: the late walk skips the runs the resume cursor names as already sent
+        // (carried); sentRuns is what this connection's own frames carry forward (carried plus
+        // everything delivered here, see decodeStreamCursor).
         const carried = {};
-        const safeIds = { ...startIds };
         const sentRuns = {};
-        const maxIds = { ...startIds };
         for (const s of SOURCES) {
             carried[s] = (resumed?.d?.[s] || []).map((r) => [r[0], r[1]]);
-            runsAbove(carried[s], startIds[s] || 0);
             sentRuns[s] = carried[s].map((r) => [r[0], r[1]]);
-            const top = carried[s].length ? carried[s][carried[s].length - 1][1] : 0;
-            if (top > (maxIds[s] || 0)) maxIds[s] = top;
         }
-        let cycleIds = null;
-        const promote = (snap) => {
-            for (const [s, n] of Object.entries(snap)) {
-                if (n > (safeIds[s] || 0)) { safeIds[s] = n; runsAbove(sentRuns[s], n); }
-            }
-        };
         const seen = new Map(); // ref -> key, for the eviction watermark below
         let evictedFloor = null;
         const pending = [];
@@ -416,13 +447,7 @@ function createArchiveApi({ relayClaims = null } = {}) {
             if (seen.has(m.ref)) return false;
             const k = keyOf(m);
             seen.set(m.ref, k);
-            if (k && !(maxIds[k.s] >= k.n)) maxIds[k.s] = k.n;
-            if (k && sentRuns[k.s] && k.n > (safeIds[k.s] || 0)) {
-                runsAdd(sentRuns[k.s], k.n);
-                // Past the run cap the lowest runs go: a resume from a later frame may then send
-                // those rows again as late (a replay, never a loss).
-                while (sentRuns[k.s].length > STREAM_RESUME_RUNS) sentRuns[k.s].shift();
-            }
+            if (k && k.n >= 1 && sentRuns[k.s]) runsAdd(sentRuns[k.s], k.n);
             if (seen.size > STREAM_SEEN_MAX) {
                 // Eviction must not resurrect delivered rows on the next walk cycle and must keep the
                 // newest bounded late window. Choose by key order, never Map insertion order (the seed
@@ -464,12 +489,20 @@ function createArchiveApi({ relayClaims = null } = {}) {
             const o = { c: cursor };
             if (floorCursor) o.f = floorCursor;
             if (walkCursor) o.w = walkCursor;
-            const m = {}, d = {};
-            for (const s of SOURCES) {
-                if (safeIds[s]) m[s] = safeIds[s];
-                if (sentRuns[s].length) d[s] = sentRuns[s];
+            // Past the byte budget the lowest runs of the largest source go: a resume from a
+            // later frame may then send those rows again as late (a replay, never a loss).
+            const sizes = {};
+            let total = 0;
+            for (const s of SOURCES) { sizes[s] = runsBytes(sentRuns[s]); total += sizes[s]; }
+            while (total > STREAM_RESUME_BYTES) {
+                const s = SOURCES.reduce((a, b) => (sizes[b] > sizes[a] ? b : a));
+                sentRuns[s].shift();
+                total -= sizes[s];
+                sizes[s] = runsBytes(sentRuns[s]);
+                total += sizes[s];
             }
-            if (Object.keys(m).length) o.m = m;
+            const d = {};
+            for (const s of SOURCES) if (sentRuns[s].length) d[s] = packRuns(sentRuns[s]);
             if (Object.keys(d).length) o.d = d;
             return Buffer.from(JSON.stringify(o), 'utf8').toString('base64url');
         };
@@ -541,20 +574,16 @@ function createArchiveApi({ relayClaims = null } = {}) {
                 if (reachedTail && !stopped && !waitingForDrain && pendingBytes <= STREAM_MAX_PENDING_BYTES && floor) {
                     const cursorKey = decodeKey(cursor);
                     let walkedPast = false;
-                    // A cycle that starts at the floor covers every row seen so far; a resumed
-                    // walk starting mid-range does not, and promotes nothing when it ends.
-                    if (!cycleIds && walkCursor === floorCursor) cycleIds = { ...maxIds };
                     for (let p = 0; p < STREAM_MAX_PAGES_PER_TICK && !stopped && !waitingForDrain && pendingBytes <= STREAM_MAX_PENDING_BYTES; p++) {
                         const page = await archive.messages({ ...opts, order: 'asc', limit: STREAM_PAGE, cursor: walkCursor });
                         if (stopped) return;
                         // Late = in [floor, cursor] under the SQL keyset ordering (normalized
-                        // instants), above the resume cursor's safe mark and outside the runs it
-                        // names as sent, and not already delivered (seen set, or below the
-                        // eviction watermark).
+                        // instants), outside the runs the resume cursor names as sent, and not
+                        // already delivered (seen set, or below the eviction watermark).
                         const inRange = page.messages.filter((m) => {
                             const k = keyOf(m);
                             return k && (!cursorKey || keyCmp(k, cursorKey) <= 0)
-                                && k.n > (startIds[k.s] || 0) && !runsHas(carried[k.s] || [], k.n)
+                                && !runsHas(carried[k.s] || [], k.n)
                                 && (!evictedFloor || keyCmp(k, evictedFloor) > 0);
                         });
                         const late = inRange.filter((m) => markSeen(m));
@@ -564,11 +593,7 @@ function createArchiveApi({ relayClaims = null } = {}) {
                         if (!page.nextCursor || !lastKey || (cursorKey && keyCmp(lastKey, cursorKey) > 0)) { walkedPast = true; break; }
                     }
                     if (!walkedPast && !stopped) { enqueue(gapFrame); generated = true; }
-                    else if (cursorKey) {
-                        walkCursor = floorCursor;
-                        if (cycleIds) promote(cycleIds);
-                        cycleIds = null;
-                    }
+                    else if (cursorKey) walkCursor = floorCursor;
                 }
                 if (!generated && !pending.length) enqueue(': keep-alive\n\n');
             } catch {
