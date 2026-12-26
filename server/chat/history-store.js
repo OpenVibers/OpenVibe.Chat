@@ -60,7 +60,7 @@ const CHANNEL_SELECT = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.di
        LEFT JOIN ctx_managed_streams ms ON s.managed_stream_id = ms.id
        LEFT JOIN ctx_users bu ON s.user_id = bu.id
        LEFT JOIN ctx_users cu ON cm.channel_user_id = cu.id
-       WHERE cm.channel_user_id = ? AND cm.is_deleted = 0
+       WHERE cm.channel_user_id = ? AND cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0
          AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > datetime('now'))`;
 
 function clampLimit(v, dflt = 500) {
@@ -126,12 +126,12 @@ async function readDelta(r, { afterId, limit, channelUsername }) {
  * Newest rows of a room, newest→oldest. `before` is an exclusive message id cursor.
  * @returns {{ messages: object[], latest_id: number, more: boolean }}
  */
-async function page(room, { limit, before, channelUsername, decorate } = {}) {
+async function page(room, { limit, before, channelUsername, decorate, fresh } = {}) {
     const r = parseRoom(room);
     const lim = clampLimit(limit);
     // The newest row id is part of the memo key, so a memoised page can never miss a message:
     // one primary-key lookup instead of the five-table join for every repeat reader in the window.
-    const key = !before ? `${room}|${lim}|${channelUsername || ''}|${await tipId()}` : null;
+    const key = !before && !fresh ? `${room}|${lim}|${channelUsername || ''}|${await tipId()}` : null;
     let page = key ? memoGet(key) : null;
     if (!page) {
         page = await readPage(r, { limit: lim, before, channelUsername });
@@ -198,9 +198,10 @@ async function deletedIds(room, afterId) {
             WHERE s.id = recent.stream_id AND NOT (${listedSql('s', 'ms')}))` : '';
     // Visible = what page()/delta() return; everything else in the window is reported.
     return (await db.all(`SELECT id FROM (
-            SELECT id, is_deleted, auto_delete_at, stream_id FROM chat_messages
+            SELECT id, is_deleted, is_filtered, auto_delete_at, stream_id FROM chat_messages
             WHERE ${scope.where} AND id <= ? ORDER BY id DESC LIMIT ?) AS recent
-        WHERE NOT (is_deleted = 0 AND (auto_delete_at IS NULL OR COALESCE(datetime(auto_delete_at) > datetime('now'), false))) ${unlisted}
+        WHERE NOT (is_deleted = 0 AND ${r.kind === 'channel' ? 'COALESCE(is_filtered, 0) = 0 AND' : ''}
+            (auto_delete_at IS NULL OR COALESCE(datetime(auto_delete_at) > datetime('now'), false))) ${unlisted}
         ORDER BY id`, [...scope.params, after, DELETED_WINDOW])).map((x) => x.id);
 }
 

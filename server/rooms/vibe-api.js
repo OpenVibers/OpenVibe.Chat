@@ -8,7 +8,11 @@
  *   GET  /api/vibe/chat?slug=&after=   the chat (by slug, else the latest) and its messages: { chat, messages }, or
  *                                     { chat: null } before the first. after = a message id: only what came after it
  *                                     (the Dock polls this for Vibe's answer). A Vibe message carries what Vibe really
- *                                     did (results: the reminders and timers it set or stopped), absent when none.
+ *                                     did (results: the reminders and timers it set or stopped), absent when none,
+ *                                     and its receipt (how: { lines, sources, citations?, actor_url }, the steps
+ *                                     /vibe folds under "How Vibe did this", a refusal's reason, code and request
+ *                                     among them, or an agent task's receipt over the answer that announced it; server/rooms/how.js
+ *                                     forMessages, as /vibe decides it), absent when it kept none.
  *                                     chat.persona is the chat's persona (server/persona/index.js), or null until it
  *                                     is made: { name, glyph, hue, image_url|null, topic, made_at }.
  *   GET  /api/vibe/conversations       { conversations: [{ slug, name, last_message_at, created_at, persona, … }], count }:
@@ -35,6 +39,7 @@ const rooms = require('./rooms');
 const vibe = require('./vibe');
 const persona = require('../persona');
 const vibeResults = require('./vibe-results');
+const how = require('./how');
 const aiClient = require('../ai/client');
 const config = require('../config');
 const compare = require('./vibe-compare');
@@ -72,11 +77,15 @@ const AUDIO_TYPES = ['audio/webm', 'audio/ogg', 'audio/mp4'];
 const personOnly = (req, res, next) => (req.authSource === 'api_token' || req.authSource === 'dock' ? res.status(403).json({ error: 'Vibe is for the person themself', code: 'vibe.person_only' }) : next());
 const zone = (tz) => { try { new Intl.DateTimeFormat('en-US', { timeZone: String(tz) }); return String(tz).slice(0, 64); } catch { return null; } };
 const at = (ts) => { const d = new Date(String(ts || '').includes('T') ? ts : `${String(ts || '').replace(' ', 'T')}Z`); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
-// A Vibe message: its text, and what Vibe really did for the person (the chips; server/rooms/vibe-results.js).
-const wire = (m) => {
+// A Vibe message: its text, what Vibe really did for the person (the chips; server/rooms/vibe-results.js), and its
+// receipt (12-22: the Dock showed only a refusal's reason, never the receipt /vibe folds under it). The receipt is
+// read from the row as /vibe reads it; a row kept before receipts, or one whose receipt does not read, has none.
+// hows: the receipts how.forMessages read for these rows, so an agent task's answer carries its task's receipt too.
+const wire = (m, hows = null) => {
     const results = vibeResults.list(m.results);
+    const receipt = !m.ai_member_id ? null : hows ? (hows.get(Number(m.id)) || null) : how.ofMessage(m.how);
     return { id: Number(m.id), from: m.ai_member_id ? 'vibe' : 'you', text: String(m.message || ''), at: at(m.created_at),
-        ...(m.vibe_model ? { model: m.vibe_model } : {}), ...(results.length ? { results } : {}) };
+        ...(m.vibe_model ? { model: m.vibe_model } : {}), ...(results.length ? { results } : {}), ...(receipt ? { how: receipt } : {}) };
 };
 const chatOf = (room) => (room ? { slug: room.slug, name: room.name || 'Vibe', url: `https://openvibe.chat/vibe/${encodeURIComponent(room.slug)}` } : null);
 const siteOf = (req) => {
@@ -99,8 +108,9 @@ router.get('/chat', personOnly, async (req, res) => {
     const after = Number(req.query.after) || null;
     const rows = await rooms.history(room, after ? { after, limit: 50 } : { limit: 40 });
     const by = await compare.answers(room, rows.filter((m) => !m.ai_member_id).map((m) => Number(m.id)));
+    const hows = await how.forMessages(room, rows);
     return res.set('Cache-Control', 'private, no-store').json({ chat: { ...chatOf(room), persona: persona.wire(await persona.forRoom(room.id)), ...(await compare.settings(room)) },
-        messages: rows.filter((m) => !m.is_deleted).map((m) => ({ ...wire(m), ...(by.has(Number(m.id)) ? { answers: by.get(Number(m.id)) } : {}) })) });
+        messages: rows.filter((m) => !m.is_deleted).map((m) => ({ ...wire(m, hows), ...(by.has(Number(m.id)) ? { answers: by.get(Number(m.id)) } : {}) })) });
 });
 
 router.get('/conversations', personOnly, async (req, res) => {

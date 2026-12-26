@@ -268,6 +268,8 @@ async function boot({ env = {} } = {}) {
         hang: false,               // Live hangs: connections are accepted and never answered
         nextAnon: 1,
         mediaState: { queue: [], now_playing: null },
+        colorResponse: null,
+        commandResponses: Object.create(null),
         arenaReplies: null,        // what an ingress-delivered arena-command returns as sender-only replies
         seenTokens: [],
         requests: [],              // every path Chat called, in order
@@ -353,6 +355,7 @@ async function boot({ env = {} } = {}) {
             if (q === '/decor') {
                 const decor = {};
                 for (const id of body.user_ids || []) decor[id] = live.decor.get(Number(id)) || { cosmetic: {}, tag: null };
+                if (live.decorHold) await live.decorHold(decor);
                 return send(200, { decor });
             }
             if (q === '/settings') return send(200, { settings: live.settings });
@@ -369,6 +372,9 @@ async function boot({ env = {} } = {}) {
             const bad = verify(req, 'live.chat_effects.write');
             if (bad) return send(401, { error: bad });
             live.effects.push({ name, body });
+            const override = live.commandResponses[name === 'media-queue' ? name + ':' + body.op : name];
+            if (override?.disconnect) { req.socket.destroy(); return; }
+            if (override) return send(override.status, override.body);
             switch (name) {
                 case 'anon': {
                     if (!live.anon.has(body.ip)) live.anon.set(body.ip, { num: live.nextAnon++, first_seen: sqliteNow(-2 * 86400e3) });
@@ -383,7 +389,12 @@ async function boot({ env = {} } = {}) {
                     return send(200, { ok: true });
                 }
                 case 'chat-message': return send(200, { coin: body.award ? { coins: 5, total: 105, streamerId: live.streams.get(body.stream_id)?.user_id || null } : null });
-                case 'user-color': { const u = live.users.get(body.user_id); if (u) u.profile_color = body.color; return send(200, { ok: true }); }
+                case 'user-color': {
+                    if (live.colorResponse) return send(live.colorResponse.status, live.colorResponse.body);
+                    const u = live.users.get(body.user_id);
+                    if (u) u.profile_color = body.color;
+                    return send(200, { ok: true });
+                }
                 case 'channel-settings': { const pol = live.policies.get(body.channel_id) || {}; pol.settings = { ...(pol.settings || {}), ...body.fields }; live.policies.set(body.channel_id, pol); return send(200, { ok: true }); }
                 case 'paste': return send(200, { paste: { slug: 'abc123' } });
                 case 'translate': return send(200, { translation: null });
@@ -395,7 +406,7 @@ async function boot({ env = {} } = {}) {
                 case 'media-queue':
                     if (body.op === 'add') {
                         if (!body.input) return send(400, { error: 'Give me a link to queue.' });
-                        return send(200, { request: { username: body.username, title: 'A Video', duration_seconds: 65, cost: 25 } });
+                        return send(200, { request: { id: 314, username: body.username, title: 'A Video', duration_seconds: 65, cost: 25 } });
                     }
                     if (body.op === 'state') return send(200, { state: live.mediaState });
                     if (body.op === 'skip') return send(200, { ended: live.mediaState.now_playing, next: live.mediaState.queue[0] || null });
