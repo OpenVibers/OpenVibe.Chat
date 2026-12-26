@@ -251,10 +251,11 @@ async function networkUnread(actor) {
             signal: AbortSignal.timeout(1500),
         });
         if (res.ok) {
-            // Only a whole, non-negative number is a count: a 200 with no body, an empty, a negative, a fraction or a
-            // string is no answer (null, Chat's own count), never zero (that would hide the dot of unread activity).
+            // The Network answers { ok: true, count } (OpenVibe.Network server/notifications/routes.js). Only a whole,
+            // non-negative number is a count: a 200 with no body, an empty, a negative, a fraction or a string is no
+            // answer (null, Chat's own count), never zero (that would hide the dot of unread activity).
             const body = await res.json().catch(() => null);
-            const n = body && typeof body === 'object' ? body.unread : undefined;
+            const n = body && typeof body === 'object' ? body.count : undefined;
             if (Number.isSafeInteger(n) && n >= 0) value = n;
         }
     } catch { value = null; }

@@ -242,7 +242,8 @@ async function boot({ env = {} } = {}) {
         if (req.url === '/api/.well-known/jwks') return res.end(JSON.stringify({ public_key: keys.publicKey }));
         if (req.url === '/api/notifications/unread-count') {
             if (netUnread == null) { res.statusCode = 404; return res.end('{}'); }
-            return res.end(JSON.stringify({ unread: netUnread }));
+            // The Network's own answer (OpenVibe.Network server/notifications/routes.js: res.json({ ok: true, count })).
+            return res.end(JSON.stringify({ ok: true, count: netUnread }));
         }
         res.statusCode = 404; res.end('{}');
     });

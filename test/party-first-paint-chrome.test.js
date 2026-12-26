@@ -143,7 +143,42 @@ const LIGHT = { id: 'picked-light', variables: { '--bg-primary': '#f6f4ee', '--a
         const newer = await viaLink(tabs, Date.now());
         assert.equal(newer.bg, '#112233', 'a newer tab\'s link paints its look (--bg-primary)');
         assert.equal(newer.accent, '#123123', 'a newer tab\'s link paints its look (--accent)');
-        console.log('party-first-paint-chrome: the second visit with every outside script held back paints the finished --accent and --bg-primary (default and light, 390 and 1280); ov_theme-only browsers still get their theme, and a stale one never paints over the kept look; an expired seasonal ov_paint leaves the selected theme to paint; an older tab\'s link never paints over a newer look kept here, a newer one does');
+        // The display travels the same way (adoptLook takes the link's display only when its date is later), and the
+        // display decides colours too: a season stands in for the default theme unless `seasonal` is off. A visitor on
+        // the default theme who turned seasons off here, arriving from a tab whose older display still has them on,
+        // gets this page's own look at first paint, not the other tab's season.
+        const shows = await browser.newContext();
+        await seed(shows, 390, { ov_display: { seasonal: 'off', at: Date.now() } });
+        const own = await visit(shows, 390, null);
+        const keptOwn = await (async () => {
+            const q = await h.openPage(browser, shows, { width: 390, height: 844, block: HOLD });
+            await q.goto(url, { maxMs: 5000, quietMs: 80 });
+            const r = await q.evaluate(`localStorage.getItem('ov_paint')`);
+            await q.close();
+            return JSON.parse(r);
+        })();
+        const seasonToken = (da, d) => Buffer.from(JSON.stringify({ v: 1, d, da, t: 'vibe', c: 0, ta: 0,
+            p: { k: kOf({ 0: '#112233', 6: '#eeeeee', 9: '#123123' }), a: { 'data-ov-season': 'winter' }, ts: '', u: Date.now() + 86_400_000, at: da } })).toString('base64url');
+        const viaToken = async (context, tok) => {
+            const p = await h.openPage(browser, context, { width: 390, height: 844, block: HOLD });
+            p.state.loading = true;
+            await p.send('Page.navigate', { url: `${url}?ov_look=${tok}`, referrer: 'https://openvibe.live/', referrerPolicy: 'unsafeUrl' });
+            await p.settle({ maxMs: 8000, quietMs: 150 });
+            const s = await p.evaluate(`(() => { const s = getComputedStyle(document.documentElement);
+                return { accent: s.getPropertyValue('--accent').trim(), bg: s.getPropertyValue('--bg-primary').trim(), referrer: document.referrer }; })()`);
+            await p.close();
+            return s;
+        };
+        await seed(shows, 390, { ov_display: { seasonal: 'off', at: Date.now() }, ov_paint: keptOwn });
+        const olderDisplay = await viaToken(shows, seasonToken(Date.now() - 86_400_000, { seasonal: 'on' }));
+        assert.match(olderDisplay.referrer, /openvibe\.live/, 'the season link arrives from an OpenVibe page');
+        assert.equal(olderDisplay.accent, own.accent, 'an older display\'s season does not paint over the newer display kept here (--accent)');
+        assert.equal(olderDisplay.bg, own.bg, 'an older display\'s season does not paint over the newer display kept here (--bg-primary)');
+        // A newer display from the link is the one the loader adopts: its look paints.
+        await seed(shows, 390, { ov_display: { seasonal: 'off', at: Date.now() - 86_400_000 }, ov_paint: keptOwn });
+        const newerDisplay = await viaToken(shows, seasonToken(Date.now(), { seasonal: 'on' }));
+        assert.equal(newerDisplay.bg, '#112233', 'a newer display from the link paints its look (--bg-primary)');
+        console.log('party-first-paint-chrome: the second visit with every outside script held back paints the finished --accent and --bg-primary (default and light, 390 and 1280); ov_theme-only browsers still get their theme, and a stale one never paints over the kept look; an expired seasonal ov_paint leaves the selected theme to paint; an older tab\'s link never paints over a newer look kept here, a newer one does; nor does an older tab\'s display (its season) over a newer one kept here');
     } finally {
         if (browser) await browser.close();
         server.close();

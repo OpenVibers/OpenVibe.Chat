@@ -26,13 +26,17 @@ const lookBoot = require('openvibe-shared/look-boot');
 //   paint), or the one a link from another OpenVibe page carried (?ov_look=).
 // - A link whose theme choice is older than the one kept here is not shown: theme-loader.js keeps the newer choice
 //   (adoptLook: the link's only when its date is later), so look-boot reads the address as if it had no ov_look.
+//   The same for the display (ov_display: a season, light or dark by the device, change the colours too) when the
+//   link's theme is not newer either: then the loader keeps all of this site's own look.
 // - Shared's ov_theme script (the theme the visitor picked, from its head tags) runs only when look-boot painted
 //   nothing: no ov_paint yet, a season whose dates are over (look-boot leaves it for the loader), a record with no
 //   colour. It never paints over what look-boot painted, and it is taken out of the head tags so it runs only here.
 let THEME_JS = '';
 const FRAME_HEAD = appIcon.headTags({ site: 'network' }).replace(/<script>([\s\S]*?)<\/script>/, (m, js) => { THEME_JS = js; return ''; });
 const LINK_IF_NEWER = "var m=/[?&]ov_look=([^&#]+)/.exec(location.search);if(m){var L=JSON.parse(atob(decodeURIComponent(m[1]).replace(/-/g,'+').replace(/_/g,'/'))),"
-    + "T=JSON.parse(localStorage.getItem('ov_theme')||'null'),at=T&&Number(T.at)>0?Number(T.at):0,ta=Number(L&&L.ta)||0,now=Date.now();if(ta>now+60000)ta=now;if(at>ta)loc={search:''}}";
+    + "T=JSON.parse(localStorage.getItem('ov_theme')||'null'),at=T&&Number(T.at)>0?Number(T.at):0,ta=Number(L&&L.ta)||0,now=Date.now();if(ta>now+60000)ta=now;"
+    + "var D=JSON.parse(localStorage.getItem('ov_display')||'null'),dl=D&&Number(D.at)>0?Number(D.at):0,da=Number(L&&L.da)||0;if(da>now+60000)da=now;"
+    + "if(at>ta||(at===ta&&dl>da))loc={search:''}}";
 const LOOK_BOOT = `<script>(function(){var d=document.documentElement,n=d.style.length,loc=location;try{${LINK_IF_NEWER}}catch(e){}`
     + `(function(location){${lookBoot.BOOT}})(loc);if(d.style.length>n)return;${THEME_JS}})();</script>`;
 
