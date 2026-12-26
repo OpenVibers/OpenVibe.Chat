@@ -18,6 +18,8 @@ const req = async (method, path, { headers = {}, raw } = {}) => {
     const r = await fetch(`${h.base}${path}`, { method, headers, body: raw, redirect: 'manual' });
     return { status: r.status, headers: r.headers, text: await r.text() };
 };
+// The Network stores a settings page shows (its hidden `stores` field): every one, when Network answers.
+const ALL = { stores: 'preferences dm presence tts' };
 const form = (u, fields, extra = {}) => ({ headers: { ...cookie(u), 'content-type': 'application/x-www-form-urlencoded', origin: SITE, ...extra }, raw: new URLSearchParams(fields).toString() });
 const view = (subject, state, extra = {}) => ({ subject, state, status_text: extra.status_text || null, emoji: null, live: !!extra.live, updated_at: '2026-11-07T09:00:00.000Z' });
 
@@ -63,7 +65,8 @@ t('global chat reads without JavaScript; signing in shows the composer', async (
     // As a browser revalidates (max-age=0); fetch() would otherwise add its own Cache-Control: no-cache, which asks for
     // the whole page.
     assert.strictEqual((await req('GET', '/', { headers: { 'if-none-match': etag, 'cache-control': 'max-age=0' } })).status, 304, 'an unchanged page is a 304');
-    assert.strictEqual((await req('GET', '/', { headers: cookie(alice) })).headers.get('cache-control'), 'private, no-cache', 'the global room, signed in');
+    // Plan 142: signed in, the global room carries the person's conversations and counts, so it is never kept either.
+    assert.strictEqual((await req('GET', '/', { headers: cookie(alice) })).headers.get('cache-control'), 'private, no-store', 'the global room, signed in');
     assert.strictEqual((await req('GET', '/settings', { headers: cookie(alice) })).headers.get('cache-control'), 'private, no-store', 'your own settings are never kept');
     assert.strictEqual((await req('GET', '/messages', { headers: cookie(alice) })).headers.get('cache-control'), 'private, no-store', 'nor your messages');
     assert.strictEqual(r.headers.get('speculation-rules'), '"/speculation-rules.json"', 'the prefetch rules by header');
@@ -153,20 +156,21 @@ t('settings save to the chat.preferences record', async () => {
     let r = await req('GET', '/settings', { headers: cookie(alice) });
     assert.strictEqual(r.status, 200);
     assert.match(r.text, /name="timestamps"/);
+    assert.match(r.text, /<input type="hidden" name="stores" value="preferences dm presence tts">/, 'every store loaded, every store saved');
     const agentsSwitch = (text) => /name="agents_skip_me" value="1"( checked)?>/.exec(text)[1] === ' checked';
     assert.match(r.text, /Agents don't read my messages/);
     assert.strictEqual(agentsSwitch(r.text), false, 'off until the person turns it on: agents may read by default');
     assert.match(r.text, /name="dm_link_previews" value="1" checked/, 'link previews in DMs are on by default');
-    r = await req('POST', '/settings', form(alice, { timestamps: '1', compact: '1', font_size: 'large', agents_form: '2', agents_skip_me: '1' }));
+    r = await req('POST', '/settings', form(alice, { ...ALL, timestamps: '1', compact: '1', font_size: 'large', agents_form: '2', agents_skip_me: '1' }));
     assert.strictEqual(r.headers.get('location'), '/settings?saved=1');
     const rec = h.netModules.records.get(h.netModules.key('chat.preferences', alice.subject_id));
     assert.deepStrictEqual(rec && rec.data, { timestamps: true, compact: true, show_badges: false, font_scale: 1.18, agents_read_messages: false });
     assert.strictEqual(agentsSwitch((await req('GET', '/settings', { headers: cookie(alice) })).text), true, 'on means agents do not read');
-    await req('POST', '/settings', form(alice, { timestamps: '1', compact: '1', font_size: 'large' }));
+    await req('POST', '/settings', form(alice, { ...ALL, timestamps: '1', compact: '1', font_size: 'large' }));
     assert.strictEqual(h.netModules.records.get(h.netModules.key('chat.preferences', alice.subject_id)).data.agents_read_messages, false, 'a page from before the fix does not let agents in');
-    await req('POST', '/settings', form(alice, { timestamps: '1', compact: '1', font_size: 'large', agents_form: '2' }));
+    await req('POST', '/settings', form(alice, { ...ALL, timestamps: '1', compact: '1', font_size: 'large', agents_form: '2' }));
     assert.notStrictEqual(h.netModules.records.get(h.netModules.key('chat.preferences', alice.subject_id)).data.agents_read_messages, false, 'off lets them read again');
-    await req('POST', '/settings', form(alice, { timestamps: '1', compact: '1', font_size: 'large', agents_form: '2', agents_skip_me: '1' }));
+    await req('POST', '/settings', form(alice, { ...ALL, timestamps: '1', compact: '1', font_size: 'large', agents_form: '2', agents_skip_me: '1' }));
     const page = await req('GET', '/', { headers: cookie(alice) });
     assert.match(page.text, /<body class="oc-compact oc-times oc-nobadges" style="--oc-scale:1.18">/, 'the site follows them too');
 });
@@ -177,13 +181,82 @@ t('the direct-message link preview switch is on by default, saves off, and shows
     assert.strictEqual(await settings.enabledFor(alice.id), true);
     let r = await req('GET', '/settings', { headers: cookie(alice) });
     assert.match(r.text, /name="dm_link_previews" value="1" checked/, 'the switch is on on the page');
-    r = await req('POST', '/settings', form(alice, { timestamps: '1' }));
+    r = await req('POST', '/settings', form(alice, { ...ALL, timestamps: '1' }));
     assert.strictEqual(r.headers.get('location'), '/settings?saved=1');
     assert.strictEqual(await settings.enabledFor(alice.id), false, 'absent from the form means off');
     r = await req('GET', '/settings', { headers: cookie(alice) });
     assert.ok(!/name="dm_link_previews" value="1" checked/.test(r.text), 'the page shows it off');
-    r = await req('POST', '/settings', form(alice, { timestamps: '1', dm_link_previews: '1' }));
+    r = await req('POST', '/settings', form(alice, { ...ALL, timestamps: '1', dm_link_previews: '1' }));
     assert.strictEqual(await settings.enabledFor(alice.id), true, 'and on again');
+});
+
+// What a browser sends for the settings form: hidden fields, ticked boxes and radios, a select's chosen option, ranges.
+function settingsFormOf(html) {
+    const f = /<form class="oc-settings"[\s\S]*?<\/form>/.exec(html)[0];
+    const out = {};
+    for (const [tag] of f.matchAll(/<input\b[^>]*>/g)) {
+        const name = /name="([^"]+)"/.exec(tag), value = /value="([^"]*)"/.exec(tag), type = (/type="([^"]+)"/.exec(tag) || [])[1];
+        if (!name || ((type === 'checkbox' || type === 'radio') && !/ checked/.test(tag))) continue;
+        out[name[1]] = value ? value[1] : '';
+    }
+    for (const [, name, opts] of f.matchAll(/<select name="([^"]+)">([\s\S]*?)<\/select>/g)) out[name] = (/<option value="([^"]+)" selected/.exec(opts) || /<option value="([^"]+)"/.exec(opts))[1];
+    return out;
+}
+const sectionOf = (html, id) => new RegExp(`<section class="oc-set" aria-labelledby="${id}">[\\s\\S]*?</section>`).exec(html)[0];
+
+t('a settings store Network cannot read is shown unavailable, and saving the page leaves it as it was', async () => {
+    const dora = h.addUser('dora', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(dora.id)); h.netModules.subjects.add(dora.subject_id);
+    h.netModules.set('chat.dm_settings', dora.subject_id, { new_conversations: 'nobody' });
+    h.netModules.set('chat.preferences', dora.subject_id, { agents_read_messages: false });
+    const dmRec = () => h.netModules.records.get(h.netModules.key('chat.dm_settings', dora.subject_id)).data;
+    const dmWrites = () => h.netModules.calls.filter((c) => c.ns === 'chat.dm_settings' && c.subject === dora.subject_id && c.method !== 'GET').length;
+
+    // chat.dm_settings fails and nothing is cached: no "Everyone" default to save, only a row that says so.
+    h.netModules.failGet.add('chat.dm_settings');
+    let r = await req('GET', '/settings', { headers: cookie(dora) });
+    assert.strictEqual(r.status, 200);
+    const dmSection = sectionOf(r.text, 'oc-set-dm');
+    assert.match(dmSection, /Who can start one with you, group invites and message text in notifications<small>We could not load these right now/);
+    assert.match(dmSection, /aria-disabled="true">Unavailable</);
+    assert.ok(!/name="(new_conversations|group_invites|previews)"/.test(dmSection), 'none of chat.dm_settings\'s fields are on the page');
+    assert.match(dmSection, /name="show_in_user_list"/, 'the stores that did load keep their fields');
+    const fields = settingsFormOf(r.text);
+    assert.strictEqual(fields.stores, 'preferences presence tts');
+    assert.strictEqual(fields.agents_skip_me, '1', 'the agents switch shows what was chosen');
+
+    // Saving that page, while Network still fails and once it is back: the other stores save, DMs stay "nobody".
+    fields.font_size = 'large';
+    r = await req('POST', '/settings', form(dora, fields));
+    assert.strictEqual(r.headers.get('location'), '/settings?saved=partial');
+    h.netModules.failGet.clear();
+    r = await req('POST', '/settings', form(dora, fields));
+    assert.strictEqual(r.headers.get('location'), '/settings?saved=partial');
+    assert.deepStrictEqual(dmRec(), { new_conversations: 'nobody' }, 'who can start a conversation is still nobody');
+    assert.strictEqual(dmWrites(), 0, 'chat.dm_settings is never written');
+    const prefsRec = h.netModules.records.get(h.netModules.key('chat.preferences', dora.subject_id)).data;
+    assert.strictEqual(prefsRec.font_scale, 1.18, 'the text size was saved');
+    assert.strictEqual(prefsRec.agents_read_messages, false, 'agents still leave her out');
+    r = await req('GET', '/settings?saved=partial', { headers: cookie(dora) });
+    assert.match(r.text, /Saved\. The parts marked unavailable were left as they were\./);
+    assert.match(r.text, /<option value="nobody" selected>Nobody<\/option>/, 'back: the real choice shows');
+
+    // The same for chat.preferences: the agents switch is not on the page, and the save does not turn it off.
+    require('../server/prefs/stores').preferences.invalidate(dora.subject_id);
+    h.netModules.failGet.add('chat.preferences');
+    r = await req('GET', '/settings', { headers: cookie(dora) });
+    assert.ok(!/name="(agents_skip_me|agents_form|timestamps|font_size)"/.test(r.text), 'no chat.preferences fields');
+    assert.match(sectionOf(r.text, 'oc-set-agents'), /Agents don't read my messages<small>We could not load these right now/);
+    h.netModules.failGet.clear();
+    r = await req('POST', '/settings', form(dora, settingsFormOf(r.text)));
+    assert.strictEqual(h.netModules.records.get(h.netModules.key('chat.preferences', dora.subject_id)).data.agents_read_messages, false);
+    assert.strictEqual(h.netModules.records.get(h.netModules.key('chat.preferences', dora.subject_id)).data.font_scale, 1.18);
+
+    // A page from before the `stores` field (all fields, maybe defaults) saves nothing and says so.
+    r = await req('POST', '/settings', form(dora, { new_conversations: 'everyone', font_size: 'default', agents_form: '2' }));
+    assert.match(r.headers.get('location'), /^\/settings\?error=This%20page%20was%20out%20of%20date/);
+    assert.deepStrictEqual(dmRec(), { new_conversations: 'nobody' });
+    assert.strictEqual(h.netModules.records.get(h.netModules.key('chat.preferences', dora.subject_id)).data.agents_read_messages, false);
 });
 
 t('rooms: start one, post and join without JavaScript, private rooms stay private, owners manage', async () => {
@@ -419,8 +492,9 @@ t('the front page shows real activity: this week\'s numbers, the busiest stream 
     const r = await req('GET', '/');
     assert.strictEqual(r.status, 200);
     const streams = (/<section class="oc-home-sec" aria-labelledby="oc-h-streams">[\s\S]*?<\/section>/.exec(r.text) || [''])[0];
-    assert.ok(streams.includes('href="https://openvibe.live/@streamer_one"') && streams.includes('3 messages from 2 people this week'), streams.slice(0, 600));
-    assert.ok(streams.indexOf('@quiet_one') !== -1 && streams.indexOf('@quiet_one') < streams.indexOf('@streamer_one'), 'a live stream comes first, however quiet');
+    // A channel opens by its owner's subject (plan 06 ID-02; test/home-streams-by-subject.test.js has the rename cases).
+    assert.ok(streams.includes(`href="https://openvibe.live/u/${streamer.subject_id}"`) && streams.includes('3 messages from 2 people this week'), streams.slice(0, 600));
+    assert.ok(streams.indexOf(`/u/${quiet.subject_id}`) !== -1 && streams.indexOf(`/u/${quiet.subject_id}`) < streams.indexOf(`/u/${streamer.subject_id}`), 'a live stream comes first, however quiet');
     assert.ok(streams.includes('Live now') && streams.includes('Quiet but live'));
     assert.ok(!streams.includes('banned_one'), 'a banned channel is not shown');
     assert.match(r.text, /<dt>messages this week<\/dt><dd>\d[\d,]*<\/dd>/, 'the week\'s count');

@@ -323,11 +323,16 @@ router.patch('/messages/:id', requireAuth, limits('chat.message.edit', { minute:
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id < 1) return res.status(404).json({ error: 'No such message' });
     try {
-        const message = await messageEdits.edit(id, req.user, req.body && req.body.message);
+        const { global_shown: shown, global_retract: retract, ...message } = await messageEdits.edit(id, req.user, req.body && req.body.message);
         const frame = { type: 'chat_edited', id, message };
         const chatServer = require('./chat-server');
         if (message.channel_user_id || message.stream_id) await chatServer.broadcastToChannelRoom(message.channel_user_id, message.stream_id, frame);
-        await chatServer.broadcastGlobal(frame);
+        // A mirrored line edited into what Global does not show stays edited in its own room and leaves Global, as a
+        // new line's run guard retracts it (chat-server): the new words never reach a Global socket. An edit that
+        // completes a slur spelled across the author's short lines takes those lines off Global with it.
+        const gone = [...(shown ? [] : [id]), ...retract];
+        if (gone.length) await chatServer.broadcastGlobal({ type: 'delete-messages', ids: gone });
+        if (shown) await chatServer.broadcastGlobal(frame);
         return res.json({ message });
     } catch (err) { return res.status(err.status || 500).json({ error: err.status ? err.message : 'Failed to edit message' }); }
 });
@@ -841,8 +846,9 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
             try {
                 const owner = await ctx.getUserById(broadcasterId);
                 channel = owner ? owner.username : null;
+                // An unlisted slot is named only to a reader already in it (Live #1887).
                 liveSlots = (await ctx.getManagedStreamsByUserId(broadcasterId) || [])
-                    .filter(ms => ms.is_currently_live)
+                    .filter(ms => ms.is_currently_live && (!Number(ms.is_unlisted) || (stream && Number(stream.managed_stream_id) === Number(ms.id))))
                     .map(ms => ({
                         managed_stream_id: ms.id,
                         slug: ms.slug,
@@ -890,7 +896,7 @@ async function channelHistory(req, res) {
             channelSubject = owner?.subject_id || null;
             channel = owner ? owner.username : null;
             liveSlots = (await ctx.getManagedStreamsByUserId(userId) || [])
-                .filter(ms => ms.is_currently_live)
+                .filter(ms => ms.is_currently_live && !Number(ms.is_unlisted))
                 .map(ms => ({ managed_stream_id: ms.id, slug: ms.slug, title: ms.title, live_session_id: ms.live_session_id }));
         } catch { /* non-critical */ }
         res.json({ ...out, liveSlots, channel, channel_subject_id: channelSubject, activeStreamId: null, activeManagedId: null });

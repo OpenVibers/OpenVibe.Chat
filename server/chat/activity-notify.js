@@ -81,6 +81,14 @@ async function rowOf(activityId) {
         WHERE a.id = ?`, [id]);
 }
 
+/** Whether the row's person still sees it in their feed: the same clauses (activity.visibleTo) the feed reads with. */
+async function stillVisible(row, subjectId) {
+    const vis = require('./activity').visibleTo({ id: Number(row.user_id), subject_id: subjectId || null });
+    const hit = await db.get(`SELECT a.id FROM chat_activity a WHERE a.id = ? AND a.user_id = ? AND ${vis.sql}`,
+        [Number(row.id), Number(row.user_id), ...vis.params]);
+    return !!hit;
+}
+
 /** The notification one activity row is, or null when the row is gone. → { type, title, message, url, ... } */
 async function notificationOf(row) {
     if (!row) return null;
@@ -133,11 +141,30 @@ async function push(activityId) {
     if (row.actor_user_id) {
         try { notification.actor_subject = await ctx.subjectFor(row.actor_user_id); } catch { /* no subject, no block check */ }
     }
+    // The person must still be able to read it, by the feed's own check (activity.visibleTo), right before the send:
+    // a person who left the room or the conversation, a deleted message, a block. Not visible is skipped for good.
+    let visible;
+    try {
+        visible = await stillVisible(row, subjectId);
+    } catch (err) {
+        console.warn(`[Activity] notify ${row.kind}: visibility ${err && err.message}`);
+        // The check could not be made: nothing is sent, and the claim is given back so the row may be told later.
+        await db.run(`DELETE FROM chat_activity_notifications WHERE activity_id = ?`, [Number(row.id)]).catch(() => {});
+        return { sent: false, failed: true };
+    }
+    if (!visible) {
+        await db.run(`UPDATE chat_activity_notifications SET status = 'skipped' WHERE activity_id = ?`, [Number(row.id)]);
+        return { sent: false, skipped: true, hidden: true };
+    }
     try {
         const r = await require('../inbox/notify').pushOne({ subjectId, ...notification });
         const skipped = !!(r && r.skipped);
         if (skipped) await db.run(`UPDATE chat_activity_notifications SET status = 'skipped' WHERE activity_id = ?`, [Number(row.id)]);
-        return { sent: !!(r && r.sent) && !skipped, skipped };
+        const sent = !!(r && r.sent) && !skipped;
+        // A block that landed while the push was on its way: its withdraw ran before the Network had this one, so
+        // the row is checked again now it is there, and taken back the same way (read, out of the dot).
+        if (sent) await withdraw(Number(row.user_id), { ids: [Number(row.id)], afterPush: true }).catch((err) => console.warn(`[Activity] notify recheck: ${err && err.message}`));
+        return { sent, skipped };
     } catch (err) {
         console.warn(`[Activity] notify ${row.kind}: ${err && err.message}`);
         // The Network could not be reached: the claim is given back, so the row may be told later.
@@ -234,7 +261,61 @@ async function networkUnread(actor) {
     return value;
 }
 
+/**
+ * Take back what a person may no longer read: their notified, unread activity rows in a room they were blocked from
+ * (or in a channel of a server they were banned from) are cleared on the Network, so the Activity dot
+ * and the menu's bell stop counting them, and the cached Network count is dropped. A row is read in Chat only once
+ * the Network took its clear: one the Network did not take stays unread, so the next call tries it again. `ids`
+ * limits it to those rows; `afterPush` checks a row that was just pushed even when a withdraw that ran while the push
+ * was on its way already read it in Chat. → how many rows were taken back.
+ */
+async function withdraw(userId, { ids = null, afterPush = false } = {}) {
+    const me = Number(userId) || 0;
+    if (!me) return 0;
+    const only = ids == null ? null : [].concat(ids).map(Number).filter((n) => n > 0);
+    if (only && !only.length) return 0;
+    // Blocked from the row's room, or banned from its server: the feed leaves these out (activity.visibleTo).
+    const rows = await db.all(`SELECT a.id, n.type, n.url FROM chat_activity a
+        JOIN chat_activity_notifications n ON n.activity_id = a.id AND n.status = 'sent'
+        WHERE a.user_id = ?${afterPush ? '' : ' AND a.read_at IS NULL'} AND a.room_id IS NOT NULL${only ? ' AND a.id = ANY(?)' : ''}
+          AND (EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = a.room_id AND rm.user_id = a.user_id AND rm.role = 'blocked')
+               OR EXISTS (SELECT 1 FROM rooms r JOIN chat_server_members sm ON sm.server_id = r.server_id
+                          WHERE r.id = a.room_id AND sm.user_id = a.user_id AND sm.role = 'blocked'))
+        ORDER BY a.id DESC LIMIT 500`, [me, ...(only ? [only] : [])]);
+    if (!rows.length) return 0;
+    const subjectId = await require('../live-context').subjectFor(me);
+    unreadCache.delete(String(me));
+    if (subjectId) unreadCache.delete(String(subjectId));
+    if (!subjectId) return 0;
+    const notify = require('../inbox/notify');
+    // One call per kind and address, as a read clears them (doClear).
+    const groups = new Map();
+    for (const r of rows) {
+        const key = `${r.type}\u0000${r.url || ''}`;
+        if (!groups.has(key)) groups.set(key, { type: r.type, url: r.url, ids: [] });
+        groups.get(key).ids.push(Number(r.id));
+    }
+    const done = [];
+    for (const g of groups.values()) {
+        try {
+            await notify.markRead({ subjectId, type: g.type, urlPattern: g.url ? `%${g.url}` : null });
+            done.push(...g.ids);
+        } catch (err) { console.warn(`[Activity] withdraw: ${err && err.message}`); }
+    }
+    if (done.length) await db.run('UPDATE chat_activity SET read_at = ov_now() WHERE user_id = ? AND read_at IS NULL AND id = ANY(?)', [me, done]);
+    unreadCache.delete(String(subjectId));
+    return done.length;
+}
+
+/** The same in the background (settled() waits for it): a block or a page never waits for the Network. */
+function withdrawLater(userId, opts) {
+    const p = withdraw(userId, opts).catch((err) => { console.warn(`[Activity] withdraw: ${err && err.message}`); return 0; })
+        .finally(() => pending.delete(p));
+    pending.add(p);
+    return p;
+}
+
 /** Tests: forget the cached unread counts. */
 const _reset = () => { unreadCache.clear(); };
 
-module.exports = { push, later, settled, clear, networkUnread, roleName, titleOf, urlOf, _reset };
+module.exports = { push, later, settled, clear, withdraw, withdrawLater, networkUnread, roleName, titleOf, urlOf, _reset };

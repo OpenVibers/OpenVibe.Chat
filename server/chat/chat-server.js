@@ -23,7 +23,7 @@ const crypto = require('crypto');
 const db = require('../db/database');
 const config = require('../config');
 const ctx = require('../live-context');
-const { extractWsToken, embedWsToken, authenticateWs } = require('../auth/auth');
+const { extractWsToken, embedWsToken, authenticateWs, apiTokenAllowsSocket } = require('../auth/auth');
 const session = require('../auth/network-session');
 const { clientIpOf } = require('../net/client-ip');
 const permissions = require('../auth/permissions');
@@ -32,6 +32,7 @@ const globalStandard = require('./global-standard');
 const ttsEngine = require('./tts-engine');
 const soundboard = require('./soundboard-service');
 const audioQueue = require('./audio-queue');
+const elementStates = require('./element-states');
 const dm = require('./dm');
 const linkCards = require('./link-cards');
 const linkPreviews = require('./link-previews');
@@ -47,6 +48,19 @@ const tags = { getTagProfile: (userId) => ctx.getTagProfile(userId) };
 // carrier NAT puts many people behind one address; this only stops one host opening thousands.
 const MAX_CHAT_SOCKETS_PER_IP = 48;
 const MAX_EARLY_MESSAGES = 200;       // pre-admission buffer cap; past it the socket is closed
+// The hbt_ API token a socket signed in with (client → token), so its scopes are asked again before each join and send.
+// Kept off the client object: nothing that lists or logs a client can carry it.
+const API_TOKENS = new WeakMap();
+const isApiTokenUser = (u) => !!u && (u.auth_source === 'api_token' || u._authSource === 'api_token');
+// What each socket message needs of an API token (auth.js apiTokenAllowsSocket). Joins are checked after their token.
+const TOKEN_SENDS = new Set(['chat', 'self-delete-history', 'room_message', 'sync', 'lease.request', 'lease.grant', 'lease.release', 'lease.take', 'lease.take_back', 'lease.revoke']);
+const TOKEN_REFUSALS = {
+    read: 'This API token cannot join chat. It needs the read or chat scope.',
+    send: 'This API token cannot send messages. It needs the chat scope.',
+    gone: 'This API token no longer works, so nothing was sent.',
+};
+// A socket whose API token may not read (no read or chat scope, revoked, or now another account) is closed with this.
+const TOKEN_REFUSED_CLOSE = 4003;
 
 const DEBUG_DM_DELIVERY = process.env.DEBUG_DM_DELIVERY === '1';
 
@@ -61,6 +75,11 @@ const REPEAT_WINDOW_MS = 30 * 1000;   // the repeat guard (_repeats): the same l
 const REPEAT_MAX = 3;
 const SOUNDBOARD_STREAM_MAX_PER_WINDOW = 15;
 const SOUNDBOARD_STREAM_WINDOW_MS = 60 * 1000;
+/** What a requester is told when the room's audio queue refuses their TTS or sound as full (audioQueue.enqueue). */
+function audioQueueRefusal(r) {
+    if (r && r.limit === 'requester') return `You already have ${r.max} TTS/sound requests waiting here: try again when one has played.`;
+    return 'The TTS/sound queue here is full: try again when it has played a few.';
+}
 const GOTTI_GIF_URL = 'https://media1.tenor.com/m/Y-GsLUQT9LQAAAAd/deez-something-came-in-the-mail-today.gif';
 const GOTTI_CAPTION = 'Something came in the mail today... deez nuts. GOTTI!';
 // Sub-only mode (WS-I task 6): who may chat is decided in _chatRulesBlock.
@@ -95,6 +114,11 @@ const _channelByName = new Map();
 
 // The robot line's chat words (Live's /internal/chat-effects/hardware takes them as button:<word> and answers in words).
 const ROBOT_LINE_WORDS = new Set(['drive', 'join', 'line', 'turn', 'leave']);
+// The robot camera's chat words (plan 177; Live's server/bot/chat-look.js WORDS, less Chat's own !headup/!headdown):
+// Live points the head at one fixed spot for each, and its refusal is said to the viewer, as !headup's is.
+const ROBOT_LOOK_WORDS = new Set(['lookup', 'lookdown', 'lookleft', 'lookright', 'lookcenter', 'lookcentre', 'headcenter', 'headcentre']);
+// Said for a line or camera word when Live failed or answered nothing (Live's own words for a robot service that did not answer).
+const ROBOT_NO_ANSWER = 'The robot service did not answer. Try again in a moment.';
 
 class ChatServer {
     constructor() {
@@ -285,11 +309,18 @@ class ChatServer {
         // where its frame goes. recover() resumes what a restart interrupted.
         audioQueue.init({
             performers: {
-                tts: async (row, p) => await this._makeTtsAudio(p),
-                'channel-sound': async (row, p) => await this._makeChannelSoundAudio(p),
-                soundboard: async (row, p) => await this._makeSoundboardAudio(p),
+                tts: async (row, p) => await this._makeTtsAudio(await this._relabelQueuedGuest(row, p)),
+                'channel-sound': async (row, p) => await this._makeChannelSoundAudio(await this._relabelQueuedGuest(row, p)),
+                soundboard: async (row, p) => await this._makeSoundboardAudio(await this._relabelQueuedGuest(row, p)),
             },
             deliver: async (row, frame) => await this._broadcastTtsPayload(row.stream_id, row.channel_user_id, frame),
+            // One pending policy for every kind (TTS, channel !sounds, soundboard clips): the TTS settings' room limit
+            // (tts_max_queue_global) and per-requester limit (tts_max_queue_per_user), read at each request, so
+            // whichever arrives first a room never holds more than its limit and a person never more than theirs.
+            limits: () => {
+                const l = ttsEngine.getQueueLimits();
+                return { maxRoom: l.maxGlobal, maxPerRequester: l.maxPerUser };
+            },
         });
         try { await audioQueue.recover(); } catch (err) { console.warn('[AudioQueue] recover failed:', err.message); }
 
@@ -360,7 +391,14 @@ class ChatServer {
             ws.off('close', onEarlyClose);
             ws.off('error', onEarlyClose);
             if (closedEarly || ws.readyState !== WebSocket.OPEN) return;
-            this._registerConnection(ws, req, { ip, streamId, user, early, tokenIat: user ? session.tokenIat(token) : null });
+            // The address's ?stream= (and, without one, the global feed) is a join: a token that may not read is
+            // refused here, before it is in any room or receives anything of the account (apiTokenAllowsSocket).
+            if (isApiTokenUser(user) && !apiTokenAllowsSocket(user.scopes, 'read')) {
+                try { ws.send(JSON.stringify({ type: 'error', code: 'token.scope', message: TOKEN_REFUSALS.read, for: 'connect' })); } catch { /* closing anyway */ }
+                try { ws.close(TOKEN_REFUSED_CLOSE, 'API token scope'); } catch { /* already gone */ }
+                return;
+            }
+            this._registerConnection(ws, req, { ip, streamId, user, early, tokenIat: user ? session.tokenIat(token) : null, apiToken: isApiTokenUser(user) ? token : null });
             if (tokenInUrl) {
                 this.sendTo(ws, { type: 'system', code: 'token_in_url', message: 'A token in the address is ignored, so this socket is not signed in. Send it as an "Authorization: Bearer" header when connecting, or as "token" in your join message: https://openvibe.live/docs/api-tokens#websocket-chat' });
             }
@@ -371,7 +409,7 @@ class ChatServer {
     }
 
     /** The rest of Live's handleConnection, once the socket's identity is known. */
-    _registerConnection(ws, req, { ip, streamId, user, early, tokenIat = null }) {
+    _registerConnection(ws, req, { ip, streamId, user, early, tokenIat = null, apiToken = null }) {
         const perIp = this._ipSockets.get(ip) || 0;
         if (ip && ip !== 'unknown' && perIp >= MAX_CHAT_SOCKETS_PER_IP && !permissions.can(user, 'staff.limits.exempt')) {
             ws.close(4029, 'Too many connections');
@@ -401,6 +439,7 @@ class ChatServer {
             tokenIat,
         };
         this.clients.set(ws, clientInfo);
+        if (apiToken) API_TOKENS.set(clientInfo, apiToken);
 
         // Log IP for tracking (Live's ip_log; Live adds the geo enrichment)
         try {
@@ -469,6 +508,7 @@ class ChatServer {
         }
         const wasAnonymous = !client.user;
         client.user = user;
+        if (isApiTokenUser(user)) API_TOKENS.set(client, String(msg.token)); else API_TOKENS.delete(client);
         await this._hiddenFromUserList(user);   // warm chat.presence_prefs before the next user list
         client.tokenIat = session.tokenIat(msg.token);
         client.anonId = null; // no longer anonymous
@@ -477,6 +517,31 @@ class ChatServer {
             // account and the room's list shows the member as soon as the join signs it in.
             try { ctx.effects.logIp({ userId: user.id, anonId: null, ip: client.ip, action: 'chat' }); } catch { /* non-critical */ }
             this.broadcastUsersList(client.streamId);
+        }
+        return true;
+    }
+
+    /**
+     * Whether an hbt_ API token on this socket is refused `action` ('read' or 'send'); a refusal is answered with one
+     * plain error frame and nothing is joined or sent. The token is resolved again each time (Live's answer, cached at
+     * most a minute), so a token revoked while connected stops at its next line; one that no longer resolves, or now
+     * names another account, is refused. People signed in with a session, and anonymous sockets, are never refused here.
+     */
+    async _tokenRefuses(ws, client, action, msg) {
+        if (!isApiTokenUser(client.user)) return false;
+        const token = API_TOKENS.get(client);
+        const fresh = token ? await authenticateWs(token).catch(() => null) : null;
+        const same = isApiTokenUser(fresh) && Number(fresh.id) === Number(client.user.id);
+        if (same) client.user = { ...client.user, scopes: fresh.scopes };
+        if (same && apiTokenAllowsSocket(fresh.scopes, action)) return false;
+        const ref = msg && typeof msg.ref === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(msg.ref) ? msg.ref : undefined;
+        this.sendTo(ws, { type: 'error', code: same ? 'token.scope' : 'token.invalid', message: same ? TOKEN_REFUSALS[action] : TOKEN_REFUSALS.gone, for: msg && msg.type, ref });
+        // A token that may not read any more (revoked, another account, cut to `control`) must not keep the stream, the
+        // room or the account's DMs this socket already receives: it is closed. Only when Live answered so: while Live
+        // cannot be reached the send is refused, and the socket stays as it was.
+        if (!(same && apiTokenAllowsSocket(fresh.scopes, 'read')) && (same || ctx.authAnswered(token))) {
+            client.tokenRefused = true;
+            try { ws.close(TOKEN_REFUSED_CLOSE, 'API token scope'); } catch { /* already gone */ }
         }
         return true;
     }
@@ -507,7 +572,9 @@ class ChatServer {
             return;
         }
         const client = this.clients.get(ws);
-        if (!client) return;
+        if (!client || client.tokenRefused) return;
+        // An API token sends only with the chat scope, asked again before every send.
+        if (TOKEN_SENDS.has(msg.type) && await this._tokenRefuses(ws, client, 'send', msg)) return;
 
         // Rate limiting (only for chat messages, not join/leave)
         if (msg.type === 'chat') {
@@ -547,6 +614,7 @@ class ChatServer {
             case 'join_stream': {
                 // (Re-)authenticate if a token is provided
                 await this._applyJoinToken(client, msg);
+                if (await this._tokenRefuses(ws, client, 'read', msg)) break;
                 const oldStream = client.streamId;
                 const nextStreamId = parseInt(msg.streamId || msg.stream_id) || null;
                 let requestedChannel = parseInt(msg.channelUserId || msg.channel_user_id) || null;
@@ -574,9 +642,10 @@ class ChatServer {
                 // With a stream, the room is that stream's owner — whatever the client says. Taking the
                 // client's value let a viewer join stream A's session while posting into channel B's
                 // room, where B's bans and chat rules (checked against the stream) never applied.
+                let streamIsLive = false;
                 if (client.streamId) {
                     channelUserId = null;
-                    try { const s = await ctx.getStreamById(client.streamId); if (s) channelUserId = s.user_id; } catch { /* ignore */ }
+                    try { const s = await ctx.getStreamById(client.streamId); if (s) { channelUserId = s.user_id; streamIsLive = !!Number(s.is_live); } } catch { /* ignore */ }
                 }
                 client.channelUserId = channelUserId;
                 client._modStream = null;
@@ -629,6 +698,10 @@ class ChatServer {
                     // streamer" when it isn't English (see server/i18n/translate.js).
                     channel_language: await this._channelLanguage(client.channelUserId),
                 });
+                // The element-state frames of the last moments: the Viewer Deck re-joins after every refresh of its
+                // element list, and that list may be older than a frame it already drew (element-states.js). Only a
+                // socket in the channel's live stream gets them, as the deck listens only then.
+                if (client.channelUserId && streamIsLive) this._replayElementStates(ws, client.channelUserId);
                 break;
             }
             case 'leave_stream':
@@ -639,6 +712,7 @@ class ChatServer {
                 // A room socket can still arrive anonymous or as a guest: authenticate a token the
                 // same way as join, so room access is resolved with the member's identity.
                 await this._applyJoinToken(client, msg);
+                if (await this._tokenRefuses(ws, client, 'read', msg)) break;
                 const rooms = require('../rooms/rooms');
                 const room = await rooms.bySlug(msg.room);
                 const a = room ? await rooms.access(room, client.user) : null;
@@ -651,6 +725,10 @@ class ChatServer {
                 // the ref), so the page may keep a send until its answer. The previous release does not say it and never
                 // answers by ref; a page keeping sends for it would list every stored one as not confirmed.
                 this.sendTo(ws, { type: 'room_joined', room: room.slug, kind: a.kind, role: a.role, subject: client.user?.subject_id || null, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk }, answers_by_ref: true });
+                // An ended party has no timeline or remote to follow: a page that (re)joins one, such as a tab left
+                // open whose socket came back after End, is told so and stops offering controls.
+                const endedAt = room.kind === 'party' ? await this._partyEndedAt(room.id) : null;
+                if (endedAt) { this.sendTo(ws, { type: 'party_ended', room: room.slug, ended_at: endedAt }); break; }
                 // The shared clock and the control lease are the room's, not the socket's: a member joining
                 // gets the current timeline and the current holder (common.sync-clock@1, common.control-lease@1).
                 await this.sendRoomState(room, ws);
@@ -675,6 +753,7 @@ class ChatServer {
                 const access = await rooms.access(room, client.user);
                 const subject = client.user.subject_id;
                 if (!access.read || !subject) { this.sendTo(ws, { type: 'sync_error', room: room.slug, code: 'sync.sign_in', message: 'Sign in to change the room\'s clock' }); break; }
+                if (await this._partyEnded(room.id)) { this.sendTo(ws, { type: 'sync_error', room: room.slug, code: 'party.ended', message: 'This party has ended' }); break; }
                 const radioParty = await db.get("SELECT party_kind, radio_track FROM room_parties WHERE room_id = ? AND party_kind = 'radio'", [room.id]);
                 if (radioParty) {
                     const track = typeof radioParty.radio_track === 'string' ? JSON.parse(radioParty.radio_track) : radioParty.radio_track;
@@ -720,6 +799,7 @@ class ChatServer {
                 const access = await rooms.access(room, client.user);
                 const subject = client.user.subject_id;
                 if (!access.read || !subject) { this.sendTo(ws, { type: 'lease_error', room: room.slug, code: 'lease.sign_in', message: 'Sign in to use the room\'s remote' }); break; }
+                if (await this._partyEnded(room.id)) { this.sendTo(ws, { type: 'lease_error', room: room.slug, code: 'party.ended', message: 'This party has ended' }); break; }
                 const watchers = this.roomWatchers(room.id);
                 try {
                     if (msg.type === 'lease.request') {
@@ -760,6 +840,7 @@ class ChatServer {
                     client.inboxAgent = null;
                 } else {
                     await this._applyJoinToken(client, msg);
+                    if (await this._tokenRefuses(ws, client, 'read', msg)) break;
                     // A visitor signed in to OpenVibe follows a conversation of their own (their openvibe.chat Messages).
                     const mine = msg.conversation && client.user ? await inboxes.conversation(inbox, msg.conversation) : null;
                     if (mine && mine.visitor_user_id != null && Number(mine.visitor_user_id) === Number(client.user.id)) {
@@ -771,6 +852,14 @@ class ChatServer {
                     if (!(await inboxes.access(inbox, client.user)).role) { this.sendTo(ws, { type: 'inbox_error', code: 'inbox.not_agent', message: 'Only the inbox\'s people follow it' }); break; }
                     client.inboxAgent = inbox.id;
                     client.inboxConv = null;
+                    // Removed from the inbox while this watch was being checked (removeMember drops only the watches
+                    // already in place): asked again now this one is, and a lookup that fails counts as not one of them.
+                    const still = await inboxes.access(inbox, client.user).then((a) => a.role, () => null);
+                    if (!still) {
+                        if (client.inboxAgent === inbox.id) client.inboxAgent = null;
+                        this.sendTo(ws, { type: 'inbox_error', code: 'inbox.not_agent', message: 'Only the inbox\'s people follow it' });
+                        break;
+                    }
                 }
                 this.sendTo(ws, { type: 'inbox_watching', inbox: inbox.id, conversation: client.inboxConv || null });
                 break;
@@ -1356,7 +1445,7 @@ class ChatServer {
         if (client.streamId) {
 
             // Trigger server-side TTS synthesis (async, non-blocking).
-            // identityKey uses the immutable login handle (or anon id) so the
+            // identityKey uses the immutable login handle (a guest: its room's name, guest-labels speakerKeyOf) so the
             // per-user voice is stable even if the display name changes.
             await this.synthesizeAndBroadcastTTS(
                 client.streamId,
@@ -1364,10 +1453,11 @@ class ChatServer {
                 text,
                 chatMsg.voiceFX,
                 null,
-                client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                guestLabels.speakerKeyOf(client),
                 null,
                 chatMsg.id ? `m${chatMsg.id}` : null,
-                client.user ? client.user.id : null
+                client.user ? client.user.id : null,
+                guestLabels.overrideKeyOf(client)
             );
 
             // Check for 101soundboards links in the message (async, non-blocking)
@@ -1402,10 +1492,11 @@ class ChatServer {
                 text,
                 chatMsg.voiceFX,
                 null,
-                client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                guestLabels.speakerKeyOf(client),
                 client.channelUserId,
                 chatMsg.id ? `m${chatMsg.id}` : null,
-                client.user ? client.user.id : null
+                client.user ? client.user.id : null,
+                guestLabels.overrideKeyOf(client)
             );
         }
 
@@ -1426,7 +1517,8 @@ class ChatServer {
                 stream_id: client.streamId || null,
                 channel_user_id: client.channelUserId || null,
                 user_id: client.user?.id || null,
-                anon_id: client.user ? null : (client.anonId || null),
+                // With guest labels on, Live gets the label (username) and no anon id: nothing it reads there needs one.
+                anon_id: client.user || guestLabels.enabled() ? null : (client.anonId || null),
                 username,
                 message: text,
                 msg_id: chatMsg && chatMsg.id ? chatMsg.id : null,
@@ -1434,7 +1526,8 @@ class ChatServer {
                 is_streamer: !!(client.user && client.user.id === client.channelUserId),
                 powerchat_chat: {
                     chatterName: username,
-                    externalChatterId: client.user?.id ? ('u' + client.user.id) : ('a' + (client.anonId || 'anon')),
+                    // PowerChat is another service: a guest is its label for this channel today (anon id while labels are off).
+                    externalChatterId: client.user?.id ? ('u' + client.user.id) : ('a' + (guestLabels.nameOf(client) || 'anon')),
                     message: text,
                     avatarUrl: client.user?.avatar_url || undefined,
                     isModerator: isChannelMod,
@@ -1900,12 +1993,16 @@ class ChatServer {
      * A robot command for the channel's OpenVibe.Bot robot, through Live (it forwards to Bot as this viewer, plan T15).
      * The viewer is named by Network subject (none when not signed in: Bot only takes commands from people). Live's
      * refusal comes back as a sentence for this viewer alone; a quiet refusal (a cooldown) says nothing.
+     * Live is told the stream this viewer watches (`stream_id`, plan card 84), so a channel with a robot per stream can
+     * send to the robot over that video; this and _robotButton both send it. It is the stream the word was typed on
+     * (`stream`, whose owner is `streamer_user_id`), not the socket's stream when Live is asked: this is not awaited, so
+     * the socket's next join or leave_stream may already have run by then.
      */
     async _hardwareCommand(ws, stream, command, client) {
         try {
             const subject = client.user ? await this._subjectOfUser(client.user) : null;
             const r = await ctx.effects.hardwareCommand(stream.user_id, command, client.user?.display_name || `anon${client.anonId || ''}`,
-                { subject, userId: client.user?.id || null });
+                { subject, userId: client.user?.id || null, streamId: stream.id });
             if (r && !r.ok && r.message) this.sendTo(ws, { type: 'system', message: r.message });
         } catch (err) {
             this.sendTo(ws, { type: 'system', message: err.message || 'The robot command failed.' });
@@ -1917,6 +2014,10 @@ class ChatServer {
      * (Live: `button:<word>`; a robot made of buttons, Maticus 2026-10-26: "!ir_light does nothing"). Signed-in viewers
      * only, a plain word only, and always quiet: most channels have no robot and most words are no button, so a
      * refusal says nothing (the eight movement words and !say keep their own replies).
+     * The camera's words (plan 177: !lookup, !lookleft, !lookcenter …) are said like !headup's: a signed-out viewer is
+     * asked too (Live answers "Sign in …"), Live's refusal is said to the viewer, and a done look or a channel with no
+     * robot says nothing. So a Live that failed or answered nothing is said for these and the line's words (ROBOT_NO_ANSWER),
+     * never left quiet like a done look.
      * The robot's line (11-23): !drive, !join, !line, !turn get the viewer in the line of a robot that takes turns and
      * !leave takes them out (Live answers in words: "You are #3 in line …"). Those answers are said to the viewer, a
      * signed-out viewer hears to sign in, and a channel with no robot stays quiet.
@@ -1924,16 +2025,21 @@ class ChatServer {
      * chat word presses it, and Live's answer (result: 'stage') is said to the viewer too.
      */
     _robotButton(stream, word, client, ws = null) {
-        const line = ROBOT_LINE_WORDS.has(word);
+        const said = ROBOT_LINE_WORDS.has(word) || ROBOT_LOOK_WORDS.has(word);
         if (!stream?.user_id || !/^[a-z0-9][a-z0-9_.-]{0,39}$/.test(word)) return;
-        if (!client.user && !line) return;
+        if (!client.user && !said) return;
         const work = (client.user ? this._subjectOfUser(client.user) : Promise.resolve(null))
             .then((subject) => ctx.effects.hardwareCommand(stream.user_id, `button:${word}`, client.user ? (client.user.display_name || client.user.username || '') : `anon${client.anonId || ''}`,
-                { subject, userId: client.user ? client.user.id || null : null }))
-            // The line's words, and the robot's stage (12-03: "!2" votes in its poll, "!feed" presses a stage button):
-            // their answers are said to the viewer; a plain button stays quiet.
-            .then((r) => { if ((line || (r && r.result === 'stage')) && ws && r && r.message && r.reason !== 'no_robot') this.sendTo(ws, { type: 'system', message: r.message }); })
-            .catch(() => { /* quiet by design */ });
+                { subject, userId: client.user ? client.user.id || null : null, streamId: stream.id }))
+            // The line's and the camera's words, and the robot's stage (12-03: "!2" votes in its poll, "!feed" presses a
+            // stage button): their answers are said to the viewer; a plain button stays quiet.
+            .then((r) => {
+                // A said word whose answer is no answer (Live 5xx, a timeout, a body that is not JSON) is said as such: a done
+                // look says nothing, so a quiet failure would read as done. A plain button stays quiet (most channels have none).
+                if (!r || typeof r !== 'object') throw new Error('no answer');
+                if ((said || r.result === 'stage') && ws && r.message && r.reason !== 'no_robot') this.sendTo(ws, { type: 'system', message: r.message });
+            })
+            .catch(() => { if (said && ws) this.sendTo(ws, { type: 'system', message: ROBOT_NO_ANSWER }); });
         if (process.env.NODE_ENV === 'test' && typeof this._testTrack === 'function') this._testTrack(work);
     }
 
@@ -1995,75 +2101,92 @@ class ChatServer {
             this.soundboardRateLimits.set(rateKey, now);
             streamWindow.count += 1;
             this.soundboardStreamLimits.set(client.streamId, streamWindow);
+            const windowSlot = { streamId: client.streamId, start: streamWindow.windowStart };
 
             const username = relay ? relay.username
                 : (client.user ? (client.user.display_name || client.user.username) : (guestLabels.nameOf(client) || 'someone'));
 
-            // Announce as a RICH chat message (same identity/cosmetics/tag as a normal
-            // message) so it shows the user's nametag, badges, avatar and cosmetics —
-            // not a plain "x played !command" text line.
-            const soundMsg = {
-                type: 'chat',
-                username,
-                core_username: relay ? null : (client.user ? client.user.username : null),
-                user_id: client.user?.id || null,
-                subject: relay ? null : (client.user?.subject_id || null),
-                anon_id: relay ? null : client.anonId,
-                role: relay ? (relay.role || 'external') : (client.user ? client.user.role : 'anon'),
-                message: `played !${cmd}`,
-                message_type: 'channel-sound',
-                sound: { command: cmd, pitch: mods.pitch, speed: mods.speed, pitchShift: mods.pitchShift, args: (args || []).join(' '), emoteCode: sound.emote_code || '' },
-                stream_id: client.streamId,
-                // The channel's room, as the saved row has it: a guest's label is the same live and in history.
-                channel_user_id: stream.user_id || null,
-                is_global: !client.streamId,
-                avatar_url: (relay ? relay.avatar_url : client.user?.avatar_url) || null,
-                profile_color: (relay ? relay.profile_color : client.user?.profile_color) || '#999',
-                source_platform: relay ? relay.sourcePlatform : undefined,
-                timestamp: new Date().toISOString(),
-            };
-            if (!relay && client.user?.id) {
-                try {
-                    const cp = cosmetics.getCosmeticProfile(client.user.id);
-                    if (cp.nameFX) soundMsg.nameFX = cp.nameFX;
-                    if (cp.particleFX) soundMsg.particleFX = cp.particleFX;
-                    if (cp.hatFX) soundMsg.hatFX = cp.hatFX;
-                    if (cp.badgeFX) soundMsg.badgeFX = cp.badgeFX;
-                } catch { /* non-critical */ }
-                try {
-                    const tagProfile = tags.getTagProfile(client.user.id);
-                    if (tagProfile) soundMsg.tag = tagProfile;
-                } catch { /* non-critical */ }
-            }
-            // Persist the announce so it survives a reload — history rebuilds the
-            // rich sound row from metadata (the audio itself is never replayed).
-            try {
-                const saved = await db.saveChatMessage({
-                    stream_id: client.streamId || null,
-                    channel_user_id: stream.user_id,
-                    user_id: client.user?.id,
-                    anon_id: relay ? null : client.anonId,
-                    username,
-                    message: soundMsg.message,
-                    message_type: 'channel-sound',
-                    is_global: false,
-                    source_platform: relay ? relay.sourcePlatform : null,
-                    metadata: { sound: soundMsg.sound },
-                });
-                if (saved.lastInsertRowid) soundMsg.id = Number(saved.lastInsertRowid);
-            } catch { /* non-critical */ }
-            await this.broadcastToStream(client.streamId, soundMsg);
-            // Also surface it on the global chat feed / global overlay (with stream_channel).
-            await this.forwardToGlobal(client.streamId, soundMsg);
-            await audioQueue.enqueue({
+            // Admitted first, under the queue's one pending policy (audioQueue.init above): "played !cmd" is announced
+            // and stored only for a sound the queue took; a refused one is told to its requester, nothing says it played.
+            const admitted = await audioQueue.enqueue({
                 kind: 'channel-sound',
                 streamId: client.streamId,
                 requestedBy: username,
-                identityKey: relay ? `relay:${relay.username}` : (client.user ? `user:${client.user.username}` : `anon:${client.anonId}`),
+                // A relayed chatter's lines are read under `<platform>:<name>` (Live's relays send that identity_key), so
+                // their sounds count against the same per-requester limit as their TTS. A guest: guest-labels speakerKeyOf.
+                identityKey: relay ? `${relay.sourcePlatform || 'relay'}:${relay.username}` : guestLabels.speakerKeyOf(client),
                 label: `!${cmd}`,
                 payload: { username, title: `!${cmd}`, file: sound.url, mimeType: sound.mime || 'audio/mpeg', seconds: Number(sound.duration_seconds) || 0, pitch: mods.pitch, speed: mods.speed, pitchShift: mods.pitchShift },
-                dedupeKey: soundMsg.id ? `m${soundMsg.id}` : null,
+                start: false,
             });
+            if (!admitted.queued) {
+                // Nothing plays: the room's sound window is not spent on it.
+                this._returnSoundWindowSlot(windowSlot);
+                if (ws && admitted.reason === 'full') this.sendTo(ws, { type: 'system', message: audioQueueRefusal(admitted) });
+                return;
+            }
+            try {
+                // Announce as a RICH chat message (same identity/cosmetics/tag as a normal
+                // message) so it shows the user's nametag, badges, avatar and cosmetics —
+                // not a plain "x played !command" text line.
+                const soundMsg = {
+                    type: 'chat',
+                    username,
+                    core_username: relay ? null : (client.user ? client.user.username : null),
+                    user_id: client.user?.id || null,
+                    subject: relay ? null : (client.user?.subject_id || null),
+                    anon_id: relay ? null : client.anonId,
+                    role: relay ? (relay.role || 'external') : (client.user ? client.user.role : 'anon'),
+                    message: `played !${cmd}`,
+                    message_type: 'channel-sound',
+                    sound: { command: cmd, pitch: mods.pitch, speed: mods.speed, pitchShift: mods.pitchShift, args: (args || []).join(' '), emoteCode: sound.emote_code || '' },
+                    stream_id: client.streamId,
+                    // The channel's room, as the saved row has it: a guest's label is the same live and in history.
+                    channel_user_id: stream.user_id || null,
+                    is_global: !client.streamId,
+                    avatar_url: (relay ? relay.avatar_url : client.user?.avatar_url) || null,
+                    profile_color: (relay ? relay.profile_color : client.user?.profile_color) || '#999',
+                    source_platform: relay ? relay.sourcePlatform : undefined,
+                    timestamp: new Date().toISOString(),
+                };
+                if (!relay && client.user?.id) {
+                    try {
+                        const cp = cosmetics.getCosmeticProfile(client.user.id);
+                        if (cp.nameFX) soundMsg.nameFX = cp.nameFX;
+                        if (cp.particleFX) soundMsg.particleFX = cp.particleFX;
+                        if (cp.hatFX) soundMsg.hatFX = cp.hatFX;
+                        if (cp.badgeFX) soundMsg.badgeFX = cp.badgeFX;
+                    } catch { /* non-critical */ }
+                    try {
+                        const tagProfile = tags.getTagProfile(client.user.id);
+                        if (tagProfile) soundMsg.tag = tagProfile;
+                    } catch { /* non-critical */ }
+                }
+                // Persist the announce so it survives a reload — history rebuilds the
+                // rich sound row from metadata (the audio itself is never replayed).
+                try {
+                    const saved = await db.saveChatMessage({
+                        stream_id: client.streamId || null,
+                        channel_user_id: stream.user_id,
+                        user_id: client.user?.id,
+                        anon_id: relay ? null : client.anonId,
+                        username,
+                        message: soundMsg.message,
+                        message_type: 'channel-sound',
+                        is_global: false,
+                        source_platform: relay ? relay.sourcePlatform : null,
+                        metadata: { sound: soundMsg.sound },
+                    });
+                    if (saved.lastInsertRowid) soundMsg.id = Number(saved.lastInsertRowid);
+                } catch { /* non-critical */ }
+                if (soundMsg.id) await audioQueue.setKey(admitted.id, `m${soundMsg.id}`).catch(() => {});
+                await this.broadcastToStream(client.streamId, soundMsg);
+                // Also surface it on the global chat feed / global overlay (with stream_channel).
+                await this.forwardToGlobal(client.streamId, soundMsg);
+            } finally {
+                // Its turn comes after the announcement.
+                audioQueue.pump(admitted.room).catch((err) => console.warn('[AudioQueue] pump:', err.message));
+            }
         } catch (err) {
             console.error('[ChannelSound] trigger error:', err.message);
         }
@@ -2133,20 +2256,30 @@ class ChatServer {
                             }
                         } catch { /* non-critical */ }
                     }
-                    await this._broadcastToRoom(client, ttsMsg);
-
-                    // Also synthesize server-side TTS for site-wide mode
-                    await this.synthesizeAndBroadcastTTS(
+                    // Also synthesize server-side TTS for site-wide mode. Queued first, under the queue's one pending
+                    // policy: a /tts the queue refuses as full is not shown to the room; its requester is told why.
+                    const queued = await this.synthesizeAndBroadcastTTS(
                         client.streamId,
                         ttsMsg.username,
                         args,
                         voiceFX,
                         null,
-                        client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                        guestLabels.speakerKeyOf(client),
                         null,
                         null,
-                        client.user ? client.user.id : null
+                        client.user ? client.user.id : null,
+                        guestLabels.overrideKeyOf(client)
                     );
+                    if (queued && !queued.queued && queued.reason === 'full') {
+                        this.sendTo(ws, { type: 'system', message: audioQueueRefusal(queued) });
+                        break;
+                    }
+                    // Queueing it failed (the database): it will not be read, so the room is not shown it either.
+                    if (queued && !queued.queued && queued.reason === 'error') {
+                        this.sendTo(ws, { type: 'system', message: 'Could not queue that TTS right now: try again.' });
+                        break;
+                    }
+                    await this._broadcastToRoom(client, ttsMsg);
                 }
                 break;
 
@@ -2473,9 +2606,9 @@ class ChatServer {
     // the audio is delivered to the channel room rather than a stream room.
     //
     // Queues the utterance (./audio-queue.js); it is synthesized and sent when its turn comes.
-    // Returns the queue's answer ({ queued, id } or { queued: false, reason }) or undefined when
-    // the message is not read at all.
-    async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null) {
+    // Returns the queue's answer ({ queued, id } or { queued: false, reason }; reason 'error' when queueing
+    // failed) or undefined when the message is not read at all.
+    async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null, overrideKey = null) {
         // Queue accounting key: per-stream when live, per-channel when offline.
         const queueKey = streamId || (channelUserId ? `ch:${channelUserId}` : null);
         // Duplicate suppression by MESSAGE IDENTITY, not content: the same chat
@@ -2505,7 +2638,6 @@ class ChatServer {
 
             // The chatter's Network subject, so Exchange speech runs on their allowance (M26 step 3).
             const personSubject = personUserId ? await db.subjectFor(personUserId).catch(() => null) : null;
-            const limits = ttsEngine.getQueueLimits();
             const r = await audioQueue.enqueue({
                 kind: 'tts',
                 streamId: streamId || null,
@@ -2513,16 +2645,27 @@ class ChatServer {
                 requestedBy: username || null,
                 identityKey: identityKey || null,
                 label: String(text || '').slice(0, 300),
-                payload: { streamId: streamId || null, channelUserId: channelUserId || null, username, text, voiceFX: voiceFX || null, sourcePlatform: sourcePlatform || null, identityKey: identityKey || null, ttsKey: ttsKey || null, personSubject: personSubject || null },
+                payload: { streamId: streamId || null, channelUserId: channelUserId || null, username, text, voiceFX: voiceFX || null, sourcePlatform: sourcePlatform || null, identityKey: identityKey || null, ttsKey: ttsKey || null, personSubject: personSubject || null, ...(overrideKey ? { overrideKey } : {}) },
                 dedupeKey: ttsKey ? `tts:${ttsKey}` : null,
-                maxRoom: limits.maxGlobal,
-                maxPerRequester: limits.maxPerUser,
             });
             if (!r.queued && r.reason === 'duplicate') console.log(`[TTS] deduped duplicate synth for ${username} in ${queueKey} (same message id)`);
             return r;
         } catch (err) {
             console.error('[TTS] queue error:', err.message);
+            return { queued: false, reason: 'error' };
         }
+    }
+
+    /**
+     * A request queued while guest labels were off (its key `anon:anon<N>`), played with them on: the room and the robot get
+     * the guest's label for that room today, never the anon number (guest-labels relabelQueued). The room is the channel's,
+     * as nameOf has it for the guest; when the stream cannot be read, the stream's own scope (a label all the same).
+     */
+    async _relabelQueuedGuest(row, p) {
+        if (!guestLabels.enabled() || !/^anon:anon\d+$/i.test(String(row && row.identity_key || ''))) return p;
+        let owner = row.channel_user_id || null;
+        if (!owner && row.stream_id) { try { owner = (await ctx.getStreamById(row.stream_id))?.user_id || null; } catch { owner = null; } }
+        return guestLabels.relabelQueued(row.identity_key, p, guestLabels.scopeOf({ channel_user_id: owner, stream_id: row.stream_id }));
     }
 
     /** The queue's TTS performer: synthesize now, return the tts-audio frame (./audio-queue.js). */
@@ -2547,7 +2690,8 @@ class ChatServer {
         let result;
         // An admin-set voice wins over everything (12-02: it applied only to chatters with no equipped voice while
         // per-user voices were on, so an admin's change to someone with a voice of their own did nothing).
-        const override = await ttsEngine.overrideFor(p.identityKey || p.username);
+        // A guest with labels on: a voice set under its label today, else one set under its anon id (guest-labels overrideKeyOf).
+        const override = await ttsEngine.overrideFor(p.identityKey || p.username) || (p.overrideKey ? await ttsEngine.overrideFor(p.overrideKey) : null);
         if (override) result = await ttsEngine.synthesizeWithOverride(p.text, override, p.username, ttsMaxOverride, p.personSubject);
         else if (!voiceId && settings.perUserVoices) {
             // No equipped cosmetic voice → give this chatter a stable per-username voice.
@@ -2646,6 +2790,15 @@ class ChatServer {
     }
 
     /**
+     * Give back a stream's sound-window slot (SOUNDBOARD_STREAM_MAX_PER_WINDOW) taken for a sound the audio queue then
+     * refused: only in the window it was taken from (a new window has started at 0).
+     */
+    _returnSoundWindowSlot(slot) {
+        const w = slot && this.soundboardStreamLimits.get(slot.streamId);
+        if (w && w.windowStart === slot.start && w.count > 0) w.count -= 1;
+    }
+
+    /**
      * Process a chat message for 101soundboards links or !sb commands.
      * Fetches the audio, caches it, and broadcasts to stream clients.
      */
@@ -2709,6 +2862,7 @@ class ChatServer {
             }
             streamWindow.count++;
             this.soundboardStreamLimits.set(streamId, streamWindow);
+            const windowSlot = { streamId, start: streamWindow.windowStart };
 
             const result = await soundboard.getSoundboardAudio(parsed.soundId);
             if (!result) {
@@ -2724,57 +2878,70 @@ class ChatServer {
             const coreUsername = client.user?.username || null;
             const role = client.user ? client.user.role : 'anon';
 
-            const sbMsg = {
-                type: 'chat',
-                username,
-                core_username: coreUsername,
-                user_id: client.user?.id || null,
-                subject: client.user?.subject_id || null,
-                anon_id: client.anonId,
-                role,
-                stream_id: streamId,
-                // The channel's room, live and saved: a guest's label is the one its chat lines show (guest-labels.js).
-                channel_user_id: client.channelUserId || null,
-                avatar_url: client.user?.avatar_url || null,
-                profile_color: client.user?.profile_color || '#999',
-                message_type: 'soundboard',
-                message: `played ${result.title}`,
-                soundboard: {
-                    soundId: result.soundId,
-                    title: result.title,
-                    sourceUrl: result.sourceUrl,
-                    pitch: parsed.pitch,
-                    speed: parsed.speed,
-                    pitchShift: parsed.pitchShift,
-                },
-                timestamp: new Date().toISOString(),
-            };
-            // Persist so the announce survives a reload (rebuilt from metadata).
-            try {
-                const saved = await db.saveChatMessage({
-                    stream_id: streamId,
-                    channel_user_id: client.channelUserId || null,
-                    user_id: client.user?.id,
-                    anon_id: client.anonId,
-                    username,
-                    message: sbMsg.message,
-                    message_type: 'soundboard',
-                    is_global: false,
-                    metadata: { soundboard: sbMsg.soundboard },
-                });
-                if (saved.lastInsertRowid) sbMsg.id = Number(saved.lastInsertRowid);
-            } catch { /* non-critical */ }
-            await this.broadcastToStream(streamId, sbMsg);
-
-            await audioQueue.enqueue({
+            // Admitted first, under the queue's one pending policy (audioQueue.init above): "played <clip>" is announced
+            // and stored only for a clip the queue took; a refused one is told to its requester, nothing says it played.
+            const admitted = await audioQueue.enqueue({
                 kind: 'soundboard',
                 streamId,
                 requestedBy: username,
-                identityKey: client.user ? `user:${client.user.username}` : `anon:${client.anonId}`,
+                identityKey: guestLabels.speakerKeyOf(client),
                 label: result.title,
                 payload: { username, soundId: result.soundId, pitch: parsed.pitch, speed: parsed.speed, pitchShift: parsed.pitchShift },
-                dedupeKey: sbMsg.id ? `m${sbMsg.id}` : null,
+                start: false,
             });
+            if (!admitted.queued) {
+                // Nothing plays: the room's sound window is not spent on it.
+                this._returnSoundWindowSlot(windowSlot);
+                if (admitted.reason === 'full') this.sendTo(ws, { type: 'system', message: audioQueueRefusal(admitted) });
+                return;
+            }
+            try {
+                const sbMsg = {
+                    type: 'chat',
+                    username,
+                    core_username: coreUsername,
+                    user_id: client.user?.id || null,
+                    subject: client.user?.subject_id || null,
+                    anon_id: client.anonId,
+                    role,
+                    stream_id: streamId,
+                    // The channel's room, live and saved: a guest's label is the one its chat lines show (guest-labels.js).
+                    channel_user_id: client.channelUserId || null,
+                    avatar_url: client.user?.avatar_url || null,
+                    profile_color: client.user?.profile_color || '#999',
+                    message_type: 'soundboard',
+                    message: `played ${result.title}`,
+                    soundboard: {
+                        soundId: result.soundId,
+                        title: result.title,
+                        sourceUrl: result.sourceUrl,
+                        pitch: parsed.pitch,
+                        speed: parsed.speed,
+                        pitchShift: parsed.pitchShift,
+                    },
+                    timestamp: new Date().toISOString(),
+                };
+                // Persist so the announce survives a reload (rebuilt from metadata).
+                try {
+                    const saved = await db.saveChatMessage({
+                        stream_id: streamId,
+                        channel_user_id: client.channelUserId || null,
+                        user_id: client.user?.id,
+                        anon_id: client.anonId,
+                        username,
+                        message: sbMsg.message,
+                        message_type: 'soundboard',
+                        is_global: false,
+                        metadata: { soundboard: sbMsg.soundboard },
+                    });
+                    if (saved.lastInsertRowid) sbMsg.id = Number(saved.lastInsertRowid);
+                } catch { /* non-critical */ }
+                if (sbMsg.id) await audioQueue.setKey(admitted.id, `m${sbMsg.id}`).catch(() => {});
+                await this.broadcastToStream(streamId, sbMsg);
+            } finally {
+                // Its turn comes after the announcement.
+                audioQueue.pump(admitted.room).catch((err) => console.warn('[AudioQueue] pump:', err.message));
+            }
         } catch (err) {
             if (String(text || '').trim().startsWith('!sb')) {
                 this.sendTo(ws, { type: 'system', message: err.message || 'Could not load that 101soundboards clip.' });
@@ -2847,6 +3014,36 @@ class ChatServer {
             if (uname && uname.toLowerCase() === nameLower) return ws;
         }
         return null;
+    }
+
+    /**
+     * Hand a joining socket each of its channel's element-state frames (element-states.js), one after another.
+     * They go out after what the socket already has pending is written (the ping's callback), and each after the one
+     * before it, so a large frame or a busy socket delays them instead of dropping them. A socket has one replay: a
+     * join while one runs points it at the newest join's frames instead of starting another, so a socket never holds
+     * more than one of them unwritten however often it joins. Each is read again when its turn comes: the newest
+     * revision then, and nothing once it expired, Live invalidated the channel, or the socket left the channel's room.
+     */
+    _replayElementStates(ws, channelUserId) {
+        const client = this.clients.get(ws);
+        if (!client) return;
+        const replay = client._elementReplay || (client._elementReplay = { running: false });
+        replay.channelUserId = channelUserId;
+        replay.ids = elementStates.idsFor(channelUserId, this._now());
+        replay.next = 0;
+        if (replay.running || !replay.ids.length) return;
+        replay.running = true;
+        const stop = () => { replay.running = false; };
+        const step = () => {
+            while (replay.next < replay.ids.length) {
+                // A socket that moved to another room since its join gets none of this channel's.
+                if (ws.readyState !== WebSocket.OPEN || this.clients.get(ws) !== client || client.channelUserId !== replay.channelUserId) return stop();
+                const json = elementStates.frameFor(replay.channelUserId, replay.ids[replay.next++], this._now());
+                if (json) { ws.send(json, (err) => (err ? stop() : step())); return; }
+            }
+            stop();
+        };
+        try { ws.ping(undefined, undefined, (err) => (err ? stop() : step())); } catch { stop(); }
     }
 
     sendTo(ws, data) {
@@ -3021,6 +3218,21 @@ class ChatServer {
         return n;
     }
 
+    /**
+     * Someone the inbox's owner removed stops following it at once: each of their sockets watching it stops getting its
+     * frames and is told so. Returns how many sockets stopped.
+     */
+    inboxMemberRemoved(inboxId, userId) {
+        let n = 0;
+        for (const [ws, client] of this.clients) {
+            if (client.inboxAgent !== inboxId || !client.user || Number(client.user.id) !== Number(userId)) continue;
+            client.inboxAgent = null;
+            n++;
+            if (ws.readyState === WebSocket.OPEN) this.sendTo(ws, { type: 'inbox_error', inbox: inboxId, code: 'inbox.removed', message: 'You were removed from this inbox' });
+        }
+        return n;
+    }
+
     /** A support inbox's frame: to the visitor following that conversation and to the inbox's people following it. */
     broadcastInbox(inboxId, conversationId, data) {
         const msg = JSON.stringify(data);
@@ -3069,6 +3281,17 @@ class ChatServer {
         if (!client.roomId || !client.roomSlug) return null;
         const room = await require('../rooms/rooms').bySlug(client.roomSlug);
         return room && Number(room.id) === Number(client.roomId) ? room : null;
+    }
+
+    /** True for a party room its host has ended: its remote and its clock stay where they stopped (12-08 recheck). */
+    async _partyEnded(roomId) {
+        return !!(await this._partyEndedAt(roomId));
+    }
+
+    /** When a party room was ended, as an ISO time; null for a live party or any other room. */
+    async _partyEndedAt(roomId) {
+        const row = await db.get('SELECT ended_at FROM room_parties WHERE room_id = ?', [roomId]);
+        return row && row.ended_at ? new Date(row.ended_at).toISOString() : null;
     }
 
     /** The signed-in subjects in a room now: the control lease's watchers, read from the sockets, not stored. */
@@ -3209,6 +3432,15 @@ class ChatServer {
      * so the global chat feed shows activity from every stream.
      */
     async forwardToGlobal(streamId, data) {
+        // An unlisted stream's lines, and what follows them (a translation, a badge, a sound), stay in its own room: only
+        // someone with its link knows of it (Live #1884, "no line in chat or global chat"; history-store leaves them out
+        // of Global's reads). A read that fails sends nothing. A delete always goes out: a page may hold the line from
+        // before its slot was made unlisted.
+        if (!data || data.type !== 'delete-messages') {
+            let listed = false;
+            try { listed = await ctx.isStreamListed(streamId); } catch (err) { console.warn(`[Chat] global forward of stream ${streamId}: ${err.message}`); }
+            if (!listed) return;
+        }
         // Look up stream owner username + slot title/slug (cached per stream)
         if (!this._streamNameCache) this._streamNameCache = new Map();
         let info = this._streamNameCache.get(streamId);
