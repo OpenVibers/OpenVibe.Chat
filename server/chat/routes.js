@@ -423,6 +423,7 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
                     id: parent.id,
                     username: parent.username,
                     user_id: parent.user_id,
+                    ...(parent.source_platform === 'ai' ? { source_platform: 'ai' } : {}),
                     message: parent.message.length > 100 ? parent.message.slice(0, 100) + '…' : parent.message,
                 };
             }

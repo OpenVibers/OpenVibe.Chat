@@ -262,6 +262,70 @@ const ERASE_CHANNEL = [
     ['live_mirror', 'DELETE FROM ctx_managed_streams WHERE user_id = ANY(@ids)'],
 ];
 
+// The mirror of their Live account stays as a tombstone, without their name, picture or ban reason.
+const TOMBSTONE = "UPDATE ctx_users SET username = 'deleted-' || id, display_name = NULL, avatar_url = NULL, profile_color = NULL, ban_reason = NULL WHERE id = ANY(@ids)";
+
+// What test/account-data.test.js tells openvibe-sdk's uncovered() (plan W3-RIGHTS-01), beside the statements it is
+// about. `tables` are the tables this module exports or erases itself: each one is the target of a statement above
+// that picks the person's rows (@s, @ids, @persons or @authors), directly or through the owner of its inbox or room. `taskKeyed` names a
+// task child only where the schema proves it: `key` is a foreign key to `parent` declared ON DELETE CASCADE, and the
+// parent is in `tables` or is itself a proven child; no bare name, which would prove nothing. `exempt` is table → why.
+const COVERAGE = Object.freeze({
+    tables: Object.freeze([
+        'calls', 'channel_moderators', 'channel_sounds', 'chat_app_callbacks', 'chat_app_link_tokens', 'chat_messages',
+        'chat_server_invites', 'chat_server_members', 'chat_stage_speakers', 'chat_command_poll_votes', 'chat_command_reminders',
+        'chat_server_timeouts', 'ctx_channels', 'ctx_managed_streams', 'ctx_streams',
+        'dm_contacts', 'dm_participants', 'dm_view_defaults', 'dm_view_preferences', 'dm_link_preview_settings', 'emotes',
+        'person_chat_memory', 'person_chat_memory_settings', 'inbox_members', 'pending_ip_messages', 'room_hooks', 'room_members',
+        'global_reads', 'room_messages', 'agent_room_poll_votes', 'room_message_reactions', 'chat_activity', 'chat_activity_notifications',
+        // Signed-in rows are keyed u:<subject> and are exported (room and day only) and erased; the day-salted
+        // anonymous 'a:' hashes cannot be tied to anyone and stay as anonymous counters.
+        'room_audience_opens',
+        'user_tags', 'vibe_asks', 'vibe_deliveries', 'vibe_memory', 'vibe_memory_off', 'vibe_own_engine', 'vibe_usage',
+        'vibe_model_preferences', 'vibe_import_notices',
+        // A team's actions, saved replies and webhooks go with the inbox its owner erases; created_by is the team
+        // member who made one, kept on another person's inbox for that team.
+        'inbox_actions', 'inbox_saved_replies', 'inbox_webhooks',
+        // The rooms they own: exported, and erased or left without an owner (erase() below). The parent of the canvases.
+        'rooms',
+        // A canvas's versions are exported to the room's owner and go with the room (through vibe_canvases). They
+        // are here, not a task child: created_by is who wrote a version, a person column a link does not cover.
+        'vibe_canvas_versions',
+        // The chat assistant's profile and timeline of them: exported and erased.
+        'chat_ai_summaries', 'chat_timeline_events',
+        // The servers, room memory, feeds and support inboxes they own or wrote: exported and erased.
+        'chat_servers', 'room_memory', 'feeds', 'inboxes', 'inbox_messages',
+        // The mirror of their Live account: it maps subject to Live id and stays as a tombstone (TOMBSTONE below).
+        'ctx_users',
+        // Their archive opt-out and relayed-name claims: exported, and kept on deletion (erase() reports them as
+        // retained), because erasing them would put what is left of them back in the archive and into AI training.
+        'archive_opt_outs', 'relay_name_claims',
+        // What they wrote in a service's ticket conversation (author 'user:<subject>'): exported and erased.
+        'ticket_messages',
+        // The channel room's send receipts: the sender's are exported (without the retry id) and erased, and so are
+        // those on the deleted person's channel.
+        'channel_send_receipts',
+    ]),
+    taskKeyed: Object.freeze([
+        // A Vibe chat's canvases are the room's: they go with it (ON DELETE CASCADE) and are exported to its owner.
+        Object.freeze({ table: 'vibe_canvases', key: 'room_id', parent: 'rooms' }),
+    ]),
+    exempt: Object.freeze({
+        account_data_events: 'the ledger of requests itself: which export and deletion Chat applied',
+        config_snapshots: 'D11 owner settings: created_by/activated_by is the acting administrator (usr_...) for the config audit trail; the values are network configuration, not the person\'s account data, and are kept for rollback/history',
+        hidden_relay_users: 'a moderation record of a relay account hidden from a channel, kept for accountability',
+        room_member_timeouts: 'a moderation record of a room timeout, kept for accountability like moderation_actions',
+        agent_play_requests: "a chat plays request of a room: it belongs to the person who asked and to the room's queue, and the room's messages are exported",
+        agent_play_votes: 'a vote in a chat plays queue: it belongs to the person who voted and to the room',
+        dm_conversations: 'a conversation is its participants\': dm_participants is exported and erased per person, and the conversation goes when nobody is left in it; created_by (who opened it) stays while others remain',
+        token_revocations: "Network's cutoff for a subject's tokens (network.user.token_valid_after): kept so a token issued before it stays refused, after the account is gone too",
+        'party_pool_settings.updated_by': 'the one owner switch of the party pool: updated_by is the acting administrator, for the audit of who turned it on or off',
+    }),
+});
+
+// The statement texts above, for the test that checks each `tables` entry is one this module really handles.
+const STATEMENTS = Object.freeze([...EXPORTS, ...ERASE_FIRST, ...ERASE_AFTER_ROOMS, ...ERASE_CHANNEL].map(([, text]) => text).concat(TOMBSTONE));
+
 async function erase(d, subjects) {
     const ids = await liveIds(d, subjects);
     const p = { s: subjects, ids, persons: [...new Set([...subjects.map((s) => `u:${s}`), ...ids.map((id) => `u:${id}`)])], authors: subjects.map((s) => `user:${s}`) };
@@ -300,8 +364,7 @@ async function erase(d, subjects) {
         for (const e of ERASE_AFTER_ROOMS) await del(e);
         if (ids.length) {
             for (const e of ERASE_CHANNEL) await del(e);
-            await d.prepare(`UPDATE ctx_users SET username = 'deleted-' || id, display_name = NULL, avatar_url = NULL, profile_color = NULL, ban_reason = NULL
-                             WHERE id = ANY(?)`).run(ids);
+            await d.prepare(TOMBSTONE).run(p);
         }
         const n = await d.prepare('SELECT COUNT(*) AS n FROM moderation_actions WHERE actor_subject_id = ANY(@s) OR target_user_id = ANY(@ids) OR actor_user_id = ANY(@ids)').get(p);
         add(retained, 'moderation_actions', n.n);
@@ -373,4 +436,4 @@ async function apply(ev, { send = networkCall, log = console, onErased = null } 
 // The table is in migrations/0001_initial.sql; kept for callers.
 function ensureSchema() {}
 
-module.exports = { apply, exportPart, erase, ensureSchema, TOPICS };
+module.exports = { apply, exportPart, erase, ensureSchema, TOPICS, COVERAGE, STATEMENTS };
