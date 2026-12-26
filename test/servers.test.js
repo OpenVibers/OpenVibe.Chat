@@ -55,7 +55,7 @@ t('boot', async () => {
     for (const u of [ann, bob, cat, dee, eve, staff]) await h.ctx.upsertUser(h.live.users.get(u.id));
 });
 
-// Put the database where main leaves it -- every other migration applied, 0109 and later included -- and upgrade it.
+// Put the database where main leaves it -- every other migration applied, main's last (0142) and any later one included -- and upgrade it.
 // (Statements are unnamed, so nothing cached holds the old row shape across the column going and coming back.)
 t('migration-upgrade-thread-id: a database at main\'s last migration takes the thread id migration on upgrade', async () => {
     const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql'));
