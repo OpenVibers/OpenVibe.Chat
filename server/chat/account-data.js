@@ -42,8 +42,9 @@ const ROW_LIMIT = 5000;
 // @ids their Live user ids (either can be empty: `= ANY('{}')` matches nothing).
 
 /** The Live user ids of these subjects (Chat's ctx_users mirror). */
+const LIVE_IDS = 'SELECT id FROM ctx_users WHERE subject_id = ANY(@s)';
 async function liveIds(d, subjects) {
-    return (await d.prepare('SELECT id FROM ctx_users WHERE subject_id = ANY(?)').all(subjects)).map((r) => r.id);
+    return (await d.prepare(LIVE_IDS).all({ s: subjects })).map((r) => r.id);
 }
 
 // ── Export ─────────────────────────────────────────────────────
@@ -80,8 +81,8 @@ const EXPORTS = [
     ['ai_members_added.json', `SELECT * FROM room_ai_members WHERE created_by_subject = ANY(@s) ORDER BY id DESC LIMIT ${LIMIT}`],
     // Work they put on a workspace room's queue (server/rooms/workspace.js), with its results.
     ['room_tasks.json', `SELECT t.id, r.slug AS room, t.title, t.details, t.kind, t.status, t.via, t.result, t.result_url, t.sources, t.error, t.created_at, t.finished_at FROM room_tasks t JOIN rooms r ON r.id = t.room_id WHERE t.requested_subject = ANY(@s) OR t.requested_by = ANY(@ids) ORDER BY t.id DESC LIMIT ${LIMIT}`],
-    // What rooms remember from their messages, and what they wrote themselves (server/rooms/memory.js).
-    ['room_memory.json', `SELECT rm.id, r.slug AS room, rm.kind, rm.text, rm.confidence, rm.learned_at, rm.learned_by FROM room_memory rm JOIN rooms r ON r.id = rm.room_id WHERE rm.learned_by = ANY(@s) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(rm.source_subjects) x WHERE x = ANY(@s)) ORDER BY rm.id DESC LIMIT ${LIMIT}`],
+    // What rooms remember from their messages, and what they wrote or corrected themselves (server/rooms/memory.js).
+    ['room_memory.json', `SELECT rm.id, r.slug AS room, rm.kind, rm.text, rm.confidence, rm.learned_at, rm.learned_by, rm.updated_at FROM room_memory rm JOIN rooms r ON r.id = rm.room_id WHERE rm.learned_by = ANY(@s) OR rm.updated_by = ANY(@s) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(rm.source_subjects) x WHERE x = ANY(@s)) ORDER BY rm.id DESC LIMIT ${LIMIT}`],
     // Hooks they made into a workspace room (server/rooms/hooks.js), without their secrets.
     ['room_hooks.json', `SELECT h.id, r.slug AS room, h.label, h.queue_kind, h.deliveries, h.last_at, h.created_at FROM room_hooks h JOIN rooms r ON r.id = h.room_id WHERE h.created_by = ANY(@ids) ORDER BY h.created_at DESC LIMIT ${LIMIT}`],
     ['vibe_usage.json', `SELECT * FROM vibe_usage WHERE user_id = ANY(@ids) ORDER BY day DESC LIMIT ${LIMIT}`],
@@ -203,6 +204,10 @@ const ERASE_AFTER_ROOMS = [
     ['activity', 'DELETE FROM chat_activity WHERE user_id = ANY(@ids) OR actor_user_id = ANY(@ids)'],
     ['activity_notifications', 'DELETE FROM chat_activity_notifications WHERE user_id = ANY(@ids)'],
     ['room_memory', "DELETE FROM room_memory WHERE learned_by = ANY(@s) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(room_memory.source_subjects) x WHERE x = ANY(@s))"],
+    // An entry they corrected as a moderator, learned from others' messages, stays with the room without who corrected it.
+    [null, 'UPDATE room_memory SET updated_by = NULL WHERE updated_by = ANY(@s)'],
+    // A canvas version in a Vibe chat that stays (rooms left with others in them) keeps its text without who wrote it.
+    [null, "UPDATE vibe_canvas_versions SET created_by = 'deleted' WHERE created_by = ANY(@s)"],
     ['vibe_deliveries', 'DELETE FROM vibe_deliveries WHERE user_id = ANY(@ids)'],
     // Friends and conversation view preferences from the Chat app shell.
     ['dm_contacts', 'DELETE FROM dm_contacts WHERE user_id = ANY(@ids) OR contact_id = ANY(@ids)'],
@@ -241,8 +246,10 @@ const ERASE_AFTER_ROOMS = [
     // Their chat-app deliveries, links and approval buttons go. A delivery's text is kept only until it
     // is answered or pruned (24 h); these are the ones the linked account still had queued.
     [null, "DELETE FROM chat_app_deliveries WHERE EXISTS (SELECT 1 FROM chat_app_link_tokens t WHERE t.subject = ANY(@s) AND t.app = chat_app_deliveries.app AND t.service_user_id = chat_app_deliveries.message->>'userId')"],
-    ['chat_app_links', 'DELETE FROM chat_app_link_tokens WHERE subject = ANY(@s)'],
     ['chat_app_approvals', 'DELETE FROM chat_app_callbacks WHERE subject = ANY(@s)'],
+    // A button made for their linked chat-app account without their subject: found by that account's user_id.
+    ['chat_app_approvals', 'DELETE FROM chat_app_callbacks WHERE EXISTS (SELECT 1 FROM chat_app_link_tokens t WHERE t.subject = ANY(@s) AND t.app = chat_app_callbacks.app AND t.service_user_id = chat_app_callbacks.user_id)'],
+    ['chat_app_links', 'DELETE FROM chat_app_link_tokens WHERE subject = ANY(@s)'],
     // A service's ticket conversation (server/chat/internal-tickets.js), as OpenVibe.Help erases its own tickets: a
     // conversation they wrote in as the ticket's person goes with every message in it; a reply they wrote in someone
     // else's ticket stays for that person, without their subject.
@@ -267,44 +274,88 @@ const TOMBSTONE = "UPDATE ctx_users SET username = 'deleted-' || id, display_nam
 
 // What test/account-data.test.js tells openvibe-sdk's uncovered() (plan W3-RIGHTS-01), beside the statements it is
 // about. `tables` are the tables this module exports or erases itself: each one is the target of a statement above
-// that picks the person's rows (@s, @ids, @persons or @authors), directly or through the owner of its inbox or room. `taskKeyed` names a
+// that picks the person's rows (@s, @ids, @persons or @authors), directly or through the owner of its inbox or room, and
+// `handles` names the columns those statements find the rows by (openvibe-sdk 0.254.0 refuses a bare name). `taskKeyed` names a
 // task child only where the schema proves it: `key` is a foreign key to `parent` declared ON DELETE CASCADE, and the
 // parent is in `tables` or is itself a proven child; no bare name, which would prove nothing. `exempt` is table → why.
 const COVERAGE = Object.freeze({
     tables: Object.freeze([
-        'calls', 'channel_moderators', 'channel_sounds', 'chat_app_callbacks', 'chat_app_link_tokens', 'chat_messages',
-        'chat_server_invites', 'chat_server_members', 'chat_stage_speakers', 'chat_command_poll_votes', 'chat_command_reminders',
-        'chat_server_timeouts', 'ctx_channels', 'ctx_managed_streams', 'ctx_streams',
-        'dm_contacts', 'dm_participants', 'dm_view_defaults', 'dm_view_preferences', 'dm_link_preview_settings', 'emotes',
-        'person_chat_memory', 'person_chat_memory_settings', 'inbox_members', 'pending_ip_messages', 'room_hooks', 'room_members',
-        'global_reads', 'room_messages', 'agent_room_poll_votes', 'room_message_reactions', 'chat_activity', 'chat_activity_notifications',
+        { table: 'calls', handles: ['created_by_subject', 'created_by', 'target_subject', 'target_user_id'] },
+        { table: 'channel_moderators', handles: ['user_id', 'channel_id'] },
+        { table: 'channel_sounds', handles: ['created_by_subject_id', 'created_by'] },
+        { table: 'chat_app_callbacks', handles: ['subject', 'user_id'] },
+        { table: 'chat_app_link_tokens', handles: ['subject'] },
+        { table: 'chat_messages', handles: ['subject_id', 'user_id'] },
+        { table: 'chat_server_invites', handles: ['created_by_subject', 'created_by'] },
+        { table: 'chat_server_members', handles: ['user_id'] },
+        { table: 'chat_stage_speakers', handles: ['user_id', 'invited_by'] },
+        { table: 'chat_command_poll_votes', handles: ['user_id'] },
+        { table: 'chat_command_reminders', handles: ['user_id'] },
+        { table: 'chat_server_timeouts', handles: ['user_id', 'actor_user_id'] },
+        { table: 'ctx_channels', handles: ['user_id'] },
+        { table: 'ctx_managed_streams', handles: ['user_id'] },
+        { table: 'ctx_streams', handles: ['user_id'] },
+        { table: 'dm_contacts', handles: ['user_id', 'contact_id'] },
+        { table: 'dm_participants', handles: ['subject_id', 'user_id'] },
+        { table: 'dm_view_defaults', handles: ['user_id'] },
+        { table: 'dm_view_preferences', handles: ['user_id'] },
+        { table: 'dm_link_preview_settings', handles: ['user_id'] },
+        { table: 'emotes', handles: ['user_id'] },
+        { table: 'person_chat_memory', handles: ['user_id'] },
+        { table: 'person_chat_memory_settings', handles: ['user_id'] },
+        { table: 'inbox_members', handles: ['user_id', 'inbox_id'] },
+        { table: 'pending_ip_messages', handles: ['user_id'] },
+        { table: 'room_hooks', handles: ['created_by'] },
+        { table: 'room_members', handles: ['user_id'] },
+        { table: 'global_reads', handles: ['user_id'] },
+        { table: 'room_messages', handles: ['subject_id', 'user_id'] },
+        { table: 'agent_room_poll_votes', handles: ['user_id'] },
+        { table: 'room_message_reactions', handles: ['user_id'] },
+        { table: 'chat_activity', handles: ['user_id', 'actor_user_id'] },
+        { table: 'chat_activity_notifications', handles: ['user_id'] },
         // Signed-in rows are keyed u:<subject> and are exported (room and day only) and erased; the day-salted
         // anonymous 'a:' hashes cannot be tied to anyone and stay as anonymous counters.
-        'room_audience_opens',
-        'user_tags', 'vibe_asks', 'vibe_deliveries', 'vibe_memory', 'vibe_memory_off', 'vibe_own_engine', 'vibe_usage',
-        'vibe_model_preferences', 'vibe_import_notices',
-        // A team's actions, saved replies and webhooks go with the inbox its owner erases; created_by is the team
-        // member who made one, kept on another person's inbox for that team.
-        'inbox_actions', 'inbox_saved_replies', 'inbox_webhooks',
+        { table: 'room_audience_opens', handles: ['person'] },
+        { table: 'user_tags', handles: ['user_id'] },
+        { table: 'vibe_asks', handles: ['user_id'] },
+        { table: 'vibe_deliveries', handles: ['user_id'] },
+        { table: 'vibe_memory', handles: ['user_id'] },
+        { table: 'vibe_memory_off', handles: ['user_id'] },
+        { table: 'vibe_own_engine', handles: ['user_id'] },
+        { table: 'vibe_usage', handles: ['user_id'] },
+        { table: 'vibe_model_preferences', handles: ['user_id'] },
+        { table: 'vibe_import_notices', handles: ['user_id'] },
+        // A team's actions, saved replies and webhooks go with the inbox its owner erases (by inbox_id); created_by is
+        // the team member who made one, kept on another person's inbox for that team (exempt below).
+        { table: 'inbox_actions', handles: ['inbox_id'] },
+        { table: 'inbox_saved_replies', handles: ['inbox_id'] },
+        { table: 'inbox_webhooks', handles: ['inbox_id'] },
         // The rooms they own: exported, and erased or left without an owner (erase() below). The parent of the canvases.
-        'rooms',
+        { table: 'rooms', handles: ['owner_subject', 'owner_id'] },
         // A canvas's versions are exported to the room's owner and go with the room (through vibe_canvases). They
-        // are here, not a task child: created_by is who wrote a version, a person column a link does not cover.
-        'vibe_canvas_versions',
+        // are here, not a task child: created_by is who wrote a version, a person column a link does not cover; in a
+        // room that stays it is cleared.
+        { table: 'vibe_canvas_versions', handles: ['canvas_id', 'created_by'] },
         // The chat assistant's profile and timeline of them: exported and erased.
-        'chat_ai_summaries', 'chat_timeline_events',
+        { table: 'chat_ai_summaries', handles: ['subject_id'] },
+        { table: 'chat_timeline_events', handles: ['subject_id'] },
         // The servers, room memory, feeds and support inboxes they own or wrote: exported and erased.
-        'chat_servers', 'room_memory', 'feeds', 'inboxes', 'inbox_messages',
+        { table: 'chat_servers', handles: ['owner_subject', 'owner_id'] },
+        { table: 'room_memory', handles: ['learned_by', 'source_subjects', 'updated_by'] },
+        { table: 'feeds', handles: ['owner_subject', 'owner_id'] },
+        { table: 'inboxes', handles: ['owner_subject', 'owner_id'] },
+        { table: 'inbox_messages', handles: ['author_user_id', 'conversation_id'] },
         // The mirror of their Live account: it maps subject to Live id and stays as a tombstone (TOMBSTONE below).
-        'ctx_users',
+        { table: 'ctx_users', handles: ['subject_id', 'id'] },
         // Their archive opt-out and relayed-name claims: exported, and kept on deletion (erase() reports them as
         // retained), because erasing them would put what is left of them back in the archive and into AI training.
-        'archive_opt_outs', 'relay_name_claims',
+        { table: 'archive_opt_outs', handles: ['subject_id'] },
+        { table: 'relay_name_claims', handles: ['subject_id'] },
         // What they wrote in a service's ticket conversation (author 'user:<subject>'): exported and erased.
-        'ticket_messages',
+        { table: 'ticket_messages', handles: ['author'] },
         // The channel room's send receipts: the sender's are exported (without the retry id) and erased, and so are
         // those on the deleted person's channel.
-        'channel_send_receipts',
+        { table: 'channel_send_receipts', handles: ['user_id', 'channel_user_id'] },
     ]),
     taskKeyed: Object.freeze([
         // A Vibe chat's canvases are the room's: they go with it (ON DELETE CASCADE) and are exported to its owner.
@@ -320,11 +371,15 @@ const COVERAGE = Object.freeze({
         dm_conversations: 'a conversation is its participants\': dm_participants is exported and erased per person, and the conversation goes when nobody is left in it; created_by (who opened it) stays while others remain',
         token_revocations: "Network's cutoff for a subject's tokens (network.user.token_valid_after): kept so a token issued before it stays refused, after the account is gone too",
         'party_pool_settings.updated_by': 'the one owner switch of the party pool: updated_by is the acting administrator, for the audit of who turned it on or off',
+        'inbox_actions.created_by': "the team member who made an action of the team's inbox: it goes with the inbox when its owner is erased, and is kept on another person's inbox for that team",
+        'inbox_saved_replies.created_by': "the team member who saved a reply of the team's inbox: it goes with the inbox when its owner is erased, and is kept on another person's inbox for that team",
+        'inbox_webhooks.created_by': "the team member who made a webhook of the team's inbox: it goes with the inbox when its owner is erased, and is kept on another person's inbox for that team",
+        'inbox_messages.author': "the kind of writer ('visitor', 'agent', 'ai' or 'system', a CHECK of migration 0016), not a person: the person is author_user_id, which the export and erase go by",
     }),
 });
 
 // The statement texts above, for the test that checks each `tables` entry is one this module really handles.
-const STATEMENTS = Object.freeze([...EXPORTS, ...ERASE_FIRST, ...ERASE_AFTER_ROOMS, ...ERASE_CHANNEL].map(([, text]) => text).concat(TOMBSTONE));
+const STATEMENTS = Object.freeze([...EXPORTS, ...ERASE_FIRST, ...ERASE_AFTER_ROOMS, ...ERASE_CHANNEL].map(([, text]) => text).concat(TOMBSTONE, LIVE_IDS));
 
 async function erase(d, subjects) {
     const ids = await liveIds(d, subjects);

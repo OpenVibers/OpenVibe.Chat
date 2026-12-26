@@ -33,7 +33,7 @@ async function cascadingKeys(d) {
 }
 // The task children that hold: a cascading key to a parent in `tables` or to another child that holds.
 function provenChildren(links, tables, keys) {
-    const owned = new Set(tables); const proven = new Set();
+    const owned = new Set(tables.map((e) => e.table)); const proven = new Set();
     for (let grew = true; grew;) {
         grew = false;
         for (const l of links) {
@@ -81,6 +81,14 @@ t('export, then erase and confirm', async () => {
     const future = new Date(Date.now() + 600000).toISOString();
     await d.prepare("INSERT INTO chat_app_link_tokens (token_hash, app, service_user_id, service_username, state, subject, expires_at) VALUES ('h-dana', 'telegram', '123', 'dana_tg', 'used', ?, ?)").run(dana.subject_id, future);
     await d.prepare("INSERT INTO chat_app_callbacks (id, app, chat_id, user_id, subject, action, approval_id, state, expires_at) VALUES ('cb-dana', 'telegram', '123', '123', ?, 'approve', 'apr1', 'used', ?)").run(dana.subject_id, future);
+    // A button made for her linked account without her subject (openCallback's subject is optional), and one of someone else's.
+    await d.prepare("INSERT INTO chat_app_callbacks (id, app, chat_id, user_id, subject, action, state, expires_at) VALUES ('cb-dana-unsigned', 'telegram', '123', '123', NULL, 'approve', 'open', ?), ('cb-other', 'telegram', '999', '999', NULL, 'approve', 'open', ?)").run(future, future);
+    // A memory entry of otto's room learned from his messages that she corrected as a moderator, and a version she
+    // wrote of a canvas in his room: both rooms stay, without her subject.
+    await d.prepare("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, owner_subject) VALUES (9711, 'otto-room', 'otto-room', 'community', 'public', ?, ?)").run(otto.id, otto.subject_id);
+    await d.prepare("INSERT INTO room_memory (room_id, text, learned_by, updated_at, updated_by) VALUES (9711, 'otto likes boats', ?, '2026-12-20T10:00:00Z', ?)").run(otto.subject_id, dana.subject_id);
+    await d.prepare("INSERT INTO vibe_canvases (id, room_id, title, kind, content) VALUES ('cv_0123456789abcdef01234567', 9711, 'Boats', 'document', 'v2')").run();
+    await d.prepare("INSERT INTO vibe_canvas_versions (canvas_id, version, content, created_by) VALUES ('cv_0123456789abcdef01234567', 1, 'v1', ?), ('cv_0123456789abcdef01234567', 2, 'v2', ?)").run(otto.subject_id, dana.subject_id);
     // The assistant's profile and timeline of her, her archive opt-out, a relayed name she proved, and a service's
     // ticket conversations: one she opened (with otto's staff reply), and otto's, where she replied as staff.
     await d.prepare("INSERT INTO chat_ai_summaries (scope, subject_id, \"window\", overview) VALUES ('user', ?, 'rolling', 'dana chats about trains'), ('user', ?, 'rolling', 'otto chats about boats')").run(dana.id, otto.id);
@@ -111,6 +119,7 @@ t('export, then erase and confirm', async () => {
     assert.ok(files['moderation_on_you.json'][0] && !('actor_user_id' in files['moderation_on_you.json'][0]), "moderation on them, without who acted");
     assert.deepStrictEqual(files['chat_app_links.json'].map((l) => l.service_user_id), ['123'], 'her linked chat account');
     assert.deepStrictEqual(files['chat_app_approvals.json'].map((c) => c.approval_id), ['apr1'], 'the button made for her');
+    assert.deepStrictEqual(files['room_memory.json'].map((r) => [r.room, r.text]), [['otto-room', 'otto likes boats']], 'the memory entry she corrected');
     assert.deepStrictEqual(files['dm_link_preview_settings.json'].map((r) => Boolean(r.enabled)), [false], 'her direct-message preview choice');
     assert.deepStrictEqual(files['room_opens.json'], [{ room: '7', day: '2026-12-15' }], 'her room opens: room and day only');
     assert.deepStrictEqual(files['ai_profile.json'].map((r) => r.overview), ['dana chats about trains'], "the assistant's profile of her, not otto's");
@@ -135,7 +144,10 @@ t('export, then erase and confirm', async () => {
     assert.strictEqual((await q('SELECT * FROM user_tags')).length, 0, 'the tags table is Chat’s and goes');
     assert.strictEqual((await q('SELECT * FROM dm_link_preview_settings')).length, 0, 'her preview choice goes');
     assert.strictEqual((await q('SELECT * FROM chat_app_link_tokens')).length, 0, 'her chat-app link goes');
-    assert.strictEqual((await q('SELECT * FROM chat_app_callbacks')).length, 0, 'her approval buttons go');
+    assert.deepStrictEqual((await q('SELECT id FROM chat_app_callbacks')).map((r) => r.id), ['cb-other'], 'her approval buttons go, also one without her subject; another account\'s stays');
+    assert.deepStrictEqual((await q('SELECT text, updated_by FROM room_memory')).map((r) => [r.text, r.updated_by]), [['otto likes boats', null]], 'the entry stays with the room, without who corrected it');
+    assert.deepStrictEqual((await q('SELECT version, created_by FROM vibe_canvas_versions ORDER BY version')).map((r) => [Number(r.version), r.created_by]),
+        [[1, otto.subject_id], [2, 'deleted']], 'the version she wrote stays with the canvas, without her subject');
     assert.strictEqual((await q('SELECT * FROM chat_app_deliveries')).length, 0, 'her queued chat text goes');
     assert.deepStrictEqual((await q('SELECT person FROM room_audience_opens')).map((r) => r.person), ['a:0123456789abcdef0123456789abcdef'], 'her and the alias\'s opens go; the anonymous hash stays untied');
     assert.strictEqual((await d.prepare('SELECT username FROM ctx_users WHERE id = ?').get(dana.id)).username, `deleted-${dana.id}`);
@@ -163,10 +175,16 @@ t('a task child is declared only where the schema proves it, never by name alone
     for (const l of COVERAGE.taskKeyed) assert.deepStrictEqual(typeof l === 'object' && Object.keys(l).sort(), ['key', 'parent', 'table'], `${JSON.stringify(l)}: { table, key, parent }, not a bare name`);
     const proven = provenChildren(COVERAGE.taskKeyed, COVERAGE.tables, keys);
     for (const l of COVERAGE.taskKeyed) assert.ok(proven.has(l.table), `${l.table}.${l.key} is a cascading foreign key to ${l.parent}, and ${l.parent} is owned`);
-    // Each table named in `tables` is one Chat's own export or erase picks a person's rows from.
-    for (const table of COVERAGE.tables) assert.ok(handles(STATEMENTS, table), `${table}: no export or erase statement in server/chat/account-data.js picks a person's rows from it`);
+    // Each table named in `tables` is one Chat's own export or erase picks a person's rows from, and each column it
+    // says that code handles is named in one of those statements (openvibe-sdk 0.254.0 refuses a bare name).
+    for (const e of COVERAGE.tables) {
+        assert.ok(e && typeof e === 'object' && Array.isArray(e.handles) && e.handles.length, `${JSON.stringify(e)}: { table, handles }, not a bare name`);
+        assert.ok(handles(STATEMENTS, e.table), `${e.table}: no export or erase statement in server/chat/account-data.js picks a person's rows from it`);
+        const own = STATEMENTS.filter((text) => (TARGET.exec(text) || [])[1] === e.table && /@(?:s|ids|persons|authors)\b/.test(text));
+        for (const c of e.handles) assert.ok(own.some((text) => new RegExp(`\\b${c}\\b`).test(text)), `${e.table}.${c}: no statement of this table goes by it`);
+    }
     // Each table is covered one way only.
-    const all = [...COVERAGE.tables, ...COVERAGE.taskKeyed.map((l) => l.table), ...Object.keys(COVERAGE.exempt)];
+    const all = [...COVERAGE.tables.map((e) => e.table), ...COVERAGE.taskKeyed.map((l) => l.table), ...Object.keys(COVERAGE.exempt)];
     assert.deepStrictEqual(all.filter((x, i) => all.indexOf(x) !== i), [], 'covered one way only');
     for (const [table, why] of Object.entries(COVERAGE.exempt)) assert.ok(typeof why === 'string' && why.trim().length > 20, `${table}: an exemption says why`);
 
