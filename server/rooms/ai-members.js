@@ -13,6 +13,8 @@
  *     an AI member never answers an AI member.
  *   - Limits: one answer at a time per room, CHAT_AI_MEMBER_REPLIES_PER_DAY a room (100), and 20 an hour from one
  *     person. Past them, or with AI unavailable, the member says so once instead of answering.
+ *   - Length: with CHAT_AI_MEMBER_MAX_WORDS set, an answer in a room (not a Vibe chat) is held to that many words when it
+ *     is posted (heldToLength()), so the prompt's "a few sentences" and max_tokens are no longer all that hold it.
  *   - A model of its own (migrations/0014_ai_member_models.sql): engine 'openvibe' thinks with OpenVibe's model; engine
  *     'own' with the provider key the manager who set it keeps in OpenVibe.AI through Chat (server/ai/credentials.js:
  *     OpenAI, Anthropic or an OpenAI-compatible endpoint, their model, their daily budget). The room sees which
@@ -55,6 +57,11 @@ const DELTA_MS = 120;   // the most often a streaming answer goes to the chat's 
 // How a stopped answer ends (or reads, when nothing was written): internal-vibe.js tells a stopped answer by these.
 const STOPPED_MARK = '\n\n*Stopped.*';
 const STOPPED_EMPTY = 'Stopped before I wrote anything.';
+// How an answer held to CHAT_AI_MEMBER_MAX_WORDS ends (heldToLength()): the room's only copy is the cut one, so it says so.
+const HELD_NOTICE = '(Shortened to fit this room. Ask me for more.)';
+// The fences public/web/vibe-md.js draws a code block between (wholeMarkdown() closes one a cut left open).
+const MD_FENCE_OPEN = /^\s*```\s*([\w+#.-]{0,20})\s*$/;
+const MD_FENCE_CLOSE = /^\s*```\s*$/;
 const clean = (v, max) => String(v == null ? '' : v).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, max);
 
 class AiMemberError extends Error { constructor(status, code, message) { super(message); this.status = status; this.code = code; } }
@@ -582,6 +589,7 @@ async function afterPost(room, message, user, deps = {}) {
         if (vibe && !own) await require('./vibe').countReply(user);
         // "How Vibe did this" says which model answered when it was the person's own (their key or their computer).
         if (vibe && own && steps && member.engine_label) steps.steps.unshift(`Answered with ${String(member.engine_label).slice(0, 160)}`);
+        if (!vibe) text = heldToLength(text, room.id);
         const posted = await say(text, steps && steps.steps.length ? steps : null);
         // The persona is due-based and never blocks the answer: afterPost schedules it and returns.
         // A persona never breaks an answer, but a failure is said: this asked for ./persona, which is not there, and no persona was ever made
@@ -595,6 +603,50 @@ async function afterPost(room, message, user, deps = {}) {
         inFlight.delete(room.id);
         stoppers.delete(room.id);
     }
+}
+
+/**
+ * A room answer (never a person's own Vibe chat) held to config.ai.memberMaxWords at the transport, whatever the model
+ * wrote: cut at a sentence's end when one is near, else after a whole word with "…", then HELD_NOTICE, the notice
+ * counted in the words (internal-vibe.js capWords, the rule Vibe by voice holds to). 0 = the answer as it is.
+ * The answer is Markdown (public/web/vibe-md.js draws it), so a cut keeps it whole: see wholeMarkdown().
+ * `max`: fewer words, when the message has more than the answer in it (workspace.js announce(): its link to the whole result).
+ */
+function heldToLength(text, roomId, { max = config.ai.memberMaxWords } = {}) {
+    if (!(max > 0)) return text;
+    const { capWords, wordCount } = require('../chat/internal-vibe');
+    let held = capWords(text, max, { notice: HELD_NOTICE });
+    if (held === text) return text;
+    // Closing a code block adds a word ("```"): cut a word earlier until the whole of it fits.
+    for (let words = max; words > max - 5; words -= 1) {
+        held = wholeMarkdown(capWords(text, words, { notice: HELD_NOTICE }));
+        if (wordCount(held) <= max) break;
+    }
+    console.log(`[Chat AI members] room ${roomId}: an answer held to ${max} words`);
+    return held;
+}
+
+/**
+ * A cut answer as Markdown that still reads as it should: a line holding only a list's number or bullet (the cut rule
+ * takes "2." for a sentence's end) goes, and a code block the cut left open is closed (or dropped when nothing of it is
+ * left), so HELD_NOTICE is drawn as the notice it is, never as code.
+ */
+function wholeMarkdown(held) {
+    const tail = `\n${HELD_NOTICE}`;
+    if (!held.endsWith(tail)) return held;
+    let head = held.slice(0, -tail.length);
+    head = head.replace(/(?:\n[ \t]*(?:\d{1,3}[.)]|[-*•+])[ \t]*…?)+$/u, '').trimEnd();
+    // A code block as vibe-md.js reads one (its own two patterns): a line of ``` and at most a language opens it, and
+    // only a line of ``` alone closes it ("````" or "```js title" is text there, and "```js" inside a block is code).
+    const lines = head.split('\n');
+    let open = -1;
+    for (let i = 0; i < lines.length; i += 1) {
+        if (open < 0 && MD_FENCE_OPEN.test(lines[i])) open = i;
+        else if (open >= 0 && MD_FENCE_CLOSE.test(lines[i])) open = -1;
+    }
+    if (open === lines.length - 1) head = lines.slice(0, -1).join('\n').trimEnd();
+    else if (open >= 0) head = `${head}\n\`\`\``;
+    return head ? `${head}${tail}` : HELD_NOTICE;
 }
 
 /** Stop the answer being written in a Vibe chat → true when one was. */
@@ -616,4 +668,4 @@ const toWire = (m) => ({
 
 function _reset() { inFlight.clear(); personHour.clear(); stoppers.clear(); }
 
-module.exports = { PLAN_DAY, STOPPED_MARK, STOPPED_EMPTY, MAX_PER_ROOM, LIMITS, AiMemberError, enabled, actorMembersEnabled, list, byId, add, update, remove, dropKey, relabelKey, modelOf, mentioned, handleOf, afterPost, stop, transcriptOf, vibePrompt, toWire, _reset };
+module.exports = { PLAN_DAY, STOPPED_MARK, STOPPED_EMPTY, HELD_NOTICE, heldToLength, MAX_PER_ROOM, LIMITS, AiMemberError, enabled, actorMembersEnabled, list, byId, add, update, remove, dropKey, relabelKey, modelOf, mentioned, handleOf, afterPost, stop, transcriptOf, vibePrompt, toWire, _reset };

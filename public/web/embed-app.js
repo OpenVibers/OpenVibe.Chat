@@ -121,9 +121,31 @@
       clearTimeout(troubleTimer); troubleTimer = 0;
       try { j.source.postMessage({ type: 'ov-chat-ready', signed_in: !!(who && who.signed_in) }, j.origin); } catch (e) { /* the host left */ }
       if (!boot) return;
-      if (j.token && !(who && who.signed_in)) { fallback(); return; }
-      location.replace(boot.getAttribute('data-path') || '/');
+      var dest = boot.getAttribute('data-path') || '/';
+      // A public channel room stays readable signed-out: when the session did not hold (a browser that
+      // keeps no cookies at all), still land there read-only instead of the fallback. Elsewhere the
+      // fallback stands — those pages need the sign-in this frame cannot keep.
+      // The path is this site's own (the server lets only "/<path>" through), split by hand: no URL object, so nothing
+      // here can throw and leave the frame on "Opening chat" after the sign-in already counted as done.
+      var hashAt = dest.indexOf('#');
+      var hash = hashAt < 0 ? '' : dest.slice(hashAt);
+      var head = hashAt < 0 ? dest : dest.slice(0, hashAt);
+      var queryAt = head.indexOf('?');
+      var pathname = queryAt < 0 ? head : head.slice(0, queryAt);
+      var publicRoom = /^\/channel\/[A-Za-z0-9._-]{1,80}\/?$/.test(pathname);
+      if (j.token && !(who && who.signed_in) && !publicRoom) { fallback(); return; }
+      // Other destinations still use the partitioned embed cookie, including Global's exact / URL.
+      // Public channel pages may name the allowed parent without a cookie (one oc_from, this host's). Add the query
+      // before the hash so a deep link keeps its fragment.
+      if (publicRoom) {
+        var query = (queryAt < 0 ? '' : head.slice(queryAt + 1)).split('&').filter(function (kv) { return kv && kv.split('=')[0] !== 'oc_from'; });
+        query.push('oc_from=' + encodeURIComponent(j.origin));
+        dest = pathname + '?' + query.join('&') + hash;
+      }
+      location.replace(dest);
     }, function () {
+      // No answer: tried again after 1, 3 and 8 s; at 6 s the page and the host are told ('ov-chat-trouble'), so the
+      // host gives up into its fallback instead of spinning on "Opening chat".
       if (!mine()) return;
       clearTimeout(f.timer); flight = null;
       if (j.tries < RETRY_MS.length) retryTimer = setTimeout(attempt, RETRY_MS[j.tries++]);

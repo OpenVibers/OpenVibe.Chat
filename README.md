@@ -378,7 +378,10 @@ go to OpenVibe.AI's `chat.member.reply` with Chat's own service token, attribute
 (`{ service: chat, type: room }`), and the answer is a room message with `ai_member_id` set and `user_id` 0, shown with
 an AI badge, never as a person. Sockets get `room_ai_typing { room, name }` first. Only the first member named answers;
 it never answers an AI message; one answer at a time per room, 20 an hour from one person, and
-`CHAT_AI_MEMBER_REPLIES_PER_DAY` (100) a room a day, past which it says so instead. `CHAT_AI_MEMBERS=0` keeps them
+`CHAT_AI_MEMBER_REPLIES_PER_DAY` (100) a room a day, past which it says so instead. `CHAT_AI_MEMBER_MAX_WORDS` (unset:
+no cap; 20 to 400) holds each answer posted in a room to that many words, enforced on the answer rather than trusted to
+the prompt: cut at a sentence's end when one is near, else after a word with "…", then "(Shortened to fit this room.
+Ask me for more.)", counted in the words; a log line says when it cut. A person's own Vibe chat is not held. `CHAT_AI_MEMBERS=0` keeps them
 quiet (independent of the insight job's `CHAT_AI_ENABLED`). An AI member linked to an OpenVibe.Food household
 (`link_service: food`) also gets the household's pantry and plan, read from Food's
 `/internal/households/:plan/chat-context` with Chat's service token (`food.household.read`, at most once a minute;
