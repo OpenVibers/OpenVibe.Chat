@@ -182,6 +182,8 @@
     if (lead && lead.getClientRects().length && lead.closest('.openvibe-navbar')) { lead.focus({ preventScroll: true }); return; }
     if (globalNavToggle && globalNavToggle.getClientRects().length) globalNavToggle.focus({ preventScroll: true });
   }
+  var channelNav = app.querySelector('.oc-channel-nav');
+  var channelReturn = channelNav && app.querySelector('.oc-channel-return');
   function panel(name) {
     var was = app.getAttribute('data-oc-panel');
     app.setAttribute('data-oc-panel', name);
@@ -189,6 +191,11 @@
       updateSidebarLead();
       if (name === 'side' && was !== name) focusGlobalSidebar();
       if (name === 'main' && was === 'side') focusSidebarOpener();
+    }
+    if (channelNav && channelReturn) {
+      channelNav.setAttribute('aria-expanded', String(name === 'side'));
+      if (name === 'side' && was !== name) channelReturn.focus({ preventScroll: true });
+      if (name === 'main' && was === 'side') channelNav.focus({ preventScroll: true });
     }
     app.classList.toggle('is-members', name === 'members');
     document.querySelectorAll('[data-oc-panel-toggle]').forEach(function (b) {
@@ -217,9 +224,9 @@
   }
   syncSidebarToggle();
 
-  if (hasGlobalNav) document.addEventListener('keydown', function (e) {
+  if (hasGlobalNav || channelNav) document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && sidebarOpen() && !e.defaultPrevented &&
-        e.target.closest && e.target.closest('.oc-side, .oc-rail, #ovnav-lead, .oc-global-nav-toggle')) {
+        e.target.closest && e.target.closest('.oc-side, .oc-rail, #ovnav-lead, .oc-global-nav-toggle, .oc-channel-nav')) {
       e.preventDefault();
       panel('main');
     }
@@ -238,9 +245,9 @@
       var dx = e.clientX - startX, dy = e.clientY - startY;
       if (Math.abs(dx) < 60 || Math.abs(dy) > Math.abs(dx)) return;
       var here = app.getAttribute('data-oc-panel');
-      if (dx > 0 && here === 'main') panel('side');
+      if (dx > 0 && here === 'main' && (!channelNav || channelNav.getClientRects().length)) panel('side');
       else if (dx > 0 && here === 'members') panel('main');
-      else if (dx < 0 && here === 'main' && !hasGlobalNav) panel('members');
+      else if (dx < 0 && here === 'main' && !hasGlobalNav && !channelNav) panel('members');
       else if (dx < 0 && here === 'side') panel('main');
     }, { passive: true });
   }
@@ -342,6 +349,9 @@
     var group = function () {
       if (grouping) return;
       grouping = true;
+      // The day and where lines this adds make the feed taller: a reader at its newest line stays there (chat.js has
+      // already put the page at the bottom, and an arriving line is only news to a reader who scrolled up).
+      var atEnd = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 2;
       feed.classList.add('is-grouped');
       Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-day, :scope > .oc-where-div'), function (n) { n.remove(); });
       var prev = null, prevWhere = null;
@@ -401,6 +411,7 @@
         if (time && at) time.title = at.toLocaleString();
         prev = { who: who, where: wk, at: at, room: room };
       });
+      if (atEnd) feed.scrollTop = feed.scrollHeight;
       grouping = false;
     };
     group();

@@ -875,7 +875,8 @@
     }
     if (cfg.view === 'global') {
       rebuildHiddenRows();
-      if (li.classList.contains('oc-hidden-line')) { if (stick) toBottom(); }
+      // A line folded away (a hidden author, a room only AI viewers talk in) is not news.
+      if (li.classList.contains('oc-hidden-line') || (roomFeed && roomFeed.isFolded(li))) { if (stick) toBottom(); }
       else if (stick) { clearNewPill(); toBottom(); }
       else showNewPill(newCount + 1);
     } else if (stick) toBottom();
@@ -1009,14 +1010,24 @@
   function ownUrl(u) { return httpsUrl(u) && OWN_HOST.test(u) ? u : null; }
   // A live card's picture: the stream's first frame (Live keeps it 30 days); a line saved with a live frame points there.
   function liveThumb(u) { var own = ownUrl(u); if (!own) return null; var x = /^(https:\/\/[^/]+)\/api\/thumbnails\/stream-(\d{1,12})-\d+\.jpg$/.exec(own); return x ? x[1] + '/api/thumbnails/first-' + x[2] + '.jpg' : own; }
+  function spanOf(s) { s = Math.max(0, Math.round(Number(s) || 0)); var h = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60); return h ? h + 'h ' + (mm < 10 ? '0' : '') + mm + 'm' : Math.max(1, mm) + ' min'; }
   function lengthOf(s) { s = Math.max(0, Math.round(Number(s) || 0)); var h = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60); return h ? h + 'h ' + (mm < 10 ? '0' : '') + mm + 'm' : mm + 'm'; }
+  var liveCardSeen = {};
   function eventOf(m) {
     if (!m || (m.message_type || 'chat') !== 'system') return null;
     var meta = m.metadata; if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
     meta = meta || {};
     // 12-16: the streamer, never the poster (OpenVibe.Live): the metadata's name, else the name the line says (event-cards.js).
     var said = function (re) { return String(meta.name || (re.exec(String(m.message || '')) || [])[1] || m.display_name || m.username || 'Someone').trim().slice(0, 80); };
-    if (meta.kind === 'live_link' && httpsUrl(meta.url)) return { kind: 'live', url: meta.url, thumb: liveThumb(meta.thumb), title: said(/^\u{1F534}\s*(.{1,80}?) is live\b/u) + ' is live', sub: String(meta.title || m.source_stream_title || '').slice(0, 160), action: 'Watch' };
+    if (meta.kind === 'live_link' && httpsUrl(meta.url)) {
+      var who = said(/^\u{1F534}\s*(.{1,80}?) is live\b/u), about = String(meta.title || m.source_stream_title || '').slice(0, 160);
+      // 12-23: the stream ended: a card of the past, its button to the recording or the channel (event-cards.js, live-cards.js).
+      var seen = liveCardSeen[Number(m.id)], lc = seen && !(m.live_card && Number(m.live_card.checked_at) > Number(seen.checked_at)) ? seen : m.live_card;
+      var was = lc && lc.live === false ? lc : null;
+      if (was) return { kind: 'vod', ended: true, url: httpsUrl(was.url) || meta.url, thumb: ownUrl(was.thumb) || liveThumb(meta.thumb), kick: 'Ended',
+        title: who + ' was live' + (was.seconds > 0 ? ' · ' + spanOf(was.seconds) : ''), sub: about, badge: was.rec_seconds > 0 ? lengthOf(was.rec_seconds) : '', action: httpsUrl(was.url) ? 'Watch again' : 'Visit channel' };
+      return { kind: 'live', url: meta.url, thumb: liveThumb(meta.thumb), title: who + ' is live', sub: about, action: 'Watch' };
+    }
     var name = said(/^\u{1F4FC}\s*(.{1,80}?) saved a broadcast\b/u);
     if (meta.kind === 'vod_link' && httpsUrl(meta.url)) return { kind: 'vod', url: meta.url, thumb: ownUrl(meta.thumbnail_url), title: meta.title ? String(meta.title).slice(0, 160) : 'A saved broadcast', sub: name + ' saved a broadcast', badge: meta.duration ? lengthOf(meta.duration) : '', action: 'Watch' };
     if (meta.kind === 'deploy' && Array.isArray(meta.commits) && meta.commits.length) {
@@ -1028,7 +1039,7 @@
     return null;
   }
   function cardFor(ev) {
-    var a = el('a', 'oc-ev oc-ev--' + ev.kind + (ev.thumb ? '' : ' oc-ev--nopic')); a.href = ev.url; a.target = '_blank'; a.rel = 'noopener';
+    var a = el('a', 'oc-ev oc-ev--' + ev.kind + (ev.ended ? ' oc-ev--ended' : '') + (ev.thumb ? '' : ' oc-ev--nopic')); a.href = ev.url; a.target = '_blank'; a.rel = 'noopener';
     if (ev.thumb) {
       var pic = el('span', 'oc-ev-pic'); var img = el('img'); img.src = ev.thumb; img.alt = ''; img.loading = 'lazy'; img.decoding = 'async'; img.width = 128; img.height = 72; pic.appendChild(img);
       if (ev.kind === 'live') pic.appendChild(el('span', 'oc-ev-live', 'LIVE'));
@@ -1036,7 +1047,7 @@
       a.appendChild(pic);
     } else { var ico = el('span', 'oc-ev-ico'); ico.setAttribute('aria-hidden', 'true'); ico.innerHTML = EV_ICON[ev.kind]; a.appendChild(ico); }
     var body = el('span', 'oc-ev-body');
-    body.appendChild(el('span', 'oc-ev-kick', EV_KICKER[ev.kind]));
+    body.appendChild(el('span', 'oc-ev-kick', ev.kick || EV_KICKER[ev.kind]));
     body.appendChild(el('span', 'oc-ev-title', ev.title));
     if (ev.sub) body.appendChild(el('span', 'oc-ev-sub', ev.sub));
     if (ev.items) { var ul = el('ul', 'oc-ev-items'); ev.items.forEach(function (s) { ul.appendChild(el('li', null, s)); }); if (ev.more) ul.appendChild(el('li', 'oc-ev-more', 'and ' + ev.more + ' more')); body.appendChild(ul); }
@@ -1100,6 +1111,17 @@
       var bp = el('span', 'channel-sound-mod'); bp.appendChild(el('i', 'fa-solid fa-music')); bp.appendChild(document.createTextNode(' ' + (ps > 0 ? '+' : '') + Math.round(ps))); pill.appendChild(bp);
     }
     return pill;
+  }
+  // A go-live card's state as the server last said it (live-card frames, a delta's live_cards; checked_at orders them): a
+  // row drawn later from an older read still shows the newest (eventOf reads liveCardSeen), and a card on screen is
+  // drawn again when it changes.
+  function liveCardNews(msg) {
+    var st = msg && msg.live_card, id = Number(msg && msg.id), was = liveCardSeen[id];
+    if (!id || !st || typeof st !== 'object' || (was && Number(was.checked_at) > Number(st.checked_at))) return;
+    liveCardSeen[id] = st;
+    var old = feed && feed.querySelector('.oc-ev-row[data-id="' + id + '"]');
+    var row = old && globalItem(msg);
+    if (row && row.classList.contains('oc-ev-row')) old.replaceWith(row);
   }
   function globalItem(m, room) {
     var ev = eventOf(m);
@@ -1592,6 +1614,9 @@
         applyEdit(m.id, m.message);
       } else if (m.type === 'delete-messages' && Array.isArray(m.ids || m.message_ids)) {
         removeIds(m.ids || m.message_ids);
+      } else if (m.type === 'live-card' && m.message) {
+        liveCardNews(m.message);
+        if (Array.isArray(m.joined)) removeIds(m.joined);
       } else if (m.type === 'error' && m.message) {
         showError(m.message);
       } else if (m.type === 'auth_revoked') {
@@ -1629,6 +1654,7 @@
               if (historyGlobal(m) && !pending.removed.has(Number(m.id))) append(renderGlobal(m), m.id);
             });
             removeIds(d.deleted_ids);
+            if (Array.isArray(d.live_cards)) d.live_cards.forEach(liveCardNews);
             latest = next;
             pending.removed.forEach(function (id) { if (id <= latest) pending.removed.delete(id); });
             notifyNewLines();
@@ -2180,18 +2206,72 @@
       return fetch(api + '/messages?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; });
     }, roomItem, cfg.historyMore);
+    // The messages deleted while this page is open: a catch-up or a recovery that raced the deletion never shows one again.
+    var gone = {};
+    // behind: where the next catch-up reads the room from when a send's answer was lost (an unknown answer, a closed
+    // socket) or a read for it failed. That send's id is above its cursor, though `latest` may already be past it: a
+    // newer message reached the page first. Reading only after `latest` would never show it, and the person, told to
+    // check the room first, would not find it and send it again. A failed read is tried again, never taken as "none".
+    var behind = null, behindTimer = null, behindDelay = 2000;
+    function markBehind(from) {
+      from = Number(from);
+      if (!(from >= 0)) from = latest;
+      behind = behind == null ? from : Math.min(behind, from);
+    }
+    function lookBack(from) {
+      markBehind(from);
+      if (behindTimer) return;
+      behindTimer = setTimeout(function () { behindTimer = null; catchUpRoom(); }, behindDelay);
+      behindDelay = Math.min(behindDelay * 2, 30000);
+    }
+    // A room message read back from the server, in id order, never one this page was told is deleted, never twice.
+    function placeRoomMessage(m) {
+      var id = Number(m && m.id) || 0;
+      if (!(id > 0) || m.is_deleted || gone[id] || feed.querySelector('[data-id="' + id + '"]')) return;
+      var li = roomItem(m); if (!li) return;
+      var later = [].filter.call(feed.querySelectorAll('[data-id]'), function (x) { return Number(x.getAttribute('data-id')) > id; })[0];
+      if (later) later.insertAdjacentElement('beforebegin', li); else append(li, id);
+      latest = Math.max(latest, id);
+    }
     function catchUpRoom() {
-      return fetch(api + '/messages?after=' + latest + '&limit=200', { credentials: 'same-origin' })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (d) { if (d && d.messages) d.messages.forEach(function (m) { latest = Math.max(latest, Number(m.id) || 0); append(roomItem(m), m.id); }); })
+      var from = behind == null ? latest : Math.min(behind, latest);
+      behind = null;
+      return fetch(api + '/messages?after=' + from + '&limit=100', { credentials: 'same-origin' })
+        .then(function (r) { if (r.status >= 500 || r.status === 429) throw new Error('the room could not be read: ' + r.status); return r.ok ? r.json() : null; })
+        .then(function (d) {
+          var list = (d && d.messages) || [];
+          behindDelay = 2000;
+          list.forEach(placeRoomMessage);
+          // A full page: there is more after it (the server reads at most 100 at a time), read on from its last id.
+          if (list.length >= 100) { markBehind(Number(list[list.length - 1].id) || latest); catchUpRoom(); }
+        }, function () { lookBack(from); })
+        .catch(function () {});
+    }
+    // One stored message by its id (a send the room took, though its broadcast never came). Not the cursor: a newer
+    // message may already have moved `latest` past it. The read skips a deleted message, and it lands in id order.
+    function recoverRoomMessage(id) {
+      if (!(id > 0) || gone[id] || feed.querySelector('[data-id="' + id + '"]')) return;
+      fetch(api + '/messages?after=' + (id - 1) + '&limit=1', { credentials: 'same-origin' })
+        .then(function (r) { if (r.status >= 500 || r.status === 429) throw new Error('the message could not be read: ' + r.status); return r.ok ? r.json() : null; })
+        .then(function (d) {
+          var m = d && d.messages && d.messages[0];
+          if (m && Number(m.id) === id) placeRoomMessage(m);
+        }, function () { lookBack(id - 1); })
         .catch(function () {});
     }
     function connect() {
       ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
+      answered = null;
       ws.onopen = function () { delay = 1000; ws.send(JSON.stringify({ type: 'join_room', room: cfg.room, token: sessionToken() })); if (opened) catchUpRoom(); opened = true; };
       ws.onmessage = function (ev) {
         var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
-        if (m.type === 'room_joined') { if (live) live.hidden = false; }
+        if (m.type === 'room_joined') {
+          if (live) live.hidden = false;
+          // A server that does not answer sends by their ref (the previous release, during a deploy or after a
+          // rollback) would never settle one: they are not kept for it, or each stored one would be listed as not confirmed.
+          answered = !!m.answers_by_ref;
+          if (!answered) pending = {};
+        }
         else if (m.type === 'room_message' && m.room === cfg.room && m.message) {
           latest = Math.max(latest, Number(m.message.id) || 0);
           append(roomItem(m.message), m.message.id);
@@ -2205,8 +2285,14 @@
         } else if (m.type === 'room_message_edited' && m.room === cfg.room && m.message) {
           applyEdit(m.message.id, m.message);
         } else if (m.type === 'room_message_deleted' && m.room === cfg.room) {
+          gone[Number(m.id)] = true;
           var x = feed.querySelector('[data-id="' + m.id + '"]'); if (x) x.remove();
+        } else if (m.type === 'room_sent') {
+          settle(m.ref, null);
+          // Stored, though the room's broadcast may not have come (a read failed after it was stored): fetch it by id.
+          recoverRoomMessage(Number(m.id));
         } else if (m.type === 'room_error' && m.message) {
+          settle(m.ref, m);
           showError(m.message);
         } else if (m.type === 'room_left') {
           showError('You can no longer read this room.'); setTimeout(function () { location.href = cfg.back || '/rooms'; }, 1500);
@@ -2217,9 +2303,71 @@
           showError('You were signed out. Sign in again to keep chatting.');
         }
       };
-      ws.onclose = function () { if (live) live.hidden = true; setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); };
+      ws.onclose = function () {
+        if (live) live.hidden = true;
+        // A send this socket carried and never heard back about may or may not be stored: it is listed as not
+        // confirmed, never left waiting unseen (the answer would come on this socket, which is gone). The catch-up
+        // when the socket opens again reads from its cursor, so a stored one shows even behind a newer message.
+        Object.keys(pending).forEach(function (ref) { var send = pending[ref]; delete pending[ref]; markBehind(send.after); if (input) hold(send, false); });
+        setTimeout(connect, delay); delay = Math.min(delay * 2, 30000);
+      };
     }
     connect();
+    // CHAT-UX-01 (12-21): each send is kept (its words and its files) until the room answers it by its ref.
+    // Accepted (room_sent): forgotten. Refused (a room rule said no, nothing stored): the words go back in the box only
+    // when the box is empty and the send had no files; otherwise the send waits in the "Not sent" list above the box,
+    // apart from what is being typed, so two refusals, a late one, or the same words twice never merge into one
+    // message. Unknown (it may be stored): never back in the box, listed as not confirmed. Nothing is sent again
+    // unless the person presses Send again.
+    // answered: whether this socket's server answers each send by its ref (room_joined.answers_by_ref); null until it joins.
+    var pending = {}, held = null, answered = null;
+    function newRef() { return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+    function boxEmpty() { return !input.value.trim() && !pickedFiles(form).length; }
+    function sendRoom(send) {
+      var ref = newRef();
+      // Its id will be above every id the page has now: a lost answer is looked for from here (lookBack).
+      send.after = latest;
+      if (answered !== false) pending[ref] = send;
+      ws.send(JSON.stringify({ type: 'room_message', message: send.text, attachments: send.files, ref: ref }));
+      recordChatView();
+    }
+    function settle(ref, err) {
+      var send = ref && Object.prototype.hasOwnProperty.call(pending, ref) ? pending[ref] : null;
+      if (ref) delete pending[ref];
+      if (!send || !err || !input) return;
+      var refused = err.outcome === 'refused';
+      if (!refused) { markBehind(send.after); catchUpRoom(); }
+      if (refused && send.text && !send.files.length && boxEmpty()) {
+        input.value = send.text;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+        return;
+      }
+      hold(send, refused);
+    }
+    function hold(send, refused) {
+      if (!held) {
+        held = el('ul', 'oc-held'); held.setAttribute('aria-label', 'Messages not sent');
+        (form || feed).insertAdjacentElement('beforebegin', held);
+      }
+      var li = el('li', 'oc-held-item' + (refused ? '' : ' oc-held-unknown'));
+      li.appendChild(el('span', 'oc-held-state', refused ? 'Not sent' : 'Not confirmed: check the room first'));
+      if (send.text) li.appendChild(el('span', 'oc-held-text', send.text));
+      if (send.files.length) li.appendChild(el('span', 'oc-held-files', send.files.length === 1 ? '1 file' : send.files.length + ' files'));
+      function drop() { li.remove(); if (held && !held.children.length) { held.remove(); held = null; } }
+      function button(label, run) { var x = el('button', 'ovk-btn ovk-btn--quiet', label); x.type = 'button'; x.addEventListener('click', run); li.appendChild(x); }
+      button('Send again', function () {
+        if (!ws || ws.readyState !== 1) { showError('Not connected yet. Try again in a moment.'); return; }
+        drop(); sendRoom(send);
+      });
+      if (send.text && !send.files.length) button('Edit', function () {
+        if (!boxEmpty()) { showError('Send or clear what is in the box first.'); return; }
+        drop();
+        input.value = send.text; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
+      });
+      button('Discard', drop);
+      held.appendChild(li);
+    }
     if (form && input) {
       form.addEventListener('submit', function (e) {
         var text = input.value.trim();
@@ -2228,8 +2376,7 @@
         if (!text && !files.length) { e.preventDefault(); return; }
         if (!ws || ws.readyState !== 1) return;
         e.preventDefault();
-        ws.send(JSON.stringify({ type: 'room_message', message: text, attachments: files }));
-        recordChatView();
+        sendRoom({ text: text, files: files });
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
         clearPickedFiles(form);
       });

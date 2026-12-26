@@ -3,6 +3,7 @@
 
 const crypto = require('crypto');
 const express = require('express');
+const contracts = require('openvibe-contracts');
 const { isIP } = require('net');
 const db = require('../db/database');
 const ctx = require('../live-context');
@@ -10,6 +11,8 @@ const dm = require('./dm');
 const expiry = require('./expiry');
 const serviceAuth = require('../net/service-auth');
 const streamEvents = require('./stream-events');
+const { createRelayClaims, CLAIM_CODE_RE, platformOf, relaySender } = require('../archive/claims');
+const relayClaims = createRelayClaims(db);
 
 const locks = new Map();
 const int = (v) => Number.isSafeInteger(v) && v > 0;
@@ -134,6 +137,20 @@ function validateMessage(b) {
     }
 }
 
+// A relayed name's claim proof (plan-public-chat piece 6): the claimant posts their one-time
+// code in their own platform chat; relay ingest suppresses that one message everywhere (no chat
+// copy, no archive row — a hidden row would still publish in /logs — and no sound announce).
+// The same provider message reaches Chat on the archive log (the raw name), the chat copy and a
+// sound command (the name Live prefixed "[Label] "). Whichever arrives first verifies the claim;
+// every other arrival, in any order and however late a retry, is matched against the code that
+// verified it (claims.codeMatchesVerified). Non-relay messages and non-proofs pass untouched; the
+// lookups run only when the code pattern is present.
+async function isClaimProof(platform, name, text) {
+    if (!platformOf(platform) || !text || !CLAIM_CODE_RE.test(text)) return false;
+    if (await relayClaims.match({ platform, name, codeText: text })) return true;
+    return relayClaims.codeMatchesVerified(platform, name, text);
+}
+
 async function writeMessage(b) {
     if (b.dm) {
         if (await dm.isBlockedEither(b.user_id, b.dm.to_user_id)) { const e = new Error('DM participants are blocked'); e.status = 403; throw e; }
@@ -142,6 +159,10 @@ async function writeMessage(b) {
         const message = await dm.sendMessage(conversationId, b.user_id, b.message);
         if (!message) bad('Invalid message');
         return { id: Number(message.id), conversation_id: Number(conversationId), to_user_id: b.dm.to_user_id };
+    }
+    if (b.source_platform) {
+        const sender = relaySender(b.source_platform, b.username);
+        if (await isClaimProof(sender.platform, sender.name, b.message)) return { suppressed: true };
     }
     if (b.stream_id && !await ctx.ensureStream(b.stream_id)) missing('Stream not found');
     const saved = await db.saveChatMessage({
@@ -157,6 +178,7 @@ async function writeMessage(b) {
 }
 
 async function deliverMessage(chatServer, b, result) {
+    if (result.suppressed) return;
     if (b.dm) {
         // The same message shape as dm-routes: the saved row plus the sender's account fields.
         // A retry after the row was deleted has nothing left to deliver.
@@ -185,7 +207,9 @@ async function deliverMessage(chatServer, b, result) {
     // including the Global mirror and the TTS queue.
     if (!(await require('./relay-visibility').filter([frame])).length) return;
     if (result.channel_user_id || result.stream_id) await chatServer.broadcastToChannelRoom(result.channel_user_id, result.stream_id, frame);
-    else await chatServer.broadcastGlobal(frame);
+    // A Global card line from Live: older go-live cards of the channel end where a new one begins, and a recording
+    // that joins its ended go-live card changes that card instead of standing beside it (live-cards.js).
+    else if (!(await require('./live-cards').globalLine(chatServer, frame))) await chatServer.broadcastGlobal(frame);
     if (b.mirror && result.stream_id) {
         await chatServer.forwardToGlobal(result.stream_id, frame);
         await chatServer.forwardToStreamerRooms(result.stream_id, frame);
@@ -193,9 +217,12 @@ async function deliverMessage(chatServer, b, result) {
     if (b.tts) await chatServer.synthesizeAndBroadcastTTS(result.stream_id, b.username, b.message, b.tts.voice || null, b.source_platform || null, b.tts.identity_key || null, result.channel_user_id, b.tts.key || `m${result.id}`);
 }
 
-const TARGETS = new Set(['stream', 'channel', 'owner-streams', 'global', 'all', 'user']);
-const FRAMES = new Set(['chat', 'system', 'donation', 'goal-update', 'goal-reached', 'update', 'voice-channels', 'alert', 'channel-sound', 'server_restart',
-    'media_queue_update', 'media_now_playing', 'redemption', 'vibe-coding', 'vc-call-invite', 'vc-call-response', 'overlay-alert', 'stream-event']);
+const TARGETS = new Set(['stream', 'channel', 'owner-streams', 'global', 'all']);
+// Live no longer sends call frames (`voice-channels`, `vc-call-invite`, `vc-call-response`: Chat's
+// own call server pushes them) or `vibe-coding` (feeds moved here and Chat cleans and delays them
+// itself, server/feeds/), so those types are refused rather than delivered past Chat's own checks.
+const FRAMES = new Set(['chat', 'system', 'donation', 'goal-update', 'goal-reached', 'update', 'alert', 'channel-sound', 'server_restart',
+    'media_queue_update', 'media_now_playing', 'redemption', 'overlay-alert', 'stream-event', 'element-state']);
 // The overlay alert feed (Live's server/overlay/overlay-alerts.js): one moment per message, in the
 // streamer's own room. The shape is closed — a name, an avatar, an amount and a tipper's words, and
 // nothing else: no account, no email, no internals.
@@ -224,20 +251,41 @@ function validateOverlayFrame(f, target) {
     // The room is the channel's own: the overlay feed never reaches a global room or another channel.
     if (target.kind !== 'channel' || !int(target.id)) bad('Overlay alert target must be a channel');
 }
-// Transient call frames for one user's sockets; nothing is persisted.
-const CALL_FRAME = ['type', 'channelId', 'channelName', 'fromUserId', 'fromUsername', 'fromDisplayName', 'fromAvatarUrl', 'createdAt'];
-function validateCallFrame(f) {
-    fields(f, f.type === 'vc-call-response' ? [...CALL_FRAME, 'status'] : CALL_FRAME);
-    if (!str(f.channelId, 120) || (f.channelName != null && !str(f.channelName, 120)) || !int(f.fromUserId) || !str(f.fromUsername, 120)
-        || (f.fromDisplayName != null && !str(f.fromDisplayName, 120)) || (f.fromAvatarUrl != null && !str(f.fromAvatarUrl, 500))
-        || !int(f.createdAt)) bad('Invalid call frame');
-    if (f.type === 'vc-call-response' && !['accepted', 'declined', 'busy', 'no-answer', 'canceled'].includes(f.status)) bad('Invalid call response');
+// An element's state for the Viewer Deck (Live server/elements/press.js announceState): exactly the public
+// live.element.state@1 payload (openvibe-contracts) under `type`. The contract is what bounds it, not the 16 KB
+// cap of the other frames: up to 32 keys, each a boolean, a number, a string of 200 characters or a list of 64 of
+// those, so an ordinary store the SDK accepts (a wheel of 64 long entries) is far over 16 KB. A value is never an
+// object, so no account or other nested data can ride along. The room is the channel's own, checked against the
+// channel the frame names (writeEvent), and nothing is saved.
+const ELEMENT_STATE_PAYLOAD = 'live.element.state@1';
+function validateElementStateFrame(f, target) {
+    const payload = { ...f };
+    delete payload.type;
+    if (!contracts.validate(ELEMENT_STATE_PAYLOAD, payload).valid) bad('Invalid element state');
+    // RFC 3339 allows any number of second fractions; Live's toISOString has three. This keeps the frame bounded.
+    if (!str(f.updated_at, 40)) bad('Invalid element time');
+    if (target.kind !== 'channel' || !int(target.id)) bad('Element state target must be a channel');
+}
+// The largest element-state body the contract admits: 32 keys of 32 characters, each a list of 64 strings of 200
+// characters that JSON writes as six bytes each (\u0000), is 2,465,664 bytes, under 2,500 KB with its key and
+// target. The events route reads up to this, and only for a caller whose service token already checked; everything
+// else on the internal routes keeps 64 KB, and every other event frame keeps its 16 KB cap.
+const EVENTS_BODY_LIMIT = 2500 * 1024;
+const readEventBody = express.json({ limit: EVENTS_BODY_LIMIT });
+// A body past the bound (or not JSON) is the caller's mistake: answered like the ingress's other refusals, not a 500
+// that a caller retries.
+function eventBody(req, res, next) {
+    readEventBody(req, res, (err) => {
+        if (!err) return next();
+        const status = err.status >= 400 && err.status < 500 ? err.status : 400;
+        res.status(status).json({ ok: false, error: status === 413 ? 'Event too large' : 'Invalid JSON body' });
+    });
 }
 function validateEvent(b) {
     fields(b, ['key', 'target', 'frame']);
     fields(b.target, ['kind', 'id']);
-    if (!TARGETS.has(b.target.kind) || (['stream', 'channel', 'owner-streams', 'user'].includes(b.target.kind) ? !int(b.target.id) : b.target.id != null)) bad('Invalid target');
-    if (!obj(b.frame) || !FRAMES.has(b.frame.type) || JSON.stringify(b.frame).length > 16384 || Object.keys(b.frame).some((k) => /^(?:__proto__|constructor|prototype)$/.test(k))) bad('Invalid frame');
+    if (!TARGETS.has(b.target.kind) || (['stream', 'channel', 'owner-streams'].includes(b.target.kind) ? !int(b.target.id) : b.target.id != null)) bad('Invalid target');
+    if (!obj(b.frame) || !FRAMES.has(b.frame.type) || (b.frame.type !== 'element-state' && JSON.stringify(b.frame).length > 16384) || Object.keys(b.frame).some((k) => /^(?:__proto__|constructor|prototype)$/.test(k))) bad('Invalid frame');
     if (['system', 'server_restart'].includes(b.frame.type) && !str(b.frame.message, 4000)) bad('Invalid frame message');
     // The transient news card (Live news-service): a chat frame that is never saved, so only news.
     if (b.frame.type === 'chat') {
@@ -249,28 +297,39 @@ function validateEvent(b) {
     }
     if (b.frame.type === 'alert' && (!int(b.frame.streamerId) || !optionalId(b.frame.streamId) || !['goal', 'donation'].includes(b.frame.kind))) bad('Invalid alert');
     if (b.frame.type === 'overlay-alert') validateOverlayFrame(b.frame, b.target);
-    if (b.frame.type === 'voice-channels' && (!Array.isArray(b.frame.channels) || b.frame.channels.length > 128)) bad('Invalid voice channels');
+    if (b.frame.type === 'element-state') validateElementStateFrame(b.frame, b.target);
     if (b.frame.type === 'channel-sound' && (!int(b.frame.streamId) || !str(b.frame.command, 120) || (b.frame.userId != null && !int(b.frame.userId)) || (b.frame.anonId != null && !str(b.frame.anonId, 80)) || (b.frame.args != null && (!Array.isArray(b.frame.args) || b.frame.args.length > 20 || b.frame.args.some((a) => !str(a, 120)))) || (b.frame.relay != null && (!obj(b.frame.relay) || !str(b.frame.relay.username, 120))))) bad('Invalid channel sound');
     if (b.frame.type === 'alert' && (b.target.kind !== 'channel' || b.target.id !== b.frame.streamerId)) bad('Alert target must be its channel owner');
     if (b.frame.type === 'channel-sound' && (b.target.kind !== 'stream' || b.target.id !== b.frame.streamId)) bad('Sound target must be its stream');
-    if (b.frame.type === 'voice-channels' && b.target.kind !== 'all') bad('Voice channels target must be all');
     if (b.frame.type === 'media_queue_update' && !obj(b.frame.state)) bad('Invalid media queue');
     if (b.frame.type === 'media_now_playing' && b.frame.request !== null && !obj(b.frame.request)) bad('Invalid media request');
     if (b.frame.type.startsWith('media_') && b.target.kind !== 'owner-streams') bad('Media target must be the owner streams');
     if (b.frame.type === 'redemption' && (!str(b.frame.username, 120) || !str(b.frame.reward_title, 200) || !Number.isFinite(b.frame.cost) || (b.frame.user_input != null && typeof b.frame.user_input !== 'string'))) bad('Invalid redemption');
-    if (b.frame.type === 'vibe-coding' && (!int(b.frame.managed_stream_id) || !obj(b.frame.event))) bad('Invalid vibe-coding event');
-    if (['redemption', 'vibe-coding'].includes(b.frame.type) && b.target.kind !== 'stream') bad('Stream event target must be a stream');
+    if (b.frame.type === 'redemption' && b.target.kind !== 'stream') bad('Stream event target must be a stream');
     if (b.frame.type === 'stream-event') {
         if (b.target.kind !== 'stream') bad('Stream event target must be a stream');
         const event = streamEvents.normalizeFrame(b.frame);
         if (!event) bad('Invalid stream event');
         b.frame = { type: 'stream-event', ...event };
     }
-    const call = b.frame.type.startsWith('vc-call-');
-    if (call) validateCallFrame(b.frame);
-    if (call !== (b.target.kind === 'user')) bad('Only call frames target a user');
 }
 async function writeEvent(b) {
+    // A relayed "!sound args" is the same provider message as its archive log line: a claim proof in
+    // the arguments would otherwise be stored in the announce's metadata and broadcast to the stream
+    // and Global. Decided here, inside the idempotent write, so a retry gets the same answer.
+    if (b.frame && b.frame.type === 'channel-sound' && b.frame.relay) {
+        const f = b.frame;
+        const sender = relaySender(f.relay.sourcePlatform, f.relay.username);
+        const text = [`!${f.command}`, ...(Array.isArray(f.args) ? f.args : [])].join(' ');
+        return await isClaimProof(sender.platform, sender.name, text) ? { suppressed: true } : {};
+    }
+    if (b.frame && b.frame.type === 'element-state') {
+        // Verified channel delivery: the frame names its channel, and the room it reaches is that channel's.
+        const owner = await ctx.getUserById(b.target.id);
+        if (!owner || !owner.username) missing('Channel not found');
+        if (String(owner.username).toLowerCase() !== b.frame.channel.username.toLowerCase()) bad('Element state channel is not its target');
+        return {};
+    }
     if (!b.frame || b.frame.type !== 'stream-event') return {};
     const streamId = b.target.id;
     if (!await ctx.ensureStream(streamId)) missing('Stream not found');
@@ -278,6 +337,7 @@ async function writeEvent(b) {
     return { id: event.id, event };
 }
 async function deliverEvent(chatServer, b, saved) {
+    if (saved && saved.suppressed) return;
     const { kind, id } = b.target;
     const f = b.frame;
     if (f.type === 'stream-event') {
@@ -287,6 +347,11 @@ async function deliverEvent(chatServer, b, saved) {
     if (f.type === 'alert') return require('./alert-sounds').playAlertSound(chatServer, f.streamerId, f.streamId || null, f.kind);
     // The overlay alert feed: the streamer's own room, with the tipper's text moderated (chat/overlay-alerts.js).
     if (f.type === 'overlay-alert') return require('./overlay-alerts').deliver(chatServer, f, id);
+    // The deck's state line: kept for the moments a deck takes to re-join, so it gets it back (element-states.js).
+    if (f.type === 'element-state') {
+        require('./element-states').remember(id, f, chatServer._now ? chatServer._now() : Date.now());
+        return chatServer.broadcastToChannelRoom(id, null, f);
+    }
     if (f.type === 'channel-sound') {
         const stream = await ctx.ensureStream(f.streamId);
         if (!stream) missing('Stream not found');
@@ -303,7 +368,6 @@ async function deliverEvent(chatServer, b, saved) {
         for (const stream of await ctx.getLiveStreamsByUserId(id) || []) await chatServer.broadcastToStream(stream.id, f);
         return;
     }
-    if (kind === 'user') return chatServer.sendDm(id, f);
     if (kind === 'global') return chatServer.broadcastGlobal(f);
     return chatServer.broadcastAll(f);
 }
@@ -411,7 +475,7 @@ async function writeModeration(b) {
     else if (b.action === 'relay-unhide') result = b.id ? await db.unhideRelayUser(b.id) : await db.unhideRelayUserByIdentity(b.channel_id, b.platform, b.external_username);
     else if (b.action === 'relay-record') result = await db.recordRelayUser(b.platform, b.username);
     // 12-19: every public relay message is logged where it was sent, hidden or banned senders included (relay_log)
-    else if (b.action === 'relay-log') result = await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
+    else if (b.action === 'relay-log') result = await isClaimProof(b.platform, b.username, b.message) ? { changes: 0 } : await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
     else if (b.action === 'tts-voice-override') result = b.params ? await db.setTtsVoiceOverride(b.identity_key, require('./tts-engine').clampVoiceParams(b.params), b.set_by) : await db.deleteTtsVoiceOverride(b.identity_key);
     else if (b.action === 'log') {
         // The Live delete precheck gets only the scope. Chat can still attribute
@@ -441,6 +505,11 @@ function validateInvalidate(b) {
     }
 }
 async function deliverInvalidate(chatServer, b) {
+    // A channel's element-state frames name it (its username, its display name): Live changing the channel or its
+    // owner ends their replay at once (element-states.js).
+    const elementStates = require('./element-states');
+    if (b.user) elementStates.forgetChannel(b.user);
+    if (b.channel) { try { const ch = await ctx.getChannelById(b.channel); if (ch && ch.user_id) elementStates.forgetChannel(ch.user_id); } catch { /* the window ends them anyway */ } }
     if (b.user_data) await chatServer.sendUserUpdate(b.user, b.user_data);
     else if (b.user) await chatServer.refreshUserNames(b.user);
     if (b.channel) await ctx.invalidateChannel(b.channel);
@@ -451,7 +520,7 @@ async function deliverInvalidate(chatServer, b) {
 function createInternalIngress({ chatServer }) {
     const r = express.Router();
     r.post('/messages', serviceAuth.guard('chat.message.send'), endpoint('messages', validateMessage, writeMessage, (b, result) => deliverMessage(chatServer, b, result)));
-    r.post('/events', serviceAuth.guard('chat.event.publish'), endpoint('events', validateEvent, writeEvent, (b, saved) => deliverEvent(chatServer, b, saved)));
+    r.post('/events', serviceAuth.guard('chat.event.publish'), eventBody, endpoint('events', validateEvent, writeEvent, (b, saved) => deliverEvent(chatServer, b, saved)));
     r.post('/moderation', serviceAuth.guard('chat.moderation.write'), endpoint('moderation', validateModeration, writeModeration, (b, result) => deliverModeration(chatServer, b, result)));
     r.post('/invalidate', serviceAuth.guard('chat.cache.invalidate'), endpoint('invalidate', validateInvalidate, async () => ({}), (b) => deliverInvalidate(chatServer, b)));
     r.get('/presence', serviceAuth.guard('chat.presence.read'), async (req, res) => {
@@ -460,4 +529,4 @@ function createInternalIngress({ chatServer }) {
     return r;
 }
 
-module.exports = { createInternalIngress };
+module.exports = { createInternalIngress, EVENTS_BODY_LIMIT };

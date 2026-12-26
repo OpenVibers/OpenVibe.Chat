@@ -198,6 +198,8 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
             await h.db.run('INSERT INTO link_previews (message_scope, message_id, position, url, data) VALUES (?, ?, ?, ?, ?)',
                 ['chat', PREVIEW, i, row.url, JSON.stringify(row)]);
         }
+        // The toolbar fixture does not use third-party emotes. Keep the server side loopback-only too.
+        require('../server/chat/emotes-routes')._fetchJSON = async () => ({});
         chrome = await b.launch({ args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
         const liveSubject = ids.newId('user');
         for (const width of [360, 390, 1280]) for (const theme of ['light', 'dark']) {

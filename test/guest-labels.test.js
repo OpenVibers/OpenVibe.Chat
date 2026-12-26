@@ -89,7 +89,11 @@ const frames = (ws) => ws.got.map((m) => JSON.parse(m));
     db.saveChatMessage = async (row) => { saved.push(row); return { lastInsertRowid: 90 + saved.length }; };
     ctx.getStreamById = async (id) => ({ id, user_id: 5, username: 'owner' });
     ctx.isIpBanned = () => false;
-    audioQueue.enqueue = async () => {};
+    ctx.isStreamListed = async () => true;   // no database here: a listed stream, as most are (migration 0130)
+    // The queue admits each sound first (enqueue answers { queued, id, room }); it is announced and keyed only then.
+    audioQueue.enqueue = async () => ({ queued: true, id: 1, room: 'stream:31' });
+    audioQueue.setKey = async () => {};
+    audioQueue.pump = async () => {};
     chatServer._getChannelChatSettings = async () => ({});
     soundboard.isConfigured = () => true;
     soundboard.parseSoundboardMessage = () => ({ soundId: '1', pitch: 1, speed: 1, pitchShift: 0 });
