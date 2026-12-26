@@ -45,6 +45,38 @@ function insightTicker(insight) {
     return `<button type="button" class="oc-ticker" data-oc-ticker aria-label="AI overview: ${esc(o.text).slice(0, 200)}" style="--oc-tick-dur:${dur}s">${IC.pulse}<span class="oc-ticker-win"><span class="oc-ticker-run">${esc(line)}</span></span></button>`;
 }
 
+function globalTimeline() {
+    return `<dialog class="oc-timeline-dialog" id="oc-global-timeline" aria-labelledby="oc-timeline-title">
+<section>
+  <header class="oc-timeline-head">
+    <div class="oc-timeline-swipe" data-timeline-swipe aria-hidden="true"></div>
+    <div class="oc-timeline-title"><h2 id="oc-timeline-title">Global overview &amp; timeline</h2>
+      <button class="oc-icon-btn" type="button" data-timeline-close aria-label="Close timeline">×</button>
+    </div>
+    <form class="oc-timeline-form" role="search" aria-label="Global timeline">
+      <input type="search" name="q" aria-label="Search timeline" placeholder="Search timeline" maxlength="80">
+      <details><summary>Filters and sort</summary>
+        <div class="oc-timeline-fields">
+          <label>Person <input type="text" name="person" maxlength="80" placeholder="Name"></label>
+          <label>Kind <select name="kind"><option value="">All kinds</option><option value="clip">Clips</option>
+            <option value="save">Saved broadcasts</option><option value="room">Rooms</option><option value="ai">AI</option></select></label>
+          <label>Sort <select name="sort"><option value="newest">Newest</option><option value="oldest">Oldest</option><option value="popular">Most talked about</option></select></label>
+          <label>Period <select name="period"><option value="">All time</option><option value="today">Today</option>
+            <option value="yesterday">Yesterday</option><option value="week">Past week</option><option value="month">Past month</option></select></label>
+        </div>
+      </details>
+    </form>
+  </header>
+  <div class="oc-timeline-scroll">
+    <p data-timeline-overview hidden></p>
+    <ul class="oc-timeline-topics" aria-label="Topics" data-timeline-topics hidden></ul>
+    <p class="oc-muted" role="status"></p>
+    <ol class="oc-timeline-list" aria-label="Moments"></ol>
+    <button class="oc-button oc-button--quiet oc-timeline-more" type="button" data-timeline-more hidden>Load more moments</button>
+  </div>
+</section>
+</dialog>`;
+}
 
 /** The AI day timeline (plan-chat-overhaul §3): today's global timeline events
  *  (chat_timeline_events rows) as one chronological strip under Global's head —
@@ -91,4 +123,4 @@ function dayStrip(events, now = new Date(), { fullDay = false } = {}) {
         + (fullDay ? '<a href="/logs/global/' + day + '">Full day</a>' : '') + '</nav>';
 }
 
-module.exports = { insightBlock, insightTicker, dayStrip };
+module.exports = { insightBlock, insightTicker, dayStrip, globalTimeline };
