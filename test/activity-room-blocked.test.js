@@ -47,7 +47,9 @@ const networkUnreadOf = (u, kind = null) => {
     return open.filter((n) => !kind || n.type === kind).length;
 };
 const dotOf = async (u) => {
-    h.setNetUnread(networkUnreadOf(u));
+    // The Network answers its count as it is when it is asked: a clear the page starts (a retried withdrawal) and the
+    // count waits for (activity-notify networkUnread) is in it, as on the real Network.
+    h.setNetUnread({ get raw() { return JSON.stringify({ ok: true, count: networkUnreadOf(u) }); } });
     const r = await fetch(`${h.base}/messages`, { headers: { cookie: `ov_token=${u.token}` } });
     const m = /"label":"Activity"[^}]*"dot":(true|false)/.exec(await r.text());
     assert.ok(m, 'the page carries the Activity dot');

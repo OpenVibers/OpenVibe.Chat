@@ -19,6 +19,34 @@ let h, dana, otto, old;
 const ev = (type, payload) => ({ event_id: ids.newId('event'), event_type: type, version: 1, source: 'network', actor: { type: 'user', id: payload.subject },
     timestamp: new Date().toISOString(), visibility: 'internal', subject: { type: 'user', id: payload.subject }, payload });
 
+// The single-column foreign keys of the current schema declared ON DELETE CASCADE, as 'table.column>parent': the link a
+// task child must have before it may say so (the proof the stricter openvibe-sdk uncovered() asks for).
+async function cascadingKeys(d) {
+    const rows = await d.prepare(`SELECT cl.relname AS t, a.attname AS c, p.relname AS parent
+        FROM pg_constraint con
+        JOIN pg_class cl ON cl.oid = con.conrelid
+        JOIN pg_class p ON p.oid = con.confrelid
+        JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
+        WHERE con.contype = 'f' AND con.confdeltype = 'c' AND array_length(con.conkey, 1) = 1
+          AND cl.relnamespace = current_schema()::regnamespace AND p.relnamespace = cl.relnamespace`).all();
+    return new Set(rows.map((r) => `${r.t}.${r.c}>${r.parent}`));
+}
+// The task children that hold: a cascading key to a parent in `tables` or to another child that holds.
+function provenChildren(links, tables, keys) {
+    const owned = new Set(tables); const proven = new Set();
+    for (let grew = true; grew;) {
+        grew = false;
+        for (const l of links) {
+            if (proven.has(l.table) || !keys.has(`${l.table}.${l.key}>${l.parent}`) || !owned.has(l.parent)) continue;
+            proven.add(l.table); owned.add(l.table); grew = true;
+        }
+    }
+    return proven;
+}
+// Whether one of Chat's own export or erase statements targets this table and picks a person's rows.
+const TARGET = /^\s*(?:SELECT\b[\s\S]*?\bFROM|DELETE\s+FROM|UPDATE)\s+([a-z_][a-z0-9_]*)/i;
+const handles = (statements, table) => statements.some((text) => (TARGET.exec(text) || [])[1] === table && /@(?:s|ids|persons|authors)\b/.test(text));
+
 t('boot', async () => {
     h = await boot();
     dana = h.addUser('dana', { subject: ids.newId('user') });
@@ -32,28 +60,7 @@ t('export, then erase and confirm', async () => {
     const accountData = require('../server/chat/account-data');
     const d = require('../server/db/database').getDb();
     {
-        const missing = await uncovered(d, {
-            tables: ['channel_send_receipts', 'calls', 'channel_moderators', 'channel_sounds', 'chat_app_callbacks', 'chat_app_link_tokens', 'chat_messages', 'chat_server_invites', 'chat_server_members',
-                'chat_stage_speakers', 'chat_command_poll_votes', 'chat_command_reminders', 'chat_server_timeouts',
-                'ctx_channels', 'ctx_managed_streams', 'ctx_streams', 'dm_conversations', 'dm_contacts', 'dm_participants', 'dm_view_defaults', 'dm_view_preferences', 'dm_link_preview_settings', 'emotes', 'inbox_actions',
-                'person_chat_memory', 'person_chat_memory_settings',
-                'inbox_members', 'inbox_saved_replies', 'inbox_webhooks', 'pending_ip_messages', 'room_hooks', 'room_members', 'global_reads', 'room_messages', 'agent_room_poll_votes', 'room_message_reactions', 'chat_activity', 'chat_activity_notifications',
-                'room_audience_opens', 'user_tags', 'vibe_asks', 'vibe_deliveries', 'vibe_canvases', 'vibe_canvas_versions', 'vibe_memory', 'vibe_memory_off', 'vibe_own_engine', 'vibe_usage', 'vibe_model_preferences', 'vibe_import_notices',
-                'chat_ai_summaries', 'chat_timeline_events', 'chat_servers', 'rooms', 'room_memory', 'feeds', 'inboxes', 'inbox_messages', 'ctx_users',
-                'archive_opt_outs', 'relay_name_claims', 'ticket_messages'],
-            exempt: {
-                account_data_events: 'the ledger of requests itself: which export and deletion Chat applied',
-                config_snapshots: 'D11 owner settings: created_by/activated_by is the acting administrator (usr_...) for the config audit trail; the values are network configuration, not the person\'s account data, and are kept for rollback/history',
-                hidden_relay_users: 'a moderation record of a relay account hidden from a channel, kept for accountability',
-                room_member_timeouts: 'a moderation record of a room timeout, kept for accountability like moderation_actions',
-                agent_play_requests: "a chat plays request of a room: it belongs to the person who asked and to the room's queue, and the room's messages are exported",
-                agent_play_votes: "a vote in a chat plays queue: it belongs to the person who voted and to the room",
-                token_revocations: "Network's cutoff for a subject's tokens (network.user.token_valid_after): kept so a token issued before it stays refused, after the account is gone too",
-                'party_pool_settings.updated_by': 'the one owner switch of the party pool: updated_by is the acting administrator, for the audit of who turned it on or off',
-            },
-        });
-        // room_audience_opens is covered above: signed-in rows use the person's subject key and are exported (room,
-        // day only) and erased; anonymous 'a:' day-salted hash rows cannot be tied to anyone and stay anonymous counters.
+        const missing = await uncovered(d, accountData.COVERAGE);
         assert.deepStrictEqual(missing, [], `a table with a person column is neither covered nor exempted: ${missing.join(', ')}`);
     }
     await d.prepare("INSERT INTO chat_messages (user_id, username, message, channel_user_id, subject_id) VALUES (?, 'dana', 'hi otto', ?, ?), (?, 'otto', 'hi dana', ?, ?), (?, 'dana_old', 'old me', ?, ?)")
@@ -146,6 +153,37 @@ t('export, then erase and confirm', async () => {
     assert.deepStrictEqual([conf.body.erased.ticket_conversations, conf.body.retained.archive_opt_out, conf.body.retained.relay_name_claims], [1, 1, 1]);
     assert.strictEqual(await accountData.apply(del, { send }), 'unchanged');
     assert.strictEqual(sent.length, 2);
+});
+
+t('a task child is declared only where the schema proves it, never by name alone', async () => {
+    const { COVERAGE, STATEMENTS } = require('../server/chat/account-data');
+    const d = require('../server/db/database').getDb();
+    const keys = await cascadingKeys(d);
+    assert.ok(COVERAGE.taskKeyed.length > 0, 'at least one proven task child');
+    for (const l of COVERAGE.taskKeyed) assert.deepStrictEqual(typeof l === 'object' && Object.keys(l).sort(), ['key', 'parent', 'table'], `${JSON.stringify(l)}: { table, key, parent }, not a bare name`);
+    const proven = provenChildren(COVERAGE.taskKeyed, COVERAGE.tables, keys);
+    for (const l of COVERAGE.taskKeyed) assert.ok(proven.has(l.table), `${l.table}.${l.key} is a cascading foreign key to ${l.parent}, and ${l.parent} is owned`);
+    // Each table named in `tables` is one Chat's own export or erase picks a person's rows from.
+    for (const table of COVERAGE.tables) assert.ok(handles(STATEMENTS, table), `${table}: no export or erase statement in server/chat/account-data.js picks a person's rows from it`);
+    // Each table is covered one way only.
+    const all = [...COVERAGE.tables, ...COVERAGE.taskKeyed.map((l) => l.table), ...Object.keys(COVERAGE.exempt)];
+    assert.deepStrictEqual(all.filter((x, i) => all.indexOf(x) !== i), [], 'covered one way only');
+    for (const [table, why] of Object.entries(COVERAGE.exempt)) assert.ok(typeof why === 'string' && why.trim().length > 20, `${table}: an exemption says why`);
+
+    // Controls. A real cascading key to a parent nobody owns (an exempt table) does not hold, nor does a link the
+    // schema lacks, nor a chain whose first link is missing.
+    assert.ok(keys.has('dm_view_preferences.conversation_id>dm_conversations'), 'the key exists');
+    assert.strictEqual(provenChildren([{ table: 'dm_view_preferences', key: 'conversation_id', parent: 'dm_conversations' }], COVERAGE.tables, keys).size, 0, 'an unowned parent proves nothing');
+    assert.strictEqual(provenChildren([{ table: 'vibe_memory', key: 'user_id', parent: 'rooms' }], COVERAGE.tables, keys).size, 0, 'no foreign key, no child');
+    assert.strictEqual(provenChildren([{ table: 'vibe_canvas_versions', key: 'canvas_id', parent: 'vibe_canvases' }], COVERAGE.tables, keys).size, 0, 'a broken chain proves nothing');
+    // dm_conversations is erased only when left empty, not by a person's rows: it could not pass as handled.
+    assert.ok(!handles(STATEMENTS, 'dm_conversations') && 'dm_conversations' in COVERAGE.exempt, 'dm_conversations is exempted with its reason, not claimed');
+    // The child is what the guard is about: the version table names a person and needs its cover; the canvas does not.
+    const bare = await uncovered(d, {});
+    assert.ok(bare.includes('vibe_canvas_versions') && !bare.includes('vibe_canvases'), 'a person column, and a non-person control');
+    // A link covers its key, not a person: a child that also names a person (as a version's created_by does) is in
+    // `tables`, where Chat's own export and erase handle it.
+    for (const l of COVERAGE.taskKeyed) assert.ok(!bare.includes(l.table), `${l.table}: a task child with a person column of its own`);
 });
 
 t.run(async () => { if (h && h.close) await h.close(); });

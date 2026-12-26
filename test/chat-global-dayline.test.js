@@ -81,7 +81,7 @@ assert.ok(long.includes('x'.repeat(90)) && !long.includes('x'.repeat(91)), 'deta
 
 // Wiring: one scoped read, both Global paths render it after the ticker.
 const pages = fs.readFileSync(path.join(__dirname, '../server/web/pages.js'), 'utf8');
-assert.match(pages, /getChatTimelineEvents\(\{ scope: 'global', since: dayStartMs, limit: 60 \}\)/, 'scoped read since UTC midnight');
+assert.match(pages, /getChatTimelineEvents\(\{ scope: 'global', since: dayStartMs, limit: 60, publicGlobal: true \}\)/, 'scoped read since UTC midnight, public Global sources only');
 assert.match(pages, /dayNow, \{ fullDay \}\)/, 'the Full day link follows archive access (canOpenArchive)');
 assert.match(pages, /const \{ insightBlock, insightTicker, dayStrip \}/, 'dayStrip imported');
 assert.equal((pages.match(/\$\{dayLineHtml\}/g) || []).length, 2, 'both Global render paths (shell + public) include the strip');
