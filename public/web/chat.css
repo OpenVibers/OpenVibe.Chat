@@ -261,6 +261,13 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-dm-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
 .oc-dm-head h1 { margin: 0; }
 .oc-dm-call button { padding: 7px 14px; }
+.oc-dm-call-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 8px 16px; }
+.oc-dm-call-confirm form { margin: 0; max-width: 100%; min-width: 0; }
+.oc-dm-call-confirm .oc-dm-confirm-start { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; max-width: 100%; text-align: left; }
+.oc-dm-call-confirm .oc-dm-confirm-start:focus { outline: 2px solid var(--oc-accent); outline-offset: 3px; }
+.oc-dm-call-confirm .oc-av { flex-shrink: 0; width: 44px; height: 44px; }   /* the review of 33373514: the face is 44x44, not the list's 40 */
+.oc-dm-call-confirm .oc-dm-confirm-start span:not(.oc-av) { min-width: 0; overflow-wrap: anywhere; }
+.oc-dm-confirm-not-now { display: inline-flex; align-items: center; min-height: 44px; padding: 0 8px; color: var(--oc-muted); }
 /* #oc-view-toggle:not(.ovk-pop-item): the standalone icon button; inside the More menu it is a menu row and keeps its words
    (12-13, Codex's note #710: squeezed to 44 px, "Show as a chat room" read "Sh…" on a phone). */
 .oc-page-tools #oc-view-toggle:not(.ovk-pop-item), .oc-page-tools .oc-dm-call .oc-icon-btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; width:auto; min-width:40px; padding:0 8px; white-space:nowrap; }

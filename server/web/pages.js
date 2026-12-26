@@ -56,6 +56,7 @@ const sharedSeo = require('openvibe-shared/seo');
 const session = require('../auth/network-session');
 const historyStore = require('../chat/history-store');
 const dm = require('../chat/dm');
+const dmCallConfirm = require('./dm-call-confirm');
 const prefs = require('../prefs/chat-preferences');
 const prefStores = require('../prefs/stores');
 const ctx = require('../live-context');
@@ -896,31 +897,92 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
         const actor = await needUser(req, res); if (!actor) return;
         const name = String((req.body && req.body.username) || '').trim();
         const subject = req.body?.subject_id;
-        if (subject !== undefined && (!isSubject(subject) || name)) return res.redirect(303, '/messages?error=Recipient%20unavailable');
+        const call = req.body?.intent === 'call';
+        // The new external deep link only asks; a real same-origin confirmation is required before it can ring.
+        if (call && (!siteOrigin || req.get('origin') !== siteOrigin)) return res.status(403).type('text').send('Confirm the call on Chat.');
+        if ((call || subject !== undefined) && (!isSubject(subject) || name)) return res.redirect(303, '/messages?error=Recipient%20unavailable');
+        if (call && !require('../config').calls.enabled) return res.redirect(303, '/messages?error=Calls%20are%20not%20available%20right%20now');
         req.headers.authorization = `Bearer ${req.cookies.ov_token}`;
         return apiBridge(dmApi, '/conversations', {
             body: () => subject ? { subject_ids: [subject] } : { usernames: [name] },
-            ok: (r, s, p) => { const id = (p.conversation && p.conversation.id) || p.id; return s.redirect(303, id ? `/messages/${Number(id)}` : '/messages'); },
+            ok: (r, s, p) => {
+                const id = Number(p.conversation?.id || p.id);
+                if (!id) return s.redirect(303, '/messages');
+                if (call) return ringDm(r, s, next, actor, id, subject).catch(next);
+                return s.redirect(303, `/messages/${id}`);
+            },
             fail: (r, s, status, error) => s.redirect(303, `/messages?error=${encodeURIComponent(error)}`),
         })(req, res, next);
     });
 
-    // GET /messages/new?to=<username>: a link that opens a conversation with someone (12-18, the owner: "DM Alex directly …
-    // a link that opens DMs with me on the chat system … or has them log in"). Signed out: sign in, then back here with
-    // the name (a username is public, so it may ride in next). Signed in: one press opens it (POST /messages/new, so a
-    // link on another page can never start a conversation by itself).
+    const callPromptCookie = (req) => {
+        const embedded = require('./app-embed-pages').isEmbedded(req, config);
+        return { path: '/messages', httpOnly: true, secure: embedded || siteOrigin?.startsWith('https:'),
+            sameSite: embedded ? 'none' : 'lax', ...(embedded ? { partitioned: true } : {}) };
+    };
+    const unavailableRecipient = '/messages?error=Recipient%20unavailable';
+
+    // Public Message/Call links only land here. GET, reload and login redirects never ring someone.
     router.get('/messages/new', async (req, res) => {
-        const to = String(req.query.to || '').trim().replace(/^@/, '');
-        if (!/^[A-Za-z0-9_.-]{2,32}$/.test(to)) return res.redirect(303, '/messages');
+        const to = typeof req.query.to === 'string' ? req.query.to.trim().replace(/^@/, '') : '';
+        const subject = req.query.subject;
+        const call = req.query.call === '1';
+        if (!/^[A-Za-z0-9_.-]{2,32}$/.test(to) || (subject !== undefined && !isSubject(subject))) return res.redirect(303, '/messages');
+        const clean = `/messages/new?to=${encodeURIComponent(to)}${subject ? '&subject=' + encodeURIComponent(subject) : ''}`;
         const actor = await viewerOf(req);
         if (actor.kind !== 'user') {
             res.set('X-Robots-Tag', 'noindex');
-            return res.redirect(303, `/auth/login?next=${encodeURIComponent(`/messages/new?to=${to}`)}`);
+            return res.redirect(303, `/auth/login?next=${encodeURIComponent(clean + (call && subject ? '&call=1' : ''))}`);
         }
+        let label = to, field = `<input type="hidden" name="username" value="${esc(to)}">`;
+        if (call && !subject) return res.redirect(303, clean);
+        if (subject) {
+            const me = actor.user;
+            const refs = require('../chat/references');
+            const person = (await refs.forNames([to], me.subject_id))?.[0];
+            // The current handle must still belong to this exact subject, before selecting any action.
+            if (!person || person.subject_id !== subject || person.subject_id === me.subject_id) {
+                return res.redirect(303, unavailableRecipient);
+            }
+            label = person.username;
+            field = `<input type="hidden" name="subject_id" value="${esc(person.subject_id)}">`;
+            if (call) {
+                const existing = await dm.findDirectConversation(me.id, person.id);
+                if (await dm.isBlockedEither(me.id, person.id)) return res.redirect(303, unavailableRecipient);
+                const dest = existing ? `/messages/${Number(existing.id)}` : clean;
+                if (config.calls?.enabled) dmCallConfirm.remember(res, callPromptCookie(req), me.subject_id, subject, dest, person.username);
+                return res.set('Cache-Control', 'private, no-store').redirect(303, dest);
+            }
+            if (dmCallConfirm.take(req, res, callPromptCookie(req), me.subject_id, subject, clean) && config.calls?.enabled) {
+                const other = await ctx.getUserById(person.id);
+                if (!other || other.subject_id !== subject || await dm.isBlockedEither(me.id, person.id)) return res.redirect(303, unavailableRecipient);
+                const existing = await dm.findDirectConversation(me.id, person.id);
+                if (existing) {
+                    const dest = `/messages/${Number(existing.id)}`;
+                    dmCallConfirm.remember(res, callPromptCookie(req), me.subject_id, subject, dest, person.username);
+                    return res.set('Cache-Control', 'private, no-store').redirect(303, dest);
+                }
+                const name = other.display_name || person.username;
+                // First contact is a private draft. Merely opening the link creates no inbox entry.
+                return page(req, res, 200, {
+                    actor, shell: true, title: name, path: '/messages/new', active: 'messages', robots: 'noindex, nofollow', footer: 'none',
+                    scripts: ['dm-call-confirm.js'],
+                    body: shell.shell({
+                        phoneRail: false,
+                        rail: shell.rail({ home: true }),
+                        side: shell.sideHome({ you: { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } }),
+                        sideLabel: 'Home', mainLabel: name,
+                        main: `${ui.head({ title: esc(name), back: { href: '/messages', label: 'All chats', list: true }, cls: 'oc-dm-head' })}
+${dmCallConfirm.render(other, { dismiss: clean })}<ol class="oc-feed oc-room-feed" aria-label="Messages"><li class="oc-empty oc-muted">No messages yet.</li></ol>`,
+                    }),
+                });
+            }
+        }
+        const title = `Message @${label}`;
         await page(req, res, 200, {
-            actor, title: `Message @${to}`, path: '/messages/new', robots: 'noindex, nofollow', footer: 'full',
-            body: `<section class="oc-hero"><h1>Message @${esc(to)}</h1><p>A private conversation, just the two of you.</p>
-<form method="post" action="/messages/new"><input type="hidden" name="username" value="${esc(to)}"><button class="oc-button" type="submit">Open the conversation</button></form></section>`,
+            actor, title, path: '/messages/new', robots: 'noindex, nofollow', footer: 'full',
+            body: `<section class="oc-hero"><h1>${esc(title)}</h1><p>A private conversation, just the two of you.</p>
+<form method="post" action="/messages/new">${field}<button class="oc-button" type="submit">Open the conversation</button></form></section>`,
         });
     });
 
@@ -967,7 +1029,13 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
         // .oc-more, which is also the class of the "more streams" grid, so the menu took that grid's columns and muted text.
         const tools = !closed ? `<details class="ovk-more oc-conv-more"><summary class="oc-icon-btn" aria-label="More" title="More">${IC.more}</summary><div class="ovk-pop" role="menu"><button type="button" class="ovk-pop-item" role="menuitem" id="oc-view-toggle" aria-label="Show as ${view === 'bubbles' ? 'a chat room' : 'bubbles'}" data-view="${view}">${IC.view}<span>${view === 'bubbles' ? 'Show as a chat room' : 'Show as bubbles'}</span></button>${other && !iBlocked ? `<form method="post" action="/messages/${id}/block"><button type="submit" class="ovk-pop-item ovk-pop-item--danger" role="menuitem">${IC.ban}<span>Block ${otherName}</span></button></form>` : ''}</div></details>` : '';
         // A 1:1 conversation nobody blocked can become a call (POST /messages/:id/call rings the other person).
-        const callForm = other && !closed && require('../config').calls.enabled
+        const canCall = other && !closed && config.calls?.enabled;
+        const selected = other && dmCallConfirm.take(req, res, callPromptCookie(req), me.subject_id, other.subject_id, `/messages/${id}`);
+        // A rename between the preselection and its redirect still can't present the wrong recipient.
+        const named = selected && canCall && (await require('../chat/references').forNames([selected], me.subject_id))?.[0];
+        const callPrompt = named && named.subject_id === other.subject_id
+            ? dmCallConfirm.render(other, { conversationId: id, dismiss: `/messages/${id}` }) : '';
+        const callForm = canCall && !callPrompt
             ? `<form class="oc-inline oc-dm-call" method="post" action="/messages/${id}/call"><button type="submit" class="oc-icon-btn" aria-label="Call ${otherName}" title="Call ${otherName}">${IC.phone}<span class="oc-call-label">Call</span></button></form>` : '';
         // The DMs down the side, so the conversation can be swapped without going back (the app shell).
         const convs = await dm.getConversations(me.id);
@@ -987,6 +1055,7 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
         const dmUnread = dms.reduce((n, d) => n + (d.current ? 0 : d.unread), 0);
         await page(req, res, 200, {
             actor, shell: true, title, path: `/messages/${id}`, active: 'messages', robots: 'noindex, nofollow', script: true, footer: 'none',
+            scripts: callPrompt ? ['dm-call-confirm.js'] : [],
             // A DM never gets a view ref and never writes a room audience row (views plan step 5, Task 20): a DM is
             // private to its two people, so no DM id is ever put in Media or in room_audience_opens.
             page: { view: 'dm', conversation: id, messageView: view, latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: dmPage.more, me: me.id, other: other ? { id: other.id, username: other.username || '' } : null },
@@ -994,7 +1063,7 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
                 rail: shell.rail({ home: true, dmUnread, servers: shell.railServers(mineServers) }),
                 side: shell.sideHome({ dms, friends: contacts.friends, requests: contacts.requests, you: { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } }),
                 sideLabel: 'Home',
-                main: `${ui.head({ title: other ? `<span${nameAttr({ subject: other.subject_id }, other.username)}>${esc(other.display_name || other.username)}</span>` : esc(title), sub: `<span id="oc-dm-status">${subLine}</span>`, avatar, back: { href: '/messages', label: 'All chats', list: true }, actions: [callForm, tools].filter(Boolean), cls: 'oc-dm-head' })}${error}
+                main: `${ui.head({ title: other ? `<span${nameAttr({ subject: other.subject_id }, other.username)}>${esc(other.display_name || other.username)}</span>` : esc(title), sub: `<span id="oc-dm-status">${subLine}</span>`, avatar, back: { href: '/messages', label: 'All chats', list: true }, actions: [callForm, tools].filter(Boolean), cls: 'oc-dm-head' })}${callPrompt}${error}
 <ol class="oc-feed oc-room-feed${view === 'bubbles' ? ' oc-bubbles' : ''}" id="oc-feed" aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${msgs.map((m) => dmMessage(m, me, view)).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
 ${composer}`,
                 mainLabel: title,
@@ -1004,10 +1073,8 @@ ${composer}`,
 
     // Ring the other person of a 1:1 conversation through the call-user route (its limits, block check and ring
     // lifecycle), then wait for them on the call's page.
-    router.post('/messages/:id/call', formLimit, sameSite, async (req, res, next) => {
-        const actor = await needUser(req, res); if (!actor) return;
+    async function ringDm(req, res, next, actor, id, expectedSubject) {
         const me = actor.user;
-        const id = parseInt(req.params.id, 10);
         if (!Number.isInteger(id) || !await dm.isParticipant(id, me.id)) return res.redirect(303, '/messages');
         const back = (error) => res.redirect(303, `/messages/${id}?error=${encodeURIComponent(error)}`);
         if (!require('../config').calls.enabled) return back('Calls are not available right now.');
@@ -1015,12 +1082,21 @@ ${composer}`,
         const others = (await dm.getParticipants(id)).filter((p) => p.id !== me.id);
         if (!conv || conv.is_group || others.length !== 1) return back('Only a one-to-one conversation has someone to call.');
         const other = others[0];
+        if (expectedSubject && other.subject_id !== expectedSubject) return back('Recipient unavailable');
         req.headers.authorization = `Bearer ${req.cookies.ov_token}`;
         return apiBridge(require('../calls/routes'), '/voice-channels/call-user', {
-            body: () => ({ user_id: other.id }),
+            body: () => ({ user_id: other.id, ...(expectedSubject ? { subject_id: expectedSubject } : {}) }),
             ok: (r, s, d) => (d.channel && d.channel.id ? s.redirect(303, `/call/${encodeURIComponent(d.channel.id)}?to=${Number(other.id)}&from=${id}`) : back('The call could not start.')),
             fail: (r, s, status, error) => back(error),
         })(req, res, next);
+    }
+    router.post('/messages/:id/call', formLimit, sameSite, async (req, res, next) => {
+        const actor = await needUser(req, res); if (!actor) return;
+        const confirmation = req.body?.confirm_subject;
+        if (confirmation !== undefined && (!isSubject(confirmation) || !siteOrigin || req.get('origin') !== siteOrigin)) {
+            return res.status(403).type('text').send('Confirm the call on Chat.');
+        }
+        return ringDm(req, res, next, actor, parseInt(req.params.id, 10), confirmation);
     });
 
     router.get('/call/:channel', async (req, res) => {
@@ -1591,6 +1667,7 @@ ${people}
                 sharedSeo.jsonLd.breadcrumbs([{ name: 'OpenVibe.Chat', url: `${config.web.baseUrl}/` }, { name: 'Free chat rooms', url: `${config.web.baseUrl}/rooms` }, { name: room.name, url: `${config.web.baseUrl}/r/${room.slug}` }]),
             ] : undefined,
             page: { view: 'room', room: room.slug, kind: room.kind, pics: pictures.enabled() ? pictures.publicUrl() : null, ai: ais.map((a) => a.handle), latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: roomPage.more, me: me ? me.id : null, moderate: can.moderate, post: can.post, role: can.role,
+                roomBan: can.moderate && !room.server_id && Number(room.assistant) !== 1, roomOwner: isSubject(room.owner_subject) ? room.owner_subject : null,
                 openRef: { service: 'chat', kind: 'room', id: String(room.id), site: 'chat', ...(typeof room.owner_subject === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(room.owner_subject) ? { creator: room.owner_subject } : {}) },
                 ...(callReady ? { call: { channel: `room-${room.slug}`, join: can.join, talk: can.talk } } : {}) },
             body: shell.shell({

@@ -137,7 +137,10 @@ router.post('/voice-channels/call-user', requireAuth, ringLimit, async (req, res
         const targetUsername = String(req.body?.username || '').trim();
 
         const targetUser = await findUser(targetUserId, targetUsername);
-        if (!targetUser) return res.status(404).json({ error: 'User not found' });
+        const subject = req.body?.subject_id;
+        if (!targetUser || (subject !== undefined && (!require('../chat/references').isSubject(subject) || targetUser.subject_id !== subject))) {
+            return res.status(404).json({ error: 'User not found' });
+        }
         if (targetUser.id === req.user.id) return res.status(400).json({ error: 'You cannot call yourself' });
         try { if (dm.isBlockedEither && await dm.isBlockedEither(req.user.id, targetUser.id)) return res.status(403).json({ error: 'You cannot call this user' }); } catch { /* */ }
 

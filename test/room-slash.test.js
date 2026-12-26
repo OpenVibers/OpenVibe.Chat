@@ -97,4 +97,14 @@ t('timeouts require rank and block posts, with an audit row', async () => {
     assert.strictEqual((await api('POST', `/api/chat/rooms/${room}/messages`, other, { message: '/nick Nope' })).status, 403);
 });
 
+t('the person-card timeout uses the same command and audit with an immutable recipient', async () => {
+    const target = h.addUser('commandtarget', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(target.id));
+    await api('POST', `/api/chat/servers/${slug}/join`, target);
+    const command = await api('POST', `/api/chat/rooms/${room}/messages`, owner, { message: `/timeout ${target.subject_id} 300` });
+    assert.deepStrictEqual([command.status, command.body.reply], [200, 'commandtarget timed out for 300s.']);
+    const log = await h.db.get("SELECT actor_user_id, target_user_id FROM moderation_actions WHERE action_type = 'server_timeout' AND target_user_id = ?", [target.id]);
+    assert.deepStrictEqual([Number(log.actor_user_id), Number(log.target_user_id)], [owner.id, target.id]);
+});
+
 t.run(async () => { if (h) await h.close(); });
