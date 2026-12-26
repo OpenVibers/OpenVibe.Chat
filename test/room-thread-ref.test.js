@@ -120,7 +120,7 @@ t('new Vibe rooms mint a reference and legacy or renamed rows heal once without 
 });
 
 // existing-main-upgrade-and-both-orders: the migration runner refuses a file numbered below one already applied, so
-// this migration must come after every migration main has shipped, and it must agree with #967's channel migration
+// a database migrated with every file numbered below this one must take it, and it must agree with #967's channel migration
 // (servers.js: the same column and unique index) whichever of the two is merged, and so numbered, first.
 t('existing-main-upgrade-and-both-orders: a database at main upgrades, and either order with the channel migration works', async () => {
     const fs = require('node:fs');
@@ -135,7 +135,8 @@ t('existing-main-upgrade-and-both-orders: a database at main upgrades, and eithe
     const idOf = (f) => f.split('_')[0];
     const numbers = files.map(idOf);
     assert.deepStrictEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], 'no two migrations share a number (the runner refuses to boot)');
-    const mainFiles = files.filter((f) => f !== ours);
+    // The database at main is every file numbered below ours; a migration someone adds later is not main's.
+    const mainFiles = files.filter((f) => idOf(f) < idOf(ours));
     const last = idOf(mainFiles[mainFiles.length - 1]);
     assert.ok(idOf(ours) > last, `${ours} is numbered after main's last migration ${mainFiles[mainFiles.length - 1]}`);
     const width = idOf(ours).length;
