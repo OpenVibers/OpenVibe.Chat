@@ -689,6 +689,15 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 /* A room (server/web/pages.js /r/:slug): a compact header with icon buttons, the messages filling the screen, the
    composer docked under them with the picture button beside it. */
 .oc-room-head { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; }
+/* Today's AI timeline strip under Global's head (insight-block dayStrip): one
+   horizontally scrolling row of moments; the Full day link lands on the
+   archive day page. Native scroll stays the scroller (ov-scroll overlays it). */
+.oc-global-dayline { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; padding: 6px 0 2px; border-bottom: 1px solid var(--oc-line, color-mix(in srgb, currentColor 12%, transparent)); font-size: 0.82rem; }
+.oc-global-dayline-label { flex: none; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; font-size: 0.7rem; opacity: 0.75; }
+.oc-global-dayline ol { display: flex; gap: 14px; margin: 0; padding: 0 0 4px; list-style: none; overflow-x: auto; white-space: nowrap; scrollbar-width: thin; }
+.oc-global-dayline li { flex: none; }
+.oc-global-dayline time { font-variant-numeric: tabular-nums; opacity: 0.7; margin-right: 4px; }
+.oc-global-dayline a { flex: none; }
 .oc-room-head > .oc-icon-btn { margin-left: -8px; }
 .oc-room-id { flex: 1; min-width: 0; }
 .oc-room-id h1 { margin: 0; font-size: clamp(1.1rem, 4vw, 1.4rem); min-width: 0; overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }

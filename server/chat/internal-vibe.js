@@ -107,14 +107,15 @@ function wordCount(text) {
  * more than Bot speaks (SPOKEN_MAX characters, the notice kept inside it). Too long: cut back to the last sentence's end
  * when that keeps at least half, else after the last whole word with "…" (inside one word only when a single word is
  * longer than Bot speaks, and then between graphemes), then the notice: REST, or STOPPED_REST for a stopped answer.
+ * `notice` given (a room AI member's answer, server/rooms/ai-members.js): that notice instead, and no stopped answers.
  */
-function capWords(text, max, { stopped = false } = {}) {
+function capWords(text, max, { stopped = false, notice: own = null } = {}) {
     const s = String(text || '').trim();
     if (!(max > 0)) return s;
     if (s.length <= SPOKEN_MAX && wordCount(s) <= max) return s;
-    stopped = stopped || s.endsWith(STOPPED_TAIL);
+    stopped = own === null && (stopped || s.endsWith(STOPPED_TAIL));
     const body = stopped && s.endsWith(STOPPED_TAIL) ? s.slice(0, -STOPPED_TAIL.length).trimEnd() : s;
-    let notice = stopped ? STOPPED_REST : REST;
+    let notice = own !== null ? own : stopped ? STOPPED_REST : REST;
     if (wordCount(notice) >= max) notice = '';   // config keeps max at 20 or more; below the notice's own words, no notice
     const words = max - wordCount(notice);
     const room = SPOKEN_MAX - notice.length - 2;   // the line break before the notice, and "…"

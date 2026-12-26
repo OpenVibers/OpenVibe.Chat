@@ -66,6 +66,9 @@ t('export, then erase and confirm', async () => {
     await d.prepare("INSERT INTO chat_messages (user_id, username, message, channel_user_id, subject_id) VALUES (?, 'dana', 'hi otto', ?, ?), (?, 'otto', 'hi dana', ?, ?), (?, 'dana_old', 'old me', ?, ?)")
         .run(dana.id, otto.id, dana.subject_id, otto.id, dana.id, otto.subject_id, old.id, otto.id, old.subject_id);
     await d.prepare("INSERT INTO room_audience_opens (room_key, day, person) VALUES ('7', '2026-12-15', ?), ('7', '2026-12-14', ?), ('7', '2026-12-15', 'a:0123456789abcdef0123456789abcdef')").run(`u:${dana.subject_id}`, `u:${old.subject_id}`);
+    const lines = await d.prepare('SELECT id, user_id, channel_user_id FROM chat_messages ORDER BY id').all();
+    for (const row of lines) await d.prepare('INSERT INTO channel_send_receipts (channel_user_id,user_id,send_id,message_id) VALUES (?,?,?,?)')
+        .run(row.channel_user_id, row.user_id, require('node:crypto').randomUUID(), row.id);
     const pair = (await h.http('POST', '/api/dm/conversations', { token: dana.token, body: { user_ids: [otto.id] } })).body.conversation.id;
     assert.ok((await h.http('POST', `/api/dm/conversations/${pair}/messages`, { token: dana.token, body: { message: 'psst' } })).status < 300);
     assert.ok((await h.http('POST', `/api/dm/conversations/${pair}/messages`, { token: otto.token, body: { message: 'what' } })).status < 300);
@@ -102,6 +105,8 @@ t('export, then erase and confirm', async () => {
     assert.ok(validate('network.account-export-part@1', part).valid, JSON.stringify(validate('network.account-export-part@1', part).errors));
     const files = Object.fromEntries(part.files.map((f) => [f.name, f.content]));
     assert.deepStrictEqual(files['chat_messages.json'].map((m) => m.message), ['hi otto']);
+    assert.deepStrictEqual(files['channel_send_receipts.json'].map((r) => [Number(r.channel_user_id), Number(r.message_id), Object.hasOwn(r, 'send_id')]),
+        [[otto.id, Number(lines.find((r) => Number(r.user_id) === dana.id).id), false]], 'only the sender’s receipt, without its retry token');
     assert.deepStrictEqual(files['direct_messages.json'].map((m) => m.message), ['psst']);
     assert.ok(files['moderation_on_you.json'][0] && !('actor_user_id' in files['moderation_on_you.json'][0]), "moderation on them, without who acted");
     assert.deepStrictEqual(files['chat_app_links.json'].map((l) => l.service_user_id), ['123'], 'her linked chat account');
@@ -121,6 +126,7 @@ t('export, then erase and confirm', async () => {
     failNext = true;
     await assert.rejects(accountData.apply(del, { send }), /confirmation refused: 503/);
     const q = async (sql, ...a) => await d.prepare(sql).all(...a);
+    assert.equal((await q('SELECT * FROM channel_send_receipts')).length, 0, 'erase own and alias receipts plus receipts targeting the deleted channel');
     assert.deepStrictEqual((await q('SELECT message FROM chat_messages ORDER BY id')).map((m) => m.message), ['hi dana'], "hers and the alias's gone; otto's stays");
     assert.deepStrictEqual((await q('SELECT message FROM dm_messages ORDER BY id')).map((m) => m.message), ['what'], 'the DM she sent goes, his reply stays');
     assert.deepStrictEqual((await q('SELECT user_id FROM dm_participants WHERE conversation_id = ?', pair)).map((p) => p.user_id), [otto.id]);

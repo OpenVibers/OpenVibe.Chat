@@ -491,7 +491,7 @@ async function latestStreamIdForUser(userId) {
     return (await db.get('SELECT id FROM ctx_streams WHERE user_id = ? ORDER BY id DESC LIMIT 1', [userId]))?.id || null;
 }
 async function getLiveStreamsByUserId(userId) {
-    return await db.all(`${STREAM_SELECT} WHERE s.user_id = ? AND s.is_live = 1 ORDER BY s.started_at DESC`, [userId]);
+    return await db.all(`${STREAM_SELECT} WHERE s.user_id = ? AND s.is_live = 1 ORDER BY s.started_at DESC, s.id DESC`, [userId]);
 }
 async function getStreamsByUserId(userId, limit = 50) {
     return await db.all(`${STREAM_SELECT} WHERE s.user_id = ? ORDER BY s.created_at DESC LIMIT ?`, [userId, limit]);
@@ -978,6 +978,9 @@ function onStreamLive(fn) { _liveListeners.add(fn); return () => _liveListeners.
 // stream this process saw live leaves Live's active list.
 const _endedListeners = new Set();
 function onStreamEnded(fn) { _endedListeners.add(fn); return () => _endedListeners.delete(fn); }
+// And everyone who checks after each sync (the embedded channel rooms' stream identity, chat-server.js), after the ended ones.
+const _streamSyncListeners = new Set();
+function onStreamSync(fn) { _streamSyncListeners.add(fn); return () => _streamSyncListeners.delete(fn); }
 
 async function syncActiveStreams() {
     const data = await read('/streams/active');
@@ -1001,6 +1004,9 @@ async function syncActiveStreams() {
         for (const fn of _endedListeners) {
             try { await fn(id); } catch (err) { console.warn('[LiveContext] stream ended listener:', err.message); }
         }
+    }
+    for (const fn of _streamSyncListeners) {
+        try { await fn(); } catch (err) { console.warn('[LiveContext] stream sync listener:', err.message); }
     }
 }
 
@@ -1121,7 +1127,12 @@ const effects = {
     logIp(entry) { if (entry && entry.ip && entry.ip !== 'unknown') { _ipLog.push(entry); if (_ipLog.length > 5000) _ipLog.splice(0, _ipLog.length - 5000); } },
     viewerCount(streamId, count) { if (streamId) _viewerCounts.set(String(streamId), count); },
     viewerSnapshot(streamId, count, chatActivity) { _snapshots.push({ stream_id: streamId, viewer_count: count, chat_messages_5m: chatActivity }); },
-    setUserColor: (userId, color) => effect('user-color', { user_id: userId, color }).then(async (r) => { await db.run('UPDATE ctx_users SET profile_color = ? WHERE id = ?', [color, userId]); return r; }),
+    setUserColor: async (userId, color) => {
+        const result = await effect('user-color', { user_id: userId, color });
+        if (result?.ok !== true) throw new LiveError(0, 'Live did not confirm the color change');
+        await db.run('UPDATE ctx_users SET profile_color = ? WHERE id = ?', [color, userId]);
+        return result;
+    },
     // The ban is in Chat's cache before the moderator is answered (and before their next check).
     ban: (body) => effect('ban', body).then((r) => invalidateBans().then(() => r)),
     // /slow and alert sounds: Chat writes channel_moderation_settings itself (C-04 done; the callers
@@ -1193,7 +1204,7 @@ module.exports = {
     emoteSources, setChannelEmoteSources,
     // policy
     getChannelModerationSettings, isChannelModerator, channelLanguage, getChannelAlertSoundsByUser, ensurePolicy, invalidateChannel,
-    reloadPolicy, onChannelSettings, onStreamLive, onStreamEnded, defaultModerationSettings,
+    reloadPolicy, onChannelSettings, onStreamLive, onStreamEnded, onStreamSync, defaultModerationSettings,
     // subscriptions (sub-only chat)
     isSubscriber, subscriberState, ensureSubscriber,
     // bans, follows, approvals, decor
