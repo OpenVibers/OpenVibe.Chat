@@ -43,7 +43,7 @@ const rateLimit = require('express-rate-limit');
 const ovServe = require('openvibe-shared/serve');
 const frame = require('openvibe-shared/frame');
 const cache = require('openvibe-shared/cache-policy');
-const { renderPage, contentSecurityPolicy, inlineScriptHashes, assetVersion, esc, SITE_NAME } = require('./layout');
+const { renderPage, legalPages, contentSecurityPolicy, inlineScriptHashes, assetVersion, esc, SITE_NAME } = require('./layout');
 const { insightBlock, insightTicker } = require('./insight-block');
 const { globalToolbar, globalNavigation } = require('./global-toolbar');
 const { createSessionRoutes } = require('./session');
@@ -2056,7 +2056,7 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
         body: frame.updatesBody({ service: 'chat', siteName: `${SITE_NAME} and Party` }) + `<script src="${ovServe.url('shipped.js')}" defer></script>`,
     }));
     // ── Terms, privacy and DMCA for this site (openvibe-shared/legal): the Frame's footer links them here ──
-    { const legal = require('openvibe-shared/legal'); router.get(legal.PATHS, legal.handler({ id: 'chat', service: 'chat', host: 'openvibe.chat', name: SITE_NAME, profile: 'ugc' })); }
+    router.get(require('openvibe-shared/legal').PATHS, legalPages());
     // ── robots.txt, llms.txt, sitemap.xml: server/web/discovery.js, the shared SEO kit ──
     router.use(createDiscoveryRoutes({ config }));
 

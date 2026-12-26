@@ -19,6 +19,14 @@ const INSTALL_LINKS = [
     `<link rel="manifest" href="${ovServe.manifestUrl('chat')}">`,
 ].join('\n');
 const frame = require('openvibe-shared/frame');
+// The look before first paint (the owner, 12-25: the page flashes; plan L42, as on OpenVibe.Live). theme-loader.js
+// loads deferred, and until it ran only Shared's critical script (app-icon headTags) painted, and only a theme the
+// visitor picked (ov_theme): a visitor on the default look saw Chat's blue fallbacks turn teal, and one whose painted
+// look is not ov_theme's (Auto light and dark, a season) saw it change too. look-boot paints what this browser painted
+// last here (ov_paint, kept by theme-loader.js), or the look a link from another OpenVibe page carried. It comes after
+// the critical script, so a browser from before it (ov_theme, no ov_paint yet) keeps that paint, and before any
+// stylesheet. Not in a frame: embed-app.js puts the host's look on there.
+const LOOK_BOOT = require('openvibe-shared/look-boot').tag();
 
 const SITE_NAME = 'OpenVibe.Chat';
 const NETWORK_URL = 'https://openvibe.network';
@@ -223,6 +231,7 @@ function renderPage(o) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 ${head}
 ${appIcon.headTags({ site: 'network' })}
+${o.embedded ? '' : LOOK_BOOT}
 ${INSTALL_LINKS}
 <link rel="stylesheet" href="${asset('chat.css')}">
 ${chatAiMark ? `<link rel="stylesheet" href="${ovServe.url('chat-ai-mark.css')}">` : ''}
@@ -285,4 +294,20 @@ document.addEventListener('DOMContentLoaded', function () {
     return o.nonce ? html.replace(/<script>/g, `<script nonce="${o.nonce}">`) : html;
 }
 
-module.exports = { renderPage, contentSecurityPolicy, inlineScriptHashes, SPECULATION_RULES, asset, assetVersion, esc, SITE_NAME, DEFAULT_DESCRIPTION, NETWORK_URL };
+/**
+ * Terms, privacy and DMCA for this site (openvibe-shared/legal, the Frame's footer links them): Shared's page with
+ * look-boot after its critical script and before its deferred theme loader, as on renderPage's pages and on
+ * OpenVibe.Live's legal pages. Anything that is not that page (open stats' JSON) passes as it is.
+ */
+function legalPages() {
+    const legal = require('openvibe-shared/legal');
+    const ovLegal = legal.handler({ id: 'chat', service: 'chat', host: 'openvibe.chat', name: SITE_NAME, profile: 'ugc' });
+    const at = '<script src="/shared/theme-loader.js" defer></script>';
+    return function chatLegal(req, res, next) {
+        const send = res.send.bind(res);
+        res.send = (body) => send(typeof body === 'string' && body.includes(at) ? body.replace(at, () => LOOK_BOOT + at) : body);
+        return ovLegal(req, res, next);
+    };
+}
+
+module.exports = { renderPage, legalPages, contentSecurityPolicy, inlineScriptHashes, SPECULATION_RULES, asset, assetVersion, esc, SITE_NAME, DEFAULT_DESCRIPTION, NETWORK_URL };
