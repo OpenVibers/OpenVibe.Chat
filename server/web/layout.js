@@ -163,7 +163,10 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
         // (Shared ov-composer.js); without it every DM and room attachment failed as "The file did not upload" (12-13).
         `connect-src 'self' ${wsOrigin} https://openvibe.chat https://openvibe.media https://openvibe.actor https://openvibe.network https://openvibe.quest wss://openvibe.network https://openvibe.events wss://openvibe.events https://cloudflareinsights.com`,
         // A workspace room's shared screen: a screen share page from OpenVibe.Bot (rooms.screen_url).
-        `frame-src 'self' https://openvibe.bot https://*.openvibe.link https://openvibe.network${partyProviders ? ' https://www.youtube-nocookie.com https://player.twitch.tv https://embed.twitch.tv' : ''}`,
+        // https://openvibe.chat: the shared mini-player's chat embeds Chat's channel room on every site
+        // it follows people to — on Chat's other host (openvibe.party, the party pages) 'self' is the
+        // party origin, so the Chat frame needs naming here too (Shared #933 review).
+        `frame-src 'self' https://openvibe.bot https://openvibe.chat https://*.openvibe.link https://openvibe.network${partyProviders ? ' https://www.youtube-nocookie.com https://player.twitch.tv https://embed.twitch.tv' : ''}`,
         // In another OpenVibe site's frame (app-embed-pages.js): those sites; otherwise this one only.
         `frame-ancestors ${frameAncestors}`,
         "base-uri 'self'",

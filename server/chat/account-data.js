@@ -52,6 +52,8 @@ async function liveIds(d, subjects) {
 const LIMIT = ROW_LIMIT + 1;
 const EXPORTS = [
     ['chat_messages.json', `SELECT * FROM chat_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
+    // The private retry UUID is protocol state, not exported. Only the sender receives their receipt metadata.
+    ['channel_send_receipts.json', `SELECT channel_user_id, message_id FROM channel_send_receipts WHERE user_id = ANY(@ids) ORDER BY message_id DESC LIMIT ${LIMIT}`],
     ['person_chat_memory.json', `SELECT * FROM person_chat_memory WHERE user_id = ANY(@ids) ORDER BY period_start DESC LIMIT ${LIMIT}`],
     ['person_chat_memory_settings.json', `SELECT * FROM person_chat_memory_settings WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
     ['room_messages.json', `SELECT * FROM room_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
@@ -158,6 +160,7 @@ async function exportPart(d, subject) {
 
 // [erased key, DELETE]: in this order, in one transaction.
 const ERASE_FIRST = [
+    [null, 'DELETE FROM channel_send_receipts WHERE user_id = ANY(@ids) OR channel_user_id = ANY(@ids)'],
     ['messages', 'DELETE FROM chat_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids)'],
     ['room_messages', 'DELETE FROM room_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids)'],
     ['direct_messages', 'DELETE FROM dm_messages WHERE sender_subject_id = ANY(@s) OR sender_id = ANY(@ids)'],

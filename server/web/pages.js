@@ -44,7 +44,7 @@ const ovServe = require('openvibe-shared/serve');
 const frame = require('openvibe-shared/frame');
 const cache = require('openvibe-shared/cache-policy');
 const { renderPage, legalPages, contentSecurityPolicy, inlineScriptHashes, assetVersion, esc, SITE_NAME } = require('./layout');
-const { insightBlock, insightTicker } = require('./insight-block');
+const { insightBlock, insightTicker, dayStrip } = require('./insight-block');
 const { globalToolbar, globalNavigation } = require('./global-toolbar');
 const { createSessionRoutes } = require('./session');
 const { createDiscoveryRoutes, homeJsonLd } = require('./discovery');
@@ -490,6 +490,13 @@ ${about ? `<p>${esc(about)}</p>
         // never waits on OpenVibe.AI. Public like the room: signed out too.
         const insight = await require('../chat/room-insight').global().catch(() => null);
         const insightHtml = insight ? insightBlock(insight) : '';
+        // Today's AI timeline strip (insight-block dayStrip): the stored global
+        // events since UTC midnight, one local read; quiet days render nothing.
+        const dayNow = new Date();
+        const dayStartMs = Date.UTC(dayNow.getUTCFullYear(), dayNow.getUTCMonth(), dayNow.getUTCDate());
+        // Full day goes to /logs/global/<day> only for a viewer that page opens for (archive on, or staff-only and let in).
+        const fullDay = require('../archive/access').canOpenArchive(config, actor);
+        const dayLineHtml = dayStrip(await db.getChatTimelineEvents({ scope: 'global', since: dayStartMs, limit: 60 }).catch(() => []), dayNow, { fullDay });
         // Around the room: the real activity (server/web/home.js, read once a minute). Someone signed in gets the app: the
         // room first at the screen's height, Ask Vibe in one line, compact lists, and no introduction or questions (those,
         // the hero and the full footer, are for people who are new here, and for search).
@@ -546,7 +553,7 @@ ${about ? `<p>${esc(about)}</p>
                 rail: shell.rail({ global: true, anon: !me, dmUnread: dms.reduce((n, d) => n + d.unread, 0), servers: shell.railServers(mineServers) }),
                 // The rail belongs to this same page. Opening it keeps Global selected and the feed mounted.
                 panel: globalNavOpen ? 'side' : 'main', side: globalNavigation(), sideLabel: 'Global chat navigation',
-                main: `${globalToolbar({ me, insight, navOpen: globalNavOpen })}${insight ? insightTicker(insight) : ''}
+                main: `${globalToolbar({ me, insight, navOpen: globalNavOpen })}${insight ? insightTicker(insight) : ''}${dayLineHtml}
 ${error}
 ${feedList}
 ${composer}`,
@@ -570,7 +577,7 @@ ${composer}`,
 ${parts.stats}</header>
 ${parts.vibe}
 <section class="oc-room" aria-labelledby="oc-h">
-<div class="oc-room-title"><h2 id="oc-h">Global chat</h2><button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}</div>${insight ? insightTicker(insight) : ''}
+<div class="oc-room-title"><h2 id="oc-h">Global chat</h2><button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}</div>${insight ? insightTicker(insight) : ''}${dayLineHtml}
 <p class="oc-muted">One room for everyone on OpenVibe: streamers, viewers and players, from every site. <span class="oc-live" id="oc-live" hidden>● live</span></p>
 ${error}
 ${feedList}
@@ -2047,6 +2054,50 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
     require('./inbox-pages').mountInboxPages(router, { page, viewerOf, needUser, sameSite, formLimit, notice, config });
     require('./room-embed-pages').mountRoomEmbedPages(router, { viewerOf, sameSite, config });
     require('./app-embed-pages').mountAppEmbedPages(router, { viewerOf, config });
+    // ── A Live channel's chat room, built to be framed (M8-PIPCHAT): the shared mini-player (overlay.js)
+    // opens this page in its side sheet on any OpenVibe site, through ov-chat-embed's bootstrap, which signs
+    // the frame in with the framing site's Network token and points frame-ancestors at that site alone
+    // (page()'s embedded branch above). The room is the channel room Live's client joins on /ws/chat by
+    // streamer (`join {channel}` — chat-server.js), so the player and the channel popout share one room.
+    // Signed out it is read-only: history without a composer.
+    router.get('/channel/:username', async (req, res, next) => {
+        try {
+            const username = String(req.params.username || '');
+            if (!/^[A-Za-z0-9._-]{1,80}$/.test(username)) return res.status(404).type('text').send('No such channel');
+            // The regular channel resolver (chat-server.js's _channelOwnerByName): a cold but valid
+            // channel — its owner not yet in this projection — resolves through Live instead of 404ing.
+            const owner = await ctx.ensureUserByUsername(username).catch(() => null);
+            if (!owner || !owner.id) return res.status(404).type('text').send('No such channel');
+            const actor = await viewerOf(req).catch(() => null);
+            const me = actor && actor.kind === 'user' ? actor.user : null;
+            const { visibleChannelRows, channelStream } = require('../chat/channel-history');
+            const [rows, liveRow] = await Promise.all([
+                historyStore.page(`channel:${owner.id}`, { limit: 50, fresh: true })
+                    .then(({ messages }) => visibleChannelRows(me, messages)).catch(() => []),
+                channelStream(owner.id).catch(() => null),
+            ]);
+            const name = owner.display_name || owner.username;
+            const avatar = ui.initials(name, null, { large: true, avatarUrl: owner.avatar_url || '' });
+            // Disabled in the served HTML too: Send arms only when the socket confirms auth+room
+            // (channel-embed.js), so even before/without JS the box cannot send as the wrong person.
+            const composer = me
+                ? shell.composer({ action: req.path, label: `Message ${name}`, placeholder: `Message ${name}…`, disabled: true })
+                : `<p class="oc-muted oc-channel-signin">Sign in to chat in ${esc(name)}'s channel. <a href="/auth/login?next=${encodeURIComponent(req.path)}">Sign in</a></p>`;
+            await page(req, res, 200, {
+                actor, shell: true, title: `${name} — channel chat`, path: req.path, robots: 'noindex, nofollow', script: false, footer: 'none', scripts: ['channel-embed.js'],
+                page: { view: 'channel', channel: owner.username, channelUserId: owner.id, subjectId: owner.subject_id || null, communityUrl: config.web.communityUrl, streamId: liveRow && liveRow.is_live ? liveRow.id : null, me: me ? me.id : null },
+                body: `<div class="oc-channel-page">${shell.shell({
+                    side: '<button type="button" class="oc-channel-return" data-oc-panel="main">Back to channel chat</button>' + shell.sideHome({ dms: [], friends: null, requests: null, you: me ? { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } : null }),
+                    sideLabel: 'Home',
+                    main: `${ui.head({ title: `<span${nameAttr({ subject: owner.subject_id }, owner.username)}>${esc(name)}</span>`, sub: liveRow && liveRow.is_live ? '<span id="oc-channel-status">Live now</span>' : `<span id="oc-channel-status">@${esc(owner.username)}</span>`, avatar, actions: ['<button type="button" class="oc-button oc-tolist oc-channel-nav" data-oc-panel="side" aria-expanded="false">All chats</button>'], cls: 'oc-dm-head' })}
+<ol class="oc-feed oc-room-feed" id="oc-feed" aria-live="polite" aria-label="Channel chat">${rows.slice().reverse().map((m) => globalMessage(m)).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
+<p class="oc-muted oc-channel-note" id="oc-channel-note" role="status" hidden></p>
+${composer}`,
+                    mainLabel: `${name} channel chat`,
+                })}</div>`,
+            });
+        } catch (err) { next(err); }
+    });
     require('./developer-pages').mountDeveloperPages(router, { page, config });
     require('./feed-pages').mountFeedPages(router, { page, needUser, sameSite, formLimit, notice, config });
     require('./server-pages').mountServerPages(router, { page, needUser, viewerOf, sameSite, formLimit, notice, roomMessage, callPanel, applyRoomChange, pictureComposer, config });
