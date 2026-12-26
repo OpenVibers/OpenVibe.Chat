@@ -24,21 +24,31 @@ const lookBoot = require('openvibe-shared/look-boot');
 // the head starts with one script that paints what the loader is about to paint:
 // - Shared's look-boot: the look this browser last painted here (ov_paint, which theme-loader.js writes after every
 //   paint), or the one a link from another OpenVibe page carried (?ov_look=).
-// - A link whose theme choice is older than the one kept here is not shown: theme-loader.js keeps the newer choice
-//   (adoptLook: the link's only when its date is later), so look-boot reads the address as if it had no ov_look.
-//   The same for the display (ov_display: a season, light or dark by the device, change the colours too) when the
-//   link's theme is not newer either: then the loader keeps all of this site's own look.
+// - theme-loader.js takes the theme and the display (ov_display: a season, light or dark by the device, change the
+//   colours too) from a link each on its own, the link's only when its date is later (adoptLook). The first paint
+//   shows the one record that already is that look, read for each pair: here's theme and display: this site's own
+//   (ov_paint, look-boot reads the address as if it had no ov_look). The link's both: the link's paint. Mixed, with one
+//   built-in theme on both sides (Vibe here and there): the paint of the side whose display wins is that look (the
+//   link's display, turned seasons off: the link; here's: ov_paint). Mixed with two themes no record is that look:
+//   here's theme with the link's newer display paints only the theme picked here (the ov_theme script below, no
+//   season or mode a stale ov_paint still carries); the link's newer theme with here's display keeps the link's paint
+//   (the theme that will show; the loader then sets this site's display).
 // - Shared's ov_theme script (the theme the visitor picked, from its head tags) runs only when look-boot painted
 //   nothing: no ov_paint yet, a season whose dates are over (look-boot leaves it for the loader), a record with no
 //   colour. It never paints over what look-boot painted, and it is taken out of the head tags so it runs only here.
 let THEME_JS = '';
 const FRAME_HEAD = appIcon.headTags({ site: 'network' }).replace(/<script>([\s\S]*?)<\/script>/, (m, js) => { THEME_JS = js; return ''; });
-const LINK_IF_NEWER = "var m=/[?&]ov_look=([^&#]+)/.exec(location.search);if(m){var L=JSON.parse(atob(decodeURIComponent(m[1]).replace(/-/g,'+').replace(/_/g,'/'))),"
+// Only a link both look-boot and the loader read (after an OpenVibe page, version 1) is weighed: any other is no link.
+const LINK_IF_NEWER = "ls=localStorage;var m=/[?&]ov_look=([^&#]+)/.exec(location.search);"
+    + "if(m&&m[1].length<4000&&document.referrer&&/(^|\\.)(openvibe\\.[a-z]{2,12}|openre\\.stream)$/i.test(new URL(document.referrer).hostname)){"
+    + "var L=JSON.parse(atob(decodeURIComponent(m[1]).replace(/-/g,'+').replace(/_/g,'/')));if(!L||L.v!==1)throw 0;var "
     + "T=JSON.parse(localStorage.getItem('ov_theme')||'null'),at=T&&Number(T.at)>0?Number(T.at):0,ta=Number(L&&L.ta)||0,now=Date.now();if(ta>now+60000)ta=now;"
     + "var D=JSON.parse(localStorage.getItem('ov_display')||'null'),dl=D&&Number(D.at)>0?Number(D.at):0,da=Number(L&&L.da)||0;if(da>now+60000)da=now;"
-    + "if(at>ta||(at===ta&&dl>da))loc={search:''}}";
-const LOOK_BOOT = `<script>(function(){var d=document.documentElement,n=d.style.length,loc=location;try{${LINK_IF_NEWER}}catch(e){}`
-    + `(function(location){${lookBoot.BOOT}})(loc);if(d.style.length>n)return;${THEME_JS}})();</script>`;
+    + "var id=T&&String(T.id||T.slug||''),same=!!id&&!T.custom&&!L.c&&id===String(L.t||''),ld=da>dl;"
+    + "if(at>ta){if(!ld)loc={search:''};else if(!same){loc={search:''};ls={getItem:function(){return null}}}}"
+    + "else if(at===ta){if(dl>da)loc={search:''}}else if(dl>da&&same)loc={search:''}}";
+const LOOK_BOOT = `<script>(function(){var d=document.documentElement,n=d.style.length,loc=location,ls;try{${LINK_IF_NEWER}}catch(e){}`
+    + `(function(location,localStorage){${lookBoot.BOOT}})(loc,ls);if(d.style.length>n)return;${THEME_JS}})();</script>`;
 
 const SITE_NAME = 'OpenVibe.Chat';
 const NETWORK_URL = 'https://openvibe.network';

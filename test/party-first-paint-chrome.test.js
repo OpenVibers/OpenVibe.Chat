@@ -178,7 +178,32 @@ const LIGHT = { id: 'picked-light', variables: { '--bg-primary': '#f6f4ee', '--a
         await seed(shows, 390, { ov_display: { seasonal: 'off', at: Date.now() - 86_400_000 }, ov_paint: keptOwn });
         const newerDisplay = await viaToken(shows, seasonToken(Date.now(), { seasonal: 'on' }));
         assert.equal(newerDisplay.bg, '#112233', 'a newer display from the link paints its look (--bg-primary)');
-        console.log('party-first-paint-chrome: the second visit with every outside script held back paints the finished --accent and --bg-primary (default and light, 390 and 1280); ov_theme-only browsers still get their theme, and a stale one never paints over the kept look; an expired seasonal ov_paint leaves the selected theme to paint; an older tab\'s link never paints over a newer look kept here, a newer one does; nor does an older tab\'s display (its season) over a newer one kept here');
+        // The theme and the display are weighed each on its own (adoptLook). Vibe on both sites, the theme picked here
+        // later, seasons turned off on the other site later: the loader keeps Vibe and takes seasons off, which is the
+        // link's paint (#123), not the winter (#abc) this browser kept from before.
+        const WINTER = { k: kOf({ 0: '#0a0a1a', 6: '#eeeeee', 9: '#abc' }), a: { 'data-ov-season': 'winter' }, ts: '', u: Date.now() + 86_400_000, at: Date.now() - 86_400_000 };
+        const linkLook = (o) => Buffer.from(JSON.stringify({ v: 1, d: o.d, da: o.da, t: o.t, c: 0, ta: o.ta,
+            p: { k: kOf(o.k), a: o.a || {}, ts: '', u: o.a ? Date.now() + 86_400_000 : 0, at: Date.now() } })).toString('base64url');
+        const VIBE = { id: 'vibe', slug: 'vibe', variables: { '--bg-primary': '#0f1020', '--accent': '#7c5cff', '--text-primary': '#eeeeee' } };
+        const mixed = await browser.newContext();
+        await seed(mixed, 390, { ov_theme: { ...VIBE, at: Date.now() }, ov_display: { seasonal: 'on', at: Date.now() - 86_400_000 }, ov_paint: WINTER });
+        const offThere = await viaToken(mixed, linkLook({ t: 'vibe', ta: Date.now() - 3600_000, d: { seasonal: 'off' }, da: Date.now() - 60_000, k: { 0: '#0f1020', 6: '#eeeeee', 9: '#123' } }));
+        assert.equal(offThere.accent, '#123', 'one theme, the link\'s display newer: the link\'s paint, not the kept winter (--accent)');
+        assert.equal(offThere.bg, '#0f1020', 'one theme, the link\'s display newer: the link\'s paint, not the kept winter (--bg-primary)');
+        // Two themes (light picked here later, another on the link): no record is that look; the theme picked here
+        // paints, not the kept winter the link's display turned off, nor the link's theme.
+        await seed(mixed, 390, { ov_theme: { ...LIGHT, at: Date.now() }, ov_display: { seasonal: 'on', at: Date.now() - 86_400_000 }, ov_paint: WINTER });
+        const otherTheme = await viaToken(mixed, linkLook({ t: 'ember', ta: Date.now() - 3600_000, d: { seasonal: 'off' }, da: Date.now() - 60_000, k: { 0: '#221100', 6: '#eeeeee', 9: '#ff7700' } }));
+        assert.equal(otherTheme.accent, LIGHT.variables['--accent'], 'two themes, the link\'s display newer: the theme picked here paints (--accent)');
+        assert.equal(otherTheme.bg, LIGHT.variables['--bg-primary'], 'two themes, the link\'s display newer: the theme picked here paints (--bg-primary)');
+        // The other way round: Vibe re-picked on the other site later, seasons turned off here later. The loader keeps
+        // Vibe and this site's display, which is the paint kept here (#123), not the link's winter (#abc).
+        await seed(mixed, 390, { ov_theme: { ...VIBE, at: Date.now() - 86_400_000 }, ov_display: { seasonal: 'off', at: Date.now() - 60_000 },
+            ov_paint: { k: kOf({ 0: '#0f1020', 6: '#eeeeee', 9: '#123' }), a: {}, ts: '', u: 0, at: Date.now() - 60_000 } });
+        const offHere = await viaToken(mixed, linkLook({ t: 'vibe', ta: Date.now() - 3600_000, d: { seasonal: 'on' }, da: Date.now() - 86_400_000, k: { 0: '#0a0a1a', 6: '#eeeeee', 9: '#abc' }, a: { 'data-ov-season': 'winter' } }));
+        assert.equal(offHere.accent, '#123', 'one theme, the link\'s theme newer, here\'s display newer: the paint kept here (--accent)');
+        assert.equal(offHere.bg, '#0f1020', 'one theme, the link\'s theme newer, here\'s display newer: the paint kept here (--bg-primary)');
+        console.log('party-first-paint-chrome: the second visit with every outside script held back paints the finished --accent and --bg-primary (default and light, 390 and 1280); ov_theme-only browsers still get their theme, and a stale one never paints over the kept look; an expired seasonal ov_paint leaves the selected theme to paint; an older tab\'s link never paints over a newer look kept here, a newer one does; nor does an older tab\'s display (its season) over a newer one kept here; theme and display are weighed each on its own (one theme: the paint of the newer display; two themes: the theme picked here)');
     } finally {
         if (browser) await browser.close();
         server.close();
