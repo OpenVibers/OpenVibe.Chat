@@ -36,13 +36,32 @@ const frame = require('openvibe-shared/frame');
 // link (Auto to Manual on a dark device), the page finishes in the link's light Paper, not in the dark Paper painted
 // here last (review of #1143, point 3). Otherwise this browser's last paint. Should Shared's script change shape, Chat
 // leaves look-boot out (the critical script still paints a picked theme, as before it) rather than paint a stale link.
+// The link's paint is what its tab showed, and a tab trying a theme (?ov-try=, the gallery's preview) shows that theme
+// while the link names the saved one (theme-loader.js lookToken: t is _shown.id, p the painted page). The loader here
+// never paints the preview, so the link's paint is taken only when it is a paint of the link's theme (Y): a season's
+// (a preview clears data-ov-season), the theme itself, or on Auto its other half (PAIRS, read from the pinned loader;
+// a theme without one gives way to the default's half) in this device's light or dark. A preview of Vibe from a tab on
+// Paper painted Vibe's dark colours here until the loader settled on Paper (review of #1143, point 3).
+const LOADER_SRC = (() => { try { return fs.readFileSync(require.resolve('openvibe-shared/theme-loader'), 'utf8'); } catch { return ''; } })();
+const PAIRS = (() => {
+    try {
+        const m = LOADER_SRC.match(/const PAIRS = (\{[^}]+\});/), d = LOADER_SRC.match(/const DEFAULT_ID = '([a-z0-9-]+)';/);
+        const pairs = JSON.parse(m[1].replace(/'/g, '"'));
+        return d && pairs[d[1]] ? { pairs, def: d[1] } : null;
+    } catch { return null; }
+})();
 const LINK_TAKEN = 'if(L&&L.v===1)P=L.p}';
 const LINK_IF_NEWER = 'if(L&&L.v===1){var N=Date.now(),C=function(x){x=Number(x)||0;return x>N+6e4?N:x},'
     + "R=function(k){try{var o=JSON.parse(localStorage.getItem(k)||'null');return o&&typeof o==='object'?o:null}catch(e){return null}},"
     + "G=function(o){return o&&Number(o.at)>0?Number(o.at):0},o=R('ov_theme'),q=R('ov_display'),E=L.d&&typeof L.d==='object',"
-    + 'T=C(L.ta),D=E?C(L.da):0,t=G(o),s=G(q),H=!!(o&&L.t&&!L.c&&!o.custom&&(o.id||o.slug)===L.t),Q=!!(E&&q),j;'
+    + 'T=C(L.ta),D=E?C(L.da):0,t=G(o),s=G(q),H=!!(o&&L.t&&!L.c&&!o.custom&&(o.id||o.slug)===L.t),Q=!!(E&&q),j,'
+    + `F=${PAIRS ? JSON.stringify(PAIRS.pairs) : 'null'},A=L.p&&typeof L.p==='object'&&L.p.a&&typeof L.p.a==='object'?L.p.a:{},`
+    + "x=A['data-theme'],M=A['data-theme-mode'],U=E&&L.d.scheme==='auto',"
+    + "W=U&&typeof matchMedia==='function'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):'',"
+    + "Y=typeof x==='string'&&!!L.t&&(!!A['data-ov-season']||(x===L.t&&!U)||(U&&(!W||!M||M===W)&&(x===L.t||!!F&&(F[L.t]?x===F[L.t]"
+    + `:(x===${JSON.stringify(PAIRS ? PAIRS.def : '')}||x===${JSON.stringify(PAIRS ? PAIRS.pairs[PAIRS.def] : '')})))));`
     + "if(Q)for(j in L.d)if(j!=='at'&&String(L.d[j])!==String(q[j]))Q=false;"
-    + 'if((T>t||D>s)&&(T>=t||H)&&(D>=s||Q))P=L.p}}';
+    + 'if(Y&&(T>t||D>s)&&(T>=t||H)&&(D>=s||Q))P=L.p}}';
 const SHARED_BOOT = require('openvibe-shared/look-boot').BOOT;
 const BOOT = SHARED_BOOT.split(LINK_TAKEN).length === 2 ? SHARED_BOOT.replace(LINK_TAKEN, () => LINK_IF_NEWER) : '';
 const LOOK_BOOT = BOOT ? `<script>${BOOT}</script>` : '';

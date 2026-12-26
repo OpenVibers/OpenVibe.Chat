@@ -12,7 +12,10 @@
 //     Paper, the choice theme-loader.js keeps, not the link's old colours (review of #1143);
 //   - Paper on both tabs, the theme newer here and the display newer on the link (Auto to Manual, on a dark device):
 //     the loader keeps this theme and takes the link's display, so the page finishes in light Paper, and the first
-//     paint is that, not the dark Paper painted here last (review of #1143, point 3).
+//     paint is that, not the dark Paper painted here last (review of #1143, point 3);
+//   - Paper on both tabs, chosen more recently here; the other tab changes its clock and previews Vibe (?ov-try=) and
+//     its link carries Paper's id with Vibe's painted colours: the loader here paints Paper, so the first paint is Paper,
+//     not Vibe's dark colours (review of #1143, point 3 of the second round).
 // An embedded frame is left to embed-app.js (the host's look) and carries no look-boot.
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -46,14 +49,17 @@ assert.ok(!page({ embedded: true }).includes(BOOT), 'an embedded frame keeps the
 // What look-boot paints when a link from another OpenVibe page carries a look (?ov_look=, read after an OpenVibe page):
 // the link's look only when it is newer than this browser's choice, as theme-loader.js's adoptLook keeps it; otherwise
 // this browser's last paint. Run in a bare context, so it is checked without a Chrome too.
-const paintOf = ({ link = null, local = {}, referrer = 'https://openvibe.live/' } = {}) => {
+// The link's paint names what its tab painted (data-theme): by default the link's own theme; `painted` replaces that.
+const paintOf = ({ link = null, local = {}, referrer = 'https://openvibe.live/', painted = null, dark = null } = {}) => {
     const props = {};
     const root = { style: { setProperty: (k, v) => { props[k] = v; } }, setAttribute() {} };
     const store = { ov_paint: JSON.stringify({ k: KEYS.map((k) => (k === '--accent' ? '#abc' : '')), a: {}, at: 1 }), ...local };
-    const token = link && Buffer.from(JSON.stringify({ v: 1, d: {}, t: 'paper', c: 0, ...link, p: { k: KEYS.map((k) => (k === '--accent' ? '#123' : '')), a: {} } })).toString('base64url');
+    const L = link && { v: 1, d: {}, t: 'paper', c: 0, ...link };
+    const token = L && Buffer.from(JSON.stringify({ ...L, p: { k: KEYS.map((k) => (k === '--accent' ? '#123' : '')), a: painted || { 'data-theme': L.t } } })).toString('base64url');
     vm.runInNewContext(BOOT, {
         document: { documentElement: root, referrer }, location: { search: token ? `?ov_look=${token}` : '' },
         localStorage: { getItem: (k) => (k in store ? store[k] : null) }, atob: (x) => Buffer.from(x, 'base64').toString('latin1'), URL,
+        ...(dark === null ? {} : { matchMedia: (q) => ({ matches: q === '(prefers-color-scheme: dark)' && dark }) }),
     });
     return props['--accent'] || null;
 };
@@ -83,6 +89,24 @@ assert.equal(paintOf({ link: { ta: NOW, da: 0 }, local: { ov_theme: picked(NOW -
 assert.equal(paintOf({ link: { ta: NOW, da: 0 } }), '#123', 'a newer link, nothing picked here: the link\'s look');
 assert.equal(paintOf({ link: { ta: NOW + 10 * HOUR, da: 0 }, local: { ov_theme: picked(NOW + 5 * HOUR) } }), '#abc', 'a date from the future counts as now, as the loader clamps it');
 assert.equal(paintOf({ link: { ta: NOW, da: 0 }, referrer: 'https://example.com/' }), '#abc', 'a link not from an OpenVibe page is not read');
+// A tab previewing a theme (?ov-try=) paints the preview while its link names the saved theme; the loader here paints the
+// saved one, so the preview's paint is not taken (review of #1143, point 3 of the second round). Paper saved on both,
+// newer here; the link has the newer display (a 24-hour clock) and the preview of Vibe painted.
+const clockLink = { ta: NOW - HOUR, da: NOW, d: { scheme: 'manual', clock: '24' } };
+const clockHere = { ov_theme: picked(NOW), ov_display: display({ scheme: 'manual', clock: 'auto' }, NOW - HOUR) };
+assert.equal(paintOf({ link: clockLink, local: clockHere, painted: { 'data-theme': 'vibe', 'data-theme-mode': 'dark' } }), '#abc', 'a preview of Vibe on the link: this browser\'s Paper');
+assert.equal(paintOf({ link: clockLink, local: clockHere, painted: { 'data-theme': 'paper', 'data-theme-mode': 'light' } }), '#123', 'the same link without a preview: the link\'s Paper');
+assert.equal(paintOf({ link: clockLink, local: clockHere, painted: {} }), '#abc', 'a paint that names no theme is not taken');
+assert.equal(paintOf({ link: { ta: NOW, da: 0, t: 'paper' }, painted: { 'data-theme': 'vibe' } }), '#abc', 'a newer theme on the link, a preview painted: not taken either');
+// On Auto the paint may be the theme's other half in this device's mode, or a season's; a preview is neither.
+const autoLink = { ta: NOW, da: NOW, d: { scheme: 'auto' } };
+assert.equal(paintOf({ link: autoLink, painted: { 'data-theme': 'hacker', 'data-theme-mode': 'dark' }, dark: true }), '#123', 'Auto on a dark device: Paper\'s dark half');
+assert.equal(paintOf({ link: autoLink, painted: { 'data-theme': 'vibe', 'data-theme-mode': 'dark' }, dark: true }), '#abc', 'Auto: a dark preview of another theme');
+assert.equal(paintOf({ link: autoLink, painted: { 'data-theme': 'paper', 'data-theme-mode': 'light' }, dark: true }), '#abc', 'Auto: a light paint on a dark device is a preview');
+assert.equal(paintOf({ link: autoLink, painted: { 'data-theme': 'paper', 'data-theme-mode': 'light' }, dark: false }), '#123', 'Auto: Paper on a light device');
+assert.equal(paintOf({ link: { ...autoLink, t: 'my-theme', c: 1 }, painted: { 'data-theme': 'vibe', 'data-theme-mode': 'dark' }, dark: true }), '#123', 'Auto: a theme without a half gives way to the default\'s');
+assert.equal(paintOf({ link: { ...autoLink, t: 'vibe' }, painted: { 'data-theme': 'frost', 'data-ov-season': 'winter', 'data-theme-mode': 'dark' }, dark: true }), '#123', 'a season\'s paint');
+assert.equal(paintOf({ link: { ...autoLink, d: { scheme: 'manual' } }, painted: { 'data-theme': 'hacker', 'data-theme-mode': 'dark' } }), '#abc', 'Manual: only the theme itself');
 assert.match(fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8'), /router\.get\(require\('openvibe-shared\/legal'\)\.PATHS, legalPages\(\)\)/, 'Chat serves its legal pages through legalPages');
 
 if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('look-boot-chrome: skipped (no Chrome)'); process.exit(0); }
@@ -127,8 +151,9 @@ const DAY = 86400e3;
         } finally { await p.close(); }
     };
     // A visit that arrives by a link from an OpenVibe page carrying `look` (?ov_look=).
+    // `look` is the record, or a token as Shared's loader made it on a link.
     const visitLinked = async (context, width, url, look, { held = false, dark = false } = {}) => {
-        const linked = url + (url.includes('?') ? '&' : '?') + 'ov_look=' + Buffer.from(JSON.stringify(look)).toString('base64url');
+        const linked = url + (url.includes('?') ? '&' : '?') + 'ov_look=' + (typeof look === 'string' ? look : Buffer.from(JSON.stringify(look)).toString('base64url'));
         const p = await h.openPage(browser, context, { width, height: 844, block: held ? HOLD : null });
         try {
             if (dark) await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
@@ -198,6 +223,44 @@ const DAY = 86400e3;
                 const firstPaint = await arrive(true);
                 assert.deepEqual(firstPaint, finished, `${url} ${width}: Paper on both, the newer display on the link: the first paint is the finished page's`);
             }
+            // Paper on both tabs, chosen more recently here (review of #1143, point 3 of the second round): the other tab sets
+            // a 24-hour clock, previews Vibe (?ov-try=vibe) and follows its link here. Shared's loader puts on that link
+            // Paper's id with Vibe's painted colours; the loader here keeps Paper, and the first paint is Paper too.
+            {
+                const now = Date.now();
+                const source = await browser.newContext();
+                const linkOut = await (async () => {
+                    await visit(source, width, url, { held: true, before: `localStorage.setItem('ov_theme', ${JSON.stringify(JSON.stringify({ id: paper.id, variables: paper.variables, at: now - DAY }))});`
+                        + `localStorage.setItem('ov_display', ${JSON.stringify(JSON.stringify({ scheme: 'manual', clock: '24', at: now - 60e3 }))});` });
+                    const p = await h.openPage(browser, source, { width, height: 844 });
+                    try {
+                        await p.goto(url + (url.includes('?') ? '&' : '?') + 'ov-try=vibe', { maxMs: 8000, quietMs: 200 });
+                        return await p.evaluate(`(() => {
+                            const a = document.createElement('a'); a.href = 'https://openvibe.live/'; a.textContent = 'Live'; document.body.appendChild(a);
+                            a.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+                            return { trying: document.documentElement.getAttribute('data-ov-trying'), bg: getComputedStyle(document.documentElement).getPropertyValue('--bg-primary').trim(), look: new URL(a.href).searchParams.get('ov_look') };
+                        })()`);
+                    } finally { await p.close(); }
+                })();
+                await source.dispose();
+                assert.equal(linkOut.trying, 'vibe', `${width}: the other tab previews Vibe`);
+                assert.notEqual(linkOut.bg.toLowerCase(), paper.variables['--bg-primary'].toLowerCase(), `${width}: the preview paints Vibe, not Paper`);
+                const sent = JSON.parse(Buffer.from(linkOut.look, 'base64url').toString('utf8'));
+                assert.equal(sent.t, paper.id, `${width}: the link names the saved Paper`);
+                const arrive = async (held) => {
+                    const context = await browser.newContext();
+                    try {
+                        await visit(context, width, url, { held: true, before: `localStorage.setItem('ov_theme', ${JSON.stringify(JSON.stringify({ id: paper.id, variables: paper.variables, at: now }))});`
+                            + `localStorage.setItem('ov_display', ${JSON.stringify(JSON.stringify({ scheme: 'manual', at: now - 3600e3 }))});` });
+                        await visit(context, width, url);
+                        return await visitLinked(context, width, url, linkOut.look, { held });
+                    } finally { await context.dispose(); }
+                };
+                const finished = await arrive(false);
+                assert.equal(finished.bg.toLowerCase(), paper.variables['--bg-primary'].toLowerCase(), `${url} ${width}: the page finishes in Paper`);
+                const firstPaint = await arrive(true);
+                assert.deepEqual(firstPaint, finished, `${url} ${width}: a preview on the other tab: the first paint is the finished Paper`);
+            }
             // A browser from before this change: only ov_theme, no ov_paint yet; it paints the picked theme as before.
             const context = await browser.newContext();
             await visit(context, width, url, { held: true, before: PICK + "localStorage.removeItem('ov_paint');" });
@@ -206,7 +269,7 @@ const DAY = 86400e3;
             assert.equal(old.bg.toLowerCase(), paper.variables['--bg-primary'].toLowerCase(), `${width}: ov_theme alone, Paper's ground first`);
             await context.dispose();
         }
-        console.log('look-boot-chrome: with every outside script held back, the second visit paints the finished --accent and --bg-primary (default, picked, picked on Auto), ov_theme alone still paints, a link from an older tab keeps the newer choice, and a link with the newer display paints the finished light Paper, at 390 and 1280 and on /terms');
+        console.log('look-boot-chrome: with every outside script held back, the second visit paints the finished --accent and --bg-primary (default, picked, picked on Auto), ov_theme alone still paints, a link from an older tab keeps the newer choice, a link with the newer display paints the finished light Paper, and a link from a tab previewing Vibe paints Paper, at 390 and 1280 and on /terms');
     } finally {
         if (browser) await browser.close();
         server.close();
