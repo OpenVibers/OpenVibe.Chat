@@ -95,10 +95,10 @@
     var empty = document.getElementById('re-empty'); if (empty) empty.remove();
     var stick = nearBottom();
     var li = el('li', 're-msg' + (m.ai_member_id != null ? ' re-ai' : '')); li.dataset.id = String(m.id); li.dataset.user = m.user_id != null ? String(m.user_id) : '';
-    var mwho = el('b', 're-name');
+    var mwho = el('b', 're-name'), marked = false;
     if (m.ai_member_id == null) {
-      if (typeof m.subject === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(m.subject)) mwho.setAttribute('data-ov-subject', m.subject);
-      else if (/^[A-Za-z0-9_.-]{1,40}$/.test(String(m.username || ''))) mwho.setAttribute('data-ov-user', String(m.username));
+      if (typeof m.subject === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(m.subject)) { mwho.setAttribute('data-ov-subject', m.subject); marked = true; }
+      else if (/^[A-Za-z0-9_.-]{1,40}$/.test(String(m.username || ''))) { mwho.setAttribute('data-ov-user', String(m.username)); marked = true; }
     }
     mwho.appendChild(document.createTextNode(m.display_name || m.username || 'someone'));
     li.appendChild(mwho);
@@ -109,7 +109,12 @@
     latest = Math.max(latest, Number(m.id) || 0);
     if (stick) bottom();
     if (m.ai_member_id == null) {
-      if (!applyKnownDecor(li)) decorateRow(li);
+      // Live's announcement wins; a marked name is the shared renderer's (Inventory); a name it cannot look up wears
+      // Live's decor from the row (rooms.js decorateRows), drawn by the same renderer so an announcement replaces it.
+      if (!applyKnownDecor(li)) {
+        if (marked) decorateRow(li);
+        else if (m.nameFX || m.hatFX || m.badgeFX) applyNameDecor(mwho, { nameFX: m.nameFX, hatFX: m.hatFX, badgeFX: m.badgeFX });
+      }
       toParent({ type: 'message', author: 'room' });
     }
   }
