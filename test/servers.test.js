@@ -55,29 +55,43 @@ t('boot', async () => {
     for (const u of [ann, bob, cat, dee, eve, staff]) await h.ctx.upsertUser(h.live.users.get(u.id));
 });
 
-// Put the database where main leaves it -- every other migration applied, main's last (0142) and any later one included -- and upgrade it.
-// (Statements are unnamed, so nothing cached holds the old row shape across the column going and coming back.)
+// Put the database where main leaves it -- every migration numbered below this one, and none added after it -- and
+// upgrade it. Only the files below ours are copied: a migration anyone adds later is not part of main's database.
 t('migration-upgrade-thread-id: a database at main\'s last migration takes the thread id migration on upgrade', async () => {
-    const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql'));
-    const numbers = files.map((f) => f.slice(0, f.indexOf('_')));
+    const os = require('os');
+    const { createDb } = require('openvibe-sdk/db');
+    const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort();
+    const idOf = (f) => f.slice(0, f.indexOf('_'));
+    const numbers = files.map(idOf);
     assert.deepStrictEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], 'no two migrations share a number (two stop the boot)');
     const mine = files.filter((f) => /^\d{4,}_room_thread_id\.sql$/.test(f));
     assert.strictEqual(mine.length, 1, 'one room_thread_id migration');
-    const id = mine[0].slice(0, mine[0].indexOf('_'));
-    assert.ok(numbers.every((n) => n <= id), `${mine[0]} is numbered after every other migration: an upgraded database refuses one older than its last`);
-    // The owner handle under test/run.js (test/helpers/pg-preload.mjs); run alone, the app's own PGlite handle.
-    const owner = (globalThis.__ovChatTestOwnerDb && globalThis.__ovChatTestOwnerDb()) || require('../server/db/database').getDb();
-    await owner.query('DROP INDEX IF EXISTS idx_rooms_thread_id');
-    await owner.query('ALTER TABLE rooms DROP COLUMN IF EXISTS thread_id');
-    await owner.query('DELETE FROM ov_migrations WHERE id = $1', [id]);
-    const out = await owner.migrate({ dir: MIGRATIONS, windowDays: 0, log: quiet });
-    assert.deepStrictEqual(out.applied.map((m) => `${m.id}_${m.name}`), [`${id}_room_thread_id`], 'the upgrade applies exactly the thread id migration');
-    const col = await owner.many("SELECT collation_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'rooms' AND column_name = 'thread_id'");
-    assert.deepStrictEqual(col.map((c) => c.collation_name), ['C'], 'rooms.thread_id is back, byte-ordered');
-    const idx = await owner.many("SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_rooms_thread_id'");
-    assert.strictEqual(idx.length, 1);
-    assert.match(idx[0].indexdef, /UNIQUE INDEX .* \(thread_id\) WHERE \(thread_id IS NOT NULL\)/);
-    assert.deepStrictEqual((await owner.migrate({ dir: MIGRATIONS, windowDays: 0, log: quiet })).applied, [], 'a second boot applies nothing');
+    const id = idOf(mine[0]);
+    const below = files.filter((f) => idOf(f) < id);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-channel-thread-id-'));
+    const dirOf = (name, list) => {
+        const dir = path.join(tmp, name);
+        fs.mkdirSync(dir);
+        for (const f of list) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(dir, f));
+        return dir;
+    };
+    const mainDir = dirOf('main', below);
+    const upgradeDir = dirOf('upgrade', [...below, mine[0]]);
+    const d = createDb({ pglite: path.join(tmp, 'db'), service: 'chat-channel-thread-id-upgrade', log: quiet });
+    try {
+        await d.migrate({ dir: mainDir, windowDays: 0, log: quiet });
+        const out = await d.migrate({ dir: upgradeDir, windowDays: 0, log: quiet });
+        assert.deepStrictEqual(out.applied.map((m) => `${m.id}_${m.name}`), [`${id}_room_thread_id`], 'the upgrade applies exactly the thread id migration');
+        const col = await d.many("SELECT collation_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'rooms' AND column_name = 'thread_id'");
+        assert.deepStrictEqual(col.map((c) => c.collation_name), ['C'], 'rooms.thread_id is there, byte-ordered');
+        const idx = await d.many("SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_rooms_thread_id'");
+        assert.strictEqual(idx.length, 1);
+        assert.match(idx[0].indexdef, /UNIQUE INDEX .* \(thread_id\) WHERE \(thread_id IS NOT NULL\)/);
+        assert.deepStrictEqual((await d.migrate({ dir: upgradeDir, windowDays: 0, log: quiet })).applied, [], 'a second boot applies nothing');
+    } finally {
+        await d.close();
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
 });
 
 t('create: #general and a voice Lounge, the owner, and the rules on names', async () => {
