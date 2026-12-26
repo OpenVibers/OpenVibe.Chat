@@ -124,7 +124,7 @@ async function readDelta(r, { afterId, limit, channelUsername }) {
 
 /**
  * Newest rows of a room, newest→oldest. `before` is an exclusive message id cursor.
- * @returns {{ messages: object[], latest_id: number, more: boolean }}
+ * @returns {{ messages: object[], latest_id: number, more: boolean, next_before?: number }}
  */
 async function page(room, { limit, before, channelUsername, decorate, fresh } = {}) {
     const r = parseRoom(room);
@@ -148,7 +148,8 @@ async function page(room, { limit, before, channelUsername, decorate, fresh } = 
     await linkPreviews.attach(messages, 'chat');
     for (const message of messages) delete message.edit_history;
     publicRows(messages);
-    return { messages, latest_id: latestIdOf(rows), more: page.more };
+    return { messages, latest_id: latestIdOf(rows), more: page.more,
+        ...(r.kind === 'global' && rows.length ? { next_before: rows.at(-1).id } : {}) };
 }
 
 /**
@@ -355,7 +356,9 @@ async function search(room, { q, before, limit = 30 } = {}) {
     const n = Math.min(Math.max(1, parseInt(limit, 10) || 30), 50);
     s += ' ORDER BY cm.id DESC LIMIT ?'; params.push(n + 1);
     const rows = await db.all(s, params);
-    return { messages: publicRows(await relayVisibility.filter(rows.slice(0, n))), more: rows.length > n };
+    const scanned = rows.slice(0, n);
+    return { messages: publicRows(await relayVisibility.filter(scanned)), more: rows.length > n,
+        ...(scanned.length ? { next_before: scanned.at(-1).id } : {}) };
 }
 
 module.exports = { page, delta, deletedIds, shownInGlobal, roomPeopleSince, invalidate, clampLimit, search, likeOf, SEARCH_WINDOW, PAGE_MEMO_MS, DELETED_WINDOW };

@@ -29,9 +29,17 @@
   var SMILE = '<svg class="oc-i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/></svg>';
   var feed = document.getElementById('oc-feed');
   var aiMark = window.ovChatAiMark;
-  var roomFeed = feed && cfg.view === 'global' && (cfg.roomCards || feed.hasAttribute && feed.hasAttribute('data-room-filter')) &&
-    window.OvGlobalRoomFeed ? window.OvGlobalRoomFeed(feed) : null;
-  function renderGlobal(m) { return roomFeed ? roomFeed.render(m, globalItem) : globalItem(m); }
+  var roomCards = feed && cfg.view === 'global' && (cfg.roomCards || feed.hasAttribute && feed.hasAttribute('data-room-filter'));
+  var roomFeed = roomCards && window.OvGlobalRoomFeed ? window.OvGlobalRoomFeed(feed) : null;
+  function isAiMessage(m) {
+    return aiMark ? aiMark.isMessage(m) : !!m && (m.source_platform === 'ai' || m.is_ai === true);
+  }
+  function renderGlobal(m) {
+    if (roomFeed) return roomFeed.render(m, globalItem);
+    // Keep AI viewer messages inside labeled room cards if the card renderer fails to load.
+    if (roomCards && isAiMessage(m)) return null;
+    return globalItem(m);
+  }
   function addAiMark(row, m) {
     if (aiMark && aiMark.isMessage(m)) {
       // This HTML contains only the Shared helper's constant badge; no message text.
@@ -581,12 +589,16 @@
   // ── Replies on Global (the chat server keeps reply_to_id and sends the parent's words with a new line) ──
   var replying = null;   // { id, name, text }
   function nameOf(li) { var n = li && li.querySelector('.oc-name'); return n ? String(n.textContent || '').trim() : 'someone'; }
+  function hideReplySource(li) {
+    return roomCards && li && li.hasAttribute('data-ai');
+  }
   function startReply(li, m) {
     var input = document.getElementById('oc-input') || document.querySelector('#oc-compose textarea, #oc-compose input[type="text"]');
     var form = input && input.form;
     if (!form) return;
-    var t = rowText(li);
-    replying = { id: Number(m && m.id) || Number(li.dataset.id) || 0, name: nameOf(li), text: t ? String(t.textContent || '').trim().slice(0, 100) : '' };
+    var hidden = hideReplySource(li);
+    var t = !hidden && rowText(li);
+    replying = { id: Number(m && m.id) || Number(li.dataset.id) || 0, name: hidden ? 'an earlier message' : nameOf(li), text: t ? String(t.textContent || '').trim().slice(0, 100) : '' };
     var bar = document.getElementById('oc-replying');
     if (!bar) {
       bar = el('div', 'oc-replying'); bar.id = 'oc-replying'; bar.setAttribute('role', 'status');
@@ -635,7 +647,7 @@
       var id = Number(li.dataset.replyTo); if (!id) return;
       var p = feed.querySelector('[data-id="' + id + '"]');
       li.classList.add('oc-has-quote');
-      var visible = p && !(roomFeed && p.hasAttribute('data-ai'));
+      var visible = p && !hideReplySource(p);
       var pt = visible && rowText(p);
       quoteFor(li, { id: id, name: visible ? nameOf(p) : '', text: pt ? String(pt.textContent || '').trim().slice(0, 100) : '' });
     });
@@ -1195,7 +1207,7 @@
     offerActions(li, { id: m.id, user_id: m.user_id, message: m.message, edited_at: m.edited_at }, Number(m.user_id) === Number(cfg.me));
     if (m.reply_to && m.reply_to.id) {
       li.classList.add('oc-has-quote'); li.dataset.replyTo = m.reply_to.id;
-      var hiddenAi = roomFeed && aiMark.isMessage(m.reply_to);
+      var hiddenAi = roomCards && isAiMessage(m.reply_to);
       quoteFor(li, { id: m.reply_to.id, name: hiddenAi ? '' : m.reply_to.username, text: hiddenAi ? '' : m.reply_to.message });
     }
     else if (m.reply_to_id) li.dataset.replyTo = m.reply_to_id;
@@ -1535,18 +1547,21 @@
           var ul = list(); var more = pop.querySelector('.oc-find-more'); if (more) more.remove();
           ms.forEach(function (m) { if (showSearchLine(m)) ul.appendChild(line(m, q, false)); });
           say(ul.children.length ? '' : 'No line in Global says that');
-          if (d && d.more && ms.length) {
+          var next = d && Number(d.next_before || (ms.length && ms[ms.length - 1].id));
+          if (d && d.more && next && (!before || next < before)) {
             var mb = el('button', 'oc-find-more', 'Older'); mb.type = 'button';
-            mb.addEventListener('click', function () { search(q, ms[ms.length - 1].id); });
+            mb.addEventListener('click', function () { search(q, next); });
             ul.parentNode.appendChild(mb);
           }
         }).catch(function () { if (my === seq) say('Search did not answer just now'); });
     }
     function showSearchLine(m) {
-      return !roomFeed || !!aiMark.classifyGlobalRoomOrigin(m) && !aiMark.isMessage(m);
+      return !roomCards || !isAiMessage(m) && (!aiMark || !!aiMark.classifyGlobalRoomOrigin(m));
     }
     // A line: in the feed, go there; older, the lines around it here.
     function open(m) {
+      if (!showSearchLine(m)) return;
+      var my = ++seq;
       var row = feed && feed.querySelector('[data-id="' + Number(m.id) + '"]');
       if (row) {
         close();
@@ -1560,7 +1575,7 @@
       fetch('/api/chat/global/history?before=' + (Number(m.id) + 12) + '&limit=24', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (d) {
-          if (!pop) return;
+          if (!pop || my !== seq) return;
           var ms = d && Array.isArray(d.messages) ? d.messages.slice().reverse() : [];
           var back = el('button', 'oc-find-more', 'Back to the results'); back.type = 'button';
           back.addEventListener('click', function () { search(lastQ); });
@@ -1568,14 +1583,14 @@
           ms.forEach(function (x) { if (showSearchLine(x) && ((x.message_type || 'chat') === 'chat' || x.message_type === 'channel-sound')) ul.appendChild(line(x, Number(x.id) === Number(m.id) ? lastQ : '', Number(x.id) === Number(m.id))); });
           say('');
           var hit = ul.querySelector('.is-hit'); if (hit) hit.scrollIntoView({ block: 'center' });
-        }).catch(function () { say('That part of Global did not load'); });
+        }).catch(function () { if (pop && my === seq) say('That part of Global did not load'); });
     }
-    function close() { if (!pop) return; pop.remove(); pop = null; btn.setAttribute('aria-expanded', 'false'); }
+    function close() { if (!pop) return; ++seq; clearTimeout(timer); pop.remove(); pop = null; btn.setAttribute('aria-expanded', 'false'); }
     function show() {
       pop = el('div', 'oc-find-pop'); pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', 'Search Global');
       var top = el('div', 'oc-find-top');
       var input = el('input', 'oc-find-input'); input.type = 'search'; input.placeholder = 'Search Global'; input.setAttribute('aria-label', 'Search Global'); input.maxLength = 80;
-      input.addEventListener('input', function () { clearTimeout(timer); var q = input.value.trim(); timer = setTimeout(function () { var b = pop && pop.querySelector('.oc-find-more'); if (b) b.remove(); search(q); }, 250); });
+      input.addEventListener('input', function () { ++seq; clearTimeout(timer); var q = input.value.trim(); timer = setTimeout(function () { var b = pop && pop.querySelector('.oc-find-more'); if (b) b.remove(); search(q); }, 250); });
       var x = hereClose(function () { close(); btn.focus(); });
       top.appendChild(input); top.appendChild(x); pop.appendChild(top);
       var st = el('p', 'oc-find-state'); st.setAttribute('role', 'status'); st.hidden = true; pop.appendChild(st);
@@ -1586,7 +1601,11 @@
     }
     btn.addEventListener('click', function () { if (pop) close(); else show(); });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && pop) { close(); btn.focus(); } });
-    document.addEventListener('click', function (e) { if (pop && !pop.contains(e.target) && !btn.contains(e.target)) close(); });
+    document.addEventListener('click', function (e) {
+      // Opening older context replaces the clicked result before the event reaches document.
+      var path = e.composedPath();
+      if (pop && path.indexOf(pop) === -1 && path.indexOf(btn) === -1) close();
+    });
   }
 
   function startGlobal() {
@@ -1606,7 +1625,10 @@
     window.OvChatHistory.attach(feed, historyState, function (before) {
       return fetch('/api/chat/global/history?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; });
-    }, renderHistoryGlobal, cfg.historyMore, roomFeed, rebuildHiddenRows);
+    }, renderHistoryGlobal, cfg.historyMore, roomFeed, function () {
+      rebuildHiddenRows();
+      resolveReplies();
+    }, cfg.historyBefore);
     // A line for Global's feed. Lines said in a stream's chat (people there, and the lines Live relays from Twitch,
     // Kick and RobotStreamer) reach Global through the server's forwardToGlobal / forwardToGlobalByChannel: the same
     // frame the stream's room got, still is_global: false, plus where it was said (stream_channel, source_*). The
