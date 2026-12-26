@@ -19,6 +19,15 @@ const INSTALL_LINKS = [
     `<link rel="manifest" href="${ovServe.manifestUrl('chat')}">`,
 ].join('\n');
 const frame = require('openvibe-shared/frame');
+const lookBoot = require('openvibe-shared/look-boot');
+// The look before first paint (the owner, 12-25: openvibe.party's pages flashed). theme-loader.js loads deferred, so
+// the head starts with look-boot: the look this browser last painted here (ov_paint, which theme-loader.js writes
+// after every paint), the default look too. Shared's head tags carry a second early script that knows only a theme the
+// visitor picked (ov_theme); it would paint over look-boot, so it runs only for a browser with no ov_paint yet (one
+// that has not been back since its loader started keeping it), and changes nothing else.
+const LOOK_BOOT = lookBoot.tag();
+const FRAME_HEAD = appIcon.headTags({ site: 'network' }).replace(/<script>([\s\S]*?)<\/script>/,
+    (m, js) => `<script>(function(){try{if(localStorage.getItem('ov_paint'))return}catch(e){return}${js}})();</script>`);
 
 const SITE_NAME = 'OpenVibe.Chat';
 const NETWORK_URL = 'https://openvibe.network';
@@ -220,9 +229,10 @@ function renderPage(o) {
 <html lang="en"${o.embedded ? ` data-embed-origins="${esc((o.embedOrigins || []).join(' '))}"` : ''}>
 <head>
 <meta charset="utf-8">
+${LOOK_BOOT}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 ${head}
-${appIcon.headTags({ site: 'network' })}
+${FRAME_HEAD}
 ${INSTALL_LINKS}
 <link rel="stylesheet" href="${asset('chat.css')}">
 ${chatAiMark ? `<link rel="stylesheet" href="${ovServe.url('chat-ai-mark.css')}">` : ''}
