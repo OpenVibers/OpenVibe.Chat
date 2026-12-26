@@ -26,7 +26,19 @@ const frame = require('openvibe-shared/frame');
 // last here (ov_paint, kept by theme-loader.js), or the look a link from another OpenVibe page carried. It comes after
 // the critical script, so a browser from before it (ov_theme, no ov_paint yet) keeps that paint, and before any
 // stylesheet. Not in a frame: embed-app.js puts the host's look on there.
-const LOOK_BOOT = require('openvibe-shared/look-boot').tag();
+// A link's look is taken only when it is newer than this browser's own choice, as theme-loader.js's adoptLook keeps it:
+// Shared's look-boot paints the link's look first, so a link from an older OpenVibe tab painted its old colours over the
+// theme just picked here until the loader ran (review of #1143). The link wins when its theme or display date is newer
+// and neither is older than the ones kept here (ov_theme, ov_display, with the loader's clamp of a date from the
+// future); otherwise this browser's last paint. Should Shared's script change shape, Chat leaves look-boot out (the
+// critical script still paints a picked theme, as before it) rather than paint a stale link.
+const LINK_TAKEN = 'if(L&&L.v===1)P=L.p}';
+const LINK_IF_NEWER = 'if(L&&L.v===1){var N=Date.now(),C=function(x){x=Number(x)||0;return x>N+6e4?N:x},'
+    + "S=function(k){try{var o=JSON.parse(localStorage.getItem(k)||'null');return o&&Number(o.at)>0?Number(o.at):0}catch(e){return 0}},"
+    + "T=C(L.ta),D=C(L.da),t=S('ov_theme'),s=S('ov_display');if((T>t||D>s)&&T>=t&&D>=s)P=L.p}}";
+const SHARED_BOOT = require('openvibe-shared/look-boot').BOOT;
+const BOOT = SHARED_BOOT.split(LINK_TAKEN).length === 2 ? SHARED_BOOT.replace(LINK_TAKEN, () => LINK_IF_NEWER) : '';
+const LOOK_BOOT = BOOT ? `<script>${BOOT}</script>` : '';
 
 const SITE_NAME = 'OpenVibe.Chat';
 const NETWORK_URL = 'https://openvibe.network';

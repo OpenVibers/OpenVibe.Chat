@@ -136,6 +136,32 @@ t('the Activity dot counts what the menu counts', async () => {
     notify._reset();
 });
 
+// A 200 without a count is no answer (review of #1143, point 4): it used to read as zero, so a person with unread
+// Chat activity lost the dot until the cached zero ran out. Now the page takes Chat's own count, as for a 404.
+t('a Network answer without a count leaves the dot to Chat\'s own count', async () => {
+    const r = await room('POST', `/${roomSlug}/messages`, bob, { message: '@ann one more thing' });
+    assert.strictEqual(r.status, 201, r.text);
+    await notify.settled();
+    h.setNetUnread(null);
+    notify._reset();
+    let page = await web('/messages', ann);
+    assert.match(page.text, /"label":"Activity"[^}]*"dot":true/, 'Chat\'s own count has the mention');
+    for (const raw of ['null', '{"unread":null}', '{"unread":""}', '{"unread":false}', '{"unread":[]}', '{"unread":"0"}', '{"ok":true}', 'not json']) {
+        h.setNetUnread({ raw });
+        notify._reset();
+        assert.strictEqual(await notify.networkUnread({ kind: 'user', user: { id: ann.id, subject_id: ann.subject_id }, token: ann.token }), null, `${raw}: no count`);
+        notify._reset();
+        page = await web('/messages', ann);
+        assert.match(page.text, /"label":"Activity"[^}]*"dot":true/, `${raw}: the dot stays (Chat's own count)`);
+    }
+    h.setNetUnread({ raw: '{"unread":0}' });
+    notify._reset();
+    page = await web('/messages', ann);
+    assert.match(page.text, /"label":"Activity"[^}]*"dot":false/, 'a real zero is still no dot');
+    h.setNetUnread(null);
+    notify._reset();
+});
+
 // The pushes for one person, and their claims, after a point.
 const pushesFor = (u, from) => pushed.slice(from).filter((n) => n.subjectId === u.subject_id);
 const claimsFor = async (u) => (await h.db.all('SELECT activity_id, status FROM chat_activity_notifications WHERE user_id = ?', [u.id]));

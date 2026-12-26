@@ -242,6 +242,8 @@ async function boot({ env = {} } = {}) {
         if (req.url === '/api/.well-known/jwks') return res.end(JSON.stringify({ public_key: keys.publicKey }));
         if (req.url === '/api/notifications/unread-count') {
             if (netUnread == null) { res.statusCode = 404; return res.end('{}'); }
+            // { raw }: the Network answers 200 with exactly that body (a malformed answer).
+            if (typeof netUnread === 'object') return res.end(netUnread.raw);
             return res.end(JSON.stringify({ unread: netUnread }));
         }
         res.statusCode = 404; res.end('{}');
@@ -472,7 +474,7 @@ async function boot({ env = {} } = {}) {
         consent: netConsent,
         aiTraining: netAiTraining,
         /** What the Network answers for a person's unread count (null: it does not answer). */
-        setNetUnread(n) { netUnread = n; },
+        setNetUnread(n) { netUnread = n; },   // a count, null (404), or { raw } (200 with that body)
         netIdentity,
         netFriends,
         userSeq: 0,
