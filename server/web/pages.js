@@ -462,7 +462,7 @@ ${about ? `<p>${esc(about)}</p>
         const actor = await viewerOf(req);
         const embeddedHere = !!require('./app-embed-pages').frameAncestorsFor(req, config);
         const message = /^\d{1,15}$/.test(req.query.message || '') ? Number(req.query.message) : null;
-        const { messages, latest_id, more: historyMore } = await historyStore.page('global', {
+        const { messages, latest_id, more: historyMore, next_before: historyBefore } = await historyStore.page('global', {
             limit: 50, ...(message ? { before: message + 24 } : {}),
         });
         // Not the lines of people this reader blocked on the network (chat/network-blocks.js).
@@ -571,7 +571,7 @@ ${composer}`,
             description: 'Free chat rooms and group chat on OpenVibe.Chat: chat with everyone on the network, start a server with text and voice channels, message friends and call them. Free and open source.',
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
-            page: { view: 'global', roomCards: !!globalRooms.mark, latest: latest_id, historyMore, signedIn, me: signedIn ? actor.user.id : null,
+            page: { view: 'global', roomCards: !!globalRooms.mark, latest: latest_id, historyMore, historyBefore, signedIn, me: signedIn ? actor.user.id : null,
                 openRef: { service: 'chat', kind: 'room', id: 'global', site: 'chat' } },
             shell: appShell, footer: appShell ? 'none' : 'full',
             // In another OpenVibe site's frame, signed in or out: the app (12-16; it was the room alone, 12-11). Chat's own

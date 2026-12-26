@@ -504,10 +504,10 @@ async function boot({ env = {} } = {}) {
             }
             await h.ctx.invalidateChannel(Number(channelId));
         },
-        addStream(userId, channelId, { title = 'Live now', is_live = 1, managed = null } = {}) {
+        addStream(userId, channelId, { title = 'Live now', is_live = 1, managed = null, broadcast_id = null } = {}) {
             const id = 500 + live.streams.size;
             if (managed) live.managed.set(managed.id, { user_id: userId, sort_order: 0, created_at: sqliteNow(), ...managed });
-            live.streams.set(id, { id, user_id: userId, channel_id: channelId, managed_stream_id: managed ? managed.id : null, title, is_live, started_at: sqliteNow(-3600e3), ended_at: null, created_at: sqliteNow(-3600e3) });
+            live.streams.set(id, { id, user_id: userId, channel_id: channelId, managed_stream_id: managed ? managed.id : null, title, is_live, started_at: sqliteNow(-3600e3), ended_at: null, created_at: sqliteNow(-3600e3), broadcast_id });
             return id;
         },
     };

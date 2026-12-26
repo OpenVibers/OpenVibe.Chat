@@ -332,8 +332,11 @@ async function writeEvent(b) {
     }
     if (!b.frame || b.frame.type !== 'stream-event') return {};
     const streamId = b.target.id;
-    if (!await ctx.ensureStream(streamId)) missing('Stream not found');
-    const event = await streamEvents.record(streamId, b.frame);
+    const stream = await ctx.ensureStream(streamId);
+    if (!stream) missing('Stream not found');
+    // The chain key: the one Live put in the frame (validated in normalizeFrame), else Live's projection
+    // (streams.broadcast_id) of this part.
+    const event = await streamEvents.record(streamId, b.frame, { broadcastId: stream.broadcast_id });
     return { id: event.id, event };
 }
 async function deliverEvent(chatServer, b, saved) {

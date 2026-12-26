@@ -1415,14 +1415,32 @@ async function addChatTimelineEvents(scope, subjectId, events) {
 
 // ── Stream timeline events (Task AA): broadcast facts in the existing chat_timeline_events log ──
 // scope 'stream' + subject_id = Live stream id; label = kind; detail = validated JSON facts.
-async function recordStreamEvent(streamId, { ts, kind, detail }) {
+async function recordStreamEvent(streamId, { ts, kind, detail, broadcastId = null }) {
     const sid = Number(streamId);
-    const existing = await get("SELECT id FROM chat_timeline_events WHERE scope = 'stream' AND subject_id = ? AND ts = ? AND label = ?", [sid, ts, kind]);
-    if (existing) return Number(existing.id);
-    const res = await run("INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind) VALUES ('stream', ?, ?, ?, ?, 'stream-event') ON CONFLICT DO NOTHING", [sid, ts, kind, detail]);
-    if (res.changes) return Number(res.lastInsertRowid);
-    const row = await get("SELECT id FROM chat_timeline_events WHERE scope = 'stream' AND subject_id = ? AND ts = ? AND label = ?", [sid, ts, kind]);
-    return row ? Number(row.id) : null;
+    const bid = Number.isSafeInteger(Number(broadcastId)) && Number(broadcastId) > 0 ? Number(broadcastId) : null;
+    // The stored row is the answer, also on a retry under a new key with the same time and kind: it
+    // carries the detail and chain key that were actually written, not the ones this call offered.
+    const STORED = "SELECT id, subject_id AS stream_id, ts, label, detail, broadcast_id FROM chat_timeline_events WHERE scope = 'stream' AND subject_id = ? AND ts = ? AND label = ?";
+    const existing = await get(STORED, [sid, ts, kind]);
+    if (existing) return existing;
+    await run("INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind, broadcast_id) VALUES ('stream', ?, ?, ?, ?, 'stream-event', ?) ON CONFLICT DO NOTHING", [sid, ts, kind, detail, bid]);
+    return await get(STORED, [sid, ts, kind]) || null;
+}
+// One broadcast across its resumed parts (Live's streams.broadcast_id, the first part's stream id):
+// rows stamped with the chain key (indexed column, migration 0135), the first part's own rows (its id
+// is the chain key, and its early rows predate Live setting it), and the rows of every part Chat's
+// projection knows in the chain (stored before the stream sync carried the id). Each arm is indexed.
+async function getStreamEventsByBroadcast(broadcastId, options = {}) {
+    const opts = typeof options === 'number' ? { limit: options } : (options || {});
+    const bid = Number(broadcastId);
+    const own = Number.isSafeInteger(Number(opts.streamId)) && Number(opts.streamId) > 0 ? Number(opts.streamId) : bid;
+    const conds = ["scope = 'stream'", '(broadcast_id = ? OR subject_id = ? OR subject_id = ? OR subject_id IN (SELECT id FROM ctx_streams WHERE broadcast_id = ?))'];
+    const params = [bid, bid, own, bid];
+    if (opts.from) { conds.push('ts >= ?'); params.push(String(opts.from)); }
+    if (opts.to) { conds.push('ts <= ?'); params.push(String(opts.to)); }
+    const limit = Math.max(1, Math.min(1000, Number(opts.limit) || 500));
+    params.push(limit);
+    return await all(`SELECT id, subject_id AS stream_id, ts, label, detail, broadcast_id FROM chat_timeline_events WHERE ${conds.join(' AND ')} ORDER BY ts ASC, id ASC LIMIT ?`, params);
 }
 async function getStreamEvents(streamId, options = {}) {
     const opts = typeof options === 'number' ? { limit: options } : (options || {});
@@ -1432,7 +1450,7 @@ async function getStreamEvents(streamId, options = {}) {
     if (opts.to) { conds.push('ts <= ?'); params.push(String(opts.to)); }
     const limit = Math.max(1, Math.min(1000, Number(opts.limit) || 500));
     params.push(limit);
-    return await all(`SELECT id, subject_id AS stream_id, ts, label, detail FROM chat_timeline_events WHERE ${conds.join(' AND ')} ORDER BY ts ASC, id ASC LIMIT ?`, params);
+    return await all(`SELECT id, subject_id AS stream_id, ts, label, detail, broadcast_id FROM chat_timeline_events WHERE ${conds.join(' AND ')} ORDER BY ts ASC, id ASC LIMIT ?`, params);
 }
 
 // ── Chat AI reads (the job and its routes) ────────────────────
@@ -1840,6 +1858,7 @@ module.exports = {
     globalTimelineChannel,
     recordStreamEvent,
     getStreamEvents,
+    getStreamEventsByBroadcast,
     getMaxChatMessageId,
     countChatMessagesSince,
     getChatMessagesForAi,

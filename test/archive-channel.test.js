@@ -259,6 +259,13 @@ t('Live chat-context stream projection confirms archive_public, tolerates its ab
     await h.ctx.sync();
     const stale = await db.get('SELECT archive_public FROM ctx_streams WHERE id = ?', [lsid]);
     assert.strictEqual(Number(stale.archive_public), 0, 'stale full-sync rows lose confirmation');
+    // Main's broadcast chain (#952) and this archive confirmation share the stream projection: one Live row
+    // keeps both its broadcast_id and its archive_public in ctx_streams.
+    const part = h.addStream(user.id, ch);
+    Object.assign(h.live.streams.get(part), { broadcast_id: part, archive_public: 1 });
+    const both = await h.ctx.refreshStream(part);
+    assert.strictEqual(Number(both.broadcast_id), part, 'the broadcast chain key is projected');
+    assert.strictEqual(Number(both.archive_public), 1, 'beside the archive confirmation');
 });
 
 t('main\'s shared Global rule stays Global for the timeline while the archive admits confirmed channel chat', async () => {
