@@ -505,6 +505,8 @@
       li.removeAttribute('data-open');
       li.setAttribute('data-ai', String(m.id));
       fillAnswer(botOf(li), m);
+      // A finished answer: read aloud when the person turned it on (public/web/vibe-speak.js decides).
+      try { app.dispatchEvent(new CustomEvent('vb-answer', { detail: m })); } catch (e) {}
       li.classList.add('is-fresh');
       kitEnhance(li);
       refreshRail();
@@ -737,6 +739,8 @@
       .catch(function () {});
   }
   function removeMessage(id) {
+    // An answer taken back is no longer read aloud (public/web/vibe-speak.js), nor paid for.
+    try { app.dispatchEvent(new CustomEvent('vb-answer-gone', { detail: { id: Number(id) } })); } catch (e) {}
     var li = have(id); if (!li) return;
     if (li.getAttribute('data-me') === String(Number(id))) li.remove();
     else { var bot = li.querySelector('.ovt-bot'); if (bot) bot.remove(); li.removeAttribute('data-ai'); if (!li.querySelector('.ovt-you')) li.remove(); }
@@ -974,10 +978,14 @@
     var f = e.target.closest('.vb-retry'); if (!f || !room) return;
     e.preventDefault();
     var li = f.closest('.ovt-turn');
+    var answerId = li ? Number(li.getAttribute('data-ai')) || 0 : 0;
     fetch('/api/chat/vibe/' + encodeURIComponent(room) + '/retry', { method: 'POST', credentials: 'same-origin' })
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }, function () { return { ok: r.ok, d: null }; }); })
       .then(function (x) {
         if (!x.ok) { notice((x.d && x.d.error) || 'That did not work. Try again in a minute.'); return; }
+        // The answer it replaces is no longer read aloud (public/web/vibe-speak.js).
+        var removed = Number(x.d && x.d.removed) || answerId;
+        if (removed) { try { app.dispatchEvent(new CustomEvent('vb-answer-gone', { detail: { id: removed } })); } catch (e) {} }
         if (li) { var bot = li.querySelector('.ovt-bot'); if (bot) bot.remove(); li.removeAttribute('data-ai'); }
         showWait(); toBottom();
       })
@@ -1005,6 +1013,21 @@
         .then(function () { if (pick) { comparing = false; chosenModels = [model]; syncModelChip(); } else { button.textContent = 'Preference recorded'; button.disabled = true; } })
         .catch(function (err) { notice(err.message); });
     });
+    // Read aloud (public/web/vibe-speak.js decides whether): a comparison still being written when the page opened is
+    // handed over once every model is done, as one answer: the open tab's when it finished, else the first finished.
+    // Its own name: `comparing` (above) is the model choice, and a var here would be that same variable.
+    var pendingCompare = {};
+    compareRows.forEach(function (w) { if (w.querySelector('.vb-pulse')) pendingCompare[w.getAttribute('data-vb-question')] = true; });
+    function compareEnded(wrap, m) {
+      var key = String(Number(m.id));
+      if (!pendingCompare[key]) return;
+      for (var k = 0; k < m.answers.length; k++) if (m.answers[k].status !== 'finished' && m.answers[k].status !== 'failed') return;
+      delete pendingCompare[key];
+      var tab = wrap.querySelector('[data-vb-tab].is-active'), at = tab ? Number(tab.getAttribute('data-vb-tab')) : 0;
+      var one = m.answers[at] && m.answers[at].status === 'finished' ? m.answers[at] : m.answers.filter(function (a) { return a.status === 'finished'; })[0];
+      if (!one) return;
+      try { app.dispatchEvent(new CustomEvent('vb-answer', { detail: { compare: Number(m.id), model: modelLabel(one.model), message: one.text } })); } catch (e) {}
+    }
     // A refused answer's receipt (what OpenVibe AI said, its code, the run or request), folded under it as the page draws it.
     function receiptUnder(body, lines) {
       if (!Array.isArray(lines) || !lines.length || body.parentNode.querySelector('.vb-how')) return;
@@ -1027,6 +1050,7 @@
             var head = panel.querySelector('small'); if (head && a.status === 'finished') head.textContent = [a.provider, a.cost_usd == null ? null : '$' + Number(a.cost_usd).toFixed(4), a.ms == null ? null : (a.ms / 1000).toFixed(1) + 's'].filter(Boolean).join(' · ');
             var dot = wrap.querySelector('[data-vb-tab="' + i + '"] span'); if (dot) dot.textContent = a.status === 'finished' ? '●' : '○';
           });
+          compareEnded(wrap, m);
         });
       }).catch(function () {});
     }

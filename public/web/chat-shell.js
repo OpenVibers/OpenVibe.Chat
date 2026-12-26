@@ -342,6 +342,9 @@
     var group = function () {
       if (grouping) return;
       grouping = true;
+      // The day and where lines this adds make the feed taller: a reader at its newest line stays there (chat.js has
+      // already put the page at the bottom, and an arriving line is only news to a reader who scrolled up).
+      var atEnd = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 2;
       feed.classList.add('is-grouped');
       Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-day, :scope > .oc-where-div'), function (n) { n.remove(); });
       var prev = null, prevWhere = null;
@@ -401,6 +404,7 @@
         if (time && at) time.title = at.toLocaleString();
         prev = { who: who, where: wk, at: at, room: room };
       });
+      if (atEnd) feed.scrollTop = feed.scrollHeight;
       grouping = false;
     };
     group();
