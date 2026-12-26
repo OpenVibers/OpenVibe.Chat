@@ -22,6 +22,7 @@
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
 const rooms = require('../rooms/rooms');
+const ovServe = require('openvibe-shared/serve');
 const { esc, asset } = require('./layout');
 
 const TICKET_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -40,7 +41,9 @@ async function embeddable(room) {
 
 function messageHtml(m) {
     const ai = m.ai_member_id != null;
-    return `<li class="re-msg${ai ? ' re-ai' : ''}" data-id="${Number(m.id) || 0}"><time datetime="${esc(hhmm(m.created_at))}"></time><b>${esc(m.display_name || m.username || 'someone')}</b>${ai ? '<span class="re-badge">AI</span>' : ''} <span class="re-text">${esc(m.message)}</span></li>`;
+    const subject = !ai && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(m.subject || '')) ? ` data-ov-subject="${esc(m.subject)}"` : '';
+    const user = !ai && !subject && /^[A-Za-z0-9_.-]{1,40}$/.test(String(m.username || '')) ? ` data-ov-user="${esc(m.username)}"` : '';
+    return `<li class="re-msg${ai ? ' re-ai' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"><time datetime="${esc(hhmm(m.created_at))}"></time><b class="re-name"${subject}${user}>${esc(m.display_name || m.username || 'someone')}</b>${ai ? '<span class="re-badge">AI</span>' : ''} <span class="re-text">${esc(m.message)}</span></li>`;
 }
 
 function embedHtml(room, members, msgs, { bubble, agentId = null, secret = '' }) {
@@ -52,6 +55,8 @@ function embedHtml(room, members, msgs, { bubble, agentId = null, secret = '' })
 <title>${esc(room.name)} · OpenVibe Chat</title>
 <meta name="robots" content="noindex, nofollow">
 <link rel="stylesheet" href="${asset('embed.css')}">
+<link rel="stylesheet" href="${ovServe.url('items.css')}">
+<script src="${ovServe.url('items.js')}" defer></script>
 <script src="${asset('room-embed.js')}" defer></script>
 </head>
 <body style="--accent:#3b82f6">

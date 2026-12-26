@@ -197,7 +197,8 @@ function robotSpeech(channelUserId, frame) {
 // ── TTL cache with stale-while-revalidate ─────────────────────────────────────────────────────
 
 class Swr {
-    constructor(ttl, loader, { max = 20000 } = {}) { this.ttl = ttl; this.loader = loader; this.max = max; this.map = new Map(); this.inflight = new Map(); }
+    constructor(ttl, loader, { max = 20000 } = {}) { this.ttl = ttl; this.loader = loader; this.max = max; this.map = new Map(); this.inflight = new Map(); this.gen = new Map(); }
+    version(key) { return this.gen.get(key) || 0; }
     /** The cached value (possibly stale; a stale one triggers a background refresh), or undefined. */
     peek(key) {
         const hit = this.map.get(key);
@@ -213,8 +214,12 @@ class Swr {
     }
     refresh(key) {
         if (this.inflight.has(key)) return this.inflight.get(key);
-        const p = Promise.resolve().then(() => this.loader(key)).then((value) => { this.set(key, value); return value; })
-            .finally(() => this.inflight.delete(key));
+        const version = this.version(key);
+        const p = Promise.resolve().then(() => this.loader(key)).then((value) => {
+            // A delete/invalidate/announcement while this read was in flight wins; never cache its old answer.
+            if (this.version(key) === version) this.set(key, value);
+            return this.map.has(key) ? this.map.get(key).value : value;
+        }).finally(() => { if (this.inflight.get(key) === p) this.inflight.delete(key); });
         this.inflight.set(key, p);
         return p;
     }
@@ -222,15 +227,23 @@ class Swr {
         this.map.set(key, { value, at: Date.now() });
         if (this.map.size > this.max) this.map.delete(this.map.keys().next().value);
     }
+    /** Drop the value and any in-flight answer that started before this. */
+    drop(key) {
+        this.map.delete(key);
+        this.gen.set(key, this.version(key) + 1);
+        this.inflight.delete(key);
+    }
     /** Mark stale and reload in the background; the old value keeps answering until then (no gap). */
     invalidate(key) {
         const hit = this.map.get(key);
+        this.gen.set(key, this.version(key) + 1);
+        this.inflight.delete(key);
         if (!hit) return;
         hit.at = 0;
         this.refresh(key).catch(() => {});
     }
-    delete(key) { this.map.delete(key); }
-    clear() { this.map.clear(); }
+    delete(key) { this.drop(key); }
+    clear() { for (const key of new Set([...this.map.keys(), ...this.inflight.keys()])) this.drop(key); this.map.clear(); }
 }
 
 // ── Projections (SQLite) ────────────────────────────────────────────────────────────────────
@@ -498,7 +511,7 @@ async function latestStreamIdForUser(userId) {
     return (await db.get('SELECT id FROM ctx_streams WHERE user_id = ? ORDER BY id DESC LIMIT 1', [userId]))?.id || null;
 }
 async function getLiveStreamsByUserId(userId) {
-    return await db.all(`${STREAM_SELECT} WHERE s.user_id = ? AND s.is_live = 1 ORDER BY s.started_at DESC`, [userId]);
+    return await db.all(`${STREAM_SELECT} WHERE s.user_id = ? AND s.is_live = 1 ORDER BY s.started_at DESC, s.id DESC`, [userId]);
 }
 async function getStreamsByUserId(userId, limit = 50) {
     return await db.all(`${STREAM_SELECT} WHERE s.user_id = ? ORDER BY s.created_at DESC LIMIT ?`, [userId, limit]);
@@ -772,14 +785,30 @@ const _decor = new Swr(TTL.decor, async (userId) => {
     const data = await read('/decor', { user_ids: [userId] });
     return (data.decor || {})[userId] || { cosmetic: {}, tag: null };
 });
+/**
+ * Live announced a person's decor changed (equip/unequip): drop the old cached entry and keep
+ * the announced cosmetic profile, so their next message and every open chat use it at once.
+ */
+function invalidateDecor(userId, decor) {
+    const id = Number(userId);
+    if (!id) return;
+    const old = _decor.map.get(id);
+    _decor.delete(id);
+    if (decor && typeof decor === 'object') _decor.set(id, { cosmetic: decor, tag: old?.value?.tag || null });
+}
 async function ensureDecor(ids) {
     const want = [...new Set((ids || []).map(Number).filter(Boolean))];
     const stale = want.filter((id) => { const h = _decor.map.get(id); return !h || Date.now() - h.at > TTL.decor; });
     for (let i = 0; i < stale.length; i += 200) {
         const chunk = stale.slice(i, i + 200);
+        const versions = new Map(chunk.map((id) => [id, _decor.version(id)]));
         try {
             const data = await read('/decor', { user_ids: chunk });
-            for (const id of chunk) _decor.set(id, (data.decor || {})[id] || { cosmetic: {}, tag: null });
+            for (const id of chunk) {
+                // An equip/unequip announcement landed while Live was answering: keep the announced decor.
+                if (_decor.version(id) !== versions.get(id)) continue;
+                _decor.set(id, (data.decor || {})[id] || { cosmetic: {}, tag: null });
+            }
         } catch (err) { console.warn('[LiveContext] decor:', err.message); break; }
     }
 }
@@ -995,6 +1024,9 @@ function onStreamLive(fn) { _liveListeners.add(fn); return () => _liveListeners.
 // stream this process saw live leaves Live's active list.
 const _endedListeners = new Set();
 function onStreamEnded(fn) { _endedListeners.add(fn); return () => _endedListeners.delete(fn); }
+// And everyone who checks after each sync (the embedded channel rooms' stream identity, chat-server.js), after the ended ones.
+const _streamSyncListeners = new Set();
+function onStreamSync(fn) { _streamSyncListeners.add(fn); return () => _streamSyncListeners.delete(fn); }
 
 async function syncActiveStreams() {
     const data = await read('/streams/active');
@@ -1019,6 +1051,9 @@ async function syncActiveStreams() {
         for (const fn of _endedListeners) {
             try { await fn(id); } catch (err) { console.warn('[LiveContext] stream ended listener:', err.message); }
         }
+    }
+    for (const fn of _streamSyncListeners) {
+        try { await fn(); } catch (err) { console.warn('[LiveContext] stream sync listener:', err.message); }
     }
 }
 
@@ -1139,7 +1174,12 @@ const effects = {
     logIp(entry) { if (entry && entry.ip && entry.ip !== 'unknown') { _ipLog.push(entry); if (_ipLog.length > 5000) _ipLog.splice(0, _ipLog.length - 5000); } },
     viewerCount(streamId, count) { if (streamId) _viewerCounts.set(String(streamId), count); },
     viewerSnapshot(streamId, count, chatActivity) { _snapshots.push({ stream_id: streamId, viewer_count: count, chat_messages_5m: chatActivity }); },
-    setUserColor: (userId, color) => effect('user-color', { user_id: userId, color }).then(async (r) => { await db.run('UPDATE ctx_users SET profile_color = ? WHERE id = ?', [color, userId]); return r; }),
+    setUserColor: async (userId, color) => {
+        const result = await effect('user-color', { user_id: userId, color });
+        if (result?.ok !== true) throw new LiveError(0, 'Live did not confirm the color change');
+        await db.run('UPDATE ctx_users SET profile_color = ? WHERE id = ?', [color, userId]);
+        return result;
+    },
     // The ban is in Chat's cache before the moderator is answered (and before their next check).
     ban: (body) => effect('ban', body).then((r) => invalidateBans().then(() => r)),
     // /slow and alert sounds: Chat writes channel_moderation_settings itself (C-04 done; the callers
@@ -1176,8 +1216,11 @@ const effects = {
     // bridge path the body carries none and Live's sendToConn answers the connection itself.
     arenaCommand: (client, cmd, parts) => effect('arena-command', { client: clientHandle(client), cmd, parts }),
     mediaQueue: async (op, args) => await effect('media-queue', { op, ...args }),
-    hardwareCommand: async (streamerUserId, command, fromUser, { subject = null, userId = null } = {}) => await effect('hardware', {
+    // `streamId` is the stream the chatter watches (plan card 84): Live may send to the robot that stream shows rather
+    // than the channel's guess. Left out when there is none, as before.
+    hardwareCommand: async (streamerUserId, command, fromUser, { subject = null, userId = null, streamId = null } = {}) => await effect('hardware', {
         streamer_user_id: streamerUserId, command, from_user: fromUser, ...(subject ? { from_subject: subject } : {}), ...(userId ? { from_user_id: userId } : {}),
+        ...(Number.isSafeInteger(Number(streamId)) && Number(streamId) > 0 ? { stream_id: Number(streamId) } : {}),
     }),
     // A TTS clip for the channel's robot speaker, as it plays (robotSpeech above).
     robotSpeech,
@@ -1208,13 +1251,13 @@ module.exports = {
     emoteSources, setChannelEmoteSources,
     // policy
     getChannelModerationSettings, isChannelModerator, channelLanguage, getChannelAlertSoundsByUser, ensurePolicy, invalidateChannel,
-    reloadPolicy, onChannelSettings, onStreamLive, onStreamEnded, defaultModerationSettings,
+    reloadPolicy, onChannelSettings, onStreamLive, onStreamEnded, onStreamSync, defaultModerationSettings,
     // subscriptions (sub-only chat)
     isSubscriber, subscriberState, ensureSubscriber,
     // bans, follows, approvals, decor
     isUserBanned, getIpBan, isIpBanned, invalidateBans, refreshBans,
     isFollowing, isIpApproved, approveIp, invalidateApprovals,
-    getCosmeticProfile, getTagProfile, ensureDecor,
+    getCosmeticProfile, getTagProfile, ensureDecor, invalidateDecor,
     // settings, anon
     getSetting, ensureSettings, setSettings,
     resolveAnon, peekAnon, getAnonFirstSeen, ensureAnonFirstSeen, anonFirstSeenByNum, fetchTtsAudio,

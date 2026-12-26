@@ -261,4 +261,29 @@ t('Live chat-context stream projection confirms archive_public, tolerates its ab
     assert.strictEqual(Number(stale.archive_public), 0, 'stale full-sync rows lose confirmation');
 });
 
+t('main\'s shared Global rule stays Global for the timeline while the archive admits confirmed channel chat', async () => {
+    // Main (#991) moved the public-line rules into server/archive/chat-eligibility.js, where the place half
+    // says "Global only"; the Global timeline and its AI sources read the same rule. The archive passes
+    // its CHAT_SCOPED instead, so each archive read is held to Global plus confirmed, listed streams.
+    const db = require('../server/db/database');
+    const cm = (row) => db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, row);
+    await db.run('INSERT INTO ctx_streams (id, user_id, channel_id, archive_public) VALUES (9710, 9703, 46, 1), (9711, 9703, 47, 0)');
+    await cm([9850, 9710, 9703, null, 'otherchan', 'shared rule confirmed line', 'chat', 0, 0, 0, null, TS3, null, T(50), 9703]);
+    await cm([9851, 9711, 9703, null, 'otherchan', 'shared rule unconfirmed line', 'chat', 0, 0, 0, null, TS3, null, T(51), 9703]);
+    await cm([9852, null, 9703, null, 'otherchan', 'shared rule global line', 'chat', 1, 0, 0, null, TS3, null, T(52), null]);
+    try {
+        const sources = (await db.getPublicGlobalTimelineSources([9850, 9851, 9852])).map((r) => Number(r.id));
+        assert.deepStrictEqual(sources, [9852], 'the Global timeline cites Global lines only, never channel chat');
+        assert.strictEqual((await fetch(`${h.base}/api/v1/archive/messages/c9850`)).status, 200, 'a confirmed channel line has its archive link');
+        assert.strictEqual((await fetch(`${h.base}/api/v1/archive/messages/c9851`)).status, 404, 'an unconfirmed channel line has none');
+        const person = (await (await fetch(`${h.base}/api/v1/archive/people/otherchan`)).json()).messages.map((m) => m.text);
+        assert.ok(person.includes('shared rule confirmed line') && person.includes('shared rule global line'));
+        assert.ok(!person.includes('shared rule unconfirmed line'), 'the person read keeps unconfirmed chat out');
+    } finally {
+        await db.run('DELETE FROM chat_messages WHERE id BETWEEN 9850 AND 9852');
+        await db.run('DELETE FROM ctx_streams WHERE id IN (9710, 9711)');
+    }
+});
+
 t('done', async () => { await h.close(); });

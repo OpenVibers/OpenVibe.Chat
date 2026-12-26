@@ -105,7 +105,7 @@ t('global day page: visible only, canonical, JSON-LD, never shared-cacheable', a
     assert.ok(r.text.includes(`/logs/u/${globalThis.__SD}`), 'renamed account links by stable subject, not snapshot name');
     assert.ok(!r.text.includes('legacyorchid') && !r.text.includes('legacyzed'), 'legacy native messages without an opt-out identity are withheld');
     assert.ok(r.text.includes(`/logs/global/${PREV_DAY}`) && r.text.includes(`/logs/global/${TODAY}`), 'prev/next day links');
-    assert.ok(r.cache.includes('no-store') && !r.cache.includes('public'), 'past day is no-store: viewer chrome must not be shared-cached and removals leave at once');
+    assert.ok(r.cache === 'private, no-cache' && !r.cache.includes('public'), 'past day revalidates in this browser only: viewer chrome is never shared-cached and removals leave at once');
 });
 
 t('browser navigation (Accept: text/html) reaches the archive, not the site 404 card', async () => {

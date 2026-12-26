@@ -28,6 +28,7 @@ const router = express.Router();
 const db = require('../db/database');
 const ctx = require('../live-context');
 const chatAi = require('../ai/chat-ai');
+const globalTimeline = require('./global-timeline');
 const relayNotes = require('../ai/relay-notes');
 const { optionalAuth } = require('../auth/auth');
 const PER_VIEWER = 'private, no-store';
@@ -41,18 +42,31 @@ router.get('/global', async (req, res) => {
     }
 });
 
-// Browsable/searchable global timeline. Query: before=<ms>, since=<ms>, q=<search>, limit=<n>.
+// The installed Live client uses before=<ms>, since=<ms>, q and limit.
+// view=browser, or paging=cursor for the legacy shape, opts in to opaque continuation.
 router.get('/timeline', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const legacy = req.query.view !== 'browser';
+    const beforeOnly = legacy && req.query.paging !== 'cursor' && req.query.cursor == null;
+    // Installed Live Classic and iframe fallback cannot offer a retry on 503.
+    const retryTimeout = beforeOnly && req.query.timeout === 'retry';
     try {
-        const num = (v) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : null; };
-        const limit = Math.min(60, Math.max(1, num(req.query.limit) || 25));
-        const events = await db.getChatTimelineEvents({
-            scope: 'global', subjectId: 0,
-            before: num(req.query.before), since: num(req.query.since),
-            q: req.query.q || null, limit,
-        });
-        res.json({ events, hasMore: events.length >= limit });
+        if (beforeOnly) {
+            const opts = globalTimeline.legacyOptions(req.query);
+            return res.json(await globalTimeline.browseLegacy({ ...opts, retryTimeout }));
+        }
+        const opts = globalTimeline.options(req.query);
+        if (!opts) return res.status(400).json({ error: 'Invalid timeline filters' });
+        const result = await globalTimeline.browse({ ...opts, legacy });
+        if (result.expired) return res.status(409).json({ error: 'Timeline changed. Reload the first page.' });
+        if (result.tooBroad) return res.status(422).json({ error: 'Choose a shorter period or narrower filters to sort this much history by popularity.' });
+        if (legacy) return res.json({ events: result.events, hasMore: result.hasMore, nextCursor: result.nextCursor });
+        if (!opts.cursor || req.query.overview === '1') result.overview = await require('./room-insight').globalOverview();
+        return res.json(result);
     } catch (err) {
+        if (retryTimeout && (err.code === 'timeline.deadline' || err.code === '57014')) {
+            return res.status(503).json({ error: 'Timeline temporarily unavailable' });
+        }
         res.status(500).json({ error: 'Failed to load timeline' });
     }
 });

@@ -287,7 +287,7 @@ router.get('/gif/search', optionalAuth, gifLimit, async (req, res) => {
  * Each row must have reply_to_id (from DB). Adds a reply_to object
  * with { id, username, user_id, message } for the parent message.
  */
-async function hydrateReplies(messages) {
+async function hydrateReplies(messages, { excludeFiltered = false } = {}) {
     const replyIds = [...new Set(messages.map(m => m.reply_to_id).filter(Boolean))];
     if (!replyIds.length) return messages;
     const placeholders = replyIds.map(() => '?').join(',');
@@ -296,6 +296,7 @@ async function hydrateReplies(messages) {
          FROM chat_messages
          WHERE id IN (${placeholders})
            AND is_deleted = 0
+           ${excludeFiltered ? 'AND COALESCE(is_filtered, 0) = 0' : ''}
            AND (auto_delete_at IS NULL OR datetime(auto_delete_at) > ov_now())`,
         replyIds
     );
@@ -323,11 +324,16 @@ router.patch('/messages/:id', requireAuth, limits('chat.message.edit', { minute:
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id < 1) return res.status(404).json({ error: 'No such message' });
     try {
-        const message = await messageEdits.edit(id, req.user, req.body && req.body.message);
+        const { global_shown: shown, global_retract: retract, ...message } = await messageEdits.edit(id, req.user, req.body && req.body.message);
         const frame = { type: 'chat_edited', id, message };
         const chatServer = require('./chat-server');
         if (message.channel_user_id || message.stream_id) await chatServer.broadcastToChannelRoom(message.channel_user_id, message.stream_id, frame);
-        await chatServer.broadcastGlobal(frame);
+        // A mirrored line edited into what Global does not show stays edited in its own room and leaves Global, as a
+        // new line's run guard retracts it (chat-server): the new words never reach a Global socket. An edit that
+        // completes a slur spelled across the author's short lines takes those lines off Global with it.
+        const gone = [...(shown ? [] : [id]), ...retract];
+        if (gone.length) await chatServer.broadcastGlobal({ type: 'delete-messages', ids: gone });
+        if (shown) await chatServer.broadcastGlobal(frame);
         return res.json({ message });
     } catch (err) { return res.status(err.status || 500).json({ error: err.status ? err.message : 'Failed to edit message' }); }
 });
@@ -871,6 +877,12 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
 router.get('/channel/by-subject/:subject_id/history', optionalAuth, channelHistory);
 router.get('/channel/:userId/history', optionalAuth, channelHistory);
 async function channelHistory(req, res) {
+    // The signed-in frame must never reconcile against an anonymous page if its session has
+    // temporarily failed. Other existing public history callers do not provide reader.
+    if (req.query.reader != null) {
+        res.set('Cache-Control', 'private, no-store');
+        if (!req.user || String(req.query.reader) !== String(req.user.id)) return res.status(401).json({ error: 'Sign in again to read this history' });
+    }
     if (!historyBeforeOk(req.query.before)) return refuseBefore(res);
     try {
         const sid = req.params.subject_id;
@@ -881,10 +893,11 @@ async function channelHistory(req, res) {
         const room = `channel:${userId}`;
         const out = req.query.after_id != null
             ? await historyStore.delta(room, { afterId: req.query.after_id, limit: req.query.limit })
-            : await historyStore.page(room, { limit: req.query.limit, before: req.query.before });
-        out.messages = await withoutBlocked(req, res, out.messages);
+            : await historyStore.page(room, { limit: req.query.limit, before: req.query.before, fresh: req.query.snapshot === '1' });
+        if (req.user) res.set('Cache-Control', cache.htmlHeaders({ private: true }));
+        out.messages = await require('./channel-history').visibleChannelRows(req.user, out.messages);
         await loadDecor(out.messages);
-        out.messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })))));
+        out.messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })), { excludeFiltered: true })));
         let liveSlots = [], channel = null, channelSubject = null;
         try {
             const owner = linked || await ctx.getUserById(userId);
