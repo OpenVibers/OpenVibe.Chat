@@ -34,6 +34,7 @@ const crypto = require('crypto');
 const db = require('../db/database');
 const config = require('../config');
 const wordFilter = require('../chat/word-filter');
+const { uniqueThreadId } = require('../chat/thread-ref');
 const rooms = require('./rooms');
 const credentials = require('../ai/credentials');
 const persona = require('../persona');
@@ -102,12 +103,13 @@ async function createRoom(user, title, { site = null } = {}) {
     if (!user) fail(401, 'vibe.sign_in', 'Sign in to chat with Vibe');
     if (!enabled()) fail(503, 'vibe.off', 'Vibe is resting right now. Try again later.');
     const engine = await engineOf(user);
+    const threadId = await uniqueThreadId(db);
     const id = await db.tx(async () => {
         // The oldest chats beyond the limit go, so starting one never fails on it.
         const extra = await db.all('SELECT id FROM rooms WHERE owner_id = ? AND assistant = 1 ORDER BY COALESCE(last_message_at, created_at) DESC OFFSET ?', [user.id, MAX_CHATS - 1]);
         for (const r of extra) await erase(r.id);
-        const r = await db.run("INSERT INTO rooms (slug, name, kind, visibility, owner_id, owner_subject, assistant, vibe_origin_site) VALUES (?, ?, 'community', 'private', ?, ?, 1, ?)",
-            [newSlug(), titleOf(title), user.id, user.subject_id || null, site]);
+        const r = await db.run("INSERT INTO rooms (slug, name, kind, visibility, owner_id, owner_subject, assistant, vibe_origin_site, thread_id) VALUES (?, ?, 'community', 'private', ?, ?, 1, ?, ?)",
+            [newSlug(), titleOf(title), user.id, user.subject_id || null, site, threadId]);
         const roomId = Number(r.lastInsertRowid);
         await db.run("INSERT INTO room_members (room_id, user_id, role, last_seen_at) VALUES (?, ?, 'owner', ov_now())", [roomId, user.id]);
         await db.run('INSERT INTO room_ai_members (room_id, name, handle, persona, memory, created_by_subject, engine, engine_subject, engine_label) VALUES (?, ?, ?, \'\', \'\', ?, ?, ?, ?)',
