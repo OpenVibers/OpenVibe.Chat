@@ -253,6 +253,7 @@ ${chatAiMark ? `<link rel="stylesheet" href="${ovServe.url('chat-ai-mark.css')}"
 <link rel="stylesheet" href="${ovServe.url('messages.css')}">
 ${o.shell ? `<link rel="stylesheet" href="${asset('chat-shell.css')}">` : ''}
 <link rel="stylesheet" href="${ovServe.url('items.css')}">
+<script src="${ovServe.url('items.js')}" defer></script>
 ${o.showcase ? `<link rel="stylesheet" href="${ovServe.url('showcase.css')}">` : ''}
 ${o.upload ? `<link rel="stylesheet" href="${ovServe.url('ov-upload.css')}">` : ''}
 ${(o.inlineStyles || []).map((css) => `<style>${css}</style>`).join('\n')}

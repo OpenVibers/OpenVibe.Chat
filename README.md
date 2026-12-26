@@ -138,6 +138,9 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     Routes (Live's paths, parameters, shapes and public visibility, now under `/api/chat/ai/`):
     `GET /global`, `/timeline` (`?before=&since=&q=&limit=`), `/user/:id`, `/anon/:anonId`,
     `/relay/:platform/:username`, `/timeline/:username`.
+    Before-only timeline clients that can show a retry action may send `timeout=retry`
+    on each page to opt into a four-second search deadline. On HTTP 503, retry the same
+    filters and `before` value. Live Classic and the iframe fallback omit this parameter.
     A relayed name's notes leave with its lines: when lines of the name are taken out of the public log
     (by its proven owner at `/logs/mine` or by a person deciding a removal request), the name's `relay`
     notes are deleted in the same transaction and the job makes new ones only from lines said after that

@@ -357,6 +357,7 @@ async function boot({ env = {} } = {}) {
             if (q === '/decor') {
                 const decor = {};
                 for (const id of body.user_ids || []) decor[id] = live.decor.get(Number(id)) || { cosmetic: {}, tag: null };
+                if (live.decorHold) await live.decorHold(decor);
                 return send(200, { decor });
             }
             if (q === '/settings') return send(200, { settings: live.settings });
