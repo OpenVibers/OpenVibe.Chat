@@ -27,8 +27,11 @@ t('a 9000-character message in your own Vibe chat is taken, and Vibe reads all o
     assert.ok(long.length > 9000 && long.length < 12000, String(long.length));
     const r = await vibeApi('POST', '', { message: long });
     assert.strictEqual(r.status, 201, r.text);
-    for (let i = 0; i < 80 && !turns.length; i++) await new Promise((res) => setTimeout(res, 25));
-    assert.ok(JSON.stringify(turns[turns.length - 1].input).includes('THE END MARKER'), 'the end of the text reached Vibe');
+    // Vibe's answer is its chat.member.turn; naming the chat (ai.complete) runs beside it and may land first.
+    const answer = () => turns.find((x) => x.workflow === 'chat.member.turn');
+    for (let i = 0; i < 80 && !answer(); i++) await new Promise((res) => setTimeout(res, 25));
+    assert.ok(answer(), 'Vibe was asked to answer');
+    assert.ok(JSON.stringify(answer().input).includes('THE END MARKER'), 'the end of the text reached Vibe');
     const tooLong = await vibeApi('POST', '', { message: 'x '.repeat(6001) });
     assert.deepStrictEqual([tooLong.status, /at most 12000/.test(tooLong.body.error)], [422, true]);
 });
