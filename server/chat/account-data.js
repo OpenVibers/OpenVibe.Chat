@@ -7,7 +7,9 @@
  *
  *   network.account.export_requested  Chat's part (POST /internal/account-exports/:id/parts with a service token):
  *                                     their chat, room and direct messages, conversations and rooms, calls, blocks,
- *                                     emotes and sounds, and the moderation actions taken on them.
+ *                                     emotes and sounds, the moderation actions taken on them, the chat assistant's
+ *                                     profile of them, their archive opt-out and relayed-name claims, and what they
+ *                                     wrote in a service's ticket conversation.
  *   network.account.deleted           what the subject (and the accounts merged into it) wrote or set up goes:
  *                                     - chat, room and direct messages they sent, their DM memberships (a
  *                                       conversation left with nobody goes), room memberships and attachments;
@@ -17,10 +19,14 @@
  *                                     - their channel's emotes, sounds, moderators, first-chat stats and audio
  *                                       requests, their tags, and the AI summaries and timeline about them;
  *                                     - the channel, stream and user mirrors of their Live account (the user mirror
- *                                       stays as a tombstone).
- *                                     Moderation actions stay as recorded. Chat owns the six chat tables
- *                                     (channel_moderators, channel_moderation_settings, emotes, user_tags,
- *                                     chat_ai_summaries, chat_timeline_events, C-04 done) and erases them all here.
+ *                                       stays as a tombstone);
+ *                                     - ticket conversations they wrote in as the ticket's person; their replies
+ *                                       in others' tickets stay without their subject.
+ *                                     Moderation actions stay as recorded, and so do their archive opt-out and
+ *                                     relayed-name claims (they keep them out of the archive and AI training).
+ *                                     Chat owns the six chat tables (channel_moderators, channel_moderation_settings,
+ *                                     emotes, user_tags, chat_ai_summaries, chat_timeline_events, C-04 done) and
+ *                                     erases them all here.
  *                                     Chat then confirms with counts.
  */
 const db = require('../db/database');
@@ -115,6 +121,14 @@ const EXPORTS = [
     // Which rooms they opened and on what day (views plan step 5). Room and day only; the anonymous hashed rows
     // (person starting with 'a:') are day-salted and cannot be tied to a person, so they are not exported or erased.
     ['room_opens.json', `SELECT room_key AS room, day FROM room_audience_opens WHERE person = ANY(@persons) ORDER BY day DESC, room_key ASC LIMIT ${LIMIT}`],
+    // The chat assistant's profile and timeline of them (server/ai/chat-ai.js, scope 'user', keyed by their Live id).
+    ['ai_profile.json', `SELECT "window", overview, memory_json, timeline_json, message_count, window_message_count, window_label, window_start, window_end, updated_at FROM chat_ai_summaries WHERE scope = 'user' AND subject_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
+    ['ai_timeline.json', `SELECT ts, label, detail, created_at FROM chat_timeline_events WHERE scope = 'user' AND subject_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
+    // The public archive: their opt-out, and the relayed names they claimed (never the code's hash).
+    ['archive_opt_out.json', `SELECT opted_out_at FROM archive_opt_outs WHERE subject_id = ANY(@s) LIMIT ${LIMIT}`],
+    ['relay_name_claims.json', `SELECT platform, name_key, created_at, expires_at, verified_at, notes, notes_since FROM relay_name_claims WHERE subject_id = ANY(@s) ORDER BY id DESC LIMIT ${LIMIT}`],
+    // What they wrote in a service's ticket conversation (server/chat/internal-tickets.js; author 'user:<subject>').
+    ['ticket_messages.json', `SELECT c.ticket_id, c.service, m.author_kind, m.body, m.created_at FROM ticket_messages m JOIN ticket_conversations c ON c.id = m.conversation_id WHERE m.author = ANY(@authors) ORDER BY m.id DESC LIMIT ${LIMIT}`],
 ];
 
 async function exportPart(d, subject) {
@@ -122,7 +136,7 @@ async function exportPart(d, subject) {
     const persons = [...new Set([`u:${subject}`, ...ids.map((id) => `u:${id}`)])];
     const files = []; const truncated = [];
     for (const [name, text] of EXPORTS) {
-        let rows = await d.prepare(text).all({ s: [subject], ids, persons });
+        let rows = await d.prepare(text).all({ s: [subject], ids, persons, authors: [`user:${subject}`] });
         if (name === 'chat_messages.json') {
             rows = rows.map((row) => {
                 const out = db.chatMessageRow(row);
@@ -226,6 +240,11 @@ const ERASE_AFTER_ROOMS = [
     [null, "DELETE FROM chat_app_deliveries WHERE EXISTS (SELECT 1 FROM chat_app_link_tokens t WHERE t.subject = ANY(@s) AND t.app = chat_app_deliveries.app AND t.service_user_id = chat_app_deliveries.message->>'userId')"],
     ['chat_app_links', 'DELETE FROM chat_app_link_tokens WHERE subject = ANY(@s)'],
     ['chat_app_approvals', 'DELETE FROM chat_app_callbacks WHERE subject = ANY(@s)'],
+    // A service's ticket conversation (server/chat/internal-tickets.js), as OpenVibe.Help erases its own tickets: a
+    // conversation they wrote in as the ticket's person goes with every message in it; a reply they wrote in someone
+    // else's ticket stays for that person, without their subject.
+    ['ticket_conversations', "DELETE FROM ticket_conversations WHERE id IN (SELECT conversation_id FROM ticket_messages WHERE author_kind = 'person' AND author = ANY(@authors))"],
+    [null, "UPDATE ticket_messages SET author = 'user:deleted' WHERE author = ANY(@authors)"],
 ];
 // Their channel (only when they have Live ids): emotes, sounds, moderators, stats, audio requests, the Live mirrors.
 const ERASE_CHANNEL = [
@@ -242,7 +261,7 @@ const ERASE_CHANNEL = [
 
 async function erase(d, subjects) {
     const ids = await liveIds(d, subjects);
-    const p = { s: subjects, ids, persons: [...new Set([...subjects.map((s) => `u:${s}`), ...ids.map((id) => `u:${id}`)])] };
+    const p = { s: subjects, ids, persons: [...new Set([...subjects.map((s) => `u:${s}`), ...ids.map((id) => `u:${id}`)])], authors: subjects.map((s) => `user:${s}`) };
     const erased = {}; const retained = {};
     const add = (o, k, n) => { if (k && n) o[k] = (o[k] || 0) + n; };
     const del = async ([key, text]) => { const st = d.prepare(text); add(erased, key, (await (text.includes('@') ? st.run(p) : st.run())).changes); };
@@ -283,6 +302,11 @@ async function erase(d, subjects) {
         }
         const n = await d.prepare('SELECT COUNT(*) AS n FROM moderation_actions WHERE actor_subject_id = ANY(@s) OR target_user_id = ANY(@ids) OR actor_user_id = ANY(@ids)').get(p);
         add(retained, 'moderation_actions', n.n);
+        // Their archive opt-out and their verified relayed names stay: they keep what is left of them out of the public
+        // archive, and their relayed lines read as their account (AI training off, AI notes as they set them). Erasing
+        // either would put that back on show or into training.
+        add(retained, 'archive_opt_out', Number((await d.prepare('SELECT COUNT(*) AS n FROM archive_opt_outs WHERE subject_id = ANY(@s)').get(p)).n));
+        add(retained, 'relay_name_claims', Number((await d.prepare('SELECT COUNT(*) AS n FROM relay_name_claims WHERE subject_id = ANY(@s)').get(p)).n));
     });
     return { erased, retained, ids };
 }
