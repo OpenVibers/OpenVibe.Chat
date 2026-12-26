@@ -332,8 +332,11 @@ async function writeEvent(b) {
     }
     if (!b.frame || b.frame.type !== 'stream-event') return {};
     const streamId = b.target.id;
-    if (!await ctx.ensureStream(streamId)) missing('Stream not found');
-    const event = await streamEvents.record(streamId, b.frame);
+    const stream = await ctx.ensureStream(streamId);
+    if (!stream) missing('Stream not found');
+    // The chain key: the one Live put in the frame (validated in normalizeFrame), else Live's projection
+    // (streams.broadcast_id) of this part.
+    const event = await streamEvents.record(streamId, b.frame, { broadcastId: stream.broadcast_id });
     return { id: event.id, event };
 }
 async function deliverEvent(chatServer, b, saved) {
@@ -495,13 +498,49 @@ async function deliverModeration(chatServer, b, result) {
     if (['approve-ip-messages', 'deny-ip-messages', 'review-pending-ip'].includes(b.action) && b.channel_id) ctx.invalidateApprovals(b.channel_id);
 }
 
+const NAME_FX_RE = /^name-fx-[a-z]{2,24}$/;
+const PX_RE = /^px-[a-z]{2,24}$/;
+const BADGE_RE = /^med_[0-9A-HJKMNP-TV-Z]{26}$/;
+const HAT_MOTIONS = ['float', 'pulse', 'warp'];
+function validateDecor(decor) {
+    if (!obj(decor)) bad('Invalid decor');
+    fields(decor, ['nameFX', 'particleFX', 'hatFX', 'badgeFX', 'voiceFX']);
+    if (decor.nameFX != null) {
+        fields(decor.nameFX, ['itemId', 'cssClass']);
+        if (!NAME_FX_RE.test(String(decor.nameFX.cssClass || '')) || (decor.nameFX.itemId != null && !str(decor.nameFX.itemId, 80))) bad('Invalid name effect');
+    }
+    if (decor.particleFX != null) {
+        fields(decor.particleFX, ['itemId', 'cssClass', 'chars']);
+        if (!PX_RE.test(String(decor.particleFX.cssClass || '')) || !str(decor.particleFX.chars, 16) || (decor.particleFX.itemId != null && !str(decor.particleFX.itemId, 80))) bad('Invalid particle effect');
+    }
+    if (decor.hatFX != null) {
+        fields(decor.hatFX, ['itemId', 'hatChar', 'cssClass', 'animated', 'mediaId']);
+        if (!str(decor.hatFX.hatChar, 8) || (decor.hatFX.cssClass != null && !str(decor.hatFX.cssClass, 8))
+            || (decor.hatFX.animated != null && !HAT_MOTIONS.includes(decor.hatFX.animated))
+            || (decor.hatFX.itemId != null && !str(decor.hatFX.itemId, 80))
+            || (decor.hatFX.mediaId != null && !BADGE_RE.test(String(decor.hatFX.mediaId)))) bad('Invalid hat effect');
+    }
+    if (decor.badgeFX != null) {
+        fields(decor.badgeFX, ['mediaId']);
+        if (!BADGE_RE.test(String(decor.badgeFX.mediaId || ''))) bad('Invalid badge');
+    }
+    if (decor.voiceFX != null) {
+        fields(decor.voiceFX, ['itemId', 'pitch', 'rate']);
+        if (!str(decor.voiceFX.itemId, 80) || !Number.isFinite(decor.voiceFX.pitch) || decor.voiceFX.pitch < 0 || decor.voiceFX.pitch > 2
+            || !Number.isFinite(decor.voiceFX.rate) || decor.voiceFX.rate < 0.1 || decor.voiceFX.rate > 3) bad('Invalid voice effect');
+    }
+}
 function validateInvalidate(b) {
-    fields(b, ['key', 'user', 'user_data', 'approvals', 'bans', 'channel']);
+    fields(b, ['key', 'user', 'user_data', 'approvals', 'bans', 'channel', 'decor']);
     if (b.user == null && b.approvals == null && b.bans !== true && b.channel == null) bad('No cache hint');
     if (!optionalId(b.user) || !optionalId(b.approvals) || !optionalId(b.channel) || (b.bans != null && typeof b.bans !== 'boolean')) bad('Invalid cache hint');
     if (b.user_data != null) {
         fields(b.user_data, ['id', 'username', 'display_name', 'role', 'avatar_url', 'profile_color']);
         if (!int(b.user) || b.user_data.id !== b.user || !str(b.user_data.username, 120) || (b.user_data.display_name != null && !str(b.user_data.display_name, 120))) bad('Invalid user update');
+    }
+    if (b.decor != null) {
+        if (!int(b.user)) bad('Decor update needs a user');
+        validateDecor(b.decor);
     }
 }
 async function deliverInvalidate(chatServer, b) {
@@ -511,7 +550,11 @@ async function deliverInvalidate(chatServer, b) {
     if (b.user) elementStates.forgetChannel(b.user);
     if (b.channel) { try { const ch = await ctx.getChannelById(b.channel); if (ch && ch.user_id) elementStates.forgetChannel(ch.user_id); } catch { /* the window ends them anyway */ } }
     if (b.user_data) await chatServer.sendUserUpdate(b.user, b.user_data);
-    else if (b.user) await chatServer.refreshUserNames(b.user);
+    else if (b.user && b.decor == null) await chatServer.refreshUserNames(b.user);
+    if (b.decor != null) {
+        ctx.invalidateDecor(b.user, b.decor);
+        await chatServer.broadcastDecorUpdate(b.user, b.decor);
+    }
     if (b.channel) await ctx.invalidateChannel(b.channel);
     if (b.approvals) ctx.invalidateApprovals(b.approvals);
     if (b.bans) await ctx.invalidateBans();

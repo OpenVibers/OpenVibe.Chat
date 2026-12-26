@@ -127,6 +127,31 @@ t('turned off while the AI writes: that summary is not kept, and the next pass r
     }
 });
 
+// The Global overview is shown only while every line it was written from may still be read (getVerifiedGlobalSummary). A
+// relayed copy may carry its platform only in source_platform, and a name back from off is read by each line's time: the
+// check needs both, or an off name's overview stays up (and a line said after the return would hide it).
+t('the Global overview stays up for a line said after the return, and goes when the name is turned off', async () => {
+    await save('off');
+    await save('public');
+    await line({ username: 'QuietFan', platform: 'twitch', text: 'quiet verified line', ts: sqliteNow(8000) });
+    const r = await run({ only: 'global' });
+    assert.strictEqual(r.global, true);
+    assert.ok(r.sent[0].includes('quiet verified line'), r.sent[0]);
+    const stored = await db.getChatAiSummary('global', 0, 'global');
+    assert.ok(JSON.parse(stored.global_sources_json).length > 0);
+    const shown = await chatAi.getVerifiedGlobalSummary();
+    assert.ok(/^summary/.test(shown.overview), 'a line said after the return is read by its time');
+    const consent = require('../server/net/consent');
+    const { id } = await db.get("SELECT id FROM chat_messages WHERE message = 'quiet verified line' AND is_global = 1");
+    const source = async () => consent.roomRows(await db.getPublicGlobalTimelineSources([Number(id)]));
+    assert.strictEqual((await source()).length, 1);
+    await save('off');
+    assert.deepStrictEqual(await source(), [], 'an untagged copy is known by its source_platform');
+    const hidden = await chatAi.getVerifiedGlobalSummary();
+    assert.deepStrictEqual([hidden.overview, hidden.topics_json, Number(hidden.people)], ['', '[]', 0], 'notes off: the overview it fed is not shown');
+    await save('public');
+});
+
 t('a claims lookup that fails reads nobody: no summary, the AI not asked', async () => {
     const all = db.all;
     db.all = async (sql, params) => (/relay_name_claims/.test(sql) ? Promise.reject(new Error('down')) : all(sql, params));

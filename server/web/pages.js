@@ -34,6 +34,7 @@ const showcase = require('openvibe-shared/showcase');
 const brands = require('openvibe-shared/brands');
 const eventCards = require('./event-cards');
 const { nameAttr } = require('./names');
+const { globalTimeline } = require('./insight-block');
 const { isSubject } = require('../chat/references');
 const { ICONS } = require('./icons');
 const shell = require('./shell');
@@ -460,7 +461,10 @@ ${about ? `<p>${esc(about)}</p>
     router.get('/', async (req, res) => {
         const actor = await viewerOf(req);
         const embeddedHere = !!require('./app-embed-pages').frameAncestorsFor(req, config);
-        const { messages, latest_id, more: historyMore } = await historyStore.page('global', { limit: 50 });
+        const message = /^\d{1,15}$/.test(req.query.message || '') ? Number(req.query.message) : null;
+        const { messages, latest_id, more: historyMore, next_before: historyBefore } = await historyStore.page('global', {
+            limit: 50, ...(message ? { before: message + 24 } : {}),
+        });
         // Not the lines of people this reader blocked on the network (chat/network-blocks.js).
         const hidden = actor.kind === 'user' ? await require('../chat/network-blocks').blockedUserIds(actor.user) : new Set();
         // And not what OpenVibe's global room does not show of other rooms' lines (chat/global-standard.js).
@@ -492,11 +496,13 @@ ${about ? `<p>${esc(about)}</p>
         const insightHtml = insight ? insightBlock(insight) : '';
         // Today's AI timeline strip (insight-block dayStrip): the stored global
         // events since UTC midnight, one local read; quiet days render nothing.
+        // publicGlobal: only moments whose source is still a public Global line, read
+        // with its current text, as the timeline panel and the overview show them.
         const dayNow = new Date();
         const dayStartMs = Date.UTC(dayNow.getUTCFullYear(), dayNow.getUTCMonth(), dayNow.getUTCDate());
         // Full day goes to /logs/global/<day> only for a viewer that page opens for (archive on, or staff-only and let in).
         const fullDay = require('../archive/access').canOpenArchive(config, actor);
-        const dayLineHtml = dayStrip(await db.getChatTimelineEvents({ scope: 'global', since: dayStartMs, limit: 60 }).catch(() => []), dayNow, { fullDay });
+        const dayLineHtml = dayStrip(await db.getChatTimelineEvents({ scope: 'global', since: dayStartMs, limit: 60, publicGlobal: true }).catch(() => []), dayNow, { fullDay });
         // Around the room: the real activity (server/web/home.js, read once a minute). Someone signed in gets the app: the
         // room first at the screen's height, Ask Vibe in one line, compact lists, and no introduction or questions (those,
         // the hero and the full footer, are for people who are new here, and for search).
@@ -561,16 +567,16 @@ ${composer}`,
             });
         })() : '';
         await page(req, res, 200, {
-            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true, scripts: ['emote-picker.js'],
+            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true, scripts: ['global-timeline.js', 'emote-picker.js'],
             description: 'Free chat rooms and group chat on OpenVibe.Chat: chat with everyone on the network, start a server with text and voice channels, message friends and call them. Free and open source.',
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
-            page: { view: 'global', roomCards: !!globalRooms.mark, latest: latest_id, historyMore, signedIn, me: signedIn ? actor.user.id : null,
+            page: { view: 'global', roomCards: !!globalRooms.mark, latest: latest_id, historyMore, historyBefore, signedIn, me: signedIn ? actor.user.id : null,
                 openRef: { service: 'chat', kind: 'room', id: 'global', site: 'chat' } },
             shell: appShell, footer: appShell ? 'none' : 'full',
             // In another OpenVibe site's frame, signed in or out: the app (12-16; it was the room alone, 12-11). Chat's own
             // welcome, its questions and its links are for openvibe.chat itself.
-            body: appShell ? shellBody : `<header class="oc-hero">
+            body: appShell ? shellBody + (insight ? globalTimeline() : '') : `<header class="oc-hero">
 <h1>Chat with everyone on OpenVibe, or start your own server</h1>
 <p class="oc-lede">The chat on every stream, servers with voice channels, messages and calls, and Vibe, your assistant. One free account, everywhere.</p>
 <p class="oc-hero-actions"><a class="oc-button" href="/vibe">Chat with Vibe</a> <a class="oc-button oc-button--quiet" href="${signedIn ? '/servers#oc-new-server' : '/auth/login?next=%2Fservers'}">${signedIn ? 'Start a server' : 'Sign in to start a server'}</a></p>
@@ -585,7 +591,7 @@ ${composer}
 </section>
 ${explore}
 ${foldBlock({ id: 'faq', head: '<h2 id="oc-h-faq">Questions</h2>', html: parts.faq })}
-${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html: parts.more })}`,
+${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html: parts.more })}${insight ? globalTimeline() : ''}`,
             showcase: true,
             inlineStyles,
         });

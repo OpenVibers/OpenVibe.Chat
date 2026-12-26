@@ -48,8 +48,10 @@ function eventOf(m) {
         return { kind: 'live', url: meta.url, thumb: liveThumb(meta.thumb), title: `${name} is live`, sub, action: 'Watch' };
     }
     if (meta.kind === 'vod_link' && httpsUrl(meta.url)) {
-        const name = streamerOf(m, meta, VOD_NAME_RE);
-        return { kind: 'vod', url: meta.url, thumb: ownUrl(meta.thumbnail_url), title: meta.title ? String(meta.title).slice(0, 160) : 'A saved broadcast', sub: `${name} saved a broadcast`, badge: meta.duration ? length(meta.duration) : '', action: 'Watch' };
+        const creator = [meta.name, VOD_NAME_RE.exec(String(m.message || ''))?.[1]]
+            .find(name => typeof name === 'string' && name.trim())?.trim().slice(0, 80) || null;
+        const name = creator || streamerOf(m, null, VOD_NAME_RE);
+        return { kind: 'vod', creator, url: meta.url, thumb: ownUrl(meta.thumbnail_url), title: meta.title ? String(meta.title).slice(0, 160) : 'A saved broadcast', sub: `${name} saved a broadcast`, badge: meta.duration ? length(meta.duration) : '', action: 'Watch' };
     }
     if (meta.kind === 'deploy' && Array.isArray(meta.commits) && meta.commits.length) {
         const subjects = meta.commits.map((c) => String((c && c.subject) || '').replace(/\s*\(#\d+\)\s*$/, '').replace(/\s*\((?=[^)]*[\/<>`{}=_])[^)]*\)/g, '').replace(/\s{2,}/g, ' ').trim()).filter(Boolean);

@@ -29,9 +29,17 @@
   var SMILE = '<svg class="oc-i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/></svg>';
   var feed = document.getElementById('oc-feed');
   var aiMark = window.ovChatAiMark;
-  var roomFeed = feed && cfg.view === 'global' && (cfg.roomCards || feed.hasAttribute && feed.hasAttribute('data-room-filter')) &&
-    window.OvGlobalRoomFeed ? window.OvGlobalRoomFeed(feed) : null;
-  function renderGlobal(m) { return roomFeed ? roomFeed.render(m, globalItem) : globalItem(m); }
+  var roomCards = feed && cfg.view === 'global' && (cfg.roomCards || feed.hasAttribute && feed.hasAttribute('data-room-filter'));
+  var roomFeed = roomCards && window.OvGlobalRoomFeed ? window.OvGlobalRoomFeed(feed) : null;
+  function isAiMessage(m) {
+    return aiMark ? aiMark.isMessage(m) : !!m && (m.source_platform === 'ai' || m.is_ai === true);
+  }
+  function renderGlobal(m) {
+    if (roomFeed) return roomFeed.render(m, globalItem);
+    // Keep AI viewer messages inside labeled room cards if the card renderer fails to load.
+    if (roomCards && isAiMessage(m)) return null;
+    return globalItem(m);
+  }
   function addAiMark(row, m) {
     if (aiMark && aiMark.isMessage(m)) {
       // This HTML contains only the Shared helper's constant badge; no message text.
@@ -581,12 +589,16 @@
   // ── Replies on Global (the chat server keeps reply_to_id and sends the parent's words with a new line) ──
   var replying = null;   // { id, name, text }
   function nameOf(li) { var n = li && li.querySelector('.oc-name'); return n ? String(n.textContent || '').trim() : 'someone'; }
+  function hideReplySource(li) {
+    return roomCards && li && li.hasAttribute('data-ai');
+  }
   function startReply(li, m) {
     var input = document.getElementById('oc-input') || document.querySelector('#oc-compose textarea, #oc-compose input[type="text"]');
     var form = input && input.form;
     if (!form) return;
-    var t = rowText(li);
-    replying = { id: Number(m && m.id) || Number(li.dataset.id) || 0, name: nameOf(li), text: t ? String(t.textContent || '').trim().slice(0, 100) : '' };
+    var hidden = hideReplySource(li);
+    var t = !hidden && rowText(li);
+    replying = { id: Number(m && m.id) || Number(li.dataset.id) || 0, name: hidden ? 'an earlier message' : nameOf(li), text: t ? String(t.textContent || '').trim().slice(0, 100) : '' };
     var bar = document.getElementById('oc-replying');
     if (!bar) {
       bar = el('div', 'oc-replying'); bar.id = 'oc-replying'; bar.setAttribute('role', 'status');
@@ -635,7 +647,7 @@
       var id = Number(li.dataset.replyTo); if (!id) return;
       var p = feed.querySelector('[data-id="' + id + '"]');
       li.classList.add('oc-has-quote');
-      var visible = p && !(roomFeed && p.hasAttribute('data-ai'));
+      var visible = p && !hideReplySource(p);
       var pt = visible && rowText(p);
       quoteFor(li, { id: id, name: visible ? nameOf(p) : '', text: pt ? String(pt.textContent || '').trim().slice(0, 100) : '' });
     });
@@ -815,6 +827,7 @@
         oldest.remove();
       }
     }
+    applyKnownDecorRow(li);
     if (cfg.view === 'global') {
       rebuildHiddenRows();
       // A line folded away (a hidden author, a room only AI viewers talk in) is not news.
@@ -856,11 +869,26 @@
   }
   // A name with the effect its person wears (m.nameFX from Live's decor; openvibe-shared items.css draws it).
   // Their hat (m.hatFX) goes just before the name, outside the effect so a gradient cannot hide it.
+  // Live's latest announced decor by person, kept for rows drawn after the update arrives.
+  var decorByUser = {};
+  function knownDecor(m) {
+    var id = m && m.user_id != null ? Number(m.user_id) : 0;
+    return id && Object.prototype.hasOwnProperty.call(decorByUser, id) ? decorByUser[id] : null;
+  }
+  function applyKnownDecorRow(li) {
+    if (!li || !li.dataset) return;
+    var decor = knownDecor({ user_id: li.dataset.user });
+    if (!decor) return;
+    Array.prototype.forEach.call(li.querySelectorAll('.oc-name-text'), function (nameEl) {
+      applyNameDecor(nameEl, decor);
+    });
+  }
   function wearing(m, text, user) {
     var meta = nameMeta(m, user);
     if (meta) {
       var marked = document.createElement('span');
       marked.setAttribute(meta[0], meta[1]);
+      marked.className = 'oc-name-text';
       marked.appendChild(document.createTextNode(String(text == null ? '' : text)));
       return marked;
     }
@@ -880,8 +908,65 @@
       frag.appendChild(hat);
     }
     var cls = m && m.nameFX && /^name-fx-[a-z]{2,24}$/.test(String(m.nameFX.cssClass || '')) ? m.nameFX.cssClass : null;
-    frag.appendChild(cls ? el('span', 'ov-fx ' + cls, text) : document.createTextNode(text));
+    var nameEl = cls ? el('span', 'oc-name-text ov-fx ' + cls, text) : el('span', 'oc-name-text', text);
+    frag.appendChild(nameEl);
     return frag;
+  }
+  // A decor update from Live (through Chat's ingress): draw the person's new hat, name effect and
+  // badge with the shared items renderer on every message already on screen.
+  function decorRender(decor) {
+    var d = decor && typeof decor === 'object' ? decor : {};
+    var slots = {}, defs = new Map(), hat = d.hatFX;
+    if (d.nameFX && /^name-fx-[a-z]{2,24}$/.test(String(d.nameFX.cssClass || ''))) slots['live.name_effect'] = { token: d.nameFX.cssClass };
+    if (d.badgeFX && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(d.badgeFX.mediaId || ''))) slots['network.badge'] = { media_id: d.badgeFX.mediaId };
+    if (hat && ((typeof hat.hatChar === 'string' && hat.hatChar) || /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(hat.mediaId || '')))) {
+      var art = /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(hat.mediaId || '')) ? hat.mediaId : null;
+      var glyph = typeof hat.hatChar === 'string' ? hat.hatChar.slice(0, 8) : '';
+      defs.set('decor:hat', { art: Object.assign(art ? { media_id: art } : {}, glyph ? { emoji: glyph } : {}), attributes: { animated: ['float', 'pulse', 'warp'].indexOf(hat.animated) >= 0 ? hat.animated : null } });
+      slots['live.hat'] = { definition_id: 'decor:hat' };
+    }
+    if (d.particleFX && /^px-[a-z]{2,24}$/.test(String(d.particleFX.cssClass || '')) && typeof d.particleFX.chars === 'string' && d.particleFX.chars) {
+      defs.set('decor:particle', { attributes: { chars: d.particleFX.chars.slice(0, 16) } });
+      slots['live.particle'] = { token: d.particleFX.cssClass, definition_id: 'decor:particle' };
+    }
+    return { slots: slots, defs: defs };
+  }
+  // The names this file dressed from Live's decor. The shared renderer (navbar.js -> OpenVibeItems.decorate) marks a
+  // name (data-ov-items) before it asks Inventory and dresses that same node when the answer comes, so an answer that
+  // lands after Live's announcement would draw the older set over the newer one. Such a name is swapped for a copy
+  // first: the late answer then dresses the detached node, and the copy (still marked) is never asked about again.
+  var decorOwned = typeof WeakSet === 'function' ? new WeakSet() : null;
+  function claimName(el) {
+    if (decorOwned && !decorOwned.has(el) && el.dataset && el.dataset.ovItems && el.parentNode) {
+      var copy = el.cloneNode(true);
+      el.parentNode.replaceChild(copy, el);
+      el = copy;
+    }
+    if (el.dataset) el.dataset.ovItems = '1';
+    if (decorOwned) decorOwned.add(el);
+    return el;
+  }
+  function applyNameDecor(el, decor) {
+    if (!el || !window.OpenVibeItems || typeof window.OpenVibeItems.apply !== 'function') return false;
+    var rendered = decorRender(decor);
+    try {
+      el = claimName(el);
+      window.OpenVibeItems.apply(el, rendered.slots, rendered.defs);
+      if (el.dataset) el.dataset.ovItems = '1';
+      return true;
+    } catch (e) { return false; }
+  }
+  function applyDecorUpdate(msg) {
+    if (!msg || msg.user_id == null) return;
+    var id = Number(msg.user_id); if (!id) return;
+    var decor = msg.decor && typeof msg.decor === 'object' ? msg.decor : {};
+    decorByUser[id] = decor;
+    Array.prototype.forEach.call(document.querySelectorAll('.oc-msg[data-user], .oc-bubble-row[data-user]'), function (li) {
+      if (Number(li.dataset.user) !== id) return;
+      Array.prototype.forEach.call(li.querySelectorAll('.oc-name-text'), function (nameEl) {
+        applyNameDecor(nameEl, decor);
+      });
+    });
   }
 
   // ── Global chat ──
@@ -1122,10 +1207,13 @@
     offerActions(li, { id: m.id, user_id: m.user_id, message: m.message, edited_at: m.edited_at }, Number(m.user_id) === Number(cfg.me));
     if (m.reply_to && m.reply_to.id) {
       li.classList.add('oc-has-quote'); li.dataset.replyTo = m.reply_to.id;
-      var hiddenAi = roomFeed && aiMark.isMessage(m.reply_to);
+      var hiddenAi = roomCards && isAiMessage(m.reply_to);
       quoteFor(li, { id: m.reply_to.id, name: hiddenAi ? '' : m.reply_to.username, text: hiddenAi ? '' : m.reply_to.message });
     }
     else if (m.reply_to_id) li.dataset.replyTo = m.reply_to_id;
+    // A row drawn after Live's decor announcement (live, catch-up or earlier history) carries the latest
+    // equipped decor rather than whatever server snapshot its message came with.
+    applyKnownDecorRow(li);
     return li;
   }
   function removeIds(ids) {
@@ -1459,18 +1547,21 @@
           var ul = list(); var more = pop.querySelector('.oc-find-more'); if (more) more.remove();
           ms.forEach(function (m) { if (showSearchLine(m)) ul.appendChild(line(m, q, false)); });
           say(ul.children.length ? '' : 'No line in Global says that');
-          if (d && d.more && ms.length) {
+          var next = d && Number(d.next_before || (ms.length && ms[ms.length - 1].id));
+          if (d && d.more && next && (!before || next < before)) {
             var mb = el('button', 'oc-find-more', 'Older'); mb.type = 'button';
-            mb.addEventListener('click', function () { search(q, ms[ms.length - 1].id); });
+            mb.addEventListener('click', function () { search(q, next); });
             ul.parentNode.appendChild(mb);
           }
         }).catch(function () { if (my === seq) say('Search did not answer just now'); });
     }
     function showSearchLine(m) {
-      return !roomFeed || !!aiMark.classifyGlobalRoomOrigin(m) && !aiMark.isMessage(m);
+      return !roomCards || !isAiMessage(m) && (!aiMark || !!aiMark.classifyGlobalRoomOrigin(m));
     }
     // A line: in the feed, go there; older, the lines around it here.
     function open(m) {
+      if (!showSearchLine(m)) return;
+      var my = ++seq;
       var row = feed && feed.querySelector('[data-id="' + Number(m.id) + '"]');
       if (row) {
         close();
@@ -1484,7 +1575,7 @@
       fetch('/api/chat/global/history?before=' + (Number(m.id) + 12) + '&limit=24', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (d) {
-          if (!pop) return;
+          if (!pop || my !== seq) return;
           var ms = d && Array.isArray(d.messages) ? d.messages.slice().reverse() : [];
           var back = el('button', 'oc-find-more', 'Back to the results'); back.type = 'button';
           back.addEventListener('click', function () { search(lastQ); });
@@ -1492,14 +1583,14 @@
           ms.forEach(function (x) { if (showSearchLine(x) && ((x.message_type || 'chat') === 'chat' || x.message_type === 'channel-sound')) ul.appendChild(line(x, Number(x.id) === Number(m.id) ? lastQ : '', Number(x.id) === Number(m.id))); });
           say('');
           var hit = ul.querySelector('.is-hit'); if (hit) hit.scrollIntoView({ block: 'center' });
-        }).catch(function () { say('That part of Global did not load'); });
+        }).catch(function () { if (pop && my === seq) say('That part of Global did not load'); });
     }
-    function close() { if (!pop) return; pop.remove(); pop = null; btn.setAttribute('aria-expanded', 'false'); }
+    function close() { if (!pop) return; ++seq; clearTimeout(timer); pop.remove(); pop = null; btn.setAttribute('aria-expanded', 'false'); }
     function show() {
       pop = el('div', 'oc-find-pop'); pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', 'Search Global');
       var top = el('div', 'oc-find-top');
       var input = el('input', 'oc-find-input'); input.type = 'search'; input.placeholder = 'Search Global'; input.setAttribute('aria-label', 'Search Global'); input.maxLength = 80;
-      input.addEventListener('input', function () { clearTimeout(timer); var q = input.value.trim(); timer = setTimeout(function () { var b = pop && pop.querySelector('.oc-find-more'); if (b) b.remove(); search(q); }, 250); });
+      input.addEventListener('input', function () { ++seq; clearTimeout(timer); var q = input.value.trim(); timer = setTimeout(function () { var b = pop && pop.querySelector('.oc-find-more'); if (b) b.remove(); search(q); }, 250); });
       var x = hereClose(function () { close(); btn.focus(); });
       top.appendChild(input); top.appendChild(x); pop.appendChild(top);
       var st = el('p', 'oc-find-state'); st.setAttribute('role', 'status'); st.hidden = true; pop.appendChild(st);
@@ -1510,7 +1601,11 @@
     }
     btn.addEventListener('click', function () { if (pop) close(); else show(); });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && pop) { close(); btn.focus(); } });
-    document.addEventListener('click', function (e) { if (pop && !pop.contains(e.target) && !btn.contains(e.target)) close(); });
+    document.addEventListener('click', function (e) {
+      // Opening older context replaces the clicked result before the event reaches document.
+      var path = e.composedPath();
+      if (pop && path.indexOf(pop) === -1 && path.indexOf(btn) === -1) close();
+    });
   }
 
   function startGlobal() {
@@ -1522,10 +1617,18 @@
     var replay = null;
     var replayLimit = 300;
     var historyState = document.getElementById('oc-history-state');
+    function renderHistoryGlobal(m) {
+      var li = renderGlobal(m);
+      applyKnownDecorRow(li);
+      return li;
+    }
     window.OvChatHistory.attach(feed, historyState, function (before) {
       return fetch('/api/chat/global/history?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; });
-    }, renderGlobal, cfg.historyMore, roomFeed, rebuildHiddenRows);
+    }, renderHistoryGlobal, cfg.historyMore, roomFeed, function () {
+      rebuildHiddenRows();
+      resolveReplies();
+    }, cfg.historyBefore);
     // A line for Global's feed. Lines said in a stream's chat (people there, and the lines Live relays from Twitch,
     // Kick and RobotStreamer) reach Global through the server's forwardToGlobal / forwardToGlobalByChannel: the same
     // frame the stream's room got, still is_global: false, plus where it was said (stream_channel, source_*). The
@@ -1556,6 +1659,8 @@
         applyEdit(m.id, m.message);
       } else if (m.type === 'delete-messages' && Array.isArray(m.ids || m.message_ids)) {
         removeIds(m.ids || m.message_ids);
+      } else if (m.type === 'decor-updated') {
+        applyDecorUpdate(m);
       } else if (m.type === 'live-card' && m.message) {
         liveCardNews(m.message);
         if (Array.isArray(m.joined)) removeIds(m.joined);
@@ -2077,6 +2182,7 @@
       f.appendChild(x); li.appendChild(f);
     }
     offerActions(li, { id: m.id, user_id: m.user_id, message: m.message, edited_at: m.edited_at }, mine);
+    applyKnownDecorRow(li);
     return li;
   }
   // OpenVibe.Pics pictures a message links (server/rooms/pictures.js): thumbnails linked to the picture's page.
@@ -2144,10 +2250,15 @@
           .catch(function () {});
       }, 400);
     }
+    function renderHistoryRoom(m) {
+      var li = roomItem(m);
+      applyKnownDecorRow(li);
+      return li;
+    }
     window.OvChatHistory.attach(feed, document.getElementById('oc-history-state'), function (before) {
       return fetch(api + '/messages?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; });
-    }, roomItem, cfg.historyMore);
+    }, renderHistoryRoom, cfg.historyMore);
     // The messages deleted while this page is open: a catch-up or a recovery that raced the deletion never shows one again.
     var gone = {};
     // behind: where the next catch-up reads the room from when a send's answer was lost (an unknown answer, a closed
@@ -2229,6 +2340,8 @@
         } else if (m.type === 'room_message_deleted' && m.room === cfg.room) {
           gone[Number(m.id)] = true;
           var x = feed.querySelector('[data-id="' + m.id + '"]'); if (x) x.remove();
+        } else if (m.type === 'decor-updated') {
+          applyDecorUpdate(m);
         } else if (m.type === 'room_sent') {
           settle(m.ref, null);
           // Stored, though the room's broadcast may not have come (a read failed after it was stored): fetch it by id.
