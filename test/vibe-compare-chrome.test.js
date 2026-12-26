@@ -35,9 +35,11 @@ t('the shared sheet: chat models only, Compare caps at three, no sideways page',
     const names = await page.locator('.ov-ai-option strong').evaluateAll((els) => els.map((e) => e.firstChild.textContent.trim()));
     assert.deepEqual(names, ['Auto', 'One', 'Two', 'Three', 'Four'], 'only chat models, Auto first');
     await page.locator('.ov-ai-switch').click();
-    for (const name of ['One', 'Two', 'Three', 'Four']) await page.locator('.ov-ai-option', { hasText: name }).first().click();
+    for (const name of ['One', 'Two', 'Three']) await page.locator('.ov-ai-option', { hasText: name }).first().click();
+    await page.locator('.ov-ai-option', { hasText: 'Four' }).first().click({ force: true });
     assert.equal(await page.locator('.vb-model-picker [data-ai-label]').innerText(), '3 models');
-    assert.equal(await page.locator('.ov-ai-option[aria-disabled=true]').count(), 2, 'a fourth is refused');
+    // Compare lists models only (Auto stays a single choice), so the fourth model is the one refused.
+    assert.deepEqual(await page.locator('.ov-ai-option[aria-disabled=true] strong').evaluateAll((els) => els.map((e) => e.firstChild.textContent.trim())), ['Four'], 'a fourth is refused');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
     await page.close();
 });

@@ -28,7 +28,12 @@
  *
  * Rate-limited per address, scoped to /logs only. Nothing is shared-cacheable: day pages
  * render the signed-in viewer's identity in the site chrome, and a removed message must
- * leave at once — every page, the visibility-sensitive sitemap included, is no-store.
+ * leave at once. So a public page (a 200 to a GET) says `private, no-cache`, like the site's
+ * other public pages: only this browser keeps it, and it asks again every time, so an
+ * unchanged page is a 304 and a removal changes the page and its ETag at once. Everything
+ * else stays no-store: not-found pages, answers to a form, the administrators' covered
+ * words, a person's own pages (/logs/mine), every page before the archive opens (staff
+ * only), and the sitemap.
  */
 const express = require('express');
 const rateLimit = require('express-rate-limit');
@@ -69,6 +74,7 @@ setTimeout(ask,3000)})()</script>`;
 const { isAdmin } = require('../auth/permissions');
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DAY_PAGE_ROWS = 200; // internal cursor-paged /logs day size; the public API caps pages at 100
 const SITEMAP_MAX_URLS = 49999; // XML sitemaps allow at most 50,000 URLs; keep one slot margin
 /** A real calendar day in YYYY-MM-DD form (2026-02-31 is not a day). */
 function validDay(day) {
@@ -107,10 +113,9 @@ function createLogRoutes({ config, terms = null }) {
     // leaves this router, so the site's own not-found page answers.
     const staffOnly = !!(config.archivePages && config.archivePages.staffOnly);
     if (staffOnly) {
-        const { can } = require('../auth/permissions');
+        const { staffArchiveReader } = require('./access');
         router.use('/logs', (req, res, next) => viewerOf(req).then((actor) => {
-            const user = actor && actor.kind === 'user' ? actor.user : null;
-            if (!user || user.is_banned || !can(user, 'staff.moderation.logs')) return next('router');
+            if (!staffArchiveReader(actor)) return next('router');
             res.set('X-Robots-Tag', 'noindex, nofollow');
             return next();
         }, () => next('router')));
@@ -128,6 +133,10 @@ function createLogRoutes({ config, terms = null }) {
     // the app's error handler.
     const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
+    // A public page revalidates; before the archive opens nothing here is public, so it all stays no-store.
+    const publicCache = staffOnly ? 'no-store' : 'private, no-cache';
+    const cacheOf = (req, o) => o.cache
+        || ((req.method === 'GET' || req.method === 'HEAD') && (o.status || 200) === 200 ? publicCache : 'no-store');
     async function send(req, res, o) {
         const zone = tzOf(req);
         o.body = `<div class="ov-logs"${zone ? ` data-tz="${esc(zone)}"` : ''}>${o.body}</div>${SCRIPT}`;
@@ -142,7 +151,7 @@ function createLogRoutes({ config, terms = null }) {
         });
         if (train === false) noTraining(res);
         res.status(o.status || 200)
-            .set('Cache-Control', o.cache || 'no-store')
+            .set('Cache-Control', cacheOf(req, o))
             .set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), "'self'"))
             .type('html').send(html);
     }
@@ -162,8 +171,7 @@ function createLogRoutes({ config, terms = null }) {
     async function dayPage(req, res, { base, heading, scopeOpts, jsonLdHeadline, eyebrow = '', named = null }) {
         const day = req.params.day;
         if (!validDay(day)) return notFound(req, res, 'That date');
-        const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: 200, cursor: req.query.cursor || undefined });
-        const cache = 'no-store'; // viewer chrome + instant removal: never shared-cacheable (see header)
+        const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: DAY_PAGE_ROWS, limitMax: DAY_PAGE_ROWS, cursor: req.query.cursor || undefined });
         const comments = page.messages.slice(0, 50).map((m) => ({
             '@type': 'Comment', text: m.text, datePublished: isoOf(m.timestamp),
             url: `${site}/logs/m/${m.ref}`,
@@ -179,7 +187,7 @@ function createLogRoutes({ config, terms = null }) {
         return send(req, res, {
             title: `${called} — ${dayTitle(day)}`, path: `${base}/${day}`, robots,
             description: `${heading} on ${day}, from the public OpenVibe.Chat archive: ${page.messages.length ? `the day's messages, oldest first` : 'no archived messages this day'}.`,
-            cache, lines: page.messages,
+            lines: page.messages,
             jsonLd: [{
                 '@context': 'https://schema.org', '@type': 'DiscussionForumPosting',
                 headline: jsonLdHeadline || `${heading} — ${day}`, url: `${site}${base}/${day}`,
@@ -447,7 +455,7 @@ function createLogRoutes({ config, terms = null }) {
         const rows = await blackouts.list();
         const said = { added: 'Covered. Every page, the search and the open data hide it from now on.', words: `Write ${MIN} to ${MAX} characters.`, full: 'The list is full. Take something off it first.', removed: 'Uncovered.' }[req.query.done];
         return send(req, res, {
-            title: 'Covered words', path: '/logs/blackouts', robots: 'noindex, nofollow', description: 'Words the public chat log covers.',
+            title: 'Covered words', path: '/logs/blackouts', robots: 'noindex, nofollow', description: 'Words the public chat log covers.', cache: 'no-store',
             body: `<h1>Covered words</h1><p class="ov-logs-sub">A real name, an address, a number. The line stays in the log and these words get a black bar, wherever the log is shown or searched. Only administrators see this list.</p>`
                 + (said ? `<p class="ov-logs-note" role="status">${esc(said)}</p>` : '')
                 + `<form class="ov-logs-form" method="post" action="/logs/blackouts"><label class="f">Words to cover <input type="text" name="words" required minlength="${MIN}" maxlength="${MAX}" autocomplete="off"></label>`
@@ -500,7 +508,8 @@ function createLogRoutes({ config, terms = null }) {
     }
     const nameOf = (v) => { const n = String(v == null ? '' : v).trim(); return n && [...n].length <= 80 && !/[\x00-\x1f\x7f]/.test(n) ? n : null; };
     const minePath = (pf, name) => `/logs/mine/${pf}/${encodeURIComponent(nameKeyOf(name))}`;
-    const mineSend = (req, res, o) => send(req, res, { actor: req.mineActor, robots: 'noindex, nofollow', path: '/logs/mine', styles: [MINE_CSS], title: 'Your lines in the log', description: 'Take your own lines out of the public chat log.', ...o });
+    // A person's own page (their names, their lines, their AI notes) is not a public page: nothing keeps it, not even this browser.
+    const mineSend = (req, res, o) => send(req, res, { actor: req.mineActor, robots: 'noindex, nofollow', path: '/logs/mine', styles: [MINE_CSS], title: 'Your lines in the log', description: 'Take your own lines out of the public chat log.', ...o, cache: 'no-store' });
     const askPerson = (ref) => ref ? chip(`/logs/m/${encodeURIComponent(ref)}#request-removal`, 'flag', 'Ask a person instead') : '';
     const issueLimit = rateLimit({ windowMs: 60 * 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false, message: 'Too many codes from this address, try again later' });
 

@@ -9,7 +9,7 @@
  *   const ws = await h.ws({ ip, token, stream });   ws.next(pred), ws.send(obj), ws.all
  *   await h.http('GET', '/api/chat/…', { token })
  *   h.userToken(userId), h.serviceToken(caps, { aud })
- *   h.netModules — the stub Network's user modules (records, subjects, calls, down, beforeWrite)
+ *   h.netModules — the stub Network's user modules (records, subjects, calls, down, failGet, beforeWrite)
  */
 const fs = require('fs');
 const os = require('os');
@@ -77,7 +77,8 @@ async function boot({ env = {} } = {}) {
     // revisions that never go back, If-Match, schema/quota checks, service tokens for openvibe.network.
     // subjects = the usr_ ids Network knows; beforeWrite(req) may change a record to stage a race.
     const { modules: nsLib } = require('openvibe-contracts');
-    const netModules = { records: new Map(), revisions: new Map(), subjects: new Set(), calls: [], down: false, beforeWrite: null };
+    // failGet: namespaces whose reads answer 503 (one module failing while the others answer).
+    const netModules = { records: new Map(), revisions: new Map(), subjects: new Set(), calls: [], down: false, failGet: new Set(), beforeWrite: null };
     netModules.key = (ns, subject) => `${ns}|${subject}`;
     netModules.set = (ns, subject, data, by = 'user:' + subject) => {
         const k = netModules.key(ns, subject);
@@ -92,6 +93,7 @@ async function boot({ env = {} } = {}) {
         const send = (status, body) => { res.statusCode = status; res.end(body === null ? undefined : JSON.stringify(body)); };
         netModules.calls.push({ method: req.method, ns, subject, ifMatch: req.headers['if-match'] });
         if (netModules.down) { req.socket.destroy(); return; }
+        if (req.method === 'GET' && netModules.failGet.has(ns)) return send(503, { code: 'unavailable' });
         const auth = String(req.headers.authorization || '');
         const v = auth.startsWith('Bearer ') ? serviceAuth.verifyServiceToken(auth.slice(7), { publicKey: keys.publicKey, issuer: ISS, audience: 'openvibe.network' }) : { ok: false, code: 'token.missing' };
         if (!v.ok) return send(401, { code: v.code });
@@ -247,7 +249,10 @@ async function boot({ env = {} } = {}) {
         if (req.url === '/api/.well-known/jwks') return res.end(JSON.stringify({ public_key: keys.publicKey }));
         if (req.url === '/api/notifications/unread-count') {
             if (netUnread == null) { res.statusCode = 404; return res.end('{}'); }
-            return res.end(JSON.stringify({ unread: netUnread }));
+            // { raw }: the Network answers 200 with exactly that body (a malformed answer).
+            if (netUnread && typeof netUnread === 'object' && 'raw' in netUnread) return res.end(netUnread.raw);
+            // The Network's own answer (OpenVibe.Network server/notifications/routes.js: res.json({ ok: true, count })).
+            return res.end(JSON.stringify({ ok: true, count: netUnread }));
         }
         res.statusCode = 404; res.end('{}');
     });
@@ -267,12 +272,15 @@ async function boot({ env = {} } = {}) {
         bans: [],                  // rows
         settings: { tts_enabled: true, tts_per_user_voices: true, gif_tenor_api_key: '' },
         decor: new Map(),          // userId → { cosmetic, tag }
+        onDecor: null,             // async (ids) => 'fail' | void: hold or fail a /decor read
         anon: new Map(),           // ip → { num, first_seen }
         effects: [],               // { name, body }
         down: false,               // Live refuses: every connection is dropped at once
         hang: false,               // Live hangs: connections are accepted and never answered
         nextAnon: 1,
         mediaState: { queue: [], now_playing: null },
+        colorResponse: null,
+        commandResponses: Object.create(null),
         arenaReplies: null,        // what an ingress-delivered arena-command returns as sender-only replies
         seenTokens: [],
         requests: [],              // every path Chat called, in order
@@ -334,12 +342,13 @@ async function boot({ env = {} } = {}) {
                 if (!u) return send(404, { error: 'User not found' });
                 return send(200, { id: u.id, username: u.username, display_name: u.display_name, messageCount: 0, followerCount: 0, followingCount: 0, ...(Number(url.searchParams.get('viewer_id')) === u.id ? { last_seen: 'x' } : {}) });
             }
-            if (q === '/streams') return send(200, { rows: pageOf(live.streams) });
-            if (q === '/streams/active') return send(200, { rows: [...live.streams.values()].filter((s) => s.is_live) });
+            const withPublic = (s) => ({ ...s });
+            if (q === '/streams') return send(200, { rows: pageOf(live.streams).map(withPublic) });
+            if (q === '/streams/active') return send(200, { rows: [...live.streams.values()].filter((s) => s.is_live).map(withPublic) });
             if ((m = /^\/streams\/(\d+)$/.exec(q))) {
                 const s = live.streams.get(Number(m[1]));
                 if (!s) return send(200, { stream: null });
-                return send(200, { stream: s, owner: live.users.get(s.user_id) || null, managed_stream: s.managed_stream_id ? live.managed.get(s.managed_stream_id) || null : null, channel: s.channel_id ? live.channels.get(s.channel_id) : [...live.channels.values()].find((c) => c.user_id === s.user_id) || null });
+                return send(200, { stream: { ...s }, owner: live.users.get(s.user_id) || null, managed_stream: s.managed_stream_id ? live.managed.get(s.managed_stream_id) || null : null, channel: s.channel_id ? live.channels.get(s.channel_id) : [...live.channels.values()].find((c) => c.user_id === s.user_id) || null });
             }
             if (q === '/managed-streams') return send(200, { rows: pageOf(live.managed) });
             if (q === '/channels') return send(200, { rows: pageOf(live.channels) });
@@ -356,8 +365,11 @@ async function boot({ env = {} } = {}) {
                 return send(200, { version, bans: live.bans });
             }
             if (q === '/decor') {
+                // A test may hold a decor read (Live slow) or fail it (Live erring): live.onDecor(ids) → 'fail' | anything.
+                if (live.onDecor && (await live.onDecor((body.user_ids || []).map(Number))) === 'fail') return send(503, { error: 'decor unavailable' });
                 const decor = {};
                 for (const id of body.user_ids || []) decor[id] = live.decor.get(Number(id)) || { cosmetic: {}, tag: null };
+                if (live.decorHold) await live.decorHold(decor);
                 return send(200, { decor });
             }
             if (q === '/settings') return send(200, { settings: live.settings });
@@ -374,6 +386,9 @@ async function boot({ env = {} } = {}) {
             const bad = verify(req, 'live.chat_effects.write');
             if (bad) return send(401, { error: bad });
             live.effects.push({ name, body });
+            const override = live.commandResponses[name === 'media-queue' ? name + ':' + body.op : name];
+            if (override?.disconnect) { req.socket.destroy(); return; }
+            if (override) return send(override.status, override.body);
             switch (name) {
                 case 'anon': {
                     if (!live.anon.has(body.ip)) live.anon.set(body.ip, { num: live.nextAnon++, first_seen: sqliteNow(-2 * 86400e3) });
@@ -388,7 +403,12 @@ async function boot({ env = {} } = {}) {
                     return send(200, { ok: true });
                 }
                 case 'chat-message': return send(200, { coin: body.award ? { coins: 5, total: 105, streamerId: live.streams.get(body.stream_id)?.user_id || null } : null });
-                case 'user-color': { const u = live.users.get(body.user_id); if (u) u.profile_color = body.color; return send(200, { ok: true }); }
+                case 'user-color': {
+                    if (live.colorResponse) return send(live.colorResponse.status, live.colorResponse.body);
+                    const u = live.users.get(body.user_id);
+                    if (u) u.profile_color = body.color;
+                    return send(200, { ok: true });
+                }
                 case 'channel-settings': { const pol = live.policies.get(body.channel_id) || {}; pol.settings = { ...(pol.settings || {}), ...body.fields }; live.policies.set(body.channel_id, pol); return send(200, { ok: true }); }
                 case 'paste': return send(200, { paste: { slug: 'abc123' } });
                 case 'translate': return send(200, { translation: null });
@@ -400,21 +420,31 @@ async function boot({ env = {} } = {}) {
                 case 'media-queue':
                     if (body.op === 'add') {
                         if (!body.input) return send(400, { error: 'Give me a link to queue.' });
-                        return send(200, { request: { username: body.username, title: 'A Video', duration_seconds: 65, cost: 25 } });
+                        return send(200, { request: { id: 314, username: body.username, title: 'A Video', duration_seconds: 65, cost: 25 } });
                     }
                     if (body.op === 'state') return send(200, { state: live.mediaState });
                     if (body.op === 'skip') return send(200, { ended: live.mediaState.now_playing, next: live.mediaState.queue[0] || null });
                     return send(400, { error: 'unknown op' });
                 // Live forwards a robot command to the channel's OpenVibe.Bot robot as the viewer: the stub says who it was asked as.
-                case 'hardware':
+                case 'hardware': {
+                    // A test may say what Live answers ({ status, body } or { status, raw }: a failing or garbled Live).
+                    const told = typeof live.hardwareAnswer === 'function' ? await live.hardwareAnswer(body) : null;
+                    if (told) { res.statusCode = told.status; res.setHeader('Content-Type', told.raw != null ? 'text/html' : 'application/json'); return res.end(told.raw != null ? told.raw : JSON.stringify(told.body)); }
                     // The robot's line (11-23): Live answers in words, a person signed in or not.
                     if (body.command === 'button:drive') {
                         return send(200, body.from_subject ? { ok: true, result: 'join', message: 'You are #2 in line for the robot.' }
                             : { ok: false, reason: 'login_required', message: 'Sign in to take a turn driving the robot.' });
                     }
+                    // The robot camera's words (plan 177): Live's refusal is in words; a done look has none.
+                    if (body.command === 'button:lookleft') {
+                        return send(200, body.from_subject ? { ok: false, reason: 'bot.not_your_turn', message: 'It is not your turn at the robot yet.' }
+                            : { ok: false, reason: 'login_required', message: 'Sign in to drive the robot.' });
+                    }
+                    if (body.command === 'button:lookup') return send(200, { ok: true, result: 'ack' });
                     // The robot's stage (12-03): a poll's answer word is the stage's, said in words.
                     if (body.command === 'button:algae') return send(200, { ok: true, result: 'stage', message: 'You voted Algae wafer.' });
                     return send(200, { ok: false, reason: 'no_robot', message: `No robot here (asked as ${body.from_subject || 'nobody'}, user ${body.from_user_id || '-'}).` });
+                }
                 // A TTS clip for the channel's robot speaker (12-02): a test says what Live answers; no robot by default.
                 case 'robot-speech': return send(200, live.robotSpeech ? live.robotSpeech(body) : { ok: false, reason: 'no_robot' });
                 case 'bench-vote': return send(200, { ok: true, message: 'Your Bench vote is counted.' });
@@ -457,7 +487,7 @@ async function boot({ env = {} } = {}) {
         consent: netConsent,
         aiTraining: netAiTraining,
         /** What the Network answers for a person's unread count (null: it does not answer). */
-        setNetUnread(n) { netUnread = n; },
+        setNetUnread(n) { netUnread = n; },   // a count, null (404), or { raw } (200 with that body)
         /** The term registry the stub Network serves at GET /api/v1/terms. */
         setTerms(doc) { netTerms.doc = doc; },
         netIdentity,
@@ -489,10 +519,10 @@ async function boot({ env = {} } = {}) {
             }
             await h.ctx.invalidateChannel(Number(channelId));
         },
-        addStream(userId, channelId, { title = 'Live now', is_live = 1, managed = null } = {}) {
+        addStream(userId, channelId, { title = 'Live now', is_live = 1, managed = null, broadcast_id = null } = {}) {
             const id = 500 + live.streams.size;
             if (managed) live.managed.set(managed.id, { user_id: userId, sort_order: 0, created_at: sqliteNow(), ...managed });
-            live.streams.set(id, { id, user_id: userId, channel_id: channelId, managed_stream_id: managed ? managed.id : null, title, is_live, started_at: sqliteNow(-3600e3), ended_at: null, created_at: sqliteNow(-3600e3) });
+            live.streams.set(id, { id, user_id: userId, channel_id: channelId, managed_stream_id: managed ? managed.id : null, title, is_live, started_at: sqliteNow(-3600e3), ended_at: null, created_at: sqliteNow(-3600e3), broadcast_id });
             return id;
         },
     };

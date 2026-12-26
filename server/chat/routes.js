@@ -287,7 +287,7 @@ router.get('/gif/search', optionalAuth, gifLimit, async (req, res) => {
  * Each row must have reply_to_id (from DB). Adds a reply_to object
  * with { id, username, user_id, message } for the parent message.
  */
-async function hydrateReplies(messages) {
+async function hydrateReplies(messages, { excludeFiltered = false } = {}) {
     const replyIds = [...new Set(messages.map(m => m.reply_to_id).filter(Boolean))];
     if (!replyIds.length) return messages;
     const placeholders = replyIds.map(() => '?').join(',');
@@ -296,6 +296,7 @@ async function hydrateReplies(messages) {
          FROM chat_messages
          WHERE id IN (${placeholders})
            AND is_deleted = 0
+           ${excludeFiltered ? 'AND COALESCE(is_filtered, 0) = 0' : ''}
            AND (auto_delete_at IS NULL OR datetime(auto_delete_at) > ov_now())`,
         replyIds
     );
@@ -422,6 +423,7 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
                     id: parent.id,
                     username: parent.username,
                     user_id: parent.user_id,
+                    ...(parent.source_platform === 'ai' ? { source_platform: 'ai' } : {}),
                     message: parent.message.length > 100 ? parent.message.slice(0, 100) + '…' : parent.message,
                 };
             }
@@ -734,7 +736,7 @@ router.get('/:streamId/replay', optionalAuth, async (req, res) => {
         let rows = await relayVisibility.filter(await db.getChatReplay(streamId, from, to), { stream, ownerId: broadcasterId, scoped: true });
         rows = await withoutBlocked(req, res, rows);
         const messages = publicRows(rows);
-        res.json({ messages, events: await streamEvents.forStream(streamId, { from, to }) });
+        res.json({ messages, events: await streamEvents.forStream(streamId, { from, to, broadcastId: stream ? stream.broadcast_id : null }) });
     } catch (err) {
         res.status(500).json({ error: 'Failed to get chat replay' });
     }
@@ -747,7 +749,8 @@ router.get('/:streamId/events', optionalAuth, async (req, res) => {
         if (streamId === null) return res.status(400).json({ error: 'Invalid stream ID' });
         const from = req.query.from && Number.isFinite(Date.parse(req.query.from)) ? req.query.from : null;
         const to = req.query.to && Number.isFinite(Date.parse(req.query.to)) ? req.query.to : null;
-        res.json({ stream_id: streamId, events: await streamEvents.forStream(streamId, { from, to }) });
+        const stream = await ctx.ensureStream(streamId).catch(() => null);
+        res.json({ stream_id: streamId, events: await streamEvents.forStream(streamId, { from, to, broadcastId: stream ? stream.broadcast_id : null }) });
     } catch (err) {
         res.status(500).json({ error: 'Failed to get stream events' });
     }
@@ -863,7 +866,7 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
             messages, latest_id, complete, ...deleted, liveSlots, channel,
             activeStreamId: streamId,
             activeManagedId: stream ? (stream.managed_stream_id || null) : null,
-            events: await streamEvents.forStream(streamId),
+            events: await streamEvents.forStream(streamId, { broadcastId: stream ? stream.broadcast_id : null }),
         });
     } catch (err) {
         res.status(500).json({ error: 'Failed to get chat history' });
@@ -876,6 +879,12 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
 router.get('/channel/by-subject/:subject_id/history', optionalAuth, channelHistory);
 router.get('/channel/:userId/history', optionalAuth, channelHistory);
 async function channelHistory(req, res) {
+    // The signed-in frame must never reconcile against an anonymous page if its session has
+    // temporarily failed. Other existing public history callers do not provide reader.
+    if (req.query.reader != null) {
+        res.set('Cache-Control', 'private, no-store');
+        if (!req.user || String(req.query.reader) !== String(req.user.id)) return res.status(401).json({ error: 'Sign in again to read this history' });
+    }
     if (!historyBeforeOk(req.query.before)) return refuseBefore(res);
     try {
         const sid = req.params.subject_id;
@@ -886,10 +895,11 @@ async function channelHistory(req, res) {
         const room = `channel:${userId}`;
         const out = req.query.after_id != null
             ? await historyStore.delta(room, { afterId: req.query.after_id, limit: req.query.limit })
-            : await historyStore.page(room, { limit: req.query.limit, before: req.query.before });
-        out.messages = await withoutBlocked(req, res, out.messages);
+            : await historyStore.page(room, { limit: req.query.limit, before: req.query.before, fresh: req.query.snapshot === '1' });
+        if (req.user) res.set('Cache-Control', cache.htmlHeaders({ private: true }));
+        out.messages = await require('./channel-history').visibleChannelRows(req.user, out.messages);
         await loadDecor(out.messages);
-        out.messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })))));
+        out.messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })), { excludeFiltered: true })));
         let liveSlots = [], channel = null, channelSubject = null;
         try {
             const owner = linked || await ctx.getUserById(userId);

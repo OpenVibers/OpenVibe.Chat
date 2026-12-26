@@ -13,6 +13,8 @@
  *     an AI member never answers an AI member.
  *   - Limits: one answer at a time per room, CHAT_AI_MEMBER_REPLIES_PER_DAY a room (100), and 20 an hour from one
  *     person. Past them, or with AI unavailable, the member says so once instead of answering.
+ *   - Length: with CHAT_AI_MEMBER_MAX_WORDS set, an answer in a room (not a Vibe chat) is held to that many words when it
+ *     is posted (heldToLength()), so the prompt's "a few sentences" and max_tokens are no longer all that hold it.
  *   - A model of its own (migrations/0014_ai_member_models.sql): engine 'openvibe' thinks with OpenVibe's model; engine
  *     'own' with the provider key the manager who set it keeps in OpenVibe.AI through Chat (server/ai/credentials.js:
  *     OpenAI, Anthropic or an OpenAI-compatible endpoint, their model, their daily budget). The room sees which
@@ -38,6 +40,7 @@ const vibeResults = require('./vibe-results');
 
 const MAX_PER_ROOM = 3;
 const TRANSCRIPT = 30;
+const PLAIN_TRANSCRIPT = 12000;   // chat.member.reply's transcript maxLength (OpenVibe.AI server/workflows/chat.js)
 const LIMITS = { name: 24, persona: 1000, memory: 2000 };
 const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} ._'-]{0,22}[\p{L}\p{N}]$/u;
 const PER_PERSON_HOUR = 20;
@@ -54,6 +57,11 @@ const DELTA_MS = 120;   // the most often a streaming answer goes to the chat's 
 // How a stopped answer ends (or reads, when nothing was written): internal-vibe.js tells a stopped answer by these.
 const STOPPED_MARK = '\n\n*Stopped.*';
 const STOPPED_EMPTY = 'Stopped before I wrote anything.';
+// How an answer held to CHAT_AI_MEMBER_MAX_WORDS ends (heldToLength()): the room's only copy is the cut one, so it says so.
+const HELD_NOTICE = '(Shortened to fit this room. Ask me for more.)';
+// The fences public/web/vibe-md.js draws a code block between (wholeMarkdown() closes one a cut left open).
+const MD_FENCE_OPEN = /^\s*```\s*([\w+#.-]{0,20})\s*$/;
+const MD_FENCE_CLOSE = /^\s*```\s*$/;
 const clean = (v, max) => String(v == null ? '' : v).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, max);
 
 class AiMemberError extends Error { constructor(status, code, message) { super(message); this.status = status; this.code = code; } }
@@ -207,9 +215,46 @@ async function repliesToday(room) {
     return Number(row && row.replies) || 0;
 }
 
-/** The room's recent messages as plain lines, oldest first, for the prompt (a Vibe chat keeps more of each). */
+/**
+ * The room's recent messages as plain lines, oldest first, for the prompt (a Vibe chat keeps more of each). Only a
+ * line's text is ever shortened: who wrote it (and an answer's label, vibe-turns.js) stays whole. A turn (a message and
+ * the compared answers that name it in `answers`) is kept whole while it fits in `total`, the newest first. The first
+ * turn that does not fit is still kept when it is the newest one, or a question with its compared answers, and the
+ * room left can give each of its lines a label and at least MIN_SHARE of its text: every line keeps its label and the
+ * start of its text (a short line whole, the rest an even share). Older turns are dropped whole.
+ */
+const MIN_SHARE = 80;
 function transcriptOf(rows, { each = 400, total = 12000 } = {}) {
-    return rows.map((m) => `${(m.display_name || m.username || 'someone').slice(0, 40)}${m.ai_member_id ? ' (AI)' : ''}: ${String(m.message || '').replace(/\s+/g, ' ').slice(0, each)}`).join('\n').slice(-total);
+    const whoOf = (m) => `${(m.display_name || m.username || 'someone').slice(0, 40)}${m.ai_member_id ? ' (AI)' : ''}${m.label ? ` (${String(m.label).slice(0, 300)})` : ''}: `;
+    const bodyOf = (m) => String(m.message || '').replace(/\s+/g, ' ').slice(0, each);
+    const turns = [];
+    for (const m of rows) {
+        const last = turns[turns.length - 1];
+        if (m.answers != null && last && Number(last[0].id) === Number(m.answers)) last.push(m);
+        else turns.push([m]);
+    }
+    const kept = [];
+    let used = 0;   // the kept lines' length, each with its newline: the joined text is used - 1 long
+    for (let i = turns.length - 1; i >= 0; i--) {
+        const turn = turns[i];
+        const bodies = turn.map(bodyOf);
+        const size = turn.reduce((n, m, k) => n + whoOf(m).length + bodies[k].length + 1, 0);
+        if (used + size <= total + 1) { kept.unshift(...turn.map((m, k) => whoOf(m) + bodies[k])); used += size; continue; }
+        const room = total + 1 - used - turn.reduce((n, m) => n + whoOf(m).length + 1, 0);
+        if (!kept.length || (turn.length > 1 && room >= turn.length * MIN_SHARE)) {
+            // The room left, shared out: the shortest texts first, each whole if it fits in an even share of what is left.
+            const shares = new Array(turn.length).fill(0);
+            let left = Math.max(0, room);
+            const order = bodies.map((b, k) => k).sort((a, b) => bodies[a].length - bodies[b].length);
+            order.forEach((k, n) => {
+                shares[k] = Math.min(bodies[k].length, Math.floor(left / (order.length - n)));
+                left -= shares[k];
+            });
+            kept.unshift(...turn.map((m, k) => whoOf(m) + bodies[k].slice(0, shares[k])));
+        }
+        break;
+    }
+    return kept.join('\n');
 }
 
 /**
@@ -382,7 +427,9 @@ async function answerWithTools({ room, member, context, transcript, askedBy, tex
 
 /**
  * After a person's message is stored and broadcast (rooms.post). Never throws: an AI member that cannot answer
- * stays quiet or says why. `deps` lets tests inject the poster and the broadcast.
+ * stays quiet or says why. `deps` lets tests inject the poster and the broadcast. `deps.shared`: the answer goes to
+ * people other than the chat's owner (dm-vibe.js delivers it to everyone in a direct conversation), so the answers the
+ * owner compared in private (vibe-turns.js) stay out of the prompt.
  */
 async function afterPost(room, message, user, deps = {}) {
     if (!enabled() || !message || message.ai_member_id || !user) return null;
@@ -430,9 +477,17 @@ async function afterPost(room, message, user, deps = {}) {
         broadcast({ type: 'room_ai_typing', room: room.slug, name: member.name });
         const history = await rooms.history(room, { limit: TRANSCRIPT });
         const context = await contextFor(member);
+        // What OpenVibe AI said when it last refused this turn (ai/client.js refusalOf): Vibe's receipt when no answer comes.
+        let refusal = null;
         const opts = { force: true, attribution: { service: 'chat', type: 'room', id: String(room.id), label: String(room.name || room.slug).slice(0, 200) }, idempotencyKey: `chat-ai-${room.id}-${message.id}${deps.retryOf ? `-r${Number(deps.retryOf)}` : ''}`,
-            ...(own ? { credential: { subject: member.engine_subject } } : {}) };
-        const transcript = transcriptOf(history, vibe ? { each: 6000, total: 24000 } : {}) || '(no earlier messages)';
+            ...(own ? { credential: { subject: member.engine_subject } } : {}), ...(vibe && !own ? { onRefusal: (r) => { refusal = r; } } : {}) };
+        // In a Vibe chat the answers the person compared side by side follow their questions (vibe-turns.js), only
+        // while the answer is for the owner alone: an answer others read (deps.shared) never quotes them.
+        const seen = vibe && !deps.shared ? await require('./vibe-turns').withAnswers(room, history).catch(() => history) : history;
+        const transcript = transcriptOf(seen, vibe ? { each: 6000, total: 24000 } : {}) || '(no earlier messages)';
+        // The plain reply (chat.member.reply, below) takes at most PLAIN_TRANSCRIPT characters (OpenVibe.AI
+        // workflows/chat.js): its own transcript, the same turns kept whole or shortened by the same rule.
+        const plainTranscript = transcriptOf(seen, vibe ? { each: 6000, total: PLAIN_TRANSCRIPT } : { total: PLAIN_TRANSCRIPT }) || '(no earlier messages)';
         const askedBy = (user.display_name || user.username || 'someone').slice(0, 80);
         // Vibe's memory of the person (server/rooms/vibe-memory.js): only in their own chat, and only while it is on.
         const vibeMemory = require('./vibe-memory');
@@ -506,7 +561,7 @@ async function afterPost(room, message, user, deps = {}) {
             const out = await aiClient.structured('chat.member.reply', {
                 ai_name: member.name, persona: member.persona || '', room: String(room.name || room.slug).slice(0, 120),
                 memory: memory || member.memory || '', context: context ? context.text.slice(0, 4000) : '', context_source: context ? context.source.slice(0, 80) : '',
-                transcript, asked_by: askedBy, message: String(message.message).slice(0, 2000),
+                transcript: plainTranscript, asked_by: askedBy, message: String(message.message).slice(0, 2000),
             }, opts);
             text = out && typeof out.text === 'string' ? clean(out.text, 2000) : '';
         }
@@ -517,6 +572,10 @@ async function afterPost(room, message, user, deps = {}) {
                 // AI is resting (503 ai.resting: every provider is out of balance, paused or busy): say its sentence
                 // instead of a generic failure, so the person knows to try again in a minute rather than debug.
                 const resting = typeof aiClient.lastProblem === 'function' && aiClient.lastProblem() === 'ai.resting';
+                // A Vibe turn AI refused says AI's reason in plain words and keeps the receipt under it (how.refused). Both
+                // come from this turn's own refusal: lastProblem() is the whole module's, and another person's run that
+                // ended resting meanwhile would make the words say "resting" above a receipt that says otherwise.
+                if (vibe && refusal) return await say(refusal.code === 'ai.resting' ? 'AI is resting for a moment. Try again in a minute.' : refusal.words, require('./how').refused(steps, refusal));
                 return await say(resting ? 'AI is resting for a moment. Try again in a minute.' : 'I could not answer just now. Try again in a minute.');
             }
             if (onComputer) return await say(vibe
@@ -530,6 +589,7 @@ async function afterPost(room, message, user, deps = {}) {
         if (vibe && !own) await require('./vibe').countReply(user);
         // "How Vibe did this" says which model answered when it was the person's own (their key or their computer).
         if (vibe && own && steps && member.engine_label) steps.steps.unshift(`Answered with ${String(member.engine_label).slice(0, 160)}`);
+        if (!vibe) text = heldToLength(text, room.id);
         const posted = await say(text, steps && steps.steps.length ? steps : null);
         // The persona is due-based and never blocks the answer: afterPost schedules it and returns.
         // A persona never breaks an answer, but a failure is said: this asked for ./persona, which is not there, and no persona was ever made
@@ -543,6 +603,50 @@ async function afterPost(room, message, user, deps = {}) {
         inFlight.delete(room.id);
         stoppers.delete(room.id);
     }
+}
+
+/**
+ * A room answer (never a person's own Vibe chat) held to config.ai.memberMaxWords at the transport, whatever the model
+ * wrote: cut at a sentence's end when one is near, else after a whole word with "…", then HELD_NOTICE, the notice
+ * counted in the words (internal-vibe.js capWords, the rule Vibe by voice holds to). 0 = the answer as it is.
+ * The answer is Markdown (public/web/vibe-md.js draws it), so a cut keeps it whole: see wholeMarkdown().
+ * `max`: fewer words, when the message has more than the answer in it (workspace.js announce(): its link to the whole result).
+ */
+function heldToLength(text, roomId, { max = config.ai.memberMaxWords } = {}) {
+    if (!(max > 0)) return text;
+    const { capWords, wordCount } = require('../chat/internal-vibe');
+    let held = capWords(text, max, { notice: HELD_NOTICE });
+    if (held === text) return text;
+    // Closing a code block adds a word ("```"): cut a word earlier until the whole of it fits.
+    for (let words = max; words > max - 5; words -= 1) {
+        held = wholeMarkdown(capWords(text, words, { notice: HELD_NOTICE }));
+        if (wordCount(held) <= max) break;
+    }
+    console.log(`[Chat AI members] room ${roomId}: an answer held to ${max} words`);
+    return held;
+}
+
+/**
+ * A cut answer as Markdown that still reads as it should: a line holding only a list's number or bullet (the cut rule
+ * takes "2." for a sentence's end) goes, and a code block the cut left open is closed (or dropped when nothing of it is
+ * left), so HELD_NOTICE is drawn as the notice it is, never as code.
+ */
+function wholeMarkdown(held) {
+    const tail = `\n${HELD_NOTICE}`;
+    if (!held.endsWith(tail)) return held;
+    let head = held.slice(0, -tail.length);
+    head = head.replace(/(?:\n[ \t]*(?:\d{1,3}[.)]|[-*•+])[ \t]*…?)+$/u, '').trimEnd();
+    // A code block as vibe-md.js reads one (its own two patterns): a line of ``` and at most a language opens it, and
+    // only a line of ``` alone closes it ("````" or "```js title" is text there, and "```js" inside a block is code).
+    const lines = head.split('\n');
+    let open = -1;
+    for (let i = 0; i < lines.length; i += 1) {
+        if (open < 0 && MD_FENCE_OPEN.test(lines[i])) open = i;
+        else if (open >= 0 && MD_FENCE_CLOSE.test(lines[i])) open = -1;
+    }
+    if (open === lines.length - 1) head = lines.slice(0, -1).join('\n').trimEnd();
+    else if (open >= 0) head = `${head}\n\`\`\``;
+    return head ? `${head}${tail}` : HELD_NOTICE;
 }
 
 /** Stop the answer being written in a Vibe chat → true when one was. */
@@ -564,4 +668,4 @@ const toWire = (m) => ({
 
 function _reset() { inFlight.clear(); personHour.clear(); stoppers.clear(); }
 
-module.exports = { PLAN_DAY, STOPPED_MARK, STOPPED_EMPTY, MAX_PER_ROOM, LIMITS, AiMemberError, enabled, actorMembersEnabled, list, byId, add, update, remove, dropKey, relabelKey, modelOf, mentioned, handleOf, afterPost, stop, transcriptOf, vibePrompt, toWire, _reset };
+module.exports = { PLAN_DAY, STOPPED_MARK, STOPPED_EMPTY, HELD_NOTICE, heldToLength, MAX_PER_ROOM, LIMITS, AiMemberError, enabled, actorMembersEnabled, list, byId, add, update, remove, dropKey, relabelKey, modelOf, mentioned, handleOf, afterPost, stop, transcriptOf, vibePrompt, toWire, _reset };

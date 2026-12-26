@@ -45,7 +45,13 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
   socket stays anonymous, exactly an anonymous viewer in that room.
 - **For bots on `/ws/chat`** (Maticus, 2026-10-26): a `!word` that is not a channel sound is sent to Live as
   `button:<word>` for a signed-in viewer, so it presses the channel robot's button of that name, and says nothing when
-  there is none. A token in the socket's address (`?token=`) is never read; the socket gets a `system` frame with
+  there is none. The robot camera's words (`!lookup`, `!lookdown`, `!lookleft`, `!lookright`, `!lookcenter`,
+  `!lookcentre`, `!headcenter`, `!headcentre`) go too for a signed-out viewer, and Live's refusal of one is said to the
+  viewer, as for `!headup`; a done look, or a channel with no robot, says nothing, so a Live that failed or answered nothing
+  is said too ("The robot service did not answer …"), for the camera's and the line's words. Every robot word
+  (`!forward … !say`, the camera's words and these buttons) also tells Live the stream the chatter watches (`stream_id`),
+  so a channel with a robot per stream can answer with the robot over that video. A token in the socket's address
+  (`?token=`) is never read; the socket gets a `system` frame with
   `code: "token_in_url"` saying to send an `Authorization: Bearer` header or the join's `token`. When a channel goes
   live again, sockets still on one of its ended streams (same slot) move to the new stream and get
   `{ type: "stream_changed", stream_id, previous_stream_id, channel_user_id }`, so a bot stays in the viewer list,
@@ -132,6 +138,9 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     Routes (Live's paths, parameters, shapes and public visibility, now under `/api/chat/ai/`):
     `GET /global`, `/timeline` (`?before=&since=&q=&limit=`), `/user/:id`, `/anon/:anonId`,
     `/relay/:platform/:username`, `/timeline/:username`.
+    Before-only timeline clients that can show a retry action may send `timeout=retry`
+    on each page to opt into a four-second search deadline. On HTTP 503, retry the same
+    filters and `before` value. Live Classic and the iframe fallback omit this parameter.
     A relayed name's notes leave with its lines: when lines of the name are taken out of the public log
     (by its proven owner at `/logs/mine` or by a person deciding a removal request), the name's `relay`
     notes are deleted in the same transaction and the job makes new ones only from lines said after that
@@ -369,7 +378,10 @@ go to OpenVibe.AI's `chat.member.reply` with Chat's own service token, attribute
 (`{ service: chat, type: room }`), and the answer is a room message with `ai_member_id` set and `user_id` 0, shown with
 an AI badge, never as a person. Sockets get `room_ai_typing { room, name }` first. Only the first member named answers;
 it never answers an AI message; one answer at a time per room, 20 an hour from one person, and
-`CHAT_AI_MEMBER_REPLIES_PER_DAY` (100) a room a day, past which it says so instead. `CHAT_AI_MEMBERS=0` keeps them
+`CHAT_AI_MEMBER_REPLIES_PER_DAY` (100) a room a day, past which it says so instead. `CHAT_AI_MEMBER_MAX_WORDS` (unset:
+no cap; 20 to 400) holds each answer posted in a room to that many words, enforced on the answer rather than trusted to
+the prompt: cut at a sentence's end when one is near, else after a word with "…", then "(Shortened to fit this room.
+Ask me for more.)", counted in the words; a log line says when it cut. A person's own Vibe chat is not held. `CHAT_AI_MEMBERS=0` keeps them
 quiet (independent of the insight job's `CHAT_AI_ENABLED`). An AI member linked to an OpenVibe.Food household
 (`link_service: food`) also gets the household's pantry and plan, read from Food's
 `/internal/households/:plan/chat-context` with Chat's service token (`food.household.read`, at most once a minute;
@@ -1064,7 +1076,7 @@ left OpenVibe.Sites, and this repository's vhost serves it.
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.496.0
-- openvibe-sdk: v0.246.0
-- openvibe-shared: v4.507.0
+- openvibe-contracts: v0.506.0
+- openvibe-sdk: v0.249.0
+- openvibe-shared: v4.528.0
 <!-- versions:end -->
