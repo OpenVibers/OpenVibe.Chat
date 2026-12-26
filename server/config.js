@@ -129,6 +129,8 @@ module.exports = {
     },
     cookies: { secure: process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE === 'true' : isProduction },
     slashCommands: { enabled: bool(process.env.CHAT_SLASH_COMMANDS_ENABLED, true) },
+    // Global folds a room where only AI viewers talk; a person's line brings it out for this long (Ask 53).
+    globalAiRooms: { quietMs: Math.max(1000, int(process.env.CHAT_GLOBAL_AI_QUIET_MS, 10 * 60_000)) },
 
     // OpenVibe.Live — users, streams, channels, bans and every side effect chat triggers.
     live: {
@@ -211,6 +213,16 @@ module.exports = {
         enabled: bool(process.env.CHAT_ARCHIVE_PAGES === 'staff' ? '0' : process.env.CHAT_ARCHIVE_PAGES, true),
         staffOnly: process.env.CHAT_ARCHIVE_PAGES === 'staff',
     },
+    // "Your lines in the log" (/logs/mine, server/archive/mine.js): a relayed name proves itself with a claim code and
+    // takes its own lines out. ON by default since 2026-12-23, like the log itself. CHAT_LOGS_MINE=0 leaves it to signed-in
+    // staff: for everybody else there is no such page and no link to it.
+    // CHAT_LOGS_MINE_OFF=1 lets a proven name switch the log off for its new lines too; off by default (only signed-in
+    // staff see the switch, and a name whose log is already off can still switch it back on).
+    logsMine: { open: bool(process.env.CHAT_LOGS_MINE, true), logOff: bool(process.env.CHAT_LOGS_MINE_OFF, false) },
+    // "Where this line came from" on a line's page (/logs/m/:ref): the site, the room, the time to the second, the id it was
+    // copied from, "we never edit a line", covered words, and "taken out" for a line that was public and was removed. Off by
+    // default: CHAT_LOGS_ORIGIN=1 shows it to everybody; off, signed-in staff see it and the page is as before for the rest.
+    logsOrigin: { open: bool(process.env.CHAT_LOGS_ORIGIN, false) },
 
     // Custom emotes (Live's /api/emotes moved here, plan T3 step 1). Uploaded image bytes go to
     // OpenVibe.Media (media, below); the limits and provider cache TTLs are Live's own values.
@@ -270,6 +282,11 @@ module.exports = {
         // speaks; the whole answer stays in the person's Vibe chat. 0 (the default) =
         // no word cap, only the 4000-character contract limit. Between 20 and 400 when set.
         vibeVoiceMaxWords: ((n) => (n > 0 ? Math.min(400, Math.max(20, n)) : 0))(int(process.env.CHAT_VIBE_VOICE_MAX_WORDS, 0)),
+        // A room's AI members (server/rooms/ai-members.js, not a person's own Vibe chat): the most words an answer posted
+        // in a room may have, enforced on the answer itself rather than trusted to the prompt's "a few sentences" and
+        // max_tokens, its closing notice counted in them. 0 (the default) = no word cap, only the 2000 characters an
+        // answer is held to. Between 20 and 400 when set.
+        memberMaxWords: ((n) => (n > 0 ? Math.min(400, Math.max(20, n)) : 0))(int(process.env.CHAT_AI_MEMBER_MAX_WORDS, 0)),
     },
     bench: {
         url: strip(process.env.OV_BENCH_URL || 'https://bench.openvibe.services'),

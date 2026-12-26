@@ -155,7 +155,10 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
         // (Shared ov-composer.js); without it every DM and room attachment failed as "The file did not upload" (12-13).
         `connect-src 'self' ${wsOrigin} https://openvibe.chat https://openvibe.media https://openvibe.actor https://openvibe.network https://openvibe.quest wss://openvibe.network https://openvibe.events wss://openvibe.events https://cloudflareinsights.com`,
         // A workspace room's shared screen: a screen share page from OpenVibe.Bot (rooms.screen_url).
-        `frame-src 'self' https://openvibe.bot https://*.openvibe.link https://openvibe.network${partyProviders ? ' https://www.youtube-nocookie.com https://player.twitch.tv https://embed.twitch.tv' : ''}`,
+        // https://openvibe.chat: the shared mini-player's chat embeds Chat's channel room on every site
+        // it follows people to — on Chat's other host (openvibe.party, the party pages) 'self' is the
+        // party origin, so the Chat frame needs naming here too (Shared #933 review).
+        `frame-src 'self' https://openvibe.bot https://openvibe.chat https://*.openvibe.link https://openvibe.network${partyProviders ? ' https://www.youtube-nocookie.com https://player.twitch.tv https://embed.twitch.tv' : ''}`,
         // In another OpenVibe site's frame (app-embed-pages.js): those sites; otherwise this one only.
         `frame-ancestors ${frameAncestors}`,
         "base-uri 'self'",
@@ -166,7 +169,7 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
 
 /**
  * o: title, description, path, robots (required), body, active, actor, config, page (JSON for chat.js), nonce (the
- * response's CSP nonce: every inline <script> carries it),
+ * response's CSP nonce: every inline <script> carries it), train (false: a person on the page said no to AI training),
  * prefs (the person's chat preferences: timestamps, compact, font_scale, show_badges), counts (unread
  * rooms/messages for the navigation), script / callScript / ringScript (public/web/chat.js, call.js, ring.js: a call
  * coming in, on every page of a signed-in person while calls are on), app (Vibe's full-window app, server/web/vibe-pages.js:
@@ -182,7 +185,8 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
  * pick block is written for the page, because there is one per block), site ({ name, service, links }: a page served
  * on another of Chat's hosts, openvibe.party, in the same Frame under its own name), mainAttrs (attributes for the
  * <main>, e.g. openvibe.party's data-party="<slug>"), party (a watch party's page: Shared's player.css/player.js and
- * ov-sync.js, then public/web/party.css and party.js, Opus's design).
+ * ov-sync.js, then public/web/party.css and party.js, Opus's design), canonical: false (no canonical link or og:url:
+ * a party's address carries its key, and a phone's Share would send the bare one).
  */
 function renderPage(o) {
     const { config } = o;
@@ -194,8 +198,11 @@ function renderPage(o) {
     // fullTitle: a page that names the site itself (the front page) takes no suffix.
     const title = o.fullTitle || (o.title ? `${o.title} · ${siteName}` : siteName);
     let head = sharedSeo.headTags({
-        title, description: o.description || DEFAULT_DESCRIPTION, canonical: `${config.web.baseUrl}${o.path || '/'}`,
+        title, description: o.description || DEFAULT_DESCRIPTION, canonical: o.canonical === false ? undefined : `${config.web.baseUrl}${o.path || '/'}`,
         robots: o.robots, siteName, type: 'website', jsonLd: o.jsonLd,
+        // train: given only by a page that asked (the chat log, server/archive/ai-training.js); anything but true adds
+        // noai, noimageai. Not given keeps the site's default.
+        ...(Object.hasOwn(o, 'train') ? { train: o.train } : {}),
         // Indexable pages share the site's card (openvibe-shared/social); private ones advertise nothing.
         image: /^index/.test(o.robots) ? social.url('chat') : undefined, imageAlt: /^index/.test(o.robots) ? siteName : undefined,
     });
@@ -225,6 +232,7 @@ ${chatAiMark ? `<link rel="stylesheet" href="${ovServe.url('chat-ai-mark.css')}"
 <link rel="stylesheet" href="${ovServe.url('messages.css')}">
 ${o.shell ? `<link rel="stylesheet" href="${asset('chat-shell.css')}">` : ''}
 <link rel="stylesheet" href="${ovServe.url('items.css')}">
+<script src="${ovServe.url('items.js')}" defer></script>
 ${o.showcase ? `<link rel="stylesheet" href="${ovServe.url('showcase.css')}">` : ''}
 ${o.upload ? `<link rel="stylesheet" href="${ovServe.url('ov-upload.css')}">` : ''}
 ${(o.inlineStyles || []).map((css) => `<style>${css}</style>`).join('\n')}
@@ -259,6 +267,7 @@ ${o.kit ? `<script src="${ovServe.url('kit-web.js')}" defer></script>\n<script s
 ${o.canvas ? `<script src="${ovServe.url('ov-canvas.js')}" defer></script>` : ''}
 ${o.upload ? `<script src="${ovServe.url('ov-upload.js')}" defer></script>` : ''}
 ${o.app ? `<script src="${asset('vibe-md.js')}" defer></script>\n<script src="${asset(o.appScript || 'vibe.js')}" defer></script>` : ''}
+${String(o.body || '').includes('data-vb-speak') ? `<script src="${ovServe.url('ov-speak.js')}" defer></script>\n<script src="${asset('vibe-speak.js')}" defer></script>` : ''}
 </head>
 <body class="${[cls, o.app ? 'oc-app-body' : '', o.embedded ? 'oc-embedded' : ''].filter(Boolean).join(' ')}"${scale}>
 <a class="oc-skip" href="#main">Skip to content</a>

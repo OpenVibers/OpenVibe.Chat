@@ -15,10 +15,20 @@ a stream that does not exist is 404: do not retry a 4xx.
 | Route | Capability | Body and result |
 | --- | --- | --- |
 | `POST /internal/chat/messages` | `chat.message.send` | Chat message fields (`stream_id`, `channel_user_id`, `user_id`, `anon_id`, `username`, `message`, `message_type`, `is_global`, `reply_to_id`, `source_platform`, `metadata`), optional `mirror`, `tts:{voice,identity_key,key}`, `auto_delete_at` (an ISO 8601 instant, no zone meaning UTC; any other shape is 400; Chat stores and broadcasts it as the UTC `…T…Z` instant), and typed chat-frame fields in `frame` (`role`: `admin`/`global_mod`/`streamer`/`user`/`anon`/`external`, `profile_color`: hex, `avatar_url`, `is_ai`/`is_bot`/`filtered`: booleans, `core_username`, `display_name`); the broadcast carries `reply_to_id`, `is_global`, `auto_delete_at` and `metadata` from the body. A line whose `auto_delete_at` has already passed answers and settles as usual (an id, its room, `first_chat: false`, and a retry gets the same answer), but Chat keeps none of what it said: its row is stored already retired, with only the id, the room, the type, the time and the expiry (no text, name, author, metadata, card or mentions). It is not broadcast, not spoken, takes no first-chat welcome and emits no `chat.message.created`. When the sweep retires a line whose expiry falls due, it clears the same fields and drops the line's Global files, keeping only that settlement metadata. Returns `{ok,id,stream_id,channel_user_id,first_chat}`: `first_chat` (`chat.send-result` 1.2.0) is true when this line recorded the chatter's first chat in the channel, so Live can welcome them. With no TTS key, Chat uses `m<real message id>`. `dm:{to_user_id}` with `user_id` persists and delivers a direct message (the same `dm` frame as `POST /api/dm`, with the sender looked up by id), returning `{ok,id,conversation_id,to_user_id}`; a blank message is 400. Chat records the first chat in the channel (the welcome check) under `first_chat_key` when given (`user:<user_id>`, `anon:<anonId>` or `ext:<prefixed username>`), otherwise for a `chat` line only: `ext:<username>` with `source_platform`, else `user:<user_id>`, else `anon:<anon_id>`. |
-| `POST /internal/chat/events` | `chat.event.publish` | `{key,target:{kind,id?},frame:{type,...}}`, returns `{ok:true}`. Target kinds: `stream`, `channel`, `owner-streams`, `user` (positive `id`), `global`, `all` (no `id`). Only the event frame types allowlisted in `internal-ingress.js` are accepted; `dm` and delete frames are refused, and `chat` only as the news card. |
+| `POST /internal/chat/events` | `chat.event.publish` | `{key,target:{kind,id?},frame:{type,...}}`, returns `{ok:true}`. Target kinds: `stream`, `channel`, `owner-streams` (positive `id`), `global`, `all` (no `id`). Only the event frame types allowlisted in `internal-ingress.js` are accepted; `dm` and delete frames are refused, and `chat` only as the news card. |
 | `POST /internal/chat/moderation` | `chat.moderation.write` | `{key,action,...}`; actions: `delete-message`, `delete-user-messages`, `delete-anon-messages`, `delete-relay-messages`, `delete-by-range`, `review-pending-ip`, `approve-ip-messages`, `deny-ip-messages`, `relay-hide`, `relay-unhide`, `relay-record`, `tts-voice-override`, `disconnect`, `log`. Deletes return `ids` and broadcast `delete-messages` to every affected surface. |
 | `POST /internal/chat/invalidate` | `chat.cache.invalidate` | `{key,user?,user_data?,approvals?,bans?,channel?}`; a cache hint, returns `{ok:true}`. Include a typed `user_data` object when Live edited the account, so Chat updates sockets and stored message names. |
 | `GET /internal/chat/presence` | `chat.presence.read` | Who is connected where: counts, per-stream viewers, slow modes, users/anons with their addresses (`server/chat/presence.js`). |
+
+A relayed name's claim proof (plan-public-chat piece 6) is suppressed on every surface of the same
+provider message: a `/messages` line with `source_platform`, a relayed `channel-sound` event (its
+`relay.username` and `relay.sourcePlatform`) and the `relay-log` moderation action (the raw name).
+Whichever arrives first verifies the claim; every other arrival, in either order and however late
+a retry, is matched against the code that verified it. A suppressed line or sound is neither saved,
+broadcast, logged nor played and answers `{ok:true,suppressed:true}` (no `id`, no `first_chat`), the
+same on a retry with the same key; a suppressed `relay-log` writes no row (`changes: 0`). A caller must treat `suppressed` as "not accepted": no follow-ups
+(AI viewers, PowerChat, a welcome) for that message. Live's `[Label] ` prefix is taken off only when
+it is that platform's own label (`Twitch`, `Kick`, `YT`, `RS`), once; a raw name is never stripped.
 
 Live's reads of Chat's tables, in place of the read mirror retired on 2026-10-05 (`server/chat/internal-reads.js`, plan
 T3 J4b N1–N5, contracts in `openvibe-contracts` 0.95.0). Unknown or malformed parameters are 400;
@@ -64,13 +74,12 @@ oldest first).
 `/internal/chat/events` is a narrow transient event ingress, not a generic ChatServer call.
 `live.release.deployed` continues through OpenVibe.Events; there is no deploy-notice endpoint.
 An `alert` targets its `streamerId` channel; a `channel-sound` targets its `streamId` stream.
-`voice-channels` targets `all`. `media_queue_update` (`state` object) and `media_now_playing`
-(`request` object or null) target `owner-streams` (the media owner's live streams).
-`redemption` (`username`, `reward_title`, numeric `cost`) and `vibe-coding` (`managed_stream_id`,
-`event` object) target a `stream`. The transient call frames `vc-call-invite` and
-`vc-call-response` (typed fields only: `channelId`, `channelName`, `fromUserId`, `fromUsername`,
-`fromDisplayName`, `fromAvatarUrl`, `createdAt`, plus `status` on a response) are the only frames
-that target a `user`; Chat sends them to that user's sockets and persists nothing. The news card
+`media_queue_update` (`state` object) and `media_now_playing` (`request` object or null) target
+`owner-streams` (the media owner's live streams). `redemption` (`username`, `reward_title`, numeric
+`cost`) targets a `stream`. The retired types `voice-channels`, `vc-call-invite`,
+`vc-call-response` and `vibe-coding` are refused (400), and so is a `user` target: Chat's own call
+server pushes the call frames, and Chat's feeds (`server/feeds/`) send vibe-coding steps after their
+own cleaning and delay, so Live sends none of them. The news card
 (Live `news-service`) is a `chat` frame with `message_type: 'news'` and only `username`,
 `message`, `timestamp`, and optional `url` (≤ 500 characters), `news_source`,
 `source_platform: 'news'` and `system` (boolean); it targets a `stream` and is never
@@ -86,6 +95,47 @@ or null) and `text` (the tipper's words, ≤ 200 characters, or null) — and it
 (the blocked-word filter censors them, the channel's own filters drop them) and broadcasts the
 frame to that channel's room. Nothing is persisted, nothing reaches the global room, and the
 frame carries no account, no email and no internals.
+
+The `element-state` frame is an element's state after a press moved it (Live's Elements,
+`server/elements/press.js`); the Viewer Deck on the channel page redraws the element's state line
+from it. The frame is `type` plus exactly the public `live.element.state@1` payload
+(openvibe-contracts): `channel` (`{username, display_name}`), `element_id`, `revision`, `values`
+and `updated_at`, all required, nothing else. `values` is the element's own store as
+`ui.element-state@1` bounds it: at most 32 lower-case keys, each a boolean, a number, a string of
+200 characters or a list of 64 of those, never an object, so no account or other nested data can
+ride along. That contract is the frame's bound instead of the 16 KB cap the other frames keep: an
+ordinary store (a wheel of 64 long entries) is well over 16 KB, and the largest one the contract
+admits is about 2.4 MB of JSON, so `POST /internal/chat/events` reads up to 2,500 KB, and only after
+the caller's service token checked (every other internal chat route reads 64 KB). A larger body is
+answered 413.
+
+It targets the element's `channel`, and Chat checks that the channel the frame names is the target's
+(letter case aside): another channel's name, or a channel Chat does not know, is refused. Chat
+broadcasts it to that channel's room and saves nothing. The deck listens only while the channel is
+live: it opens `/ws/chat?stream=<id>` with no token and joins with `{ type: 'join', streamId,
+channel }`; offline it shows the state its element list answered.
+
+A deck refresh replaces its whole element list, and a list read just before a press committed can
+answer after that press's frame, an older revision over a newer one; the refresh then closes the deck's
+socket and opens a new one. Chat hands that new socket the frames its channel's room had in the last
+15 seconds, the newest revision of each element (`server/chat/element-states.js`), and the deck, which
+takes a frame whose revision is not below its own, ends on the newer state. The replay goes out after
+whatever the socket already has pending is written, one frame after another, so megabytes of other
+elements' frames delay it instead of dropping it, and the socket never holds more than one of them
+unwritten.
+
+Chat cannot know whether the streamer has since turned an element off, removed it or closed the deck
+(that is Live's), so the replay covers only the reconnect and keeps nothing that could outlive the
+element's publication for long: past the 15 seconds the deck's own next list is the answer. A
+channel's frames are also forgotten at once when Live invalidates the channel or its owner
+(`POST /internal/chat/invalidate` with `user` or `channel`; the frame names the channel) and when the
+owner's account is erased, and only a socket joining the channel's live stream gets them (the deck
+listens only while the channel is live). Revisions only go up: the highest revision of each element is
+kept (a number, no values) after its frame expired, so a late, lower revision is never handed over as
+the newest. At most 2,000 frames and 32 MB, the least recently changed dropped first; nothing is saved
+and a restart forgets it. A deck whose replay is empty (a restart, the window passed) keeps the list it
+read until its next refresh; drawing the higher of the revision it holds and the list's is the deck's
+own (Live `public/js/viewer-deck.js` `load()`).
 
 Before Live repoints, the separate **OpenVibe.Contracts** repository must register
 `chat.event.publish`, `chat.moderation.write`, and `chat.cache.invalidate` and add them to

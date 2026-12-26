@@ -12,7 +12,7 @@ const { boot, suite } = require('./helpers');
 
 const t = suite('room embed');
 const SITE = 'https://openvibe.chat';
-let h, ann, bob, cat;
+let h, ann, bob, cat, zed;
 const page = (path, u, opts = {}) => fetch(`${h.base}${path}`, { redirect: 'manual', ...opts, headers: { ...(u ? { cookie: `ov_token=${u.token}` } : {}), ...(opts.headers || {}) } })
     .then(async (r) => ({ status: r.status, text: await r.text(), headers: r.headers }));
 const ticket = () => crypto.randomBytes(32).toString('base64url');
@@ -23,10 +23,14 @@ t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: SITE } });
     ann = h.addUser('ann', { subject: ids.newId('user') });
     bob = h.addUser('bob', { subject: ids.newId('user') });
-    cat = h.addUser('cat', { subject: ids.newId('user') });
-    for (const u of [ann, bob, cat]) await h.ctx.upsertUser(h.live.users.get(u.id));
+    // Cat and Zed have no subject and no username the shared items renderer can look up (items.js USERNAME), so their
+    // names wear Live's decor from the row; Ann's is marked and dressed by the renderer from Inventory (main's rule).
+    cat = h.addUser('cat!');
+    zed = h.addUser('zed!');
+    for (const u of [ann, bob, cat, zed]) await h.ctx.upsertUser(h.live.users.get(u.id));
     // Decor is set before anyone posts: the cosmetic cache warms on the first post and would hold {} otherwise.
     h.live.decor.set(Number(ann.id), { cosmetic: { nameFX: { itemId: 'fx_rainbow', cssClass: 'name-fx-rainbow' }, hatFX: { itemId: 'hat_crown', hatChar: '👑', animated: 'pulse' }, badgeFX: { mediaId: 'med_01JZ00000000000000000000B1' } }, tag: null });
+    h.live.decor.set(Number(zed.id), { cosmetic: { nameFX: { itemId: 'fx_rainbow', cssClass: 'name-fx-rainbow' }, hatFX: { itemId: 'hat_crown', hatChar: '👑', animated: 'pulse' }, badgeFX: { mediaId: 'med_01JZ00000000000000000000B1' } }, tag: null });
     h.live.decor.set(Number(cat.id), { cosmetic: { nameFX: { itemId: 'x', cssClass: 'evil" onload="x' }, hatFX: { itemId: 'y', hatChar: '<b>' } }, tag: null });
     assert.strictEqual((await h.http('POST', '/api/chat/rooms', { token: ann.token, body: { name: 'Pixel Fans', slug: 'pixel-fans' } })).status, 201);
     assert.strictEqual((await h.http('POST', '/api/chat/rooms', { token: ann.token, body: { name: 'Secret Club', slug: 'secret-club', visibility: 'private' } })).status, 201);
@@ -46,18 +50,96 @@ t('only a public room embeds, on any site, with its latest messages', async () =
     assert.strictEqual((await page('/embed/room/no-such-room')).status, 404);
 });
 
-t('names in the frame wear their decor: name effect, hat and community badge, with items.css loaded', async () => {
-    assert.strictEqual((await h.http('POST', '/api/chat/rooms/pixel-fans/join', { token: cat.token })).status, 200);
+// The frame's first page, one <li> per line, found by its words.
+const rowOf = (html, words) => (html.match(/<li class="re-msg[^"]*"[^>]*>[\s\S]*?<\/li>/g) || []).find((li) => li.includes(words)) || '';
+
+t('names in the frame wear their decor: a marked name is the shared renderer\'s, a name it cannot look up wears Live\'s', async () => {
+    for (const u of [cat, zed]) assert.strictEqual((await h.http('POST', '/api/chat/rooms/pixel-fans/join', { token: u.token })).status, 200);
     assert.strictEqual((await h.http('POST', '/api/chat/rooms/pixel-fans/messages', { token: ann.token, body: { message: 'decorated hello' } })).status, 201);
     assert.strictEqual((await h.http('POST', '/api/chat/rooms/pixel-fans/messages', { token: cat.token, body: { message: 'plain hello' } })).status, 201);
+    assert.strictEqual((await h.http('POST', '/api/chat/rooms/pixel-fans/messages', { token: zed.token, body: { message: 'unmarked hello' } })).status, 201);
     const r = await page('/embed/room/pixel-fans');
     assert.strictEqual(r.status, 200);
-    assert.ok(r.text.includes('/shared/items.css'), 'the frame loads the shared items.css that draws name effects');
-    assert.ok(r.text.includes('class="ov-fx name-fx-rainbow"'), 'Ann\'s name carries her effect');
-    assert.ok(r.text.includes('ov-hat ov-hat-pulse') && r.text.includes('👑'), 'her hat stands before her name');
-    assert.ok(r.text.includes('src="https://openvibe.media/o/med_01JZ00000000000000000000B1"'), 'her community badge image leads');
-    assert.ok(!r.text.includes('evil" onload="x'), 'Bob\'s malformed effect class is refused, never printed raw');
-    assert.ok(!r.text.includes('<span class="ov-hat" aria-hidden="true"><b></span>'), 'his markup hat glyph is escaped text, not an element');
+    assert.ok(r.text.includes('/shared/items.css') && r.text.includes('/shared/items.js'), 'the frame loads the shared items renderer and the styles it draws with');
+    // Ann has a subject: the server marks her name and leaves what she wears to items.js (Inventory), as chat.js does.
+    const annRow = rowOf(r.text, 'decorated hello');
+    assert.ok(annRow.includes(`data-user="${ann.id}"`) && annRow.includes(`<b class="re-name" data-ov-subject="${ann.subject_id}">Ann</b>`), annRow);
+    assert.ok(!/ov-fx|ov-hat|ov-badge/.test(annRow), 'a marked name is not drawn from Live\'s row as well: one source per name');
+    // Zed cannot be looked up: the server draws Live's decor from the row, in the shape OpenVibeItems.apply draws.
+    const zedRow = rowOf(r.text, 'unmarked hello');
+    assert.ok(zedRow.includes('<img class="ov-badge" src="https://openvibe.media/o/med_01JZ00000000000000000000B1?w=64&amp;fmt=webp"'), zedRow);
+    assert.ok(zedRow.includes('<span class="ov-hat ov-hat-pulse" aria-hidden="true">👑</span><b class="re-name ov-fx name-fx-rainbow">Zed!</b>'), 'badge, then hat, then the name with its effect');
+    assert.ok(zedRow.indexOf('ov-badge') < zedRow.indexOf('ov-hat'), 'the community badge leads');
+    // Cat's decor is malformed: the class is refused, the hat glyph is text.
+    const catRow = rowOf(r.text, 'plain hello');
+    assert.ok(!r.text.includes('evil" onload="x') && catRow.includes('<b class="re-name">Cat!</b>'), 'a malformed effect class is refused, never printed raw');
+    assert.ok(catRow.includes('<span class="ov-hat" aria-hidden="true">&lt;b&gt;</span>') && !catRow.includes('<span class="ov-hat" aria-hidden="true"><b></span>'), 'a markup hat glyph is escaped text, not an element');
+});
+
+t('in the frame each name has one source: Live\'s announcement, else Inventory for a marked name, else Live\'s row', async () => {
+    const fs = require('fs');
+    const path = require('path');
+    const vm = require('vm');
+    const { parseHTML } = require('linkedom');
+    const r = await page('/embed/room/pixel-fans');
+    const { document } = parseHTML(r.text);
+    // Inventory (through Network's frame relay) says Ann wears neon; Live's row says rainbow. A username is never found.
+    const asked = [];
+    const fetch = async (url) => {
+        asked.push(String(url));
+        const json = async () => (String(url).includes('/items/equipped') ? { equipped: [{ subject: ann.subject_id, slots: { 'live.name_effect': { token: 'name-fx-neon' } } }] }
+            : String(url).includes('/people/subjects') ? { subjects: {} } : String(url).includes('/items/definitions') ? { definitions: [] } : { messages: [] });
+        return { ok: true, status: 200, json };
+    };
+    let socket = null;
+    function WebSocket() { socket = this; this.send = () => {}; this.close = () => {}; }
+    const win = { document, fetch, WebSocket, localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, parent: { postMessage() {} }, addEventListener() {}, open() {} };
+    const run = (file) => vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
+        window: win, document, fetch, WebSocket, Event: class {}, location: { protocol: 'http:', host: 'chat.test', pathname: '/embed/room/pixel-fans', hash: '' },
+        history: { replaceState() {} }, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, console,
+    });
+    run(path.join(path.dirname(require.resolve('openvibe-shared/package.json')), 'items.js'));
+    run(path.join(__dirname, '..', 'public', 'web', 'room-embed.js'));
+    assert.ok(socket, 'the frame opened its socket');
+    const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(setImmediate); };
+    await settle();
+    const rows = (who) => [...document.querySelectorAll(`.re-msg[data-user="${who.id}"]`)];
+    const nameIn = (li) => li.querySelector('.re-name');
+    const before = (li) => [...li.children].filter((c) => c.classList.contains('ov-hat') || c.classList.contains('ov-badge')).map((c) => c.className);
+    const frame = (m) => socket.onmessage({ data: JSON.stringify(m) });
+    const line = (u, id, message, extra = {}) => frame({ type: 'room_message', room: 'pixel-fans', message: { id, user_id: Number(u.id), username: u.username, display_name: u.display_name, subject: u.subject_id || null, message, ai_member_id: null, ...extra } });
+    const RAINBOW = { nameFX: { itemId: 'fx_rainbow', cssClass: 'name-fx-rainbow' }, hatFX: { itemId: 'hat_crown', hatChar: '👑', animated: 'pulse' }, badgeFX: { mediaId: 'med_01JZ00000000000000000000B1' } };
+
+    // The first page: Ann dressed by Inventory, Zed by the server from Live's row.
+    assert.ok(asked.some((u) => u.includes('/items/equipped') && u.includes(ann.subject_id)), 'the frame asks Inventory about the marked names');
+    for (const li of rows(ann)) assert.ok(nameIn(li).classList.contains('name-fx-neon') && !nameIn(li).classList.contains('name-fx-rainbow'), nameIn(li).outerHTML);
+    for (const li of rows(zed)) assert.ok(nameIn(li).classList.contains('name-fx-rainbow'), nameIn(li).outerHTML);
+
+    // Live lines: Ann's row carries Live's rainbow, but her name is Inventory's (neon); Zed's wears Live's row.
+    line(ann, 90001, 'ann live', RAINBOW);
+    line(zed, 90002, 'zed live', RAINBOW);
+    line(cat, 90003, 'cat live', { nameFX: { cssClass: 'evil" onload="x' }, hatFX: { hatChar: '<b>' } });
+    await settle();
+    const annLive = document.querySelector('[data-id="90001"]'), zedLive = document.querySelector('[data-id="90002"]'), catLive = document.querySelector('[data-id="90003"]');
+    assert.strictEqual(nameIn(annLive).getAttribute('data-ov-subject'), ann.subject_id);
+    assert.ok(nameIn(annLive).classList.contains('name-fx-neon') && !annLive.innerHTML.includes('rainbow') && before(annLive).length === 0, annLive.outerHTML);
+    assert.deepStrictEqual(before(zedLive), ['ov-badge', 'ov-hat ov-hat-pulse'], zedLive.outerHTML);
+    assert.ok(nameIn(zedLive).classList.contains('ov-fx') && nameIn(zedLive).classList.contains('name-fx-rainbow') && nameIn(zedLive).textContent === 'Zed!', zedLive.outerHTML);
+    assert.strictEqual(nameIn(catLive).className, 're-name', 'a malformed class is refused');
+    assert.ok(!catLive.querySelector('.ov-hat b') && catLive.querySelector('.ov-hat').textContent === '<b>', 'a markup hat glyph is text');
+
+    // Live announces Zed's new decor: every Zed line, the server's and the live one, is redrawn in place (no second hat).
+    frame({ type: 'decor-updated', user_id: Number(zed.id), decor: { nameFX: { itemId: 'fx_neon', cssClass: 'name-fx-neon' } } });
+    await settle();
+    for (const li of rows(zed)) {
+        assert.ok(nameIn(li).classList.contains('name-fx-neon') && !nameIn(li).classList.contains('name-fx-rainbow'), li.outerHTML);
+        assert.deepStrictEqual(before(li), [], 'the old hat and badge are gone');
+    }
+    // And a later Zed line still carrying the old decor on its row wears the announced set.
+    line(zed, 90004, 'zed after', RAINBOW);
+    await settle();
+    const after = document.querySelector('[data-id="90004"]');
+    assert.ok(nameIn(after).classList.contains('name-fx-neon') && before(after).length === 0, after.outerHTML);
 });
 
 t('signing in from the frame: the window keeps the ticket out of every address, binds it, the frame collects the token once', async () => {
@@ -162,7 +244,8 @@ t('the frame takes the visitor\'s light or dark and motion before its first pain
 });
 
 t('the first page asks Live for cosmetics once under one deadline, whether the cache is failing, slow or warm', async () => {
-    const fay = h.addUser('fay', { subject: ids.newId('user') });
+    // Fay's name cannot be looked up by the shared renderer, so the server draws what Live's row says she wears.
+    const fay = h.addUser('fay!');
     await h.ctx.upsertUser(h.live.users.get(fay.id));
     h.live.decor.set(Number(fay.id), { cosmetic: { nameFX: { itemId: 'fx_neon', cssClass: 'name-fx-neon' } }, tag: null });
     const FAY = Number(fay.id);
@@ -200,7 +283,7 @@ t('the first page asks Live for cosmetics once under one deadline, whether the c
     assert.strictEqual(reads, 1, 'a read on its way is shared, not repeated');
     r = await page('/embed/room/neon-corner');
     assert.strictEqual(reads, 1, 'a warm cache asks Live nothing');
-    assert.ok(r.text.includes('class="ov-fx name-fx-neon"'), 'and her name wears her effect');
+    assert.ok(r.text.includes('<b class="re-name ov-fx name-fx-neon">Fay!</b>'), 'and her name wears her effect');
     h.live.onDecor = null;
 });
 

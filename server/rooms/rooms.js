@@ -366,7 +366,31 @@ async function checkedAttachments(attachments, user) {
     return out;
 }
 
-async function post(room, user, text, { now = Date.now(), ai = true, timezone = null, reply_to_id = null, files = [], attachments = [], agentView = false } = {}) {
+/**
+ * An ended party's chat is read, not written (410 party.ended). With `lock`, inside the message's transaction, the
+ * party's row is held while the message is written: an End already writing is waited for and seen, and an End that
+ * comes after waits for the message, so no message lands after ended_at. Every other room passes.
+ */
+async function refuseEndedParty(room, { lock = false } = {}) {
+    if (kindOf(room) !== 'party') return;
+    const party = await db.get(`SELECT ended_at FROM room_parties WHERE room_id = ?${lock ? ' FOR SHARE' : ''}`, [room.id]);
+    if (party && party.ended_at) fail(410, 'party.ended', 'This party has ended; its chat stays here to read');
+}
+
+async function post(room, user, text, options) {
+    // Until the insert starts nothing of this send is written, so a failure there (a read of the room's rules, the files,
+    // the names; not a rule of the room, which is a RoomError) carries `unsent`: the socket answers it as refused and the
+    // box offers the words again. From the insert on, a failure may mean it is stored and is never marked so.
+    const at = { inserting: false };
+    try {
+        return await postSteps(room, user, text, options, at);
+    } catch (err) {
+        if (!at.inserting && err && typeof err === 'object' && !(err instanceof RoomError)) err.unsent = true;
+        throw err;
+    }
+}
+
+async function postSteps(room, user, text, { now = Date.now(), ai = true, timezone = null, reply_to_id = null, files = [], attachments = [], agentView = false } = {}, at = {}) {
     const a = await access(room, user);
     if (agentView && kindOf(room) === 'agent_stream' && a.role !== 'blocked' && user && !siteBanned(user)) {
         a.read = true;
@@ -379,6 +403,10 @@ async function post(room, user, text, { now = Date.now(), ai = true, timezone = 
         if (!a.role) fail(403, 'rooms.join_first', a.kind === 'system' ? 'Only OpenVibe staff post announcements here' : 'Join the room to post');
         fail(403, 'rooms.read_only', a.kind === 'system' ? 'Only OpenVibe staff post announcements here' : 'Your role in this room is read-only');
     }
+    // An ended party's chat stays to read, not to write (its page draws no box): a message from a page still open
+    // when End landed is refused, like its remote and its clock. Asked here so a refused message never reaches Media,
+    // and again in the message's own transaction (refuseEndedParty), for a message End overtook on its way.
+    await refuseEndedParty(room);
     const body = String(text || '').replace(/\r\n/g, '\n').trim();
     // A message may be a file with no words (a picture alone is a message, as on any social app).
     if (!body && !(Array.isArray(attachments) && attachments.length)) fail(422, 'rooms.empty', 'Write something first');
@@ -422,7 +450,9 @@ async function post(room, user, text, { now = Date.now(), ai = true, timezone = 
     const [{ card, pending }, recipients] = await Promise.all([
         linkCards.forSend(message), refs.bind(message, user.id, { roomId: room.id }),
     ]);
+    at.inserting = true;
     const id = await db.tx(async () => {
+        await refuseEndedParty(room, { lock: true });
         const r = await db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message, card, reply_to_id, files, mentions) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)', [room.id, user.id, user.subject_id || null, message, linkCards.toJson(card), replyToId, JSON.stringify(attached), recipients.length ? JSON.stringify(refs.publicRefs(recipients)) : null]);
         await db.run('UPDATE rooms SET message_count = message_count + 1, last_message_at = ov_now() WHERE id = ?', [room.id]);
         await db.run('UPDATE room_members SET last_read_id = ?, last_seen_at = ov_now() WHERE room_id = ? AND user_id = ?', [r.lastInsertRowid, room.id, user.id]);
@@ -431,42 +461,57 @@ async function post(room, user, text, { now = Date.now(), ai = true, timezone = 
         await announceMessage(room, user, Number(r.lastInsertRowid), message, now);
         return Number(r.lastInsertRowid);
     });
-    // The files live as long as the message: Media keeps them with it (the kept window, not the 24 hours
-    // an unsent file has). A file that cannot be kept takes the message with it, so a room never shows a file
-    // that is already gone.
-    for (const att of mediaFiles) {
-        let kept = false;
-        try { kept = await mediaAttachments.keepAttachment(att.id, user.subject_id, String(id)); }
-        catch (err) { console.warn('[Chat] could not keep the attachment ' + att.id + ': ' + err.message); }
-        if (kept) continue;
-        await db.run('UPDATE room_messages SET is_deleted = 1, deleted_by = ? WHERE id = ?', [user.id, id]);
-        await messageAttachments.dropRows(id);
-        if (room.visibility === 'public') await announceDeleted(room, [id]);
-        fail(502, 'rooms.attachment_keep_failed', 'One of the attached files could not be kept with the message');
+    // From here the message is stored. A failure after this point (a read, the activity) must never come back as a
+    // refusal: the sender would get the words back and send them twice. It carries `stored` (the message's id) so
+    // the socket answers "sent". The one exception is a file Media would not keep: that takes the message back, and
+    // once it is taken back the send is refused.
+    let takenBack = false;
+    try {
+        return await afterStored();
+    } catch (err) {
+        if (takenBack) throw err instanceof RoomError ? err : new RoomError(502, 'rooms.attachment_keep_failed', 'One of the attached files could not be kept with the message');
+        if (err && typeof err === 'object') err.stored = id;
+        throw err;
     }
-    const row = await messageById(id);
-    if (pending) linkCards.fillLater('room_messages', id, pending, message);
-    // General address previews are a background job: the message and its response never wait on another site.
-    if (room.link_previews !== false) linkPreviews.schedule({ scope: 'room', messageId: id, text: message, room: { id: room.id, slug: room.slug } });
-    // Activity: the people this names, and the person it answers (server/chat/activity.js). A failure here never
-    // takes a message back.
-    const activity = require('../chat/activity');
-    await activity.mentionsInRoom({ room, message: row, actor: user, recipients });
-    if (replyTo) await activity.replyInRoom({ room, message: row, parent: replyTo, actor: user });
-    // The chat plays commands of an agent stream's room (Agent Streams S6): '!do', '!vote', and the
-    // moderators' '!skip', '!remove' and '!pin'. They are handled after the message is out, so a request is
-    // a message of the room and a thumbs up on it is a vote.
-    if (kindOf(room) === 'agent_stream' && body.startsWith('!')) {
-        try {
-            await require('../chat/play-queue').handleCommand(room, user, body, { access: a, now, messageId: row.id });
-        } catch (err) {
-            console.error('[Chat] the play command failed:', err.message);
+    async function afterStored() {
+        // The files live as long as the message: Media keeps them with it (the kept window, not the 24 hours
+        // an unsent file has). A file that cannot be kept takes the message with it, so a room never shows a file
+        // that is already gone.
+        for (const att of mediaFiles) {
+            let kept = false;
+            try { kept = await mediaAttachments.keepAttachment(att.id, user.subject_id, String(id)); }
+            catch (err) { console.warn('[Chat] could not keep the attachment ' + att.id + ': ' + err.message); }
+            if (kept) continue;
+            await db.run('UPDATE room_messages SET is_deleted = 1, deleted_by = ? WHERE id = ?', [user.id, id]);
+            takenBack = true;
+            await messageAttachments.dropRows(id);
+            if (room.visibility === 'public') await announceDeleted(room, [id]);
+            fail(502, 'rooms.attachment_keep_failed', 'One of the attached files could not be kept with the message');
         }
+        const row = await messageById(id);
+        if (pending) linkCards.fillLater('room_messages', id, pending, message);
+        // General address previews are a background job: the message and its response never wait on another site.
+        if (room.link_previews !== false) linkPreviews.schedule({ scope: 'room', messageId: id, text: message, room: { id: room.id, slug: room.slug } });
+        // Activity: the people this names, and the person it answers (server/chat/activity.js). A failure here never
+        // takes a message back.
+        const activity = require('../chat/activity');
+        await activity.mentionsInRoom({ room, message: row, actor: user, recipients });
+        if (replyTo) await activity.replyInRoom({ room, message: row, parent: replyTo, actor: user });
+        // The chat plays commands of an agent stream's room (Agent Streams S6): '!do', '!vote', and the
+        // moderators' '!skip', '!remove' and '!pin'. They are handled after the message is out, so a request is
+        // a message of the room and a thumbs up on it is a vote.
+        if (kindOf(room) === 'agent_stream' && body.startsWith('!')) {
+            try {
+                await require('../chat/play-queue').handleCommand(room, user, body, { access: a, now, messageId: row.id });
+            } catch (err) {
+                console.error('[Chat] the play command failed:', err.message);
+            }
+        }
+        // A message naming one of the room's AI members (@handle) gets its answer after this one is out. `ai: false` posts
+        // without one (a Vibe chat's Research, Agent or Code request: the answer comes from the task instead).
+        if (ai) setImmediate(() => { require('./ai-members').afterPost(room, row, user, { timezone }).catch(() => {}); });
+        return row;
     }
-    // A message naming one of the room's AI members (@handle) gets its answer after this one is out. `ai: false` posts
-    // without one (a Vibe chat's Research, Agent or Code request: the answer comes from the task instead).
-    if (ai) setImmediate(() => { require('./ai-members').afterPost(room, row, user, { timezone }).catch(() => {}); });
-    return row;
 }
 
 /** A message from one of the room's AI members (server/rooms/ai-members.js): user_id 0, the member's id. */
@@ -474,6 +519,8 @@ async function postAsAi(room, member, text, { now = Date.now(), how = null, card
     // Vibe's answers in its own chats may run longer than a person's message (a recipe, a plan, code).
     const message = String(text || '').trim().slice(0, Number(room.assistant) === 1 ? MAX_AI_TEXT_VIBE : MAX_TEXT);
     const id = await db.tx(async () => {
+        // An AI member's answer (or a hook's line) that arrives after its party ended stays out, like a person's.
+        await refuseEndedParty(room, { lock: true });
         const r = await db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message, ai_member_id, how, card) VALUES (?, 0, NULL, ?, ?, ?, ?)', [room.id, message, member.id, how ? JSON.stringify(how) : null, card ? JSON.stringify(card) : null]);
         await db.run('UPDATE rooms SET message_count = message_count + 1, last_message_at = ov_now() WHERE id = ?', [room.id]);
         await announceMessage(room, { subject_id: null, username: member.handle, display_name: member.name }, Number(r.lastInsertRowid), message, now);
@@ -692,6 +739,8 @@ async function setRole(room, actor, targetUserId, role) {
                     : role === 'speaker' && current !== 'speaker' ? 'room_speaker_add'
                         : current === 'speaker' && role !== 'speaker' ? 'room_speaker_remove' : null;
     if (action) await db.logModerationAction({ scope_type: 'room', scope_id: room.slug, actor_user_id: actor.id, target_user_id: targetUserId, action_type: action, details: { from: current, to: role } });
+    // Blocked: what the Network was already told from this room comes out of their dot and their bell.
+    if (role === 'blocked') require('../chat/activity-notify').withdrawLater(targetUserId);
     if (role !== 'blocked' && role !== 'none' && current !== role && Number(targetUserId) !== Number(actor.id)) {
         await require('../chat/activity').roleGiven({ targetUserId, actor, role, roomId: room.id });
     }

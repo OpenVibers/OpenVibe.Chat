@@ -40,48 +40,83 @@
     }
     if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
   }
-  // A name with the effect its person wears (m.nameFX from Live's decor; openvibe-shared items.css draws it),
-  // as public/web/chat.js wearing() does: community badge image first, then the hat, then the name.
-  function wearing(m, text) {
-    var frag = document.createDocumentFragment();
-    var bf = m && m.badgeFX;
-    if (bf && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(bf.mediaId || ''))) {
-      var img = document.createElement('img');
-      img.className = 'ov-badge'; img.src = 'https://openvibe.media/o/' + bf.mediaId; img.alt = ''; img.width = 16; img.height = 16;
-      img.setAttribute('loading', 'lazy'); img.setAttribute('aria-hidden', 'true');
-      frag.appendChild(img);
+  // Live's latest announced decor by person, kept for rows drawn after the update arrives, and
+  // applied with the same shared items renderer as the main chat (items.js/items.css).
+  var decorByUser = {};
+  function decorRender(decor) {
+    var d = decor && typeof decor === 'object' ? decor : {};
+    var slots = {}, defs = new Map(), hat = d.hatFX;
+    if (d.nameFX && /^name-fx-[a-z]{2,24}$/.test(String(d.nameFX.cssClass || ''))) slots['live.name_effect'] = { token: d.nameFX.cssClass };
+    if (d.badgeFX && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(d.badgeFX.mediaId || ''))) slots['network.badge'] = { media_id: d.badgeFX.mediaId };
+    if (hat && ((typeof hat.hatChar === 'string' && hat.hatChar) || /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(hat.mediaId || '')))) {
+      var art = /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(hat.mediaId || '')) ? hat.mediaId : null;
+      var glyph = typeof hat.hatChar === 'string' ? hat.hatChar.slice(0, 8) : '';
+      defs.set('decor:hat', { art: Object.assign(art ? { media_id: art } : {}, glyph ? { emoji: glyph } : {}), attributes: { animated: ['float', 'pulse', 'warp'].indexOf(hat.animated) >= 0 ? hat.animated : null } });
+      slots['live.hat'] = { definition_id: 'decor:hat' };
     }
-    var h = m && m.hatFX;
-    var glyph = h && typeof h.hatChar === 'string' ? h.hatChar.slice(0, 8) : '';
-    if (glyph) {
-      var hat = el('span', 'ov-hat' + (['float', 'pulse', 'warp'].indexOf(h.animated) >= 0 ? ' ov-hat-' + h.animated : ''), glyph);
-      hat.setAttribute('aria-hidden', 'true');
-      frag.appendChild(hat);
+    if (d.particleFX && /^px-[a-z]{2,24}$/.test(String(d.particleFX.cssClass || '')) && typeof d.particleFX.chars === 'string' && d.particleFX.chars) {
+      defs.set('decor:particle', { attributes: { chars: d.particleFX.chars.slice(0, 16) } });
+      slots['live.particle'] = { token: d.particleFX.cssClass, definition_id: 'decor:particle' };
     }
-    var cls = m && m.nameFX && /^name-fx-[a-z]{2,24}$/.test(String(m.nameFX.cssClass || '')) ? m.nameFX.cssClass : null;
-    frag.appendChild(cls ? el('span', 'ov-fx ' + cls, text) : document.createTextNode(text));
-    return frag;
+    return { slots: slots, defs: defs };
   }
-
+  function applyNameDecor(nameEl, decor) {
+    if (!nameEl || !window.OpenVibeItems || typeof window.OpenVibeItems.apply !== 'function') return false;
+    var rendered = decorRender(decor);
+    try {
+      window.OpenVibeItems.apply(nameEl, rendered.slots, rendered.defs);
+      if (nameEl.dataset) nameEl.dataset.ovItems = '1';
+      return true;
+    } catch (e) { return false; }
+  }
+  function applyKnownDecor(li) {
+    var id = li && li.dataset ? Number(li.dataset.user) : 0;
+    if (!id || !Object.prototype.hasOwnProperty.call(decorByUser, id)) return false;
+    return applyNameDecor(li.querySelector('.re-name'), decorByUser[id]);
+  }
+  function decorateRow(li) {
+    if (!li || !window.OpenVibeItems || typeof window.OpenVibeItems.decorate !== 'function') return;
+    try {
+      Promise.resolve(window.OpenVibeItems.decorate(li)).catch(function () {}).then(function () { applyKnownDecor(li); });
+    } catch (e) { /* names stay plain */ }
+  }
+  function applyDecorUpdate(m) {
+    if (!m || m.user_id == null) return;
+    var id = Number(m.user_id); if (!id) return;
+    var decor = m.decor && typeof m.decor === 'object' ? m.decor : {};
+    decorByUser[id] = decor;
+    Array.prototype.forEach.call(thread.querySelectorAll('.re-msg[data-user]'), function (li) {
+      if (Number(li.dataset.user) !== id) return;
+      applyNameDecor(li.querySelector('.re-name'), decor);
+    });
+  }
   function render(m) {
     if (!m || thread.querySelector('[data-id="' + m.id + '"]')) return;
     var empty = document.getElementById('re-empty'); if (empty) empty.remove();
     var stick = nearBottom();
-    var li = el('li', 're-msg' + (m.ai_member_id != null ? ' re-ai' : '')); li.dataset.id = String(m.id);
-    var who = el('b', null);
+    var li = el('li', 're-msg' + (m.ai_member_id != null ? ' re-ai' : '')); li.dataset.id = String(m.id); li.dataset.user = m.user_id != null ? String(m.user_id) : '';
+    var mwho = el('b', 're-name'), marked = false;
     if (m.ai_member_id == null) {
-      if (typeof m.subject === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(m.subject)) who.setAttribute('data-ov-subject', m.subject);
-      else if (/^[A-Za-z0-9_.-]{1,40}$/.test(String(m.username || ''))) who.setAttribute('data-ov-user', String(m.username));
-      who.appendChild(wearing(m, m.display_name || m.username || 'someone'));
-    } else who.textContent = m.display_name || m.username || 'someone';
-    li.appendChild(who);
+      if (typeof m.subject === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(m.subject)) { mwho.setAttribute('data-ov-subject', m.subject); marked = true; }
+      else if (/^[A-Za-z0-9_.-]{1,40}$/.test(String(m.username || ''))) { mwho.setAttribute('data-ov-user', String(m.username)); marked = true; }
+    }
+    mwho.appendChild(document.createTextNode(m.display_name || m.username || 'someone'));
+    li.appendChild(mwho);
     if (m.ai_member_id != null) li.appendChild(el('span', 're-badge', 'AI'));
     li.appendChild(document.createTextNode(' '));
     var t = el('span', 're-text'); textNodes(t, String(m.message || '')); li.appendChild(t);
     thread.appendChild(li);
     latest = Math.max(latest, Number(m.id) || 0);
     if (stick) bottom();
-    if (m.ai_member_id == null) toParent({ type: 'message', author: 'room' });
+    if (m.ai_member_id == null) {
+      // Live's announcement wins; a marked name is the shared renderer's (Inventory); a name it cannot look up wears
+      // Live's decor from the row (rooms.js decorateRows), drawn by the same renderer so an announcement replaces it.
+      if (!applyKnownDecor(li)) {
+        if (marked) decorateRow(li);
+        else if (m.nameFX || m.hatFX || m.badgeFX) applyNameDecor(mwho, { nameFX: m.nameFX, hatFX: m.hatFX, badgeFX: m.badgeFX });
+      }
+      toParent({ type: 'message', author: 'room' });
+    }
   }
   // The server's first page: links, and where the newest is.
   Array.prototype.forEach.call(thread.querySelectorAll('.re-msg'), function (li) {
@@ -116,6 +151,7 @@
       var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
       if (m.type === 'room_joined' && m.room === slug) { can = m.can || {}; role = m.role || null; dockState(); }
       else if (m.type === 'room_message' && m.room === slug) render(m.message);
+      else if (m.type === 'decor-updated') applyDecorUpdate(m);
       else if (m.type === 'room_error') error(m.message || 'Something went wrong.');
     };
     ws.onclose = function () { setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); };
@@ -237,5 +273,8 @@
 
   dockState();
   bottom();
+  Array.prototype.forEach.call(thread.querySelectorAll('.re-msg[data-user]'), function (li) {
+    if (!applyKnownDecor(li) && li.querySelector('.re-name')) decorateRow(li);
+  });
   connect();
 })();

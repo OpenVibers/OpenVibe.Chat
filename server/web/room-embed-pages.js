@@ -39,23 +39,29 @@ async function embeddable(room) {
     return !!(await rooms.access(room, null)).read;
 }
 
-// The name effect a person wears (OpenVibe.Inventory through Live's decor), as server/web/pages.js draws it:
-// a class openvibe-shared items.css styles, the hat just before the name, a community badge image first.
+// What a person wears, for a name the shared items renderer cannot look up itself. A name with a subject or a username
+// is marked (data-ov-subject / data-ov-user) and items.js dresses it from Inventory in the frame, as on the main chat
+// (public/web/chat.js wearing()), and a decor-updated frame redraws it. A name with neither wears Live's decor from the
+// row (rooms.js decorateRows) here, in the shape OpenVibeItems.apply draws: the community badge image and the hat just
+// before the name, the effect's class on the name itself, so an announced update replaces it in place.
 const NAME_FX_RE = /^name-fx-[a-z]{2,24}$/;
-function wearingHtml(m) {
-    const name = esc(m.display_name || m.username || 'someone');
+const MEDIA_ID_RE = /^med_[0-9A-HJKMNP-TV-Z]{26}$/;
+function rowDecor(m) {
     const fx = m.nameFX && NAME_FX_RE.test(String(m.nameFX.cssClass || '')) ? m.nameFX.cssClass : null;
-    const badge = m.badgeFX && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(m.badgeFX.mediaId || ''))
-        ? `<img class="ov-badge" src="https://openvibe.media/o/${m.badgeFX.mediaId}" alt="" width="16" height="16" loading="lazy" aria-hidden="true">` : '';
+    const badge = m.badgeFX && MEDIA_ID_RE.test(String(m.badgeFX.mediaId || ''))
+        ? `<img class="ov-badge" src="https://openvibe.media/o/${m.badgeFX.mediaId}?w=64&amp;fmt=webp" alt="" width="16" height="16" loading="lazy" aria-hidden="true">` : '';
     const h = m.hatFX;
     const glyph = h && typeof h.hatChar === 'string' ? h.hatChar.slice(0, 8) : '';
     const hat = glyph ? `<span class="ov-hat${['float', 'pulse', 'warp'].includes(h.animated) ? ` ov-hat-${h.animated}` : ''}" aria-hidden="true">${esc(glyph)}</span>` : '';
-    return `${badge}${hat}${fx ? `<span class="ov-fx ${fx}">${name}</span>` : name}`;
+    return { before: `${badge}${hat}`, fx: fx ? ` ov-fx ${fx}` : '' };
 }
 
 function messageHtml(m) {
     const ai = m.ai_member_id != null;
-    return `<li class="re-msg${ai ? ' re-ai' : ''}" data-id="${Number(m.id) || 0}"><time datetime="${esc(hhmm(m.created_at))}"></time><b>${ai ? esc(m.display_name || m.username || 'someone') : wearingHtml(m)}</b>${ai ? '<span class="re-badge">AI</span>' : ''} <span class="re-text">${esc(m.message)}</span></li>`;
+    const subject = !ai && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(m.subject || '')) ? ` data-ov-subject="${esc(m.subject)}"` : '';
+    const user = !ai && !subject && /^[A-Za-z0-9_.-]{1,40}$/.test(String(m.username || '')) ? ` data-ov-user="${esc(m.username)}"` : '';
+    const worn = !ai && !subject && !user ? rowDecor(m) : { before: '', fx: '' };
+    return `<li class="re-msg${ai ? ' re-ai' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"><time datetime="${esc(hhmm(m.created_at))}"></time>${worn.before}<b class="re-name${worn.fx}"${subject}${user}>${esc(m.display_name || m.username || 'someone')}</b>${ai ? '<span class="re-badge">AI</span>' : ''} <span class="re-text">${esc(m.message)}</span></li>`;
 }
 
 function embedHtml(room, members, msgs, { bubble, agentId = null, secret = '' }) {
@@ -69,6 +75,7 @@ function embedHtml(room, members, msgs, { bubble, agentId = null, secret = '' })
 <script src="${asset('room-embed-mode.js')}"></script>
 <link rel="stylesheet" href="${asset('embed.css')}">
 <link rel="stylesheet" href="${ovServe.url('items.css')}">
+<script src="${ovServe.url('items.js')}" defer></script>
 <script src="${asset('room-embed.js')}" defer></script>
 </head>
 <body style="--accent:#3b82f6">

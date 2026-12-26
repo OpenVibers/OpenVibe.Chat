@@ -34,6 +34,7 @@ const showcase = require('openvibe-shared/showcase');
 const brands = require('openvibe-shared/brands');
 const eventCards = require('./event-cards');
 const { nameAttr } = require('./names');
+const { globalTimeline } = require('./insight-block');
 const { isSubject } = require('../chat/references');
 const { ICONS } = require('./icons');
 const shell = require('./shell');
@@ -44,7 +45,7 @@ const ovServe = require('openvibe-shared/serve');
 const frame = require('openvibe-shared/frame');
 const cache = require('openvibe-shared/cache-policy');
 const { renderPage, contentSecurityPolicy, inlineScriptHashes, assetVersion, esc, SITE_NAME } = require('./layout');
-const { insightBlock, insightTicker } = require('./insight-block');
+const { insightBlock, insightTicker, dayStrip } = require('./insight-block');
 const { globalToolbar, globalNavigation } = require('./global-toolbar');
 const { createSessionRoutes } = require('./session');
 const { createDiscoveryRoutes, homeJsonLd } = require('./discovery');
@@ -293,6 +294,10 @@ function apiBridge(apiRouter, apiPath, { body, ok, fail }) {
  * A file address (robots.txt, sitemap.xml, /.well-known/…), not a page: it never has a Markdown twin. A trailing slash
  * does not make it a page: Express routes /robots.txt/ to /robots.txt, so it is the same file (SEARCH-02 review, 12-22).
  */
+// A request this router sent to the agent layer for its Markdown-first Accept alone, and one the layer sent back.
+const PREFERS_MARKDOWN = Symbol('prefers Markdown');
+const TWIN_DECLINED = Symbol('no twin, the page');
+
 const isFilePath = (p) => { const f = p.replace(/\/+$/, ''); return /\.[a-z0-9]{1,12}$/i.test(f) || /^\/\.well-known\//i.test(f); };
 
 function createWebRoutes({ config }) {
@@ -302,13 +307,25 @@ function createWebRoutes({ config }) {
     // rest of /.well-known/ is this router's — security.txt above all).
     // A preference alone is for pages: a file (robots.txt, llms.txt, sitemap.xml, security.txt) has no twin, and
     // sent to the layer it answered an agent's Markdown-first Accept with the JSON 404 (SEARCH-02, 12-22).
+    // A page the layer has no twin for (a signed-in person's /messages, /settings, a private room) comes back here by
+    // pagesAfterTwin below and is the page itself, in HTML: before 12-23 the layer's "no twin" went on to the JSON 404.
     router.use((req, res, next) => {
+        if (req[TWIN_DECLINED]) return next();
         const p = String(req.path || '');
         const agentPath = p === '/.well-known/agent.json' || p === '/.well-known/mcp.json' || p === '/.well-known/mcp';
-        if (agentPath || p.endsWith('.md') || (req.query && req.query.format === 'markdown')
-            || (!isFilePath(p) && req.accepts(['html', 'text/markdown']) === 'text/markdown')) return next('router');
+        if (agentPath || p.endsWith('.md') || (req.query && req.query.format === 'markdown')) return next('router');
+        if (!isFilePath(p) && req.accepts(['html', 'text/markdown']) === 'text/markdown') {
+            req[PREFERS_MARKDOWN] = true;
+            return next('router');
+        }
         return next();
     });
+    /** Mounted after the agent layer: a reader who only preferred Markdown, and got no twin, gets the page. */
+    router.pagesAfterTwin = (req, res, next) => {
+        if (!req[PREFERS_MARKDOWN] || req[TWIN_DECLINED] || res.headersSent) return next();
+        req[TWIN_DECLINED] = true;
+        return router(req, res, next);
+    };
     const site = config.web.baseUrl;
     const siteOrigin = (() => { try { return new URL(site).origin; } catch { return null; } })();
     const webConfig = { ...config, baseUrl: site };
@@ -328,6 +345,8 @@ function createWebRoutes({ config }) {
         // never wrong for a person the Network does not know.
         let network = null;
         try {
+            // A block whose clear the Network did not take is tried again here, so the dot does not keep counting it.
+            require('../chat/activity-notify').withdrawLater(actor.user.id);
             const v = await require('../chat/activity-notify').networkUnread(actor);
             network = v == null ? null : Number(v) || 0;
         } catch { network = null; }
@@ -361,8 +380,21 @@ function createWebRoutes({ config }) {
     // servers, feeds, the docs) now say `private, no-cache`: kept in this browser only (never at Cloudflare), and asked
     // again every time, which a page that has not changed answers with 304. A signed-in person's own pages (inbox,
     // messages, settings, activity, work, calls) stay no-store.
-    const REVALIDATE = /^\/(?:$|r\/|s\/|servers|rooms|feeds|updates|support|developers|vibe|join|embed|widget)/;
-    const pageCache = (req, actor) => (actor.kind !== 'user' || REVALIDATE.test(req.path) ? 'private, no-cache' : cache.htmlHeaders({ private: true }));
+    // 12-22 (plan 142): that list named path prefixes, and a path does not say who a page was drawn for. A signed-in
+    // person's page carries their name, preferences and unread counts in the frame, and around a public room or server
+    // their own rooms, servers and conversations (private ones too) in the rail and the side list; the path list kept
+    // all of that on disk. Now the audience decides: only a page drawn for nobody (no session, no Authorization), that
+    // shows nothing private (`privatePage`: a private room, server or invite, Vibe) and answers a GET or HEAD with a
+    // 200 revalidates; everything else is `private, no-store`. No page may name its own policy (the `cache` option is
+    // gone: /updates said `public, max-age=300` for a signed-in person's page too).
+    // "Nobody" is a request that carries no credential at all: an ov_token cookie the session check could not resolve
+    // (Network or Live slow or failing, an hbt_ token) still reaches the services a page reads with it (the forum view
+    // asks Community with the cookie), so that page is the person's even though its frame is a guest's.
+    const pageCache = (req, actor, status, o = {}) => {
+        const nobody = actor.kind !== 'user' && !(req.cookies && req.cookies.ov_token) && !req.get('authorization');
+        const read = req.method === 'GET' || req.method === 'HEAD';
+        return nobody && read && status === 200 && !o.privatePage ? 'private, no-cache' : cache.htmlHeaders({ private: true });
+    };
     const page = async (req, res, status, o) => {
         const actor = o.actor || await viewerOf(req);
         if (/^index/.test(o.robots || '')) {
@@ -375,9 +407,11 @@ function createWebRoutes({ config }) {
         const embedded = !!origins;
         const html = renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce: null, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...o, ...(embedded ? { embedded: true, embedOrigins: origins } : {}) });
         if (!sharedSeo.isCrawler(req.get('user-agent') || '')) res.set('Speculation-Rules', '"/speculation-rules.json"');
-        // One address, two answers: the HTML here and its Markdown twin by Accept (the agent layer). A cache keys on Accept.
-        res.vary('Accept');
-        res.status(status).set('Cache-Control', o.cache || pageCache(req, actor)).set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), embedded ? origins.join(' ') : "'self'")).type('html')
+        // One address, several answers: the HTML here and its Markdown twin by Accept (the agent layer), and the page
+        // drawn for whoever the cookies (ov_token, ov_embed) or an Authorization header name. A cache keys on all three,
+        // so a kept guest page and its ETag are never offered for a signed-in request (plan 142).
+        res.vary('Accept').vary('Cookie').vary('Authorization');
+        res.status(status).set('Cache-Control', pageCache(req, actor, status, o)).set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), embedded ? origins.join(' ') : "'self'")).type('html')
             .send(html);
     };
     // `about`: one line on what the page does, for a signed-out visitor and a crawler (the owner, 11-21: a sign-in
@@ -427,7 +461,10 @@ ${about ? `<p>${esc(about)}</p>
     router.get('/', async (req, res) => {
         const actor = await viewerOf(req);
         const embeddedHere = !!require('./app-embed-pages').frameAncestorsFor(req, config);
-        const { messages, latest_id, more: historyMore } = await historyStore.page('global', { limit: 50 });
+        const message = /^\d{1,15}$/.test(req.query.message || '') ? Number(req.query.message) : null;
+        const { messages, latest_id, more: historyMore } = await historyStore.page('global', {
+            limit: 50, ...(message ? { before: message + 24 } : {}),
+        });
         // Not the lines of people this reader blocked on the network (chat/network-blocks.js).
         const hidden = actor.kind === 'user' ? await require('../chat/network-blocks').blockedUserIds(actor.user) : new Set();
         // And not what OpenVibe's global room does not show of other rooms' lines (chat/global-standard.js).
@@ -457,6 +494,15 @@ ${about ? `<p>${esc(about)}</p>
         // never waits on OpenVibe.AI. Public like the room: signed out too.
         const insight = await require('../chat/room-insight').global().catch(() => null);
         const insightHtml = insight ? insightBlock(insight) : '';
+        // Today's AI timeline strip (insight-block dayStrip): the stored global
+        // events since UTC midnight, one local read; quiet days render nothing.
+        // publicGlobal: only moments whose source is still a public Global line, read
+        // with its current text, as the timeline panel and the overview show them.
+        const dayNow = new Date();
+        const dayStartMs = Date.UTC(dayNow.getUTCFullYear(), dayNow.getUTCMonth(), dayNow.getUTCDate());
+        // Full day goes to /logs/global/<day> only for a viewer that page opens for (archive on, or staff-only and let in).
+        const fullDay = require('../archive/access').canOpenArchive(config, actor);
+        const dayLineHtml = dayStrip(await db.getChatTimelineEvents({ scope: 'global', since: dayStartMs, limit: 60, publicGlobal: true }).catch(() => []), dayNow, { fullDay });
         // Around the room: the real activity (server/web/home.js, read once a minute). Someone signed in gets the app: the
         // room first at the screen's height, Ask Vibe in one line, compact lists, and no introduction or questions (those,
         // the hero and the full footer, are for people who are new here, and for search).
@@ -476,8 +522,17 @@ ${about ? `<p>${esc(about)}</p>
         ].filter((pane) => pane.html);
         const explore = pickBlock({ key: 'explore', label: 'Explore OpenVibe.Chat', head: 'Explore OpenVibe.Chat', panes });
         const inlineStyles = [];
-        const rows = globalRooms.renderRows(shown.slice().reverse(), globalMessage);
-        const feedList = `${globalRooms.mark ? globalRooms.filterHtml() : ''}<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" data-oc-global-feed${globalRooms.mark ? ' data-room-filter="all"' : ''} aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${rows || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
+        // Rooms where only AI viewers talk fold into one line (Ask 53), counted here from who wrote, in every room's lines
+        // Global shows this reader (history-store roomPeopleSince), not only this page's; the browser carries on from the
+        // same count (data-ai-heard: when a person last wrote in each room, on this server's clock). The clock
+        // itself goes in the Server-Timing header, not the page: a "now" in the bytes made every response new, so the
+        // page's ETag never held (web.test.js).
+        const quietMs = require('../config').globalAiRooms.quietMs;
+        const foldNow = Date.now();
+        const heardAt = globalRooms.mark ? await globalRooms.peopleHeard(shown, { read: historyStore.roomPeopleSince, hidden, now: foldNow, quietMs }) : null;
+        const rows = globalRooms.renderRows(shown.slice().reverse(), globalMessage, globalRooms.mark, heardAt && { heardAt, now: foldNow, quietMs });
+        if (heardAt) res.append('Server-Timing', 'clock;dur=' + foldNow);
+        const feedList = `${globalRooms.mark ? globalRooms.filterHtml() : ''}<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" data-oc-global-feed${globalRooms.mark ? ` data-room-filter="all" data-ai-quiet="${quietMs}" data-ai-heard="${esc(globalRooms.heardAttr(heardAt))}"` : ''} aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${rows || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
         // Someone signed in gets the app shell (the plan, 2026-11-09, stage V2): Global chat is a destination on the
         // rail, the side column is Home's, and the feed fills the middle with the composer at its foot.
         // 12-16 (the owner: "make it so you can still access all the other features of our chat system like friends,
@@ -504,7 +559,7 @@ ${about ? `<p>${esc(about)}</p>
                 rail: shell.rail({ global: true, anon: !me, dmUnread: dms.reduce((n, d) => n + d.unread, 0), servers: shell.railServers(mineServers) }),
                 // The rail belongs to this same page. Opening it keeps Global selected and the feed mounted.
                 panel: globalNavOpen ? 'side' : 'main', side: globalNavigation(), sideLabel: 'Global chat navigation',
-                main: `${globalToolbar({ me, insight, navOpen: globalNavOpen })}${insight ? insightTicker(insight) : ''}
+                main: `${globalToolbar({ me, insight, navOpen: globalNavOpen })}${insight ? insightTicker(insight) : ''}${dayLineHtml}
 ${error}
 ${feedList}
 ${composer}`,
@@ -512,7 +567,7 @@ ${composer}`,
             });
         })() : '';
         await page(req, res, 200, {
-            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true,
+            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true, scripts: ['global-timeline.js', 'emote-picker.js'],
             description: 'Free chat rooms and group chat on OpenVibe.Chat: chat with everyone on the network, start a server with text and voice channels, message friends and call them. Free and open source.',
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
@@ -521,14 +576,14 @@ ${composer}`,
             shell: appShell, footer: appShell ? 'none' : 'full',
             // In another OpenVibe site's frame, signed in or out: the app (12-16; it was the room alone, 12-11). Chat's own
             // welcome, its questions and its links are for openvibe.chat itself.
-            body: appShell ? shellBody : `<header class="oc-hero">
+            body: appShell ? shellBody + (insight ? globalTimeline() : '') : `<header class="oc-hero">
 <h1>Chat with everyone on OpenVibe, or start your own server</h1>
 <p class="oc-lede">The chat on every stream, servers with voice channels, messages and calls, and Vibe, your assistant. One free account, everywhere.</p>
 <p class="oc-hero-actions"><a class="oc-button" href="/vibe">Chat with Vibe</a> <a class="oc-button oc-button--quiet" href="${signedIn ? '/servers#oc-new-server' : '/auth/login?next=%2Fservers'}">${signedIn ? 'Start a server' : 'Sign in to start a server'}</a></p>
 ${parts.stats}</header>
 ${parts.vibe}
 <section class="oc-room" aria-labelledby="oc-h">
-<div class="oc-room-title"><h2 id="oc-h">Global chat</h2><button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}</div>${insight ? insightTicker(insight) : ''}
+<div class="oc-room-title"><h2 id="oc-h">Global chat</h2><button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}</div>${insight ? insightTicker(insight) : ''}${dayLineHtml}
 <p class="oc-muted">One room for everyone on OpenVibe: streamers, viewers and players, from every site. <span class="oc-live" id="oc-live" hidden>● live</span></p>
 ${error}
 ${feedList}
@@ -536,7 +591,7 @@ ${composer}
 </section>
 ${explore}
 ${foldBlock({ id: 'faq', head: '<h2 id="oc-h-faq">Questions</h2>', html: parts.faq })}
-${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html: parts.more })}`,
+${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html: parts.more })}${insight ? globalTimeline() : ''}`,
             showcase: true,
             inlineStyles,
         });
@@ -638,7 +693,7 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
         const requests = contacts.requests || [];
         // A friend request is answered in place (2026-11-15 redo): Accept or Decline, and the page comes back here.
         const answerForm = (r, act, label, quiet) => `<form class="oc-inline" method="post" action="/messages/contacts/${Number(r.id)}/${act}"><input type="hidden" name="next" value="/activity"><button type="submit"${quiet ? ' class="oc-button--quiet"' : ''}>${label}</button></form>`;
-        const requestRows = requests.map((r) => `<li class="oc-row oc-act-row"><span class="oc-act-who">${ui.initials(r.display_name || r.username || '?', null, { avatarUrl: r.avatar_url })}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(r, r.username)}>${esc(r.display_name || r.username || '?')}</strong></span><span class="oc-row-sub">@${esc(r.username || '')} asked to be your friend</span></span></span><span class="oc-act-answer">${answerForm(r, 'accept', 'Accept', false)}${answerForm(r, 'remove', 'Decline', true)}</span></li>`);
+        const requestRows = requests.map((r) => `<li class="oc-row oc-act-row"><span class="oc-act-who">${ui.initials(r.display_name || r.username || '?', null, { avatarUrl: r.avatar_url, subject: shell.subjectOf(r) })}<span class="oc-row-main"><span class="oc-row-top"><strong${nameAttr(r, r.username)}>${esc(r.display_name || r.username || '?')}</strong></span><span class="oc-row-sub">@${esc(r.username || '')} asked to be your friend</span></span></span><span class="oc-act-answer">${answerForm(r, 'accept', 'Accept', false)}${answerForm(r, 'remove', 'Decline', true)}</span></li>`);
         const convRows = dms.filter((d) => d.unread).map((d) => convRow({ href: `/messages/${d.id}`, title: d.title, preview: d.preview, at: d.at, unread: d.unread, personPresence: d.presence, avatarUrl: d.avatarUrl, who: d.who || null }));
         const serverBlocks = busy.map((sv, i) => `<li class="oc-act-server"><a class="oc-act-server-head" href="/s/${esc(sv.slug)}">${ui.serverMark(sv)}<strong>${esc(sv.name)}</strong></a>
 <ul class="oc-act-chans">${busyChannels[i].map((ch) => `<li><a class="oc-chan is-unread" href="/s/${esc(sv.slug)}/${esc(ch.slug)}">${ch.kind === 'voice' ? IC.voice : '<span class="oc-chan-hash" aria-hidden="true">#</span>'}<span class="oc-chan-name">${esc(ch.name)}</span><span class="oc-chan-dot" aria-label="${ch.unread} unread">${ch.unread > 99 ? '99+' : ch.unread}</span></a></li>`).join('')}</ul></li>`);
@@ -1031,7 +1086,11 @@ ${composer}`,
     router.get('/settings', async (req, res) => {
         const actor = await needUser(req, res); if (!actor) return;
         const sid = actor.user.subject_id;
-        const [p, tts, dmSet, pres, viewDefaults] = await Promise.all([prefsOf(actor), prefStores.settingsOf(prefStores.tts, sid), prefStores.settingsOf(prefStores.dm, sid), prefStores.settingsOf(prefStores.presence, sid), require('../chat/view-defaults').of(actor.user.id)]);
+        // Each Network store as it really is, or null when it could not be read: that part of the page says it is
+        // unavailable and has no fields, and the save leaves it alone (only the stores named in `stores` are written).
+        const [p, tts, dmSet, pres, viewDefaults] = await Promise.all([prefStores.loadedOf(prefStores.preferences, sid), prefStores.loadedOf(prefStores.tts, sid), prefStores.loadedOf(prefStores.dm, sid), prefStores.loadedOf(prefStores.presence, sid), require('../chat/view-defaults').of(actor.user.id)]);
+        const shownStores = Object.entries({ preferences: p, dm: dmSet, presence: pres, tts }).filter(([, v]) => v).map(([k]) => k).join(' ');
+        const unavailableRow = (label) => `<div class="oc-set-row"><span class="oc-set-text">${label}<small>We could not load these right now, so they stay as they were. Try again in a minute.</small></span><span class="oc-set-actions"><span class="oc-pill" aria-disabled="true">Unavailable</span></span></div>`;
         const dmPreviews = await require('../chat/dm-preview-settings').enabledFor(actor.user.id);
         // Archive visibility state, isolated: a lookup failure (or a subjectless account,
         // which has no opt-out identity) shows the control as unavailable — never as on,
@@ -1041,13 +1100,18 @@ ${composer}`,
             try { archiveOptedOut = !!(await db.get('SELECT 1 AS x FROM archive_opt_outs WHERE subject_id = ?', [sid])); }
             catch (err) { console.warn('[Settings] archive preference lookup failed:', err.message); archiveUnavailable = true; archiveLookupFailed = true; }
         }
-        const src = tts.sources || {};
+        // Your AI notes: public, private or off. A failed lookup shows the choice as unavailable, never as one of the three.
+        let notesChoice = null;
+        try { notesChoice = await require('../ai/person-memory').visibility(actor.user.id); }
+        catch (err) { console.warn('[Settings] AI notes lookup failed:', err.message); }
+        const src = (tts && tts.sources) || {};
         // A settings row: what it does on the left (with one muted line when it needs saying), the switch on the right.
         const box = (name, label, on, hint = '') => `<label class="oc-set-row"><span class="oc-set-text">${label}${hint ? `<small>${hint}</small>` : ''}</span><input type="checkbox" class="oc-switch" name="${name}" value="1"${on ? ' checked' : ''}></label>`;
         const volume = (name, label, v) => { const val = Number.isInteger(v) ? v : 80; return `<label class="oc-set-row oc-set-range"><span class="oc-set-text">${label}</span><input type="range" name="${name}" min="0" max="100" step="5" value="${val}" aria-valuetext="${val} percent"></label>`; };
-        const size = p.font_scale == null ? 'default' : p.font_scale < 0.95 ? 'small' : p.font_scale > 1.05 ? 'large' : 'default';
+        const size = !p || p.font_scale == null ? 'default' : p.font_scale < 0.95 ? 'small' : p.font_scale > 1.05 ? 'large' : 'default';
         const sizes = ['small', 'default', 'large'].map((v) => `<label class="oc-seg-opt"><input type="radio" name="font_size" value="${v}"${v === size ? ' checked' : ''}><span>${v[0].toUpperCase()}${v.slice(1)}</span></label>`).join('');
-        const saved = req.query.saved ? notice('ok', 'Saved. These settings follow you to Live chat and every device.') : '';
+        const saved = req.query.saved === 'partial' ? notice('ok', 'Saved. The parts marked unavailable were left as they were.')
+            : req.query.saved ? notice('ok', 'Saved. These settings follow you to Live chat and every device.') : '';
         const error = req.query.error ? notice('error', String(req.query.error).slice(0, 200)) : '';
         const mineServers = (await require('../rooms/servers').list(actor.user)).mine;
         const dmUnread = await dm.getTotalUnread(actor.user.id);
@@ -1067,33 +1131,34 @@ ${composer}`,
                 sideLabel: 'Settings',
                 main: `${ui.head({ title: 'Settings', sub: 'Saved to your account: here, in Live chat and on every device' })}${saved}${error}
 <form class="oc-settings" method="post" action="/settings">
+<input type="hidden" name="stores" value="${shownStores}">
 <section class="oc-set" aria-labelledby="oc-set-look"><h2 id="oc-set-look">Messages look</h2>
-${box('timestamps', 'Times next to messages', p.timestamps === true)}
+${p ? `${box('timestamps', 'Times next to messages', p.timestamps === true)}
 ${box('compact', 'Compact messages', p.compact === true)}
 ${box('show_badges', 'Staff and moderator badges', p.show_badges !== false)}
 ${box('hide_emotes', 'Hide emotes', p.hide_emotes === true)}
-<div class="oc-set-row"><span class="oc-set-text" id="oc-size-l">Text size</span><span class="oc-seg" role="radiogroup" aria-labelledby="oc-size-l">${sizes}</span></div>
+<div class="oc-set-row"><span class="oc-set-text" id="oc-size-l">Text size</span><span class="oc-seg" role="radiogroup" aria-labelledby="oc-size-l">${sizes}</span></div>` : unavailableRow('Times, compact messages, badges, emotes and text size')}
 <h3>Conversation view</h3>
 ${[['one_to_one','One-to-one chats','bubbles'],['ai','Chats with Vibe','bubbles'],['group','Group conversations','room'],['channel','Channels and stream chat','room']].map(([key,label,fallback]) => `<label class="oc-set-row"><span class="oc-set-text">${label}</span><select name="view_${key}"><option value="bubbles"${((viewDefaults && viewDefaults[key]) || fallback) === 'bubbles' ? ' selected' : ''}>Bubbles</option><option value="room"${((viewDefaults && viewDefaults[key]) || fallback) === 'room' ? ' selected' : ''}>Chat room</option></select></label>`).join('')}
 </section>
 <section class="oc-set" aria-labelledby="oc-set-dm"><h2 id="oc-set-dm">Direct messages</h2>
-<label class="oc-set-row"><span class="oc-set-text">Who can start one with you</span><select name="new_conversations"><option value="everyone"${dmSet.new_conversations !== 'nobody' ? ' selected' : ''}>Everyone</option><option value="nobody"${dmSet.new_conversations === 'nobody' ? ' selected' : ''}>Nobody</option></select></label>
+${dmSet ? `<label class="oc-set-row"><span class="oc-set-text">Who can start one with you</span><select name="new_conversations"><option value="everyone"${dmSet.new_conversations !== 'nobody' ? ' selected' : ''}>Everyone</option><option value="nobody"${dmSet.new_conversations === 'nobody' ? ' selected' : ''}>Nobody</option></select></label>
 ${box('group_invites', 'People can add me to groups', dmSet.group_invites !== false)}
-${box('previews', 'Message text in notifications', dmSet.previews !== false)}
+${box('previews', 'Message text in notifications', dmSet.previews !== false)}` : unavailableRow('Who can start one with you, group invites and message text in notifications')}
 ${box('dm_link_previews', 'Link previews in direct messages', dmPreviews, 'Only when everyone in the conversation has them on')}
-${box('show_in_user_list', 'My name in chat user lists', pres.show_in_user_list !== false, 'Off: you are counted, not named')}
+${pres ? box('show_in_user_list', 'My name in chat user lists', pres.show_in_user_list !== false, 'Off: you are counted, not named') : unavailableRow('My name in chat user lists')}
 </section>
 <section class="oc-set" aria-labelledby="oc-set-agents"><h2 id="oc-set-agents">AI agents</h2>
-${box('agents_skip_me', "Agents don't read my messages", p.agents_read_messages === false, 'On: co-pilot rooms leave you out of what the agent reads')}
-<input type="hidden" name="agents_form" value="2">
+${p ? `${box('agents_skip_me', "Agents don't read my messages", p.agents_read_messages === false, 'On: co-pilot rooms leave you out of what the agent reads')}
+<input type="hidden" name="agents_form" value="2">` : unavailableRow("Agents don't read my messages")}
 </section>
 <section class="oc-set" aria-labelledby="oc-set-sound"><h2 id="oc-set-sound">Speech and sounds</h2>
-${box('tts_send', 'Read my messages aloud', tts.send !== false, 'Where the streamer has text-to-speech on')}
+${tts ? `${box('tts_send', 'Read my messages aloud', tts.send !== false, 'Where the streamer has text-to-speech on')}
 ${box('tts_send_while_live', 'Also while I broadcast', tts.send_while_live !== false)}
 ${volume('tts_volume', 'Speech volume', tts.volume)}
 ${box('tts_sounds', 'Chat sounds', tts.sounds !== false)}
 ${volume('tts_sound_volume', 'Sound volume', tts.sound_volume)}
-<div class="oc-set-row oc-set-chips"><span class="oc-set-text">Read messages from</span><span class="oc-chips">${TTS_SOURCES.map(([k, label]) => `<label class="oc-chip"><input type="checkbox" name="tts_src_${k}" value="1"${src[k] !== false ? ' checked' : ''}><span>${label}</span></label>`).join('')}</span></div>
+<div class="oc-set-row oc-set-chips"><span class="oc-set-text">Read messages from</span><span class="oc-chips">${TTS_SOURCES.map(([k, label]) => `<label class="oc-chip"><input type="checkbox" name="tts_src_${k}" value="1"${src[k] !== false ? ' checked' : ''}><span>${label}</span></label>`).join('')}</span></div>` : unavailableRow('Speech and sounds')}
 </section>
 <p class="oc-set-save"><button type="submit">Save settings</button></p>
 </form>
@@ -1105,6 +1170,12 @@ ${archiveUnavailable
 ${box('archive_visible', 'Show my public chat messages in the public archive', !archiveOptedOut, 'Anyone can read and search these public messages, and search engines index them. Off hides every message of yours from the archive at once. Direct messages are never archived.')}
 <p class="oc-set-save"><button type="submit">Save archive setting</button></p>
 </form>`}
+${notesChoice
+    ? `<form method="post" action="/settings/ai-notes" id="oc-ai-notes"><fieldset class="oc-set-group"><legend class="oc-set-legend"><span class="oc-set-text">Your AI notes<small>What the AI writes about how you chat: the summary on your name card and channel timeline, which search and the AI read too.</small></span></legend>
+${[['public', 'Public', 'Anyone can read them. The default.'], ['private', 'Private: only I see them', 'Still made, shown only to you. Gone from public places within a minute.'], ['off', 'Off', 'Deletes them and makes no more.']]
+    .map(([v, label, hint]) => `<label class="oc-set-row"><span class="oc-set-text">${label}<small>${hint}</small></span><input type="radio" name="ai_notes" value="${v}"${v === notesChoice ? ' checked' : ''}></label>`).join('')}
+</fieldset><p class="oc-set-save"><button type="submit">Save AI notes setting</button></p></form>`
+    : '<div class="oc-set-row"><span class="oc-set-text">Your AI notes<small>We could not check this setting right now. Try again in a minute.</small></span><span class="oc-set-actions"><span class="oc-pill" aria-disabled="true">Unavailable</span></span></div>'}
 </section>
 ${await aiKeySection(actor, req.query || {})}`,
                 mainLabel: 'Settings',
@@ -1180,9 +1251,24 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
         } catch (err) { return res.redirect(303, `/settings?error=${encodeURIComponent(err.message || 'Could not save that setting right now')}#oc-set-data`); }
     });
 
+    // Your AI notes (server/ai/person-memory.js): public, private (only you) or off (deleted, none made).
+    router.post('/settings/ai-notes', formLimit, sameSite, async (req, res) => {
+        const actor = await needUser(req, res); if (!actor) return;
+        const choice = String((req.body || {}).ai_notes || '');
+        if (!['public', 'private', 'off'].includes(choice)) return res.redirect(303, `/settings?error=${encodeURIComponent('Pick public, private or off')}#oc-ai-notes`);
+        try {
+            await require('../ai/person-memory').setVisibility(actor.user.id, choice);
+            return res.redirect(303, '/settings?saved=1#oc-ai-notes');
+        } catch (err) { return res.redirect(303, `/settings?error=${encodeURIComponent('Could not save that setting right now')}#oc-ai-notes`); }
+    });
+
     router.post('/settings', formLimit, sameSite, async (req, res) => {
         const actor = await needUser(req, res); if (!actor) return;
         const b = req.body || {};
+        // Only the stores the page showed are written: one Network could not read is not on the page, and its
+        // missing fields must not count as "off". A page from before this field names none, so it saves nothing.
+        if (typeof b.stores !== 'string') return res.redirect(303, `/settings?error=${encodeURIComponent('This page was out of date, so nothing was saved. Check your settings and save again.')}`);
+        const shown = new Set(b.stores.split(/\s+/).filter(Boolean));
         const patch = {
             timestamps: b.timestamps === '1' ? true : null,
             compact: b.compact === '1' ? true : null,
@@ -1200,7 +1286,7 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
         const sid = actor.user.subject_id;
         try {
             await require('../chat/dm-preview-settings').setEnabled(actor.user.id, on('dm_link_previews'));
-            await prefs.update(sid, patch);
+            if (shown.has('preferences')) await prefs.update(sid, patch);
             // The view defaults are Chat's own (server/chat/view-defaults.js): the Network module has no field for
             // them yet, and a refused patch would lose the whole save.
             await require('../chat/view-defaults').save(actor.user.id, {
@@ -1209,13 +1295,16 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
                 group: b.view_group === 'bubbles' ? 'bubbles' : 'room',
                 channel: b.view_channel === 'bubbles' ? 'bubbles' : 'room',
             });
-            await prefStores.dm.update(sid, { new_conversations: b.new_conversations === 'nobody' ? 'nobody' : null, group_invites: on('group_invites') ? null : false, previews: on('previews') ? null : false });
-            await prefStores.presence.update(sid, { show_in_user_list: on('show_in_user_list') ? null : false });
-            await prefStores.tts.update(sid, {
-                send: on('tts_send') ? null : false, send_while_live: on('tts_send_while_live') ? null : false, volume: pct('tts_volume'),
-                sounds: on('tts_sounds') ? null : false, sound_volume: pct('tts_sound_volume'), sources: Object.keys(sources).length ? sources : null,
-            });
-            return res.redirect(303, '/settings?saved=1');
+            if (shown.has('dm')) await prefStores.dm.update(sid, { new_conversations: b.new_conversations === 'nobody' ? 'nobody' : null, group_invites: on('group_invites') ? null : false, previews: on('previews') ? null : false });
+            if (shown.has('presence')) await prefStores.presence.update(sid, { show_in_user_list: on('show_in_user_list') ? null : false });
+            if (shown.has('tts')) {
+                await prefStores.tts.update(sid, {
+                    send: on('tts_send') ? null : false, send_while_live: on('tts_send_while_live') ? null : false, volume: pct('tts_volume'),
+                    sounds: on('tts_sounds') ? null : false, sound_volume: pct('tts_sound_volume'), sources: Object.keys(sources).length ? sources : null,
+                });
+            }
+            const all = ['preferences', 'dm', 'presence', 'tts'].every((k) => shown.has(k));
+            return res.redirect(303, `/settings?saved=${all ? '1' : 'partial'}`);
         } catch (err) { return res.redirect(303, `/settings?error=${encodeURIComponent(err.message || 'Could not save right now')}`); }
     });
 
@@ -1492,7 +1581,8 @@ ${people}
         const listed = await rooms.list(me);
         const dmUnread = me ? await require('../chat/dm').getTotalUnread(me.id) : 0;
         await page(req, res, 200, {
-            actor, title: room.name, path: `/r/${room.slug}`, active: 'rooms', robots: room.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true, callScript: callReady, feedView: !!feed,
+            actor, title: room.name, path: `/r/${room.slug}`, active: 'rooms', robots: room.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true,
+            privatePage: room.visibility !== 'public' || Number(room.assistant) === 1, callScript: callReady, feedView: !!feed,
             footer: 'none', shell: true, upload: pictures.enabled(), player: true, scripts: [...(ais.length ? ['vibe-md.js'] : []), ...(pictures.enabled() ? ['picture-upload.js'] : [])],
             description,
             // Only a public room gets structured data a crawler may use; a private room's page carries none.
@@ -1970,12 +2060,56 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
     require('./inbox-pages').mountInboxPages(router, { page, viewerOf, needUser, sameSite, formLimit, notice, config });
     require('./room-embed-pages').mountRoomEmbedPages(router, { viewerOf, sameSite, config });
     require('./app-embed-pages').mountAppEmbedPages(router, { viewerOf, config });
+    // ── A Live channel's chat room, built to be framed (M8-PIPCHAT): the shared mini-player (overlay.js)
+    // opens this page in its side sheet on any OpenVibe site, through ov-chat-embed's bootstrap, which signs
+    // the frame in with the framing site's Network token and points frame-ancestors at that site alone
+    // (page()'s embedded branch above). The room is the channel room Live's client joins on /ws/chat by
+    // streamer (`join {channel}` — chat-server.js), so the player and the channel popout share one room.
+    // Signed out it is read-only: history without a composer.
+    router.get('/channel/:username', async (req, res, next) => {
+        try {
+            const username = String(req.params.username || '');
+            if (!/^[A-Za-z0-9._-]{1,80}$/.test(username)) return res.status(404).type('text').send('No such channel');
+            // The regular channel resolver (chat-server.js's _channelOwnerByName): a cold but valid
+            // channel — its owner not yet in this projection — resolves through Live instead of 404ing.
+            const owner = await ctx.ensureUserByUsername(username).catch(() => null);
+            if (!owner || !owner.id) return res.status(404).type('text').send('No such channel');
+            const actor = await viewerOf(req).catch(() => null);
+            const me = actor && actor.kind === 'user' ? actor.user : null;
+            const { visibleChannelRows, channelStream } = require('../chat/channel-history');
+            const [rows, liveRow] = await Promise.all([
+                historyStore.page(`channel:${owner.id}`, { limit: 50, fresh: true })
+                    .then(({ messages }) => visibleChannelRows(me, messages)).catch(() => []),
+                channelStream(owner.id).catch(() => null),
+            ]);
+            const name = owner.display_name || owner.username;
+            const avatar = ui.initials(name, null, { large: true, avatarUrl: owner.avatar_url || '' });
+            // Disabled in the served HTML too: Send arms only when the socket confirms auth+room
+            // (channel-embed.js), so even before/without JS the box cannot send as the wrong person.
+            const composer = me
+                ? shell.composer({ action: req.path, label: `Message ${name}`, placeholder: `Message ${name}…`, disabled: true })
+                : `<p class="oc-muted oc-channel-signin">Sign in to chat in ${esc(name)}'s channel. <a href="/auth/login?next=${encodeURIComponent(req.path)}">Sign in</a></p>`;
+            await page(req, res, 200, {
+                actor, shell: true, title: `${name} — channel chat`, path: req.path, robots: 'noindex, nofollow', script: false, footer: 'none', scripts: ['channel-embed.js'],
+                page: { view: 'channel', channel: owner.username, channelUserId: owner.id, subjectId: owner.subject_id || null, communityUrl: config.web.communityUrl, streamId: liveRow && liveRow.is_live ? liveRow.id : null, me: me ? me.id : null },
+                body: `<div class="oc-channel-page">${shell.shell({
+                    side: '<button type="button" class="oc-channel-return" data-oc-panel="main">Back to channel chat</button>' + shell.sideHome({ dms: [], friends: null, requests: null, you: me ? { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } : null }),
+                    sideLabel: 'Home',
+                    main: `${ui.head({ title: `<span${nameAttr({ subject: owner.subject_id }, owner.username)}>${esc(name)}</span>`, sub: liveRow && liveRow.is_live ? '<span id="oc-channel-status">Live now</span>' : `<span id="oc-channel-status">@${esc(owner.username)}</span>`, avatar, actions: ['<button type="button" class="oc-button oc-tolist oc-channel-nav" data-oc-panel="side" aria-expanded="false">All chats</button>'], cls: 'oc-dm-head' })}
+<ol class="oc-feed oc-room-feed" id="oc-feed" aria-live="polite" aria-label="Channel chat">${rows.slice().reverse().map((m) => globalMessage(m)).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
+<p class="oc-muted oc-channel-note" id="oc-channel-note" role="status" hidden></p>
+${composer}`,
+                    mainLabel: `${name} channel chat`,
+                })}</div>`,
+            });
+        } catch (err) { next(err); }
+    });
     require('./developer-pages').mountDeveloperPages(router, { page, config });
     require('./feed-pages').mountFeedPages(router, { page, needUser, sameSite, formLimit, notice, config });
     require('./server-pages').mountServerPages(router, { page, needUser, viewerOf, sameSite, formLimit, notice, roomMessage, callPanel, applyRoomChange, pictureComposer, config });
 
     router.get('/updates', async (req, res) => await page(req, res, 200, {
-        title: `What shipped on ${SITE_NAME} and Party`, path: '/updates', robots: 'index, follow', cache: cache.htmlHeaders({ maxAge: 300 }),
+        title: `What shipped on ${SITE_NAME} and Party`, path: '/updates', robots: 'index, follow',
         body: frame.updatesBody({ service: 'chat', siteName: `${SITE_NAME} and Party` }) + `<script src="${ovServe.url('shipped.js')}" defer></script>`,
     }));
     // ── Terms, privacy and DMCA for this site (openvibe-shared/legal): the Frame's footer links them here ──
