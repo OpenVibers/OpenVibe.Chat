@@ -45,7 +45,13 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
   socket stays anonymous, exactly an anonymous viewer in that room.
 - **For bots on `/ws/chat`** (Maticus, 2026-10-26): a `!word` that is not a channel sound is sent to Live as
   `button:<word>` for a signed-in viewer, so it presses the channel robot's button of that name, and says nothing when
-  there is none. A token in the socket's address (`?token=`) is never read; the socket gets a `system` frame with
+  there is none. The robot camera's words (`!lookup`, `!lookdown`, `!lookleft`, `!lookright`, `!lookcenter`,
+  `!lookcentre`, `!headcenter`, `!headcentre`) go too for a signed-out viewer, and Live's refusal of one is said to the
+  viewer, as for `!headup`; a done look, or a channel with no robot, says nothing, so a Live that failed or answered nothing
+  is said too ("The robot service did not answer …"), for the camera's and the line's words. Every robot word
+  (`!forward … !say`, the camera's words and these buttons) also tells Live the stream the chatter watches (`stream_id`),
+  so a channel with a robot per stream can answer with the robot over that video. A token in the socket's address
+  (`?token=`) is never read; the socket gets a `system` frame with
   `code: "token_in_url"` saying to send an `Authorization: Bearer` header or the join's `token`. When a channel goes
   live again, sockets still on one of its ended streams (same slot) move to the new stream and get
   `{ type: "stream_changed", stream_id, previous_stream_id, channel_user_id }`, so a bot stays in the viewer list,
@@ -132,6 +138,18 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     Routes (Live's paths, parameters, shapes and public visibility, now under `/api/chat/ai/`):
     `GET /global`, `/timeline` (`?before=&since=&q=&limit=`), `/user/:id`, `/anon/:anonId`,
     `/relay/:platform/:username`, `/timeline/:username`.
+    Before-only timeline clients that can show a retry action may send `timeout=retry`
+    on each page to opt into a four-second search deadline. On HTTP 503, retry the same
+    filters and `before` value. Live Classic and the iframe fallback omit this parameter.
+    A relayed name's notes leave with its lines: when lines of the name are taken out of the public log
+    (by its proven owner at `/logs/mine` or by a person deciding a removal request), the name's `relay`
+    notes are deleted in the same transaction and the job makes new ones only from lines said after that
+    (`relay_users.ai_notes_from`, migration 0119); a run that read the lines before the removal keeps nothing.
+    A name with no `relay_users` row yet gets one carrying the removal, the job never reads a line taken out
+    of the log, and migration 0120 forgets the names whose lines were taken out before 0119.
+    The name is the log's key as it is (a name may itself start with "[YT] "; only a chat copy's own label comes off),
+    the cutoff holds for every spelling of the platform's rows (`youtube` and `yt`, `rs` and `robotstreamer`), and the
+    chat copy of a log line taken out is never read, also one that lands after the removal.
   - **Person chat memory** (`server/ai/person-memory.js`) is a separate default-off worker
     (`CHAT_PERSON_MEMORY_ENABLED=1`). It summarizes new messages into channel day records,
     folds days into weeks and weeks into months, and keeps an own-view cross-channel rollup.
@@ -140,6 +158,23 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     `GET /api/v1/people/:username/memory?channel=&level=day|week|month` returns public
     fields; the person and channel owner see the private fields. A person's `DELETE` erases
     their records and opts out; `PUT .../preferences` with `{"opted_out":false}` opts back in.
+    `{"visibility":"public"|"private"|"off"}` (or "Your AI notes" in Chat's settings) picks who reads them:
+    public (the default), private (still made, read only by the person: the name card `/api/chat/ai/user/:id`,
+    `/api/chat/ai/timeline/:name` and this API answer strangers and the channel owner as if there were none)
+    or off (deleted, none made).
+    When a moderator removes a chat line from someone with an account on request (`server/archive/removal.js`), that
+    account's notes are deleted in the same transaction (the profile and timeline, scope `user`, and the day/week/month
+    records). The person's own choice stays. Both jobs then read only lines said after that, and a job that was writing
+    while the removal came in keeps nothing.
+    A relayed name proven on `/logs/mine` gets the same three for its relay insight (`/api/chat/ai/relay/:platform/:username`),
+    on the name's page there: private answers `insight: null` to everybody but the owner signed in, off deletes it and the AI
+    makes no more, and back from off it reads only the lines said after (`server/ai/relay-notes.js`). While off, the Global,
+    room and channel summaries leave its lines out too, the way they leave out a person who turned AI off, and back from off
+    they read only what it said after (`sharedRows`, through `consent.roomRows`).
+    A line taken out of the public log (a removal request a moderator approves, or a proven name at `/logs/mine`) leaves
+    the global, channel and room summaries that quote it, their timeline events and the room's memory entries, in the same
+    transaction; the job never reads it again, also after it is put back, nor a relayed line's chat copy that lands later
+    (`server/ai/forget-words.js`). Lines taken out before this release are forgotten once at boot.
 
 ## How it fits the network
 
@@ -202,6 +237,7 @@ Chat subscribes (consumer `chat`) to these topics (and `network.user.token_valid
 | `live.release.deployed` | Live (`server/events/release-events.js`), subject `{ type: release, id: <head commit> }` | stores or folds the deploy card in global chat (`server/chat/deploy-notice.js`: one rolling card, folded while nobody has spoken in any room and within 3 hours; the broadcast carries the row id; late joiners get it once) |
 | `network.module.updated` | Network (`server/identity/module-events.js`) | for `chat.preferences`, a revision newer than the cached copy drops it (`prefs.handleEvent()`); an older or equal revision and other namespaces change nothing |
 | `network.block.changed` | Network (`server/identity/blocks.js`, platform blocks) | keeps the newest revision per (blocker, blocked) in `network_blocks` (`server/chat/network-blocks.js`); while a block is active neither person can start a DM with the other, message them in a 1:1, add them to a group or call them, and the DM user search hides them, exactly like `dm_blocks` (same errors) |
+| `network.ai_training.changed` | Network (`server/identity/ai-training.js`, "Use my public posts for AI training") | keeps the newest revision per person (openvibe-sdk/ai-training, `server/archive/ai-training.js`); a `/logs` page with a line of somebody who turned it off says `noai, noimageai` (robots meta and `X-Robots-Tag`; its Markdown copy `ai-train=no`). A proven relayed name counts as its account. Every line stays and the page stays indexed. The check is `POST /internal/ai-training/check` (`network.ai_training.read`); when it cannot be read the page says no |
 
 - **One card per deploy** (compatibility register C-84, closed). The event is the only path: the
   bridge op `deployNotice` is retired (T3 J3a); `deploy_releases.first_via` / `bridge_at` keep what
@@ -342,7 +378,10 @@ go to OpenVibe.AI's `chat.member.reply` with Chat's own service token, attribute
 (`{ service: chat, type: room }`), and the answer is a room message with `ai_member_id` set and `user_id` 0, shown with
 an AI badge, never as a person. Sockets get `room_ai_typing { room, name }` first. Only the first member named answers;
 it never answers an AI message; one answer at a time per room, 20 an hour from one person, and
-`CHAT_AI_MEMBER_REPLIES_PER_DAY` (100) a room a day, past which it says so instead. `CHAT_AI_MEMBERS=0` keeps them
+`CHAT_AI_MEMBER_REPLIES_PER_DAY` (100) a room a day, past which it says so instead. `CHAT_AI_MEMBER_MAX_WORDS` (unset:
+no cap; 20 to 400) holds each answer posted in a room to that many words, enforced on the answer rather than trusted to
+the prompt: cut at a sentence's end when one is near, else after a word with "…", then "(Shortened to fit this room.
+Ask me for more.)", counted in the words; a log line says when it cut. A person's own Vibe chat is not held. `CHAT_AI_MEMBERS=0` keeps them
 quiet (independent of the insight job's `CHAT_AI_ENABLED`). An AI member linked to an OpenVibe.Food household
 (`link_service: food`) also gets the household's pantry and plan, read from Food's
 `/internal/households/:plan/chat-context` with Chat's service token (`food.household.read`, at most once a minute;
@@ -549,6 +588,13 @@ socket, sends on Enter and keeps a draft typed while signed out through the sign
   (a stopped answer closes with "Stopped. The rest so far is in your Vibe chat."), and within the 2000 characters Bot
   speaks; cut at a sentence's end or after a whole word. The whole answer stays in the chat, and a replay is held to
   the cap of the moment.
+  `CHAT_VIBE_CHAT_MAX_WORDS` (unset = no cap; 20 to 1500) holds Vibe's answers in a person's own Vibe chat to that many
+  words, separate from the room cap and the voice cap: the answer as it streams, as it is posted (asked on the page,
+  the Dock, by voice, from a DM or as a retry) or stopped, and each model's answer in a comparison. Cut like the voice
+  answer, then "(Shortened to fit. Ask me to go on.)", counted in the words; a code block the cut leaves open is
+  closed. The stream shows only the words the posted answer keeps before that notice, so neither the posted answer nor
+  a stopped one takes back a word the chat showed. Chat's own lines after it (a reminder or a timer it set) stay whole.
+  A log line says when it cut.
 - **API:** `GET /api/chat/vibe` (chats, allowance), `POST /api/chat/vibe { message }` → 201 `{ room, message }`,
   `PATCH /api/chat/vibe/:slug { name }`, `DELETE /api/chat/vibe/:slug`; then the rooms API for messages. People only
   (an API token gets 403).
@@ -587,6 +633,11 @@ for people and for companies, with "direct live support with an agent", "fully m
   most 30 answers a conversation and `CHAT_INBOX_AI_REPLIES_PER_DAY` (500) an inbox a UTC day; then it waits for a
   person. A person's reply takes the conversation (`open`) and Vibe stays quiet in it; resolving it closes it, and the
   visitor's next message starts a new one.
+  `CHAT_INBOX_AI_MAX_SENTENCES` (unset = no cap; 1 to 12) holds each Vibe reply to that many sentences on the reply
+  itself, not only in the prompt: a list counts as one (at most 6 items), a code block or a table counts as one and is
+  kept whole, a line that only gives a source link never counts and survives the cut, and the cut falls between whole
+  sentences (a sentence wrapped over two lines is one, also when the line ends in a title, an abbreviation or an initial).
+  A failed turn's own words, which stand where the reply would, are held to the same cap.
 - **The inbox's people** (an owner and up to 50 agents, added by username; a person makes at most 10 inboxes) work at
   `/inbox/:id`: conversations down the left (Active, Waiting, Resolved), live over the chat socket (`inbox_watch`),
   replies on Enter. The owner's settings page shows the tag, the greeting, colour, Vibe's instructions and pages, and
@@ -942,7 +993,7 @@ Events: `chat.message.created`, `chat.message.deleted`, `chat.dm.created`, `chat
 `chat.call.*`, `chat.tts.queued|played|failed`. Consumed at `POST /internal/events` (signature v2,
 `CHAT_EVENTS_SECRET`, openvibe-sdk inbox): `live.release.deployed`, `network.module.updated`,
 `network.user.token_valid_after`, `vip.membership.changed`, `network.block.changed`,
-`network.account.export_requested` and `network.account.deleted` (Chat's own
+`network.ai_training.changed`, `network.account.export_requested` and `network.account.deleted` (Chat's own
 subscriptions, created at boot when missing).
 
 Called elsewhere, as the service principal `chat` ([server/net/service-auth.js](server/net/service-auth.js)):
@@ -1037,7 +1088,7 @@ left OpenVibe.Sites, and this repository's vhost serves it.
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.487.0
-- openvibe-sdk: v0.237.0
-- openvibe-shared: v4.490.0
+- openvibe-contracts: v0.507.0
+- openvibe-sdk: v0.249.0
+- openvibe-shared: v4.532.0
 <!-- versions:end -->

@@ -108,6 +108,12 @@
 .oc-chan .oc-i { width: 16px; height: 16px; }
 .oc-voice-people { list-style: none; margin: 0 0 4px; padding: 0 8px 0 32px; }
 .oc-voice-people li { font-size: .8rem; color: var(--oc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Each person by their face and name (plan 06 ID-02); one with a known subject links to their page. */
+.oc-voice-person { display: flex; align-items: center; gap: 6px; min-height: 28px; min-width: 0; color: inherit; text-decoration: none; }
+.oc-voice-person > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.oc-voice-person .oc-av { width: 20px; height: 20px; font-size: .55rem; }
+a.oc-voice-person:hover, a.oc-voice-person:focus-visible { color: var(--oc-text); }
+@media (pointer: coarse) { a.oc-voice-person { min-height: 44px; } }
 
 /* The you-bar at the foot of the side column. */
 /* The you-bar spans the column (the side's 8 px padding was a gap the rows showed through) and casts a soft edge, so the
@@ -563,6 +569,31 @@ html.oc-shell-channel .oc-embedded .oc-app > .oc-side { display: none; }
 @media (max-width: 760px) {
   html.oc-shell-server .oc-embedded .oc-app, html.oc-shell-channel .oc-embedded .oc-app { grid-template-columns: minmax(0, 1fr); }
   html.oc-shell-channel .oc-embedded .oc-tolist { display: none; }
+}
+/* /channel/:username opened directly (not framed): one channel is the whole page there too, so the
+   conversation takes the full width instead of the app shell's rail + side list (M8-PIPCHAT review).
+   Desktop only: on a phone the shell's own two-pane list/conversation toggle (the All chats button)
+   owns the side column — hiding it there would hide both panes. */
+@media (min-width: 761px) {
+  .oc-channel-page .oc-app > .oc-rail, .oc-channel-page .oc-app > .oc-side { display: none; }
+  .oc-channel-page .oc-app { grid-template-columns: minmax(0, 1fr) 0; }
+}
+
+.oc-channel-gif { display: block; max-width: 100%; max-height: 12rem; }
+/* A successful Paste stays actionable in the room and sender notice, including on touch. */
+.oc-channel-paste {
+  display: inline-flex; min-width: 44px; min-height: 44px; align-items: center;
+}
+.oc-channel-return { display: none; }
+@media (max-width: 760px) {
+  .oc-channel-page .oc-channel-nav { display: inline-flex; min-height: 44px; }
+  html.oc-shell-channel .oc-embedded .oc-channel-page .oc-channel-nav { display: inline-flex; }
+  html.oc-shell-channel .oc-embedded .oc-channel-page .oc-app[data-oc-panel="side"] > .oc-side { display: flex; }
+  .oc-channel-page .oc-channel-return {
+    display: block; min-height: 44px; padding: 6px 14px; margin: 8px;
+    border: 1px solid var(--oc-line); border-radius: 8px;
+    background: var(--oc-panel); color: var(--oc-text); font: inherit;
+  }
 }
 
 /* UI note #1134: a room's name in the Your rooms list ends in an ellipsis when it is longer than the column, and says

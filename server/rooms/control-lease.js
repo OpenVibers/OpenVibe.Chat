@@ -119,16 +119,27 @@ async function load(roomId) {
     return state;
 }
 
-async function persist(roomId, state) {
-    await db.run(
-        `INSERT INTO room_control_leases (room_id, thing, holder_kind, holder_subject, since_ms, expires_ms, watchers, seq)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (room_id) DO UPDATE SET
+/**
+ * Store the lease. An `open` write (a move that hands someone the remote: request, grant, take) lands only while the
+ * room is not a party its host has ended, checked in the same statement, so a move still on its way when End lands
+ * cannot give anyone the remote after it (LeaseError party.ended).
+ */
+async function persist(roomId, state, { open = false } = {}) {
+    const values = [roomId, state.thing, state.holder.kind, state.holder.subject, state.since_ms, state.expires_ms, JSON.stringify(state.watchers), state.seq];
+    const conflict = `ON CONFLICT (room_id) DO UPDATE SET
             thing = excluded.thing, holder_kind = excluded.holder_kind, holder_subject = excluded.holder_subject,
             since_ms = excluded.since_ms, expires_ms = excluded.expires_ms, watchers = excluded.watchers,
-            seq = excluded.seq, updated_at = now()`,
-        [roomId, state.thing, state.holder.kind, state.holder.subject, state.since_ms, state.expires_ms, JSON.stringify(state.watchers), state.seq]
-    );
+            seq = excluded.seq, updated_at = now()`;
+    if (!open) {
+        await db.run(`INSERT INTO room_control_leases (room_id, thing, holder_kind, holder_subject, since_ms, expires_ms, watchers, seq)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) ${conflict}`, values);
+        return;
+    }
+    const row = await db.get(`INSERT INTO room_control_leases (room_id, thing, holder_kind, holder_subject, since_ms, expires_ms, watchers, seq)
+         SELECT ?::bigint, ?::text, ?::text, ?::text, ?::bigint, ?::bigint, ?::text, ?::bigint
+         WHERE NOT EXISTS (SELECT 1 FROM room_parties WHERE room_id = ? AND ended_at IS NOT NULL)
+         ${conflict} RETURNING room_id`, [...values, roomId]);
+    if (!row) throw new LeaseError('party.ended', 'This party has ended');
 }
 
 function remember(room) {
@@ -287,7 +298,7 @@ async function request(room, subject, { watchers, expires_ms: expiresRaw, now = 
             expires_ms: expires,
             seq: entry.seq + 1,
         };
-        await persist(room.id, next);
+        await persist(room.id, next, { open: true });
         _cache.set(room.id, next);
         schedule(room.id, next);
         return { state: snapshot(next), granted: true };
@@ -318,7 +329,7 @@ async function grant(room, actor, to, { watchers, expires_ms: expiresRaw, now = 
             expires_ms: expires,
             seq: entry.seq + 1,
         };
-        await persist(room.id, next);
+        await persist(room.id, next, { open: true });
         _cache.set(room.id, next);
         schedule(room.id, next);
         return { state: snapshot(next) };
@@ -361,10 +372,29 @@ async function take(room, actor, { watchers, expires_ms: expiresRaw, now = Date.
             watchers: list,
             seq: entry.seq + 1,
         };
-        await persist(room.id, next);
+        await persist(room.id, next, { open: true });
         _cache.set(room.id, next);
         schedule(room.id, next);
         return { state: snapshot(next) };
+    });
+}
+
+/**
+ * The party has ended (End, server/rooms/parties.js): nobody holds the remote any more. It runs behind any move already
+ * queued for the room, so "nobody" is the last word. → { state: the lease (null when the room never had one),
+ * changed: whether this call took the remote from someone }; a second call changes nothing.
+ */
+async function end(room, now = Date.now()) {
+    remember(room);
+    return await serial(room.id, async () => {
+        const entry = await load(room.id);
+        if (!entry) return { state: null, changed: false };
+        _away.delete(room.id);
+        const next = entry.holder.kind === 'nobody' ? entry : becomeNobody(entry, now);
+        if (next !== entry) await persist(room.id, next);
+        _cache.set(room.id, next);
+        schedule(room.id, next);
+        return { state: snapshot(next), changed: next !== entry };
     });
 }
 
@@ -397,7 +427,7 @@ function close() {
 
 module.exports = {
     MAX_EXPIRY_MS, MAX_WATCHERS, KINDS, LeaseError,
-    thingFor, state, request, grant, release, take, reconcile,
+    thingFor, state, request, grant, release, take, reconcile, end,
     setExpiryHandler, evict, close,
     _watchersOf: watchersOf, setAwayGraceForTests,
 };

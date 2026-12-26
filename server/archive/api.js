@@ -9,6 +9,8 @@
  *   GET /api/v1/archive/search?q=          whole-word full-text search (q required)
  *   GET /api/v1/archive/messages/:id       one message with its neighbours
  *   GET /api/v1/archive/people/:name       one person's identity, counts and newest page
+ *   POST /api/v1/archive/claims            reserved for private relay-name claims (disabled in the app)
+ *   GET /api/v1/archive/claims             reserved for the caller's private claims (disabled in the app)
  *
  * Mounted in app.js with the shared API middleware (CORS, the per-address /api limiter,
  * ban checks, then limits.identify + limits.reads('chat.archive.read')): anonymous reads
@@ -22,9 +24,12 @@
  */
 const express = require('express');
 const rateLimit = require('express-rate-limit');
-const { createChatArchive } = require('./archive');
+const { createChatArchive, timeBound } = require('./archive');
+const { mountRelayClaimRoutes } = require('./claims-api');
 
 const ANON_PER_ADDRESS_MINUTE = 60;
+// after/before that are not a time answer 400 in every scope (an empty list would look like an empty archive).
+const BOUND_ERROR = 'after and before must be an ISO date (2026-12-01) or instant (2026-12-01T10:00:00Z)';
 
 /** First middleware at the mount: nothing on this API is ever shared-cacheable. */
 function noStore(req, res, next) {
@@ -115,6 +120,10 @@ function personV1({ ref, kind, displayName, subjectId, platform, counts: { chat,
 const PAGE_FIELDS = ['order', 'limit', 'platform', 'cursor'];
 const LIST_FIELDS = [...PAGE_FIELDS, 'scope', 'roomSlug', 'serverSlug', 'channelSlug', 'channel', 'relayChannel', 'person', 'after', 'before'];
 const SEARCH_FIELDS = [...LIST_FIELDS, 'q'];
+// Public API list/search/person pages hold at most 100 rows (plan-relay-log piece 4). The v1
+// request contracts accept limit 1-200 and say the server clamps, so over-size pages are trimmed
+// here rather than refused: a valid contract request keeps its 200 and gets the first 100 rows.
+const ARCHIVE_PAGE_LIMIT = 100;
 
 function queryError(query, accepted) {
     if (Object.keys(query).some(key => !accepted.includes(key))) return 'Unsupported archive query parameter';
@@ -126,10 +135,11 @@ function pageOpts({ order, limit, platform, cursor }) {
     if (order !== undefined && !['asc', 'desc'].includes(order)) return { error: 'order must be asc or desc' };
     const count = limit === undefined ? undefined : Number(limit);
     if (count !== undefined && (!Number.isInteger(count) || count < 1)) return { error: 'limit must be a positive integer' };
-    return { opts: { order, limit: count, platform: platform || undefined, cursor: cursor || undefined } };
+    const capped = count === undefined ? undefined : Math.min(ARCHIVE_PAGE_LIMIT, count);
+    return { opts: { order, limit: capped, platform: platform || undefined, cursor: cursor || undefined } };
 }
 
-function createArchiveApi() {
+function createArchiveApi({ relayClaims = null } = {}) {
     const archive = createChatArchive(require('../db/database'));
     const router = express.Router();
 
@@ -156,7 +166,12 @@ function createArchiveApi() {
         if (scope !== undefined && !['global', 'room', 'channel', 'relay'].includes(scope)) return { error: 'scope must be global, room, channel or relay' };
         if (scope === 'channel') {
             if (hasRoomFilter || relayChannel !== undefined) return { error: 'Live channel scope cannot be combined with room or relay filters' };
-            return { error: 'Live channel archives are not available yet' };
+            const handle = channel === undefined ? '' : channel.trim();
+            if (!handle || handle.length > 120 || /[\u0000-\u001f\u007f]/.test(handle)) return { error: 'scope=channel needs a Live channel username (1 to 120 characters)' };
+            const page = pageOpts(query);
+            if (page.error) return page;
+            if (timeBound(after, 'after') === undefined || timeBound(before, 'before') === undefined) return { error: BOUND_ERROR };
+            return { opts: { ...page.opts, scope, channel: handle, after, before, person, includeRelay: false } };
         }
         if (channel !== undefined) return { error: 'channel is a Live username and requires scope=channel' };
         if (scope === 'relay' && hasRoomFilter) return { error: 'Relay scope cannot be combined with room filters' };
@@ -165,6 +180,9 @@ function createArchiveApi() {
         }
         const page = pageOpts(query);
         if (page.error) return page;
+        if (timeBound(after, 'after') === undefined || timeBound(before, 'before') === undefined) {
+            return { error: BOUND_ERROR };
+        }
         if (scope === 'global' && hasRoomFilter) return { error: 'room filters need scope=room or no scope, not scope=global' };
         if (roomSlug && serverSlug) return { error: 'roomSlug names a standalone room; pair serverSlug with channelSlug instead' };
         if (channelSlug && !serverSlug) return { error: 'channelSlug needs serverSlug' };
@@ -213,6 +231,8 @@ function createArchiveApi() {
         const { person, messages, nextCursor } = await archive.personPage(name, opts);
         return send(res, { ok: true, person: personV1(person), messages: messages.map(messageV1), nextCursor });
     }));
+
+    mountRelayClaimRoutes(router, relayClaims || undefined);
 
     // Read failures answer the contracts envelope too (never internals).
     router.use((err, req, res, next) => {
