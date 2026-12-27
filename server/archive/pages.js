@@ -107,7 +107,12 @@ function createLogRoutes({ config, terms = null }) {
     router.use('/logs', rateLimit({
         windowMs: 60 * 1000, max: 120, standardHeaders: true, legacyHeaders: false,
         message: 'Too many archive requests from this address, slow down partner',
+        skip: (req) => req.inProcessTwin === true,   // the reader's own request was counted when it came in
     }));
+
+    // A page's Markdown form (its address with .md, or ?format=markdown) is the agent layer's to answer, from the same page
+    // read by nobody in particular (server/web/agent-pages.js). Every line, day and person page names one in its head.
+    router.use('/logs', (req, res, next) => (req.path.endsWith('.md') || req.query.format === 'markdown' ? next('router') : next()));
 
     // Before it opens (CHAT_ARCHIVE_PAGES=staff): staff see the pages, for anybody else there is no /logs yet. next('router')
     // leaves this router, so the site's own not-found page answers.
