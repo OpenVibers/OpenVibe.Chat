@@ -1,7 +1,7 @@
 /* The chat panel any website opens with openvibe.chat/widget.js (server/web/inbox-pages.js /embed/inbox/:id). Light or
    dark by the visitor's own preference; the inbox's colour (--accent, set on <body>) marks its buttons and their bubbles. */
-:root { --bg: #ffffff; --panel: #f4f6fa; --text: #101828; --muted: #5b6577; --line: #e3e7ef; --mine: #eef2fb; color-scheme: light; }
-@media (prefers-color-scheme: dark) { :root { --bg: #0b1020; --panel: #121a2c; --text: #e8edf6; --muted: #98a6bd; --line: #223049; --mine: #1a2440; color-scheme: dark; } }
+:root { --bg: #ffffff; --panel: #f4f6fa; --text: #101828; --muted: #5b6577; --line: #e3e7ef; --mine: #eef2fb; --room-error-text: #a61b1b; color-scheme: light; }
+@media (prefers-color-scheme: dark) { :root { --bg: #0b1020; --panel: #121a2c; --text: #e8edf6; --muted: #98a6bd; --line: #223049; --mine: #1a2440; --room-error-text: #fecaca; color-scheme: dark; } }
 /* The kit's picker and progress (openvibe-shared ov-upload.css) read the network's colour names: give them the widget's,
    so their words are readable on a light page as well as a dark one. */
 :root { --text-primary: var(--text); --text-secondary: var(--muted); --text-muted: var(--muted); --border: var(--line); }
@@ -39,6 +39,11 @@ a { color: var(--accent); }
 .em-bubble .md-table .al-c { text-align: center; }
 .em-bubble .md-table .al-r { text-align: right; }
 .em-system { justify-self: center; max-width: 92%; text-align: center; font-size: .8rem; color: var(--muted); }
+/* Room notices own an opaque, readable surface even when the framing page has an arbitrary colour. */
+.re .em-system { background: var(--panel); color: var(--muted); padding: 4px 10px; border-radius: 10px; }
+.re-missing { background: var(--bg); color: var(--text); }
+.re-missing .re-notice { margin: 0; padding: 16px; background: var(--bg); color: var(--text); }
+
 .em-typing .em-bubble { color: var(--muted); }
 .em-dots { display: inline-flex; gap: 4px; } .em-dots i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .4; animation: emDot 1.2s infinite; }
 .em-dots i:nth-child(2) { animation-delay: .15s; } .em-dots i:nth-child(3) { animation-delay: .3s; }
@@ -61,6 +66,7 @@ a { color: var(--accent); }
 .em-foot { margin: 0 0 8px; text-align: center; font-size: .75rem; color: var(--muted); }
 .em-foot a { color: inherit; }
 .em-error { margin: 0 12px; font-size: .82rem; color: var(--danger-text, #ef4444); }
+.re .em-error { padding: 6px 10px; border-radius: 10px; background: var(--panel); color: var(--room-error-text); }
 .em-rate { justify-self: center; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; font-size: .85rem; color: var(--muted); }
 .em-rate > button { all: unset; cursor: pointer; font-size: 1.2rem; width: 38px; height: 34px; display: grid; place-items: center; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); }
 .em-rate > button:hover { border-color: var(--accent); }
@@ -73,13 +79,35 @@ a { color: var(--accent); }
 .re-msg { padding: 3px 2px; line-height: 1.45; overflow-wrap: anywhere; }
 .re-msg b { font-weight: 700; margin-right: 2px; }
 .re-ai b { color: var(--accent); }
+/* These three Shared light gradients need deeper stops on the room frame's
+   light page. The sheen remains visible at a lower alpha; use the same Shared
+   effect animations, including the reduced-motion rule below. */
+html[data-theme-mode="light"] .re-msg .name-fx-fire {
+    background-image: linear-gradient(0deg, #92400e 0%, #9a3412 30%, #991b1b 55%, #a63d0e 75%, #9a3412 100%);
+}
+html[data-theme-mode="light"] .re-msg .name-fx-golden {
+    background-image: linear-gradient(105deg, transparent 46%, rgba(253, 230, 138, .13) 50%, transparent 54%),
+        linear-gradient(180deg, #80500e 0%, #783f10 45%, #664006 70%, #80490c 100%);
+}
+html[data-theme-mode="light"] .re-msg .name-fx-ice {
+    background-image: linear-gradient(110deg, transparent 46%, rgba(186, 230, 253, .13) 50%, transparent 54%),
+        linear-gradient(180deg, #075681 0%, #075379 50%, #10466c 100%);
+}
+
+/* What a name wears (openvibe-shared items.css): with less motion asked (room-embed-mode.js sets data-ov-motion=off from the
+   system's prefers-reduced-motion) the effect and the hat keep their colour, and nothing loops. Light or dark comes from
+   html[data-theme-mode], set by the same script. */
+html[data-ov-motion=off] .re-msg :is(.ov-fx, .ov-fx *, .ov-hat),
+html[data-ov-motion=off] .re-msg :is(.ov-fx, .ov-fx *)::before,
+html[data-ov-motion=off] .re-msg :is(.ov-fx, .ov-fx *)::after { animation: none !important; transition: none !important; }
 .re-badge { display: inline-block; font-size: .75rem; font-weight: 700; padding: 0 5px; margin-left: 4px; border-radius: 6px; background: var(--panel); color: var(--muted); vertical-align: 1px; }
 .re-dock { padding: 6px 12px 4px; }
 .re-dock:empty { display: none; }
-.re-signin { all: unset; box-sizing: border-box; cursor: pointer; display: block; width: 100%; text-align: center; padding: 10px 14px; border-radius: 14px; background: var(--accent); color: var(--on-accent, #fff); font-weight: 600; }
-.re-signin:hover { filter: brightness(1.08); }
+.re-signin { all: unset; box-sizing: border-box; cursor: pointer; display: block; width: 100%; text-align: center; padding: 10px 14px; border-radius: 14px; background: var(--accent-strong, #1d4ed8); color: var(--on-accent-strong, #fff); font-weight: 600; }
+.re-signin:hover { box-shadow: inset 0 0 0 2px color-mix(in srgb, currentColor 35%, transparent); }
+.re-signin:active:not(:disabled) { scale: .98; }
 .re-signin:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.re-signin[disabled] { opacity: .65; cursor: default; }
+.re-signin[disabled] { opacity: 1; cursor: default; } /* loading is still information the person must be able to read */
 .em-head a.em-x { color: inherit; text-decoration: none; }
 .em-pics { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .em-call { list-style: none; justify-self: stretch; padding: 12px 14px; border-radius: 16px; border: 1px solid var(--accent); background: var(--panel); }   /* a voice call the team started */

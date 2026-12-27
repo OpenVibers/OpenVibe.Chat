@@ -29,8 +29,8 @@ const _PLACEHOLDER = /^(short title|one sentence|label|title|detail|\.\.\.)$/i;
 // The window's moments, newest last: each event once (a sound played three times is one line, "×3", at its latest),
 // and the latest messages beside them, so a window of repeated sound plays still shows what was said today (the owner,
 // 11-13: "played !africa" three times, and nothing from today).
-function _timeline(rows, now) {
-    const isEvent = (r) => !!(r.message_type && r.message_type !== 'chat' && r.message_type !== 'tts');
+function _timeline(rows, now, kindFor) {
+    const isEvent = (r) => kindFor?.(r) === 'clip' || !!(r.message_type && r.message_type !== 'chat' && r.message_type !== 'tts');
     const byLabel = new Map();
     for (const r of rows) {
         if (!isEvent(r)) continue;
@@ -49,7 +49,7 @@ function _timeline(rows, now) {
         .slice(-10);
     return picked.map(({ r, label, n, kind }) => ({
         label: n > 1 ? `${label} ×${n}` : label, detail: _oneLine(r.username || r.channel_username || '', 120),
-        mins_ago: _minsAgo(r.timestamp || r.created_at, now), kind, message_id: r.id == null ? null : Number(r.id),
+        mins_ago: _minsAgo(r.timestamp || r.created_at, now), kind: kindFor?.(r) || kind, message_id: r.id == null ? null : Number(r.id),
     }));
 }
 
@@ -81,7 +81,7 @@ function _topics(rows, limit = 3) {
  * about (its most-mentioned words, or that it is quiet); the second says who is here and the latest line.
  * This is the fallback when OpenVibe.AI does not answer; the AI template asks for the same two-sentence shape.
  */
-function globalFrom(rows, { windowLabel = 'recent window', priorMemory = '', now = Date.now() } = {}) {
+function globalFrom(rows, { windowLabel = 'recent window', priorMemory = '', now = Date.now(), kindFor } = {}) {
     const authors = new Set(rows.map((r) => r.username).filter(Boolean));
     const sample = rows.slice(-3).map((r) => _oneLine(r.message, 120)).filter(Boolean);
     const topics = _topics(rows);
@@ -96,7 +96,7 @@ function globalFrom(rows, { windowLabel = 'recent window', priorMemory = '', now
     return {
         recent_overview,
         memory: _clip(priorMemory || (sample[0] ? `Latest: ${sample[0]}` : ''), 1600),
-        timeline: _timeline(rows, now),
+        timeline: _timeline(rows, now, kindFor),
     };
 }
 

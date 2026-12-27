@@ -61,6 +61,20 @@ h1 { font-size: 1.6rem; line-height: 1.25; margin: .3em 0 .2em; }
 .oc-msg { padding: 5px 10px; border-radius: 8px; line-height: 1.45; }
 .oc-msg:hover { background: var(--oc-panel-2); }
 .oc-compact .oc-msg { padding: 1px 10px; }
+/* A foreign line's translation, under it. */
+.oc-translation { display: flex; align-items: flex-start; gap: 6px; width: fit-content; max-width: 100%; margin: 3px 0 2px; padding: 3px 10px 3px 8px; border-left: 2px solid color-mix(in srgb, var(--oc-accent) 55%, transparent); border-radius: 0 8px 8px 0; background: color-mix(in srgb, var(--oc-text) 5%, transparent); color: var(--oc-muted); font-size: .92em; line-height: 1.4; overflow-wrap: anywhere; }
+.oc-translation svg { flex: none; margin-top: .25em; color: var(--oc-accent); }
+html:not([data-ov-motion="off"]) .oc-translation { animation: oc-tr-in .3s cubic-bezier(.2, 1, .3, 1); }
+@keyframes oc-tr-in { from { opacity: 0; transform: translateY(calc(-4px * var(--ov-move, 1))); } }
+/* A line the global room holds back: only admins have it on their page (chat.js markHeld). */
+.oc-msg.oc-held { background: color-mix(in srgb, var(--danger, #ef4444) 13%, transparent); box-shadow: inset 3px 0 0 var(--danger, #ef4444); }
+.oc-msg.oc-held:hover { background: color-mix(in srgb, var(--danger, #ef4444) 18%, transparent); }
+.oc-held-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 4px; font-size: .8rem; color: color-mix(in srgb, var(--danger, #ef4444) 55%, var(--oc-text)); }
+.oc-held-bar span { margin-right: auto; }
+.oc-held-bar button { min-height: 30px; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--danger, #ef4444) 45%, transparent); border-radius: 999px; background: none; color: var(--oc-text); font: inherit; cursor: pointer; }
+.oc-held-bar button:hover { background: color-mix(in srgb, var(--danger, #ef4444) 18%, transparent); }
+.oc-held-bar button:disabled { opacity: .5; cursor: default; }
+@media (pointer: coarse) { .oc-held-bar button { min-height: 44px; padding: 0 14px; } }
 .oc-time { display: none; color: var(--oc-muted); font-size: .8em; font-variant-numeric: tabular-nums; margin-right: 4px; }
 .oc-times .oc-time { display: inline; }
 .oc-name { font-weight: 700; text-decoration: none; color: var(--nc, inherit); }
@@ -261,6 +275,13 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-dm-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
 .oc-dm-head h1 { margin: 0; }
 .oc-dm-call button { padding: 7px 14px; }
+.oc-dm-call-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 8px 16px; }
+.oc-dm-call-confirm form { margin: 0; max-width: 100%; min-width: 0; }
+.oc-dm-call-confirm .oc-dm-confirm-start { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; max-width: 100%; text-align: left; }
+.oc-dm-call-confirm .oc-dm-confirm-start:focus { outline: 2px solid var(--oc-accent); outline-offset: 3px; }
+.oc-dm-call-confirm .oc-av { flex-shrink: 0; width: 44px; height: 44px; }   /* the review of 33373514: the face is 44x44, not the list's 40 */
+.oc-dm-call-confirm .oc-dm-confirm-start span:not(.oc-av) { min-width: 0; overflow-wrap: anywhere; }
+.oc-dm-confirm-not-now { display: inline-flex; align-items: center; min-height: 44px; padding: 0 8px; color: var(--oc-muted); }
 /* #oc-view-toggle:not(.ovk-pop-item): the standalone icon button; inside the More menu it is a menu row and keeps its words
    (12-13, Codex's note #710: squeezed to 44 px, "Show as a chat room" read "Sh…" on a phone). */
 .oc-page-tools #oc-view-toggle:not(.ovk-pop-item), .oc-page-tools .oc-dm-call .oc-icon-btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; width:auto; min-width:40px; padding:0 8px; white-space:nowrap; }
@@ -1168,8 +1189,10 @@ html[data-ov-motion="off"] .oc-msg.oc-was-new { transition: none; }
 /* OpenVibe.Chat in another OpenVibe site's frame (12-11, app-embed-pages.js): the host has the bar; the page fills it. */
 .oc-embedded .oc-skip { display: none; }
 .oc-embed-boot { display: grid; place-items: center; min-height: 100vh; margin: 0; }
-.oc-embed-boot main { display: grid; gap: 10px; justify-items: center; padding: 24px; text-align: center; }
-.oc-embed-wait { color: var(--text-secondary, #9aa4b2); }
+.oc-embed-boot main { display: grid; gap: 10px; justify-items: center; padding: 24px; text-align: center; max-width: calc(100% - 24px);
+  background: var(--oc-panel); color: var(--oc-text); border-radius: 16px; overflow-wrap: anywhere; }
+.oc-embed-wait { color: var(--oc-muted); }
+.oc-embed-fallback a { color: var(--oc-text); text-decoration: underline; }
 /* The sign-in that does not get through (12-23, embed-app.js): plain words and a Try again a thumb can hit. */
 .oc-embed-trouble:not([hidden]) { display: grid; gap: 8px; justify-items: center; max-width: 100%; color: var(--oc-text); overflow-wrap: anywhere; }
 .oc-embed-trouble p { margin: 0; }
@@ -1181,7 +1204,7 @@ html[data-ov-motion="off"] .oc-msg.oc-was-new { transition: none; }
 .oc-embedded .oc-room--fill > .oc-room-title { margin: 4px 0 0; }
 .oc-embedded .oc-room--fill > .oc-room-title > h2 { font-size: 1.05rem; }
 .oc-embedded .oc-room--fill .oc-feed { flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; }
-.oc-embedded .oc-room--fill .oc-signin { margin: 8px 0 0; }
+.oc-embedded .oc-room--fill .oc-signin { margin: 8px 0 0; padding: 8px 12px; border-radius: 12px; background: var(--oc-panel); color: var(--oc-text); }
 
 /* The overview as a scrolling line under a room's head (12-12): muted, one line, fades at its ends; pauses under the pointer;
    still (and cut with …) where motion is off. A tap opens the overview. */
@@ -1420,6 +1443,9 @@ html[data-ov-motion="off"] .oc-toast { animation: none; }
 :is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > .oc-where { order: 3; margin-left: auto; font-size: .75rem; }
 :is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > .oc-time { order: 2; font-size: .75rem; color: var(--oc-muted); }
 :is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > .oc-text { order: 4; flex: 1 0 100%; }
+/* Under the words, in this order: the translation, the bar of a held line (admins only). */
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > .oc-translation { order: 4; }
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > .oc-held-bar { order: 9; flex: 1 0 100%; }
 /* What follows the words (an address card, Shared's .ovlc or Chat's own, an agent run, the hidden-cards note) comes after
    them on its own line: without an order it sat before the name in a run's first message (11-19). */
 :is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > :is(.ovlc, .oc-card, .oc-agent-run, .oc-card-hidden-note) { order: 5; flex: 1 0 100%; }
@@ -1507,20 +1533,21 @@ html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { 
 }
 .oc-global-filters[hidden] { display: none; }
 .oc-global-filters button {
-  position: relative; isolation: isolate; flex: none; min-width: 44px; height: 44px;
-  padding: 4px 12px; border: 0; border-radius: 999px; background: transparent;
-  color: var(--oc-muted); font: inherit; font-size: .82rem; white-space: nowrap; cursor: pointer;
-  /* Change the label and its pill together while keeping Shared's press feedback. */
+  display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 44px; height: 44px;
+  padding: 4px 0; border: 0; border-radius: 999px; background: transparent;
+  color: var(--oc-text); font: inherit; font-size: .82rem; white-space: nowrap; cursor: pointer;
+  /* Keep the 44px input target and Shared's press feedback; the 36px label now owns both its colours.
+     A transparent pseudo-element behind muted text was invisible over a matching host background. */
   transition-property: scale, box-shadow;
 }
-.oc-global-filters button::before {
-  content: ""; position: absolute; z-index: -1; pointer-events: none;
-  inset: 4px 0 auto; height: 36px; border-radius: inherit;
+.oc-global-filter-label {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 44px; height: 36px;
+  padding: 0 12px; border-radius: 999px; background: var(--oc-panel); color: var(--oc-muted);
 }
-.oc-global-filters button:hover { color: var(--oc-text); }
-.oc-global-filters button:hover::before { background: var(--oc-panel-2); }
-.oc-global-filters button[aria-pressed=true] { color: var(--on-accent-strong, #fff); }
-.oc-global-filters button[aria-pressed=true]::before { background: var(--accent-strong, #3472d8); }
+.oc-global-filters button:is(:hover, :active) .oc-global-filter-label { background: var(--oc-panel-2); color: var(--oc-text); }
+.oc-global-filters button[aria-pressed=true] .oc-global-filter-label {
+  background: var(--accent-strong, #3472d8); color: var(--on-accent-strong, #fff);
+}
 .oc-global-filters button:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: -2px; }
 :is(.oc-global-room, .oc-global-ai-fold) :is(button, a, summary):focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
 .oc-global-room, .oc-global-room-lines, .oc-global-ai-fold { list-style: none; margin: 0; padding: 0; }
@@ -1616,3 +1643,47 @@ summary:is(.oc-global-room-toggle, .oc-global-ai-fold-toggle) { list-style-posit
    the size stays 12 px; the wide letter-spacing and the badge's inset give way instead. */
 .oc-feed.is-grouped > .oc-ev-row .oc-ev-kick { letter-spacing: .01em; line-height: 1.35; }
 .oc-feed.is-grouped > .oc-ev-row .oc-ev-len { right: 3px; bottom: 3px; padding: 1px 3px; letter-spacing: -.02em; white-space: nowrap; max-width: calc(100% - 6px); }
+
+/* Global overview and archive: the native dialog supplies modal focus and Escape. */
+.oc-timeline-dialog {
+  position: fixed; inset: 0 0 0 auto; margin: 0; width: min(500px, 100%); max-width: none;
+  height: 100%; height: 100dvh; max-height: none; padding: 0; border: 0;
+  color: var(--oc-text); background: var(--oc-panel); box-shadow: 0 0 32px #0005;
+}
+.oc-timeline-dialog::backdrop { background: rgb(4 8 16 / .55); }
+.oc-timeline-dialog[open] { animation: oc-timeline-enter .22s ease-out both; }
+.oc-timeline-dialog > section { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.oc-timeline-head { flex: none; display: grid; gap: 8px; border-bottom: 1px solid var(--oc-line); padding: 14px 16px; }
+.oc-timeline-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.oc-timeline-title [data-timeline-close] { width: 44px; height: 44px; flex: 0 0 44px; }
+.oc-timeline-title h2 { font-size: 1.12rem; margin: 0; }
+.oc-timeline-swipe { display: none; }
+.oc-timeline-form { display: grid; gap: 8px; }
+.oc-timeline-form :is(input, select) { min-width: 0; min-height: 44px; padding: 5px 10px; }
+.oc-timeline-form summary { cursor: pointer; min-height: 44px; align-content: center; }
+.oc-timeline-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.oc-timeline-fields label { display: grid; gap: 3px; font-size: .86rem; }
+.oc-timeline-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 16px max(20px, env(safe-area-inset-bottom)); }
+.oc-timeline-scroll :is(p, ul, ol) { margin: 0; }
+.oc-timeline-topics:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 0; list-style: none; }
+.oc-timeline-topics button { min-height: 44px; border: 1px solid var(--oc-line); border-radius: 999px; font-size: .86rem; }
+.oc-timeline-topics button[aria-pressed=false] { color: var(--oc-text); background: var(--oc-panel-2); }
+.oc-timeline-list { padding: 0; list-style: none; }
+.oc-timeline-list li { padding: 10px 0; border-top: 1px solid var(--oc-line); overflow-wrap: anywhere; }
+.oc-timeline-meta { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--oc-muted); font-size: .8rem; }
+.oc-timeline-more { min-height: 44px; }
+.oc-timeline-more[hidden] { display: none; }
+@keyframes oc-timeline-enter { from { transform: translateX(100%); } }
+@media (max-width: 600px) {
+  .oc-timeline-dialog {
+    inset: auto 0 0; width: 100%; height: min(80vh, 660px); height: min(80dvh, 660px);
+    border-radius: 18px 18px 0 0;
+  }
+  .oc-timeline-head { padding-top: 0; }
+  .oc-timeline-swipe { display: grid; height: 24px; place-items: center; touch-action: none; }
+  .oc-timeline-swipe::before { content: ""; width: 40px; height: 4px; border-radius: 999px; background: var(--oc-muted); }
+  @keyframes oc-timeline-enter { from { transform: translateY(100%); } }
+}
+html[data-ov-motion=calm] .oc-timeline-dialog[open] { animation-duration: .1s; }
+html[data-ov-motion=off] .oc-timeline-dialog[open] { animation: none; }
+@media (prefers-reduced-motion: reduce) { .oc-timeline-dialog[open] { animation: none; } }

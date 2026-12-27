@@ -11,6 +11,7 @@
 const express = require('express');
 const serviceAuth = require('../net/service-auth');
 const room = require('./agent-room');
+const { threadOf } = require('./thread-ref');
 const ctx = require('../live-context');
 
 const router = express.Router();
@@ -37,7 +38,7 @@ router.post('/agent-room', serviceAuth.guard('chat.live_bridge.write'), async (r
         const user = owner ? await require('./references').one(null, owner) : null;
         if (user && existing?.owner_id && Number(existing.owner_id) !== Number(user.id)) return res.status(409).json({ error: 'Owner mismatch', code: 'agent_room.owner' });
         const made = await room.ensureRoom(id, { name, subject: owner, owner: user, visibility, linkSecretHash });
-        res.status(200).json({ room: made.slug, id: made.id, banner: room.BANNER, kind: made.kind, archived: false });
+        res.status(200).json({ room: made.slug, id: made.id, banner: room.BANNER, kind: made.kind, archived: false, thread: visibility === 'private' ? null : threadOf(made) });
     } catch (err) {
         console.error('[Chat] the agent room failed:', err.message);
         res.status(500).json({ error: 'The room could not be made', code: 'agent_room.failed' });

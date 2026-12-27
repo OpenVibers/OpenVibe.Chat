@@ -34,6 +34,7 @@ const showcase = require('openvibe-shared/showcase');
 const brands = require('openvibe-shared/brands');
 const eventCards = require('./event-cards');
 const { nameAttr } = require('./names');
+const { globalTimeline } = require('./insight-block');
 const { isSubject } = require('../chat/references');
 const { ICONS } = require('./icons');
 const shell = require('./shell');
@@ -43,7 +44,7 @@ const rateLimit = require('express-rate-limit');
 const ovServe = require('openvibe-shared/serve');
 const frame = require('openvibe-shared/frame');
 const cache = require('openvibe-shared/cache-policy');
-const { renderPage, contentSecurityPolicy, inlineScriptHashes, assetVersion, esc, SITE_NAME } = require('./layout');
+const { renderPage, legalPages, contentSecurityPolicy, inlineScriptHashes, assetVersion, esc, SITE_NAME } = require('./layout');
 const { insightBlock, insightTicker, dayStrip } = require('./insight-block');
 const { globalTitle, globalToolbar, globalNavigation } = require('./global-toolbar');
 const { createSessionRoutes } = require('./session');
@@ -55,6 +56,7 @@ const sharedSeo = require('openvibe-shared/seo');
 const session = require('../auth/network-session');
 const historyStore = require('../chat/history-store');
 const dm = require('../chat/dm');
+const dmCallConfirm = require('./dm-call-confirm');
 const prefs = require('../prefs/chat-preferences');
 const prefStores = require('../prefs/stores');
 const ctx = require('../live-context');
@@ -204,6 +206,18 @@ function channelSoundPillHtml(m) {
     if (Math.abs(ps) > 0.5) mods += `<span class="channel-sound-mod"><i class="fa-solid fa-music" aria-hidden="true"></i> ${ps > 0 ? '+' : ''}${esc(String(Math.round(ps)))}</span>`;
     return `<span class="channel-sound-pill"><i class="fa-solid fa-volume-high" aria-hidden="true"></i> ${esc(label)}${mods}</span>`;
 }
+const heldLines = require('../chat/held-lines');
+/** A foreign line's translation, under it (chat-server _maybeTranslate keeps it with the line; public/web/chat.js draws the same). */
+function translationHtml(m) {
+    if (m.edited_at) return '';   // it translated the words before the edit
+    let meta = m.metadata;
+    if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch { meta = null; } }
+    const tr = meta && meta.translation;
+    if (!tr || typeof tr.text !== 'string' || !tr.text) return '';
+    const lang = /^[a-z]{2}(-[A-Za-z]{2,4})?$/.test(String(tr.to || '')) ? ` lang="${tr.to}"` : '';
+    return `<div class="oc-translation"${lang} title="Translated${tr.from ? ` from ${esc(String(tr.from).slice(0, 8))}` : ''}">${TRANSLATE_ICON}<span class="oc-translation-text">${esc(tr.text)}</span></div>`;
+}
+const TRANSLATE_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h9M8.5 4v2M11 6c-.8 3.6-3 6.3-6.5 8M6 9.5c1.2 2 3 3.6 5.5 4.5M12.5 20l4-9.5 4 9.5M13.9 17h5.2"/></svg>';
 function globalMessage(m, { room = false, tag = '' } = {}) {
     const t = hhmm(m.timestamp);
     // An announcement (someone went live, a broadcast saved, updates shipped, a Rundown story) is its card (event-cards.js).
@@ -254,7 +268,9 @@ function globalMessage(m, { room = false, tag = '' } = {}) {
     const avatar = String(m.avatar_url || '');
     const rowAvatar = /^https:\/\/[^\s"')]+$/.test(avatar)
         ? (/^https:\/\/openvibe\.media\/o\/med_[0-9A-Z]{26}$/.test(avatar) ? avatar + '?w=80&fmt=webp' : avatar) : '';
-    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${globalRooms.roomRowAttrs(m)}${sourceStream ? ` data-stream="${sourceStream}"` : ''}${channelOwner ? ` data-channel-owner="${channelOwner}"` : ''}${relayAuthor ? ` data-author-relay="${esc(relayAuthor)}"` : ''}${rowAvatar ? ` data-av="${esc(rowAvatar)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${globalRooms.mark ? globalRooms.mark.html(m) : ''}${roleBadge(m.role)}${where} <span class="oc-text">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}</li>`;
+    // Held back by the global room: only an admin's page has it (chat/held-lines.js; the browser's markHeld draws the same).
+    const held = m.held && m.held.why ? heldLines.WHY[m.held.why] || heldLines.WHY.word : '';
+    return `<li class="oc-msg${held ? ' oc-held' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${globalRooms.roomRowAttrs(m)}${sourceStream ? ` data-stream="${sourceStream}"` : ''}${channelOwner ? ` data-channel-owner="${channelOwner}"` : ''}${relayAuthor ? ` data-author-relay="${esc(relayAuthor)}"` : ''}${rowAvatar ? ` data-av="${esc(rowAvatar)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${globalRooms.mark ? globalRooms.mark.html(m) : ''}${roleBadge(m.role)}${where} <span class="oc-text">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}${translationHtml(m)}${held ? `<div class="oc-held-bar"><span>Hidden from everyone else: ${esc(held)}</span><button type="button" data-held="show">Show to everyone</button><button type="button" data-held="delete">Delete</button></div>` : ''}</li>`;
 }
 function dmMessage(m, me, view = 'room') {
     const t = hhmm(m.created_at);
@@ -460,11 +476,16 @@ ${about ? `<p>${esc(about)}</p>
     router.get('/', async (req, res) => {
         const actor = await viewerOf(req);
         const embeddedHere = !!require('./app-embed-pages').frameAncestorsFor(req, config);
-        const { messages, latest_id, more: historyMore } = await historyStore.page('global', { limit: 50 });
+        const message = /^\d{1,15}$/.test(req.query.message || '') ? Number(req.query.message) : null;
+        const { messages, latest_id, more: historyMore, next_before: historyBefore } = await historyStore.page('global', {
+            limit: 50, ...(message ? { before: message + 24 } : {}),
+        });
         // Not the lines of people this reader blocked on the network (chat/network-blocks.js).
         const hidden = actor.kind === 'user' ? await require('../chat/network-blocks').blockedUserIds(actor.user) : new Set();
         // And not what OpenVibe's global room does not show of other rooms' lines (chat/global-standard.js).
-        const shown = require('../chat/global-standard').filterFeed(messages)
+        // Its racist lines are held back: a signed-in writer still finds their own, an admin finds them all, in red (chat/held-lines.js).
+        const mine = await heldLines.forReader({ messages, more: historyMore }, heldLines.readerOf(actor.kind === 'user' ? actor.user : null, null), { before: message ? message + 24 : null });
+        const shown = heldLines.stamp(mine.messages.map((m) => ({ ...m })), mine.marks)
             // 12-16: the announcements Global carries (live, a saved broadcast, updates, a Rundown story) show as their cards.
             .filter((m) => !m.is_deleted && ((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || eventCards.eventOf(m)) && !(m.user_id && hidden.has(Number(m.user_id))));
         // What people wear: their name effects, from the decor cache (one Live read per 200 people, kept a minute). The
@@ -493,11 +514,13 @@ ${about ? `<p>${esc(about)}</p>
         const globalTicker = insightTicker(insight, { includeQuietTimeline: true, hiddenUntilReady: true });
         // Today's AI timeline strip (insight-block dayStrip): the stored global
         // events since UTC midnight, one local read; quiet days render nothing.
+        // publicGlobal: only moments whose source is still a public Global line, read
+        // with its current text, as the timeline panel and the overview show them.
         const dayNow = new Date();
         const dayStartMs = Date.UTC(dayNow.getUTCFullYear(), dayNow.getUTCMonth(), dayNow.getUTCDate());
         // Full day goes to /logs/global/<day> only for a viewer that page opens for (archive on, or staff-only and let in).
         const fullDay = require('../archive/access').canOpenArchive(config, actor);
-        const dayLineHtml = dayStrip(await db.getChatTimelineEvents({ scope: 'global', since: dayStartMs, limit: 60 }).catch(() => []), dayNow, { fullDay });
+        const dayLineHtml = dayStrip(await db.getChatTimelineEvents({ scope: 'global', since: dayStartMs, limit: 60, publicGlobal: true }).catch(() => []), dayNow, { fullDay });
         // Around the room: the real activity (server/web/home.js, read once a minute). Someone signed in gets the app: the
         // room first at the screen's height, Ask Vibe in one line, compact lists, and no introduction or questions (those,
         // the hero and the full footer, are for people who are new here, and for search).
@@ -562,16 +585,16 @@ ${composer}`,
             });
         })() : '';
         await page(req, res, 200, {
-            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true, scripts: ['emote-picker.js'],
+            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true, scripts: ['global-timeline.js', 'emote-picker.js'],
             description: 'Free chat rooms and group chat on OpenVibe.Chat: chat with everyone on the network, start a server with text and voice channels, message friends and call them. Free and open source.',
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
-            page: { view: 'global', roomCards: !!globalRooms.mark, latest: latest_id, historyMore, signedIn, me: signedIn ? actor.user.id : null,
+            page: { view: 'global', roomCards: !!globalRooms.mark, latest: latest_id, historyMore, historyBefore, signedIn, me: signedIn ? actor.user.id : null,
                 openRef: { service: 'chat', kind: 'room', id: 'global', site: 'chat' } },
             shell: appShell, footer: appShell ? 'none' : 'full',
             // In another OpenVibe site's frame, signed in or out: the app (12-16; it was the room alone, 12-11). Chat's own
             // welcome, its questions and its links are for openvibe.chat itself.
-            body: appShell ? shellBody : `<header class="oc-hero">
+            body: appShell ? shellBody + (insight ? globalTimeline() : '') : `<header class="oc-hero">
 <h1>Chat with everyone on OpenVibe, or start your own server</h1>
 <p class="oc-lede">The chat on every stream, servers with voice channels, messages and calls, and Vibe, your assistant. One free account, everywhere.</p>
 <p class="oc-hero-actions"><a class="oc-button" href="/vibe">Chat with Vibe</a> <a class="oc-button oc-button--quiet" href="${signedIn ? '/servers#oc-new-server' : '/auth/login?next=%2Fservers'}">${signedIn ? 'Start a server' : 'Sign in to start a server'}</a></p>
@@ -586,7 +609,7 @@ ${composer}
 </section>
 ${explore}
 ${foldBlock({ id: 'faq', head: '<h2 id="oc-h-faq">Questions</h2>', html: parts.faq })}
-${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html: parts.more })}`,
+${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html: parts.more })}${insight ? globalTimeline() : ''}`,
             showcase: true,
             inlineStyles,
         });
@@ -892,31 +915,92 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
         const actor = await needUser(req, res); if (!actor) return;
         const name = String((req.body && req.body.username) || '').trim();
         const subject = req.body?.subject_id;
-        if (subject !== undefined && (!isSubject(subject) || name)) return res.redirect(303, '/messages?error=Recipient%20unavailable');
+        const call = req.body?.intent === 'call';
+        // The new external deep link only asks; a real same-origin confirmation is required before it can ring.
+        if (call && (!siteOrigin || req.get('origin') !== siteOrigin)) return res.status(403).type('text').send('Confirm the call on Chat.');
+        if ((call || subject !== undefined) && (!isSubject(subject) || name)) return res.redirect(303, '/messages?error=Recipient%20unavailable');
+        if (call && !require('../config').calls.enabled) return res.redirect(303, '/messages?error=Calls%20are%20not%20available%20right%20now');
         req.headers.authorization = `Bearer ${req.cookies.ov_token}`;
         return apiBridge(dmApi, '/conversations', {
             body: () => subject ? { subject_ids: [subject] } : { usernames: [name] },
-            ok: (r, s, p) => { const id = (p.conversation && p.conversation.id) || p.id; return s.redirect(303, id ? `/messages/${Number(id)}` : '/messages'); },
+            ok: (r, s, p) => {
+                const id = Number(p.conversation?.id || p.id);
+                if (!id) return s.redirect(303, '/messages');
+                if (call) return ringDm(r, s, next, actor, id, subject).catch(next);
+                return s.redirect(303, `/messages/${id}`);
+            },
             fail: (r, s, status, error) => s.redirect(303, `/messages?error=${encodeURIComponent(error)}`),
         })(req, res, next);
     });
 
-    // GET /messages/new?to=<username>: a link that opens a conversation with someone (12-18, the owner: "DM Alex directly …
-    // a link that opens DMs with me on the chat system … or has them log in"). Signed out: sign in, then back here with
-    // the name (a username is public, so it may ride in next). Signed in: one press opens it (POST /messages/new, so a
-    // link on another page can never start a conversation by itself).
+    const callPromptCookie = (req) => {
+        const embedded = require('./app-embed-pages').isEmbedded(req, config);
+        return { path: '/messages', httpOnly: true, secure: embedded || siteOrigin?.startsWith('https:'),
+            sameSite: embedded ? 'none' : 'lax', ...(embedded ? { partitioned: true } : {}) };
+    };
+    const unavailableRecipient = '/messages?error=Recipient%20unavailable';
+
+    // Public Message/Call links only land here. GET, reload and login redirects never ring someone.
     router.get('/messages/new', async (req, res) => {
-        const to = String(req.query.to || '').trim().replace(/^@/, '');
-        if (!/^[A-Za-z0-9_.-]{2,32}$/.test(to)) return res.redirect(303, '/messages');
+        const to = typeof req.query.to === 'string' ? req.query.to.trim().replace(/^@/, '') : '';
+        const subject = req.query.subject;
+        const call = req.query.call === '1';
+        if (!/^[A-Za-z0-9_.-]{2,32}$/.test(to) || (subject !== undefined && !isSubject(subject))) return res.redirect(303, '/messages');
+        const clean = `/messages/new?to=${encodeURIComponent(to)}${subject ? '&subject=' + encodeURIComponent(subject) : ''}`;
         const actor = await viewerOf(req);
         if (actor.kind !== 'user') {
             res.set('X-Robots-Tag', 'noindex');
-            return res.redirect(303, `/auth/login?next=${encodeURIComponent(`/messages/new?to=${to}`)}`);
+            return res.redirect(303, `/auth/login?next=${encodeURIComponent(clean + (call && subject ? '&call=1' : ''))}`);
         }
+        let label = to, field = `<input type="hidden" name="username" value="${esc(to)}">`;
+        if (call && !subject) return res.redirect(303, clean);
+        if (subject) {
+            const me = actor.user;
+            const refs = require('../chat/references');
+            const person = (await refs.forNames([to], me.subject_id))?.[0];
+            // The current handle must still belong to this exact subject, before selecting any action.
+            if (!person || person.subject_id !== subject || person.subject_id === me.subject_id) {
+                return res.redirect(303, unavailableRecipient);
+            }
+            label = person.username;
+            field = `<input type="hidden" name="subject_id" value="${esc(person.subject_id)}">`;
+            if (call) {
+                const existing = await dm.findDirectConversation(me.id, person.id);
+                if (await dm.isBlockedEither(me.id, person.id)) return res.redirect(303, unavailableRecipient);
+                const dest = existing ? `/messages/${Number(existing.id)}` : clean;
+                if (config.calls?.enabled) dmCallConfirm.remember(res, callPromptCookie(req), me.subject_id, subject, dest, person.username);
+                return res.set('Cache-Control', 'private, no-store').redirect(303, dest);
+            }
+            if (dmCallConfirm.take(req, res, callPromptCookie(req), me.subject_id, subject, clean) && config.calls?.enabled) {
+                const other = await ctx.getUserById(person.id);
+                if (!other || other.subject_id !== subject || await dm.isBlockedEither(me.id, person.id)) return res.redirect(303, unavailableRecipient);
+                const existing = await dm.findDirectConversation(me.id, person.id);
+                if (existing) {
+                    const dest = `/messages/${Number(existing.id)}`;
+                    dmCallConfirm.remember(res, callPromptCookie(req), me.subject_id, subject, dest, person.username);
+                    return res.set('Cache-Control', 'private, no-store').redirect(303, dest);
+                }
+                const name = other.display_name || person.username;
+                // First contact is a private draft. Merely opening the link creates no inbox entry.
+                return page(req, res, 200, {
+                    actor, shell: true, title: name, path: '/messages/new', active: 'messages', robots: 'noindex, nofollow', footer: 'none',
+                    scripts: ['dm-call-confirm.js'],
+                    body: shell.shell({
+                        phoneRail: false,
+                        rail: shell.rail({ home: true }),
+                        side: shell.sideHome({ you: { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } }),
+                        sideLabel: 'Home', mainLabel: name,
+                        main: `${ui.head({ title: esc(name), back: { href: '/messages', label: 'All chats', list: true }, cls: 'oc-dm-head' })}
+${dmCallConfirm.render(other, { dismiss: clean })}<ol class="oc-feed oc-room-feed" aria-label="Messages"><li class="oc-empty oc-muted">No messages yet.</li></ol>`,
+                    }),
+                });
+            }
+        }
+        const title = `Message @${label}`;
         await page(req, res, 200, {
-            actor, title: `Message @${to}`, path: '/messages/new', robots: 'noindex, nofollow', footer: 'full',
-            body: `<section class="oc-hero"><h1>Message @${esc(to)}</h1><p>A private conversation, just the two of you.</p>
-<form method="post" action="/messages/new"><input type="hidden" name="username" value="${esc(to)}"><button class="oc-button" type="submit">Open the conversation</button></form></section>`,
+            actor, title, path: '/messages/new', robots: 'noindex, nofollow', footer: 'full',
+            body: `<section class="oc-hero"><h1>${esc(title)}</h1><p>A private conversation, just the two of you.</p>
+<form method="post" action="/messages/new">${field}<button class="oc-button" type="submit">Open the conversation</button></form></section>`,
         });
     });
 
@@ -963,7 +1047,13 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
         // .oc-more, which is also the class of the "more streams" grid, so the menu took that grid's columns and muted text.
         const tools = !closed ? `<details class="ovk-more oc-conv-more"><summary class="oc-icon-btn" aria-label="More" title="More">${IC.more}</summary><div class="ovk-pop" role="menu"><button type="button" class="ovk-pop-item" role="menuitem" id="oc-view-toggle" aria-label="Show as ${view === 'bubbles' ? 'a chat room' : 'bubbles'}" data-view="${view}">${IC.view}<span>${view === 'bubbles' ? 'Show as a chat room' : 'Show as bubbles'}</span></button>${other && !iBlocked ? `<form method="post" action="/messages/${id}/block"><button type="submit" class="ovk-pop-item ovk-pop-item--danger" role="menuitem">${IC.ban}<span>Block ${otherName}</span></button></form>` : ''}</div></details>` : '';
         // A 1:1 conversation nobody blocked can become a call (POST /messages/:id/call rings the other person).
-        const callForm = other && !closed && require('../config').calls.enabled
+        const canCall = other && !closed && config.calls?.enabled;
+        const selected = other && dmCallConfirm.take(req, res, callPromptCookie(req), me.subject_id, other.subject_id, `/messages/${id}`);
+        // A rename between the preselection and its redirect still can't present the wrong recipient.
+        const named = selected && canCall && (await require('../chat/references').forNames([selected], me.subject_id))?.[0];
+        const callPrompt = named && named.subject_id === other.subject_id
+            ? dmCallConfirm.render(other, { conversationId: id, dismiss: `/messages/${id}` }) : '';
+        const callForm = canCall && !callPrompt
             ? `<form class="oc-inline oc-dm-call" method="post" action="/messages/${id}/call"><button type="submit" class="oc-icon-btn" aria-label="Call ${otherName}" title="Call ${otherName}">${IC.phone}<span class="oc-call-label">Call</span></button></form>` : '';
         // The DMs down the side, so the conversation can be swapped without going back (the app shell).
         const convs = await dm.getConversations(me.id);
@@ -983,6 +1073,7 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
         const dmUnread = dms.reduce((n, d) => n + (d.current ? 0 : d.unread), 0);
         await page(req, res, 200, {
             actor, shell: true, title, path: `/messages/${id}`, active: 'messages', robots: 'noindex, nofollow', script: true, footer: 'none',
+            scripts: callPrompt ? ['dm-call-confirm.js'] : [],
             // A DM never gets a view ref and never writes a room audience row (views plan step 5, Task 20): a DM is
             // private to its two people, so no DM id is ever put in Media or in room_audience_opens.
             page: { view: 'dm', conversation: id, messageView: view, latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: dmPage.more, me: me.id, other: other ? { id: other.id, username: other.username || '' } : null },
@@ -990,7 +1081,7 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
                 rail: shell.rail({ home: true, dmUnread, servers: shell.railServers(mineServers) }),
                 side: shell.sideHome({ dms, friends: contacts.friends, requests: contacts.requests, you: { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } }),
                 sideLabel: 'Home',
-                main: `${ui.head({ title: other ? `<span${nameAttr({ subject: other.subject_id }, other.username)}>${esc(other.display_name || other.username)}</span>` : esc(title), sub: `<span id="oc-dm-status">${subLine}</span>`, avatar, back: { href: '/messages', label: 'All chats', list: true }, actions: [callForm, tools].filter(Boolean), cls: 'oc-dm-head' })}${error}
+                main: `${ui.head({ title: other ? `<span${nameAttr({ subject: other.subject_id }, other.username)}>${esc(other.display_name || other.username)}</span>` : esc(title), sub: `<span id="oc-dm-status">${subLine}</span>`, avatar, back: { href: '/messages', label: 'All chats', list: true }, actions: [callForm, tools].filter(Boolean), cls: 'oc-dm-head' })}${callPrompt}${error}
 <ol class="oc-feed oc-room-feed${view === 'bubbles' ? ' oc-bubbles' : ''}" id="oc-feed" aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${msgs.map((m) => dmMessage(m, me, view)).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
 ${composer}`,
                 mainLabel: title,
@@ -1000,10 +1091,8 @@ ${composer}`,
 
     // Ring the other person of a 1:1 conversation through the call-user route (its limits, block check and ring
     // lifecycle), then wait for them on the call's page.
-    router.post('/messages/:id/call', formLimit, sameSite, async (req, res, next) => {
-        const actor = await needUser(req, res); if (!actor) return;
+    async function ringDm(req, res, next, actor, id, expectedSubject) {
         const me = actor.user;
-        const id = parseInt(req.params.id, 10);
         if (!Number.isInteger(id) || !await dm.isParticipant(id, me.id)) return res.redirect(303, '/messages');
         const back = (error) => res.redirect(303, `/messages/${id}?error=${encodeURIComponent(error)}`);
         if (!require('../config').calls.enabled) return back('Calls are not available right now.');
@@ -1011,12 +1100,21 @@ ${composer}`,
         const others = (await dm.getParticipants(id)).filter((p) => p.id !== me.id);
         if (!conv || conv.is_group || others.length !== 1) return back('Only a one-to-one conversation has someone to call.');
         const other = others[0];
+        if (expectedSubject && other.subject_id !== expectedSubject) return back('Recipient unavailable');
         req.headers.authorization = `Bearer ${req.cookies.ov_token}`;
         return apiBridge(require('../calls/routes'), '/voice-channels/call-user', {
-            body: () => ({ user_id: other.id }),
+            body: () => ({ user_id: other.id, ...(expectedSubject ? { subject_id: expectedSubject } : {}) }),
             ok: (r, s, d) => (d.channel && d.channel.id ? s.redirect(303, `/call/${encodeURIComponent(d.channel.id)}?to=${Number(other.id)}&from=${id}`) : back('The call could not start.')),
             fail: (r, s, status, error) => back(error),
         })(req, res, next);
+    }
+    router.post('/messages/:id/call', formLimit, sameSite, async (req, res, next) => {
+        const actor = await needUser(req, res); if (!actor) return;
+        const confirmation = req.body?.confirm_subject;
+        if (confirmation !== undefined && (!isSubject(confirmation) || !siteOrigin || req.get('origin') !== siteOrigin)) {
+            return res.status(403).type('text').send('Confirm the call on Chat.');
+        }
+        return ringDm(req, res, next, actor, parseInt(req.params.id, 10), confirmation);
     });
 
     router.get('/call/:channel', async (req, res) => {
@@ -1587,6 +1685,7 @@ ${people}
                 sharedSeo.jsonLd.breadcrumbs([{ name: 'OpenVibe.Chat', url: `${config.web.baseUrl}/` }, { name: 'Free chat rooms', url: `${config.web.baseUrl}/rooms` }, { name: room.name, url: `${config.web.baseUrl}/r/${room.slug}` }]),
             ] : undefined,
             page: { view: 'room', room: room.slug, kind: room.kind, pics: pictures.enabled() ? pictures.publicUrl() : null, ai: ais.map((a) => a.handle), latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: roomPage.more, me: me ? me.id : null, moderate: can.moderate, post: can.post, role: can.role,
+                roomBan: can.moderate && !room.server_id && Number(room.assistant) !== 1, roomOwner: isSubject(room.owner_subject) ? room.owner_subject : null,
                 openRef: { service: 'chat', kind: 'room', id: String(room.id), site: 'chat', ...(typeof room.owner_subject === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(room.owner_subject) ? { creator: room.owner_subject } : {}) },
                 ...(callReady ? { call: { channel: `room-${room.slug}`, join: can.join, talk: can.talk } } : {}) },
             body: shell.shell({
@@ -2109,7 +2208,7 @@ ${composer}`,
         body: frame.updatesBody({ service: 'chat', siteName: `${SITE_NAME} and Party` }) + `<script src="${ovServe.url('shipped.js')}" defer></script>`,
     }));
     // ── Terms, privacy and DMCA for this site (openvibe-shared/legal): the Frame's footer links them here ──
-    { const legal = require('openvibe-shared/legal'); router.get(legal.PATHS, legal.handler({ id: 'chat', service: 'chat', host: 'openvibe.chat', name: SITE_NAME, profile: 'ugc' })); }
+    router.get(require('openvibe-shared/legal').PATHS, legalPages());
     // ── robots.txt, llms.txt, sitemap.xml: server/web/discovery.js, the shared SEO kit ──
     router.use(createDiscoveryRoutes({ config }));
 

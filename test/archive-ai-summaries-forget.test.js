@@ -47,6 +47,9 @@ t('a relayed line a moderator removes leaves the global and channel summaries an
     const copy = await chat({ stream_id: streamId, username: '[Twitch] SecretFan', message: SECRET, channel_user_id: streamer.id, source_platform: 'twitch', timestamp: sqliteNow(-2 * 60e3) });
     await db.logRelayMessage({ platform: 'twitch', channel: 'desk', username: 'SecretFan', message: SECRET, sentAt: new Date(Date.now() - 2 * 60e3).toISOString(), viaStreamId: streamId });
     const logId = Number((await db.get('SELECT id FROM relay_log WHERE message = ?', [SECRET])).id);
+    // Global reads public Global lines only (server/chat/global-timeline.js): the same talk, and the line's Global copy, there.
+    await chat({ user_id: alice.id, subject_id: alice.subject_id, username: 'alice', message: 'tomatoes are ripe today', is_global: 1, timestamp: sqliteNow(-3 * 60e3) });
+    const globalCopy = await chat({ stream_id: streamId, username: '[Twitch] SecretFan', message: SECRET, is_global: 1, source_platform: 'twitch', timestamp: sqliteNow(-2 * 60e3) });
 
     assert.ok(await chatAi._refreshGlobal(), 'the job made the global summary');
     assert.ok(await chatAi._refreshChannel({ channel_id: streamer.id, max_id: copy }), 'the job made the channel summary');
@@ -65,10 +68,10 @@ t('a relayed line a moderator removes leaves the global and channel summaries an
         assert.ok(!said(row, 'linden'), `${s}: the summary no longer quotes it: ${JSON.stringify(row)}`);
         assert.ok(said(row, 'tomatoes'), `${s}: the other line stays`);
         const left = await events(s, id);
-        assert.ok(!left.some((e) => /linden/i.test(e.label + e.detail) || Number(e.message_id) === copy), `${s}: its events are gone`);
+        assert.ok(!left.some((e) => /linden/i.test(e.label + e.detail) || [copy, globalCopy].includes(Number(e.message_id))), `${s}: its events are gone`);
         assert.ok(left.some((e) => /tomatoes/i.test(e.label)), `${s}: other events stay`);
     }
-    assert.ok((await db.get('SELECT ai_forgotten_at FROM chat_messages WHERE id = ?', [copy])).ai_forgotten_at, 'the chat copy is forgotten');
+    for (const id of [copy, globalCopy]) assert.ok((await db.get('SELECT ai_forgotten_at FROM chat_messages WHERE id = ?', [id])).ai_forgotten_at, 'the chat copies are forgotten');
 
     // The next run does not read it again.
     const seen = [], read = db.getChatMessagesForAi;
