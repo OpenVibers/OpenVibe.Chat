@@ -1801,7 +1801,7 @@
     function receiveOverflow(pending, m) {
       if (forGlobal(m)) return;
       var id = Number(m.id);
-      if ((m.type === 'chat_edited' || m.type === 'chat_embeds') &&
+      if ((m.type === 'chat_edited' || m.type === 'chat_embeds' || m.type === 'quest-card') &&
           Number.isSafeInteger(id) && id > latest && !feed.querySelector('[data-id="' + id + '"]')) {
         // The update was stored before broadcast. If the outstanding snapshot reaches
         // this unrendered row, it may be stale: reread it before committing any cursor.
@@ -1864,7 +1864,9 @@
           opened = true;
           return;
         }
-        var canWait = forGlobal(m) || m.type === 'chat_embeds' || m.type === 'chat_edited' || m.type === 'delete-messages';
+        // A row change (edit, preview, a quest card that grew) waits with the replay: its row may still be in the
+        // history page being read, and that page's older copy of the row must not land after it.
+        var canWait = forGlobal(m) || m.type === 'chat_embeds' || m.type === 'chat_edited' || m.type === 'quest-card' || m.type === 'delete-messages';
         if (replay && canWait) queueReplay(m);
         else receive(m);
       };
