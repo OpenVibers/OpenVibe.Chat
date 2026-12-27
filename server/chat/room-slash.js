@@ -31,7 +31,10 @@ async function parse(room, user, raw) {
         const server = await servers.byId(room.server_id);
         const access = await servers.access(server, user);
         if (!access.moderate) error(403, 'commands.forbidden', 'You do not have permission');
-        const bits = args.split(/\s+/), target = await require('./references').one(bits[0].replace(/^@/, ''));
+        const bits = args.split(/\s+/), ref = require('./references');
+        // The card sends an immutable subject. Other slash-command callers may still type a username.
+        const who = bits[0].replace(/^@/, '');
+        const target = ref.isSubject(bits[0]) ? await ref.one('', bits[0]) : await ref.one(who);
         if (!target || !(await servers.roleIn(server.id, target.id))) error(404, 'commands.no_user', 'No such member');
         const role = await servers.roleIn(server.id, target.id);
         if (role === 'owner' || (!access.staff && RANK[access.role] >= RANK[role])) error(403, 'commands.rank', 'You cannot time out this member');
