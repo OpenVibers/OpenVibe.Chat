@@ -44,6 +44,27 @@ t('a TTS clip goes to the channel\'s robot as it plays, in the voice it was made
     assert.strictEqual(sent.body.audio, heard.audio, 'the same clip the room hears');
 });
 
+t('a line the room reads with its device voice (the allowance is spent) still sounds on the robot, in the local voice', async () => {
+    // The robot has no device voice: it gets the voice's local stand-in, made with no paying subject (no Exchange ask).
+    const asked = [];
+    tts.synthesize = async (text, voice, username, max, payer) => { asked.push({ text, voice, payer }); return { audio: clip, mimeType: 'audio/wav', engine: 'espeak-ng', voiceId: voice, fallback: true }; };
+    const ctx = require('../server/live-context');
+    const real = ctx.effects.robotSpeech;
+    let got;
+    const first = new Promise((resolve) => { got = resolve; });
+    ctx.effects.robotSpeech = (owner, frame) => { got({ owner, frame }); return Promise.resolve({ ok: true, result: 'sent' }); };
+    try {
+        await h.chatServer._broadcastTtsPayload(streamId, null, { type: 'tts-audio', username: 'maticus', message: 'spent line', audio: null, mimeType: null,
+            engine: 'browser', voiceId: 'voice_vegas', code: 'ai.allowance_spent', ttsKey: 'm-spent' });
+        const { owner, frame } = await first;
+        assert.strictEqual(owner, streamer.id);
+        assert.strictEqual(frame.audio, clip, 'the robot gets a sound, not a device-voice instruction it cannot read');
+        assert.strictEqual(frame.mimeType, 'audio/wav');
+        assert.strictEqual(frame.message, 'spent line');
+        assert.deepStrictEqual(asked, [{ text: 'spent line', voice: 'voice_vegas', payer: undefined }], 'made locally, nobody billed');
+    } finally { ctx.effects.robotSpeech = real; }
+});
+
 t('a Mod\'s skip of the clip playing stops it on the robot too', async () => {
     const aq = require('../server/chat/audio-queue');
     let release;

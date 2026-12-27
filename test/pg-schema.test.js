@@ -59,6 +59,7 @@ const TABLES = [
     'dm_message_reads',                      // 0109: which DM messages each reader has read (exact unread, Chat#984)
     'chat_activity_notifications',            // 0082: the activity rows Chat told the Network about
     'tts_provider_usage',                     // 0089: paid voices' characters per provider and month (the Google cap)
+    'chat_speech_allowance',                  // 0154: when a person's spent AI allowance lets paid voices speak again
     'views_ownership_outbox',                 // 0156: view refs whose owner Media must be told again until it accepts
     'views_ownership_clock',                  // 0156: the version each ownership send carries (Media keeps the newest)
 ];
