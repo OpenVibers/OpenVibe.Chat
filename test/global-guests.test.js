@@ -21,7 +21,7 @@ t('boot', async () => {
 t('the page has the box for a guest, their name to be filled in and a way to sign in; no files', async () => {
     const guest = await page(), form = /<form class="oc-compose"[^>]*>/.exec(guest);
     assert.ok(form && /data-oc-guest="1"/.test(form[0]) && !/data-ovc-media/.test(form[0]), form && form[0]);
-    assert.match(guest, /You chat as <b data-oc-guest-name>a guest<\/b>\. <a href="\/auth\/login\?next=%2F">Sign in<\/a> to pick a name\./);
+    assert.match(guest, /You chat as <b data-oc-guest-name>an anon<\/b>\. <a href="\/auth\/login\?next=%2F">Sign in<\/a> to pick a name\./);
     const mine = await page(`ov_token=${ann.token}`);
     assert.ok(/<form class="oc-compose"/.test(mine) && !/data-oc-guest/.test(mine), 'somebody signed in has their own box');
 });
