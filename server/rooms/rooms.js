@@ -804,7 +804,7 @@ async function update(room, actor, { name, topic, visibility, slow_seconds, join
     if (!room.server_id && room.visibility !== next.visibility) {
         // Standalone public room ownership is bound in Media; withdrawal to private revokes the old binding.
         const sv = require('../web/server-views');
-        await sv.syncOwnership([{ kind: 'room', id: String(room.id), owner: next.visibility === 'public' ? (room.owner_subject || null) : null }])
+        await sv.syncOwnership([{ kind: 'room', id: String(room.id), owner: next.visibility === 'public' && Number(room.assistant) !== 1 ? (room.owner_subject || null) : null }])
             .catch(() => {});
     }
     return await publicRoom(await db.get('SELECT * FROM rooms WHERE id = ?', [room.id]));

@@ -571,6 +571,7 @@ ${composer}`,
             description: 'Free chat rooms and group chat on OpenVibe.Chat: chat with everyone on the network, start a server with text and voice channels, message friends and call them. Free and open source.',
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
+            viewOpens: [{ service: 'chat', kind: 'room', id: 'global', site: 'chat' }],
             page: { view: 'global', roomCards: !!globalRooms.mark, latest: latest_id, historyMore, historyBefore, signedIn, me: signedIn ? actor.user.id : null,
                 openRef: { service: 'chat', kind: 'room', id: 'global', site: 'chat' } },
             shell: appShell, footer: appShell ? 'none' : 'full',
@@ -1539,7 +1540,15 @@ ${people}
         // A person's own Vibe chat opens in the Vibe app (its links in task pages and messages name /r/<slug>).
         if (me && Number(room.assistant) === 1 && await require('../rooms/vibe').ownChat(room.slug, me)) return res.redirect(302, `/vibe/${encodeURIComponent(room.slug)}`);
         if (Number(room.assistant) !== 1) await require('../rooms/audience').noteOpen(req, String(room.id), me);
-        if (room.visibility === 'public') await require('./server-views').syncOwnership([{ kind: 'room', id: String(room.id), owner: room.owner_subject || null }]).catch(() => {});
+        // Only a public room is counted in Media (its open and its posters' chat views); a private room or a Vibe chat
+        // keeps its audience in Chat's own rollup and its page carries no ref. The owner is bound in the background
+        // and read again right before the send: a render never waits for Media.
+        const counted = room.visibility === 'public' && Number(room.assistant) !== 1;
+        const openRef = counted ? { service: 'chat', kind: 'room', id: String(room.id), site: 'chat' } : null;
+        if (counted) {
+            const sv = require('./server-views');
+            sv.bindOwnershipSoon([{ kind: 'room', id: String(room.id), owner: room.owner_subject || null }], () => sv.currentRoomRefs(room.id));
+        }
         const roomPage = await rooms.historyPage(room, { limit: 50 });
         const msgs = roomPage.messages.slice().reverse();
         if (me && can.role) await rooms.markRead(room, me);
@@ -1584,6 +1593,7 @@ ${people}
         await page(req, res, 200, {
             actor, title: room.name, path: `/r/${room.slug}`, active: 'rooms', robots: room.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true,
             privatePage: room.visibility !== 'public' || Number(room.assistant) === 1, callScript: callReady, feedView: !!feed,
+            viewOpens: openRef ? [openRef] : [],
             footer: 'none', shell: true, upload: pictures.enabled(), player: true, scripts: [...(ais.length ? ['vibe-md.js'] : []), ...(pictures.enabled() ? ['picture-upload.js'] : [])],
             description,
             // Only a public room gets structured data a crawler may use; a private room's page carries none.
@@ -1592,7 +1602,7 @@ ${people}
                 sharedSeo.jsonLd.breadcrumbs([{ name: 'OpenVibe.Chat', url: `${config.web.baseUrl}/` }, { name: 'Free chat rooms', url: `${config.web.baseUrl}/rooms` }, { name: room.name, url: `${config.web.baseUrl}/r/${room.slug}` }]),
             ] : undefined,
             page: { view: 'room', room: room.slug, kind: room.kind, pics: pictures.enabled() ? pictures.publicUrl() : null, ai: ais.map((a) => a.handle), latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: roomPage.more, me: me ? me.id : null, moderate: can.moderate, post: can.post, role: can.role,
-                openRef: { service: 'chat', kind: 'room', id: String(room.id), site: 'chat' },
+                ...(openRef ? { openRef } : {}),
                 ...(callReady ? { call: { channel: `room-${room.slug}`, join: can.join, talk: can.talk } } : {}) },
             body: shell.shell({
                 rail: shell.rail({ dmUnread, servers: shell.railServers(mineServers) }),

@@ -131,21 +131,37 @@ async function acquireOwnerLocks(keys) {
     };
 }
 
+function ownerRefs(refs) {
+    return (Array.isArray(refs) ? refs : []).map((r) => ({
+        kind: String((r && r.kind) || ''),
+        id: r && r.id != null ? String(r.id) : '',
+        owner: r && r.owner ? String(r.owner) : null,
+    })).filter((r) => ['server', 'channel', 'room'].includes(r.kind) && r.id && r.id.length <= 200 && (!r.owner || OWNER_RE.test(r.owner)));
+}
+
 /**
  * Bind the trusted owner of chat view refs in Media ({ kind: 'server'|'channel'|'room', id, owner }). Best effort:
  * returns true when Media accepted it (or every ref was still fresh in cache), false otherwise. Never throws.
  * Calls sharing a ref are serialized in invocation order so a delayed old-owner request can never land after a newer
  * transfer or overwrite its cached owner.
+ *
+ * opts.current (the page path): an async function that reads the refs' owners from the database again once the
+ * locks are held, right before the send, so a render that loaded its row before a withdrawal or archive can never
+ * send the old owner after the change's own update. It answers refs for the same keys (others are dropped); when it
+ * fails nothing is sent (a failed read is never "no owner").
  */
 async function syncOwnership(refs, opts = {}) {
-    const list = (Array.isArray(refs) ? refs : []).map((r) => ({
-        kind: String((r && r.kind) || ''),
-        id: r && r.id != null ? String(r.id) : '',
-        owner: r && r.owner ? String(r.owner) : null,
-    })).filter((r) => ['server', 'channel', 'room'].includes(r.kind) && r.id && r.id.length <= 200 && (!r.owner || OWNER_RE.test(r.owner)));
+    let list = ownerRefs(refs);
     if (!list.length) return false;
     const release = await acquireOwnerLocks(list.map((r) => `${r.kind}:${r.id}`));
     try {
+        if (typeof opts.current === 'function') {
+            let read;
+            try { read = ownerRefs(await opts.current()); } catch { return false; }
+            const keys = new Set(list.map((r) => `${r.kind}:${r.id}`));
+            list = read.filter((r) => keys.has(`${r.kind}:${r.id}`));
+            if (!list.length) return true;   // none of them is there any more: nothing to bind
+        }
         const now = Date.now();
         const fresh = list.filter((r) => {
             const state = _ownersSynced.get(`${r.kind}:${r.id}`);
@@ -175,7 +191,70 @@ async function syncOwnership(refs, opts = {}) {
     } finally { release(); }
 }
 
-function resetOwnershipCache() { _ownersSynced.clear(); }
+// The page path (bindOwnershipSoon): a render never waits for Media. A ref already on its way is not queued again
+// (hot pages would pile up on the lock), and after Media failed the page path rests for a while; the boot backfill and
+// the lifecycle changes (publish, withdraw, archive, erase) still send their own updates in order.
+const OWNER_REST_MS = 30_000;
+const _ownersPending = new Set();
+let _ownersRestUntil = 0;
+
+/**
+ * Bind the refs a page shows, in the background: returns at once (a promise for tests, never awaited by a render;
+ * null when nothing was started). `current` re-reads the owners right before the send (see syncOwnership).
+ */
+function bindOwnershipSoon(refs, current, opts = {}) {
+    const list = ownerRefs(refs);
+    if (!list.length) return null;
+    const now = Date.now();
+    if (now < _ownersRestUntil) return null;
+    const keys = list.map((r) => `${r.kind}:${r.id}`);
+    const due = list.filter((r, i) => {
+        const state = _ownersSynced.get(keys[i]);
+        return !(state && state.owner === (r.owner || '') && now - state.at < OWNER_TTL_MS);
+    });
+    if (!due.length) return null;
+    const dueKeys = due.map((r) => `${r.kind}:${r.id}`);
+    if (dueKeys.some((k) => _ownersPending.has(k))) return null;
+    for (const k of dueKeys) _ownersPending.add(k);
+    return syncOwnership(due, { ...opts, current })
+        .catch(() => false)
+        .then((ok) => {
+            if (!ok) _ownersRestUntil = Date.now() + OWNER_REST_MS;
+            return ok;
+        })
+        .finally(() => { for (const k of dueKeys) _ownersPending.delete(k); });
+}
+
+/** The owner a public server's page binds, read now: null once the server is private, archived or gone. */
+async function currentServerRefs(serverId, roomId) {
+    const db = require('../db/database');
+    const s = await db.get('SELECT slug, visibility, archived_at, owner_subject FROM chat_servers WHERE id = ?', [serverId]);
+    const r = await db.get('SELECT id, channel_slug, visibility, archived_at FROM rooms WHERE id = ? AND server_id = ?', [roomId, serverId]);
+    if (!s) return [];
+    const serverOwner = s.visibility === 'public' && !s.archived_at ? (s.owner_subject || null) : null;
+    const refs = [{ kind: 'server', id: String(s.slug), owner: serverOwner }];
+    if (r) {
+        const owner = serverOwner && r.visibility === 'public' && !r.archived_at ? serverOwner : null;
+        refs.push({ kind: 'room', id: String(r.id), owner });
+        if (r.channel_slug) refs.push({ kind: 'channel', id: `${s.slug}/${r.channel_slug}`, owner });
+    }
+    return refs;
+}
+
+/** The owner a public standalone room's page binds, read now: null once it is private, archived or gone. */
+async function currentRoomRefs(roomId) {
+    const db = require('../db/database');
+    const r = await db.get('SELECT id, visibility, archived_at, assistant, owner_subject, server_id FROM rooms WHERE id = ?', [roomId]);
+    if (!r || r.server_id) return [];
+    const counted = r.visibility === 'public' && !r.archived_at && Number(r.assistant) !== 1;
+    return [{ kind: 'room', id: String(r.id), owner: counted ? (r.owner_subject || null) : null }];
+}
+
+function resetOwnershipCache() {
+    _ownersSynced.clear();
+    _ownersPending.clear();
+    _ownersRestUntil = 0;
+}
 
 /**
  * Activate Media's staged Chat ownership reader switch after a complete trusted backfill. Best effort: returns true
@@ -383,4 +462,4 @@ async function backfillOwnership(opts = {}) {
     return { refs, batches, ok, capped, activated };
 }
 
-module.exports = { countsForServer, countsForRooms, syncOwnership, activateOwnership, ownershipRefsForServer, backfillOwnership, resetOwnershipCache };
+module.exports = { countsForServer, countsForRooms, syncOwnership, bindOwnershipSoon, currentServerRefs, currentRoomRefs, activateOwnership, ownershipRefsForServer, backfillOwnership, resetOwnershipCache };

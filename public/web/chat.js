@@ -5,27 +5,14 @@
   'use strict';
   var cfg = (window.__OV_PAGE && window.__OV_PAGE.chat) || null;
   if (!cfg) return;
-  // Room view counts (12-16, Task 20): OpenVibeViews is openvibe-shared 4.457.0's views client (layout.js loads it once
-  // the shared pin has it; guarded so this ships before the pin). The page's server passes the ref to open:
-  // chat:room:<room id> with site 'chat' for Global (id 'global'), a server's channel and a public room. A DM never gets a ref here:
-  // a DM is private to its two people.
-  (function openRoomView() {
-    var ref = cfg.openRef;
-    if (!ref || !window.OpenVibeViews || typeof window.OpenVibeViews.open !== 'function') return;
-    try { window.OpenVibeViews.open(ref); } catch (e) { /* view counting is optional */ }
-  })();
-  // Server view counts (12-19, plan-views-analytics): a public server's channel page also opens the whole server
-  // (chat:server:<slug>) into Media's separate audience rollup, so the owner's settings can show distinct people who
-  // opened the server beside its rooms. The server sends serverRef only when CHAT_VIEWS_SERVER_OPENS is on (off by
-  // default, until that Media is live). Private servers keep counts in Chat; a DM and standalone room carry no serverRef.
-  (function openServerView() {
-    var ref = cfg.serverRef;
-    if (!ref || !window.OpenVibeViews || typeof window.OpenVibeViews.open !== 'function') return;
-    try { window.OpenVibeViews.open(ref); } catch (e) { /* view counting is optional */ }
-  })();
-  // A post in this room (12-16, views in Chat): the poster is a chatter in it, not a lurker. Guarded like the
-  // open above (older shared pins have no chat()); a DM never reaches here because its page carries no
-  // openRef - a DM is recorded for nobody, ever.
+  // Room and server opens (12-26): the page's <main data-ov-view-open="chat:room:<id>"> (and, for a public server's
+  // channel with CHAT_VIEWS_SERVER_OPENS on, a hidden data-ov-view-open="chat:server:<slug>" marker) are opened by
+  // openvibe-shared's ov-views.js by itself, once each, and stopped when the page is left; nothing here calls
+  // OpenVibeViews.open. A private room and a private server's page carry neither. A DM never gets a ref here: a DM
+  // is private to its two people.
+  // A post in this room (12-16, views in Chat): the poster is a chatter in it, not a lurker. Guarded (older shared
+  // pins have no chat()); a DM, a private room and a private server's channel never reach here because their pages
+  // carry no openRef - a DM is recorded for nobody, ever.
   function recordChatView() {
     var ref = cfg.openRef;
     if (!ref || !window.OpenVibeViews || typeof window.OpenVibeViews.chat !== 'function') return;

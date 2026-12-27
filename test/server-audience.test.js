@@ -174,6 +174,36 @@ t('floor and relay honesty on the owner page', async () => {
     assert.strictEqual(relay.page.views.audience.server.onlyRead, null);
 });
 
+t('Media\'s all-time opens above Chat\'s own: only-read is never Media\'s people minus Chat\'s local overlap', async () => {
+    // Media keeps every real person who ever opened (20); Chat's own rollup has the last 8 days with guests (8 people,
+    // 5 of whom posted). 20 - 5 would mix the two cohorts into an inflated "15 only read".
+    // Its own owner (bob): the server-create limit is per person and ann's earlier servers used it up.
+    const r = await h.http('POST', '/api/chat/servers', { token: bob.token, body: { name: 'Cohort Test' } });
+    assert.strictEqual(r.status, 201, r.text);
+    const general = await h.db.get("SELECT r.id FROM rooms r JOIN chat_servers s ON s.id = r.server_id WHERE s.slug = 'cohort-test' AND r.channel_slug = 'general'");
+    const today = new Date().toISOString().slice(0, 10);
+    const people = Array.from({ length: 8 }, () => ids.newId('user'));
+    for (const [i, subject] of people.entries()) {
+        await h.db.run('INSERT INTO room_audience_opens (room_key, day, person) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', [String(general.id), today, `u:${subject}`]);
+        if (i < 5) await h.db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message, is_deleted, created_at) VALUES (?, ?, ?, ?, 0, ov_now())', [general.id, 5001 + i, subject, `cohort ${i}`]);
+    }
+    serverPeople['cohort-test'] = 20;
+    roomPeople[general.id] = 20;
+    const page = await getPage('/s/cohort-test/settings', bob);
+    assert.strictEqual(page.status, 200);
+    assert.deepStrictEqual(page.page.views.audience.server, { opened: 20, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 20 opened, 5 chatted' }, 'whole server: no only-read from mixed cohorts');
+    const room = page.page.views.audience.rooms.find((x) => x.id === general.id);
+    assert.strictEqual(room.line, 'All time: 20 opened, 5 chatted', 'per room: the same');
+    assert.ok(!page.text.includes('15 only read'), 'the inflated only-read is nowhere in the page');
+
+    // When Chat's own opens are the larger count, opened and overlap are one cohort and only-read stays.
+    serverPeople['cohort-test'] = 3;
+    roomPeople[general.id] = 3;
+    for (let i = 0; i < 6; i++) await h.db.run('INSERT INTO room_audience_opens (room_key, day, person) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', [String(general.id), today, `g:cohort-guest-${i}`]);
+    const local = await getPage('/s/cohort-test/settings', bob);
+    assert.strictEqual(local.page.views.audience.server.line, 'All time: 14 opened, 5 chatted, 9 only read', 'Chat\'s own 14 openers minus its own 5 overlap');
+});
+
 t('a shown line from Chat\'s own opens never carries Media\'s raw sub-five server answer', async () => {
     // Its own owner (each caller may create 5 servers a minute; ann has made hers).
     const created = await h.http('POST', '/api/chat/servers', { token: stranger.token, body: { name: 'Mixed Floor' } });

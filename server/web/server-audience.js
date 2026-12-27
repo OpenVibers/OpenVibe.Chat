@@ -180,7 +180,11 @@ async function audienceForServer(rooms, { serverViews = null, roomViews = null, 
         const media = peopleOf(mediaViews);
         const localCount = openCount == null ? 0 : openCount;
         const opened = media != null ? Math.max(media, localCount) : localCount;
-        return summarizeAudience(opened, chatCount == null ? 0 : chatCount, overlapCount);
+        // The overlap is Chat's own cohort (room_audience_opens: pruned after 8 days, guests included), so it only
+        // subtracts from Chat's own opened count. When Media's all-time people are the larger number, the two are
+        // different populations and "only read" is left out rather than inflated.
+        const localOpened = media == null || media <= localCount;
+        return summarizeAudience(opened, chatCount == null ? 0 : chatCount, localOpened ? overlapCount : null);
     };
     const serverOpen = injected ? injected.server.opened : counts.server.opened;
     const server = summarize(serverViews, serverOpen, counts.server.chatted, injected ? null : counts.server.overlap);

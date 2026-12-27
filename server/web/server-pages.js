@@ -221,21 +221,25 @@ ${sheet}`,
         // A private server or channel is never kept in the browser (plan 142); a public one revalidates when drawn for a guest.
         const hidden = server.visibility !== 'public' || !room || room.visibility !== 'public';
         if (room && Number(room.assistant) !== 1) await require('../rooms/audience').noteOpen(req, String(room.id), me);
-        // Only public servers send audience beacons to Media; private (invite-only) servers keep their counts in
-        // Chat's own room_audience_opens rows, and ownership is checked server-side on the settings route. The
-        // browser never asserts a creator; Media ignores client-supplied chat ownership.
-        const publicServer = server.visibility === 'public';
+        // Only a public channel of a public server is counted in Media (the page's data-ov-view-open, openvibe-shared
+        // ov-views.js); private (invite-only) servers keep their counts in Chat's own room_audience_opens rows, and
+        // ownership is checked server-side on the settings route. The browser never asserts a creator; Media ignores
+        // client-supplied chat ownership.
+        const publicServer = !hidden;
         const openRef = publicServer ? { service: 'chat', kind: 'room', id: String(room.id), site: 'chat' } : null;
         // The whole-server open waits for a Media with the separate audience rollup (config.media.serverOpens, off by
         // default) so it never counts the page's open and watch time a second time in site totals or milestones.
         const serverRef = publicServer && config.media.serverOpens ? { service: 'chat', kind: 'server', id: String(server.slug), site: 'chat' } : null;
-        // Bind the trusted owner in Media before the browser beacon can arrive; the page never supplies a creator.
+        const viewOpens = [openRef, serverRef].filter(Boolean);
+        // Bind the trusted owner in Media in the background (Media reads it when it counts, not per open; the boot
+        // backfill and the lifecycle changes bind it too): a render never waits for Media, and the owner is read again
+        // right before the send.
         if (publicServer) {
-            await require('./server-views').syncOwnership([
+            require('./server-views').bindOwnershipSoon([
                 { kind: 'server', id: server.slug, owner: server.owner_subject || null },
                 { kind: 'room', id: String(room.id), owner: server.owner_subject || null },
                 ...(room.channel_slug ? [{ kind: 'channel', id: `${server.slug}/${room.channel_slug}`, owner: server.owner_subject || null }] : []),
-            ]).catch(() => {});
+            ], () => require('./server-views').currentServerRefs(server.id, room.id));
         }
         if (room.forum_space) {
             const forum = require('../rooms/community-forum');
@@ -293,7 +297,7 @@ ${sheet}`,
                     phoneRail: false,   // a forum is read like a conversation: the whole width on a phone
                     members: shell.membersColumn({ groups: [] }), membersLabel: `People in ${server.name}`,
                 });
-                return await page(req, res, 200, { actor, shell: true, footer: 'none', title: `${post ? post.title : 'Forum'} · ${server.name}`, path: req.path, privatePage: hidden, active: 'servers', robots: 'noindex,follow', script: true, description: server.description || `${server.name} forum on OpenVibe.Chat.`, page: publicServer ? { openRef, ...(serverRef ? { serverRef } : {}) } : {}, body: shellBody });
+                return await page(req, res, 200, { actor, shell: true, footer: 'none', title: `${post ? post.title : 'Forum'} · ${server.name}`, path: req.path, privatePage: hidden, active: 'servers', robots: 'noindex,follow', script: true, description: server.description || `${server.name} forum on OpenVibe.Chat.`, viewOpens, page: publicServer ? { openRef } : {}, body: shellBody });
             } catch (err) {
                 return await page(req, res, err.status || 503, { actor, shell: true, title: 'Forum unavailable', path: req.path, active: 'servers', robots: 'noindex', body: `<h1>Forum unavailable</h1><p>${esc(err.message)}</p><p><a href="/s/${esc(server.slug)}">${esc(server.name)}</a></p>` });
             }
@@ -385,8 +389,9 @@ ${sheet}`,
             actor, shell: true, footer: 'none', title: `${isVoice ? (isStage ? 'Stage · ' : '') : '#'}${room.name} · ${server.name}`, path: canonicalPath, privatePage: hidden, active: 'servers', upload: require('../rooms/pictures').enabled(), scripts: require('../rooms/pictures').enabled() ? ['picture-upload.js'] : [],
             robots: server.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true, callScript: callReady || voiceChannels.length > 0,
             description: server.description || `${server.name}, a server on OpenVibe.Chat with ${server.member_count} member${Number(server.member_count) === 1 ? '' : 's'}.`,
+            viewOpens,
             page: {
-                ...(publicServer ? { openRef, ...(serverRef ? { serverRef } : {}) } : {}),
+                ...(publicServer ? { openRef } : {}),
                 view: 'room', room: room.slug, back: `/s/${server.slug}`, kind: room.kind, pics: require('../rooms/pictures').enabled() ? require('../rooms/pictures').publicUrl() : null, ai: ais.map((a) => a.handle), latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: roomPage.more,
                 me: me ? me.id : null, moderate: rcan.moderate, post: rcan.post, role: rcan.role,
                 commandServer: config.slashCommands.enabled ? server.slug : null,

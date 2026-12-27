@@ -1,7 +1,7 @@
 'use strict';
 /**
  * A room's audience — lurkers vs chatters (views plan step 5, Task 20, 12-16). This lives in Chat itself, not in
- * Media: the Media view store only gets the public `open` events from the page (window.OpenVibeViews.open).
+ * Media: the Media view store only gets the public `open` events from the page (the page's data-ov-view-open, opened by openvibe-shared's ov-views.js).
  *
  * room_audience_opens keeps one row per room, UTC day and opener key. Signed-in accounts count once per
  * window. Guest keys are day-rotating HMACs of address and user agent (no address stored), so a returning

@@ -255,7 +255,10 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
  * inlineStyles (CSS the page needs and the site's stylesheet cannot hold: the rule that shows the picked block of a
  * pick block is written for the page, because there is one per block), site ({ name, service, links }: a page served
  * on another of Chat's hosts, openvibe.party, in the same Frame under its own name), mainAttrs (attributes for the
- * <main>, e.g. openvibe.party's data-party="<slug>"), party (a watch party's page: Shared's player.css/player.js and
+ * <main>, e.g. openvibe.party's data-party="<slug>"), viewOpens (the public items the page shows, refs
+ * { service, kind, id, site }: the first is the <main>'s data-ov-view-open, any other a hidden marker inside it;
+ * openvibe-shared's ov-views.js opens each once, also after a move without a load, and stops it when the page is left,
+ * so no script of Chat's calls OpenVibeViews.open), party (a watch party's page: Shared's player.css/player.js and
  * ov-sync.js, then public/web/party.css and party.js, Opus's design), canonical: false (no canonical link or og:url:
  * a party's address carries its key, and a phone's Share would send the bare one).
  */
@@ -263,6 +266,8 @@ function renderPage(o) {
     const { config } = o;
     if (!o.robots) throw new TypeError('renderPage needs explicit robots');
     const site = o.site || {};
+    const views = (Array.isArray(o.viewOpens) ? o.viewOpens : []).filter((r) => r && r.service && r.kind && r.id != null)
+        .map((r) => `data-ov-view-open="${esc(`${r.service}:${r.kind}:${r.id}`)}"${r.site ? ` data-ov-view-site="${esc(r.site)}"` : ''}`);
     const siteName = site.name || SITE_NAME;
     const siteService = site.service || 'chat';
     const siteLinks = site.links || links(o);
@@ -344,8 +349,8 @@ ${String(o.body || '').includes('data-vb-speak') ? `<script src="${ovServe.url('
 <body class="${[cls, o.app ? 'oc-app-body' : '', o.embedded ? 'oc-embedded' : ''].filter(Boolean).join(' ')}"${scale}>
 <a class="oc-skip" href="#main">Skip to content</a>
 ${o.embedded ? '' : frame.serverNav({ name: siteName, service: siteService, home: '/', links: siteLinks.map(({ label, href }) => ({ label, href })) })}
-<main id="main" class="${o.app ? 'vb-wrap' : `oc-main${o.shell ? ' oc-main--shell' : (o.wide ? ' oc-main--wide' : '')}`}"${o.mainAttrs ? ` ${o.mainAttrs}` : ''}>
-<noscript><p class="oc-account">${who}</p></noscript>
+<main id="main" class="${o.app ? 'vb-wrap' : `oc-main${o.shell ? ' oc-main--shell' : (o.wide ? ' oc-main--wide' : '')}`}"${o.mainAttrs ? ` ${o.mainAttrs}` : ''}${views.length ? ` ${views[0]}` : ''}>
+${views.slice(1).map((a) => `<span hidden ${a}></span>`).join('')}<noscript><p class="oc-account">${who}</p></noscript>
 ${o.body || ''}
 </main>
 ${o.app || o.embedded || footerVariant === 'none' ? '' : frame.footer({ service: siteService, variant: footerVariant, updates: '/updates' })}
