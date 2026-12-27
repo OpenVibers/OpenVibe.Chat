@@ -130,6 +130,8 @@ button[disabled] { opacity: .6; cursor: default; }
 .oc-guest { margin: 0 6px 8px; font-size: .84rem; line-height: 1.4; color: var(--oc-muted); }
 .oc-guest b { color: var(--oc-text); font-weight: 650; }
 .oc-guest a { color: var(--oc-accent); }
+#oc-as { margin: 0 6px 8px; }
+.oc-as-reload { margin-left: 6px; padding: 4px 12px; min-height: 32px; }
 .oc-new { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0 16px; }
 .oc-new input { flex: 1 1 180px; }
 .oc-convs { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }   /* minmax(0, 1fr): a long preview (a pasted link) is cut with … instead of widening the page past a phone, which also pushed the navbar's menu off-screen */

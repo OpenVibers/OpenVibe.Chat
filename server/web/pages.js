@@ -504,9 +504,12 @@ ${about ? `<p>${esc(about)}</p>
         const composer = actor.kind === 'user'
             ? (actor.user.is_banned ? notice('error', 'Your account is banned from chat.') : shell.composer({ action: '/send', label: 'Message to everyone', placeholder: 'Message everyone on OpenVibe', max: 500, media: Boolean(isSubject(actor.user.subject_id) && require('../chat/global-attachments').enabled()) }))
             // A guest writes too (the owner, 2026-12-26: "anons should be able to chat tho"), over the socket and within a guest's
-            // day (chat/guest-caps.js); the page fills in the name the chat gave them.
-            : shell.composer({ action: '/send', label: 'Message to everyone', placeholder: 'Message everyone on OpenVibe', max: 500, guest: true,
-                note: '<p class="oc-guest" id="oc-guest">You chat as <b data-oc-guest-name>an anon</b>. <a href="/auth/login?next=%2F">Sign in</a> to pick a name.</p>' });
+            // day (chat/guest-caps.js); the page fills in the name the chat gave them. A guest's line goes only over the socket
+            // (/send is for members), so the box is drawn closed: chat.js opens it once the socket says it is an anon, and
+            // without JavaScript the page says how to write instead of a Send that ends at sign-in.
+            : shell.composer({ action: '/send', label: 'Message to everyone', placeholder: 'Message everyone on OpenVibe', max: 500, guest: true, disabled: true,
+                note: '<p class="oc-guest" id="oc-guest">You chat as <b data-oc-guest-name>an anon</b>. <a href="/auth/login?next=%2F">Sign in</a> to pick a name.</p>'
+                    + '<noscript><p class="oc-guest">Chatting as an anon needs JavaScript. <a href="/auth/login?next=%2F">Sign in</a> to chat without it.</p></noscript>' });
         const error = req.query.error ? notice('error', String(req.query.error).slice(0, 200)) : '';
         const signedIn = actor.kind === 'user';
         // The room's AI insight (server/chat/room-insight.js): a local read of the stored summary, so the page

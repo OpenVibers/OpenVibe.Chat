@@ -3,6 +3,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 const { ids } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
 
@@ -32,6 +33,21 @@ t('the page has the box for a guest, their name to be filled in and a way to sig
     assert.ok(/<form class="oc-compose"/.test(mine) && !/data-oc-guest/.test(mine), 'somebody signed in has their own box');
 });
 
+// anon-no-js-no-dead-submit: a guest's line goes only over the socket (/send is for members and ends at sign-in), so the
+// box as drawn, before any JavaScript, is closed and says how to write; a member's box posts without JavaScript.
+const composeForms = (html) => [...html.matchAll(/<form class="oc-compose"[^>]*>[\s\S]*?<\/form>/g)].map((m) => m[0]);
+const enabledPost = (f) => /<textarea\b(?![^>]*\bdisabled\b)[^>]*>/.test(f) || /<button type="submit"(?![^>]*\bdisabled\b)[^>]*>/.test(f);
+t('anon-no-js-no-dead-submit: without JavaScript a guest has no Send that ends at sign-in, and is told how to write', async () => {
+    const guest = await page(), forms = composeForms(guest);
+    assert.strictEqual(forms.length, 1);
+    assert.ok(/data-oc-guest="1"/.test(forms[0]));
+    assert.strictEqual(forms.filter(enabledPost).length, 0, 'enabledAnonPostForms: ' + forms[0]);
+    assert.match(guest, /<noscript><p class="oc-guest">Chatting as an anon needs JavaScript\. <a href="\/auth\/login\?next=%2F">Sign in<\/a> to chat without it\.<\/p><\/noscript>/);
+    const mine = composeForms(await page(`ov_token=${ann.token}`));
+    assert.strictEqual(mine.length, 1);
+    assert.ok(enabledPost(mine[0]) && !/\bdisabled\b/.test(mine[0]), 'a member\'s box still posts without JavaScript: ' + mine[0]);
+});
+
 t('a guest\'s line reaches everybody, under the name the chat gave them', async () => {
     const [guest, reader] = [await h.ws({ ip: '198.51.100.7' }), await h.ws({ ip: '198.51.100.8', token: ann.token })];
     guest.sendJson({ type: 'join' }); reader.sendJson({ type: 'join', token: ann.token });
@@ -58,6 +74,111 @@ t('what the whole room is told is not shown to everybody as their own error', as
     const own = await mod.next((m) => m.type === 'system' && m.message === 'ann has been banned.' && m.private);
     assert.strictEqual(saidToMe(own), true, 'the answer to the command is said to the one who gave it');
     for (const ws of [mod, guest]) ws.close();
+});
+
+// reconnect-identity-matches-composer: Global's own startGlobal from public/web/chat.js as it ships, in a vm with a stub
+// socket and a few stub elements. Each socket's auth frame says who it is; the box posts only as the page shows.
+function globalPage({ me = null, guest = false } = {}) {
+    const byId = new Map(), sockets = [], timers = [], errors = [];
+    const node = (tag, cls, text) => ({
+        tag, className: cls || '', textContent: text == null ? '' : String(text), id: '', disabled: false, attrs: {}, kids: [],
+        setAttribute(k, v) { this.attrs[k] = String(v); }, hasAttribute(k) { return k in this.attrs; },
+        appendChild(k) { this.kids.push(k); return k; }, addEventListener(type, fn) { (this.on ||= {})[type] = fn; },
+        remove() { if (byId.get(this.id) === this) byId.delete(this.id); },
+        insertAdjacentElement(_, n) { if (n.id) byId.set(n.id, n); return n; },
+        querySelector(sel) { return sel === 'button[type="submit"]' ? send : null; },
+        querySelectorAll() { return []; }, dispatchEvent() { return true; }, focus() {},
+    });
+    const send = node('button'), input = node('textarea'), form = node('form'), label = node('b', '', 'an anon');
+    if (guest) { send.disabled = input.disabled = true; form.setAttribute('data-oc-guest', '1'); }
+    input.value = '';
+    class FakeSocket {
+        constructor() { this.readyState = 0; this.sent = []; sockets.push(this); }
+        send(d) { this.sent.push(JSON.parse(d)); }
+        open() { this.readyState = 1; this.onopen(); }
+        frame(m) { this.onmessage({ data: JSON.stringify(m) }); }
+        drop() { this.readyState = 3; this.onclose(); }
+        chats() { return this.sent.filter((m) => m.type === 'chat').map((m) => m.message); }
+    }
+    const start = client.indexOf('  function startGlobal() {'), end = client.indexOf('  // ── A conversation ──');
+    assert.ok(start > 0 && end > start, 'the page\'s own startGlobal');
+    const ctx = vm.createContext({
+        cfg: { view: 'global', me }, form, input, feed: node('ol'), roomFeed: null, replying: null, latest: 0, reads: null,
+        el: node, showError: (text) => errors.push(text), sessionToken: () => undefined, recordChatView() {}, stopReply() {},
+        globalReads: () => ({ seen() {} }), findPanel() {}, hereList: () => ({ ask() {}, update() {} }),
+        window: { OvChatHistory: { attach() {} } }, location: { protocol: 'https:', host: 'openvibe.chat', reload() {} },
+        document: { getElementById: (id) => byId.get(id) || null, querySelector: (sel) => (sel === '[data-oc-guest-name]' && guest ? label : null), hidden: false },
+        WebSocket: FakeSocket, Event: class { constructor(type) { this.type = type; } },
+        setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
+        fetch: () => new Promise(() => {}), AbortSignal: undefined,
+    });
+    vm.runInContext(`${client.slice(start, end)}\nstartGlobal();`, ctx, { filename: 'public/web/chat.js' });
+    const submit = (text) => { input.value = text; const e = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } }; form.on.submit(e); return e; };
+    const reconnect = () => { timers.splice(0).forEach((fn) => fn.name === 'connect' && fn()); const s = sockets[sockets.length - 1]; s.open(); return s; };
+    return { sockets, submit, reconnect, send, input, label, errors, note: () => byId.get('oc-as') || null, first: () => { sockets[0].open(); return sockets[0]; } };
+}
+
+t('reconnect-identity-matches-composer: a guest\'s tab that comes back signed in does not post under the anon name it shows', async () => {
+    const p = globalPage({ guest: true });
+    assert.ok(p.input.disabled && p.send.disabled, 'closed until the socket says who it is');
+    const s1 = p.first();
+    assert.strictEqual(p.submit('too soon').defaultPrevented, true);
+    assert.deepStrictEqual(s1.chats(), [], 'nothing goes before the auth frame');
+    s1.frame({ type: 'auth', authenticated: false, username: 'anon12', user_id: null });
+    assert.strictEqual(p.label.textContent, 'anon12');
+    assert.ok(!p.input.disabled && !p.send.disabled, 'open as the anon the page names');
+    p.submit('hi as anon12');
+    assert.deepStrictEqual(s1.chats(), ['hi as anon12']);
+
+    // Signed in in another tab: the next socket presents the cookie's token and comes back as ann.
+    s1.drop();
+    const s2 = p.reconnect();
+    s2.frame({ type: 'auth', authenticated: true, username: 'ann', user_id: 7 });
+    assert.ok(p.input.disabled && p.send.disabled, 'Send is closed while the page still says anon12');
+    assert.match(p.note() && p.note().textContent, /You are signed in as ann now\. Reload the page to chat as ann\./);
+    const e = p.submit('would go out as ann');
+    assert.strictEqual(e.defaultPrevented, true, 'no native post either');
+    assert.deepStrictEqual(s2.chats(), [], 'nothing is posted as ann under the anon12 label');
+    s1.frame({ type: 'auth', authenticated: false, username: 'anon12', user_id: null });   // late, from the socket that closed
+    assert.ok(p.input.disabled && p.note(), 'a late frame from the old socket does not reopen it');
+
+    // Signed out again: an anon socket matches the page once more, under its new name.
+    s2.drop();
+    const s3 = p.reconnect();
+    s3.frame({ type: 'auth', authenticated: false, username: 'anon99', user_id: null });
+    assert.ok(!p.input.disabled && !p.note() && p.label.textContent === 'anon99');
+    p.submit('back as an anon');
+    assert.deepStrictEqual(s3.chats(), ['back as an anon']);
+});
+
+t('reconnect-identity-matches-composer: a member\'s tab posts only as that member', async () => {
+    const p = globalPage({ me: 7 });
+    assert.ok(!p.input.disabled && !p.send.disabled, 'a member\'s box is open as drawn');
+    const s1 = p.first();
+    s1.frame({ type: 'auth', authenticated: true, username: 'ann', user_id: 7 });
+    p.submit('hi from ann');
+    assert.deepStrictEqual(s1.chats(), ['hi from ann']);
+    s1.frame({ type: 'auth_revoked', reason: 'signed_out' });
+    assert.ok(p.input.disabled && /signed out/.test(p.note().textContent), 'signed out everywhere: closed at once');
+    assert.strictEqual(p.submit('after the revoke').defaultPrevented, true);
+    s1.drop();
+    const s2 = p.reconnect();
+    s2.frame({ type: 'auth', authenticated: false, username: 'anon3', user_id: null });
+    assert.ok(p.input.disabled && /not signed in here any more/.test(p.note().textContent));
+    p.submit('would go out as anon3');
+    assert.deepStrictEqual(s2.chats(), [], 'nothing is posted as an anon from ann\'s page');
+    s2.drop();
+    const s3 = p.reconnect();
+    s3.frame({ type: 'auth', authenticated: true, username: 'bob', user_id: 8 });
+    assert.ok(p.input.disabled && /signed in as bob now/.test(p.note().textContent));
+    p.submit('would go out as bob');
+    assert.deepStrictEqual(s3.chats(), [], 'nothing is posted as bob from ann\'s page');
+    s3.drop();
+    const s4 = p.reconnect();
+    s4.frame({ type: 'auth', authenticated: true, username: 'ann', user_id: 7 });
+    assert.ok(!p.input.disabled && !p.note());
+    p.submit('ann again');
+    assert.deepStrictEqual(s4.chats(), ['ann again']);
 });
 
 t('the box keeps its guest mark, never posts without a socket, and shows why a line did not go', async () => {
