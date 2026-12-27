@@ -81,7 +81,11 @@ t('global chat reads without JavaScript; signing in shows the composer', async (
     const img = await req('GET', new URL(card[1]).pathname + new URL(card[1]).search);
     assert.strictEqual(img.status, 200);
     assert.strictEqual(img.headers.get('content-type'), 'image/jpeg');
-    assert.ok(!/id="oc-compose"/.test(r.text), 'no composer for a guest');
+    // 12-26 (#1169, the owner: "anons should be able to chat tho"): a guest has the box too, marked as a guest's, with no
+    // files, and a way to sign in to pick a name.
+    const guestForm = /<form class="oc-compose"[^>]*>/.exec(r.text);
+    assert.ok(guestForm && /id="oc-compose"/.test(guestForm[0]) && /data-oc-guest="1"/.test(guestForm[0]) && !/data-ovc-media/.test(guestForm[0]), 'a guest\'s composer: ' + (guestForm && guestForm[0]));
+    assert.match(r.text, /<a href="\/auth\/login\?next=%2F">Sign in<\/a> to pick a name\./, 'and the guest is shown where to sign in');
     const me = await req('GET', '/', { headers: cookie(alice) });
     assert.match(me.text, /id="oc-compose"/);
     assert.match(me.text, /data-ov-guide="chat.message"/, 'public composer exposes its quest control');
