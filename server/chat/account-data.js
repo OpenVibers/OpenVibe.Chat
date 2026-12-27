@@ -282,7 +282,7 @@ const COVERAGE = Object.freeze({
         ...by(['user_id', 'channel_id'], 'channel_moderators'),
         ...by(['created_by_subject_id', 'created_by'], 'channel_sounds'),
         ...by(['subject'], 'chat_app_callbacks', 'chat_app_link_tokens'),
-        // The speech allowance pause (migration 0152): when their spent AI allowance lets paid voices speak again.
+        // The speech allowance pause (migration 0154): when their spent AI allowance lets paid voices speak again.
         ...by(['subject'], 'chat_speech_allowance'),
         ...by(['subject_id', 'user_id'], 'chat_messages', 'dm_participants', 'room_messages'),
         ...by(['created_by_subject', 'created_by'], 'chat_server_invites'),
