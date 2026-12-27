@@ -120,6 +120,13 @@ t('what the streamer says in their own room stands there; with automod off the r
     await viewer.next((x) => x.type === 'chat' && x.message === `one more ${word}`);
     await h.settle(stranger);
     assert.ok(!stranger.all.some((x) => JSON.stringify(x).includes(word)));
+    // A reply to it keeps its quote in the room and loses it in Global.
+    const parent = (await h.db.get('SELECT id FROM chat_messages WHERE message = ?', [`one more ${word}`])).id;
+    await h.tick(1100);
+    v2.sendJson({ type: 'chat', message: 'an answer to that', reply_to_id: parent });
+    assert.ok((await viewer.next((x) => x.type === 'chat' && x.message === 'an answer to that')).reply_to);
+    assert.ok(!(await stranger.next((x) => x.type === 'chat' && x.message === 'an answer to that')).reply_to);
+    assert.ok(!has(await history(null, IP.stranger), 'an answer to that').reply_to);
     await h.setChannelSettings(channel, null);
     for (const ws of [host, viewer, stranger, v2]) ws.close();
 });
@@ -146,6 +153,16 @@ t('who keeps trying is held for an hour, whatever they say; deleting a held line
     await h.settle(stranger);
     assert.ok(!stranger.all.some((x) => x.type === 'chat'));
     assert.ok(has(await history(eve), 'so what do you all think') && !has(await history(bob), 'so what do you all think'));
+    // In a streamer's room too; the streamer lets it through there, and Global still holds it, words that say nothing and all.
+    const inRoom = await join('198.51.100.33', eve, { channelUserId: streamer.id });
+    inRoom.sendJson({ type: 'chat', message: 'hello from the room' });
+    const mild = await inRoom.next((x) => x.type === 'chat' && x.message === 'hello from the room');
+    const kept = async () => (await h.db.get('SELECT held, is_deleted FROM chat_messages WHERE id = ?', [mild.id]));
+    assert.deepStrictEqual([(await kept()).held, Number((await kept()).is_deleted)], ['sender', 1]);
+    assert.strictEqual((await act(streamer, mild.id, 'show')).status, 200);
+    assert.deepStrictEqual([(await kept()).held, Number((await kept()).is_deleted)], ['room-sender', 0]);
+    assert.ok(!has(await history(bob), 'hello from the room') && has(await history(admin), 'hello from the room').held.why === 'sender', 'Global goes on holding it');
+    inRoom.close();
     assert.strictEqual((await h.http('DELETE', `/api/chat/messages/${line.id}`, { token: eve.token })).status, 200);
     assert.ok(!has(await history(eve), 'so what do you all think') && !has(await history(admin), 'so what do you all think'));
     for (const ws of [stranger, e, a]) ws.close();

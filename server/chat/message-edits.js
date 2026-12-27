@@ -6,6 +6,7 @@ const wordFilter = require('./word-filter');
 const outbox = require('../events/service-outbox');
 const history = require('./history-store');
 const globalStandard = require('./global-standard');
+const { HELD_NOW } = require('./held-lines');
 const permissions = require('../auth/permissions');
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 // pg_advisory_xact_lock(EDIT_LOCK, author): one author's edits one at a time, so two edits of one run of short lines
@@ -26,7 +27,7 @@ async function globalEffect(id, userId, message) {
     const rows = [...before.reverse(), ...after];
     const kept = (list) => new Set(globalStandard.filterFeed(list).map((r) => Number(r.id)));
     const was = kept(rows);
-    const edited = rows.map((r) => (Number(r.id) === id ? { ...r, message, held: r.held === 'ok' || r.held === 'room' ? null : r.held } : r));   // an admin let the old words through, not these
+    const edited = rows.map((r) => (Number(r.id) === id ? { ...r, message, held: HELD_NOW(r.held) ? r.held : r.held === 'room-sender' ? 'sender' : null } : r));   // an admin let the old words through, not these
     const now = kept(edited), why = globalStandard.sift(edited).held.get(edited.find((r) => Number(r.id) === id)) || null;
     return { shown: now.has(id), why, retract: [...was].filter((x) => x !== id && !now.has(x)) };
 }
@@ -35,7 +36,7 @@ function error(status, message) { const e = new Error(message); e.status = statu
 async function edit(id, user, text, { now = Date.now() } = {}) {
     const row = await db.get('SELECT * FROM chat_messages WHERE id = ?', [id]);
     // A line Global holds back (held-lines.js) is still there for its writer, so it can be edited; it stays held.
-    const wasHeld = !!row && !!row.is_deleted && !!row.held && !['ok', 'room'].includes(row.held);
+    const wasHeld = !!row && !!row.is_deleted && HELD_NOW(row.held);
     if (!row || (row.is_deleted && !wasHeld) || row.message_type !== 'chat' || require('./expiry').expired(row.auto_delete_at, now)) throw error(404, 'No such message');
     if (!user || Number(row.user_id) !== Number(user.id)) throw error(403, 'Only the author can edit this');
     if (!Number.isFinite(millis(row.timestamp)) || now - millis(row.timestamp) > WINDOW_MS) throw error(403, 'Messages can be edited for 24 hours');
@@ -66,7 +67,7 @@ async function edit(id, user, text, { now = Date.now() } = {}) {
             ({ shown: globalShown, retract: globalRetract, why } = effect);
         }
         if (hides && globalRetract.length) await db.holdLines(globalRetract, 'word');
-        const changed = await db.run(`UPDATE chat_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'mentions', mentions, 'edited_at', COALESCE(edited_at, timestamp))), message = ?, card = ?, edited_at = ?, mentions = ?::jsonb, is_filtered = ?, held = CASE WHEN held IN ('ok', 'room') THEN NULL ELSE held END WHERE id = ? AND ${wasHeld ? 'is_deleted = 1 AND held IS NOT NULL' : 'is_deleted = 0'}`, [message, linkCards.toJson(card), editedAt, mentions.length ? JSON.stringify(mentions) : null, isFiltered, id]);
+        const changed = await db.run(`UPDATE chat_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'mentions', mentions, 'edited_at', COALESCE(edited_at, timestamp))), message = ?, card = ?, edited_at = ?, mentions = ?::jsonb, is_filtered = ?, held = CASE WHEN held IN ('ok', 'room') THEN NULL WHEN held = 'room-sender' THEN 'sender' ELSE held END WHERE id = ? AND ${wasHeld ? 'is_deleted = 1 AND held IS NOT NULL' : 'is_deleted = 0'}`, [message, linkCards.toJson(card), editedAt, mentions.length ? JSON.stringify(mentions) : null, isFiltered, id]);
         if (!changed.changes) throw error(404, 'No such message');
         await linkPreviews.replaceForEdit('chat', id);
         // Held where it was said: nobody else hears of the new words, only that the line is gone.
