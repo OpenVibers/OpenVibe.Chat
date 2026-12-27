@@ -18,9 +18,15 @@
  *     the newest version acknowledges nothing, and Media's reader switch is not turned on while any row is queued, a
  *     change committed after the last pass included (12-27 review of #942, point 2).
  *
+ *   - today's Media writes every send as it arrives and turns its reader switch on as soon as an activation arrives,
+ *     whatever Chat then makes of its plain answer: Chat asks first (a send naming no ref) and sends such a Media
+ *     clears only, never an owner and never the activation, and a pass over the queue sends every page of it, not
+ *     only the first 200 rows again and again (12-27 review of #942, points 1-3).
+ *
  * The stub Media below is the one the companion change (OpenVibe.Media) must be: a send with a version is applied per
- * ref only over a lower stored version (a clear keeps its version), and its answer says versioned: true; a send without
- * one is applied as today's Media applies every write, in arrival order. `legacy` makes it today's Media.
+ * ref only over a lower stored version (a clear keeps its version), and its answer says versioned: true, also to a send
+ * naming no ref; a send without one is applied as today's Media applies every write, in arrival order. `legacy` makes
+ * it today's Media.
  */
 const assert = require('assert');
 const http = require('http');
@@ -35,9 +41,11 @@ let failRef = null;   // a ref (kind:id) whose posts Media refuses while the oth
 let loseReply = false;   // Media applies the post, then the connection drops before its answer
 let stall = null;   // a function: Media takes the post, tells it, and applies it only when the test says (stalled)
 let legacy = false;   // today's Media: applies every write as it arrives and does not say it keeps the newest version
+let readsActive = false;   // Media's reader switch: today's Media turns it on as soon as an activation arrives
 const stalled = [];
 const stalledBodies = [];
 const posts = [];
+const probes = [];   // Chat's questions whether Media keeps versions (a send naming no ref)
 const sv = () => require('../server/web/server-views');
 const servers = () => require('../server/rooms/servers');
 /** The owner Media holds for a ref now: the last accepted write (null when cleared, undefined when never written). */
@@ -88,6 +96,7 @@ t('boot', async () => {
                 let body = {};
                 try { body = JSON.parse(raw); } catch { /* not JSON */ }
                 if (mediaStatus !== 200 || (failRef && (body.refs || []).some((r) => `${r.kind}:${r.id}` === failRef))) { res.statusCode = mediaStatus !== 200 ? mediaStatus : 503; res.end('{"error":"down"}'); return; }
+                if (body.probe === true && !(body.refs || []).length && !body.activate) { probes.push(body); res.end(legacy ? '{"ok":true,"updated":0}' : '{"ok":true,"versioned":true}'); return; }
                 if (stall) {
                     const told = stall;
                     stall = null;
@@ -98,6 +107,7 @@ t('boot', async () => {
                 }
                 posts.push(body);
                 apply(body);
+                if (body.activate === true) readsActive = true;
                 if (loseReply) { req.socket.destroy(); return; }
                 res.end(legacy ? '{"ok":true}' : '{"ok":true,"versioned":true}');
                 return;
@@ -432,6 +442,107 @@ t('a failed owner read sends nothing and keeps the rows; refs Media would never 
     assert.strictEqual(await sv().flushOwnershipOutbox(), true);
     assert.strictEqual(await outboxAll(), 0, 'the unsendable refs are gone too');
     assert.strictEqual(heldOf('server', s.server.slug), ann.subject_id, 'the server is still public: its owner stays');
+});
+
+t('today\'s Media is never sent an owner, so a bind it takes late can never land over a later clear', async () => {
+    const s = await fresh('Never Late', bob);
+    const actor = { id: bob.id, subject_id: bob.subject_id, username: bob.username };
+    legacy = true;
+    // A page binds the owner; were it sent, Media would take it and apply it only after Chat stopped waiting.
+    let abort = null;
+    const fetchImpl = (url, o) => {
+        const ac = new AbortController();
+        abort = () => ac.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+        return fetch(url, { ...o, signal: ac.signal });
+    };
+    stall = () => abort();
+    stalledBodies.length = 0;
+    const before = posts.length;
+    const asked = probes.length;
+    try {
+        sv().resetOwnershipCache();
+        assert.strictEqual(await sv().syncOwnership(sv().ownershipRefsForServer(s.server, s.rooms, bob.subject_id), { fetchImpl }), false, 'nothing was bound');
+        stall = null;   // (only a send of refs would have been held)
+        assert.ok(probes.length > asked, 'Chat asked Media whether it keeps versions');
+        await servers().update(await servers().bySlug(s.server.slug), actor, { visibility: 'private' });
+        // Media's slow handler resumes after the withdrawal, if it was ever given a bind.
+        while (stalled.length) stalled.shift()();
+        const sent = [...posts.slice(before), ...stalledBodies].flatMap((p) => p.refs || []);
+        assert.deepStrictEqual(sent.filter((r) => r.owner), [], 'no send to today\'s Media named an owner');
+        expectCleared(s, 'after the withdrawal and anything that came late');
+    } finally { stall = null; legacy = false; }
+    sv().resetOwnershipCache();
+    assert.strictEqual(await sv().flushOwnershipOutbox(), true);
+    assert.strictEqual(await outboxAll(), 0);
+});
+
+t('a transfer queued while Media is today\'s is sent as a clear: the former owner is never left bound', async () => {
+    const s = await fresh('Moved Old', dee);
+    sv().resetOwnershipCache();
+    assert.strictEqual(await sv().syncOwnership(sv().ownershipRefsForServer(s.server, s.rooms, dee.subject_id)), true);
+    for (const [k, id] of refsOf(s)) assert.strictEqual(heldOf(k, id), dee.subject_id, `${k}:${id} is bound to its owner`);
+    legacy = true;
+    const before = posts.length;
+    try {
+        // The owner is now someone else (as a transfer leaves it) and the change queues the server's refs.
+        await h.db.run('UPDATE chat_servers SET owner_subject = ? WHERE id = ?', [bob.subject_id, s.server.id]);
+        await sv().queueOwnership(sv().ownershipRefsForServer(s.server, s.rooms, null));
+        assert.strictEqual(await sv().flushOwnershipOutbox(), false, 'today\'s Media acknowledges nothing');
+        expectCleared(s, 'the former owner is out');
+        assert.deepStrictEqual(posts.slice(before).flatMap((p) => p.refs || []).filter((r) => r.owner), [], 'the new owner is not written to it either');
+        assert.ok(await outbox('server', s.server.slug) >= 1, 'the bind of the new owner is still owed');
+    } finally { legacy = false; }
+    sv().resetOwnershipCache();
+    assert.strictEqual(await sv().flushOwnershipOutbox(), true);
+    for (const [k, id] of refsOf(s)) assert.strictEqual(heldOf(k, id), bob.subject_id, `${k}:${id} is the new owner's once Media keeps versions`);
+    assert.strictEqual(await outboxAll(), 0);
+});
+
+t('with today\'s Media every pass sends every queued revocation, not the first 200 rows again and again', async () => {
+    const refs = Array.from({ length: 201 }, (_, i) => ({ kind: 'room', id: String(990001 + i), owner: null }));
+    for (const r of refs) held.set(`room:${r.id}`, bob.subject_id);   // bound once, for rooms that are gone now
+    await sv().queueOwnership(refs);
+    legacy = true;
+    try {
+        for (let pass = 1; pass <= 3; pass++) {
+            for (const r of refs) held.set(`room:${r.id}`, bob.subject_id);
+            const before = posts.length;
+            assert.strictEqual(await sv().flushOwnershipOutbox(), false, `pass ${pass}: nothing acknowledged`);
+            const sent = new Set(posts.slice(before).flatMap((p) => p.refs || []).map((r) => r.id));
+            assert.strictEqual(sent.size, 201, `pass ${pass} sent all 201 refs`);
+            assert.ok(sent.has('990201'), `pass ${pass} sent the 201st`);
+            for (const r of refs) assert.strictEqual(heldOf('room', r.id), null, `pass ${pass}: room ${r.id} is nobody's`);
+            assert.strictEqual(await outboxAll(), 201, 'the rows stay for a Media that keeps versions');
+        }
+    } finally { legacy = false; }
+    assert.strictEqual(await sv().flushOwnershipOutbox(), true, 'versioned answers drain both pages');
+    assert.strictEqual(await outboxAll(), 0);
+    const before = posts.length;
+    assert.strictEqual(await sv().flushOwnershipOutbox(), true);
+    assert.strictEqual(posts.length, before, 'an empty queue sends nothing');
+});
+
+t('an empty backfill never sends today\'s Media the activation; a Media that keeps versions gets it', async () => {
+    const db = require('../server/db/database');
+    const read = db.all;
+    // No public server or room to backfill, nothing queued: the pass is complete at once.
+    db.all = async (sql, params) => (/FROM chat_servers WHERE visibility = 'public'|FROM rooms WHERE server_id IS NULL AND visibility = 'public'/.test(sql) ? [] : read.call(db, sql, params));
+    try {
+        assert.strictEqual(await outboxAll(), 0);
+        readsActive = false;
+        legacy = true;
+        const before = posts.length;
+        const asked = probes.length;
+        let out;
+        try { out = await sv().backfillOwnership({ resetCursor: true }); } finally { legacy = false; }
+        assert.deepStrictEqual([out.ok, out.capped, out.refs, out.activated], [true, false, 0, false], JSON.stringify(out));
+        assert.ok(probes.length > asked, 'Chat asked first');
+        assert.ok(!posts.slice(before).some((p) => p.activate === true), 'no activation was sent');
+        assert.strictEqual(readsActive, false, 'today\'s Media\'s reader switch stays off');
+        const done = await sv().backfillOwnership({ resetCursor: true });
+        assert.strictEqual(done.activated, true);
+        assert.strictEqual(readsActive, true, 'a Media that keeps versions turns it on');
+    } finally { db.all = read; }
 });
 
 t.run(async () => { if (media) await new Promise((r) => media.close(r)); if (h && h.close) await h.close(); });

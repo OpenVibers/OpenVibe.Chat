@@ -159,55 +159,98 @@ function ownerRefs(refs) {
  * Media may still apply a send Chat stopped waiting for (timed out, reply lost) after a later send was acknowledged;
  * the later one read its owners after the earlier one took its version, so it carries the higher one, and Media writes a
  * ref only over a lower version: the late send of an old owner never lands over a later clear, however late it comes.
- * Only an answer that says so (versioned: true) is an acceptance: a Media that applies every write in arrival order
- * could still let such a send land, so its answers acknowledge nothing (the outbox keeps its rows and sends them again
- * each pass, and the reader switch stays off).
+ * Only an answer that says so (versioned: true) is an acceptance. A Media that applies every write in arrival order
+ * (today's) is never sent an owner at all, only clears (see sendOwnership), and its answers acknowledge nothing: the
+ * outbox keeps its rows and sends every page of them again each pass, and the reader switch is never sent to it.
  */
 async function syncOwnership(refs, opts = {}) {
+    return (await sendOwnership(refs, opts)) === 'accepted';
+}
+
+/**
+ * syncOwnership's send, with Media's answer told apart: 'accepted' (Media said it keeps the newest version and every
+ * ref went with its real owner), 'applied' (a 2xx that is no acceptance: Media took what was sent, but either does not
+ * say it keeps versions or got clears in place of owners), 'failed' (nothing is known: refused, timed out, reply lost,
+ * no version or no owner read).
+ *
+ * A send that names an owner goes only to a Media that has just said it keeps the newest version (versionedMedia): a
+ * Media that applies every write as it arrives would let such a send, answered late or never, land over a later clear
+ * and give the former owner back their real numbers. Such a Media gets clears only, which no late arrival can turn
+ * into anyone's access: the refs that are nobody's now, and with opts.clearWhenUnversioned (the outbox: a withdrawal,
+ * a transfer, an archive) every ref as nobody's, so a transfer never leaves the former owner bound.
+ */
+async function sendOwnership(refs, opts = {}) {
     let list = ownerRefs(refs);
-    if (!list.length) return false;
+    if (!list.length) return 'failed';
     const release = await acquireOwnerLocks(list.map((r) => `${r.kind}:${r.id}`));
     try {
         // The version first, the owners after: a change committed before this read is seen by it (see above).
         let version;
-        try { version = await nextOwnershipVersion(); } catch { return false; }
+        try { version = await nextOwnershipVersion(); } catch { return 'failed'; }
         if (typeof opts.current === 'function') {
             let read;
-            try { read = ownerRefs(await opts.current()); } catch { return false; }
+            try { read = ownerRefs(await opts.current()); } catch { return 'failed'; }
             const keys = new Set(list.map((r) => `${r.kind}:${r.id}`));
             list = read.filter((r) => keys.has(`${r.kind}:${r.id}`));
-            if (!list.length) return true;   // none of them is there any more: nothing to bind
+            if (!list.length) return 'accepted';   // none of them is there any more: nothing to bind
         }
         const now = Date.now();
-        const fresh = opts.force ? list : list.filter((r) => {
+        let fresh = opts.force ? list : list.filter((r) => {
             const state = _ownersSynced.get(`${r.kind}:${r.id}`);
             return !(state && state.owner === (r.owner || '') && now - state.at < OWNER_TTL_MS);
         });
-        if (!fresh.length) return true;
-        const fetchImpl = opts.fetchImpl || globalThis.fetch;
-        const timeoutMs = opts.timeoutMs || 1000;
-        const forget = () => { for (const r of fresh) _ownersSynced.delete(`${r.kind}:${r.id}`); return false; };
-        try {
-            const auth = await authHeadersFor(opts);
-            if (!auth) return false;
-            const base = String(opts.mediaUrl || (config.media && config.media.baseUrl) || 'http://127.0.0.1:4100').replace(/\/+$/, '');
-            const res = await fetchImpl(`${base}/internal/views/chat-ownership`, {
-                method: 'POST',
-                headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...auth },
-                body: JSON.stringify({ refs: fresh, version }),
-                signal: AbortSignal.timeout(timeoutMs),
-            });
-            if (!await acceptedVersioned(res)) return forget();
-            for (const r of fresh) {
-                if (_ownersSynced.size > 5000) _ownersSynced.clear();
-                // One current owner per ref: an A→B→A transfer inside the TTL must still tell Media about the final A.
-                _ownersSynced.set(`${r.kind}:${r.id}`, { owner: r.owner || '', at: now });
+        if (!fresh.length) return 'accepted';
+        const forget = () => { for (const r of fresh) _ownersSynced.delete(`${r.kind}:${r.id}`); };
+        // Only clears go to a Media that has not said it keeps versions: no owner is ever written there.
+        let partial = false;
+        if (fresh.some((r) => r.owner)) {
+            const media = await versionedMedia(version, opts);
+            if (media === 'failed') { forget(); return 'failed'; }
+            if (media === 'unversioned') {
+                forget();
+                partial = true;
+                fresh = opts.clearWhenUnversioned ? fresh.map((r) => ({ ...r, owner: null })) : fresh.filter((r) => !r.owner);
+                if (!fresh.length) return 'applied';
             }
-            return true;
-        } catch {
-            return forget();
         }
+        const res = await postOwnership({ refs: fresh, version }, opts);
+        if (res === 'failed') { forget(); return 'failed'; }
+        if (res !== 'versioned' || partial) { forget(); return 'applied'; }
+        for (const r of fresh) {
+            if (_ownersSynced.size > 5000) _ownersSynced.clear();
+            // One current owner per ref: an A→B→A transfer inside the TTL must still tell Media about the final A.
+            _ownersSynced.set(`${r.kind}:${r.id}`, { owner: r.owner || '', at: now });
+        }
+        return 'accepted';
     } finally { release(); }
+}
+
+/** One POST to Media's ownership route → 'versioned' | 'unversioned' (a 2xx that does not say so) | 'failed'. */
+async function postOwnership(body, opts = {}) {
+    const fetchImpl = opts.fetchImpl || globalThis.fetch;
+    const timeoutMs = opts.timeoutMs || 1000;
+    try {
+        const auth = await authHeadersFor(opts);
+        if (!auth) return 'failed';
+        const base = String(opts.mediaUrl || (config.media && config.media.baseUrl) || 'http://127.0.0.1:4100').replace(/\/+$/, '');
+        const res = await fetchImpl(`${base}/internal/views/chat-ownership`, {
+            method: 'POST',
+            headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...auth },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!res || !res.ok) return 'failed';
+        return await acceptedVersioned(res) ? 'versioned' : 'unversioned';
+    } catch { return 'failed'; }
+}
+
+/**
+ * Whether Media keeps the newest version of each ref, asked right before each send that names an owner and before the
+ * activation, with a send that names no ref (today's Media applies nothing for it and answers a plain ok). Never kept:
+ * a Media put back to an older release is asked again by the next send. → 'versioned' | 'unversioned' | 'failed'.
+ */
+async function versionedMedia(version, opts = {}) {
+    return await postOwnership({ refs: [], version, probe: true }, opts);
 }
 
 /**
@@ -301,25 +344,20 @@ function resetOwnershipCache() {
 
 /**
  * Activate Media's staged Chat ownership reader switch after a complete trusted backfill, never while the outbox holds a
- * row. Best effort: returns true when Media accepted it and said it keeps the newest version of each ref. Never throws.
+ * row, and only on a Media that has just said it keeps the newest version of each ref: today's Media turns the switch
+ * on as soon as the request arrives, whatever Chat makes of its answer, so it is asked first with a send that names no
+ * ref and is never sent the activation. Best effort: returns true when Media accepted it and said it keeps the newest
+ * version of each ref. Never throws.
  */
 async function activateOwnership(opts = {}) {
-    const fetchImpl = opts.fetchImpl || globalThis.fetch;
-    const timeoutMs = opts.timeoutMs || 1000;
     try {
         // A change committed since the last pass (its own flush still on its way) holds the switch too: readers must not
         // see a binding Chat has withdrawn. A failed read is not "nothing queued".
         if (await require('../db/database').get('SELECT id FROM views_ownership_outbox LIMIT 1')) return false;
-        const auth = await authHeadersFor(opts);
-        if (!auth) return false;
-        const base = String(opts.mediaUrl || (config.media && config.media.baseUrl) || 'http://127.0.0.1:4100').replace(/\/+$/, '');
-        const res = await fetchImpl(`${base}/internal/views/chat-ownership`, {
-            method: 'POST',
-            headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...auth },
-            body: JSON.stringify({ refs: [], activate: true }),
-            signal: AbortSignal.timeout(timeoutMs),
-        });
-        return await acceptedVersioned(res);
+        let version;
+        try { version = await nextOwnershipVersion(); } catch { return false; }
+        if (await versionedMedia(version, opts) !== 'versioned') return false;
+        return await postOwnership({ refs: [], activate: true, version }, opts) === 'versioned';
     } catch { return false; }
 }
 
@@ -420,11 +458,14 @@ async function refsOfRooms(roomIds) {
 
 async function drainOutbox(opts) {
     const db = require('../db/database');
-    // Keyset pages: a page never starts at the first row again.
+    // Keyset pages: a page never starts at the first row again. A page Media took without acknowledging it (today's
+    // Media: clears only, see sendOwnership) keeps its rows, and the pass goes on to the next page: every queued
+    // revocation reaches Media on every pass, not only the first page's.
     let after = 0;
+    let complete = true;
     for (;;) {
         const rows = await db.all('SELECT id, kind, ref_id FROM views_ownership_outbox WHERE id > ? ORDER BY id LIMIT ?', [after, OUTBOX_BATCH]);
-        if (!rows.length) return true;
+        if (!rows.length) return complete;
         after = Number(rows[rows.length - 1].id);
         const valid = new Set(ownerRefs(rows.map((r) => ({ kind: r.kind, id: r.ref_id, owner: null }))).map((r) => `${r.kind}:${r.id}`));
         const byKey = new Map();
@@ -439,13 +480,14 @@ async function drainOutbox(opts) {
         let done = dead;
         if (sent.length) {
             const refs = sent.map((x) => x.ref);
-            const ok = await syncOwnership(refs, { ...opts, force: true, current: () => currentOwners(refs) });
-            if (!ok) return false;
-            done = done.concat(sent.flatMap((x) => x.ids));
+            const answer = await sendOwnership(refs, { ...opts, force: true, clearWhenUnversioned: true, current: () => currentOwners(refs) });
+            if (answer === 'failed') return false;
+            if (answer === 'accepted') done = done.concat(sent.flatMap((x) => x.ids));
+            else complete = false;
         }
         // Only the rows this pass read go: a change committed meanwhile keeps its own row for the next pass.
         if (done.length) await db.run(`DELETE FROM views_ownership_outbox WHERE id IN (${done.map(() => '?').join(',')})`, done);
-        if (rows.length < OUTBOX_BATCH) return true;
+        if (rows.length < OUTBOX_BATCH) return complete;
     }
 }
 

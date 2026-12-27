@@ -26,6 +26,9 @@ let holdOwnership = false;
 const held = [];
 const heldWaiters = [];
 /** Resolves once Media holds n ownership POSTs that pass `which` (an event, not a timer). */
+/** Chat's question whether Media keeps versions (server-views.js versionedMedia): not a send of refs. */
+const isProbe = (init = {}) => JSON.parse(init.body || '{}').probe === true;
+const versionedAnswer = { ok: true, status: 200, json: async () => ({ ok: true, versioned: true }) };
 const heldCount = (n, which = () => true) => (held.filter(which).length >= n ? Promise.resolve()
     : new Promise((r) => heldWaiters.push(() => heldCount(n, which).then(r))));
 
@@ -40,8 +43,11 @@ t('boot', async () => {
             let raw = '';
             req.on('data', (c) => { raw += c; });
             req.on('end', () => {
-                let refs = [];
-                try { refs = JSON.parse(raw).refs || []; } catch { /* not JSON */ }
+                let body = {};
+                try { body = JSON.parse(raw); } catch { /* not JSON */ }
+                // Media's answer to Chat's question whether it keeps versions (server-views.js versionedMedia) is not held.
+                if (body.probe === true) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"ok":true,"versioned":true}'); return; }
+                const refs = body.refs || [];
                 held.push({ res, refs });
                 for (const w of heldWaiters.splice(0)) w();
             });
@@ -118,6 +124,7 @@ t('syncOwnership binds trusted chat refs through Chat\'s service principal and c
     resetOwnershipCache();
     const calls = [];
     const fetchImpl = async (url, init = {}) => {
+        if (isProbe(init)) return versionedAnswer;
         calls.push({ url: String(url), method: init.method, headers: init.headers || {}, body: JSON.parse(init.body || '{}') });
         return { ok: true, status: 200, json: async () => ({ ok: true, updated: 2, versioned: true }) };
     };
@@ -172,6 +179,7 @@ t('syncOwnership serializes concurrent transfers for one ref so an older request
     const calls = [];
     let releaseFirst = null;
     const fetchImpl = (url, init = {}) => {
+        if (isProbe(init)) return Promise.resolve(versionedAnswer);
         const refs = JSON.parse(init.body || '{}').refs || [];
         calls.push(refs);
         if (calls.length === 1) {
@@ -406,6 +414,7 @@ t('the page path reads the owner again right before it sends: a server withdrawn
     let firstSent = null;
     const firstOnItsWay = new Promise((r) => { firstSent = r; });
     const fetchImpl = (url, init = {}) => {
+        if (isProbe(init)) return Promise.resolve(versionedAnswer);
         sent.push(JSON.parse(init.body || '{}').refs || []);
         if (sent.length === 1) return new Promise((resolve) => { answerFirst = () => resolve({ ok: true, status: 200, json: async () => ({ ok: true, versioned: true }) }); firstSent(); });
         return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, versioned: true }) });
