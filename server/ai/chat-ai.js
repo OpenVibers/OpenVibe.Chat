@@ -41,6 +41,7 @@ const USER_MAX_PER_TICK = 2;                    // cap LLM calls per tick
 const USER_PASS_EVERY_MS = 3 * 60 * 1000;       // throttle the (heavier) user discovery scan
 const USER_STALE_MS = 24 * 60 * 60 * 1000;      // refresh a lagging user at least daily
 const USER_DISCOVERY_LOOKBACK_DAYS = 14;        // bound the discovery GROUP BY
+const USER_CHECKED_MAX = 500;                   // people remembered as "nothing to read up to this line"
 
 // Rooms and Live channels (plan 2026-11-10, part 2): the same one-room summary, one or two rooms per
 // pass, and only when there were new messages — the summary is a room's read, not a site-wide one.
@@ -444,6 +445,24 @@ async function _channelPass() {
 }
 
 // ── PER-USER ─────────────────────────────────────────────────────────────────
+// A chatter read up to a line and found with nothing the profile may use (no line allowed for AI on Network): uid →
+// { maxId, at }. The pass leaves them out until they say a newer line or a day has passed, so they do not take the
+// pass's slots from the people who allowed it. In this process only, and bounded (the oldest goes first).
+const _userChecked = new Map();
+function _markUserChecked(uid, maxId, now = Date.now()) {
+    const id = Number(maxId) || 0;
+    if (!id) return;
+    _userChecked.delete(Number(uid));
+    while (_userChecked.size >= USER_CHECKED_MAX) _userChecked.delete(_userChecked.keys().next().value);
+    _userChecked.set(Number(uid), { maxId: id, at: now });
+}
+function _userSkipped(c, now = Date.now()) {
+    const seen = _userChecked.get(Number(c.uid));
+    if (!seen) return false;
+    if (Number(c.max_id) > seen.maxId || now - seen.at >= USER_STALE_MS) { _userChecked.delete(Number(c.uid)); return false; }
+    return true;
+}
+
 async function _refreshUser(uid, maxId) {
     // Off: none made. Only lines after the last forget (back from off, or a line removed on request): a removed line is never
     // read back in. A lookup that fails throws, so nothing is made then either.
@@ -457,13 +476,18 @@ async function _refreshUser(uid, maxId) {
     let dayRows = await db.getChatMessagesForAi({ afterId: began.after, sinceTs: dayStart, userId: uid, order: 'asc', limit: MAX_BATCH_MESSAGES });
     let has24h = dayRows.length > 0;
     if (!dayRows.length) dayRows = await db.getChatMessagesForAi({ afterId: began.after, userId: uid, order: 'desc', limit: 80 });
-    if (!dayRows.length) return false;
+    if (!dayRows.length) { _markUserChecked(uid, maxId); return false; }
 
     // A personal profile is still AI training use: respect the same Network consent as the shared
     // summaries, and erase the cached profile if consent was withdrawn (or cannot be verified).
-    dayRows = await consent.filterRows(dayRows);
+    // Only an answer marks them read: when Network could not be asked they are tried again next pass.
+    const readUpTo = maxId || Number(dayRows[dayRows.length - 1].id) || 0;
+    let answered = true;
+    try { dayRows = await consent.filterRows(dayRows, { strict: true }); }
+    catch { dayRows = []; answered = false; }
     if (!dayRows.length) {
         await db.deleteChatAiSubjectMemory(uid);
+        if (answered) _markUserChecked(uid, readUpTo);
         return false;
     }
 
@@ -509,11 +533,16 @@ async function _userPass() {
     const staleCutoff = _sqlTime(Date.now() - USER_STALE_MS);
     const sinceTs = _sqlTime(Date.now() - USER_DISCOVERY_LOOKBACK_DAYS * 86400000);
     let candidates = [];
+    // Room for every person left out below, so they never use up the pass's USER_MAX_PER_TICK refreshes.
+    const limit = USER_MAX_PER_TICK + _userChecked.size;
     try {
-        candidates = await db.getUsersNeedingChatAi({ threshold: USER_MSG_THRESHOLD, staleCutoffIso: staleCutoff, sinceTs, limit: USER_MAX_PER_TICK });
+        candidates = await db.getUsersNeedingChatAi({ threshold: USER_MSG_THRESHOLD, staleCutoffIso: staleCutoff, sinceTs, limit });
     } catch (e) { console.warn('[ChatAI] user discovery failed:', e.message); return; }
+    let tried = 0;
     for (const c of candidates) {
-        if (!c.uid) continue;
+        if (tried >= USER_MAX_PER_TICK) break;
+        if (!c.uid || _userSkipped(c)) continue;
+        tried++;
         try { await _refreshUser(c.uid, c.max_id); }
         catch (e) { console.warn(`[ChatAI] user ${c.uid} refresh failed:`, e.message); }
     }
@@ -753,7 +782,7 @@ async function getAnonInsight(anonId) {
 }
 
 module.exports = {
-    start, stop, _tick, _msgData, _topics, _people, _refreshGlobal, _refreshRoom, _refreshChannel, _roomPass, _channelPass, _refreshUser, _refreshRelayUser, WORKFLOW_GLOBAL,
+    start, stop, _tick, _msgData, _topics, _people, _refreshGlobal, _refreshRoom, _refreshChannel, _roomPass, _channelPass, _refreshUser, _userPass, _userChecked, _refreshRelayUser, WORKFLOW_GLOBAL,
     getGlobalInsight, getVerifiedGlobalSummary, getUserInsight, getRelayUserInsight, getAnonInsight,
     WORKFLOW_PROFILE,
 };

@@ -721,4 +721,61 @@ t('Global timeline and overview leave out the lines of an unlisted stream', asyn
     }
 });
 
+t('people who did not allow AI use do not hold up the profiles of the people who did', async () => {
+    const consent = require('../server/net/consent');
+    consent._reset();
+    chatAi._userChecked.clear();
+    const carl = h.addUser('carl', { subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2B1' });
+    const dora = h.addUser('dora', { subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2B2' });
+    const erin = h.addUser('erin', { subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2B3' });
+    for (const u of [carl, dora, erin]) await h.ctx.upsertUser(h.live.users.get(u.id));
+    h.consent.allowed.add(erin.subject_id);   // carl and dora left AI use off, as every account starts
+    // Only these three are in the pass's window: the lines of the earlier tests are moved out of it.
+    await db.run('UPDATE chat_messages SET timestamp = ? WHERE user_id IS NOT NULL AND user_id <> ALL(?)', [sqliteNow(-30 * 86400e3), [carl.id, dora.id, erin.id]]);
+    for (let i = 0; i < 30; i++) { await msg({ user_id: carl.id, username: 'carl', message: `carl line ${i}` }); await msg({ user_id: dora.id, username: 'dora', message: `dora line ${i}` }); }
+    const erinLine = await msg({ user_id: erin.id, username: 'erin', message: 'erin talks about gardens' });
+    // Erin's profile is two days old: due for its daily refresh.
+    await db.upsertChatAiSummary({ scope: 'user', subject_id: erin.id, window: 'rolling', overview: 'old', memory_json: '', timeline_json: '[]', last_message_id: erinLine - 1 });
+    await db.run("UPDATE chat_ai_summaries SET updated_at = ? WHERE scope = 'user' AND subject_id = ?", [sqliteNow(-2 * 86400e3), erin.id]);
+    aiClient._setClient({ runs: { create: async () => ({ run: { status: 'failed' } }) } });   // the extractive profile
+    const erased = new Map();
+    const real = db.deleteChatAiSubjectMemory;
+    db.deleteChatAiSubjectMemory = async (uid, ...rest) => { erased.set(uid, (erased.get(uid) || 0) + 1); return real(uid, ...rest); };
+    const erinFresh = async () => {
+        const row = await db.getChatAiSummary('user', erin.id, 'rolling');
+        return !!row && Number(row.last_message_id) >= erinLine;
+    };
+    try {
+        await chatAi._userPass();
+        assert.deepStrictEqual([erased.get(carl.id), erased.get(dora.id)], [1, 1], 'the first pass reads the two busy chatters');
+        assert.strictEqual(await erinFresh(), false);
+        await chatAi._userPass();
+        assert.strictEqual(await erinFresh(), true, 'the next pass refreshes the person who allowed it');
+        assert.deepStrictEqual([erased.get(carl.id), erased.get(dora.id)], [1, 1], 'nothing new from carl and dora: not read again');
+
+        // Network cannot be asked: carl's new line is read, and he is tried again on the next pass.
+        await msg({ user_id: carl.id, username: 'carl', message: 'carl again' });
+        consent._reset();
+        h.consent.down = true;
+        await chatAi._userPass();
+        assert.strictEqual(erased.get(carl.id), 2, 'a newer line brings him back');
+        await chatAi._userPass();
+        assert.strictEqual(erased.get(carl.id), 3, 'a check that failed does not count as read');
+        h.consent.down = false;
+        consent._reset();
+        await chatAi._userPass();
+        assert.strictEqual(erased.get(carl.id), 4);
+        await chatAi._userPass();
+        assert.strictEqual(erased.get(carl.id), 4, 'answered: left out again');
+        chatAi._userChecked.get(carl.id).at -= 25 * 3600e3;   // a day later
+        await chatAi._userPass();
+        assert.strictEqual(erased.get(carl.id), 5, 'checked again after a day');
+    } finally {
+        db.deleteChatAiSubjectMemory = real;
+        h.consent.down = false;
+        consent._reset();
+        chatAi._userChecked.clear();
+    }
+});
+
 t.run(async () => { try { chatAi.stop(); } catch { /* */ } });

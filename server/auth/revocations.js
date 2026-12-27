@@ -12,6 +12,17 @@
 const db = require('../db/database');
 
 const cache = new Map(); // subject → valid_after ms (0 = none known)
+let generation = 0;      // moves on each time the cache is emptied
+
+// Cutoffs only move forward: the cache never takes a lower one than it holds. A value read or written before the cache was
+// emptied is not kept (another write may have gone in meanwhile); the next check reads the table.
+function _remember(subject, ms, gen) {
+    if (gen !== generation) return;
+    const held = cache.get(subject);
+    if (held !== undefined && held >= ms) return;
+    if (held === undefined && cache.size > 50000) { cache.clear(); generation++; return; }
+    cache.set(subject, ms);
+}
 
 // The table is in migrations/0001_initial.sql (PostgreSQL); nothing is created at runtime. Kept for callers.
 function ensureSchema() {}
@@ -21,22 +32,32 @@ async function cutoffFor(subject) {
     if (!subject) return 0;
     if (cache.has(subject)) return cache.get(subject);
     ensureSchema();
+    const gen = generation;
     const row = await db.get('SELECT valid_after_ms FROM token_revocations WHERE subject_id = ?', [subject]);
     const ms = row ? Number(row.valid_after_ms) || 0 : 0;
-    if (cache.size > 50000) cache.clear();
-    cache.set(subject, ms);
-    return ms;
+    _remember(subject, ms, gen);
+    return Math.max(ms, cache.get(subject) || 0);
 }
 
-/** Keep the later cutoff (events can arrive out of order). Returns true when it moved forward. */
+/**
+ * Keep the later cutoff (events can arrive out of order, or two at once). Returns true when this call moved it forward
+ * (the row changed); a cutoff that lost to a later one already stored changes nothing, in the table and in the cache.
+ */
 async function record(subject, validAfterMs, reason = null, now = Date.now()) {
     ensureSchema();
     const current = await cutoffFor(subject);
     if (!(validAfterMs > current)) return false;
-    await db.run(`INSERT INTO token_revocations (subject_id, valid_after_ms, reason, updated_at) VALUES (?, ?, ?, ?)
+    const gen = generation;
+    const r = await db.run(`INSERT INTO token_revocations (subject_id, valid_after_ms, reason, updated_at) VALUES (?, ?, ?, ?)
         ON CONFLICT(subject_id) DO UPDATE SET valid_after_ms = excluded.valid_after_ms, reason = excluded.reason, updated_at = excluded.updated_at
         WHERE excluded.valid_after_ms > token_revocations.valid_after_ms`, [subject, validAfterMs, reason, now]);
-    cache.set(subject, validAfterMs);
+    if (!(r && r.changes > 0)) {
+        // A later cutoff is stored already (another delivery went first): hold that one.
+        const row = await db.get('SELECT valid_after_ms FROM token_revocations WHERE subject_id = ?', [subject]);
+        if (row) _remember(subject, Number(row.valid_after_ms) || 0, gen);
+        return false;
+    }
+    _remember(subject, validAfterMs, gen);
     return true;
 }
 
@@ -47,6 +68,6 @@ async function isRevoked(claims) {
 }
 
 /** For tests: forget the in-memory cache (the table stays). */
-function _reset() { cache.clear(); }
+function _reset() { cache.clear(); generation++; }
 
 module.exports = { ensureSchema, cutoffFor, record, isRevoked, _reset };

@@ -83,4 +83,20 @@ t('bots on an API token and events from anyone but Network are left alone', asyn
     assert.strictEqual((await h.eventsConsumer.apply(bad)).outcome, 'ignored:payload');
 });
 
+t('two cutoffs at once: the later one holds, and only the call that moved it says so', async () => {
+    const revocations = require('../server/auth/revocations');
+    const carol = h.addUser('carol', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(carol.id));
+    const t1 = Date.now() - 600000;   // a password reset
+    const t2 = Date.now() - 60000;    // staff end all sessions
+    await revocations.cutoffFor(carol.subject_id);   // known, so both deliveries read the same old cutoff
+    const [later, earlier] = await Promise.all([revocations.record(carol.subject_id, t2, 'staff'), revocations.record(carol.subject_id, t1, 'password_reset')]);
+    assert.deepStrictEqual([later, earlier], [true, false], 'the earlier cutoff changed nothing');
+    assert.strictEqual(await revocations.cutoffFor(carol.subject_id), t2);
+    const between = tokenFor(carol, -300);   // issued after t1, before t2
+    assert.strictEqual((await h.http('GET', '/api/chat/search?q=x', { token: between })).status, 401, 'a token from before the later cutoff stays refused');
+    assert.strictEqual(Number((await h.db.get('SELECT valid_after_ms FROM token_revocations WHERE subject_id = ?', [carol.subject_id])).valid_after_ms), t2);
+    assert.notStrictEqual((await h.http('GET', '/api/chat/search?q=x', { token: tokenFor(carol, 0) })).status, 401, 'a newer token works');
+});
+
 t.run(async () => { if (h && h.close) await h.close(); });

@@ -45,9 +45,10 @@ async function _ask(batch) {
 
 /**
  * Which of these subjects allowed AI use of their chat messages. Always a Set of subject ids; a subject
- * that was not asked (no Network account, a relay or anon author) is simply not in it.
+ * that was not asked (no Network account, a relay or anon author) is simply not in it. strict: when Network could not
+ * be asked (it failed now or within FAIL_TTL_MS), throw instead, for a caller that must not take it for "nobody allowed".
  */
-async function allowedSubjects(subjects) {
+async function allowedSubjects(subjects, { strict = false } = {}) {
     const wanted = [...new Set((subjects || []).map(String).filter((s) => SUBJECT_RE.test(s)))];
     const now = Date.now();
     const allowed = new Set();
@@ -56,7 +57,11 @@ async function allowedSubjects(subjects) {
         const hit = cache.get(s);
         if (hit && now - hit.at < CACHE_TTL_MS) { if (hit.allowed) allowed.add(s); } else missing.push(s);
     }
-    if (!missing.length || blockedUntil > now) return allowed;
+    if (!missing.length) return allowed;
+    if (blockedUntil > now) {
+        if (strict) throw new Error('consent check unavailable');
+        return allowed;
+    }
     for (let i = 0; i < missing.length; i += MAX_BATCH) {
         const batch = missing.slice(i, i + MAX_BATCH);
         try {
@@ -72,16 +77,17 @@ async function allowedSubjects(subjects) {
         } catch (err) {
             blockedUntil = Date.now() + FAIL_TTL_MS;
             _log(`check failed, leaving everyone out: ${(err && err.message) || err}`);
+            if (strict) throw new Error('consent check unavailable');
             return allowed;   // fail closed; the people already cached as allowed stay
         }
     }
     return allowed;
 }
 
-/** The rows whose author allowed AI use. Rows without a Network subject (anon, relay, deleted) are left out. */
-async function filterRows(rows) {
+/** The rows whose author allowed AI use. Rows without a Network subject (anon, relay, deleted) are left out. strict: see allowedSubjects. */
+async function filterRows(rows, { strict = false } = {}) {
     const list = Array.isArray(rows) ? rows : [];
-    const allowed = await allowedSubjects(list.map((r) => r && r.subject_id).filter(Boolean));
+    const allowed = await allowedSubjects(list.map((r) => r && r.subject_id).filter(Boolean), { strict });
     return list.filter((r) => r && r.subject_id && allowed.has(String(r.subject_id)));
 }
 
