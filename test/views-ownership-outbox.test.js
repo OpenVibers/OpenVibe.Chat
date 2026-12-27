@@ -10,7 +10,11 @@
  *     next startup, which finds no public ref to backfill, still sends it;
  *   - a queued change leaves the outbox only on Media's acknowledgment of its own send: a clear Chat once saw accepted
  *     is not trusted after a bind whose reply was lost (12-27 review of #942);
- *   - a channel slug an archived channel had and a new one took is owned as the active row says, in any row order.
+ *   - a channel slug an archived channel had and a new one took is owned as the active row says, in any row order, and
+ *     on the page path too: a late render of the archived channel never clears the new one's binding;
+ *   - a send with no answer may still be applied by Media after a later change's acknowledged send: its refs stay in
+ *     the outbox as held rows, sent again with every pass until the hold runs out, so a late bind of a withdrawn
+ *     server's old owner is cleared again at the next pass (12-27 review of #942).
  */
 const assert = require('assert');
 const http = require('http');
@@ -23,6 +27,8 @@ let mediaStatus = 200;
 let publicServer = null;   // a server left public and bound by an earlier test (each person may make 5 a minute)
 let failRef = null;   // a ref (kind:id) whose posts Media refuses while the others are taken
 let loseReply = false;   // Media applies the post, then the connection drops before its answer
+let stall = null;   // a function: Media takes the post, tells it, and applies it only when the test says (stalled)
+const stalled = [];
 const posts = [];
 const sv = () => require('../server/web/server-views');
 const servers = () => require('../server/rooms/servers');
@@ -31,6 +37,10 @@ const held = new Map();
 const heldOf = (kind, id) => held.get(`${kind}:${id}`);
 const outbox = async (kind, id) => Number((await h.db.get('SELECT COUNT(*) AS n FROM views_ownership_outbox WHERE kind = ? AND ref_id = ?', [kind, String(id)])).n);
 const outboxAll = async () => Number((await h.db.get('SELECT COUNT(*) AS n FROM views_ownership_outbox')).n);
+const dueRows = async () => Number((await h.db.get('SELECT COUNT(*) AS n FROM views_ownership_outbox WHERE hold_until IS NULL')).n);
+const heldRows = async (kind, id) => Number((await h.db.get('SELECT COUNT(*) AS n FROM views_ownership_outbox WHERE kind = ? AND ref_id = ? AND hold_until IS NOT NULL', [kind, String(id)])).n);
+/** The holds run out (the time a send without an answer could still be applied by Media has passed). */
+const expireHolds = () => h.db.run('UPDATE views_ownership_outbox SET hold_until = ? WHERE hold_until IS NOT NULL', [Date.now() - 1]);
 const fresh = async (name, who = ann) => {
     const r = await h.http('POST', '/api/chat/servers', { token: who.token, body: { name } });
     assert.strictEqual(r.status, 201, r.text);
@@ -62,6 +72,13 @@ t('boot', async () => {
                 let body = {};
                 try { body = JSON.parse(raw); } catch { /* not JSON */ }
                 if (mediaStatus !== 200 || (failRef && (body.refs || []).some((r) => `${r.kind}:${r.id}` === failRef))) { res.statusCode = mediaStatus !== 200 ? mediaStatus : 503; res.end('{"error":"down"}'); return; }
+                if (stall) {
+                    const told = stall;
+                    stall = null;
+                    stalled.push(() => { for (const r of body.refs || []) held.set(`${r.kind}:${r.id}`, r.owner || null); req.socket.destroy(); });
+                    told();
+                    return;
+                }
                 posts.push(body);
                 for (const r of body.refs || []) held.set(`${r.kind}:${r.id}`, r.owner || null);
                 if (loseReply) { req.socket.destroy(); return; }
@@ -216,7 +233,72 @@ t('a clear seen accepted is not trusted after a bind whose reply was lost: the w
     await servers().update(await servers().bySlug(s.server.slug), actor, { visibility: 'private' });
     expectCleared(s, 'after the second withdrawal');
     assert.ok(posts.length > before, 'the queued refs were sent to Media');
-    assert.strictEqual(await outboxAll(), 0, 'and left the queue on Media\'s answer');
+    assert.strictEqual(await dueRows(), 0, 'and left the queue on Media\'s answer');
+    // The publish that got no answer stays as a held row until its hold runs out, then one acknowledged send ends it.
+    assert.ok(await heldRows('server', s.server.slug) >= 1, 'the send without an answer is held');
+    await expireHolds();
+    assert.strictEqual(await sv().flushOwnershipOutbox(), true);
+    expectCleared(s, 'after the held rows were sent');
+    assert.strictEqual(await outboxAll(), 0, 'a held row leaves once its hold ran out and Media answered');
+});
+
+t('a bind Media applies after a later withdrawal was acknowledged is cleared again at the next pass', async () => {
+    const s = await fresh('Late Bind', cy);
+    const actor = { id: cy.id, subject_id: cy.subject_id, username: cy.username };
+    sv().resetOwnershipCache();
+    // A page binds the owner; Media takes the request but is slow, and Chat stops waiting (its timeout) while Media still
+    // has it. The abort comes when Media holds the post, so the order does not hang on a timer.
+    let abort = null;
+    const fetchImpl = (url, o) => {
+        const ac = new AbortController();
+        abort = () => ac.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+        return fetch(url, { ...o, signal: ac.signal });
+    };
+    stall = () => abort();
+    assert.strictEqual(await sv().syncOwnership(sv().ownershipRefsForServer(s.server, s.rooms, cy.subject_id), { fetchImpl }), false, 'Chat saw no answer');
+    assert.strictEqual(stalled.length, 1, 'Media still has the bind');
+    assert.strictEqual(heldOf('server', s.server.slug), undefined, 'and has not applied it yet');
+    // The owner withdraws the server; Media acknowledges the clear.
+    await servers().update(await servers().bySlug(s.server.slug), actor, { visibility: 'private' });
+    expectCleared(s, 'after the withdrawal');
+    // Then Media's slow handler resumes and writes the old owner back.
+    stalled.shift()();
+    assert.strictEqual(heldOf('server', s.server.slug), cy.subject_id, 'the late bind restored the former owner in Media');
+    for (const [k, id] of refsOf(s)) assert.ok(await heldRows(k, id) >= 1, `${k}:${id} stays queued after the send without an answer`);
+    // The next pass (the minute timer, the next change or startup) sends the owners as they are now.
+    assert.strictEqual(await sv().flushOwnershipOutbox(), true);
+    expectCleared(s, 'at the next pass');
+    assert.ok(await heldRows('server', s.server.slug) >= 1, 'held until the hold runs out');
+    await expireHolds();
+    assert.strictEqual(await sv().flushOwnershipOutbox(), true);
+    expectCleared(s, 'after the hold');
+    assert.strictEqual(await outboxAll(), 0);
+});
+
+t('a late render of an archived channel never clears the binding of the new channel that took its slug', async () => {
+    const s = await fresh('Late Render', cy);
+    const actor = { id: cy.id, subject_id: cy.subject_id, username: cy.username };
+    const old = await servers().createChannel(await servers().bySlug(s.server.slug), actor, { name: 'Side', kind: 'text' });
+    await servers().deleteChannel(await servers().bySlug(s.server.slug), actor, old);
+    const now = await servers().createChannel(await servers().bySlug(s.server.slug), actor, { name: 'Side', kind: 'text' });
+    assert.strictEqual(now.channel_slug, old.channel_slug, 'the new channel took the archived one\'s slug');
+    const channel = `${s.server.slug}/${now.channel_slug}`;
+    // The new channel's page bound it.
+    sv().resetOwnershipCache();
+    assert.strictEqual(await sv().syncOwnership([{ kind: 'server', id: s.server.slug, owner: cy.subject_id },
+        { kind: 'room', id: String(now.id), owner: cy.subject_id }, { kind: 'channel', id: channel, owner: cy.subject_id }]), true);
+    assert.strictEqual(heldOf('channel', channel), cy.subject_id);
+    // A render of the archived channel that loaded its row before the archive binds now (server-pages.js).
+    sv().resetOwnershipCache();
+    const late = sv().bindOwnershipSoon([{ kind: 'server', id: s.server.slug, owner: cy.subject_id },
+        { kind: 'room', id: String(old.id), owner: cy.subject_id }, { kind: 'channel', id: channel, owner: cy.subject_id }],
+    () => sv().currentServerRefs(s.server.id, old.id));
+    assert.ok(late, 'the late render sent its refs');
+    assert.strictEqual(await late, true);
+    assert.strictEqual(heldOf('room', old.id), null, 'the archived room is nobody\'s');
+    assert.strictEqual(heldOf('channel', channel), cy.subject_id, 'the replacement channel keeps its owner');
+    assert.strictEqual(heldOf('server', s.server.slug), cy.subject_id);
+    assert.strictEqual(await outboxAll(), 0);
 });
 
 t('a slug an archived channel had and a new channel took is owned as the active row says, whatever the row order', async () => {
