@@ -1707,24 +1707,24 @@
       resolveReplies();
       reads.seen();
     }
+    // A quest card that grew (quest-notice.js folds a later completion into the person's row for that hour).
+    function applyQuestCard(m) {
+      var prior = feed.querySelector('[data-id="' + Number(m.id) + '"]');
+      var next = m.metadata && m.metadata.card;
+      if (!prior || !next || !Array.isArray(next.achievements)) return;
+      // A card only grows (quest-notice.js appends), so its length orders the copies. A fold that waited in the
+      // replay, or was broadcast behind a later one, may be older than the row on screen: it must not shrink it.
+      var host = prior.querySelector('[data-ov-achievement-card]');
+      var shown = null;
+      try { shown = host && JSON.parse(host.getAttribute('data-ov-achievement-card')); } catch (e) { shown = null; }
+      if (shown && Array.isArray(shown.achievements) && shown.achievements.length >= next.achievements.length) return;
+      var card = host && host.querySelector('.ovfd-post');
+      if (card) {
+        host.setAttribute('data-ov-achievement-card', JSON.stringify(next));
+        card.dispatchEvent(new CustomEvent('ov-achievement-data', { detail: next }));
+      } else prior.replaceWith(globalItem(m));
+    }
     function receive(m) {
-      if (m.type === 'quest-card') {
-        var prior = feed.querySelector('[data-id="' + Number(m.id) + '"]');
-        var next = m.metadata && m.metadata.card;
-        if (!prior || !next || !Array.isArray(next.achievements)) return;
-        // A card only grows (quest-notice.js appends), so its length orders the copies. A fold that waited in the
-        // replay, or was broadcast behind a later one, may be older than the row on screen: it must not shrink it.
-        var host = prior.querySelector('[data-ov-achievement-card]');
-        var shown = null;
-        try { shown = host && JSON.parse(host.getAttribute('data-ov-achievement-card')); } catch (e) { shown = null; }
-        if (shown && Array.isArray(shown.achievements) && shown.achievements.length >= next.achievements.length) return;
-        var card = host && host.querySelector('.ovfd-post');
-        if (card) {
-          host.setAttribute('data-ov-achievement-card', JSON.stringify(next));
-          card.dispatchEvent(new CustomEvent('ov-achievement-data', { detail: next }));
-        } else prior.replaceWith(globalItem(m));
-        return;
-      }
       if (forGlobal(m)) {
         var row = renderGlobal(m);
         if (!row) return;
@@ -1737,6 +1737,8 @@
         updateEmbeds(m.id, m.embeds);
       } else if (m.type === 'chat_edited' && m.message) {
         applyEdit(m.id, m.message);
+      } else if (m.type === 'quest-card' && m.id) {
+        applyQuestCard(m);
       } else if (m.type === 'delete-messages' && Array.isArray(m.ids || m.message_ids)) {
         removeIds(m.ids || m.message_ids);
       } else if (m.type === 'chat_translation' && m.id) {

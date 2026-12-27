@@ -72,7 +72,8 @@ function client(latest, { enhanced = true } = {}) {
     };
     const ctx = vm.createContext({
         ws: null, delay: 1000, opened: true, joined: false, replay: null, replayLimit: 300, latest, live: null,
-        location: { protocol: 'http:', host: '127.0.0.1' }, sessionToken: () => null, document: { hidden: true },
+        location: { protocol: 'http:', host: '127.0.0.1' }, sessionToken: () => null,
+        cfg: {}, form: null, input: null, document: { hidden: true, querySelector: () => null, getElementById: () => null },   // a guest's page, no box (#1169)
         clearTimeout, setTimeout: () => 0, CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } },
         WebSocket: class { constructor() { socket = this; } send() {} },
         resolveReplies() {}, reads: { seen() {} }, here: { ask() {}, update() {} }, liveCardNews() {}, removeIds() {},
