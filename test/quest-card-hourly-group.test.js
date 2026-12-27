@@ -57,6 +57,8 @@ const globalSource = slice('    var pageMe = Number(cfg.me) || null;', '\n    co
 // A row as chat.js builds it: the card host keeps the card it was given (data-ov-achievement-card); once Shared has
 // drawn it (`enhanced`), the drawn card (.ovfd-post) takes updates through ov-achievement-data and shows one row per
 // quest (its title and link, as Shared draws them). `count` is what shows. `draw` builds the rows instead (sharedPage).
+// `compact` rows are Shared's from 4.552: one link per quest that says its completion, rewards as one line of words.
+let compact = false;
 function client(latest, { enhanced = true, draw = null, CustomEvent: Custom = null } = {}) {
     const rows = new Map(), requests = [];
     let socket = null;
@@ -72,7 +74,9 @@ function client(latest, { enhanced = true, draw = null, CustomEvent: Custom = nu
         const post = { dispatchEvent(e) { if (e.type === 'ov-achievement-data') r.items = e.detail.achievements; },
             querySelectorAll(sel) {
                 if (sel !== '.ovfd-achievement-item') return [];
-                return r.items.map((a) => ({ querySelector: (s) => s === '.ovfd-achievement-info > b' ? { textContent: a.title } : s === '.ovfd-achievement-try' ? { getAttribute: () => new URL(a.url).href } : null,
+                if (compact) return r.items.map((a) => ({ getAttribute: (n) => n === 'data-ov-achievement-id' ? a.id : null,
+                    querySelector: (s) => s === '.ovfd-achievement-info > b' ? { textContent: a.title } : s === '.ovfd-achievement-try' ? { getAttribute: () => null } : null, querySelectorAll: () => [] }));
+                return r.items.map((a) => ({ getAttribute: () => null, querySelector: (s) => s === '.ovfd-achievement-info > b' ? { textContent: a.title } : s === '.ovfd-achievement-try' ? { getAttribute: () => new URL(a.url).href } : null,
                     querySelectorAll: (s) => s === '.ovfd-achievement-rewards > li' ? (a.rewards || []).map((x) => ({ textContent: x })) : [] }));
             } };
         const host = quest ? { attr: JSON.stringify(ev.card), getAttribute() { return this.attr; }, setAttribute(_, v) { this.attr = v; },
@@ -135,6 +139,22 @@ t('fold-during-history-replay: a card that grew while the reconnect read is in f
     assert.strictEqual(shown(after), 1);
     after.frame(fold);   // the fold after the replay updates the row on screen
     assert.strictEqual(shown(after), 2, 'a fold received after the snapshot is applied');
+
+    compact = true;
+    try {
+        const small = client(start);
+        small.requests[0].respond(older);
+        await settled();
+        assert.strictEqual(shown(small), 1);
+        small.frame(fold);
+        assert.strictEqual(shown(small), 2, 'a card of one-line rows grows by the completion each row names');
+        const other = client(start);
+        other.requests[0].respond(older);
+        await settled();
+        other.rows.get(id).items = [{ ...meta(older).card.achievements[0], id: 'a-completion-chat-has-not-folded' }];
+        other.frame(fold);
+        assert.strictEqual(shown(other), 1, 'a row this copy lacks is never replaced');
+    } finally { compact = false; }
 
     const fresh = client(start);
     fresh.frame(fold);
