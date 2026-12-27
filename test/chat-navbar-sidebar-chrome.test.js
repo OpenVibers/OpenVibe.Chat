@@ -698,7 +698,8 @@ async function testEmbeddedFallback(browser, ctx, errors, mode) {
         assertCrossOriginBootstrap(sc, mode);
         assert.equal(sc.hasApp, true, mode + ': real Chat Global page loaded');
         assert.equal(sc.hasSettingsGear, false, mode + ': guest Global has no member settings gear');
-        assert.match(sc.bodyText, /Sign in with OpenVibe/i, mode + ': real guest chat page shows sign-in affordance');
+        // #1169: a guest writes in Global, so the page says what they are called and where to sign in to pick a name.
+        assert.match(sc.bodyText, /You chat as (anon\d+|an anon)\. Sign in to pick a name\./, mode + ': real guest chat page shows sign-in affordance');
         assert.equal(sc.header.toggleVisible, true, mode + ': in-frame fallback opener is visible before any host ack');
         assert.equal(sc.header.toggleHidden, false, mode + ': in-frame fallback opener is not hidden without a host ack');
         assert.deepEqual(sc.hostAcks, [], mode + ': legacy/no-navbar host sends no host acknowledgment');

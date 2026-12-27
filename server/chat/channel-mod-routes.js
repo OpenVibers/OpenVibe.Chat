@@ -163,7 +163,7 @@ router.get('/:channelId/moderation', requireAuth, requireChannelAccess, async (r
 });
 
 // ── Update channel moderation settings (Live's parsing, clamps and all) ──
-const OWNER_POLICY_KEYS = ['mods_can_edit_about', 'ip_approval_mode', 'uploads_mods_only', 'allow_anonymous', 'sounds_mods_only'];
+const OWNER_POLICY_KEYS = ['mods_can_edit_about', 'ip_approval_mode', 'uploads_mods_only', 'allow_anonymous', 'sounds_mods_only', 'automod_enabled'];
 router.put('/:channelId/moderation', requireAuth, requireChannelAccess, async (req, res) => {
     try {
         const isOwnerOrStaff = req.channel.user_id === req.user.id || permissions.isGlobalModOrAbove(req.user);

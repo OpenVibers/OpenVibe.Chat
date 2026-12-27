@@ -21,6 +21,7 @@ const once = async (key, fn) => { if (!memo.has(key)) memo.set(key, await fn());
 
 (async () => {
     await db.initDb();
+    require('../server/events/service-outbox').configure({ config: require('../server/config') });   // written with each change; the running chat sends it
     let before = Number((await db.get('SELECT MAX(id) AS id FROM chat_messages')).id) + 1, read = 0, held = 0;
     const rooms = new Map();
     while (before > 0) {
