@@ -230,11 +230,34 @@ const HATE = [
     '\\bk+y+s+\\b', '\\bk+i+l+l+\\s+(?:y+o+u+r+|u+r+|y+a+)\\s*s+e+l+[fv]+(?:e+s+)?\\b', '\\b(?:n+e+c+k+|h+a+n+g+)\\s+(?:y+o+u+r+|u+r+)\\s*s+e+l+f+\\b',
     '\\bh+o+p+e+\\s+(?:y+o+u+|u+)\\s+(?:d+i+e+|g+e+t+\\s+c+a+n+c+e+r+)\\b', '\\b(?:c+h+i+l+d+|k+i+d+d+i+e+)\\s*p+o+r+n+\\w*', '\\bm+i+n+o+r+s?\\s+(?:n+u+d+e+s+|s+e+x+)\\b',
 ].map((src) => new RegExp(src));
-function hateful(text) {
-    if (text == null || text === '') return false;
+function hatefulPart(text) {
     if (containsCoreSlur(text, [])) return true;
     const n = normalizeSlurPatternText(text);
-    return HATE.some((re) => re.test(n)) || /(?<!\d)14\s*\/\s*88(?!\d)/.test(String(text));
+    return HATE.some((re) => re.test(n)) || /(?<!\d)14\s*\/\s*88(?!\d)/.test(text);
+}
+// A line is read in pieces, and once: a page of Global asks about the same lines for every reader, and thousands of the
+// same letter in one line made the patterns above slow for everybody.
+const PIECE = 800, LAP = 120, KNOWN_MAX = 4000;
+const known = new Map();
+function hateful(text) {
+    if (text == null || text === '') return false;
+    const raw = String(text);
+    let bad = known.get(raw);
+    if (bad !== undefined) return bad;
+    const s = raw.replace(/(.{1,8}?)\1{3,}/gsu, '$1$1$1');   // the same few signs over and over say no more than three times
+    bad = false;
+    for (let at = 0; at < s.length && !bad;) {
+        // A piece ends between two words, so no word is cut into another one.
+        let end = at + PIECE;
+        if (end < s.length) { const gap = s.slice(end, end + LAP).search(/\s/); end += gap < 0 ? LAP : gap; }
+        bad = hatefulPart(s.slice(at, end));
+        if (end >= s.length) break;
+        const back = s.slice(end - LAP, end).search(/\s/);   // the next one begins a few words earlier
+        at = back < 0 ? end - 40 : end - LAP + back;
+    }
+    if (known.size >= KNOWN_MAX) known.delete(known.keys().next().value);
+    if (raw.length <= 8000) known.set(raw, bad);
+    return bad;
 }
 
 /**

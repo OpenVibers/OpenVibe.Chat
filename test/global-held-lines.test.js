@@ -168,4 +168,12 @@ t('who keeps trying is held for an hour, whatever they say; deleting a held line
     for (const ws of [stranger, e, a]) ws.close();
 });
 
+t('a long line is read in pieces and once: found wherever the word stands, no word cut into another, a flood of signs costs nothing', async () => {
+    const { hateful } = require('../server/chat/moderation-utils'), fill = 'a quiet word about the weather and the boats '.repeat(60);
+    assert.deepStrictEqual([fill, `${fill}${word}`, `${fill}${word} ${fill}`, `${fill}${word.split('').join(' ')} ${fill}`].map(hateful), [false, true, true, true]);
+    assert.ok(!Array.from({ length: 40 }, (_, i) => hateful(`${'x '.repeat(i)}${'spicy food and raccoon photos '.repeat(120)}`)).includes(true), 'a piece ends between words');
+    const took = (text) => { const at = process.hrtime.bigint(); hateful(text); return Number(process.hrtime.bigint() - at) / 1e6; };
+    for (const flood of ['a.'.repeat(3000), 'n'.repeat(6000), 'niiigg'.repeat(1000)]) { took(flood); assert.ok(took(flood) < 5, 'and the same line is not read again'); assert.ok(took(`${flood}!`) < 250, `${flood.slice(0, 6)}…`); }
+});
+
 t.run(async () => { if (h) await h.close(); });
