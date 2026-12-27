@@ -1,6 +1,8 @@
 'use strict';
-// The Global overview's one disclosure contract, checked on actual, fully routed Global pages: scripts off must still
-// leave an interactive native summary, and a resident frame must not depend on its host to install the overview.
+// The Global overview's one contract, checked on actual, fully routed Global pages: with scripts the banner and the
+// desktop sparkle open the one Global overview & timeline dialog (public/web/global-timeline.js) and the inline panel
+// stays shut behind it; scripts off must still leave an interactive native summary; a resident frame must not depend
+// on its host to install the overview.
 // Signed in and signed out, direct (the plain page for a guest, the app for a member) and framed. No external browser DNS.
 // The matrix is split across test/global-overview-*-chrome.test.js so each file stays well inside the runner's 60 s.
 const assert = require('node:assert/strict');
@@ -15,7 +17,7 @@ const { ids } = require('openvibe-contracts');
 
 const widths = [390, 599, 600, 899, 900, 1280];
 const themes = { paper: 'light', vibe: 'dark' };
-const selectors = { summary: '.oc-insight--spark > summary', banner: '[data-oc-ticker]', panel: '.oc-insight--spark .oc-insight-pop' };
+const selectors = { summary: '.oc-insight--spark > summary', banner: '[data-oc-ticker]', panel: '.oc-insight--spark .oc-insight-pop', dialog: '#oc-global-timeline' };
 
 async function frameView(page, base) {
     let id;
@@ -33,12 +35,16 @@ async function frameView(page, base) {
 }
 const inspect = '(' + function (s) {
     const summary = document.querySelector(s.summary), banner = document.querySelector(s.banner), panel = document.querySelector(s.panel);
+    const dialog = document.querySelector(s.dialog);
     const visible = el => Boolean(el?.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+    const active = document.activeElement;
     return {
-        summary: visible(summary), banner: visible(banner), open: Boolean(summary?.parentElement.open),
-        text: visible(panel) ? panel.innerText : '', focused: Object.keys(s).find(k => document.activeElement === document.querySelector(s[k])),
-        bannerHeight: banner?.getBoundingClientRect().height, hasOverview: Boolean(panel),
-        bannerControlsPanel: Boolean(panel && document.getElementById(banner?.getAttribute('aria-controls')) === panel),
+        summary: visible(summary), banner: visible(banner), inlineOpen: Boolean(summary?.parentElement.open), dialogOpen: Boolean(dialog?.open),
+        inlineText: visible(panel) ? panel.innerText : '', dialogText: dialog?.open ? dialog.innerText : '',
+        focused: Object.keys(s).find(k => active === document.querySelector(s[k])) || (dialog?.contains(active) ? 'dialog' : undefined),
+        behind: Boolean(dialog?.open && active && active !== document.body && !dialog.contains(active)),
+        bannerHeight: banner?.getBoundingClientRect().height, hasOverview: Boolean(panel), hasDialog: Boolean(dialog),
+        bannerControls: banner?.getAttribute('aria-controls'), panelId: panel?.id,
         expanded: banner?.getAttribute('aria-expanded'),
         title: document.querySelector('#oc-h')?.innerText.trim(),
         embedded: document.body.classList.contains('oc-embedded'), scripted: document.documentElement.classList.contains('oc-js'),
@@ -59,7 +65,11 @@ async function tapBanner(page, view) {
     for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
 }
 
+// What the inline panel (scripts off) and the dialog (scripts on) show in each state. The dialog draws a moment with its
+// source line's current text.
+const sourceText = 'Who has a good soup recipe for tonight?';
 const contents = { empty: /Quiet right now/, quiet: /A new topic in Global/, ready: /The room discussed soup/ };
+const dialogContents = { empty: /No moments match/, quiet: /Who has a good soup recipe/, ready: /The room discussed soup[\s\S]*Who has a good soup recipe/ };
 
 /**
  * Runs the cells of `steps` in order on one chat and one Chrome. Each step is { state, js }: state 'empty' (nothing
@@ -96,18 +106,29 @@ async function run(label, steps) {
         await h.ctx.upsertUser(h.live.users.get(me.id));
         chrome = await b.launch({ args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
         const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+        // Global shows a moment and an overview only while they cite a public Global line (server/chat/global-timeline.js,
+        // chat-ai getVerifiedGlobalSummary): the moment cites this line, and the overview is stamped with it.
+        const source = async () => {
+            const id = Number((await h.db.run(`INSERT INTO chat_messages (user_id, subject_id, username, message, message_type, is_global, timestamp)
+                VALUES (?, ?, ?, ?, 'chat', 1, ?)`, [me.id, me.subject_id, me.username, sourceText, now])).lastInsertRowid);
+            const [row] = await h.db.getPublicGlobalTimelineSources([id]);
+            assert.ok(row, label + ': the seeded line is a public Global source');
+            return { id, stamp: require('../../server/ai/chat-ai')._sourceStamp(row) };
+        };
+        let line;
         let cells = 0;
         const seeded = new Set();
         for (const { state, js: scriptModes } of steps) {
-            const content = contents[state];
+            const content = contents[state], dialogContent = dialogContents[state];
             if ((state === 'quiet' || state === 'ready') && !seeded.has('quiet')) {
-                await h.db.addChatTimelineEvents('global', 0, [{ ts: now, label: 'A new topic in Global' }]);
+                line = await source();
+                await h.db.addChatTimelineEvents('global', 0, [{ ts: now, label: 'A new topic in Global', kind: 'moment', message_id: line.id }]);
                 seeded.add('quiet');
             }
             if (state === 'ready' && !seeded.has('ready')) {
                 await h.db.upsertChatAiSummary({
                     scope: 'global', window: 'global', overview: 'The room discussed soup.',
-                    people: 2, window_message_count: 3, window_end: now,
+                    people: 2, window_message_count: 3, window_end: now, global_sources_json: JSON.stringify([[line.id, line.stamp]]),
                 });
                 seeded.add('ready');
             }
@@ -135,6 +156,7 @@ async function run(label, steps) {
                             assert.ok(ready.title, 'real Global heading');
                             assert.equal(ready.app, who === 'member' || framed, context + ' a member and a frame get the app, a guest on Chat the plain page');
                             assert.ok(ready.hasOverview, context + ' mounted overview panel');
+                            assert.ok(ready.hasDialog, context + ' the overview & timeline dialog is mounted');
                             assert.equal(ready.banner, useBanner, 'the actual chat script reveals a banner when present');
                         }, { timeout: 20000 });
                         // Without page JavaScript the actual theme loader is disabled, too. Apply only the
@@ -151,84 +173,93 @@ async function run(label, steps) {
                             assert.equal(start.banner, useBanner, cell + ' no dead banner before script binds');
                             if (useBanner) {
                                 if (width < 900) assert.ok(start.bannerHeight >= 44, cell + ' banner must be at least 44px tall (got ' + start.bannerHeight + ')');
-                                assert.ok(start.bannerControlsPanel, cell + ' banner identifies the panel it controls');
-                                assert.equal(start.expanded, 'false', cell + ' banner announces the collapsed panel');
+                                assert.equal(start.bannerControls, selectors.dialog.slice(1), cell + ' banner identifies the dialog it opens');
+                                assert.equal(start.expanded, 'false', cell + ' banner announces the closed overview');
                             }
                             const target = useBanner ? 'banner' : 'summary';
                             const checkExpanded = async (value) => b.eventually(async () => {
-                                assert.equal((await view(inspect)).expanded, String(value), cell + ' banner reflects the current disclosure state');
+                                assert.equal((await view(inspect)).expanded, String(value), cell + ' banner reflects whether the overview is open');
                             });
                             const focus = async (name) => view('document.querySelector(' + JSON.stringify(selectors[name]) + ').focus()');
+                            // Scripts on: the opener shows the one overview & timeline dialog, never the inline panel as well.
+                            const openDialog = async (from) => b.eventually(async () => {
+                                const o = await view(inspect);
+                                assert.equal(o.dialogOpen, true, cell + ' ' + from + ' opens the overview & timeline dialog');
+                                assert.equal(o.inlineOpen, false, cell + ' ' + from + ' leaves the inline overview shut behind the dialog');
+                                assert.match(o.dialogText, dialogContent, cell + ' ' + from + ': the actual overview is visible');
+                                assert.equal(o.focused, 'dialog', cell + ' ' + from + ': keyboard focus is in the dialog');
+                            });
+                            const closedOn = async (name, why) => b.eventually(async () => {
+                                const c = await view(inspect);
+                                assert.equal(c.dialogOpen, false, cell + ' ' + why + ' closes the dialog');
+                                assert.equal(c.inlineOpen, false, cell + ' ' + why + ' leaves the inline overview shut');
+                                assert.equal(c.focused, name, cell + ' ' + why + ': focus returns to the ' + name);
+                            });
                             await focus(target);
                             await key(page, 'Enter', 13);
-                            const open = await view(inspect);
-                            assert.equal(open.open, true, cell + ' keyboard opens overview');
-                            assert.match(open.text, content, cell + ' actual overview is visible');
-                            assert.equal(open.focused, useBanner ? 'panel' : 'summary', cell + ' overlay keyboard focus');
-                            if (useBanner) await checkExpanded(true);
-                            await (js ? key(page, 'Escape', 27) : key(page, 'Enter', 13));
-                            const closed = await view(inspect);
-                            assert.equal(closed.open, false, cell + ' keyboard closes overview');
-                            assert.equal(closed.focused, target, cell + ' focus returns to the actual opener');
-                            if (useBanner) await checkExpanded(false);
+                            if (js) {
+                                await openDialog(target);
+                                if (useBanner) await checkExpanded(true);
+                                await key(page, 'Escape', 27);
+                                await closedOn(target, 'Escape');
+                                if (useBanner) await checkExpanded(false);
+                            } else {
+                                const open = await view(inspect);
+                                assert.equal(open.inlineOpen, true, cell + ' keyboard opens the native overview');
+                                assert.match(open.inlineText, content, cell + ' actual overview is visible');
+                                assert.equal(open.focused, 'summary', cell + ' native summary keeps focus');
+                                await key(page, 'Enter', 13);
+                                const closed = await view(inspect);
+                                assert.equal(closed.inlineOpen, false, cell + ' keyboard closes the native overview');
+                                assert.equal(closed.focused, 'summary', cell + ' focus stays on the native summary');
+                            }
                             if (useBanner && width >= 900) {
                                 await focus('summary');
                                 await key(page, 'Enter', 13);
-                                assert.equal((await view(inspect)).open, true, cell + ' desktop sparkle opens the same panel');
+                                await openDialog('the desktop sparkle');
                                 await checkExpanded(true);
                                 if (width === 900) await page.send('Emulation.setDeviceMetricsOverride', { width: 899, height: 844, deviceScaleFactor: 1, mobile: false });
                                 await key(page, 'Escape', 27);
-                                const afterSpark = await view(inspect);
-                                assert.equal(afterSpark.open, false, cell + ' Escape closes desktop sparkle');
-                                assert.equal(afterSpark.focused, width === 900 ? 'banner' : 'summary', cell + ' focus returns to a visible opener');
+                                // At 899 the sparkle is gone: focus goes to the banner, not nowhere.
+                                await closedOn(width === 900 ? 'banner' : 'summary', 'Escape after the sparkle');
                                 await checkExpanded(false);
                             }
                             if (useBanner) {
-                                // The banner is a toggle: activating it again closes what it opened, by keyboard and pointer.
-                                await focus('banner');
-                                await key(page, 'Enter', 13);
-                                assert.equal((await view(inspect)).open, true, cell + ' banner opens by keyboard');
-                                await focus('banner');
-                                await key(page, 'Enter', 13);
-                                const toggled = await view(inspect);
-                                assert.equal(toggled.open, false, cell + ' activating the banner again closes the overview');
-                                assert.equal(toggled.focused, 'banner', cell + ' focus stays on the banner that closed it');
-                                await checkExpanded(false);
+                                // A press where the banner sits, while the dialog is open, lands on its backdrop and closes it.
                                 await tapBanner(page, view);
-                                assert.equal((await view(inspect)).open, true, cell + ' banner opens by pointer');
-                                await checkExpanded(true);
+                                await openDialog('a press on the banner');
                                 await tapBanner(page, view);
-                                assert.equal((await view(inspect)).open, false, cell + ' a second press on the banner closes the overview');
+                                await b.eventually(async () => assert.equal((await view(inspect)).dialogOpen, false, cell + ' a second press at the banner closes the dialog'));
                                 await checkExpanded(false);
-                                // Tab out of the open overview closes it and lands on its opener, never behind the sheet.
+                                // Tab inside the open dialog never reaches the page behind it.
                                 await focus('banner');
                                 await key(page, 'Enter', 13);
-                                await key(page, 'Tab', 9);
+                                await openDialog('the banner by keyboard');
+                                for (let i = 0; i < 3; i++) await key(page, 'Tab', 9);
                                 const tabbed = await view(inspect);
-                                assert.equal(tabbed.open, false, cell + ' Tab out of the overview closes it');
-                                assert.equal(tabbed.focused, 'banner', cell + ' Tab out of the overview returns to the banner');
-                                await checkExpanded(false);
+                                assert.equal(tabbed.dialogOpen, true, cell + ' Tab keeps the dialog open');
+                                assert.equal(tabbed.behind, false, cell + ' Tab never lands behind the dialog');
+                                await key(page, 'Escape', 27);
+                                await closedOn('banner', 'Escape after Tab');
                             }
                             if (useBanner && width === 900) {
                                 // Opened from the desktop sparkle, then narrowed past both breakpoints: the sparkle goes,
-                                // focus moves into the still-open sheet, and the next Tab closes it onto the banner.
+                                // the dialog stays open with focus inside, and closing it lands on the banner.
                                 await page.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 844, deviceScaleFactor: 1, mobile: false });
                                 await b.eventually(async () => assert.equal((await view(inspect)).summary, true, cell + ' sparkle back at 900'));
                                 await focus('summary');
                                 await key(page, 'Enter', 13);
-                                assert.equal((await view(inspect)).focused, 'summary', cell + ' sparkle holds focus while open');
+                                await openDialog('the sparkle at 900');
                                 await page.send('Emulation.setDeviceMetricsOverride', { width: 599, height: 844, deviceScaleFactor: 1, mobile: false });
                                 await b.eventually(async () => {
                                     const narrowed = await view(inspect);
                                     assert.equal(narrowed.width, 599, cell + ' narrowed');
                                     assert.equal(narrowed.summary, false, cell + ' sparkle hidden at 599');
-                                    assert.equal(narrowed.open, true, cell + ' overview stays open across the resize');
-                                    assert.equal(narrowed.focused, 'panel', cell + ' focus moves from the hidden sparkle into the open sheet');
+                                    assert.equal(narrowed.dialogOpen, true, cell + ' dialog stays open across the resize');
+                                    assert.equal(narrowed.focused, 'dialog', cell + ' focus stays in the open dialog');
                                 });
-                                await key(page, 'Tab', 9);
-                                const after = await view(inspect);
-                                assert.equal(after.open, false, cell + ' the next Tab closes the sheet instead of going behind it');
-                                assert.equal(after.focused, 'banner', cell + ' the next Tab lands on the visible opener');
+                                await key(page, 'Escape', 27);
+                                await closedOn('banner', 'Escape after the resize');
                                 await checkExpanded(false);
                             }
                             cells++;

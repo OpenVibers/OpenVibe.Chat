@@ -47,8 +47,10 @@ function insightTicker(insight, { includeQuietTimeline = false, hiddenUntilReady
     }
     const line = parts.join('   ·   ');
     const dur = Math.max(18, Math.min(120, Math.round(line.length / 7)));
+    // Global's banner: hidden until chat.js binds it, then it opens the overview & timeline dialog (global-timeline.js)
+    // or, where that cannot open, the inline overview it names here.
     const disclosure = hiddenUntilReady ? ` hidden aria-controls="${globalOverviewId}" aria-expanded="false"` : '';
-    return `<button type="button" class="oc-ticker" data-oc-ticker${disclosure} aria-label="AI overview: ${esc(label.slice(0, 200))}" style="--oc-tick-dur:${dur}s">${IC.pulse}<span class="oc-ticker-win"><span class="oc-ticker-run">${esc(line)}</span></span></button>`;
+    return `<button type="button" class="oc-ticker${hiddenUntilReady ? ' oc-ticker--global' : ''}" data-oc-ticker${disclosure} aria-label="AI overview: ${esc(label.slice(0, 200))}" style="--oc-tick-dur:${dur}s">${IC.pulse}<span class="oc-ticker-win"><span class="oc-ticker-run">${esc(line)}</span></span></button>`;
 }
 
 function globalTimeline() {

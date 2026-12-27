@@ -182,10 +182,6 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         const standaloneDb = globalThis.__ovChatTestDbReady || globalThis.__ovChatTestDb
             ? {} : { CHAT_PGLITE_DIR: path.join(scratch, 'db'), DATABASE_URL: '', DATABASE_DIRECT_URL: '' };
         h = await boot({ env: { ...standaloneDb, PORT: String(chatPort), CHAT_WEB_URL: 'http://127.0.0.1:' + chatPort, ALLOWED_ORIGINS: parentBase } });
-        await h.db.upsertChatAiSummary({
-            scope: 'global', window: 'global', overview: 'The room discussed soup.',
-            people: 1, window_message_count: 2, window_end: firstTime.slice(0, 19).replace('T', ' '),
-        });
         const me = h.addUser('alex', { display_name: 'Alex', subject: ids.newId('user') });
         me.avatar_url = 'https://openvibe.media/o/med_01M6SV8E153JZRS9AJHBGS6XYT';
         h.live.users.get(me.id).avatar_url = me.avatar_url;
@@ -196,6 +192,15 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
             [FIRST, 'OpenVibe.Live', '🔴 Alex is live', 'system', firstTime, JSON.stringify(firstMeta)]);
         await h.db.run('INSERT INTO chat_messages (id, user_id, username, message, message_type, is_global, timestamp) OVERRIDING SYSTEM VALUE VALUES (?, ?, ?, ?, ?, 1, ?)',
             [PREVIEW, me.id, 'alex', 'Here is Alex’s channel', 'chat', firstTime]);
+        // Global shows an overview only while every line it was written from is still public (chat-ai
+        // getVerifiedGlobalSummary): this one is stamped with Alex's line.
+        const [source] = await h.db.getPublicGlobalTimelineSources([PREVIEW]);
+        assert.ok(source, 'Alex’s line is a public Global source');
+        await h.db.upsertChatAiSummary({
+            scope: 'global', window: 'global', overview: 'The room discussed soup.',
+            people: 1, window_message_count: 2, window_end: firstTime.slice(0, 19).replace('T', ' '),
+            global_sources_json: JSON.stringify([[PREVIEW, require('../server/ai/chat-ai')._sourceStamp(source)]]),
+        });
         for (const [i, row] of [channelPreview, { ...channelPreview, title: 'Offline channel', live: false }].entries()) {
             await h.db.run('INSERT INTO link_previews (message_scope, message_id, position, url, data) VALUES (?, ?, ?, ?, ?)',
                 ['chat', PREVIEW, i, row.url, JSON.stringify(row)]);
@@ -257,21 +262,24 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
                         focus: document.activeElement === search.querySelector('input') };
                     escape(search);
                     searchFacts.closed = !document.querySelector('.oc-find-pop') && document.activeElement === find;
+                    // Both openers show the one Global overview & timeline dialog (global-timeline.js); the inline
+                    // panel stays shut behind it, and closing it gives focus back to the opener.
                     const insight = document.querySelector('.oc-global-toolbar .oc-insight');
                     const ticker = document.querySelector('[data-oc-ticker]');
+                    const dialog = document.getElementById('oc-global-timeline');
+                    // The dialog's close event, where focus goes back, comes after close() returns.
+                    const closeDialog = () => new Promise((resolve) => { dialog.addEventListener('close', () => setTimeout(resolve), { once: true }); dialog.querySelector('[data-timeline-close]').click(); });
                     ticker.click();
-                    const openedFromBanner = insight.open;
-                    const insightPanel = insight.querySelector('.oc-insight-pop');
-                    await settled(insightPanel);
-                    const overview = rect(insightPanel);
-                    escape(insightPanel);
-                    const dismissesToBanner = !insight.open && document.activeElement === ticker;
-                    insight.open = false;
+                    await settled(dialog);
+                    const openedFromBanner = dialog.open && !insight.open && ticker.getAttribute('aria-expanded') === 'true';
+                    const overview = rect(dialog);
+                    await closeDialog();
+                    const dismissesToBanner = !dialog.open && !insight.open && document.activeElement === ticker && ticker.getAttribute('aria-expanded') === 'false';
                     const sparkle = insight.querySelector('summary');
                     const desktopTool = sparkle.getClientRects().length > 0;
                     if (desktopTool) sparkle.click();
-                    const opensFromSparkle = desktopTool && insight.open;
-                    insight.open = false;
+                    const opensFromSparkle = desktopTool && dialog.open && !insight.open;
+                    if (dialog.open) await closeDialog();
                     return { roster, search: searchFacts, overview, openedFromBanner, dismissesToBanner, opensFromSparkle };
                 }.toString() + ')()');
                 let nav = null;
@@ -369,8 +377,9 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         assert.ok(f.composer.length >= 3 && f.composer.every(hit), key + ' composer controls');
         assert.equal(f.placeholder, f.muted, key + ' composer inherits the host’s readable muted ink');
         const { roster, search, overview, openedFromBanner, dismissesToBanner, opensFromSparkle } = popovers;
-        assert.ok(openedFromBanner && dismissesToBanner, key + ' banner opens the overview and Escape returns focus');
-        assert.equal(opensFromSparkle, approx >= 900, key + ' desktop sparkle opens the same panel');
+        assert.ok(openedFromBanner, key + ' banner opens the overview & timeline dialog, not the inline panel');
+        assert.ok(dismissesToBanner, key + ' closing the dialog returns focus to the banner');
+        assert.equal(opensFromSparkle, approx >= 900, key + ' desktop sparkle opens the same dialog');
         assert.ok([roster.box, search.box, overview].every(fits), key + ' roster, search and AI menus stay inside the frame');
         assert.ok([roster.close, search.close, ...roster.links].every(hit) && search.input.height >= 44, key + ' overlay controls are reachable at 44 px');
         assert.deepEqual(roster.labels, ['Live now · 1', 'Here · 1']);

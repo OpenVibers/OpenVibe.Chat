@@ -166,7 +166,25 @@
     var globalInsight = insight.classList.contains('oc-insight--spark');
     var insightOpener = insightButton;
     var insightPanel = insight.querySelector('.oc-insight-pop');
-    if (ticker && insightPanel && insightButton) {
+    // Where the Global overview & timeline dialog is mounted (global-timeline.js), both openers open that dialog: it
+    // owns the opening, the modal focus, Escape and the return of focus, so the inline panel's own handling stays off.
+    var timelineDialog = globalInsight ? document.getElementById('oc-global-timeline') : null;
+    var dialogOwns = Boolean(timelineDialog && typeof timelineDialog.showModal === 'function');
+    var shown = function (el) { return Boolean(el && el.getClientRects().length); };
+    if (dialogOwns && ticker && insightButton) {
+      var syncDialog = function () { ticker.setAttribute('aria-expanded', String(timelineDialog.open)); };
+      new MutationObserver(syncDialog).observe(timelineDialog, { attributes: true, attributeFilter: ['open'] });
+      syncDialog();
+      // The dialog gives focus back to its opener only while that is visible: an opener a resize hid (the sparkle
+      // below 900px) hands it to the banner instead of leaving it nowhere.
+      timelineDialog.addEventListener('close', function () {
+        var active = document.activeElement;
+        if (!timelineDialog.open && (!active || active === document.body || !shown(active)) && shown(ticker)) ticker.focus();
+      });
+      // Only trade the narrow native summary for a working, focusable banner.
+      insight.classList.add('oc-insight--ticker-bound');
+      ticker.hidden = false;
+    } else if (ticker && insightPanel && insightButton) {
       ticker.addEventListener('click', function () {
         insightOpener = ticker;
         // On Global the banner is a disclosure button: activating it again closes the overview it opened.
@@ -183,11 +201,10 @@
       }
       ticker.hidden = false;
     }
-    if (globalInsight) {
+    if (globalInsight && !dialogOwns) {
       // One contract for both openers, signed in or out, in the app shell or the plain page: either button toggles the
       // same overview; Escape, a tap on the dim and Tab out of the overview close it and put focus back on a visible
       // opener; a tap or focus anywhere else closes it; an opener a resize hides hands focus to the open overview.
-      var shown = function (el) { return Boolean(el && el.getClientRects().length); };
       var ownsFocus = function (el) { return Boolean(el && (insight.contains(el) || (ticker && ticker.contains(el)))); };
       var overviewHadFocus = false;
       insightButton.addEventListener('click', function () { insightOpener = insightButton; });
