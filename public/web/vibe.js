@@ -1029,11 +1029,18 @@
       try { app.dispatchEvent(new CustomEvent('vb-answer', { detail: { compare: Number(m.id), model: modelLabel(one.model), message: one.text } })); } catch (e) {}
     }
     // A refused answer's receipt (what OpenVibe AI said, its code, the run or request), folded under it as the page draws it.
-    function receiptUnder(body, lines) {
+    function receiptUnder(body, lines, id, messageId, slot) {
       if (!Array.isArray(lines) || !lines.length || body.parentNode.querySelector('.vb-how')) return;
       var details = el('details', 'vb-how'); details.appendChild(el('summary', null, 'How Vibe did this'));
       var list = el('ul'); lines.forEach(function (l) { list.appendChild(el('li', null, String(l))); }); details.appendChild(list);
       body.parentNode.insertBefore(details, body.nextSibling);
+      if (typeof id !== 'string' || id.length !== 31 || !/^rcpt_[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) return;
+      var target = 'compare-receipt-' + Number(messageId) + '-' + slot;
+      var entry = el('li', null, 'Receipt: ' + id + ' · '); entry.id = target; entry.tabIndex = -1;
+      var api = el('a', 'vb-receipt-link', 'Receipt API'); api.href = 'https://ai.openvibe.services/v1/receipts/' + encodeURIComponent(id); api.rel = 'noreferrer';
+      entry.appendChild(api); list.appendChild(entry);
+      var jump = el('a', 'vb-receipt-link', 'View refusal receipt'); jump.href = '#' + target;
+      body.parentNode.insertBefore(jump, details);
     }
     function refreshCompare() {
       if (!room) return;
@@ -1046,7 +1053,7 @@
             var panel = wrap.querySelector('[data-vb-answer="' + i + '"]'); if (!panel) return;
             var body = panel.querySelector('[data-vb-text]');
             if (a.status === 'finished') body.innerHTML = MD.render(a.text);
-            else if (a.status === 'failed') { body.textContent = a.error || 'Could not answer'; receiptUnder(body, a.receipt); }
+            else if (a.status === 'failed') { body.textContent = a.error || 'Could not answer'; receiptUnder(body, a.receipt, a.receipt_id, m.id, i); }
             var head = panel.querySelector('small'); if (head && a.status === 'finished') head.textContent = [a.provider, a.cost_usd == null ? null : '$' + Number(a.cost_usd).toFixed(4), a.ms == null ? null : (a.ms / 1000).toFixed(1) + 's'].filter(Boolean).join(' · ');
             var dot = wrap.querySelector('[data-vb-tab="' + i + '"] span'); if (dot) dot.textContent = a.status === 'finished' ? '●' : '○';
           });
