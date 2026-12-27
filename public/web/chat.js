@@ -3026,7 +3026,7 @@
     rebuildHiddenRows();
     feed.addEventListener('scroll', function () { if (newCount && nearBottom()) clearNewPill(); }, { passive: true });
     // Older lines loaded into the feed (chat-history.js) are collapsed too.
-    if (window.MutationObserver) new MutationObserver(function (list) {
+    if (typeof MutationObserver === 'function') new MutationObserver(function (list) {
       var added = list.some(function (m) {
         return Array.prototype.some.call(m.addedNodes, function (n) {
           return n.nodeType === 1 && ((n.matches && n.matches('.oc-msg[data-relay-id]')) || (n.querySelector && n.querySelector('.oc-msg[data-relay-id]')));
@@ -3046,7 +3046,7 @@
     document.addEventListener('keydown',function(e){if(e.key==='Escape'&&replying)stopReply();});
     // A reply to a card taken away (a moderator's delete, its writer's, a held line dropped, Global's purge): its words
     // leave the card's unfolded list too, whichever path removed the row.
-    if (window.MutationObserver) new MutationObserver(function (list) {
+    if (typeof MutationObserver === 'function') new MutationObserver(function (list) {
       var gone = list.some(function (m) {
         return Array.prototype.some.call(m.removedNodes, function (n) {
           return n.nodeType === 1 && ((n.matches && n.matches('[data-reply-event]')) || (n.querySelector && n.querySelector('[data-reply-event]')));

@@ -1695,6 +1695,10 @@ html[data-ov-motion=off] .oc-timeline-dialog[open] { animation: none; }
 .oc-card-reply { display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 0; border-radius: 8px; color: var(--oc-muted); font: inherit; cursor: pointer; padding: 0 8px; }
 /* Shared's address card is one link (.ovlc-title::after covers it): the reply button sits above that cover. */
 .ovlc .oc-card-reply { position: relative; z-index: 1; align-self: center; }
+/* A live preview's caption stays in the last grid row; the reply control is a separate overlay. */
+.ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) > .oc-card-reply { position: absolute; top: 8px; left: 8px; z-index: 4; color: #fff; background: rgb(0 0 0 / .72); }
+.ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) > .oc-card-reply:hover,
+.ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) > .oc-card-reply:focus-visible { background: rgb(0 0 0 / .88); }
 .oc-card-reply:hover, .oc-card-reply:focus-visible { color: var(--oc-text); background: var(--oc-panel-2); }
 .oc-reply-glyph { flex: none; font-weight: 700; color: var(--oc-accent); }
 .oc-event-replies { flex: 1 0 100%; order: 4; max-width: 560px; min-width: 0; margin-top: 3px; }

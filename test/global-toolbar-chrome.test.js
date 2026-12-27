@@ -103,7 +103,7 @@ const measure = '(' + function (roomMessage) {
             gradient: getComputedStyle(a, '::after').backgroundImage, href: a.getAttribute('href'), rel: a.rel, target: a.target };
     });
     const previews = [...document.querySelectorAll('.ovlc[data-kind="live"]')].map((a) => ({
-        live: !!a.querySelector('.ovlc-live'), card: box(a), pic: box(a.querySelector('img')),
+        live: !!a.querySelector('.ovlc-live'), card: box(a), pic: box(a.querySelector('img')), reply: box(a.querySelector('.oc-card-reply')),
         title: box(a.querySelector('.ovlc-title')), gradient: getComputedStyle(a, '::after').backgroundImage,
         watch: getComputedStyle(a, '::before').content, href: a.querySelector('a').href, rel: a.querySelector('a').rel,
     }));
@@ -366,11 +366,13 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
             assert.deepEqual([href, rel, target], ['https://openvibe.live/@alex', 'noopener', '_blank'], key + ' one safe link');
         }
         assert.equal(f.previews.length, 3, key + ' two live Shared previews plus an offline channel');
+        assert.ok(f.previews.some(item => item.live && item.reply), key + ' a live address card offers Reply');
         for (const item of f.previews) {
             assert.equal(item.href, 'https://openvibe.live/@alex', key + ' keeps the Shared preview href');
             assert.ok(item.rel.includes('noopener'), key + ' keeps the Shared link safety');
             if (item.live) {
                 assert.ok(item.pic.width >= item.card.width - 3 && item.title.bottom > item.card.y + item.card.height * .66, key + ' live previews fill the card behind their caption');
+                if (item.reply) assert.ok(hit(item.reply) && item.reply.x >= item.card.x && item.reply.right <= item.card.right && item.reply.y >= item.card.y && item.reply.bottom <= item.title.y, key + ' Reply fits above the caption without shifting it: ' + JSON.stringify(item));
                 assert.match(item.gradient, /linear-gradient/, key + ' shared preview captions sit on a gradient');
                 assert.match(item.watch, /Watch/, key + ' shows Watch without introducing another link');
             } else {
