@@ -1902,10 +1902,6 @@
       socket.onclose = function () {
         if (ws !== socket) return;
         joined = false;
-        // Once a socket has said who this is, the next one has to say it again before the box posts: until its auth frame
-        // it could be anybody (signed out or switched in another tab), so Send waits closed, with no note, and opens only
-        // when confirmIdentity finds the page's own person. A socket that never opened leaves the page as it was drawn.
-        if (opened) setBox(false);
         if (opened) clearTimeout(getReplay().timer);
         if (live) live.hidden = true;
         setTimeout(connect, delay); delay = Math.min(delay * 2, 30000);
@@ -1935,9 +1931,11 @@
           return;
         }
         if (!text) { e.preventDefault(); return; }
-        if (form.hasAttribute('data-oc-guest') && (!ws || ws.readyState !== 1 || !joined)) { e.preventDefault(); showError('Connecting. Try again in a moment.'); return; }   // a guest has no page to post to
-        if (!ws || ws.readyState !== 1) return;           // not connected: the form posts as without JavaScript
+        // Not connected: a member's form posts as without JavaScript; a guest has no page to post to.
+        if ((!ws || ws.readyState !== 1) && !form.hasAttribute('data-oc-guest')) return;
         e.preventDefault();
+        // Connected again, but the server has not said yet who this is: a line sent now could go out as an anon's. The text stays in the box.
+        if (!ws || ws.readyState !== 1 || !joined) { showError('Connecting. Try again in a moment.'); return; }
         ws.send(JSON.stringify(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text }));
         recordChatView();
         stopReply();
