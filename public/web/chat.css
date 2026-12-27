@@ -1697,9 +1697,19 @@ html[data-ov-motion=off] .oc-timeline-dialog[open] { animation: none; }
 /* Shared's address card is one link (.ovlc-title::after covers it): the reply button sits above that cover. */
 .ovlc .oc-card-reply { position: relative; z-index: 1; align-self: center; }
 /* A live preview's caption stays in the last grid row; the reply control is a separate overlay. */
+.oc-card-reply > :is(.oc-card-reply-label, .oc-card-reply-icon) { pointer-events: none; }
+.oc-card-reply-icon { display: none; }
+.ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) { container: oc-live-preview / inline-size; }
 .ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) > .oc-card-reply { position: absolute; top: 8px; left: 8px; z-index: 4; color: #fff; background: rgb(0 0 0 / .72); }
 .ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) > .oc-card-reply:hover,
 .ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) > .oc-card-reply:focus-visible { background: rgb(0 0 0 / .88); }
+/* The container's query uses its content width: 300px less 24px padding and 2px border. Keep the 44px
+   reply target above the caption, out of the picture/grid's flow, without hiding its accessible name. */
+@container oc-live-preview (width < 274px) {
+  .ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) > .oc-card-reply { top: 0; left: 6px; width: 44px; height: 44px; padding: 0; }
+  .oc-card-reply > .oc-card-reply-label { display: none; }
+  .oc-card-reply > .oc-card-reply-icon { display: block; width: 22px; height: 22px; }
+}
 .oc-card-reply:hover, .oc-card-reply:focus-visible { color: var(--oc-text); background: var(--oc-panel-2); }
 .oc-reply-glyph { flex: none; font-weight: 700; color: var(--oc-accent); }
 .oc-event-replies { flex: 1 0 100%; order: 4; max-width: 560px; min-width: 0; margin-top: 3px; }

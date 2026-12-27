@@ -445,7 +445,10 @@
     var card=li.querySelector('.oc-card, .ovlc'), title=card&&card.querySelector('.oc-card-title, .ovlc-title');
     var same=function(a){return String(a||'').replace(/\s+/g,' ').trim();};
     if(!title || same(title.textContent)!==same(li.dataset.eventTitle) || card.querySelector('.oc-card-reply'))return;
-    var b=el('button','oc-card-reply','Reply to card');b.type='button';
+    var b=el('button','oc-card-reply');b.type='button';b.setAttribute('aria-label','Reply to card');b.title='Reply to card';
+    // The shared reply drawing, hidden beside the text until a live preview is too narrow for its words.
+    b.innerHTML='<svg class="oc-i oc-card-reply-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9.2 5.8L4 11l5.1 5.1M4 11h10.3a6.2 6.2 0 0 1 6.2 6.2v1"/></svg>';
+    b.appendChild(el('span','oc-card-reply-label','Reply to card'));
     b.addEventListener('click',function(e){e.stopPropagation();var ref={kind:'event',id:li.dataset.eventRef,title:Array.from(li.dataset.eventTitle).slice(0,140).join(''),...(li.dataset.eventUrl?{url:li.dataset.eventUrl}:{})};paintReply({ref:ref,name:ref.title,text:''});});
     card.appendChild(b);
   }
