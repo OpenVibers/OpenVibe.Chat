@@ -1,5 +1,5 @@
 'use strict';
-// A display snapshot, not a new permission or a new way to fetch a message.
+// Persist only the target identity. Display words come from a fresh authorized read, never a saved snapshot.
 // Resolve the target first through the same already-authorized room/Global record.
 const path = require('node:path');
 const sites = require(path.join(path.dirname(require.resolve('openvibe-shared/package.json')), 'crawl-sites.json'));
@@ -34,17 +34,23 @@ function stored(raw) {
     let value = raw;
     if (typeof raw === 'string') { try { value = JSON.parse(raw); } catch { return null; } }
     const r = requested(value);
-    return r ? snapshot(r.id, r.title, r.url) : null;
+    return r ? { kind: 'event', id: r.id } : null;
 }
 function display(raw) {
+    const r = requested(raw);
+    const fresh = r && snapshot(r.id, r.title, r.url);
+    return fresh ? { ref: { kind: 'event', id: fresh.id }, title: fresh.title, ...(fresh.url ? { url: fresh.url } : {}) } : null;
+}
+function removed(raw) {
     const r = stored(raw);
-    return r ? { ref: { kind: 'event', id: r.id }, title: r.title, ...(r.url ? { url: r.url } : {}) } : null;
+    return r ? { ref: r, title: 'Removed item' } : null;
 }
 function project(row) {
     if (!row || typeof row !== 'object') return row;
     if (Object.prototype.hasOwnProperty.call(row, 'reply_ref')) {
-        const out = display(row.reply_ref);
+        const out = removed(row.reply_ref);
         delete row.reply_ref;
+        if (row.reply_to?.ref) delete row.reply_to;
         // A held line (held-lines.js) is kept as deleted, yet its writer and who moderates it still have it, quote and all.
         if (out && (!Number(row.is_deleted) || require('./held-lines').HELD_NOW(row.held))) row.reply_to = out;
     }
@@ -100,8 +106,10 @@ async function resolveChat(value, { streamId = null, channelUserId = null } = {}
         // never treat an arbitrary client-provided ID/title as a known event.
         if (r.ns === 'stream' && streamId) {
             const row = await db.get("SELECT id, subject_id AS stream_id, ts, label, detail, broadcast_id FROM chat_timeline_events WHERE scope = 'stream' AND id = ? AND subject_id = ?", [r.n, Number(streamId)]);
-            if (!row || !require('./stream-events').publicEvent(row)) return null;
-            return snapshot(r.id, r.title, r.url);
+            const event = row && require('./stream-events').publicEvent(row);
+            if (!event) return null;
+            const title = { device: 'Device changed', orientation: event.orientation === 'portrait' ? 'Portrait orientation' : event.orientation === 'landscape' ? 'Landscape orientation' : 'Orientation changed', source: 'Source changed', reconnect: 'Stream reconnected' }[event.kind];
+            return snapshot(r.id, title);
         }
     } catch { /* Missing, withdrawn, or uncertain target: the ordinary message still succeeds. */ }
     return null;
@@ -127,4 +135,23 @@ function sameChatRoom(parent, line) {
     if (!parent) return false;
     return channel ? Number(parent.channel_user_id) === channel : Number(parent.stream_id) === stream;
 }
-module.exports = { sameChatRoom, cardOf, ownUrl, requested, snapshot, stored, display, project, knownRow, resolveChat, resolveRoom };
+// Bound parallel reads per page, and never memoise a quote across distinct requests.
+async function hydrateRows(rows, { global = false } = {}) {
+    const seen = new Map();
+    async function hydrate(row) {
+        const identity = stored(row.reply_ref ?? row.reply_to?.ref);
+        delete row.reply_ref;
+        if (!identity) return;
+        delete row.reply_to;
+        if (Number(row.is_deleted) && !require('./held-lines').HELD_NOW(row.held)) return;
+        const scope = global ? {} : { streamId: row.stream_id, channelUserId: row.channel_user_id };
+        const key = JSON.stringify([identity.id, row.room_id || null, scope.streamId || null, scope.channelUserId || null]);
+        if (!seen.has(key)) seen.set(key, row.room_id && !global
+            ? resolveRoom(identity, row.room_id)
+            : resolveChat(identity, scope));
+        row.reply_to = display(await seen.get(key)) || removed(identity);
+    }
+    for (let i = 0; i < rows.length; i += 16) await Promise.all(rows.slice(i, i + 16).map(hydrate));
+    return rows;
+}
+module.exports = { hydrateRows, removed, sameChatRoom, cardOf, ownUrl, requested, snapshot, stored, display, project, knownRow, resolveChat, resolveRoom };

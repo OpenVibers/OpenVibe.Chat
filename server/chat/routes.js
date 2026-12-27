@@ -290,7 +290,8 @@ router.get('/gif/search', optionalAuth, gifLimit, async (req, res) => {
  * Each row must have reply_to_id (from DB). Adds a reply_to object
  * with { id, username, user_id, message } for the parent message.
  */
-async function hydrateReplies(messages, { excludeFiltered = false } = {}) {
+async function hydrateReplies(messages, { excludeFiltered = false, global = false } = {}) {
+    await require('./reply-ref').hydrateRows(messages, { global });
     const replyIds = [...new Set(messages.map(m => m.reply_to_id).filter(Boolean))];
     if (!replyIds.length) return messages;
     const placeholders = replyIds.map(() => '?').join(',');
@@ -509,7 +510,10 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
         if (savedId) { chatMsg.id = Number(savedId); line.id = chatMsg.id; }
         if (!held) await require('./activity').mentionsInChat({ client: { user: req.user }, message: chatMsg, recipients });
         if (replyTo) chatMsg.reply_to = replyTo;
-        else if (replyRef) chatMsg.reply_to = require('./reply-ref').display(replyRef);
+        else if (replyRef) {
+            const [quoted] = await require('./reply-ref').hydrateRows([{ reply_ref: replyRef }], { global: true });
+            chatMsg.reply_to = quoted.reply_to;
+        }
 
         // Broadcast to all global chat clients
         if (judged.retract.length) { await require('./held-lines').hold(judged.retract, held.why); await chatServer.takeOff(judged.retract, held); }
@@ -541,7 +545,7 @@ router.get('/search', requireAuth, searchLimit, async (req, res) => {
             await auditLogAccess(req, 'chat_log_search', { scope_type: streamId ? 'stream' : 'site', scope_id: streamId, target_user_id: effectiveUserId,
                 details: { query: String(query).slice(0, 100), results: result.messages.length } });
         }
-        publicRows(result.messages);
+        publicRows(await require('./reply-ref').hydrateRows(result.messages));
 
         res.json(result);
     } catch (err) {
@@ -564,7 +568,7 @@ router.get('/user/:userId/history', requireAuth, async (req, res) => {
 
         const result = await db.getUserChatHistory(userId, limit, offset);
         if (userId !== req.user.id && offset === 0) await auditLogAccess(req, 'chat_log_view', { target_user_id: userId, details: { total: result.total } });
-        publicRows(result.messages);
+        publicRows(await require('./reply-ref').hydrateRows(result.messages));
         res.json(result);
     } catch (err) {
         res.status(500).json({ error: 'Failed to get chat history' });
@@ -618,7 +622,7 @@ router.get('/anon/:anonId/logs', requireAuth, async (req, res) => {
         const offset = pageInt(req.query.offset, 0);
         const query = String(req.query.q || '').trim();
         const r = await db.getAnonChatHistory(anonId, { limit, offset, query });
-        publicRows(r.messages);
+        publicRows(await require('./reply-ref').hydrateRows(r.messages));
         res.json(r);
     } catch (err) {
         res.status(500).json({ error: 'Failed to get anon user logs' });
@@ -633,7 +637,7 @@ router.get('/relay-user/:platform/:username/logs', requireAuth, async (req, res)
         const offset = pageInt(req.query.offset, 0);
         const query = String(req.query.q || '').trim();
         const r = await db.getRelayUserChatHistory(req.params.platform, req.params.username, { limit, offset, query });
-        publicRows(r.messages);
+        publicRows(await require('./reply-ref').hydrateRows(r.messages));
         res.json(r);
     } catch (err) {
         res.status(500).json({ error: 'Failed to get relay user logs' });
@@ -715,7 +719,7 @@ router.get('/global/history', optionalAuth, async (req, res) => {
         if (!req.user && mine.own) res.set('Cache-Control', 'private, no-store');
         out.messages = await withoutBlocked(req, res, mine.messages);
         await loadDecor(out.messages);
-        out.messages = heldLines.stamp(heldLines.withoutHeldQuotes(publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })))))), mine.marks);
+        out.messages = heldLines.stamp(heldLines.withoutHeldQuotes(publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })), { global: true })))), mine.marks);
         res.json(out);
     } catch (err) {
         res.status(500).json({ error: 'Failed to get global chat history' });
@@ -754,7 +758,7 @@ router.get('/global/search', optionalAuth, searchLimit, async (req, res) => {
         const out = await historyStore.search('global', { q, before: req.query.before ? Number(req.query.before) : null, limit: 30 });
         out.messages = await withoutBlocked(req, res, require('./global-standard').filterFeed(out.messages));
         await loadDecor(out.messages);
-        out.messages = require('./held-lines').withoutHeldQuotes(publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x }))))));
+        out.messages = require('./held-lines').withoutHeldQuotes(publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })), { global: true }))));
         // The words are not echoed back: a body never carries what someone typed (security-private reads every body).
         res.json(out);
     } catch (err) {
@@ -780,7 +784,7 @@ router.get('/:streamId/replay', optionalAuth, async (req, res) => {
         const broadcasterId = stream ? stream.user_id : null;
         let rows = await relayVisibility.filter(await db.getChatReplay(streamId, from, to), { stream, ownerId: broadcasterId, scoped: true });
         rows = await withoutBlocked(req, res, rows);
-        const messages = publicRows(rows);
+        const messages = publicRows(await require('./reply-ref').hydrateRows(rows));
         res.json({ messages, events: await streamEvents.forStream(streamId, { from, to, broadcastId: stream ? stream.broadcast_id : null }) });
     } catch (err) {
         res.status(500).json({ error: 'Failed to get chat replay' });
@@ -1120,7 +1124,7 @@ router.get('/admin/logs', requireAuth, searchLimit, async (req, res) => {
             if (!own) await auditLogAccess(req, 'chat_log_view', { scope_type: effectiveStreamId ? 'stream' : 'site', scope_id: effectiveStreamId || null,
                 details: { username: username || null, search: search ? String(search).slice(0, 100) : null, from: from || null, to: to || null, include_deleted: includeDeleted === 'true', total: result.total } });
         }
-        publicRows(result.rows);
+        publicRows(await require('./reply-ref').hydrateRows(result.rows));
         res.json(result);
     } catch (e) {
         console.error('[Chat] Logs error:', e.message);
@@ -1155,7 +1159,7 @@ router.get('/admin/logs/export', requireAuth, exportLimit, async (req, res) => {
             if (!own) await auditLogAccess(req, 'chat_log_export', { scope_type: streamId ? 'stream' : 'site', scope_id: streamId ? parseInt(streamId) : null,
                 details: { format: format === 'csv' ? 'csv' : 'json', rows: result.rows.length, username: username || null, search: search ? String(search).slice(0, 100) : null, from: from || null, to: to || null } });
         }
-        publicRows(result.rows);
+        publicRows(await require('./reply-ref').hydrateRows(result.rows));
 
         if (format === 'csv') {
             const withRefs = result.rows.some(r => r.reply_to && r.reply_to.ref);
@@ -1189,7 +1193,7 @@ router.get('/me/export', requireAuth, exportLimit, async (req, res) => {
             rows.push(...r.messages);
             if (r.messages.length < PAGE) break;
         }
-        const lines = rows.slice(0, MAX).map((m) => { const ref = require('./reply-ref').display(m.reply_ref); return { id: m.id, timestamp: m.timestamp, message: m.message, message_type: m.message_type || 'chat', stream_id: m.stream_id || null, stream_title: m.stream_title || null, is_global: !!m.is_global, ...(ref ? { reply_to: ref } : {}) }; });
+        const lines = (await require('./reply-ref').hydrateRows(rows.slice(0, MAX), { global: true })).map((m) => { const ref = m.reply_to; return { id: m.id, timestamp: m.timestamp, message: m.message, message_type: m.message_type || 'chat', stream_id: m.stream_id || null, stream_title: m.stream_title || null, is_global: !!m.is_global, ...(ref ? { reply_to: ref } : {}) }; });
         const stamp = new Date().toISOString().slice(0, 10);
         res.set('Cache-Control', cache.htmlHeaders({ private: true }));
         if (req.query.format === 'csv') {

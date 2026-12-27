@@ -458,7 +458,7 @@ async function postSteps(room, user, text, { now = Date.now(), ai = true, timezo
     at.inserting = true;
     const id = await db.tx(async () => {
         await refuseEndedParty(room, { lock: true });
-        const r = await db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message, card, reply_to_id, reply_ref, files, mentions) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb)', [room.id, user.id, user.subject_id || null, message, linkCards.toJson(card), replyToId, replyRef ? JSON.stringify(replyRef) : null, JSON.stringify(attached), recipients.length ? JSON.stringify(refs.publicRefs(recipients)) : null]);
+        const r = await db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message, card, reply_to_id, reply_ref, files, mentions) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb)', [room.id, user.id, user.subject_id || null, message, linkCards.toJson(card), replyToId, replyRef ? JSON.stringify(require('../chat/reply-ref').stored(replyRef)) : null, JSON.stringify(attached), recipients.length ? JSON.stringify(refs.publicRefs(recipients)) : null]);
         await db.run('UPDATE rooms SET message_count = message_count + 1, last_message_at = ov_now() WHERE id = ?', [room.id]);
         await db.run('UPDATE room_members SET last_read_id = ?, last_seen_at = ov_now() WHERE room_id = ? AND user_id = ?', [r.lastInsertRowid, room.id, user.id]);
         // What Media answered about the files, kept beside the message (the bytes live in Media).
@@ -619,8 +619,8 @@ async function decorateRows(rows, { wait = true } = {}) {
             clearTimeout(timer);
         }
     }
+    await require('../chat/reply-ref').hydrateRows(list);
     for (const r of list) {
-        require('../chat/reply-ref').project(r);
         if (!r.user_id || r.ai_member_id != null) continue;
         const prof = ctx.cachedCosmetic(r.user_id);
         if (prof.nameFX) r.nameFX = prof.nameFX;
@@ -656,6 +656,7 @@ async function historyPage(room, { before = null, limit = 50 } = {}) {
     await attachMedia(rows, { freshen: true });
     await linkCards.hydrate(rows, 'room_messages');
     await linkPreviews.attach(rows, 'room', { enabled: room.link_previews !== false });
+    await require('../chat/reply-ref').hydrateRows(rows);
     return { messages: rows, more };
 }
 

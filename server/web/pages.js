@@ -206,10 +206,10 @@ function channelSoundPillHtml(m) {
     if (Math.abs(ps) > 0.5) mods += `<span class="channel-sound-mod"><i class="fa-solid fa-music" aria-hidden="true"></i> ${ps > 0 ? '+' : ''}${esc(String(Math.round(ps)))}</span>`;
     return `<span class="channel-sound-pill"><i class="fa-solid fa-volume-high" aria-hidden="true"></i> ${esc(label)}${mods}</span>`;
 }
-// Serialize only the already stored/validated public snapshot for SSR hydration; text stays escaped.
+// Serialize the freshly resolved public quote; legacy raw rows can expose only a neutral reference.
 function eventReplyAttrs(m) {
     const helper = require('../chat/reply-ref');
-    const r = m && helper.display(m.reply_to?.ref ? { ...m.reply_to.ref, title: m.reply_to.title, url: m.reply_to.url } : m.reply_ref);
+    const r = m && (m.reply_to?.ref ? helper.display({ ...m.reply_to.ref, title: m.reply_to.title, url: m.reply_to.url }) : helper.removed(m.reply_ref));
     return r && r.ref && r.ref.kind === 'event' ? ` data-reply-event="${esc(r.ref.id)}" data-reply-title="${esc(r.title)}"${r.url ? ` data-reply-url="${esc(r.url)}"` : ''}` : '';
 }
 function cardReplyAttrs(m, scope) {

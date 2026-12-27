@@ -33,7 +33,7 @@ const wire=JSON.parse(wireBytes);
         assert.deepEqual(live.reply_to, expected);
         const stored = await db.get('SELECT reply_ref, reply_to_id FROM chat_messages WHERE id = ?', [live.id]);
         assert.equal(stored.reply_to_id, null);
-        assert.deepEqual(ref.display(stored.reply_ref), expected);
+        assert.deepEqual(stored.reply_ref, expected.ref, 'persisted event identity only');
         const history = await h.http('GET', '/api/chat/global/history?limit=50', { token: user.token });
         assert.equal(history.status, 200);
         const row = history.body.messages.find(m => Number(m.id) === Number(live.id));
@@ -72,11 +72,30 @@ const wire=JSON.parse(wireBytes);
         assert.equal(fallback.reply_to,undefined,'old-server plain fallback stays a single plain answer');
         const fallbackStored=await db.get('SELECT reply_ref, reply_to_id FROM chat_messages WHERE id=?',[fallback.id]);
         assert.equal(fallbackStored.reply_ref,null);assert.equal(fallbackStored.reply_to_id,null);
-        // Parent removed later: the already valid message snapshot remains. No new quote of the removed target.
+        // Parent removed later: the reply stands, but its removed words and destination do not.
         await db.run('UPDATE chat_messages SET is_deleted = 1 WHERE id = ?', [parent]);
         const retained = await h.http('GET', '/api/chat/global/history?limit=50', { token: user.token });
-        assert.deepEqual(retained.body.messages.find(m => Number(m.id) === Number(live.id)).reply_to, expected);
+        const removed = { ref: { kind: 'event', id: eventId }, title: 'Removed item' };
+        assert.deepEqual(retained.body.messages.find(m => Number(m.id) === Number(live.id)).reply_to, removed);
         assert.equal((await ref.resolveChat({ kind: 'event', id: eventId, title: 'Late fixture' })), null);
+        // Legacy stored snapshots must not resurrect removed words; test separately from freshly persisted refs.
+        const legacy = [{ reply_ref: { ...expected.ref, title: expected.title, url: expected.url } }];
+        await ref.hydrateRows(legacy, { global: true });
+        assert.deepEqual(legacy[0], { reply_to: removed });
+        const oldHtml = require('../server/web/pages').globalMessage({ id: 12345, username: 'Fixture reader', timestamp: new Date().toISOString(), message_type: 'chat', message: 'Fixture reply', reply_ref: { ...expected.ref, title: expected.title, url: expected.url } });
+        assert.match(oldHtml, /data-reply-title="Removed item"/);
+        assert.ok(!oldHtml.includes(expected.title) && !oldHtml.includes(expected.url), 'SSR raw row is neutral too');
+        for (const type of ['donation', 'clip', 'channel-sound', 'soundboard']) {
+            const id = (await db.saveChatMessage({ stream_id: stream, channel_user_id: author.id, user_id: author.id, username: 'Fixture author',
+                message: 'Sample ' + type, message_type: type, metadata: { title: 'Sample ' + type } })).lastInsertRowid;
+            const identity = { kind: 'event', id: 'chat:' + id };
+            const lines = [{ reply_ref: identity, stream_id: stream, channel_user_id: author.id }];
+            await ref.hydrateRows(lines);
+            assert.equal(lines[0].reply_to.title, 'Sample ' + type, type + ' fresh authorized words');
+            await db.run('UPDATE chat_messages SET is_deleted = 1 WHERE id = ?', [id]);
+            await ref.hydrateRows(lines);
+            assert.deepEqual(lines[0].reply_to, { ref: identity, title: 'Removed item' }, type + ' removed words');
+        }
         const plain = (await db.saveChatMessage({ user_id: author.id, username: 'Fixture author', is_global: true, message: 'An old message', message_type: 'chat' })).lastInsertRowid;
         const plainRow = (await h.http('GET', '/api/chat/global/history?limit=50')).body.messages.find(m => Number(m.id) === Number(plain));
         assert.ok(!Object.hasOwn(plainRow,'reply_ref') && !Object.hasOwn(plainRow,'reply_to'), 'old row unchanged');
@@ -90,7 +109,7 @@ const wire=JSON.parse(wireBytes);
         const fact = await require('../server/chat/stream-events').record(stream, { kind: 'orientation', orientation: 'portrait', timestamp: new Date().toISOString() });
         assert.ok(fact && fact.id);
         const supplied = {kind:'event',id:'stream:'+fact.id,title:'A tall picture',url:'https://example.invalid/not-ours'};
-        assert.deepEqual(await ref.resolveChat(supplied,{streamId:stream,channelUserId:author.id}),{kind:'event',id:'stream:'+fact.id,title:'A tall picture'});
+        assert.deepEqual(await ref.resolveChat(supplied,{streamId:stream,channelUserId:author.id}),{kind:'event',id:'stream:'+fact.id,title:'Portrait orientation'});
         assert.equal(await ref.resolveChat(supplied,{streamId:null,channelUserId:author.id}),null);
         assert.equal(await ref.resolveChat({ ...supplied, id:'stream:9999999999999' },{streamId:stream}),null);
         assert.equal(ref.ownUrl('https://openvibe.live/@fixture'), 'https://openvibe.live/@fixture');
@@ -100,13 +119,13 @@ const wire=JSON.parse(wireBytes);
         assert.equal(Array.from(short.title).length,140);
         const exportResult = await h.http('GET', '/api/chat/me/export', { token: user.token });
         assert.equal(exportResult.status,200);
-        assert.deepEqual(exportResult.body.messages.find(m=>Number(m.id)===Number(live.id)).reply_to,expected);
+        assert.deepEqual(exportResult.body.messages.find(m=>Number(m.id)===Number(live.id)).reply_to,removed);
 
         // A local fake room card is resolved from its stored title. Other scope and hidden card are absent.
         const made = await h.http('POST','/api/chat/rooms',{token:user.token,body:{name:'Reply Fixture Hall'}});
         assert.equal(made.status,201,made.text);
         const room = await require('../server/rooms/rooms').bySlug('reply-fixture-hall');
-        const rm = await db.run('INSERT INTO room_messages (room_id,user_id,message,card) VALUES (?,?,?,?)',[room.id,user.id,'Fixture card',JSON.stringify({kind:'video',title:'Stored card title',url:'https://openvibe.video/v/9'})]);
+        const rm = await db.run('INSERT INTO room_messages (room_id,user_id,message,card) VALUES (?,?,?,?)',[room.id,user.id,'Fixture card',JSON.stringify({kind:'video',title:'Stored card title',url:'https://openvibe.video/v/9',at:Date.now()})]);
         const roomRef = {kind:'event',id:'room:'+rm.lastInsertRowid,title:'Caller made up title'};
         const found = await ref.resolveRoom(roomRef,room.id);
         assert.equal(found?.title,'Stored card title');
@@ -117,9 +136,13 @@ const wire=JSON.parse(wireBytes);
         rw.sendJson({type:'room_message',message:'Local room reply',reply_ref:roomRef,ref:'event1'});
         const frame=await rw.next(m=>m.type==='room_message'&&m.message?.message==='Local room reply');
         assert.equal(frame.message.reply_to.title,'Stored card title');
+        assert.deepEqual((await db.get('SELECT reply_ref FROM room_messages WHERE id = ?', [frame.message.id])).reply_ref, { kind: 'event', id: roomRef.id });
+        assert.equal((await require('../server/rooms/rooms').historyPage(room)).messages.find(m=>m.id===frame.message.id).reply_to.title,'Stored card title');
         await db.run('UPDATE room_messages SET embeds_hidden = true WHERE id = ?',[rm.lastInsertRowid]);
         assert.equal(await ref.resolveRoom(roomRef,room.id),null);
-        assert.equal((await require('../server/rooms/rooms').messageById(frame.message.id)).reply_to.title,'Stored card title');
+        assert.equal((await require('../server/rooms/rooms').messageById(frame.message.id)).reply_to.title,'Removed item');
+        await db.run('UPDATE room_messages SET is_deleted = 1 WHERE id = ?', [rm.lastInsertRowid]);
+        assert.deepEqual((await require('../server/rooms/rooms').historyPage(room)).messages.find(m=>m.id===frame.message.id).reply_to,{ref:{kind:'event',id:roomRef.id},title:'Removed item'});
         rw.close(); ws.close();
         console.log('event-replies: authoritative Global card, scoped timeline, room card, live/history/export, unknown and old rows');
     } finally { await h.close(); }

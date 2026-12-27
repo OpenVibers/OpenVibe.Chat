@@ -221,6 +221,7 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
     // periods (independent of the live-session stream row's lifetime).
     let chanUid = channel_user_id || null;
     if (!chanUid && stream_id) { try { chanUid = (await _ctx().getStreamById(stream_id))?.user_id || null; } catch { /* ignore */ } }
+    const replyIdentity = require('../chat/reply-ref').stored(reply_ref);
     const metaStr = metadata == null ? null : (typeof metadata === 'string' ? metadata : JSON.stringify(metadata));
     // The link card resolved when the message was sent (server/chat/link-cards.js), as JSON text.
     const cardStr = card == null ? null : (typeof card === 'string' ? card : JSON.stringify(card));
@@ -255,7 +256,7 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
         const res = await run(
             `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, reply_to_id, reply_ref, source_platform, auto_delete_at, metadata, subject_id, card, mentions, held, is_deleted)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)`,
-            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, filteredFlag, reply_to_id || null, reply_ref ? JSON.stringify(reply_ref) : null, source_platform || null, expiresAt, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null, hide || (back && back.why === 'sender') ? back.why : null, hide ? 1 : 0]
+            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, filteredFlag, reply_to_id || null, replyIdentity ? JSON.stringify(replyIdentity) : null, source_platform || null, expiresAt, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null, hide || (back && back.why === 'sender') ? back.why : null, hide ? 1 : 0]
         );
         if (channelSendId) {
             // A losing simultaneous retry rolls its message back with the receipt; the original

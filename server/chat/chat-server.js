@@ -1568,7 +1568,10 @@ class ChatServer {
 
         // Attach reply context to broadcast
         if (replyTo) chatMsg.reply_to = replyTo;
-        else if (replyRef) chatMsg.reply_to = require('./reply-ref').display(replyRef);
+        else if (replyRef) {
+            const [quoted] = await require('./reply-ref').hydrateRows([{ reply_ref: replyRef, stream_id: client.streamId, channel_user_id: client.channelUserId }]);
+            chatMsg.reply_to = quoted.reply_to;
+        }
 
         // Activity (server/chat/activity.js): the person this answers, and anyone @named. A chat line is never
         // held up by its activity; every write there is best effort.
@@ -3596,6 +3599,14 @@ class ChatServer {
      */
     async _sendGlobal(data, frame, opts = {}) {
         const held = this._heldFrame(data, opts);
+        if (frame.reply_to?.ref) {
+            const [quoted] = await require('./reply-ref').hydrateRows([{ reply_to: frame.reply_to }], { global: true });
+            frame = { ...frame, reply_to: quoted.reply_to };
+        }
+        if (frame.message?.reply_to?.ref) {
+            const [quoted] = await require('./reply-ref').hydrateRows([{ reply_to: frame.message.reply_to }], { global: true });
+            frame = { ...frame, message: { ...frame.message, reply_to: quoted.reply_to } };
+        }
         // A reply said in a room that shows the line it answers does not carry that line's words here.
         const quote = frame.reply_to && globalStandard.heldFor({ message: frame.reply_to.message, username: frame.reply_to.username });
         const msg = publicFrameJson(quote ? { ...frame, reply_to: undefined } : frame);
