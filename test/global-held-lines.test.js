@@ -65,7 +65,7 @@ t('a guest\'s line in Global: sent to them as ever, red for an admin and the own
     assert.ok(!guest.all.some((x) => x.type === 'system' && /not sent|slur/i.test(x.message || '')), 'the writer is told nothing');
     const row = await h.db.get('SELECT held, is_deleted FROM chat_messages WHERE id = ?', [own.id]);
     assert.deepStrictEqual([row.held, Number(row.is_deleted)], ['word', 1], 'every other reader of the table takes it for a deleted line');
-    const told = await h.db.all("SELECT 1 AS x FROM service_outbox WHERE event_type = 'chat.message.created' AND payload::text LIKE ?", [`%${own.id}%`]).catch(() => []);
+    const told = (await h.db.all("SELECT envelope FROM service_outbox WHERE envelope->>'event_type' = 'chat.message.created'")).filter((r) => r.envelope.payload.message_id === own.id);
     assert.strictEqual(told.length, 0, 'no other service hears of it');
     for (const ws of [stranger, guest, tab, a, o, m]) ws.close();
 });

@@ -35,7 +35,7 @@ function error(status, message) { const e = new Error(message); e.status = statu
 async function edit(id, user, text, { now = Date.now() } = {}) {
     const row = await db.get('SELECT * FROM chat_messages WHERE id = ?', [id]);
     // A line Global holds back (held-lines.js) is still there for its writer, so it can be edited; it stays held.
-    const wasHeld = !!row && !!row.is_deleted && !!row.held && !['ok', 'room'].includes(row.held);
+    const wasHeld = db.isHeldRow(row);
     if (!row || (row.is_deleted && !wasHeld) || row.message_type !== 'chat' || require('./expiry').expired(row.auto_delete_at, now)) throw error(404, 'No such message');
     if (!user || Number(row.user_id) !== Number(user.id)) throw error(403, 'Only the author can edit this');
     if (!Number.isFinite(millis(row.timestamp)) || now - millis(row.timestamp) > WINDOW_MS) throw error(403, 'Messages can be edited for 24 hours');
@@ -54,6 +54,7 @@ async function edit(id, user, text, { now = Date.now() } = {}) {
     let globalShown = false, globalRetract = [], why = wasHeld ? row.held : null;
     // Its own room holds it too: Global itself always, a streamer's room as held-lines.js says.
     const hides = !mirrored || await require('./held-lines').roomHolds(row.channel_user_id || (row.stream_id ? (await require('../live-context').getStreamById(row.stream_id).catch(() => null))?.user_id : null), user);
+    let roomHides = hides;
     const { card, pending } = await linkCards.forSend(message);
     const editedAt = new Date(now).toISOString();
     const mentions = require('./references').keep(row.mentions, message);
@@ -65,12 +66,15 @@ async function edit(id, user, text, { now = Date.now() } = {}) {
             if (!effect) throw error(404, 'No such message');
             ({ shown: globalShown, retract: globalRetract, why } = effect);
         }
+        // A line its room shows while Global holds its writer (`sender`: they kept trying; not in the words) stays shown in
+        // the room: its streamer had automod off, or let it through.
+        if (!wasHeld && mirrored && why === 'sender') roomHides = false;
         if (hides && globalRetract.length) await db.holdLines(globalRetract, 'word');
-        const changed = await db.run(`UPDATE chat_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'mentions', mentions, 'edited_at', COALESCE(edited_at, timestamp))), message = ?, card = ?, edited_at = ?, mentions = ?::jsonb, is_filtered = ?, held = CASE WHEN held IN ('ok', 'room') THEN NULL ELSE held END WHERE id = ? AND ${wasHeld ? 'is_deleted = 1 AND held IS NOT NULL' : 'is_deleted = 0'}`, [message, linkCards.toJson(card), editedAt, mentions.length ? JSON.stringify(mentions) : null, isFiltered, id]);
+        const changed = await db.run(`UPDATE chat_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'mentions', mentions, 'edited_at', COALESCE(edited_at, timestamp))), message = ?, card = ?, edited_at = ?, mentions = ?::jsonb, is_filtered = ?, held = CASE WHEN held IN ('ok', 'room') THEN NULL ELSE held END WHERE id = ? AND ${wasHeld ? db.heldSql() : 'is_deleted = 0'}`, [message, linkCards.toJson(card), editedAt, mentions.length ? JSON.stringify(mentions) : null, isFiltered, id]);
         if (!changed.changes) throw error(404, 'No such message');
         await linkPreviews.replaceForEdit('chat', id);
         // Held where it was said: nobody else hears of the new words, only that the line is gone.
-        if (hides && why) { if (!wasHeld) await db.holdLines([Number(id)], why); } else await outbox.emit({ event_type: 'chat.message.edited', visibility: 'public', actorSubject: row.subject_id || await db.subjectFor(user.id), subject: { type: 'chat_message', id: String(id) }, payload: { message_id: Number(id), room: row.stream_id || row.channel_user_id ? { type: 'channel', channel_user_id: row.channel_user_id || null, stream_id: row.stream_id || null } : { type: 'global' }, user_subject: row.subject_id || await db.subjectFor(user.id), text: message.slice(0, 2000), edited_at: editedAt, card: card || null } });
+        if (roomHides && why) { if (!wasHeld) await db.holdLines([Number(id)], why); } else await outbox.emit({ event_type: 'chat.message.edited', visibility: 'public', actorSubject: row.subject_id || await db.subjectFor(user.id), subject: { type: 'chat_message', id: String(id) }, payload: { message_id: Number(id), room: row.stream_id || row.channel_user_id ? { type: 'channel', channel_user_id: row.channel_user_id || null, stream_id: row.stream_id || null } : { type: 'global' }, user_subject: row.subject_id || await db.subjectFor(user.id), text: message.slice(0, 2000), edited_at: editedAt, card: card || null } });
     });
     history.invalidate();
     if (pending) linkCards.fillLater('chat_messages', Number(id), pending, message);
@@ -80,6 +84,6 @@ async function edit(id, user, text, { now = Date.now() } = {}) {
         if (row.stream_id || row.channel_user_id) await server.broadcastToChannelRoom(row.channel_user_id, row.stream_id, frame);
         if (globalShown || why) await server.broadcastGlobal(frame, why ? { held: { why, user_id: row.user_id, anon_id: null } } : {});
     } });
-    return { id: Number(id), message, mentions, ...(row.channel_user_id && isFiltered ? { filtered: true } : {}), edited_at: editedAt, card, stream_id: row.stream_id || null, channel_user_id: row.channel_user_id || null, is_global: !!row.is_global, timestamp: row.timestamp, user_id: row.user_id, global_shown: globalShown, global_held: why, room_held: hides && !!(why || globalRetract.length), global_retract: globalRetract };
+    return { id: Number(id), message, mentions, ...(row.channel_user_id && isFiltered ? { filtered: true } : {}), edited_at: editedAt, card, stream_id: row.stream_id || null, channel_user_id: row.channel_user_id || null, is_global: !!row.is_global, timestamp: row.timestamp, user_id: row.user_id, global_shown: globalShown, global_held: why, room_held: (roomHides && !!why) || (hides && globalRetract.length > 0), global_retract: globalRetract };
 }
 module.exports = { edit, WINDOW_MS };
