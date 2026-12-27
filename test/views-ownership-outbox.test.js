@@ -7,7 +7,10 @@
  *   - a change that ends or moves a binding (a server or room withdrawn, a server or channel archived, Services'
  *     archive of a room, an account erased) writes the refs in its own transaction (migration 0152) and sends them
  *     again, owner read from the database, until Media accepts them: a Media 503 no longer drops the revocation, and the
- *     next startup, which finds no public ref to backfill, still sends it.
+ *     next startup, which finds no public ref to backfill, still sends it;
+ *   - a queued change leaves the outbox only on Media's acknowledgment of its own send: a clear Chat once saw accepted
+ *     is not trusted after a bind whose reply was lost (12-27 review of #942);
+ *   - a channel slug an archived channel had and a new one took is owned as the active row says, in any row order.
  */
 const assert = require('assert');
 const http = require('http');
@@ -15,10 +18,11 @@ const { ids } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
 
 const t = suite('views-ownership-outbox');
-let h, ann, bob, media;
+let h, ann, bob, cy, media;
 let mediaStatus = 200;
 let publicServer = null;   // a server left public and bound by an earlier test (each person may make 5 a minute)
 let failRef = null;   // a ref (kind:id) whose posts Media refuses while the others are taken
+let loseReply = false;   // Media applies the post, then the connection drops before its answer
 const posts = [];
 const sv = () => require('../server/web/server-views');
 const servers = () => require('../server/rooms/servers');
@@ -47,7 +51,8 @@ t('boot', async () => {
     h = await boot();
     ann = h.addUser('oboxann', { subject: ids.newId('user') });
     bob = h.addUser('oboxbob', { subject: ids.newId('user') });
-    for (const u of [ann, bob]) { await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); }
+    cy = h.addUser('oboxcy', { subject: ids.newId('user') });
+    for (const u of [ann, bob, cy]) { await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); }
     media = http.createServer((req, res) => {
         let raw = '';
         req.on('data', (c) => { raw += c; });
@@ -59,6 +64,7 @@ t('boot', async () => {
                 if (mediaStatus !== 200 || (failRef && (body.refs || []).some((r) => `${r.kind}:${r.id}` === failRef))) { res.statusCode = mediaStatus !== 200 ? mediaStatus : 503; res.end('{"error":"down"}'); return; }
                 posts.push(body);
                 for (const r of body.refs || []) held.set(`${r.kind}:${r.id}`, r.owner || null);
+                if (loseReply) { req.socket.destroy(); return; }
                 res.end('{"ok":true}');
                 return;
             }
@@ -188,6 +194,56 @@ t('an erased account\'s servers and rooms are queued in the erasure itself', asy
     sv().resetOwnershipCache();
     assert.strictEqual(await sv().flushOwnershipOutbox(), true, 'a ref that is gone is sent as nobody\'s');
     assert.strictEqual(heldOf('room', room.id), null);
+    assert.strictEqual(await outboxAll(), 0);
+});
+
+t('a clear seen accepted is not trusted after a bind whose reply was lost: the withdrawal waits for Media\'s answer', async () => {
+    const s = await fresh('Lost Reply', cy);
+    const actor = { id: cy.id, subject_id: cy.subject_id, username: cy.username };
+    sv().resetOwnershipCache();
+    assert.strictEqual(await sv().syncOwnership(sv().ownershipRefsForServer(s.server, s.rooms, cy.subject_id)), true);
+    // From here the cache is what the changes leave: no reset between the steps.
+    await servers().update(await servers().bySlug(s.server.slug), actor, { visibility: 'private' });
+    expectCleared(s, 'after the first withdrawal');
+    assert.strictEqual(await outboxAll(), 0);
+    // Published again: Media binds the owner, but its answer never comes back.
+    loseReply = true;
+    try { await servers().update(await servers().bySlug(s.server.slug), actor, { visibility: 'public' }); } finally { loseReply = false; }
+    assert.strictEqual(heldOf('server', s.server.slug), cy.subject_id, 'Media took the bind');
+    assert.ok(await outbox('server', s.server.slug) >= 1, 'with no answer the publish stays queued');
+    // Withdrawn again with Media answering: the clear must be sent, not skipped on the cached earlier clear.
+    const before = posts.length;
+    await servers().update(await servers().bySlug(s.server.slug), actor, { visibility: 'private' });
+    expectCleared(s, 'after the second withdrawal');
+    assert.ok(posts.length > before, 'the queued refs were sent to Media');
+    assert.strictEqual(await outboxAll(), 0, 'and left the queue on Media\'s answer');
+});
+
+t('a slug an archived channel had and a new channel took is owned as the active row says, whatever the row order', async () => {
+    const s = await fresh('Slug Reuse', cy);
+    const actor = { id: cy.id, subject_id: cy.subject_id, username: cy.username };
+    const old = await servers().createChannel(await servers().bySlug(s.server.slug), actor, { name: 'Side', kind: 'text' });
+    await servers().deleteChannel(await servers().bySlug(s.server.slug), actor, old);
+    const now = await servers().createChannel(await servers().bySlug(s.server.slug), actor, { name: 'Side', kind: 'text' });
+    assert.strictEqual(now.channel_slug, old.channel_slug, 'the new channel took the archived one\'s slug');
+    const ref = { kind: 'channel', id: `${s.server.slug}/${now.channel_slug}`, owner: null };
+    const db = require('../server/db/database');
+    const read = db.all;
+    for (const order of ['as stored', 'reversed']) {
+        db.all = async (sql, params) => {
+            const rows = await read.call(db, sql, params);
+            return order === 'reversed' && /r\.channel_slug = \?/.test(sql) ? rows.slice().reverse() : rows;
+        };
+        try {
+            assert.deepStrictEqual(await sv().currentOwners([ref]), [{ ...ref, owner: cy.subject_id }], `the active channel's owner (${order})`);
+            // The queue and the backfill read owners the same way: the replacement channel keeps its binding.
+            sv().resetOwnershipCache();
+            assert.strictEqual(await sv().syncOwnership([{ ...ref, owner: cy.subject_id }]), true);
+            await sv().queueOwnership([ref]);
+            assert.strictEqual(await sv().flushOwnershipOutbox(), true);
+            assert.strictEqual(heldOf('channel', ref.id), cy.subject_id, `Media keeps the replacement channel's owner (${order})`);
+        } finally { db.all = read; }
+    }
     assert.strictEqual(await outboxAll(), 0);
 });
 

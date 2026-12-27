@@ -59,6 +59,7 @@ const TABLES = [
     'dm_message_reads',                      // 0109: which DM messages each reader has read (exact unread, Chat#984)
     'chat_activity_notifications',            // 0082: the activity rows Chat told the Network about
     'tts_provider_usage',                     // 0089: paid voices' characters per provider and month (the Google cap)
+    'views_ownership_outbox',                 // 0152: view refs whose owner Media must be told again until it accepts
 ];
 const INDEXES = [
     'idx_chat_ts_deleted', 'idx_chat_page_live', 'idx_chat_channel_user_ts', 'idx_chat_stream_ts', 'idx_emotes_channel_code', 'idx_chat_tl_dedup',
@@ -75,6 +76,7 @@ const INDEXES = [
     'idx_link_previews_message',
     'global_message_attachments_id', 'global_message_attachments_message',
     'idx_dm_message_reads_message', 'idx_dm_messages_conv_id',   // 0109: DM read rows
+    'views_ownership_outbox_ref',   // 0152: the ownership outbox by ref
 ];
 const MIRRORED = ['chat_messages', 'dm_conversations', 'dm_participants', 'dm_messages', 'dm_blocks', 'tts_voice_overrides',
     'channel_sounds', 'relay_users', 'hidden_relay_users', 'pending_ip_messages', 'stream_first_chats', 'moderation_actions'];

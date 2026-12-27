@@ -306,6 +306,33 @@ t('server-wide overlap counts a person who opened one room and chatted in anothe
     assert.strictEqual(otherView.line, 'All time: 10 chatted', 'the room where they chatted has no local openers');
 });
 
+t('the 7-day "chatted" is a post in those days: a reader whose last line is a year old only read', async () => {
+    const dee = h.addUser('saoldlines', { subject: ids.newId('user') });   // ann has made her five servers this minute
+    await h.ctx.upsertUser(h.live.users.get(dee.id));
+    h.netModules.subjects.add(dee.subject_id);
+    const created = await h.http('POST', '/api/chat/servers', { token: dee.token, body: { name: 'Old Lines' } });
+    assert.strictEqual(created.status, 201, created.text);
+    const slug = created.body.server.slug;
+    const general = await h.db.get("SELECT r.id FROM rooms r JOIN chat_servers s ON s.id = r.server_id WHERE s.slug = ? AND r.channel_slug = 'general'", [slug]);
+    const today = new Date().toISOString().slice(0, 10);
+    const yearAgo = new Date(Date.now() - 365 * 86_400_000).toISOString().replace('T', ' ').slice(0, 19);
+    // Twelve signed-in people opened #general this week. Six posted only a year ago, six posted today.
+    for (let i = 0; i < 12; i++) {
+        await h.db.run('INSERT INTO room_audience_opens (room_key, day, person) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', [String(general.id), today, `u:oldline-${i}`]);
+        await h.db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message, is_deleted, created_at) VALUES (?, ?, ?, ?, 0, ?)',
+            [general.id, 8001 + i, `oldline-${i}`, `line ${i}`, i < 6 ? yearAgo : new Date().toISOString().replace('T', ' ').slice(0, 19)]);
+    }
+    const page = await getPage(`/s/${slug}/settings`, dee);
+    assert.strictEqual(page.status, 200);
+    const server = page.page.views.audience.server;
+    assert.deepStrictEqual(server.recent, { days: 7, opened: 12, chatted: 6, onlyRead: 6, guestVisitorDays: null },
+        'only the six who posted this week chatted in the 7-day cohort; the six with year-old lines only read');
+    assert.strictEqual(server.chatted, 12, 'all twelve still chatted all time');
+    assert.strictEqual(server.line, 'All time: 12 chatted; Last 7 days, signed in: 12 opened, 6 chatted, 6 only read');
+    const room = page.page.views.audience.rooms.find((r) => r.id === general.id);
+    assert.deepStrictEqual([room.recent.chatted, room.recent.onlyRead], [6, 6], 'the room\'s own 7-day cohort says the same');
+});
+
 t('one guest on five days is five visitor-days, never five people; local counts say their 7-day window', async () => {
     const created = await h.http('POST', '/api/chat/servers', { token: bob.token, body: { name: 'Guest Days' } });
     assert.strictEqual(created.status, 201, created.text);

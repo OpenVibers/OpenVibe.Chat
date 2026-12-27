@@ -149,6 +149,11 @@ function ownerRefs(refs) {
  * locks are held, right before the send, so a render that loaded its row before a withdrawal or archive can never
  * send the old owner after the change's own update. It answers refs for the same keys (others are dropped); when it
  * fails nothing is sent (a failed read is never "no owner").
+ *
+ * opts.force (the outbox): send every ref even when the cache says Media holds that owner already. A queued change is
+ * removed only on Media's own acknowledgment of this send, never on what an earlier send is believed to have left.
+ * Any send whose answer is not an acceptance (refused, timed out, reply lost) forgets the cached owner of its refs:
+ * Media may have applied it, so the cache no longer knows what Media holds.
  */
 async function syncOwnership(refs, opts = {}) {
     let list = ownerRefs(refs);
@@ -163,13 +168,14 @@ async function syncOwnership(refs, opts = {}) {
             if (!list.length) return true;   // none of them is there any more: nothing to bind
         }
         const now = Date.now();
-        const fresh = list.filter((r) => {
+        const fresh = opts.force ? list : list.filter((r) => {
             const state = _ownersSynced.get(`${r.kind}:${r.id}`);
             return !(state && state.owner === (r.owner || '') && now - state.at < OWNER_TTL_MS);
         });
         if (!fresh.length) return true;
         const fetchImpl = opts.fetchImpl || globalThis.fetch;
         const timeoutMs = opts.timeoutMs || 1000;
+        const forget = () => { for (const r of fresh) _ownersSynced.delete(`${r.kind}:${r.id}`); return false; };
         try {
             const auth = await authHeadersFor(opts);
             if (!auth) return false;
@@ -180,14 +186,14 @@ async function syncOwnership(refs, opts = {}) {
                 body: JSON.stringify({ refs: fresh }),
                 signal: AbortSignal.timeout(timeoutMs),
             });
-            if (!res || !res.ok) return false;
+            if (!res || !res.ok) return forget();
             for (const r of fresh) {
                 if (_ownersSynced.size > 5000) _ownersSynced.clear();
                 // One current owner per ref: an A→B→A transfer inside the TTL must still tell Media about the final A.
                 _ownersSynced.set(`${r.kind}:${r.id}`, { owner: r.owner || '', at: now });
             }
             return true;
-        } catch { return false; }
+        } catch { return forget(); }
     } finally { release(); }
 }
 
@@ -324,8 +330,11 @@ async function currentOwners(refs) {
     const channels = [...new Set(list.filter((r) => r.kind === 'channel' && r.id.includes('/')).map((r) => r.id))];
     for (let i = 0; i < channels.length; i += 100) {
         const part = channels.slice(i, i + 100).map((id) => [id.slice(0, id.indexOf('/')), id.slice(id.indexOf('/') + 1)]);
+        // An archived channel keeps its slug, and a new channel may take it (one active row per slug): the active row
+        // names the owner whatever order the rows come in, so an archived twin never clears the replacement's binding.
         for (const r of await db.all(`${roomSql} WHERE ${part.map(() => '(s.slug = ? AND r.channel_slug = ?)').join(' OR ')}`, part.flat())) {
-            owners.set(`channel:${r.slug}/${r.channel_slug}`, roomOwner(r));
+            const key = `channel:${r.slug}/${r.channel_slug}`;
+            if (!r.archived_at || !owners.has(key)) owners.set(key, roomOwner(r));
         }
     }
     return list.map((r) => ({ kind: r.kind, id: r.id, owner: owners.get(`${r.kind}:${r.id}`) || null }));
@@ -387,7 +396,7 @@ async function drainOutbox(opts) {
         let done = dead;
         if (sent.length) {
             const refs = sent.map((x) => x.ref);
-            const ok = await syncOwnership(refs, { ...opts, current: () => currentOwners(refs) });
+            const ok = await syncOwnership(refs, { ...opts, force: true, current: () => currentOwners(refs) });
             if (!ok) return false;
             done = done.concat(sent.flatMap((x) => x.ids));
         }

@@ -5,7 +5,8 @@
  *   - "All time": OpenVibe.Media's real people who opened public rooms (and the server's own ref), and the distinct
  *     people who posted in Chat's room_messages (all of its history);
  *   - "Last 7 days, signed in": the signed-in accounts that opened a room in Chat's own room_audience_opens rollup,
- *     which keeps only 8 days; "chatted" there is those of them who have posted, "only read" those who have not;
+ *     which keeps only 8 days; "chatted" there is those of them who posted in those same days, "only read" those who did not
+ *     (a reader whose last line is older than the window only read);
  *   - "Last 7 days, guests": guest visitor-days. A guest key rotates every UTC day (server/rooms/audience.js), so one
  *     guest who comes back on five days is five keys: the panel counts them as visitor-days, never as people and never
  *     toward a person floor. Private (invite-only) servers keep their whole audience in Chat and send nothing to Media.
@@ -102,7 +103,7 @@ function roomIdList(rooms) {
  * query), never the populations loaded into in-memory Sets. Chatters are all of Chat's history; opens are the last
  * RECENT_DAYS UTC days, split into signed-in people (distinct, across the server's rooms for the total) and guest
  * visitor-days (distinct day and daily key: one guest on five days is five, a guest in two rooms on one day is one);
- * overlap is the distinct signed-in openers of those days who have posted.
+ * overlap is the distinct signed-in openers of those days who posted in those days too (an older line is not chatting).
  */
 async function audienceCounts(rooms, { now = Date.now() } = {}) {
     const ids = roomIdList(rooms);
@@ -111,6 +112,8 @@ async function audienceCounts(rooms, { now = Date.now() } = {}) {
     if (!ids.length) return { byRoom, server: blank() };
     const keys = ids.map(String);
     const since = require('../rooms/audience').dayOf(now - (RECENT_DAYS - 1) * DAY_MS);
+    // "Chatted" in the 7-day cohort is a post in those same days: an opener whose last line is a year old only read.
+    const postedSince = `${since} 00:00:00`;
     const idPh = ids.map(() => '?').join(',');
     const keyPh = keys.map(() => '?').join(',');
     const countOfRow = (row) => {
@@ -143,18 +146,18 @@ async function audienceCounts(rooms, { now = Date.now() } = {}) {
         JOIN (
             SELECT DISTINCT room_id, ${CHAT_PERSON_SQL} AS person
             FROM room_messages
-            WHERE room_id IN (${idPh}) AND ${CHAT_ELIGIBLE_SQL}
+            WHERE room_id IN (${idPh}) AND ${CHAT_ELIGIBLE_SQL} AND created_at >= ?
         ) m ON CAST(m.room_id AS text) = o.room_key AND m.person = o.person
         WHERE o.room_key IN (${keyPh}) AND o.day >= ? AND ${SIGNED}
-        GROUP BY o.room_key`, [...ids, ...keys, since]);
+        GROUP BY o.room_key`, [...ids, postedSince, ...keys, since]);
     const overlapAll = await db.all(`SELECT COUNT(DISTINCT o.person) AS n
         FROM room_audience_opens o
         JOIN (
             SELECT DISTINCT ${CHAT_PERSON_SQL} AS person
             FROM room_messages
-            WHERE room_id IN (${idPh}) AND ${CHAT_ELIGIBLE_SQL}
+            WHERE room_id IN (${idPh}) AND ${CHAT_ELIGIBLE_SQL} AND created_at >= ?
         ) m ON m.person = o.person
-        WHERE o.room_key IN (${keyPh}) AND o.day >= ? AND ${SIGNED}`, [...ids, ...keys, since]);
+        WHERE o.room_key IN (${keyPh}) AND o.day >= ? AND ${SIGNED}`, [...ids, postedSince, ...keys, since]);
 
     for (const row of chatRows) {
         const entry = byRoom.get(Number(row.room_id));
