@@ -242,6 +242,27 @@ async function run(label, steps) {
                                 await key(page, 'Escape', 27);
                                 await closedOn('banner', 'Escape after Tab');
                             }
+                            if (useBanner && width > 900) {
+                                // (The 900 cell sits at 899 here, where the sparkle is hidden.) Focus that moved on before the dialog's (queued) close event ran stays where it went:
+                                // the close hands focus back to the opener only when it is nowhere. Deterministic: the
+                                // move happens in the same task as the close, and the answer is read in a close listener
+                                // added after the page's own.
+                                const kept = await view('(' + function (s) {
+                                    const dialog = document.querySelector(s.dialog), banner = document.querySelector(s.banner), summary = document.querySelector(s.summary);
+                                    banner.click();
+                                    if (!dialog.open) return 'the banner did not open the dialog';
+                                    return new Promise(resolve => {
+                                        dialog.addEventListener('close', () => {
+                                            const a = document.activeElement;
+                                            resolve(a === summary ? 'summary' : a === banner ? 'banner' : String(a && a.tagName));
+                                        }, { once: true });
+                                        dialog.close();
+                                        summary.focus();
+                                    });
+                                }.toString() + ')(' + JSON.stringify(selectors) + ')');
+                                assert.equal(kept, 'summary', cell + ' focus moved to the sparkle right after closing stays on the sparkle');
+                                await checkExpanded(false);
+                            }
                             if (useBanner && width === 900) {
                                 // Opened from the desktop sparkle, then narrowed past both breakpoints: the sparkle goes,
                                 // the dialog stays open with focus inside, and closing it lands on the banner.

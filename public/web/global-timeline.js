@@ -23,7 +23,7 @@
   var topic = '';
   var offset = 0;
   var cursor;
-  var opener, pending, timer, gesture;
+  var opener, before, pending, timer, gesture;
   var seen = new Set();
 
   function text(tag, value, parent) {
@@ -170,6 +170,7 @@
     event.stopPropagation();
     if (dialog.open) return;
     opener = event.currentTarget;
+    before = document.activeElement;
     topic = '';
     showOverview(null);
     dialog.showModal();
@@ -207,7 +208,13 @@
     if (dialog.open) return;
     clearTimeout(timer);
     if (pending) pending.abort();
-    if (opener && opener.getClientRects().length) opener.focus();
+    // The close event runs a task after the dialog shut, when the browser has already put focus back where it was
+    // before the dialog opened (not on the opener after a pointer press that did not focus it). Hand focus to the
+    // opener from there or from nowhere, but never take it from where the person has moved it since.
+    var active = document.activeElement;
+    var restored = !active || active === document.body || active === before || dialog.contains(active) || !active.getClientRects().length;
+    before = null;
+    if (restored && opener && opener.getClientRects().length) opener.focus();
   });
   var handle = dialog.querySelector('[data-timeline-swipe]');
   handle.addEventListener('pointerdown', function (event) {
