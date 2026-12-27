@@ -294,7 +294,8 @@
   }
 
   // ── A phone's two levels: the list (the rail and the list beside it), then the conversation ──
-  var talk = app.querySelector(':scope > .oc-col-main > .oc-dock, :scope > .oc-col-main > .oc-compose');
+  // A first-contact Call draft is a conversation even before it has a composer.
+  var talk = app.querySelector(':scope > .oc-col-main > :is(.oc-dock, .oc-compose, .oc-dm-call-confirm)');
   var sideCol = app.querySelector(':scope > .oc-side');
   var phone = function () { return window.matchMedia && window.matchMedia('(max-width: 760px)').matches; };
   // The place that is open, pressed again from the list: back into its conversation, with no reload.
@@ -543,15 +544,17 @@
   if (window.OpenVibeUserCard && window.OpenVibeUserCard.init) window.OpenVibeUserCard.init({ apiBase: 'https://openvibe.network', token: tok || null });
   document.addEventListener('click', function (e) {
     var name = e.target && e.target.closest && e.target.closest('.oc-msg .oc-name');
-    if (!name || !window.OpenVibeUserCard || e.ctrlKey || e.metaKey || e.shiftKey) return;   // a modifier opens the profile page
+    if (!name || e.defaultPrevented || !window.OpenVibeUserCard || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;   // a modifier opens the profile page
     // 12-18: names link to /u/<subject> now, so the handle is the name's data-handle (the /@name match never found one
     // and a tap went to the profile page instead of the card). 12-21 (plan 06 ID-02): only data-handle: a name without
-    // it follows its own link, never a card for whoever holds a /@name in its href now.
+    // it follows its own link, never a card inferred from an unmarked link.
     var handle = name.getAttribute('data-handle');
     if (!handle) return;
+    var subject = name.getAttribute('data-subject') || (String(name.getAttribute('href') || '').match(/\/u\/(usr_[0-9A-HJKMNP-TV-Z]{26})(?:$|[/?#])/) || [])[1];
+    var person = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(subject) ? subject : handle;
     e.preventDefault();
     var box = name.getBoundingClientRect();
-    window.OpenVibeUserCard.show(handle, box.left + 8, box.bottom + 8);
+    window.OpenVibeUserCard.show(person, box.left + 8, box.bottom + 8);
   });
   if (!tok) return;   // signed out: the members' cards by id need a session
 
@@ -587,8 +590,8 @@
         });
       }
     });
-    // Chat's own actions in the shared card: Message, Call, Add friend, Mute, Block, Report.
-    if (window.OpenVibeUserMenu && window.OpenVibeUserMenu.register) {
+    // The legacy menu needs these callbacks. The universal card gets Message and Add friend from Network.
+    if (window.OpenVibeUserMenu && window.OpenVibeUserMenu.register && !(window.OVUser && typeof window.OVUser.show === 'function')) {
       window.OpenVibeUserMenu.register({
         id: 'chat-message', label: 'Message', icon: '💬',
         onSelect: function (user) { window.location.href = '/messages/new?to=' + encodeURIComponent(user.username || ''); },
