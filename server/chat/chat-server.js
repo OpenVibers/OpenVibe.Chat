@@ -1657,6 +1657,7 @@ class ChatServer {
                 await this.takeOff(shown.retract, held);
             }
             await this.broadcastGlobal(chatMsg, { held });
+            if (!held) await this._maybeTranslate(chatMsg, null, null);   // said in Global itself: foreign words get English under them, as in a channel
         } else if (this._channelOwnerInRoom(client.channelUserId)) {
             // OFFLINE channel chat with the channel OWNER present in their own room:
             // synthesize TTS so their "TTS on my channel even when offline" option has
@@ -3416,9 +3417,12 @@ class ChatServer {
                 type: 'chat_translation', id: chatMsg.id || null, from: tr.from, to: tr.to, text: tr.text,
                 stream_id: streamId || null, channel_user_id: chanUid, timestamp: new Date().toISOString(),
             };
-            await this.broadcastToChannelRoom(chanUid, streamId, evt);
-            if (streamId) await this.forwardToGlobal(streamId, evt);
-            else await this.forwardToGlobalByChannel(chanUid, evt);
+            if (!chanUid && !streamId) await this.broadcastGlobal(evt);
+            else {
+                await this.broadcastToChannelRoom(chanUid, streamId, evt);
+                if (streamId) await this.forwardToGlobal(streamId, evt);
+                else await this.forwardToGlobalByChannel(chanUid, evt);
+            }
             if (chatMsg.id) { try { await db.mergeChatMessageMetadata(chatMsg.id, { translation: tr }); } catch { /* */ } }
         }).catch(() => { /* best-effort */ });
     }
