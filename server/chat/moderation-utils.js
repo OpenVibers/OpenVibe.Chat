@@ -26,6 +26,25 @@ const LEET_MAP = {
     '@': 'a', '$': 's', '!': 'i', '|': 'i', '+': 't',
 };
 
+// What a word is dressed up with so a list does not know it: characters nobody sees, letters of other alphabets that look
+// like ours, and letters drawn as symbols. (NFKD already turns full-width, circled and styled letters into plain ones.)
+const UNSEEN = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\u{e0000}-\u{e007f}]/gu;
+const LOOKALIKE = {
+    а: 'a', α: 'a', ɑ: 'a', ᴀ: 'a', с: 'c', ϲ: 'c', ᴄ: 'c', ԁ: 'd', ᴅ: 'd', е: 'e', ε: 'e', ɛ: 'e', є: 'e', ᴇ: 'e', ғ: 'f', ꜰ: 'f',
+    ɡ: 'g', ց: 'g', ɢ: 'g', ԍ: 'g', һ: 'h', ʜ: 'h', і: 'i', ı: 'i', ι: 'i', ɪ: 'i', ɨ: 'i', '¡': 'i', κ: 'k', к: 'k', ᴋ: 'k', ӏ: 'l', ʟ: 'l',
+    м: 'm', ᴍ: 'm', п: 'n', ո: 'n', η: 'n', ɴ: 'n', о: 'o', ο: 'o', ᴏ: 'o', ø: 'o', р: 'p', ρ: 'p', ᴘ: 'p', г: 'r', ɾ: 'r', ʀ: 'r',
+    ѕ: 's', ꜱ: 's', т: 't', τ: 't', ᴛ: 't', υ: 'u', ᴜ: 'u', у: 'y', ү: 'y', ʏ: 'y', ᴡ: 'w', х: 'x', '€': 'e',
+};
+/** The plain letter behind one character: a flag letter or a letter in a filled circle or square, a look-alike, leet. */
+function plainLetter(ch) {
+    const c = ch.codePointAt(0);
+    if (c >= 0x1f1e6 && c <= 0x1f1ff) return String.fromCharCode(97 + c - 0x1f1e6);
+    if (c >= 0x1f150 && c <= 0x1f169) return String.fromCharCode(97 + c - 0x1f150);
+    if (c >= 0x1f170 && c <= 0x1f189) return String.fromCharCode(97 + c - 0x1f170);
+    return LOOKALIKE[ch] || LEET_MAP[ch] || ch;
+}
+const plainLetters = (input) => Array.from(String(input || '').replace(UNSEEN, '').toLowerCase(), plainLetter).join('');
+
 // ── Built-in slur category definitions ────────────────────────────────────
 // Patterns are matched against normalizeSlurPatternText() output (spaces
 // preserved, leet mapped, accents stripped, non-alphanumeric removed).
@@ -54,7 +73,7 @@ const CORE_SLUR_CATEGORIES = [
         key: 'antisemitic',
         label: 'Antisemitic slurs',
         patterns: [
-            '\\bk+\\s*y+\\s*k+\\s*e+\\b',
+            '\\bk+\\s*[iy]+\\s*k+\\s*e+[sz]?\\b',
             '\\bj+\\s*e+\\s*w+\\s*s?\\s+w+\\s*i+\\s*l+\\s*l+\\s+n+\\s*o+\\s*t+\\s+r+\\s*e+\\s*p+\\s*l+\\s*a+\\s*c+\\s*e+\\b',
         ],
     },
@@ -62,7 +81,7 @@ const CORE_SLUR_CATEGORIES = [
         key: 'homophobic',
         label: 'Homophobic slurs',
         patterns: [
-            '\\bf+\\s*a+\\s*g+(?:o+\\s*t+)?[sz]?\\b',
+            '\\bf+\\s*a+\\s*g+(?:[oi]+\\s*t+)?[sz]?\\b',
         ],
     },
     {
@@ -78,7 +97,8 @@ const CORE_SLUR_CATEGORIES = [
 // Add a reusable candidate generation helper for built-in pattern matching.
 for (const cat of CORE_SLUR_CATEGORIES) {
     cat.generateCandidates = (text) => {
-        const normalized = normalizeSlurPatternText(text);
+        // "it's pics" is not a slur: an apostrophe and its s belong to the word before them.
+        const normalized = normalizeSlurPatternText(String(text || '').replace(/(\w)['\u2019]s\b/gi, '$1'));
         if (!normalized) return [];
         const collapsed = normalized.replace(/\s+/g, '');
         return [normalized, collapsed];
@@ -125,9 +145,7 @@ function parseRegexLines(rawRegexes) {
  * Steps: lowercase → leet map → NFKD + accent strip → letters only → dedup consecutive chars
  */
 function normalizeSlurText(input) {
-    const lower = String(input || '').toLowerCase();
-    const mapped = lower.split('').map((ch) => LEET_MAP[ch] || ch).join('');
-    const ascii = mapped.normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+    const ascii = plainLetters(input).normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
     const lettersOnly = ascii.replace(/[^a-z]/g, '');
     return lettersOnly.replace(/(.)\1{1,}/g, '$1');
 }
@@ -139,9 +157,7 @@ function normalizeSlurText(input) {
  * Steps: lowercase → leet map → NFKD + accent strip → collapse non-alphanum to spaces
  */
 function normalizeSlurPatternText(input) {
-    const lower = String(input || '').toLowerCase();
-    const mapped = lower.split('').map((ch) => LEET_MAP[ch] || ch).join('');
-    const ascii = mapped.normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+    const ascii = plainLetters(input).normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
     return ascii.replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
@@ -153,6 +169,7 @@ function normalizeSlurPatternText(input) {
  * Two normalization passes are run:
  *  1. Space-preserved: "n i g g a" — catches word-boundary-separated attempts
  *  2. Space-collapsed: "****a"    — catches letter-by-letter separation via dots/dashes
+ *  3. The ways round both (wayRound below), for the n-word family and for a word spelled one letter at a time
  *
  * @param {string} text - Raw message text (pre-normalization).
  * @param {string[]} disabledCategories - Category keys to skip (per-channel setting).
@@ -162,8 +179,85 @@ function containsCoreSlur(text, disabledCategories = []) {
     return CORE_SLUR_CATEGORIES.some((cat) => {
         if (disabled.has(cat.key)) return false;
         const candidates = cat.generateCandidates(text);
-        return candidates.some((candidate) => cat.compiled.some((pat) => pat.test(candidate)));
+        return candidates.some((candidate) => cat.compiled.some((pat) => pat.test(candidate))) || wayRound(cat.key, text);
     });
+}
+
+// 2026-12-26: a word spelled "x x x x" and said twice in one line passed both forms above (collapsed, it runs into its own
+// repeat, so no word boundary follows it) and stood in global chat. The same word, found wherever it is:
+const ANYWHERE = {
+    n_word: /(?<!s)n+i+g+g+(?:e+r|a+(?!r)|u+h)/,      // not the ordinary words that hold it (s-, -ard)
+    antisemitic: /k+[iy]+k+e/,
+    homophobic: /f+a+g+(?:[oi]+t)?/,
+    racial: /s+p+i+c|c+h+i+n+k/,
+};
+// One vowel starred out ("x*xxxx"), the usual way to say it and not have said it.
+const STARRED = /(?<![a-z])n[^a-z0-9\s]{1,2}gg+(?:er|a|uh)[a-z]{0,4}(?![a-z])/;
+/** Spelled one letter at a time (three or more in a row), cut into pieces, run together with other letters, or starred. */
+function wayRound(key, text) {
+    const pattern = ANYWHERE[key];
+    if (!pattern) return false;
+    const tokens = normalizeSlurPatternText(text).split(' ').filter(Boolean);
+    let run = '', letters = 0;
+    for (const t of [...tokens, '  ']) {
+        if (/^(.)\1*$/.test(t) && t !== '  ') { run += t; letters++; continue; }
+        if (letters >= 3 && pattern.test(run)) return true;
+        run = ''; letters = 0;
+    }
+    if (key !== 'n_word') return false;
+    if (tokens.some((t) => pattern.test(t)) || STARRED.test(String(text || '').replace(UNSEEN, '').toLowerCase())) return true;
+    // "xxx xxx": neighbours that make the word only together.
+    return tokens.some((t, i) => t.length <= 5 && [2, 3, 4].some((n) => {
+        const part = tokens.slice(i, i + n);
+        return part.length === n && part.every((x) => x.length <= 5) && /^n+i+g+g+(?:e+r+|a+|u+h+)[sz]?$/.test(part.join(''));
+    }));
+}
+
+// ── What is held back (server/chat/global-standard.js, held-lines.js) ───────
+// The built-in list, and racism and calls for violence against a people that it does not name. Narrower than the Friendly
+// filter, which folds a line on one person's screen with a tap to open it: this keeps a line from everybody, so a word that
+// has an ordinary meaning is not here, or only without it.
+const HATE = [
+    '(?<!\\bmaine )\\bc+o+o+n+s?\\b(?! cat)', '\\bg+o+o+k+s?\\b', '\\bw+e+t+b+a+c+k+s?\\b', '\\bb+e+a+n+e+r+s?\\b', '\\bp+a+k+i+s?\\b',
+    '\\b(?:t+o+w+e+l+|r+a+g+)\\s*h+e+a+d+s?\\b', '\\bj+i+g+a+b+o+o+s?\\b', '\\bp+o+r+c+h+\\s*m+o+n+k+e+y+s?\\b', '\\bz+i+p+p+e+r+\\s*h+e+a+d+s?\\b',
+    '\\br+e+g+g+i+n+s?\\b', '\\b(?:h+e+i+l+|s+i+e+g+)\\s+(?:h+i+t+l+e+r+|h+e+i+l+)\\b',
+    '\\bw+h+i+t+e+\\s+p+o+w+e+r+\\b(?!\\s+(?:cable|cord|supply|adapter|button|led|light|bank|strip|brick|plug|bar))',
+    '\\bg+a+s+\\s+(?:t+h+e+|a+l+l+)(?:\\s+t+h+e+)?\\s+(?:j+e+w+|k+i+k+e+|b+l+a+c+k+s|m+u+s+l+i+m+|a+r+a+b+|m+e+x+i+c+a+n+)\\w*',
+    '\\bk+i+l+l+\\s+a+l+l+\\s+(?:t+h+e+\\s+)?(?:j+e+w+|b+l+a+c+k+s|m+u+s+l+i+m+|w+h+i+t+e+s|m+e+x+i+c+a+n+|a+s+i+a+n+|a+r+a+b+)\\w*',
+    '\\bh+i+t+l+e+r+\\s+(?:d+i+d+\\s+n+o+t+h+i+n+g+\\s+w+r+o+n+g+|w+a+s+\\s+r+i+g+h+t+)\\b',
+    '\\bh+o+l+o+c+a+u+s+t+\\s+(?:n+e+v+e+r+\\s+h+a+p+p+e+n+e+d+|i+s+\\s+a+\\s+(?:l+i+e+|h+o+a+x+))\\b',
+    // Telling somebody to kill themselves, and children: the owner, 2026-12-26: "racism and bad stuff".
+    '\\bk+y+s+\\b', '\\bk+i+l+l+\\s+(?:y+o+u+r+|u+r+|y+a+)\\s*s+e+l+[fv]+(?:e+s+)?\\b', '\\b(?:n+e+c+k+|h+a+n+g+)\\s+(?:y+o+u+r+|u+r+)\\s*s+e+l+f+\\b',
+    '\\bh+o+p+e+\\s+(?:y+o+u+|u+)\\s+(?:d+i+e+|g+e+t+\\s+c+a+n+c+e+r+)\\b', '\\b(?:c+h+i+l+d+|k+i+d+d+i+e+)\\s*p+o+r+n+\\w*', '\\bm+i+n+o+r+s?\\s+(?:n+u+d+e+s+|s+e+x+)\\b',
+].map((src) => new RegExp(src));
+function hatefulPart(text) {
+    if (containsCoreSlur(text, [])) return true;
+    const n = normalizeSlurPatternText(text);
+    return HATE.some((re) => re.test(n)) || /(?<!\d)14\s*\/\s*88(?!\d)/.test(text);
+}
+// A line is read in pieces, and once: a page of Global asks about the same lines for every reader, and thousands of the
+// same letter in one line made the patterns above slow for everybody.
+const PIECE = 800, LAP = 120, KNOWN_MAX = 4000;
+const known = new Map();
+function hateful(text) {
+    if (text == null || text === '') return false;
+    const raw = String(text);
+    let bad = known.get(raw);
+    if (bad !== undefined) return bad;
+    const s = raw.replace(/(.{1,8}?)\1{3,}/gsu, '$1$1$1');   // the same few signs over and over say no more than three times
+    bad = false;
+    for (let at = 0; at < s.length && !bad;) {
+        // A piece ends between two words, so no word is cut into another one.
+        let end = at + PIECE;
+        if (end < s.length) { const gap = s.slice(end, end + LAP).search(/\s/); end += gap < 0 ? LAP : gap; }
+        bad = hatefulPart(s.slice(at, end));
+        if (end >= s.length) break;
+        const back = s.slice(end - LAP, end).search(/\s/);   // the next one begins a few words earlier
+        at = back < 0 ? end - 40 : end - LAP + back;
+    }
+    if (known.size >= KNOWN_MAX) known.delete(known.keys().next().value);
+    if (raw.length <= 8000) known.set(raw, bad);
+    return bad;
 }
 
 /**
@@ -365,6 +459,7 @@ module.exports = {
     normalizeSlurText,
     normalizeSlurPatternText,
     containsCoreSlur,
+    hateful,
     containsRegexSlur,
     containsConfiguredSlur,
     compileRegexList,
