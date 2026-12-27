@@ -531,7 +531,7 @@
     if (!li) return;
     var t = rowText(li);
     if (t) { t.textContent = ''; t.removeAttribute('data-emotes'); if (cfg.view === 'room') textWithRoomEmoji(t, m.message, m.mentions); else { textWithLinks(t, m.message, m.mentions); if (cfg.view === 'global') emotify(t, li.dataset.stream); } }
-    Array.prototype.forEach.call(li.querySelectorAll('.oc-edited, .ovm-edited'), function (x) { x.remove(); });
+    Array.prototype.forEach.call(li.querySelectorAll('.oc-edited, .ovm-edited, .oc-translation'), function (x) { x.remove(); });
     if (t && m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     var mm = { id: Number(m.id) || Number(id), user_id: Number(m.user_id) || 0, message: String(m.message || ''), edited_at: m.edited_at || null };
     li.__ovm = mm;
@@ -1219,6 +1219,53 @@
     var row = old && globalItem(msg);
     if (row && row.classList.contains('oc-ev-row')) old.replaceWith(row);
   }
+  // ── A foreign line's translation, under it (2026-12-26, the owner: "i do like the auto translations tho that is missing
+  // from latest version of global"): Chat asks for it once a line is said (chat-server _maybeTranslate), sends it as
+  // chat_translation and keeps it with the line (metadata.translation).
+  var TRANSLATE = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h9M8.5 4v2M11 6c-.8 3.6-3 6.3-6.5 8M6 9.5c1.2 2 3 3.6 5.5 4.5M12.5 20l4-9.5 4 9.5M13.9 17h5.2"/></svg>';
+  function translationOf(m) {
+    if (!m || m.edited_at) return null;   // it translated the words before the edit
+    var meta = m.metadata;
+    if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
+    var tr = (m && m.translation) || (meta && meta.translation);
+    return tr && typeof tr.text === 'string' && tr.text ? tr : null;
+  }
+  function translated(li, tr) {
+    if (!li || !tr || !tr.text) return;
+    var box = li.querySelector('.oc-translation');
+    if (!box) {
+      box = el('div', 'oc-translation'); box.innerHTML = TRANSLATE; box.appendChild(el('span', 'oc-translation-text'));
+      var text = li.querySelector('.oc-text');
+      if (text && text.nextSibling) li.insertBefore(box, text.nextSibling); else li.appendChild(box);
+    }
+    box.querySelector('.oc-translation-text').textContent = tr.text;
+    if (/^[a-z]{2}(-[A-Za-z]{2,4})?$/.test(String(tr.to || ''))) box.lang = tr.to;
+    box.title = 'Translated' + (tr.from ? ' from ' + String(tr.from).slice(0, 8) : '');
+  }
+  // ── What the global room holds back (server/chat/held-lines.js) ── only an admin's page ever gets `held`: the line in
+  // red, why, and the two things to do with it. For everybody else such a line is not there at all.
+  var HELD_WHY = { word: 'racist or hateful words', name: 'the name it was said under', sender: 'they kept trying' };
+  function markHeld(li, why) {
+    if (!li || !li.classList) return li;
+    var bar = li.querySelector('.oc-held-bar'); if (bar) bar.remove();
+    li.classList.toggle('oc-held', !!why);
+    if (!why) return li;
+    bar = el('div', 'oc-held-bar'); bar.appendChild(el('span', '', 'Hidden from everyone else: ' + (HELD_WHY[why] || HELD_WHY.word)));
+    [['show', 'Show to everyone'], ['delete', 'Delete']].forEach(function (x) {
+      var button = el('button', '', x[1]); button.type = 'button'; button.setAttribute('data-held', x[0]); bar.appendChild(button);
+    });
+    li.appendChild(bar);
+    return li;
+  }
+  document.addEventListener('click', function (e) {
+    var button = e.target && e.target.closest && e.target.closest('.oc-held-bar button[data-held]'), li = button && button.closest('[data-id]');
+    if (!li) return;
+    var all = li.querySelectorAll('.oc-held-bar button'), off = function (v) { Array.prototype.forEach.call(all, function (x) { x.disabled = v; }); };
+    off(true);
+    fetch('/api/chat/held/' + encodeURIComponent(li.dataset.id), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ do: button.getAttribute('data-held') }) })
+      .then(function (r) { if (!r.ok) throw Error('refused'); if (button.getAttribute('data-held') === 'delete') li.remove(); else markHeld(li, null); })
+      .catch(function () { off(false); showError('That did not work. Try again.'); });
+  });
   function globalItem(m, room) {
     var ev = eventOf(m);
     if (ev) {
@@ -1286,6 +1333,8 @@
     // A row drawn after Live's decor announcement (live, catch-up or earlier history) carries the latest
     // equipped decor rather than whatever server snapshot its message came with.
     applyKnownDecorRow(li);
+    translated(li, translationOf(m));
+    if (m.held && m.held.why) markHeld(li, m.held.why);
     return li;
   }
   function removeIds(ids) {
@@ -1731,6 +1780,10 @@
         applyEdit(m.id, m.message);
       } else if (m.type === 'delete-messages' && Array.isArray(m.ids || m.message_ids)) {
         removeIds(m.ids || m.message_ids);
+      } else if (m.type === 'chat_translation' && m.id) {
+        translated(feed.querySelector('[data-id="' + Number(m.id) + '"]'), m);
+      } else if (m.type === 'chat_held' && Array.isArray(m.ids)) {
+        m.ids.forEach(function (id) { markHeld(feed.querySelector('[data-id="' + Number(id) + '"]'), m.why); });
       } else if (m.type === 'decor-updated') {
         applyDecorUpdate(m);
       } else if (m.type === 'live-card' && m.message) {

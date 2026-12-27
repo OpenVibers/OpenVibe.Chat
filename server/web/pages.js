@@ -216,6 +216,18 @@ function cardReplyAttrs(m, scope) {
     if (!card || !Number(m.id)) return '';
     return ` data-card-ref="1" data-event-ref="${scope}:${Number(m.id)}" data-event-title="${esc(card.title)}"${card.url || card.href ? ` data-event-url="${esc(card.url || card.href)}"` : ''}`;
 }
+const heldLines = require('../chat/held-lines');
+/** A foreign line's translation, under it (chat-server _maybeTranslate keeps it with the line; public/web/chat.js draws the same). */
+function translationHtml(m) {
+    if (m.edited_at) return '';   // it translated the words before the edit
+    let meta = m.metadata;
+    if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch { meta = null; } }
+    const tr = meta && meta.translation;
+    if (!tr || typeof tr.text !== 'string' || !tr.text) return '';
+    const lang = /^[a-z]{2}(-[A-Za-z]{2,4})?$/.test(String(tr.to || '')) ? ` lang="${tr.to}"` : '';
+    return `<div class="oc-translation"${lang} title="Translated${tr.from ? ` from ${esc(String(tr.from).slice(0, 8))}` : ''}">${TRANSLATE_ICON}<span class="oc-translation-text">${esc(tr.text)}</span></div>`;
+}
+const TRANSLATE_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h9M8.5 4v2M11 6c-.8 3.6-3 6.3-6.5 8M6 9.5c1.2 2 3 3.6 5.5 4.5M12.5 20l4-9.5 4 9.5M13.9 17h5.2"/></svg>';
 function globalMessage(m, { room = false, tag = '' } = {}) {
     const t = hhmm(m.timestamp);
     // An announcement (someone went live, a broadcast saved, updates shipped, a Rundown story) is its card (event-cards.js).
@@ -266,7 +278,9 @@ function globalMessage(m, { room = false, tag = '' } = {}) {
     const avatar = String(m.avatar_url || '');
     const rowAvatar = /^https:\/\/[^\s"')]+$/.test(avatar)
         ? (/^https:\/\/openvibe\.media\/o\/med_[0-9A-Z]{26}$/.test(avatar) ? avatar + '?w=80&fmt=webp' : avatar) : '';
-    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${globalRooms.roomRowAttrs(m)}${sourceStream ? ` data-stream="${sourceStream}"` : ''}${channelOwner ? ` data-channel-owner="${channelOwner}"` : ''}${relayAuthor ? ` data-author-relay="${esc(relayAuthor)}"` : ''}${rowAvatar ? ` data-av="${esc(rowAvatar)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${eventReplyAttrs(m)}${cardReplyAttrs(m, 'chat')}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${globalRooms.mark ? globalRooms.mark.html(m) : ''}${roleBadge(m.role)}${where} <span class="oc-text">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}</li>`;
+    // Held back by the global room: only an admin's page has it (chat/held-lines.js; the browser's markHeld draws the same).
+    const held = m.held && m.held.why ? heldLines.WHY[m.held.why] || heldLines.WHY.word : '';
+    return `<li class="oc-msg${held ? ' oc-held' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${globalRooms.roomRowAttrs(m)}${sourceStream ? ` data-stream="${sourceStream}"` : ''}${channelOwner ? ` data-channel-owner="${channelOwner}"` : ''}${relayAuthor ? ` data-author-relay="${esc(relayAuthor)}"` : ''}${rowAvatar ? ` data-av="${esc(rowAvatar)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${eventReplyAttrs(m)}${cardReplyAttrs(m, 'chat')}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${globalRooms.mark ? globalRooms.mark.html(m) : ''}${roleBadge(m.role)}${where} <span class="oc-text">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}${translationHtml(m)}${held ? `<div class="oc-held-bar"><span>Hidden from everyone else: ${esc(held)}</span><button type="button" data-held="show">Show to everyone</button><button type="button" data-held="delete">Delete</button></div>` : ''}</li>`;
 }
 function dmMessage(m, me, view = 'room') {
     const t = hhmm(m.created_at);
@@ -479,7 +493,9 @@ ${about ? `<p>${esc(about)}</p>
         // Not the lines of people this reader blocked on the network (chat/network-blocks.js).
         const hidden = actor.kind === 'user' ? await require('../chat/network-blocks').blockedUserIds(actor.user) : new Set();
         // And not what OpenVibe's global room does not show of other rooms' lines (chat/global-standard.js).
-        const shown = require('../chat/global-standard').filterFeed(messages)
+        // Its racist lines are held back: a signed-in writer still finds their own, an admin finds them all, in red (chat/held-lines.js).
+        const mine = await heldLines.forReader({ messages, more: historyMore }, heldLines.readerOf(actor.kind === 'user' ? actor.user : null, null), { before: message ? message + 24 : null });
+        const shown = heldLines.stamp(mine.messages.map((m) => ({ ...m })), mine.marks)
             // 12-16: the announcements Global carries (live, a saved broadcast, updates, a Rundown story) show as their cards.
             .filter((m) => !m.is_deleted && ((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || eventCards.eventOf(m)) && !(m.user_id && hidden.has(Number(m.user_id))));
         // What people wear: their name effects, from the decor cache (one Live read per 200 people, kept a minute). The

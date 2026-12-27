@@ -45,7 +45,8 @@ function project(row) {
     if (Object.prototype.hasOwnProperty.call(row, 'reply_ref')) {
         const out = display(row.reply_ref);
         delete row.reply_ref;
-        if (out && !row.is_deleted) row.reply_to = out;
+        // A held line (held-lines.js) is kept as deleted, yet its writer and who moderates it still have it, quote and all.
+        if (out && (!Number(row.is_deleted) || require('./held-lines').HELD_NOW(row.held))) row.reply_to = out;
     }
     return row;
 }

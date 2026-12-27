@@ -168,7 +168,27 @@
         if(m.reply_to?.ref?.kind==='event') {li.dataset.replyEvent=m.reply_to.ref.id;li.dataset.replyTitle=m.reply_to.title;if(m.reply_to.url)li.dataset.replyUrl=m.reply_to.url;}
         else if(m.reply_to_id)li.dataset.replyTo=m.reply_to_id;
         if (m.edited_at) markEdited(li, m.edited_at);
+        if (m.held && m.held.why) markHeld(li, m.held.why);
         return li;
+    }
+    // A line automod holds back (server/chat/held-lines.js): only the streamer, their moderators and staff get `held`.
+    var HELD_WHY = { word: 'racist or hateful words', name: 'the name it was said under', sender: 'they kept trying' };
+    function markHeld(li, why) {
+        var bar = li.querySelector('.oc-held-bar'); if (bar) bar.remove();
+        li.classList.toggle('oc-held', !!why);
+        if (!why) return;
+        bar = el('div', 'oc-held-bar'); bar.appendChild(el('span', '', 'Viewers do not see this: ' + (HELD_WHY[why] || HELD_WHY.word)));
+        [['show', 'Show to everyone'], ['delete', 'Delete']].forEach(function (x) {
+            var button = el('button', '', x[1]); button.type = 'button';
+            button.addEventListener('click', function () {
+                button.disabled = true;
+                fetch('/api/chat/held/' + encodeURIComponent(li.dataset.id), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ do: x[0] }) })
+                    .then(function (r) { if (!r.ok) throw Error('refused'); if (x[0] === 'delete') li.remove(); else markHeld(li, null); })
+                    .catch(function () { button.disabled = false; button.textContent = 'Try again'; });
+            });
+            bar.appendChild(button);
+        });
+        li.appendChild(bar);
     }
     function markEdited(row, version) {
         row.dataset.ocEdited = version;
@@ -261,6 +281,8 @@
                 fillText(body, txt);
                 if (version) markEdited(row, version);
             }
+        } else if (m.type === 'chat_held' && Array.isArray(m.ids)) {
+            m.ids.forEach((v) => { var row = existing(idOf(v)); if (row) markHeld(row, m.why); });
         } else if (m.type === 'delete-messages') {
             var removed = Array.isArray(m.ids) ? m.ids : [m.id];
             removed.forEach((v) => existing(idOf(v))?.remove());
@@ -406,7 +428,7 @@
                 return;
             }
             if (m.type === 'channel_send_result') { settle(m); return; }
-            if (roomReady && (isRoomContent(m) || ['chat', 'chat_edited', 'delete-messages', 'clear'].includes(m.type))) {
+            if (roomReady && (isRoomContent(m) || ['chat', 'chat_edited', 'chat_held', 'delete-messages', 'clear'].includes(m.type))) {
                 if (snapshot?.events.length === 300) backfill();
                 if (snapshot) snapshot.events.push(m);
                 apply(m);

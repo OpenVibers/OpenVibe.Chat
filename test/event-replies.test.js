@@ -10,6 +10,7 @@ const wire=JSON.parse(wireBytes);
     try {
         const user = h.addUser('eventreader');
         const author = h.addUser('eventauthor');
+        const admin = h.addUser('replyadmin', { role: 'admin' });
         const channel = h.addChannel(author.id);
         const stream = h.addStream(author.id, channel);
         await h.ctx.sync();
@@ -41,6 +42,27 @@ const wire=JSON.parse(wireBytes);
         const edited=await h.http('PATCH','/api/chat/messages/'+live.id,{token:user.token,body:{message:'Useful fixture reply edited'}});
         assert.equal(edited.status,200);assert.deepEqual(edited.body.message.reply_to,expected);
         const editFrame=await ws.next(m=>m.type==='chat_edited'&&Number(m.id)===Number(live.id));assert.deepEqual(editFrame.message.reply_to,expected);
+        // main's held lines (server/chat/held-lines.js) also hold a reply to a card: nobody else has it, its writer and an admin
+        // have it with its quote, and once an admin lets it through everybody has the quote too.
+        const slur = ['k', 'y', 'k', 'e'].join('') + ' fixture reply';   // built at run time, as global-held-lines.test.js does
+        const heldId = (await db.saveChatMessage({ user_id: user.id, username: 'eventreader', message: slur, message_type: 'chat', is_global: true, reply_ref: ref.stored(stored.reply_ref) })).lastInsertRowid;
+        const heldRow = await db.get('SELECT held, is_deleted FROM chat_messages WHERE id = ?', [heldId]);
+        assert.deepEqual([heldRow.held, Number(heldRow.is_deleted)], ['word', 1], 'held as main holds any such line');
+        require('../server/chat/history-store').invalidate();
+        const rowIn = async (token) => (await h.http('GET', '/api/chat/global/history?limit=50', { token })).body.messages.find(m => Number(m.id) === Number(heldId));
+        assert.equal(await rowIn(undefined), undefined, 'nobody else has the held reply');
+        assert.deepEqual((await rowIn(user.token)).reply_to, expected, 'its writer has it with the quote');
+        const forAdmin = await rowIn(admin.token);
+        assert.deepEqual([forAdmin.held, forAdmin.reply_to], [{ why: 'word' }, expected], 'red for an admin, with the quote');
+        const other = await h.ws({ ip: '198.51.100.77' });
+        other.sendJson({ type: 'join' });
+        await other.next(m => m.type === 'auth');
+        const shown = await h.http('POST', '/api/chat/held/' + heldId, { token: admin.token, body: { do: 'show' } });
+        assert.equal(shown.status, 200, shown.text);
+        const released = await other.next(m => m.type === 'chat' && Number(m.id) === Number(heldId));
+        other.close();
+        assert.deepEqual(released.reply_to, expected, 'the let-through line goes out with its quote');
+        assert.deepEqual((await rowIn(undefined)).reply_to, expected, 'and everybody\'s history has the quote');
         await h.sleep(3300);
         const missing = await post('Another fixture reply', { kind: 'event', id: 'chat:9999999999999', title: 'Unknown fixture', url: 'https://example.invalid' });
         assert.equal(missing.reply_to, undefined, 'unknown parent is a plain message');
