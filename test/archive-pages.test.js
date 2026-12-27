@@ -339,6 +339,68 @@ t('the Markdown form a page names is there, says what the page says, and hides w
     }
 });
 
+t('a Markdown copy is kept like its page, and a failed read is an error, not "not there"', async () => {
+    const ok = await req('/logs/m/c9001.md');
+    assert.strictEqual(ok.status, 200);
+    assert.strictEqual(ok.cache, 'private, no-cache', 'a removed line leaves its copy at once, as it leaves the page (was public, max-age=300)');
+    const tag = (await fetch(`${h.base}/logs/m/c9001.md`)).headers.get('etag');
+    const again = await fetch(`${h.base}/logs/m/c9001.md`, { headers: { 'if-none-match': tag } });
+    assert.deepStrictEqual([again.status, again.headers.get('cache-control')], [304, 'private, no-cache'], 'an unchanged copy is a 304, kept the same way');
+    const gone = await req('/logs/m/c9002.md');
+    assert.deepStrictEqual([gone.status, gone.cache], [404, 'no-store'], 'a line that is not there is not kept either');
+    const db = require('../server/db/database');
+    const { all, get } = db;
+    db.all = async () => { throw new Error('archive read refused'); };
+    db.get = async () => { throw new Error('archive read refused'); };
+    let down;
+    try { down = await req(`/logs/global/${DAY}.md`); } finally { db.all = all; db.get = get; }
+    assert.ok(down.status >= 500 && down.cache === 'no-store', `a read that failed answers a 5xx, not a 404 that tells a crawler the day is gone: ${down.status} ${down.cache}`);
+    assert.strictEqual((await req(`/logs/global/${DAY}.md`)).status, 200, 'and the next read answers again');
+});
+
+t('a Markdown address that is not there counts once against the limit, as its page does, and is read once', async () => {
+    const left = async (path) => { const r = await fetch(`${h.base}${path}`, { redirect: 'manual' }); await r.text(); return [r.status, Number(r.headers.get('ratelimit-remaining'))]; };
+    for (const path of ['/logs/m/c9002.md', '/logs/m/nonsense.md', `/logs/rooms/orchid-private/${DAY}.md`, '/logs/search.md?q=orchid', '/logs/mine.md']) {
+        const [first, a] = await left(path);
+        const [second, b] = await left(path);
+        assert.deepStrictEqual([first, second], [404, 404], path);
+        assert.strictEqual(a - b, 1, `${path}: one request spends one (it spent ${a - b}: the layer asked the page again over HTTP)`);
+    }
+    const [, a] = await left('/logs/m/c9002');
+    const [, b] = await left('/logs/m/c9002');
+    assert.strictEqual(a - b, 1, 'as its page');
+});
+
+t('a Markdown copy reads the address it was asked for: a person on one platform, not every platform\'s namesake', async () => {
+    const kick = await req('/logs/u/KickFan?platform=kick&format=markdown');
+    assert.strictEqual(kick.status, 200);
+    assert.ok(kick.text.includes('kickorchid part') && kick.text.includes(`canonical: "${SITE}/logs/u/KickFan?platform=kick"`), 'the Kick name, under its own address');
+    const yt = await req('/logs/u/KickFan?platform=youtube&format=markdown');
+    const page = await req('/logs/u/KickFan?platform=youtube');
+    assert.ok(!page.text.includes('kickorchid'), 'the page with ?platform=youtube has no Kick line');
+    assert.ok(!yt.text.includes('kickorchid'), `nor has its Markdown copy (${yt.status})`);
+});
+
+t('a name that ends in ".md" has its own page, and its own Markdown copy', async () => {
+    const db = require('../server/db/database');
+    const cm = (id, name, text, min) => db.run(`INSERT INTO chat_messages (id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, timestamp)
+        VALUES (?, ?, ?, 'chat', 1, 0, 0, 'youtube', ?)`, [id, name, text, T(min)]);
+    await cm(9020, 'notes.md', 'mdnameorchid one', 30);
+    await cm(9021, 'notes', 'plainnotesorchid two', 31);
+    const line = await req('/logs/m/c9020');
+    assert.ok(line.text.includes('href="/logs/u/notes.md/?platform=youtube"'), 'the line links its writer with a slash after the name');
+    const own = await req('/logs/u/notes.md/?platform=youtube');
+    assert.deepStrictEqual([own.status, own.type.split(';')[0]], [200, 'text/html']);
+    assert.ok(own.text.includes('mdnameorchid') && !own.text.includes('plainnotesorchid'), 'the page is the ".md" name\'s, not "notes"\'s');
+    assert.ok(own.text.includes(`href="${SITE}/logs/u/notes.md.md"`), 'and names its Markdown copy');
+    const md = await req('/logs/u/notes.md.md?platform=youtube');
+    assert.deepStrictEqual([md.status, md.type.split(';')[0]], [200, 'text/markdown']);
+    assert.ok(md.text.includes('mdnameorchid') && !md.text.includes('plainnotesorchid'), 'the copy is the ".md" name\'s too');
+    const plain = await req('/logs/u/notes.md');
+    assert.ok(plain.text.includes('plainnotesorchid') && !plain.text.includes('mdnameorchid'), '/logs/u/notes.md is the copy of "notes"');
+    assert.strictEqual((await req('/logs/u?name=notes.md&platform=youtube')).loc, '/logs/u/notes.md/?platform=youtube', 'the lookup form lands on the page');
+});
+
 t('the archive limiter is scoped to /logs: other traffic does not spend it', async () => {
     for (let i = 0; i < 140; i++) await (await fetch(`${h.base}/no-such-page-xyz`, { redirect: 'manual' })).text();
     const r = await req('/logs');
@@ -353,4 +415,10 @@ t('refused caller: the per-address limit answers 429 (last, it consumes the budg
         if (r.status === 429) saw429 = true;
     }
     assert.ok(saw429, 'burst past the per-address limit is refused with 429');
+});
+
+t('the index\'s Markdown form spends the same budget (/logs.md is outside a /logs mount)', async () => {
+    for (const path of ['/logs.md', '/logs?format=markdown', '/logs/m/c9001.md']) {
+        assert.strictEqual((await req(path)).status, 429, `${path} after the burst`);
+    }
 });
