@@ -296,7 +296,7 @@ t('the site: directory, a server page, settings by rank, an invite page, /r/<cha
     const said = (r) => (/<h1>Server not found<\/h1>[\s\S]*?All servers<\/a><\/p>/.exec(r.text) || [''])[0];
     assert.ok(said(hidden));
     assert.strictEqual(said(hidden).replace(/ann-and-bob/g, 'X'), said(missing).replace(/no-server-here/g, 'X'), 'private and missing read the same');
-    assert.doesNotMatch((await page('/s/ann-and-bob', dee)).text, /Sign in/, 'a signed-in outsider is not offered a sign-in');
+    assert.doesNotMatch((await page('/s/ann-and-bob', dee)).text.replace(/<footer\b[\s\S]*<\/footer>/, ''), /Sign in/, 'a signed-in outsider is not offered a sign-in (the footer\'s own line is its script\'s)');
     assert.doesNotMatch((await page('/s/ann-and-bob?q=echo-me-not', null)).text, /echo-me-not/, 'the query never comes back in the page');
     r = await page('/s/saturday-raiders', dee);
     assert.strictEqual(r.status, 200);

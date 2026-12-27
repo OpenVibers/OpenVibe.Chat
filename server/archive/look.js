@@ -117,8 +117,12 @@ function authorHref(a, tz = null) {
     if (a.kind === 'account' && a.subjectId) return `/logs/u/${encodeURIComponent(a.subjectId)}${tzQuery(tz)}`;
     return null;
 }
+// Keep the archive's JSON author projection and real names intact; only the anonymous placeholder is copy.
+function authorLabel(a) {
+    return (a && (a.kind === 'anon' && a.name === 'guest' ? 'anon' : a.name)) || 'anon';
+}
 function authorHtml(m, tz = null) {
-    const a = m.author || {}, href = authorHref(a, tz), name = bars(esc(a.name || 'guest'));
+    const a = m.author || {}, href = authorHref(a, tz), name = bars(esc(authorLabel(a)));
     return `${a.kind === 'relay' ? `${platformMark(a.platform)} ` : ''}${href ? `<a href="${esc(href)}">${name}</a>` : name}`;
 }
 
@@ -244,5 +248,5 @@ var c=r.querySelector('[data-copy]');if(c&&navigator.clipboard){c.hidden=false;c
 
 module.exports = {
     CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, clockOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
-    platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts,
+    platformMark, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts,
 };
