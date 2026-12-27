@@ -5,16 +5,22 @@
  *     a server withdrawn meanwhile is never bound again after its own clear (bind, clear, bind left the old owner
  *     bound in Media);
  *   - a change that ends or moves a binding (a server or room withdrawn, a server or channel archived, Services'
- *     archive of a room, an account erased) writes the refs in its own transaction (migration 0152) and sends them
+ *     archive of a room, an account erased) writes the refs in its own transaction (migration 0156) and sends them
  *     again, owner read from the database, until Media accepts them: a Media 503 no longer drops the revocation, and the
  *     next startup, which finds no public ref to backfill, still sends it;
  *   - a queued change leaves the outbox only on Media's acknowledgment of its own send: a clear Chat once saw accepted
  *     is not trusted after a bind whose reply was lost (12-27 review of #942);
  *   - a channel slug an archived channel had and a new one took is owned as the active row says, in any row order, and
  *     on the page path too: a late render of the archived channel never clears the new one's binding;
- *   - a send with no answer may still be applied by Media after a later change's acknowledged send: its refs stay in
- *     the outbox as held rows, sent again with every pass until the hold runs out, so a late bind of a withdrawn
- *     server's old owner is cleared again at the next pass (12-27 review of #942).
+ *   - a send with no answer may still be applied by Media after a later change's acknowledged send, at any time: every
+ *     send carries a version taken before its owners are read, so the later clear carries the higher one and Media
+ *     (which writes a ref only over a lower version) refuses the late bind; a Media whose answer does not say it keeps
+ *     the newest version acknowledges nothing, and Media's reader switch is not turned on while any row is queued, a
+ *     change committed after the last pass included (12-27 review of #942, point 2).
+ *
+ * The stub Media below is the one the companion change (OpenVibe.Media) must be: a send with a version is applied per
+ * ref only over a lower stored version (a clear keeps its version), and its answer says versioned: true; a send without
+ * one is applied as today's Media applies every write, in arrival order. `legacy` makes it today's Media.
  */
 const assert = require('assert');
 const http = require('http');
@@ -22,25 +28,34 @@ const { ids } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
 
 const t = suite('views-ownership-outbox');
-let h, ann, bob, cy, media;
+let h, ann, bob, cy, dee, media;
 let mediaStatus = 200;
 let publicServer = null;   // a server left public and bound by an earlier test (each person may make 5 a minute)
 let failRef = null;   // a ref (kind:id) whose posts Media refuses while the others are taken
 let loseReply = false;   // Media applies the post, then the connection drops before its answer
 let stall = null;   // a function: Media takes the post, tells it, and applies it only when the test says (stalled)
+let legacy = false;   // today's Media: applies every write as it arrives and does not say it keeps the newest version
 const stalled = [];
+const stalledBodies = [];
 const posts = [];
 const sv = () => require('../server/web/server-views');
 const servers = () => require('../server/rooms/servers');
 /** The owner Media holds for a ref now: the last accepted write (null when cleared, undefined when never written). */
 const held = new Map();
+const versions = new Map();   // the version Media stored with each ref's owner
 const heldOf = (kind, id) => held.get(`${kind}:${id}`);
+/** Media applies a post: per ref only over a lower version when it carries one (legacy: every ref, as it comes). */
+const apply = (body) => {
+    const v = Number.isSafeInteger(body.version) ? body.version : null;
+    for (const r of body.refs || []) {
+        const key = `${r.kind}:${r.id}`;
+        if (!legacy && v != null && versions.has(key) && versions.get(key) >= v) continue;
+        held.set(key, r.owner || null);
+        if (!legacy && v != null) versions.set(key, v);
+    }
+};
 const outbox = async (kind, id) => Number((await h.db.get('SELECT COUNT(*) AS n FROM views_ownership_outbox WHERE kind = ? AND ref_id = ?', [kind, String(id)])).n);
 const outboxAll = async () => Number((await h.db.get('SELECT COUNT(*) AS n FROM views_ownership_outbox')).n);
-const dueRows = async () => Number((await h.db.get('SELECT COUNT(*) AS n FROM views_ownership_outbox WHERE hold_until IS NULL')).n);
-const heldRows = async (kind, id) => Number((await h.db.get('SELECT COUNT(*) AS n FROM views_ownership_outbox WHERE kind = ? AND ref_id = ? AND hold_until IS NOT NULL', [kind, String(id)])).n);
-/** The holds run out (the time a send without an answer could still be applied by Media has passed). */
-const expireHolds = () => h.db.run('UPDATE views_ownership_outbox SET hold_until = ? WHERE hold_until IS NOT NULL', [Date.now() - 1]);
 const fresh = async (name, who = ann) => {
     const r = await h.http('POST', '/api/chat/servers', { token: who.token, body: { name } });
     assert.strictEqual(r.status, 201, r.text);
@@ -62,7 +77,8 @@ t('boot', async () => {
     ann = h.addUser('oboxann', { subject: ids.newId('user') });
     bob = h.addUser('oboxbob', { subject: ids.newId('user') });
     cy = h.addUser('oboxcy', { subject: ids.newId('user') });
-    for (const u of [ann, bob, cy]) { await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); }
+    dee = h.addUser('oboxdee', { subject: ids.newId('user') });   // each person may make 5 servers a minute
+    for (const u of [ann, bob, cy, dee]) { await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); }
     media = http.createServer((req, res) => {
         let raw = '';
         req.on('data', (c) => { raw += c; });
@@ -75,14 +91,15 @@ t('boot', async () => {
                 if (stall) {
                     const told = stall;
                     stall = null;
-                    stalled.push(() => { for (const r of body.refs || []) held.set(`${r.kind}:${r.id}`, r.owner || null); req.socket.destroy(); });
+                    stalledBodies.push(body);
+                    stalled.push(() => { apply(body); req.socket.destroy(); });
                     told();
                     return;
                 }
                 posts.push(body);
-                for (const r of body.refs || []) held.set(`${r.kind}:${r.id}`, r.owner || null);
+                apply(body);
                 if (loseReply) { req.socket.destroy(); return; }
-                res.end('{"ok":true}');
+                res.end(legacy ? '{"ok":true}' : '{"ok":true,"versioned":true}');
                 return;
             }
             res.end('{}');
@@ -233,16 +250,11 @@ t('a clear seen accepted is not trusted after a bind whose reply was lost: the w
     await servers().update(await servers().bySlug(s.server.slug), actor, { visibility: 'private' });
     expectCleared(s, 'after the second withdrawal');
     assert.ok(posts.length > before, 'the queued refs were sent to Media');
-    assert.strictEqual(await dueRows(), 0, 'and left the queue on Media\'s answer');
-    // The publish that got no answer stays as a held row until its hold runs out, then one acknowledged send ends it.
-    assert.ok(await heldRows('server', s.server.slug) >= 1, 'the send without an answer is held');
-    await expireHolds();
-    assert.strictEqual(await sv().flushOwnershipOutbox(), true);
-    expectCleared(s, 'after the held rows were sent');
-    assert.strictEqual(await outboxAll(), 0, 'a held row leaves once its hold ran out and Media answered');
+    // The clear carries a higher version than the bind whose answer was lost: nothing of that bind can land over it.
+    assert.strictEqual(await outboxAll(), 0, 'the publish\'s row and the withdrawal\'s left on Media\'s answer');
 });
 
-t('a bind Media applies after a later withdrawal was acknowledged is cleared again at the next pass', async () => {
+t('a bind Media applies after a later withdrawal was acknowledged is refused: the clear carries the higher version', async () => {
     const s = await fresh('Late Bind', cy);
     const actor = { id: cy.id, subject_id: cy.subject_id, username: cy.username };
     sv().resetOwnershipCache();
@@ -255,23 +267,78 @@ t('a bind Media applies after a later withdrawal was acknowledged is cleared aga
         return fetch(url, { ...o, signal: ac.signal });
     };
     stall = () => abort();
+    stalledBodies.length = 0;
     assert.strictEqual(await sv().syncOwnership(sv().ownershipRefsForServer(s.server, s.rooms, cy.subject_id), { fetchImpl }), false, 'Chat saw no answer');
     assert.strictEqual(stalled.length, 1, 'Media still has the bind');
     assert.strictEqual(heldOf('server', s.server.slug), undefined, 'and has not applied it yet');
-    // The owner withdraws the server; Media acknowledges the clear.
+    // The owner withdraws the server; Media acknowledges the clear, and nothing is left in the queue.
+    const before = posts.length;
     await servers().update(await servers().bySlug(s.server.slug), actor, { visibility: 'private' });
     expectCleared(s, 'after the withdrawal');
-    // Then Media's slow handler resumes and writes the old owner back.
+    assert.strictEqual(await outboxAll(), 0, 'the acknowledged clear ended the withdrawal\'s rows');
+    const clear = posts.slice(before).find((p) => (p.refs || []).some((r) => r.kind === 'server' && r.id === s.server.slug));
+    const late = stalledBodies[0];
+    assert.ok(Number.isSafeInteger(late.version) && late.version > 0, `the bind carries a version: ${late.version}`);
+    assert.ok(clear && Number.isSafeInteger(clear.version) && clear.version > late.version, `the clear carries a higher one: ${clear && clear.version} > ${late.version}`);
+    // Then Media's slow handler resumes, long after any hold, with the queue empty: the old owner stays out.
     stalled.shift()();
-    assert.strictEqual(heldOf('server', s.server.slug), cy.subject_id, 'the late bind restored the former owner in Media');
-    for (const [k, id] of refsOf(s)) assert.ok(await heldRows(k, id) >= 1, `${k}:${id} stays queued after the send without an answer`);
-    // The next pass (the minute timer, the next change or startup) sends the owners as they are now.
-    assert.strictEqual(await sv().flushOwnershipOutbox(), true);
-    expectCleared(s, 'at the next pass');
-    assert.ok(await heldRows('server', s.server.slug) >= 1, 'held until the hold runs out');
-    await expireHolds();
-    assert.strictEqual(await sv().flushOwnershipOutbox(), true);
-    expectCleared(s, 'after the hold');
+    expectCleared(s, 'after the late bind came in');
+    assert.strictEqual(await outboxAll(), 0);
+});
+
+t('a Media that does not say it keeps the newest version acknowledges nothing: the clear stays queued, the switch off', async () => {
+    const s = await fresh('Old Media', dee);
+    const actor = { id: dee.id, subject_id: dee.subject_id, username: dee.username };
+    legacy = true;
+    try {
+        sv().resetOwnershipCache();
+        assert.strictEqual(await sv().syncOwnership(sv().ownershipRefsForServer(s.server, s.rooms, dee.subject_id)), false, 'a plain ok is no acceptance');
+        await servers().update(await servers().bySlug(s.server.slug), actor, { visibility: 'private' });
+        expectCleared(s, 'today\'s Media applied the clear');
+        for (const [k, id] of refsOf(s)) assert.ok(await outbox(k, id) >= 1, `${k}:${id} stays queued: a late bind could still land over it`);
+        assert.strictEqual(await sv().flushOwnershipOutbox(), false, 'every pass sends it again');
+        const before = posts.length;
+        sv().resetOwnershipCache();
+        const out = await sv().backfillOwnership({ resetCursor: true });
+        assert.strictEqual(out.activated, false, 'the reader switch stays off');
+        assert.ok(!posts.slice(before).some((p) => p.activate === true), 'no activation was sent');
+    } finally { legacy = false; }
+    sv().resetOwnershipCache();
+    assert.strictEqual(await sv().flushOwnershipOutbox(), true, 'a Media that keeps the newest version takes it');
+    expectCleared(s, 'once Media keeps versions');
+    assert.strictEqual(await outboxAll(), 0);
+});
+
+t('the reader switch is not turned on when a change commits after the backfill\'s last pass over the queue', async () => {
+    const s = await fresh('Switch Race', dee);
+    sv().resetOwnershipCache();
+    assert.strictEqual(await sv().syncOwnership(sv().ownershipRefsForServer(s.server, s.rooms, dee.subject_id)), true);
+    const db = require('../server/db/database');
+    const read = db.all;
+    let committed = false;
+    // The queue's last page comes back empty, and at that moment the owner withdraws the server (its own flush not yet
+    // run): the row is in the table when the backfill would turn the switch on.
+    db.all = async (sql, params) => {
+        const rows = await read.call(db, sql, params);
+        if (!committed && /FROM views_ownership_outbox WHERE id > \?/.test(sql) && !rows.length) {
+            committed = true;
+            await h.db.run("UPDATE chat_servers SET visibility = 'private' WHERE id = ?", [s.server.id]);
+            await sv().queueOwnership(sv().ownershipRefsForServer(s.server, s.rooms, null));
+        }
+        return rows;
+    };
+    let out;
+    const before = posts.length;
+    try { out = await sv().backfillOwnership({ resetCursor: true }); } finally { db.all = read; }
+    assert.ok(committed, 'the change committed after the pass over the queue');
+    assert.strictEqual(out.ok, true);
+    assert.strictEqual(out.activated, false, 'a queued revocation holds the switch');
+    assert.ok(!posts.slice(before).some((p) => p.activate === true), 'no activation was sent');
+    assert.strictEqual(heldOf('server', s.server.slug), dee.subject_id, 'Media still holds the owner until the row is sent');
+    sv().resetOwnershipCache();
+    const done = await sv().backfillOwnership({ resetCursor: true });
+    assert.strictEqual(done.activated, true, 'the next pass sends it, then turns the switch on');
+    expectCleared(s, 'before the switch');
     assert.strictEqual(await outboxAll(), 0);
 });
 

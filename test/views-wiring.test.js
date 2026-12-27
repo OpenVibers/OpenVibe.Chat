@@ -49,6 +49,7 @@ t('boot', async () => {
         }
         const url = new URL(req.url, 'http://media.test');
         res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (url.pathname.startsWith('/internal/views/chat-ownership')) { res.end('{"ok":true,"versioned":true}'); return; }
         if (url.searchParams.get('kind') === 'room') {
             const counts = {};
             for (const id of String(url.searchParams.get('ids') || '').split(',').filter(Boolean)) counts[`chat:room:${id}`] = { views: 3, real: { people: 1 } };
@@ -118,7 +119,7 @@ t('syncOwnership binds trusted chat refs through Chat\'s service principal and c
     const calls = [];
     const fetchImpl = async (url, init = {}) => {
         calls.push({ url: String(url), method: init.method, headers: init.headers || {}, body: JSON.parse(init.body || '{}') });
-        return { ok: true, status: 200, json: async () => ({ ok: true, updated: 2 }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, updated: 2, versioned: true }) };
     };
     const owner = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPQ';
     const ok = await syncOwnership([
@@ -138,6 +139,7 @@ t('syncOwnership binds trusted chat refs through Chat\'s service principal and c
         { kind: 'room', id: '42', owner },
         { kind: 'channel', id: 'raiders/general', owner },
     ], 'only valid chat kinds/owners are bound; DMs and bad owners are never sent');
+    assert.ok(Number.isSafeInteger(calls[0].body.version) && calls[0].body.version > 0, `the send carries its version: ${calls[0].body.version}`);
     assert.strictEqual(await syncOwnership([{ kind: 'room', id: '42', owner }], { fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer x' }), mediaUrl: 'http://media.test/' }), true, 'fresh cached owner is reused');
     assert.strictEqual(calls.length, 1, 'no repeat call inside the cache window');
     const otherOwner = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPR';
@@ -147,6 +149,17 @@ t('syncOwnership binds trusted chat refs through Chat\'s service principal and c
     assert.strictEqual(await syncOwnership([{ kind: 'room', id: '42', owner }], { fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer x' }), mediaUrl: 'http://media.test/' }), true, 'owner transfer back inside the TTL is sent again');
     assert.strictEqual(calls.length, 3);
     assert.strictEqual(calls[2].body.refs[0].owner, owner, 'Media receives the final owner after A→B→A');
+    assert.ok(calls[0].body.version < calls[1].body.version && calls[1].body.version < calls[2].body.version, 'each later send carries a higher version');
+    // The clock moved back (or the database came back from an older copy with a clock ahead of now): still higher.
+    const ahead = calls[2].body.version + 3_600_000_000;   // an hour ahead of the last send
+    await h.db.run('UPDATE views_ownership_clock SET version = ? WHERE id = 1', [ahead]);
+    assert.strictEqual(await syncOwnership([{ kind: 'room', id: '42', owner: otherOwner }], { fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer x' }), mediaUrl: 'http://media.test/' }), true);
+    assert.strictEqual(calls[3].body.version, ahead + 1, 'a version never goes below the last one plus one');
+    calls.length = 3;
+    // A 2xx that does not say Media keeps the newest version of each ref is no acceptance (today's Media).
+    const plain = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, updated: 1 }) });
+    assert.strictEqual(await syncOwnership([{ kind: 'room', id: '45', owner }], { fetchImpl: plain, authHeaders: async () => ({ Authorization: 'Bearer x' }), mediaUrl: 'http://media.test/' }), false, 'a plain ok acknowledges nothing');
+    assert.strictEqual(await syncOwnership([{ kind: 'room', id: '45', owner }], { fetchImpl: plain, authHeaders: async () => ({ Authorization: 'Bearer x' }), mediaUrl: 'http://media.test/' }), false, 'and is not cached: it is sent again');
     assert.strictEqual(await syncOwnership([{ kind: 'room', id: '44', owner }], { fetchImpl: async () => ({ ok: false, status: 500 }), authHeaders: async () => ({ Authorization: 'Bearer x' }), mediaUrl: 'http://media.test/' }), false, 'failure is reported without throwing');
     resetOwnershipCache();
 });
@@ -163,10 +176,10 @@ t('syncOwnership serializes concurrent transfers for one ref so an older request
         calls.push(refs);
         if (calls.length === 1) {
             return new Promise((resolve) => {
-                releaseFirst = () => resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+                releaseFirst = () => resolve({ ok: true, status: 200, json: async () => ({ ok: true, versioned: true }) });
             });
         }
-        return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, versioned: true }) });
     };
     const opts = { fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer chat-service-token' }), mediaUrl: 'http://media.test/' };
     const first = syncOwnership([{ kind: 'room', id: '77', owner }], opts);
@@ -371,11 +384,11 @@ t('a render never waits for Media to bind ownership, and same-ref renders do not
     } finally {
         holdOwnership = false;
         const refs = held.flatMap((x) => x.refs);
-        for (const { res } of held.splice(0)) { if (!res.writableEnded) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"ok":true}'); } }
+        for (const { res } of held.splice(0)) { if (!res.writableEnded) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"ok":true,"versioned":true}'); } }
         // Wait for those background bindings to finish: a call for the same refs queues behind them on the lock.
         if (refs.length) {
             await require('../server/web/server-views').syncOwnership(refs.map((r) => ({ ...r, owner: null })), {
-                fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({}) }), authHeaders: async () => ({ Authorization: 'Bearer x' }), mediaUrl: 'http://media.test/',
+                fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ versioned: true }) }), authHeaders: async () => ({ Authorization: 'Bearer x' }), mediaUrl: 'http://media.test/',
             });
         }
         resetOwnershipCache();
@@ -394,8 +407,8 @@ t('the page path reads the owner again right before it sends: a server withdrawn
     const firstOnItsWay = new Promise((r) => { firstSent = r; });
     const fetchImpl = (url, init = {}) => {
         sent.push(JSON.parse(init.body || '{}').refs || []);
-        if (sent.length === 1) return new Promise((resolve) => { answerFirst = () => resolve({ ok: true, status: 200, json: async () => ({ ok: true }) }); firstSent(); });
-        return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+        if (sent.length === 1) return new Promise((resolve) => { answerFirst = () => resolve({ ok: true, status: 200, json: async () => ({ ok: true, versioned: true }) }); firstSent(); });
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, versioned: true }) });
     };
     const opts = { fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer chat-service-token' }), mediaUrl: 'http://media.test/' };
     // An earlier update for the same server is still on its way to Media.
@@ -450,7 +463,7 @@ t('backfillOwnership sends existing public servers, rooms, channels and standalo
     const calls = [];
     const fetchImpl = async (url, init = {}) => {
         calls.push({ url: String(url), body: JSON.parse(init.body || '{}'), headers: init.headers || {} });
-        return { ok: true, status: 200, json: async () => ({ ok: true, updated: 0 }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, updated: 0, versioned: true }) };
     };
     const out = await backfillOwnership({ fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer chat-service-token' }), mediaUrl: 'http://media.test/' });
     assert.strictEqual(out.ok, true);
@@ -491,7 +504,7 @@ t('backfillOwnership persists a resumable cursor across capped startups instead 
     const sent = [];
     const fetchImpl = async (url, init = {}) => {
         sent.push(...JSON.parse(init.body || '{}').refs || []);
-        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, versioned: true }) };
     };
     const opts = { fetchImpl, authHeaders: async () => ({ Authorization: 'Bearer chat-service-token' }), mediaUrl: 'http://media.test/' };
     const first = await backfillOwnership({ ...opts, resetCursor: true, maxRefs: 1, pageSize: 1 });

@@ -153,15 +153,24 @@ function ownerRefs(refs) {
  * opts.force (the outbox): send every ref even when the cache says Media holds that owner already. A queued change is
  * removed only on Media's own acknowledgment of this send, never on what an earlier send is believed to have left.
  * Any send whose answer is not an acceptance (refused, timed out, reply lost) forgets the cached owner of its refs:
- * Media may have applied it, so the cache no longer knows what Media holds. A send that got no answer at all (timed
- * out, connection lost after it went) also leaves its refs in the outbox as a held row (holdInDoubt): Media may still
- * be handling it after the lock is released, and apply it after a later change's acknowledged send.
+ * Media may have applied it, so the cache no longer knows what Media holds.
+ *
+ * Every send carries a version (nextOwnershipVersion), taken once the locks are held and before the owners are read.
+ * Media may still apply a send Chat stopped waiting for (timed out, reply lost) after a later send was acknowledged;
+ * the later one read its owners after the earlier one took its version, so it carries the higher one, and Media writes a
+ * ref only over a lower version: the late send of an old owner never lands over a later clear, however late it comes.
+ * Only an answer that says so (versioned: true) is an acceptance: a Media that applies every write in arrival order
+ * could still let such a send land, so its answers acknowledge nothing (the outbox keeps its rows and sends them again
+ * each pass, and the reader switch stays off).
  */
 async function syncOwnership(refs, opts = {}) {
     let list = ownerRefs(refs);
     if (!list.length) return false;
     const release = await acquireOwnerLocks(list.map((r) => `${r.kind}:${r.id}`));
     try {
+        // The version first, the owners after: a change committed before this read is seen by it (see above).
+        let version;
+        try { version = await nextOwnershipVersion(); } catch { return false; }
         if (typeof opts.current === 'function') {
             let read;
             try { read = ownerRefs(await opts.current()); } catch { return false; }
@@ -178,49 +187,49 @@ async function syncOwnership(refs, opts = {}) {
         const fetchImpl = opts.fetchImpl || globalThis.fetch;
         const timeoutMs = opts.timeoutMs || 1000;
         const forget = () => { for (const r of fresh) _ownersSynced.delete(`${r.kind}:${r.id}`); return false; };
-        let sent = false;
         try {
             const auth = await authHeadersFor(opts);
             if (!auth) return false;
             const base = String(opts.mediaUrl || (config.media && config.media.baseUrl) || 'http://127.0.0.1:4100').replace(/\/+$/, '');
-            sent = true;
             const res = await fetchImpl(`${base}/internal/views/chat-ownership`, {
                 method: 'POST',
                 headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...auth },
-                body: JSON.stringify({ refs: fresh }),
+                body: JSON.stringify({ refs: fresh, version }),
                 signal: AbortSignal.timeout(timeoutMs),
             });
-            // An answer, even a refusal, means Media's handler is done with this send: nothing of it can land later.
-            if (!res || !res.ok) return forget();
+            if (!await acceptedVersioned(res)) return forget();
             for (const r of fresh) {
                 if (_ownersSynced.size > 5000) _ownersSynced.clear();
                 // One current owner per ref: an A→B→A transfer inside the TTL must still tell Media about the final A.
                 _ownersSynced.set(`${r.kind}:${r.id}`, { owner: r.owner || '', at: now });
             }
             return true;
-        } catch (err) {
-            if (sent && !notDelivered(err)) await holdInDoubt(fresh);
+        } catch {
             return forget();
         }
     } finally { release(); }
 }
 
-/** A connection Media refused: the send never reached it, so nothing of it can be applied later. */
-function notDelivered(err) {
-    const code = err && err.cause && err.cause.code;
-    return code === 'ECONNREFUSED';
+/**
+ * The next ownership version (migration 0156): microseconds of the database clock, and never below the last one plus
+ * one, taken in its own statement (committed before the owners are read). Throws when the database cannot be asked:
+ * the caller then sends nothing.
+ */
+async function nextOwnershipVersion() {
+    const db = require('../db/database');
+    const row = await db.get(`UPDATE views_ownership_clock
+        SET version = GREATEST(version + 1, (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint)
+        WHERE id = 1 RETURNING version`);
+    const v = Number(row && row.version);
+    if (!Number.isSafeInteger(v) || v <= 0) throw new Error('no ownership version');
+    return v;
 }
 
-// How long a send without an answer may still be applied by Media (its handler verifies the token and waits for the
-// ownership lock after Chat stopped waiting). Until then its refs are sent again with every outbox pass (each minute,
-// each change, each startup), the owner read from the database each time, so a late write of the old owner is
-// overwritten at the next pass; after it, one acknowledged send ends the row.
-const OWNER_DOUBT_MS = 10 * 60_000;
-
-/** Queue the refs of a send whose outcome is unknown as held rows (see OWNER_DOUBT_MS). Best effort, never throws. */
-async function holdInDoubt(refs) {
-    try { await queueOwnership(refs, null, { holdUntil: Date.now() + OWNER_DOUBT_MS }); }
-    catch (err) { console.warn(`[views] could not queue ${refs.length} ownership ref(s) for a send without an answer: ${err.message}`); }
+/** Media's answer accepts a send only when it is a 2xx that says Media keeps the newest version of each ref. */
+async function acceptedVersioned(res) {
+    if (!res || !res.ok) return false;
+    const body = typeof res.json === 'function' ? await res.json().catch(() => null) : null;
+    return !!(body && body.versioned === true);
 }
 
 // The page path (bindOwnershipSoon): a render never waits for Media. A ref already on its way is not queued again
@@ -291,13 +300,16 @@ function resetOwnershipCache() {
 }
 
 /**
- * Activate Media's staged Chat ownership reader switch after a complete trusted backfill. Best effort: returns true
- * when Media accepted it. Never throws.
+ * Activate Media's staged Chat ownership reader switch after a complete trusted backfill, never while the outbox holds a
+ * row. Best effort: returns true when Media accepted it and said it keeps the newest version of each ref. Never throws.
  */
 async function activateOwnership(opts = {}) {
     const fetchImpl = opts.fetchImpl || globalThis.fetch;
     const timeoutMs = opts.timeoutMs || 1000;
     try {
+        // A change committed since the last pass (its own flush still on its way) holds the switch too: readers must not
+        // see a binding Chat has withdrawn. A failed read is not "nothing queued".
+        if (await require('../db/database').get('SELECT id FROM views_ownership_outbox LIMIT 1')) return false;
         const auth = await authHeadersFor(opts);
         if (!auth) return false;
         const base = String(opts.mediaUrl || (config.media && config.media.baseUrl) || 'http://127.0.0.1:4100').replace(/\/+$/, '');
@@ -307,7 +319,7 @@ async function activateOwnership(opts = {}) {
             body: JSON.stringify({ refs: [], activate: true }),
             signal: AbortSignal.timeout(timeoutMs),
         });
-        return !!(res && res.ok);
+        return await acceptedVersioned(res);
     } catch { return false; }
 }
 
@@ -368,7 +380,7 @@ async function currentOwners(refs) {
     return list.map((r) => ({ kind: r.kind, id: r.id, owner: owners.get(`${r.kind}:${r.id}`) || null }));
 }
 
-// The outbox (migration 0152): a change that can end or move a binding writes the refs it touches in its own
+// The outbox (migration 0156): a change that can end or move a binding writes the refs it touches in its own
 // transaction; the refs are re-sent, with the owner read from the database under the lock, until Media accepts them.
 // A failed send (Media down, a 503, a restart) leaves the rows, so the revocation is never dropped with the request.
 const OUTBOX_BATCH = 200;
@@ -379,9 +391,9 @@ let _flushAgain = false;
 
 /**
  * Queue refs for sending. Call it inside the transaction of the change (`run` is the transaction's handle; the shared
- * database handle joins an open transaction by itself). `holdUntil` (epoch ms) makes held rows (holdInDoubt).
+ * database handle joins an open transaction by itself).
  */
-async function queueOwnership(refs, run = null, { holdUntil = null } = {}) {
+async function queueOwnership(refs, run = null) {
     const list = ownerRefs(refs);
     const seen = new Set();
     const exec = run || ((sql, params) => require('../db/database').run(sql, params));
@@ -389,8 +401,7 @@ async function queueOwnership(refs, run = null, { holdUntil = null } = {}) {
         const key = `${r.kind}:${r.id}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        if (holdUntil == null) await exec('INSERT INTO views_ownership_outbox (kind, ref_id) VALUES (?, ?)', [r.kind, r.id]);
-        else await exec('INSERT INTO views_ownership_outbox (kind, ref_id, hold_until) VALUES (?, ?, ?)', [r.kind, r.id, Math.floor(Number(holdUntil))]);
+        await exec('INSERT INTO views_ownership_outbox (kind, ref_id) VALUES (?, ?)', [r.kind, r.id]);
     }
 }
 
@@ -409,13 +420,12 @@ async function refsOfRooms(roomIds) {
 
 async function drainOutbox(opts) {
     const db = require('../db/database');
-    // Keyset pages: held rows stay in the table through the pass, so a page never starts at the first row again.
+    // Keyset pages: a page never starts at the first row again.
     let after = 0;
     for (;;) {
-        const rows = await db.all('SELECT id, kind, ref_id, hold_until FROM views_ownership_outbox WHERE id > ? ORDER BY id LIMIT ?', [after, OUTBOX_BATCH]);
+        const rows = await db.all('SELECT id, kind, ref_id FROM views_ownership_outbox WHERE id > ? ORDER BY id LIMIT ?', [after, OUTBOX_BATCH]);
         if (!rows.length) return true;
         after = Number(rows[rows.length - 1].id);
-        const startedAt = Date.now();
         const valid = new Set(ownerRefs(rows.map((r) => ({ kind: r.kind, id: r.ref_id, owner: null }))).map((r) => `${r.kind}:${r.id}`));
         const byKey = new Map();
         const dead = [];
@@ -423,9 +433,7 @@ async function drainOutbox(opts) {
             const key = `${r.kind}:${r.ref_id}`;
             if (!valid.has(key)) { dead.push(r.id); continue; }   // a ref Media would never take: nothing to send
             if (!byKey.has(key)) byKey.set(key, { ref: { kind: r.kind, id: r.ref_id, owner: null }, ids: [] });
-            // A held row is sent with every pass but ends only with a send that started after its hold ran out: before
-            // that, the send it stands for may still be applied by Media after this one.
-            if (r.hold_until == null || Number(r.hold_until) <= startedAt) byKey.get(key).ids.push(r.id);
+            byKey.get(key).ids.push(r.id);
         }
         const sent = [...byKey.values()];
         let done = dead;
@@ -443,7 +451,7 @@ async function drainOutbox(opts) {
 
 /**
  * Send the queued refs to Media (the owner each holds now, read under the lock). Resolves true when every row was sent
- * and acknowledged (held rows whose hold has not run out stay for the next passes), false when Media (or the database) did not accept it: the rows stay and the timer, the next change and the
+ * and acknowledged, false when Media (or the database) did not accept it: the rows stay and the timer, the next change and the
  * next startup send them again. Never throws. Calls without options share one pass in flight (a change committed while
  * it runs gets a second pass right after).
  */
