@@ -1704,11 +1704,19 @@
     function receive(m) {
       if (m.type === 'quest-card') {
         var prior = feed.querySelector('[data-id="' + Number(m.id) + '"]');
-        if (prior) {
-          var card = prior.querySelector('[data-ov-achievement-card] .ovfd-post');
-          if (card) card.dispatchEvent(new CustomEvent('ov-achievement-data', { detail: m.metadata.card }));
-          else prior.replaceWith(globalItem(m));
-        }
+        var next = m.metadata && m.metadata.card;
+        if (!prior || !next || !Array.isArray(next.achievements)) return;
+        // A card only grows (quest-notice.js appends), so its length orders the copies. A fold that waited in the
+        // replay, or was broadcast behind a later one, may be older than the row on screen: it must not shrink it.
+        var host = prior.querySelector('[data-ov-achievement-card]');
+        var shown = null;
+        try { shown = host && JSON.parse(host.getAttribute('data-ov-achievement-card')); } catch (e) { shown = null; }
+        if (shown && Array.isArray(shown.achievements) && shown.achievements.length >= next.achievements.length) return;
+        var card = host && host.querySelector('.ovfd-post');
+        if (card) {
+          host.setAttribute('data-ov-achievement-card', JSON.stringify(next));
+          card.dispatchEvent(new CustomEvent('ov-achievement-data', { detail: next }));
+        } else prior.replaceWith(globalItem(m));
         return;
       }
       if (forGlobal(m)) {

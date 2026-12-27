@@ -52,15 +52,22 @@ const clientSrc = require('fs').readFileSync(require('path').join(__dirname, '..
 const slice = (from, to) => { const a = clientSrc.indexOf(from), b = clientSrc.indexOf(to, a); assert.ok(a >= 0 && b > a, from); return clientSrc.slice(a, b); };
 const cardSource = slice('  var OWN_HOST =', '  function cardFor(ev) {');
 const globalSource = slice('    function forGlobal(m) {', '\n    connect();\n');
-function client(latest) {
+// A row as chat.js builds it: the card host keeps the card it was given (data-ov-achievement-card); once Shared has
+// drawn it (`enhanced`), the drawn card (.ovfd-post) takes updates through ov-achievement-data. `count` is what shows.
+function client(latest, { enhanced = true } = {}) {
     const rows = new Map(), requests = [];
     let socket = null;
     const row = (m) => {
-        const r = { id: Number(m.id), count: null, replaceWith(next) { rows.set(r.id, next); },
-            querySelector(sel) { return sel === '[data-ov-achievement-card] .ovfd-post' && r.count != null ? post : null; } };
-        const post = { dispatchEvent(e) { if (e.type === 'ov-achievement-data') r.count = e.detail.achievements.length; } };
         const ev = ctx.eventOf(m);
-        if (ev && ev.kind === 'quest') r.count = ev.card.achievements.length;
+        const quest = ev && ev.kind === 'quest';
+        const r = { id: Number(m.id), count: quest ? ev.card.achievements.length : null, replaceWith(next) { rows.set(r.id, next); },
+            querySelector(sel) {
+                if (sel === '[data-ov-achievement-card]') return host;
+                return sel === '[data-ov-achievement-card] .ovfd-post' && host && enhanced ? post : null;
+            } };
+        const post = { dispatchEvent(e) { if (e.type === 'ov-achievement-data') r.count = e.detail.achievements.length; } };
+        const host = quest ? { attr: JSON.stringify(ev.card), getAttribute() { return this.attr; }, setAttribute(_, v) { this.attr = v; },
+            querySelector(sel) { return sel === '.ovfd-post' && enhanced ? post : null; } } : null;
         return r;
     };
     const ctx = vm.createContext({
@@ -141,5 +148,72 @@ t('fold-during-history-replay: a card that grew while the reconnect read is in f
     none.requests[0].respond(older);
     await settled();
     assert.strictEqual(shown(none), 1, 'with no fold the snapshot is what shows');
+});
+t('older-fold-cannot-shrink-newer-history: a fold older than the card on screen leaves it as it is', async () => {
+    const who = ids.newId('user'); h.addUser('shrinker', { subject_id: who }); await h.ctx.sync();
+    const start = Number((await h.db.get('SELECT MAX(id) AS id FROM chat_messages')).id) || 0;
+    const at = new Date(Date.now() + 5 * 3600000).toISOString(), key = `${who}~${Math.floor(Date.parse(at) / 3600000)}`;
+    const read = async () => { const r = await h.http('GET', `/api/chat/global/history?after_id=${start}&limit=100`); assert.strictEqual(r.status, 200, r.text); return r.body; };
+    const frames = [], broadcast = h.chatServer.broadcastGlobal;
+    h.chatServer.broadcastGlobal = async (f, o) => { frames.push(f); return broadcast.call(h.chatServer, f, o); };
+    let snapA;
+    try {
+        assert.strictEqual((await deliver(event(at, who))).body.outcome, 'announced');      // A
+        snapA = await read();
+        assert.strictEqual((await deliver(event(at, who))).body.outcome, 'folded');         // A, B
+        assert.strictEqual((await deliver(event(at, who))).body.outcome, 'folded');         // A, B, C
+    } finally { h.chatServer.broadcastGlobal = broadcast; }
+    const [foldAB, foldABC] = frames.filter((f) => f.type === 'quest-card');
+    const snapshot = await read();   // the later, authoritative history: all three
+    const id = Number((await h.db.get('SELECT id FROM chat_messages WHERE achievement_group = ?', [key])).id);
+    const count = (body) => { const m = body.messages.find((x) => Number(x.id) === id).metadata; return (typeof m === 'string' ? JSON.parse(m) : m).card.achievements.length; };
+    assert.strictEqual(count(snapshot), 3, 'snapshotCount');
+    assert.strictEqual(foldAB.metadata.card.achievements.length, 2, 'foldCount');
+    assert.strictEqual(foldABC.metadata.card.achievements.length, 3);
+    const settled = () => new Promise(setImmediate);
+    const shown = (c) => c.rows.get(id)?.count;
+
+    // The fold [A,B] waits in the replay queue; the history read that answers is already [A,B,C].
+    const queued = client(start);
+    queued.frame(foldAB);
+    queued.requests[0].respond(snapshot);
+    await settled();
+    assert.strictEqual(shown(queued), 3, 'shownAfterReplay: the queued older fold does not shrink the newer snapshot');
+
+    // No replay: the folds arrive out of order (the second broadcast overtook the first).
+    const live = client(start);
+    live.requests[0].respond(snapA);
+    await settled();
+    assert.strictEqual(shown(live), 1);
+    live.frame(foldABC);
+    assert.strictEqual(shown(live), 3, 'a fold with more quests still grows the card');
+    live.frame(foldAB);
+    assert.strictEqual(shown(live), 3, 'a fold broadcast behind a later one does not shrink it');
+    live.frame(foldABC);
+    assert.strictEqual(shown(live), 3, 'the same fold twice changes nothing');
+
+    // Before Shared has drawn the card, a fold replaces the row: an older one must not replace a newer row either.
+    const plain = client(start, { enhanced: false });
+    plain.frame(foldAB);
+    plain.requests[0].respond(snapshot);
+    await settled();
+    assert.strictEqual(shown(plain), 3, 'an undrawn card is not replaced by an older fold');
+    const grow = client(start, { enhanced: false });
+    grow.requests[0].respond(snapA);
+    await settled();
+    grow.frame(foldAB);
+    assert.strictEqual(shown(grow), 2, 'an undrawn card is replaced by a fold with more quests');
+});
+// The runner refuses two migrations with one number and a file numbered below an applied one. Chat #1172 adds
+// 0152_reply_ref.sql and lands before this change (which waits for Contracts, Shared, Community and Network).
+t('the quest announcement migration is numbered after #1172\'s 0152 and shares no number', async () => {
+    const fs = require('fs'), path = require('path');
+    const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => /^\d{4}_.*\.sql$/.test(f));
+    const mine = files.filter((f) => f.endsWith('_quest_announcement.sql'));
+    assert.strictEqual(mine.length, 1);
+    assert.ok(Number(mine[0].slice(0, 4)) > 152, `${mine[0]} is numbered after 0152_reply_ref.sql`);
+    const combined = files.includes('0152_reply_ref.sql') ? files : files.concat('0152_reply_ref.sql');
+    const numbers = combined.map((f) => f.slice(0, 4));
+    assert.deepStrictEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], 'no two migrations share a number beside #1172');
 });
 t.run(async () => { if (h) await h.close(); });
