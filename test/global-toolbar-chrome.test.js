@@ -63,6 +63,10 @@ function mockSocket(user, liveSubject) {
         }
         window.WebSocket = FixtureSocket;
         document.addEventListener('fixture-append-live', () => messages.forEach((message) => window.fixtureSocket.emit(message)));
+        document.addEventListener('fixture-single-anon-roster', () => window.fixtureSocket.emit({
+            type: 'users-list', users: { ...roster, anonCount: 1 },
+        }));
+        document.addEventListener('fixture-restore-roster', () => window.fixtureSocket.emit({ type: 'users-list', users: roster }));
         document.addEventListener('fixture-hidden-roster', () => window.fixtureSocket.emit({
             type: 'users-list', users: { ...roster, anonCount: 0, hiddenCount: 1 },
         }));
@@ -242,6 +246,9 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
                         names: [...pop.querySelectorAll('.oc-here-name')].map(n => n.textContent),
                         links: [...pop.querySelectorAll('.oc-here-who,.oc-here-watch')].map(rect),
                         watch: pop.querySelector('.oc-here-watch').getAttribute('href'), guests: pop.querySelector('.oc-here-more').textContent };
+                    document.dispatchEvent(new Event('fixture-single-anon-roster'));
+                    roster.oneAnon = pop.querySelector('.oc-here-more').textContent;
+                    document.dispatchEvent(new Event('fixture-restore-roster'));
                     escape(pop);
                     roster.closed = !document.querySelector('#oc-here-pop') && document.activeElement === here;
                     const find = document.querySelector('#oc-find'); find.click();
@@ -346,7 +353,8 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         assert.deepEqual(roster.labels, ['Live now · 1', 'Here · 1']);
         assert.deepEqual(roster.names, ['Fixture Live', 'Alex']);
         assert.equal(roster.watch, 'https://openvibe.live/@fixturelive');
-        assert.equal(roster.guests, '+ 3 guests');
+        assert.equal(roster.guests, '+ 3 anons');
+        assert.equal(roster.oneAnon, '+ 1 anon');
         assert.ok(search.focus && search.closed && roster.closed, key + ' overlay focus returns on Escape');
         assert.deepEqual(nav, { open: ['side', 'true', 'Global', true], closed: 'main', focus: true, same: true }, key + ' side navigation opens and closes in place with Global selected');
         assert.equal(f.cards.length, 2, key + ' both server and realtime pictures');

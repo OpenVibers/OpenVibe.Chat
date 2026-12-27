@@ -100,7 +100,7 @@ function check(when, renamedName) {
         assert.ok(marks.length <= 1, `${when}: one subject per row`);
         assert.strictEqual(r.querySelectorAll('[data-handle]').length, 0, `${when}: no handle attribution`);
     }
-    assert.match(pop.querySelector('.oc-here-more').textContent, /2 guests · 1 keeping their name to themselves/, `${when}: guests and hidden people are counted, never named`);
+    assert.match(pop.querySelector('.oc-here-more').textContent, /2 anons · 1 keeping their name to themselves/, `${when}: anons and hidden people are counted, never named`);
 
     const faces = [...document.querySelectorAll('.oc-here-faces img')].map((i) => i.getAttribute('src'));
     assert.ok(faces.length > 0 && faces.every((s) => !/\/avatar\/(?!u\/)/.test(s)), `${when}: the pile pictures no one by name (${faces})`);
