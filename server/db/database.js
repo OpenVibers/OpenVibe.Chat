@@ -194,7 +194,7 @@ function firstChatKey({ message_type, source_platform, user_id, anon_id, usernam
     return anon_id ? `anon:${anon_id}` : null;
 }
 
-async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, filtered, reply_to_id, source_platform, auto_delete_at, metadata, card, first_chat_key, mentions, globalFiles, channelSendId }) {
+async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, filtered, reply_to_id, source_platform, auto_delete_at, metadata, card, first_chat_key, mentions, globalFiles, channelSendId, held }) {
     // channel_user_id = the broadcaster's user id — set for all channel/stream
     // messages so a streamer's chat history survives across sessions AND offline
     // periods (independent of the live-session stream row's lifetime).
@@ -225,11 +225,16 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
         );
         return Object.assign(res, { auto_delete_at: expiresAt, expired: true, first_chat: false });
     }
+    // Held back (server/chat/held-lines.js): { why, hide }. `hide` = by its own room too: kept as a deleted line, so no reader
+    // shows it by mistake, and announced to nobody. Without it only the global room holds it and `held` says why, when the
+    // words do not. A caller that did not judge the line (a relay, a sound) passes nothing and it is judged here.
+    const back = held !== undefined ? held : await require('../chat/held-lines').judge({ message, message_type, username, user_id, stream_id, channelUserId: chanUid });
+    const hide = !!(back && back.hide);
     return await transaction(async () => {
         const res = await run(
-            `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, reply_to_id, source_platform, auto_delete_at, metadata, subject_id, card, mentions)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)`,
-            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, filteredFlag, reply_to_id || null, source_platform || null, expiresAt, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null]
+            `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, reply_to_id, source_platform, auto_delete_at, metadata, subject_id, card, mentions, held, is_deleted)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)`,
+            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, filteredFlag, reply_to_id || null, source_platform || null, expiresAt, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null, hide || (back && back.why === 'sender') ? back.why : null, hide ? 1 : 0]
         );
         if (channelSendId) {
             // A losing simultaneous retry rolls its message back with the receipt; the original
@@ -242,7 +247,9 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
         if (globalFiles?.length) res.media_attachments = await require('../chat/global-attachments').persist(Number(res.lastInsertRowid), globalFiles, subject);
         res.auto_delete_at = expiresAt;
         res.expired = false;
-        res.first_chat = !!(chatterKey && chanUid) && await recordFirstChat(chatterKey, chanUid);
+        res.held = hide ? { why: back.why, user_id: user_id || null, anon_id: user_id ? null : anon_id || null } : null;
+        res.first_chat = !hide && !!(chatterKey && chanUid) && await recordFirstChat(chatterKey, chanUid);
+        if (hide) return res;
         await _outbox().emit({
             event_type: 'chat.message.created',
             visibility: 'public',
@@ -358,10 +365,23 @@ async function mergeChatMessageMetadata(id, patch) {
  * `changes` is 0, the first deleter stays on record and nothing is announced twice. A legacy row whose
  * is_deleted is NULL (the column allows it, and a reader testing `!is_deleted` shows it) is deleted like a live one.
  */
+/** Lines that are held from now on (server/chat/held-lines.js): gone for every reader, announced as deleted. */
+async function holdLines(ids, why) {
+    return await transaction(async () => {
+        const gone = (await all('UPDATE chat_messages SET held = ?, is_deleted = 1 WHERE id = ANY(?) AND COALESCE(is_deleted, 0) = 0 RETURNING id', [why, ids])).map((r) => r.id);
+        await _announceDeleted(gone);
+        return gone;
+    });
+}
+/** A held line is let through: 'ok' everywhere, 'room' in its own room. */
+async function releaseHeldLine(id, as) { await run('UPDATE chat_messages SET held = ?, is_deleted = 0 WHERE id = ?', [as, id]); }
+
+// What its writer still sees: a live line, and one the global room holds back (server/chat/held-lines.js).
+const LIVE_OR_HELD = "(is_deleted = 0 OR (held IS NOT NULL AND held NOT IN ('ok', 'room')))";
 async function deleteChatMessage(id, deletedBy = null) {
     return await transaction(async () => {
         const res = await run(
-            'UPDATE chat_messages SET is_deleted = 1, deleted_by = ?, deleted_at = ov_now() WHERE id = ? AND COALESCE(is_deleted, 0) = 0',
+            "UPDATE chat_messages SET is_deleted = 1, held = NULL, deleted_by = ?, deleted_at = ov_now() WHERE id = ? AND (COALESCE(is_deleted, 0) = 0 OR (held IS NOT NULL AND held NOT IN ('ok', 'room')))",
             [deletedBy, id]
         );
         if (res.changes) await _announceDeleted([id]);
@@ -375,8 +395,8 @@ async function deleteChatMessage(id, deletedBy = null) {
  */
 async function deleteUserChatMessages(userId, { streamId = null, deletedBy = null } = {}) {
     const condition = streamId
-        ? 'user_id = ? AND stream_id = ? AND is_deleted = 0'
-        : 'user_id = ? AND is_deleted = 0';
+        ? `user_id = ? AND stream_id = ? AND ${LIVE_OR_HELD}`
+        : `user_id = ? AND ${LIVE_OR_HELD}`;
     const params = streamId ? [userId, streamId] : [userId];
     return await transaction(async () => {
         const ids = (await all(`SELECT id FROM chat_messages WHERE ${condition} ORDER BY id`, params)).map(m => m.id);
@@ -391,8 +411,8 @@ async function deleteUserChatMessages(userId, { streamId = null, deletedBy = nul
  */
 async function deleteAnonChatMessages(anonId, { streamId = null, deletedBy = null } = {}) {
     const condition = streamId
-        ? 'anon_id = ? AND stream_id = ? AND is_deleted = 0'
-        : 'anon_id = ? AND is_deleted = 0';
+        ? `anon_id = ? AND stream_id = ? AND ${LIVE_OR_HELD}`
+        : `anon_id = ? AND ${LIVE_OR_HELD}`;
     const params = streamId ? [anonId, streamId] : [anonId];
     return await transaction(async () => {
         const ids = (await all(`SELECT id FROM chat_messages WHERE ${condition} ORDER BY id`, params)).map(m => m.id);
@@ -423,7 +443,7 @@ async function _softDeleteIds(ids, deletedBy) {
     for (let i = 0; i < ids.length; i += DELETED_EVENT_IDS) {
         const part = ids.slice(i, i + DELETED_EVENT_IDS);
         await run(
-            `UPDATE chat_messages SET is_deleted = 1, deleted_by = ?, deleted_at = ov_now() WHERE id IN (${part.map(() => '?').join(',')})`,
+            `UPDATE chat_messages SET is_deleted = 1, held = NULL, deleted_by = ?, deleted_at = ov_now() WHERE id IN (${part.map(() => '?').join(',')})`,
             [deletedBy, ...part]
         );
     }
@@ -1260,6 +1280,7 @@ async function upsertChannelModerationSettings(channelId, fields) {
             await run('UPDATE channel_moderation_settings SET tts_max_length = ? WHERE channel_id = ?', [Math.min(1000, Math.max(10, Number(fields.tts_max_length) || 1000)), channelId]);
         }
         if (fields.sub_only !== undefined) await run('UPDATE channel_moderation_settings SET sub_only = ? WHERE channel_id = ?', [fields.sub_only ? 1 : 0, channelId]);
+        if (fields.automod_enabled !== undefined) await run('UPDATE channel_moderation_settings SET automod_off = ? WHERE channel_id = ?', [fields.automod_enabled ? 0 : 1, channelId]);
         const row = await get('SELECT * FROM channel_moderation_settings WHERE channel_id = ?', [channelId]);
         return _writeResult(row, 'channel_moderation_settings', [row]);
     });
@@ -1814,6 +1835,8 @@ module.exports = {
     getChatMessageById,
     mergeChatMessageMetadata,
     deleteChatMessage,
+    holdLines,
+    releaseHeldLine,
     deleteUserChatMessages,
     deleteAnonChatMessages,
     deleteRelayUserMessages,

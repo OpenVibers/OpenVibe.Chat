@@ -61,6 +61,15 @@ h1 { font-size: 1.6rem; line-height: 1.25; margin: .3em 0 .2em; }
 .oc-msg { padding: 5px 10px; border-radius: 8px; line-height: 1.45; }
 .oc-msg:hover { background: var(--oc-panel-2); }
 .oc-compact .oc-msg { padding: 1px 10px; }
+/* A line the global room holds back: only admins have it on their page (chat.js markHeld). */
+.oc-msg.oc-held { background: color-mix(in srgb, var(--danger, #ef4444) 13%, transparent); box-shadow: inset 3px 0 0 var(--danger, #ef4444); }
+.oc-msg.oc-held:hover { background: color-mix(in srgb, var(--danger, #ef4444) 18%, transparent); }
+.oc-held-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 4px; font-size: .8rem; color: color-mix(in srgb, var(--danger, #ef4444) 55%, var(--oc-text)); }
+.oc-held-bar span { margin-right: auto; }
+.oc-held-bar button { min-height: 30px; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--danger, #ef4444) 45%, transparent); border-radius: 999px; background: none; color: var(--oc-text); font: inherit; cursor: pointer; }
+.oc-held-bar button:hover { background: color-mix(in srgb, var(--danger, #ef4444) 18%, transparent); }
+.oc-held-bar button:disabled { opacity: .5; cursor: default; }
+@media (pointer: coarse) { .oc-held-bar button { min-height: 44px; padding: 0 14px; } }
 .oc-time { display: none; color: var(--oc-muted); font-size: .8em; font-variant-numeric: tabular-nums; margin-right: 4px; }
 .oc-times .oc-time { display: inline; }
 .oc-name { font-weight: 700; text-decoration: none; color: var(--nc, inherit); }

@@ -1150,6 +1150,30 @@
     var row = old && globalItem(msg);
     if (row && row.classList.contains('oc-ev-row')) old.replaceWith(row);
   }
+  // ── What the global room holds back (server/chat/held-lines.js) ── only an admin's page ever gets `held`: the line in
+  // red, why, and the two things to do with it. For everybody else such a line is not there at all.
+  var HELD_WHY = { word: 'racist or hateful words', name: 'the name it was said under', sender: 'they kept trying' };
+  function markHeld(li, why) {
+    if (!li || !li.classList) return li;
+    var bar = li.querySelector('.oc-held-bar'); if (bar) bar.remove();
+    li.classList.toggle('oc-held', !!why);
+    if (!why) return li;
+    bar = el('div', 'oc-held-bar'); bar.appendChild(el('span', '', 'Hidden from everyone else: ' + (HELD_WHY[why] || HELD_WHY.word)));
+    [['show', 'Show to everyone'], ['delete', 'Delete']].forEach(function (x) {
+      var button = el('button', '', x[1]); button.type = 'button'; button.setAttribute('data-held', x[0]); bar.appendChild(button);
+    });
+    li.appendChild(bar);
+    return li;
+  }
+  document.addEventListener('click', function (e) {
+    var button = e.target && e.target.closest && e.target.closest('.oc-held-bar button[data-held]'), li = button && button.closest('[data-id]');
+    if (!li) return;
+    var all = li.querySelectorAll('.oc-held-bar button'), off = function (v) { Array.prototype.forEach.call(all, function (x) { x.disabled = v; }); };
+    off(true);
+    fetch('/api/chat/held/' + encodeURIComponent(li.dataset.id), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ do: button.getAttribute('data-held') }) })
+      .then(function (r) { if (!r.ok) throw Error('refused'); if (button.getAttribute('data-held') === 'delete') li.remove(); else markHeld(li, null); })
+      .catch(function () { off(false); showError('That did not work. Try again.'); });
+  });
   function globalItem(m, room) {
     var ev = eventOf(m);
     if (ev) {
@@ -1214,6 +1238,7 @@
     // A row drawn after Live's decor announcement (live, catch-up or earlier history) carries the latest
     // equipped decor rather than whatever server snapshot its message came with.
     applyKnownDecorRow(li);
+    if (m.held && m.held.why) markHeld(li, m.held.why);
     return li;
   }
   function removeIds(ids) {
@@ -1659,6 +1684,8 @@
         applyEdit(m.id, m.message);
       } else if (m.type === 'delete-messages' && Array.isArray(m.ids || m.message_ids)) {
         removeIds(m.ids || m.message_ids);
+      } else if (m.type === 'chat_held' && Array.isArray(m.ids)) {
+        m.ids.forEach(function (id) { markHeld(feed.querySelector('[data-id="' + Number(id) + '"]'), m.why); });
       } else if (m.type === 'decor-updated') {
         applyDecorUpdate(m);
       } else if (m.type === 'live-card' && m.message) {
