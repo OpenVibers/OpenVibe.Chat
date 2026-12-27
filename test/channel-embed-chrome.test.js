@@ -87,6 +87,8 @@ function browserControls() {
                     return fn({ data: JSON.stringify({ ...msg, authenticated: false, user_id: null }) });
                 }
                 fn(e);
+                // After the page has handled it: a test can wait for a released receipt to arrive.
+                if (msg.type === 'channel_send_result') (window.fixtureSettled ||= []).push(msg.send_id);
             };
         }
         send(raw) {
@@ -261,7 +263,10 @@ on('room')('reconnect does not confuse repeated text, replays ordered current ID
             assert.ok(await view('document.getElementById("oc-channel-note").textContent.includes("last send")'));
             assert.ok(!await h.db.get('SELECT id FROM chat_messages WHERE message = ?', ['a different in-flight draft']));
             held();
-            assert.equal(await draft(view), 'a different in-flight draft');
+            // The receipt crosses the socket after held() returns. Until the page has it, the
+            // last send is still pending and the next send below is (rightly) refused.
+            await wait(() => view('(window.fixtureSettled || []).includes(' + JSON.stringify(heldId) + ')'), 'the released receipt reached the page');
+            assert.equal(await draft(view), 'a different in-flight draft', 'a receipt for the earlier send keeps a different later draft');
         } finally { chat._channelSendResult = reply; }
         // Drop the socket after save but before receipt. The new socket asks for this exact send,
         // including the case where the wire text is transformed rather than equal to the draft.
