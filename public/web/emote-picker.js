@@ -7,6 +7,9 @@
   var form = document.getElementById('oc-compose');
   var input = document.getElementById('oc-input');
   if (!form || !input) return;
+  // The shared composer (composer.js) has one Emoji button whose panel holds the same emotes, and 7TV, BTTV and FFZ under
+  // their names: a second one below it only made the box twice as high (2026-12-26). This is for the plain box.
+  if (form.__ovcComposer || form.querySelector('.ovt-c-tools')) return;
   var btn = document.getElementById('oc-emote-btn');
   var panel = null;
 

@@ -9,7 +9,7 @@
  * shape-checked subset of the public display fields. Unknown keys, malformed JSON, arrays, scalars and
  * internal values are dropped. A row with no allowlisted public metadata retains a null wire field.
  *
- * publicRows() also strips Chat-internal column helpers (subject_id, edit_history) and walks the result
+ * publicRows() also strips Chat-internal column helpers (subject_id, edit_history, held) and walks the result
  * recursively, so a decoration added after enrichment/hydration cannot reintroduce raw metadata.
  */
 
@@ -339,6 +339,7 @@ function publicRows(rows) {
             guestInPlace(row);
             delete row.subject_id;
             delete row.edit_history;
+            delete row.held;
             walkMetadata(row, new WeakSet());
         }
         return rows;
@@ -347,6 +348,7 @@ function publicRows(rows) {
         guestInPlace(rows);
         delete rows.subject_id;
         delete rows.edit_history;
+        delete rows.held;
         walkMetadata(rows, new WeakSet());
     }
     return rows;

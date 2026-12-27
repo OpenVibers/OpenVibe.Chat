@@ -234,6 +234,9 @@ t('the pages carry their refs; the owner settings page carries Media\'s real num
     assert.ok(offPage.text.includes(expectedRef), 'the room ref still goes out with the switch off');
     assert.match(offPage.text, expectedMain, 'the channel page\'s <main> opens its room');
     assert.ok(!offPage.text.includes('chat:server:'), 'no whole-server open while the switch is off');
+    // Main's roomOwner (#963: the owner can't be the target of a room command) comes from the server's own owner,
+    // never from the ref: the ref carries no creator.
+    assert.ok(offPage.text.includes(`"roomOwner":"${ann.subject_id}"`), 'the channel page names the server\'s owner as the room owner');
     config.media.serverOpens = true;
     const serverPage = await getPage('/s/views-test', null);
     assert.strictEqual(serverPage.status, 200);
@@ -312,6 +315,7 @@ t('an invite-only server\'s text, voice, stage and forum pages send nothing to M
             assert.strictEqual(p.status, 200, `${what} page renders for its member`);
             assert.ok(!p.text.includes('"openRef"'), `the private ${what} page carries no room ref`);
             assert.ok(!p.text.includes('data-ov-view-open'), `the private ${what} page opens nothing in Media`);
+            if (what !== 'forum') assert.ok(p.text.includes(`"roomOwner":"${ann.subject_id}"`), `the private ${what} page still names its owner for room commands`);
         }
         assert.deepStrictEqual(asked, [], 'rendering private pages binds no ownership in Media');
         const settings = await getPage(`/s/${srv.slug}/settings`, ann);
@@ -333,6 +337,7 @@ t('a private standalone room carries no ref and binds nothing in Media; a public
     assert.strictEqual(p.status, 200, 'its owner reads it');
     assert.ok(!p.text.includes('"openRef"'), 'a private room\'s page carries no ref: no open and no chat view goes to Media');
     assert.ok(!p.text.includes('data-ov-view-open'), 'and its <main> opens nothing');
+    assert.ok(p.text.includes(`"roomOwner":"${ann.subject_id}"`), 'it still names its owner for room commands');
     assert.ok(!asked.some((x) => x.url.startsWith('/internal/views/chat-ownership')), 'no ownership is bound for it');
     const opens = await h.db.get('SELECT COUNT(*) AS n FROM room_audience_opens WHERE room_key = ?', [String(room.id)]);
     assert.strictEqual(Number(opens.n), 1, 'Chat\'s own rollup still has the open for its owner\'s audience');
