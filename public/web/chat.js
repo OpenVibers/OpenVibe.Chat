@@ -1908,10 +1908,14 @@
       };
     }
     connect();
+    var posting = false;
     if (form && input) {
       form.addEventListener('submit', function (e) {
         // Not as the page shows (above): nothing goes, by the socket, by /send or with files.
         if (!asPage) { e.preventDefault(); showError(document.getElementById('oc-as') ? 'Reload the page before you send.' : 'Connecting. Try again in a moment.'); return; }
+        // Connected again, but the server has not said yet who this is: a line sent now could go out as an anon's. The text stays in the box.
+        if (ws && ws.readyState === 1 && !joined) { e.preventDefault(); showError('Connecting. Try again in a moment.'); return; }
+        if (posting) { e.preventDefault(); return; }   // the files of the last press are still on their way, whatever the button looks like after a reconnect
         var text = input.value.trim();
         var ids = Array.prototype.map.call(form.querySelectorAll('input[type="hidden"][name="attachments"]'), function (h) { return h.value; }).filter(Boolean);
         if (ids.length) {
@@ -1919,6 +1923,7 @@
           var button = form.querySelector('button[type="submit"]');
           if (button && button.disabled) return;
           if (button) button.disabled = true;
+          posting = true;
           fetch('/send', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text, attachments: ids, reply_to_id: replying && replying.id }) })
             .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'That did not send.'); }); })
             .then(function () {
@@ -1927,15 +1932,14 @@
               input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
               catchUp();
             }).catch(function (err) { showError(err.message || 'That did not send.'); })
-            .finally(function () { if (button) button.disabled = false; });
+            .finally(function () { posting = false; if (button) button.disabled = !asPage; });
           return;
         }
         if (!text) { e.preventDefault(); return; }
         // Not connected: a member's form posts as without JavaScript; a guest has no page to post to.
         if ((!ws || ws.readyState !== 1) && !form.hasAttribute('data-oc-guest')) return;
         e.preventDefault();
-        // Connected again, but the server has not said yet who this is: a line sent now could go out as an anon's. The text stays in the box.
-        if (!ws || ws.readyState !== 1 || !joined) { showError('Connecting. Try again in a moment.'); return; }
+        if (!ws || ws.readyState !== 1) { showError('Connecting. Try again in a moment.'); return; }
         ws.send(JSON.stringify(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text }));
         recordChatView();
         stopReply();

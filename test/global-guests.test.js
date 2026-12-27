@@ -78,7 +78,8 @@ t('what the whole room is told is not shown to everybody as their own error', as
 
 // reconnect-identity-matches-composer: Global's own startGlobal from public/web/chat.js as it ships, in a vm with a stub
 // socket and a few stub elements. Each socket's auth frame says who it is; the box posts only as the page shows.
-function globalPage({ me = null, guest = false } = {}) {
+function globalPage({ me = null, guest = false, files = [] } = {}) {
+    const posts = [];
     const byId = new Map(), sockets = [], timers = [], errors = [];
     const node = (tag, cls, text) => ({
         tag, className: cls || '', textContent: text == null ? '' : String(text), id: '', disabled: false, attrs: {}, kids: [],
@@ -110,12 +111,13 @@ function globalPage({ me = null, guest = false } = {}) {
         document: { getElementById: (id) => byId.get(id) || null, querySelector: (sel) => (sel === '[data-oc-guest-name]' && guest ? label : null), hidden: false },
         WebSocket: FakeSocket, Event: class { constructor(type) { this.type = type; } },
         setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
-        fetch: () => new Promise(() => {}), AbortSignal: undefined,
+        fetch: (url) => { if (url === '/send') { let done; posts.push(() => done({ ok: true, json: async () => ({}) })); return new Promise((r) => { done = r; }); } return new Promise(() => {}); }, AbortSignal: undefined,
     });
     vm.runInContext(`${client.slice(start, end)}\nstartGlobal();`, ctx, { filename: 'public/web/chat.js' });
     const submit = (text) => { input.value = text; const e = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } }; form.on.submit(e); return e; };
     const reconnect = () => { timers.splice(0).forEach((fn) => fn.name === 'connect' && fn()); const s = sockets[sockets.length - 1]; s.open(); return s; };
-    return { sockets, submit, reconnect, send, input, label, errors, note: () => byId.get('oc-as') || null, first: () => { sockets[0].open(); return sockets[0]; } };
+    if (files.length) form.querySelectorAll = () => files.map((value) => ({ value }));
+    return { posts, sockets, submit, reconnect, send, input, label, errors, note: () => byId.get('oc-as') || null, first: () => { sockets[0].open(); return sockets[0]; } };
 }
 
 t('member-reconnect-before-auth: a member\'s line waits until the socket says who they are, and stays in the box', async () => {
@@ -217,6 +219,25 @@ t('reconnect-identity-matches-composer: a member\'s tab posts only as that membe
     assert.deepStrictEqual(s4.chats(), ['ann again']);
 });
 
+t('attachment-reconnect: a file goes once, also when the connection drops and comes back while it is on its way', async () => {
+    const p = globalPage({ me: 7, files: ['med_1'] });
+    const me = { type: 'auth', authenticated: true, username: 'ann', user_id: 7 };
+    p.first().frame(me);
+    p.submit('with a picture');
+    assert.strictEqual(p.posts.length, 1);
+    p.sockets[0].drop();
+    const s2 = p.reconnect();
+    p.submit('with a picture');
+    assert.strictEqual(p.posts.length, 1, 'not before the chat knows who this is');
+    s2.frame(me);
+    p.submit('with a picture');
+    assert.strictEqual(p.posts.length, 1, 'and not again while the first is on its way');
+    p.posts[0](); await new Promise((r) => setImmediate(() => setImmediate(r)));
+    assert.strictEqual(p.send.disabled, false);
+    p.submit('the next one');
+    assert.strictEqual(p.posts.length, 2, 'then the next one goes');
+});
+
 t('member-reconnect-before-auth: a member whose socket never opened keeps the box as the page drew it', async () => {
     const p = globalPage({ me: 7 });
     p.sockets[0].drop();
@@ -227,7 +248,7 @@ t('member-reconnect-before-auth: a member whose socket never opened keeps the bo
 t('the box keeps its guest mark, never posts without a socket, and shows why a line did not go', async () => {
     const chat = read('public/web/chat.js');
     assert.match(read('public/web/composer.js'), /if \(form\.hasAttribute\('data-oc-guest'\)\) c\.form\.setAttribute\('data-oc-guest', '1'\);/);
-    assert.match(chat, /if \(!ws \|\| ws\.readyState !== 1 \|\| !joined\) \{ showError\('Connecting\. Try again in a moment\.'\); return; \}/);
+    assert.match(chat, /if \(!ws \|\| ws\.readyState !== 1\) \{ showError\('Connecting\. Try again in a moment\.'\); return; \}/);
     assert.match(chat, /\} else if \(saidToMe\(m\)\) \{\s+showError\(m\.message\);/);
 });
 
