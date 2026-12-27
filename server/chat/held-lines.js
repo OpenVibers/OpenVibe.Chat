@@ -12,7 +12,8 @@
  * or their moderators say there themselves; the global room still holds that, for its own readers.
  *
  * A held line is saved with is_deleted = 1 and `held` set, so every reader of chat_messages leaves it out without knowing
- * about it. `release` puts it back: held = 'ok' (an admin: everywhere) or 'room' (a room's moderator: in that room).
+ * about it. `release` puts it back: held = 'ok' (an admin: everywhere) or 'room' (a room's
+ * moderator: in that room; 'room-sender' when it was held for who said it, which its words do not tell Global again).
  */
 const db = require('../db/database');
 const ctx = require('../live-context');
@@ -22,8 +23,9 @@ const standard = require('./global-standard');
 const WHY = Object.freeze({ word: 'racist or hateful words', name: 'the name it was said under', sender: 'they kept trying' });
 // What people write; a service's own lines are not judged.
 const WRITTEN = new Set(['chat', 'donation', 'command', 'tts', 'clip', 'channel-sound', 'soundboard']);
-const HELD = "cm.is_deleted = 1 AND cm.held IS NOT NULL AND cm.held NOT IN ('ok', 'room')";
+const HELD = "cm.is_deleted = 1 AND cm.held IS NOT NULL AND cm.held NOT IN ('ok', 'room', 'room-sender')";
 const IN_GLOBAL = 'cm.is_global = 1 AND cm.stream_id IS NULL AND cm.channel_user_id IS NULL';
+const HELD_NOW = (held) => !!held && !['ok', 'room', 'room-sender'].includes(held);
 const MAX = 200;
 const isAdmin = (user) => permissions.isAdmin(user) || permissions.isOwner(user);
 
@@ -120,6 +122,12 @@ async function forRoom(out, reader, channelUserId, { before = null, afterId = nu
     return { messages: merge(out.messages, rows, up), marks, own: rows.length > 0 };
 }
 
+/** Global's rows without a quote that Global would hold back itself: a reply said in a room that shows the line it answers. */
+function withoutHeldQuotes(rows) {
+    for (const r of rows) if (r && r.reply_to && standard.heldFor({ message: r.reply_to.message, username: r.reply_to.username })) delete r.reply_to;
+    return rows;
+}
+
 /** After publicRows (which takes the raw column away): what who moderates is told about a held line. */
 function stamp(rows, marks) {
     for (const r of rows) { if (marks && marks.has(Number(r.id))) r.held = { why: marks.get(Number(r.id)) }; else delete r.held; }
@@ -140,9 +148,9 @@ const mayDecide = async (user, row) => isAdmin(user) || (!!row.channel_user_id &
 /** Somebody who may lets a held line through → { row (as history gives it), everywhere }, or null when it is not held. */
 async function release(row, by) {
     const everywhere = isAdmin(by), was = row.held;
-    if (row.is_deleted && !(was && was !== 'ok' && was !== 'room')) return null;
+    if (row.is_deleted && !HELD_NOW(was)) return null;
     if (!row.is_deleted && (!everywhere || was === 'ok' || !standard.heldFor(row))) return null;   // a room's own line that only Global holds
-    await db.releaseHeldLine(row.id, everywhere ? 'ok' : 'room');
+    await db.releaseHeldLine(row.id, everywhere ? 'ok' : was === 'sender' ? 'room-sender' : 'room');
     require('./history-store').invalidate();
     try {
         await db.logModerationAction({ scope_type: row.stream_id ? 'stream' : 'site', scope_id: row.stream_id || undefined, actor_user_id: by && by.id, target_user_id: row.user_id || undefined,
@@ -151,4 +159,4 @@ async function release(row, by) {
     return { row: await require('./history-store').globalRow(row.id), everywhere, wasGone: !!Number(row.is_deleted) };
 }
 
-module.exports = { WHY, WRITTEN, moderates, automodOn, roomHolds, judge, readerOf, forReader, forRoom, stamp, hold, mayDecide, release };
+module.exports = { WHY, WRITTEN, HELD_NOW, withoutHeldQuotes, moderates, automodOn, roomHolds, judge, readerOf, forReader, forRoom, stamp, hold, mayDecide, release };

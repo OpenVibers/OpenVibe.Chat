@@ -355,7 +355,7 @@ router.delete('/messages/:id', requireAuth, limits('chat.message.delete', { minu
     try {
         const row = await db.get('SELECT id, user_id, stream_id, is_deleted, held FROM chat_messages WHERE id = ?', [id]);
         // A line Global holds back is still there for its writer: deleting it works like any other.
-        if (!row || (row.is_deleted && !(row.held && !['ok', 'room'].includes(row.held)))) return res.status(404).json({ error: 'No such message' });
+        if (!row || (row.is_deleted && !require('./held-lines').HELD_NOW(row.held))) return res.status(404).json({ error: 'No such message' });
         if (!row.user_id || Number(row.user_id) !== Number(req.user.id)) return res.status(403).json({ error: 'You can delete only your own messages' });
         // Two clicks at once both read it undeleted: only the one that deleted it announces and logs it.
         if (!(await db.deleteChatMessage(id, req.user.id)).changes) return res.status(404).json({ error: 'No such message' });
@@ -711,7 +711,7 @@ router.get('/global/history', optionalAuth, async (req, res) => {
         if (!req.user && mine.own) res.set('Cache-Control', 'private, no-store');
         out.messages = await withoutBlocked(req, res, mine.messages);
         await loadDecor(out.messages);
-        out.messages = heldLines.stamp(publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x }))))), mine.marks);
+        out.messages = heldLines.stamp(heldLines.withoutHeldQuotes(publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })))))), mine.marks);
         res.json(out);
     } catch (err) {
         res.status(500).json({ error: 'Failed to get global chat history' });
@@ -750,7 +750,7 @@ router.get('/global/search', optionalAuth, searchLimit, async (req, res) => {
         const out = await historyStore.search('global', { q, before: req.query.before ? Number(req.query.before) : null, limit: 30 });
         out.messages = await withoutBlocked(req, res, require('./global-standard').filterFeed(out.messages));
         await loadDecor(out.messages);
-        out.messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })))));
+        out.messages = require('./held-lines').withoutHeldQuotes(publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x }))))));
         // The words are not echoed back: a body never carries what someone typed (security-private reads every body).
         res.json(out);
     } catch (err) {

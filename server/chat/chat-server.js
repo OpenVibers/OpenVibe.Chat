@@ -2917,7 +2917,7 @@ class ChatServer {
     // failed) or undefined when the message is not read at all.
     async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null, overrideKey = null) {
         // A line automod holds is not read aloud either.
-        if (globalStandard.heldFor({ message: text }) && await heldLines.automodOn(channelUserId || (await ctx.getStreamById(streamId).catch(() => null))?.user_id)) return;
+        if (globalStandard.heldFor({ message: text, username }) && await heldLines.automodOn(channelUserId || (await ctx.getStreamById(streamId).catch(() => null))?.user_id)) return;
         // Queue accounting key: per-stream when live, per-channel when offline.
         const queueKey = streamId || (channelUserId ? `ch:${channelUserId}` : null);
         // Duplicate suppression by MESSAGE IDENTITY, not content: the same chat
@@ -3583,7 +3583,10 @@ class ChatServer {
      * `rooms`: also to a socket in one of Chat's rooms, as the mirror always did.
      */
     async _sendGlobal(data, frame, opts = {}) {
-        const held = this._heldFrame(data, opts), msg = publicFrameJson(frame);
+        const held = this._heldFrame(data, opts);
+        // A reply said in a room that shows the line it answers does not carry that line's words here.
+        const quote = frame.reply_to && globalStandard.heldFor({ message: frame.reply_to.message, username: frame.reply_to.username });
+        const msg = publicFrameJson(quote ? { ...frame, reply_to: undefined } : frame);
         const red = held ? JSON.stringify({ ...JSON.parse(msg), held: { why: held.why } }) : null;
         const blockers = await this._blockersOf(data);
         for (const [ws, client] of this.clients) {

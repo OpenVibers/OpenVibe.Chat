@@ -194,6 +194,27 @@ function firstChatKey({ message_type, source_platform, user_id, anon_id, usernam
     return anon_id ? `anon:${anon_id}` : null;
 }
 
+/** chat.message.created for a line everybody may see: when it is saved, or when a held one is let through. */
+async function _announceCreated({ id, stream_id, channel_user_id, message_type, user_id, subject, anon_id, username, message, source_platform, reply_to_id }) {
+    await _outbox().emit({
+        event_type: 'chat.message.created',
+        visibility: 'public',
+        actorSubject: subject,
+        subject: { type: 'chat_message', id: String(id) },
+        payload: {
+            message_id: Number(id),
+            room: stream_id || channel_user_id ? { type: 'channel', channel_user_id: channel_user_id || null, stream_id: stream_id || null } : { type: 'global' },
+            message_type: message_type || 'chat',
+            user_id: user_id || null,
+            user_subject: subject,
+            anon_id: anon_id || null,
+            username: username || null,
+            text: String(message || '').slice(0, 2000),
+            source_platform: source_platform || null,
+            reply_to_id: reply_to_id || null,
+        },
+    });
+}
 async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, filtered, reply_to_id, source_platform, auto_delete_at, metadata, card, first_chat_key, mentions, globalFiles, channelSendId, held }) {
     // channel_user_id = the broadcaster's user id — set for all channel/stream
     // messages so a streamer's chat history survives across sessions AND offline
@@ -250,24 +271,7 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
         res.held = hide ? { why: back.why, user_id: user_id || null, anon_id: user_id ? null : anon_id || null } : null;
         res.first_chat = !hide && !!(chatterKey && chanUid) && await recordFirstChat(chatterKey, chanUid);
         if (hide) return res;
-        await _outbox().emit({
-            event_type: 'chat.message.created',
-            visibility: 'public',
-            actorSubject: subject,
-            subject: { type: 'chat_message', id: String(res.lastInsertRowid) },
-            payload: {
-                message_id: Number(res.lastInsertRowid),
-                room: stream_id || chanUid ? { type: 'channel', channel_user_id: chanUid, stream_id: stream_id || null } : { type: 'global' },
-                message_type: message_type || 'chat',
-                user_id: user_id || null,
-                user_subject: subject,
-                anon_id: anon_id || null,
-                username: username || null,
-                text: String(message || '').slice(0, 2000),
-                source_platform: source_platform || null,
-                reply_to_id: reply_to_id || null,
-            },
-        });
+        await _announceCreated({ id: res.lastInsertRowid, stream_id, channel_user_id: chanUid, message_type, user_id, subject, anon_id, username, message, source_platform, reply_to_id });
         return res;
     });
 }
@@ -373,15 +377,23 @@ async function holdLines(ids, why) {
         return gone;
     });
 }
-/** A held line is let through: 'ok' everywhere, 'room' in its own room. */
-async function releaseHeldLine(id, as) { await run('UPDATE chat_messages SET held = ?, is_deleted = 0 WHERE id = ?', [as, id]); }
+/** A held line is let through: 'ok' everywhere, 'room' or 'room-sender' in its own room. One nobody had yet is announced now. */
+async function releaseHeldLine(id, as) {
+    await transaction(async () => {
+        const was = await get('SELECT is_deleted FROM chat_messages WHERE id = ?', [id]);
+        await run('UPDATE chat_messages SET held = ?, is_deleted = 0 WHERE id = ?', [as, id]);
+        if (!was || !Number(was.is_deleted)) return;
+        const row = await get('SELECT * FROM chat_messages WHERE id = ?', [id]);
+        await _announceCreated({ ...row, subject: row.subject_id || await subjectFor(row.user_id) });
+    });
+}
 
 // What its writer still sees: a live line, and one the global room holds back (server/chat/held-lines.js).
-const LIVE_OR_HELD = "(is_deleted = 0 OR (held IS NOT NULL AND held NOT IN ('ok', 'room')))";
+const LIVE_OR_HELD = "(is_deleted = 0 OR (held IS NOT NULL AND held NOT IN ('ok', 'room', 'room-sender')))";
 async function deleteChatMessage(id, deletedBy = null) {
     return await transaction(async () => {
         const res = await run(
-            "UPDATE chat_messages SET is_deleted = 1, held = NULL, deleted_by = ?, deleted_at = ov_now() WHERE id = ? AND (COALESCE(is_deleted, 0) = 0 OR (held IS NOT NULL AND held NOT IN ('ok', 'room')))",
+            "UPDATE chat_messages SET is_deleted = 1, held = NULL, deleted_by = ?, deleted_at = ov_now() WHERE id = ? AND (COALESCE(is_deleted, 0) = 0 OR (held IS NOT NULL AND held NOT IN ('ok', 'room', 'room-sender')))",
             [deletedBy, id]
         );
         if (res.changes) await _announceDeleted([id]);
@@ -499,13 +511,13 @@ async function deleteExpiredChatMessages(limit = 500) {
 async function deleteChatMessagesByTimeRange(streamId, fromTime, toTime, deletedBy) {
     // Global chat is is_global = 1. The ids are read first, in the same transaction, to announce them.
     const where = streamId
-        ? 'stream_id = ? AND timestamp >= datetime(?) AND timestamp <= datetime(?) AND is_deleted = 0'
-        : 'is_global = 1 AND timestamp >= datetime(?) AND timestamp <= datetime(?) AND is_deleted = 0';
+        ? 'stream_id = ? AND timestamp >= datetime(?) AND timestamp <= datetime(?) AND ' + LIVE_OR_HELD
+        : 'is_global = 1 AND timestamp >= datetime(?) AND timestamp <= datetime(?) AND ' + LIVE_OR_HELD;
     const params = streamId ? [streamId, fromTime, toTime] : [fromTime, toTime];
     return await transaction(async () => {
         const ids = (await all(`SELECT id FROM chat_messages WHERE ${where} ORDER BY id`, params)).map(m => m.id);
         const res = await run(
-            `UPDATE chat_messages SET is_deleted = 1, deleted_by = ?, deleted_at = ov_now() WHERE ${where}`,
+            `UPDATE chat_messages SET is_deleted = 1, held = NULL, deleted_by = ?, deleted_at = ov_now() WHERE ${where}`,
             [deletedBy, ...params]
         );
         await _announceDeleted(ids);

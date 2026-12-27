@@ -53,7 +53,8 @@ const atOf = (m) => { const s = String(m.timestamp || ''); const t = Date.parse(
 /** Why the global room holds a line back, or null: { message, username?, display_name?, held? }. */
 function heldFor(m) {
     if (!m || m.held === 'ok') return null;
-    if (m.held && m.held !== 'room') return String(m.held);   // 'room': let through in its own room only
+    if (m.held === 'room-sender') return 'sender';   // let through in its own room only; Global still holds it for who said it
+    if (m.held && m.held !== 'room') return String(m.held);   // 'room': the same, held here for its words or its name
     if (hateful(m.message)) return 'word';
     return (m.username && hateful(m.username)) || (m.display_name && hateful(m.display_name)) ? 'name' : null;
 }

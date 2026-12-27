@@ -17,5 +17,6 @@ A streamer turns it off for their own room with `automod_enabled: false` in the 
 always has it. What the streamer and their moderators write in their own room is not held there.
 
 In the database a held line has `chat_messages.held` = `word`, `name` or `sender` and `is_deleted = 1`, so any reader that
-leaves out deleted lines leaves it out too. `ok` is a line an admin let through everywhere, `room` one let through in its room.
+leaves out deleted lines leaves it out too. `ok` is a line an admin let through everywhere, `room` (or `room-sender`) one
+let through in its own room: global chat goes on holding it.
 `scripts/hold-old-lines.js` does the same for lines said before 2026-12-26.
