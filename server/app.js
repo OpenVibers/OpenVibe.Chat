@@ -447,6 +447,13 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     if (logRoutes) app.use(logRoutes);
     const webRoutes = require('./web/pages').createWebRoutes({ config });
     app.use(webRoutes);
+    // A line taken out of the chat log leaves its Markdown at once too, as it leaves the page: the agent layer's five
+    // minutes in a shared cache are for pages nobody can take a line from.
+    app.use('/logs', (req, res, next) => {
+        const set = res.setHeader.bind(res);
+        res.setHeader = (name, value) => set(name, /^cache-control$/i.test(name) && /max-age/.test(String(value)) ? 'private, no-cache' : value);
+        next();
+    });
     // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the Markdown twins of the public
     // pages, rendered by the routes above in-process. It sits after them, so a browser gets the page's own head and
     // cache and only a twin request reaches it; before the JSON 404, so an unknown .md is a 404.

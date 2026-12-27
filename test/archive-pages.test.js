@@ -328,7 +328,7 @@ t('the Markdown form a page names is there, says what the page says, and hides w
         assert.ok(html.text.includes(`href="${SITE}${path}.md"`), `${path} names its Markdown form`);
         for (const address of [`${path}.md`, `${path}?format=markdown`]) {
             const md = await req(address);
-            assert.deepStrictEqual([md.status, md.type.split(';')[0]], [200, 'text/markdown'], address);
+            assert.deepStrictEqual([md.status, md.type.split(';')[0], md.cache], [200, 'text/markdown', 'private, no-cache'], address);
             assert.ok(md.text.includes(words), `${address} carries the words of the page`);
             assert.ok(!/deletedorchid|optoutorchid|hiddenorchid|<script/.test(md.text), `${address} leaves out what the page leaves out`);
         }
