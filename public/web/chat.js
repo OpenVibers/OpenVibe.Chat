@@ -513,7 +513,7 @@
     if (!li) return;
     var t = rowText(li);
     if (t) { t.textContent = ''; t.removeAttribute('data-emotes'); if (cfg.view === 'room') textWithRoomEmoji(t, m.message, m.mentions); else { textWithLinks(t, m.message, m.mentions); if (cfg.view === 'global') emotify(t, li.dataset.stream); } }
-    Array.prototype.forEach.call(li.querySelectorAll('.oc-edited, .ovm-edited'), function (x) { x.remove(); });
+    Array.prototype.forEach.call(li.querySelectorAll('.oc-edited, .ovm-edited, .oc-translation'), function (x) { x.remove(); });
     if (t && m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     var mm = { id: Number(m.id) || Number(id), user_id: Number(m.user_id) || 0, message: String(m.message || ''), edited_at: m.edited_at || null };
     li.__ovm = mm;
@@ -1155,7 +1155,8 @@
   // chat_translation and keeps it with the line (metadata.translation).
   var TRANSLATE = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h9M8.5 4v2M11 6c-.8 3.6-3 6.3-6.5 8M6 9.5c1.2 2 3 3.6 5.5 4.5M12.5 20l4-9.5 4 9.5M13.9 17h5.2"/></svg>';
   function translationOf(m) {
-    var meta = m && m.metadata;
+    if (!m || m.edited_at) return null;   // it translated the words before the edit
+    var meta = m.metadata;
     if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
     var tr = (m && m.translation) || (meta && meta.translation);
     return tr && typeof tr.text === 'string' && tr.text ? tr : null;

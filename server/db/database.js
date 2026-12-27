@@ -363,6 +363,32 @@ async function mergeChatMessageMetadata(id, patch) {
 }
 
 /**
+ * A line's translation came (chat-server _maybeTranslate): kept only while the line still says what was translated and
+ * nobody deleted or held it meanwhile. The row is locked, so an edit or a delete waits for it or comes first. Answers
+ * whether it was kept; the caller sends it only then.
+ */
+async function keepTranslation(id, said, translation) {
+    return await transaction(async () => {
+        const row = await get('SELECT message, is_deleted, metadata FROM chat_messages WHERE id = ? FOR UPDATE', [id]);
+        if (!row || Number(row.is_deleted) !== 0 || String(row.message) !== String(said)) return false;
+        let meta = {};
+        try { meta = row.metadata ? JSON.parse(row.metadata) : {}; } catch { meta = {}; }
+        if (!meta || typeof meta !== 'object' || Array.isArray(meta)) meta = {};
+        await run('UPDATE chat_messages SET metadata = ? WHERE id = ?', [JSON.stringify({ ...meta, translation }), id]);
+        return true;
+    });
+}
+/** The metadata an edited line keeps: not the translation of the words it no longer says. */
+function withoutTranslation(metadata) {
+    if (!metadata) return metadata == null ? null : metadata;
+    let meta;
+    try { meta = JSON.parse(metadata); } catch { return metadata; }
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta) || !('translation' in meta)) return metadata;
+    delete meta.translation;
+    return Object.keys(meta).length ? JSON.stringify(meta) : null;
+}
+
+/**
  * Soft-delete a chat message by ID. Sets is_deleted=1 and records who deleted it. Every delete below
  * also announces chat.message.deleted in the same transaction (_announceDeleted). A line already
  * deleted (a second click, a second moderator, a line its expiry retired) is left as it is:
@@ -1846,6 +1872,8 @@ module.exports = {
     getChatReplay,
     getChatMessageById,
     mergeChatMessageMetadata,
+    keepTranslation,
+    withoutTranslation,
     deleteChatMessage,
     holdLines,
     releaseHeldLine,

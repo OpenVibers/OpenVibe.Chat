@@ -66,7 +66,9 @@ async function edit(id, user, text, { now = Date.now() } = {}) {
             ({ shown: globalShown, retract: globalRetract, why } = effect);
         }
         if (hides && globalRetract.length) await db.holdLines(globalRetract, 'word');
-        const changed = await db.run(`UPDATE chat_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'mentions', mentions, 'edited_at', COALESCE(edited_at, timestamp))), message = ?, card = ?, edited_at = ?, mentions = ?::jsonb, is_filtered = ?, held = CASE WHEN held IN ('ok', 'room') THEN NULL WHEN held = 'room-sender' THEN 'sender' ELSE held END WHERE id = ? AND ${wasHeld ? 'is_deleted = 1 AND held IS NOT NULL' : 'is_deleted = 0'}`, [message, linkCards.toJson(card), editedAt, mentions.length ? JSON.stringify(mentions) : null, isFiltered, id]);
+        // The translation of the old words goes with them (read under the row's lock: chat-server _maybeTranslate keeps one the same way).
+        const meta = await db.get('SELECT metadata FROM chat_messages WHERE id = ? FOR UPDATE', [id]);
+        const changed = await db.run(`UPDATE chat_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'mentions', mentions, 'edited_at', COALESCE(edited_at, timestamp))), message = ?, card = ?, edited_at = ?, mentions = ?::jsonb, is_filtered = ?, metadata = ?, held = CASE WHEN held IN ('ok', 'room') THEN NULL WHEN held = 'room-sender' THEN 'sender' ELSE held END WHERE id = ? AND ${wasHeld ? 'is_deleted = 1 AND held IS NOT NULL' : 'is_deleted = 0'}`, [message, linkCards.toJson(card), editedAt, mentions.length ? JSON.stringify(mentions) : null, isFiltered, db.withoutTranslation(meta ? meta.metadata : null), id]);
         if (!changed.changes) throw error(404, 'No such message');
         await linkPreviews.replaceForEdit('chat', id);
         // Held where it was said: nobody else hears of the new words, only that the line is gone.

@@ -3413,6 +3413,9 @@ class ChatServer {
         const text = String(chatMsg.message).replace(/^\s*\.\s?/, '');   // ".msg" = tts-off marker
         ctx.effects.translate(text, chanUid).then(async (tr) => {
             if (!tr || !tr.text) return;
+            // Live may answer late: by then the line can be deleted, held or edited. Its translation goes out only while
+            // the line still says what was translated (a failed check sends nothing).
+            if (chatMsg.id && !await db.keepTranslation(chatMsg.id, chatMsg.message, tr).catch(() => false)) return;
             const evt = {
                 type: 'chat_translation', id: chatMsg.id || null, from: tr.from, to: tr.to, text: tr.text,
                 stream_id: streamId || null, channel_user_id: chanUid, timestamp: new Date().toISOString(),
@@ -3423,7 +3426,6 @@ class ChatServer {
                 if (streamId) await this.forwardToGlobal(streamId, evt);
                 else await this.forwardToGlobalByChannel(chanUid, evt);
             }
-            if (chatMsg.id) { try { await db.mergeChatMessageMetadata(chatMsg.id, { translation: tr }); } catch { /* */ } }
         }).catch(() => { /* best-effort */ });
     }
 

@@ -208,6 +208,7 @@ function channelSoundPillHtml(m) {
 const heldLines = require('../chat/held-lines');
 /** A foreign line's translation, under it (chat-server _maybeTranslate keeps it with the line; public/web/chat.js draws the same). */
 function translationHtml(m) {
+    if (m.edited_at) return '';   // it translated the words before the edit
     let meta = m.metadata;
     if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch { meta = null; } }
     const tr = meta && meta.translation;
