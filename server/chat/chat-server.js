@@ -777,6 +777,7 @@ class ChatServer {
                 const streamSettings = await this._getChannelChatSettings(client.streamId);
                 this.sendTo(ws, {
                     type: 'auth',
+                    reply_ref_supported: true,
                     authenticated: !!client.user,
                     newcomer: this._isNewcomer(client),
                     username: displayName,
@@ -836,7 +837,7 @@ class ChatServer {
                 // answers_by_ref: this release answers every room_message that carries a ref (room_sent or room_error with
                 // the ref), so the page may keep a send until its answer. The previous release does not say it and never
                 // answers by ref; a page keeping sends for it would list every stored one as not confirmed.
-                this.sendTo(ws, { type: 'room_joined', room: room.slug, kind: a.kind, role: a.role, subject: client.user?.subject_id || null, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk }, answers_by_ref: true });
+                this.sendTo(ws, { type: 'room_joined', room: room.slug, kind: a.kind, role: a.role, subject: client.user?.subject_id || null, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk }, answers_by_ref: true, reply_ref_supported: true });
                 // An ended party has no timeline or remote to follow: a page that (re)joins one, such as a tab left
                 // open whose socket came back after End, is told so and stops offering controls.
                 const endedAt = room.kind === 'party' ? await this._partyEndedAt(room.id) : null;
@@ -1009,6 +1010,7 @@ class ChatServer {
                     message = await rooms.post(room, client.user, command.handled ? command.text : msg.message, {
                         // The files Media stored for the sender (the room's box): at most four, each one theirs.
                         attachments: require('../rooms/attachments').namedAttachments(msg.attachments),
+                        reply_to_id: msg.reply_to_id, reply_ref: msg.reply_ref,
                     });
                 } catch (err) {
                     if (err && err.stored) {
@@ -1392,7 +1394,8 @@ class ChatServer {
         const voiceChannelId = (typeof msg.voiceChannelId === 'string' && msg.voiceChannelId) ? msg.voiceChannelId : null;
 
         // Reply-to support — client sends reply_to_id, we look up the parent message
-        const replyToId = msg.reply_to_id ? parseInt(msg.reply_to_id) : null;
+        const replyToId = !msg.reply_ref && msg.reply_to_id ? parseInt(msg.reply_to_id) : null;
+        const replyRef = msg.reply_ref ? await require('./reply-ref').resolveChat(msg.reply_ref, { streamId: client.streamId, channelUserId: client.channelUserId }) : null;
         let replyTo = null;
         if (replyToId) {
             try {
@@ -1508,6 +1511,7 @@ class ChatServer {
                 is_global: !client.streamId && !client.channelUserId,
                 // In Global, kept only for a line it quotes: Global's history hydrates replies from this id.
                 reply_to_id: (client.streamId || client.channelUserId || replyTo) ? replyToId : null,
+                reply_ref: replyRef,
                 auto_delete_at: autoDeleteAt,
                 metadata: chatMsg.vip_badge ? { vip_badge: chatMsg.vip_badge } : undefined,
                 mentions: chatMsg.mentions,
@@ -1549,6 +1553,7 @@ class ChatServer {
 
         // Attach reply context to broadcast
         if (replyTo) chatMsg.reply_to = replyTo;
+        else if (replyRef) chatMsg.reply_to = require('./reply-ref').display(replyRef);
 
         // Activity (server/chat/activity.js): the person this answers, and anyone @named. A chat line is never
         // held up by its activity; every write there is best effort.

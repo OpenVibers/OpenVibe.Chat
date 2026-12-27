@@ -351,4 +351,5 @@ async function browse({ limit = 25, offset = 0, cursor, legacy = false, paginate
     return result;
 }
 
-module.exports = { options, browse, legacyOptions, browseLegacy, sourceOk, savedBroadcast, sourceContext };
+async function eventById(id) { return (await readEvents([id], { withReplies: false })).get(id) || null; }
+module.exports = { options, browse, legacyOptions, browseLegacy, sourceOk, savedBroadcast, sourceContext, eventById };

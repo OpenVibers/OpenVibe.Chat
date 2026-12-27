@@ -300,6 +300,7 @@ function publicFrameJson(frame) {
 
 /** The guest label in place of a row's (and its reply preview's) anon id, while labels are on (guest-labels.js). */
 function guestInPlace(row) {
+    require('./reply-ref').project(row);
     for (const m of [row, row.reply_to]) {
         if (!isObject(m)) continue;
         const shown = publicGuest(m);

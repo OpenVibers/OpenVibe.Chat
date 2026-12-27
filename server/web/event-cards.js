@@ -84,7 +84,7 @@ function cardHtml(ev) {
 
 /** A Global row for a card: the kind's mark, who it is from and when (time: { iso, text }), then the card. */
 function rowHtml(ev, id, time) {
-    return `<li class="oc-msg oc-ev-row oc-ev-row--${ev.kind}" data-id="${Number(id) || 0}"><span class="oc-ev-mark" aria-hidden="true">${ICON[ev.kind]}</span>${fromHtml(ev.kind)} <time class="oc-time" datetime="${esc(time.iso)}">${esc(time.text)}</time> ${cardHtml(ev)}</li>`;
+    return `<li class="oc-msg oc-ev-row oc-ev-row--${ev.kind}" data-id="${Number(id) || 0}" data-event-ref="chat:${Number(id) || 0}" data-event-title="${esc(ev.title)}" data-event-url="${esc(ev.url)}"><span class="oc-ev-mark" aria-hidden="true">${ICON[ev.kind]}</span>${fromHtml(ev.kind)} <time class="oc-time" datetime="${esc(time.iso)}">${esc(time.text)}</time> ${cardHtml(ev)}</li>`;
 }
 
 module.exports = { eventOf, cardHtml, rowHtml, ICON, KICKER, FROM };

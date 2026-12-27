@@ -394,7 +394,7 @@ async function post(room, user, text, options) {
     }
 }
 
-async function postSteps(room, user, text, { now = Date.now(), ai = true, timezone = null, reply_to_id = null, files = [], attachments = [], agentView = false } = {}, at = {}) {
+async function postSteps(room, user, text, { now = Date.now(), ai = true, timezone = null, reply_to_id = null, reply_ref = null, files = [], attachments = [], agentView = false } = {}, at = {}) {
     const a = await access(room, user);
     if (agentView && kindOf(room) === 'agent_stream' && a.role !== 'blocked' && user && !siteBanned(user)) {
         a.read = true;
@@ -433,7 +433,8 @@ async function postSteps(room, user, text, { now = Date.now(), ai = true, timezo
         } catch { /* a vote that does not count is never a failed message */ }
     }
     // What this answers, when the client sends a reply_to_id. It must be a live message of this same room.
-    const replyToId = Number(reply_to_id) || null;
+    const replyToId = !reply_ref && Number(reply_to_id) || null;
+    const replyRef = reply_ref ? await require('../chat/reply-ref').resolveRoom(reply_ref, room.id) : null;
     let replyTo = null;
     if (replyToId) {
         replyTo = await db.get('SELECT id, user_id, message, is_deleted FROM room_messages WHERE id = ? AND room_id = ?', [replyToId, room.id]);
@@ -457,7 +458,7 @@ async function postSteps(room, user, text, { now = Date.now(), ai = true, timezo
     at.inserting = true;
     const id = await db.tx(async () => {
         await refuseEndedParty(room, { lock: true });
-        const r = await db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message, card, reply_to_id, files, mentions) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)', [room.id, user.id, user.subject_id || null, message, linkCards.toJson(card), replyToId, JSON.stringify(attached), recipients.length ? JSON.stringify(refs.publicRefs(recipients)) : null]);
+        const r = await db.run('INSERT INTO room_messages (room_id, user_id, subject_id, message, card, reply_to_id, reply_ref, files, mentions) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb)', [room.id, user.id, user.subject_id || null, message, linkCards.toJson(card), replyToId, replyRef ? JSON.stringify(replyRef) : null, JSON.stringify(attached), recipients.length ? JSON.stringify(refs.publicRefs(recipients)) : null]);
         await db.run('UPDATE rooms SET message_count = message_count + 1, last_message_at = ov_now() WHERE id = ?', [room.id]);
         await db.run('UPDATE room_members SET last_read_id = ?, last_seen_at = ov_now() WHERE room_id = ? AND user_id = ?', [r.lastInsertRowid, room.id, user.id]);
         // What Media answered about the files, kept beside the message (the bytes live in Media).
@@ -588,7 +589,7 @@ async function attachMedia(rows, { freshen = false } = {}) {
 }
 
 // A message an AI member wrote (ai_member_id; user_id 0) takes the member's name and handle.
-const MSG_SELECT = `SELECT m.id, m.room_id, m.user_id, m.message, m.mentions, m.card, m.files, m.reply_to_id, m.created_at, m.edited_at, m.is_deleted, m.ai_member_id, m.agent_stream, m.how, m.results, m.vibe_model, m.embeds_hidden,
+const MSG_SELECT = `SELECT m.id, m.room_id, m.user_id, m.message, m.mentions, m.card, m.files, m.reply_to_id, m.reply_ref, m.created_at, m.edited_at, m.is_deleted, m.ai_member_id, m.agent_stream, m.how, m.results, m.vibe_model, m.embeds_hidden,
         CASE WHEN m.ai_member_id IS NOT NULL THEN a.handle WHEN m.agent_stream THEN 'aiagent' ELSE u.username END AS username,
         CASE WHEN m.ai_member_id IS NOT NULL THEN a.name WHEN m.agent_stream THEN 'AI agent' ELSE u.display_name END AS display_name,
         m.agent_stream, u.profile_color, u.role AS user_role, COALESCE(m.subject_id, u.subject_id) AS subject
@@ -619,6 +620,7 @@ async function decorateRows(rows, { wait = true } = {}) {
         }
     }
     for (const r of list) {
+        require('../chat/reply-ref').project(r);
         if (!r.user_id || r.ai_member_id != null) continue;
         const prof = ctx.cachedCosmetic(r.user_id);
         if (prof.nameFX) r.nameFX = prof.nameFX;

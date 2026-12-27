@@ -425,6 +425,7 @@
     return box;
   }
   function addCard(li, m) {
+    markCardReply(li,m);
     var mayHide = mayHideCards(li ? li.dataset.user : 0);
     if (m && Array.isArray(m.embeds) && m.embeds.length) {
       var mid = Number(m.id || (li && li.dataset.id) || 0);
@@ -432,11 +433,24 @@
         var c = embedCard(e, mayHide, mid);
         if (c) li.appendChild(c);
       });
-      mountRunCards(li);
+      mountRunCards(li); offerCardReply(li);
       return;
     }
     var c = m && m.card && m.card.kind === 'agent-run' ? embedCard(m.card) : linkCard(m && m.card); if (c) li.appendChild(c);
-    mountRunCards(li);
+    mountRunCards(li); offerCardReply(li);
+  }
+  function offerCardReply(li) {
+    if (!li || !li.dataset.cardRef || !li.dataset.eventTitle || !cfg.me || !document.getElementById('oc-input')) return;
+    var card=li.querySelector('.oc-card'), title=card&&card.querySelector('.oc-card-title');
+    if(!title || title.textContent.trim()!==li.dataset.eventTitle.trim() || card.querySelector('.oc-card-reply'))return;
+    var b=el('button','oc-card-reply','Reply to card');b.type='button';
+    b.addEventListener('click',function(e){e.stopPropagation();var ref={kind:'event',id:li.dataset.eventRef,title:Array.from(li.dataset.eventTitle).slice(0,140).join(''),...(li.dataset.eventUrl?{url:li.dataset.eventUrl}:{})};paintReply({ref:ref,name:ref.title,text:''});});
+    card.appendChild(b);
+  }
+  function markCardReply(li, m) {
+    if (!m || !m.card || !m.card.title || !m.id || m.embeds_hidden) return;
+    li.dataset.cardRef='1';li.dataset.eventRef=(cfg.view==='room'?'room:':'chat:')+m.id;li.dataset.eventTitle=m.card.title;
+    if(m.card.url||m.card.href)li.dataset.eventUrl=m.card.url||m.card.href;
   }
   // A preview that landed after its message: replace the line's cards with the finished list. A message whose
   // cards were taken back shows the note instead, and the ones who may put them back get the button.
@@ -447,7 +461,7 @@
     Array.prototype.forEach.call(li.querySelectorAll('.oc-card, .ovlc, .oc-agent-run'), function (c) { c.remove(); });
     var note = li.querySelector('.oc-card-hidden-note');
     if (note) note.remove();
-    if (hidden) { li.appendChild(hiddenNote(li, Number(id))); return; }
+    if (hidden) { if (li.dataset.cardRef) { delete li.dataset.cardRef; delete li.dataset.eventRef; delete li.dataset.eventTitle; delete li.dataset.eventUrl; } li.querySelector('.oc-event-replies')?.remove(); li.appendChild(hiddenNote(li, Number(id))); return; }
     addCard(li, { embeds: embeds, id: Number(id) });
   }
   // The note under a message whose cards were taken back.
@@ -492,11 +506,15 @@
   // openvibe.design rule 138: one cluster at the row's corner, never in its words (shared messages.js).
   function offerActions(li, m, mine) {
     if (!li || !m || !m.id || !window.OVMessages) return;
-    // Global (12-16, Codex's comparison with Live's old global chat: no Reply, no actions on others' lines): Reply and Copy
-    // on every line for someone signed in, Edit on their own.
-    if (cfg.view === 'global' && cfg.me && !li.classList.contains('oc-ev-row')) {
-      window.OVMessages.actions(li, mine ? ['reply', 'edit', 'copy'] : ['reply', 'copy'], { message: m, mine: !!mine, onAction: onMessageAction });
+    // The same shared row cluster for messages and events. A read-only room has no composer.
+    if ((cfg.view === 'global' || cfg.view === 'room') && cfg.me && document.getElementById('oc-input')) {
+      var event = li.dataset.eventRef && !li.dataset.cardRef;
+      var ids = event ? ['reply'] : (mine ? ['reply', 'edit', 'copy'] : ['reply', 'copy']);
+      if (mine && !event && cfg.view === 'room') ids.push('delete');
+      window.OVMessages.actions(li, ids, { message: m, mine: !!mine && !event, onAction: onMessageAction });
       li.__ovm = m;
+      li.tabIndex = 0;
+      if (mine && cfg.view === 'room') { var old = li.querySelector('.oc-del'); if (old) old.hidden = true; }
       return;
     }
     if (!mine) return;
@@ -519,7 +537,9 @@
     li.__ovm = mm;
     if (rowMine(li)) offerActions(li, mm, true);
     Array.prototype.forEach.call(li.querySelectorAll('.oc-card'), function (c) { c.remove(); });
-    addCard(li, m);
+    if(li.dataset.cardRef){delete li.dataset.cardRef;delete li.dataset.eventRef;delete li.dataset.eventTitle;delete li.dataset.eventUrl;li.querySelector('.oc-event-replies')?.remove();}
+    markCardReply(li,m);addCard(li, m);
+    typedQuote(li,m.reply_to);resolveReplies();
     if (roomFeed) roomFeed.refresh();
   }
   function editBase() {
@@ -592,19 +612,26 @@
   function hideReplySource(li) {
     return roomCards && li && li.hasAttribute('data-ai');
   }
-  function startReply(li, m) {
+  function eventRef(li) {
+    if (!li || li.dataset.cardRef || !li.dataset.eventRef || !li.dataset.eventTitle) return null;
+    return { kind: 'event', id: li.dataset.eventRef, title: Array.from(li.dataset.eventTitle).slice(0, 140).join(''), ...(li.dataset.eventUrl ? { url: li.dataset.eventUrl } : {}) };
+  }
+  function replyFields(reply) {
+    if (!reply) return {};
+    return reply.ref ? { reply_ref: reply.ref } : (reply.id ? { reply_to_id: reply.id } : {});
+  }
+  function paintReply(reply) {
     var input = document.getElementById('oc-input') || document.querySelector('#oc-compose textarea, #oc-compose input[type="text"]');
     var form = input && input.form;
-    if (!form) return;
-    var hidden = hideReplySource(li);
-    var t = !hidden && rowText(li);
-    replying = { id: Number(m && m.id) || Number(li.dataset.id) || 0, name: hidden ? 'an earlier message' : nameOf(li), text: t ? String(t.textContent || '').trim().slice(0, 100) : '' };
+    if (!form || !reply) return;
+    replying = reply;
     var bar = document.getElementById('oc-replying');
     if (!bar) {
       bar = el('div', 'oc-replying'); bar.id = 'oc-replying'; bar.setAttribute('role', 'status');
       form.parentNode.insertBefore(bar, form);
     }
     bar.textContent = '';
+    if (replying.ref) { var glyph = el('span','oc-reply-glyph','↪'); glyph.setAttribute('aria-hidden','true'); bar.appendChild(glyph); }
     var words = el('span', 'oc-replying-words');
     words.appendChild(document.createTextNode('Replying to '));
     words.appendChild(el('b', null, replying.name));
@@ -615,6 +642,14 @@
     bar.appendChild(x);
     bar.hidden = false;
     input.focus();
+  }
+  function startReply(li, m) {
+    var hidden = hideReplySource(li);
+    if (hidden) return;
+    var ref = eventRef(li);
+    var t = rowText(li);
+    var reply = ref ? { ref: ref, name: ref.title, text: '' } : { id: Number(m && m.id) || Number(li.dataset.id) || 0, name: nameOf(li), text: t ? String(t.textContent || '').trim().slice(0, 100) : '' };
+    if (reply.id || reply.ref) paintReply(reply);
   }
   function stopReply() { replying = null; var bar = document.getElementById('oc-replying'); if (bar) bar.hidden = true; }
   function copyRow(li) {
@@ -630,10 +665,10 @@
     q.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v5"/></svg>';
     q.appendChild(el('b', null, ref.name || 'someone'));
     q.appendChild(el('span', null, ref.text || 'an earlier message'));
-    q.title = 'Show the message this answers';
+    q.title = ref.eventId ? 'Show the event this answers' : 'Show the message this answers';
     q.addEventListener('click', function () {
-      var p = feed && feed.querySelector('[data-id="' + Number(ref.id) + '"]');
-      if (!p) return;
+      var p = ref.eventId ? findEventRow(ref.eventId) : feed && feed.querySelector('[data-id="' + Number(ref.id) + '"]');
+      if (!p) { if (ref.eventId && typeof ref.url === 'string' && /^https:\/\/[^\s]+$/.test(ref.url)) window.open(ref.url, '_blank', 'noopener,noreferrer'); return; }
       if (roomFeed) roomFeed.reveal(p);
       p.scrollIntoView({ block: 'center', behavior: document.documentElement.getAttribute('data-ov-motion') === 'off' ? 'auto' : 'smooth' });
       p.classList.remove('oc-flash'); void p.offsetWidth; p.classList.add('oc-flash');
@@ -641,8 +676,39 @@
     // Above the line, as a reference to what it answers (the line's own words keep their place).
     li.insertBefore(q, li.firstChild);
   }
+  function findEventRow(id) {
+    if (!feed || !id) return null;
+    return Array.prototype.find.call(feed.querySelectorAll('[data-event-ref]'), function(row) { return row.dataset.eventRef === id; }) || null;
+  }
+  function typedQuote(li, reply) {
+    if (!reply || !reply.ref || reply.ref.kind !== 'event' || typeof reply.ref.id !== 'string' || typeof reply.title !== 'string') return;
+    li.dataset.replyEvent = reply.ref.id; li.dataset.replyTitle = reply.title;
+    if (reply.url) li.dataset.replyUrl = reply.url;
+    li.classList.add('oc-has-quote');
+    quoteFor(li, { eventId: reply.ref.id, name: 'Event', text: reply.title, url: reply.url });
+  }
+  // Counts and unfolding use only the loaded, visible reply rows. Never move or duplicate the originals.
+  function eventReplyCounts() {
+    if (!feed) return;
+    Array.prototype.forEach.call(feed.querySelectorAll('[data-event-ref]'), function(parent) {
+      var id=parent.dataset.eventRef;
+      var children=Array.prototype.filter.call(feed.querySelectorAll('[data-reply-event]'),function(row){return row.dataset.replyEvent===id && !row.hidden && !row.classList.contains('oc-hidden-line') && !(roomFeed && roomFeed.isFolded(row));});
+      var box=parent.querySelector(':scope > .oc-event-replies');
+      if (!children.length) { if(box)box.remove();return; }
+      var open=box && box.open;
+      if(!box){box=el('details','oc-event-replies');parent.appendChild(box);}
+      var summary=box.querySelector('summary');
+      if (!summary) { summary=el('summary');box.appendChild(summary); }
+      summary.textContent=children.length+' '+(children.length===1?'reply':'replies');
+      var list=box.querySelector('.oc-event-reply-list');
+      if(!list){list=el('div','oc-event-reply-list');box.appendChild(list);} list.replaceChildren();
+      children.forEach(function(row){var text=rowText(row), b=el('button','oc-event-reply-line',nameOf(row)+': '+String(text?text.textContent:'').trim().slice(0,140));b.type='button';b.addEventListener('click',function(){if(roomFeed)roomFeed.reveal(row);row.scrollIntoView({block:'center',behavior:'auto'});row.classList.add('oc-flash');});list.appendChild(b);});
+      box.open=!!open;
+    });
+  }
   function resolveReplies() {
     if (!feed) return;
+    Array.prototype.forEach.call(feed.querySelectorAll('li[data-reply-event]:not(.oc-has-quote)'), function(li){typedQuote(li,{ref:{kind:'event',id:li.dataset.replyEvent},title:li.dataset.replyTitle,url:li.dataset.replyUrl});});
     Array.prototype.forEach.call(feed.querySelectorAll('li[data-reply-to]:not(.oc-has-quote)'), function (li) {
       var id = Number(li.dataset.replyTo); if (!id) return;
       var p = feed.querySelector('[data-id="' + id + '"]');
@@ -666,10 +732,11 @@
         if (at && t) window.OVMessages.edited(t, at);
       }
       if (rowMine(li)) { m.user_id = Number(cfg.me); offerActions(li, m, true); }
-      else if (cfg.view === 'global') offerActions(li, m, false);
+      else if (cfg.view === 'global' || cfg.view === 'room') offerActions(li, m, false);
       if (cfg.view === 'global' && t) emotify(t, li.dataset.stream);
+      offerCardReply(li);
     });
-    if (cfg.view === 'global') resolveReplies();
+    if (cfg.view === 'global' || cfg.view === 'room') { resolveReplies(); eventReplyCounts(); }
   }
   // The moderators' Earlier versions, in a small sheet (never window.alert).
   function showEditions(versions) {
@@ -761,6 +828,7 @@
       Array.prototype.forEach.call(feed.querySelectorAll('.oc-global-room-lines'), rebuildHiddenIn);
       roomFeed.refresh();
     }
+    eventReplyCounts();
   }
   function rebuildHiddenIn(list) {
     Array.prototype.forEach.call(list.querySelectorAll(':scope > .oc-hidden-row'), function (n) { n.remove(); });
@@ -828,13 +896,14 @@
       }
     }
     applyKnownDecorRow(li);
+    resolveReplies();
     if (cfg.view === 'global') {
-      rebuildHiddenRows();
+      rebuildHiddenRows(); eventReplyCounts();
       // A line folded away (a hidden author, a room only AI viewers talk in) is not news.
       if (li.classList.contains('oc-hidden-line') || (roomFeed && roomFeed.isFolded(li))) { if (stick) toBottom(); }
       else if (stick) { clearNewPill(); toBottom(); }
       else showNewPill(newCount + 1);
-    } else if (stick) toBottom();
+    } else { eventReplyCounts(); if (stick) toBottom(); }
   }
   function showError(text) {
     var p = document.querySelector('.oc-live-error');
@@ -1159,7 +1228,9 @@
       var f = EV_FROM[ev.kind] || ['OpenVibe', ''];
       var from = el('span', 'oc-ev-from', f[0]); if (f[1]) { from.appendChild(el('span', 'oc-ev-dot', '.')); from.appendChild(el('span', 'oc-ev-tld', f[1])); }
       row.appendChild(from); row.appendChild(document.createTextNode(' '));
-      row.appendChild(clock(m.timestamp)); row.appendChild(document.createTextNode(' ')); row.appendChild(cardFor(ev)); return row;
+      row.appendChild(clock(m.timestamp)); row.appendChild(document.createTextNode(' ')); row.appendChild(cardFor(ev));
+      if(m.id){row.dataset.eventRef='chat:'+m.id;row.dataset.eventTitle=ev.title;row.dataset.eventUrl=ev.url||'';offerActions(row,m,false);}
+      return row;
     }
     var li = el('li', 'oc-msg'); li.dataset.id = m.id || ''; li.dataset.user = m.user_id || '';
     // The picture the message names (12-18): Media pictures at 80 px WebP (an item SVG at its raw address never draws).
@@ -1205,7 +1276,8 @@
     var attached = mediaAttachments(m.media_attachments); if (attached) li.appendChild(attached);
     addCard(li, m);
     offerActions(li, { id: m.id, user_id: m.user_id, message: m.message, edited_at: m.edited_at }, Number(m.user_id) === Number(cfg.me));
-    if (m.reply_to && m.reply_to.id) {
+    if (m.reply_to && m.reply_to.ref) typedQuote(li,m.reply_to);
+    else if (m.reply_to && m.reply_to.id) {
       li.classList.add('oc-has-quote'); li.dataset.replyTo = m.reply_to.id;
       var hiddenAi = roomCards && isAiMessage(m.reply_to);
       quoteFor(li, { id: m.reply_to.id, name: hiddenAi ? '' : m.reply_to.username, text: hiddenAi ? '' : m.reply_to.message });
@@ -1816,7 +1888,7 @@
           var button = form.querySelector('button[type="submit"]');
           if (button && button.disabled) return;
           if (button) button.disabled = true;
-          fetch('/send', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text, attachments: ids, reply_to_id: replying && replying.id }) })
+          fetch('/send', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ message: text, attachments: ids }, replyFields(replying))) })
             .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'That did not send.'); }); })
             .then(function () {
               var c = form.__ovcComposer; if (c && typeof c.clearFiles === 'function') c.clearFiles();
@@ -1830,7 +1902,7 @@
         if (!text) { e.preventDefault(); return; }
         if (!ws || ws.readyState !== 1) return;           // not connected: the form posts as without JavaScript
         e.preventDefault();
-        ws.send(JSON.stringify(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text }));
+        ws.send(JSON.stringify(Object.assign({ type: 'chat', message: text }, replyFields(replying))));
         recordChatView();
         stopReply();
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -2182,6 +2254,8 @@
       f.appendChild(x); li.appendChild(f);
     }
     offerActions(li, { id: m.id, user_id: m.user_id, message: m.message, edited_at: m.edited_at }, mine);
+    if(m.reply_to && m.reply_to.ref) typedQuote(li,m.reply_to);
+    else if(m.reply_to_id) li.dataset.replyTo=m.reply_to_id;
     applyKnownDecorRow(li);
     return li;
   }
@@ -2383,7 +2457,7 @@
       // Its id will be above every id the page has now: a lost answer is looked for from here (lookBack).
       send.after = latest;
       if (answered !== false) pending[ref] = send;
-      ws.send(JSON.stringify({ type: 'room_message', message: send.text, attachments: send.files, ref: ref }));
+      ws.send(JSON.stringify(Object.assign({ type: 'room_message', message: send.text, attachments: send.files, ref: ref }, replyFields(send.reply))));
       recordChatView();
     }
     function settle(ref, err) {
@@ -2392,8 +2466,9 @@
       if (!send || !err || !input) return;
       var refused = err.outcome === 'refused';
       if (!refused) { markBehind(send.after); catchUpRoom(); }
-      if (refused && send.text && !send.files.length && boxEmpty()) {
+      if (refused && send.text && !send.files.length && boxEmpty() && !replying) {
         input.value = send.text;
+        if(send.reply)paintReply(send.reply);
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.focus();
         return;
@@ -2431,7 +2506,8 @@
         if (!text && !files.length) { e.preventDefault(); return; }
         if (!ws || ws.readyState !== 1) return;
         e.preventDefault();
-        sendRoom({ text: text, files: files });
+        sendRoom({ text: text, files: files, reply: replying });
+        stopReply();
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
         clearPickedFiles(form);
       });
@@ -2694,6 +2770,15 @@
     }).observe(feed, { childList: true, subtree: true });
   })();
 
+  if(feed && (cfg.view==='global'||cfg.view==='room')) {
+    feed.addEventListener('keydown',function(e){if(e.key.toLowerCase()==='r'&&!e.ctrlKey&&!e.altKey&&!e.metaKey){var row=e.target.closest('.oc-msg.ovm-has-actions');if(row&&e.target===row){e.preventDefault();startReply(row,row.__ovm||rowMessage(row));}}});
+    var start=null, timer=0;
+    feed.addEventListener('pointerdown',function(e){if(e.pointerType!=='touch')return;var row=e.target.closest('.oc-msg.ovm-has-actions');if(!row||e.target.closest('button,input,textarea'))return;start={row:row,x:e.clientX,y:e.clientY,id:e.pointerId};clearTimeout(timer);timer=setTimeout(function(){if(start&&start.row===row){start.held=true;row.classList.add('is-acting');}},500);},{passive:true});
+    feed.addEventListener('pointermove',function(e){if(start&&start.id===e.pointerId&&(Math.abs(e.clientY-start.y)>20||Math.abs(e.clientX-start.x)>20))clearTimeout(timer);},{passive:true});
+    feed.addEventListener('pointercancel',function(){clearTimeout(timer);start=null;});
+    feed.addEventListener('pointerup',function(e){clearTimeout(timer);var saved=start;start=null;if(!saved||saved.id!==e.pointerId)return;var swipe=e.clientX-saved.x>55&&Math.abs(e.clientY-saved.y)<26;if(swipe||saved.held){e.preventDefault();var suppress=function(ev){ev.preventDefault();ev.stopPropagation();};saved.row.addEventListener('click',suppress,{capture:true,once:true});setTimeout(function(){saved.row.removeEventListener('click',suppress,true);},350);}if(swipe)startReply(saved.row,saved.row.__ovm||rowMessage(saved.row));});
+    document.addEventListener('keydown',function(e){if(e.key==='Escape'&&replying)stopReply();});
+  }
   hydrateFeed();
   toBottom();
   if (cfg.view === 'global') startGlobal();

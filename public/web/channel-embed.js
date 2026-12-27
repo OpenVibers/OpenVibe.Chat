@@ -90,6 +90,55 @@
     }
     document.addEventListener('click', reveal, true);
     document.addEventListener('keydown', reveal, true);
+    // This is the same room, displayed outside the player. Reply selection is part of the draft,
+    // so an old receipt cannot erase a newly chosen quote. The server still resolves the reference.
+    var replying = null;
+    function quoteFields() { return replying?.ref ? { reply_ref: replying.ref } : replying?.id ? { reply_to_id: replying.id } : {}; }
+    function paintReply(next, change = true) {
+        replying = next;
+        if (change) revision++;
+        var box = document.getElementById('oc-replying');
+        if (!form) return;
+        if (!box) { box = el('div', 'oc-replying'); box.id = 'oc-replying'; form.prepend(box); }
+        box.replaceChildren(); box.hidden = !next;
+        if (!next) return;
+        var label = el('span', 'oc-replying-words', '↪ Replying to ' + next.title); box.appendChild(label);
+        var x = el('button', 'oc-replying-x', '×'); x.type = 'button'; x.setAttribute('aria-label','Do not reply');
+        x.onclick = () => { paintReply(null); inputEl()?.focus(); }; box.appendChild(x); inputEl()?.focus();
+    }
+    function choose(row, card = false) {
+        if (!form || !cfg.me || !idOf(row.dataset.id)) return;
+        var isEvent = row.dataset.eventRef && (!row.dataset.cardRef || card);
+        var title = isEvent ? row.dataset.eventTitle : row.querySelector('.oc-name')?.textContent || 'someone';
+        if (isEvent && title) paintReply({title,ref:{kind:'event',id:row.dataset.eventRef,title,...(row.dataset.eventUrl ? {url:row.dataset.eventUrl} : {})}});
+        else paintReply({title,id:Number(row.dataset.id)});
+    }
+    function hydrateReply(row) {
+        if (!row || !idOf(row.dataset.id)) return;
+        if (form && cfg.me && window.OVMessages) {
+            if (!row.classList.contains('ovm-has-actions')) window.OVMessages.actions(row,['reply'],{onAction: () => choose(row)});
+            row.tabIndex = 0;
+            if (row.dataset.cardRef && !row.querySelector('.oc-card-reply')) { const b=el('button','oc-card-reply','Reply to card'); b.type='button'; b.onclick=()=>choose(row,true); row.querySelector('.oc-card')?.appendChild(b); }
+        }
+        if (row.querySelector('.oc-reply-to')) return;
+        var event=row.dataset.replyEvent, id=idOf(row.dataset.replyTo), parent=id && existing(id);
+        if (!event && !id) return;
+        var title=event ? row.dataset.replyTitle : parent?.querySelector('.oc-text')?.textContent;
+        if (!title) return;
+        var q=el('button','oc-reply-to','↪ '+title); q.type='button';
+        q.onclick=()=>{var target=event ? Array.from(feed.querySelectorAll('[data-event-ref]')).find(r=>r.dataset.eventRef===event) : existing(id); if(target){target.scrollIntoView({block:'center',behavior:'auto'});target.classList.remove('oc-flash');void target.offsetWidth;target.classList.add('oc-flash');}else if(event&&/^https:\/\/[^\s]+$/.test(row.dataset.replyUrl||''))window.open(row.dataset.replyUrl,'_blank','noopener,noreferrer');};
+        row.prepend(q);
+    }
+    function hydrateReplies() {
+        feed.querySelectorAll('.oc-msg[data-id]').forEach(hydrateReply);
+        feed.querySelectorAll('[data-event-ref]').forEach(row=>{
+            var replies=Array.from(feed.querySelectorAll('[data-reply-event]')).filter(r=>r.dataset.replyEvent===row.dataset.eventRef&&!r.hidden);
+            var box=row.querySelector(':scope > .oc-event-replies');if(!replies.length){box?.remove();return;}
+            if(!box){box=el('details','oc-event-replies');row.appendChild(box);}
+            var open=box.open;box.replaceChildren(el('summary','',replies.length+' '+(replies.length===1?'reply':'replies')));
+            var list=el('div','oc-event-reply-list');replies.forEach(r=>{var b=el('button','oc-event-reply-line',(r.querySelector('.oc-name')?.textContent||'')+': '+(r.querySelector('.oc-text')?.textContent||''));b.type='button';b.onclick=()=>r.scrollIntoView({block:'center'});list.appendChild(b);});box.appendChild(list);box.open=open;
+        });
+    }
     function rowFor(m) {
         var li = el('li', 'oc-msg');
         if (idOf(m.id)) li.dataset.id = String(m.id);
@@ -113,6 +162,11 @@
             watch.href = meta.url; watch.target = '_blank'; watch.rel = 'noopener';
             li.appendChild(document.createTextNode(' ')); li.appendChild(watch);
         }
+        if (li.dataset.id && ['system','clip','channel-sound','soundboard','donation'].includes(m.message_type)) {
+            li.dataset.eventRef='chat:'+li.dataset.id;li.dataset.eventTitle=String(meta?.title || m.message || '').slice(0,140);if(meta?.url)li.dataset.eventUrl=meta.url;
+        }
+        if(m.reply_to?.ref?.kind==='event') {li.dataset.replyEvent=m.reply_to.ref.id;li.dataset.replyTitle=m.reply_to.title;if(m.reply_to.url)li.dataset.replyUrl=m.reply_to.url;}
+        else if(m.reply_to_id)li.dataset.replyTo=m.reply_to_id;
         if (m.edited_at) markEdited(li, m.edited_at);
         return li;
     }
@@ -156,6 +210,7 @@
         for (var id of [...next.keys()].sort(byId)) frag.appendChild(next.get(id));
         feed.replaceChildren(frag);
         if (!next.size) emptyMessage('No messages yet.');
+        hydrateReplies();
         if (stick) toBottom();
     }
     function isRoomContent(m) {
@@ -211,6 +266,7 @@
             removed.forEach((v) => existing(idOf(v))?.remove());
             if (!feed.querySelector('.oc-msg')) emptyMessage('No messages yet.');
         }
+        hydrateReplies();
     }
 
     var confirmed = false, roomReady = false, stream = null;
@@ -256,6 +312,7 @@
             if (sameDraft(target)) {
                 var cur = inputEl();
                 cur.value = '';
+                paintReply(null,false);
                 cur.dispatchEvent(new Event('input', { bubbles: true }));
                 if (note) note.hidden = true;
             }
@@ -385,12 +442,12 @@
                 showNote('That action may already have appeared or run. Edit the draft to send it again.');
                 return;
             }
-            pending = retryable && sameDraft(retryable) ? retryable : { id: window.crypto.randomUUID(), raw: elem.value, revision,
+            pending = retryable && sameDraft(retryable) ? retryable : { id: window.crypto.randomUUID(), raw: elem.value, revision, quote: quoteFields(),
                 transient: /^[!/]/.test(text) && !/^\/spoiler(?:\s|$)/i.test(text) };
             retryable = null;
             attempts = 0;
             ws.send(JSON.stringify({ type: 'chat', message: text, send_id: pending.id,
-                channel_user_id: cfg.channelUserId, stream_id: stream }));
+                channel_user_id: cfg.channelUserId, stream_id: stream, ...pending.quote }));
             window.clearTimeout(pendingTimer);
             pendingTimer = window.setTimeout(() => {
                 if (!pending) return;
@@ -403,6 +460,16 @@
             if (elem) elem.focus();
         }, true);
     }
+    if (form && cfg.me) {
+        window.OVMessages?.tapToAct(feed);hydrateReplies();
+        feed.addEventListener('keydown',e=>{if(e.key.toLowerCase()==='r'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&e.target.matches('.oc-msg.ovm-has-actions')){e.preventDefault();choose(e.target);}});
+        document.addEventListener('keydown',e=>{if(e.key==='Escape'&&replying)paintReply(null);});
+        var start=null,timer=0;
+        feed.addEventListener('pointerdown',e=>{const row=e.target.closest('.oc-msg.ovm-has-actions');if(e.pointerType!=='touch'||!row||e.target.closest('button,input,textarea'))return;start={row,x:e.clientX,y:e.clientY,id:e.pointerId};clearTimeout(timer);timer=setTimeout(()=>{if(start){start.held=true;start.row.classList.add('is-acting');}},500);},{passive:true});
+        feed.addEventListener('pointermove',e=>{if(start&&(Math.abs(e.clientX-start.x)>20||Math.abs(e.clientY-start.y)>20))clearTimeout(timer);},{passive:true});
+        feed.addEventListener('pointercancel',()=>{clearTimeout(timer);start=null;});
+        feed.addEventListener('pointerup',e=>{clearTimeout(timer);var old=start;start=null;if(!old||old.id!==e.pointerId)return;var swipe=e.clientX-old.x>55&&Math.abs(e.clientY-old.y)<26;if(swipe||old.held){e.preventDefault();var suppress=ev=>{ev.preventDefault();ev.stopPropagation();};old.row.addEventListener('click',suppress,{capture:true,once:true});setTimeout(()=>old.row.removeEventListener('click',suppress,true),350);}if(swipe)choose(old.row);});
+    } else hydrateReplies();
     connect();
     requestAnimationFrame(toBottom);
     window.addEventListener('load', toBottom);

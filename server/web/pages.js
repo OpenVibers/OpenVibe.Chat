@@ -205,6 +205,17 @@ function channelSoundPillHtml(m) {
     if (Math.abs(ps) > 0.5) mods += `<span class="channel-sound-mod"><i class="fa-solid fa-music" aria-hidden="true"></i> ${ps > 0 ? '+' : ''}${esc(String(Math.round(ps)))}</span>`;
     return `<span class="channel-sound-pill"><i class="fa-solid fa-volume-high" aria-hidden="true"></i> ${esc(label)}${mods}</span>`;
 }
+// Serialize only the already stored/validated public snapshot for SSR hydration; text stays escaped.
+function eventReplyAttrs(m) {
+    const helper = require('../chat/reply-ref');
+    const r = m && helper.display(m.reply_to?.ref ? { ...m.reply_to.ref, title: m.reply_to.title, url: m.reply_to.url } : m.reply_ref);
+    return r && r.ref && r.ref.kind === 'event' ? ` data-reply-event="${esc(r.ref.id)}" data-reply-title="${esc(r.title)}"${r.url ? ` data-reply-url="${esc(r.url)}"` : ''}` : '';
+}
+function cardReplyAttrs(m, scope) {
+    const card = !m.embeds_hidden && require('../chat/link-cards').parse(m.card);
+    if (!card || !Number(m.id)) return '';
+    return ` data-card-ref="1" data-event-ref="${scope}:${Number(m.id)}" data-event-title="${esc(card.title)}"${card.url || card.href ? ` data-event-url="${esc(card.url || card.href)}"` : ''}`;
+}
 function globalMessage(m, { room = false, tag = '' } = {}) {
     const t = hhmm(m.timestamp);
     // An announcement (someone went live, a broadcast saved, updates shipped, a Rundown story) is its card (event-cards.js).
@@ -255,7 +266,7 @@ function globalMessage(m, { room = false, tag = '' } = {}) {
     const avatar = String(m.avatar_url || '');
     const rowAvatar = /^https:\/\/[^\s"')]+$/.test(avatar)
         ? (/^https:\/\/openvibe\.media\/o\/med_[0-9A-Z]{26}$/.test(avatar) ? avatar + '?w=80&fmt=webp' : avatar) : '';
-    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${globalRooms.roomRowAttrs(m)}${sourceStream ? ` data-stream="${sourceStream}"` : ''}${channelOwner ? ` data-channel-owner="${channelOwner}"` : ''}${relayAuthor ? ` data-author-relay="${esc(relayAuthor)}"` : ''}${rowAvatar ? ` data-av="${esc(rowAvatar)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${globalRooms.mark ? globalRooms.mark.html(m) : ''}${roleBadge(m.role)}${where} <span class="oc-text">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}</li>`;
+    return `<li class="oc-msg" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${globalRooms.roomRowAttrs(m)}${sourceStream ? ` data-stream="${sourceStream}"` : ''}${channelOwner ? ` data-channel-owner="${channelOwner}"` : ''}${relayAuthor ? ` data-author-relay="${esc(relayAuthor)}"` : ''}${rowAvatar ? ` data-av="${esc(rowAvatar)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${eventReplyAttrs(m)}${cardReplyAttrs(m, 'chat')}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${globalRooms.mark ? globalRooms.mark.html(m) : ''}${roleBadge(m.role)}${where} <span class="oc-text">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}</li>`;
 }
 function dmMessage(m, me, view = 'room') {
     const t = hhmm(m.created_at);
@@ -627,7 +638,7 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
         if (!(await needUser(req, res))) return;
         req.headers.authorization = 'Bearer ' + req.cookies.ov_token;
         return apiBridge(chatApi, '/send', {
-            body: (r) => ({ message: String((r.body && r.body.message) || '').slice(0, 6000), attachments: r.body?.attachments, reply_to_id: r.body?.reply_to_id }),
+            body: (r) => ({ message: String((r.body && r.body.message) || '').slice(0, 6000), attachments: r.body?.attachments, reply_to_id: r.body?.reply_to_id, reply_ref: r.body?.reply_ref }),
             ok: (r, s) => json ? s.type('json').send(JSON.stringify({ ok: true })) : s.redirect(303, '/#oc-compose'),
             fail: (r, s, status, error) => json ? s.status(status).type('json').send(JSON.stringify({ error })) : s.redirect(303, '/?error=' + encodeURIComponent(error) + '#oc-compose'),
         })(req, res, next);
@@ -1406,7 +1417,7 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
         // gets a bar, a file is a link.
         const files = ui.messageAttachments(m);
         const viewerMark = !ai && !agent && globalRooms.mark ? globalRooms.mark.html(m) : '';
-        return `<li class="oc-msg${ai ? ' oc-msg-ai' : ''}${agent ? ' oc-msg-agent' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${viewerMark} ${text}${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ai ? '' : pictures.pageHtml(m.message)}${files}${cards}${can.moderate && m.edited_at ? '<button type="button" class="ovk-btn ovk-btn--quiet oc-edits">Earlier versions</button>' : ''}${del}</li>`;
+        return `<li class="oc-msg${ai ? ' oc-msg-ai' : ''}${agent ? ' oc-msg-agent' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${eventReplyAttrs(m)}${cardReplyAttrs(m, 'room')}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${viewerMark} ${text}${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ai ? '' : pictures.pageHtml(m.message)}${files}${cards}${can.moderate && m.edited_at ? '<button type="button" class="ovk-btn ovk-btn--quiet oc-edits">Earlier versions</button>' : ''}${del}</li>`;
     };
     const applyRoomChange = async (room) => await roomRoutes.applyRoomChange(room);
 
@@ -1628,6 +1639,7 @@ ${composer}${work ? `</div>${queuePanel(room, can, me, work)}</div>` : ''}`,
         // The form may name the files Media stored for the sender (the room's box), one plain att_ id per file.
         const message = await rooms.post(room, actor.user, req.body && req.body.message, {
             attachments: require('../rooms/attachments').namedAttachments(req.body && req.body.attachments),
+            reply_to_id: req.body?.reply_to_id, reply_ref: req.body?.reply_ref,
         });
         require('../chat/chat-server').broadcastToRoom(room.id, { type: 'room_message', room: room.slug, message });
         res.redirect(303, `/r/${room.slug}#oc-compose`);

@@ -142,13 +142,14 @@ async function exportPart(d, subject) {
         let rows = await d.prepare(text).all({ s: [subject], ids, persons, authors: [`user:${subject}`] });
         if (name === 'chat_messages.json') {
             rows = rows.map((row) => {
-                const out = db.chatMessageRow(row);
+                const out = require('./reply-ref').project(db.chatMessageRow(row));
                 if (!Object.prototype.hasOwnProperty.call(out, 'metadata')) return out;
                 const clean = publicMetadataString(out.metadata);
                 if (clean === null) { delete out.metadata; return out; }
                 return { ...out, metadata: clean };
             });
         }
+        if (name === 'room_messages.json') rows = rows.map(require('./reply-ref').project);
         if (name === 'moderation_on_you.json') rows = rows.map(({ actor_user_id, actor_subject_id, ...r }) => db.moderationRow(r));   // who acted is staff's, not theirs
         if (!rows.length) continue;
         if (rows.length > ROW_LIMIT) truncated.push(name);

@@ -411,7 +411,8 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
             : null;
 
         // Reply-to support
-        const replyToId = req.body.reply_to_id ? parseInt(req.body.reply_to_id) : null;
+        const replyToId = !req.body.reply_ref && req.body.reply_to_id ? parseInt(req.body.reply_to_id) : null;
+        const replyRef = req.body.reply_ref ? await require('./reply-ref').resolveChat(req.body.reply_ref) : null;
         let replyTo = null;
         if (replyToId) {
             // This reply goes to Global, so it quotes only a line Global shows (history-store shownInGlobal): not one
@@ -478,6 +479,7 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
                 is_filtered: filterResult.safe ? 0 : 1,
                 // Kept only for a line it quotes: Global's history hydrates replies from this id (hydrateReplies).
                 reply_to_id: replyTo ? replyToId : null,
+                reply_ref: replyRef,
                 auto_delete_at: autoDeleteAt,
                 mentions: chatMsg.mentions,
                 card,
@@ -492,6 +494,7 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
         if (savedId) chatMsg.id = Number(savedId);
         await require('./activity').mentionsInChat({ client: { user: req.user }, message: chatMsg, recipients });
         if (replyTo) chatMsg.reply_to = replyTo;
+        else if (replyRef) chatMsg.reply_to = require('./reply-ref').display(replyRef);
 
         // Broadcast to all global chat clients
         await chatServer.broadcastGlobal(chatMsg);
@@ -1103,8 +1106,9 @@ router.get('/admin/logs/export', requireAuth, exportLimit, async (req, res) => {
         publicRows(result.rows);
 
         if (format === 'csv') {
-            const header = 'id,timestamp,username,message,message_type,stream_id,is_global,source_platform\n';
-            const csvRows = result.rows.map(r => [r.id, r.timestamp, r.username || '', r.message || '', r.message_type || '', r.stream_id || '', r.is_global || 0, r.source_platform || ''].map(csvCell).join(','));
+            const withRefs = result.rows.some(r => r.reply_to && r.reply_to.ref);
+            const header = 'id,timestamp,username,message,message_type,stream_id,is_global,source_platform' + (withRefs ? ',reply_to' : '') + '\n';
+            const csvRows = result.rows.map(r => [r.id, r.timestamp, r.username || '', r.message || '', r.message_type || '', r.stream_id || '', r.is_global || 0, r.source_platform || '', ...(withRefs ? [r.reply_to?.ref ? JSON.stringify(r.reply_to) : ''] : [])].map(csvCell).join(','));
             res.setHeader('Content-Type', 'text/csv');
             res.setHeader('Content-Disposition', `attachment; filename="chat-logs-${Date.now()}.csv"`);
             res.send(header + csvRows.join('\n'));
@@ -1133,13 +1137,14 @@ router.get('/me/export', requireAuth, exportLimit, async (req, res) => {
             rows.push(...r.messages);
             if (r.messages.length < PAGE) break;
         }
-        const lines = rows.slice(0, MAX).map((m) => ({ id: m.id, timestamp: m.timestamp, message: m.message, message_type: m.message_type || 'chat', stream_id: m.stream_id || null, stream_title: m.stream_title || null, is_global: !!m.is_global }));
+        const lines = rows.slice(0, MAX).map((m) => { const ref = require('./reply-ref').display(m.reply_ref); return { id: m.id, timestamp: m.timestamp, message: m.message, message_type: m.message_type || 'chat', stream_id: m.stream_id || null, stream_title: m.stream_title || null, is_global: !!m.is_global, ...(ref ? { reply_to: ref } : {}) }; });
         const stamp = new Date().toISOString().slice(0, 10);
         res.set('Cache-Control', cache.htmlHeaders({ private: true }));
         if (req.query.format === 'csv') {
-            const header = 'id,timestamp,message,message_type,stream_id,stream_title,is_global\n';
+            const withRefs = lines.some(l => l.reply_to);
+            const header = 'id,timestamp,message,message_type,stream_id,stream_title,is_global' + (withRefs ? ',reply_to' : '') + '\n';
             res.set('Content-Disposition', `attachment; filename="my-chat-${stamp}.csv"`);
-            return res.type('text/csv').send(header + lines.map((l) => [l.id, l.timestamp, l.message, l.message_type, l.stream_id || '', l.stream_title || '', l.is_global ? 1 : 0].map(csvCell).join(',')).join('\n'));
+            return res.type('text/csv').send(header + lines.map((l) => [l.id, l.timestamp, l.message, l.message_type, l.stream_id || '', l.stream_title || '', l.is_global ? 1 : 0, ...(withRefs ? [l.reply_to ? JSON.stringify(l.reply_to) : ''] : [])].map(csvCell).join(',')).join('\n'));
         }
         res.set('Content-Disposition', `attachment; filename="my-chat-${stamp}.json"`);
         res.json({ username: req.user.username, exported_at: new Date().toISOString(), total, truncated: total > lines.length, messages: lines });

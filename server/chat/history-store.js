@@ -214,7 +214,7 @@ async function deletedIds(room, afterId) {
  * sender's lines). Answers the row (the columns the quote needs) or null.
  */
 const NEIGHBOURS = 24;   // global-standard's run guard keeps a sender's last 24 short lines
-const FEED_COLUMNS = 'id, user_id, anon_id, username, message, message_type, metadata, source_platform, timestamp, stream_id, channel_user_id, is_global';
+const FEED_COLUMNS = 'id, user_id, anon_id, username, message, message_type, metadata, source_platform, timestamp, stream_id, channel_user_id, is_global, card, is_filtered';
 const FEED_LIVE = `is_deleted = 0 AND message_type IN ${GLOBAL_TYPES}
          AND (auto_delete_at IS NULL OR datetime(auto_delete_at) > datetime('now'))`;
 async function shownInGlobal(id) {
