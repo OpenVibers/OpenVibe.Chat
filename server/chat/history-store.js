@@ -122,6 +122,17 @@ async function readDelta(r, { afterId, limit, channelUsername }) {
     return await db.all(q, params);
 }
 
+/** publicRows, but `held` stays for the global room's rules (global-standard.js), which take their turn after it. The routes run publicRows once more on what they send. */
+const guests = new WeakMap();   // row → the guest number publicRows takes away (guest-labels.js)
+const guestOf = (row) => guests.get(row) || row.anon_id || null;
+function publicKeepingHeld(messages) {
+    const held = messages.map((m) => m.held);
+    for (const m of messages) if (m.anon_id) guests.set(m, m.anon_id);
+    publicRows(messages);
+    messages.forEach((m, i) => { if (held[i] != null) m.held = held[i]; });
+    return messages;
+}
+
 /**
  * Newest rows of a room, newest→oldest. `before` is an exclusive message id cursor.
  * @returns {{ messages: object[], latest_id: number, more: boolean, next_before?: number }}
@@ -147,7 +158,7 @@ async function page(room, { limit, before, channelUsername, decorate, fresh } = 
     await linkCards.hydrate(messages, 'chat_messages');
     await linkPreviews.attach(messages, 'chat');
     for (const message of messages) delete message.edit_history;
-    publicRows(messages);
+    (r.kind === 'global' ? publicKeepingHeld : publicRows)(messages);
     return { messages, latest_id: latestIdOf(rows), more: page.more,
         ...(r.kind === 'global' && rows.length ? { next_before: rows.at(-1).id } : {}) };
 }
@@ -171,7 +182,7 @@ async function delta(room, { afterId, limit, channelUsername, decorate, withLive
     await linkCards.hydrate(messages, 'chat_messages');
     await linkPreviews.attach(messages, 'chat');
     for (const message of messages) delete message.edit_history;
-    publicRows(messages);
+    (r.kind === 'global' ? publicKeepingHeld : publicRows)(messages);
     const out = { messages, latest_id: latestIdOf(rows) || after, complete, deleted_ids: await deletedIds(room, after) };
     // And the recent cards' states: a reader whose socket was away when a stream ended hears it here.
     if (r.kind === 'global' && after && withLiveCards) out.live_cards = await liveCards.recent();
@@ -214,7 +225,7 @@ async function deletedIds(room, afterId) {
  * sender's lines). Answers the row (the columns the quote needs) or null.
  */
 const NEIGHBOURS = 24;   // global-standard's run guard keeps a sender's last 24 short lines
-const FEED_COLUMNS = 'id, user_id, anon_id, username, message, message_type, metadata, source_platform, timestamp, stream_id, channel_user_id, is_global';
+const FEED_COLUMNS = 'id, held, user_id, anon_id, username, message, message_type, metadata, source_platform, timestamp, stream_id, channel_user_id, is_global';
 const FEED_LIVE = `is_deleted = 0 AND message_type IN ${GLOBAL_TYPES}
          AND (auto_delete_at IS NULL OR datetime(auto_delete_at) > datetime('now'))`;
 async function shownInGlobal(id) {
@@ -357,8 +368,25 @@ async function search(room, { q, before, limit = 30 } = {}) {
     s += ' ORDER BY cm.id DESC LIMIT ?'; params.push(n + 1);
     const rows = await db.all(s, params);
     const scanned = rows.slice(0, n);
-    return { messages: publicRows(await relayVisibility.filter(scanned)), more: rows.length > n,
+    return { messages: publicKeepingHeld(await relayVisibility.filter(scanned)), more: rows.length > n,
         ...(scanned.length ? { next_before: scanned.at(-1).id } : {}) };
 }
 
-module.exports = { page, delta, deletedIds, shownInGlobal, roomPeopleSince, invalidate, clampLimit, search, likeOf, SEARCH_WINDOW, PAGE_MEMO_MS, DELETED_WINDOW };
+/** Rows finished as page() finishes them. */
+async function finished(rows) {
+    const messages = (await relayVisibility.filter(rows)).map((x) => ({ ...x }));
+    await require('./global-attachments').hydrate(messages);
+    await linkCards.hydrate(messages, 'chat_messages');
+    await linkPreviews.attach(messages, 'chat');
+    for (const message of messages) delete message.edit_history;
+    return publicKeepingHeld(messages);
+}
+/** Lines said in Global and held back (server/chat/held-lines.js, which writes `where` itself), newest first. */
+async function heldTyped(where, params, limit) {
+    const sql = GLOBAL_SELECT.replace('cm.is_deleted = 0', `cm.is_deleted = 1 AND ${where}`);
+    return await finished(await db.all(`${sql} ORDER BY cm.id DESC LIMIT ?`, [...params, limit]));
+}
+/** One line as Global's history gives it. */
+async function globalRow(id) { return (await finished(await db.all(`${GLOBAL_SELECT} AND cm.id = ?`, [id])))[0] || null; }
+
+module.exports = { page, delta, heldTyped, globalRow, guestOf, deletedIds, shownInGlobal, roomPeopleSince, invalidate, clampLimit, search, likeOf, SEARCH_WINDOW, PAGE_MEMO_MS, DELETED_WINDOW };
