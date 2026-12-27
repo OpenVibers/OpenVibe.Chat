@@ -230,6 +230,7 @@ t('attachment-reconnect: a file goes once, also when the connection drops and co
     p.submit('with a picture');
     assert.strictEqual(p.posts.length, 1, 'not before the chat knows who this is');
     s2.frame(me);
+    assert.strictEqual(p.send.disabled, true, 'Send shows that it waits');
     p.submit('with a picture');
     assert.strictEqual(p.posts.length, 1, 'and not again while the first is on its way');
     p.posts[0](); await new Promise((r) => setImmediate(() => setImmediate(r)));

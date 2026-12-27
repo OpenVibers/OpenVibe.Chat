@@ -1839,6 +1839,7 @@
     // the socket) and opens once its socket says it is an anon.
     var pageMe = Number(cfg.me) || null;
     var asPage = !(form && form.hasAttribute('data-oc-guest'));
+    var posting = false;   // files are on their way: Send stays closed until their answer, whatever the connection does meanwhile
     function setBox(ok, why) {
       asPage = ok;
       var box = form && form.__ovcComposer;
@@ -1846,6 +1847,7 @@
       if (input) input.disabled = !ok;
       if (box && typeof box.setBusy === 'function') box.setBusy(!ok);
       else if (send) send.disabled = !ok;
+      if (ok && posting && send) send.disabled = true;
       var note = document.getElementById('oc-as');
       if (ok) { if (note) note.remove(); return; }
       if (!why || !form) return;
@@ -1908,14 +1910,13 @@
       };
     }
     connect();
-    var posting = false;
     if (form && input) {
       form.addEventListener('submit', function (e) {
         // Not as the page shows (above): nothing goes, by the socket, by /send or with files.
         if (!asPage) { e.preventDefault(); showError(document.getElementById('oc-as') ? 'Reload the page before you send.' : 'Connecting. Try again in a moment.'); return; }
         // Connected again, but the server has not said yet who this is: a line sent now could go out as an anon's. The text stays in the box.
         if (ws && ws.readyState === 1 && !joined) { e.preventDefault(); showError('Connecting. Try again in a moment.'); return; }
-        if (posting) { e.preventDefault(); return; }   // the files of the last press are still on their way, whatever the button looks like after a reconnect
+        if (posting) { e.preventDefault(); return; }
         var text = input.value.trim();
         var ids = Array.prototype.map.call(form.querySelectorAll('input[type="hidden"][name="attachments"]'), function (h) { return h.value; }).filter(Boolean);
         if (ids.length) {
