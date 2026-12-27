@@ -4,4 +4,4 @@ Use `display_name || username` (or the matching camel-case fields) for a person�
 
 Run `ov test test/visible-names-use-display-spelling.test.js`. It uses Shared’s `name-display-audit` whole-tree check. Exact exceptions and their reasons live in `test/name-display-exceptions.json`; stale entries fail. Do not add a file-wide exemption.
 
-This PR needs the Shared release containing `name-display-audit`, followed by this repo’s normal immutable release pin. No version or pin is advanced here. Before that release, validate against its worktree with `OV_SHARED_NAME_AUDIT_ROOT=/path/to/OpenVibe.Shared ov test test/visible-names-use-display-spelling.test.js`. CI must use the released export; the check never silently skips a missing dependency.
+The audit ships in `openvibe-shared` v4.547.0, the release this repo pins. The test loads it only from that pinned package and checks the installed version against the pin, so a missing or stale Shared fails the run; it never skips.
