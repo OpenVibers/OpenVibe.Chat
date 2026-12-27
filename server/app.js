@@ -443,7 +443,8 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // the web router: its catch-all renders the not-found card for HTML navigations, which would shadow /logs.
     // On by default (config.archivePages.enabled; CHAT_ARCHIVE_PAGES=0 turns it off) now that the
     // settings opt-out write path exists.
-    if (config.archivePages.enabled || config.archivePages.staffOnly) app.use(require('./archive/pages').createLogRoutes({ config }));
+    const logRoutes = config.archivePages.enabled || config.archivePages.staffOnly ? require('./archive/pages').createLogRoutes({ config }) : null;
+    if (logRoutes) app.use(logRoutes);
     const webRoutes = require('./web/pages').createWebRoutes({ config });
     app.use(webRoutes);
     // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the Markdown twins of the public
@@ -451,7 +452,7 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // cache and only a twin request reaches it; before the JSON 404, so an unknown .md is a 404.
     require('openvibe-shared/agent-layer').mount(app, {
         descriptor: require('./agent-descriptor'),
-        render: require('./web/agent-pages').createAgentPages({ router: webRoutes }).renderPublicPage,
+        render: require('./web/agent-pages').createAgentPages({ router: webRoutes, logs: logRoutes }).renderPublicPage,
     });
     // A page asked for with Markdown first in Accept that has no twin (a signed-in person's /messages) is the page itself.
     app.use(webRoutes.pagesAfterTwin);
