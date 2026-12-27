@@ -441,16 +441,35 @@
   }
   function offerCardReply(li) {
     if (!li || !li.dataset.cardRef || !li.dataset.eventTitle || !cfg.me || !document.getElementById('oc-input')) return;
-    var card=li.querySelector('.oc-card'), title=card&&card.querySelector('.oc-card-title');
-    if(!title || title.textContent.trim()!==li.dataset.eventTitle.trim() || card.querySelector('.oc-card-reply'))return;
+    // Chat's own card or Shared's (ov-linkcard.js draws an address preview as .ovlc).
+    var card=li.querySelector('.oc-card, .ovlc'), title=card&&card.querySelector('.oc-card-title, .ovlc-title');
+    var same=function(a){return String(a||'').replace(/\s+/g,' ').trim();};
+    if(!title || same(title.textContent)!==same(li.dataset.eventTitle) || card.querySelector('.oc-card-reply'))return;
     var b=el('button','oc-card-reply','Reply to card');b.type='button';
     b.addEventListener('click',function(e){e.stopPropagation();var ref={kind:'event',id:li.dataset.eventRef,title:Array.from(li.dataset.eventTitle).slice(0,140).join(''),...(li.dataset.eventUrl?{url:li.dataset.eventUrl}:{})};paintReply({ref:ref,name:ref.title,text:''});});
     card.appendChild(b);
   }
+  // The card a reply names is the one the row shows first: its first address preview (also one that landed after the
+  // message: room_message_embeds, chat_embeds), else the card stored when it was sent (server/chat/reply-ref.js cardOf).
+  function cardOfMessage(m) {
+    if (!m || m.embeds_hidden) return null;
+    if (Array.isArray(m.embeds) && m.embeds.length) {
+      var e = m.embeds[0];
+      return e && e.kind !== 'agent-run' && typeof e.title === 'string' && e.title ? { title: e.title, url: e.url } : null;
+    }
+    var c = m.card;
+    return c && c.kind !== 'agent-run' && typeof c.title === 'string' && c.title ? { title: c.title, url: c.url || c.href } : null;
+  }
   function markCardReply(li, m) {
-    if (!m || !m.card || !m.card.title || !m.id || m.embeds_hidden) return;
-    li.dataset.cardRef='1';li.dataset.eventRef=(cfg.view==='room'?'room:':'chat:')+m.id;li.dataset.eventTitle=m.card.title;
-    if(m.card.url||m.card.href)li.dataset.eventUrl=m.card.url||m.card.href;
+    // Only Global and a room's rows answer a card (a DM sends no reply_ref).
+    if (!li || li.classList.contains('oc-ev-row') || (cfg.view !== 'global' && cfg.view !== 'room')) return;
+    var card = m && Number(m.id) ? cardOfMessage(m) : null;
+    if (!card) {
+      if (li.dataset.cardRef) { delete li.dataset.cardRef; delete li.dataset.eventRef; delete li.dataset.eventTitle; delete li.dataset.eventUrl; var box = li.querySelector('.oc-event-replies'); if (box) box.remove(); }
+      return;
+    }
+    li.dataset.cardRef='1';li.dataset.eventRef=(cfg.view==='room'?'room:':'chat:')+Number(m.id);li.dataset.eventTitle=card.title;
+    if(typeof card.url==='string'&&card.url)li.dataset.eventUrl=card.url; else delete li.dataset.eventUrl;
   }
   // A preview that landed after its message: replace the line's cards with the finished list. A message whose
   // cards were taken back shows the note instead, and the ones who may put them back get the button.
@@ -541,6 +560,8 @@
     markCardReply(li,m);addCard(li, m);
     typedQuote(li,m.reply_to);resolveReplies();
     if (roomFeed) roomFeed.refresh();
+    // An edited reply to a card is read again under its card: never its old words.
+    if (cfg.view === 'global' || cfg.view === 'room') eventReplyCounts();
   }
   function editBase() {
     if (cfg.view === 'dm') return '/api/dm/conversations/' + encodeURIComponent(cfg.conversation);
@@ -2965,6 +2986,16 @@
     feed.addEventListener('pointercancel',function(){clearTimeout(timer);start=null;});
     feed.addEventListener('pointerup',function(e){clearTimeout(timer);var saved=start;start=null;if(!saved||saved.id!==e.pointerId)return;var swipe=e.clientX-saved.x>55&&Math.abs(e.clientY-saved.y)<26;if(swipe||saved.held){e.preventDefault();var suppress=function(ev){ev.preventDefault();ev.stopPropagation();};saved.row.addEventListener('click',suppress,{capture:true,once:true});setTimeout(function(){saved.row.removeEventListener('click',suppress,true);},350);}if(swipe)startReply(saved.row,saved.row.__ovm||rowMessage(saved.row));});
     document.addEventListener('keydown',function(e){if(e.key==='Escape'&&replying)stopReply();});
+    // A reply to a card taken away (a moderator's delete, its writer's, a held line dropped, Global's purge): its words
+    // leave the card's unfolded list too, whichever path removed the row.
+    if (window.MutationObserver) new MutationObserver(function (list) {
+      var gone = list.some(function (m) {
+        return Array.prototype.some.call(m.removedNodes, function (n) {
+          return n.nodeType === 1 && ((n.matches && n.matches('[data-reply-event]')) || (n.querySelector && n.querySelector('[data-reply-event]')));
+        });
+      });
+      if (gone) eventReplyCounts();
+    }).observe(feed, { childList: true, subtree: true });
   }
   hydrateFeed();
   toBottom();

@@ -51,6 +51,18 @@ function project(row) {
     return row;
 }
 const metaOf = m => { try { return typeof m.metadata === 'string' ? JSON.parse(m.metadata) || {} : m.metadata || {}; } catch { return {}; } };
+// The card a reply to a message names is the one its row shows first: its first address preview (link_previews, also one
+// that landed after the message), else the card stored when it was sent. public/web/chat.js (markCardReply) and the
+// page's data-event-title (server/web/pages.js cardReplyAttrs) take the very same one.
+function cardOf(row) {
+    if (!row || require('./link-previews').isHidden(row)) return null;
+    if (Array.isArray(row.embeds) && row.embeds.length) {
+        const e = row.embeds[0];
+        return e && e.kind !== 'agent-run' && typeof e.title === 'string' && e.title ? { title: e.title, url: e.url } : null;
+    }
+    const link = require('./link-cards').parse(row.card);
+    return link && link.kind !== 'agent-run' ? { title: link.title, url: link.url || link.href } : null;
+}
 function knownRow(row) {
     if (!row || row.is_deleted || Number(row.is_filtered) || require('./expiry').expired(row.auto_delete_at)) return null;
     const card = require('../web/event-cards').eventOf(row);
@@ -59,8 +71,7 @@ function knownRow(row) {
     if (['system','clip','channel-sound','soundboard','donation'].includes(row.message_type)) {
         return { title: typeof meta.title === 'string' && ['clip','soundboard'].includes(row.message_type) ? meta.title : row.message, url: meta.url };
     }
-    const link = !row.embeds_hidden && require('./link-cards').parse(row.card);
-    return link ? { title: link.title, url: link.url || link.href } : null;
+    return cardOf(row);
 }
 async function resolveChat(value, { streamId = null, channelUserId = null } = {}) {
     const r = requested(value);
@@ -77,6 +88,7 @@ async function resolveChat(value, { streamId = null, channelUserId = null } = {}
                     || (!streamId && !candidate.stream_id && channelUserId && Number(candidate.channel_user_id) === Number(channelUserId)));
                 if (same && (await require('./relay-visibility').filter([candidate])).length) row = candidate;
             }
+            if (row && !Array.isArray(row.embeds)) row = { ...row, embeds: await require('./link-previews').embedsOf('chat', row.id) };
             const target = knownRow(row);
             return target ? snapshot(r.id, target.title, target.url) : null;
         }
@@ -98,9 +110,21 @@ async function resolveRoom(value, roomId) {
     const r = requested(value);
     if (!r || r.ns !== 'room') return null;
     try {
-        const row = await require('../db/database').get('SELECT id, card, embeds_hidden, is_deleted FROM room_messages WHERE id = ? AND room_id = ? AND is_deleted = 0', [r.n, roomId]);
-        const card = row && !row.embeds_hidden && require('./link-cards').parse(row.card);
-        return card ? snapshot(r.id, card.title, card.url || card.href) : null;
+        const row = await require('../db/database').get(`SELECT m.id, m.card, m.embeds_hidden, r.link_previews FROM room_messages m JOIN rooms r ON r.id = m.room_id
+            WHERE m.id = ? AND m.room_id = ? AND m.is_deleted = 0`, [r.n, roomId]);
+        if (!row) return null;
+        // A room with previews off shows no preview (rooms.js attach), so its stored card is the one shown.
+        const embeds = row.link_previews === false ? [] : await require('./link-previews').embedsOf('room', row.id);
+        const card = cardOf({ ...row, embeds });
+        return card ? snapshot(r.id, card.title, card.url) : null;
     } catch { return null; }
 }
-module.exports = { ownUrl, requested, snapshot, stored, display, project, knownRow, resolveChat, resolveRoom };
+// A numeric reply (reply_to_id) of a channel or stream line names a line of that same room only: the channel when the line
+// has one, else its stream. A Global line (neither) had its parent checked against what Global shows when it was said.
+function sameChatRoom(parent, line) {
+    const channel = Number(line && line.channel_user_id) || 0, stream = Number(line && line.stream_id) || 0;
+    if (!channel && !stream) return true;
+    if (!parent) return false;
+    return channel ? Number(parent.channel_user_id) === channel : Number(parent.stream_id) === stream;
+}
+module.exports = { sameChatRoom, cardOf, ownUrl, requested, snapshot, stored, display, project, knownRow, resolveChat, resolveRoom };

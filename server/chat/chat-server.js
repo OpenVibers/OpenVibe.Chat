@@ -1399,13 +1399,15 @@ class ChatServer {
         // Reply-to support — client sends reply_to_id, we look up the parent message
         const replyToId = !msg.reply_ref && msg.reply_to_id ? parseInt(msg.reply_to_id) : null;
         const replyRef = msg.reply_ref ? await require('./reply-ref').resolveChat(msg.reply_ref, { streamId: client.streamId, channelUserId: client.channelUserId }) : null;
-        let replyTo = null;
+        let replyTo = null, foreignParent = false;
         if (replyToId) {
             try {
                 // A line said in Global quotes only what Global shows (history-store shownInGlobal), as the REST send does.
                 const inGlobal = !client.streamId && !client.channelUserId;
                 const parent = inGlobal ? await require('./history-store').shownInGlobal(replyToId) : await db.getChatMessageById(replyToId);
-                const parentStillVisible = parent && !parent.is_deleted && (await require('./relay-visibility').filter([parent])).length
+                // A channel or stream line quotes only a line of its own room: never another channel's words by their id.
+                if (parent && !require('./reply-ref').sameChatRoom(parent, { channel_user_id: client.channelUserId, stream_id: client.streamId })) foreignParent = true;
+                const parentStillVisible = parent && !foreignParent && !parent.is_deleted && (await require('./relay-visibility').filter([parent])).length
                     && !require('./expiry').expired(parent.auto_delete_at);
                 if (parentStillVisible) {
                     replyTo = {
@@ -1522,7 +1524,7 @@ class ChatServer {
                 message_type: 'chat',
                 is_global: !client.streamId && !client.channelUserId,
                 // In Global, kept only for a line it quotes: Global's history hydrates replies from this id.
-                reply_to_id: (client.streamId || client.channelUserId || replyTo) ? replyToId : null,
+                reply_to_id: (client.streamId || client.channelUserId || replyTo) && !foreignParent ? replyToId : null,
                 reply_ref: replyRef,
                 auto_delete_at: autoDeleteAt,
                 metadata: chatMsg.vip_badge ? { vip_badge: chatMsg.vip_badge } : undefined,

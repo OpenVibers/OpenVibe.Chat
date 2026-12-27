@@ -213,9 +213,9 @@ function eventReplyAttrs(m) {
     return r && r.ref && r.ref.kind === 'event' ? ` data-reply-event="${esc(r.ref.id)}" data-reply-title="${esc(r.title)}"${r.url ? ` data-reply-url="${esc(r.url)}"` : ''}` : '';
 }
 function cardReplyAttrs(m, scope) {
-    const card = !m.embeds_hidden && require('../chat/link-cards').parse(m.card);
+    const card = require('../chat/reply-ref').cardOf(m);
     if (!card || !Number(m.id)) return '';
-    return ` data-card-ref="1" data-event-ref="${scope}:${Number(m.id)}" data-event-title="${esc(card.title)}"${card.url || card.href ? ` data-event-url="${esc(card.url || card.href)}"` : ''}`;
+    return ` data-card-ref="1" data-event-ref="${scope}:${Number(m.id)}" data-event-title="${esc(card.title)}"${card.url ? ` data-event-url="${esc(card.url)}"` : ''}`;
 }
 const heldLines = require('../chat/held-lines');
 /** A foreign line's translation, under it (chat-server _maybeTranslate keeps it with the line; public/web/chat.js draws the same). */

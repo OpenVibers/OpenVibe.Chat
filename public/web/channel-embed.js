@@ -123,7 +123,7 @@
         if (row.querySelector('.oc-reply-to')) return;
         var event=row.dataset.replyEvent, id=idOf(row.dataset.replyTo), parent=id && existing(id);
         if (!event && !id) return;
-        var title=event ? row.dataset.replyTitle : parent?.querySelector('.oc-text')?.textContent;
+        var title=event ? row.dataset.replyTitle : parent?.querySelector('.oc-text')?.textContent || row.dataset.replyText;
         if (!title) return;
         var q=el('button','oc-reply-to','↪ '+title); q.type='button';
         q.onclick=()=>{var target=event ? Array.from(feed.querySelectorAll('[data-event-ref]')).find(r=>r.dataset.eventRef===event) : existing(id); if(target){target.scrollIntoView({block:'center',behavior:'auto'});target.classList.remove('oc-flash');void target.offsetWidth;target.classList.add('oc-flash');}else if(event&&/^https:\/\/[^\s]+$/.test(row.dataset.replyUrl||''))window.open(row.dataset.replyUrl,'_blank','noopener,noreferrer');};
@@ -166,7 +166,11 @@
             li.dataset.eventRef='chat:'+li.dataset.id;li.dataset.eventTitle=String(meta?.title || m.message || '').slice(0,140);if(meta?.url)li.dataset.eventUrl=meta.url;
         }
         if(m.reply_to?.ref?.kind==='event') {li.dataset.replyEvent=m.reply_to.ref.id;li.dataset.replyTitle=m.reply_to.title;if(m.reply_to.url)li.dataset.replyUrl=m.reply_to.url;}
-        else if(m.reply_to_id)li.dataset.replyTo=m.reply_to_id;
+        else {
+            // History rows name the parent by reply_to_id; a live frame says it as reply_to { id, message }.
+            var parentId = idOf(m.reply_to_id) || idOf(m.reply_to?.id);
+            if (parentId) { li.dataset.replyTo = String(parentId); if (typeof m.reply_to?.message === 'string') li.dataset.replyText = m.reply_to.message.slice(0, 140); }
+        }
         if (m.edited_at) markEdited(li, m.edited_at);
         if (m.held && m.held.why) markHeld(li, m.held.why);
         return li;

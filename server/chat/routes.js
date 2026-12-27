@@ -305,7 +305,8 @@ async function hydrateReplies(messages, { excludeFiltered = false } = {}) {
     );
     const parentMap = new Map((await relayVisibility.filter(parents)).map(p => [p.id, p]));
     return messages.map(m => {
-        if (m.reply_to_id && parentMap.has(m.reply_to_id)) {
+        // Never another room's words: a channel line's stored id is quoted only when its parent is in the same room.
+        if (m.reply_to_id && parentMap.has(m.reply_to_id) && require('./reply-ref').sameChatRoom(parentMap.get(m.reply_to_id), m)) {
             const p = parentMap.get(m.reply_to_id);
             m.reply_to = {
                 id: p.id,
