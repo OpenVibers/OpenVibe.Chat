@@ -51,7 +51,8 @@ const vm = require('vm');
 const clientSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', 'chat.js'), 'utf8');
 const slice = (from, to) => { const a = clientSrc.indexOf(from), b = clientSrc.indexOf(to, a); assert.ok(a >= 0 && b > a, from); return clientSrc.slice(a, b); };
 const cardSource = slice('  var OWN_HOST =', '  function cardFor(ev) {');
-const globalSource = slice('    function forGlobal(m) {', '\n    connect();\n');
+// From the page's identity (#1182 put setBox/confirmIdentity before forGlobal; the auth frame calls them) to connect().
+const globalSource = slice('    var pageMe = Number(cfg.me) || null;', '\n    connect();\n');
 // A row as chat.js builds it: the card host keeps the card it was given (data-ov-achievement-card); once Shared has
 // drawn it (`enhanced`), the drawn card (.ovfd-post) takes updates through ov-achievement-data. `count` is what shows.
 function client(latest, { enhanced = true } = {}) {
