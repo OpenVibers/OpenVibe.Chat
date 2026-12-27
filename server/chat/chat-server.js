@@ -3366,7 +3366,10 @@ class ChatServer {
 
     sendTo(ws, data) {
         if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= MAX_SEND_BACKPRESSURE) {
-            ws.send(JSON.stringify(data));
+            // A system line sent to one socket is said to that person alone (why their line did not go, a command's
+            // answer): `private` tells it from the room's own announcements ("bob has been banned.", a shared paste),
+            // which go out through the broadcasts without it. Global's page shows only these above the box.
+            ws.send(JSON.stringify(data && data.type === 'system' && !data.id ? { ...data, private: true } : data));
         }
     }
 
