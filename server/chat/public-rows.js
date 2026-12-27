@@ -172,6 +172,19 @@ function sanitizePublicMetadataObject(meta) {
         if (typeof meta.streamer_subject === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(meta.streamer_subject)) out.streamer_subject = meta.streamer_subject;
         const thumb = httpsUrl(meta.thumb);
         if (thumb) out.thumb = thumb;
+    } else if (meta.kind === 'quest') {
+        const c = meta.card;
+        if (c && /^f:quest:achievement:usr_[0-9A-HJKMNP-TV-Z]{26}~[0-9]{1,10}$/.test(c.id || '') && Array.isArray(c.achievements)) {
+            const achievements = c.achievements.slice(0, 100).filter((a) => require('openvibe-contracts').validate('feed.achievement', a).valid);
+            if (achievements.length) {
+                out.kind = 'quest';
+                out.card = { id: c.id, kind: 'quest', site: 'quest', site_name: 'Quest', at: text(c.at, 64),
+                    subject: c.id.slice('f:quest:achievement:'.length).split('~')[0],
+                    actor: { name: text(c.actor?.name, 80) || 'A member' }, title: text(c.title, 200), text: '',
+                    url: 'https://openvibe.quest/achievements/' + encodeURIComponent(c.id.slice('f:quest:achievement:'.length)),
+                    media: null, counts: {}, achievements };
+            }
+        }
     } else if (meta.kind === 'vod_link') {
         out.kind = 'vod_link';
         const url = httpsUrl(meta.url);

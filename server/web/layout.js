@@ -323,6 +323,7 @@ ${String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-f
 ${(o.scripts || []).map((n) => `<script src="${asset(n)}" defer></script>`).join('\n')}
 <script src="${ovServe.url('theme-loader.js')}" defer></script>
 ${o.script && o.page?.view === 'global' ? `<script src="${ovServe.url('ov-glyphs.js')}" defer></script>` : ''}
+${o.script || o.app ? `<script src="${ovServe.url('ov-home.js')}" defer></script>` : ''}
 ${VIEWS_SCRIPT}
 ${SCROLL_SCRIPT}
 ${o.embedded ? `<script src="${asset('embed-app.js')}"></script>` : `<script src="${ovServe.url('navbar.js')}" defer></script>`}
