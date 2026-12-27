@@ -1674,6 +1674,47 @@
       rebuildHiddenRows();
       resolveReplies();
     }, cfg.historyBefore);
+    // Who the box posts as (#1169). The page was drawn for one person (cfg.me, a member's id) or for a guest (no id), and
+    // its box and its "You chat as" line say so; every socket says who it is in its auth frame. A tab whose socket comes
+    // back as somebody else (signed in, signed out or switched account in another tab) would post under a name the page
+    // does not show, so its box is closed until the page is reloaded. A guest's box is drawn closed (it posts only over
+    // the socket) and opens once its socket says it is an anon.
+    var pageMe = Number(cfg.me) || null;
+    var asPage = !(form && form.hasAttribute('data-oc-guest'));
+    var posting = false;   // files are on their way: Send stays closed until their answer, whatever the connection does meanwhile
+    function setBox(ok, why) {
+      asPage = ok;
+      var box = form && form.__ovcComposer;
+      var send = form && form.querySelector('button[type="submit"]');
+      if (input) input.disabled = !ok;
+      if (box && typeof box.setBusy === 'function') box.setBusy(!ok);
+      else if (send) send.disabled = !ok;
+      if (ok && posting && send) send.disabled = true;
+      var note = document.getElementById('oc-as');
+      if (ok) { if (note) note.remove(); return; }
+      if (!why || !form) return;
+      if (!note) {
+        note = el('p', 'oc-notice oc-error'); note.id = 'oc-as'; note.setAttribute('role', 'alert');
+        form.insertAdjacentElement('beforebegin', note);
+      }
+      note.textContent = why + ' ';
+      var again = el('button', 'oc-as-reload', 'Reload'); again.type = 'button';
+      again.addEventListener('click', function () { location.reload(); });
+      note.appendChild(again);
+    }
+    function confirmIdentity(m) {
+      var sockMe = m.authenticated ? (Number(m.user_id) || -1) : null;
+      if (sockMe === pageMe) {
+        var guest = !pageMe && document.querySelector('[data-oc-guest-name]');
+        if (guest && m.username) guest.textContent = String(m.username).slice(0, 40);
+        setBox(true);
+        return;
+      }
+      var name = String(m.username || '').slice(0, 40);
+      setBox(false, m.authenticated && name ? 'You are signed in as ' + name + ' now. Reload the page to chat as ' + name + '.'
+        : 'You are not signed in here any more. Reload the page to chat.');
+    }
+    if (!asPage) setBox(false);
     // A line for Global's feed. Lines said in a stream's chat (people there, and the lines Live relays from Twitch,
     // Kick and RobotStreamer) reach Global through the server's forwardToGlobal / forwardToGlobalByChannel: the same
     // frame the stream's room got, still is_global: false, plus where it was said (stream_channel, source_*). The
@@ -1681,6 +1722,12 @@
     // so every stream line was dropped: Maticus heard each one read aloud and saw none until a reload.
     function forGlobal(m) {
       return !!m && m.type === 'chat' && !!(m.is_global || m.stream_channel || m.source_channel || m.source_stream_id);
+    }
+    // A system line the server said to this socket alone (chat-server sendTo marks it private): why a line did not go
+    // (a wall, too fast, a guest's day is full). A system line the whole room got ("bob has been banned.") is not this
+    // person's error and is not shown above their box.
+    function saidToMe(m) {
+      return !!m && m.type === 'system' && m.private === true && !!m.message && !m.id;
     }
     function historyGlobal(m) {
       return m && !m.is_deleted && ((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || eventOf(m));
@@ -1713,10 +1760,12 @@
       } else if (m.type === 'live-card' && m.message) {
         liveCardNews(m.message);
         if (Array.isArray(m.joined)) removeIds(m.joined);
+      } else if (saidToMe(m)) {
+        showError(m.message);
       } else if (m.type === 'error' && m.message) {
         showError(m.message);
       } else if (m.type === 'auth_revoked') {
-        showError('You were signed out. Sign in again to keep chatting.');
+        setBox(false, 'You were signed out. Reload the page to keep chatting.');   // the next socket is a guest's, not this page's
       }
     }
     // On a gap, only completed history pages advance the cursor. Tail frames wait until the
@@ -1839,6 +1888,7 @@
         if (!m || typeof m !== 'object') return;
         if (m.type === 'auth' && !joined) {
           joined = true;
+          confirmIdentity(m);
           if (opened || replay) catchUp();
           opened = true;
           return;
@@ -1858,6 +1908,11 @@
     connect();
     if (form && input) {
       form.addEventListener('submit', function (e) {
+        // Not as the page shows (above): nothing goes, by the socket, by /send or with files.
+        if (!asPage) { e.preventDefault(); showError(document.getElementById('oc-as') ? 'Reload the page before you send.' : 'Connecting. Try again in a moment.'); return; }
+        // Connected again, but the server has not said yet who this is: a line sent now could go out as an anon's. The text stays in the box.
+        if (ws && ws.readyState === 1 && !joined) { e.preventDefault(); showError('Connecting. Try again in a moment.'); return; }
+        if (posting) { e.preventDefault(); return; }
         var text = input.value.trim();
         var ids = Array.prototype.map.call(form.querySelectorAll('input[type="hidden"][name="attachments"]'), function (h) { return h.value; }).filter(Boolean);
         if (ids.length) {
@@ -1865,6 +1920,7 @@
           var button = form.querySelector('button[type="submit"]');
           if (button && button.disabled) return;
           if (button) button.disabled = true;
+          posting = true;
           fetch('/send', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text, attachments: ids, reply_to_id: replying && replying.id }) })
             .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'That did not send.'); }); })
             .then(function () {
@@ -1873,12 +1929,14 @@
               input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
               catchUp();
             }).catch(function (err) { showError(err.message || 'That did not send.'); })
-            .finally(function () { if (button) button.disabled = false; });
+            .finally(function () { posting = false; if (button) button.disabled = !asPage; });
           return;
         }
         if (!text) { e.preventDefault(); return; }
-        if (!ws || ws.readyState !== 1) return;           // not connected: the form posts as without JavaScript
+        // Not connected: a member's form posts as without JavaScript; a guest has no page to post to.
+        if ((!ws || ws.readyState !== 1) && !form.hasAttribute('data-oc-guest')) return;
         e.preventDefault();
+        if (!ws || ws.readyState !== 1) { showError('Connecting. Try again in a moment.'); return; }
         ws.send(JSON.stringify(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text }));
         recordChatView();
         stopReply();
