@@ -291,6 +291,141 @@ function ownershipRefsForServer(server, rooms = [], owner = server && server.own
     return refs;
 }
 
+/**
+ * The owner Media should hold for each of these refs, read from the database now: the server's owner while the item is
+ * public and not archived (a channel or room of a server: while its server and it both are), the room's own owner for a
+ * public standalone room that is not a Vibe chat, and null for everything else, a ref that is gone included. One entry
+ * per ref, in the order given. A failed read throws (never "no owner"), so a caller that sends nothing on a throw never
+ * clears a binding because the database could not be asked.
+ */
+async function currentOwners(refs) {
+    const db = require('../db/database');
+    const list = ownerRefs(refs);
+    const owners = new Map();
+    const ownerOf = (v) => (v && OWNER_RE.test(String(v)) ? String(v) : null);
+    const serverOk = (visibility, archivedAt) => visibility === 'public' && !archivedAt;
+    const slugs = [...new Set(list.filter((r) => r.kind === 'server').map((r) => r.id))];
+    for (let i = 0; i < slugs.length; i += 200) {
+        const part = slugs.slice(i, i + 200);
+        for (const s of await db.all(`SELECT slug, visibility, archived_at, owner_subject FROM chat_servers WHERE slug IN (${part.map(() => '?').join(',')})`, part)) {
+            owners.set(`server:${s.slug}`, serverOk(s.visibility, s.archived_at) ? ownerOf(s.owner_subject) : null);
+        }
+    }
+    const roomOwner = (r) => {
+        if (r.server_id != null) return serverOk(r.sv, r.sa) && r.visibility === 'public' && !r.archived_at ? ownerOf(r.so) : null;
+        return r.visibility === 'public' && !r.archived_at && Number(r.assistant) !== 1 ? ownerOf(r.owner_subject) : null;
+    };
+    const roomSql = 'SELECT r.id, r.channel_slug, r.visibility, r.archived_at, r.assistant, r.owner_subject, r.server_id, s.slug AS slug, s.visibility AS sv, s.archived_at AS sa, s.owner_subject AS so FROM rooms r LEFT JOIN chat_servers s ON s.id = r.server_id';
+    const roomIds = [...new Set(list.filter((r) => r.kind === 'room' && /^\d+$/.test(r.id)).map((r) => Number(r.id)))];
+    for (let i = 0; i < roomIds.length; i += 200) {
+        const part = roomIds.slice(i, i + 200);
+        for (const r of await db.all(`${roomSql} WHERE r.id IN (${part.map(() => '?').join(',')})`, part)) owners.set(`room:${r.id}`, roomOwner(r));
+    }
+    const channels = [...new Set(list.filter((r) => r.kind === 'channel' && r.id.includes('/')).map((r) => r.id))];
+    for (let i = 0; i < channels.length; i += 100) {
+        const part = channels.slice(i, i + 100).map((id) => [id.slice(0, id.indexOf('/')), id.slice(id.indexOf('/') + 1)]);
+        for (const r of await db.all(`${roomSql} WHERE ${part.map(() => '(s.slug = ? AND r.channel_slug = ?)').join(' OR ')}`, part.flat())) {
+            owners.set(`channel:${r.slug}/${r.channel_slug}`, roomOwner(r));
+        }
+    }
+    return list.map((r) => ({ kind: r.kind, id: r.id, owner: owners.get(`${r.kind}:${r.id}`) || null }));
+}
+
+// The outbox (migration 0152): a change that can end or move a binding writes the refs it touches in its own
+// transaction; the refs are re-sent, with the owner read from the database under the lock, until Media accepts them.
+// A failed send (Media down, a 503, a restart) leaves the rows, so the revocation is never dropped with the request.
+const OUTBOX_BATCH = 200;
+const OUTBOX_RETRY_MS = 60_000;
+let _outboxTimer = null;
+let _flushing = null;
+let _flushAgain = false;
+
+/**
+ * Queue refs for sending. Call it inside the transaction of the change (`run` is the transaction's handle; the shared
+ * database handle joins an open transaction by itself).
+ */
+async function queueOwnership(refs, run = null) {
+    const list = ownerRefs(refs);
+    const seen = new Set();
+    const exec = run || ((sql, params) => require('../db/database').run(sql, params));
+    for (const r of list) {
+        const key = `${r.kind}:${r.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        await exec('INSERT INTO views_ownership_outbox (kind, ref_id) VALUES (?, ?)', [r.kind, r.id]);
+    }
+}
+
+/** The refs of rooms (by id), with the legacy channel ref of a server's room: for queueOwnership. */
+async function refsOfRooms(roomIds) {
+    const db = require('../db/database');
+    const ids = [...new Set((roomIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (!ids.length) return [];
+    const refs = [];
+    for (const r of await db.all(`SELECT r.id, r.channel_slug, s.slug FROM rooms r LEFT JOIN chat_servers s ON s.id = r.server_id WHERE r.id IN (${ids.map(() => '?').join(',')})`, ids)) {
+        refs.push({ kind: 'room', id: String(r.id), owner: null });
+        if (r.slug && r.channel_slug) refs.push({ kind: 'channel', id: `${r.slug}/${r.channel_slug}`, owner: null });
+    }
+    return refs;
+}
+
+async function drainOutbox(opts) {
+    const db = require('../db/database');
+    for (;;) {
+        const rows = await db.all('SELECT id, kind, ref_id FROM views_ownership_outbox ORDER BY id LIMIT ?', [OUTBOX_BATCH]);
+        if (!rows.length) return true;
+        const valid = new Set(ownerRefs(rows.map((r) => ({ kind: r.kind, id: r.ref_id, owner: null }))).map((r) => `${r.kind}:${r.id}`));
+        const byKey = new Map();
+        const dead = [];
+        for (const r of rows) {
+            const key = `${r.kind}:${r.ref_id}`;
+            if (!valid.has(key)) { dead.push(r.id); continue; }   // a ref Media would never take: nothing to send
+            if (!byKey.has(key)) byKey.set(key, { ref: { kind: r.kind, id: r.ref_id, owner: null }, ids: [] });
+            byKey.get(key).ids.push(r.id);
+        }
+        const sent = [...byKey.values()];
+        let done = dead;
+        if (sent.length) {
+            const refs = sent.map((x) => x.ref);
+            const ok = await syncOwnership(refs, { ...opts, current: () => currentOwners(refs) });
+            if (!ok) return false;
+            done = done.concat(sent.flatMap((x) => x.ids));
+        }
+        // Only the rows this pass read go: a change committed meanwhile keeps its own row for the next pass.
+        await db.run(`DELETE FROM views_ownership_outbox WHERE id IN (${done.map(() => '?').join(',')})`, done);
+        if (rows.length < OUTBOX_BATCH) return true;
+    }
+}
+
+/**
+ * Send the queued refs to Media (the owner each holds now, read under the lock). Resolves true when the outbox is
+ * empty, false when Media (or the database) did not accept it: the rows stay and the timer, the next change and the
+ * next startup send them again. Never throws. Calls without options share one pass in flight (a change committed while
+ * it runs gets a second pass right after).
+ */
+function flushOwnershipOutbox(opts = {}) {
+    const shared = !opts || Object.keys(opts).length === 0;
+    if (shared && _flushing) { _flushAgain = true; return _flushing; }
+    const run = (async () => {
+        let ok = false;
+        try {
+            do { _flushAgain = false; ok = await drainOutbox(opts); } while (_flushAgain && ok);
+        } catch { ok = false; }
+        return ok;
+    })();
+    if (!shared) return run;
+    _flushing = run.finally(() => { _flushing = null; });
+    return _flushing;
+}
+
+/** Startup and every minute after: a revocation Media refused or never saw is sent again. Off in tests. */
+function startOwnershipOutbox({ intervalMs = OUTBOX_RETRY_MS } = {}) {
+    if (_outboxTimer || config.nodeEnv === 'test') return;
+    _outboxTimer = setInterval(() => { void flushOwnershipOutbox(); }, Math.max(5_000, intervalMs));
+    if (_outboxTimer.unref) _outboxTimer.unref();
+}
+function stopOwnershipOutbox() { if (_outboxTimer) clearInterval(_outboxTimer); _outboxTimer = null; }
+
 // Startup backfill bounds: a large deployment could have tens of thousands of chat refs; page the keyset reads
 // (servers, rooms and standalone rooms) and flush to Media in 200-ref batches so memory stays bounded, with an
 // explicit overall ceiling on one startup pass. The position after the last successfully flushed batch is persisted
@@ -443,7 +578,10 @@ async function backfillOwnership(opts = {}) {
         while (pending.length >= 200 || (all && pending.length)) {
             const chunk = pending.splice(0, 200);
             batches++;
-            const good = await syncOwnership(chunk.map((x) => x.ref), opts);
+            // The owners were read pages ago: a server withdrawn since must not be bound again, so each batch reads
+            // its owners from the database once the locks are held (as the page path does), right before the send.
+            const batchRefs = chunk.map((x) => x.ref);
+            const good = await syncOwnership(batchRefs, { ...opts, current: () => currentOwners(batchRefs) });
             if (!good) { ok = false; return false; }
             committedCursor = chunk[chunk.length - 1].cursor;
             await saveBackfillCursor(db, committedCursor);
@@ -457,9 +595,14 @@ async function backfillOwnership(opts = {}) {
         if (pending.length >= 200 && !await flush()) break;
     }
     if (ok) await flush(true);
-    if (ok && !capped) activated = await activateOwnership(opts);
+    // Media's reader switch goes on only when every revocation queued is sent too: a binding Chat has withdrawn must not
+    // turn readable because the pass over the public refs was complete.
+    if (ok && !capped && await flushOwnershipOutbox(opts)) activated = await activateOwnership(opts);
     if (ok && !capped) await saveBackfillCursor(db, freshBackfillCursor());
     return { refs, batches, ok, capped, activated };
 }
 
-module.exports = { countsForServer, countsForRooms, syncOwnership, bindOwnershipSoon, currentServerRefs, currentRoomRefs, activateOwnership, ownershipRefsForServer, backfillOwnership, resetOwnershipCache };
+module.exports = {
+    countsForServer, countsForRooms, syncOwnership, bindOwnershipSoon, currentServerRefs, currentRoomRefs, currentOwners, activateOwnership,
+    ownershipRefsForServer, backfillOwnership, resetOwnershipCache, queueOwnership, refsOfRooms, flushOwnershipOutbox, startOwnershipOutbox, stopOwnershipOutbox,
+};

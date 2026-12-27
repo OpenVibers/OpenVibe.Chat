@@ -23,7 +23,15 @@ router.post('/agent-room', serviceAuth.guard('chat.live_bridge.write'), async (r
         if (!id) return res.status(400).json({ error: 'That is not an agent stream id', code: 'agent_room.bad_stream_id' });
         if (body.close === true) {
             const existing = await room.roomByAgentId(id);
-            if (existing) await require('../db/database').run('UPDATE rooms SET archived_at = ov_now() WHERE id = ?', [existing.id]);
+            if (existing) {
+                const db = require('../db/database');
+                const sv = require('../web/server-views');
+                await db.tx(async () => {
+                    await db.run('UPDATE rooms SET archived_at = ov_now() WHERE id = ?', [existing.id]);
+                    await sv.queueOwnership(await sv.refsOfRooms([existing.id]));   // Media's binding for it ends with the archive
+                });
+                await sv.flushOwnershipOutbox().catch(() => false);
+            }
             return res.json({ room: existing ? existing.slug : null, archived: true });
         }
         const owner = String(body.owner_subject || '').trim() || null;

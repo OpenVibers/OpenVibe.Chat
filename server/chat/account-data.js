@@ -352,7 +352,7 @@ async function erase(d, subjects) {
     const ids = await liveIds(d, subjects);
     const p = { s: subjects, ids, persons: [...new Set([...subjects.map((s) => `u:${s}`), ...ids.map((id) => `u:${id}`)])], authors: subjects.map((s) => `user:${s}`) };
     const erased = {}; const retained = {};
-    const clearOwners = [];
+    const clearOwners = [];   // the refs Media's bindings of which end here: queued in the transaction (migration 0152)
     const add = (o, k, n) => { if (k && n) o[k] = (o[k] || 0) + n; };
     const del = async ([key, text]) => { const st = d.prepare(text); add(erased, key, (await (text.includes('@') ? st.run(p) : st.run())).changes); };
     await d.tx(async () => {
@@ -403,14 +403,12 @@ async function erase(d, subjects) {
         // either would put that back on show or into training.
         add(retained, 'archive_opt_out', Number((await d.prepare('SELECT COUNT(*) AS n FROM archive_opt_outs WHERE subject_id = ANY(@s)').get(p)).n));
         add(retained, 'relay_name_claims', Number((await d.prepare('SELECT COUNT(*) AS n FROM relay_name_claims WHERE subject_id = ANY(@s)').get(p)).n));
+        // The servers and rooms that went or lost their owner: Media's binding to that owner ends with the erasure, so the
+        // refs are queued in this transaction, and a Media that is down for it is sent them again until it takes them.
+        await require('../web/server-views').queueOwnership(clearOwners, (sql, params) => d.prepare(sql).run(...params));
     });
-    // Erasure: revoke any Media trusted ownership bindings for the servers/rooms that went or lost their owner.
-    if (clearOwners.length) {
-        try {
-            const sv = require('../web/server-views');
-            for (let i = 0; i < clearOwners.length; i += 200) await sv.syncOwnership(clearOwners.slice(i, i + 200)).catch(() => {});
-        } catch { /* best effort: Media's own account erasure clears by owner subject too */ }
-    }
+    // Send them now (the retry timer and the next startup send what Media does not take).
+    if (clearOwners.length) await require('../web/server-views').flushOwnershipOutbox().catch(() => false);
     return { erased, retained, ids };
 }
 

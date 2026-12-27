@@ -445,18 +445,23 @@ async function update(server, actor, { name, description, visibility, rules, sel
             next.self_roles.push({ name: n, color: /^#[0-9a-f]{3,8}$/i.test(String((raw && raw.color) || '')) ? raw.color : null });
         }
     }
-    await db.run('UPDATE chat_servers SET name = ?, description = ?, visibility = ?, rules = ?, self_roles = ?, updated_at = ov_now() WHERE id = ?',
-        [next.name, next.description, next.visibility, next.rules, JSON.stringify(next.self_roles), server.id]);
+    const sv = require('../web/server-views');
+    await db.tx(async () => {
+        await db.run('UPDATE chat_servers SET name = ?, description = ?, visibility = ?, rules = ?, self_roles = ?, updated_at = ov_now() WHERE id = ?',
+            [next.name, next.description, next.visibility, next.rules, JSON.stringify(next.self_roles), server.id]);
+        // Publishing binds the owner in Media and withdrawing revokes it: queued with the change itself (migration 0152),
+        // so a Media that is down for it still gets the revocation later. Every room of the server, not only the active
+        // ones read below, so a change cut short between here and the channels still leaves the refs to send.
+        if (next.visibility !== server.visibility) {
+            await sv.queueOwnership(sv.ownershipRefsForServer(server, await db.all('SELECT id, channel_slug FROM rooms WHERE server_id = ?', [server.id]), null));
+        }
+    });
     // The channels follow the server: going private redacts what public channels had published (rooms.update).
     if (next.visibility !== server.visibility) {
         for (const r of await db.all('SELECT * FROM rooms WHERE server_id = ? AND archived_at IS NULL', [server.id])) {
             await rooms.update(r, actor, { visibility: next.visibility }, { fromServer: true });
         }
-        // Withdrawal (public -> private) clears Media's trusted bindings; publishing binds the owner before beacons.
-        const sv = require('../web/server-views');
-        const activeRooms = await db.all('SELECT id, channel_slug FROM rooms WHERE server_id = ? AND archived_at IS NULL', [server.id]);
-        await sv.syncOwnership(sv.ownershipRefsForServer(server, activeRooms, next.visibility === 'public' ? (server.owner_subject || null) : null))
-            .catch(() => {});
+        await sv.flushOwnershipOutbox().catch(() => false);
     }
     return await byId(server.id);
 }
@@ -501,14 +506,15 @@ async function deleteChannel(server, actor, room) {
         const texts = Number((await db.get("SELECT COUNT(*) AS n FROM rooms WHERE server_id = ? AND kind != 'call' AND archived_at IS NULL", [server.id]) || {}).n) || 0;
         if (texts <= 1) fail(409, 'servers.last_channel', 'A server keeps at least one text channel');
     }
-    await db.run('UPDATE rooms SET archived_at = ov_now() WHERE id = ? AND archived_at IS NULL', [room.id]);
-    // Archived channel: revoke Media's bindings for the room and its legacy channel ref.
-    {
-        const sv = require('../web/server-views');
+    const sv = require('../web/server-views');
+    await db.tx(async () => {
+        await db.run('UPDATE rooms SET archived_at = ov_now() WHERE id = ? AND archived_at IS NULL', [room.id]);
+        // Archived channel: Media's bindings for the room and its legacy channel ref are revoked (queued with the archive).
         const refs = [{ kind: 'room', id: String(room.id), owner: null }];
         if (room.channel_slug) refs.push({ kind: 'channel', id: `${server.slug}/${room.channel_slug}`, owner: null });
-        await sv.syncOwnership(refs).catch(() => {});
-    }
+        await sv.queueOwnership(refs);
+    });
+    await sv.flushOwnershipOutbox().catch(() => false);
     await db.logModerationAction({ scope_type: 'server', scope_id: server.slug, actor_user_id: actor.id, target_user_id: null, action_type: 'server_channel_delete', details: { channel: room.channel_slug } });
 }
 
@@ -566,15 +572,15 @@ async function revokeInvite(server, actor, code) {
 async function archive(server, actor) {
     const a = await access(server, actor);
     if (!a.owner && !a.staff) fail(403, 'servers.not_owner', 'Only the owner deletes the server');
-    const rooms = await db.all('SELECT id, channel_slug FROM rooms WHERE server_id = ?', [server.id]);
+    const sv = require('../web/server-views');
     await db.tx(async () => {
         await db.run('UPDATE rooms SET archived_at = ov_now() WHERE server_id = ? AND archived_at IS NULL', [server.id]);
         await db.run('UPDATE chat_server_invites SET revoked_at = ov_now() WHERE server_id = ? AND revoked_at IS NULL', [server.id]);
         await db.run('UPDATE chat_servers SET archived_at = ov_now() WHERE id = ?', [server.id]);
+        // Archived server: no former owner may keep reading its Media audience rows (queued with the archive).
+        await sv.queueOwnership(sv.ownershipRefsForServer(server, await db.all('SELECT id, channel_slug FROM rooms WHERE server_id = ?', [server.id]), null));
     });
-    // Archived server: no former owner may keep reading its Media audience rows.
-    const sv = require('../web/server-views');
-    await sv.syncOwnership(sv.ownershipRefsForServer(server, rooms, null)).catch(() => {});
+    await sv.flushOwnershipOutbox().catch(() => false);
     if (!a.owner) await db.logModerationAction({ scope_type: 'server', scope_id: server.slug, actor_user_id: actor.id, target_user_id: server.owner_id, action_type: 'server_delete', details: {} });
 }
 

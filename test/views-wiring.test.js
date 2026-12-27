@@ -102,11 +102,14 @@ t('static wiring: the page opens by data-ov-view-open, refs in page JSON, no ser
     assert.ok(helper.includes('activateOwnership') && helper.includes('activate: true'), 'Chat activates Media\'s staged reader switch after the complete backfill');
     assert.ok(serverPages.includes('bindOwnershipSoon') && !serverPages.includes('creator:'), 'server pages send trusted ownership to Media, never a browser creator');
     const servers = read('server/rooms/servers.js');
-    assert.ok(servers.includes('syncOwnership') && servers.includes('ownershipRefsForServer'), 'server visibility changes, channel archives and server deletion clear/bind Media ownership');
+    assert.ok(servers.includes('queueOwnership') && servers.includes('ownershipRefsForServer') && servers.includes('flushOwnershipOutbox'), 'server visibility changes, channel archives and server deletion queue Media ownership with the change and send it');
+    assert.ok(!servers.includes('syncOwnership'), 'no lifecycle change sends from memory: the queue sends the owner read under the lock');
     const rooms = read('server/rooms/rooms.js');
-    assert.ok(rooms.includes('syncOwnership') && rooms.includes('next.visibility === \'public\''), 'standalone room publication/withdrawal binds or clears Media ownership');
+    assert.ok(rooms.includes('queueOwnership') && rooms.includes('room.visibility !== next.visibility'), 'a room\'s publication/withdrawal queues Media ownership with the update');
     const accountData = read('server/chat/account-data.js');
-    assert.ok(accountData.includes('clearOwners') && accountData.includes('syncOwnership'), 'account erasure revokes Media ownership bindings for deleted/ownerless servers and rooms');
+    assert.ok(accountData.includes('clearOwners') && accountData.includes('queueOwnership'), 'account erasure queues the revocation of Media ownership bindings for deleted/ownerless servers and rooms in its transaction');
+    assert.ok(read('server/registry/resource-control.js').includes('queueOwnership'), 'Services\' archive of a room queues its revocation too');
+    assert.ok(/current:\s*\(\)\s*=>\s*currentOwners\(batchRefs\)/.test(helper), 'the startup backfill reads each batch\'s owners again under the lock');
 });
 
 t('syncOwnership binds trusted chat refs through Chat\'s service principal and caches them', async () => {

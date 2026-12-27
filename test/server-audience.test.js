@@ -1,13 +1,14 @@
 'use strict';
 /**
- * Server owners' audience (views plan step 5, 12-16): beside OpenVibe.Media's real "people who opened", Chat counts
- * the distinct people who posted in its own room_messages table, per room and for the whole server — "All time:
- * N opened, M chatted, K only read". Each metric keeps its own 5-person floor: a sub-five opened, chatted or
- * only-read count is suppressed even when another metric reaches 5, and only-read is not derived from a sub-five
- * or unknown overlap. When both opened and chatted are below 5 it says "All time: Fewer than 5 people" (Report's
- * floor); when Media's opens are below the chatters (people chatting through a relay never open the page) it says
- * "All time: M chatted" alone, never a negative "only read". Only the server owner sees it; moderators/admins and
- * other roles never ask Media.
+ * Server owners' audience (views plan step 5, 12-16), three cohorts that each say their own window: OpenVibe.Media's
+ * real people with Chat's all-time chatters ("All time: N opened, M chatted"), the signed-in accounts Chat's own
+ * room_audience_opens kept for the last 7 days ("Last 7 days, signed in: N opened, M chatted, K only read"), and the
+ * guest visitor-days of those days ("Last 7 days, guests: N visitor-days": a guest key rotates daily, so one guest on
+ * five days is five visitor-days, never five people). Each metric keeps its own 5-person floor: a sub-five count is
+ * suppressed even when another reaches 5, and only-read is not derived from a sub-five or unknown overlap. When
+ * nothing can be shown it says "All time: Fewer than 5 people" (Report's floor); when Media's opens are below the
+ * chatters (people chatting through a relay never open the page) it says "All time: M chatted" alone, never a negative
+ * "only read". Only the server owner sees it; moderators/admins and other roles never ask Media.
  */
 const assert = require('assert');
 const http = require('http');
@@ -135,18 +136,24 @@ t('owner sees N opened, M chatted, K only read per room and whole server; distin
     const page = await getPage('/s/counts-test/settings', ann);
     assert.strictEqual(page.status, 200);
     assert.ok(page.text.includes('id="oc-audience"') && page.text.includes('>Audience</h2>'), 'the owner sees the audience section');
-    assert.ok(page.text.includes('All time: 12 opened, 5 chatted, 7 only read'), 'whole server: opened, chatted, only read');
-    assert.ok(page.text.includes('All time: 7 opened, 5 chatted'), 'per room: general, sub-five only-read suppressed');
-    assert.ok(page.text.includes('All time: 6 opened'), 'per room: the other channel, sub-five chatted and only-read suppressed');
+    assert.ok(page.text.includes('All time: 12 opened, 5 chatted; Last 7 days, signed in: 12 opened, 5 chatted, 7 only read'), 'whole server: Media\'s all-time people, then Chat\'s own signed-in openers of the last 7 days with only read');
+    assert.ok(page.text.includes('All time: 7 opened, 5 chatted; Last 7 days, signed in: 7 opened, 5 chatted'), 'per room: general, sub-five only-read suppressed');
+    assert.ok(page.text.includes('All time: 6 opened; Last 7 days, signed in: 6 opened'), 'per room: the other channel, sub-five chatted and only-read suppressed');
     assert.ok(!page.text.includes('1 chatted') && !page.text.includes('2 only read'), 'sub-five room metrics are not shown');
-    assert.deepStrictEqual(page.page.views.audience.server, { opened: 12, chatted: 5, onlyRead: 7, hidden: false, line: 'All time: 12 opened, 5 chatted, 7 only read' });
+    assert.deepStrictEqual(page.page.views.audience.server, {
+        opened: 12, chatted: 5, onlyRead: null, recent: { days: 7, opened: 12, chatted: 5, onlyRead: 7, guestVisitorDays: null }, hidden: false,
+        line: 'All time: 12 opened, 5 chatted; Last 7 days, signed in: 12 opened, 5 chatted, 7 only read',
+    });
     const general = page.page.views.audience.rooms.find((r) => r.id === counts.general.id);
-    assert.deepStrictEqual(general, { id: counts.general.id, slug: counts.general.slug, channel: 'general', name: 'general', kind: 'community', opened: 7, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 7 opened, 5 chatted' });
+    assert.deepStrictEqual(general, {
+        id: counts.general.id, slug: counts.general.slug, channel: 'general', name: 'general', kind: 'community', opened: 7, chatted: 5, onlyRead: null,
+        recent: { days: 7, opened: 7, chatted: 5, onlyRead: null, guestVisitorDays: null }, hidden: false, line: 'All time: 7 opened, 5 chatted; Last 7 days, signed in: 7 opened, 5 chatted',
+    });
     const other = page.page.views.audience.rooms.find((r) => r.id === lounge.id);
     assert.strictEqual(other.opened, 6);
     assert.strictEqual(other.chatted, null);
     assert.strictEqual(other.onlyRead, null);
-    assert.strictEqual(other.line, 'All time: 6 opened');
+    assert.strictEqual(other.line, 'All time: 6 opened; Last 7 days, signed in: 6 opened');
     assert.strictEqual(page.page.views.audience.server.chatted, 5, 'the person in two rooms counts once for the server');
     const serverCall = asked.find((x) => x.url.includes('kind=server'));
     const roomCall = asked.find((x) => x.url.includes('kind=room'));
@@ -191,17 +198,20 @@ t('Media\'s all-time opens above Chat\'s own: only-read is never Media\'s people
     roomPeople[general.id] = 20;
     const page = await getPage('/s/cohort-test/settings', bob);
     assert.strictEqual(page.status, 200);
-    assert.deepStrictEqual(page.page.views.audience.server, { opened: 20, chatted: 5, onlyRead: null, hidden: false, line: 'All time: 20 opened, 5 chatted' }, 'whole server: no only-read from mixed cohorts');
+    assert.deepStrictEqual(page.page.views.audience.server, {
+        opened: 20, chatted: 5, onlyRead: null, recent: { days: 7, opened: 8, chatted: 5, onlyRead: null, guestVisitorDays: null }, hidden: false,
+        line: 'All time: 20 opened, 5 chatted; Last 7 days, signed in: 8 opened, 5 chatted',
+    }, 'whole server: Media\'s all-time 20 never minus Chat\'s 5 of the last 7 days');
     const room = page.page.views.audience.rooms.find((x) => x.id === general.id);
-    assert.strictEqual(room.line, 'All time: 20 opened, 5 chatted', 'per room: the same');
+    assert.strictEqual(room.line, 'All time: 20 opened, 5 chatted; Last 7 days, signed in: 8 opened, 5 chatted', 'per room: the same');
     assert.ok(!page.text.includes('15 only read'), 'the inflated only-read is nowhere in the page');
 
-    // When Chat's own opens are the larger count, opened and overlap are one cohort and only-read stays.
+    // Chat's own signed-in openers of the last 7 days and the posters among them are one cohort, so only-read stays there.
     serverPeople['cohort-test'] = 3;
     roomPeople[general.id] = 3;
-    for (let i = 0; i < 6; i++) await h.db.run('INSERT INTO room_audience_opens (room_key, day, person) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', [String(general.id), today, `g:cohort-guest-${i}`]);
+    for (let i = 0; i < 6; i++) await h.db.run('INSERT INTO room_audience_opens (room_key, day, person) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', [String(general.id), today, `u:cohort-extra-${i}`]);
     const local = await getPage('/s/cohort-test/settings', bob);
-    assert.strictEqual(local.page.views.audience.server.line, 'All time: 14 opened, 5 chatted, 9 only read', 'Chat\'s own 14 openers minus its own 5 overlap');
+    assert.strictEqual(local.page.views.audience.server.line, 'All time: 5 chatted; Last 7 days, signed in: 14 opened, 5 chatted, 9 only read', 'Chat\'s own 14 openers minus its own 5 who posted; Media\'s 3 is below the floor');
 });
 
 t('a shown line from Chat\'s own opens never carries Media\'s raw sub-five server answer', async () => {
@@ -215,7 +225,7 @@ t('a shown line from Chat\'s own opens never carries Media\'s raw sub-five serve
     serverPeople[slug] = 3;   // Media saw 3 of them (below the floor); Chat recorded 7
     const page = await getPage(`/s/${slug}/settings`, stranger);
     assert.strictEqual(page.status, 200);
-    assert.strictEqual(page.page.views.audience.server.line, 'All time: 7 opened', 'the line shows Chat\'s own 7 openers');
+    assert.strictEqual(page.page.views.audience.server.line, 'Last 7 days, signed in: 7 opened', 'the line shows Chat\'s own 7 openers, with their window');
     assert.strictEqual(page.page.views.server, null, 'Media\'s raw answer with its sub-five people is left out');
     assert.ok(!page.text.includes('"people":3'), 'the raw sub-five people count is nowhere in the page');
     serverPeople[slug] = 8;
@@ -258,11 +268,18 @@ t('large all-time history is counted with bounded SQL aggregate rows', async () 
     assert.ok(seen.length >= 1, 'audience queries ran');
     assert.ok(seen.every((x) => x.rows <= rooms.length + 1), `aggregate queries return bounded rows, never the 2000 people: ${seen.map((x) => x.rows).join(',')}`);
     assert.ok(seen.every((x) => /\bCOUNT\s*\(/i.test(x.sql)), 'counts are aggregated in SQL');
-    assert.deepStrictEqual(got.server, { opened: 2000, chatted: 1200, onlyRead: 800, hidden: false, line: 'All time: 2000 opened, 1200 chatted, 800 only read' });
+    assert.deepStrictEqual(got.server, {
+        opened: null, chatted: 1200, onlyRead: null, recent: { days: 7, opened: 2000, chatted: 1200, onlyRead: 800, guestVisitorDays: null }, hidden: false,
+        line: 'All time: 1200 chatted; Last 7 days, signed in: 2000 opened, 1200 chatted, 800 only read',
+    });
     const g = got.rooms.find((x) => x.id === general.id);
-    assert.strictEqual(g.line, 'All time: 2000 opened, 1200 chatted, 800 only read');
+    assert.strictEqual(g.line, 'All time: 1200 chatted; Last 7 days, signed in: 2000 opened, 1200 chatted, 800 only read');
     const o = got.rooms.find((x) => x.id === other.id);
-    assert.deepStrictEqual(o, { id: other.id, slug: other.slug, channel: other.channel_slug || null, name: other.name, kind: other.kind, opened: 300, chatted: 100, onlyRead: 200, hidden: false, line: 'All time: 300 opened, 100 chatted, 200 only read' });
+    assert.deepStrictEqual(o, {
+        id: other.id, slug: other.slug, channel: other.channel_slug || null, name: other.name, kind: other.kind, opened: null, chatted: 100, onlyRead: null,
+        recent: { days: 7, opened: 300, chatted: 100, onlyRead: 200, guestVisitorDays: null }, hidden: false,
+        line: 'All time: 100 chatted; Last 7 days, signed in: 300 opened, 100 chatted, 200 only read',
+    });
 });
 
 t('server-wide overlap counts a person who opened one room and chatted in another', async () => {
@@ -280,12 +297,53 @@ t('server-wide overlap counts a person who opened one room and chatted in anothe
     const page = await getPage(`/s/${slug}/settings`, ann);
     assert.strictEqual(page.status, 200);
     assert.deepStrictEqual(page.page.views.audience.server, {
-        opened: 10, chatted: 10, onlyRead: null, hidden: false, line: 'All time: 10 opened, 10 chatted',
+        opened: null, chatted: 10, onlyRead: null, recent: { days: 7, opened: 10, chatted: 10, onlyRead: null, guestVisitorDays: null }, hidden: false,
+        line: 'All time: 10 chatted; Last 7 days, signed in: 10 opened, 10 chatted',
     }, 'people who opened room A and chatted in room B count as the server-wide overlap (no inflated only-read)');
     const generalView = page.page.views.audience.rooms.find((r) => r.id === general.id);
-    assert.strictEqual(generalView.line, 'All time: 10 opened', 'per-room overlap still joins the same room');
+    assert.strictEqual(generalView.line, 'Last 7 days, signed in: 10 opened', 'per-room overlap still joins the same room');
     const otherView = page.page.views.audience.rooms.find((r) => r.id === other.id);
     assert.strictEqual(otherView.line, 'All time: 10 chatted', 'the room where they chatted has no local openers');
+});
+
+t('one guest on five days is five visitor-days, never five people; local counts say their 7-day window', async () => {
+    const created = await h.http('POST', '/api/chat/servers', { token: bob.token, body: { name: 'Guest Days' } });
+    assert.strictEqual(created.status, 201, created.text);
+    const slug = created.body.server.slug;
+    const general = await h.db.get("SELECT r.id FROM rooms r JOIN chat_servers s ON s.id = r.server_id WHERE s.slug = ? AND r.channel_slug = 'general'", [slug]);
+    const dayAgo = (n) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
+    const open = (day, person) => h.db.run('INSERT INTO room_audience_opens (room_key, day, person) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', [String(general.id), day, person]);
+    // One guest comes back on five days: Chat keys a guest per UTC day, so the rollup holds five different keys.
+    for (let d = 0; d < 4; d++) await open(dayAgo(d), `a:daily-key-${d}`);
+    const four = await getPage(`/s/${slug}/settings`, bob);
+    assert.strictEqual(four.status, 200);
+    assert.strictEqual(four.page.views.audience.server.line, 'All time: Fewer than 5 people', 'four visitor-days are below the floor');
+    assert.strictEqual(four.page.views.audience.server.recent.guestVisitorDays, null);
+    await open(dayAgo(4), 'a:daily-key-4');
+    const five = await getPage(`/s/${slug}/settings`, bob);
+    const server = five.page.views.audience.server;
+    assert.strictEqual(server.line, 'Last 7 days, guests: 5 visitor-days', 'five keys are said as visitor-days of the last 7 days');
+    assert.strictEqual(server.recent.guestVisitorDays, 5);
+    assert.strictEqual(server.recent.opened, null, 'they are not five signed-in people');
+    assert.strictEqual(server.opened, null, 'and not five of the all-time people');
+    const panel = five.text.slice(five.text.indexOf('id="oc-audience"'), five.text.indexOf('</section>', five.text.indexOf('id="oc-audience"')));
+    assert.ok(panel.includes('Last 7 days, guests: 5 visitor-days'), 'the panel says visitor-days');
+    assert.ok(!/(?<!Fewer than )5 people|5 opened|All time: [0-9]/.test(panel), 'and never "5 people" or an all-time count for one guest');
+    // Two rooms on one day are one visitor-day (the same daily key); the window is the 7 UTC days ending today.
+    const { audienceCounts } = require('../server/web/server-audience');
+    const rooms = await h.db.all('SELECT id FROM rooms WHERE server_id = (SELECT id FROM chat_servers WHERE slug = ?)', [slug]);
+    const second = rooms.find((x) => x.id !== general.id);
+    await h.db.run('INSERT INTO room_audience_opens (room_key, day, person) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', [String(second.id), dayAgo(0), 'a:daily-key-0']);
+    assert.strictEqual((await audienceCounts(rooms)).server.guestDays, 5, 'the same key in two rooms on one day is one visitor-day');
+    assert.strictEqual((await audienceCounts(rooms)).byRoom.get(general.id).guestDays, 5);
+    // Signed-in rows from the 8th day back are outside the 7-day window the panel names; the 7th is inside.
+    for (let i = 0; i < 6; i++) await open(dayAgo(7), `u:old-${i}`);
+    const old = await getPage(`/s/${slug}/settings`, bob);
+    assert.strictEqual(old.page.views.audience.server.recent.opened, null, 'opens older than the window are not counted');
+    for (let i = 0; i < 6; i++) await open(dayAgo(6), `u:edge-${i}`);
+    const edge = await getPage(`/s/${slug}/settings`, bob);
+    assert.strictEqual(edge.page.views.audience.server.line, 'Last 7 days, signed in: 6 opened; Last 7 days, guests: 5 visitor-days');
+    assert.strictEqual(edge.page.views.audience.server.recent.opened, 6);
 });
 
 t('non-owners never get it and never make Media calls', async () => {

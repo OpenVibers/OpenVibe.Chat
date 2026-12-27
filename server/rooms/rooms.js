@@ -794,19 +794,19 @@ async function update(room, actor, { name, topic, visibility, slow_seconds, join
         if (Number(room.assistant) === 1 && (ai_insight === true || ai_insight === 1 || ai_insight === '1' || ai_insight === 'on')) fail(409, 'rooms.insight_vibe', 'A chat with Vibe is never summarised');
         next.ai_insight = (ai_insight === true || ai_insight === 1 || ai_insight === '1' || ai_insight === 'on') ? 1 : 0;
     }
+    const sv = require('../web/server-views');
     await db.tx(async () => {
         await db.run('UPDATE rooms SET name = ?, topic = ?, visibility = ?, slow_seconds = ?, join_role = ?, screen_url = ?, workspace = ?, ai_insight = ?, link_previews = ? WHERE id = ?', [next.name, next.topic, next.visibility, next.slow_seconds, next.join_role == null ? null : next.join_role, next.screen_url == null ? null : next.screen_url, Number(next.workspace) === 1 ? 1 : 0, next.ai_insight == null ? null : Number(next.ai_insight), next.link_previews !== false, room.id]);
         // Public → private: everything the room published stops being replayable on the realtime plane.
         if (room.visibility === 'public' && next.visibility === 'private') {
             await announceDeleted(room, (await db.all('SELECT id FROM room_messages WHERE room_id = ? AND is_deleted = 0 ORDER BY id', [room.id])).map((r) => r.id));
         }
+        // A public room is bound to its owner in Media (a server's channel to its server's): a change of visibility is
+        // queued with the update itself, so a withdrawal Media misses is sent again (migration 0152).
+        if (room.visibility !== next.visibility) await sv.queueOwnership(await sv.refsOfRooms([room.id]));
     });
-    if (!room.server_id && room.visibility !== next.visibility) {
-        // Standalone public room ownership is bound in Media; withdrawal to private revokes the old binding.
-        const sv = require('../web/server-views');
-        await sv.syncOwnership([{ kind: 'room', id: String(room.id), owner: next.visibility === 'public' && Number(room.assistant) !== 1 ? (room.owner_subject || null) : null }])
-            .catch(() => {});
-    }
+    // A server's own update sends once for all its channels (fromServer); a room changed by itself sends now.
+    if (room.visibility !== next.visibility && !fromServer) await sv.flushOwnershipOutbox().catch(() => false);
     return await publicRoom(await db.get('SELECT * FROM rooms WHERE id = ?', [room.id]));
 }
 
