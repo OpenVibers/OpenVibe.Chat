@@ -51,7 +51,7 @@ function globalTimeline() {
   <header class="oc-timeline-head">
     <div class="oc-timeline-swipe" data-timeline-swipe aria-hidden="true"></div>
     <div class="oc-timeline-title"><h2 id="oc-timeline-title">Global overview &amp; timeline</h2>
-      <button class="oc-icon-btn" type="button" data-timeline-close aria-label="Close timeline">×</button>
+      <button class="oc-icon-btn" type="button" data-timeline-close aria-label="Close timeline">${IC.close}</button>
     </div>
     <form class="oc-timeline-form" role="search" aria-label="Global timeline">
       <input type="search" name="q" aria-label="Search timeline" placeholder="Search timeline" maxlength="80">

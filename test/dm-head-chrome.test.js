@@ -27,6 +27,9 @@ t('boot', async () => {
 
 t('the header is one compact, centred row', async () => {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+    // This local header fixture does not need remote images, analytics or live connections.
+    // Keep their availability from deciding whether the layout assertion can run.
+    await ctx.route('**/*', route => new URL(route.request().url()).origin === h.base ? route.continue() : route.abort());
     await ctx.addCookies([{ name: 'ov_token', value: me.token, url: h.base }]);
     const pg = await ctx.newPage();
     await pg.goto(`${h.base}/messages/${conv.id}`, { waitUntil: 'load' });
