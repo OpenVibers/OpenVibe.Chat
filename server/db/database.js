@@ -1624,22 +1624,62 @@ async function getChannelMessagesForAi({ channelUserId, limit = 120 } = {}) {
     return await getChatMessagesForAi({ channelUserId, limit, order: 'desc' });
 }
 
-// Live channels with enough new chat (or a stale summary) to refresh.
-async function getChannelsNeedingInsight({ threshold = 30, staleCutoffIso, sinceTs, limit = 1 } = {}) {
-    return await all(`
-        SELECT cm.channel_user_id AS channel_id, MAX(cm.id) AS max_id,
-               CAST(SUM(CASE WHEN cm.id > COALESCE(s.last_message_id, 0) THEN 1 ELSE 0 END) AS BIGINT) AS new_msgs
-        FROM chat_messages cm
-        LEFT JOIN chat_ai_summaries s
-          ON s.scope = 'channel' AND s.subject_id = cm.channel_user_id AND s."window" = 'rolling'
-        WHERE cm.channel_user_id IS NOT NULL AND cm.is_global = 0 AND ${_CHAT_AI_WHERE}
-          AND cm.timestamp >= ?
-        GROUP BY cm.channel_user_id, s.last_message_id, s.updated_at
-        HAVING SUM(CASE WHEN cm.id > COALESCE(s.last_message_id, 0) THEN 1 ELSE 0 END) > 0
-           AND ( SUM(CASE WHEN cm.id > COALESCE(s.last_message_id, 0) THEN 1 ELSE 0 END) >= ?
-                 OR s.last_message_id IS NULL OR s.updated_at IS NULL OR s.updated_at < ? )
-        ORDER BY new_msgs DESC, channel_id
-        LIMIT ?`, [sinceTs, threshold, staleCutoffIso, Math.max(1, limit)]);
+// Live channels with enough new chat (or a stale summary) to refresh. The old full-window
+// aggregate counted old rows just to discard them. Enumerate occupied channel ids with an
+// index seek to the next distinct id (including channels with no current ctx projection),
+// then seek past each saved cursor. A missing cursor still starts at the time window.
+function channelInsightQuery({ threshold = 30, staleCutoffIso, sinceTs, limit = 1 } = {}) {
+    // The same message eligibility and timestamp restriction must apply both to the bounded
+    // admission check and to the exact count/watermark. No older message can be the maximum
+    // once there is any eligible id greater than the cursor.
+    const fresh = since => `cm.channel_user_id = c.channel_id AND cm.id > c.last_id AND cm.is_global = 0
+          AND ${_CHAT_AI_WHERE} AND cm.timestamp >= ${since}`;
+    return { sql: `
+        WITH RECURSIVE settings AS (SELECT ?::text AS since_ts, ?::numeric AS threshold, ?::text AS stale_cutoff),
+        channel_ids(channel_id) AS (
+            (SELECT channel_user_id FROM chat_messages
+             WHERE channel_user_id IS NOT NULL AND is_global = 0 AND is_deleted = 0
+             ORDER BY channel_user_id LIMIT 1)
+            UNION ALL
+            SELECT nxt.channel_id FROM channel_ids prev
+            JOIN LATERAL (
+                SELECT cm.channel_user_id AS channel_id FROM chat_messages cm
+                WHERE cm.channel_user_id > prev.channel_id AND cm.channel_user_id IS NOT NULL
+                  AND cm.is_global = 0 AND cm.is_deleted = 0
+                ORDER BY cm.channel_user_id LIMIT 1
+            ) nxt ON true
+        ), candidates AS (
+            SELECT ch.channel_id, COALESCE(s.last_message_id, 0) AS last_id,
+                   (s.last_message_id IS NULL OR s.updated_at IS NULL OR s.updated_at < cfg.stale_cutoff) AS stale,
+                   cfg.since_ts, cfg.threshold
+            FROM channel_ids ch CROSS JOIN settings cfg
+            LEFT JOIN chat_ai_summaries s
+              ON s.scope = 'channel' AND s.subject_id = ch.channel_id AND s."window" = 'rolling'
+        ), qualified AS MATERIALIZED (
+            SELECT c.channel_id, c.last_id FROM candidates c
+            JOIN LATERAL (
+                SELECT COUNT(*) AS n FROM (
+                    SELECT 1 FROM chat_messages cm WHERE ${fresh('c.since_ts')}
+                    ORDER BY cm.id LIMIT CASE WHEN c.stale THEN 1 ELSE GREATEST(1, CEIL(c.threshold)::bigint) END
+                ) witness
+            ) enough ON true
+            WHERE enough.n > 0 AND (enough.n >= c.threshold OR c.stale)
+        )
+        SELECT c.channel_id, fresh.max_id, fresh.new_msgs
+        FROM qualified c
+        JOIN LATERAL (
+            SELECT MAX(cm.id) AS max_id, COUNT(*) AS new_msgs
+            FROM chat_messages cm WHERE ${fresh('?')}
+        ) fresh ON true
+        -- Exact new counts are necessary only for qualified channels: capping their returned counts
+        -- would change the existing priority of a busy channel and the watermark used by the job.
+        ORDER BY fresh.new_msgs DESC, c.channel_id LIMIT ?`,
+        params: [sinceTs, threshold, staleCutoffIso, sinceTs, Math.max(1, limit)] };
+}
+
+async function getChannelsNeedingInsight(options) {
+    const query = channelInsightQuery(options);
+    return await all(query.sql, query.params);
 }
 
 // Users with enough new chat activity (or a stale summary) to warrant an AI refresh.
@@ -1867,6 +1907,7 @@ module.exports = {
     getRoomsNeedingInsight,
     getChannelMessagesForAi,
     getChannelsNeedingInsight,
+    channelInsightQuery,
     getUsersNeedingChatAi,
     getRelayChatMessagesForAi,
     getRelayUsersNeedingChatAi,
