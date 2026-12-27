@@ -21,7 +21,8 @@ const { boot, suite } = require('./helpers');
 const client = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.js'), 'utf8');
 const src = client.slice(client.indexOf('    function forGlobal(m) {'), client.indexOf('    function connect() {'));
 assert.ok(src.includes('function forGlobal(m)'), 'the page names its Global filter');
-const forGlobal = new Function(`${src}\nreturn forGlobal;`)();
+// The slice also draws the box's identity (#1169): a page drawn for nobody in particular, with no box.
+const forGlobal = new Function('cfg', 'form', 'input', `${src}\nreturn forGlobal;`)({}, null, null);
 const oldGate = (m) => m.type === 'chat' && !!m.is_global;
 // Ingress keys are idempotent beyond one run (a retry answers the saved line and broadcasts nothing): unique per run.
 const RUN = `${process.pid}-${Date.now()}`;
