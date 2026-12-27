@@ -1717,6 +1717,8 @@
       } else if (m.type === 'live-card' && m.message) {
         liveCardNews(m.message);
         if (Array.isArray(m.joined)) removeIds(m.joined);
+      } else if (m.type === 'system' && m.message && !m.id && !m.metadata) {
+        showError(m.message);   // said to this person alone: why a line did not go (a wall, too fast, a guest's day is full)
       } else if (m.type === 'error' && m.message) {
         showError(m.message);
       } else if (m.type === 'auth_revoked') {
@@ -1843,6 +1845,8 @@
         if (!m || typeof m !== 'object') return;
         if (m.type === 'auth' && !joined) {
           joined = true;
+          var guest = !m.authenticated && document.querySelector('[data-oc-guest-name]');
+          if (guest && m.username) guest.textContent = String(m.username).slice(0, 40);
           if (opened || replay) catchUp();
           opened = true;
           return;
@@ -1881,6 +1885,7 @@
           return;
         }
         if (!text) { e.preventDefault(); return; }
+        if (form.hasAttribute('data-oc-guest') && (!ws || ws.readyState !== 1 || !joined)) { e.preventDefault(); showError('Connecting. Try again in a moment.'); return; }   // a guest has no page to post to
         if (!ws || ws.readyState !== 1) return;           // not connected: the form posts as without JavaScript
         e.preventDefault();
         ws.send(JSON.stringify(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text }));
