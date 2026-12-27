@@ -189,7 +189,7 @@
   }
 
   // ---- Tiles ----------------------------------------------------------------------------------------------------------
-  function nameOf(p, id) { return (p.displayName || p.username || p.anonId || 'Guest') + (id === myPeerId ? ' (you)' : ''); }
+  function nameOf(p, id) { return (p.displayName || p.username || p.anonId || 'Anon') + (id === myPeerId ? ' (you)' : ''); }
   function initials(name) {
     var parts = String(name || '?').replace(/\(you\)$/, '').trim().split(/\s+/);
     return ((parts[0] || '?').charAt(0) + (parts.length > 1 ? parts[parts.length - 1].charAt(0) : '')).toUpperCase();

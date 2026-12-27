@@ -13,13 +13,14 @@
  */
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const fs = require('node:fs');
+const { findChrome } = require('openvibe-shared/browser-harness');
 const { boot, suite } = require('./helpers');
 let chromium;
 try { ({ chromium } = require('/home/workstation/openvibe/work/OpenVibe.Games/node_modules/playwright')); } catch { /* optional browser harness */ }
 if (!chromium) try { ({ chromium } = require('playwright')); } catch { /* optional browser harness */ }
 const t = suite('vibe guest Chrome');
-if (!chromium || !fs.existsSync('/usr/bin/google-chrome')) { console.log('vibe guest Chrome: skipped (Chrome unavailable)'); process.exit(0); }
+const chrome = findChrome();
+if (process.env.OV_SKIP_BROWSER === '1' || !chromium || !chrome) { console.log('vibe guest Chrome: skipped (Chrome unavailable)'); process.exit(0); }
 const STUB = `window.__asks = []; window.OpenVibeGuestAsk = {
   ask: function (text, o) { window.__asks.push([text, o && o.site]);
     if (window.__mode === 'limit') return Promise.reject(Object.assign(new Error("That was today's 3 guest questions. Sign in (free) to ask up to 100 a day."), { status: 429, code: 'guest.limit' }));
@@ -28,7 +29,7 @@ const STUB = `window.__asks = []; window.OpenVibeGuestAsk = {
 let h, browser;
 t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: 'https://openvibe.chat' } });
-    browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome' });
+    browser = await chromium.launch({ executablePath: chrome, args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
 });
 t('a guest is answered in the thread; the limit says to sign in', async () => {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
@@ -41,7 +42,7 @@ t('a guest is answered in the thread; the limit says to sign in', async () => {
     await page.locator('.vb-guest-note').waitFor({ timeout: 5000 });
     assert.equal(await page.locator('.ovt-you .ovt-bubble').last().getAttribute('data-raw'), 'Can I stream without OBS?');
     assert.equal(await page.locator('.ovt-answer strong').first().innerText(), 'Yes.', 'the answer is rendered');
-    assert.match(await page.locator('.vb-guest-note').innerText(), /^2 more today as a guest\. Sign in \(free\) for 100 a day$/);
+    assert.match(await page.locator('.vb-guest-note').innerText(), /^2 more today as an anon\. Sign in \(free\) for 100 a day$/);
     assert.equal(await page.locator('.vb-guest-signin').getAttribute('href'), '/auth/login?next=%2Fvibe');
     assert.equal(new URL(page.url()).pathname, '/vibe', 'the visitor stays');
     assert.deepEqual(await page.evaluate(() => window.__asks), [['Can I stream without OBS?', 'chat']]);
@@ -64,12 +65,12 @@ t('a guest who picked three models is told Auto answered, and the sign-in carrie
     await page.route('**/api/vibe/models', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ models: [] }) }));
     await page.goto(h.base + '/vibe?models=a-model,b-model,c-model', { waitUntil: 'load' });
     // The model chip is Shared's (ov-ai-choice, 12-12); the guest's line sits beside it.
-    assert.match(await page.locator('.vb-model-guest').innerText(), /As a guest, Vibe answers with Auto\. Sign in \(free\) to pick models/);
+    assert.match(await page.locator('.vb-model-guest').innerText(), /As an anon, Vibe answers with Auto\. Sign in \(free\) to pick models/);
     const box = page.locator('#vb-composer [data-ovt-text]');
     await box.fill('Which is fastest?');
     await page.evaluate(() => document.getElementById('vb-composer').requestSubmit(document.querySelector('#vb-composer [data-ovt-send]')));
     await page.locator('.vb-guest-note').waitFor({ timeout: 5000 });
-    assert.match(await page.locator('.vb-guest-note').innerText(), /^Answered by Auto as a guest, not the 3 models you picked\. 2 more today as a guest\. Sign in \(free\) to ask them side by side$/);
+    assert.match(await page.locator('.vb-guest-note').innerText(), /^Answered by Auto as an anon, not the 3 models you picked\. 2 more today as an anon\. Sign in \(free\) to ask them side by side$/);
     assert.equal(await page.locator('.vb-guest-signin').getAttribute('href'), '/auth/login?next=' + encodeURIComponent('/vibe?models=a-model,b-model,c-model'));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
     await page.close();
@@ -107,7 +108,7 @@ for (const [width, scheme] of [[390, 'dark'], [1280, 'light']]) {
         // Refused by OpenVibe.AI's floor: it counted, and Network says so.
         next = [422, { error: 'Vibe will not answer that. That counted: 2 guest questions left today.', code: 'guest.answer_refused', counted: true, left: 2 }];
         let { box, note } = await ask(page, 'Something Vibe will not answer', 1);
-        assert.equal(await note.innerText(), 'Vibe will not answer that. That counted: 2 guest questions left today. Sign in (free) to ask more');
+        assert.equal(await note.innerText(), 'Vibe will not answer that. That counted: 2 anon questions left today. Sign in (free) to ask more');
         assert.equal(await note.evaluate((n) => n.classList.contains('is-none') && !n.classList.contains('oc-error') && n.getAttribute('role')), 'status', 'a refusal is muted, not an alert');
         assert.equal(await box.inputValue(), '', 'a refusal does not put the words back');
         assert.equal(await page.locator('.ovt-answer').count(), 0, 'a refusal is not drawn as an answer');
@@ -116,7 +117,7 @@ for (const [width, scheme] of [[390, 'dark'], [1280, 'light']]) {
         // An empty reply: it did not count, so the words come back to be asked another way.
         next = [502, { error: 'Vibe had no answer to that. Try asking another way. That did not count: 2 guest questions left today.', code: 'guest.answer_empty', counted: false, left: 2 }];
         ({ box, note } = await ask(page, 'A question with no answer', 2));
-        assert.equal(await note.innerText(), 'Vibe had no answer to that. Try asking another way. That did not count: 2 guest questions left today. Sign in (free) to ask more');
+        assert.equal(await note.innerText(), 'Vibe had no answer to that. Try asking another way. That did not count: 2 anon questions left today. Sign in (free) to ask more');
         assert.equal(await note.evaluate((n) => n.classList.contains('is-none') && !n.classList.contains('oc-error') && n.getAttribute('role')), 'status');
         assert.equal(await box.inputValue(), 'A question with no answer', 'an empty reply puts the words back');
         assert.equal(await page.locator('.ovt-answer').count(), 0);
@@ -124,7 +125,7 @@ for (const [width, scheme] of [[390, 'dark'], [1280, 'light']]) {
         // A 200 with no words counted: the page says so from Network's fields, and the words come back.
         next = [200, { answer: '  ', model: 'cheap', counted: true, left: 1 }];
         ({ box, note } = await ask(page, 'Blank?', 3));
-        assert.equal(await note.innerText(), 'Vibe had no answer to that. Try asking another way. That counted: 1 guest question left today. Sign in (free) to ask more');
+        assert.equal(await note.innerText(), 'Vibe had no answer to that. Try asking another way. That counted: 1 anon question left today. Sign in (free) to ask more');
         assert.equal(await note.evaluate((n) => n.classList.contains('is-none')), true);
         assert.equal(await box.inputValue(), 'Blank?');
         assert.equal(await page.locator('.ovt-answer').count(), 0, 'a blank 200 is not drawn as an answer');
@@ -132,7 +133,7 @@ for (const [width, scheme] of [[390, 'dark'], [1280, 'light']]) {
         // A refusal that took the last one: still muted, only the sign-in, the words kept out.
         next = [422, { error: 'Vibe will not answer that. That counted: no guest questions left today.', code: 'guest.answer_refused', counted: true, left: 0 }];
         ({ box, note } = await ask(page, 'Again, the same', 4));
-        assert.equal(await note.innerText(), 'Vibe will not answer that. That counted: no guest questions left today. Sign in (free)');
+        assert.equal(await note.innerText(), 'Vibe will not answer that. That counted: no anon questions left today. Sign in (free)');
         assert.equal(await note.evaluate((n) => n.classList.contains('is-none') && !n.classList.contains('oc-error')), true);
         assert.equal(await box.inputValue(), '');
 
