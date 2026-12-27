@@ -1,0 +1,24 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { createSpeechAllowance } = require('../server/chat/speech-allowance');
+(async () => {
+    const saved = new Map();
+    let now = Date.parse('2026-12-26T12:00:00Z'), calls = 0;
+    const opts = { read: async (s) => saved.get(s), write: async (s, until) => saved.set(s, until), now: () => now };
+    let circuit = createSpeechAllowance(opts);
+    const exhausted = async () => { calls++; throw Object.assign(new Error('used up'), { code: 'ai.allowance_spent' }); };
+    const lines = await Promise.all(Array.from({ length: 20 }, () => circuit.run('person-a', exhausted)));
+    assert.equal(calls, 1, 'queued lines do not keep asking AI');
+    assert.equal(lines.filter((line) => line.notice).length, 1, 'one quiet notice');
+    assert.ok(lines.every((line) => line.engine === 'browser' && line.audio === null));
+    circuit = createSpeechAllowance(opts);
+    assert.equal((await circuit.run('person-a', exhausted)).engine, 'browser', 'restart retains the pause');
+    assert.equal(calls, 1);
+    assert.equal(await circuit.run('person-b', async () => 'other person'), 'other person');
+    now = Date.parse('2026-12-27T00:00:00Z');
+    assert.equal(await circuit.run('person-a', async () => { calls++; return 'AI voice'; }), 'AI voice');
+    assert.equal(calls, 2, 'AI is available again when the allowance resets');
+    await assert.rejects(circuit.run('person-c', async () => { throw new Error('offline'); }), /offline/);
+    assert.equal(saved.has('person-c'), false, 'unrelated failures do not create allowance pauses');
+    console.log('speech allowance stops paid lines, survives restart, isolates people and resets tomorrow');
+})().catch((err) => { console.error(err); process.exitCode = 1; });

@@ -52,6 +52,7 @@ async function liveIds(d, subjects) {
 // [file, rows]: at most ROW_LIMIT + 1 of the most recent (highest key first; SQLite read these by rowid).
 const LIMIT = ROW_LIMIT + 1;
 const EXPORTS = [
+    ['speech_allowance.json', `SELECT retry_at FROM chat_speech_allowance WHERE subject = ANY(@s) LIMIT ${LIMIT}`],
     ['chat_messages.json', `SELECT * FROM chat_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
     // The private retry UUID is protocol state, not exported. Only the sender receives their receipt metadata.
     ['channel_send_receipts.json', `SELECT channel_user_id, message_id FROM channel_send_receipts WHERE user_id = ANY(@ids) ORDER BY message_id DESC LIMIT ${LIMIT}`],
@@ -161,6 +162,7 @@ async function exportPart(d, subject) {
 
 // [erased key, DELETE]: in this order, in one transaction.
 const ERASE_FIRST = [
+    [null, 'DELETE FROM chat_speech_allowance WHERE subject = ANY(@s)'],
     [null, 'DELETE FROM channel_send_receipts WHERE user_id = ANY(@ids) OR channel_user_id = ANY(@ids)'],
     ['messages', 'DELETE FROM chat_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids)'],
     ['room_messages', 'DELETE FROM room_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids)'],

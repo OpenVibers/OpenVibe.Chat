@@ -50,7 +50,10 @@ router.post('/speak', requireAuth, personOnly, async (req, res) => {
         const text = String(body.text || '').trim().slice(0, MAX_CHARS);
         if (!text) return res.status(400).json({ error: 'text is required', code: 'text_required' });
         const voice = typeof body.voice === 'string' ? body.voice : '';
-        const result = await ttsEngine.synthesize(text, voice || undefined, person, undefined, person);
+        let result = await ttsEngine.synthesize(text, voice || undefined, person, undefined, person);
+        // This endpoint promises an audio file to companion clients. Browser chat
+        // receives the device-voice instruction through its own stream instead.
+        if (result?.engine === 'browser') result = await ttsEngine.synthesize(text, voice || undefined, person);
         if (!result) return res.status(503).json({ error: 'The voice is unavailable', code: 'voice_unavailable' });
         res.set('Cache-Control', 'no-store');
         res.json({ audio: result.audio, mime_type: result.mimeType, rate: 48000, voice_id: result.voiceId || voice || null });
