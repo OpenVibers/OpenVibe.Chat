@@ -320,6 +320,25 @@ t('staff workspace, assistant rooms and archived servers never render; server ch
     assert.ok(search.text.includes('No public archived messages match'), 'staff room text is unsearchable too');
 });
 
+t('the Markdown form a page names is there, says what the page says, and hides what the page hides', async () => {
+    const pages = [[`/logs/global/${DAY}`, 'orchid visible global'], [`/logs/rooms/orchid-room/${DAY}`, 'roomorchid visible'], [`/logs/rooms/chan-lab/general-chan/${DAY}`, 'channelorchid visible'],
+        ['/logs/u/zedalpha', 'orchid visible global'], ['/logs/m/c9001', 'orchid visible global']];
+    for (const [path, words] of pages) {
+        const html = await req(path);
+        assert.ok(html.text.includes(`href="${SITE}${path}.md"`), `${path} names its Markdown form`);
+        for (const address of [`${path}.md`, `${path}?format=markdown`]) {
+            const md = await req(address);
+            assert.deepStrictEqual([md.status, md.type.split(';')[0], md.cache], [200, 'text/markdown', 'private, no-cache'], address);
+            assert.ok(md.text.includes(words), `${address} carries the words of the page`);
+            assert.ok(!/deletedorchid|optoutorchid|hiddenorchid|<script/.test(md.text), `${address} leaves out what the page leaves out`);
+        }
+    }
+    for (const path of ['/logs/m/c9002', '/logs/m/c9003', '/logs/m/nonsense', `/logs/rooms/orchid-private/${DAY}`, `/logs/rooms/staff/${DAY}`, '/logs/mine', '/logs/search', '/logs/blackouts']) {
+        const md = await req(`${path}.md`);
+        assert.ok(md.status === 404 && !/orchid|secret/.test(md.text), `${path}.md is not there: ${md.status}`);
+    }
+});
+
 t('the archive limiter is scoped to /logs: other traffic does not spend it', async () => {
     for (let i = 0; i < 140; i++) await (await fetch(`${h.base}/no-such-page-xyz`, { redirect: 'manual' })).text();
     const r = await req('/logs');
