@@ -1750,8 +1750,8 @@
       reads.seen();
     }
     // A quest card that grew (quest-notice.js folds a later completion into the person's row for that hour).
-    // One drawn row of Shared's card, as a key: everything Shared draws for it (ov-home.js itemRow: the title, every
-    // reward, the link). Shared draws no completion id, so a row it added itself is told apart only by these: two
+    // A drawn row of Shared's card says which completion it is (data-ov-achievement-id, ov-home.js itemRow). A row of a
+    // Shared before 4.552 has no id: its key is everything drawn for it (the title, every reward, the link), so two
     // completions of one quest with other rewards are two keys (#1189 review).
     function questKey(title, rewards, url) {
       return JSON.stringify([String(title || '').slice(0, 200), rewards.slice(0, 8).map(function (r) { return String(r).slice(0, 160); }), String(url || '')]);
@@ -1787,6 +1787,8 @@
       var rows = card.querySelectorAll('.ovfd-achievement-item');
       if (rows.length >= next.achievements.length) return;
       for (var i = 0; i < rows.length; i++) {
+        var id = rows[i].getAttribute('data-ov-achievement-id');
+        if (id) { if (!has[id]) return; continue; }
         var k = questRowKey(rows[i]);
         if (!want[k]) return;   // Shared shows a completion this copy lacks: Chat's later fold has it
         want[k] -= 1;
