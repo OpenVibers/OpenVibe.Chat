@@ -181,6 +181,57 @@ t('reconnect-identity-matches-composer: a member\'s tab posts only as that membe
     assert.deepStrictEqual(s4.chats(), ['ann again']);
 });
 
+// member-reconnect-before-auth: after an ordinary drop the replacement socket is open but has not said who it is yet; it
+// could be somebody else's (signed out or switched in another tab), so the box waits closed until the same member is back.
+t('member-reconnect-before-auth: a member\'s Send is closed between the new socket opening and its auth frame', async () => {
+    const p = globalPage({ me: 7 });
+    const s1 = p.first();
+    s1.frame({ type: 'auth', authenticated: true, username: 'ann', user_id: 7 });
+    assert.ok(!p.input.disabled && !p.send.disabled, 'confirmed as the page shows');
+    s1.drop();
+    assert.strictEqual(p.send.disabled, true, 'closed as soon as the confirmed socket drops');
+    const s2 = p.reconnect();
+    assert.strictEqual(p.send.disabled, true, 'open socket, identity not yet confirmed: Send stays closed');
+    assert.strictEqual(p.input.disabled, true);
+    assert.strictEqual(p.note(), null, 'a reconnect is not an error above the box');
+    const e = p.submit('before the auth frame');
+    assert.strictEqual(e.defaultPrevented, true, 'no native post to /send either');
+    assert.deepStrictEqual(s2.chats(), [], 'nothing goes over the new socket before it says who it is');
+    assert.match(p.errors[p.errors.length - 1], /Connecting/);
+    s2.frame({ type: 'auth', authenticated: true, username: 'ann', user_id: 7 });
+    assert.ok(!p.input.disabled && !p.send.disabled && !p.note(), 'the same member: open again');
+    p.submit('ann after the reconnect');
+    assert.deepStrictEqual(s2.chats(), ['ann after the reconnect']);
+
+    s2.drop();
+    const s3 = p.reconnect();
+    assert.strictEqual(p.send.disabled, true);
+    s3.frame({ type: 'auth', authenticated: true, username: 'bob', user_id: 8 });
+    assert.ok(p.send.disabled && /signed in as bob now/.test(p.note().textContent), 'somebody else: stays closed, and says why');
+    assert.deepStrictEqual(s3.chats(), []);
+});
+
+t('member-reconnect-before-auth: a guest\'s box closes again on a drop until its next socket says it is an anon', async () => {
+    const p = globalPage({ guest: true });
+    const s1 = p.first();
+    s1.frame({ type: 'auth', authenticated: false, username: 'anon12', user_id: null });
+    assert.strictEqual(p.send.disabled, false);
+    s1.drop();
+    const s2 = p.reconnect();
+    assert.strictEqual(p.send.disabled, true, 'pending again');
+    assert.strictEqual(p.submit('too soon').defaultPrevented, true);
+    assert.deepStrictEqual(s2.chats(), []);
+    s2.frame({ type: 'auth', authenticated: false, username: 'anon13', user_id: null });
+    assert.ok(!p.send.disabled && p.label.textContent === 'anon13');
+});
+
+t('member-reconnect-before-auth: a member whose socket never opened keeps the box as the page drew it', async () => {
+    const p = globalPage({ me: 7 });
+    p.sockets[0].drop();
+    assert.ok(!p.input.disabled && !p.send.disabled, 'no socket ever said otherwise: the box posts as drawn (/send, the page\'s own session)');
+    assert.strictEqual(p.submit('by the form').defaultPrevented, false, 'the form posts as without JavaScript');
+});
+
 t('the box keeps its guest mark, never posts without a socket, and shows why a line did not go', async () => {
     const chat = read('public/web/chat.js');
     assert.match(read('public/web/composer.js'), /if \(form\.hasAttribute\('data-oc-guest'\)\) c\.form\.setAttribute\('data-oc-guest', '1'\);/);
