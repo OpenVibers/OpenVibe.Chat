@@ -6,12 +6,12 @@ const { boot, suite } = require('./helpers');
 const t = suite('quest-card-hourly-group');
 const SECRET = 'q'.repeat(64);
 let h, person, first, group;
-const event = (at, who = person) => {
+const event = (at, who = person, title = 'Go live') => {
     const completion = `qcp_${ids.ulid()}`;
     return { event_id: ids.newId('event'), event_type: 'quest.completed', version: 1, source: 'quest', visibility: 'public',
         actor: { type: 'user', id: who }, subject: { type: 'achievement', id: `${who}~${Math.floor(Date.parse(at) / 3600000)}` }, timestamp: at,
         payload: { person: who, completion_id: completion, completed_at: at, group_id: `${who}~${Math.floor(Date.parse(at) / 3600000)}`,
-            achievement: { id: completion, kind: 'quest', title: 'Go live', url: 'https://openvibe.quest/quests/go-live', image: null, rewards: ['25 XP', 'Badge: On air'] } } };
+            achievement: { id: completion, kind: 'quest', title, url: 'https://openvibe.quest/quests/' + title.toLowerCase().replace(/[^a-z0-9]+/g, '-'), image: null, rewards: ['25 XP', 'Badge: On air'] } } };
 };
 const deliver = (ev) => { const raw = JSON.stringify({ event: ev, seq: 1 }); return h.http('POST', '/internal/events', { raw, headers: { 'Content-Type': 'application/json', ...signDeliveryHeaders(raw, SECRET) } }); };
 t('first completion creates one global announcement and replay does not add another', async () => {
@@ -48,25 +48,32 @@ t('more quests in that hour update the same row and preserve the canonical reply
 // The browser's actual socket dispatcher, receive and replay (public/web/chat.js), run with a fake socket, rows and
 // history transport. The history bodies and the fold frame are the server's own.
 const vm = require('vm');
+const fs = require('fs');
 const clientSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', 'chat.js'), 'utf8');
 const slice = (from, to) => { const a = clientSrc.indexOf(from), b = clientSrc.indexOf(to, a); assert.ok(a >= 0 && b > a, from); return clientSrc.slice(a, b); };
 const cardSource = slice('  var OWN_HOST =', '  function cardFor(ev) {');
 // From the page's identity (#1182 put setBox/confirmIdentity before forGlobal; the auth frame calls them) to connect().
 const globalSource = slice('    var pageMe = Number(cfg.me) || null;', '\n    connect();\n');
 // A row as chat.js builds it: the card host keeps the card it was given (data-ov-achievement-card); once Shared has
-// drawn it (`enhanced`), the drawn card (.ovfd-post) takes updates through ov-achievement-data. `count` is what shows.
-function client(latest, { enhanced = true } = {}) {
+// drawn it (`enhanced`), the drawn card (.ovfd-post) takes updates through ov-achievement-data and shows one row per
+// quest (its title and link, as Shared draws them). `count` is what shows. `draw` builds the rows instead (sharedPage).
+function client(latest, { enhanced = true, draw = null, CustomEvent: Custom = null } = {}) {
     const rows = new Map(), requests = [];
     let socket = null;
-    const row = (m) => {
+    const row = (m) => draw ? draw(m, ctx.eventOf) : fakeRow(m);
+    const fakeRow = (m) => {
         const ev = ctx.eventOf(m);
         const quest = ev && ev.kind === 'quest';
-        const r = { id: Number(m.id), count: quest ? ev.card.achievements.length : null, replaceWith(next) { rows.set(r.id, next); },
+        const r = { id: Number(m.id), items: quest ? ev.card.achievements : [], get count() { return quest ? this.items.length : null; }, replaceWith(next) { rows.set(r.id, next); },
             querySelector(sel) {
                 if (sel === '[data-ov-achievement-card]') return host;
                 return sel === '[data-ov-achievement-card] .ovfd-post' && host && enhanced ? post : null;
             } };
-        const post = { dispatchEvent(e) { if (e.type === 'ov-achievement-data') r.count = e.detail.achievements.length; } };
+        const post = { dispatchEvent(e) { if (e.type === 'ov-achievement-data') r.items = e.detail.achievements; },
+            querySelectorAll(sel) {
+                if (sel !== '.ovfd-achievement-item') return [];
+                return r.items.map((a) => ({ querySelector: (s) => s === '.ovfd-achievement-info > b' ? { textContent: a.title } : s === '.ovfd-achievement-try' ? { getAttribute: () => new URL(a.url).href } : null }));
+            } };
         const host = quest ? { attr: JSON.stringify(ev.card), getAttribute() { return this.attr; }, setAttribute(_, v) { this.attr = v; },
             querySelector(sel) { return sel === '.ovfd-post' && enhanced ? post : null; } } : null;
         return r;
@@ -75,7 +82,7 @@ function client(latest, { enhanced = true } = {}) {
         ws: null, delay: 1000, opened: true, joined: false, replay: null, replayLimit: 300, latest, live: null,
         location: { protocol: 'http:', host: '127.0.0.1' }, sessionToken: () => null,
         cfg: {}, form: null, input: null, document: { hidden: true, querySelector: () => null, getElementById: () => null },   // a guest's page, no box (#1169)
-        clearTimeout, setTimeout: () => 0, CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } },
+        URL, clearTimeout, setTimeout: () => 0, CustomEvent: Custom || class { constructor(type, init) { this.type = type; this.detail = init.detail; } },
         WebSocket: class { constructor() { socket = this; } send() {} },
         resolveReplies() {}, reads: { seen() {} }, here: { ask() {}, update() {} }, liveCardNews() {}, removeIds() {},
         feed: { querySelector(sel) { const x = /^\[data-id="(\d+)"\]$/.exec(sel); return x ? rows.get(Number(x[1])) || null : null; } },
@@ -205,6 +212,136 @@ t('older-fold-cannot-shrink-newer-history: a fold older than the card on screen 
     await settled();
     grow.frame(foldAB);
     assert.strictEqual(shown(grow), 2, 'an undrawn card is replaced by a fold with more quests');
+});
+// Shared's drawn card in a linkedom page. Shared changes it by two paths: ov-achievement-data (Chat's fold) replaces its
+// list, and its own event stream (quest.completed for the group) and Network's read grow it without Chat. The pinned
+// Shared's real ov-home.js is used once it has enhanceAchievements (4.550.0); before that pin, a stand-in with those two
+// paths and its rows (.ovfd-post > .ovfd-achievement-item > .ovfd-achievement-info > b, a.ovfd-achievement-try).
+function sharedPage() {
+    const { parseHTML } = require('linkedom');
+    const { window, document } = parseHTML('<!doctype html><html><body></body></html>');
+    const location = new URL('https://openvibe.chat/');
+    const timers = [], streams = [];
+    const later = (f) => { timers.push(f); return timers.length; };
+    class EventSource { constructor(url) { this.url = url; streams.push(this); } addEventListener() {} close() {} }
+    const fetch = async () => ({ ok: false, status: 503, json: async () => ({}) });   // Network and Community down: the card stays as drawn
+    // linkedom's window reads through to this process's globals: the page's own names live in `own`, never on it.
+    const own = { document, location, EventSource, fetch, setTimeout: later, clearTimeout() {}, requestAnimationFrame: () => 0,
+        addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }),
+        localStorage: { getItem: () => null, setItem() {} } };
+    const win = new Proxy(own, { get: (o, k) => (k in o ? o[k] : window[k]), set: (o, k, v) => { o[k] = v; return true; } });
+    own.window = win;
+    let home = null;
+    const src = fs.readFileSync(require('path').join(require('path').dirname(require.resolve('openvibe-shared/package.json')), 'ov-home.js'), 'utf8');
+    if (/function enhanceAchievements\b/.test(src)) {   // a Shared that has it must load here: no quiet fall back to the stand-in
+        const names = ['window', 'document', 'location', 'setTimeout', 'clearTimeout', 'fetch', 'EventSource', 'Element', 'HTMLElement', 'Node', 'Event', 'CustomEvent', 'requestAnimationFrame', 'matchMedia', 'localStorage', 'addEventListener'];
+        new Function(...names, src)(...names.map((n) => win[n]));
+        home = own.OpenVibeHome;
+        assert.strictEqual(typeof home?.enhanceAchievements, 'function', 'the pinned Shared exposes enhanceAchievements');
+    }
+    // The timers queued so far, once (the card's first read and its stream): a retry it queues again waits for the next flush.
+    const flush = () => { for (const f of timers.splice(0)) { try { f(); } catch (e) { /* a failed read is Shared's to retry */ } } };
+    const standIns = [];
+    const draw = (host) => {
+        if (home) { home.enhanceAchievements(host.parentNode); flush(); return; }
+        const c = JSON.parse(host.getAttribute('data-ov-achievement-card'));
+        const post = document.createElement('article'); post.className = 'ovfd-post ovfd-achievement-card';
+        const list = document.createElement('div'); list.className = 'ovfd-achievement-list'; post.appendChild(list);
+        const paint = () => {
+            list.textContent = '';
+            for (const a of c.achievements) {
+                const item = document.createElement('div'); item.className = 'ovfd-achievement-item';
+                const info = document.createElement('div'); info.className = 'ovfd-achievement-info';
+                const b = document.createElement('b'); b.textContent = a.title; info.appendChild(b);
+                const link = document.createElement('a'); link.className = 'ovfd-achievement-try'; link.href = new URL(a.url).href; info.appendChild(link);
+                item.appendChild(info); list.appendChild(item);
+            }
+        };
+        post.addEventListener('ov-achievement-data', (e) => { if (e.detail?.id === c.id && Array.isArray(e.detail.achievements)) { c.achievements = e.detail.achievements.slice(0, 100); paint(); } });
+        standIns.push({ id: c.id, grow(a) { if (!c.achievements.some((x) => x.id === a.id)) { c.achievements.push(a); paint(); } } });
+        paint(); host.dataset.ovAchievementReady = '1'; host.replaceChildren(post);
+    };
+    // What Shared's stream says (openvibe.events/realtime/stream?topics=…quest.completed).
+    const stream = (ev) => {
+        if (home) { assert.ok(streams.length, 'Shared follows the event stream'); streams.forEach((s) => s.onmessage({ data: JSON.stringify({ event: ev }) })); return; }
+        standIns.filter((x) => x.id === `f:quest:achievement:${ev.payload.group_id}`).forEach((x) => x.grow(ev.payload.achievement));
+    };
+    // A Global row as chat.js draws it (cardFor): the row, the card host with the card it was given, then Shared draws it.
+    const row = (m, eventOf) => {
+        const r = document.createElement('div'); r.setAttribute('data-id', String(m.id));
+        const ev = eventOf(m);
+        if (ev && ev.kind === 'quest') { const host = document.createElement('div'); host.setAttribute('data-ov-achievement-card', JSON.stringify(ev.card)); r.appendChild(host); document.body.appendChild(r); draw(host); }
+        return r;
+    };
+    const titles = (r) => [...(r ? r.querySelectorAll('.ovfd-achievement-item .ovfd-achievement-info > b') : [])].map((b) => b.textContent);
+    return { real: !!home, row, stream, titles, CustomEvent: window.CustomEvent };
+}
+t('shared-grew-the-card: a late fold cannot hide a quest Shared\'s own stream added to the card on screen', async () => {
+    const who = ids.newId('user'); h.addUser('streamed', { subject_id: who }); await h.ctx.sync();
+    const start = Number((await h.db.get('SELECT MAX(id) AS id FROM chat_messages')).id) || 0;
+    const at = new Date(Date.now() + 7 * 3600000).toISOString(), key = `${who}~${Math.floor(Date.parse(at) / 3600000)}`;
+    const read = async () => { const r = await h.http('GET', `/api/chat/global/history?after_id=${start}&limit=100`); assert.strictEqual(r.status, 200, r.text); return r.body; };
+    const frames = [], broadcast = h.chatServer.broadcastGlobal;
+    h.chatServer.broadcastGlobal = async (f, o) => { frames.push(f); return broadcast.call(h.chatServer, f, o); };
+    const [A, B, C, D, E] = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo'].map((title) => event(at, who, title));
+    let snapA;
+    try {
+        assert.strictEqual((await deliver(A)).body.outcome, 'announced');
+        snapA = await read();
+        for (const ev of [B, D, C, E]) assert.strictEqual((await deliver(ev)).body.outcome, 'folded');   // Chat folds D before C
+    } finally { h.chatServer.broadcastGlobal = broadcast; }
+    const folds = frames.filter((f) => f.type === 'quest-card');
+    const [foldAB, foldABD, foldABDC, foldABDCE] = folds;
+    assert.deepStrictEqual(folds.map((f) => f.metadata.card.achievements.map((a) => a.title).join('')), ['AlphaBravo', 'AlphaBravoDelta', 'AlphaBravoDeltaCharlie', 'AlphaBravoDeltaCharlieEcho']);
+    const id = Number((await h.db.get('SELECT id FROM chat_messages WHERE achievement_group = ?', [key])).id);
+    const settled = () => new Promise(setImmediate);
+
+    // The reviewer's order: history drew A; Shared's stream added B and C while the host still says A; Chat's fold AB is late.
+    const page = sharedPage();
+    const c = client(start, { draw: page.row, CustomEvent: page.CustomEvent });
+    c.requests[0].respond(snapA);
+    await settled();
+    const shown = () => page.titles(c.rows.get(id));
+    assert.deepStrictEqual(shown(), ['Alpha'], `Shared (${page.real ? 'the pinned ov-home.js' : 'stand-in'}) drew the history card`);
+    page.stream(B); page.stream(C);
+    assert.deepStrictEqual(shown(), ['Alpha', 'Bravo', 'Charlie'], 'Shared grew the card from its own stream');
+    c.frame(foldAB);
+    assert.deepStrictEqual(shown(), ['Alpha', 'Bravo', 'Charlie'], 'shownAfterLateFold: the late fold AB does not hide Charlie');
+    // Chat folded Delta before Charlie: this copy has more quests but not Charlie, so it is not sent either.
+    c.frame(foldABD);
+    assert.deepStrictEqual(shown(), ['Alpha', 'Bravo', 'Charlie'], 'a fold without a quest on screen does not replace the list');
+    // Chat's next fold has every quest on screen and more: it is applied.
+    c.frame(foldABDC);
+    assert.deepStrictEqual(shown(), ['Alpha', 'Bravo', 'Delta', 'Charlie'], 'a fold with all of the card and more grows it');
+    c.frame(foldAB); c.frame(foldABDC);
+    assert.strictEqual(shown().length, 4, 'an older fold, or the same one again, changes nothing');
+    page.stream(E);
+    assert.strictEqual(shown().length, 5, 'Shared grows it again');
+    c.frame(foldABDCE);
+    assert.deepStrictEqual(shown(), ['Alpha', 'Bravo', 'Delta', 'Charlie', 'Echo'], 'the fold that matches the card on screen changes nothing');
+});
+t('shared-before-4.550: a live quest card keeps its link and throws nothing when Shared has no enhanceAchievements', async () => {
+    const { parseHTML } = require('linkedom');
+    const { document } = parseHTML('<!doctype html><html><body></body></html>');
+    const card = { id: `f:quest:achievement:${group}`, kind: 'quest', title: 'Finished 1 quest', actor: { name: 'quester' }, url: 'https://openvibe.quest/achievements/x',
+        achievements: [{ id: 'qcp_1', kind: 'quest', title: 'Go live', url: 'https://openvibe.quest/quests/go-live', image: null, rewards: [] }] };
+    const run = (home) => {
+        const timers = [];
+        const ctx = vm.createContext({ document, window: { OpenVibeHome: home }, setTimeout: (f) => timers.push(f),
+            el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; } });
+        vm.runInContext(slice('  function cardFor(ev) {', '  function evCardNoPic(') + 'this.cardFor = cardFor;', ctx, { filename: 'chat.js cardFor' });
+        const row = document.createElement('div'); const host = ctx.cardFor({ kind: 'quest', card }); row.appendChild(host);
+        assert.strictEqual(timers.length, 1);
+        timers[0]();   // throws on the old head: OpenVibeHome.enhanceAchievements is not a function
+        return { row, host };
+    };
+    const older = run({ home() {}, feed() {} });   // Shared 4.549.0's OpenVibeHome
+    assert.strictEqual(older.host.querySelector('a').getAttribute('href'), card.url, 'the fallback link stays');
+    assert.strictEqual(older.host.querySelector('a').textContent, 'quester finished 1 quest');
+    assert.doesNotThrow(() => run(undefined), 'no Shared at all');
+    let scope = null;
+    const drawn = run({ enhanceAchievements(s) { scope = s; } });
+    assert.strictEqual(scope, drawn.row, 'Shared 4.550.0 draws the card in its row');
 });
 // The runner refuses two migrations with one number and a file numbered below an applied one. Chat #1172 adds
 // 0152_reply_ref.sql and lands before this change (which waits for Contracts, Shared, Community and Network).

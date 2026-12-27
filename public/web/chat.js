@@ -1071,7 +1071,8 @@
     if (ev.kind === 'quest') {
       var host = el('div'); host.setAttribute('data-ov-achievement-card', JSON.stringify(ev.card));
       var fallback = el('a', '', (ev.card.actor && ev.card.actor.name || 'A member') + ' ' + ev.card.title.toLowerCase()); fallback.href = ev.card.url; host.appendChild(fallback);
-      setTimeout(function () { if (window.OpenVibeHome) window.OpenVibeHome.enhanceAchievements(host.parentNode || document); }, 0);
+      // Shared draws it from 4.550.0 on; an older Shared (or none) leaves the link above, and nothing throws.
+      setTimeout(function () { var H = window.OpenVibeHome; if (H && typeof H.enhanceAchievements === 'function') H.enhanceAchievements(host.parentNode || document); }, 0);
       return host;
     }
     var a = el('a', 'oc-ev oc-ev--' + ev.kind + (ev.ended ? ' oc-ev--ended' : '') + (ev.thumb ? '' : ' oc-ev--nopic')); a.href = ev.url; a.target = '_blank'; a.rel = 'noopener';
@@ -1749,21 +1750,35 @@
       reads.seen();
     }
     // A quest card that grew (quest-notice.js folds a later completion into the person's row for that hour).
+    // One drawn row of Shared's card, as a key: its title and its link (an achievement's id is not drawn).
+    function questKey(title, url) { return String(title || '').slice(0, 200) + '\n' + String(url || ''); }
+    function questHref(u) { try { return new URL(String(u)).href; } catch (e) { return ''; } }
     function applyQuestCard(m) {
       var prior = feed.querySelector('[data-id="' + Number(m.id) + '"]');
       var next = m.metadata && m.metadata.card;
       if (!prior || !next || !Array.isArray(next.achievements)) return;
-      // A card only grows (quest-notice.js appends), so its length orders the copies. A fold that waited in the
-      // replay, or was broadcast behind a later one, may be older than the row on screen: it must not shrink it.
+      // A card only grows (quest-notice.js appends), so its length orders Chat's copies. A fold that waited in the
+      // replay, or was broadcast behind a later one, may be older than the copy this row was given: it must not shrink it.
       var host = prior.querySelector('[data-ov-achievement-card]');
-      var shown = null;
-      try { shown = host && JSON.parse(host.getAttribute('data-ov-achievement-card')); } catch (e) { shown = null; }
-      if (shown && Array.isArray(shown.achievements) && shown.achievements.length >= next.achievements.length) return;
+      var given = null;
+      try { given = host && JSON.parse(host.getAttribute('data-ov-achievement-card')); } catch (e) { given = null; }
+      if (given && Array.isArray(given.achievements) && given.achievements.length >= next.achievements.length) return;
       var card = host && host.querySelector('.ovfd-post');
-      if (card) {
-        host.setAttribute('data-ov-achievement-card', JSON.stringify(next));
-        card.dispatchEvent(new CustomEvent('ov-achievement-data', { detail: next }));
-      } else prior.replaceWith(globalItem(m));
+      if (!card) { prior.replaceWith(globalItem(m)); return; }
+      // Once drawn, Shared also grows the card itself (its event stream, Network's read), so it can show more than Chat
+      // gave it, and ov-achievement-data replaces its list. Send only a copy that has every row on screen and more.
+      var want = {};
+      next.achievements.forEach(function (a) { var k = questKey(a && a.title, a && questHref(a.url)); want[k] = (want[k] || 0) + 1; });
+      var rows = card.querySelectorAll('.ovfd-achievement-item');
+      if (rows.length >= next.achievements.length) return;
+      for (var i = 0; i < rows.length; i++) {
+        var b = rows[i].querySelector('.ovfd-achievement-info > b'), link = rows[i].querySelector('.ovfd-achievement-try');
+        var k = questKey(b && b.textContent, link && link.getAttribute('href'));
+        if (!want[k]) return;   // Shared shows a quest this copy lacks: Chat's later fold has it
+        want[k] -= 1;
+      }
+      host.setAttribute('data-ov-achievement-card', JSON.stringify(next));
+      card.dispatchEvent(new CustomEvent('ov-achievement-data', { detail: next }));
     }
     function receive(m) {
       if (forGlobal(m)) {
