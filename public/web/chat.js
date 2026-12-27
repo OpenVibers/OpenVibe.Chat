@@ -1021,13 +1021,14 @@
   }
   // Global's announcements as cards (server/web/event-cards.js draws the same for the first page).
   var EV_ICON = {
+    quest: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z"/></svg>',
     live: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/><path d="M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></svg>',
     vod: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9.5 5 2.5-5 2.5z" fill="currentColor" stroke="none"/></svg>',
     deploy: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 15c-1.5 1.3-2 4-2 6 2 0 4.7-.5 6-2"/><path d="M9 15 15 9c2-2 5-4 6-6-2 1-4 4-6 6l-6 6"/><path d="M9 15l-3-3 3-1M9 15l3 3 1-3"/></svg>',
     rundown: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11a2 2 0 0 1 2 2v13a1 1 0 0 0 2 0V8"/><path d="M5 4v15a1 1 0 0 0 1 1h14"/><path d="M8 8h6M8 12h6M8 16h4"/></svg>'
   };
   var EV_KICKER = { live: 'Live now', vod: 'Saved broadcast', deploy: 'Updates', rundown: 'The Rundown' };
-  var EV_FROM = { live: ['OpenVibe', 'Live'], vod: ['OpenVibe', 'Live'], deploy: ['OpenVibe', 'Updates'], rundown: ['The Rundown', ''] };
+  var EV_FROM = { quest: ['OpenVibe', 'Quest'], live: ['OpenVibe', 'Live'], vod: ['OpenVibe', 'Live'], deploy: ['OpenVibe', 'Updates'], rundown: ['The Rundown', ''] };
   var OWN_HOST = /^https:\/\/([a-z0-9-]+\.)*(openvibe\.[a-z]+|openre\.stream)(\/|$)/i;
   function httpsUrl(u) { return typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/.test(u) ? u : null; }
   function ownUrl(u) { return httpsUrl(u) && OWN_HOST.test(u) ? u : null; }
@@ -1040,6 +1041,7 @@
     if (!m || (m.message_type || 'chat') !== 'system') return null;
     var meta = m.metadata; if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
     meta = meta || {};
+    if (meta.kind === 'quest' && meta.card && meta.card.achievements) return { kind: 'quest', card: meta.card };
     // 12-16: the streamer, never the poster (OpenVibe.Live): the metadata's name, else the name the line says (event-cards.js).
     var said = function (re) { return String(meta.name || (re.exec(String(m.message || '')) || [])[1] || m.display_name || m.username || 'Someone').trim().slice(0, 80); };
     if (meta.kind === 'live_link' && httpsUrl(meta.url)) {
@@ -1062,6 +1064,12 @@
     return null;
   }
   function cardFor(ev) {
+    if (ev.kind === 'quest') {
+      var host = el('div'); host.setAttribute('data-ov-achievement-card', JSON.stringify(ev.card));
+      var fallback = el('a', '', (ev.card.actor && ev.card.actor.name || 'A member') + ' ' + ev.card.title.toLowerCase()); fallback.href = ev.card.url; host.appendChild(fallback);
+      setTimeout(function () { if (window.OpenVibeHome) window.OpenVibeHome.enhanceAchievements(host.parentNode || document); }, 0);
+      return host;
+    }
     var a = el('a', 'oc-ev oc-ev--' + ev.kind + (ev.ended ? ' oc-ev--ended' : '') + (ev.thumb ? '' : ' oc-ev--nopic')); a.href = ev.url; a.target = '_blank'; a.rel = 'noopener';
     if (ev.thumb) {
       var pic = el('span', 'oc-ev-pic'); var img = el('img'); img.src = ev.thumb; img.alt = ''; img.loading = 'lazy'; img.decoding = 'async'; img.width = 128; img.height = 72; pic.appendChild(img);
@@ -1736,6 +1744,23 @@
       resolveReplies();
       reads.seen();
     }
+    // A quest card that grew (quest-notice.js folds a later completion into the person's row for that hour).
+    function applyQuestCard(m) {
+      var prior = feed.querySelector('[data-id="' + Number(m.id) + '"]');
+      var next = m.metadata && m.metadata.card;
+      if (!prior || !next || !Array.isArray(next.achievements)) return;
+      // A card only grows (quest-notice.js appends), so its length orders the copies. A fold that waited in the
+      // replay, or was broadcast behind a later one, may be older than the row on screen: it must not shrink it.
+      var host = prior.querySelector('[data-ov-achievement-card]');
+      var shown = null;
+      try { shown = host && JSON.parse(host.getAttribute('data-ov-achievement-card')); } catch (e) { shown = null; }
+      if (shown && Array.isArray(shown.achievements) && shown.achievements.length >= next.achievements.length) return;
+      var card = host && host.querySelector('.ovfd-post');
+      if (card) {
+        host.setAttribute('data-ov-achievement-card', JSON.stringify(next));
+        card.dispatchEvent(new CustomEvent('ov-achievement-data', { detail: next }));
+      } else prior.replaceWith(globalItem(m));
+    }
     function receive(m) {
       if (forGlobal(m)) {
         var row = renderGlobal(m);
@@ -1749,6 +1774,8 @@
         updateEmbeds(m.id, m.embeds);
       } else if (m.type === 'chat_edited' && m.message) {
         applyEdit(m.id, m.message);
+      } else if (m.type === 'quest-card' && m.id) {
+        applyQuestCard(m);
       } else if (m.type === 'delete-messages' && Array.isArray(m.ids || m.message_ids)) {
         removeIds(m.ids || m.message_ids);
       } else if (m.type === 'chat_translation' && m.id) {
@@ -1829,7 +1856,7 @@
     function receiveOverflow(pending, m) {
       if (forGlobal(m)) return;
       var id = Number(m.id);
-      if ((m.type === 'chat_edited' || m.type === 'chat_embeds') &&
+      if ((m.type === 'chat_edited' || m.type === 'chat_embeds' || m.type === 'quest-card') &&
           Number.isSafeInteger(id) && id > latest && !feed.querySelector('[data-id="' + id + '"]')) {
         // The update was stored before broadcast. If the outstanding snapshot reaches
         // this unrendered row, it may be stale: reread it before committing any cursor.
@@ -1893,7 +1920,9 @@
           opened = true;
           return;
         }
-        var canWait = forGlobal(m) || m.type === 'chat_embeds' || m.type === 'chat_edited' || m.type === 'delete-messages';
+        // A row change (edit, preview, a quest card that grew) waits with the replay: its row may still be in the
+        // history page being read, and that page's older copy of the row must not land after it.
+        var canWait = forGlobal(m) || m.type === 'chat_embeds' || m.type === 'chat_edited' || m.type === 'quest-card' || m.type === 'delete-messages';
         if (replay && canWait) queueReplay(m);
         else receive(m);
       };
