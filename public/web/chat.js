@@ -1686,6 +1686,12 @@
     function forGlobal(m) {
       return !!m && m.type === 'chat' && !!(m.is_global || m.stream_channel || m.source_channel || m.source_stream_id);
     }
+    // A system line the server said to this socket alone (chat-server sendTo marks it private): why a line did not go
+    // (a wall, too fast, a guest's day is full). A system line the whole room got ("bob has been banned.") is not this
+    // person's error and is not shown above their box.
+    function saidToMe(m) {
+      return !!m && m.type === 'system' && m.private === true && !!m.message && !m.id;
+    }
     function historyGlobal(m) {
       return m && !m.is_deleted && ((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || eventOf(m));
     }
@@ -1717,8 +1723,8 @@
       } else if (m.type === 'live-card' && m.message) {
         liveCardNews(m.message);
         if (Array.isArray(m.joined)) removeIds(m.joined);
-      } else if (m.type === 'system' && m.message && !m.id && !m.metadata) {
-        showError(m.message);   // said to this person alone: why a line did not go (a wall, too fast, a guest's day is full)
+      } else if (saidToMe(m)) {
+        showError(m.message);
       } else if (m.type === 'error' && m.message) {
         showError(m.message);
       } else if (m.type === 'auth_revoked') {
