@@ -958,7 +958,14 @@ async function synthesizeViaExchange(text, voiceDef, voiceId, personId = null) {
             on_behalf_of: { type: 'user', id: String(personId) } }),
         signal: AbortSignal.timeout(60000),
     });
-    if (!res.ok) throw new Error(`exchange TTS answered ${res.status}`);
+    if (!res.ok) {
+        const reply = await res.json().catch(() => null);
+        // A spent allowance says when it resets (AI: retry_at, and Retry-After in seconds or as a date).
+        const after = res.headers && res.headers.get ? res.headers.get('retry-after') : null;
+        const afterAt = after == null ? null : (/^\d+$/.test(String(after).trim()) ? Date.now() + Number(after) * 1000 : Date.parse(after));
+        const retryAt = reply?.retry_at || (Number.isFinite(afterAt) ? new Date(afterAt).toISOString() : null);
+        throw Object.assign(new Error(`exchange TTS answered ${res.status}`), { code: reply?.error?.code, retryAt });
+    }
     const buf = Buffer.from(await res.arrayBuffer());
     if (!buf.length) throw new Error('exchange TTS returned no audio');
     return { audio: buf.toString('base64'), mimeType: res.headers.get('content-type') || 'audio/mpeg',
@@ -1027,7 +1034,7 @@ async function _synthesizeWithDef(text, voiceDef, voiceId, personId = null) {
     if (settings.exchange && (voiceDef.engine === 'google-cloud' || voiceDef.engine === 'amazon-polly')) {
         if (!personId || !USER_SUBJECT_RE.test(String(personId))) return _espeakFallback(text, voiceId);
         try {
-            return { ...(await synthesizeViaExchange(text, voiceDef, voiceId, personId)), voiceId };
+            return { ...(await require('./speech-allowance').allowance().run(personId, () => synthesizeViaExchange(text, voiceDef, voiceId, personId))), voiceId };
         } catch (err) {
             _warnBounded('exchange', `[TTS] Exchange speech failed (${String(err.message || '').slice(0, 160)}): cloud voices use their local stand-ins`);
             return _espeakFallback(text, voiceId);
