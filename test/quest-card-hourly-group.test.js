@@ -206,16 +206,14 @@ t('older-fold-cannot-shrink-newer-history: a fold older than the card on screen 
     grow.frame(foldAB);
     assert.strictEqual(shown(grow), 2, 'an undrawn card is replaced by a fold with more quests');
 });
-// The runner refuses two migrations with one number and a file numbered below an applied one. Chat #1172 adds
-// 0152_reply_ref.sql and lands before this change (which waits for Contracts, Shared, Community and Network).
-t('the quest announcement migration is numbered after #1172\'s 0152 and shares no number', async () => {
+// The runner refuses duplicate numbers and a file numbered below an applied one. Quest 0153 is already
+// live, and 0154 is reserved; the pending reply migration must be 0155, without renumbering Quest.
+t('reply reference migration follows applied Quest and reserved 0154 without duplicate numbers', async () => {
     const fs = require('fs'), path = require('path');
     const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => /^\d{4}_.*\.sql$/.test(f));
-    const mine = files.filter((f) => f.endsWith('_quest_announcement.sql'));
-    assert.strictEqual(mine.length, 1);
-    assert.ok(Number(mine[0].slice(0, 4)) > 152, `${mine[0]} is numbered after 0152_reply_ref.sql`);
-    const combined = files.includes('0152_reply_ref.sql') ? files : files.concat('0152_reply_ref.sql');
-    const numbers = combined.map((f) => f.slice(0, 4));
-    assert.deepStrictEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], 'no two migrations share a number beside #1172');
+    assert.deepStrictEqual(files.filter(f => f.endsWith('_quest_announcement.sql')), ['0153_quest_announcement.sql']);
+    assert.deepStrictEqual(files.filter(f => f.endsWith('_reply_ref.sql')), ['0155_reply_ref.sql']);
+    const numbers = files.map((f) => f.slice(0, 4));
+    assert.deepStrictEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], 'no two migrations share a number');
 });
 t.run(async () => { if (h) await h.close(); });

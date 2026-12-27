@@ -93,6 +93,31 @@
     // This is the same room, displayed outside the player. Reply selection is part of the draft,
     // so an old receipt cannot erase a newly chosen quote. The server still resolves the reference.
     var replying = null;
+    var deletedReplyTargets = new Set();
+    function deletedTarget(event, id) {
+        return event ? /^chat:[1-9][0-9]*$/.test(event) && deletedReplyTargets.has(event.slice(5)) : !!id && deletedReplyTargets.has(idOf(id));
+    }
+    // A snapshot can update a quote without editing the reply itself. Reuse the body, but only
+    // keep the quote node if its authoritative fields are unchanged.
+    function replyData(row, m) {
+        var next = {};
+        if (m.reply_to?.ref?.kind === 'event') {
+            next.replyEvent = m.reply_to.ref.id; next.replyTitle = m.reply_to.title;
+            if (m.reply_to.url) next.replyUrl = m.reply_to.url;
+        } else {
+            var parent = idOf(m.reply_to_id) || idOf(m.reply_to?.id);
+            if (parent) { next.replyTo = parent; if (typeof m.reply_to?.message === 'string') next.replyText = m.reply_to.message.slice(0, 140); }
+        }
+        if (deletedTarget(next.replyEvent, next.replyTo)) {
+            if (next.replyEvent) next.replyTitle = 'Removed item';
+            delete next.replyUrl; delete next.replyText;
+        }
+        var keys = ['replyEvent', 'replyTitle', 'replyUrl', 'replyTo', 'replyText'];
+        if (keys.some(k => row.dataset[k] !== next[k])) {
+            row.querySelector('.oc-reply-to')?.remove();
+            keys.forEach(k => { if (next[k] == null) delete row.dataset[k]; else row.dataset[k] = next[k]; });
+        }
+    }
     function quoteFields() { return replying?.ref ? { reply_ref: replying.ref } : replying?.id ? { reply_to_id: replying.id } : {}; }
     function paintReply(next, change = true) {
         replying = next;
@@ -120,13 +145,21 @@
             row.tabIndex = 0;
             if (row.dataset.cardRef && !row.querySelector('.oc-card-reply')) { const b=el('button','oc-card-reply','Reply to card'); b.type='button'; b.onclick=()=>choose(row,true); row.querySelector('.oc-card')?.appendChild(b); }
         }
-        if (row.querySelector('.oc-reply-to')) return;
         var event=row.dataset.replyEvent, id=idOf(row.dataset.replyTo), parent=id && existing(id);
         if (!event && !id) return;
-        var title=event ? row.dataset.replyTitle : parent?.querySelector('.oc-text')?.textContent || row.dataset.replyText;
+        var removed = deletedTarget(event, id) || (event && row.dataset.replyTitle === 'Removed item' && !row.dataset.replyUrl);
+        var old = row.querySelector('.oc-reply-to');
+        if (removed) {
+            if (event) row.dataset.replyTitle = 'Removed item';
+            delete row.dataset.replyUrl; delete row.dataset.replyText;
+            if (old && old.dataset.replyRemoved) return;
+            old?.remove();
+        } else if (old) return;
+        var title=removed ? 'Removed item' : event ? row.dataset.replyTitle : parent?.querySelector('.oc-text')?.textContent || row.dataset.replyText;
         if (!title) return;
         var q=el('button','oc-reply-to','↪ '+title); q.type='button';
-        q.onclick=()=>{var target=event ? Array.from(feed.querySelectorAll('[data-event-ref]')).find(r=>r.dataset.eventRef===event) : existing(id); if(target){target.scrollIntoView({block:'center',behavior:'auto'});target.classList.remove('oc-flash');void target.offsetWidth;target.classList.add('oc-flash');}else if(event&&/^https:\/\/[^\s]+$/.test(row.dataset.replyUrl||''))window.open(row.dataset.replyUrl,'_blank','noopener,noreferrer');};
+        if (removed) { q.disabled = true; q.dataset.replyRemoved = '1'; }
+        else q.onclick=()=>{var target=event ? Array.from(feed.querySelectorAll('[data-event-ref]')).find(r=>r.dataset.eventRef===event) : existing(id); if(target){target.scrollIntoView({block:'center',behavior:'auto'});target.classList.remove('oc-flash');void target.offsetWidth;target.classList.add('oc-flash');}else if(event&&/^https:\/\/[^\s]+$/.test(row.dataset.replyUrl||''))window.open(row.dataset.replyUrl,'_blank','noopener,noreferrer');};
         row.prepend(q);
     }
     function hydrateReplies() {
@@ -165,12 +198,7 @@
         if (li.dataset.id && ['system','clip','channel-sound','soundboard','donation'].includes(m.message_type)) {
             li.dataset.eventRef='chat:'+li.dataset.id;li.dataset.eventTitle=String(meta?.title || m.message || '').slice(0,140);if(meta?.url)li.dataset.eventUrl=meta.url;
         }
-        if(m.reply_to?.ref?.kind==='event') {li.dataset.replyEvent=m.reply_to.ref.id;li.dataset.replyTitle=m.reply_to.title;if(m.reply_to.url)li.dataset.replyUrl=m.reply_to.url;}
-        else {
-            // History rows name the parent by reply_to_id; a live frame says it as reply_to { id, message }.
-            var parentId = idOf(m.reply_to_id) || idOf(m.reply_to?.id);
-            if (parentId) { li.dataset.replyTo = String(parentId); if (typeof m.reply_to?.message === 'string') li.dataset.replyText = m.reply_to.message.slice(0, 140); }
-        }
+        replyData(li, m);
         if (m.edited_at) markEdited(li, m.edited_at);
         if (m.held && m.held.why) markHeld(li, m.held.why);
         return li;
@@ -224,11 +252,12 @@
         for (var row of feed.children) if (idOf(row.dataset.id)) old.set(row.dataset.id, row);
         for (var m of rows) {
             var id = m && idOf(m.id);
-            if (!id || !visibleRow(m)) continue;
+            if (!id || deletedReplyTargets.has(id) || !visibleRow(m)) continue;
             var keep = old.get(id);
             // Keep server-rendered decorations/recording cards and revealed spoilers when the
-            // authoritative version is unchanged. A removed or changed ID cannot leave stale HTML.
-            next.set(id, keep && rowVersion(keep) === String(m.edited_at || '') ? keep : rowFor(m));
+            // authoritative version is unchanged, but refresh the separately resolved quote.
+            if (keep && rowVersion(keep) === String(m.edited_at || '')) { replyData(keep, m); next.set(id, keep); }
+            else next.set(id, rowFor(m));
         }
         var frag = document.createDocumentFragment();
         for (var id of [...next.keys()].sort(byId)) frag.appendChild(next.get(id));
@@ -264,7 +293,7 @@
             feed.replaceChildren();
             emptyMessage('Chat cleared on this screen.');
         } else if ((isRoomContent(m) || (m.type === 'chat' && (id || m.is_action === true || m.transient_action === true))) && visibleRow(m)) {
-            if (row) return; // snapshot already includes this saved line
+            if (row || deletedReplyTargets.has(id)) return; // snapshot already includes this line, or it was deleted
             var stick = nearBottom() || same(cfg.me, m.user_id), fresh = isRoomContent(m) ? contentRow(m) : rowFor(m);
             if (!fresh) return;
             emptyMessage('');
@@ -289,7 +318,8 @@
             m.ids.forEach((v) => { var row = existing(idOf(v)); if (row) markHeld(row, m.why); });
         } else if (m.type === 'delete-messages') {
             var removed = Array.isArray(m.ids) ? m.ids : [m.id];
-            removed.forEach((v) => existing(idOf(v))?.remove());
+            removed.forEach((v) => { var key = idOf(v); if (key) { deletedReplyTargets.add(key); existing(key)?.remove(); } });
+            if (replying && deletedTarget(replying.ref?.id, replying.id)) paintReply(null);
             if (!feed.querySelector('.oc-msg')) emptyMessage('No messages yet.');
         }
         hydrateReplies();

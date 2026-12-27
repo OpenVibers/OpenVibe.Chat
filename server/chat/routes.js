@@ -1193,7 +1193,7 @@ router.get('/me/export', requireAuth, exportLimit, async (req, res) => {
             rows.push(...r.messages);
             if (r.messages.length < PAGE) break;
         }
-        const lines = (await require('./reply-ref').hydrateRows(rows.slice(0, MAX), { global: true })).map((m) => { const ref = m.reply_to; return { id: m.id, timestamp: m.timestamp, message: m.message, message_type: m.message_type || 'chat', stream_id: m.stream_id || null, stream_title: m.stream_title || null, is_global: !!m.is_global, ...(ref ? { reply_to: ref } : {}) }; });
+        const lines = (await require('./reply-ref').hydrateRows(rows.slice(0, MAX))).map((m) => { const ref = m.reply_to; return { id: m.id, timestamp: m.timestamp, message: m.message, message_type: m.message_type || 'chat', stream_id: m.stream_id || null, stream_title: m.stream_title || null, is_global: !!m.is_global, ...(ref ? { reply_to: ref } : {}) }; });
         const stamp = new Date().toISOString().slice(0, 10);
         res.set('Cache-Control', cache.htmlHeaders({ private: true }));
         if (req.query.format === 'csv') {

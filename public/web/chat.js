@@ -632,6 +632,21 @@
   }
   // ── Replies on Global (the chat server keeps reply_to_id and sends the parent's words with a new line) ──
   var replying = null;   // { id, name, text }
+  // This page has been told these source rows were deleted. An unloaded row is not a deletion, but a
+  // late frame or history response must never restore the quote of a known-deleted row.
+  var deletedReplyTargets = new Set();
+  function replyTarget(ref) { return ref.eventId || (ref.id ? (cfg.view === 'room' ? 'room:' : 'chat:') + String(ref.id) : null); }
+  function removeReplyQuotes(ids) {
+    var scope = cfg.view === 'room' ? 'room:' : 'chat:';
+    ids.forEach(function(id) { if (/^[1-9][0-9]*$/.test(String(id))) deletedReplyTargets.add(scope + String(id)); });
+    feed.querySelectorAll('[data-reply-event], [data-reply-to]').forEach(function(li) {
+      var ref = { eventId: li.dataset.replyEvent, id: li.dataset.replyTo };
+      if (deletedReplyTargets.has(replyTarget(ref))) quoteFor(li, ref);
+    });
+    if (replying && deletedReplyTargets.has(replyTarget({ eventId: replying.ref && replying.ref.id, id: replying.id }))) {
+      stopReply(); var bar = document.getElementById('oc-replying'); if (bar) bar.replaceChildren();
+    }
+  }
   function nameOf(li) { var n = li && li.querySelector('.oc-name'); return n ? String(n.textContent || '').trim() : 'someone'; }
   function hideReplySource(li) {
     return roomCards && li && li.hasAttribute('data-ai');
@@ -684,13 +699,24 @@
   }
   // A reply shows the line it answers: from the message (a new line carries reply_to), or from that line in the feed.
   function quoteFor(li, ref) {
-    if (!li || li.querySelector('.oc-reply-to')) return;
+    if (!li) return;
+    var removed = ref.removed || deletedReplyTargets.has(replyTarget(ref));
+    var old = li.querySelector('.oc-reply-to');
+    if (removed) {
+      if (ref.eventId) { li.dataset.replyTitle = 'Removed item'; delete li.dataset.replyUrl; }
+      delete li.dataset.replyText;
+      li.classList.add('oc-has-quote');
+      if (old && old.dataset.replyRemoved) return;
+      if (old) old.remove();
+      ref = { eventId: ref.eventId, id: ref.id, name: ref.eventId ? 'Event' : 'Message', text: 'Removed item' };
+    } else if (old) return;
     var q = el('button', 'oc-reply-to'); q.type = 'button';
     q.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v5"/></svg>';
     q.appendChild(el('b', null, ref.name || 'someone'));
     q.appendChild(el('span', null, ref.text || 'an earlier message'));
-    q.title = ref.eventId ? 'Show the event this answers' : 'Show the message this answers';
-    q.addEventListener('click', function () {
+    q.title = removed ? 'Removed item' : ref.eventId ? 'Show the event this answers' : 'Show the message this answers';
+    if (removed) { q.dataset.replyRemoved = '1'; q.disabled = true; }
+    else q.addEventListener('click', function () {
       var p = ref.eventId ? findEventRow(ref.eventId) : feed && feed.querySelector('[data-id="' + Number(ref.id) + '"]');
       if (!p) { if (ref.eventId && typeof ref.url === 'string' && /^https:\/\/[^\s]+$/.test(ref.url)) window.open(ref.url, '_blank', 'noopener,noreferrer'); return; }
       if (roomFeed) roomFeed.reveal(p);
@@ -706,10 +732,14 @@
   }
   function typedQuote(li, reply) {
     if (!reply || !reply.ref || reply.ref.kind !== 'event' || typeof reply.ref.id !== 'string' || typeof reply.title !== 'string') return;
+    // The reply's own edit time is unrelated to the target's visibility. Replace a changed quote and
+    // its old click handler; a neutral authoritative quote never retains a previous destination.
+    var changed = li.dataset.replyEvent !== reply.ref.id || li.dataset.replyTitle !== reply.title || (li.dataset.replyUrl || '') !== (reply.url || '');
+    if (changed) li.querySelector('.oc-reply-to')?.remove();
     li.dataset.replyEvent = reply.ref.id; li.dataset.replyTitle = reply.title;
-    if (reply.url) li.dataset.replyUrl = reply.url;
+    if (reply.url) li.dataset.replyUrl = reply.url; else delete li.dataset.replyUrl;
     li.classList.add('oc-has-quote');
-    quoteFor(li, { eventId: reply.ref.id, name: 'Event', text: reply.title, url: reply.url });
+    quoteFor(li, { eventId: reply.ref.id, name: 'Event', text: reply.title, url: reply.url, removed: reply.title === 'Removed item' && !reply.url });
   }
   // Counts and unfolding use only the loaded, visible reply rows. Never move or duplicate the originals.
   function eventReplyCounts() {
@@ -1369,10 +1399,12 @@
     if (m.held && m.held.why) markHeld(li, m.held.why);
     return li;
   }
-  function removeIds(ids) {
+  function removeIds(ids, withdrawQuotes = true) {
     if (!feed || !Array.isArray(ids)) return;
     ids.forEach(function (id) { var x = feed.querySelector('[data-id="' + Number(id) + '"]'); if (x) x.remove(); });
+    if (withdrawQuotes) removeReplyQuotes(ids);
     if (roomFeed) rebuildHiddenRows();
+    if (cfg.view === 'global' || cfg.view === 'room') eventReplyCounts();
   }
   // ── Where you stopped reading Global (the owner, 11-17: "remember where you were in the chat last … save it
   // locally and on the server … new messages … wherever you last read"): the same mark as the menu's Global on every
@@ -1886,7 +1918,7 @@
         applyDecorUpdate(m);
       } else if (m.type === 'live-card' && m.message) {
         liveCardNews(m.message);
-        if (Array.isArray(m.joined)) removeIds(m.joined);
+        if (Array.isArray(m.joined)) removeIds(m.joined, false); // folded into a live card, not deleted
       } else if (saidToMe(m)) {
         showError(m.message);
       } else if (m.type === 'error' && m.message) {
@@ -2577,7 +2609,7 @@
           applyEdit(m.message.id, m.message);
         } else if (m.type === 'room_message_deleted' && m.room === cfg.room) {
           gone[Number(m.id)] = true;
-          var x = feed.querySelector('[data-id="' + m.id + '"]'); if (x) x.remove();
+          removeIds([m.id]);
         } else if (m.type === 'decor-updated') {
           applyDecorUpdate(m);
         } else if (m.type === 'room_sent') {

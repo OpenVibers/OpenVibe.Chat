@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const { ids } = require('openvibe-contracts');
 const { boot } = require('./helpers');
 const wireBytes=require('node:fs').readFileSync(require('node:path').join(__dirname,'fixtures/reply-ref-wire.json'));
 assert.equal(require('node:crypto').createHash('sha256').update(wireBytes).digest('hex'),'855345ef77f51f2079ecf0cd2cfa2e95e76cf74755d0c5831005cc398cbd62da','same shared wire fixture bytes as Live');
@@ -8,7 +9,7 @@ const wire=JSON.parse(wireBytes);
 (async () => {
     const h = await boot();
     try {
-        const user = h.addUser('eventreader');
+        const user = h.addUser('eventreader', { subject: ids.newId('user') });
         const author = h.addUser('eventauthor');
         const admin = h.addUser('replyadmin', { role: 'admin' });
         const channel = h.addChannel(author.id);
@@ -117,9 +118,27 @@ const wire=JSON.parse(wireBytes);
         // Non-HTML text, a bounded title; the descriptor never contains raw extra fields.
         const short = ref.snapshot('stream:'+fact.id,'<fixture> ' + 'ordinary words '.repeat(20),'https://openvibe.live/');
         assert.equal(Array.from(short.title).length,140);
+        // Export the reply with the scope of its own stored line: a reconnect and a chat event still exist in its stream.
+        const reconnect = await require('../server/chat/stream-events').record(stream, { kind: 'reconnect', gap_s: 5, timestamp: new Date().toISOString() });
+        assert.ok(reconnect?.id);
+        const chatEvent = (await db.saveChatMessage({ stream_id: stream, channel_user_id: author.id, user_id: author.id, username: 'Fixture author', message_type: 'donation', message: 'A synthetic event line' })).lastInsertRowid;
+        const writeReply = async (target, message) => (await db.saveChatMessage({ stream_id: stream, channel_user_id: author.id, user_id: user.id, username: 'eventreader', message_type: 'chat', message, reply_ref: { kind: 'event', id: target } })).lastInsertRowid;
+        const reconnectReply = await writeReply('stream:' + reconnect.id, 'Reconnected fixture reply');
+        const chatEventReply = await writeReply('chat:' + chatEvent, 'Event fixture reply');
+        const expectedReconnect = { ref: { kind: 'event', id: 'stream:' + reconnect.id }, title: 'Stream reconnected' };
+        const expectedChatEvent = { ref: { kind: 'event', id: 'chat:' + chatEvent }, title: 'A synthetic event line' };
+        const assertExport = messages => {
+            assert.deepEqual(messages.find(m=>Number(m.id)===Number(reconnectReply)).reply_to, expectedReconnect, 'export keeps an existing reconnect quote');
+            assert.deepEqual(messages.find(m=>Number(m.id)===Number(chatEventReply)).reply_to, expectedChatEvent, 'export keeps an existing scoped chat quote');
+            assert.deepEqual(messages.find(m=>Number(m.id)===Number(live.id)).reply_to, removed, 'removed source remains neutral');
+        };
         const exportResult = await h.http('GET', '/api/chat/me/export', { token: user.token });
         assert.equal(exportResult.status,200);
-        assert.deepEqual(exportResult.body.messages.find(m=>Number(m.id)===Number(live.id)).reply_to,removed);
+        assertExport(exportResult.body.messages);
+        const csv = await h.http('GET', '/api/chat/me/export?format=csv', { token: user.token });
+        assert.equal(csv.status,200); assert.match(csv.text,/Stream reconnected/); assert.match(csv.text,/A synthetic event line/); assert.match(csv.text,/Removed item/);
+        const exportedPart = await require('../server/chat/account-data').exportPart(db.getDb(), user.subject_id);
+        assertExport(exportedPart.files.find(f=>f.name==='chat_messages.json').content);
 
         // A local fake room card is resolved from its stored title. Other scope and hidden card are absent.
         const made = await h.http('POST','/api/chat/rooms',{token:user.token,body:{name:'Reply Fixture Hall'}});
@@ -138,11 +157,19 @@ const wire=JSON.parse(wireBytes);
         assert.equal(frame.message.reply_to.title,'Stored card title');
         assert.deepEqual((await db.get('SELECT reply_ref FROM room_messages WHERE id = ?', [frame.message.id])).reply_ref, { kind: 'event', id: roomRef.id });
         assert.equal((await require('../server/rooms/rooms').historyPage(room)).messages.find(m=>m.id===frame.message.id).reply_to.title,'Stored card title');
+        const roomExport = async () => (await require('../server/chat/account-data').exportPart(db.getDb(), user.subject_id)).files.find(f=>f.name==='room_messages.json').content.find(m=>Number(m.id)===Number(frame.message.id)).reply_to;
+        assert.deepEqual(await roomExport(), {ref:{kind:'event',id:roomRef.id},title:'Stored card title',url:'https://openvibe.video/v/9'},'account export retains a currently readable room quote');
+        await db.run("UPDATE rooms SET visibility = 'private' WHERE id = ?", [room.id]);
+        await db.run('DELETE FROM room_members WHERE room_id = ? AND user_id = ?', [room.id, user.id]);
+        assert.deepEqual(await roomExport(), {ref:{kind:'event',id:roomRef.id},title:'Removed item'},'own export does not disclose quote from no-longer-readable room');
+        await db.run("INSERT INTO room_members (room_id,user_id,role) VALUES (?,?,'owner')", [room.id,user.id]);
+        assert.deepEqual(await roomExport(), {ref:{kind:'event',id:roomRef.id},title:'Stored card title',url:'https://openvibe.video/v/9'},'readable again resolves the same quote');
         await db.run('UPDATE room_messages SET embeds_hidden = true WHERE id = ?',[rm.lastInsertRowid]);
         assert.equal(await ref.resolveRoom(roomRef,room.id),null);
         assert.equal((await require('../server/rooms/rooms').messageById(frame.message.id)).reply_to.title,'Removed item');
         await db.run('UPDATE room_messages SET is_deleted = 1 WHERE id = ?', [rm.lastInsertRowid]);
         assert.deepEqual((await require('../server/rooms/rooms').historyPage(room)).messages.find(m=>m.id===frame.message.id).reply_to,{ref:{kind:'event',id:roomRef.id},title:'Removed item'});
+        assert.deepEqual(await roomExport(), {ref:{kind:'event',id:roomRef.id},title:'Removed item'},'account export does not retain deleted room quote');
         rw.close(); ws.close();
         console.log('event-replies: authoritative Global card, scoped timeline, room card, live/history/export, unknown and old rows');
     } finally { await h.close(); }

@@ -144,7 +144,7 @@ async function hydrateRows(rows, { global = false } = {}) {
         if (!identity) return;
         delete row.reply_to;
         if (Number(row.is_deleted) && !require('./held-lines').HELD_NOW(row.held)) return;
-        const scope = global ? {} : { streamId: row.stream_id, channelUserId: row.channel_user_id };
+        const scope = global || Number(row.is_global) === 1 ? {} : { streamId: row.stream_id, channelUserId: row.channel_user_id };
         const key = JSON.stringify([identity.id, row.room_id || null, scope.streamId || null, scope.channelUserId || null]);
         if (!seen.has(key)) seen.set(key, row.room_id && !global
             ? resolveRoom(identity, row.room_id)
