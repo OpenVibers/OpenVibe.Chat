@@ -19,7 +19,7 @@ const go = async (method, p, { who = null, form = null, jar = null, origin = SIT
     const r = await fetch(`${base || h.base}${p}`, { method, redirect: 'manual', body: form ? new URLSearchParams(form).toString() : undefined,
         headers: { accept: 'text/html', ...(origin && method === 'POST' ? { origin } : {}), ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}),
             ...(who ? { authorization: `Bearer ${who.token}`, cookie: `ov_token=${who.token}` } : {}), ...(jar ? { cookie: jar } : {}) } });
-    return { status: r.status, loc: r.headers.get('location') || '', setCookie: r.headers.get('set-cookie') || '', text: await r.text() };
+    return { status: r.status, loc: r.headers.get('location') || '', setCookie: r.headers.get('set-cookie') || '', cache: r.headers.get('cache-control') || '', text: await r.text() };
 };
 const relayLog = (username, message, platform = 'rs', at = `${day(5)}T12:00:00Z`) => h.http('POST', '/internal/chat/moderation', {
     token: h.serviceToken(['chat.moderation.write']),
@@ -93,6 +93,8 @@ t('the code from exactly that name proves it, is never logged, and the page show
     assert.strictEqual(logged.length, 0, 'the code from the name is never in the log, the first time or the second');
     const page = await go('GET', '/logs/mine/rs/loudfan', { jar: cookie });
     assert.strictEqual(page.status, 200);
+    assert.strictEqual(page.cache, 'no-store', 'the owner\'s page (their lines, their AI notes) is kept by no cache, not even this browser\'s');
+    assert.strictEqual((await go('GET', '/logs/mine', { jar: cookie })).cache, 'no-store', 'the list of a person\'s names is never kept');
     for (const ref of refs) assert.ok(page.text.includes(`value="${ref}"`), ref);
     assert.ok(!page.text.includes(`value="${otherRef}"`) && !page.text.includes('another person'));
     const stranger = await go('GET', '/logs/mine/rs/loudfan');

@@ -28,7 +28,12 @@
  *
  * Rate-limited per address, scoped to /logs only. Nothing is shared-cacheable: day pages
  * render the signed-in viewer's identity in the site chrome, and a removed message must
- * leave at once — every page, the visibility-sensitive sitemap included, is no-store.
+ * leave at once. So a public page (a 200 to a GET) says `private, no-cache`, like the site's
+ * other public pages: only this browser keeps it, and it asks again every time, so an
+ * unchanged page is a 304 and a removal changes the page and its ETag at once. Everything
+ * else stays no-store: not-found pages, answers to a form, the administrators' covered
+ * words, a person's own pages (/logs/mine), every page before the archive opens (staff
+ * only), and the sitemap.
  */
 const express = require('express');
 const rateLimit = require('express-rate-limit');
@@ -36,7 +41,7 @@ const seo = require('openvibe-shared/seo');
 const { renderPage, esc } = require('../web/layout');
 const {
     CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
-    platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote, bars,
+    platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts,
 } = require('./look');
 const { createChatArchive, timeBound, LOG_OFF_SETTLE_MIN } = require('./archive');
 const { createBlackouts, MIN, MAX, BAR } = require('./blackouts');
@@ -46,6 +51,7 @@ const relayNotes = require('../ai/relay-notes');
 const { canonicalRef } = require('./removal');
 const aiTraining = require('./ai-training');
 const { noTraining } = require('openvibe-shared/agent-layer');
+const { createLinker } = require('openvibe-shared/ov-terms-linker');
 
 // Places a name can prove itself: the relay sees a code come from exactly that name there. YouTube names are not one
 // person's, and a guest name is anybody's, so those stay a request a person reads.
@@ -68,6 +74,7 @@ setTimeout(ask,3000)})()</script>`;
 const { isAdmin } = require('../auth/permissions');
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DAY_PAGE_ROWS = 200; // internal cursor-paged /logs day size; the public API caps pages at 100
 const SITEMAP_MAX_URLS = 49999; // XML sitemaps allow at most 50,000 URLs; keep one slot margin
 /** A real calendar day in YYYY-MM-DD form (2026-02-31 is not a day). */
 function validDay(day) {
@@ -89,7 +96,7 @@ function tzOf(req) {
     if (!tz) return null;
     try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return tz; } catch { return null; }
 }
-function createLogRoutes({ config }) {
+function createLogRoutes({ config, terms = null }) {
     const archive = createChatArchive(require('../db/database'));
     const removal = require('./removal').createRemovalRequests({ archive });
     const { viewerOf } = require('../web/pages');
@@ -106,20 +113,30 @@ function createLogRoutes({ config }) {
     // leaves this router, so the site's own not-found page answers.
     const staffOnly = !!(config.archivePages && config.archivePages.staffOnly);
     if (staffOnly) {
-        const { can } = require('../auth/permissions');
+        const { staffArchiveReader } = require('./access');
         router.use('/logs', (req, res, next) => viewerOf(req).then((actor) => {
-            const user = actor && actor.kind === 'user' ? actor.user : null;
-            if (!user || user.is_banned || !can(user, 'staff.moderation.logs')) return next('router');
+            if (!staffArchiveReader(actor)) return next('router');
             res.set('X-Robots-Tag', 'noindex, nofollow');
             return next();
         }, () => next('router')));
     }
+
+    // Registry term links (openvibe-shared/ov-terms-linker): only the prose of the messages on a public, indexed archive page
+    // links (look.js linkedTexts: never a name, a place, inline code or a link label); the page never links OpenVibe.Chat
+    // itself, and the staff-only archive and noindex pages stay as they are.
+    const linker = terms || createLinker({ url: config.networkInternalUrl, site: 'chat', log: console });
+    const SELF = [site, 'https://openvibe.chat'];
+    const prose = (rows, robots) => linkedTexts(rows, (html) => linker.link(html, { self: SELF, public: !staffOnly, noindex: /noindex/i.test(robots) }));
 
     // Express 4 does not forward rejected promises from async handlers: without this a
     // failed archive read hangs the request. Every handler goes through wrap -> next(err),
     // the app's error handler.
     const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
+    // A public page revalidates; before the archive opens nothing here is public, so it all stays no-store.
+    const publicCache = staffOnly ? 'no-store' : 'private, no-cache';
+    const cacheOf = (req, o) => o.cache
+        || ((req.method === 'GET' || req.method === 'HEAD') && (o.status || 200) === 200 ? publicCache : 'no-store');
     async function send(req, res, o) {
         const zone = tzOf(req);
         o.body = `<div class="ov-logs"${zone ? ` data-tz="${esc(zone)}"` : ''}>${o.body}</div>${SCRIPT}`;
@@ -134,7 +151,7 @@ function createLogRoutes({ config }) {
         });
         if (train === false) noTraining(res);
         res.status(o.status || 200)
-            .set('Cache-Control', o.cache || 'no-store')
+            .set('Cache-Control', cacheOf(req, o))
             .set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), "'self'"))
             .type('html').send(html);
     }
@@ -154,8 +171,7 @@ function createLogRoutes({ config }) {
     async function dayPage(req, res, { base, heading, scopeOpts, jsonLdHeadline, eyebrow = '', named = null }) {
         const day = req.params.day;
         if (!validDay(day)) return notFound(req, res, 'That date');
-        const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: 200, cursor: req.query.cursor || undefined });
-        const cache = 'no-store'; // viewer chrome + instant removal: never shared-cacheable (see header)
+        const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: DAY_PAGE_ROWS, limitMax: DAY_PAGE_ROWS, cursor: req.query.cursor || undefined });
         const comments = page.messages.slice(0, 50).map((m) => ({
             '@type': 'Comment', text: m.text, datePublished: isoOf(m.timestamp),
             url: `${site}/logs/m/${m.ref}`,
@@ -164,21 +180,25 @@ function createLogRoutes({ config }) {
         const tz = tzOf(req);
         // An outside channel is a number; its name comes with the lines (the newest one of this page).
         const last = page.messages[page.messages.length - 1], called = (named && last && named(last)) || heading;
+        const robots = page.messages.length ? 'index, follow' : 'noindex, follow';
+        const linked = prose(page.messages, robots);
+        const list = page.messages.length ? { html: messageList(page.messages, { tz, place: placeOf(page.messages[0]).key, texts: linked.texts }), mentions: linked.mentions }
+            : { html: '<p class="ov-logs-empty">No public archived messages this day.</p>', mentions: [] };
         return send(req, res, {
-            title: `${called} — ${dayTitle(day)}`, path: `${base}/${day}`,
-            robots: page.messages.length ? 'index, follow' : 'noindex, follow',
+            title: `${called} — ${dayTitle(day)}`, path: `${base}/${day}`, robots,
             description: `${heading} on ${day}, from the public OpenVibe.Chat archive: ${page.messages.length ? `the day's messages, oldest first` : 'no archived messages this day'}.`,
-            cache, lines: page.messages,
+            lines: page.messages,
             jsonLd: [{
                 '@context': 'https://schema.org', '@type': 'DiscussionForumPosting',
                 headline: jsonLdHeadline || `${heading} — ${day}`, url: `${site}${base}/${day}`,
                 datePublished: `${day}T00:00:00.000Z`, inLanguage: 'en',
                 author: { '@type': 'Organization', name: 'OpenVibe.Chat', url: site },
                 ...(comments.length ? { comment: comments } : {}),
+                ...(list.mentions.length ? { mentions: linker.jsonLd(list.mentions) } : {}),
             }],
             body: (eyebrow ? `<p class="ov-logs-eyebrow">${eyebrow}</p>` : '') + `<h1>${esc(called)}</h1>`
                 + `<p class="ov-logs-sub">${esc(dayTitle(day))}, oldest first. ${zoneNote(tz)}</p>`
-                + (page.messages.length ? messageList(page.messages, { tz, place: placeOf(page.messages[0]).key }) : '<p class="ov-logs-empty">No public archived messages this day.</p>')
+                + list.html
                 + dayNav(base, day, page.nextCursor, tz),
         });
     }
@@ -253,15 +273,16 @@ function createLogRoutes({ config }) {
         const { person, messages: rows, nextCursor } = await archive.personPage(name, { platform, limit: 100, cursor: req.query.cursor || undefined });
         const page = { messages: rows, nextCursor };
         const who = person.displayName || name;
+        const robots = person.counts.total ? 'index, follow' : 'noindex, follow';
         return send(req, res, {
             title: `${who} in the chat archive`, path: `/logs/u/${encodeURIComponent(name)}`,
             lines: page.messages, subjects: [person.subjectId],
-            robots: person.counts.total ? 'index, follow' : 'noindex, follow',
+            robots,
             description: `${esc(who)} has ${person.counts.total} public archived message${person.counts.total === 1 ? '' : 's'} on OpenVibe.Chat.`,
             body: (person.platform ? `<p class="ov-logs-eyebrow">${platformMark(person.platform)} ${esc(platformName(person.platform))}</p>` : '')
                 + `<h1>${esc(who)}</h1>`
                 + `<p class="ov-logs-sub">${person.counts.total.toLocaleString('en-US')} public archived message${person.counts.total === 1 ? '' : 's'}${person.kind === 'deleted' ? ' (account deleted)' : ''}, newest first. ${zoneNote(tzOf(req))}</p>`
-                + (page.messages.length ? messageList(page.messages, { tz: tzOf(req) }) : '<p class="ov-logs-empty">Nothing public is archived for this name.</p>')
+                + (page.messages.length ? messageList(page.messages, { tz: tzOf(req), texts: prose(page.messages, robots).texts }) : '<p class="ov-logs-empty">Nothing public is archived for this name.</p>')
                 + `<nav class="ov-logs-nav" aria-label="More">`
                 + (page.nextCursor ? chip(`?cursor=${encodeURIComponent(page.nextCursor)}${platform ? `&platform=${encodeURIComponent(platform)}` : ''}${tzOf(req) ? `&tz=${encodeURIComponent(tzOf(req))}` : ''}`, 'arrow-down', 'Older messages') : '')
                 + chip(`/logs${tzQuery(tzOf(req))}`, 'list', 'All chat logs') + '</nav>',
@@ -320,6 +341,8 @@ function createLogRoutes({ config }) {
         const said = typeof req.query.removal === 'string' && Object.hasOwn(answers, req.query.removal) ? answers[req.query.removal] : '';
         const note = said ? `<p class="ov-logs-note" role="status">${said}</p>` : '';
         const tz = tzOf(req);
+        const named = prose([m], 'index, follow').mentions; // the line's own terms, not its neighbours'
+        const around = [...found.before, m, ...found.after];
         const place = placeOf(m, tz), who = m.author.name || 'guest', by = authorHref(m.author, tz);
         const quoted = m.text.length > 110 ? `${m.text.slice(0, 107).trimEnd()}…` : m.text;
         // "It is mine" on a relayed line that can prove itself opens /logs/mine with the name filled in; the other reasons stay a request.
@@ -336,12 +359,13 @@ function createLogRoutes({ config }) {
             + `<button type="submit">Send removal request</button></form></details>`;
         return send(req, res, {
             actor, title: `${who}: “${quoted}”`, path: `/logs/m/${m.ref}`, robots: 'index, follow',
-            lines: [...found.before, m, ...found.after],
+            lines: around,
             description: `A public ${where}${place.platform ? ` in ${place.name} on ${platformName(place.platform)}` : ''}, ${whenWords(m.timestamp, tz)}${tz ? '' : ' UTC'}, with the chat around it.`,
             jsonLd: [{
                 '@context': 'https://schema.org', '@type': 'Comment', text: m.text,
                 datePublished: isoOf(m.timestamp), url: `${site}/logs/m/${m.ref}`,
                 author: { '@type': 'Person', name: m.author.name || 'guest' },
+                ...(named.length ? { mentions: linker.jsonLd(named) } : {}),
             }],
             body: `<h1 class="ov-logs-vh">A line by ${esc(who)}</h1>`
                 + `<figure class="ov-logs-quote"><figcaption class="ov-logs-by"><b>${by ? `<a href="${esc(by)}">${esc(who)}</a>` : esc(who)}</b>`
@@ -351,7 +375,7 @@ function createLogRoutes({ config }) {
                 + (by ? chip(by, 'user', `Everything from ${who}`) : '') + (place.href ? chip(place.href, 'calendar', 'The whole day') : '') + '</div></figure>'
                 + (originFor(actor) ? originHtml(m, found.origin, place, tz) : '')
                 + `<h2>${icon('chat')} The chat around it</h2>`
-                + messageList([...found.before, m, ...found.after], { tz, place: place.key, target: m.ref })
+                + messageList(around, { tz, place: place.key, target: m.ref, texts: prose(around, 'index, follow').texts })
                 + `<p class="ov-logs-sub" style="margin-top:1rem">${zoneNote(tz)}</p>`
                 + removalForm,
         });
@@ -431,7 +455,7 @@ function createLogRoutes({ config }) {
         const rows = await blackouts.list();
         const said = { added: 'Covered. Every page, the search and the open data hide it from now on.', words: `Write ${MIN} to ${MAX} characters.`, full: 'The list is full. Take something off it first.', removed: 'Uncovered.' }[req.query.done];
         return send(req, res, {
-            title: 'Covered words', path: '/logs/blackouts', robots: 'noindex, nofollow', description: 'Words the public chat log covers.',
+            title: 'Covered words', path: '/logs/blackouts', robots: 'noindex, nofollow', description: 'Words the public chat log covers.', cache: 'no-store',
             body: `<h1>Covered words</h1><p class="ov-logs-sub">A real name, an address, a number. The line stays in the log and these words get a black bar, wherever the log is shown or searched. Only administrators see this list.</p>`
                 + (said ? `<p class="ov-logs-note" role="status">${esc(said)}</p>` : '')
                 + `<form class="ov-logs-form" method="post" action="/logs/blackouts"><label class="f">Words to cover <input type="text" name="words" required minlength="${MIN}" maxlength="${MAX}" autocomplete="off"></label>`
@@ -484,7 +508,8 @@ function createLogRoutes({ config }) {
     }
     const nameOf = (v) => { const n = String(v == null ? '' : v).trim(); return n && [...n].length <= 80 && !/[\x00-\x1f\x7f]/.test(n) ? n : null; };
     const minePath = (pf, name) => `/logs/mine/${pf}/${encodeURIComponent(nameKeyOf(name))}`;
-    const mineSend = (req, res, o) => send(req, res, { actor: req.mineActor, robots: 'noindex, nofollow', path: '/logs/mine', styles: [MINE_CSS], title: 'Your lines in the log', description: 'Take your own lines out of the public chat log.', ...o });
+    // A person's own page (their names, their lines, their AI notes) is not a public page: nothing keeps it, not even this browser.
+    const mineSend = (req, res, o) => send(req, res, { actor: req.mineActor, robots: 'noindex, nofollow', path: '/logs/mine', styles: [MINE_CSS], title: 'Your lines in the log', description: 'Take your own lines out of the public chat log.', ...o, cache: 'no-store' });
     const askPerson = (ref) => ref ? chip(`/logs/m/${encodeURIComponent(ref)}#request-removal`, 'flag', 'Ask a person instead') : '';
     const issueLimit = rateLimit({ windowMs: 60 * 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false, message: 'Too many codes from this address, try again later' });
 

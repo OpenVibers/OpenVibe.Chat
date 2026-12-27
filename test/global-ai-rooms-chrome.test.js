@@ -156,6 +156,10 @@ function mockWire() {
                 const view = (code) => pg.evaluate(code);
                 await b.eventually(async () => assert.match(await view("document.getElementById('oc-feed').dataset.aiHeard"), /(^| )\*=\?( |$)/), { timeout: 6000 });
                 assert.equal(await view("document.querySelectorAll('#oc-feed > .oc-global-ai-fold, #oc-feed > .oc-global-room[data-ai-folded]').length"), 0);
+                // The page opens at its newest line, the day and where lines (chat-shell.js, after chat.js) drawn: N's line,
+                // arriving there, is not news, on any machine's fonts.
+                assert.ok(await view("(() => { const f = document.getElementById('oc-feed'); return f.scrollHeight - f.scrollTop - f.clientHeight < 2; })()"),
+                    'the page opens at its newest line');
                 await view('receiveChat(' + JSON.stringify(frame(rooms.n, ++nextId, 'First one here', true)) + ')');
                 assert.deepEqual(await view(`(() => { const card = document.querySelector('#oc-feed > .oc-global-room[data-room-subject="${rooms.n.subject}"]');
                     return { card: !!card, folded: !!card && card.hasAttribute('data-ai-folded'), line: !!document.querySelector('#oc-feed > .oc-global-ai-fold') }; })()`),

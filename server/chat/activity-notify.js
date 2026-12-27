@@ -222,17 +222,38 @@ async function doClear(user, ids) {
     return marked;
 }
 
-/** Clear the notifications of the rows that were read, in the background (settled() waits for it). */
+/**
+ * Clear the notifications of the rows that were read, in the background (settled() waits for it). The Network's count
+ * drops with them, so the person's cached count is dropped, and a count asked for meanwhile waits for the clear
+ * (networkUnread): the dot does not keep showing what was just read.
+ */
 function clear(user, ids) {
+    forget(user && user.id, user && user.subject_id);
     const p = doClear(user, ids).catch((err) => { console.warn(`[Activity] clear: ${err && err.message}`); return 0; })
-        .finally(() => pending.delete(p));
+        .finally(() => { pending.delete(p); forget(user && user.id, user && user.subject_id); });
     pending.add(p);
-    return p;
+    return track(user && user.id, p);
 }
 
 const UNREAD_TTL_MS = 15_000;
 const UNREAD_FAIL_MS = 10_000;
 const unreadCache = new Map();
+// The clears and withdrawals on their way to the Network, by person (Chat's user id).
+const changing = new Map();
+const track = (userId, p) => {
+    const key = String(Number(userId) || '');
+    if (!Number(key)) return p;
+    if (!changing.has(key)) changing.set(key, new Set());
+    const set = changing.get(key);
+    set.add(p);
+    p.finally(() => { set.delete(p); if (!set.size && changing.get(key) === set) changing.delete(key); }).catch(() => {});
+    return p;
+};
+/** Drop a person's cached Network count (it is keyed by subject, else by user id). */
+function forget(userId, subjectId) {
+    if (Number(userId)) unreadCache.delete(String(Number(userId)));
+    if (subjectId) unreadCache.delete(String(subjectId));
+}
 
 /**
  * The person's unread count on the Network — the number the menu's bell shows. → the count, or null when the Network
@@ -240,6 +261,18 @@ const unreadCache = new Map();
  */
 async function networkUnread(actor) {
     if (!actor || actor.kind !== 'user' || !actor.token) return null;
+    // A read or a withdrawal on its way to the Network: its count is the one from before it until it lands. Wait for
+    // it as long as a count may take; one still on its way leaves the dot to Chat's own count, which already has it.
+    const busy = changing.get(String(Number(actor.user && actor.user.id) || ''));
+    if (busy && busy.size) {
+        let timer;
+        const landed = await Promise.race([
+            Promise.allSettled([...busy]).then(() => true),
+            new Promise((ok) => { timer = setTimeout(() => ok(false), 1500); if (timer.unref) timer.unref(); }),
+        ]);
+        clearTimeout(timer);
+        if (!landed) return null;
+    }
     const key = String((actor.user && actor.user.subject_id) || actor.user.id);
     const hit = unreadCache.get(key);
     if (hit && Date.now() - hit.at < (hit.value == null ? UNREAD_FAIL_MS : UNREAD_TTL_MS)) return hit.value;
@@ -251,9 +284,12 @@ async function networkUnread(actor) {
             signal: AbortSignal.timeout(1500),
         });
         if (res.ok) {
+            // The Network answers { ok: true, count } (OpenVibe.Network server/notifications/routes.js). Only a whole,
+            // non-negative number is a count: a 200 with no body, an empty, a negative, a fraction or a string is no
+            // answer (null, Chat's own count), never zero (that would hide the dot of unread activity).
             const body = await res.json().catch(() => null);
-            const n = Number(body && body.unread);
-            if (Number.isFinite(n) && n >= 0) value = n;
+            const n = body && typeof body === 'object' ? body.count : undefined;
+            if (Number.isSafeInteger(n) && n >= 0) value = n;
         }
     } catch { value = null; }
     if (unreadCache.size > 500) unreadCache.clear();
@@ -312,7 +348,7 @@ function withdrawLater(userId, opts) {
     const p = withdraw(userId, opts).catch((err) => { console.warn(`[Activity] withdraw: ${err && err.message}`); return 0; })
         .finally(() => pending.delete(p));
     pending.add(p);
-    return p;
+    return track(userId, p);
 }
 
 /** Tests: forget the cached unread counts. */

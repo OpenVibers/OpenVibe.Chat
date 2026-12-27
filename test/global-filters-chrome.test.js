@@ -35,10 +35,10 @@ async function checkTransitions(page, doc, label) {
                 const next = buttons.find(button => button.dataset.roomFilter === '${to}');
                 const canvas = doc.createElement('canvas').getContext('2d', { willReadFrequently: true });
                 const sample = () => buttons.map(button => {
-                    const style = view.getComputedStyle(button);
+                    const style = view.getComputedStyle(button.querySelector('.oc-global-filter-label'));
                     canvas.fillStyle = view.getComputedStyle(doc.documentElement).getPropertyValue('--bg-primary').trim();
                     canvas.fillRect(0, 0, 1, 1);
-                    canvas.fillStyle = view.getComputedStyle(button, '::before').backgroundColor;
+                    canvas.fillStyle = style.backgroundColor;
                     canvas.fillRect(0, 0, 1, 1);
                     const fill = [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3);
                     canvas.fillStyle = style.color;
@@ -156,10 +156,10 @@ const server = http.createServer((req, res) => {
                     }),
                     selections: buttons.map((button, index) => {
                         button.click();
-                        const pill = view.getComputedStyle(button, '::before');
+                        const pill = view.getComputedStyle(button.querySelector('.oc-global-filter-label'));
                         return { id: button.dataset.roomFilter, state: doc.getElementById('oc-feed').dataset.roomFilter,
                             pressed: buttons.every((other, otherIndex) => other.getAttribute('aria-pressed') === String(index === otherIndex)),
-                            height: pill.height, fill: pill.backgroundColor, text: view.getComputedStyle(button).color };
+                            height: pill.height, fill: pill.backgroundColor, text: pill.color };
                     }),
                     globalRow: view.getComputedStyle(doc.querySelector('.oc-msg')).display,
                 };

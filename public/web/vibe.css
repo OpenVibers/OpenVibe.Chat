@@ -73,6 +73,21 @@ html:has(> body.oc-embedded .vb-wrap .vbk) { overflow: hidden; }
 .vb-pop button { padding: 8px 12px; border-radius: 10px; border: 1px solid var(--oc-line); background: var(--oc-panel-2); color: var(--oc-text); font: inherit; cursor: pointer; }
 .vb-pop .vb-danger { width: 100%; color: var(--oc-red); border-color: color-mix(in srgb, var(--oc-red) 45%, var(--oc-line)); background: transparent; }
 .vb-pop .vb-danger:hover { background: color-mix(in srgb, var(--oc-red) 12%, transparent); }
+/* Read aloud (public/web/vibe-speak.js): on/off, where the voice comes from, the voice, the speed, Try it. */
+.vb-pop:has(.vb-speak) { max-height: calc(100dvh - 90px); overflow-y: auto; overscroll-behavior: contain; }
+.vb-speak { display: grid; gap: 8px; margin: 0; padding: 0 0 10px; border: 0; border-bottom: 1px solid var(--oc-line); min-width: 0; }
+.vb-speak[hidden] { display: none; }
+.vb-speak legend { padding: 0 0 6px; font-weight: 650; }
+.vb-speak label { display: grid; gap: 4px; font-size: .8rem; color: var(--oc-muted); min-width: 0; }
+.vb-speak .vb-speak-on { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: .9rem; color: var(--oc-text); cursor: pointer; }
+.vb-speak .vb-speak-on input { width: 20px; height: 20px; margin: 0; accent-color: var(--oc-accent); }
+.vb-speak select { min-height: 44px; min-width: 0; width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--oc-line); background: var(--oc-bg); color: var(--oc-text); font: inherit; }
+.vb-speak button { min-height: 44px; justify-self: start; }
+.vb-speak-note { margin: 0; font-size: .8rem; color: var(--oc-muted); overflow-wrap: anywhere; }
+.vb-speak-stop[hidden], .vb-actions[hidden] { display: none; }
+.vb-speak-stop { color: var(--oc-accent); }
+.vb-speak-stop svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+@media (pointer: coarse) { .vbk .vb-speak-stop { width: 44px; height: 44px; } }
 
 /* Vibe's mark, beside the welcome's greeting. */
 .vb-mark {

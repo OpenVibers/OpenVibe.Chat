@@ -136,6 +136,150 @@ t('transient events do not persist; a stream-event needs a real stream', async (
     assert.strictEqual(wrongTarget.status, 400, wrongTarget.text);
 });
 
+// A fresh broadcast root per test: streamId's own earlier rows are the first part of no chain here.
+const newRoot = async () => {
+    const root = h.addStream(streamer.id, channelId);
+    await h.ctx.refreshStream(root);
+    return root;
+};
+// Live joins a part to a chain (streams.broadcast_id = the first part's id) and Chat's projection learns it.
+const chain = async (root, ...parts) => {
+    for (const id of [root, ...parts]) { h.live.streams.get(id).broadcast_id = root; await h.ctx.refreshStream(id); }
+};
+
+t('the broadcast_id migration is numbered after main\'s 0133-0138, and no two migrations share a number', async () => {
+    const fs = require('fs');
+    const path = require('path');
+    const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
+    const seen = new Map();
+    for (const f of files) {
+        const n = f.slice(0, 4);
+        assert.ok(!seen.has(n), `two migrations numbered ${n}: ${seen.get(n)} and ${f}`);
+        seen.set(n, f);
+    }
+    // Main has 0133 (channel send receipts) and 0134-0138 (the Global timeline): a broadcast migration at or below them is
+    // refused as older than applied.
+    const mine = files.filter((f) => /_(?:ctx_streams_broadcast_id|chat_timeline_broadcast_idx|ctx_streams_broadcast_idx)\.sql$/.test(f));
+    assert.strictEqual(mine.length, 3, 'the broadcast_id column and its two indexes');
+    for (const f of mine) assert.ok(Number(f.slice(0, 4)) >= 139, `${f} is numbered after 0138`);
+});
+
+t('events attach to the broadcast chain: a resumed part replays the whole broadcast timeline', async () => {
+    const se = require('../server/chat/stream-events');
+    const root = await newRoot();
+    const part2 = h.addStream(streamer.id, channelId);
+    await h.ctx.refreshStream(part2);
+    await se.record(root, { kind: 'device', device: 'desktop', timestamp: '2026-12-17T11:00:00.000Z' }, { broadcastId: root });
+    await se.record(part2, { kind: 'reconnect', gap_s: 25, timestamp: '2026-12-17T11:05:00.000Z' }, { broadcastId: root });
+    const own = await se.forStream(part2);
+    assert.deepStrictEqual(own.map((e) => e.kind), ['reconnect'], 'without the chain key a part sees only its own events');
+    const all = await se.forStream(part2, { broadcastId: root });
+    assert.deepStrictEqual(all.map((e) => [e.kind, e.stream_id, e.broadcast_id]), [['device', root, root], ['reconnect', part2, root]], 'with the chain key both parts replay as one broadcast');
+});
+
+t('the chain key is an indexed column: exact, not a LIKE over detail', async () => {
+    const idx = await h.db.get("SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_chat_tl_broadcast'");
+    assert.ok(idx && /broadcast_id/.test(idx.indexdef), 'chat_timeline_events has an index on broadcast_id');
+    assert.ok(await h.db.get("SELECT 1 AS ok FROM pg_indexes WHERE indexname = 'idx_ctx_streams_broadcast'"), 'ctx_streams has an index on broadcast_id');
+    const base = Date.parse('2026-12-17T13:00:00.000Z');
+    const ins = async (bid, i, { column = true } = {}) => {
+        const iso = new Date(base + i * 1000).toISOString();
+        const detail = JSON.stringify({ kind: 'orientation', orientation: 'portrait', timestamp: iso, ...(column ? {} : { broadcast_id: bid }) });
+        await h.db.run("INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind, broadcast_id) VALUES ('stream', ?, ?, 'orientation', ?, 'stream-event', ?)",
+            [streamId, iso.slice(0, 23).replace('T', ' '), detail, column ? bid : null]);
+        return iso;
+    };
+    // Ten id-123 rows first would crowd a LIMIT-5 page for id 12 under a prefix match; a detail-only
+    // "broadcast_id":12 text (no column) is not a stamp and is not matched either.
+    for (let i = 0; i < 10; i++) await ins(123, i);
+    await ins(12, 10, { column: false });
+    const a = await ins(12, 11);
+    const b = await ins(12, 12);
+    const rows = await h.db.getStreamEventsByBroadcast(12, { limit: 5 });
+    assert.deepStrictEqual(rows.map((r) => [Number(r.broadcast_id), JSON.parse(r.detail).timestamp]), [[12, a], [12, b]], 'only stamped id-12 rows, in ts order');
+    const rows123 = await h.db.getStreamEventsByBroadcast(123, { limit: 5 });
+    assert.strictEqual(rows123.length, 5);
+    assert.ok(rows123.every((r) => Number(r.broadcast_id) === 123), 'id 123 still finds its own rows');
+});
+
+t('rows stored before the stamp still join the chain: the first part before Live set the id, a part before the sync', async () => {
+    const root = await newRoot();
+    const part2 = h.addStream(streamer.id, channelId);
+    await h.ctx.refreshStream(part2);
+    // Neither part carries broadcast_id yet: the root's device event and part 2's reconnect are stored unstamped.
+    const r1 = await post({ kind: 'device', device: 'phone', timestamp: '2026-12-17T15:00:00.000Z' }, 'stream-ev:early:root', { kind: 'stream', id: root });
+    assert.strictEqual(r1.status, 200, r1.text);
+    const r2 = await post({ kind: 'reconnect', gap_s: 9, timestamp: '2026-12-17T15:05:00.000Z' }, 'stream-ev:early:part2', { kind: 'stream', id: part2 });
+    assert.strictEqual(r2.status, 200, r2.text);
+    assert.strictEqual(r1.body.event.broadcast_id, undefined, 'nothing stamped before Live sets the chain');
+    // Live now chains the parts and a third part resumes; Chat's projection learns it.
+    const part3 = h.addStream(streamer.id, channelId);
+    await chain(root, part2, part3);
+    const r3 = await post({ kind: 'orientation', orientation: 'landscape', timestamp: '2026-12-17T15:10:00.000Z' }, 'stream-ev:early:part3', { kind: 'stream', id: part3 });
+    assert.strictEqual(r3.status, 200, r3.text);
+    assert.strictEqual(r3.body.event.broadcast_id, root);
+    const want = [['device', root], ['reconnect', part2], ['orientation', part3]];
+    const hist = await h.http('GET', `/api/chat/${part3}/history?limit=50`);
+    assert.strictEqual(hist.status, 200, hist.text);
+    assert.deepStrictEqual(hist.body.events.map((e) => [e.kind, e.stream_id]), want, 'history on part 3 has every part, stamped or not');
+    const rep = await h.http('GET', `/api/chat/${part3}/replay?from=${encodeURIComponent('2026-12-17T15:00:00.000Z')}&to=${encodeURIComponent('2026-12-17T15:20:00.000Z')}`);
+    assert.strictEqual(rep.status, 200, rep.text);
+    assert.deepStrictEqual(rep.body.events.map((e) => [e.kind, e.stream_id]), want, 'replay on part 3 too');
+    const ev = await h.http('GET', `/api/chat/${part3}/events`);
+    assert.strictEqual(ev.status, 200, ev.text);
+    assert.deepStrictEqual(ev.body.events.map((e) => [e.kind, e.stream_id]), want, 'events on part 3 too');
+    // Another broadcast's part never joins: a stream outside the chain keeps its own timeline.
+    const other = await newRoot();
+    const lone = await h.http('GET', `/api/chat/${other}/events`);
+    assert.deepStrictEqual(lone.body.events, []);
+});
+
+t('a retry under a new key reports the stored row, never a stamp it did not write', async () => {
+    const root = await newRoot();
+    const part2 = h.addStream(streamer.id, channelId);
+    await h.ctx.refreshStream(part2);
+    const frame = { kind: 'reconnect', gap_s: 30, timestamp: '2026-12-17T16:00:00.000Z' };
+    const first = await post(frame, 'stream-ev:retry:a', { kind: 'stream', id: part2 });
+    assert.strictEqual(first.status, 200, first.text);
+    await chain(root, part2);
+    // Same time and kind, new key, now with a chain: it lands on the first (unstamped) row.
+    const again = await post(frame, 'stream-ev:retry:b', { kind: 'stream', id: part2 });
+    assert.strictEqual(again.status, 200, again.text);
+    assert.strictEqual(again.body.id, first.body.id, 'the same stored row');
+    assert.strictEqual(again.body.event.broadcast_id, undefined, 'the reply (and the frame delivered from it) carries no broadcast_id');
+    const stored = await h.db.get('SELECT broadcast_id FROM chat_timeline_events WHERE id = ?', [again.body.id]);
+    assert.strictEqual(stored.broadcast_id, null, 'because the stored row was never stamped');
+});
+
+t('production ingress stamps Live broadcast chain and replay/history/events merge resumed parts', async () => {
+    const root = await newRoot();
+    const part2 = h.addStream(streamer.id, channelId, { broadcast_id: root });
+    await chain(root, part2);
+    assert.strictEqual(Number((await h.ctx.ensureStream(part2)).broadcast_id), root, 'Chat projection carries Live broadcast_id');
+
+    // Production ingress path (no manual broadcastId option): the trusted stream projection supplies the chain.
+    const r1 = await post({ kind: 'device', device: 'desktop', timestamp: '2026-12-17T14:00:00.000Z' }, 'stream-ev:prod:root', { kind: 'stream', id: root });
+    assert.strictEqual(r1.status, 200, r1.text);
+    assert.strictEqual(r1.body.event.broadcast_id, root, 'root production event stamped from stream projection');
+    const r2 = await post({ kind: 'reconnect', gap_s: 12, timestamp: '2026-12-17T14:05:00.000Z' }, 'stream-ev:prod:part2', { kind: 'stream', id: part2 });
+    assert.strictEqual(r2.status, 200, r2.text);
+    assert.strictEqual(r2.body.event.broadcast_id, root, 'resumed part production event stamped with the broadcast chain');
+    const stored = await h.db.get('SELECT broadcast_id FROM chat_timeline_events WHERE id = ?', [r2.body.id]);
+    assert.strictEqual(Number(stored.broadcast_id), root, 'the stored row carries broadcast_id');
+
+    // The three production reads (history, replay, events) request the chain and return both parts in order.
+    const want = [['device', root], ['reconnect', root]];
+    const hist = await h.http('GET', `/api/chat/${part2}/history?limit=50`);
+    assert.strictEqual(hist.status, 200, hist.text);
+    assert.deepStrictEqual(hist.body.events.map((e) => [e.kind, e.broadcast_id]), want, 'history on part 2 includes part 1 event');
+    const rep = await h.http('GET', `/api/chat/${part2}/replay?from=${encodeURIComponent('2026-12-17T14:00:00.000Z')}&to=${encodeURIComponent('2026-12-17T14:10:00.000Z')}`);
+    assert.strictEqual(rep.status, 200, rep.text);
+    assert.deepStrictEqual(rep.body.events.map((e) => [e.kind, e.broadcast_id]), want, 'replay on part 2 includes part 1 event');
+    const ev = await h.http('GET', `/api/chat/${part2}/events`);
+    assert.strictEqual(ev.status, 200, ev.text);
+    assert.deepStrictEqual(ev.body.events.map((e) => [e.kind, e.broadcast_id]), want, 'events on part 2 includes part 1 event');
+});
+
 t('a frame may carry the broadcast chain key: it persists, delivers, and bad keys are refused', async () => {
     const frame = { kind: 'device', name: 'Alex', device: 'phone', from_device: 'desktop', timestamp: '2026-12-17T12:30:00.000Z', broadcast_id: streamId };
     const r = await post(frame, 'stream-ev:chain:1');
@@ -149,6 +293,25 @@ t('a frame may carry the broadcast chain key: it persists, delivers, and bad key
         const refused = await post({ ...frame, broadcast_id: bad, timestamp: '2026-12-17T12:31:00.000Z' }, `stream-ev:chain:bad:${++n}`);
         assert.strictEqual(refused.status, 400, `broadcast_id ${bad} refused`);
     }
+});
+
+t('a chain key in the frame stamps the row: a part Chat has not synced yet still joins its broadcast', async () => {
+    const root = await newRoot();
+    await chain(root);
+    // Part 2 is new to Chat's projection (no broadcast_id there yet); Live's frame names the chain.
+    const part2 = h.addStream(streamer.id, channelId);
+    await h.ctx.refreshStream(part2);
+    const r0 = await post({ kind: 'device', device: 'desktop', timestamp: '2026-12-17T17:00:00.000Z' }, 'stream-ev:frame:root', { kind: 'stream', id: root });
+    assert.strictEqual(r0.status, 200, r0.text);
+    const r = await post({ kind: 'reconnect', gap_s: 7, timestamp: '2026-12-17T17:05:00.000Z', broadcast_id: root }, 'stream-ev:frame:part2', { kind: 'stream', id: part2 });
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.body.event.broadcast_id, root, 'the reply (and the frame delivered from it) carries the frame\'s key');
+    const stored = await h.db.get('SELECT broadcast_id, detail FROM chat_timeline_events WHERE id = ?', [r.body.id]);
+    assert.strictEqual(Number(stored.broadcast_id), root, 'the column is stamped, not only the detail');
+    assert.strictEqual(JSON.parse(stored.detail).broadcast_id, root);
+    const ev = await h.http('GET', `/api/chat/${root}/events`);
+    assert.strictEqual(ev.status, 200, ev.text);
+    assert.deepStrictEqual(ev.body.events.map((e) => [e.kind, e.stream_id]), [['device', root], ['reconnect', part2]], 'the broadcast\'s timeline has part 2');
 });
 
 t.run(async () => {
