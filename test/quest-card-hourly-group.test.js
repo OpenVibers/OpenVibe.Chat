@@ -6,12 +6,12 @@ const { boot, suite } = require('./helpers');
 const t = suite('quest-card-hourly-group');
 const SECRET = 'q'.repeat(64);
 let h, person, first, group;
-const event = (at, who = person, title = 'Go live') => {
+const event = (at, who = person, title = 'Go live', rewards = ['25 XP', 'Badge: On air']) => {
     const completion = `qcp_${ids.ulid()}`;
     return { event_id: ids.newId('event'), event_type: 'quest.completed', version: 1, source: 'quest', visibility: 'public',
         actor: { type: 'user', id: who }, subject: { type: 'achievement', id: `${who}~${Math.floor(Date.parse(at) / 3600000)}` }, timestamp: at,
         payload: { person: who, completion_id: completion, completed_at: at, group_id: `${who}~${Math.floor(Date.parse(at) / 3600000)}`,
-            achievement: { id: completion, kind: 'quest', title, url: 'https://openvibe.quest/quests/' + title.toLowerCase().replace(/[^a-z0-9]+/g, '-'), image: null, rewards: ['25 XP', 'Badge: On air'] } } };
+            achievement: { id: completion, kind: 'quest', title, url: 'https://openvibe.quest/quests/' + title.toLowerCase().replace(/[^a-z0-9]+/g, '-'), image: null, rewards } } };
 };
 const deliver = (ev) => { const raw = JSON.stringify({ event: ev, seq: 1 }); return h.http('POST', '/internal/events', { raw, headers: { 'Content-Type': 'application/json', ...signDeliveryHeaders(raw, SECRET) } }); };
 t('first completion creates one global announcement and replay does not add another', async () => {
@@ -72,7 +72,8 @@ function client(latest, { enhanced = true, draw = null, CustomEvent: Custom = nu
         const post = { dispatchEvent(e) { if (e.type === 'ov-achievement-data') r.items = e.detail.achievements; },
             querySelectorAll(sel) {
                 if (sel !== '.ovfd-achievement-item') return [];
-                return r.items.map((a) => ({ querySelector: (s) => s === '.ovfd-achievement-info > b' ? { textContent: a.title } : s === '.ovfd-achievement-try' ? { getAttribute: () => new URL(a.url).href } : null }));
+                return r.items.map((a) => ({ querySelector: (s) => s === '.ovfd-achievement-info > b' ? { textContent: a.title } : s === '.ovfd-achievement-try' ? { getAttribute: () => new URL(a.url).href } : null,
+                    querySelectorAll: (s) => s === '.ovfd-achievement-rewards > li' ? (a.rewards || []).map((x) => ({ textContent: x })) : [] }));
             } };
         const host = quest ? { attr: JSON.stringify(ev.card), getAttribute() { return this.attr; }, setAttribute(_, v) { this.attr = v; },
             querySelector(sel) { return sel === '.ovfd-post' && enhanced ? post : null; } } : null;
@@ -253,6 +254,8 @@ function sharedPage() {
                 const item = document.createElement('div'); item.className = 'ovfd-achievement-item';
                 const info = document.createElement('div'); info.className = 'ovfd-achievement-info';
                 const b = document.createElement('b'); b.textContent = a.title; info.appendChild(b);
+                const rewards = document.createElement('ul'); rewards.className = 'ovfd-achievement-rewards'; info.appendChild(rewards);
+                for (const x of (a.rewards || []).slice(0, 8)) { const li = document.createElement('li'); li.textContent = String(x).slice(0, 160); rewards.appendChild(li); }
                 const link = document.createElement('a'); link.className = 'ovfd-achievement-try'; link.href = new URL(a.url).href; info.appendChild(link);
                 item.appendChild(info); list.appendChild(item);
             }
@@ -274,7 +277,8 @@ function sharedPage() {
         return r;
     };
     const titles = (r) => [...(r ? r.querySelectorAll('.ovfd-achievement-item .ovfd-achievement-info > b') : [])].map((b) => b.textContent);
-    return { real: !!home, row, stream, titles, CustomEvent: window.CustomEvent };
+    const rewards = (r) => [...(r ? r.querySelectorAll('.ovfd-achievement-item') : [])].map((x) => [...x.querySelectorAll('.ovfd-achievement-rewards > li')].map((li) => li.textContent).join('+'));
+    return { real: !!home, row, stream, titles, rewards, CustomEvent: window.CustomEvent };
 }
 t('shared-grew-the-card: a late fold cannot hide a quest Shared\'s own stream added to the card on screen', async () => {
     const who = ids.newId('user'); h.addUser('streamed', { subject_id: who }); await h.ctx.sync();
@@ -319,6 +323,59 @@ t('shared-grew-the-card: a late fold cannot hide a quest Shared\'s own stream ad
     assert.strictEqual(shown().length, 5, 'Shared grows it again');
     c.frame(foldABDCE);
     assert.deepStrictEqual(shown(), ['Alpha', 'Bravo', 'Delta', 'Charlie', 'Echo'], 'the fold that matches the card on screen changes nothing');
+});
+// The review of 13da0185: Shared added C, a second completion of B's quest (the same title and link, its own id and
+// reward). Chat's late fold ABD has B but not C: matched by title and link it replaced C with B, and C's reward was gone.
+t('same-label-distinct-completion: a fold that has B is not taken for the C Shared drew with B\'s title and link', async () => {
+    const who = ids.newId('user'); h.addUser('twice', { subject_id: who }); await h.ctx.sync();
+    const start = Number((await h.db.get('SELECT MAX(id) AS id FROM chat_messages')).id) || 0;
+    const at = new Date(Date.now() + 9 * 3600000).toISOString(), key = `${who}~${Math.floor(Date.parse(at) / 3600000)}`;
+    const read = async () => { const r = await h.http('GET', `/api/chat/global/history?after_id=${start}&limit=100`); assert.strictEqual(r.status, 200, r.text); return r.body; };
+    const frames = [], broadcast = h.chatServer.broadcastGlobal;
+    h.chatServer.broadcastGlobal = async (f, o) => { frames.push(f); return broadcast.call(h.chatServer, f, o); };
+    const A = event(at, who, 'Alpha'), B = event(at, who, 'Bravo', ['25 XP']), C = event(at, who, 'Bravo', ['50 XP']), D = event(at, who, 'Delta');
+    assert.strictEqual(B.payload.achievement.url, C.payload.achievement.url, 'B and C are one quest');
+    assert.notStrictEqual(B.payload.completion_id, C.payload.completion_id, 'two completions of it');
+    let snapA;
+    try {
+        assert.strictEqual((await deliver(A)).body.outcome, 'announced');
+        snapA = await read();
+        for (const ev of [B, D, C]) assert.strictEqual((await deliver(ev)).body.outcome, 'folded');
+    } finally { h.chatServer.broadcastGlobal = broadcast; }
+    const [foldAB, foldABD, foldABDC] = frames.filter((f) => f.type === 'quest-card');
+    assert.deepStrictEqual(foldABDC.metadata.card.achievements.map((a) => a.id), [A, B, D, C].map((e) => e.payload.completion_id), 'Chat keeps both completions');
+    const id = Number((await h.db.get('SELECT id FROM chat_messages WHERE achievement_group = ?', [key])).id);
+    const settled = () => new Promise(setImmediate);
+
+    const page = sharedPage();
+    const c = client(start, { draw: page.row, CustomEvent: page.CustomEvent });
+    c.requests[0].respond(snapA);
+    await settled();
+    const shown = () => page.titles(c.rows.get(id)).map((t, i) => `${t}:${page.rewards(c.rows.get(id))[i]}`);
+    assert.deepStrictEqual(shown(), ['Alpha:25 XP+Badge: On air']);
+    page.stream(C);   // Shared's own stream drew C first
+    assert.deepStrictEqual(shown(), ['Alpha:25 XP+Badge: On air', 'Bravo:50 XP']);
+    c.frame(foldABD);
+    assert.deepStrictEqual(shown(), ['Alpha:25 XP+Badge: On air', 'Bravo:50 XP'], 'the late fold ABD keeps C and its reward (it was A, Bravo:25 XP, Delta)');
+    c.frame(foldAB);
+    assert.deepStrictEqual(shown(), ['Alpha:25 XP+Badge: On air', 'Bravo:50 XP'], 'AB is neither more nor C');
+    c.frame(foldABDC);
+    assert.deepStrictEqual(shown(), ['Alpha:25 XP+Badge: On air', 'Bravo:25 XP', 'Delta:25 XP+Badge: On air', 'Bravo:50 XP'], 'Chat\'s authoritative ABDC shows all four');
+    c.frame(foldABD);
+    assert.strictEqual(shown().length, 4, 'an older fold after it changes nothing');
+
+    // Before Shared draws the card, the row is replaced by a fold: only by one that keeps every completion it was given.
+    const plain = client(start, { enhanced: false });
+    plain.requests[0].respond(snapA);
+    await settled();
+    plain.frame(foldAB);
+    assert.deepStrictEqual(Array.from(plain.rows.get(id).items, (a) => a.id), [A, B].map((e) => e.payload.completion_id));
+    const other = JSON.parse(JSON.stringify(foldABDC));
+    other.metadata.card.achievements = other.metadata.card.achievements.filter((a) => a.id !== B.payload.completion_id);   // A, D, C: three, but not B
+    plain.frame(other);
+    assert.deepStrictEqual(Array.from(plain.rows.get(id).items, (a) => a.id), [A, B].map((e) => e.payload.completion_id), 'a copy without B does not replace the row that has B');
+    plain.frame(foldABDC);
+    assert.strictEqual(plain.rows.get(id).items.length, 4, 'the copy with every completion does');
 });
 t('shared-before-4.550: a live quest card keeps its link and throws nothing when Shared has no enhanceAchievements', async () => {
     const { parseHTML } = require('linkedom');
