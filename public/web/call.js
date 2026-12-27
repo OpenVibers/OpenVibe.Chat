@@ -189,7 +189,7 @@
   }
 
   // ---- Tiles ----------------------------------------------------------------------------------------------------------
-  function nameOf(p, id) { return (p.displayName || p.username || p.anonId || 'Guest') + (id === myPeerId ? ' (you)' : ''); }
+  function nameOf(p, id) { return (p.displayName || p.username || p.anonId || 'Anon') + (id === myPeerId ? ' (you)' : ''); }
   function initials(name) {
     var parts = String(name || '?').replace(/\(you\)$/, '').trim().split(/\s+/);
     return ((parts[0] || '?').charAt(0) + (parts.length > 1 ? parts[parts.length - 1].charAt(0) : '')).toUpperCase();
@@ -800,6 +800,9 @@
 
   function join() {
     var mine = ++attempt;
+    // A new call starts from the room's role, as the server seats every new socket: a mute or camera-off a moderator
+    // forced in an earlier call (before a kick, a refusal or a Leave) ends with that call (CHAT-UX-02).
+    forceMuted = !canTalk; forceCamOff = !canTalk;
     connecting = true; setButtons();
     status('Joining…');
     fetch('/api/chat/ice-servers', { credentials: 'same-origin' })

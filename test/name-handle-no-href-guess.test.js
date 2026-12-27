@@ -67,7 +67,9 @@ shown.length = 0;
 assert.strictEqual(tap(1), true, 'a tap on a renamed member opens the card');
 assert.strictEqual(tap(2), false, 'a tap on a /@-only name follows its own link');
 assert.strictEqual(tap(3), true, 'a tap on a decorated name opens the card');
-assert.deepStrictEqual(shown, ['newname', 'maticus'], `cards only by data-handle, none for a guessed handle (${JSON.stringify(shown)})`);
+// #963: a name with a data-handle opens the card by its immutable subject (data-subject), never by the handle a rename
+// can hand to someone else; a name without a data-handle still opens no card at all.
+assert.deepStrictEqual(shown, [RENAMED, DECOR], `cards only for names with a data-handle, by subject, none for a guessed handle (${JSON.stringify(shown)})`);
 
 // A line that arrives later (the live feed) is grouped the same way.
 (async () => {
@@ -83,6 +85,6 @@ assert.deepStrictEqual(shown, ['newname', 'maticus'], `cards only by data-handle
     shown.length = 0;
     assert.strictEqual(tap(6), false, 'a later /@-only name follows its own link');
     assert.strictEqual(tap(7), true, 'a later renamed member opens the card');
-    assert.deepStrictEqual(shown, ['newname'], 'only the data-handle card');
+    assert.deepStrictEqual(shown, [RENAMED], 'only the data-handle card, by its subject');
     console.log('name handle, no href guess: all checks passed');
 })().catch((e) => { console.error(e); process.exit(1); });

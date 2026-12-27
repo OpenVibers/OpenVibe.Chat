@@ -41,7 +41,7 @@ const seo = require('openvibe-shared/seo');
 const { renderPage, esc } = require('../web/layout');
 const {
     CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
-    platformMark, authorHref, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts,
+    platformMark, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts,
 } = require('./look');
 const { createChatArchive, timeBound, LOG_OFF_SETTLE_MIN } = require('./archive');
 const { createBlackouts, MIN, MAX, BAR } = require('./blackouts');
@@ -175,7 +175,7 @@ function createLogRoutes({ config, terms = null }) {
         const comments = page.messages.slice(0, 50).map((m) => ({
             '@type': 'Comment', text: m.text, datePublished: isoOf(m.timestamp),
             url: `${site}/logs/m/${m.ref}`,
-            author: { '@type': 'Person', name: (m.author && m.author.name) || 'guest' },
+            author: { '@type': 'Person', name: authorLabel(m.author) },
         }));
         const tz = tzOf(req);
         // An outside channel is a number; its name comes with the lines (the newest one of this page).
@@ -343,7 +343,7 @@ function createLogRoutes({ config, terms = null }) {
         const tz = tzOf(req);
         const named = prose([m], 'index, follow').mentions; // the line's own terms, not its neighbours'
         const around = [...found.before, m, ...found.after];
-        const place = placeOf(m, tz), who = m.author.name || 'guest', by = authorHref(m.author, tz);
+        const place = placeOf(m, tz), who = authorLabel(m.author), by = authorHref(m.author, tz);
         const quoted = m.text.length > 110 ? `${m.text.slice(0, 107).trimEnd()}…` : m.text;
         // "It is mine" on a relayed line that can prove itself opens /logs/mine with the name filled in; the other reasons stay a request.
         const actor = await viewerOf(req).catch(() => ({ kind: 'anonymous' }));
@@ -352,7 +352,7 @@ function createLogRoutes({ config, terms = null }) {
         const reasons = [['mine', 'It is mine'], ['about_me', 'It is about me'], ['private', 'It has private information'], ['illegal', 'It is illegal']].filter(([v]) => !own || v !== 'mine');
         const removalForm = `<details class="ov-logs-removal" id="request-removal"${req.query.removal ? ' open' : ''}><summary>${icon('flag')} Request removal</summary>`
             + note + (own ? `<div class="ov-logs-acts" style="margin:0 0 1rem">${chip(own, 'user', 'It is mine: take it out myself')}</div>` : '')
-            + `<p class="ov-logs-sub">Ask a moderator to remove this public message from the archive. Guests and relayed names can use this too: say why it should come down.</p>`
+            + `<p class="ov-logs-sub">Ask a moderator to remove this public message from the archive. Anons and relayed names can use this too: say why it should come down.</p>`
             + `<form class="ov-logs-form" method="post" action="/logs/m/${esc(m.ref)}/request-removal">${tz ? `<input type="hidden" name="tz" value="${esc(tz)}">` : ''}`
             + `<fieldset class="ov-logs-pick wide"><legend>Reason</legend>${reasons.map(([v, t], i) => `<label><input type="radio" name="reason" value="${v}"${i ? '' : ' checked'}>${t}</label>`).join('')}</fieldset>`
             + `<label class="f wide">Note (optional) <input type="text" name="note" maxlength="500"></label>`
@@ -364,7 +364,7 @@ function createLogRoutes({ config, terms = null }) {
             jsonLd: [{
                 '@context': 'https://schema.org', '@type': 'Comment', text: m.text,
                 datePublished: isoOf(m.timestamp), url: `${site}/logs/m/${m.ref}`,
-                author: { '@type': 'Person', name: m.author.name || 'guest' },
+                author: { '@type': 'Person', name: who },
                 ...(named.length ? { mentions: linker.jsonLd(named) } : {}),
             }],
             body: `<h1 class="ov-logs-vh">A line by ${esc(who)}</h1>`
@@ -495,7 +495,7 @@ function createLogRoutes({ config, terms = null }) {
         req.mineActor = actor;
         return next();
     }, () => next('router')));
-    const PLACES = [['rs', 'RobotStreamer'], ['kick', 'Kick'], ['twitch', 'Twitch'], ['youtube', 'YouTube'], ['guest', 'A guest name here']];
+    const PLACES = [['rs', 'RobotStreamer'], ['kick', 'Kick'], ['twitch', 'Twitch'], ['youtube', 'YouTube'], ['guest', 'An anon name here']];
     function ownerOf(req, res, mint = false) {
         const user = req.mineActor && req.mineActor.kind === 'user' ? req.mineActor.user : null;
         if (user && /^usr_/.test(String(user.subject_id || ''))) return user.subject_id;
@@ -532,7 +532,7 @@ function createLogRoutes({ config, terms = null }) {
         const plain = (status, h1, words) => mineSend(req, res, { status, body: `<h1>${esc(h1)}</h1><p class="ov-logs-sub">${esc(words)}</p><div class="ov-logs-acts">${askPerson(ref && ref.ref)}${chip('/logs/mine', 'arrow-left', 'Back')}</div>` });
         if (b.platform === 'guest' || b.platform === 'youtube') {
             return plain(200, 'This name cannot be proven here', b.platform === 'guest'
-                ? 'A guest name is not one person: anybody can type it. Open the line and use Request removal, and a person will read it.'
+                ? 'An anon name is not one person: anybody can type it. Open the line and use Request removal, and a person will read it.'
                 : 'Two people on YouTube can have the same name, so a code cannot tell them apart yet. Open the line and use Request removal, and a person will read it.');
         }
         if (!name || !pf) return plain(422, 'Type your name and pick where you chat', 'The name is the one people see beside your lines, up to 80 letters.');
