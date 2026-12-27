@@ -116,7 +116,7 @@ function mountRoomEmbedPages(router, { viewerOf, sameSite, config }) {
 
     router.get('/embed/room/:slug', async (req, res) => {
         const room = await rooms.bySlug(req.params.slug);
-        if (!(await embeddable(room))) return res.status(404).set('Cache-Control', 'no-store').type('html').send('<!DOCTYPE html><meta charset="utf-8"><title>Room not found</title><p style="font-family:system-ui;padding:16px">This room is not available here.</p>');
+        if (!(await embeddable(room))) return res.status(404).set('Cache-Control', 'no-store').type('html').send(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Room not found</title><link rel="stylesheet" href="${asset('embed.css')}"></head><body class="re-missing"><p class="re-notice">This room is not available here.</p></body></html>`);
         // rooms.history wears each author's cosmetics itself: one Live read, one deadline (rooms.js decorateRows).
         const msgs = await rooms.history(room, { limit: 50 });
         const members = (await rooms.publicRoom(room)).members;
