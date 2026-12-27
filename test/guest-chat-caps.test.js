@@ -18,13 +18,13 @@ t('the caps: per guest, its links, all guests, the next day', async () => {
     const c = createGuestCaps({ perDay: 3, linksPerDay: 1, allPerDay: 5, now: () => now });
     assert.strictEqual(c.take('203.0.113.1', 'hello'), null);
     assert.strictEqual(c.take('203.0.113.1', 'look https://openvibe.live/x'), null);
-    assert.match(c.take('203.0.113.1', 'and www.example.com too'), /Guests can share 1 links a day\. Sign in \(free\)/, 'the second link');
+    assert.match(c.take('203.0.113.1', 'and www.example.com too'), /Anons can share 1 links a day\. Sign in \(free\)/, 'the second link');
     assert.strictEqual(c.take('203.0.113.1', 'third'), null, 'a refused link did not count');
-    assert.match(c.take('203.0.113.1', 'fourth'), /That was today's 3 guest messages\. Sign in \(free\) to keep chatting\./);
+    assert.match(c.take('203.0.113.1', 'fourth'), /That was today's 3 anon messages\. Sign in \(free\) to keep chatting\./);
     assert.strictEqual(c.left('203.0.113.1'), 0);
     assert.strictEqual(c.take('203.0.113.2', 'another guest'), null, 'another guest has its own count');
     assert.strictEqual(c.take('203.0.113.3', 'a third guest'), null);
-    assert.match(c.take('203.0.113.4', 'a fourth guest'), /Guest chat is resting until tomorrow/, 'all guests: five a day here');
+    assert.match(c.take('203.0.113.4', 'a fourth guest'), /Anon chat is resting until tomorrow/, 'all guests: five a day here');
     assert.deepStrictEqual(c.stats(), { day: '2026-11-20', guests: 3, messages: 5 });
     now += 24 * 3600e3;
     assert.strictEqual(c.take('203.0.113.1', 'a new day'), null, 'the next day starts afresh');
@@ -51,8 +51,8 @@ t('a stream chat: a guest up to the cap, then the sign-in line; an account is ne
         await guest.next((m) => m.type === 'chat' && m.message === text);
     }
     guest.sendJson({ type: 'chat', message: 'guest three' });
-    const said = await guest.next((m) => m.type === 'system' && /guest messages/.test(String(m.message)));
-    assert.strictEqual(said.message, "That was today's 2 guest messages. Sign in (free) to keep chatting.");
+    const said = await guest.next((m) => m.type === 'system' && /anon messages/.test(String(m.message)));
+    assert.strictEqual(said.message, "That was today's 2 anon messages. Sign in (free) to keep chatting.");
     assert.ok(await guest.none((m) => m.type === 'chat' && m.message === 'guest three'), 'the third did not go out');
 
     const other = await h.ws({ ip: '198.51.100.62', stream });

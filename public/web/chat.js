@@ -1417,7 +1417,7 @@
       section('Live now', liveOnes);
       section('Here', rest);
       var extra = [];
-      if (last.anonCount) extra.push(last.anonCount + (last.anonCount === 1 ? ' guest' : ' guests'));
+      if (last.anonCount) extra.push(last.anonCount + (last.anonCount === 1 ? ' anon' : ' anons'));
       if (last.hiddenCount) extra.push(last.hiddenCount + ' keeping their name to themselves');
       if (extra.length) body.appendChild(el('p', 'oc-here-more', '+ ' + extra.join(' \u00b7 ')));
       if (!users.length && !extra.length) body.appendChild(el('p', 'oc-here-more', 'Just you for now.'));
