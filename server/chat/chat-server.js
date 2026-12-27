@@ -2901,12 +2901,34 @@ class ChatServer {
         // The same clip, in the voice the person equipped, on the speaker of the robot the channel is bound to (12-02),
         // a channel's !sound and a soundboard clip as well (12-03, the owner: "I don't think sound commands work on the
         // robot"), and a Mod's skip of the clip playing, or a clear, stops it there too.
-        if (owner && payload && payload.type === 'tts-audio') ctx.effects.robotSpeech(owner, payload);
+        if (owner && payload && payload.type === 'tts-audio') this._robotSpeech(owner, streamId, payload);
         else if (owner && payload && payload.type === 'soundboard-audio') this._robotSound(owner, payload);
         else if (owner && payload && (payload.type === 'audio-skip' || payload.type === 'audio-clear')) ctx.effects.robotSpeech(owner, { skip: true });
         if (streamId) return await this.broadcastToChannelRoom(owner, streamId, payload);
         if (channelUserId) await this.broadcastToChannelRoom(channelUserId, null, payload);
         return undefined;
+    }
+
+    /**
+     * A line's clip on the channel's robot. A robot has no device voice: a line the room reads with its own device voice
+     * (the chatter's AI allowance is spent, ./speech-allowance.js) is rendered here in the voice's local stand-in, as it
+     * sounded before the pause, and never asks Exchange (no paying subject). Never awaited by the room and never throws.
+     */
+    async _robotSpeech(owner, streamId, payload) {
+        try {
+            if (payload.audio || payload.engine !== 'browser') return await ctx.effects.robotSpeech(owner, payload);
+            const local = await ttsEngine.synthesize(payload.message, payload.voiceId || undefined, payload.username, await this._ttsMaxLength(streamId));
+            if (!local || !local.audio) return null;
+            return await ctx.effects.robotSpeech(owner, { ...payload, audio: local.audio, mimeType: local.mimeType });
+        } catch (err) {
+            console.warn(`[TTS] robot speech: ${String(err.message || '').slice(0, 160)}`);
+            return null;
+        }
+    }
+
+    /** The channel's configured TTS length (streamers can raise it up to 1200); undefined uses the site default. */
+    async _ttsMaxLength(streamId) {
+        try { return Number((await this._getChannelChatSettings(streamId)).tts_max_length) || undefined; } catch { return undefined; }
     }
 
     // streamId may be null for OFFLINE channel chat — pass channelUserId instead and
@@ -2993,8 +3015,7 @@ class ChatServer {
         // Honor the channel's configured TTS length (streamers can raise it up to 1200);
         // falls back to the site default when unset. Without this the server synth always
         // truncated at the global 200 even when the channel allowed more.
-        let ttsMaxOverride;
-        try { ttsMaxOverride = Number((await this._getChannelChatSettings(p.streamId)).tts_max_length) || undefined; } catch { /* use engine default */ }
+        const ttsMaxOverride = await this._ttsMaxLength(p.streamId);
 
         let result;
         // An admin-set voice wins over everything (12-02: it applied only to chatters with no equipped voice while

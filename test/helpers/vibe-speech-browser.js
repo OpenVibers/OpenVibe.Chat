@@ -38,7 +38,7 @@ function mount({ signedIn = true, store = {}, latest = 10, voices = [LOCAL], pag
         let settle, fail;
         const text = JSON.parse(init.body).text;
         const p = new Promise((res, rej) => { settle = res; fail = rej; });
-        const call = { url, text, init, aborted: false, ok: () => settle({ ok: true, headers: new Headers({ 'content-type': type }), blob: async () => ({ words: text }) }), fail: (e) => fail(e), allowance: () => settle({ ok: false, status: 402, json: async () => ({ code: 'ai.allowance_spent' }) }) };
+        const call = { url, text, init, aborted: false, ok: () => settle({ ok: true, headers: new Headers({ 'content-type': type }), blob: async () => ({ words: text }) }), fail: (e) => fail(e), allowance: (extra = {}) => settle({ ok: false, status: 402, json: async () => ({ code: 'ai.allowance_spent', ...extra }) }) };
         if (init.signal) init.signal.addEventListener('abort', () => { call.aborted = true; });
         fetches.push(call);
         return p;

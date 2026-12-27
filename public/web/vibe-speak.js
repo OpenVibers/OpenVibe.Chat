@@ -67,8 +67,10 @@
     try { if (allowanceKey) allowanceUntil = Number(window.localStorage.getItem(allowanceKey)) || allowanceUntil; } catch (e) {}
     return allowanceUntil > Date.now();
   }
-  function pauseAllowance() {
-    allowanceUntil = Math.floor(Date.now() / 86400000) * 86400000 + 86400000;
+  // Until the allowance resets: when the answer says (retry_at, at most a month ahead), else the next UTC midnight.
+  function pauseAllowance(retryAt) {
+    var now = Date.now(), said = Date.parse(retryAt || '');
+    allowanceUntil = said > now && said <= now + 31 * 86400000 ? said : Math.floor(now / 86400000) * 86400000 + 86400000;
     try { if (allowanceKey) window.localStorage.setItem(allowanceKey, String(allowanceUntil)); } catch (e) {}
     paint();
   }
@@ -114,7 +116,7 @@
   /** Why a piece may not be asked of OpenVibe voices now (null when it may), checked right before each one is sent. */
   function unpaid() {
     var p = S.prefs();
-    if (allowancePaused()) { var paused = new Error('Using this device now'); paused.code = 'ai.allowance_spent'; return paused; }
+    if (allowancePaused()) { var paused = new Error('Using this device now'); paused.code = 'ai.allowance_spent'; paused.retryAt = new Date(allowanceUntil).toISOString(); return paused; }
     if (!paidOn(p)) { var e = new Error('This device reads now'); e.quiet = true; return e; }
     if (!payer || who() !== payer) return new Error('You signed out or switched accounts: reload the page to read with OpenVibe voices.');
     return null;
@@ -163,6 +165,7 @@
         return r.json().catch(function () { return null; }).then(function (j) {
           var err = new Error((j && j.error && (j.error.message || j.error)) || (r.status === 402 ? 'Your free AI is used up: OpenVibe voices need your Vibes' : 'The voice did not answer (' + r.status + ')'));
           err.code = j && (j.code || (j.error && j.error.code));
+          err.retryAt = j && (j.retry_at || (j.error && j.error.retry_at));
           throw err;
         });
       });
@@ -217,7 +220,7 @@
       if (ctl) { try { ctl.abort(); } catch (e) {} }
       if (asking === ctl) asking = null;
       if (err && err.code === 'ai.allowance_spent') {
-        pauseAllowance();
+        pauseAllowance(err.retryAt);
         function local() { if (i >= parts.length || mine !== gen) return Promise.resolve(); return sayDevice(parts[i++], p, mine).then(local); }
         return local();
       }
@@ -307,7 +310,7 @@
       rate.insertBefore(option(r, r + '×'), at);
     }
     choose(rate, r);
-    note.textContent = problem || (allowancePaused() ? 'Using this device’s voice until your free AI starts again.' : '') || (paid ? 'OpenVibe voices: paid by the character from your free AI, then your Vibes.' : deviceNote(p));
+    note.textContent = problem || (paid && allowancePaused() ? 'Using this device’s voice until your free AI starts again.' : '') || (paid ? 'OpenVibe voices: paid by the character from your free AI, then your Vibes.' : deviceNote(p));
   }
 
   on.addEventListener('change', function () { problem = ''; if (!on.checked) halt(); S.save({ on: on.checked }); paint(); });

@@ -1,6 +1,9 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { createSpeechAllowance } = require('../server/chat/speech-allowance');
+// A line that waits forever leaves nothing to run, and the process would end quietly: that is a failure too.
+let finished = false;
+process.on('exit', (code) => { if (!finished && !code) { console.error('a line never finished'); process.exitCode = 1; } });
 (async () => {
     const saved = new Map();
     let now = Date.parse('2026-12-26T12:00:00Z'), calls = 0;
@@ -20,5 +23,38 @@ const { createSpeechAllowance } = require('../server/chat/speech-allowance');
     assert.equal(calls, 2, 'AI is available again when the allowance resets');
     await assert.rejects(circuit.run('person-c', async () => { throw new Error('offline'); }), /offline/);
     assert.equal(saved.has('person-c'), false, 'unrelated failures do not create allowance pauses');
-    console.log('speech allowance stops paid lines, survives restart, isolates people and resets tomorrow');
+
+    // AI says when the allowance resets: the pause ends then, not at midnight (a time past or over a month off is not believed).
+    const told = new Map();
+    const atNoon = Date.parse('2026-12-27T12:00:00Z');
+    const fromAi = createSpeechAllowance({ read: async (s) => told.get(s), write: async (s, until) => told.set(s, until), now: () => atNoon });
+    const resets = (retryAt) => async () => { throw Object.assign(new Error('used up'), { code: 'ai.allowance_spent', retryAt }); };
+    const said = await fromAi.run('person-d', resets('2026-12-27T18:30:00Z'));
+    assert.equal(said.retryAt, '2026-12-27T18:30:00.000Z', 'the reset AI sent back');
+    assert.equal(told.get('person-d'), Date.parse('2026-12-27T18:30:00Z'));
+    assert.equal((await fromAi.run('person-e', resets('2026-12-27T11:00:00Z'))).retryAt, '2026-12-28T00:00:00.000Z', 'a reset in the past: midnight');
+    assert.equal((await fromAi.run('person-f', resets('2027-06-01T00:00:00Z'))).retryAt, '2026-12-28T00:00:00.000Z', 'a reset months away: midnight');
+    assert.equal((await fromAi.run('person-g', resets(undefined))).retryAt, '2026-12-28T00:00:00.000Z', 'no reset said: midnight');
+
+    // A pause that cannot be read does not cost the person their paid voice: Exchange is asked.
+    const quiet = { warn() {} };
+    const unreadable = createSpeechAllowance({ read: async () => { throw new Error('database down'); }, write: async () => { throw new Error('database down'); }, now: () => atNoon, log: quiet });
+    assert.equal(await unreadable.run('person-h', async () => 'AI voice'), 'AI voice', 'an unreadable pause asks Exchange');
+    // A pause that cannot be saved is still kept here: the next line does not ask Exchange again.
+    let asks = 0;
+    const spent = async () => { asks++; throw Object.assign(new Error('used up'), { code: 'ai.allowance_spent' }); };
+    assert.equal((await unreadable.run('person-h', spent)).notice, true);
+    const again = await unreadable.run('person-h', spent);
+    assert.equal(asks, 1, 'kept in memory when the database cannot save it');
+    assert.equal(again.engine, 'browser');
+
+    // A person's line waits for their line with Exchange only so long: a hung request does not hold the next one.
+    const hung = createSpeechAllowance({ read: async () => 0, write: async () => {}, now: () => atNoon, waitMs: 20 });
+    let release;
+    const stuck = hung.run('person-i', () => new Promise((resolve) => { release = resolve; }));
+    assert.equal(await hung.run('person-i', async () => 'next line'), 'next line', 'the next line speaks while the first still hangs');
+    release('first line');
+    assert.equal(await stuck, 'first line');
+    finished = true;
+    console.log('speech allowance stops paid lines, survives restart, isolates people, uses AI\'s reset, survives its database and never waits on a hung line');
 })().catch((err) => { console.error(err); process.exitCode = 1; });

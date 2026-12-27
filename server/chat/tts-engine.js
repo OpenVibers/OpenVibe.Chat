@@ -960,7 +960,11 @@ async function synthesizeViaExchange(text, voiceDef, voiceId, personId = null) {
     });
     if (!res.ok) {
         const reply = await res.json().catch(() => null);
-        throw Object.assign(new Error(`exchange TTS answered ${res.status}`), { code: reply?.error?.code });
+        // A spent allowance says when it resets (AI: retry_at, and Retry-After in seconds or as a date).
+        const after = res.headers && res.headers.get ? res.headers.get('retry-after') : null;
+        const afterAt = after == null ? null : (/^\d+$/.test(String(after).trim()) ? Date.now() + Number(after) * 1000 : Date.parse(after));
+        const retryAt = reply?.retry_at || (Number.isFinite(afterAt) ? new Date(afterAt).toISOString() : null);
+        throw Object.assign(new Error(`exchange TTS answered ${res.status}`), { code: reply?.error?.code, retryAt });
     }
     const buf = Buffer.from(await res.arrayBuffer());
     if (!buf.length) throw new Error('exchange TTS returned no audio');
