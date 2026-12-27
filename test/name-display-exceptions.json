@@ -2,61 +2,91 @@
     {
         "file": "public/web/chat.js",
         "expression": "String(person.display_name || username) + (username ? ' \u00b7 @' + username : '')",
+        "context": "button.textContent = String(person.display_name || username) + (username ? ' \u00b7 @' + username : '')",
         "reason": "Secondary @handle beside the person display name, used to distinguish accounts and type mentions."
     },
     {
         "file": "public/web/chat.js",
         "expression": "username ? '@' + username : ''",
+        "context": "box.textContent = username ? '@' + username : ''",
         "reason": "Secondary @handle beside the person display name, used to distinguish accounts and type mentions."
     },
     {
         "file": "server/web/inbox-pages.js",
         "expression": "esc(m.username || '')",
+        "context": "@${esc(m.username || '')} \u00b7 ${m.role}",
         "reason": "Secondary @handle beside the person display name, used to distinguish accounts and type mentions."
     },
     {
         "file": "server/web/pages.js",
         "expression": "esc(r.username || '')",
+        "context": "@${esc(r.username || '')} asked to be your friend",
         "reason": "Secondary @handle beside the person display name, used to distinguish accounts and type mentions."
     },
     {
         "file": "server/web/pages.js",
         "expression": "esc(person.username)",
+        "context": "<small>@${esc(person.username)}</small>",
         "reason": "Secondary @handle beside the person display name, used to distinguish accounts and type mentions."
     },
     {
         "file": "server/web/pages.js",
         "expression": "esc(b.username || '')",
+        "context": "<span class=\"oc-muted\">@${esc(b.username || '')}</span>",
         "reason": "Secondary @handle beside the person display name, used to distinguish accounts and type mentions."
     },
     {
         "file": "server/web/pages.js",
         "expression": "esc(m.username || '')",
+        "context": "<span class=\"oc-row-sub\">@${esc(m.username || '')}${seen(m)}</span>",
         "reason": "Secondary @handle beside the person display name, used to distinguish accounts and type mentions."
     },
     {
         "file": "server/web/pages.js",
         "expression": "esc(a.handle)",
+        "context": "Answers when someone writes @${esc(a.handle)}",
+        "reason": "AI @handle is a mention trigger that the person types; its display name is shown separately."
+    },
+    {
+        "file": "server/web/pages.js",
+        "expression": "esc(a.handle)",
+        "context": "Answers when someone writes @${esc(a.handle)}</label>`",
         "reason": "AI @handle is a mention trigger that the person types; its display name is shown separately."
     },
     {
         "file": "server/web/pages.js",
         "expression": "esc(ais[0] ? ais[0].handle : 'pantry')",
+        "context": "(for example @${esc(ais[0] ? ais[0].handle : 'pantry')})",
+        "reason": "AI @handle is a mention trigger that the person types; its display name is shown separately."
+    },
+    {
+        "file": "server/web/pages.js",
+        "expression": "esc(a.handle)",
+        "context": "<span class=\"oc-muted\">@${esc(a.handle)} \u00b7 ${esc(aiMembers.modelOf(a))}</span>",
         "reason": "AI @handle is a mention trigger that the person types; its display name is shown separately."
     },
     {
         "file": "server/web/pages.js",
         "expression": "esc(owner.username)",
+        "context": "<span id=\"oc-channel-status\">@${esc(owner.username)}</span>",
         "reason": "Secondary @handle beside the person display name, used to distinguish accounts and type mentions."
     },
     {
         "file": "server/web/server-pages.js",
         "expression": "esc(p.username || '')",
+        "context": "<span class=\"oc-muted\">@${esc(p.username || '')}</span> ${roleForm(p)}",
+        "reason": "Secondary @handle beside the person display name, used to distinguish accounts and type mentions."
+    },
+    {
+        "file": "server/web/server-pages.js",
+        "expression": "esc(p.username || '')",
+        "context": "<span class=\"oc-muted\">@${esc(p.username || '')}</span><form",
         "reason": "Secondary @handle beside the person display name, used to distinguish accounts and type mentions."
     },
     {
         "file": "server/web/shell.js",
         "expression": "esc(f.username || '')",
+        "context": "<span class=\"oc-row-sub\">@${esc(f.username || '')}</span>",
         "reason": "Secondary @handle beside the person display name, used to distinguish accounts and type mentions."
     }
 ]
