@@ -1753,6 +1753,47 @@
       rebuildHiddenRows();
       resolveReplies();
     }, cfg.historyBefore);
+    // Who the box posts as (#1169). The page was drawn for one person (cfg.me, a member's id) or for a guest (no id), and
+    // its box and its "You chat as" line say so; every socket says who it is in its auth frame. A tab whose socket comes
+    // back as somebody else (signed in, signed out or switched account in another tab) would post under a name the page
+    // does not show, so its box is closed until the page is reloaded. A guest's box is drawn closed (it posts only over
+    // the socket) and opens once its socket says it is an anon.
+    var pageMe = Number(cfg.me) || null;
+    var asPage = !(form && form.hasAttribute('data-oc-guest'));
+    var posting = false;   // files are on their way: Send stays closed until their answer, whatever the connection does meanwhile
+    function setBox(ok, why) {
+      asPage = ok;
+      var box = form && form.__ovcComposer;
+      var send = form && form.querySelector('button[type="submit"]');
+      if (input) input.disabled = !ok;
+      if (box && typeof box.setBusy === 'function') box.setBusy(!ok);
+      else if (send) send.disabled = !ok;
+      if (ok && posting && send) send.disabled = true;
+      var note = document.getElementById('oc-as');
+      if (ok) { if (note) note.remove(); return; }
+      if (!why || !form) return;
+      if (!note) {
+        note = el('p', 'oc-notice oc-error'); note.id = 'oc-as'; note.setAttribute('role', 'alert');
+        form.insertAdjacentElement('beforebegin', note);
+      }
+      note.textContent = why + ' ';
+      var again = el('button', 'oc-as-reload', 'Reload'); again.type = 'button';
+      again.addEventListener('click', function () { location.reload(); });
+      note.appendChild(again);
+    }
+    function confirmIdentity(m) {
+      var sockMe = m.authenticated ? (Number(m.user_id) || -1) : null;
+      if (sockMe === pageMe) {
+        var guest = !pageMe && document.querySelector('[data-oc-guest-name]');
+        if (guest && m.username) guest.textContent = String(m.username).slice(0, 40);
+        setBox(true);
+        return;
+      }
+      var name = String(m.username || '').slice(0, 40);
+      setBox(false, m.authenticated && name ? 'You are signed in as ' + name + ' now. Reload the page to chat as ' + name + '.'
+        : 'You are not signed in here any more. Reload the page to chat.');
+    }
+    if (!asPage) setBox(false);
     // A line for Global's feed. Lines said in a stream's chat (people there, and the lines Live relays from Twitch,
     // Kick and RobotStreamer) reach Global through the server's forwardToGlobal / forwardToGlobalByChannel: the same
     // frame the stream's room got, still is_global: false, plus where it was said (stream_channel, source_*). The
@@ -1907,47 +1948,6 @@
       receiveOverflow(pending, m);
       pending.again = true;
     }
-    // Who the box posts as (#1169). The page was drawn for one person (cfg.me, a member's id) or for a guest (no id), and
-    // its box and its "You chat as" line say so; every socket says who it is in its auth frame. A tab whose socket comes
-    // back as somebody else (signed in, signed out or switched account in another tab) would post under a name the page
-    // does not show, so its box is closed until the page is reloaded. A guest's box is drawn closed (it posts only over
-    // the socket) and opens once its socket says it is an anon.
-    var pageMe = Number(cfg.me) || null;
-    var asPage = !(form && form.hasAttribute('data-oc-guest'));
-    var posting = false;   // files are on their way: Send stays closed until their answer, whatever the connection does meanwhile
-    function setBox(ok, why) {
-      asPage = ok;
-      var box = form && form.__ovcComposer;
-      var send = form && form.querySelector('button[type="submit"]');
-      if (input) input.disabled = !ok;
-      if (box && typeof box.setBusy === 'function') box.setBusy(!ok);
-      else if (send) send.disabled = !ok;
-      if (ok && posting && send) send.disabled = true;
-      var note = document.getElementById('oc-as');
-      if (ok) { if (note) note.remove(); return; }
-      if (!why || !form) return;
-      if (!note) {
-        note = el('p', 'oc-notice oc-error'); note.id = 'oc-as'; note.setAttribute('role', 'alert');
-        form.insertAdjacentElement('beforebegin', note);
-      }
-      note.textContent = why + ' ';
-      var again = el('button', 'oc-as-reload', 'Reload'); again.type = 'button';
-      again.addEventListener('click', function () { location.reload(); });
-      note.appendChild(again);
-    }
-    function confirmIdentity(m) {
-      var sockMe = m.authenticated ? (Number(m.user_id) || -1) : null;
-      if (sockMe === pageMe) {
-        var guest = !pageMe && document.querySelector('[data-oc-guest-name]');
-        if (guest && m.username) guest.textContent = String(m.username).slice(0, 40);
-        setBox(true);
-        return;
-      }
-      var name = String(m.username || '').slice(0, 40);
-      setBox(false, m.authenticated && name ? 'You are signed in as ' + name + ' now. Reload the page to chat as ' + name + '.'
-        : 'You are not signed in here any more. Reload the page to chat.');
-    }
-    if (!asPage) setBox(false);
     function connect() {
       var socket = ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
       socket.onopen = function () {
