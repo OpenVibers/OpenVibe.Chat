@@ -47,9 +47,8 @@ async function edit(id, user, text, { now = Date.now() } = {}) {
     const isFiltered = filtered.safe ? 0 : 1;
     if (wordFilter.isSpam(message)) throw error(422, 'Message blocked: detected as spam');
     // An edit meets the same Global standard a new line does (global-standard.js). A wall said in Global itself is refused as
-    // chat-server _chatRulesBlock refuses it at send (staff bypass alike); racist words are held back without a word to
-    // their writer. A line mirrored from a stream or channel room keeps its room's own rules and is saved; `global_shown`
-    // says whether Global may still show it, `global_held` why not, as the history's filter decides for the same words.
+    // chat-server _chatRulesBlock refuses it at send (staff bypass alike). A line mirrored from a stream or channel room keeps
+    // its room's own rules and is saved; `global_shown` says whether Global may still show it, `global_held` why not.
     const mirrored = !!(row.stream_id || row.channel_user_id) && !row.is_global;
     if (!mirrored && !permissions.can(user, 'staff.moderation.bypass') && globalStandard.isWall(message)) throw error(422, 'That edit was not saved: global chat does not allow walls of symbols or one thing repeated. Say it in words.');
     let globalShown = false, globalRetract = [], why = wasHeld ? row.held : null;

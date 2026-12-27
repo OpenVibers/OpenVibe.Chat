@@ -1487,7 +1487,7 @@ class ChatServer {
         if (recipients.length) chatMsg.mentions = refs.publicRefs(recipients);
         if (card) chatMsg.card = card;
 
-        // What the global room makes of it: shown there, held back (its writer sees no difference), or left out (a wall).
+        // What the global room makes of it: shown there, held (held-lines.js), or left out (a wall).
         const inGlobal = !client.streamId && !client.channelUserId;
         const line = { id: null, message: text, user_id: client.user?.id, anon_id: client.anonId, username, display_name: coreUsername, mirrored: !inGlobal };
         const shown = this.globalRuns.check(line);
@@ -1732,7 +1732,7 @@ class ChatServer {
     async _chatRulesBlock(ws, client, text, modStreamId, privateReply = (frame) => this.sendTo(ws, frame)) {
         if (!modStreamId) {
             // A channel's room with no live stream is still the streamer's; only global chat has OpenVibe's rule.
-            // A racist line is not refused here: it is held back without a word to its writer (handleChatMessage).
+            // Words are judged in handleChatMessage.
             if (client.streamId || client.channelUserId || permissions.can(client.user, 'staff.moderation.bypass')) return false;
             if (!globalStandard.isWall(text)) return false;
             privateReply({ type: 'system', message: GLOBAL_WALL_REFUSED });
@@ -3570,7 +3570,7 @@ class ChatServer {
         return to === 'admin' ? null : to;
     }
 
-    /** What a held line is to this socket: 'admin' (shown in red), 'writer' (shown as if nothing were wrong), or nothing. */
+    /** What a held line is to this socket: 'admin' (with its reason), 'writer' (as it is), or nothing. */
     _heldTo(client, held) {
         if (client.user && (permissions.isAdmin(client.user) || permissions.isOwner(client.user))) return 'admin';
         if (client.user) return Number(client.user.id) === Number(held.user_id) ? 'writer' : null;

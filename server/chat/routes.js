@@ -472,7 +472,7 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
         if (recipients.length) chatMsg.mentions = refs.publicRefs(recipients);
         if (card) chatMsg.card = card;
 
-        // Racist words are held back without a word to their writer (held-lines.js), as over the socket.
+        // Judged as over the socket (global-standard.js, held-lines.js).
         const line = { id: null, message: filtered, user_id: req.user.id, username, display_name: req.user.username, mirrored: false };
         const judged = chatServer.globalRuns.check(line);
         const held = judged.why ? { why: judged.why, user_id: req.user.id, anon_id: null } : null;

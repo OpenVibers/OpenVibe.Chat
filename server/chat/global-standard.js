@@ -18,13 +18,9 @@
  * Mirrored lines stay in their own room. The front page and the global history filter rows (filterFeed); the live mirror
  * asks a run guard per line (createRunGuard).
  *
- * 2026-12-26 (the owner): a racist line is not refused, which only teaches its writer the next spelling, it is held back:
- * the writer sees it as sent and kept, admins see it in red and can let it through, nobody else sees it. Why a line is
- * held (`heldFor`): 'word' (what it says), 'name' (what its writer is called), 'sender' (they tried three times within ten
- * minutes: what they say in the next hour is held too). chat_messages.held keeps what the words alone do not tell, and
- * 'ok' for a line an admin let through. A streamer's room holds the same lines unless its streamer turned that off;
- * server/chat/held-lines.js adds a reader's own held lines (and all of them, for an
- * admin) to what filterFeed left; a wall is still left out for everybody.
+ * Why a line is held (`heldFor`): 'word' (what it says), 'name' (what its writer is called), 'sender' (three such lines
+ * within ten minutes, for an hour). chat_messages.held keeps what the words alone do not tell. Who gets a held row is
+ * server/chat/held-lines.js; a wall is left out for everybody.
  */
 const zlib = require('zlib');
 const { hateful } = require('./moderation-utils');

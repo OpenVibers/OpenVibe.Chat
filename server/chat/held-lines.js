@@ -1,19 +1,12 @@
 'use strict';
 /**
- * Lines that are held back (the owner, 2026-12-26: "automod: clean up racism and bad stuff, shadow hide the messages"), as
- * each reader may see them:
- *   its writer      the line as they said it, there again after a reload, with nothing that says it is held;
- *   who moderates   in a streamer's room the streamer, their moderators and our staff, in the global room admins: every
- *                   held line, with `held: { why }` (word, name, sender), drawn in red with "Show to everyone" and "Delete";
- *   anybody else    nothing: not live, not in a history, a replay or a search, not read aloud, not told to other services.
+ * Rows of the history that not every reader gets: who gets a row, and with `held: { why }` or without. What is held is
+ * decided by global-standard.js (heldFor and the run guard); the global room always applies it, a streamer's room unless its
+ * streamer turned automod off (channel_moderation_settings.automod_off), and never to the streamer or their moderators.
  *
- * What is held is decided by global-standard.js (heldFor and the run guard). The global room holds always. A streamer's
- * room holds unless its streamer turned automod off (channel_moderation_settings.automod_off), and never what the streamer
- * or their moderators say there themselves; the global room still holds that, for its own readers.
- *
- * A held line is saved with is_deleted = 1 and `held` set, so every reader of chat_messages leaves it out without knowing
- * about it. `release` puts it back: held = 'ok' (an admin: everywhere) or 'room' (a room's
- * moderator: in that room; 'room-sender' when it was held for who said it, which its words do not tell Global again).
+ * Such a row is saved with is_deleted = 1 and `held` set, so every reader of chat_messages leaves it out without knowing
+ * about it. `release` puts it back: held = 'ok' (an admin: everywhere) or 'room' (a room's moderator: in that room;
+ * 'room-sender' when it was held for who said it, which its words do not tell Global again).
  */
 const db = require('../db/database');
 const ctx = require('../live-context');
