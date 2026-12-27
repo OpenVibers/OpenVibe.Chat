@@ -45,6 +45,7 @@
     c.form.dataset.preset = 'chat';
     c.form.dataset.ovcCompose = '';
     c.form.setAttribute('action', form.getAttribute('action') || '');
+    if (form.hasAttribute('data-oc-guest')) c.form.setAttribute('data-oc-guest', '1');
     if (media && form.getAttribute('action') === '/send') c.form.setAttribute('data-ovc-scope', 'global');
     c.form.setAttribute('method', form.getAttribute('method') || 'post');
     Array.prototype.forEach.call(form.querySelectorAll('input[type="hidden"]'), function (h) { c.form.appendChild(h.cloneNode(true)); });

@@ -63,6 +63,10 @@ function mockSocket(user, liveSubject) {
         }
         window.WebSocket = FixtureSocket;
         document.addEventListener('fixture-append-live', () => messages.forEach((message) => window.fixtureSocket.emit(message)));
+        document.addEventListener('fixture-single-anon-roster', () => window.fixtureSocket.emit({
+            type: 'users-list', users: { ...roster, anonCount: 1 },
+        }));
+        document.addEventListener('fixture-restore-roster', () => window.fixtureSocket.emit({ type: 'users-list', users: roster }));
         document.addEventListener('fixture-hidden-roster', () => window.fixtureSocket.emit({
             type: 'users-list', users: { ...roster, anonCount: 0, hiddenCount: 1 },
         }));
@@ -126,6 +130,7 @@ const measure = '(' + function (roomMessage) {
         head: box(head), title: box(title), titleText: { left: titleText.left, right: titleText.right, width: titleText.width, lines: range.getClientRects().length },
         identity: box(identity), hereWidth: box(here).width, tracking: parseFloat(getComputedStyle(title).letterSpacing) || 0,
         toolbar: !!head?.classList.contains('oc-global-toolbar'), dot: box(head?.querySelector('#oc-live')),
+        personCardScripts: [...document.scripts].filter(s => /\/shared\/(?:ov-user|user-card|ov-glyphs)\.js(?:\?|$)/.test(s.src)).map(s => new URL(s.src).pathname),
         controls: ['.oc-global-nav-toggle', '#oc-find', '#oc-here', '.oc-insight summary', 'a[href="/settings"]'].map((s) => box(head?.querySelector(s))),
         glyphSizes: sizes(head, '.oc-icon-btn > svg').map(r => [r.width, r.height]),
         pile, label: label.textContent, labelWidth: box(label).width, a11y: here.getAttribute('aria-label'),
@@ -141,6 +146,7 @@ const measure = '(' + function (roomMessage) {
 function assertTitle(f, key) {
     const geometry = JSON.stringify({ text: f.titleText, title: f.title, dot: f.dot, whoWidth: f.hereWidth, overflow: f.overflow });
     assert.equal(f.titleText.lines, 1, key + ' title stays on one line: ' + geometry);
+    assert.deepEqual(f.personCardScripts, ['/shared/user-card.js', '/shared/ov-user.js', '/shared/ov-glyphs.js'], key + ' card and glyph scripts each load once');
     assert.ok(f.titleText.width > 70 && f.titleText.right <= f.title.right + 1, key + ' Global chat title is uncut: ' + geometry);
     assert.ok(f.dot.width > 0 && f.dot.x >= f.titleText.right, key + ' online dot is separate from the title: ' + geometry);
     assert.ok(f.overflow <= 1, key + ' no sideways overflow: ' + geometry);
@@ -240,6 +246,9 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
                         names: [...pop.querySelectorAll('.oc-here-name')].map(n => n.textContent),
                         links: [...pop.querySelectorAll('.oc-here-who,.oc-here-watch')].map(rect),
                         watch: pop.querySelector('.oc-here-watch').getAttribute('href'), guests: pop.querySelector('.oc-here-more').textContent };
+                    document.dispatchEvent(new Event('fixture-single-anon-roster'));
+                    roster.oneAnon = pop.querySelector('.oc-here-more').textContent;
+                    document.dispatchEvent(new Event('fixture-restore-roster'));
                     escape(pop);
                     roster.closed = !document.querySelector('#oc-here-pop') && document.activeElement === here;
                     const find = document.querySelector('#oc-find'); find.click();
@@ -344,7 +353,8 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         assert.deepEqual(roster.labels, ['Live now · 1', 'Here · 1']);
         assert.deepEqual(roster.names, ['Fixture Live', 'Alex']);
         assert.equal(roster.watch, 'https://openvibe.live/@fixturelive');
-        assert.equal(roster.guests, '+ 3 guests');
+        assert.equal(roster.guests, '+ 3 anons');
+        assert.equal(roster.oneAnon, '+ 1 anon');
         assert.ok(search.focus && search.closed && roster.closed, key + ' overlay focus returns on Escape');
         assert.deepEqual(nav, { open: ['side', 'true', 'Global', true], closed: 'main', focus: true, same: true }, key + ' side navigation opens and closes in place with Global selected');
         assert.equal(f.cards.length, 2, key + ' both server and realtime pictures');

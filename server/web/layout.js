@@ -290,6 +290,7 @@ function renderPage(o) {
     // 'none': the app shell's own pages (the plan, 2026-11-09, stage V2) have no footer: the conversation
     // fills the screen, and the phone's bottom bar is Shared's app bar.
     const footerVariant = o.footer === 'compact' ? 'compact' : (o.footer === 'none' ? 'none' : 'full');
+    const personCard = o.script && ['global', 'room', 'dm'].includes(o.page?.view);
     const html = `<!DOCTYPE html>
 <html lang="en"${o.embedded ? ` data-embed-origins="${esc((o.embedOrigins || []).join(' '))}"` : ''}>
 <head>
@@ -319,10 +320,10 @@ ${o.party ? `<link rel="stylesheet" href="${ovServe.url('player.css')}">\n<link 
 ${o.script || o.app ? `<script src="${asset('agent-run-card.js')}" defer></script>` : ''}
 ${String(o.body || '').includes('id="oc-compose"') || o.app ? `<script src="${ovServe.url('messages.js')}" defer></script>` : ''}
 ${String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-feed') || o.app ? `<link rel="stylesheet" href="${ovServe.url('ov-linkcard.css')}">\n<script src="${ovServe.url('ov-linkcard.js')}" defer></script>` : ''}
-${String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-feed') ? `<script src="${ovServe.url('user-card.js')}" defer></script>\n` : ''}${String(o.body || '').includes('id="oc-compose"') ? `<script src="${ovServe.url('ov-composer.js')}" defer></script>\n<script src="${asset('composer.js')}" defer></script>` : ''}
+${personCard || String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-feed') ? `<script src="${ovServe.url('user-card.js')}" defer></script>\n` : ''}${personCard ? `<script src="${ovServe.url('ov-user.js')}" defer></script>\n` : ''}${String(o.body || '').includes('id="oc-compose"') ? `<script src="${ovServe.url('ov-composer.js')}" defer></script>\n<script src="${asset('composer.js')}" defer></script>` : ''}
 ${(o.scripts || []).map((n) => `<script src="${asset(n)}" defer></script>`).join('\n')}
 <script src="${ovServe.url('theme-loader.js')}" defer></script>
-${o.script && o.page?.view === 'global' ? `<script src="${ovServe.url('ov-glyphs.js')}" defer></script>` : ''}
+${personCard ? `<script src="${ovServe.url('ov-glyphs.js')}" defer></script>` : ''}
 ${VIEWS_SCRIPT}
 ${SCROLL_SCRIPT}
 ${o.embedded ? `<script src="${asset('embed-app.js')}"></script>` : `<script src="${ovServe.url('navbar.js')}" defer></script>`}

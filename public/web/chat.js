@@ -513,7 +513,7 @@
     if (!li) return;
     var t = rowText(li);
     if (t) { t.textContent = ''; t.removeAttribute('data-emotes'); if (cfg.view === 'room') textWithRoomEmoji(t, m.message, m.mentions); else { textWithLinks(t, m.message, m.mentions); if (cfg.view === 'global') emotify(t, li.dataset.stream); } }
-    Array.prototype.forEach.call(li.querySelectorAll('.oc-edited, .ovm-edited'), function (x) { x.remove(); });
+    Array.prototype.forEach.call(li.querySelectorAll('.oc-edited, .ovm-edited, .oc-translation'), function (x) { x.remove(); });
     if (t && m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     var mm = { id: Number(m.id) || Number(id), user_id: Number(m.user_id) || 0, message: String(m.message || ''), edited_at: m.edited_at || null };
     li.__ovm = mm;
@@ -1150,6 +1150,53 @@
     var row = old && globalItem(msg);
     if (row && row.classList.contains('oc-ev-row')) old.replaceWith(row);
   }
+  // ── A foreign line's translation, under it (2026-12-26, the owner: "i do like the auto translations tho that is missing
+  // from latest version of global"): Chat asks for it once a line is said (chat-server _maybeTranslate), sends it as
+  // chat_translation and keeps it with the line (metadata.translation).
+  var TRANSLATE = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h9M8.5 4v2M11 6c-.8 3.6-3 6.3-6.5 8M6 9.5c1.2 2 3 3.6 5.5 4.5M12.5 20l4-9.5 4 9.5M13.9 17h5.2"/></svg>';
+  function translationOf(m) {
+    if (!m || m.edited_at) return null;   // it translated the words before the edit
+    var meta = m.metadata;
+    if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
+    var tr = (m && m.translation) || (meta && meta.translation);
+    return tr && typeof tr.text === 'string' && tr.text ? tr : null;
+  }
+  function translated(li, tr) {
+    if (!li || !tr || !tr.text) return;
+    var box = li.querySelector('.oc-translation');
+    if (!box) {
+      box = el('div', 'oc-translation'); box.innerHTML = TRANSLATE; box.appendChild(el('span', 'oc-translation-text'));
+      var text = li.querySelector('.oc-text');
+      if (text && text.nextSibling) li.insertBefore(box, text.nextSibling); else li.appendChild(box);
+    }
+    box.querySelector('.oc-translation-text').textContent = tr.text;
+    if (/^[a-z]{2}(-[A-Za-z]{2,4})?$/.test(String(tr.to || ''))) box.lang = tr.to;
+    box.title = 'Translated' + (tr.from ? ' from ' + String(tr.from).slice(0, 8) : '');
+  }
+  // ── What the global room holds back (server/chat/held-lines.js) ── only an admin's page ever gets `held`: the line in
+  // red, why, and the two things to do with it. For everybody else such a line is not there at all.
+  var HELD_WHY = { word: 'racist or hateful words', name: 'the name it was said under', sender: 'they kept trying' };
+  function markHeld(li, why) {
+    if (!li || !li.classList) return li;
+    var bar = li.querySelector('.oc-held-bar'); if (bar) bar.remove();
+    li.classList.toggle('oc-held', !!why);
+    if (!why) return li;
+    bar = el('div', 'oc-held-bar'); bar.appendChild(el('span', '', 'Hidden from everyone else: ' + (HELD_WHY[why] || HELD_WHY.word)));
+    [['show', 'Show to everyone'], ['delete', 'Delete']].forEach(function (x) {
+      var button = el('button', '', x[1]); button.type = 'button'; button.setAttribute('data-held', x[0]); bar.appendChild(button);
+    });
+    li.appendChild(bar);
+    return li;
+  }
+  document.addEventListener('click', function (e) {
+    var button = e.target && e.target.closest && e.target.closest('.oc-held-bar button[data-held]'), li = button && button.closest('[data-id]');
+    if (!li) return;
+    var all = li.querySelectorAll('.oc-held-bar button'), off = function (v) { Array.prototype.forEach.call(all, function (x) { x.disabled = v; }); };
+    off(true);
+    fetch('/api/chat/held/' + encodeURIComponent(li.dataset.id), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ do: button.getAttribute('data-held') }) })
+      .then(function (r) { if (!r.ok) throw Error('refused'); if (button.getAttribute('data-held') === 'delete') li.remove(); else markHeld(li, null); })
+      .catch(function () { off(false); showError('That did not work. Try again.'); });
+  });
   function globalItem(m, room) {
     var ev = eventOf(m);
     if (ev) {
@@ -1214,6 +1261,8 @@
     // A row drawn after Live's decor announcement (live, catch-up or earlier history) carries the latest
     // equipped decor rather than whatever server snapshot its message came with.
     applyKnownDecorRow(li);
+    translated(li, translationOf(m));
+    if (m.held && m.held.why) markHeld(li, m.held.why);
     return li;
   }
   function removeIds(ids) {
@@ -1368,7 +1417,7 @@
       section('Live now', liveOnes);
       section('Here', rest);
       var extra = [];
-      if (last.anonCount) extra.push(last.anonCount + (last.anonCount === 1 ? ' guest' : ' guests'));
+      if (last.anonCount) extra.push(last.anonCount + (last.anonCount === 1 ? ' anon' : ' anons'));
       if (last.hiddenCount) extra.push(last.hiddenCount + ' keeping their name to themselves');
       if (extra.length) body.appendChild(el('p', 'oc-here-more', '+ ' + extra.join(' \u00b7 ')));
       if (!users.length && !extra.length) body.appendChild(el('p', 'oc-here-more', 'Just you for now.'));
@@ -1629,6 +1678,47 @@
       rebuildHiddenRows();
       resolveReplies();
     }, cfg.historyBefore);
+    // Who the box posts as (#1169). The page was drawn for one person (cfg.me, a member's id) or for a guest (no id), and
+    // its box and its "You chat as" line say so; every socket says who it is in its auth frame. A tab whose socket comes
+    // back as somebody else (signed in, signed out or switched account in another tab) would post under a name the page
+    // does not show, so its box is closed until the page is reloaded. A guest's box is drawn closed (it posts only over
+    // the socket) and opens once its socket says it is an anon.
+    var pageMe = Number(cfg.me) || null;
+    var asPage = !(form && form.hasAttribute('data-oc-guest'));
+    var posting = false;   // files are on their way: Send stays closed until their answer, whatever the connection does meanwhile
+    function setBox(ok, why) {
+      asPage = ok;
+      var box = form && form.__ovcComposer;
+      var send = form && form.querySelector('button[type="submit"]');
+      if (input) input.disabled = !ok;
+      if (box && typeof box.setBusy === 'function') box.setBusy(!ok);
+      else if (send) send.disabled = !ok;
+      if (ok && posting && send) send.disabled = true;
+      var note = document.getElementById('oc-as');
+      if (ok) { if (note) note.remove(); return; }
+      if (!why || !form) return;
+      if (!note) {
+        note = el('p', 'oc-notice oc-error'); note.id = 'oc-as'; note.setAttribute('role', 'alert');
+        form.insertAdjacentElement('beforebegin', note);
+      }
+      note.textContent = why + ' ';
+      var again = el('button', 'oc-as-reload', 'Reload'); again.type = 'button';
+      again.addEventListener('click', function () { location.reload(); });
+      note.appendChild(again);
+    }
+    function confirmIdentity(m) {
+      var sockMe = m.authenticated ? (Number(m.user_id) || -1) : null;
+      if (sockMe === pageMe) {
+        var guest = !pageMe && document.querySelector('[data-oc-guest-name]');
+        if (guest && m.username) guest.textContent = String(m.username).slice(0, 40);
+        setBox(true);
+        return;
+      }
+      var name = String(m.username || '').slice(0, 40);
+      setBox(false, m.authenticated && name ? 'You are signed in as ' + name + ' now. Reload the page to chat as ' + name + '.'
+        : 'You are not signed in here any more. Reload the page to chat.');
+    }
+    if (!asPage) setBox(false);
     // A line for Global's feed. Lines said in a stream's chat (people there, and the lines Live relays from Twitch,
     // Kick and RobotStreamer) reach Global through the server's forwardToGlobal / forwardToGlobalByChannel: the same
     // frame the stream's room got, still is_global: false, plus where it was said (stream_channel, source_*). The
@@ -1636,6 +1726,12 @@
     // so every stream line was dropped: Maticus heard each one read aloud and saw none until a reload.
     function forGlobal(m) {
       return !!m && m.type === 'chat' && !!(m.is_global || m.stream_channel || m.source_channel || m.source_stream_id);
+    }
+    // A system line the server said to this socket alone (chat-server sendTo marks it private): why a line did not go
+    // (a wall, too fast, a guest's day is full). A system line the whole room got ("bob has been banned.") is not this
+    // person's error and is not shown above their box.
+    function saidToMe(m) {
+      return !!m && m.type === 'system' && m.private === true && !!m.message && !m.id;
     }
     function historyGlobal(m) {
       return m && !m.is_deleted && ((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || eventOf(m));
@@ -1659,15 +1755,21 @@
         applyEdit(m.id, m.message);
       } else if (m.type === 'delete-messages' && Array.isArray(m.ids || m.message_ids)) {
         removeIds(m.ids || m.message_ids);
+      } else if (m.type === 'chat_translation' && m.id) {
+        translated(feed.querySelector('[data-id="' + Number(m.id) + '"]'), m);
+      } else if (m.type === 'chat_held' && Array.isArray(m.ids)) {
+        m.ids.forEach(function (id) { markHeld(feed.querySelector('[data-id="' + Number(id) + '"]'), m.why); });
       } else if (m.type === 'decor-updated') {
         applyDecorUpdate(m);
       } else if (m.type === 'live-card' && m.message) {
         liveCardNews(m.message);
         if (Array.isArray(m.joined)) removeIds(m.joined);
+      } else if (saidToMe(m)) {
+        showError(m.message);
       } else if (m.type === 'error' && m.message) {
         showError(m.message);
       } else if (m.type === 'auth_revoked') {
-        showError('You were signed out. Sign in again to keep chatting.');
+        setBox(false, 'You were signed out. Reload the page to keep chatting.');   // the next socket is a guest's, not this page's
       }
     }
     // On a gap, only completed history pages advance the cursor. Tail frames wait until the
@@ -1790,6 +1892,7 @@
         if (!m || typeof m !== 'object') return;
         if (m.type === 'auth' && !joined) {
           joined = true;
+          confirmIdentity(m);
           if (opened || replay) catchUp();
           opened = true;
           return;
@@ -1809,6 +1912,11 @@
     connect();
     if (form && input) {
       form.addEventListener('submit', function (e) {
+        // Not as the page shows (above): nothing goes, by the socket, by /send or with files.
+        if (!asPage) { e.preventDefault(); showError(document.getElementById('oc-as') ? 'Reload the page before you send.' : 'Connecting. Try again in a moment.'); return; }
+        // Connected again, but the server has not said yet who this is: a line sent now could go out as an anon's. The text stays in the box.
+        if (ws && ws.readyState === 1 && !joined) { e.preventDefault(); showError('Connecting. Try again in a moment.'); return; }
+        if (posting) { e.preventDefault(); return; }
         var text = input.value.trim();
         var ids = Array.prototype.map.call(form.querySelectorAll('input[type="hidden"][name="attachments"]'), function (h) { return h.value; }).filter(Boolean);
         if (ids.length) {
@@ -1816,6 +1924,7 @@
           var button = form.querySelector('button[type="submit"]');
           if (button && button.disabled) return;
           if (button) button.disabled = true;
+          posting = true;
           fetch('/send', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text, attachments: ids, reply_to_id: replying && replying.id }) })
             .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'That did not send.'); }); })
             .then(function () {
@@ -1824,12 +1933,14 @@
               input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
               catchUp();
             }).catch(function (err) { showError(err.message || 'That did not send.'); })
-            .finally(function () { if (button) button.disabled = false; });
+            .finally(function () { posting = false; if (button) button.disabled = !asPage; });
           return;
         }
         if (!text) { e.preventDefault(); return; }
-        if (!ws || ws.readyState !== 1) return;           // not connected: the form posts as without JavaScript
+        // Not connected: a member's form posts as without JavaScript; a guest has no page to post to.
+        if ((!ws || ws.readyState !== 1) && !form.hasAttribute('data-oc-guest')) return;
         e.preventDefault();
+        if (!ws || ws.readyState !== 1) { showError('Connecting. Try again in a moment.'); return; }
         ws.send(JSON.stringify(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text }));
         recordChatView();
         stopReply();
@@ -2353,7 +2464,10 @@
           showError('You can no longer read this room.'); setTimeout(function () { location.href = cfg.back || '/rooms'; }, 1500);
         } else if (m.type === 'room_access' && m.room === cfg.room && m.can) {
           // Your role changed (a moderator made you a member, a speaker, a viewer…): the page shows what you may do now.
-          if (!!m.can.post !== !!cfg.post || (m.role || null) !== (cfg.role || null)) { showError('Your role in this room changed.'); setTimeout(function () { location.reload(); }, 1200); }
+          if (!!m.can.post !== !!cfg.post || !!m.can.moderate !== !!cfg.moderate || (m.role || null) !== (cfg.role || null)) {
+            cfg.moderate = !!m.can.moderate; cfg.post = !!m.can.post;
+            showError('Your role in this room changed.'); setTimeout(function () { location.reload(); }, 1200);
+          }
         } else if (m.type === 'auth_revoked') {
           showError('You were signed out. Sign in again to keep chatting.');
         }
@@ -2576,6 +2690,135 @@
       var left = Math.min(Math.max(m, r.left), Math.max(m, window.innerWidth - w - m));
       card.style.top = Math.round(top) + 'px'; card.style.left = Math.round(left) + 'px';
     }
+    // Older Shared installs keep the existing account card until the universal one ships. A relay's local card never changes.
+    var sharedCard = window.OpenVibeUserCard;
+    var universal = sharedCard && typeof sharedCard.show === 'function' && window.OVUser &&
+      typeof window.OVUser.show === 'function' && typeof window.OVUser.register === 'function' ? window.OVUser : null;
+    var target = null, opening = false, openTicket = 0, pendingAction = false;
+    function dismissShared() {
+      ++openTicket;
+      target = null; opening = false;
+      if (universal) sharedCard.close();
+    }
+    function member(person) {
+      var subject = person && (person.subject_id || person.subject?.id || person.subject);
+      return cfg.me && target && subject === target.subject && target.name.isConnected &&
+        target.name.dataset.subject === target.subject && feed.contains(target.name) && Number(target.row?.dataset.user) !== Number(cfg.me) ? target : null;
+    }
+    function roomMember(person) { return cfg.view === 'room' && cfg.moderate ? member(person) : null; }
+    function recent(person) {
+      var t = roomMember(person);
+      if (!t) return [];
+      var cutoff = Date.now() - 5 * 60 * 1000;
+      return Array.from(feed.querySelectorAll('.oc-msg[data-user][data-id]')).reverse().filter(function (row) {
+        var id = Number(row.dataset.id);
+        return Number.isSafeInteger(id) && id > 0 && row.querySelector('a.oc-name[data-subject]')?.dataset.subject === t.subject &&
+          Date.parse(row.querySelector('time')?.dateTime || '') >= cutoff;
+      }).slice(0, 10);
+    }
+    function applyAction(person, label, operation) {
+      var t = roomMember(person);
+      if (!t || pendingAction) return;
+      // Browser prompts can be blocked inside an embedded site. Confirm inside this Chat document.
+      var prompt = el('dialog', 'oc-edits-sheet oc-person-action');
+      if (!prompt.showModal) return;
+      pendingAction = true;
+      prompt.setAttribute('aria-labelledby', 'oc-person-action-label');
+      var labelEl = el('p', '', label); labelEl.id = 'oc-person-action-label';
+      var choices = el('div', 'oc-sheet-head');
+      var cancel = el('button', 'oc-sheet-close', 'Cancel'), confirm = el('button', 'oc-sheet-close', 'Confirm');
+      cancel.type = confirm.type = 'button'; cancel.autofocus = true;
+      choices.append(cancel, confirm); prompt.append(labelEl, choices);
+      var accepted = false;
+      prompt.addEventListener('close', function () {
+        prompt.remove();
+        if (!accepted) { pendingAction = false; if (t.name.isConnected) t.name.focus({ preventScroll: true }); }
+      }, { once: true });
+      cancel.addEventListener('click', function () { prompt.close(); });
+      confirm.addEventListener('click', function () {
+        if (!prompt.open || accepted) return;
+        if (roomMember(person) !== t) { prompt.close(); return; }
+        accepted = true; prompt.close();
+        var api = '/api/chat/rooms/' + encodeURIComponent(cfg.room);
+        var send = async function (path, method, data) {
+          var res = await fetch(api + path, {
+            method: method, credentials: 'same-origin', headers: data ? { 'Content-Type': 'application/json' } : undefined,
+            body: data ? JSON.stringify(data) : undefined
+          });
+          if (!res.ok) {
+            var err = await res.json().catch(function () { return {}; });
+            throw new Error(err.error || 'Chat could not do that.');
+          }
+          return res.json();
+        };
+        Promise.resolve().then(function () { return operation(send); }).catch(function (err) {
+          showError(err.message || 'Chat could not do that.');
+        }).finally(function () { pendingAction = false; if (t.name.isConnected) t.name.focus({ preventScroll: true }); });
+      });
+      document.body.appendChild(prompt);
+      prompt.showModal();
+    }
+    if (universal) {
+      var canMention = function (person) { return !!(input && form && cfg.view !== 'dm' && member(person) && /^[A-Za-z0-9_]{3,24}$/.test(person.username)); };
+      universal.register({ id: 'chat-mention', label: 'Mention', icon: 'at', when: canMention, onSelect: function (person) {
+        if (!canMention(person)) return;
+        var tag = '@' + person.username + ' ', v = input.value;
+        input.value = v && !/\s$/.test(v) ? v + ' ' + tag : v + tag;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        requestAnimationFrame(function () { input.focus(); });
+      } });
+      var canTimeout = function (person) {
+        var t = roomMember(person);
+        return !!(cfg.commandServer && cfg.post && t && t.subject !== cfg.roomOwner);
+      };
+      universal.register({ id: 'chat-timeout', label: 'Timeout', icon: 'clock', when: canTimeout, onSelect: function (person) {
+        if (!canTimeout(person)) return;
+        var subject = target.subject;
+        applyAction(person, 'Time out @' + person.username + ' in this server for 5 minutes?', function (send) {
+          return send('/messages', 'POST', { message: '/timeout ' + subject + ' 300' });
+        });
+      } });
+      var canBan = function (person) {
+        var t = roomMember(person);
+        return !!(cfg.roomBan && t && t.subject !== cfg.roomOwner);
+      };
+      universal.register({ id: 'chat-room-ban', label: 'Ban from this room', icon: 'slash', when: canBan, onSelect: function (person) {
+        if (!canBan(person)) return;
+        var subject = target.subject;
+        applyAction(person, 'Ban @' + person.username + ' from this room?', function (send) {
+          return send('/members', 'POST', { subject: subject, role: 'blocked' });
+        });
+      } });
+      universal.register({ id: 'chat-room-delete-recent', label: 'Delete their recent messages', icon: 'trash', when: function (person) { return recent(person).length > 0; },
+        onSelect: function (person) {
+          var rows = recent(person);
+          if (!rows.length) return;
+          var ids = rows.map(function (row) { return Number(row.dataset.id); });
+          applyAction(person, 'Delete ' + ids.length + ' shown message' + (ids.length === 1 ? '' : 's') + ' by @' + person.username + ' from the last five minutes in this room?', async function (send) {
+            for (var id of ids) await send('/messages/' + id, 'DELETE');
+          });
+        }
+      });
+    }
+    function openShared(a) {
+      var subject = a.dataset.subject;
+      if (!OV_SUBJECT.test(subject)) return;
+      var same = target?.name === a && (opening || document.querySelector('[data-ov-window="ov-user-card"]:not(.is-out),#openvibe-usercard-overlay'));
+      dismissShared();
+      if (same) return;
+      var row = a.closest('.oc-msg, .oc-bubble-row');
+      var place = row && row.querySelector('.oc-where');
+      var roomName = place && (place.querySelector('.oc-where-n') || place).textContent.trim();
+      var where = roomName ? 'in ' + roomName : '';
+      var ticket = openTicket;
+      target = { name: a, row: row, subject: subject }; opening = true;
+      sharedCard.init({ apiBase: 'https://openvibe.network', token: cfg.me ? sessionToken() : null });
+      // The bridge resolves a usr_… subject, then checks the modern card against it. If the window
+      // cannot load, its legacy request still uses the same immutable subject, never a recycled handle.
+      sharedCard.show(subject, a, { where: where }).catch(function () {
+        if (ticket === openTicket) { target = null; open(a); }
+      }).finally(function () { if (ticket === openTicket) opening = false; });
+    }
     function open(a) {
       close();
       var handle = a.getAttribute('data-handle'), subject = a.getAttribute('data-subject'); if (!handle || !OV_SUBJECT.test(subject)) return;
@@ -2678,7 +2921,9 @@
       if (!a || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
       if (card && from === a) { close(); return; }
-      if (a.tagName === 'BUTTON') openRelay(a); else open(a);
+      if (a.tagName === 'BUTTON') { dismissShared(); openRelay(a); }
+      else if (universal) { close(); openShared(a); }
+      else open(a);
     });
     if (cfg.view !== 'global') return;
     rebuildHiddenRows();

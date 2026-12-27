@@ -4,7 +4,7 @@
  *   - a stream line edited into a slur or a wall stays edited in its own room (the streamer's rules) and leaves Global
  *     live, like the run guard retracts a line: Global sockets get its id in delete-messages, never the new words;
  *   - an ordinary edit still reaches Global, and Global's history and front page hide the edited row;
- *   - a line said in Global itself cannot be edited into a slur or a wall (422, the row unchanged); staff may, as at send.
+ *   - a line said in Global itself cannot be edited into a wall (422, the row unchanged); edited into a slur it is held back.
  */
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -59,22 +59,30 @@ t('a mirrored line edited into a slur or a wall stays in its room and leaves Glo
     room.close(); global.close();
 });
 
-t('a Global line cannot be edited into a slur or a wall; staff can, as at send', async () => {
+t('a Global line cannot be edited into a wall; edited into a slur it is held: gone for everybody but its writer, who is told nothing', async () => {
     const sent = await chat('POST', '/send', ann, { message: 'hello everyone' });
     assert.strictEqual(sent.status, 200, sent.text);
     const id = await saved(ann, 'hello everyone');
     assert.ok(id > 0, sent.text);
-    for (const [words, rule] of [[`hello ${slur}`, /slurs/], ['[8]'.repeat(167), /walls/]]) {
-        const refused = await chat('PATCH', `/messages/${id}`, ann, { message: words });
-        assert.strictEqual(refused.status, 422, refused.text);
-        assert.match(refused.body.error, rule);
-    }
+    const refused = await chat('PATCH', `/messages/${id}`, ann, { message: '[8]'.repeat(167) });
+    assert.strictEqual(refused.status, 422, refused.text);
+    assert.match(refused.body.error, /walls/);
     assert.strictEqual((await h.db.get('SELECT message, edited_at FROM chat_messages WHERE id = ?', [id])).message, 'hello everyone', 'the row is unchanged');
     assert.strictEqual((await chat('PATCH', `/messages/${id}`, ann, { message: 'hello all' })).status, 200);
 
-    assert.strictEqual((await chat('POST', '/send', mod, { message: 'staff line' })).status, 200);
-    const staffId = await saved(mod, 'staff line');
-    assert.strictEqual((await chat('PATCH', `/messages/${staffId}`, mod, { message: `quoting ${slur} for the rules` })).status, 200, 'staff bypass, as at send');
+    const reader = await h.ws({ ip: '198.51.100.70' });
+    reader.sendJson({ type: 'join' });
+    await reader.next((m) => m.type === 'auth');
+    const held = await chat('PATCH', `/messages/${id}`, ann, { message: `hello ${slur}` });
+    assert.strictEqual(held.status, 200, held.text);
+    assert.ok(!('global_held' in held.body.message) && !/held/.test(held.text), 'nothing in the answer says so');
+    assert.deepStrictEqual((await reader.next((m) => m.type === 'delete-messages')).ids, [id]);
+    assert.ok(!reader.all.some((m) => m.type === 'chat_edited'), 'the new words reach nobody else');
+    assert.ok(!(await chat('GET', '/global/history', null)).body.messages.some((m) => m.id === id));
+    assert.strictEqual((await chat('GET', '/global/history', ann)).body.messages.find((m) => m.id === id).message, `hello ${slur}`, 'the writer finds their own words again');
+    assert.strictEqual((await chat('PATCH', `/messages/${id}`, ann, { message: 'hello again' })).status, 200, 'and can edit them again');
+    assert.ok(!(await chat('GET', '/global/history', null)).body.messages.some((m) => m.id === id), 'a held line stays held until an admin lets it through');
+    reader.close();
 });
 // A slur spelled one letter a line is the Global standard too (global-standard filterFeed, the run guard): an edit that
 // turns the last line of such a run into the last letter must not put the spelled slur on Global live.
@@ -111,17 +119,19 @@ t('a mirrored edit that completes a slur spelled across short lines takes the ru
     room.close(); global.close();
 });
 
-t('a Global line cannot be edited into the last letter of a spelled slur', async () => {
+t('a Global line edited into the last letter of a spelled slur takes the whole run off Global, quietly', async () => {
     const run = [];
     for (const w of ['k', 'y', 'k', 'x']) {
         assert.strictEqual((await chat('POST', '/send', streamer, { message: w })).status, 200);
         run.push(await saved(streamer, w));
     }
-    const refused = await chat('PATCH', `/messages/${run[3]}`, streamer, { message: 'e' });
-    assert.strictEqual(refused.status, 422, refused.text);
-    assert.match(refused.body.error, /slurs/);
-    assert.strictEqual((await h.db.get('SELECT message FROM chat_messages WHERE id = ?', [run[3]])).message, 'x', 'the row is unchanged');
     assert.strictEqual((await chat('PATCH', `/messages/${run[3]}`, streamer, { message: 'z' })).status, 200, 'another letter is fine');
+    const held = await chat('PATCH', `/messages/${run[3]}`, streamer, { message: 'e' });
+    assert.strictEqual(held.status, 200, held.text);
+    const rows = await h.db.all('SELECT held, is_deleted FROM chat_messages WHERE id = ANY(?) ORDER BY id', [run]);
+    assert.deepStrictEqual(rows.map((r) => [r.held, Number(r.is_deleted)]), run.map(() => ['word', 1]), 'all four are held');
+    const seen = (who) => chat('GET', '/global/history', who).then((r) => r.body.messages.filter((m) => run.includes(Number(m.id))).length);
+    assert.deepStrictEqual([await seen(null), await seen(streamer)], [0, 4], 'its writer sees them all, nobody else any');
 });
 
 t('two edits at once cannot each complete half of a spelled slur', async () => {
@@ -147,8 +157,8 @@ t('two edits at once cannot each complete half of a spelled slur', async () => {
         chat('PATCH', `/messages/${run[2]}`, author, { message: letters[2] }),
         chat('PATCH', `/messages/${run[3]}`, author, { message: letters[3] }),
     ]).finally(() => { h.db.tx = tx; });
-    assert.deepStrictEqual([a.status, b.status].sort(), [200, 422], `one edit is saved, the other refused: ${a.text} ${b.text}`);
-    const now = (await h.db.all('SELECT message FROM chat_messages WHERE id = ANY(?) ORDER BY id', [run])).map((r) => r.message);
-    assert.notDeepStrictEqual(now, letters, 'the run does not spell the slur');
+    assert.deepStrictEqual([a.status, b.status], [200, 200], `${a.text} ${b.text}`);
+    const left = (await h.db.all('SELECT message FROM chat_messages WHERE id = ANY(?) AND is_deleted = 0 ORDER BY id', [run])).map((r) => r.message);
+    assert.strictEqual(left.length, 0, 'the one that came second saw the other\'s words: the run is held whole');
 });
 t.run(async () => { if (h) await h.close(); });

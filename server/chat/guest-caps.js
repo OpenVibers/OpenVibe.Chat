@@ -35,12 +35,12 @@ function createGuestCaps({
     /** Counts a guest's message, or says why it may not go (the words for the guest). */
     function take(address, text) {
         roll();
-        if (all >= allPerDay) return 'Guest chat is resting until tomorrow. Sign in (free) to keep chatting.';
+        if (all >= allPerDay) return 'Anon chat is resting until tomorrow. Sign in (free) to keep chatting.';
         const k = hash(address || 'unknown');
         const g = guests.get(k) || { n: 0, links: 0 };
-        if (g.n >= perDay) return `That was today's ${perDay} guest messages. Sign in (free) to keep chatting.`;
+        if (g.n >= perDay) return `That was today's ${perDay} anon messages. Sign in (free) to keep chatting.`;
         const linked = LINK.test(String(text || ''));
-        if (linked && g.links >= linksPerDay) return `Guests can share ${linksPerDay} links a day. Sign in (free) to share more.`;
+        if (linked && g.links >= linksPerDay) return `Anons can share ${linksPerDay} links a day. Sign in (free) to share more.`;
         g.n += 1; if (linked) g.links += 1; all += 1;
         guests.set(k, g);
         return null;
