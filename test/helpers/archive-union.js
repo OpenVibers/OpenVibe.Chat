@@ -24,6 +24,15 @@ function legacyPageQuery(branches, { after, before, cursor, dir, limit }) {
     return { sql: `SELECT * FROM (${sqlParts.join(' UNION ALL ')}) AS _u ORDER BY ov_ts(_u.ts) ${dir}, _u.numeric_id ${dir}, _u.source ${dir} LIMIT ?`, params };
 }
 
+// Reference: a line's context as archive.js read it before the neighbour index (one ov_ts sort over every public row
+// on that side of the line).
+function legacyNeighbourQuery(b, { ts, id, dir, n }) {
+    const cmp = dir === 'ASC' ? '>' : '<';
+    return { sql: `${b.cols} FROM ${b.from} WHERE ${b.parts.join(' AND ')} AND (ov_ts(${b.tsExpr}) ${cmp} ov_ts(?) OR (ov_ts(${b.tsExpr}) = ov_ts(?) AND ${b.idExpr} ${cmp} ?)) ORDER BY ov_ts(${b.tsExpr}) ${dir}, ${b.idExpr} ${dir} LIMIT ?`,
+        params: [...b.params, ts, ts, id, n] };
+}
+const legacyReadNeighbours = (db, b, at) => { const q = legacyNeighbourQuery(b, at); return db.all(q.sql, q.params); };
+
 // Local synthetic data only. All named accounts, rooms and streams are fabricated for this test.
 async function seedArchive(db, count, { legacy = false } = {}) {
     for (let i = 1; i <= 5; i++) {
@@ -53,4 +62,4 @@ async function seedArchive(db, count, { legacy = false } = {}) {
     await db.run('ANALYZE room_messages');
     await db.run('ANALYZE relay_log');
 }
-module.exports = { legacyPageQuery, seedArchive };
+module.exports = { legacyPageQuery, legacyNeighbourQuery, legacyReadNeighbours, seedArchive };
