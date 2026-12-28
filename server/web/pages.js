@@ -530,7 +530,7 @@ ${about ? `<p>${esc(about)}</p>
         const dayStartMs = Date.UTC(dayNow.getUTCFullYear(), dayNow.getUTCMonth(), dayNow.getUTCDate());
         // Full day goes to /logs/global/<day> only for a viewer that page opens for (archive on, or staff-only and let in).
         const fullDay = require('../archive/access').canOpenArchive(config, actor);
-        const dayLineHtml = dayStrip(await db.getChatTimelineEvents({ scope: 'global', since: dayStartMs, limit: 60, publicGlobal: true }).catch(() => []), dayNow, { fullDay });
+        const dayLineHtml = dayStrip(await require('../chat/global-timeline').dayEvents({ since: dayStartMs, before: dayStartMs + 86400000, limit: 60 }).catch(() => []), dayNow, { fullDay, insight });
         // Around the room: the real activity (server/web/home.js, read once a minute). Someone signed in gets the app: the
         // room first at the screen's height, Ask Vibe in one line, compact lists, and no introduction or questions (those,
         // the hero and the full footer, are for people who are new here, and for search).
@@ -560,7 +560,8 @@ ${about ? `<p>${esc(about)}</p>
         const heardAt = globalRooms.mark ? await globalRooms.peopleHeard(shown, { read: historyStore.roomPeopleSince, hidden, now: foldNow, quietMs }) : null;
         const rows = globalRooms.renderRows(shown.slice().reverse(), globalMessage, globalRooms.mark, heardAt && { heardAt, now: foldNow, quietMs });
         if (heardAt) res.append('Server-Timing', 'clock;dur=' + foldNow);
-        const feedList = `${globalRooms.mark ? globalRooms.filterHtml() : ''}<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" data-oc-global-feed${globalRooms.mark ? ` data-room-filter="all" data-ai-quiet="${quietMs}" data-ai-heard="${esc(globalRooms.heardAttr(heardAt))}"` : ''} aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${rows || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
+        const filters = globalRooms.mark ? globalRooms.filterHtml() : '';
+        const feedList = `<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" data-oc-global-feed${globalRooms.mark ? ` data-room-filter="all" data-ai-quiet="${quietMs}" data-ai-heard="${esc(globalRooms.heardAttr(heardAt))}"` : ''} aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${rows || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
         // Someone signed in gets the app shell (the plan, 2026-11-09, stage V2): Global chat is a destination on the
         // rail, the side column is Home's, and the feed fills the middle with the composer at its foot.
         // 12-16 (the owner: "make it so you can still access all the other features of our chat system like friends,
@@ -587,7 +588,7 @@ ${about ? `<p>${esc(about)}</p>
                 rail: shell.rail({ global: true, anon: !me, dmUnread: dms.reduce((n, d) => n + d.unread, 0), servers: shell.railServers(mineServers) }),
                 // The rail belongs to this same page. Opening it keeps Global selected and the feed mounted.
                 panel: globalNavOpen ? 'side' : 'main', side: globalNavigation(), sideLabel: 'Global chat navigation',
-                main: `${globalToolbar({ me, insight, navOpen: globalNavOpen })}${insight ? insightTicker(insight) : ''}${dayLineHtml}
+                main: `${globalToolbar({ me, insight, navOpen: globalNavOpen, filters })}${dayLineHtml}
 ${error}
 ${feedList}
 ${composer}`,
@@ -604,22 +605,22 @@ ${composer}`,
             shell: appShell, footer: appShell ? 'none' : 'full',
             // In another OpenVibe site's frame, signed in or out: the app (12-16; it was the room alone, 12-11). Chat's own
             // welcome, its questions and its links are for openvibe.chat itself.
-            body: appShell ? shellBody + (insight ? globalTimeline() : '') : `<header class="oc-hero">
+            body: appShell ? shellBody + ((insight || dayLineHtml) ? globalTimeline() : '') : `<header class="oc-hero">
 <h1>Chat with everyone on OpenVibe, or start your own server</h1>
 <p class="oc-lede">The chat on every stream, servers with voice channels, messages and calls, and Vibe, your assistant. One free account, everywhere.</p>
 <p class="oc-hero-actions"><a class="oc-button" href="/vibe">Chat with Vibe</a> <a class="oc-button oc-button--quiet" href="${signedIn ? '/servers#oc-new-server' : '/auth/login?next=%2Fservers'}">${signedIn ? 'Start a server' : 'Sign in to start a server'}</a></p>
 ${parts.stats}</header>
 ${parts.vibe}
 <section class="oc-room" aria-labelledby="oc-h">
-<div class="oc-room-title"><h2 id="oc-h">Global chat</h2><button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}</div>${insight ? insightTicker(insight) : ''}${dayLineHtml}
-<p class="oc-muted">One room for everyone on OpenVibe: streamers, viewers and players, from every site. <span class="oc-live" id="oc-live" hidden>● live</span></p>
+<div class="oc-room-title oc-global-public-toolbar"><h2 id="oc-h">Global chat <span class="oc-live" id="oc-live" hidden>● live</span></h2><button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}${filters}</div>${dayLineHtml}
 ${error}
 ${feedList}
 ${composer}
+<p class="oc-muted">One room for everyone on OpenVibe: streamers, viewers and players, from every site.</p>
 </section>
 ${explore}
 ${foldBlock({ id: 'faq', head: '<h2 id="oc-h-faq">Questions</h2>', html: parts.faq })}
-${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html: parts.more })}${insight ? globalTimeline() : ''}`,
+${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html: parts.more })}${(insight || dayLineHtml) ? globalTimeline() : ''}`,
             showcase: true,
             inlineStyles,
         });

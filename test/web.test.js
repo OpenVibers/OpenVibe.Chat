@@ -34,7 +34,7 @@ t('boot', async () => {
 t('global chat reads without JavaScript; signing in shows the composer', async () => {
     const r = await req('GET', '/');
     assert.strictEqual(r.status, 200);
-    assert.match(r.text, /<h2 id="oc-h">Global chat<\/h2>/);
+    assert.match(r.text, /<h2 id="oc-h">Global chat\b/);
     assert.strictEqual((r.text.match(/<h1[\s>]/g) || []).length, 1, 'one h1: what the site is');
     assert.match(r.text, /<title>OpenVibe\.Chat: global chat, servers, rooms and calls<\/title>/);
     assert.match(r.text, /Sign in with OpenVibe/);
