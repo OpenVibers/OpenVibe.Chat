@@ -667,8 +667,8 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-icon-btn { display: inline-grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 12px; border: 1px solid transparent; background: transparent; color: var(--oc-muted); cursor: pointer; text-decoration: none; }
 .oc-icon-btn:hover { color: var(--oc-text); background: var(--oc-panel-2); border-color: var(--oc-line); }
 .oc-icon-btn[hidden] { display: none; }
-/* A fixed glyph cell keeps border and label widths from changing the drawing. */
-.oc-icon-btn > .oc-i { display: block; width: 24px; height: 24px; margin: 0; vertical-align: 0; }
+/* A fixed glyph cell keeps border and label widths from changing the drawing: 60 % of the 44 px button. */
+.oc-icon-btn > .oc-i { display: block; width: 26.4px; height: 26.4px; margin: 0; vertical-align: 0; }
 .oc-icon-btn.is-done { color: var(--oc-ok); }
 .oc-pill { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--oc-line); background: var(--oc-panel); color: var(--oc-text); font: inherit; font-size: .92rem; font-weight: 600; text-decoration: none; cursor: pointer; }
 .oc-pill:hover { border-color: var(--oc-accent); }

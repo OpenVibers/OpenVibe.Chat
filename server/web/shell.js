@@ -36,7 +36,7 @@ const APP_BAR = [
     { label: 'You', href: '/settings', icon: 'user', page: 'settings' },
 ];
 
-/** One icon button: 40 px on a computer, 44 px on a phone (chat-shell.css), never a bare glyph at a random size. */
+/** One icon button: 44 px at every width (chat-shell.css), never a bare glyph at a random size. */
 const iconBtn = (href, label, svg, extra = '') => `<a class="oc-icon-btn" href="${esc(href)}" aria-label="${esc(label)}" title="${esc(label)}"${extra}>${svg}</a>`;
 
 /** What the rail and a server's sheet need of each server (servers.list(me).mine). */

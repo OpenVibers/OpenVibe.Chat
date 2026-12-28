@@ -14,6 +14,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
 const { renderPage } = require('../server/web/layout');
 const { insightBlock } = require('../server/web/insight-block');
 const { globalToolbar, globalNavigation } = require('../server/web/global-toolbar');
+const globalRooms = require('../server/web/global-room-feed');
 const shellView = require('../server/web/shell');
 const { BUILTIN_THEMES } = require('openvibe-shared/builtin-themes');
 const publicDir = path.join(__dirname, '..', 'public', 'web');
@@ -22,9 +23,13 @@ const insight = { state: 'ready', overview: { text: 'Fixture summary' }, timelin
 // pages.js owns the guest header inline. Take its exact template with the real
 // overview renderer, rather than inventing button markup.
 const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8');
-const guestTemplate = pages.match(/<div class="oc-room-title"><h2 id="oc-h">Global chat<\/h2>[^\n]*?\$\{insightHtml\}<\/div>/);
+// The header grows (#1194: its own class, a live badge in the h2, the room filters after the overview): match its
+// shape, not its exact words, and fill each slot the way pages.js does.
+const guestTemplate = pages.match(/<div class="oc-room-title[^"]*"><h2 id="oc-h">Global chat[\s\S]*?<\/h2>[^\n]*?\$\{insightHtml\}(?:\$\{filters\})?<\/div>/);
 assert.ok(guestTemplate, 'public Global header source');
-const guest = guestTemplate[0].replace('$' + '{insightHtml}', () => insightBlock(insight));
+const guest = guestTemplate[0].replace('$' + '{insightHtml}', () => insightBlock(insight))
+    .replace('$' + '{filters}', () => (globalRooms.mark ? globalRooms.filterHtml() : ''));
+assert.ok(!/\$\{/.test(guest), 'every slot of the public Global header is filled');
 const keys = ['#oc-find', '#oc-here', '.oc-insight summary'];
 const keyEvent = async (page, key, code) => {
     await page.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code: key, windowsVirtualKeyCode: code });

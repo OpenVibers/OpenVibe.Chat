@@ -22,5 +22,12 @@ assert.match(rule(css, '.oc-where'), /font-size:\s*max\(\.75rem,\s*\.74em\)/, 'w
 assert.match(rule(css, '.oc-where'), /min-height:\s*36px/, 'where chip carries a denser-than-before touch height');
 assert.match(css, /^\.oc-icon-btn \{[^}]*width:\s*44px; height:\s*44px/m, 'public page icon buttons are 44x44 without the shell stylesheet');
 assert.match(rule(shell, '.oc-icon-btn'), /width:\s*44px; height:\s*44px/, 'icon buttons are 44x44 at every width');
+// The notes beside the rules say what the rules do: no "40 px on a computer" left once every width is 44 px.
+const shellJs = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'shell.js'), 'utf8');
+for (const [name, src] of [['chat.css', css], ['chat-shell.css', shell], ['shell.js', shellJs]]) {
+    assert.doesNotMatch(src, /40 ?px on a computer/, name + ' does not describe the old 40 px icon button');
+}
+assert.match(shell, /One icon button size: 44 px at every width/, 'chat-shell.css names the size it draws');
+assert.match(shellJs, /One icon button: 44 px at every width/, "shell.js's iconBtn names the size it draws");
 
 console.log('chat-polish-targets: ticker/here/buttons/icon-buttons at 44px, where-chip text at least 12px');
