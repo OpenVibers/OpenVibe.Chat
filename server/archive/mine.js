@@ -16,6 +16,9 @@ const UNDO_MS = 24 * 60 * 60 * 1000;
 const ALL_MAX = 5000;                    // one press of "take out all"; a larger history takes another press
 const ALL_PAGE = 200;                    // the internal page "take out all" reads; the archive's own default stops at 100
 const TABLE = { c: 'chat_messages', l: 'relay_log' };
+// Every "[Label] " a chat copy of the name can carry (Live's labels and the other words platformOf reads), as saidBy takes them off.
+const LABELS = ['twitch', 'kick', 'youtube', 'yt', 'rs', 'robotstreamer'];
+const labelsOf = (platform, key) => LABELS.filter((l) => platformOf(l) === platform).map((l) => `[${l}] ${key}`);
 
 const ownerOfKey = (key) => `key:${crypto.createHash('sha256').update(String(key), 'utf8').digest('hex')}`;
 const newKey = () => crypto.randomBytes(32).toString('base64url');
@@ -54,7 +57,7 @@ function createMine({ database = require('../db/database'), archive, now = () =>
 
     /** The public lines of the name, newest first, through the archive's own filters. */
     async function lines(platform, key, { limit = 100, limitMax, cursor } = {}) {
-        const page = await archive.messages({ person: key, platform, order: 'desc', limit, limitMax, cursor });
+        const page = await archive.messages({ person: key, personLabels: labelsOf(platform, key), platform, order: 'desc', limit, limitMax, cursor });
         return { messages: page.messages.filter((m) => saidBy(m, platform, key)), nextCursor: page.nextCursor };
     }
 
@@ -165,7 +168,10 @@ function createMine({ database = require('../db/database'), archive, now = () =>
         return out;
     }
 
-    return { state, lines, remove, undo, batches, logOffSince, setLog };
+    /** The name's identity and counts in the public log, its labelled chat copies counted with it. */
+    const person = (platform, key) => archive.person(key, { platform, personLabels: labelsOf(platform, key) });
+
+    return { state, lines, person, remove, undo, batches, logOffSince, setLog };
 }
 
 module.exports = { createMine, ownerOfKey, newKey, saidBy, relayNameOf, UNDO_MS };

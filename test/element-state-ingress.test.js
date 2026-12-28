@@ -15,6 +15,8 @@
  *     other frames and is delivered, and so is the largest store the contract admits;
  *   - a value is never an object (no nested account data), and the frame names the channel it reaches:
  *     another channel's name, or a channel Chat does not know, is refused;
+ *   - a retry of a failed delivery (same key) asks again: an owner erased or a channel renamed meanwhile is refused,
+ *     and nothing of it reaches the room or is kept for the replay;
  *   - the room is the channel's own: no global, all, stream or user target; nothing is saved;
  *   - a deck refresh whose element list is older than a frame the deck already drew ends on the newer
  *     state: the deck re-joins after every refresh and Chat hands it each element's newest frame
@@ -344,6 +346,50 @@ t('a socket that joins again and again holds one replay frame unwritten, not one
         for (const id of ids) assert.ok(got.includes(id), `${id} is still handed over`);
         assert.ok(got.length <= ids.length * 2, `${got.length} frames for ${ids.length} elements and 21 joins`);
     } finally { h.chatServer.clients.delete(sock); }
+});
+
+t('a retry after a failed delivery checks the channel again: not after the owner was erased or renamed', async () => {
+    // Live retries a 5xx with the same key for minutes (chat-client.js). The key stored the first check's answer, so
+    // before, the retry delivered the frame without asking again: an erased account's name went to its room and was
+    // kept for the replay, and a renamed channel's frame reached the room under its old name.
+    const { ids } = require('openvibe-contracts');
+    const elementStates = require('../server/chat/element-states');
+    const accountData = require('../server/chat/account-data');
+    const E = 'el_01JF0Z8Q4V7C2K9M3N5P6R8S3A';
+    const cases = [
+        ['erased', 'deck-erased', 400, async (owner) => {
+            const del = { event_id: ids.newId('event'), event_type: 'network.account.deleted', version: 1, source: 'network', actor: { type: 'user', id: owner.subject_id },
+                timestamp: new Date().toISOString(), visibility: 'internal', subject: { type: 'user', id: owner.subject_id },
+                payload: { deletion_id: `del_${ids.ulid()}`, subject: owner.subject_id, aliases: [], requested_at: new Date().toISOString(), deleted_at: new Date().toISOString() } };
+            assert.strictEqual(await accountData.apply(del, { send: async () => ({ ok: true, status: 200 }), log: { log() {} } }), 'erased');
+        }],
+        ['renamed', 'deck-renamed', 400, async (owner) => {
+            await h.db.run('UPDATE ctx_users SET username = ? WHERE id = ?', ['deck-renamed-now', owner.id]);
+        }],
+    ];
+    for (const [what, name, status, change] of cases) {
+        const owner = h.addUser(name, { role: 'streamer', subject: ids.newId('user') });
+        h.addStream(owner.id, h.addChannel(owner.id));
+        await h.ctx.sync();
+        // A socket in the channel's room that stays connected through the change.
+        const sock = await h.ws({ token: viewer.token });
+        sock.sendJson({ type: 'join', channel: name, token: viewer.token });
+        await sock.next((m) => m.type === 'auth');
+        const body = { key: `element-state:${E}:${what}`, target: { kind: 'channel', id: owner.id }, frame: frame({ element_id: E, channel: { username: name, display_name: 'Owner Name' } }) };
+        const broadcast = h.chatServer.broadcastToChannelRoom;
+        h.chatServer.broadcastToChannelRoom = async () => { throw new Error('the socket layer failed'); };
+        let first;
+        try { first = await post(body); } finally { h.chatServer.broadcastToChannelRoom = broadcast; }
+        assert.strictEqual(first.status, 503, 'the first delivery failed: Live retries with the same key');
+        await change(owner);
+        elementStates.forgetChannel(owner.id);
+        const retry = await post(body);
+        assert.strictEqual(retry.status, status, `after the owner was ${what}, the retry is refused (${retry.status} ${retry.text})`);
+        assert.ok(!elementStates.idsFor(owner.id, h.chatServer._now()).includes(E), `nothing of the ${what} channel is kept for the replay`);
+        await h.settle(sock);
+        assert.ok(!sock.all.some((m) => m.type === 'element-state' && m.element_id === E), `nothing reaches the ${what} channel’s room`);
+        sock.close();
+    }
 });
 
 t.run(async () => {
