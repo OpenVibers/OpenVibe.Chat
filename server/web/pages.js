@@ -55,6 +55,8 @@ const { pickBlock, foldBlock } = require('./short');
 const sharedSeo = require('openvibe-shared/seo');
 const session = require('../auth/network-session');
 const historyStore = require('../chat/history-store');
+const aiTraining = require('../archive/ai-training');
+const { noTraining } = require('openvibe-shared/agent-layer');
 const dm = require('../chat/dm');
 const dmCallConfirm = require('./dm-call-confirm');
 const prefs = require('../prefs/chat-preferences');
@@ -425,7 +427,13 @@ function createWebRoutes({ config }) {
         const embed = require('./app-embed-pages');
         const origins = embed.frameAncestorsFor(req, config);
         const embedded = !!origins;
-        const html = renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce: null, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...o, ...(embedded ? { embedded: true, embedOrigins: origins } : {}) });
+        // o.lines: the chat lines the page shows (the front page's Global, a room, a server channel). A person on it who said
+        // no to AI training makes the page and its Markdown copy say no, as on the chat log (archive/ai-training.js); the
+        // lines all stay and the page stays indexed.
+        const { lines, ...drawn } = o;
+        const train = lines ? await aiTraining.linesTrain(lines) : undefined;
+        const html = renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce: null, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...drawn, ...(train === undefined ? {} : { train }), ...(embedded ? { embedded: true, embedOrigins: origins } : {}) });
+        if (train === false) noTraining(res);
         if (!sharedSeo.isCrawler(req.get('user-agent') || '')) res.set('Speculation-Rules', '"/speculation-rules.json"');
         // One address, several answers: the HTML here and its Markdown twin by Accept (the agent layer), and the page
         // drawn for whoever the cookies (ov_token, ov_embed) or an Authorization header name. A cache keys on all three,
@@ -596,7 +604,7 @@ ${composer}`,
             });
         })() : '';
         await page(req, res, 200, {
-            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true, scripts: ['global-timeline.js', 'emote-picker.js'],
+            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true, scripts: ['global-timeline.js', 'emote-picker.js'], lines: shown,
             description: 'Free chat rooms and group chat on OpenVibe.Chat: chat with everyone on the network, start a server with text and voice channels, message friends and call them. Free and open source.',
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
@@ -1704,7 +1712,7 @@ ${people}
         const listed = await rooms.list(me);
         const dmUnread = me ? await require('../chat/dm').getTotalUnread(me.id) : 0;
         await page(req, res, 200, {
-            actor, title: room.name, path: `/r/${room.slug}`, active: 'rooms', robots: room.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true,
+            actor, title: room.name, path: `/r/${room.slug}`, active: 'rooms', robots: room.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true, lines: msgs,
             privatePage: room.visibility !== 'public' || Number(room.assistant) === 1, callScript: callReady, feedView: !!feed,
             viewOpens: openRef ? [openRef] : [], viewOpensAfterJoin: true,
             footer: 'none', shell: true, upload: pictures.enabled(), player: true, scripts: [...(ais.length ? ['vibe-md.js'] : []), ...(pictures.enabled() ? ['picture-upload.js'] : [])],
@@ -2201,9 +2209,10 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
             if (!owner || !owner.id) return res.status(404).type('text').send('No such channel');
             const actor = await viewerOf(req).catch(() => null);
             const me = actor && actor.kind === 'user' ? actor.user : null;
-            const { visibleChannelRows, channelStream } = require('../chat/channel-history');
+            const { visibleChannelRows, channelStream, seesEverySlot } = require('../chat/channel-history');
+            const reader = { every: await seesEverySlot(me, owner.id).catch(() => false) };
             const [rows, liveRow] = await Promise.all([
-                historyStore.page(`channel:${owner.id}`, { limit: 50, fresh: true })
+                historyStore.page(`channel:${owner.id}`, { limit: 50, fresh: true, reader })
                     .then(({ messages }) => visibleChannelRows(me, messages)).catch(() => []),
                 channelStream(owner.id).catch(() => null),
             ]);

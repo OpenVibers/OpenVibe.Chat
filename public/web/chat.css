@@ -100,9 +100,11 @@ html:not([data-ov-motion="off"]) .oc-translation { animation: oc-tr-in .3s cubic
 /* Live now: a red pulse in place of the screen, and a red edge. */
 .oc-where.is-live { background: color-mix(in srgb, #ef4444 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, #ef4444 32%, transparent); }
 .oc-where.is-live .oc-where-ic { background: color-mix(in srgb, #ef4444 18%, transparent); }
-.oc-where-dot { width: 7px; height: 7px; border-radius: 50%; background: #ef4444; animation: oc-where-live 1.8s ease-in-out infinite; }
-@keyframes oc-where-live { 50% { box-shadow: 0 0 0 calc(4px * var(--ov-move, 1)) color-mix(in srgb, #ef4444 28%, transparent); } }
-html[data-ov-motion=off] .oc-where-dot { animation: none; }
+/* The pulse is a ring that fades in and out: a box-shadow that grows is painted again 60 times a second for as long as the page is open. */
+.oc-where-dot { position: relative; width: 7px; height: 7px; border-radius: 50%; background: #ef4444; }
+.oc-where-dot::after { content: ''; position: absolute; inset: 0; border-radius: 50%; opacity: 0; box-shadow: 0 0 0 calc(4px * var(--ov-move, 1)) color-mix(in srgb, #ef4444 28%, transparent); animation: oc-where-live 1.8s ease-in-out infinite; }
+@keyframes oc-where-live { 50% { opacity: 1; } }
+html[data-ov-motion=off] .oc-where-dot::after { animation: none; }
 .oc-where:hover, .oc-where:focus-visible { color: var(--oc-text); background: color-mix(in srgb, var(--oc-accent) 17%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--oc-accent) 45%, transparent); transform: translateY(calc(-1px * var(--ov-move, 1))); }
 html[data-ov-motion=off] .oc-where:hover { transform: none; }
@@ -1496,10 +1498,11 @@ html[data-ov-motion="off"] .oc-toast { animation: none; }
 /* The name line already says Updates or The Rundown: the card does not say it again (a live or saved card keeps its kicker:
    it says what happened). */
 .oc-feed.is-grouped > .oc-ev-row--deploy .oc-ev-kick, .oc-feed.is-grouped > .oc-ev-row--rundown .oc-ev-kick { display: none; }
-/* Live now: the mark breathes (Calm moves it less; Off keeps it still). */
-.oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { animation: oc-ev-live 2.4s ease-in-out infinite; }
-@keyframes oc-ev-live { 50% { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--evm) 32%, transparent), 0 0 0 calc(5px * var(--ov-move, 1)) color-mix(in srgb, var(--evm) 18%, transparent); } }
-html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { animation: none; }
+/* Live now: the mark breathes (Calm moves it less; Off keeps it still): a ring around it fades in and out, nothing is painted again. */
+.oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0;
+    box-shadow: 0 0 0 calc(5px * var(--ov-move, 1)) color-mix(in srgb, var(--evm) 18%, transparent); animation: oc-ev-live 2.4s ease-in-out infinite; }
+@keyframes oc-ev-live { 50% { opacity: 1; } }
+html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark::after { animation: none; }
 /* 12-18 (the owner: "waste of space", "improve layout"): an announcement is one compact row, its kind's tile where a
    picture sits and the card beside it: a small picture, the kicker with the time, the title, and Watch as a chip on the
    right at every width (it used to wrap to a line of its own on a phone). No "OpenVibe.Live 08:50" line above it. */
