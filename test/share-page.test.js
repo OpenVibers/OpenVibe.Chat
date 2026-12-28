@@ -62,4 +62,57 @@ t('a conversation that is not theirs is refused; a bad link shows nothing to sen
     assert.match(bad.text, /Nothing to send/);
 });
 
+// Someone new goes through the DM API's own start (POST /conversations), as the New message form does.
+const directBetween = async (a, b) => require('../server/chat/dm').findDirectConversation(a.id, b.id);
+const share = (to, message) => post({ to: 'new', username: `@${to.username}`, message, url: 'https://openvibe.pics/p/new1', title: 'New' });
+const errorOf = (location) => new URLSearchParams(String(location).split('?')[1] || '').get('error');
+const fresh = async (name, opts = {}) => {
+    const u = h.addUser(name, { subject: ids.newId('user'), ...opts });
+    await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id);
+    return u;
+};
+
+t('someone new who lets nobody start a conversation is not sent one, and the page says why', async () => {
+    const bob = await fresh('bobnobody', { display_name: 'Bob' });
+    h.netModules.set('chat.dm_settings', bob.subject_id, { new_conversations: 'nobody' });
+    const r = await share(bob, 'Hello Bob');
+    assert.equal(r.status, 303);
+    assert.match(r.location, /^\/share\?url=/);
+    assert.equal(errorOf(r.location), 'Bob is not accepting new conversations');
+    assert.ok(!(await directBetween(me, bob)), 'no conversation was opened');
+    const back = await get(r.location);
+    assert.equal(back.status, 200);
+    assert.match(back.text, /<p class="oc-notice oc-error" role="alert">Bob is not accepting new conversations<\/p>/);
+});
+
+t('a conversation they already have with someone who lets nobody start one still takes the share', async () => {
+    const cleo = await fresh('cleonobody', { display_name: 'Cleo' });
+    const c = await require('../server/chat/dm').getOrCreateDirect(me.id, cleo.id);
+    const id = Number(c && typeof c === 'object' ? c.id : c);
+    h.netModules.set('chat.dm_settings', cleo.subject_id, { new_conversations: 'nobody' });
+    const r = await share(cleo, 'Still here');
+    assert.equal(r.location, `/messages/${id}#oc-compose`);
+    const msgs = await require('../server/chat/dm').getMessages(id, 5);
+    const list = Array.isArray(msgs) ? msgs : (msgs && msgs.messages) || [];
+    assert.ok(list.some((m) => (m.message || '') === 'Still here'));
+});
+
+t('an account minutes old waits before sharing to someone new', async () => {
+    const now = new Date().toISOString().replace('T', ' ').slice(0, 19);
+    const newbie = await fresh('newbie', { created_at: now });
+    const dana = await fresh('danaopen');
+    const r = await post({ to: 'new', username: '@danaopen', message: 'hi', url: 'https://openvibe.pics/p/x', title: 'x' }, newbie);
+    assert.equal(r.status, 303);
+    assert.match(errorOf(r.location), /^Your account is too new to start conversations/);
+    assert.ok(!(await directBetween(newbie, dana)));
+});
+
+t('someone who blocked them is not sent one', async () => {
+    const eve = await fresh('eveblocks');
+    await require('../server/chat/dm').blockUser(eve.id, me.id);
+    const r = await share(eve, 'hi');
+    assert.equal(errorOf(r.location), 'Cannot start a conversation with this user');
+    assert.ok(!(await directBetween(me, eve)));
+});
+
 t.run(async () => { if (h && h.close) await h.close(); });

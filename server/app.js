@@ -461,6 +461,13 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
         descriptor: require('./agent-descriptor'),
         render: require('./web/agent-pages').createAgentPages({ router: webRoutes, logs: logRoutes }).renderPublicPage,
     });
+    // A log address that has no Markdown form (a line that is not there, a private room, search) says so at once: a 404 in
+    // Markdown, as the layer answers one. A request that only preferred Markdown goes on to the page.
+    app.use((err, req, res, next) => {
+        if (!err || err.code !== require('./web/agent-pages').NO_TWIN) return next(err);
+        if (!(req.path.endsWith('.md') || req.query.format === 'markdown')) return next();
+        return res.status(404).type('text/markdown; charset=utf-8').send('# Not found\n');
+    });
     // A page asked for with Markdown first in Accept that has no twin (a signed-in person's /messages) is the page itself.
     app.use(webRoutes.pagesAfterTwin);
 
