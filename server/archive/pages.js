@@ -90,9 +90,12 @@ function shiftDay(day, delta) {
 const todayUtc = () => new Date().toISOString().slice(0, 10);
 /** Inclusive UTC bounds for one day, in the ISO form the archive's ov_ts reads, to the microsecond it keeps. */
 const dayBounds = (day) => ({ after: `${day}T00:00:00.000000Z`, before: `${day}T23:59:59.999999Z` });
+/** One selector of a page's address (?platform=, ?cursor=, ?tz=). Given twice (?platform=youtube&platform=kick) it is its
+ * first value, as the page's Markdown copy reads it too: before, the page read "youtube,kick" (nobody) and the copy the last. */
+const one = (v) => (Array.isArray(v) ? v[0] : v);
 /** A reader-supplied IANA zone (?tz=), or null: unknown zones are ignored, never an error. */
 function tzOf(req) {
-    const tz = req && req.query ? String(req.query.tz || '').slice(0, 64) : '';
+    const tz = req && req.query ? String(one(req.query.tz) || '').slice(0, 64) : '';
     if (!tz) return null;
     try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return tz; } catch { return null; }
 }
@@ -129,6 +132,17 @@ function createLogRoutes({ config, terms = null }) {
             if (!this.headersSent) this.setHeader('Cache-Control', code === 200 || code === 304 ? publicCache : 'no-store');
             return writeHead.call(this, status, ...rest);
         };
+        // /logs/u/notes.md.md is the Markdown form of /logs/u/notes.md/ (a name that ends in ".md", look.js personPath). The
+        // layer takes one ".md" off and names what is left as the copy's page: /logs/u/notes.md, which is "notes"'s Markdown.
+        // It is handed the page's own address instead, /logs/u/notes.md/?format=markdown, so the copy's canonical, its HTML
+        // link and its Link header name the page it was read from.
+        if (/\.md\.md$/.test(req.path)) {
+            const url = new URL(req.url, 'https://openvibe.invalid');
+            url.pathname = `${url.pathname.slice(0, -3)}/`;
+            url.searchParams.set('format', 'markdown');
+            req.url = url.pathname + url.search;
+            req.query = { ...req.query, format: 'markdown' };
+        }
         return next('router');
     });
 
@@ -191,7 +205,7 @@ function createLogRoutes({ config, terms = null }) {
     async function dayPage(req, res, { base, heading, scopeOpts, jsonLdHeadline, eyebrow = '', named = null }) {
         const day = req.params.day;
         if (!validDay(day)) return notFound(req, res, 'That date');
-        const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: DAY_PAGE_ROWS, limitMax: DAY_PAGE_ROWS, cursor: req.query.cursor || undefined });
+        const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: DAY_PAGE_ROWS, limitMax: DAY_PAGE_ROWS, cursor: one(req.query.cursor) || undefined });
         const comments = page.messages.slice(0, 50).map((m) => ({
             '@type': 'Comment', text: m.text, datePublished: isoOf(m.timestamp),
             url: `${site}/logs/m/${m.ref}`,
@@ -289,8 +303,8 @@ function createLogRoutes({ config, terms = null }) {
 
     router.get('/logs/u/:name', wrap(async (req, res) => {
         const name = String(req.params.name || '');
-        const platform = String(req.query.platform || '').trim() || null;
-        const { person, messages: rows, nextCursor } = await archive.personPage(name, { platform, limit: 100, cursor: req.query.cursor || undefined });
+        const platform = String(one(req.query.platform) || '').trim() || null;
+        const { person, messages: rows, nextCursor } = await archive.personPage(name, { platform, limit: 100, cursor: one(req.query.cursor) || undefined });
         const page = { messages: rows, nextCursor };
         const who = person.displayName || name;
         const robots = person.counts.total ? 'index, follow' : 'noindex, follow';

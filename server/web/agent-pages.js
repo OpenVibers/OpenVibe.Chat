@@ -17,11 +17,20 @@ const NO_TWIN = 'chat.log.no_twin';
 const noTwin = () => Object.assign(new Error('no Markdown form of this log address'), { code: NO_TWIN, status: 404 });
 const PUBLIC_PATH_RE = /^\/(?:$|servers$|rooms$|vibe$|developers$|updates$|s\/[a-z0-9-]+(?:\/[a-z0-9-]+)?$|r\/[a-z0-9-]+$)/i;
 
+// The query as Express reads it for the page itself (express.query() is the app's default 'extended' parser): a repeated
+// selector is the same list in a page and in its Markdown copy. Before, the copy kept only the last of them.
+const expressQuery = require('express').query();
+function parseQuery(query) {
+    const req = { url: `/${query || ''}` };
+    expressQuery(req, null, () => {});
+    return req.query;
+}
+
 /** An anonymous GET request for one path, as the router's handlers expect it. */
 function anonymousRequest(path, query = '') {
     const req = {
         method: 'GET', inProcessTwin: true, url: path + query, originalUrl: path + query, path, params: {},
-        query: Object.fromEntries(new URLSearchParams(query)),
+        query: parseQuery(query),
         headers: { accept: 'text/html', host: 'openvibe.chat' }, cookies: {},
         protocol: 'https', secure: true, ip: '127.0.0.1', ips: [], subdomains: [], hostname: 'openvibe.chat',
         get(name) { return this.headers[String(name || '').toLowerCase()] || ''; },

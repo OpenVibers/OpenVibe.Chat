@@ -401,6 +401,33 @@ t('a name that ends in ".md" has its own page, and its own Markdown copy', async
     assert.strictEqual((await req('/logs/u?name=notes.md&platform=youtube')).loc, '/logs/u/notes.md/?platform=youtube', 'the lookup form lands on the page');
 });
 
+t('md-name-canonical: the Markdown copy of a ".md" name names that name\'s page, not the copy of "notes"', async () => {
+    const r = await fetch(`${h.base}/logs/u/notes.md.md?platform=youtube`, { redirect: 'manual' });
+    const text = await r.text();
+    const page = `${SITE}/logs/u/notes.md/?platform=youtube`;
+    assert.deepStrictEqual([r.status, (r.headers.get('content-type') || '').split(';')[0], r.headers.get('cache-control')], [200, 'text/markdown', 'private, no-cache']);
+    assert.ok(text.includes('mdnameorchid') && !text.includes('plainnotesorchid'), 'the ".md" name\'s lines');
+    assert.ok(text.includes(`canonical: ${JSON.stringify(page)}`), `the copy's canonical is the slash page: ${text.slice(0, 300)}`);
+    assert.ok(text.includes(`](${page})`), 'its HTML link is the slash page');
+    assert.ok(String(r.headers.get('link') || '').includes(`<${page}>; rel="canonical"`), `the Link header too: ${r.headers.get('link')}`);
+    assert.ok(!text.includes(`${SITE}/logs/u/notes.md?`), 'never the other name\'s Markdown address');
+    const ghost = await req('/logs/u/ghostnobody.md.md');
+    assert.deepStrictEqual([ghost.status, ghost.type.split(';')[0]], [404, 'text/markdown'], 'a ".md" name with nothing public is still a Markdown 404');
+});
+
+t('duplicate-platform-selection: a repeated ?platform= reads the same in a page and in its Markdown copy', async () => {
+    for (const [qs, kick] of [['platform=kick&platform=youtube', true], ['platform=youtube&platform=kick', false]]) {
+        const page = await req(`/logs/u/KickFan?${qs}`);
+        const md = await req(`/logs/u/KickFan.md?${qs}`);
+        assert.strictEqual(page.text.includes('kickorchid part'), kick, `the page with ?${qs} reads its first platform`);
+        assert.strictEqual(md.text.includes('kickorchid part'), kick, `and so does its Markdown copy (${md.status})`);
+        assert.strictEqual(md.status, kick ? 200 : 404, `?${qs}`);
+    }
+    const page = await req('/logs/u/notes.md/?platform=youtube&platform=kick');
+    const md = await req('/logs/u/notes.md.md?platform=youtube&platform=kick');
+    assert.ok(page.text.includes('mdnameorchid') && md.text.includes('mdnameorchid'), 'a ".md" name too');
+});
+
 t('the archive limiter is scoped to /logs: other traffic does not spend it', async () => {
     for (let i = 0; i < 140; i++) await (await fetch(`${h.base}/no-such-page-xyz`, { redirect: 'manual' })).text();
     const r = await req('/logs');
