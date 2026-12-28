@@ -127,7 +127,7 @@ async function boot({ env = {} } = {}) {
     // visibility rule itself is Network's and is tested there, so the stub answers the subjects asked for.
     // The public term registry (plan-link-graph-1218): GET /api/v1/terms is open (no token).
     const netTerms = { doc: { version: 'test-1', count: 0, terms: [] }, calls: 0, down: false };
-    const netPresence = { rows: new Map(), calls: [], delayMs: 0, inFlight: 0, peak: 0 };
+    const netPresence = { rows: new Map(), calls: [], delayMs: 0, inFlight: 0, peak: 0, hold: null, onCall: null };
     // The consent check (network.consent@1, capability network.consent.read): Chat's room insight asks
     // which authors allowed ai.train on kind chat. Tests put subjects in h.consent.allowed; h.consent.down
     // makes the call fail, which must leave everyone out (fail closed).
@@ -164,10 +164,14 @@ async function boot({ env = {} } = {}) {
             if (!(v.claims.cap || []).includes('network.presence.read')) { res.statusCode = 403; return res.end(JSON.stringify({ error: 'capability.denied' })); }
             const forSubject = url.searchParams.get('for');
             const subjects = String(url.searchParams.get('subjects') || '').split(',').filter(Boolean);
-            netPresence.calls.push({ for: forSubject, subjects });
-            // delayMs holds each answer back, so a test can see how many reads are open at once (peak).
+            const call = { for: forSubject, subjects };
+            netPresence.calls.push(call);
+            // delayMs holds each answer back, so a test can see how many reads are open at once (peak); hold (a promise)
+            // keeps it back until the test lets it go, and onCall tells the test a read has arrived.
             netPresence.inFlight += 1; netPresence.peak = Math.max(netPresence.peak, netPresence.inFlight);
             const answer = () => { netPresence.inFlight -= 1; res.end(JSON.stringify({ presence: subjects.map((s) => netPresence.rows.get(s)).filter(Boolean) })); };
+            if (netPresence.onCall) netPresence.onCall(call);
+            if (netPresence.hold) return void netPresence.hold.then(answer);
             if (netPresence.delayMs) return void setTimeout(answer, netPresence.delayMs);
             return answer();
         }

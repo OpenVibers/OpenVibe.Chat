@@ -68,6 +68,51 @@ t('a person joining reaches every viewer\'s list with one read each, all at once
     }
 });
 
+t('an older member list that finishes late cannot overwrite the newer one', async () => {
+    const presence = require('../server/presence');
+    const [a, b, c] = [40, 41, 42].map((n) => person(`lister${n}`, n));
+    const names = (m) => m.users.logged.map((u) => u.username).filter((n) => n.startsWith('lister')).sort();
+    const lists = (ws, from) => ws.all.slice(from).filter((m) => m.type === 'users-list');
+    const wa = await joinGlobal(a, 40);
+    const wb = await joinGlobal(b, 41);
+    let release = () => {};
+    const sockets = [wa, wb];
+    try {
+        for (const ws of [wa, wb]) await ws.next((m) => m.type === 'users-list' && names(m).join() === 'lister40,lister41', 4000);
+        // C joins; the list that names C waits on Network for B's view of C. Meanwhile C leaves, and the newer list
+        // (A and B, all cached) goes out first.
+        const arrived = new Promise((resolve) => {
+            h.netPresence.onCall = (call) => { if (call.for === subjectOf(41) && call.subjects.includes(subjectOf(42))) resolve(); };
+        });
+        const wc = await joinGlobal(c, 42);
+        sockets.push(wc);
+        h.netPresence.hold = new Promise((resolve) => { release = resolve; });
+        await arrived;
+        const mark = { a: wa.all.length, b: wb.all.length };
+        wc.close();
+        for (const [ws, from] of [[wa, mark.a], [wb, mark.b]]) {
+            await ws.next((m) => m.type === 'users-list' && ws.all.indexOf(m) >= from && names(m).join() === 'lister40,lister41', 4000);
+        }
+        // The old read answers now; once it is through, nothing it built may reach a viewer.
+        h.netPresence.hold = null;
+        release();
+        await Promise.all([presence.forViewer(subjectOf(40), [subjectOf(42)]), presence.forViewer(subjectOf(41), [subjectOf(42)])]);
+        for (const [ws, from] of [[wa, mark.a], [wb, mark.b]]) {
+            const at = ws.all.length;
+            ws.sendJson({ type: 'get-users' });
+            await ws.next((m) => m.type === 'users-list' && ws.all.indexOf(m) >= at, 4000);
+            const seen = lists(ws, from).map(names);
+            assert.ok(seen.every((n) => !n.includes('lister42')), `no list naming C after it left: ${JSON.stringify(seen)}`);
+            assert.deepStrictEqual(seen[seen.length - 1], ['lister40', 'lister41']);
+        }
+    } finally {
+        h.netPresence.onCall = null;
+        h.netPresence.hold = null;
+        release();
+        for (const ws of sockets) ws.close();
+    }
+});
+
 t('the conversation list and the inbox load every conversation\'s participants in one query', async () => {
     const me = person('inboxer', 20);
     const others = [21, 22, 23, 24, 25].map((n) => person(`peer${n}`, n));
