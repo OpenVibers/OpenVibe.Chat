@@ -65,7 +65,8 @@ t('!sustina in the channel arrives in Global with the chip and the played pill',
     // The server-rendered Global page draws the pill and the channel chip together.
     const page = await h.http('GET', '/');
     assert.strictEqual(page.status, 200, page.text.slice(0, 200));
-    assert.match(page.text, /<span class="channel-sound-pill"><i class="fa-solid fa-volume-high"[^>]*><\/i> played !sustina<\/span>/, 'SSR draws the played pill');
+    // The pill's speaker is drawn in the response (Shared frame.inlineIcons, Chat#1179), not left empty for the browser.
+    assert.match(page.text, /<span class="channel-sound-pill"><i\s+class="fa-solid fa-volume-high"[^>]*\bdata-ov-drawn="fa:volume-high"[^>]*><svg\b[^>]*>(?:(?!<\/i>)[\s\S])*?<\/svg><\/i> played !sustina<\/span>/, 'SSR draws the played pill with its speaker');
     assert.match(page.text, /<a class="oc-where is-live"[^>]*><span class="oc-where-ic"[^>]*>.*?<\/span><b class="oc-where-n">Alex<\/b><span class="oc-where-t">Overhead<\/span><\/a>/, 'with the channel chip');
     const rowHtml = page.text.split('<li class="oc-msg"').find((x) => x.includes('played !sustina')) || '';
     assert.ok(rowHtml.includes('oc-where') && rowHtml.includes('channel-sound-pill'), 'the pill row carries the chip');

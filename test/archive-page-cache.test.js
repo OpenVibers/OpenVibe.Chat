@@ -1,9 +1,9 @@
 'use strict';
 /**
- * Plan 142: the public archive pages (/logs…) revalidate like the site's other public pages. A 200 page says
- * `private, no-cache`, so this browser keeps it and asks again each time: unchanged is a 304, and a removed message
+ * Plan 142: the public archive pages (/logs…) revalidate like the site's other public pages. A 200 page drawn for
+ * nobody says `private, no-cache`, so this browser keeps it and asks again each time: unchanged is a 304, and a removed message
  * changes the page and its ETag at once. Not-found pages, the administrators' covered words, a person's own pages
- * (/logs/mine) and the sitemap stay no-store. (Before the archive opens, CHAT_ARCHIVE_PAGES=staff, it all stays no-store: archive-staff-look.test.js.)
+ * (/logs/mine), a signed-in reader's page and the sitemap stay no-store. (Before the archive opens, CHAT_ARCHIVE_PAGES=staff, it all stays no-store: archive-staff-look.test.js.)
  */
 const assert = require('node:assert/strict');
 const http = require('node:http');
@@ -51,14 +51,19 @@ t('every public page revalidates: private, no-cache with a validator, and unchan
     }
 });
 
-t('a signed-in reader revalidates too, against their own page, never the guest copy', async () => {
+t('a signed-in reader\'s page carries their account, so it is never kept, not even in their own browser', async () => {
     const guest = await get(`/logs/global/${DAY}`);
-    const mine = await get(`/logs/global/${DAY}`, { who: person });
-    assert.equal(mine.status, 200);
-    assert.equal(mine.cache, 'private, no-cache');
-    assert.notEqual(mine.etag, guest.etag, 'the page with their name in it has its own validator');
-    assert.equal((await get(`/logs/global/${DAY}`, { who: person, etag: guest.etag })).status, 200, 'the guest copy is not theirs');
-    assert.equal((await get(`/logs/global/${DAY}`, { who: person, etag: mine.etag })).status, 304);
+    assert.equal(guest.cache, 'private, no-cache', 'control: the guest copy revalidates');
+    for (const who of [person, admin]) {
+        const mine = await get(`/logs/global/${DAY}`, { who });
+        assert.equal(mine.status, 200);
+        assert.ok(mine.text.includes(`"username":"${who.username}"`), `${who.username}: the page holds their account`);
+        assert.equal(mine.cache, 'no-store', `${who.username}: a page drawn for them is never kept`);
+        assert.equal((await get(`/logs/global/${DAY}`, { who, etag: guest.etag })).status, 200, 'the guest copy is not theirs');
+    }
+    // A cookie the session check cannot resolve still makes the page someone's (server/web/pages.js pageCache).
+    const stale = await get(`/logs/global/${DAY}`, { who: { token: 'not-a-session' } });
+    assert.deepEqual([stale.status, stale.cache], [200, 'no-store']);
 });
 
 t('a removed message disappears at once: the kept copy no longer matches', async () => {
