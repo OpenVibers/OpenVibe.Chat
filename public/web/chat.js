@@ -1822,10 +1822,8 @@
       } else if (m.type === 'live-card' && m.message) {
         liveCardNews(m.message);
         if (Array.isArray(m.joined)) removeIds(m.joined);
-      } else if (saidToMe(m)) {
-        showError(m.message);
-      } else if (m.type === 'error' && m.message) {
-        showError(m.message);
+      } else if (saidToMe(m) || (m.type === 'error' && m.message)) {
+        refused(m.ref, String(m.message));
       } else if (m.type === 'auth_revoked') {
         setBox(false, 'You were signed out. Reload the page to keep chatting.');   // the next socket is a guest's, not this page's
       }
@@ -1931,6 +1929,29 @@
       receiveOverflow(pending, m);
       pending.again = true;
     }
+    // CHAT-UX-01: each line this box sends carries a short ref, and its words (and what it answered) are kept for a
+    // minute. A refusal (too fast, said already, a wall, the guest limit, banned, not saved: nothing was stored) names
+    // that ref: the reason shows, and the words go back in the box with focus. If something was typed since, it stays
+    // and the refused words show with the reason instead, so two lines never merge. Each ref is answered once.
+    var sent = {};
+    function sendLine(text, reply) {
+      var now = Date.now(), ref = 'g' + now.toString(36) + Math.random().toString(36).slice(2, 8);
+      Object.keys(sent).forEach(function (k) { if (now - sent[k].at > 60000) delete sent[k]; });
+      sent[ref] = { text: text, reply: reply, at: now };
+      ws.send(JSON.stringify(reply ? { type: 'chat', message: text, reply_to_id: reply.id, ref: ref } : { type: 'chat', message: text, ref: ref }));
+    }
+    function refused(ref, why) {
+      var line = typeof ref === 'string' && Object.prototype.hasOwnProperty.call(sent, ref) ? sent[ref] : null;
+      if (line) delete sent[ref];
+      if (!line || !input || Date.now() - line.at > 60000) { showError(why); return; }
+      if (input.value.trim()) { showError(why + ' Not sent: ' + line.text); return; }
+      showError(why);
+      input.value = line.text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      var to = line.reply && !replying && feed.querySelector('[data-id="' + Number(line.reply.id) + '"]');
+      if (to) startReply(to, { id: line.reply.id });
+      input.focus();
+    }
     function connect() {
       var socket = ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
       socket.onopen = function () {
@@ -2001,7 +2022,7 @@
         if ((!ws || ws.readyState !== 1) && !form.hasAttribute('data-oc-guest')) return;
         e.preventDefault();
         if (!ws || ws.readyState !== 1) { showError('Connecting. Try again in a moment.'); return; }
-        ws.send(JSON.stringify(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text }));
+        sendLine(text, replying);
         recordChatView();
         stopReply();
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true }));
