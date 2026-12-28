@@ -7,8 +7,8 @@
  *
  *   inboxes          create(user, input) · update(inbox, user, input) · get(id) · access(inbox, user) → { role } ·
  *                    mine(user) · addMember(inbox, user, username) · removeMember(inbox, user, userId) · publicConfig
- *   visitors         visit(inbox, token) → { token, conversation, messages } · visitorPost(inbox, token, body) ·
- *                    handoff(inbox, token)
+ *   visitors         visit(inbox, token, user, account, { after }) → { token, conversation, messages } ·
+ *                    visitorPost(inbox, token, body) · handoff(inbox, token)
  *   agents           conversations(inbox, { status }) · conversation(inbox, id) · messages(conv, { after }) ·
  *                    agentPost(inbox, conv, user, text) · setStatus(inbox, conv, user, status)
  *
@@ -255,8 +255,16 @@ async function setStatusRow(conv, status, deps = {}, extra = {}) {
     return { ...conv, status };
 }
 
+/**
+ * A conversation's messages, oldest first. With `after` (the last id the reader has): the ones after it, the next page
+ * of them. Without: the newest page, so a long conversation opens on its latest lines.
+ */
 async function messages(conv, { after = 0, limit = 200 } = {}) {
-    const rows = await db.all('SELECT * FROM inbox_messages WHERE conversation_id = ? AND id > ? ORDER BY id LIMIT ?', [conv.id, Number(after) || 0, Math.min(500, Number(limit) || 200)]);
+    const n = Math.max(1, Math.min(500, Number(limit) || 200));
+    const from = Number(after) > 0 ? Number(after) : 0;
+    const rows = from
+        ? await db.all('SELECT * FROM inbox_messages WHERE conversation_id = ? AND id > ? ORDER BY id LIMIT ?', [conv.id, from, n])
+        : (await db.all('SELECT * FROM inbox_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?', [conv.id, n])).reverse();
     await linkCards.hydrate(rows, 'inbox_messages');
     return rows.map(msgShape);
 }
@@ -348,7 +356,7 @@ async function deleteReply(inbox, user, id) {
  * A visitor opens the widget: their token (a new one when theirs is missing or malformed; a verified person's own, the
  * same on every device) and their open conversation.
  */
-async function visit(inbox, token, user = null, account = null) {
+async function visit(inbox, token, user = null, account = null, { after = 0 } = {}) {
     const who = verifiedIdentity(inbox, user);
     const before = TOKEN_RE.test(String(token || '')) ? String(token) : null;
     const t = who ? identityToken(inbox, who) : account ? accountToken(inbox, account) : before || newToken();
@@ -360,7 +368,7 @@ async function visit(inbox, token, user = null, account = null) {
     if (conv && who) await stampIdentity(conv.id, who);
     if (conv && account) await stampAccount(conv.id, account);
     if (conv && (who || account)) conv = await db.get('SELECT * FROM inbox_conversations WHERE id = ?', [conv.id]);
-    return { token: t, verified: !!who, account: account ? { name: account.display_name || account.username } : null, conversation: convShape(conv), messages: conv ? await messages(conv) : [] };
+    return { token: t, verified: !!who, account: account ? { name: account.display_name || account.username } : null, conversation: convShape(conv), messages: conv ? await messages(conv, { after }) : [] };
 }
 
 async function visitorPost(inbox, token, { message, page_url = null, name = null, user = null, account = null } = {}, deps = {}) {

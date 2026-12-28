@@ -158,13 +158,87 @@
     if (e.key !== 'Escape') return;
     var d = document.querySelector('details.oc-conv-more[open]'); if (d) { d.removeAttribute('open'); var s = d.querySelector('summary'); if (s) s.focus(); }
   });
-  // The overview line under the head opens the whole overview (12-12).
-  document.addEventListener('click', function (e) {
-    var t = e.target && e.target.closest ? e.target.closest('[data-oc-ticker]') : null;
-    if (!t) return;
-    var d = document.querySelector('details.oc-insight');
-    if (d) { d.open = true; var s = d.querySelector('summary'); if (s) s.focus(); }
-  });
+  // The banner (a room's ticker; on Global the quiet line) and the toolbar button share the same overview.
+  var insight = document.querySelector('details.oc-insight');
+  var ticker = document.querySelector('[data-oc-ticker]');
+  if (insight) {
+    var insightButton = insight.querySelector('summary');
+    var globalInsight = insight.classList.contains('oc-insight--spark');
+    var insightOpener = insightButton;
+    var insightPanel = insight.querySelector('.oc-insight-pop');
+    // Where the Global overview & timeline dialog is mounted (global-timeline.js), both openers open that dialog: it
+    // owns the opening, the modal focus, Escape and the return of focus, so the inline panel's own handling stays off.
+    var timelineDialog = globalInsight ? document.getElementById('oc-global-timeline') : null;
+    var dialogOwns = Boolean(timelineDialog && typeof timelineDialog.showModal === 'function');
+    var shown = function (el) { return Boolean(el && el.getClientRects().length); };
+    if (dialogOwns && ticker && insightButton) {
+      var syncDialog = function () { ticker.setAttribute('aria-expanded', String(timelineDialog.open)); };
+      new MutationObserver(syncDialog).observe(timelineDialog, { attributes: true, attributeFilter: ['open'] });
+      syncDialog();
+      // The dialog gives focus back to its opener only while that is visible: an opener a resize hid (the sparkle
+      // below 900px) hands it to the banner instead of leaving it nowhere.
+      timelineDialog.addEventListener('close', function () {
+        var active = document.activeElement;
+        if (!timelineDialog.open && (!active || active === document.body || !shown(active)) && shown(ticker)) ticker.focus();
+      });
+      // Only trade the narrow native summary for a working, focusable banner (Global's quiet line, insight-block dayStrip).
+      insight.classList.add('oc-insight--ticker-bound');
+    } else if (ticker && insightPanel && insightButton) {
+      ticker.addEventListener('click', function () {
+        insightOpener = ticker;
+        // On Global the banner is a disclosure button: activating it again closes the overview it opened.
+        if (globalInsight && insight.open) { insight.open = false; ticker.focus(); return; }
+        insight.open = true;
+        (globalInsight ? insightPanel : insightButton).focus();
+      });
+      // Only trade the narrow native summary for a working, focusable banner.
+      if (globalInsight) {
+        var syncExpanded = function () { ticker.setAttribute('aria-expanded', String(insight.open)); };
+        insight.addEventListener('toggle', syncExpanded);
+        syncExpanded();
+        if (insightPanel.id) ticker.setAttribute('aria-controls', insightPanel.id);
+        insight.classList.add('oc-insight--ticker-bound');
+      }
+    }
+    if (globalInsight && !dialogOwns) {
+      // One contract for both openers, signed in or out, in the app shell or the plain page: either button toggles the
+      // same overview; Escape, a tap on the dim and Tab out of the overview close it and put focus back on a visible
+      // opener; a tap or focus anywhere else closes it; an opener a resize hides hands focus to the open overview.
+      var ownsFocus = function (el) { return Boolean(el && (insight.contains(el) || (ticker && ticker.contains(el)))); };
+      var overviewHadFocus = false;
+      insightButton.addEventListener('click', function () { insightOpener = insightButton; });
+      function dismissInsight() {
+        insight.open = false;
+        var target = shown(insightOpener) ? insightOpener : (shown(ticker) ? ticker : insightButton);
+        if (target) target.focus();
+      }
+      document.addEventListener('click', function (e) {
+        if (!insight.open) return;
+        if (e.target === insight) dismissInsight();
+        else if (!ownsFocus(e.target)) insight.open = false;
+      });
+      document.addEventListener('keydown', function (e) {
+        if (!insight.open) return;
+        if (e.key === 'Escape') { dismissInsight(); return; }
+        if (e.key !== 'Tab' || !insightPanel || !insightPanel.contains(document.activeElement)) return;
+        var stops = Array.prototype.filter.call(insightPanel.querySelectorAll('a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])'), shown);
+        var edge = e.shiftKey ? stops[0] : stops[stops.length - 1];
+        var leaving = document.activeElement === insightPanel ? (e.shiftKey || !stops.length) : document.activeElement === edge;
+        if (leaving) { e.preventDefault(); dismissInsight(); }
+      });
+      document.addEventListener('focusin', function (e) {
+        overviewHadFocus = ownsFocus(e.target);
+        if (insight.open && !overviewHadFocus) insight.open = false;
+      });
+      window.addEventListener('resize', function () {
+        if (!insight.open || !overviewHadFocus) return;
+        var active = document.activeElement;
+        if (active && active !== document.body && shown(active)) return;
+        if (!shown(insightOpener) && ticker) insightOpener = ticker;
+        if (insightPanel && shown(insightPanel)) insightPanel.focus();
+      });
+    }
+  }
   var viewToggle = document.getElementById('oc-view-toggle');
   if (viewToggle && cfg.conversation) viewToggle.addEventListener('click', function () {
     var next = viewToggle.dataset.view === 'bubbles' ? 'room' : 'bubbles';
@@ -1822,10 +1896,8 @@
       } else if (m.type === 'live-card' && m.message) {
         liveCardNews(m.message);
         if (Array.isArray(m.joined)) removeIds(m.joined);
-      } else if (saidToMe(m)) {
-        showError(m.message);
-      } else if (m.type === 'error' && m.message) {
-        showError(m.message);
+      } else if (saidToMe(m) || (m.type === 'error' && m.message)) {
+        refused(m.ref, String(m.message));
       } else if (m.type === 'auth_revoked') {
         setBox(false, 'You were signed out. Reload the page to keep chatting.');   // the next socket is a guest's, not this page's
       }
@@ -1931,6 +2003,33 @@
       receiveOverflow(pending, m);
       pending.again = true;
     }
+    // CHAT-UX-01: each line this box sends carries a short ref, and its words (and what it answered) are kept for a
+    // minute. A refusal (too fast, said already, a wall, the guest limit, banned, not saved: nothing was stored) names
+    // that ref: the reason shows, and the words go back in the box with focus. If something was typed since, or a reply
+    // was picked since (the box is then someone's next line too), it stays and the refused words show with the reason
+    // instead, so two lines never merge and a line never moves under another reply. Each ref is answered once: a second
+    // frame naming a ref already answered leaves the box and the notice as they are.
+    var sent = {};
+    function withRef(frame) {
+      var now = Date.now(), ref = 'g' + now.toString(36) + Math.random().toString(36).slice(2, 8);
+      Object.keys(sent).forEach(function (k) { if (now - sent[k].at > 60000) delete sent[k]; });
+      sent[ref] = { text: frame.message, reply: frame.reply_to_id ? { id: frame.reply_to_id } : null, at: now };
+      frame.ref = ref;
+      return frame;
+    }
+    function refused(ref, why) {
+      var line = typeof ref === 'string' && Object.prototype.hasOwnProperty.call(sent, ref) ? sent[ref] : null;
+      if (line && line.answered) return;
+      if (line) line.answered = true;   // kept until the minute is out, so a repeat is known as one
+      if (!line || !input || Date.now() - line.at > 60000) { showError(why); return; }
+      if (input.value.trim() || replying) { showError(why + ' Not sent: ' + line.text); return; }
+      showError(why);
+      input.value = line.text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      var to = line.reply && feed.querySelector('[data-id="' + Number(line.reply.id) + '"]');
+      if (to) startReply(to, { id: line.reply.id });
+      input.focus();
+    }
     function connect() {
       var socket = ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
       socket.onopen = function () {
@@ -2001,7 +2100,7 @@
         if ((!ws || ws.readyState !== 1) && !form.hasAttribute('data-oc-guest')) return;
         e.preventDefault();
         if (!ws || ws.readyState !== 1) { showError('Connecting. Try again in a moment.'); return; }
-        ws.send(JSON.stringify(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text }));
+        ws.send(JSON.stringify(withRef(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text })));
         recordChatView();
         stopReply();
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true }));
