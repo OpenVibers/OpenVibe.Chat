@@ -196,4 +196,33 @@ t('a task child is declared only where the schema proves it, never by name alone
     for (const l of COVERAGE.taskKeyed) assert.ok(!bare.includes(l.table), `${l.table}: a task child with a person column of its own`);
 });
 
+t('a chat with Vibe and its canvases go with its owner, even when staff joined it', async () => {
+    const accountData = require('../server/chat/account-data');
+    const d = require('../server/db/database').getDb();
+    const ann = h.addUser('canvas_ann', { subject: ids.newId('user') });
+    const sam = h.addUser('canvas_sam', { role: 'admin', subject: ids.newId('user') });
+    await h.ctx.sync();
+    const me = { ...h.live.users.get(ann.id) };
+    const room = await require('../server/rooms/vibe').createRoom(me, 'Her plan');
+    const canvases = require('../server/rooms/vibe-canvas');
+    const doc = await canvases.write(room, me, { title: 'Plan', kind: 'document', content: 'her notes' });
+    await canvases.write(room, me, { title: 'Plan', kind: 'document', content: 'her notes, again' }, doc.id);
+    // Staff may join any private room: the chat now has a member besides its owner.
+    const joined = await h.http('POST', `/api/chat/rooms/${room.slug}/join`, { token: sam.token });
+    assert.strictEqual(joined.status, 200, JSON.stringify(joined.body));
+    // The control: an ordinary private room of hers that staff joined stays for them, only without her as owner.
+    const club = await require('../server/rooms/rooms').create(me, { name: 'Her club', visibility: 'private' });
+    assert.strictEqual((await h.http('POST', `/api/chat/rooms/${club.slug}/join`, { token: sam.token })).status, 200);
+    const del = ev('network.account.deleted', { deletion_id: `del_${ids.ulid()}`, subject: ann.subject_id, requested_at: new Date().toISOString(), deleted_at: new Date().toISOString() });
+    assert.strictEqual(await accountData.apply(del, { send: async () => ({ ok: true, status: 200 }), log: { log() {} } }), 'erased');
+    assert.strictEqual(await d.prepare('SELECT id FROM rooms WHERE id = ?').get(room.id), undefined, 'her chat with Vibe goes');
+    assert.deepStrictEqual(await d.prepare('SELECT id FROM vibe_canvases WHERE room_id = ?').all(room.id), [], 'its canvases go with it');
+    assert.deepStrictEqual(await d.prepare('SELECT version FROM vibe_canvas_versions WHERE created_by = ?').all(ann.subject_id), [], 'no version keeps her subject');
+    assert.deepStrictEqual(await d.prepare('SELECT user_id FROM room_members WHERE room_id = ?').all(room.id), [], 'no member row outlives the room');
+    const kept = await d.prepare('SELECT owner_subject FROM rooms WHERE slug = ?').get(club.slug);
+    assert.ok(kept, 'a room someone else is in stays');
+    assert.strictEqual(kept.owner_subject, null, 'without her as its owner');
+    assert.strictEqual((await d.prepare('SELECT COUNT(*) AS n FROM room_members WHERE room_id = (SELECT id FROM rooms WHERE slug = ?)').get(club.slug)).n, 1, 'its other member stays in it');
+});
+
 t.run(async () => { if (h && h.close) await h.close(); });

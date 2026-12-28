@@ -375,10 +375,13 @@ async function erase(d, subjects) {
             }
         }
         await d.prepare('UPDATE chat_server_invites SET created_by_subject = NULL WHERE created_by_subject = ANY(@s)').run(p);
-        for (const r of await d.prepare('SELECT id FROM rooms WHERE (owner_subject = ANY(@s) OR owner_id = ANY(@ids)) AND server_id IS NULL').all(p)) {
-            const others = await d.prepare('SELECT 1 FROM room_members WHERE room_id = ? LIMIT 1').get(r.id);
+        for (const r of await d.prepare('SELECT id, assistant FROM rooms WHERE (owner_subject = ANY(@s) OR owner_id = ANY(@ids)) AND server_id IS NULL').all(p)) {
+            // A chat with Vibe is the person's alone (server/rooms/vibe.js): it goes with them even when someone else
+            // has a row in it (staff may join any private room), and its canvases go with it (ON DELETE CASCADE).
+            const others = Number(r.assistant) === 1 ? null : await d.prepare('SELECT 1 FROM room_members WHERE room_id = ? LIMIT 1').get(r.id);
             if (others) { await d.prepare('UPDATE rooms SET owner_subject = NULL WHERE id = ?').run(r.id); add(retained, 'rooms_without_owner', 1); }
             else {
+                await d.prepare('DELETE FROM room_members WHERE room_id = ?').run(r.id);
                 await d.prepare('DELETE FROM room_messages WHERE room_id = ?').run(r.id);
                 // Its AI members go with it: their notes are the room's (a Vibe chat's Vibe, server/rooms/vibe.js).
                 await d.prepare('DELETE FROM room_ai_members WHERE room_id = ?').run(r.id);
