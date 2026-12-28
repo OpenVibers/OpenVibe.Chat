@@ -190,6 +190,30 @@ t('with an account the claim is the person\'s; a guest name and YouTube say plai
     }
 });
 
+t('a public global chat line stored as Live labels it ("[Kick] Name") is listed, counted and taken out with the name\'s other lines', async () => {
+    const at = `${day(2)}T10:00:00Z`;
+    await h.db.run(`INSERT INTO chat_messages (id, stream_id, username, message, message_type, is_global, source_platform, timestamp)
+        VALUES (990001, NULL, '[Kick] CopyFan', 'tulip in global chat', 'chat', 1, 'kick', ?)`, [at]);
+    await relayLog('CopyFan', 'tulip on the relay', 'kick');
+    assert.ok(await visible('c990001'), 'the labelled line is public');
+    const r = await go('POST', '/logs/mine', { form: { name: 'CopyFan', platform: 'kick' } });
+    const jar = jarOf(r);
+    await relayLog('CopyFan', `proof ${codeOf(r.text)}`, 'kick');
+    const page = (await go('GET', '/logs/mine/kick/copyfan', { jar })).text;
+    assert.ok(page.includes('value="c990001"'), 'the labelled chat line is offered');
+    assert.match(page, /2 lines in the public log/);
+    assert.match((await go('POST', '/logs/mine/kick/copyfan/remove', { jar, form: { all: '1' } })).loc, /done=out&n=2/);
+    assert.ok(!await visible('c990001'), '"take out all" takes the labelled line out too');
+});
+
+t('a key in use is renewed on each visit, so the browser does not drop it 30 days after it was made', async () => {
+    for (const p of ['/logs/mine', '/logs/mine/rs/loudfan', '/logs/mine/state?platform=rs&name=LoudFan']) {
+        const r = await go('GET', p, { jar: cookie });
+        assert.ok(r.setCookie.includes(cookie) && /Max-Age=2592000/.test(r.setCookie) && /HttpOnly/.test(r.setCookie) && /Path=\/logs\/mine/.test(r.setCookie), p);
+    }
+    assert.ok(!(await go('GET', '/logs/mine')).setCookie.includes('ov_logs_key'), 'a visit without a key gets none');
+});
+
 t('codes are rate-limited per address', async () => {
     let last;
     for (let i = 0; i < 12 && (!last || last.status !== 429); i++) last = await go('POST', '/logs/mine', { form: { name: `Many${i}`, platform: 'rs' } });

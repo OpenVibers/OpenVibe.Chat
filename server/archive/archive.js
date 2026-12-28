@@ -137,7 +137,9 @@ function createChatArchive(db, { pageQuery = archivePageQuery } = {}) {
     // explicit relay platform the name resolves as that platform's relay handle
     // FIRST: a native account with the same username is a different person, and a
     // handle collision must never return the wrong account.
-    async function personPredicates(person, { platform = null, relayOnly = false } = {}) {
+    // labels: the same relay name as Live's chat copies store it ("[Kick] name", lower case), matched in chat beside the
+    // bare name. Only a caller that has proven the name passes them (server/archive/mine.js); public pages do not.
+    async function personPredicates(person, { platform = null, relayOnly = false, labels = null } = {}) {
         if (person == null || person === '') return null;
         const ref = String(person);
         const external = relayOnly || !!platform;
@@ -150,7 +152,8 @@ function createChatArchive(db, { pageQuery = archivePageQuery } = {}) {
         const chatParts = [], chatParams = [], roomParts = [], roomParams = [], logParts = [], logParams = [];
         if (subject) { chatParts.push('cm.subject_id = ?'); chatParams.push(subject); roomParts.push('rm.subject_id = ?'); roomParams.push(subject); }
         if (userId != null) { chatParts.push('cm.user_id = ?'); chatParams.push(userId); roomParts.push('rm.user_id = ?'); roomParams.push(userId); }
-        if (nameLower) { chatParts.push('(lower(cm.username) = ? AND cm.subject_id IS NULL AND cm.anon_id IS NULL)'); chatParams.push(nameLower); roomParts.push('1 = 0');
+        const chatNames = nameLower ? [nameLower, ...(external && Array.isArray(labels) ? labels.map((l) => String(l).toLowerCase()) : [])] : [];
+        if (nameLower) { chatParts.push(`(lower(cm.username) IN (${chatNames.map(() => '?').join(', ')}) AND cm.subject_id IS NULL AND cm.anon_id IS NULL)`); chatParams.push(...chatNames); roomParts.push('1 = 0');
             logParts.push('rl.username_key = ?'); logParams.push(nameLower.replace(/^\s*\[[a-z]+\]\s*/, '').trim()); }
         return {
             user, subject, userId,
@@ -258,7 +261,7 @@ function createChatArchive(db, { pageQuery = archivePageQuery } = {}) {
         const limit = clampLimit(opts.limit, 50, opts.limitMax || LIST_PAGE_MAX);
         const black = await blackouts.load();
         const platform = opts.platform ? (platformOf(opts.platform) || String(opts.platform)) : null;
-        const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform, relayOnly: scope === 'relay' }) : null;
+        const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform, relayOnly: scope === 'relay', labels: opts.personLabels }) : null;
         // Channel/stream scope: only streams Live confirms public (CHAT_SCOPED, in
         // CHAT_PUBLIC) -- a channel id alone proves no visibility.
         const after = timeBound(opts.after, 'after'), before = timeBound(opts.before, 'before');
@@ -450,7 +453,7 @@ function createChatArchive(db, { pageQuery = archivePageQuery } = {}) {
 
     async function person(name, opts = {}) {
         const platform = opts.platform ? (platformOf(opts.platform) || String(opts.platform)) : null;
-        const pred = await personPredicates(name, { platform });
+        const pred = await personPredicates(name, { platform, labels: opts.personLabels });
         let chatCount = 0, roomCount = 0, logCount = 0, probe = null;
         if (pred && pred.chatSql) {
             const parts = [CHAT_PUBLIC, pred.chatSql];
