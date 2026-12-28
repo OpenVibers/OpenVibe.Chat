@@ -88,7 +88,7 @@ const addLines = async (from, to) => {
 };
 
 // The real panel (public/web/embed.js) in a linkedom page, its requests to this server. `onFirstRead` runs once, when the
-// first catch-up read has its answer and before the panel sees it.
+// first catch-up read has its answer and before the panel sees it; while `fail` is above 0 a catch-up read answers 503.
 async function panel(saved = {}) {
     const dom = parseHTML(`<!DOCTYPE html><html><head></head><body><div id="em" data-inbox="${inbox.id}" data-ai="0"><ol id="em-thread"></ol>
         <p id="em-state"></p><button id="em-person" hidden></button><span id="em-account"></span>
@@ -97,7 +97,7 @@ async function panel(saved = {}) {
     class FakeSocket { constructor() { this.readyState = 1; sockets.push(this); } send() {} }
     const pending = new Set();
     const stored = new Map(Object.entries(saved));
-    const p = { dom, reads: [], onFirstRead: null };
+    const p = { dom, reads: [], onFirstRead: null, fail: 0 };
     const win = {
         document: dom.document, Event: dom.Event, location: { protocol: 'https:', host: 'openvibe.chat', search: '' },
         navigator: { language: 'en' }, WebSocket: FakeSocket, URLSearchParams, crypto: globalThis.crypto, btoa, Uint8Array,
@@ -106,6 +106,7 @@ async function panel(saved = {}) {
             const f = fetch(`${h.base}${url}`, opts).then(async (r) => {
                 const d = await r.json();
                 if (/\/messages\?after=/.test(url)) {
+                    if (p.fail > 0) { p.fail--; p.reads.push('failed'); return { ok: false, status: 503, json: async () => ({ error: 'Try again.' }) }; }
                     p.reads.push(d.messages.length);
                     if (p.reads.length === 1 && p.onFirstRead) await p.onFirstRead();
                 }
@@ -158,6 +159,44 @@ t('a newer visit that starts while the catch-up reads ends it: a visitor who sig
     assert.deepStrictEqual(p.reads, [200], 'the catch-up reads no further page once the visit changed');
     assert.deepStrictEqual(p.drawn(), before, 'the signed-out panel is drawn none of the lines the old catch-up read');
     assert.ok(/Keep this conversation/.test(p.dom.document.querySelector('#em-account a').textContent), 'the panel is signed out');
+});
+
+t('newer-catchup-keeps-unread-prefix: a newer catch-up of the same conversation, while the first one\'s page is held, still draws every line', async () => {
+    const p = await panel({ [`ov-inbox-${inbox.id}`]: token });
+    const before = p.drawn();
+    assert.strictEqual(before.length, 200);
+    await addLines(LINES + 803, LINES + 1002);
+    // The first read (the 200 lines after the visit's last) is held; meanwhile the socket draws the newest line and comes
+    // back again: a newer catch-up starts, and the first one's page is never drawn.
+    p.onFirstRead = async () => { p.push(LINES + 1002); p.ws.onopen(); };
+    p.ws.onopen();
+    await p.idle();
+    assert.deepStrictEqual(p.reads, [200, 200, 0], 'the newer catch-up reads on from where the first one stood, not from the socket\'s line');
+    const ids = p.drawn();
+    assert.strictEqual(new Set(ids).size, ids.length, 'no line is drawn twice');
+    assert.deepStrictEqual([...ids].sort((x, y) => x - y), [...before, ...lineIds(LINES + 803, LINES + 1002)], 'every line the visitor had not seen, each once');
+});
+
+t('a catch-up read that failed keeps its place: the next one reads the lines it missed, though the socket drew a newer one', async () => {
+    const p = await panel({ [`ov-inbox-${inbox.id}`]: token });
+    const before = p.drawn();
+    await addLines(LINES + 1003, LINES + 1102);
+    p.fail = 1;
+    p.ws.onopen();
+    await p.idle();
+    assert.deepStrictEqual(p.reads, ['failed']);
+    assert.deepStrictEqual(p.drawn(), before, 'a failed read draws nothing');
+    p.push(LINES + 1102);
+    p.ws.onopen();
+    await p.idle();
+    assert.deepStrictEqual(p.reads, ['failed', 100], 'the next read goes on from before the failed one, a short page ends it');
+    const ids = p.drawn();
+    assert.strictEqual(new Set(ids).size, ids.length, 'no line is drawn twice');
+    assert.deepStrictEqual([...ids].sort((x, y) => x - y), [...before, ...lineIds(LINES + 1003, LINES + 1102)], 'none of the missed lines is lost');
+    // Closed by its short page: a later reconnect reads only what is after the newest line.
+    p.ws.onopen();
+    await p.idle();
+    assert.deepStrictEqual(p.reads, ['failed', 100, 0]);
 });
 
 t.run(async () => { if (h && h.close) await h.close(); });
