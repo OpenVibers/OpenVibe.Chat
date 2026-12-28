@@ -170,3 +170,30 @@ t('a token narrowed or revoked while in a call stops at its next message', async
         await bye(p, ws);
     }
 });
+
+for (const step of ['kick', 'ban']) t(`a bot ${step === 'ban' ? 'bann' : step}ed while its offer waits on Live does not reach anyone after`, async () => {
+    const ctx = require('../server/live-context');
+    const owner = h.addUser(`callwait${step}`, { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(owner.id));
+    const ch = callServer.createChannel({ name: `Wait ${step}`, mode: 'mic', createdBy: owner.id });
+    const own = await join({ channelId: ch.id, token: owner.token });
+    const o = await join({ channelId: ch.id, token: other.token });
+    const b = await join({ channelId: ch.id, token: chatter.token });
+    assert.ok(own.welcome && o.welcome && b.welcome);
+    const real = ctx.authenticate;
+    let release, held = null;
+    ctx.authenticate = async (tok) => {
+        if (tok === chatter.token && !held) await new Promise((r) => { held = true; release = r; });
+        return real(tok);
+    };
+    try {
+        b.sendJson({ type: 'offer', targetPeerId: o.welcome.peerId, sdp: offer });
+        for (let i = 0; !held && i < 1000; i++) await new Promise((r) => setImmediate(r));
+        assert.ok(held, 'the bot\'s token check is waiting on Live');
+        own.sendJson({ type: step, targetPeerId: b.welcome.peerId });
+        await o.next((m) => m.type === 'peer-left' && m.peerId === b.welcome.peerId);
+        release();
+        assert.ok(await o.none((m) => m.type === 'offer' && m.fromPeerId === b.welcome.peerId), `nothing of a ${step === 'ban' ? 'bann' : step}ed bot reaches the call`);
+    } finally { ctx.authenticate = real; }
+    await bye(own, o, b);
+});

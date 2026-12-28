@@ -737,6 +737,8 @@ class CallServer {
                 const fields = msg.type === 'ice-candidate' ? { candidate: cleanCandidate(msg.candidate) }
                     : { sdp: cleanSdp(msg.sdp, msg.type) };
                 if (!fields.candidate && !fields.sdp) break;
+                // Kicked or banned while its token was asked again (or before this message's turn): nothing more of it is relayed.
+                if (!self || room.get(peerId) !== self) break;
                 const tp = room.get(msg.targetPeerId);
                 if (tp && tp.ws.readyState === WebSocket.OPEN) tp.ws.send(JSON.stringify({ type: msg.type, fromPeerId: peerId, ...fields }));
                 break;
