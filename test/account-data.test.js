@@ -225,4 +225,46 @@ t('a chat with Vibe and its canvases go with its owner, even when staff joined i
     assert.strictEqual((await d.prepare('SELECT COUNT(*) AS n FROM room_members WHERE room_id = (SELECT id FROM rooms WHERE slug = ?)').get(club.slug)).n, 1, 'its other member stays in it');
 });
 
+t('erased before this release: a chat with Vibe kept without its owner goes, with her canvases (migration 0156)', async () => {
+    const d = require('../server/db/database').getDb();
+    const vibe = require('../server/rooms/vibe');
+    const canvases = require('../server/rooms/vibe-canvas');
+    const gail = h.addUser('canvas_gail', { subject: ids.newId('user') });
+    const pat = h.addUser('canvas_pat', { subject: ids.newId('user') });
+    const sid = h.addUser('canvas_sid', { role: 'admin', subject: ids.newId('user') });
+    await h.ctx.sync();
+    const me = { ...h.live.users.get(gail.id) };
+    const room = await vibe.createRoom(me, 'Her diary');
+    const doc = await canvases.write(room, me, { title: 'Diary', kind: 'document', content: 'her diary' });
+    await canvases.write(room, me, { title: 'Diary', kind: 'document', content: 'her diary, again' }, doc.id);
+    await d.prepare("INSERT INTO room_messages (room_id, user_id, subject_id, message) VALUES (?, 0, NULL, 'Vibe answers her')").run(room.id);
+    assert.strictEqual((await h.http('POST', `/api/chat/rooms/${room.slug}/join`, { token: sid.token })).status, 200);
+    const club = await require('../server/rooms/rooms').create(me, { name: 'Her old club', visibility: 'private' });
+    assert.strictEqual((await h.http('POST', `/api/chat/rooms/${club.slug}/join`, { token: sid.token })).status, 200);
+    // The control: a person whose chat with Vibe has no owner subject (an account without one) keeps it, and its canvas.
+    const hers = { ...h.live.users.get(pat.id) };
+    const kept = await vibe.createRoom(hers, 'Still mine');
+    await canvases.write(kept, hers, { title: 'Mine', kind: 'document', content: 'still mine' });
+    await d.prepare('UPDATE rooms SET owner_subject = NULL WHERE id = ?').run(kept.id);
+    // As the previous release's erase() left her: her member rows and lines gone, her rooms kept without an owner while
+    // someone else had a row in them, her name tombstoned. No redelivery erases again (the deletion is recorded).
+    await d.prepare('DELETE FROM room_members WHERE user_id = ?').run(gail.id);
+    await d.prepare('DELETE FROM room_messages WHERE user_id = ?').run(gail.id);
+    await d.prepare('UPDATE rooms SET owner_subject = NULL WHERE owner_id = ?').run(gail.id);
+    await d.prepare("UPDATE ctx_users SET username = 'deleted-' || id, display_name = NULL WHERE id = ?").run(gail.id);
+    const file = require('node:fs').readFileSync(require('node:path').join(__dirname, '../migrations/0156_erased_vibe_chats.sql'), 'utf8');
+    const statements = file.split(/;\s*\n/).map((x) => x.trim()).filter((x) => x.replace(/--.*$/gm, '').trim());
+    for (let pass = 0; pass < 2; pass++) for (const stmt of statements) await d.prepare(stmt).run();   // twice: a rerun finds nothing
+    assert.strictEqual(await d.prepare('SELECT id FROM rooms WHERE id = ?').get(room.id), undefined, 'her chat with Vibe goes');
+    assert.deepStrictEqual(await d.prepare('SELECT id FROM vibe_canvases WHERE room_id = ?').all(room.id), [], 'its canvases go with it');
+    assert.deepStrictEqual(await d.prepare('SELECT version FROM vibe_canvas_versions WHERE created_by = ?').all(gail.subject_id), [], 'no version keeps her subject');
+    assert.deepStrictEqual(await d.prepare('SELECT id FROM room_messages WHERE room_id = ?').all(room.id), [], "Vibe's answers to her go");
+    assert.deepStrictEqual(await d.prepare('SELECT user_id FROM room_members WHERE room_id = ?').all(room.id), [], 'no member row outlives the room');
+    const club2 = await d.prepare('SELECT id, owner_subject FROM rooms WHERE slug = ?').get(club.slug);
+    assert.ok(club2, 'an ordinary room someone else is in stays');
+    assert.strictEqual(Number((await d.prepare('SELECT COUNT(*) AS n FROM room_members WHERE room_id = ?').get(club2.id)).n), 1, 'with its other member');
+    assert.ok(await d.prepare('SELECT id FROM rooms WHERE id = ?').get(kept.id), 'a living chat with Vibe without an owner subject stays');
+    assert.strictEqual((await d.prepare('SELECT id FROM vibe_canvases WHERE room_id = ?').all(kept.id)).length, 1, 'with its canvas');
+});
+
 t.run(async () => { if (h && h.close) await h.close(); });
