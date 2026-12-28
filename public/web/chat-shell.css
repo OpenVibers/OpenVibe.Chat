@@ -1,6 +1,6 @@
 /* openvibe.chat — the app shell (the plan, 2026-11-09, stage V2): the rail, the side column, the members column and
    the phone panels. Discord's four columns, our data; the look is Opus's (openvibe.design), this is the structure.
-   One icon button size: 40 px on a computer, 44 px on a phone. One primary style. Labels beside icons where there
+   One icon button size: 44 px at every width. One primary style. Labels beside icons where there
    is room. */
 
 /* In another site's frame there is no bar above it: the app is the frame's whole height, edge to edge (12-12, Live's
@@ -152,8 +152,8 @@ a.oc-voice-person:hover, a.oc-voice-person:focus-visible { color: var(--oc-text)
 .oc-side-join { margin: 0 0 8px; }
 .oc-side-join button, .oc-side-join .oc-button { width: 100%; text-align: center; }
 
-/* One icon button size: 40 px on a computer, 44 px on a phone. */
-.oc-icon-btn { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: transparent; color: var(--oc-muted); text-decoration: none; cursor: pointer; border: 0; }
+/* One icon button size: 44 px at every width (M4-1220-A: the 44 px touch standard holds on a computer too). */
+.oc-icon-btn { display: inline-grid; place-items: center; width: 44px; height: 44px; border-radius: 10px; background: transparent; color: var(--oc-muted); text-decoration: none; cursor: pointer; border: 0; }
 .oc-icon-btn:hover { background: var(--oc-panel-2); color: var(--oc-text); }
 .oc-icon-btn .oc-i { width: 60%; height: 60%; }
 
