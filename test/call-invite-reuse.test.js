@@ -6,6 +6,7 @@
  * refused, his late answer finds no invite; a missed ring and an answered call that ended are the
  * same; a ring still open, and someone in the call, keep their place; two rings at once both stand;
  * a join that passed its first check while the invite ended is refused before it takes a seat.
+ * A decline ends that invite at once, before any next ring (busy and no answer wait for it).
  */
 const assert = require('assert');
 const WebSocket = require('ws');
@@ -148,7 +149,7 @@ t('two rings at once on the same call both stand', async () => {
 t('a join that passed its first check is refused if the invite ended before it took a seat', async () => {
     let r = await ring(gus, ana);
     const id = r.body.channel.id;
-    await answer(ana, gus, id, 'declined');
+    await answer(ana, gus, id, 'no-answer'); // a missed ring keeps its invite until the next ring
     const canModerate = callServer._canModerate;
     let entered;
     const paused = new Promise((res) => { entered = res; });
@@ -165,4 +166,84 @@ t('a join that passed its first check is refused if the invite ended before it t
     assert.strictEqual(a.error, 'This is a private call');
     assert.ok(!(callServer.rooms.get(id) || new Map()).size, 'no seat was taken');
     await bye(a);
+});
+
+t('a decline ends the invite at once: no list, no page, no seat, no late yes; the caller can still ring again', async () => {
+    let r = await ring(bob, carol);
+    const id = r.body.channel.id;
+    const b = await join(bob, id, '198.51.100.40'); // Bob waits in his call
+    assert.ok(b.welcome, b.error);
+    assert.deepStrictEqual((await answer(carol, bob, id, 'declined')).body, { ok: true });
+    assert.strictEqual(callServer.hasInvite(id, carol.id), false, 'no next ring needed');
+    assert.strictEqual(await callServer.getChannel(id, await viewer(carol)), null);
+    assert.strictEqual((await api('GET', `/voice-channels/${id}`, carol)).status, 404);
+    assert.ok(!(await api('GET', '/voice-channels', carol)).body.channels.some((c) => c.id === id), 'not in her list');
+    assert.strictEqual((await join(carol, id, '198.51.100.41')).error, 'This is a private call');
+    assert.strictEqual((await answer(carol, bob, id, 'accepted')).status, 403, 'a late yes finds no invite');
+
+    r = await ring(bob, carol); // Bob rings her again: asked in again
+    assert.deepStrictEqual([r.status, r.body.channel.id], [200, id]);
+    await answer(carol, bob, id, 'accepted');
+    const c = await join(carol, id, '198.51.100.42');
+    assert.ok(c.welcome, c.error);
+    await bye(b, c);
+});
+
+t('busy and no answer keep the invite; a no from someone in the call or whose call goes on keeps it too', async () => {
+    let r = await ring(ivy, ana);
+    const id = r.body.channel.id;
+    await answer(ana, ivy, id, 'busy');
+    assert.ok(callServer.hasInvite(id, ana.id), 'busy: she can join once free');
+    r = await ring(ivy, dan);
+    await answer(dan, ivy, id, 'no-answer');
+    assert.ok(callServer.hasInvite(id, dan.id), 'no answer: the missed call can still be joined');
+
+    r = await ring(ivy, eve);
+    await answer(eve, ivy, id, 'accepted');
+    await answer(eve, ivy, id, 'declined'); // her other tab declines after she said yes
+    assert.ok(callServer.hasInvite(id, eve.id), 'her answered call goes on');
+    const e = await join(eve, id, '198.51.100.50');
+    assert.ok(e.welcome, e.error);
+    await answer(eve, ivy, id, 'canceled');
+    assert.ok(callServer.hasInvite(id, eve.id), 'she is in the call');
+    await bye(e);
+});
+
+t('a decline whose ring lookup fails still ends the invite, but not of someone in the call', async () => {
+    let r = await ring(carol, gus);
+    const id = r.body.channel.id;
+    await answer(gus, carol, id, 'accepted');
+    const g = await join(gus, id, '198.51.100.55');
+    assert.ok(g.welcome, g.error);
+    r = await ring(carol, fay);
+    const stillAsked = lifecycle.stillAsked;
+    lifecycle.stillAsked = async () => { throw new Error('database away'); };
+    let f;
+    try {
+        r = await answer(fay, carol, id, 'declined');
+        f = await answer(gus, carol, id, 'declined');
+    } finally { lifecycle.stillAsked = stillAsked; }
+    assert.deepStrictEqual([r.body, f.body], [{ ok: true }, { ok: true }]);
+    assert.strictEqual(callServer.hasInvite(id, fay.id), false, 'a failed lookup is not read as "still asked"');
+    assert.ok(callServer.hasInvite(id, gus.id), 'Gus is in the call');
+    await bye(g);
+});
+
+t('a decline and a new ring to the same person at once: the new ring keeps its invite', async () => {
+    let r = await ring(dan, ivy);
+    const id = r.body.channel.id;
+    // Hold the decline's look at who is still asked, so the caller's next ring comes meanwhile.
+    const stillAsked = lifecycle.stillAsked;
+    let first = true;
+    lifecycle.stillAsked = async (...args) => { const out = await stillAsked(...args); if (first) { first = false; await h.sleep(250); } return out; };
+    let no, again;
+    try {
+        [no, again] = await Promise.all([answer(ivy, dan, id, 'declined'), (async () => { await h.sleep(30); return await ring(dan, ivy); })()]);
+    } finally { lifecycle.stillAsked = stillAsked; }
+    assert.deepStrictEqual([no.status, again.status, again.body.channel.id], [200, 200, id]);
+    assert.ok(callServer.hasInvite(id, ivy.id), 'rung again, she is asked in again');
+    assert.ok((await answer(ivy, dan, id, 'accepted')).status === 200);
+    const i = await join(ivy, id, '198.51.100.60');
+    assert.ok(i.welcome, i.error);
+    await bye(i);
 });

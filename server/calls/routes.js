@@ -8,7 +8,8 @@
  *   POST   /voice-channels                     201 { channel } | 400 (one channel per person)
  *   DELETE /voice-channels/:channelId          { deleted: true } | 403
  *   POST   /voice-channels/call-user           { invited, reusedChannel, channel } — rings a person
- *   POST   /voice-channels/call-user/respond   { ok: true } — the callee's answer, relayed to the caller
+ *   POST   /voice-channels/call-user/respond   { ok: true } — the callee's answer, relayed to the caller;
+ *                                               declined or canceled also ends their invite (not while in the call)
  *   PUT    /:id/call                           { call_mode, channelId, participants, participant_count } (the streamer)
  *   GET    /:id/call                           the same, for anyone
  *
@@ -114,6 +115,10 @@ async function tellCallerNoAnswer(row, channelName, target) {
     });
 }
 
+// A no ends that person's invite at once (they stop seeing the call, and a later answer finds none).
+// Busy and no answer leave it until the caller rings again, so a missed call can still be joined.
+const ENDS_INVITE = new Set(['declined', 'canceled']);
+
 const _callerTurns = new Map(); // userId → the end of that caller's queue of rings being set up
 /** Runs `fn` after the caller's earlier ring has its channel and invite; → fn's result. */
 function inCallerTurn(userId, fn) {
@@ -213,7 +218,15 @@ router.post('/voice-channels/call-user/respond', requireAuth, answerLimit, async
         const ch = await callServer.getChannel(channelId, req.user);
         if (!ch || ch.createdBy !== callerUserId || !callServer.hasInvite(channelId, req.user.id)) return res.status(403).json({ error: 'No such invite' });
 
-        try { await lifecycle.respond({ callerId: callerUserId, targetId: req.user.id, channelId, status }); } catch (err) { console.warn('[Calls] lifecycle:', err.message); }
+        // In the caller's turn, so a ring being set up and this answer do not cross.
+        await inCallerTurn(callerUserId, async () => {
+            try { await lifecycle.respond({ callerId: callerUserId, targetId: req.user.id, channelId, status }); } catch (err) { console.warn('[Calls] lifecycle:', err.message); }
+            if (!ENDS_INVITE.has(status)) return;
+            // A failed lookup is not "still asked": the no stands.
+            let asked = [];
+            try { asked = await lifecycle.stillAsked(channelId); } catch (err) { console.warn('[Calls] lifecycle:', err.message); }
+            callServer.endInvite(channelId, req.user.id, asked);
+        });
 
         const fromDisplayName = req.user.display_name || req.user.username || 'Someone';
         await chatServer.sendDm(callerUserId, {

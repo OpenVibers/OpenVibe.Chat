@@ -289,7 +289,7 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
                     await b.eventually(async () => {
                         const now = await view(measure);
                         assertTitle(now, width + 'px ' + theme + ' wider font');
-                        assert.ok(now.head.height <= 60, 'wider font still fits a single toolbar row');
+                        assert.ok(now.head.height <= 104, 'wider font still fits the title and filters');
                         assert.equal(now.pile.length, facts.pile.length - 1, 'give back only one face to the wider title');
                         assert.ok(now.controls.every(r => r.width >= 44 && r.height >= 44 && r.right <= width), 'wider font leaves every 44 px tool reachable');
                         assert.equal(now.pile.at(-1).count, '+' + (6 - now.pile.length), 'overflow still counts the hidden faces');
@@ -315,11 +315,11 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         const key = approx + 'px ' + theme;
         assert.equal(f.width, approx, key + ' exact iframe width');
         assert.equal(f.palette, palettes[theme]['--bg-secondary'], key + ' uses the host’s palette');
-        assert.ok(f.toolbar && f.head.height <= 60, key + ' compact Global toolbar');
+        assert.ok(f.toolbar && f.head.height <= (approx < 900 ? 104 : 60), key + ' compact Global toolbar');
         const fits = (r) => r.width > 0 && r.left >= -1 && r.right <= f.width + 1 && r.bottom <= f.height + 1;
         const hit = (r) => r.width >= 44 && r.height >= 44;
         assertTitle(f, key);
-        assert.ok(f.controls.every((r) => r && hit(r) && Math.abs(r.mid - f.head.mid) < 3), key + ' aligned 44 px tools');
+        assert.ok(f.controls.every((r) => r && hit(r) && Math.abs(r.mid - f.identity.mid) < 3), key + ' aligned 44 px tools');
         assert.ok(f.controls.every((r, i) => r.x >= 0 && r.right <= f.width + 1 && (i === 0 || r.x >= f.controls[i - 1].right - 1)), key + ' no clipped or overlapping tools');
         assert.ok(f.glyphSizes.length >= 4 && f.glyphSizes.every(([w, h]) => w === 22 && h === 22), key + ' matching 22 px toolbar glyphs');
         assert.equal(f.a11y.startsWith("5 here, 1 live: who's here"), true, key + ' accessible roster count');

@@ -149,6 +149,14 @@ class CallServer {
         for (const [id, ch] of this.channels) {
             if (ch.roomSlug || ch.support) continue;   // call rooms are listed as rooms (openvibe.chat), support calls in their inbox
             if (ch.private && !await this._canSeePrivate(ch, viewer)) continue;
+            // A stream's call is listed with the stream: an unlisted one, one that cannot be read now, or one whose stream
+            // Chat's copy does not have yet (the call can start before the row arrives) stays off the list; its viewers reach
+            // it from the stream's page (getChannel).
+            if (ch.streamId) {
+                let listed = false;
+                try { listed = await ctx.isStreamListed(ch.streamId, { unknown: false }); } catch (err) { console.warn(`[CallServer] listed check of stream ${ch.streamId}: ${err.message}`); }
+                if (!listed) continue;
+            }
             const room = this.rooms.get(id);
             const participants = [];
             if (room) { for (const [pid, info] of room) participants.push(this._buildParticipantInfo(pid, info)); }
@@ -182,6 +190,18 @@ class CallServer {
         const dropped = [...ch.invited].filter((id) => !keep.has(id));
         for (const id of dropped) ch.invited.delete(id);
         return dropped;
+    }
+    /**
+     * The invitee said no: their invite ends now, not at the caller's next ring, unless they are
+     * still asked (`asked`: a newer ring is open, or an answered call goes on) or are in the call.
+     * → whether it ended.
+     */
+    endInvite(channelId, userId, asked = []) {
+        const ch = this.channels.get(channelId);
+        if (!ch || !ch.invited || !ch.invited.has(userId) || new Set(asked).has(userId)) return false;
+        for (const [, info] of this.rooms.get(channelId) || []) if (info.user && info.user.id === userId) return false;
+        ch.invited.delete(userId);
+        return true;
     }
     /** A caller invited this user to their call (POST /voice-channels/call-user). */
     invite(channelId, userId) {

@@ -305,7 +305,9 @@ which production has run since the calls cutover of 2026-10-10 (`docs/calls-cuto
   declined, busy or no answer leaves the call. Every signed-in page has `ring.js`: a ring shows who is calling with
   **Answer** (tells the caller, opens the call page) and **Decline**. After 30 s it gives up with `no-answer`, and a
   person already ringing or in a call answers `busy`. The invite reaches Live's chat sockets too, so a call can start
-  on one site and be answered on the other.
+  on one site and be answered on the other. A decline ends that person's invite at once (unless they are in the call):
+  the call leaves their list and a later answer finds none. Busy and no answer keep it until the caller rings again,
+  and each new ring keeps only the people whose ring is open, whose answered call goes on, or who are in the call.
 - **Lifecycle** (`server/calls/lifecycle.js`, table `calls`): a ring is `direct`, `pending → ringing →
   active → ended`, or `missed` (no answer within `CALL_RING_TIMEOUT_MS`, 45 s; the caller is told),
   `declined` (declined or busy) or `failed` (the invite could not be delivered, with the reason); a
@@ -1088,7 +1090,7 @@ left OpenVibe.Sites, and this repository's vhost serves it.
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.513.0
+- openvibe-contracts: v0.514.0
 - openvibe-sdk: v0.260.0
-- openvibe-shared: v4.551.0
+- openvibe-shared: v4.556.0
 <!-- versions:end -->

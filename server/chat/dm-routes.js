@@ -121,10 +121,9 @@ setInterval(() => {
 router.get('/conversations', async (req, res) => {
     try {
         const conversations = await dm.getConversations(req.user.id);
-        // Attach participant info to each conversation
-        for (const conv of conversations) {
-            conv.participants = await dm.getParticipants(conv.id);
-        }
+        // Attach participant info to each conversation: one query for all of them
+        const people = await dm.getParticipantsOf(conversations.map((c) => c.id));
+        for (const conv of conversations) conv.participants = people.get(Number(conv.id)) || [];
         await withPresence(req.user.subject_id, conversations);
         res.json({ conversations });
     } catch (err) {
