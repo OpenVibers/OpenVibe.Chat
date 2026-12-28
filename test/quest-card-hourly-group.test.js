@@ -263,6 +263,8 @@ function sharedPage() {
     // The timers queued so far, once (the card's first read and its stream): a retry it queues again waits for the next flush.
     const flush = () => { for (const f of timers.splice(0)) { try { f(); } catch (e) { /* a failed read is Shared's to retry */ } } };
     const standIns = [];
+    // Shared 4.553.0 (#1289) draws a row's rewards as one line, "25 XP · On air badge" (ov-home.js achievementReward).
+    const reward = (x) => { const w = String(x ?? '').replace(/\s+/g, ' ').trim().slice(0, 160); return /^Badge: /i.test(w) ? `${w.slice(7)} badge` : w; };
     const draw = (host) => {
         if (home) { home.enhanceAchievements(host.parentNode); flush(); return; }
         const c = JSON.parse(host.getAttribute('data-ov-achievement-card'));
@@ -274,8 +276,8 @@ function sharedPage() {
                 const item = document.createElement('div'); item.className = 'ovfd-achievement-item';
                 const info = document.createElement('div'); info.className = 'ovfd-achievement-info';
                 const b = document.createElement('b'); b.textContent = a.title; info.appendChild(b);
-                const rewards = document.createElement('ul'); rewards.className = 'ovfd-achievement-rewards'; info.appendChild(rewards);
-                for (const x of (a.rewards || []).slice(0, 8)) { const li = document.createElement('li'); li.textContent = String(x).slice(0, 160); rewards.appendChild(li); }
+                const words = (a.rewards || []).slice(0, 8).map(reward).filter(Boolean).join(' · ');
+                if (words) { const rewards = document.createElement('small'); rewards.className = 'ovfd-achievement-rewards'; rewards.textContent = words; info.appendChild(rewards); }
                 const link = document.createElement('a'); link.className = 'ovfd-achievement-try'; link.href = new URL(a.url).href; info.appendChild(link);
                 item.appendChild(info); list.appendChild(item);
             }
@@ -297,7 +299,7 @@ function sharedPage() {
         return r;
     };
     const titles = (r) => [...(r ? r.querySelectorAll('.ovfd-achievement-item .ovfd-achievement-info > b') : [])].map((b) => b.textContent);
-    const rewards = (r) => [...(r ? r.querySelectorAll('.ovfd-achievement-item') : [])].map((x) => [...x.querySelectorAll('.ovfd-achievement-rewards > li')].map((li) => li.textContent).join('+'));
+    const rewards = (r) => [...(r ? r.querySelectorAll('.ovfd-achievement-item') : [])].map((x) => x.querySelector('.ovfd-achievement-rewards')?.textContent || '');
     return { real: !!home, row, stream, titles, rewards, CustomEvent: window.CustomEvent };
 }
 t('shared-grew-the-card: a late fold cannot hide a quest Shared\'s own stream added to the card on screen', async () => {
@@ -372,15 +374,15 @@ t('same-label-distinct-completion: a fold that has B is not taken for the C Shar
     c.requests[0].respond(snapA);
     await settled();
     const shown = () => page.titles(c.rows.get(id)).map((t, i) => `${t}:${page.rewards(c.rows.get(id))[i]}`);
-    assert.deepStrictEqual(shown(), ['Alpha:25 XP+Badge: On air']);
+    assert.deepStrictEqual(shown(), ['Alpha:25 XP · On air badge']);
     page.stream(C);   // Shared's own stream drew C first
-    assert.deepStrictEqual(shown(), ['Alpha:25 XP+Badge: On air', 'Bravo:50 XP']);
+    assert.deepStrictEqual(shown(), ['Alpha:25 XP · On air badge', 'Bravo:50 XP']);
     c.frame(foldABD);
-    assert.deepStrictEqual(shown(), ['Alpha:25 XP+Badge: On air', 'Bravo:50 XP'], 'the late fold ABD keeps C and its reward (it was A, Bravo:25 XP, Delta)');
+    assert.deepStrictEqual(shown(), ['Alpha:25 XP · On air badge', 'Bravo:50 XP'], 'the late fold ABD keeps C and its reward (it was A, Bravo:25 XP, Delta)');
     c.frame(foldAB);
-    assert.deepStrictEqual(shown(), ['Alpha:25 XP+Badge: On air', 'Bravo:50 XP'], 'AB is neither more nor C');
+    assert.deepStrictEqual(shown(), ['Alpha:25 XP · On air badge', 'Bravo:50 XP'], 'AB is neither more nor C');
     c.frame(foldABDC);
-    assert.deepStrictEqual(shown(), ['Alpha:25 XP+Badge: On air', 'Bravo:25 XP', 'Delta:25 XP+Badge: On air', 'Bravo:50 XP'], 'Chat\'s authoritative ABDC shows all four');
+    assert.deepStrictEqual(shown(), ['Alpha:25 XP · On air badge', 'Bravo:25 XP', 'Delta:25 XP · On air badge', 'Bravo:50 XP'], 'Chat\'s authoritative ABDC shows all four');
     c.frame(foldABD);
     assert.strictEqual(shown().length, 4, 'an older fold after it changes nothing');
 
