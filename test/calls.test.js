@@ -527,6 +527,52 @@ t('PUT /api/streams/:id/call: the streamer only, a live stream only, a known mod
     assert.strictEqual((await api('GET', '/999999/call', null)).status, 404);
 });
 
+t('the voice-channel list shows a stream\'s call only while the stream is listed', async () => {
+    const ctx = require('../server/live-context');
+    const id = `stream-${liveStream}`;
+    await callServer.createStreamChannel(liveStream, 'mic', streamer.id);
+    const listed = async (u) => (await api('GET', '/voice-channels', u)).body.channels.map((c) => c.id);
+    try {
+        assert.ok((await listed(null)).includes(id), 'a listed stream\'s call is on the list');
+        h.live.streams.get(liveStream).unlisted = 1;
+        await h.ctx.sync();
+        assert.ok(!(await listed(null)).includes(id), 'signed out');
+        assert.ok(!(await listed(ann)).includes(id), 'signed in');
+        assert.ok(!(await callServer.listChannels(null)).some((c) => c.id === id), 'the list pushed to chat sockets');
+        assert.ok((await listed(null)).includes('public'), 'the other channels stay');
+        assert.strictEqual((await api('GET', `/${liveStream}/call`, null)).body.channelId, id, 'the stream\'s page still finds its call');
+        h.live.streams.get(liveStream).unlisted = 0;
+        await h.ctx.sync();
+        assert.ok((await listed(null)).includes(id), 'listed again');
+        const real = ctx.isStreamListed;
+        ctx.isStreamListed = async () => { throw new Error('copy unreadable'); };
+        try { assert.ok(!(await listed(null)).includes(id), 'a check that fails keeps it off the list'); }
+        finally { ctx.isStreamListed = real; }
+    } finally {
+        h.live.streams.get(liveStream).unlisted = 0;
+        await h.ctx.sync();
+        await callServer.removeStreamChannel(liveStream);
+    }
+});
+
+t('a stream call started before Chat has the stream\'s row stays off the voice-channel list', async () => {
+    const ctx = require('../server/live-context');
+    const unseen = 987654;   // Live started it unlisted; the row is not in Chat's copy yet
+    assert.strictEqual(await ctx.getStreamById(unseen), null);
+    const id = `stream-${unseen}`;
+    await callServer.createStreamChannel(unseen, 'mic', streamer.id);
+    try {
+        const listed = async (u) => (await api('GET', '/voice-channels', u)).body.channels.map((c) => c.id);
+        assert.ok(!(await listed(null)).includes(id), 'signed out');
+        assert.ok(!(await listed(ann)).includes(id), 'signed in');
+        assert.ok(!(await callServer.listChannels(null)).some((c) => c.id === id), 'the list pushed to chat sockets');
+        assert.ok((await listed(null)).includes('public'), 'the other channels stay');
+        assert.strictEqual(await ctx.isStreamListed(unseen), true, 'other readers keep their rule for a stream not in the copy');
+    } finally {
+        await callServer.removeStreamChannel(unseen);
+    }
+});
+
 t('lifecycle: transitions are one-way; a restart closes what was left open', async () => {
     const d = await lifecycle.openDirect({ callerId: ann.id, targetId: kay.id, channelId: 'user-x' });
     assert.strictEqual(d.state, 'pending');

@@ -525,15 +525,17 @@ async function liveStreamForSlot(managedStreamId) {
 }
 /**
  * Is a stream listed in the copy now (listedSql: its own row and its slot)? Read fresh on every call, so a slot switched to
- * unlisted counts from the next sync. A stream not in the copy is listed, like a row without the field; a failed read
- * throws (never "listed" by error).
+ * unlisted counts from the next sync. A stream not in the copy is listed, like a row without the field, unless the caller
+ * says otherwise (unknown: false, for a list that must not show a stream before Chat knows whether it is unlisted); a
+ * failed read throws (never "listed" by error).
  */
-async function isStreamListed(streamId) {
+async function isStreamListed(streamId, { unknown = true } = {}) {
     const sid = parseInt(streamId, 10);
-    if (!sid) return true;
+    if (!sid) return unknown;
     const row = await db.get(`SELECT CASE WHEN ${listedSql('s', 'ms')} THEN 1 ELSE 0 END AS listed FROM ctx_streams s
         LEFT JOIN ctx_managed_streams ms ON ms.id = s.managed_stream_id WHERE s.id = ?`, [sid]);
-    return !row || Number(row.listed) === 1;
+    if (!row) return unknown;
+    return Number(row.listed) === 1;
 }
 async function getManagedStreamsByUserId(userId) {
     return await db.all(`

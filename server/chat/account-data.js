@@ -58,6 +58,7 @@ const EXPORTS = [
     ['channel_send_receipts.json', `SELECT channel_user_id, message_id FROM channel_send_receipts WHERE user_id = ANY(@ids) ORDER BY message_id DESC LIMIT ${LIMIT}`],
     ['person_chat_memory.json', `SELECT * FROM person_chat_memory WHERE user_id = ANY(@ids) ORDER BY period_start DESC LIMIT ${LIMIT}`],
     ['person_chat_memory_settings.json', `SELECT * FROM person_chat_memory_settings WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
+    ['chat_ai_profile_checks.json', `SELECT checked_upto_id, checked_at FROM chat_ai_user_checks WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
     ['room_messages.json', `SELECT * FROM room_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
     ['vibe_canvases.json', `SELECT c.* FROM vibe_canvases c JOIN rooms r ON r.id = c.room_id WHERE r.owner_subject = ANY(@s) OR r.owner_id = ANY(@ids) ORDER BY c.updated_at DESC LIMIT ${LIMIT}`],
     ['vibe_canvas_versions.json', `SELECT v.* FROM vibe_canvas_versions v JOIN vibe_canvases c ON c.id = v.canvas_id JOIN rooms r ON r.id = c.room_id WHERE r.owner_subject = ANY(@s) OR r.owner_id = ANY(@ids) ORDER BY v.created_at DESC LIMIT ${LIMIT}`],
@@ -193,6 +194,7 @@ const ERASE_AFTER_ROOMS = [
     ['timeline', "DELETE FROM chat_timeline_events WHERE scope = 'user' AND subject_id = ANY(@ids)"],
     ['person_chat_memory', 'DELETE FROM person_chat_memory WHERE user_id = ANY(@ids)'],
     ['person_chat_memory_settings', 'DELETE FROM person_chat_memory_settings WHERE user_id = ANY(@ids)'],
+    ['ai_profile_checks', 'DELETE FROM chat_ai_user_checks WHERE user_id = ANY(@ids)'],
     ['tags', 'DELETE FROM user_tags WHERE user_id = ANY(@ids)'],
     ['moderator_roles', 'DELETE FROM channel_moderators WHERE user_id = ANY(@ids)'],
     ['pending_messages', 'DELETE FROM pending_ip_messages WHERE user_id = ANY(@ids)'],
@@ -312,6 +314,8 @@ const COVERAGE = Object.freeze({
         ...by(['canvas_id'], 'vibe_canvas_versions'),
         // The chat assistant's profile and timeline of them: exported and erased.
         ...by(['subject_id'], 'chat_ai_summaries', 'chat_timeline_events'),
+        // Where the profile job last found nothing of theirs it may use (migration 0155): exported and erased.
+        ...by(['user_id'], 'chat_ai_user_checks'),
         // The servers, room memory, feeds and support inboxes they own or wrote: exported and erased.
         ...by(['owner_subject', 'owner_id'], 'chat_servers', 'feeds', 'inboxes'),
         ...by(['learned_by', 'source_subjects'], 'room_memory'),
