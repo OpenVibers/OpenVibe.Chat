@@ -23,7 +23,7 @@ const crypto = require('crypto');
 const db = require('../db/database');
 const config = require('../config');
 const ctx = require('../live-context');
-const { extractWsToken, embedWsToken, authenticateWs, apiTokenAllowsSocket } = require('../auth/auth');
+const { extractWsToken, embedWsToken, authenticateWs, apiTokenAllowsSocket, apiTokenSocketCheck, isApiTokenUser } = require('../auth/auth');
 const session = require('../auth/network-session');
 const { clientIpOf } = require('../net/client-ip');
 const permissions = require('../auth/permissions');
@@ -53,7 +53,6 @@ const MAX_EARLY_MESSAGES = 200;       // pre-admission buffer cap; past it the s
 // The hbt_ API token a socket signed in with (client → token), so its scopes are asked again before each join and send.
 // Kept off the client object: nothing that lists or logs a client can carry it.
 const API_TOKENS = new WeakMap();
-const isApiTokenUser = (u) => !!u && (u.auth_source === 'api_token' || u._authSource === 'api_token');
 // What each socket message needs of an API token (auth.js apiTokenAllowsSocket). Joins are checked after their token.
 const TOKEN_SENDS = new Set(['chat', 'self-delete-history', 'room_message', 'sync', 'lease.request', 'lease.grant', 'lease.release', 'lease.take', 'lease.take_back', 'lease.revoke']);
 const TOKEN_REFUSALS = {
@@ -597,17 +596,15 @@ class ChatServer {
      */
     async _tokenRefuses(ws, client, action, msg) {
         if (!isApiTokenUser(client.user)) return false;
-        const token = API_TOKENS.get(client);
-        const fresh = token ? await authenticateWs(token).catch(() => null) : null;
-        const same = isApiTokenUser(fresh) && Number(fresh.id) === Number(client.user.id);
-        if (same) client.user = { ...client.user, scopes: fresh.scopes };
-        if (same && apiTokenAllowsSocket(fresh.scopes, action)) return false;
+        const check = await apiTokenSocketCheck(client.user, API_TOKENS.get(client), action);
+        if (check.scopes !== undefined) client.user = { ...client.user, scopes: check.scopes };
+        if (check.ok) return false;
         const ref = sendRef(msg);
-        this.sendTo(ws, { type: 'error', code: same ? 'token.scope' : 'token.invalid', message: same ? TOKEN_REFUSALS[action] : TOKEN_REFUSALS.gone, for: msg && msg.type, ref });
+        this.sendTo(ws, { type: 'error', code: check.code, message: check.code === 'token.scope' ? TOKEN_REFUSALS[action] : TOKEN_REFUSALS.gone, for: msg && msg.type, ref });
         // A token that may not read any more (revoked, another account, cut to `control`) must not keep the stream, the
         // room or the account's DMs this socket already receives: it is closed. Only when Live answered so: while Live
         // cannot be reached the send is refused, and the socket stays as it was.
-        if (!(same && apiTokenAllowsSocket(fresh.scopes, 'read')) && (same || ctx.authAnswered(token))) {
+        if (check.close) {
             client.tokenRefused = true;
             try { ws.close(TOKEN_REFUSED_CLOSE, 'API token scope'); } catch { /* already gone */ }
         }

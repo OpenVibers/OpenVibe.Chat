@@ -112,6 +112,10 @@ kind, the type, the poster, the playback, the length, the size) beside the messa
   stored; when the token may not read any more (revoked, cut to `control`) the socket is closed with 4003 as well, but
   not while Live cannot be reached (`live-context.authAnswered`): then the send is only refused. People with a session
   are not affected.
+- `/ws/call` asks the same question through the same check (`apiTokenSocketCheck` in server/auth/auth.js): `read` or
+  `chat` joins a call (at connect and at `auth-update`, else one `error` frame and close 4003); signalling, `mute`,
+  `camera-off`, `speaking` and the moderation steps (`force-mute`, `kick`, `ban`, `unban`, `end-call`) need `chat`,
+  asked again before each one. A channel owner whose token has `chat` moderates as before.
 - The `ov_token` cookie only exempts staff from a network/IP ban at upgrade.
 - Services use client-credentials tokens for audience `openvibe.chat`, checked per capability
   (`chat.live_bridge.write`, `chat.message.send`, `chat.presence.read`, `chat.moderation.read`, …).
