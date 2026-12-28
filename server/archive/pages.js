@@ -309,9 +309,11 @@ function createLogRoutes({ config, terms = null }) {
         // Asked for in Markdown (/logs/u.md?name=…, ?format=markdown): the Markdown form of the page it lands on, as the layer
         // names a page's (a trailing slash, a ".md" name's, becomes ".md": /logs/u/notes.md/ → /logs/u/notes.md.md).
         const md = (path) => (req.lookupMarkdown ? `${path.replace(/\/$/, '')}.md` : path);
-        const name = String(req.query.name || '').trim();
+        // A repeated selector (?platform=kick&platform=youtube, a repeated ?name=) is its first value, as on the page it lands
+        // on: before, String() of the list sent the reader to "kick,youtube", which is nobody.
+        const name = String(one(req.query.name) || '').trim();
         if (!name) return res.redirect(md('/logs'));
-        const platform = String(req.query.platform || '').trim();
+        const platform = String(one(req.query.platform) || '').trim();
         const tz = tzOf(req);
         const qs = [platform ? `platform=${encodeURIComponent(platform)}` : '', tz ? `tz=${encodeURIComponent(tz)}` : ''].filter(Boolean).join('&');
         return res.redirect(`${md(personPath(name))}${qs ? `?${qs}` : ''}`);

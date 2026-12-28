@@ -464,6 +464,26 @@ t('lookup-markdown: the person lookup asked for in Markdown sends the reader on 
     assert.strictEqual(page.headers.get('location'), '/logs/u/zedalpha', 'the page\'s lookup is as it was');
 });
 
+t('lookup-repeated-selector: the person lookup reads a repeated ?platform= or ?name= as its first value, in HTML and Markdown', async () => {
+    const headers = { 'x-forwarded-for': '203.0.113.43' };
+    for (const [path, loc] of [
+        ['/logs/u?name=KickFan&platform=kick&platform=youtube', '/logs/u/KickFan?platform=kick'],
+        ['/logs/u?name=KickFan&platform=youtube&platform=kick', '/logs/u/KickFan?platform=youtube'],
+        ['/logs/u.md?name=KickFan&platform=kick&platform=youtube', '/logs/u/KickFan.md?platform=kick'],
+        ['/logs/u.md?name=KickFan&platform=youtube&platform=kick', '/logs/u/KickFan.md?platform=youtube'],
+        ['/logs/u?name=KickFan&platform=kick&platform=youtube&format=markdown', '/logs/u/KickFan.md?platform=kick'],
+        ['/logs/u?name=KickFan&platform=youtube&platform=kick&format=markdown', '/logs/u/KickFan.md?platform=youtube'],
+        ['/logs/u?name=zedalpha&name=KickFan', '/logs/u/zedalpha'],
+        ['/logs/u.md?name=KickFan&name=zedalpha', '/logs/u/KickFan.md'],
+    ]) {
+        const r = await fetch(`${h.base}${path}`, { redirect: 'manual', headers });
+        await r.text();
+        assert.deepStrictEqual([r.status, r.headers.get('location')], [302, loc], `${path} (was "kick,youtube" / "a,b": nobody)`);
+    }
+    const there = await fetch(`${h.base}/logs/u/KickFan.md?platform=kick`, { headers });
+    assert.ok(there.status === 200 && (await there.text()).includes('kickorchid part'), 'the first platform\'s page is the person\'s');
+});
+
 t('the archive limiter is scoped to /logs: other traffic does not spend it', async () => {
     for (let i = 0; i < 140; i++) await (await fetch(`${h.base}/no-such-page-xyz`, { redirect: 'manual' })).text();
     const r = await req('/logs');
