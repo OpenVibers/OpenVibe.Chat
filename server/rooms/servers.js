@@ -500,6 +500,13 @@ async function updateChannel(server, actor, room, { name, topic, slow_seconds, j
     return await db.get('SELECT * FROM rooms WHERE id = ?', [room.id]);
 }
 
+/** Archived rooms: every socket following one is told it left (server/chat/chat-server.js closeRoom). */
+function leaveArchived(roomIds) {
+    let chat;
+    try { chat = require('../chat/chat-server'); } catch { return; }
+    for (const id of roomIds) { try { chat.closeRoom(id); } catch (err) { console.warn('[Servers] room close:', err && err.message); } }
+}
+
 /** Delete a channel (archived: its page goes, its messages stay for moderation). A server keeps one text channel. */
 async function deleteChannel(server, actor, room) {
     if (!(await access(server, actor)).manage) fail(403, 'servers.not_admin', 'Only the server\'s owner and admins delete channels');
@@ -516,6 +523,8 @@ async function deleteChannel(server, actor, room) {
         if (room.channel_slug) refs.push({ kind: 'channel', id: `${server.slug}/${room.channel_slug}`, owner: null });
         await sv.queueOwnership(refs);
     });
+    // Its open tabs leave it now: no later visibility change reaches an archived room's sockets.
+    leaveArchived([room.id]);
     await sv.flushOwnershipOutbox().catch(() => false);
     await db.logModerationAction({ scope_type: 'server', scope_id: server.slug, actor_user_id: actor.id, target_user_id: null, action_type: 'server_channel_delete', details: { channel: room.channel_slug } });
 }
@@ -582,6 +591,7 @@ async function archive(server, actor) {
         // Archived server: no former owner may keep reading its Media audience rows (queued with the archive).
         await sv.queueOwnership(sv.ownershipRefsForServer(server, await db.all('SELECT id, channel_slug FROM rooms WHERE server_id = ?', [server.id]), null));
     });
+    leaveArchived((await db.all('SELECT id FROM rooms WHERE server_id = ?', [server.id])).map((r) => r.id));
     await sv.flushOwnershipOutbox().catch(() => false);
     if (!a.owner) await db.logModerationAction({ scope_type: 'server', scope_id: server.slug, actor_user_id: actor.id, target_user_id: server.owner_id, action_type: 'server_delete', details: {} });
 }

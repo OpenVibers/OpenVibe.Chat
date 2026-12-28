@@ -3878,6 +3878,23 @@ class ChatServer {
         return n;
     }
 
+    /**
+     * A room was archived (a server's channel deleted, or the whole server): nobody reads it any more, so every socket
+     * following it leaves (`room_left`, reason `deleted`). The later visibility refreshes skip archived rooms
+     * (server-routes applyServerChange), so this is the only word an open tab gets: its page, and a forum page's own
+     * room socket, stop their view markers on it (public/web/chat.js). → sockets told
+     */
+    closeRoom(roomId, reason = 'deleted') {
+        let n = 0;
+        for (const [ws, client] of this.clients) {
+            if (client.roomId == null || Number(client.roomId) !== Number(roomId)) continue;
+            client.roomId = null; client.roomSlug = null; n++;
+            this.sendTo(ws, { type: 'room_left', reason });
+        }
+        if (n) this._afterPresence(roomId).catch(() => {});
+        return n;
+    }
+
     /** A person may no longer read a room (blocked, removed from a private room, left): stop their feed. */
     removeFromRoom(roomId, userId) {
         let n = 0;

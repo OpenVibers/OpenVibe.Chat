@@ -16,7 +16,10 @@
  *   - (12-28 review, point 1) the markers the pages really render wait (data-oc-view-wait) until the page's room
  *     socket confirms a public join, and pause when it closes: a socket that never joins, is refused, or is cut off
  *     while the owner makes the server invite-only sends Media no 60 s or exit sample; a confirmed public rejoin opens
- *     them again.
+ *     them again;
+ *   - (second 12-28 review, point 1) deleting a channel or its server archives the room, and later refreshes skip
+ *     archived rooms: every socket following it is told it left (room_left, reason deleted), so an open channel or
+ *     forum tab sends no further sample when the owner then makes the server invite-only.
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -41,8 +44,8 @@ t('boot', async () => {
 });
 
 /** A public server of ann's that bob has joined, and its general channel's room slug. */
-async function joinedServer(name) {
-    const r = await h.http('POST', '/api/chat/servers', { token: ann.token, body: { name } });
+async function joinedServer(name, owner = ann) {
+    const r = await h.http('POST', '/api/chat/servers', { token: owner.token, body: { name } });
     assert.strictEqual(r.status, 201, r.text);
     const slug = r.body.server.slug;
     const j = await h.http('POST', `/api/chat/servers/${slug}/join`, { token: bob.token, body: {} });
@@ -403,6 +406,110 @@ t('a page whose socket is cut off stops its opens; the owner making the server i
         p.deliver(joinedFrame(room, true));
         assert.strictEqual(p.markers(), 2, `${what}: a confirmed public rejoin opens them again`);
     }
+});
+
+// ── Review of #942, 12-28 (second), point 1: a deleted channel's open tabs are told, so its opens stop ──
+// Deleting a channel (or the whole server) archives its room, and the later refreshes (applyServerChange on an
+// invite-only switch) skip archived rooms: before this, a tab opened on a forum or channel page went on sending
+// Media the room's and the server's 60 s and exit samples. Every socket following an archived room now leaves it.
+
+// A server owner of its own for each server below (an owner makes up to five).
+let owners = 0;
+async function newOwner() {
+    const u = h.addUser(`privtabown${++owners}`, { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id);
+    return u;
+}
+const formPost = (user, p, fields) => fetch(`${h.base}${p}`, { method: 'POST', redirect: 'manual', body: new URLSearchParams(fields).toString(),
+    headers: { cookie: `ov_token=${user.token}`, 'content-type': 'application/x-www-form-urlencoded' } });
+const actorOf = (u) => ({ id: u.id, subject_id: u.subject_id, username: u.username });
+
+t('deleting a channel or its server tells every socket following it to leave, and a private switch afterwards reaches none', async () => {
+    const forum = require('../server/rooms/community-forum');
+    const servers = require('../server/rooms/servers');
+    const keep = forum.list;
+    forum.list = async () => ({ space: { slug: 'privtab-gone-forum', name: 'Forum' }, categories: [], threads: [] });
+    try {
+        const cases = [
+            ['forum channel, settings form', 'forum', (o, s, ch) => formPost(o, `/s/${s.slug}/channels/${ch.channel_slug}`, { delete: '1' })],
+            ['forum channel, DELETE API', 'forum', (o, s, ch) => h.http('DELETE', `/api/chat/servers/${s.slug}/channels/${ch.channel_slug}`, { token: o.token })],
+            ['text channel, settings form', 'text', (o, s, ch) => formPost(o, `/s/${s.slug}/channels/${ch.channel_slug}`, { delete: '1' })],
+            ['text channel, DELETE API', 'text', (o, s, ch) => h.http('DELETE', `/api/chat/servers/${s.slug}/channels/${ch.channel_slug}`, { token: o.token })],
+            ['the server, settings form', 'server', (o, s) => formPost(o, `/s/${s.slug}/delete`, { confirm: '1' })],
+            ['the server, DELETE API', 'server', (o, s) => h.http('DELETE', `/api/chat/servers/${s.slug}`, { token: o.token })],
+        ];
+        let n = 0;
+        for (const [what, kind, del] of cases) {
+            const owner = await newOwner();
+            const s = await joinedServer(`Private Tab Gone ${++n}`, owner);
+            const ch = kind === 'server' ? { slug: s.room }
+                : await servers.createChannel(s.server, actorOf(owner), kind === 'forum' ? { name: `Board ${n}`, kind: 'forum', community_space: 'privtab-gone-forum' } : { name: `Talk ${n}`, kind: 'text' });
+            const { ws, joined } = await follow(bob, ch.slug);
+            assert.strictEqual(joined.counted, true, `${what}: the public channel counts before`);
+            const r = await del(owner, s, ch);
+            assert.ok([204, 303].includes(r.status), `${what}: ${r.status}`);
+            const left = await ws.next((m) => m.type === 'room_left');
+            assert.strictEqual(left.reason, 'deleted', `${what}: the open tab is told the channel is gone`);
+            if (kind !== 'server') {
+                // The owner then makes the server invite-only: the archived room is skipped, its old socket hears nothing.
+                const seen = ws.all.length;
+                assert.strictEqual((await h.http('PATCH', `/api/chat/servers/${s.slug}`, { token: owner.token, body: { visibility: 'private' } })).status, 200);
+                await h.settle(ws);
+                assert.ok(!ws.all.slice(seen).some((m) => m.room === ch.slug && m.type === 'room_access'), `${what}: no room_access for the archived room`);
+            }
+            // A tab that connects again cannot rejoin it.
+            const again = await h.ws({ token: bob.token });
+            again.sendJson({ type: 'join_room', room: ch.slug });
+            const refused = await again.next((m) => m.type === 'room_error' || m.type === 'room_joined');
+            assert.strictEqual(refused.type, 'room_error', `${what}: the archived room is not joined again`);
+            ws.close(); again.close();
+        }
+    } finally { forum.list = keep; }
+});
+
+t('a rendered forum or channel page whose channel is deleted sends Media no 60 s or exit sample (the frames the server sends)', async () => {
+    const r = await realPages();
+    const servers = require('../server/rooms/servers');
+    const config = require('../server/config');
+    const forum = require('../server/rooms/community-forum');
+    const keep = forum.list;
+    forum.list = async () => ({ space: { slug: 'privtab-real-gone', name: 'Forum' }, categories: [], threads: [] });
+    config.media.serverOpens = true;
+    try {
+        for (const [what, form] of [['forum', true], ['forum', false], ['channel', true], ['channel', false]]) {
+            const owner = await newOwner();
+            const s = await joinedServer(`Private Tab Real Gone ${what} ${form ? 'form' : 'api'}`, owner);
+            const ch = await servers.createChannel(s.server, actorOf(owner), what === 'forum' ? { name: 'Board', kind: 'forum', community_space: 'privtab-real-gone' } : { name: 'Talk', kind: 'text' });
+            const p = what === 'forum'
+                ? runPage({ markers: r.forum, page: { openRef: { ...ROOM }, watch: ch.slug } })
+                : runPage({ markers: r.channel, page: { ...roomPage().page, room: ch.slug } });
+            // The page's socket is a real one: what the server sends it is delivered to the page.
+            const { ws, joined } = await follow(bob, ch.slug);
+            p.open();
+            p.deliver(joined);
+            assert.strictEqual(p.markers(), 2, `${what}: a confirmed public join opens the room and the server`);
+            p.advance(6000);
+            p.advance(2000);
+            const seen = ws.all.length;
+            const del = form ? await formPost(owner, `/s/${s.slug}/channels/${ch.channel_slug}`, { delete: '1' })
+                : await h.http('DELETE', `/api/chat/servers/${s.slug}/channels/${ch.channel_slug}`, { token: owner.token });
+            assert.ok([204, 303].includes(del.status), `${what}: ${del.status}`);
+            await ws.next((m) => m.type === 'room_left');
+            assert.strictEqual((await h.http('PATCH', `/api/chat/servers/${s.slug}`, { token: owner.token, body: { visibility: 'private' } })).status, 200);
+            await h.settle(ws);
+            for (const m of ws.all.slice(seen)) p.deliver(m);
+            assert.strictEqual(p.markers(), 0, `${what}: the deletion stops both markers`);
+            p.advance(0);
+            p.advance(2000);
+            const at = ofRefs(p.sent).length;
+            p.advance(50000);   // 60 s on the page
+            p.advance(17000);   // and exit at 77 s
+            p.leave();
+            p.advance(5000);
+            assert.deepStrictEqual(ofRefs(p.sent).slice(at), [], `${what} (${form ? 'form' : 'API'}): no 60 s or exit sample for the room or the server`);
+            ws.close();
+        }
+    } finally { forum.list = keep; config.media.serverOpens = false; }
 });
 
 t.run(async () => { if (media) await new Promise((r) => media.close(r)); if (h && h.close) await h.close(); });

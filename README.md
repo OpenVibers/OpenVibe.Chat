@@ -351,7 +351,8 @@ staff) appoint mods; owners and mods set every other role; roles outside the roo
 once: `/ws/chat` followers get `room_access { role, can, counted }` (or `room_left`), and a running call follows the
 room (below). `counted` (also on `room_joined`) says whether the room's page still reports its opens to Media: false
 once the room or its server is private, and an open page then drops its view markers, so no further open time is sent
-for the room or the server.
+for the room or the server. A deleted channel or server (archived) tells its followers `room_left { reason: 'deleted' }`
+at once, since later changes skip archived rooms; their pages stop their markers the same way.
 
 **Call rooms.** The call server makes the channel `room-<slug>` on first use and keeps it; it is not in Live's
 voice-channel list. Who may read the room may join its call; owner, mods and speakers talk; participants,
