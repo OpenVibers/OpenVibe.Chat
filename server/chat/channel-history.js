@@ -23,4 +23,17 @@ async function channelStream(channelUserId) {
     return null;
 }
 
-module.exports = { visibleChannelRows, channelStream };
+// Who reads every line of a channel's history, its unlisted streams' too (history-store slotLines), as before Live #1887:
+// the channel's owner, its moderators and staff who moderate chat. A failed check reads only the listed lines.
+async function seesEverySlot(user, channelUserId) {
+    if (!user || !user.id || !channelUserId) return false;
+    if (Number(user.id) === Number(channelUserId)) return true;
+    const permissions = require('../auth/permissions');
+    if (permissions.can(user, 'staff.moderation.chat')) return true;
+    try {
+        const channel = await ctx.getChannelByUserId(channelUserId);
+        return !!(channel && await permissions.isChannelMod(user, channel.id));
+    } catch { return false; }
+}
+
+module.exports = { visibleChannelRows, channelStream, seesEverySlot };

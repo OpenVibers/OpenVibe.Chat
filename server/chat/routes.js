@@ -818,6 +818,9 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
         const stream = await ctx.ensureStream(streamId);
         const broadcasterId = stream ? stream.user_id : null;
         const spanStreamer = !!broadcasterId;
+        // The reader of this stream's chat: in its stream and its slot; the channel's owner, moderators and staff read every line.
+        const reader = spanStreamer ? { streamId, managedId: stream.managed_stream_id || null,
+            every: await require('./channel-history').seesEverySlot(req.user, broadcasterId) } : null;
 
         // COALESCE the channel name from the source stream's owner (live rows) OR the
         // message's channel_user_id (offline rows) so the streamer/channel tag renders
@@ -843,6 +846,10 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
                    WHERE cm.channel_user_id = ? AND cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0
                      AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())`;
             params.push(broadcasterId);
+            // A line said in another stream of the channel that is unlisted stays with its link (history-store slotLines).
+            const slot = historyStore.slotLines(reader);
+            sql += slot.sql;
+            params.push(...slot.params);
         } else {
             sql = `${select}
                    FROM chat_messages cm
@@ -880,7 +887,7 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
         rows = await relayVisibility.filter(rows, { stream, ownerId: broadcasterId, scoped: true });
         // What automod holds back in this room: its writer's own, and for who moderates it all of it (held-lines.js).
         const heldLines = require('./held-lines');
-        const deleted = afterId != null ? { deleted_ids: await historyStore.deletedIds(spanStreamer ? `channel:${broadcasterId}` : `stream:${streamId}`, afterId) } : {};
+        const deleted = afterId != null ? { deleted_ids: await historyStore.deletedIds(spanStreamer ? `channel:${broadcasterId}` : `stream:${streamId}`, afterId, { reader }) } : {};
         const answer = { messages: rows, complete, more: rows.length >= limit, ...deleted };
         // The page's time cursor as an id: the first line said at or after it (none: every line is older).
         const heldBefore = before && spanStreamer ? Number((await db.get('SELECT id FROM chat_messages WHERE channel_user_id = ? AND timestamp >= ? ORDER BY timestamp, id LIMIT 1', [broadcasterId, before]))?.id) || null : null;
@@ -942,9 +949,11 @@ async function channelHistory(req, res) {
         const userId = linked ? linked.id : parseInt(req.params.userId);
         if (!userId) return res.status(400).json({ error: 'Bad user id' });
         const room = `channel:${userId}`;
+        // The channel page is in no stream: the lines of its unlisted streams are for who reads every line (history-store slotLines).
+        const reader = { every: await require('./channel-history').seesEverySlot(req.user, userId) };
         const out = req.query.after_id != null
-            ? await historyStore.delta(room, { afterId: req.query.after_id, limit: req.query.limit })
-            : await historyStore.page(room, { limit: req.query.limit, before: req.query.before, fresh: req.query.snapshot === '1' });
+            ? await historyStore.delta(room, { afterId: req.query.after_id, limit: req.query.limit, reader })
+            : await historyStore.page(room, { limit: req.query.limit, before: req.query.before, fresh: req.query.snapshot === '1', reader });
         if (req.user) res.set('Cache-Control', cache.htmlHeaders({ private: true }));
         // What automod holds back in this room: its writer's own, and for who moderates it all of it (held-lines.js).
         const heldLines = require('./held-lines');
