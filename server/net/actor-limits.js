@@ -18,7 +18,13 @@
  * once the caller's token is resolved (identify below). Signed-out reads keep the per-address limit only. Writes and expensive reads set their own,
  * tighter numbers where they are mounted, after requireAuth. Past a limit the route answers 429
  * problem+json `rate_limited` with Retry-After before it does any work; the refusal is logged once
- * and counted in chat_rate_limited_total{limit,window}. Counters live in this process: a restart
+ * and counted in chat_rate_limited_total{limit,window}. Counters live in this process unless
+ * VALKEY_URL/VALKEY_PREFIX are set (useValkey at boot): while Valkey is reachable, counters live there
+ * under the configured prefix for the actor, limit, window and current fixed-window start, so usage is
+ * shared across Chat processes and the current window survives a restart. If Valkey fails or is
+ * unavailable, that request is counted by this process's in-memory fallback counters instead (per
+ * process, not persisted across a restart, not merged with stored counts); the next request returns to
+ * the stored Valkey counters when it recovers. Without Valkey, counters are process-local and a restart
  * forgets them.
  *
  * Never limited: /health, /ready, /release.json, /metrics, /internal/* (the bridge, the call hooks and

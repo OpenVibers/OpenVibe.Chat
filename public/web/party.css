@@ -40,6 +40,17 @@ main[data-party] [hidden] { display: none !important; }
 [data-party-invite] { flex: none; }
 .pt-invite { min-height: 40px; padding: 0 18px; border: 0; border-radius: 999px; background: var(--pt-accent); color: var(--pt-on-accent); font: inherit; font-size: 14px; font-weight: 750; cursor: pointer; }
 .pt-invite:hover { filter: brightness(1.08); }
+/* The Share step after the host starts a party: the keyed link, Copy, Share, Done. Wraps on a phone, never wider. */
+.oc-party .oc-party-share { flex: 1 1 100%; order: 4; min-width: 0; display: grid; gap: 8px; padding: 12px; border: 1px solid var(--pt-line); border-radius: 12px; background: var(--pt-panel); }
+.oc-party .oc-party-share h2 { margin: 0; font-size: 1rem; font-weight: 800; }
+.oc-party .oc-party-share p { order: 0; flex-basis: auto; margin: 0; font-size: 13.5px; color: var(--pt-muted); }
+.oc-party .oc-party-share p.pt-share-said { color: var(--pt-text); }
+.oc-party .oc-party-share p.pt-share-said:empty { display: none; }
+.pt-share-link { width: 100%; min-width: 0; min-height: 44px; padding: 0 12px; border: 1px solid var(--pt-line); border-radius: 10px; background: var(--pt-panel-2); color: var(--pt-text); font: inherit; font-size: 14px; text-overflow: ellipsis; }
+.pt-share-row { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.pt-share-row button { min-height: 44px; padding: 0 16px; border: 1px solid var(--pt-line); border-radius: 999px; background: transparent; color: var(--pt-text); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+.pt-share-row .pt-share-copy { border-color: transparent; background: var(--pt-accent); color: var(--pt-on-accent); }
+.pt-share-row button:focus-visible, .pt-share-link:focus-visible { outline: 2px solid var(--pt-accent); outline-offset: 2px; }
 
 .pt-frame {
   position: relative; overflow: hidden; border-radius: 16px; background: #000;

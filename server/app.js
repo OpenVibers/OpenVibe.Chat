@@ -145,7 +145,10 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     const bearerDockVibePath = (p) => p.startsWith('/api/vibe/') || p.startsWith('/api/chat/vibe/') || p === '/api/chat/vibe/picture' || /^\/api\/chat\/rooms\/[^/]+\/pictures$/.test(p);
 
     // ── Internal (loopback; never routed by nginx) ─────────────
-    app.use('/internal/chat', express.json({ limit: '64kb' }), createInternalIngress({ chatServer }));
+    // POST /internal/chat/events reads its own, larger body after its service token checks (an element's whole store,
+    // internal-ingress.js EVENTS_BODY_LIMIT); every other internal chat route reads 64 KB here.
+    const internalJson = express.json({ limit: '64kb' });
+    app.use('/internal/chat', (req, res, next) => (req.method === 'POST' && req.path === '/events' ? next() : internalJson(req, res, next)), createInternalIngress({ chatServer }));
     // Live's reads of the chat tables Chat owns, in place of its mirrored copy (plan T3 J4b, server/chat/internal-reads.js).
     // Live makes the Co-pilot room of a public or unlisted agent stream (Agent Streams S5).
     app.use('/internal/chat', express.json({ limit: '64kb' }), require('./chat/agent-room-internal'));
@@ -371,7 +374,7 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // mounted here, behind CORS, the per-address /api limiter and the ban checks above.
     // Anonymous reads and ordinary Live bot tokens keep the lower per-address limit;
     // a signed-in Network user counts against the higher per-person tier. Gated with the /logs pages
-    // (config.archivePages) until the settings opt-out write path exists.
+    // (config.archivePages), on by default now the settings opt-out write path exists.
     if (config.archivePages.enabled) {
         const archiveApi = require('./archive/api');
         app.use('/api/v1/archive', archiveApi.noStore, limits.identify, archiveApi.tierEligible,
@@ -438,20 +441,45 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // The public chat archive's crawlable pages (server/archive/pages.js, plan-public-chat-1218 piece 2):
     // readable without JavaScript; every visibility rule lives in server/archive/archive.js. Mounted BEFORE
     // the web router: its catch-all renders the not-found card for HTML navigations, which would shadow /logs.
-    // Off (config.archivePages.enabled) until the settings opt-out write path exists.
-    if (config.archivePages.enabled) app.use(require('./archive/pages').createLogRoutes({ config }));
+    // On by default (config.archivePages.enabled; CHAT_ARCHIVE_PAGES=0 turns it off) now that the
+    // settings opt-out write path exists.
+    const logRoutes = config.archivePages.enabled || config.archivePages.staffOnly ? require('./archive/pages').createLogRoutes({ config }) : null;
+    if (logRoutes) app.use(logRoutes);
     const webRoutes = require('./web/pages').createWebRoutes({ config });
     app.use(webRoutes);
+    // A line taken out of the chat log leaves its Markdown at once too, as it leaves the page: the agent layer's five
+    // minutes in a shared cache are for pages nobody can take a line from.
+    app.use('/logs', (req, res, next) => {
+        const set = res.setHeader.bind(res);
+        res.setHeader = (name, value) => set(name, /^cache-control$/i.test(name) && /max-age/.test(String(value)) ? 'private, no-cache' : value);
+        next();
+    });
     // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the Markdown twins of the public
     // pages, rendered by the routes above in-process. It sits after them, so a browser gets the page's own head and
     // cache and only a twin request reaches it; before the JSON 404, so an unknown .md is a 404.
     require('openvibe-shared/agent-layer').mount(app, {
         descriptor: require('./agent-descriptor'),
-        render: require('./web/agent-pages').createAgentPages({ router: webRoutes }).renderPublicPage,
+        render: require('./web/agent-pages').createAgentPages({ router: webRoutes, logs: logRoutes }).renderPublicPage,
     });
+    // A log address that has no Markdown form (a line that is not there, a private room, search) says so at once: a 404 in
+    // Markdown, as the layer answers one. A request that only preferred Markdown goes on to the page.
+    app.use((err, req, res, next) => {
+        if (!err || err.code !== require('./web/agent-pages').NO_TWIN) return next(err);
+        if (!(req.path.endsWith('.md') || req.query.format === 'markdown')) return next();
+        return res.status(404).type('text/markdown; charset=utf-8').send('# Not found\n');
+    });
+    // A page asked for with Markdown first in Accept that has no twin (a signed-in person's /messages) is the page itself.
+    app.use(webRoutes.pagesAfterTwin);
 
     app.use((req, res) => res.status(404).json({ error: 'Not found' }));
     app.use((err, req, res, _next) => {
+        // A body the parser refused (malformed JSON, too large, a charset it can't read) is the caller's error, not
+        // the server's: its own 4xx, with a fixed message (the parser's can quote the body).
+        // (body-parser's errors carry a `type` and an exposable 4xx status.)
+        if (err && typeof err.type === 'string' && err.expose === true && Number.isInteger(err.status) && err.status >= 400 && err.status < 500) {
+            if (!res.headersSent) res.status(err.status).json({ error: err.status === 413 ? 'Request body too large' : 'Invalid request body' });
+            return;
+        }
         if (err.name === 'MulterError' || (err.message && err.message.includes('file'))) {
             return res.status(400).json({ error: err.message || 'File upload error' });
         }

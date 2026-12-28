@@ -31,29 +31,58 @@
   var attachments = []; // { file, row, xhr, ref }: files waiting to go with the next message (Media references)
   var reduce = document.documentElement.getAttribute('data-ov-motion') === 'off';
   var chosenModels = Array.isArray(cfg.models) ? cfg.models.slice(0, 3) : [];
+  try { var requested = new URLSearchParams(location.search).get('models'); if (requested) chosenModels = requested.split(',').filter(Boolean).slice(0, 3); } catch (_) {}
+  // Shared sends { choices } even if Compare currently holds only one routing mode or no models.
+  // Preserve that intent independently of the visible models; a standalone Economy is still valid.
+  var comparing = chosenModels.length > 1;
+  function modelsForTurn() {
+    return comparing ? chosenModels.filter(function (m) {
+      return !['openvibe/auto', 'openvibe', 'openvibe/economy', 'openvibe/cheapest'].includes(String(m).toLowerCase());
+    }) : chosenModels;
+  }
   function persistModelChoice() {
     if (!room) return;
     fetch('/api/vibe/settings', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ slug: room, models: chosenModels }) }).catch(function () { notice('Model choice could not be saved.'); });
+      body: JSON.stringify({ slug: room, models: modelsForTurn() }) }).catch(function () { notice('Model choice could not be saved.'); });
   }
-  try { var requested = new URLSearchParams(location.search).get('models'); if (requested) chosenModels = requested.split(',').filter(Boolean).slice(0, 3); } catch (_) {}
-  // The model is Shared's picker (ov-ai-choice: search, compare up to three, the maker marks; 12-12, the owner: "always
-  // use shared systems"). Its choice arrives as 'ai-choice': one model, or { choices } while comparing; Auto is none.
-  var picker = document.querySelector('.vb-model-picker [data-ai-choice]');
+  // Shared's maker-chip picker emits 'ai-choice' on explicit selection. Standalone Auto clears the room override.
+  var modelPicker = document.querySelector('.vb-model-picker [data-ai-choice]');
   // A model's name as the picker said it (its id's last part until then): the guest note names what they picked.
   var modelNames = {};
   function modelLabel(id) { return modelNames[id] || String(id || '').split('/').pop(); }
   function syncModelChip() {
-    var label = picker && picker.querySelector('[data-ai-label]');
+    var label = modelPicker && modelPicker.querySelector('[data-ai-label]');
     if (label) label.textContent = chosenModels.length > 1 ? chosenModels.length + ' models' : chosenModels.length ? modelLabel(chosenModels[0]) : 'Auto';
   }
-  if (picker) picker.addEventListener('ai-choice', function (e) {
+  if (modelPicker) modelPicker.addEventListener('ai-choice', function (e) {
     var d = e.detail || {};
-    var list = Array.isArray(d.choices) ? d.choices : [d];
+    comparing = Array.isArray(d.choices);
+    var list = comparing ? d.choices : [d];
     list.forEach(function (c) { if (c && c.model && c.name) modelNames[c.model] = String(c.name); });
-    chosenModels = list.map(function (c) { return c && c.model; }).filter(function (m) { return m && m !== 'openvibe/auto'; }).slice(0, 3);
+    chosenModels = list.map(function (c) { return c && c.model; }).filter(function (m) { return m && (comparing || m !== 'openvibe/auto'); }).slice(0, 3);
     persistModelChoice();
   });
+  // Answer settings open above the settings button, from its left. Beside the right edge, or over a composer kept at
+  // the bottom of a short frame (an embed), that leaves the screen: on opening it moves in from the edges, opens below
+  // when there is more room there, and scrolls inside what room there is.
+  var settings = document.querySelector('.vb-model-settings');
+  var settingsPop = settings && settings.querySelector('.vb-model-settings-pop');
+  function fitSettings() {
+    if (!settingsPop || !settings.open) return;
+    var s = settingsPop.style;
+    s.left = s.top = s.bottom = s.maxHeight = s.overflowY = '';
+    var edge = 8, gap = 8, vw = document.documentElement.clientWidth, vh = window.innerHeight;
+    var anchor = settings.getBoundingClientRect(), pop = settingsPop.getBoundingClientRect();
+    var shift = Math.max(edge - pop.left, Math.min(0, vw - edge - pop.right));
+    if (shift) s.left = Math.round(shift) + 'px';
+    var above = anchor.top - gap - edge, below = vh - anchor.bottom - gap - edge;
+    if (pop.height <= above) return;
+    var room = above;
+    if (pop.height <= below || below > above) { s.bottom = 'auto'; s.top = 'calc(100% + ' + gap + 'px)'; room = below; }
+    if (pop.height > room) { s.maxHeight = Math.max(0, Math.floor(room)) + 'px'; s.overflowY = 'auto'; }
+  }
+  if (settings) settings.addEventListener('toggle', fitSettings);
+  window.addEventListener('resize', fitSettings);
   var systemPrompt = document.getElementById('vb-system-prompt'), temperature = document.getElementById('vb-temperature');
   if (systemPrompt) systemPrompt.value = cfg.system_prompt || '';
   if (temperature) temperature.value = cfg.temperature == null ? 1 : cfg.temperature;
@@ -68,12 +97,20 @@
     dismiss.addEventListener('click', function () { fetch('/api/vibe/import/dismiss', { method: 'POST', credentials: 'same-origin' }).then(function () { importNotice.hidden = true; }); });
   }).catch(function () {});
   if (form) form.addEventListener('submit', function (e) {
-    if (!chosenModels.length || (e.submitter && e.submitter === stopBtn) || form.dataset.signin) return;
+    if ((!comparing && !chosenModels.length) || (e.submitter && e.submitter === stopBtn) || form.dataset.signin) return;
+    var models = modelsForTurn();
+    // An empty comparison falls back to Vibe without stealing file, picture or agent-mode sends.
+    if (!models.length && (picture || attachments.length || form.querySelector('input[name="mode"]:checked:not([value="chat"])'))) return;
     var message = input.value.trim(); if (!message || sending) { e.preventDefault(); return; }
     e.preventDefault(); e.stopImmediatePropagation(); sending = true;
+    // Explicitly send [] when comparing only routing modes, so the server cannot reuse an older room selection.
+    var body = { message: message, slug: room, models: models, timezone: timezone(), system_prompt: document.getElementById('vb-system-prompt').value,
+      temperature: Number(document.getElementById('vb-temperature').value) };
+    // New chat is always a new chat, as its ordinary send (/api/chat/vibe) is: without fresh the server would post into
+    // the chat that moved in the last six hours (the Dock's resume). That stays for every other caller.
+    if (!room) body.fresh = true;
     fetch('/api/vibe/ask', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: message, slug: room, models: chosenModels, system_prompt: document.getElementById('vb-system-prompt').value,
-        temperature: Number(document.getElementById('vb-temperature').value) }) })
+      body: JSON.stringify(body) })
       .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'Could not send'); return d; }); })
       .then(function (d) { location.href = '/vibe/' + encodeURIComponent(d.chat.slug); })
       .catch(function (err) { sending = false; notice(err.message); });
@@ -468,6 +505,8 @@
       li.removeAttribute('data-open');
       li.setAttribute('data-ai', String(m.id));
       fillAnswer(botOf(li), m);
+      // A finished answer: read aloud when the person turned it on (public/web/vibe-speak.js decides).
+      try { app.dispatchEvent(new CustomEvent('vb-answer', { detail: m })); } catch (e) {}
       li.classList.add('is-fresh');
       kitEnhance(li);
       refreshRail();
@@ -700,6 +739,8 @@
       .catch(function () {});
   }
   function removeMessage(id) {
+    // An answer taken back is no longer read aloud (public/web/vibe-speak.js), nor paid for.
+    try { app.dispatchEvent(new CustomEvent('vb-answer-gone', { detail: { id: Number(id) } })); } catch (e) {}
     var li = have(id); if (!li) return;
     if (li.getAttribute('data-me') === String(Number(id))) li.remove();
     else { var bot = li.querySelector('.ovt-bot'); if (bot) bot.remove(); li.removeAttribute('data-ai'); if (!li.querySelector('.ovt-you')) li.remove(); }
@@ -790,14 +831,16 @@
   }
   function signInLink(label) {
     // The models a guest picked come with them through the sign-in (12-08: a guest's picks were dropped).
-    var next = location.pathname + (chosenModels.length ? '?models=' + chosenModels.join(',') : '');
+    var models = modelsForTurn();
+    var next = location.pathname + (models.length ? '?models=' + models.join(',') : '');
     var a = el('a', 'vb-guest-signin', label); a.href = '/auth/login?next=' + encodeURIComponent(next);
     return a;
   }
   function guestAsk(text) {
+    // Busy from the first send, before the script has loaded: a second send then would ask (and count) twice.
     if (guestBusy) return;
+    guestBusy = true;
     guestLib().then(function (G) {
-      guestBusy = true;
       var li = meTurn(text, null); threadEl().appendChild(li);
       var reply = botOf(li);
       var work = el('details', 'ovt-work'); work.open = true;
@@ -811,21 +854,44 @@
         reply.appendChild(ans);
         // A guest is answered by Auto whatever they picked (12-08, the config agent's walk: three models picked, one answer,
         // and nothing said so). Say it, and let the sign-in ask the ones they picked.
-        var picked = chosenModels.length > 1 ? 'the ' + chosenModels.length + ' models you picked' : chosenModels.length ? modelLabel(chosenModels[0]) : '';
-        var left = d.left == null ? 'Answered as a guest. ' : d.left > 0 ? d.left + ' more today as a guest. ' : 'Your last guest question today. ';
-        var note = el('p', 'vb-guest-note', picked ? 'Answered by Auto as a guest, not ' + picked + '. ' + left : left);
-        note.appendChild(signInLink(picked ? 'Sign in (free) to ask ' + (chosenModels.length > 1 ? 'them side by side' : 'it') : 'Sign in (free) for 100 a day'));
+        var models = modelsForTurn();
+        var picked = models.length > 1 ? 'the ' + models.length + ' models you picked' : models.length ? modelLabel(models[0]) : '';
+        var left = d.left == null ? 'Answered as an anon. ' : d.left > 0 ? d.left + ' more today as an anon. ' : 'Your last anon question today. ';
+        // Network's receipt (plan #329): an answer it did not count says so, not that one was spent.
+        if (d.counted === false) left = 'That one did not count. ' + (d.left == null ? '' : left);
+        var note = el('p', 'vb-guest-note', picked ? 'Answered by Auto as an anon, not ' + picked + '. ' + left : left);
+        note.appendChild(signInLink(picked ? 'Sign in (free) to ask ' + (models.length > 1 ? 'them side by side' : 'it') : 'Sign in (free) for 100 a day'));
         reply.appendChild(note);
       }, function (err) {
         work.remove();
         if (err && err.code === 'guest.cancelled') return;
-        var p = el('p', 'oc-notice oc-error vb-guest-note', (err && err.message) || 'Vibe could not answer right now. Try again in a moment.');
-        p.setAttribute('role', 'alert');
-        if (G.limited(err)) { p.appendChild(document.createTextNode(' ')); p.appendChild(signInLink('Sign in (free)')); }
-        else if (!input.value) { input.value = text; changed(); }
+        // Plan #329 (12-22): a refusal or an empty reply is not an answer, so it is drawn muted, not as an error.
+        // A refusal counted, and the same words would be refused and counted again: they stay out of the box. An empty
+        // reply did not count: the words go back to be asked another way. Nothing left today: only the sign-in.
+        // (An ov-guest-ask.js without kind(): limited or failed, as before.)
+        var kind = typeof G.kind === 'function' ? G.kind(err) : G.limited(err) ? 'limited' : 'failed';
+        // Muted by its code too: a refusal or an empty reply that left none today is still not an answer.
+        var code = err && err.code;
+        var none = kind === 'refused' || kind === 'empty' || code === 'guest.answer_refused' || code === 'guest.answer_empty';
+        var words = (err && err.message) || 'Vibe could not answer right now. Try again in a moment.';
+        // Older Network versions use the old name in their quota receipts. Only adapt that UI phrase,
+        // not authored answers, the endpoint, or the error code.
+        if (typeof code === 'string' && code.startsWith('guest.')) {
+          words = words.replace(/\b([Gg])uest (?=questions?\b)/g, function (_, first) { return first === 'G' ? 'Anon ' : 'anon '; });
+        }
+        // Network's words carry the receipt; where they do not (only its fields came), say it from them.
+        if (err && typeof err.counted === 'boolean' && !/\bcount/i.test(words)) {
+          words += err.left == null ? (err.counted ? ' That counted.' : ' That did not count.')
+            : ' That ' + (err.counted ? 'counted' : 'did not count') + ': ' + (err.left === 0 ? 'no' : err.left) + ' anon question' + (err.left === 1 ? '' : 's') + ' left today.';
+        }
+        var p = el('p', none ? 'vb-guest-note is-none' : 'oc-notice oc-error vb-guest-note', words);
+        p.setAttribute('role', none ? 'status' : 'alert');
+        if (kind !== 'failed') { p.appendChild(document.createTextNode(' ')); p.appendChild(signInLink(kind === 'limited' ? 'Sign in (free)' : 'Sign in (free) to ask more')); }
+        if ((kind === 'empty' || kind === 'failed') && !input.value) { input.value = text; changed(); }
         reply.appendChild(p);
       }).then(function () { guestBusy = false; toBottom(); });
     }, function () {
+      guestBusy = false;
       // No guest core here: sign in as before, the draft kept.
       store(function (s) { s.setItem(DRAFT, text); });
       location.href = '/auth/login?next=' + encodeURIComponent(location.pathname);
@@ -917,10 +983,14 @@
     var f = e.target.closest('.vb-retry'); if (!f || !room) return;
     e.preventDefault();
     var li = f.closest('.ovt-turn');
+    var answerId = li ? Number(li.getAttribute('data-ai')) || 0 : 0;
     fetch('/api/chat/vibe/' + encodeURIComponent(room) + '/retry', { method: 'POST', credentials: 'same-origin' })
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }, function () { return { ok: r.ok, d: null }; }); })
       .then(function (x) {
         if (!x.ok) { notice((x.d && x.d.error) || 'That did not work. Try again in a minute.'); return; }
+        // The answer it replaces is no longer read aloud (public/web/vibe-speak.js).
+        var removed = Number(x.d && x.d.removed) || answerId;
+        if (removed) { try { app.dispatchEvent(new CustomEvent('vb-answer-gone', { detail: { id: removed } })); } catch (e) {} }
         if (li) { var bot = li.querySelector('.ovt-bot'); if (bot) bot.remove(); li.removeAttribute('data-ai'); }
         showWait(); toBottom();
       })
@@ -945,9 +1015,31 @@
       fetch(pick ? '/api/vibe/pick' : '/api/vibe/prefer', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message_id: Number(button.getAttribute('data-vb-message')), model: model }) })
         .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'That did not work'); return d; }); })
-        .then(function () { if (pick) { chosenModels = [model]; syncModelChip(); } else { button.textContent = 'Preference recorded'; button.disabled = true; } })
+        .then(function () { if (pick) { comparing = false; chosenModels = [model]; syncModelChip(); } else { button.textContent = 'Preference recorded'; button.disabled = true; } })
         .catch(function (err) { notice(err.message); });
     });
+    // Read aloud (public/web/vibe-speak.js decides whether): a comparison still being written when the page opened is
+    // handed over once every model is done, as one answer: the open tab's when it finished, else the first finished.
+    // Its own name: `comparing` (above) is the model choice, and a var here would be that same variable.
+    var pendingCompare = {};
+    compareRows.forEach(function (w) { if (w.querySelector('.vb-pulse')) pendingCompare[w.getAttribute('data-vb-question')] = true; });
+    function compareEnded(wrap, m) {
+      var key = String(Number(m.id));
+      if (!pendingCompare[key]) return;
+      for (var k = 0; k < m.answers.length; k++) if (m.answers[k].status !== 'finished' && m.answers[k].status !== 'failed') return;
+      delete pendingCompare[key];
+      var tab = wrap.querySelector('[data-vb-tab].is-active'), at = tab ? Number(tab.getAttribute('data-vb-tab')) : 0;
+      var one = m.answers[at] && m.answers[at].status === 'finished' ? m.answers[at] : m.answers.filter(function (a) { return a.status === 'finished'; })[0];
+      if (!one) return;
+      try { app.dispatchEvent(new CustomEvent('vb-answer', { detail: { compare: Number(m.id), model: modelLabel(one.model), message: one.text } })); } catch (e) {}
+    }
+    // A refused answer's receipt (what OpenVibe AI said, its code, the run or request), folded under it as the page draws it.
+    function receiptUnder(body, lines) {
+      if (!Array.isArray(lines) || !lines.length || body.parentNode.querySelector('.vb-how')) return;
+      var details = el('details', 'vb-how'); details.appendChild(el('summary', null, 'How Vibe did this'));
+      var list = el('ul'); lines.forEach(function (l) { list.appendChild(el('li', null, String(l))); }); details.appendChild(list);
+      body.parentNode.insertBefore(details, body.nextSibling);
+    }
     function refreshCompare() {
       if (!room) return;
       fetch('/api/vibe/chat?slug=' + encodeURIComponent(room), { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
@@ -959,10 +1051,11 @@
             var panel = wrap.querySelector('[data-vb-answer="' + i + '"]'); if (!panel) return;
             var body = panel.querySelector('[data-vb-text]');
             if (a.status === 'finished') body.innerHTML = MD.render(a.text);
-            else if (a.status === 'failed') body.textContent = a.error || 'Could not answer';
+            else if (a.status === 'failed') { body.textContent = a.error || 'Could not answer'; receiptUnder(body, a.receipt); }
             var head = panel.querySelector('small'); if (head && a.status === 'finished') head.textContent = [a.provider, a.cost_usd == null ? null : '$' + Number(a.cost_usd).toFixed(4), a.ms == null ? null : (a.ms / 1000).toFixed(1) + 's'].filter(Boolean).join(' · ');
             var dot = wrap.querySelector('[data-vb-tab="' + i + '"] span'); if (dot) dot.textContent = a.status === 'finished' ? '●' : '○';
           });
+          compareEnded(wrap, m);
         });
       }).catch(function () {});
     }

@@ -16,6 +16,7 @@ const path = require('path');
 const fs = require('fs');
 const { createDb } = require('openvibe-sdk/db');
 const config = require('../config');
+const { publicArchiveChat } = require('../archive/chat-eligibility');
 
 const MIGRATIONS = path.join(__dirname, '..', '..', 'migrations');
 const DEV_PGLITE = path.join(__dirname, '..', '..', 'data', 'pglite');
@@ -154,6 +155,7 @@ async function subjectFor(userId) {
 
 function _outbox() { return require('../events/service-outbox'); }
 function _ctx() { return require('../live-context'); }
+function _expiry() { return require('../chat/expiry'); }
 
 // Ids per chat.message.deleted event (OpenVibe.Events takes up to 1000 per redaction directive).
 const DELETED_EVENT_IDS = 500;
@@ -192,7 +194,28 @@ function firstChatKey({ message_type, source_platform, user_id, anon_id, usernam
     return anon_id ? `anon:${anon_id}` : null;
 }
 
-async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, reply_to_id, source_platform, auto_delete_at, metadata, card, first_chat_key, mentions, globalFiles }) {
+/** chat.message.created for a line everybody may see: when it is saved, or when a held one is let through. */
+async function _announceCreated({ id, stream_id, channel_user_id, message_type, user_id, subject, anon_id, username, message, source_platform, reply_to_id }) {
+    await _outbox().emit({
+        event_type: 'chat.message.created',
+        visibility: 'public',
+        actorSubject: subject,
+        subject: { type: 'chat_message', id: String(id) },
+        payload: {
+            message_id: Number(id),
+            room: stream_id || channel_user_id ? { type: 'channel', channel_user_id: channel_user_id || null, stream_id: stream_id || null } : { type: 'global' },
+            message_type: message_type || 'chat',
+            user_id: user_id || null,
+            user_subject: subject,
+            anon_id: anon_id || null,
+            username: username || null,
+            text: String(message || '').slice(0, 2000),
+            source_platform: source_platform || null,
+            reply_to_id: reply_to_id || null,
+        },
+    });
+}
+async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, filtered, reply_to_id, source_platform, auto_delete_at, metadata, card, first_chat_key, mentions, globalFiles, channelSendId, held }) {
     // channel_user_id = the broadcaster's user id — set for all channel/stream
     // messages so a streamer's chat history survives across sessions AND offline
     // periods (independent of the live-session stream row's lifetime).
@@ -202,36 +225,53 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
     // The link card resolved when the message was sent (server/chat/link-cards.js), as JSON text.
     const cardStr = card == null ? null : (typeof card === 'string' ? card : JSON.stringify(card));
     const subject = await subjectFor(user_id);
+    // Persist a writer's filter/scrub decision (REST send/edit); anything else defaults to 0.
+    const rawFiltered = is_filtered !== undefined ? is_filtered : filtered;
+    const filteredFlag = rawFiltered === true || rawFiltered === 1 || rawFiltered === '1'
+        || (typeof rawFiltered === 'string' && rawFiltered.trim().toLowerCase() === 'true') ? 1 : 0;
     // Every save path records the chatter's first chat in the resolved channel here, so a
     // channel-only line (a PowerChat or offline room with no stream) counts too. Only chat lines
     // take a welcome (see firstChatKey); the record joins the row's transaction.
     const chatterKey = firstChatKey({ message_type, source_platform, user_id, anon_id, username, first_chat_key });
+    // One expiry for every reader: stored as the UTC ISO instant (server/chat/expiry.js). A line already past it
+    // (a late relay retry) is never shown, so nothing of what it said is kept: the row is born retired and holds only
+    // what the caller's settlement needs (its id and room, as the sweep keeps below). No text, name, author, metadata, card,
+    // mentions or files; no first-chat welcome; no chat.message.created, so nothing of it reaches Events either.
+    const expiresAt = _expiry().normalize(auto_delete_at);
+    if (_expiry().expired(expiresAt)) {
+        const res = await run(
+            `INSERT INTO chat_messages (stream_id, channel_user_id, message, message_type, is_global, auto_delete_at, is_deleted, deleted_at)
+             VALUES (?, ?, '', ?, ?, ?, 1, ov_now())`,
+            [stream_id, chanUid, message_type || 'chat', is_global ? 1 : 0, expiresAt]
+        );
+        return Object.assign(res, { auto_delete_at: expiresAt, expired: true, first_chat: false });
+    }
+    // Held back (server/chat/held-lines.js): { why, hide }. `hide` = by its own room too: kept as a deleted line, so no reader
+    // shows it by mistake, and announced to nobody. Without it only the global room holds it and `held` says why, when the
+    // words do not. A caller that did not judge the line (a relay, a sound) passes nothing and it is judged here.
+    const back = held !== undefined ? held : await require('../chat/held-lines').judge({ message, message_type, username, user_id, stream_id, channelUserId: chanUid });
+    const hide = !!(back && back.hide);
     return await transaction(async () => {
         const res = await run(
-            `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, reply_to_id, source_platform, auto_delete_at, metadata, subject_id, card, mentions)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)`,
-            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, reply_to_id || null, source_platform || null, auto_delete_at || null, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null]
+            `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, reply_to_id, source_platform, auto_delete_at, metadata, subject_id, card, mentions, held, is_deleted)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)`,
+            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, filteredFlag, reply_to_id || null, source_platform || null, expiresAt, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null, hide || (back && back.why === 'sender') ? back.why : null, hide ? 1 : 0]
         );
+        if (channelSendId) {
+            // A losing simultaneous retry rolls its message back with the receipt; the original
+            // then supplies its acknowledgement. No second public delivery or Live reactions.
+            const receipt = await run(`INSERT INTO channel_send_receipts (channel_user_id, user_id, send_id, message_id)
+                VALUES (?, ?, ?, ?) ON CONFLICT (channel_user_id, user_id, send_id) DO NOTHING`,
+                [chanUid, user_id, channelSendId, res.lastInsertRowid]);
+            if (receipt.changes !== 1) throw Object.assign(new Error('This channel send is already recorded'), { code: 'CHAT_SEND_DUPLICATE' });
+        }
         if (globalFiles?.length) res.media_attachments = await require('../chat/global-attachments').persist(Number(res.lastInsertRowid), globalFiles, subject);
-        res.first_chat = !!(chatterKey && chanUid) && await recordFirstChat(chatterKey, chanUid);
-        await _outbox().emit({
-            event_type: 'chat.message.created',
-            visibility: 'public',
-            actorSubject: subject,
-            subject: { type: 'chat_message', id: String(res.lastInsertRowid) },
-            payload: {
-                message_id: Number(res.lastInsertRowid),
-                room: stream_id || chanUid ? { type: 'channel', channel_user_id: chanUid, stream_id: stream_id || null } : { type: 'global' },
-                message_type: message_type || 'chat',
-                user_id: user_id || null,
-                user_subject: subject,
-                anon_id: anon_id || null,
-                username: username || null,
-                text: String(message || '').slice(0, 2000),
-                source_platform: source_platform || null,
-                reply_to_id: reply_to_id || null,
-            },
-        });
+        res.auto_delete_at = expiresAt;
+        res.expired = false;
+        res.held = hide ? { why: back.why, user_id: user_id || null, anon_id: user_id ? null : anon_id || null } : null;
+        res.first_chat = !hide && !!(chatterKey && chanUid) && await recordFirstChat(chatterKey, chanUid);
+        if (hide) return res;
+        await _announceCreated({ id: res.lastInsertRowid, stream_id, channel_user_id: chanUid, message_type, user_id, subject, anon_id, username, message, source_platform, reply_to_id });
         return res;
     });
 }
@@ -323,13 +363,73 @@ async function mergeChatMessageMetadata(id, patch) {
 }
 
 /**
- * Soft-delete a chat message by ID. Sets is_deleted=1 and records who deleted it. Every delete below
- * also announces chat.message.deleted in the same transaction (_announceDeleted).
+ * A line's translation came (chat-server _maybeTranslate): kept only while the line still says what was translated and
+ * nobody deleted or held it meanwhile. The row is locked, so an edit or a delete waits for it or comes first. Answers
+ * whether it was kept; the caller sends it only then.
  */
+async function keepTranslation(id, said, translation) {
+    return await transaction(async () => {
+        const row = await get('SELECT message, is_deleted, metadata FROM chat_messages WHERE id = ? FOR UPDATE', [id]);
+        if (!row || Number(row.is_deleted) !== 0 || String(row.message) !== String(said)) return false;
+        let meta = {};
+        try { meta = row.metadata ? JSON.parse(row.metadata) : {}; } catch { meta = {}; }
+        if (!meta || typeof meta !== 'object' || Array.isArray(meta)) meta = {};
+        await run('UPDATE chat_messages SET metadata = ? WHERE id = ?', [JSON.stringify({ ...meta, translation }), id]);
+        return true;
+    });
+}
+/** The metadata an edited line keeps: not the translation of the words it no longer says. */
+function withoutTranslation(metadata) {
+    if (!metadata) return metadata == null ? null : metadata;
+    let meta;
+    try { meta = JSON.parse(metadata); } catch { return metadata; }
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta) || !('translation' in meta)) return metadata;
+    delete meta.translation;
+    return Object.keys(meta).length ? JSON.stringify(meta) : null;
+}
+
+/**
+ * Soft-delete a chat message by ID. Sets is_deleted=1 and records who deleted it. Every delete below
+ * also announces chat.message.deleted in the same transaction (_announceDeleted). A line already
+ * deleted (a second click, a second moderator, a line its expiry retired) is left as it is:
+ * `changes` is 0, the first deleter stays on record and nothing is announced twice. A legacy row whose
+ * is_deleted is NULL (the column allows it, and a reader testing `!is_deleted` shows it) is deleted like a live one.
+ */
+/** Lines that are held from now on (server/chat/held-lines.js): gone for every reader, announced as deleted. */
+async function holdLines(ids, why) {
+    return await transaction(async () => {
+        const gone = (await all('UPDATE chat_messages SET held = ?, is_deleted = 1 WHERE id = ANY(?) AND COALESCE(is_deleted, 0) = 0 RETURNING id', [why, ids])).map((r) => r.id);
+        await _announceDeleted(gone);
+        return gone;
+    });
+}
+/**
+ * A held line is let through: 'ok' everywhere, 'room' or 'room-sender' in its own room. Only while it is as it was read
+ * (`was`: held, is_deleted, message): one deleted, edited or let through by a second click meanwhile is left alone.
+ * One nobody had yet is announced now. → true when this call let it through.
+ */
+async function releaseHeldLine(id, as, was) {
+    return await transaction(async () => {
+        const row = (await all(`UPDATE chat_messages SET held = ?, is_deleted = 0
+            WHERE id = ? AND held IS NOT DISTINCT FROM ? AND COALESCE(is_deleted, 0) = ? AND deleted_at IS NULL AND message IS NOT DISTINCT FROM ? RETURNING *`,
+            [as, id, was.held == null ? null : String(was.held), Number(was.is_deleted) ? 1 : 0, was.message == null ? null : String(was.message)]))[0];
+        if (!row) return false;
+        if (Number(was.is_deleted)) await _announceCreated({ ...row, subject: row.subject_id || await subjectFor(row.user_id) });
+        return true;
+    });
+}
+
+// A line automod holds back (server/chat/held-lines.js): deleted for every other reader, `held` says why, and deleted by
+// nobody. Every delete sets deleted_at, the previous release's too, which knows nothing of `held` and leaves it there.
+const LET_THROUGH = "('ok', 'room', 'room-sender')";
+const heldSql = (a = '') => `(${a}is_deleted = 1 AND ${a}held IS NOT NULL AND ${a}held NOT IN ${LET_THROUGH} AND ${a}deleted_at IS NULL)`;
+const isHeldRow = (r) => !!r && Number(r.is_deleted) === 1 && !!r.held && !['ok', 'room', 'room-sender'].includes(r.held) && r.deleted_at == null;
+// What its writer still sees: a live line, and one the global room holds back.
+const LIVE_OR_HELD = `(is_deleted = 0 OR ${heldSql()})`;
 async function deleteChatMessage(id, deletedBy = null) {
     return await transaction(async () => {
         const res = await run(
-            'UPDATE chat_messages SET is_deleted = 1, deleted_by = ?, deleted_at = ov_now() WHERE id = ?',
+            `UPDATE chat_messages SET is_deleted = 1, held = NULL, deleted_by = ?, deleted_at = ov_now() WHERE id = ? AND (COALESCE(is_deleted, 0) = 0 OR ${heldSql()})`,
             [deletedBy, id]
         );
         if (res.changes) await _announceDeleted([id]);
@@ -343,8 +443,8 @@ async function deleteChatMessage(id, deletedBy = null) {
  */
 async function deleteUserChatMessages(userId, { streamId = null, deletedBy = null } = {}) {
     const condition = streamId
-        ? 'user_id = ? AND stream_id = ? AND is_deleted = 0'
-        : 'user_id = ? AND is_deleted = 0';
+        ? `user_id = ? AND stream_id = ? AND ${LIVE_OR_HELD}`
+        : `user_id = ? AND ${LIVE_OR_HELD}`;
     const params = streamId ? [userId, streamId] : [userId];
     return await transaction(async () => {
         const ids = (await all(`SELECT id FROM chat_messages WHERE ${condition} ORDER BY id`, params)).map(m => m.id);
@@ -359,8 +459,8 @@ async function deleteUserChatMessages(userId, { streamId = null, deletedBy = nul
  */
 async function deleteAnonChatMessages(anonId, { streamId = null, deletedBy = null } = {}) {
     const condition = streamId
-        ? 'anon_id = ? AND stream_id = ? AND is_deleted = 0'
-        : 'anon_id = ? AND is_deleted = 0';
+        ? `anon_id = ? AND stream_id = ? AND ${LIVE_OR_HELD}`
+        : `anon_id = ? AND ${LIVE_OR_HELD}`;
     const params = streamId ? [anonId, streamId] : [anonId];
     return await transaction(async () => {
         const ids = (await all(`SELECT id FROM chat_messages WHERE ${condition} ORDER BY id`, params)).map(m => m.id);
@@ -375,8 +475,8 @@ async function deleteAnonChatMessages(anonId, { streamId = null, deletedBy = nul
  */
 async function deleteRelayUserMessages(username, { streamId = null, deletedBy = null } = {}) {
     const condition = streamId
-        ? 'username = ? AND stream_id = ? AND is_deleted = 0'
-        : 'username = ? AND is_deleted = 0';
+        ? `username = ? AND stream_id = ? AND ${LIVE_OR_HELD}`
+        : `username = ? AND ${LIVE_OR_HELD}`;
     const params = streamId ? [username, streamId] : [username];
     return await transaction(async () => {
         const ids = (await all(`SELECT id FROM chat_messages WHERE ${condition} ORDER BY id`, params)).map(m => m.id);
@@ -391,24 +491,35 @@ async function _softDeleteIds(ids, deletedBy) {
     for (let i = 0; i < ids.length; i += DELETED_EVENT_IDS) {
         const part = ids.slice(i, i + DELETED_EVENT_IDS);
         await run(
-            `UPDATE chat_messages SET is_deleted = 1, deleted_by = ?, deleted_at = ov_now() WHERE id IN (${part.map(() => '?').join(',')})`,
+            `UPDATE chat_messages SET is_deleted = 1, held = NULL, deleted_by = ?, deleted_at = ov_now() WHERE id IN (${part.map(() => '?').join(',')})`,
             [deletedBy, ...part]
         );
     }
     await _announceDeleted(ids);
 }
 
+// A line retired by its expiry was meant to be gone, unlike a moderator's delete (kept for the staff log), so the
+// sweep keeps only what the settlement and the delete fanout need: the id (an ingress retry answers it, a reply
+// and a history tombstone point at it), the room (stream_id, channel_user_id, is_global), message_type, timestamp,
+// auto_delete_at and the deletion itself. Everything that says who said what is cleared, and the line's Global
+// files (global_message_attachments) go with it.
+const RETIRED_SCRUB = "message = '', username = NULL, user_id = NULL, anon_id = NULL, subject_id = NULL, metadata = NULL, "
+    + "card = NULL, mentions = NULL, edit_history = '[]'::jsonb, edited_at = NULL, reply_to_id = NULL, source_platform = NULL, deleted_by = NULL";
+
 async function deleteExpiredChatMessages(limit = 500) {
     const rows = await all(
         `SELECT id, stream_id
          FROM chat_messages
-         WHERE is_deleted = 0
+         WHERE ${LIVE_OR_HELD}
            AND auto_delete_at IS NOT NULL
-           -- Compared raw, not through datetime(): wrapping the column in a function makes the
-           -- index on auto_delete_at unusable, and this sweep runs every 30 seconds against the
-           -- biggest table on the site. Values are stored in the same 'YYYY-MM-DD HH:MM:SS' shape
-           -- ov_now() produces, so a string comparison sorts identically.
-           AND auto_delete_at <= ov_now()
+           -- The raw comparison keeps the index on auto_delete_at usable (this sweep runs every
+           -- 30 seconds against the biggest table on the site). Expiries are stored as the UTC ISO
+           -- instant ('…T…Z', server/chat/expiry.js); older rows may hold 'YYYY-MM-DD HH:MM:SS'.
+           -- Against ov_now_iso() both shapes that are due sort at or before it (' ' sorts before
+           -- 'T'), so the range never misses one; datetime() then reads the few candidates exactly,
+           -- as every history read does, so a later time today is not retired early.
+           AND auto_delete_at <= ov_now_iso()
+           AND datetime(auto_delete_at) <= ov_now()
          ORDER BY auto_delete_at ASC
          LIMIT ?`,
         [Math.max(1, Number(limit) || 500)]
@@ -420,10 +531,11 @@ async function deleteExpiredChatMessages(limit = 500) {
     await transaction(async () => {
         await run(
             `UPDATE chat_messages
-             SET is_deleted = 1, deleted_at = ov_now()
+             SET is_deleted = 1, held = NULL, deleted_at = ov_now(), ${RETIRED_SCRUB}
              WHERE id IN (${placeholders})`,
             ids
         );
+        await run(`DELETE FROM global_message_attachments WHERE message_id IN (${placeholders})`, ids);
         await _announceDeleted(ids);
     });
     return rows;
@@ -435,13 +547,13 @@ async function deleteExpiredChatMessages(limit = 500) {
 async function deleteChatMessagesByTimeRange(streamId, fromTime, toTime, deletedBy) {
     // Global chat is is_global = 1. The ids are read first, in the same transaction, to announce them.
     const where = streamId
-        ? 'stream_id = ? AND timestamp >= datetime(?) AND timestamp <= datetime(?) AND is_deleted = 0'
-        : 'is_global = 1 AND timestamp >= datetime(?) AND timestamp <= datetime(?) AND is_deleted = 0';
+        ? 'stream_id = ? AND timestamp >= datetime(?) AND timestamp <= datetime(?) AND ' + LIVE_OR_HELD
+        : 'is_global = 1 AND timestamp >= datetime(?) AND timestamp <= datetime(?) AND ' + LIVE_OR_HELD;
     const params = streamId ? [streamId, fromTime, toTime] : [fromTime, toTime];
     return await transaction(async () => {
         const ids = (await all(`SELECT id FROM chat_messages WHERE ${where} ORDER BY id`, params)).map(m => m.id);
         const res = await run(
-            `UPDATE chat_messages SET is_deleted = 1, deleted_by = ?, deleted_at = ov_now() WHERE ${where}`,
+            `UPDATE chat_messages SET is_deleted = 1, held = NULL, deleted_by = ?, deleted_at = ov_now() WHERE ${where}`,
             [deletedBy, ...params]
         );
         await _announceDeleted(ids);
@@ -539,12 +651,16 @@ async function logRelayMessage({ platform, channel = null, channelName = null, u
     if (!RELAY_LOG_PLATFORMS.has(p) || !name || !text.trim()) return { changes: 0 };
     const ch = channel == null || channel === '' ? null : String(channel).slice(0, 120);
     const at = sentAt && !Number.isNaN(Date.parse(sentAt)) ? new Date(sentAt).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '').replace('Z', '') : null;
-    return await run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, message, avatar_url, sent_at, via_stream_id, hidden_on_openvibe)
-        SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ov_now()), ?, ?
+    // The sender as a claim folds it: "[VIP] LoudFan" is its own person, though the shown name and username_key lose the
+    // bracket; a listener that passes Live's "[RS] LoudFan" means LoudFan. The "log off" switch compares this.
+    const sender = require('../archive/claims').senderKeyOf(p, username);
+    return await run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, sender_key, message, avatar_url, sent_at, via_stream_id, hidden_on_openvibe)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ov_now()), ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM relay_log l WHERE l.platform = ? AND l.external_channel IS NOT DISTINCT FROM ? AND l.username_key = ?
+            AND (l.sender_key IS NULL OR l.sender_key = ?)
             AND l.message = ? AND abs(extract(epoch FROM ov_ts(l.sent_at) - ov_ts(COALESCE(?, ov_now())))) < 5)`,
-        [p, ch, channelName ? String(channelName).slice(0, 120) : null, name, name.toLowerCase(), text, avatarUrl ? String(avatarUrl).slice(0, 500) : null, at,
-            viaStreamId == null ? null : Number(viaStreamId), !!hidden, p, ch, name.toLowerCase(), text, at]);
+        [p, ch, channelName ? String(channelName).slice(0, 120) : null, name, name.toLowerCase(), sender, text, avatarUrl ? String(avatarUrl).slice(0, 500) : null, at,
+            viaStreamId == null ? null : Number(viaStreamId), !!hidden, p, ch, name.toLowerCase(), sender, text, at]);
 }
 async function getRelayUser(platform, username) {
     if (!platform || !username) return null;
@@ -552,6 +668,48 @@ async function getRelayUser(platform, username) {
     // their chat-AI insight in chat_ai_summaries.
     return await get('SELECT * FROM relay_users WHERE platform = ? AND username = ?',
         [String(platform).toLowerCase(), String(username).toLowerCase()]) || null;
+}
+
+// Lines of a relayed name left the public log: its AI notes go now, and the notes job makes new ones only from lines said
+// after this moment (relay_users.ai_notes_from, migration 0119). Run it inside the removal's transaction: the UPDATE takes
+// the row lock the job's guarded write (upsertRelayChatAiSummary) waits on, so notes it read before cannot come back.
+// `nameKey` is the name as the log keys it (relay_log.username_key, a claim's name_key): it is used as it is, never
+// stripped of a "[Label] " again (a name can itself start with one); a chat copy's caller strips its label first.
+// One name on one platform can have a row under each of the platform's spellings ('youtube' and 'yt'): the notes job
+// reads the cutoff of all of them (getRelayNotesCutoff), so a row made later under another spelling still starts after it.
+const _RELAY_PLATFORM_ALIASES = { rs: ['rs', 'robotstreamer'], robotstreamer: ['rs', 'robotstreamer'], youtube: ['youtube', 'yt'], yt: ['youtube', 'yt'] };
+const _relayAliases = (platform) => { const p = String(platform || '').trim().toLowerCase(); return _RELAY_PLATFORM_ALIASES[p] || [p]; };
+const _inList = (xs) => xs.map(() => '?').join(', ');
+async function forgetRelayNotes(platform, nameKey) {
+    const p = String(platform || '').trim().toLowerCase();
+    const name = String(nameKey || '').trim().toLowerCase();
+    if (!p || !name) return 0;
+    const platforms = _relayAliases(p);
+    const ids = await all(`UPDATE relay_users SET ai_notes_from = ov_now(), ai_notes_forgets = ai_notes_forgets + 1 WHERE platform IN (${_inList(platforms)}) AND username = ? RETURNING id`,
+        [...platforms, name]);
+    const canonical = platforms[0];
+    if (!ids.length && RELAY_LOG_PLATFORMS.has(canonical)) {
+        // No row yet (the name's relay-record never landed, or it only spoke while hidden): one is made now, carrying the
+        // removal, so the row its next line updates (recordRelayUser) still starts its notes after this moment. Its join
+        // date is its first logged line; no messages are counted, so it is not a notes candidate until it speaks again.
+        await all(`INSERT INTO relay_users (platform, username, display_name, first_seen, last_seen, message_count, ai_notes_from, ai_notes_forgets)
+            VALUES (?, ?, ?, COALESCE((SELECT MIN(sent_at) FROM relay_log WHERE platform = ? AND username_key = ?), ov_now()), ov_now(), 0, ov_now(), 1)
+            ON CONFLICT (platform, username) DO UPDATE SET ai_notes_from = ov_now(), ai_notes_forgets = relay_users.ai_notes_forgets + 1
+            RETURNING id`, [canonical, name, name, canonical, name]);
+    }
+    // The notes of every row of the name, also one another spelling's relay-record made while this ran.
+    return (await run(`DELETE FROM chat_ai_summaries WHERE scope = 'relay' AND subject_id IN
+        (SELECT id FROM relay_users WHERE platform IN (${_inList(platforms)}) AND username = ?)`, [...platforms, name])).changes || 0;
+}
+
+// The removal cutoff of a relayed name as the notes job reads it: the latest ai_notes_from and the count of removals over
+// every row of the name (each spelling of its platform). null when the name has no row at all.
+async function getRelayNotesCutoff(platform, username) {
+    const platforms = _relayAliases(platform);
+    const row = await get(`SELECT COUNT(*) AS n, MAX(ai_notes_from) AS notes_from, COALESCE(SUM(ai_notes_forgets), 0) AS forgets
+        FROM relay_users WHERE platform IN (${_inList(platforms)}) AND username = ?`, [...platforms, String(username || '').toLowerCase()]);
+    if (!row || !Number(row.n)) return null;
+    return { notesFrom: row.notes_from ?? null, forgets: Number(row.forgets || 0) };
 }
 
 // Relay chat messages are stored with a "[Label] name" username + source_platform and a
@@ -1170,6 +1328,7 @@ async function upsertChannelModerationSettings(channelId, fields) {
             await run('UPDATE channel_moderation_settings SET tts_max_length = ? WHERE channel_id = ?', [Math.min(1000, Math.max(10, Number(fields.tts_max_length) || 1000)), channelId]);
         }
         if (fields.sub_only !== undefined) await run('UPDATE channel_moderation_settings SET sub_only = ? WHERE channel_id = ?', [fields.sub_only ? 1 : 0, channelId]);
+        if (fields.automod_enabled !== undefined) await run('UPDATE channel_moderation_settings SET automod_off = ? WHERE channel_id = ?', [fields.automod_enabled ? 0 : 1, channelId]);
         const row = await get('SELECT * FROM channel_moderation_settings WHERE channel_id = ?', [channelId]);
         return _writeResult(row, 'channel_moderation_settings', [row]);
     });
@@ -1254,14 +1413,14 @@ async function upsertChatAiSummary(sfx) {
         scope, subject_id = 0, window, overview = '', memory_json = '', timeline_json = '[]',
         message_count = 0, window_message_count = 0, last_message_id = 0,
         window_label = '', window_start = null, window_end = null,
-        people = 0, topics_json = '[]',
+        people = 0, topics_json = '[]', global_sources_json = null,
     } = sfx || {};
     return await transaction(async () => {
         const res = await run(
             `INSERT INTO chat_ai_summaries
                 (scope, subject_id, "window", overview, memory_json, timeline_json, message_count,
-                 window_message_count, last_message_id, window_label, window_start, window_end, people, topics_json, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ov_now())
+                 window_message_count, last_message_id, window_label, window_start, window_end, people, topics_json, global_sources_json, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ov_now())
              ON CONFLICT(scope, subject_id, "window") DO UPDATE SET
                 overview = excluded.overview,
                 memory_json = excluded.memory_json,
@@ -1274,11 +1433,28 @@ async function upsertChatAiSummary(sfx) {
                 window_end = excluded.window_end,
                 people = excluded.people,
                 topics_json = excluded.topics_json,
+                global_sources_json = excluded.global_sources_json,
                 updated_at = ov_now()`,
             [scope, subject_id || 0, window, overview, memory_json, timeline_json, message_count,
-                window_message_count, last_message_id, window_label, window_start, window_end, people, topics_json]
+                window_message_count, last_message_id, window_label, window_start, window_end, people, topics_json, global_sources_json]
         );
         return _writeResult(res, 'chat_ai_summaries', [await get('SELECT * FROM chat_ai_summaries WHERE scope = ? AND subject_id = ? AND "window" = ?', [scope, subject_id || 0, window])]);
+    });
+}
+
+// The notes job's write for a relayed name: only when no removal of the name's lines came in since the job read the
+// removal count (`readForgets`, getRelayNotesCutoff: every row of the name, each spelling of its platform); the row locks
+// make a removal committing meanwhile wait or win.
+async function upsertRelayChatAiSummary(readForgets, summary) {
+    return await transaction(async () => {
+        const own = await get('SELECT platform, username FROM relay_users WHERE id = ?', [Number(summary && summary.subject_id)]);
+        if (!own) return null;
+        const platforms = _relayAliases(own.platform);
+        const rows = await all(`SELECT ai_notes_forgets FROM relay_users WHERE platform IN (${_inList(platforms)}) AND username = ? ORDER BY id FOR UPDATE`,
+            [...platforms, own.username]);
+        const forgets = rows.reduce((n, r) => n + Number(r.ai_notes_forgets || 0), 0);
+        if (forgets !== Number(readForgets)) return null;
+        return await upsertChatAiSummary({ ...summary, scope: 'relay' });
     });
 }
 
@@ -1290,9 +1466,14 @@ async function addChatTimelineEvents(scope, subjectId, events) {
         for (const e of events) {
             if (!e || !e.label || !e.ts) continue;
             try {
-                const res = await run('INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind, message_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
-                    [scope || 'global', subjectId || 0, e.ts, String(e.label).slice(0, 120), String(e.detail || '').slice(0, 400),
-                        String(e.kind || 'moment').slice(0, 20), e.message_id == null ? null : Number(e.message_id)]);
+                const sourceId = e.message_id == null ? null : Number(e.message_id);
+                const text = [String(e.label).slice(0, 120), String(e.detail || '').slice(0, 400), String(e.kind || 'moment').slice(0, 20)];
+                const res = (scope || 'global') === 'global' && !subjectId && sourceId != null
+                    ? await run(`INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind, message_id)
+                          SELECT 'global', 0, cm.timestamp, ?, ?, ?, cm.id FROM chat_messages cm
+                          WHERE cm.id = ? AND cm.timestamp IS NOT NULL AND ${_globalAiSource()} ON CONFLICT DO NOTHING`, [...text, sourceId])
+                    : await run('INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind, message_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+                        [scope || 'global', subjectId || 0, e.ts, ...text, sourceId]);
                 if (res.changes) ids.push(Number(res.lastInsertRowid));
                 n++;   // Live counts every event it tried, the duplicates included
             } catch { /* */ }
@@ -1303,14 +1484,32 @@ async function addChatTimelineEvents(scope, subjectId, events) {
 
 // ── Stream timeline events (Task AA): broadcast facts in the existing chat_timeline_events log ──
 // scope 'stream' + subject_id = Live stream id; label = kind; detail = validated JSON facts.
-async function recordStreamEvent(streamId, { ts, kind, detail }) {
+async function recordStreamEvent(streamId, { ts, kind, detail, broadcastId = null }) {
     const sid = Number(streamId);
-    const existing = await get("SELECT id FROM chat_timeline_events WHERE scope = 'stream' AND subject_id = ? AND ts = ? AND label = ?", [sid, ts, kind]);
-    if (existing) return Number(existing.id);
-    const res = await run("INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind) VALUES ('stream', ?, ?, ?, ?, 'stream-event') ON CONFLICT DO NOTHING", [sid, ts, kind, detail]);
-    if (res.changes) return Number(res.lastInsertRowid);
-    const row = await get("SELECT id FROM chat_timeline_events WHERE scope = 'stream' AND subject_id = ? AND ts = ? AND label = ?", [sid, ts, kind]);
-    return row ? Number(row.id) : null;
+    const bid = Number.isSafeInteger(Number(broadcastId)) && Number(broadcastId) > 0 ? Number(broadcastId) : null;
+    // The stored row is the answer, also on a retry under a new key with the same time and kind: it
+    // carries the detail and chain key that were actually written, not the ones this call offered.
+    const STORED = "SELECT id, subject_id AS stream_id, ts, label, detail, broadcast_id FROM chat_timeline_events WHERE scope = 'stream' AND subject_id = ? AND ts = ? AND label = ?";
+    const existing = await get(STORED, [sid, ts, kind]);
+    if (existing) return existing;
+    await run("INSERT INTO chat_timeline_events (scope, subject_id, ts, label, detail, kind, broadcast_id) VALUES ('stream', ?, ?, ?, ?, 'stream-event', ?) ON CONFLICT DO NOTHING", [sid, ts, kind, detail, bid]);
+    return await get(STORED, [sid, ts, kind]) || null;
+}
+// One broadcast across its resumed parts (Live's streams.broadcast_id, the first part's stream id):
+// rows stamped with the chain key (indexed column, migration 0135), the first part's own rows (its id
+// is the chain key, and its early rows predate Live setting it), and the rows of every part Chat's
+// projection knows in the chain (stored before the stream sync carried the id). Each arm is indexed.
+async function getStreamEventsByBroadcast(broadcastId, options = {}) {
+    const opts = typeof options === 'number' ? { limit: options } : (options || {});
+    const bid = Number(broadcastId);
+    const own = Number.isSafeInteger(Number(opts.streamId)) && Number(opts.streamId) > 0 ? Number(opts.streamId) : bid;
+    const conds = ["scope = 'stream'", '(broadcast_id = ? OR subject_id = ? OR subject_id = ? OR subject_id IN (SELECT id FROM ctx_streams WHERE broadcast_id = ?))'];
+    const params = [bid, bid, own, bid];
+    if (opts.from) { conds.push('ts >= ?'); params.push(String(opts.from)); }
+    if (opts.to) { conds.push('ts <= ?'); params.push(String(opts.to)); }
+    const limit = Math.max(1, Math.min(1000, Number(opts.limit) || 500));
+    params.push(limit);
+    return await all(`SELECT id, subject_id AS stream_id, ts, label, detail, broadcast_id FROM chat_timeline_events WHERE ${conds.join(' AND ')} ORDER BY ts ASC, id ASC LIMIT ?`, params);
 }
 async function getStreamEvents(streamId, options = {}) {
     const opts = typeof options === 'number' ? { limit: options } : (options || {});
@@ -1320,13 +1519,20 @@ async function getStreamEvents(streamId, options = {}) {
     if (opts.to) { conds.push('ts <= ?'); params.push(String(opts.to)); }
     const limit = Math.max(1, Math.min(1000, Number(opts.limit) || 500));
     params.push(limit);
-    return await all(`SELECT id, subject_id AS stream_id, ts, label, detail FROM chat_timeline_events WHERE ${conds.join(' AND ')} ORDER BY ts ASC, id ASC LIMIT ?`, params);
+    return await all(`SELECT id, subject_id AS stream_id, ts, label, detail, broadcast_id FROM chat_timeline_events WHERE ${conds.join(' AND ')} ORDER BY ts ASC, id ASC LIMIT ?`, params);
 }
 
 // ── Chat AI reads (the job and its routes) ────────────────────
 // Live's server/db/database.js helpers, moved: same SQL, but Live's `users`/`streams` joins read
 // the ctx_* projections here (Live's rows are not in this database).
+// A line out of the public log, or forgotten with it (server/ai/forget-words.js), is never read again; nor is a chat copy
+// of a relay log line taken out or forgotten, also one that lands after the removal (a relay retry) or after a put-back.
+// The Global timeline's reads (publicGlobalTimelineSource) take this part too: they replace the rest of the rule, not this.
+const _CHAT_AI_NOT_FORGOTTEN = `cm.ai_forgotten_at IS NULL
+    AND (cm.user_id IS NOT NULL OR cm.source_platform IS NULL OR NOT EXISTS (SELECT 1 FROM relay_log l
+        WHERE (l.ai_forgotten_at IS NOT NULL OR l.archive_removed_at IS NOT NULL) AND ${require('../ai/forget-words').COPY_OF_LOG_LINE}))`;
 const _CHAT_AI_WHERE = `cm.is_deleted = 0 AND cm.message_type != 'system'
+    AND cm.archive_removed_at IS NULL AND ${_CHAT_AI_NOT_FORGOTTEN}
     AND COALESCE(cm.source_platform,'') != 'ai'
     AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())`;
 
@@ -1347,17 +1553,67 @@ async function deleteChatAiSubjectMemory(subjectId) {
         return true;
     });
 }
+// Prefer the stored channel. Older Global relay messages may carry only a stream id.
+function globalTimelineChannel(alias) {
+    return `COALESCE(${alias}.channel_user_id, (SELECT s.user_id FROM ctx_streams s WHERE s.id = ${alias}.stream_id))`;
+}
+
+// Shared by the Global timeline, its reply counts and the AI source check. A line said in an unlisted stream (its own
+// row or its slot, live-context listedSql) is not one: Global's own reads leave it out (history-store GLOBAL_SELECT,
+// chat-server forwardToGlobal), so the timeline does not cite it and the overview does not read it.
+function publicGlobalTimelineSource(alias) {
+    return `${publicArchiveChat(alias)}
+        AND (${alias}.message_type IN ('chat', 'clip') OR (${alias}.message_type = 'system'
+             AND ${alias}.metadata LIKE '%vod_link%'))
+        AND (${alias}.stream_id IS NULL OR NOT EXISTS (SELECT 1 FROM ctx_streams tl_s
+            LEFT JOIN ctx_managed_streams tl_ms ON tl_ms.id = tl_s.managed_stream_id
+            WHERE tl_s.id = ${alias}.stream_id AND NOT (${_ctx().listedSql('tl_s', 'tl_ms')})))`;
+}
+
+// What the Global AI may read or cite: a public Global source (alias cm) that was not forgotten (server/ai/forget-words.js).
+function _globalAiSource() {
+    return `${publicGlobalTimelineSource('cm')} AND ${_CHAT_AI_NOT_FORGOTTEN}`;
+}
+
+async function getPublicGlobalTimelineSources(ids) {
+    if (!ids.length) return [];
+    // source_platform and timestamp: consent.roomRows reads them to leave out a relayed name whose AI notes are off.
+    return await all(`SELECT cm.id, cm.message, cm.message_type, cm.metadata, cm.username, cm.user_id, cm.subject_id, cm.edited_at,
+               cm.source_platform, cm.timestamp,
+               ch.subject_id AS channel_subject, ch.username AS channel_username
+        FROM chat_messages cm LEFT JOIN ctx_users ch ON ch.id = ${globalTimelineChannel('cm')}
+        WHERE cm.id = ANY(?) AND ${_globalAiSource()}`, [ids]);
+}
+
+// A notice stays pending until its Global source was recorded. Do not share
+// the overview's watermark: chat bursts, a failed write, and a lower ID which
+// commits after the scan must not use up a recording notice.
+async function getUnrecordedGlobalNotices(afterId = 0) {
+    return await all(`SELECT cm.id, cm.timestamp, cm.message, cm.message_type, cm.metadata, cm.username, cm.user_id, cm.source_platform
+        FROM chat_messages cm
+        WHERE cm.id > ? AND cm.timestamp IS NOT NULL AND cm.is_global = 1 AND cm.message_type = 'system' AND cm.metadata LIKE '%vod_link%'
+          AND ${_globalAiSource()}
+          AND NOT EXISTS (SELECT 1 FROM chat_timeline_events e
+            WHERE e.scope = 'global' AND e.subject_id = 0 AND e.message_id = cm.id)
+        ORDER BY cm.id ASC LIMIT 100`, [afterId]);
+}
+
 // Paginated + searchable timeline browse. `before` = epoch ms (exclusive upper bound); `q`
 // filters label/detail; `since` = epoch ms lower bound (for period jumps). Newest first.
-async function getChatTimelineEvents({ scope = 'global', subjectId = 0, before = null, since = null, q = null, limit = 25 } = {}) {
-    const conds = ['scope = ?', 'subject_id = ?'];
+async function getChatTimelineEvents({ scope = 'global', subjectId = 0, before = null, since = null, q = null, limit = 25, publicGlobal = false } = {}) {
+    if (publicGlobal) {
+        const { browse } = require('../chat/global-timeline');
+        return (await browse({ before, since, q, limit, legacy: true, paginate: false })).events;
+    }
+    const conds = ['e.scope = ?', 'e.subject_id = ?'];
     const params = [scope, subjectId || 0];
     if (before) { conds.push("ts < to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(before / 1000)); }
     if (since) { conds.push("ts >= to_char(to_timestamp(?) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"); params.push(Math.floor(since / 1000)); }
     if (q && String(q).trim()) { const like = '%' + String(q).trim().slice(0, 60) + '%'; conds.push('(label ILIKE ? OR detail ILIKE ?)'); params.push(like, like); }
     params.push(Math.min(60, Math.max(1, limit)));
     try {
-        return await all(`SELECT id, ts, label, detail, kind, message_id FROM chat_timeline_events WHERE ${conds.join(' AND ')} ORDER BY ts DESC, id DESC LIMIT ?`, params) || [];
+        return await all(`SELECT e.id, e.ts, e.label, e.detail, e.kind, e.message_id
+            FROM chat_timeline_events e WHERE ${conds.join(' AND ')} ORDER BY e.ts DESC, e.id DESC LIMIT ?`, params);
     } catch { return []; }
 }
 
@@ -1365,20 +1621,20 @@ async function getMaxChatMessageId() {
     return (await get('SELECT MAX(id) AS m FROM chat_messages'))?.m || 0;
 }
 // Count analyzable messages newer than a high-water id (optionally for one user).
-async function countChatMessagesSince(afterId, userId = null) {
-    let sql = `SELECT COUNT(*) AS c FROM chat_messages cm WHERE ${_CHAT_AI_WHERE} AND cm.id > ?`;
+async function countChatMessagesSince(afterId, userId = null, { publicGlobal = false } = {}) {
+    let sql = `SELECT COUNT(*) AS c FROM chat_messages cm WHERE ${publicGlobal ? _globalAiSource() : _CHAT_AI_WHERE} AND cm.id > ?`;
     const params = [afterId || 0];
     if (userId) { sql += ' AND cm.user_id = ?'; params.push(userId); }
     return (await get(sql, params))?.c || 0;
 }
 // Fetch analyzable messages for AI batching (with the channel/broadcaster label).
-async function getChatMessagesForAi({ afterId = null, sinceTs = null, userId = null, channelUserId = null, limit = 400, order = 'asc' } = {}) {
+async function getChatMessagesForAi({ afterId = null, sinceTs = null, userId = null, channelUserId = null, limit = 400, order = 'asc', publicGlobal = false } = {}) {
     let sql = `SELECT cm.id, cm.user_id, cm.subject_id, cm.username, cm.message, cm.message_type, cm.timestamp,
-                      cm.stream_id, cm.channel_user_id, cm.is_global,
-                      ch.username AS channel_username, ch.display_name AS channel_display
+                      cm.stream_id, cm.channel_user_id, cm.is_global, cm.metadata, cm.edited_at, cm.source_platform,
+                      ch.username AS channel_username, ch.display_name AS channel_display, ch.subject_id AS channel_subject
                FROM chat_messages cm
-               LEFT JOIN ctx_users ch ON cm.channel_user_id = ch.id
-               WHERE ${_CHAT_AI_WHERE}`;
+               LEFT JOIN ctx_users ch ON ch.id = ${publicGlobal ? globalTimelineChannel('cm') : 'cm.channel_user_id'}
+               WHERE ${publicGlobal ? _globalAiSource() : _CHAT_AI_WHERE}`;
     const params = [];
     if (afterId != null) { sql += ' AND cm.id > ?'; params.push(afterId); }
     if (sinceTs != null) { sql += ' AND cm.timestamp >= ?'; params.push(sinceTs); }
@@ -1390,8 +1646,8 @@ async function getChatMessagesForAi({ afterId = null, sinceTs = null, userId = n
     return order === 'desc' ? rows.reverse() : rows;
 }
 // Timestamp of the Nth-most-recent analyzable message — drives the adaptive overview window.
-async function getNthRecentChatTs(n, userId = null) {
-    let sql = `SELECT cm.timestamp AS ts FROM chat_messages cm WHERE ${_CHAT_AI_WHERE}`;
+async function getNthRecentChatTs(n, userId = null, { publicGlobal = false } = {}) {
+    let sql = `SELECT cm.timestamp AS ts FROM chat_messages cm WHERE ${publicGlobal ? _globalAiSource() : _CHAT_AI_WHERE}`;
     const params = [];
     if (userId) { sql += ' AND cm.user_id = ?'; params.push(userId); }
     sql += ' ORDER BY cm.id DESC LIMIT 1 OFFSET ?';
@@ -1406,7 +1662,7 @@ async function getRoomMessagesForAi({ roomId, limit = 120 } = {}) {
     const rows = await all(`SELECT m.id, m.room_id, m.user_id, m.subject_id, m.message, m.created_at,
                                    u.username, u.display_name
                             FROM room_messages m LEFT JOIN ctx_users u ON u.id = m.user_id
-                            WHERE m.room_id = ? AND m.is_deleted = 0 AND m.ai_member_id IS NULL AND m.agent_stream = false
+                            WHERE m.room_id = ? AND m.is_deleted = 0 AND m.archive_removed_at IS NULL AND m.ai_member_id IS NULL AND m.agent_stream = false
                             ORDER BY m.id DESC LIMIT ?`,
         [Number(roomId), Math.max(1, Math.min(400, Number(limit) || 120))]);
     return (rows || []).reverse();
@@ -1437,22 +1693,62 @@ async function getChannelMessagesForAi({ channelUserId, limit = 120 } = {}) {
     return await getChatMessagesForAi({ channelUserId, limit, order: 'desc' });
 }
 
-// Live channels with enough new chat (or a stale summary) to refresh.
-async function getChannelsNeedingInsight({ threshold = 30, staleCutoffIso, sinceTs, limit = 1 } = {}) {
-    return await all(`
-        SELECT cm.channel_user_id AS channel_id, MAX(cm.id) AS max_id,
-               CAST(SUM(CASE WHEN cm.id > COALESCE(s.last_message_id, 0) THEN 1 ELSE 0 END) AS BIGINT) AS new_msgs
-        FROM chat_messages cm
-        LEFT JOIN chat_ai_summaries s
-          ON s.scope = 'channel' AND s.subject_id = cm.channel_user_id AND s."window" = 'rolling'
-        WHERE cm.channel_user_id IS NOT NULL AND cm.is_global = 0 AND ${_CHAT_AI_WHERE}
-          AND cm.timestamp >= ?
-        GROUP BY cm.channel_user_id, s.last_message_id, s.updated_at
-        HAVING SUM(CASE WHEN cm.id > COALESCE(s.last_message_id, 0) THEN 1 ELSE 0 END) > 0
-           AND ( SUM(CASE WHEN cm.id > COALESCE(s.last_message_id, 0) THEN 1 ELSE 0 END) >= ?
-                 OR s.last_message_id IS NULL OR s.updated_at IS NULL OR s.updated_at < ? )
-        ORDER BY new_msgs DESC, channel_id
-        LIMIT ?`, [sinceTs, threshold, staleCutoffIso, Math.max(1, limit)]);
+// Live channels with enough new chat (or a stale summary) to refresh. The old full-window
+// aggregate counted old rows just to discard them. Enumerate occupied channel ids with an
+// index seek to the next distinct id (including channels with no current ctx projection),
+// then seek past each saved cursor. A missing cursor still starts at the time window.
+function channelInsightQuery({ threshold = 30, staleCutoffIso, sinceTs, limit = 1 } = {}) {
+    // The same message eligibility and timestamp restriction must apply both to the bounded
+    // admission check and to the exact count/watermark. No older message can be the maximum
+    // once there is any eligible id greater than the cursor.
+    const fresh = since => `cm.channel_user_id = c.channel_id AND cm.id > c.last_id AND cm.is_global = 0
+          AND ${_CHAT_AI_WHERE} AND cm.timestamp >= ${since}`;
+    return { sql: `
+        WITH RECURSIVE settings AS (SELECT ?::text AS since_ts, ?::numeric AS threshold, ?::text AS stale_cutoff),
+        channel_ids(channel_id) AS (
+            (SELECT channel_user_id FROM chat_messages
+             WHERE channel_user_id IS NOT NULL AND is_global = 0 AND is_deleted = 0
+             ORDER BY channel_user_id LIMIT 1)
+            UNION ALL
+            SELECT nxt.channel_id FROM channel_ids prev
+            JOIN LATERAL (
+                SELECT cm.channel_user_id AS channel_id FROM chat_messages cm
+                WHERE cm.channel_user_id > prev.channel_id AND cm.channel_user_id IS NOT NULL
+                  AND cm.is_global = 0 AND cm.is_deleted = 0
+                ORDER BY cm.channel_user_id LIMIT 1
+            ) nxt ON true
+        ), candidates AS (
+            SELECT ch.channel_id, COALESCE(s.last_message_id, 0) AS last_id,
+                   (s.last_message_id IS NULL OR s.updated_at IS NULL OR s.updated_at < cfg.stale_cutoff) AS stale,
+                   cfg.since_ts, cfg.threshold
+            FROM channel_ids ch CROSS JOIN settings cfg
+            LEFT JOIN chat_ai_summaries s
+              ON s.scope = 'channel' AND s.subject_id = ch.channel_id AND s."window" = 'rolling'
+        ), qualified AS MATERIALIZED (
+            SELECT c.channel_id, c.last_id FROM candidates c
+            JOIN LATERAL (
+                SELECT COUNT(*) AS n FROM (
+                    SELECT 1 FROM chat_messages cm WHERE ${fresh('c.since_ts')}
+                    ORDER BY cm.id LIMIT CASE WHEN c.stale THEN 1 ELSE GREATEST(1, CEIL(c.threshold)::bigint) END
+                ) witness
+            ) enough ON true
+            WHERE enough.n > 0 AND (enough.n >= c.threshold OR c.stale)
+        )
+        SELECT c.channel_id, fresh.max_id, fresh.new_msgs
+        FROM qualified c
+        JOIN LATERAL (
+            SELECT MAX(cm.id) AS max_id, COUNT(*) AS new_msgs
+            FROM chat_messages cm WHERE ${fresh('?')}
+        ) fresh ON true
+        -- Exact new counts are necessary only for qualified channels: capping their returned counts
+        -- would change the existing priority of a busy channel and the watermark used by the job.
+        ORDER BY fresh.new_msgs DESC, c.channel_id LIMIT ?`,
+        params: [sinceTs, threshold, staleCutoffIso, sinceTs, Math.max(1, limit)] };
+}
+
+async function getChannelsNeedingInsight(options) {
+    const query = channelInsightQuery(options);
+    return await all(query.sql, query.params);
 }
 
 // Users with enough new chat activity (or a stale summary) to warrant an AI refresh.
@@ -1466,39 +1762,78 @@ async function getUsersNeedingChatAi({ threshold = 15, staleCutoffIso, sinceTs, 
         FROM chat_messages cm
         LEFT JOIN chat_ai_summaries cs
           ON cs.scope = 'user' AND cs.subject_id = cm.user_id AND cs."window" = 'rolling'
+        LEFT JOIN person_chat_memory_settings ps ON ps.user_id = cm.user_id
+        LEFT JOIN chat_ai_user_checks ck ON ck.user_id = cm.user_id
         WHERE ${_CHAT_AI_WHERE} AND cm.user_id IS NOT NULL AND cm.timestamp >= ?
-        GROUP BY cm.user_id, cs.last_message_id, cs.updated_at
+          AND COALESCE(ps.opted_out, 0) = 0 AND cm.id > COALESCE(ps.resume_after_id, 0)
+        GROUP BY cm.user_id, cs.last_message_id, cs.updated_at, ck.checked_upto_id, ck.checked_at
         HAVING SUM(CASE WHEN cm.id > COALESCE(cs.last_message_id, 0) THEN 1 ELSE 0 END) > 0
            AND ( SUM(CASE WHEN cm.id > COALESCE(cs.last_message_id, 0) THEN 1 ELSE 0 END) >= ? OR cs.last_message_id IS NULL OR cs.updated_at IS NULL OR cs.updated_at < ? )
+           -- Read up to their last line and found nothing the profile may use: not again until a newer line or a day later.
+           AND ( ck.checked_upto_id IS NULL OR MAX(cm.id) > ck.checked_upto_id OR ck.checked_at < ? )
         ORDER BY (cs.updated_at IS NULL) DESC, new_msgs DESC
         LIMIT ?`;
-    return await all(sql, [sinceTs, threshold, staleCutoffIso, Math.max(1, limit)]);
+    return await all(sql, [sinceTs, threshold, staleCutoffIso, staleCutoffIso, Math.max(1, limit)]);
+}
+
+// The profile job read this chatter up to uptoId and found nothing it may use (server/ai/chat-ai.js): getUsersNeedingChatAi
+// leaves them out until a newer line or a day later. The line never moves back. Only while they still have a line up to it:
+// an account deleted after the pass picked them (the deletion takes their lines, then this table) leaves no row behind. The
+// line is locked (FOR KEY SHARE), so a deletion in flight is waited for and then finds nothing, or runs after and erases it.
+async function markChatAiUserChecked(userId, uptoId) {
+    const id = Number(userId), upto = Number(uptoId);
+    if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(upto) || upto <= 0) return false;
+    const r = await run(`INSERT INTO chat_ai_user_checks (user_id, checked_upto_id, checked_at)
+        SELECT ?, ?, ov_now() WHERE EXISTS (SELECT 1 FROM chat_messages WHERE user_id = ? AND id <= ? LIMIT 1 FOR KEY SHARE)
+        ON CONFLICT (user_id) DO UPDATE SET checked_upto_id = GREATEST(chat_ai_user_checks.checked_upto_id, excluded.checked_upto_id),
+            checked_at = excluded.checked_at`, [id, upto, id, upto]);
+    return !!(r && r.changes > 0);
 }
 
 // Relay messages for AI batching (mirrors getChatMessagesForAi).
-async function getRelayChatMessagesForAi({ platform, rawUsername, sinceTs = null, limit = 300, order = 'asc' } = {}) {
+// `notesFrom` (relay_users.ai_notes_from): lines said at or before a removal of the name's lines are never read again,
+// nor any line taken out of the log (also one removed before migration 0119, or while the name had no relay_users row).
+// afterTs: only lines after it (a relay name back from off, server/ai/relay-notes.js); a line in that same second is left out.
+async function getRelayChatMessagesForAi({ platform, rawUsername, sinceTs = null, afterTs = null, notesFrom = null, limit = 300, order = 'asc' } = {}) {
     let sql = `SELECT cm.id, cm.username, cm.message, cm.message_type, cm.timestamp, cm.source_platform
                FROM chat_messages cm
                WHERE ${_CHAT_AI_WHERE} AND ${_RELAY_MATCH}`;
     const params = _relayMatchParams(platform, rawUsername);
     if (sinceTs != null) { sql += ' AND cm.timestamp >= ?'; params.push(sinceTs); }
+    if (afterTs != null) { sql += ' AND cm.timestamp > ?'; params.push(afterTs); }
+    if (notesFrom != null) { sql += ' AND ov_ts(cm.timestamp) > ov_ts(?)'; params.push(String(notesFrom)); }
+    sql += ' AND cm.archive_removed_at IS NULL';   // a line taken out of the public log is never read for notes
+    // Nor the chat copy of a log line taken out: its historical copy (migration 0100, source_ref 'c<id>'), and the copy of
+    // a live line, matched by name and text, as logRelayMessage keeps it. A copy is stamped when it lands, so one that lands
+    // late (after the line was taken out) would pass the cutoff above.
+    sql += ` AND NOT EXISTS (SELECT 1 FROM relay_log l WHERE l.source_ref = 'c' || cm.id AND l.archive_removed_at IS NOT NULL)
+             AND NOT EXISTS (SELECT 1 FROM relay_log l WHERE l.platform = ? AND l.username_key = ? AND l.message = left(cm.message, 4000)
+                 AND l.archive_removed_at IS NOT NULL)`;
+    params.push(_relayAliases(platform)[0], String(rawUsername).toLowerCase());
     sql += ` ORDER BY cm.id ${order === 'desc' ? 'DESC' : 'ASC'} LIMIT ?`;
     params.push(Math.max(1, Math.min(2000, limit)));
     const rows = await all(sql, params);
     return order === 'desc' ? rows.reverse() : rows;
 }
 
-// Relay users with new activity since their last AI summary (or never summarised).
+// Relay users with new activity since their last AI summary (or never summarised), but not a name whose owner turned its
+// AI notes off on /logs/mine (server/ai/relay-notes.js), or back from off with no line since: that name would otherwise come
+// first on every tick.
 async function getRelayUsersNeedingChatAi({ lookbackIso, threshold = 8, limit = 2 } = {}) {
     return await all(`
-        SELECT r.id, r.platform, r.username, r.display_name, r.message_count, r.last_seen,
+        SELECT r.id, r.platform, r.username, r.display_name, r.message_count, r.last_seen, r.ai_notes_from,
                cs.updated_at AS last_update
         FROM relay_users r
         LEFT JOIN chat_ai_summaries cs
           ON cs.scope = 'relay' AND cs."window" = 'rolling' AND cs.subject_id = r.id
         WHERE r.last_seen >= ?
           AND r.message_count >= ?
+          AND NOT EXISTS (SELECT 1 FROM relay_users a WHERE a.username = r.username AND a.ai_notes_from >= r.last_seen
+              AND (CASE a.platform WHEN 'robotstreamer' THEN 'rs' WHEN 'yt' THEN 'youtube' ELSE a.platform END)
+                = (CASE r.platform WHEN 'robotstreamer' THEN 'rs' WHEN 'yt' THEN 'youtube' ELSE r.platform END))
           AND (cs.updated_at IS NULL OR cs.updated_at < r.last_seen)
+          AND NOT EXISTS (SELECT 1 FROM relay_name_claims c WHERE (c.notes = 'off' OR c.notes_since >= r.last_seen) AND c.verified_at IS NOT NULL AND c.name_key = r.username
+              AND c.platform = CASE r.platform WHEN 'robotstreamer' THEN 'rs' WHEN 'yt' THEN 'youtube' ELSE r.platform END)
         ORDER BY (cs.updated_at IS NULL) DESC, r.last_seen DESC
         LIMIT ?`, [lookbackIso, threshold, Math.max(1, limit)]);
 }
@@ -1564,7 +1899,13 @@ module.exports = {
     getChatReplay,
     getChatMessageById,
     mergeChatMessageMetadata,
+    keepTranslation,
+    withoutTranslation,
     deleteChatMessage,
+    holdLines,
+    releaseHeldLine,
+    heldSql,
+    isHeldRow,
     deleteUserChatMessages,
     deleteAnonChatMessages,
     deleteRelayUserMessages,
@@ -1578,6 +1919,9 @@ module.exports = {
     recordRelayUser,
     logRelayMessage,
     getRelayUser,
+    forgetRelayNotes,
+    getRelayNotesCutoff,
+    upsertRelayChatAiSummary,
     getRelayUserChatHistory,
     hideRelayUser,
     isRelayUserHidden,
@@ -1640,8 +1984,13 @@ module.exports = {
     getChatAiSummaries,
     deleteChatAiSubjectMemory,
     getChatTimelineEvents,
+    getPublicGlobalTimelineSources,
+    getUnrecordedGlobalNotices,
+    publicGlobalTimelineSource,
+    globalTimelineChannel,
     recordStreamEvent,
     getStreamEvents,
+    getStreamEventsByBroadcast,
     getMaxChatMessageId,
     countChatMessagesSince,
     getChatMessagesForAi,
@@ -1650,7 +1999,9 @@ module.exports = {
     getRoomsNeedingInsight,
     getChannelMessagesForAi,
     getChannelsNeedingInsight,
+    channelInsightQuery,
     getUsersNeedingChatAi,
+    markChatAiUserChecked,
     getRelayChatMessagesForAi,
     getRelayUsersNeedingChatAi,
     getAnonChatMessagesForAi,

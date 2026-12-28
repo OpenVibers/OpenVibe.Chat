@@ -4,11 +4,16 @@ const db = require('../db/database');
 const ai = require('../ai/client');
 const rooms = require('./rooms');
 const config = require('../config');
+const how = require('./how');
 let benchOverride = null;
 
 const modelIds = (value) => Array.isArray(value) && value.length >= 1 && value.length <= 3
     && value.every((id) => typeof id === 'string' && /^[a-z0-9][a-z0-9._/@:-]{1,255}$/i.test(id))
     && new Set(value).size === value.length;
+
+// Auto and Cheapest (including their older IDs) pick one model, not a separate lane in a comparison.
+const modelsForTurn = (models) => models.length > 1
+    ? models.filter((id) => !['openvibe/auto', 'openvibe', 'openvibe/economy', 'openvibe/cheapest'].includes(id.toLowerCase())) : models;
 
 async function settings(room) {
     const row = await db.get('SELECT models, system_prompt, temperature FROM vibe_chat_settings WHERE room_id = ?', [room.id]);
@@ -16,14 +21,30 @@ async function settings(room) {
     return { ...row, models: Array.isArray(row.models) ? row.models : JSON.parse(row.models || '[]') };
 }
 
-async function saveSettings(room, { models, system_prompt, temperature }) {
-    if (!modelIds(models) && !(Array.isArray(models) && !models.length)) throw Object.assign(new Error('Choose up to three distinct models'), { status: 422 });
+function answerSettings({ system_prompt, temperature }) {
     if (system_prompt != null && (typeof system_prompt !== 'string' || system_prompt.length > 4000)) throw Object.assign(new Error('The system prompt is too long'), { status: 422 });
     if (temperature != null && (!Number.isFinite(Number(temperature)) || Number(temperature) < 0 || Number(temperature) > 2)) throw Object.assign(new Error('Temperature must be from 0 to 2'), { status: 422 });
+    return { system_prompt: system_prompt || null, temperature: temperature == null ? null : Number(temperature) };
+}
+
+async function saveSettings(room, { models, ...options }) {
+    if (!modelIds(models) && !(Array.isArray(models) && !models.length)) throw Object.assign(new Error('Choose up to three distinct models'), { status: 422 });
+    const { system_prompt, temperature } = answerSettings(options);
     await db.run(`INSERT INTO vibe_chat_settings (room_id, models, system_prompt, temperature) VALUES (?, ?::jsonb, ?, ?)
         ON CONFLICT (room_id) DO UPDATE SET models = excluded.models, system_prompt = excluded.system_prompt, temperature = excluded.temperature`,
-    [room.id, JSON.stringify(models), system_prompt || null, temperature == null ? null : Number(temperature)]);
+    [room.id, JSON.stringify(models), system_prompt, temperature]);
     return settings(room);
+}
+
+/**
+ * A failed turn OpenVibe AI refused keeps its receipt (how.refused): what AI said, its code and status, the run or the
+ * request to trace it. Only what AI sent; a turn that failed without an answer from AI (a transport error) has none.
+ */
+function receiptOf(r) {
+    if (r.status !== 'failed' || !r.refusal) return {};
+    let refusal = r.refusal;
+    if (typeof refusal === 'string') { try { refusal = JSON.parse(refusal); } catch { return {}; } }
+    return refusal && typeof refusal === 'object' ? { receipt: how.refused({ steps: [], sources: [] }, refusal).steps } : {};
 }
 
 async function answers(room, messageIds) {
@@ -34,15 +55,15 @@ async function answers(room, messageIds) {
         if (!by.has(Number(r.message_id))) by.set(Number(r.message_id), []);
         by.get(Number(r.message_id)).push({ model: r.model, status: r.status, text: r.text || '', provider: r.provider || null,
             cost_usd: r.cost_usd == null ? null : Number(r.cost_usd), ms: r.ms == null ? null : Number(r.ms), run_id: r.run_id || null,
-            ...(r.error ? { error: r.error } : {}) });
+            ...(r.error ? { error: r.error } : {}), ...receiptOf(r) });
     }
     return by;
 }
 
-async function run(room, user, asked, models) {
+async function run(room, user, asked, models, prefs) {
     const history = await rooms.history(room, { before: asked.id, limit: 24 });
-    const earlier = await answers(room, history.filter((m) => !m.ai_member_id).map((m) => Number(m.id)));
-    const prefs = await settings(room);
+    // A question edited after it was compared keeps none of its answers: they were to its earlier wording (vibe-turns.js).
+    const earlier = await answers(room, history.filter((m) => !m.ai_member_id && !m.edited_at).map((m) => Number(m.id)));
     await Promise.allSettled(models.map(async (model) => {
         try {
             const previous = [];
@@ -57,23 +78,26 @@ async function run(room, user, asked, models) {
             const messages = [...(prefs.system_prompt ? [{ role: 'system', content: prefs.system_prompt }] : []), ...previous, { role: 'user', content: asked.message }];
             const result = await ai.complete({ model, messages, subject: user.subject_id, temperature: prefs.temperature });
             await db.run(`UPDATE vibe_model_turns SET status = 'finished', text = ?, provider = ?, cost_usd = ?, ms = ?, run_id = ?
-                WHERE message_id = ? AND model = ?`, [result.text.slice(0, 8000), result.provider, result.cost_usd, result.ms, result.run_id, asked.id, model]);
+                WHERE message_id = ? AND model = ?`, [require('./vibe-length').held(result.text.slice(0, 8000)), result.provider, result.cost_usd, result.ms, result.run_id, asked.id, model]);
         } catch (err) {
-            await db.run("UPDATE vibe_model_turns SET status = 'failed', error = ? WHERE message_id = ? AND model = ?",
-                [String(err.message || 'The model could not answer').slice(0, 250), asked.id, model]);
+            const refusal = err && err.refusal && typeof err.refusal === 'object' ? err.refusal : null;
+            await db.run("UPDATE vibe_model_turns SET status = 'failed', error = ?, refusal = ?::jsonb, run_id = ? WHERE message_id = ? AND model = ?",
+                [String(err.message || 'The model could not answer').slice(0, 250), refusal ? JSON.stringify(refusal) : null,
+                    (refusal && refusal.run_id) || null, asked.id, model]);
         }
     }));
 }
 
-async function ask(room, user, message, models, options = {}) {
+async function ask(room, user, message, models, options = {}, { newRoom = false } = {}) {
     if (!modelIds(models)) throw Object.assign(new Error('Choose one to three distinct models'), { status: 422 });
+    const prefs = answerSettings({ ...await settings(room), ...options });
     const posted = await rooms.post(room, user, message, { ai: false });
     await db.tx(async () => {
         for (const [position, model] of models.entries()) await db.run('INSERT INTO vibe_model_turns (message_id, room_id, model, position) VALUES (?, ?, ?, ?)', [posted.id, room.id, model, position]);
     });
-    const prefs = await settings(room);
-    await saveSettings(room, { ...prefs, ...options, models });
-    setImmediate(() => run(room, user, posted, models).catch((err) => console.error('[Vibe compare]', err.message)));
+    // An answer's model list/overrides are for this turn, not a Save. Only seed a brand-new room.
+    if (newRoom) await saveSettings(room, { ...prefs, models });
+    setImmediate(() => run(room, user, posted, models, prefs).catch((err) => console.error('[Vibe compare]', err.message)));
     return posted;
 }
 
@@ -127,4 +151,4 @@ async function prefer(user, messageId, model) {
     return { recorded: true, model };
 }
 
-module.exports = { modelIds, settings, saveSettings, answers, ask, pick, prefer, _setBench(client) { benchOverride = client; } };
+module.exports = { modelIds, modelsForTurn, settings, saveSettings, answers, ask, pick, prefer, _setBench(client) { benchOverride = client; } };

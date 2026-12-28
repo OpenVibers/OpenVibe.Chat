@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-function runCallPage(page) {
+function runCallPage(page, relays = [{ urls: 'turn:relay.test:3478', username: 'u', credential: 'c' }]) {
     const byId = {}, created = [], sockets = [], fetches = [];
     let gumCalls = 0;
     const node = (id = null) => ({
@@ -38,28 +38,37 @@ function runCallPage(page) {
         navigator: { mediaDevices: { getUserMedia: async () => { gumCalls++; return { getTracks: () => [] }; } } },
         location: { protocol: 'https:', host: 'openvibe.chat', href: '' },
         document, JSON, Number, String, Map, Promise,
-        fetch: async (url) => { fetches.push(url); return { ok: true, json: async () => ({}) }; },
+        fetch: async (url) => { fetches.push(url); return { ok: true, json: async () => ({ iceServers: relays }) }; },
         setTimeout: (fn) => 0, clearTimeout: () => {}, setInterval: () => 0,
     };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'call.js'), 'utf8'), ctx);
     return { byId, sockets, fetches, gumCalls: () => gumCalls };
 }
 
-// Loading the call page asks for nothing — even with the legacy auto flag present,
-// the client must ignore it and wait for the press.
-for (const page of [{ view: 'call', call: { channel: 'user-1-abc', join: true, talk: true } }, { view: 'call', call: { channel: 'user-1-abc', join: true, talk: true, auto: true } }]) {
-    const s = runCallPage(page);
-    assert.strictEqual(s.gumCalls(), 0, 'page load must not call getUserMedia');
-    assert.ok(!s.sockets.some((x) => /\/ws\/call/.test(x.url)), 'page load must not open the call socket');
-    assert.strictEqual(s.byId['oc-call-join'].hidden, false, 'the join button is shown');
-    assert.ok(s.byId['oc-call-join'].handlers.click, 'the join button has a click handler');
-
-    // The press is what opens the microphone.
-    s.byId['oc-call-join'].handlers.click();
-    assert.strictEqual(s.gumCalls(), 1, 'pressing Turn on microphone calls getUserMedia once');
-    console.log('OK capture-on-load: no getUserMedia until the Turn on microphone click');
+async function checkCapture() {
+    const tick = () => new Promise((resolve) => setImmediate(resolve));
+    // Even the legacy auto flag must not ask for a microphone or open a call on page load.
+    for (const auto of [false, true]) {
+        const s = runCallPage({ view: 'call', call: { channel: 'user-1-abc', join: true, talk: true, auto } });
+        assert.strictEqual(s.gumCalls(), 0);
+        assert.strictEqual(s.sockets.length, 0);
+        assert.strictEqual(s.byId['oc-call-join'].hidden, false);
+        s.byId['oc-call-join'].handlers.click();
+        await tick();
+        assert.strictEqual(s.sockets.length, 1);
+        assert.strictEqual(s.gumCalls(), 0, 'wait for admission before asking for a microphone');
+        s.sockets[0].onmessage({ data: JSON.stringify({ type: 'welcome', peerId: 'one', canTalk: true, participants: [] }) });
+        assert.strictEqual(s.gumCalls(), 1, 'a pressed and admitted call asks for its microphone once');
+    }
+    for (const relays of [[], [{ urls: 'stun:relay.test:3478' }]]) {
+        const s = runCallPage({ view: 'call', call: { channel: 'user-1-abc', join: true, talk: true } }, relays);
+        s.byId['oc-call-join'].handlers.click();
+        await tick();
+        assert.strictEqual(s.gumCalls(), 0, 'no TURN means no capture');
+        assert.strictEqual(s.sockets.length, 0, 'no TURN means no socket or fallback');
+        assert.match(s.byId['oc-call-status'].textContent, /relay is not reachable/);
+    }
 }
-
 // Source checks: the server must not re-arm auto-join, and the button must be the press.
 {
     const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8');
@@ -71,4 +80,4 @@ for (const page of [{ view: 'call', call: { channel: 'user-1-abc', join: true, t
     console.log('OK capture-on-load: no auto-join in server or client source');
 }
 
-console.log('✅ capture on load test passed');
+checkCapture().then(() => console.log('capture: explicit press and relay admission required'), (err) => { console.error(err); process.exitCode = 1; });

@@ -42,7 +42,7 @@ t('the shell: the rail, the side column, the members column and the bottom bar',
     const r = await page(`/s/${slug}`, dee);
     assert.strictEqual(r.status, 200);
     assert.match(r.text, /class="oc-app"/, 'the shell');
-    assert.match(r.text, /<nav class="oc-rail" aria-label="Chat destinations">/, 'the rail');
+    assert.match(r.text, /<nav class="oc-rail"(?: data-ov-scroll="overlay")? aria-label="Chat destinations">/, 'the rail');
     assert.match(r.text, /<span class="oc-rail-label">Home<\/span>/);
     assert.match(r.text, /<span class="oc-rail-label">Vibe<\/span>/);
     assert.match(r.text, /class="oc-rail-icon oc-rail-add" href="\/servers#oc-new-server"/, 'Add a server');
@@ -53,7 +53,9 @@ t('the shell: the rail, the side column, the members column and the bottom bar',
     assert.match(r.text, /class="oc-you"/, 'the you-bar');
     assert.match(r.text, /class="oc-col oc-col-members"/, 'the members column');
     assert.match(r.text, /<h3 class="oc-side-group">Owner/, 'the people, grouped by role');
-    assert.match(r.text, /data-oc-user="\d+"/, 'every name opens the shared user popout');
+    // 12-22 (plan 06 ID-02): by the person's subject, the same person their /u/<subject> link goes to; never by Chat's own id.
+    assert.match(r.text, new RegExp(`data-oc-user="${dee.subject_id}"`), 'every name opens the shared user popout');
+    assert.ok(!/data-oc-user="\d/.test(r.text.slice(r.text.indexOf('class="oc-members-head"'))), 'no member card by a number');
     // The phone's bottom bar is Shared's app bar (five places).
     assert.match(r.text, /"label":"Home","href":"\/messages"/);
     assert.match(r.text, /"label":"Servers","href":"\/servers"/);
@@ -94,13 +96,17 @@ t('the shell: the rail, the side column, the members column and the bottom bar',
 
 t('Global chat opens its own navigation without changing the selected destination', async () => {
     const closed = await page('/', dee);
-    assert.match(closed.text, /<header class="oc-chan-head oc-global-toolbar"><a href="\/\?panel=side" class="oc-icon-btn oc-global-nav-toggle" data-oc-panel="side" aria-controls="oc-global-nav" aria-expanded="false"/);
+    assert.match(closed.text, /<div class="oc-app" data-oc-app data-oc-panel="main">/);
+    assert.match(closed.text, /<aside class="oc-side"(?: data-ov-scroll="overlay")? aria-label="Global chat navigation"><div id="oc-global-nav">/);
+    assert.match(closed.text, /<header class="oc-chan-head oc-global-toolbar"><a href="\/\?panel=side" class="oc-icon-btn oc-global-nav-toggle" data-oc-panel="side" aria-controls="oc-global-nav" aria-expanded="false" aria-label="Show chat navigation" title="Chat navigation">/, 'the server-rendered sidebar opener works without JavaScript');
+    assert.match(closed.text, /navbar\.js/, 'the shared navbar is on the page');
+    assert.match(closed.text, /chat-shell\.js/, 'the shell script that registers the navbar slot is on the page');
     const open = await page('/?panel=side', dee);
     assert.strictEqual(open.status, 200);
     assert.match(open.text, /<div class="oc-app" data-oc-app data-oc-panel="side">/);
     assert.match(open.text, /class="oc-rail-icon oc-rail-global is-active" href="\/"/);
-    assert.match(open.text, /aria-controls="oc-global-nav" aria-expanded="true"/);
     assert.match(open.text, /id="oc-feed"/);
+    assert.match(open.text, /<a href="\/\?panel=side" class="oc-icon-btn oc-global-nav-toggle"[^>]*aria-expanded="true"/, 'the opener stays in the HTML and says the drawer is open');
 });
 
 t('Activity: what is waiting for you, and nothing waiting said as that', async () => {
@@ -210,7 +216,7 @@ t('the rest of chat is inside the shell too: Global chat, Rooms, a room, setting
     assert.match(r.text, /class="oc-app"/, 'the shell on Global chat');
     assert.match(r.text, /class="oc-rail-icon oc-rail-global is-active" href="\/"/, 'Global chat on the rail');
     assert.match(r.text, /<div class="oc-app" data-oc-app data-oc-panel="main">/, 'the Global feed is the default panel');
-    assert.match(r.text, /<aside class="oc-side" aria-label="Global chat navigation"><div id="oc-global-nav">/, 'the optional sidebar contains Global navigation');
+    assert.match(r.text, /<aside class="oc-side"(?: data-ov-scroll="overlay")? aria-label="Global chat navigation"><div id="oc-global-nav">/, 'the optional sidebar contains Global navigation');
     assert.match(r.text, /id="oc-feed"/, 'the global feed');
     assert.match(r.text, /id="oc-compose"/, 'and the composer');
 

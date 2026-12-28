@@ -8,7 +8,11 @@
  *   GET  /api/vibe/chat?slug=&after=   the chat (by slug, else the latest) and its messages: { chat, messages }, or
  *                                     { chat: null } before the first. after = a message id: only what came after it
  *                                     (the Dock polls this for Vibe's answer). A Vibe message carries what Vibe really
- *                                     did (results: the reminders and timers it set or stopped), absent when none.
+ *                                     did (results: the reminders and timers it set or stopped), absent when none,
+ *                                     and its receipt (how: { lines, sources, citations?, actor_url }, the steps
+ *                                     /vibe folds under "How Vibe did this", a refusal's reason, code and request
+ *                                     among them, or an agent task's receipt over the answer that announced it; server/rooms/how.js
+ *                                     forMessages, as /vibe decides it), absent when it kept none.
  *                                     chat.persona is the chat's persona (server/persona/index.js), or null until it
  *                                     is made: { name, glyph, hue, image_url|null, topic, made_at }.
  *   GET  /api/vibe/conversations       { conversations: [{ slug, name, last_message_at, created_at, persona, … }], count }:
@@ -35,6 +39,7 @@ const rooms = require('./rooms');
 const vibe = require('./vibe');
 const persona = require('../persona');
 const vibeResults = require('./vibe-results');
+const how = require('./how');
 const aiClient = require('../ai/client');
 const config = require('../config');
 const compare = require('./vibe-compare');
@@ -46,14 +51,18 @@ router.use(requireAuth);
 
 const SIX_HOURS = 6 * 3600 * 1000;
 const asked = limits('chat.vibe.ask', { minute: 12, hour: 300 });
+// An explicit empty selection requests ordinary Vibe, not the room's saved models.
+const validSelection = (models) => compare.modelIds(models) || (Array.isArray(models) && !models.length);
 // The limiter counts calls; charge a compare once for each answer before any message is written.
 const answerLimit = async (req, res, next) => {
-    let count = Array.isArray(req.body && req.body.models) ? Math.min(3, req.body.models.length) : 1;
-    if (!Array.isArray(req.body && req.body.models) && !(req.body && req.body.fresh)) {
+    const models = req.body?.models;
+    const hasFiles = Array.isArray(req.body?.files) && req.body.files.length > 0;
+    let count = !hasFiles && Array.isArray(models) ? compare.modelsForTurn(models).length : 1;
+    if (!hasFiles && models === undefined && !req.body?.fresh) {
         try {
             const slug = req.body && req.body.slug || await vibe.current(req.user);
             const room = slug && await vibe.ownChat(slug, req.user);
-            if (room) count = Math.max(1, (await compare.settings(room)).models.length);
+            if (room) count = compare.modelsForTurn((await compare.settings(room)).models).length;
         } catch { /* the route below reports a storage error */ }
     }
     let remaining = Math.max(1, count);
@@ -68,11 +77,15 @@ const AUDIO_TYPES = ['audio/webm', 'audio/ogg', 'audio/mp4'];
 const personOnly = (req, res, next) => (req.authSource === 'api_token' || req.authSource === 'dock' ? res.status(403).json({ error: 'Vibe is for the person themself', code: 'vibe.person_only' }) : next());
 const zone = (tz) => { try { new Intl.DateTimeFormat('en-US', { timeZone: String(tz) }); return String(tz).slice(0, 64); } catch { return null; } };
 const at = (ts) => { const d = new Date(String(ts || '').includes('T') ? ts : `${String(ts || '').replace(' ', 'T')}Z`); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
-// A Vibe message: its text, and what Vibe really did for the person (the chips; server/rooms/vibe-results.js).
-const wire = (m) => {
+// A Vibe message: its text, what Vibe really did for the person (the chips; server/rooms/vibe-results.js), and its
+// receipt (12-22: the Dock showed only a refusal's reason, never the receipt /vibe folds under it). The receipt is
+// read from the row as /vibe reads it; a row kept before receipts, or one whose receipt does not read, has none.
+// hows: the receipts how.forMessages read for these rows, so an agent task's answer carries its task's receipt too.
+const wire = (m, hows = null) => {
     const results = vibeResults.list(m.results);
+    const receipt = !m.ai_member_id ? null : hows ? (hows.get(Number(m.id)) || null) : how.ofMessage(m.how);
     return { id: Number(m.id), from: m.ai_member_id ? 'vibe' : 'you', text: String(m.message || ''), at: at(m.created_at),
-        ...(m.vibe_model ? { model: m.vibe_model } : {}), ...(results.length ? { results } : {}) };
+        ...(m.vibe_model ? { model: m.vibe_model } : {}), ...(results.length ? { results } : {}), ...(receipt ? { how: receipt } : {}) };
 };
 const chatOf = (room) => (room ? { slug: room.slug, name: room.name || 'Vibe', url: `https://openvibe.chat/vibe/${encodeURIComponent(room.slug)}` } : null);
 const siteOf = (req) => {
@@ -95,8 +108,9 @@ router.get('/chat', personOnly, async (req, res) => {
     const after = Number(req.query.after) || null;
     const rows = await rooms.history(room, after ? { after, limit: 50 } : { limit: 40 });
     const by = await compare.answers(room, rows.filter((m) => !m.ai_member_id).map((m) => Number(m.id)));
+    const hows = await how.forMessages(room, rows);
     return res.set('Cache-Control', 'private, no-store').json({ chat: { ...chatOf(room), persona: persona.wire(await persona.forRoom(room.id)), ...(await compare.settings(room)) },
-        messages: rows.filter((m) => !m.is_deleted).map((m) => ({ ...wire(m), ...(by.has(Number(m.id)) ? { answers: by.get(Number(m.id)) } : {}) })) });
+        messages: rows.filter((m) => !m.is_deleted).map((m) => ({ ...wire(m, hows), ...(by.has(Number(m.id)) ? { answers: by.get(Number(m.id)) } : {}) })) });
 });
 
 router.get('/conversations', personOnly, async (req, res) => {
@@ -239,7 +253,7 @@ router.post('/listen', personOnly, listened, audioBody, async (req, res) => {
     return res.set('Cache-Control', 'private, no-store').json({ text });
 });
 
-router.post('/ask', personOnly, (req, res, next) => (req.body && req.body.models !== undefined && !compare.modelIds(req.body.models)
+router.post('/ask', personOnly, (req, res, next) => (req.body && req.body.models !== undefined && !validSelection(req.body.models)
     ? res.status(422).json({ error: 'Choose one to three distinct models' }) : next()), answerLimit, async (req, res) => {
     const b = req.body && typeof req.body === 'object' ? req.body : {};
     const files = Array.isArray(b.files) ? b.files.slice(0, 11) : [];
@@ -248,7 +262,6 @@ router.post('/ask', personOnly, (req, res, next) => (req.body && req.body.models
     const message = typed || (files.length === 1 ? `(${String((files[0] && files[0].name) || 'a file').slice(0, 120)})` : files.length ? `(${files.length} files)` : '');
     if (!message) return res.status(422).json({ error: 'Write something first' });
     if (message.length > 8000) return res.status(422).json({ error: 'That is longer than Vibe reads in one message' });
-    if (b.models !== undefined && !compare.modelIds(b.models)) return res.status(422).json({ error: 'Choose one to three distinct models' });
     const timezone = zone(b.timezone);
     try {
         let room = b.slug ? await vibe.ownChat(String(b.slug), req.user) : null;
@@ -257,10 +270,12 @@ router.post('/ask', personOnly, (req, res, next) => (req.body && req.body.models
             const moved = last ? Date.parse(at(last.updated_at || last.last_message_at || last.created_at) || 0) : 0;
             if (last && Date.now() - moved < SIX_HOURS) room = last;
         }
-        if (!room && b.models && !files.length) {
+        const selected = files.length ? [] : b.models !== undefined ? compare.modelsForTurn(b.models)
+            : room ? compare.modelsForTurn((await compare.settings(room)).models) : [];
+        if (!room && selected.length) {
             room = await vibe.createRoom(req.user, message, { site: siteOf(req) });
             try {
-                const posted = await compare.ask(room, req.user, message, b.models, { system_prompt: b.system_prompt, temperature: b.temperature });
+                const posted = await compare.ask(room, req.user, message, selected, { system_prompt: b.system_prompt, temperature: b.temperature }, { newRoom: true });
                 return res.status(201).json({ chat: chatOf(room), message: wire(posted) });
             } catch (err) { await vibe.erase(room.id); throw err; }
         }
@@ -269,7 +284,6 @@ router.post('/ask', personOnly, (req, res, next) => (req.body && req.body.models
             const full = await vibe.ownChat(out.room.slug, req.user);
             return res.status(201).json({ chat: chatOf(full || out.room), message: wire(out.message) });
         }
-        const selected = files.length ? [] : b.models || (await compare.settings(room)).models;
         const posted = selected.length ? await compare.ask(room, req.user, message, selected,
             { ...(b.system_prompt === undefined ? {} : { system_prompt: b.system_prompt }), ...(b.temperature === undefined ? {} : { temperature: b.temperature }) })
             : await rooms.post(room, req.user, message, { timezone, files });

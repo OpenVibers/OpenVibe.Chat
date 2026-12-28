@@ -311,7 +311,9 @@ t('the home offers OpenVibe.Video\'s latest, and a pasted watch page plays its f
         if (u.pathname === '/api/v1/video/watchable' && u.searchParams.get('url') === PAGE) {
             return res.end(JSON.stringify({ kind: 'vod', title: 'Robots <3 paint', page_url: PAGE, file_url: FILE, thumbnail_url: 'https://openvibe.media/thumb/4242.jpg', duration_s: 3725 }));
         }
-        res.writeHead(404); res.end('{}');
+        // Video's own answer for private, processing, labelled and unknown alike (MediaHub server/video/pages.js).
+        res.writeHead(404, { 'content-type': 'application/problem+json' });
+        res.end(JSON.stringify({ type: 'https://openvibe.network/problems/video.not_watchable', title: 'Not watchable', status: 404, code: 'video.not_watchable' }));
     });
     await new Promise((r) => video.listen(0, '127.0.0.1', r));
     process.env.CHAT_PARTY_VIDEO_URL = `http://127.0.0.1:${video.address().port}`;
@@ -357,7 +359,7 @@ t('the home offers OpenVibe.Video\'s latest, and a pasted watch page plays its f
         // A private (or unknown) page is not made into a party.
         const refused = await raw('GET', `/new?media=${encodeURIComponent(PRIVATE)}`, { cookie: cookieOf(ann) });
         assert.strictEqual(refused.status, 303);
-        assert.match(String(refused.headers.location), /^\/\?error=That%20link%20is%20not%20a%20video/);
+        assert.match(decodeURIComponent(String(refused.headers.location)), /^\/\?error=That video can’t be watched together/);
 
         // Video down: the home still answers, without the grid.
         up = false;

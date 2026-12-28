@@ -77,10 +77,21 @@ function isEmbedded(req, config) {
 }
 
 /** Who may frame an embedded page: the site that signed it in (an ov_embed=1 from before 12-11: the core list). */
+const isPublicChannelPath = (path) => /^\/channel\/[A-Za-z0-9._-]{1,80}\/?$/.test(String(path || ''));
+
 function frameAncestorsFor(req, config) {
     const o = embedOriginOf(req, config);
-    if (!o) return null;
-    return o === 'legacy' ? embedOrigins(config) : [o];
+    if (o) return o === 'legacy' ? embedOrigins(config) : [o];
+    // No cookie stuck (a browser that keeps no cookies at all): the bootstrap lands the frame with
+    // oc_from=<the framing site>, and only a real iframe request may claim it — a forged oc_from
+    // names an ancestor the browser then insists on, which is exactly the framing site allowed, so
+    // nobody else gains a frame. Signed-in data still needs the ov_token cookie either way.
+    const dest = req && req.headers && String(req.headers['sec-fetch-dest'] || '');
+    if (dest === 'iframe' && isPublicChannelPath(req.path)) {
+        const from = allowedOrigin(req.query && req.query.oc_from, config);
+        if (from) return [from];
+    }
+    return null;
 }
 
 function mountAppEmbedPages(router, { viewerOf, config }) {
@@ -109,6 +120,7 @@ function mountAppEmbedPages(router, { viewerOf, config }) {
 <title>OpenVibe.Chat</title><link rel="stylesheet" href="${asset('chat.css')}"></head>
 <body class="oc-embedded oc-embed-boot"><main id="oc-embed-boot" data-path="${esc(path)}">
 <p class="oc-embed-wait" role="status">Opening OpenVibe.Chat…</p>
+<div class="oc-embed-trouble" role="alert" hidden><p><b>Chat is not answering.</b></p><p>It keeps trying by itself.</p><button type="button" class="oc-embed-retry">Try again</button></div>
 <p class="oc-embed-fallback" hidden>This browser keeps no sign-in inside another site. <a href="${esc(config.web.baseUrl)}${esc(path)}" target="_blank" rel="noopener">Open OpenVibe.Chat</a></p>
 </main><script src="${asset('embed-app.js')}"></script></body></html>`);
     });

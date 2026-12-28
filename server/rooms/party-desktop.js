@@ -7,7 +7,7 @@ const contracts = require('openvibe-contracts');
 const config = require('../config');
 const db = require('../db/database');
 const { keys } = require('../net/service-auth');
-const { iceServers } = require('../net/turn');
+const { iceServers, turnUrlParts } = require('../net/turn');
 const controlLease = require('./control-lease');
 const rooms = require('./rooms');
 const parties = require('./parties');
@@ -62,7 +62,10 @@ async function claim({ node, row, party }, port) {
     const turn = iceServers(`p${row.id}`, undefined, Date.now(), 24 * 3600);
     const ice = turn.iceServers;
     if (!turn.ephemeral) throw new parties.PartyError(503, 'party.turn_unavailable', 'The party TURN relay needs short-lived credentials');
-    if (!ice.some((x) => String(x.urls).startsWith('turns:') && String(x.urls).includes(':443'))) {
+    // TURN over TLS on exactly port 443 (a viewer's network may allow nothing else): :4430 or :44300 is not 443,
+    // and a turns: URL without a port means 5349.
+    const on443 = (x) => [].concat(x.urls || []).some((u) => { const p = turnUrlParts(u); return !!p && p.scheme === 'turns' && p.port === 443; });
+    if (!ice.some(on443)) {
         throw new parties.PartyError(503, 'party.turn_unavailable', 'The party TURN relay is not available over TLS on port 443');
     }
     const host = await db.get('SELECT username FROM ctx_users WHERE subject_id = ? LIMIT 1', [party.host_subject]);

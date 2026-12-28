@@ -35,9 +35,12 @@ router.get('/:username/memory', optionalAuth, async (req, res) => {
             await memory.forget(user.id, false);
             return res.json({ username: user.username, level, channel: req.query.channel || null, entries: [], opted_out: false, enabled: memory.ENABLED });
         }
+        // Private notes: only the person reads them, not the channel's owner, not Live's search or its AI (they read as strangers).
+        const shown = await memory.shownTo(user.id, self ? user.id : null);
         return res.json({ username: user.username, level, channel: req.query.channel || null,
-            entries: await memory.read(user.id, { channelId, level, privateView: full }),
-            opted_out: await memory.optedOut(user.id), enabled: memory.ENABLED });
+            entries: shown ? await memory.read(user.id, { channelId, level, privateView: full }) : [],
+            opted_out: await memory.optedOut(user.id), enabled: memory.ENABLED,
+            ...(self ? { visibility: await memory.visibility(user.id) } : {}) });
     } catch (err) { console.warn('[PersonMemory] read:', err.message); return res.status(500).json({ error: 'Memory unavailable' }); }
 });
 
@@ -56,9 +59,16 @@ router.put('/:username/memory/preferences', express.json({ limit: '4kb' }), requ
     try {
         const user = await person(req, res); if (!user) return;
         if (Number(req.user.id) !== Number(user.id)) return res.status(403).json({ error: 'Only this person can change memory preferences' });
+        res.set('Cache-Control', 'no-store');
+        // { visibility: 'public' | 'private' | 'off' }, or the older { opted_out } (true is off, false is back on, as public).
+        const choice = req.body?.visibility;
+        if (choice !== undefined) {
+            if (!['public', 'private', 'off'].includes(choice)) return res.status(400).json({ error: 'visibility must be public, private or off' });
+            await memory.setVisibility(user.id, choice);
+            return res.json({ visibility: choice, opted_out: choice === 'off' });
+        }
         if (typeof req.body?.opted_out !== 'boolean') return res.status(400).json({ error: 'opted_out must be a boolean' });
         await memory.forget(user.id, req.body.opted_out);
-        res.set('Cache-Control', 'no-store');
         return res.json({ opted_out: req.body.opted_out });
     } catch (err) { return res.status(500).json({ error: 'Could not change memory preferences' }); }
 });

@@ -24,9 +24,11 @@ t('/web asset: immutable only at its own ?v=, the module window otherwise', asyn
     assert.strictEqual(await cacheOf('/web/chat.css'), 'public, max-age=300, stale-while-revalidate=300', 'no ?v= is not immutable');
 });
 
-t('robots.txt and a public page carry the module\'s HTML policy', async () => {
+t('robots.txt carries the module\'s HTML policy; a page is never public, /updates included (plan 142)', async () => {
     assert.strictEqual(await cacheOf('/robots.txt'), 'public, max-age=3600, stale-while-revalidate=3600');
-    assert.strictEqual(await cacheOf('/updates'), 'public, max-age=300, stale-while-revalidate=3600');
+    // /updates said `public, max-age=300` for whoever asked, a signed-in person's page (name, counts) too. A page is
+    // drawn for its reader, so a guest's revalidates in the browser alone and nobody's is kept by a shared cache.
+    assert.strictEqual(await cacheOf('/updates'), 'private, no-cache');
 });
 
 t('a personalised answer is private, no-store', async () => {

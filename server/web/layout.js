@@ -19,6 +19,77 @@ const INSTALL_LINKS = [
     `<link rel="manifest" href="${ovServe.manifestUrl('chat')}">`,
 ].join('\n');
 const frame = require('openvibe-shared/frame');
+const lookBoot = require('openvibe-shared/look-boot');
+// The look before first paint (the owner, 12-25: openvibe.party's pages flashed, and Chat's: the same page shell).
+// theme-loader.js loads deferred, so the head starts with one script that paints what the loader is about to paint:
+// - Shared's look-boot: the look this browser last painted here (ov_paint, which theme-loader.js writes after every
+//   paint), or the one a link from another OpenVibe page carried (?ov_look=).
+// - theme-loader.js takes the theme and the display (ov_display: a season, light or dark by the device, change the
+//   colours too) from a link each on its own, the link's only when its date is later (adoptLook). The first paint
+//   shows the one record that already is that look, read for each pair: here's theme and display: this site's own
+//   (ov_paint, look-boot reads the address as if it had no ov_look). The link's both: the link's paint. Mixed, with one
+//   built-in theme on both sides (Vibe here and there): the paint of the side whose display wins is that look (the
+//   link's display, turned seasons off: the link; here's: ov_paint). Mixed with two themes no record is that look:
+//   here's theme with the link's newer display paints only the theme picked here (the ov_theme script below, no
+//   season or mode a stale ov_paint still carries); the link's newer theme with here's display keeps the link's paint
+//   (the theme that will show; the loader then sets this site's display).
+// - Shared's ov_theme script (the theme the visitor picked, from its head tags) runs only when look-boot painted
+//   nothing: no ov_paint yet, a season whose dates are over (look-boot leaves it for the loader), a record with no
+//   colour. It never paints over what look-boot painted, and it is taken out of the head tags so it runs only here.
+let THEME_JS = '';
+const FRAME_HEAD = appIcon.headTags({ site: 'network' }).replace(/<script>([\s\S]*?)<\/script>/, (m, js) => { THEME_JS = js; return ''; });
+// A link's paint is what its tab showed, and a tab trying a theme (?ov-try=, the gallery's preview) shows that theme
+// while the link names the saved one (theme-loader.js lookToken: t is _shown.id, p the painted page). The loader here
+// never paints the preview, so where the rule above takes the link's paint, it is taken only when it is a paint of the
+// link's theme (Y): a season's (a preview clears data-ov-season), the theme itself, or, on Auto (the display that
+// wins: the link's when it is newer and carries one, else this site's), its other half (PAIRS, read from the pinned
+// loader; a theme without one gives way to the default's half) in this device's light or dark. A preview of Vibe from
+// a tab on Paper painted Vibe's dark colours here until the loader settled on Paper (review of #1143).
+// A newer custom theme on a link is kept by the loader with the link's painted colours as its own (adoptLook: more than
+// eight safe colours, an id it accepts), a preview's too, so when that theme is what this page shows (Manual, or on Auto
+// its mode is this device's: MODES, else its --color-scheme) the link's paint is the finished page's (Z). A newer
+// customized Ocean Deep on Manual, followed from a tab previewing Paper, must paint Paper (review of #1143).
+// A paint that names another theme than these is not taken: this browser's last paint, as before a link. A paint that
+// names no theme (no data-theme) is left to the rule above. Should the loader's PAIRS, MODES or look-boot's colour test
+// not be readable, of a paint that names a theme only what can still be told is taken (the theme itself or a season).
+const LOADER_SRC = (() => { try { return fs.readFileSync(require.resolve('openvibe-shared/theme-loader'), 'utf8'); } catch { return ''; } })();
+const PAIRS = (() => {
+    try {
+        const m = LOADER_SRC.match(/const PAIRS = (\{[^}]+\});/), d = LOADER_SRC.match(/const DEFAULT_ID = '([a-z0-9-]+)';/);
+        const pairs = JSON.parse(m[1].replace(/'/g, '"'));
+        return d && pairs[d[1]] ? { pairs, def: d[1] } : null;
+    } catch { return null; }
+})();
+const MODES = (() => {
+    try { return JSON.parse(LOADER_SRC.match(/const MODES = (\{[^}]+\});/)[1].replace(/'/g, '"')); } catch { return null; }
+})();
+const SAFE_COLOUR = (lookBoot.BOOT.match(/,ok=(\/\^[^\n]*?\$\/i),m=/) || [])[1] || 'null';
+const SCHEME_AT = lookBoot.KEYS.indexOf('--color-scheme');
+const PAINT_OF_LINK = "if(loc===location){var E=L.d&&typeof L.d==='object',"
+    + "sc=function(o){return o&&typeof o==='object'&&(o.scheme==='auto'||o.scheme==='manual')?o.scheme:''},"
+    + "U=((E&&ld&&sc(L.d))||sc(D)||'manual')==='auto',"
+    + "W=U&&typeof matchMedia==='function'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):'',"
+    + "A=L.p&&typeof L.p==='object'&&L.p.a&&typeof L.p.a==='object'?L.p.a:{},x=A['data-theme'],M=A['data-theme-mode'],"
+    + `F=${PAIRS ? JSON.stringify(PAIRS.pairs) : 'null'},`
+    + "Y=typeof x==='string'&&!!L.t&&(!!A['data-ov-season']||(x===L.t&&!U)||(U&&(!W||!M||M===W)&&(x===L.t||!!F&&(F[L.t]?x===F[L.t]"
+    + `:(x===${JSON.stringify(PAIRS ? PAIRS.def : '')}||x===${JSON.stringify(PAIRS ? PAIRS.pairs[PAIRS.def] : '')}))))),`
+    + `O=${MODES ? JSON.stringify(MODES) : 'null'},K=${JSON.stringify(lookBoot.KEYS)},ok=${SAFE_COLOUR},`
+    + "B=L.p&&typeof L.p==='object'&&Array.isArray(L.p.k)?L.p.k:null,c=0,i,"
+    + "Z=!!L.c&&ta>at&&!!B&&!!ok&&/^[a-z0-9][a-z0-9-]{0,63}$/.test(String(L.t||''))"
+    + `&&(!U||!!O&&(O[L.t]||(String(B[${SCHEME_AT}]||'')==='light'?'light':'dark'))===(W||'dark'));`
+    + "if(Z)for(i=0;i<K.length;i++)if(String(B[i]||'')&&ok.test(String(B[i]||'')))c++;if(c<9)Z=false;"
+    + "if(typeof x==='string'&&!Y&&!Z)loc={search:''}}";
+// Only a link both look-boot and the loader read (after an OpenVibe page, version 1) is weighed: any other is no link.
+const LINK_IF_NEWER = "ls=localStorage;var m=/[?&]ov_look=([^&#]+)/.exec(location.search);"
+    + "if(m&&m[1].length<4000&&document.referrer&&/(^|\\.)(openvibe\\.[a-z]{2,12}|openre\\.stream)$/i.test(new URL(document.referrer).hostname)){"
+    + "var L=JSON.parse(atob(decodeURIComponent(m[1]).replace(/-/g,'+').replace(/_/g,'/')));if(!L||L.v!==1)throw 0;var "
+    + "T=JSON.parse(localStorage.getItem('ov_theme')||'null'),at=T&&Number(T.at)>0?Number(T.at):0,ta=Number(L&&L.ta)||0,now=Date.now();if(ta>now+60000)ta=now;"
+    + "var D=JSON.parse(localStorage.getItem('ov_display')||'null'),dl=D&&Number(D.at)>0?Number(D.at):0,da=Number(L&&L.da)||0;if(da>now+60000)da=now;"
+    + "var id=T&&String(T.id||T.slug||''),same=!!id&&!T.custom&&!L.c&&id===String(L.t||''),ld=da>dl;"
+    + "if(at>ta){if(!ld)loc={search:''};else if(!same){loc={search:''};ls={getItem:function(){return null}}}}"
+    + "else if(at===ta){if(dl>da)loc={search:''}}else if(dl>da&&same)loc={search:''};" + PAINT_OF_LINK + "}";
+const LOOK_BOOT = `<script>(function(){var d=document.documentElement,n=d.style.length,loc=location,ls;try{${LINK_IF_NEWER}}catch(e){}`
+    + `(function(location,localStorage){${lookBoot.BOOT}})(loc,ls);if(d.style.length>n)return;${THEME_JS}})();</script>`;
 
 const SITE_NAME = 'OpenVibe.Chat';
 const NETWORK_URL = 'https://openvibe.network';
@@ -33,6 +104,15 @@ try {
         VIEWS_SCRIPT = `<script src="${ovServe.url('ov-views.js')}" defer></script>`;
     }
 } catch { /* the shared package is required elsewhere; without it there is no views script */ }
+// Shared scrollbars (plan-chat-overhaul-1216 section 4): ov-scroll.js auto-scans [data-ov-scroll]
+// elements (the shell's rail, side, members and page columns carry overlay) and attaches later
+// markup itself. Loaded on every page like ov-views; without the attribute nothing attaches.
+let SCROLL_SCRIPT = '';
+try {
+    if (fs.existsSync(path.join(path.dirname(require.resolve('openvibe-shared/package.json')), 'ov-scroll.js'))) {
+        SCROLL_SCRIPT = `<script src="${ovServe.url('ov-scroll.js')}" defer></script>`;
+    }
+} catch { /* without the shared package there are no shared scrollbars */ }
 // The site's own places (the owner, 2026-10-28: "reanalyze all the nav bars… redundant… not front facing of what the
 // important stuff is"): the five people use every visit carry an icon, the rest fold into the navbar's More (Shared
 // 4.22). Search is the menu's orb by the logo and what shipped is the footer's.
@@ -146,7 +226,10 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
         // (Shared ov-composer.js); without it every DM and room attachment failed as "The file did not upload" (12-13).
         `connect-src 'self' ${wsOrigin} https://openvibe.chat https://openvibe.media https://openvibe.actor https://openvibe.network https://openvibe.quest wss://openvibe.network https://openvibe.events wss://openvibe.events https://cloudflareinsights.com`,
         // A workspace room's shared screen: a screen share page from OpenVibe.Bot (rooms.screen_url).
-        `frame-src 'self' https://openvibe.bot https://*.openvibe.link https://openvibe.network${partyProviders ? ' https://www.youtube-nocookie.com https://player.twitch.tv https://embed.twitch.tv' : ''}`,
+        // https://openvibe.chat: the shared mini-player's chat embeds Chat's channel room on every site
+        // it follows people to — on Chat's other host (openvibe.party, the party pages) 'self' is the
+        // party origin, so the Chat frame needs naming here too (Shared #933 review).
+        `frame-src 'self' https://openvibe.bot https://openvibe.chat https://*.openvibe.link https://openvibe.network${partyProviders ? ' https://www.youtube-nocookie.com https://player.twitch.tv https://embed.twitch.tv' : ''}`,
         // In another OpenVibe site's frame (app-embed-pages.js): those sites; otherwise this one only.
         `frame-ancestors ${frameAncestors}`,
         "base-uri 'self'",
@@ -157,7 +240,7 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
 
 /**
  * o: title, description, path, robots (required), body, active, actor, config, page (JSON for chat.js), nonce (the
- * response's CSP nonce: every inline <script> carries it),
+ * response's CSP nonce: every inline <script> carries it), train (false: a person on the page said no to AI training),
  * prefs (the person's chat preferences: timestamps, compact, font_scale, show_badges), counts (unread
  * rooms/messages for the navigation), script / callScript / ringScript (public/web/chat.js, call.js, ring.js: a call
  * coming in, on every page of a signed-in person while calls are on), app (Vibe's full-window app, server/web/vibe-pages.js:
@@ -165,7 +248,7 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
  * thread.css, kit-web.js and ov-thread.js; Vibe's pages and the support inbox), canvas (openvibe-shared's ov-canvas.js
  * on Vibe's chat pages: the agent's panel beside the chat, plan HO9), appScript and appStyle (the app's own
  * script and stylesheet instead of vibe.js and vibe.css: inbox.js and inbox.css), feedView
- * (a feed's card on the page: feed-view.css + feed-view.js, server/feeds/), scripts (more of
+ * (a feed's card on the page: Shared's ov-feed + feed-view.css + feed-view.js, server/feeds/), scripts (more of
  * public/web's scripts by name, e.g. support.js), player (Shared's player.css + player.js: the network's video
  * player, for the pages that carry a video), footer ('full', the default, on front pages, directories and docs;
  * 'compact', one quiet line, on pages people work in: a room, a channel, a conversation, a task, settings),
@@ -173,7 +256,8 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
  * pick block is written for the page, because there is one per block), site ({ name, service, links }: a page served
  * on another of Chat's hosts, openvibe.party, in the same Frame under its own name), mainAttrs (attributes for the
  * <main>, e.g. openvibe.party's data-party="<slug>"), party (a watch party's page: Shared's player.css/player.js and
- * ov-sync.js, then public/web/party.css and party.js, Opus's design).
+ * ov-sync.js, then public/web/party.css and party.js, Opus's design), canonical: false (no canonical link or og:url:
+ * a party's address carries its key, and a phone's Share would send the bare one).
  */
 function renderPage(o) {
     const { config } = o;
@@ -185,8 +269,11 @@ function renderPage(o) {
     // fullTitle: a page that names the site itself (the front page) takes no suffix.
     const title = o.fullTitle || (o.title ? `${o.title} · ${siteName}` : siteName);
     let head = sharedSeo.headTags({
-        title, description: o.description || DEFAULT_DESCRIPTION, canonical: `${config.web.baseUrl}${o.path || '/'}`,
+        title, description: o.description || DEFAULT_DESCRIPTION, canonical: o.canonical === false ? undefined : `${config.web.baseUrl}${o.path || '/'}`,
         robots: o.robots, siteName, type: 'website', jsonLd: o.jsonLd,
+        // train: given only by a page that asked (the chat log, server/archive/ai-training.js); anything but true adds
+        // noai, noimageai. Not given keeps the site's default.
+        ...(Object.hasOwn(o, 'train') ? { train: o.train } : {}),
         // Indexable pages share the site's card (openvibe-shared/social); private ones advertise nothing.
         image: /^index/.test(o.robots) ? social.url('chat') : undefined, imageAlt: /^index/.test(o.robots) ? siteName : undefined,
     });
@@ -203,19 +290,22 @@ function renderPage(o) {
     // 'none': the app shell's own pages (the plan, 2026-11-09, stage V2) have no footer: the conversation
     // fills the screen, and the phone's bottom bar is Shared's app bar.
     const footerVariant = o.footer === 'compact' ? 'compact' : (o.footer === 'none' ? 'none' : 'full');
+    const personCard = o.script && ['global', 'room', 'dm'].includes(o.page?.view);
     const html = `<!DOCTYPE html>
 <html lang="en"${o.embedded ? ` data-embed-origins="${esc((o.embedOrigins || []).join(' '))}"` : ''}>
 <head>
 <meta charset="utf-8">
+${LOOK_BOOT}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 ${head}
-${appIcon.headTags({ site: 'network' })}
+${FRAME_HEAD}
 ${INSTALL_LINKS}
 <link rel="stylesheet" href="${asset('chat.css')}">
 ${chatAiMark ? `<link rel="stylesheet" href="${ovServe.url('chat-ai-mark.css')}">` : ''}
 <link rel="stylesheet" href="${ovServe.url('messages.css')}">
 ${o.shell ? `<link rel="stylesheet" href="${asset('chat-shell.css')}">` : ''}
 <link rel="stylesheet" href="${ovServe.url('items.css')}">
+<script src="${ovServe.url('items.js')}" defer></script>
 ${o.showcase ? `<link rel="stylesheet" href="${ovServe.url('showcase.css')}">` : ''}
 ${o.upload ? `<link rel="stylesheet" href="${ovServe.url('ov-upload.css')}">` : ''}
 ${(o.inlineStyles || []).map((css) => `<style>${css}</style>`).join('\n')}
@@ -223,18 +313,20 @@ ${o.kit || o.shell ? `<link rel="stylesheet" href="${ovServe.url('kit.css')}">` 
 ${o.kit ? `<link rel="stylesheet" href="${ovServe.url('thread.css')}">` : ''}
 ${String(o.body || '').includes('data-ai-choice') ? `<link rel="stylesheet" href="${ovServe.url('ov-ai-choice.css')}">\n<script src="${ovServe.url('ov-ai-choice.js')}" defer></script>` : ''}
 ${o.app || o.appStyle ? `<link rel="stylesheet" href="${asset(o.appStyle || 'vibe.css')}">` : ''}
-${o.feedView ? `<link rel="stylesheet" href="${asset('feed-view.css')}">\n<script src="${asset('feed-view.js')}" defer></script>` : ''}
+${o.feedView ? `<link id="ovfeed-css" rel="stylesheet" href="${ovServe.url('ov-feed.css')}">\n<link rel="stylesheet" href="${asset('feed-view.css')}">\n<script src="${ovServe.url('ov-feed.js')}" defer></script>\n<script src="${asset('feed-view.js')}" defer></script>` : ''}
 ${o.partyHome ? `<link rel="stylesheet" href="${asset('party-home.css')}">` : ''}
 ${o.player ? `<link rel="stylesheet" href="${ovServe.url('player.css')}">\n<script src="${ovServe.url('player.js')}" defer></script>` : ''}
 ${o.party ? `<link rel="stylesheet" href="${ovServe.url('player.css')}">\n<link rel="stylesheet" href="${asset('party.css')}">\n<script src="${ovServe.url('player.js')}" defer></script>\n<script src="${ovServe.url('ov-sync.js')}" defer></script>\n<script src="${asset('party-providers.js')}" defer></script>\n<script src="${asset('party-provider-sync.js')}" defer></script>\n<script src="${asset('party.js')}" defer></script>` : ''}
 ${o.script || o.app ? `<script src="${asset('agent-run-card.js')}" defer></script>` : ''}
 ${String(o.body || '').includes('id="oc-compose"') || o.app ? `<script src="${ovServe.url('messages.js')}" defer></script>` : ''}
 ${String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-feed') || o.app ? `<link rel="stylesheet" href="${ovServe.url('ov-linkcard.css')}">\n<script src="${ovServe.url('ov-linkcard.js')}" defer></script>` : ''}
-${String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-feed') ? `<script src="${ovServe.url('user-card.js')}" defer></script>\n` : ''}${String(o.body || '').includes('id="oc-compose"') ? `<script src="${ovServe.url('ov-composer.js')}" defer></script>\n<script src="${asset('composer.js')}" defer></script>` : ''}
+${personCard || String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-feed') ? `<script src="${ovServe.url('user-card.js')}" defer></script>\n` : ''}${personCard ? `<script src="${ovServe.url('ov-user.js')}" defer></script>\n` : ''}${String(o.body || '').includes('id="oc-compose"') ? `<script src="${ovServe.url('ov-composer.js')}" defer></script>\n<script src="${asset('composer.js')}" defer></script>` : ''}
 ${(o.scripts || []).map((n) => `<script src="${asset(n)}" defer></script>`).join('\n')}
 <script src="${ovServe.url('theme-loader.js')}" defer></script>
-${o.script && o.page?.view === 'global' ? `<script src="${ovServe.url('ov-glyphs.js')}" defer></script>` : ''}
+${personCard ? `<script src="${ovServe.url('ov-glyphs.js')}" defer></script>` : ''}
+${o.script || o.app ? `<script src="${ovServe.url('ov-home.js')}" defer></script>` : ''}
 ${VIEWS_SCRIPT}
+${SCROLL_SCRIPT}
 ${o.embedded ? `<script src="${asset('embed-app.js')}"></script>` : `<script src="${ovServe.url('navbar.js')}" defer></script>`}
 ${String(o.body || '').includes('data-ov-machines') ? '<script src="/shared/machines.js" defer></script>' : ''}
 <script src="${ovServe.url('footer.js')}" defer></script>
@@ -242,13 +334,14 @@ ${o.script && chatAiMark ? `<script src="${ovServe.url('chat-ai-mark-client.js')
 ${o.page?.roomCards ? `<script src="${asset('global-room-feed.js')}" defer></script>` : ''}
 ${o.script ? `<script src="${asset('chat-history.js')}" defer></script>
 <script src="${asset('chat.js')}" defer></script>` : ''}
-${o.shell ? `<script src="${asset('chat-shell.js')}" defer></script>` : ''}
+${(o.shell || o.page?.roomCards) ? `<script src="${asset('chat-shell.js')}" defer></script>` : ''}
 ${o.callScript ? `<script src="${asset('call.js')}" defer></script>` : ''}
 ${o.ringScript ? `<script src="${asset('ring.js')}" defer></script>` : ''}
 ${o.kit ? `<script src="${ovServe.url('kit-web.js')}" defer></script>\n<script src="${ovServe.url('ov-thread.js')}" defer></script>` : ''}
 ${o.canvas ? `<script src="${ovServe.url('ov-canvas.js')}" defer></script>` : ''}
 ${o.upload ? `<script src="${ovServe.url('ov-upload.js')}" defer></script>` : ''}
 ${o.app ? `<script src="${asset('vibe-md.js')}" defer></script>\n<script src="${asset(o.appScript || 'vibe.js')}" defer></script>` : ''}
+${String(o.body || '').includes('data-vb-speak') ? `<script src="${ovServe.url('ov-speak.js')}" defer></script>\n<script src="${asset('vibe-speak.js')}" defer></script>` : ''}
 </head>
 <body class="${[cls, o.app ? 'oc-app-body' : '', o.embedded ? 'oc-embedded' : ''].filter(Boolean).join(' ')}"${scale}>
 <a class="oc-skip" href="#main">Skip to content</a>
@@ -270,4 +363,23 @@ document.addEventListener('DOMContentLoaded', function () {
     return o.nonce ? html.replace(/<script>/g, `<script nonce="${o.nonce}">`) : html;
 }
 
-module.exports = { renderPage, contentSecurityPolicy, inlineScriptHashes, SPECULATION_RULES, asset, assetVersion, esc, SITE_NAME, DEFAULT_DESCRIPTION, NETWORK_URL };
+/**
+ * Terms, privacy and DMCA for this site (openvibe-shared/legal, the Frame's footer links them): Shared's page with the
+ * same first paint as renderPage's pages. Its own ov_theme script (Shared's head tags) is swapped for LOOK_BOOT, which
+ * runs that script only when look-boot painted nothing, so it cannot paint over the kept look; a page without it gets
+ * LOOK_BOOT before its deferred theme loader. Anything that is not that page (open stats' JSON) passes as it is.
+ */
+function legalPages() {
+    const legal = require('openvibe-shared/legal');
+    const ovLegal = legal.handler({ id: 'chat', service: 'chat', host: 'openvibe.chat', name: SITE_NAME, profile: 'ugc' });
+    const at = '<script src="/shared/theme-loader.js" defer></script>';
+    const themeTag = THEME_JS ? `<script>${THEME_JS}</script>` : '';
+    const withBoot = (body) => (themeTag && body.includes(themeTag) ? body.replace(themeTag, () => LOOK_BOOT) : body.replace(at, () => LOOK_BOOT + at));
+    return function chatLegal(req, res, next) {
+        const send = res.send.bind(res);
+        res.send = (body) => send(typeof body === 'string' && body.includes(at) ? withBoot(body) : body);
+        return ovLegal(req, res, next);
+    };
+}
+
+module.exports = { renderPage, legalPages, contentSecurityPolicy, inlineScriptHashes, SPECULATION_RULES, asset, assetVersion, esc, SITE_NAME, DEFAULT_DESCRIPTION, NETWORK_URL };

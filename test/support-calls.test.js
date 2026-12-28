@@ -80,6 +80,39 @@ t('one of the people starts a call; the visitor and the people join, nobody else
     for (const ws of [visitor, agent]) ws.close();
 });
 
+t('someone the owner removes leaves the open call at once, and one removed while joining does not get in', async () => {
+    const inboxes = require('../server/inbox/inbox');
+    assert.strictEqual((await agentsApi('POST', `/${inbox.id}/conversations/${cid}/call`, bob)).status, 200);
+    const visitor = await join(`support-${cid}`, { first: { type: 'support-visitor', token } });
+    const agent = await join(`support-${cid}`, { bearer: bob.token });
+    assert.strictEqual(agent.first.type, 'welcome');
+
+    // Cat's door says yes; the owner's removal then commits before Cat is in the call.
+    assert.strictEqual((await agentsApi('POST', `/${inbox.id}/members`, ann, { username: 'cat' })).status, 200);
+    const real = inboxes.access;
+    let raced = false;
+    inboxes.access = async (box, user) => {
+        const a = await real(box, user);
+        if (!raced && user && Number(user.id) === cat.id) { raced = true; await inboxes.removeMember(box, { id: ann.id }, cat.id); }
+        return a;
+    };
+    let late;
+    try { late = await join(`support-${cid}`, { bearer: cat.token }); } finally { inboxes.access = real; }
+    assert.ok(raced, 'the removal ran between the door and the call');
+    assert.strictEqual(late.first.type, 'error', JSON.stringify(late.first));
+    late.close();
+
+    assert.strictEqual((await agentsApi('DELETE', `/${inbox.id}/members/${bob.id}`, ann)).status, 200);
+    await agent.wait((m) => m.type === 'kicked');
+    await visitor.wait((m) => m.type === 'peer-left' && m.peerId === agent.first.peerId);
+    const again = await join(`support-${cid}`, { bearer: bob.token });
+    assert.strictEqual(again.first.type, 'error', 'and cannot come back');
+    again.close();
+    assert.deepStrictEqual(await widget('/call/end', { token }), { ended: true });
+    for (const ws of [visitor, agent]) ws.close();
+    assert.strictEqual((await agentsApi('POST', `/${inbox.id}/members`, ann, { username: 'bob' })).status, 200);
+});
+
 t('resolving ends a call; a resolved conversation cannot be called; the pages carry the call', async () => {
     await agentsApi('POST', `/${inbox.id}/conversations/${cid}/call`, bob);
     const visitor = await join(`support-${cid}`, { first: { type: 'support-visitor', token } });

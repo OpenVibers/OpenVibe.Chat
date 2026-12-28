@@ -7,7 +7,9 @@
  *
  *   network.account.export_requested  Chat's part (POST /internal/account-exports/:id/parts with a service token):
  *                                     their chat, room and direct messages, conversations and rooms, calls, blocks,
- *                                     emotes and sounds, and the moderation actions taken on them.
+ *                                     emotes and sounds, the moderation actions taken on them, the chat assistant's
+ *                                     profile of them, their archive opt-out and relayed-name claims, and what they
+ *                                     wrote in a service's ticket conversation.
  *   network.account.deleted           what the subject (and the accounts merged into it) wrote or set up goes:
  *                                     - chat, room and direct messages they sent, their DM memberships (a
  *                                       conversation left with nobody goes), room memberships and attachments;
@@ -17,13 +19,18 @@
  *                                     - their channel's emotes, sounds, moderators, first-chat stats and audio
  *                                       requests, their tags, and the AI summaries and timeline about them;
  *                                     - the channel, stream and user mirrors of their Live account (the user mirror
- *                                       stays as a tombstone).
- *                                     Moderation actions stay as recorded. Chat owns the six chat tables
- *                                     (channel_moderators, channel_moderation_settings, emotes, user_tags,
- *                                     chat_ai_summaries, chat_timeline_events, C-04 done) and erases them all here.
+ *                                       stays as a tombstone);
+ *                                     - ticket conversations they wrote in as the ticket's person; their replies
+ *                                       in others' tickets stay without their subject.
+ *                                     Moderation actions stay as recorded, and so do their archive opt-out and
+ *                                     relayed-name claims (they keep them out of the archive and AI training).
+ *                                     Chat owns the six chat tables (channel_moderators, channel_moderation_settings,
+ *                                     emotes, user_tags, chat_ai_summaries, chat_timeline_events, C-04 done) and
+ *                                     erases them all here.
  *                                     Chat then confirms with counts.
  */
 const db = require('../db/database');
+const { publicMetadataString } = require('./public-rows');
 
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const EXPORT_RE = /^exp_[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -35,8 +42,9 @@ const ROW_LIMIT = 5000;
 // @ids their Live user ids (either can be empty: `= ANY('{}')` matches nothing).
 
 /** The Live user ids of these subjects (Chat's ctx_users mirror). */
+const LIVE_IDS = 'SELECT id FROM ctx_users WHERE subject_id = ANY(@s)';
 async function liveIds(d, subjects) {
-    return (await d.prepare('SELECT id FROM ctx_users WHERE subject_id = ANY(?)').all(subjects)).map((r) => r.id);
+    return (await d.prepare(LIVE_IDS).all({ s: subjects })).map((r) => r.id);
 }
 
 // ── Export ─────────────────────────────────────────────────────
@@ -44,9 +52,13 @@ async function liveIds(d, subjects) {
 // [file, rows]: at most ROW_LIMIT + 1 of the most recent (highest key first; SQLite read these by rowid).
 const LIMIT = ROW_LIMIT + 1;
 const EXPORTS = [
+    ['speech_allowance.json', `SELECT retry_at FROM chat_speech_allowance WHERE subject = ANY(@s) LIMIT ${LIMIT}`],
     ['chat_messages.json', `SELECT * FROM chat_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
+    // The private retry UUID is protocol state, not exported. Only the sender receives their receipt metadata.
+    ['channel_send_receipts.json', `SELECT channel_user_id, message_id FROM channel_send_receipts WHERE user_id = ANY(@ids) ORDER BY message_id DESC LIMIT ${LIMIT}`],
     ['person_chat_memory.json', `SELECT * FROM person_chat_memory WHERE user_id = ANY(@ids) ORDER BY period_start DESC LIMIT ${LIMIT}`],
     ['person_chat_memory_settings.json', `SELECT * FROM person_chat_memory_settings WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
+    ['chat_ai_profile_checks.json', `SELECT checked_upto_id, checked_at FROM chat_ai_user_checks WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
     ['room_messages.json', `SELECT * FROM room_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
     ['vibe_canvases.json', `SELECT c.* FROM vibe_canvases c JOIN rooms r ON r.id = c.room_id WHERE r.owner_subject = ANY(@s) OR r.owner_id = ANY(@ids) ORDER BY c.updated_at DESC LIMIT ${LIMIT}`],
     ['vibe_canvas_versions.json', `SELECT v.* FROM vibe_canvas_versions v JOIN vibe_canvases c ON c.id = v.canvas_id JOIN rooms r ON r.id = c.room_id WHERE r.owner_subject = ANY(@s) OR r.owner_id = ANY(@ids) ORDER BY v.created_at DESC LIMIT ${LIMIT}`],
@@ -114,6 +126,14 @@ const EXPORTS = [
     // Which rooms they opened and on what day (views plan step 5). Room and day only; the anonymous hashed rows
     // (person starting with 'a:') are day-salted and cannot be tied to a person, so they are not exported or erased.
     ['room_opens.json', `SELECT room_key AS room, day FROM room_audience_opens WHERE person = ANY(@persons) ORDER BY day DESC, room_key ASC LIMIT ${LIMIT}`],
+    // The chat assistant's profile and timeline of them (server/ai/chat-ai.js, scope 'user', keyed by their Live id).
+    ['ai_profile.json', `SELECT "window", overview, memory_json, timeline_json, message_count, window_message_count, window_label, window_start, window_end, updated_at FROM chat_ai_summaries WHERE scope = 'user' AND subject_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
+    ['ai_timeline.json', `SELECT ts, label, detail, created_at FROM chat_timeline_events WHERE scope = 'user' AND subject_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
+    // The public archive: their opt-out, and the relayed names they claimed (never the code's hash).
+    ['archive_opt_out.json', `SELECT opted_out_at FROM archive_opt_outs WHERE subject_id = ANY(@s) LIMIT ${LIMIT}`],
+    ['relay_name_claims.json', `SELECT platform, name_key, created_at, expires_at, verified_at, notes, notes_since FROM relay_name_claims WHERE subject_id = ANY(@s) ORDER BY id DESC LIMIT ${LIMIT}`],
+    // What they wrote in a service's ticket conversation (server/chat/internal-tickets.js; author 'user:<subject>').
+    ['ticket_messages.json', `SELECT c.ticket_id, c.service, m.author_kind, m.body, m.created_at FROM ticket_messages m JOIN ticket_conversations c ON c.id = m.conversation_id WHERE m.author = ANY(@authors) ORDER BY m.id DESC LIMIT ${LIMIT}`],
 ];
 
 async function exportPart(d, subject) {
@@ -121,8 +141,16 @@ async function exportPart(d, subject) {
     const persons = [...new Set([`u:${subject}`, ...ids.map((id) => `u:${id}`)])];
     const files = []; const truncated = [];
     for (const [name, text] of EXPORTS) {
-        let rows = await d.prepare(text).all({ s: [subject], ids, persons });
-        if (name === 'chat_messages.json') rows = rows.map(db.chatMessageRow);
+        let rows = await d.prepare(text).all({ s: [subject], ids, persons, authors: [`user:${subject}`] });
+        if (name === 'chat_messages.json') {
+            rows = rows.map((row) => {
+                const out = db.chatMessageRow(row);
+                if (!Object.prototype.hasOwnProperty.call(out, 'metadata')) return out;
+                const clean = publicMetadataString(out.metadata);
+                if (clean === null) { delete out.metadata; return out; }
+                return { ...out, metadata: clean };
+            });
+        }
         if (name === 'moderation_on_you.json') rows = rows.map(({ actor_user_id, actor_subject_id, ...r }) => db.moderationRow(r));   // who acted is staff's, not theirs
         if (!rows.length) continue;
         if (rows.length > ROW_LIMIT) truncated.push(name);
@@ -135,6 +163,8 @@ async function exportPart(d, subject) {
 
 // [erased key, DELETE]: in this order, in one transaction.
 const ERASE_FIRST = [
+    [null, 'DELETE FROM chat_speech_allowance WHERE subject = ANY(@s)'],
+    [null, 'DELETE FROM channel_send_receipts WHERE user_id = ANY(@ids) OR channel_user_id = ANY(@ids)'],
     ['messages', 'DELETE FROM chat_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids)'],
     ['room_messages', 'DELETE FROM room_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids)'],
     ['direct_messages', 'DELETE FROM dm_messages WHERE sender_subject_id = ANY(@s) OR sender_id = ANY(@ids)'],
@@ -162,6 +192,7 @@ const ERASE_AFTER_ROOMS = [
     ['timeline', "DELETE FROM chat_timeline_events WHERE scope = 'user' AND subject_id = ANY(@ids)"],
     ['person_chat_memory', 'DELETE FROM person_chat_memory WHERE user_id = ANY(@ids)'],
     ['person_chat_memory_settings', 'DELETE FROM person_chat_memory_settings WHERE user_id = ANY(@ids)'],
+    ['ai_profile_checks', 'DELETE FROM chat_ai_user_checks WHERE user_id = ANY(@ids)'],
     ['tags', 'DELETE FROM user_tags WHERE user_id = ANY(@ids)'],
     ['moderator_roles', 'DELETE FROM channel_moderators WHERE user_id = ANY(@ids)'],
     ['pending_messages', 'DELETE FROM pending_ip_messages WHERE user_id = ANY(@ids)'],
@@ -217,6 +248,11 @@ const ERASE_AFTER_ROOMS = [
     [null, "DELETE FROM chat_app_deliveries WHERE EXISTS (SELECT 1 FROM chat_app_link_tokens t WHERE t.subject = ANY(@s) AND t.app = chat_app_deliveries.app AND t.service_user_id = chat_app_deliveries.message->>'userId')"],
     ['chat_app_links', 'DELETE FROM chat_app_link_tokens WHERE subject = ANY(@s)'],
     ['chat_app_approvals', 'DELETE FROM chat_app_callbacks WHERE subject = ANY(@s)'],
+    // A service's ticket conversation (server/chat/internal-tickets.js), as OpenVibe.Help erases its own tickets: a
+    // conversation they wrote in as the ticket's person goes with every message in it; a reply they wrote in someone
+    // else's ticket stays for that person, without their subject.
+    ['ticket_conversations', "DELETE FROM ticket_conversations WHERE id IN (SELECT conversation_id FROM ticket_messages WHERE author_kind = 'person' AND author = ANY(@authors))"],
+    [null, "UPDATE ticket_messages SET author = 'user:deleted' WHERE author = ANY(@authors)"],
 ];
 // Their channel (only when they have Live ids): emotes, sounds, moderators, stats, audio requests, the Live mirrors.
 const ERASE_CHANNEL = [
@@ -231,9 +267,98 @@ const ERASE_CHANNEL = [
     ['live_mirror', 'DELETE FROM ctx_managed_streams WHERE user_id = ANY(@ids)'],
 ];
 
+// The mirror of their Live account stays as a tombstone, without their name, picture or ban reason.
+const TOMBSTONE = "UPDATE ctx_users SET username = 'deleted-' || id, display_name = NULL, avatar_url = NULL, profile_color = NULL, ban_reason = NULL WHERE id = ANY(@ids)";
+
+// What test/account-data.test.js tells openvibe-sdk's uncovered() (plan W3-RIGHTS-01), beside the statements it is
+// about. `tables` are the tables this module exports or erases itself, each as { table, handles }: `handles` are the
+// columns a statement above finds the person's rows by (@s, @ids, @persons or @authors), directly or through the owner
+// of its inbox, room or canvas (openvibe-sdk 0.252.0 refuses a bare name). A person column of such a table that no
+// statement goes by is exempted below as 'table.column' with the reason. `taskKeyed` names a task child only where the
+// schema proves it: `key` is a foreign key to `parent` declared ON DELETE CASCADE, and the parent is in `tables` or is
+// itself a proven child; no bare name, which would prove nothing. `exempt` is table (or table.column) → why.
+const by = (cols, ...names) => names.map((table) => Object.freeze({ table, handles: Object.freeze(cols) }));
+const COVERAGE = Object.freeze({
+    tables: Object.freeze([
+        ...by(['created_by_subject', 'target_subject', 'created_by', 'target_user_id'], 'calls'),
+        ...by(['user_id', 'channel_id'], 'channel_moderators'),
+        ...by(['created_by_subject_id', 'created_by'], 'channel_sounds'),
+        ...by(['subject'], 'chat_app_callbacks', 'chat_app_link_tokens'),
+        // The speech allowance pause (migration 0154): when their spent AI allowance lets paid voices speak again.
+        ...by(['subject'], 'chat_speech_allowance'),
+        ...by(['subject_id', 'user_id'], 'chat_messages', 'dm_participants', 'room_messages'),
+        ...by(['created_by_subject', 'created_by'], 'chat_server_invites'),
+        ...by(['user_id', 'invited_by'], 'chat_stage_speakers'),
+        ...by(['user_id', 'actor_user_id'], 'chat_server_timeouts', 'chat_activity'),
+        ...by(['user_id', 'contact_id'], 'dm_contacts'),
+        ...by(['user_id'], 'chat_server_members', 'chat_command_poll_votes', 'chat_command_reminders',
+            'ctx_channels', 'ctx_managed_streams', 'ctx_streams',
+            'dm_view_defaults', 'dm_view_preferences', 'dm_link_preview_settings', 'emotes',
+            'person_chat_memory', 'person_chat_memory_settings', 'inbox_members', 'pending_ip_messages', 'room_members',
+            'global_reads', 'agent_room_poll_votes', 'room_message_reactions', 'chat_activity_notifications'),
+        ...by(['created_by'], 'room_hooks'),
+        // Signed-in rows are keyed u:<subject> and are exported (room and day only) and erased; the day-salted
+        // anonymous 'a:' hashes cannot be tied to anyone and stay as anonymous counters.
+        ...by(['person'], 'room_audience_opens'),
+        ...by(['user_id'], 'user_tags', 'vibe_asks', 'vibe_deliveries', 'vibe_memory', 'vibe_memory_off', 'vibe_own_engine', 'vibe_usage',
+            'vibe_model_preferences', 'vibe_import_notices'),
+        // A team's actions, saved replies and webhooks go with the inbox its owner erases; created_by is the team
+        // member who made one, kept on another person's inbox for that team (exempt below).
+        ...by(['inbox_id'], 'inbox_actions', 'inbox_saved_replies', 'inbox_webhooks'),
+        // The rooms they own: exported, and erased or left without an owner (erase() below). The parent of the canvases.
+        ...by(['owner_subject', 'owner_id'], 'rooms'),
+        // A canvas's versions are exported to the room's owner and go with the room (through vibe_canvases). They
+        // are here, not a task child: created_by is who wrote a version, a person column a link does not cover.
+        ...by(['canvas_id'], 'vibe_canvas_versions'),
+        // The chat assistant's profile and timeline of them: exported and erased.
+        ...by(['subject_id'], 'chat_ai_summaries', 'chat_timeline_events'),
+        // Where the profile job last found nothing of theirs it may use (migration 0155): exported and erased.
+        ...by(['user_id'], 'chat_ai_user_checks'),
+        // The servers, room memory, feeds and support inboxes they own or wrote: exported and erased.
+        ...by(['owner_subject', 'owner_id'], 'chat_servers', 'feeds', 'inboxes'),
+        ...by(['learned_by', 'source_subjects'], 'room_memory'),
+        ...by(['author_user_id', 'conversation_id'], 'inbox_messages'),
+        // The mirror of their Live account: it maps subject to Live id and stays as a tombstone (TOMBSTONE below).
+        ...by(['subject_id', 'id'], 'ctx_users'),
+        // Their archive opt-out and relayed-name claims: exported, and kept on deletion (erase() reports them as
+        // retained), because erasing them would put what is left of them back in the archive and into AI training.
+        ...by(['subject_id'], 'archive_opt_outs', 'relay_name_claims'),
+        // What they wrote in a service's ticket conversation (author 'user:<subject>'): exported and erased.
+        ...by(['author'], 'ticket_messages'),
+        // The channel room's send receipts: the sender's are exported (without the retry id) and erased, and so are
+        // those on the deleted person's channel.
+        ...by(['user_id', 'channel_user_id'], 'channel_send_receipts'),
+    ]),
+    taskKeyed: Object.freeze([
+        // A Vibe chat's canvases are the room's: they go with it (ON DELETE CASCADE) and are exported to its owner.
+        Object.freeze({ table: 'vibe_canvases', key: 'room_id', parent: 'rooms' }),
+    ]),
+    exempt: Object.freeze({
+        account_data_events: 'the ledger of requests itself: which export and deletion Chat applied',
+        config_snapshots: 'D11 owner settings: created_by/activated_by is the acting administrator (usr_...) for the config audit trail; the values are network configuration, not the person\'s account data, and are kept for rollback/history',
+        hidden_relay_users: 'a moderation record of a relay account hidden from a channel, kept for accountability',
+        room_member_timeouts: 'a moderation record of a room timeout, kept for accountability like moderation_actions',
+        agent_play_requests: "a chat plays request of a room: it belongs to the person who asked and to the room's queue, and the room's messages are exported",
+        agent_play_votes: 'a vote in a chat plays queue: it belongs to the person who voted and to the room',
+        dm_conversations: 'a conversation is its participants\': dm_participants is exported and erased per person, and the conversation goes when nobody is left in it; created_by (who opened it) stays while others remain',
+        token_revocations: "Network's cutoff for a subject's tokens (network.user.token_valid_after): kept so a token issued before it stays refused, after the account is gone too",
+        'party_pool_settings.updated_by': 'the one owner switch of the party pool: updated_by is the acting administrator, for the audit of who turned it on or off',
+        'chat_app_callbacks.user_id': "the chat app's own id of the linked account (a Telegram user id), not an OpenVibe id: the button is found and erased by its subject",
+        'inbox_actions.created_by': "the team member who made the inbox's action: it belongs to the inbox, and goes with it when its owner is erased",
+        'inbox_saved_replies.created_by': "the team member who saved the inbox's reply: it belongs to the inbox, and goes with it when its owner is erased",
+        'inbox_webhooks.created_by': "the team member who added the inbox's webhook: it belongs to the inbox, and goes with it when its owner is erased",
+        'inbox_messages.author': "the kind of author ('visitor', 'agent', 'ai' or 'system', a CHECK), never a person: the person is author_user_id",
+        'room_memory.updated_by': "the room moderator who corrected an entry of the room's memory: a moderation record, kept for accountability like moderation_actions",
+        'vibe_canvas_versions.created_by': "who wrote a version: canvases are written only in a person's own Vibe chat (vibe.ownChat), so it is the room's owner, whose versions are found through canvas_id",
+    }),
+});
+
+// The statement texts above, for the test that checks each `tables` entry is one this module really handles.
+const STATEMENTS = Object.freeze([...EXPORTS, ...ERASE_FIRST, ...ERASE_AFTER_ROOMS, ...ERASE_CHANNEL].map(([, text]) => text).concat(TOMBSTONE, LIVE_IDS));
+
 async function erase(d, subjects) {
     const ids = await liveIds(d, subjects);
-    const p = { s: subjects, ids, persons: [...new Set([...subjects.map((s) => `u:${s}`), ...ids.map((id) => `u:${id}`)])] };
+    const p = { s: subjects, ids, persons: [...new Set([...subjects.map((s) => `u:${s}`), ...ids.map((id) => `u:${id}`)])], authors: subjects.map((s) => `user:${s}`) };
     const erased = {}; const retained = {};
     const add = (o, k, n) => { if (k && n) o[k] = (o[k] || 0) + n; };
     const del = async ([key, text]) => { const st = d.prepare(text); add(erased, key, (await (text.includes('@') ? st.run(p) : st.run())).changes); };
@@ -269,11 +394,15 @@ async function erase(d, subjects) {
         for (const e of ERASE_AFTER_ROOMS) await del(e);
         if (ids.length) {
             for (const e of ERASE_CHANNEL) await del(e);
-            await d.prepare(`UPDATE ctx_users SET username = 'deleted-' || id, display_name = NULL, avatar_url = NULL, profile_color = NULL, ban_reason = NULL
-                             WHERE id = ANY(?)`).run(ids);
+            await d.prepare(TOMBSTONE).run(p);
         }
         const n = await d.prepare('SELECT COUNT(*) AS n FROM moderation_actions WHERE actor_subject_id = ANY(@s) OR target_user_id = ANY(@ids) OR actor_user_id = ANY(@ids)').get(p);
         add(retained, 'moderation_actions', n.n);
+        // Their archive opt-out and their verified relayed names stay: they keep what is left of them out of the public
+        // archive, and their relayed lines read as their account (AI training off, AI notes as they set them). Erasing
+        // either would put that back on show or into training.
+        add(retained, 'archive_opt_out', Number((await d.prepare('SELECT COUNT(*) AS n FROM archive_opt_outs WHERE subject_id = ANY(@s)').get(p)).n));
+        add(retained, 'relay_name_claims', Number((await d.prepare('SELECT COUNT(*) AS n FROM relay_name_claims WHERE subject_id = ANY(@s)').get(p)).n));
     });
     return { erased, retained, ids };
 }
@@ -319,6 +448,8 @@ async function apply(ev, { send = networkCall, log = console, onErased = null } 
         const { ids, ...counts } = await erase(d, subjects);
         await d.prepare('INSERT INTO account_data_events (id, kind, subject, outcome) VALUES (?, ?, ?, ?)').run(p.deletion_id, 'deletion', p.subject, JSON.stringify(counts));
         log.log(`[AccountData] deletion ${p.deletion_id}: ${JSON.stringify(counts)}`);
+        // The element-state frames Chat keeps for a deck's reconnect name the channel: an erased channel's go now.
+        for (const id of ids) require('./element-states').forgetChannel(id, { revisions: true });
         if (onErased) { try { onErased(subjects, ids); } catch { /* caches refill anyway */ } }
         rec = await d.prepare('SELECT * FROM account_data_events WHERE id = ?').get(p.deletion_id);
         result = 'erased';
@@ -335,4 +466,4 @@ async function apply(ev, { send = networkCall, log = console, onErased = null } 
 // The table is in migrations/0001_initial.sql; kept for callers.
 function ensureSchema() {}
 
-module.exports = { apply, exportPart, erase, ensureSchema, TOPICS };
+module.exports = { apply, exportPart, erase, ensureSchema, TOPICS, COVERAGE, STATEMENTS };

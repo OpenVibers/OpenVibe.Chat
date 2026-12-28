@@ -11,7 +11,7 @@ const path = require('path');
 const vm = require('vm');
 
 function runCallPage(page) {
-    const byId = {}, sockets = [];
+    const byId = {}, sockets = [], connections = [], peers = [], mics = [];
     const node = (id = null) => ({
         id, hidden: false, disabled: false, textContent: '', className: '', children: [], attrs: {}, handlers: {},
         appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
@@ -21,15 +21,19 @@ function runCallPage(page) {
     function WebSocket(url) { this.url = url; this.readyState = 1; this.sent = []; sockets.push(this); }
     WebSocket.prototype.send = function (d) { this.sent.push(JSON.parse(d)); };
     WebSocket.prototype.close = function () { this.closed = true; };
-    function RTCPeerConnection() { this.connectionState = 'new'; this.transceivers = []; this.senders = []; }
+    function RTCPeerConnection(config) { connections.push(config); this.connectionState = 'new'; this.transceivers = []; this.senders = []; peers.push(this); }
     RTCPeerConnection.prototype.close = function () {};
     RTCPeerConnection.prototype.addTrack = function (t) { const s = { track: t, replaceTrack: async () => {} }; this.senders.push(s); return s; };
-    RTCPeerConnection.prototype.addTransceiver = function (kind, o) { const t = { kind, direction: o.direction, sender: { replaceTrack: async () => {} }, receiver: { track: { kind } } }; this.transceivers.push(t); return t; };
+    RTCPeerConnection.prototype.addTransceiver = function (kind, o) {
+        const sender = { track: null, async replaceTrack(next) { this.track = next; } };
+        const t = { kind, direction: o.direction, sender, receiver: { track: { kind } } };
+        this.transceivers.push(t);
+        return t;
+    };
     RTCPeerConnection.prototype.getTransceivers = function () { return this.transceivers; };
     RTCPeerConnection.prototype.getSenders = function () { return this.senders; };
     RTCPeerConnection.prototype.createOffer = async function () { return { type: 'offer', sdp: 'v=0' }; };
     RTCPeerConnection.prototype.setLocalDescription = async function (d) { this.localDescription = d; };
-    const audio = { kind: 'audio', enabled: true, stop() {} };
     const document = {
         cookie: '', hidden: false, title: 'Call',
         getElementById: (id) => (byId[id] = byId[id] || node(id)),
@@ -40,14 +44,18 @@ function runCallPage(page) {
     const ctx = {
         window: { __OV_PAGE: { chat: page }, RTCPeerConnection, WebSocket, addEventListener() {} },
         WebSocket, RTCPeerConnection,
-        navigator: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [audio], getAudioTracks: () => [audio], getVideoTracks: () => [] }) } },
+        navigator: { mediaDevices: { getUserMedia: async () => {
+            const audio = { kind: 'audio', enabled: true, stopped: false, stop() { this.stopped = true; } };
+            mics.push(audio);
+            return { getTracks: () => [audio], getAudioTracks: () => [audio], getVideoTracks: () => [] };
+        } } },
         location: { protocol: 'https:', host: 'openvibe.chat', href: '' },
         document, JSON, Number, String, Map, Promise, Object,
-        fetch: async (url) => ({ ok: true, json: async () => (/ice-servers/.test(String(url)) ? { iceServers: [{ urls: 'turn:relay.test:3478', username: 'u', credential: 'c' }] } : {}) }),   // relay-only calls need a TURN server (12-18)
+        fetch: async (url) => ({ ok: true, json: async () => (/ice-servers/.test(String(url)) ? { iceServers: [{ urls: 'stun:stun.test:3478' }, { urls: 'turn:relay.test:3478', username: 'u', credential: 'c' }] } : {}) }),   // relay-only calls need a TURN server (12-18)
         setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
     };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'call.js'), 'utf8'), ctx);
-    return { byId, sockets };
+    return { byId, sockets, connections, peers, mics };
 }
 const tick = () => new Promise((r) => setImmediate(r));
 const tileOf = (s, name) => s.byId['oc-call-people'].children.find((li) => li.children[1] && li.children[1].children[1].textContent.startsWith(name));
@@ -69,6 +77,9 @@ const tileOf = (s, name) => s.byId['oc-call-people'].children.find((li) => li.ch
     const call = s.sockets.find((x) => /\/ws\/call/.test(x.url));
     call.onmessage({ data: JSON.stringify({ type: 'welcome', peerId: 'p1', callMode: 'mic+cam', participants: [{ peerId: 'p1', displayName: 'Alice' }, { peerId: 'p2', displayName: 'Bob', cameraOff: true }] }) });
     assert.strictEqual(bar.hidden, false, 'joined: the bar shows');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(s.connections)), [{
+        iceServers: [{ urls: 'turn:relay.test:3478', username: 'u', credential: 'c' }], iceTransportPolicy: 'relay',
+    }], 'the real call client passes only TURN and never enables a direct transport');
     assert.strictEqual(btn('oc-call-cam').hidden, false, 'a camera call has the camera button');
     assert.match(s.byId['oc-call'].className, /\bis-joined\b/);
     assert.match(s.byId['oc-call-people'].className, /\boc-tiles\b/, 'the people list is tiles');
@@ -86,6 +97,27 @@ const tileOf = (s, name) => s.byId['oc-call-people'].children.find((li) => li.ch
     // A moderator turning your camera off: the button is disabled.
     call.onmessage({ data: JSON.stringify({ type: 'force-camera-off', forceCameraOff: true }) });
     assert.strictEqual(btn('oc-call-cam').disabled, true);
+
+    // A real stage promotion attaches a microphone to the existing reserved sender;
+    // demotion detaches/stops it instead of using a new peer or leaking a pending track.
+    const stage = runCallPage({ view: 'call', call: { channel: 'room-stage', join: true, talk: false } });
+    stage.byId['oc-call-join'].handlers.click();
+    await tick();
+    const stageSocket = stage.sockets[0];
+    const signal = (m) => stageSocket.onmessage({ data: JSON.stringify(m) });
+    signal({ type: 'welcome', peerId: 'one', canTalk: false, callMode: 'mic+cam', participants: [{ peerId: 'one' }, { peerId: 'two' }] });
+    const sender = stage.peers[0].transceivers.find((t) => t.kind === 'audio').sender;
+    assert.strictEqual(sender.track, null, 'listener has an audio slot, not a live track');
+    assert.strictEqual(stage.mics.length, 0);
+    signal({ type: 'room-role', canTalk: true });
+    await tick();
+    assert.strictEqual(sender.track, stage.mics[0]);
+    assert.strictEqual(stage.mics[0].enabled, true);
+    signal({ type: 'room-role', canTalk: false });
+    await tick();
+    assert.strictEqual(sender.track, null);
+    assert.strictEqual(stage.mics[0].stopped, true);
+    assert.deepStrictEqual([stage.sockets.length, stage.peers.length], [1, 1]);
 
     // A voice-only call has no camera button.
     const v = runCallPage({ view: 'call', call: { channel: 'support-1', join: true, talk: true } });

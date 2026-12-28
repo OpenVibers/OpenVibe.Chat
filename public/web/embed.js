@@ -88,10 +88,18 @@
     thread.appendChild(typingEl); bottom();
     setTimeout(clearTyping, 60000);
   }
+  function claimWaiting(m) {
+    var waiting = thread.querySelectorAll('.em-me:not([data-id]):not(.em-sending)');
+    for (var i = 0; i < waiting.length; i++) if (waiting[i].ovSent === m.body) { waiting[i].dataset.id = String(m.id); waiting[i].ovTook = m; return true; }
+    return false;
+  }
+  // A line whose send failed goes; a line the socket gave it (it is on the server) is drawn as its own.
+  function dropWaiting(pending) { var took = pending.ovTook; pending.remove(); if (took) render(took); }
   function render(m) {
     if (m.id && thread.querySelector('[data-id="' + m.id + '"]')) return;
-    // The visitor's own line, back over the socket before the POST answered: it is the one already shown.
-    if (m.author === 'visitor') { var waiting = thread.querySelector('.em-me:not([data-id]):not(.em-sending)'); if (waiting) { waiting.dataset.id = String(m.id); latest = Math.max(latest, Number(m.id)); return; } }
+    // The visitor's own line, back over the socket before the POST answered: the waiting line with the same words is
+    // it. A line they wrote meanwhile on another device (signed in, the same conversation) is drawn as its own.
+    if (m.author === 'visitor' && claimWaiting(m)) { latest = Math.max(latest, Number(m.id)); return; }
     if (m.id) latest = Math.max(latest, Number(m.id));
     var li;
     if (m.author === 'system') { li = el('li', 'em-system', m.body); }
@@ -133,10 +141,31 @@
     };
     ws.onclose = function () { setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); };
   }
+  // A reconnect reads every line it missed: a page at a time (the server's is 200), each from the last line the page
+  // before ended on (not `latest`, which a line over the socket meanwhile moves past the ones still to come), until a
+  // short page. A new visit (another token or conversation) or a newer catch-up ends it; a line drawn already is not
+  // drawn again. `gap` is where an unfinished catch-up stands (the last line it knows the thread complete to): a newer
+  // catch-up of the same visit (another reconnect, the handoff) goes on from there, not from `latest`, and so does the
+  // next one after a read that failed. Only a short page closes it.
+  var PAGE = 200, catching = 0, gap = null;
   function catchUp() {
     if (!token) return;
-    fetch(api + '/messages?after=' + latest, { headers: headers({ 'X-Visitor-Token': token }) }).then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { if (d && d.messages) d.messages.forEach(render); if (d && d.conversation) setStatus(d.conversation.status); }).catch(function () {});
+    var gen = ++catching, t = token, c = conv ? conv.id : null;
+    function current() { return gen === catching && token === t && (conv ? conv.id : null) === c; }
+    var start = gap && gap.t === t && gap.c === c ? Math.min(gap.from, latest) : latest;
+    var mine = gap = { t: t, c: c, from: start };
+    (function page(after) {
+      fetch(api + '/messages?after=' + after, { headers: headers({ 'X-Visitor-Token': t }) }).then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!d || !current()) return;
+          var list = d.messages || [];
+          list.forEach(render);
+          if (d.conversation) setStatus(d.conversation.status);
+          var last = list.length ? Number(list[list.length - 1].id) : 0;
+          if (list.length >= PAGE && last > after) { mine.from = last; page(last); }
+          else if (gap === mine) gap = null;
+        }).catch(function () {});
+    })(start);
   }
 
   // A visitor may sign in to OpenVibe here (the same ticket window as a room on a site): their conversations are theirs,
@@ -216,16 +245,23 @@
     var text = input.value.trim();
     if (!text || !token || sendBtn.disabled) return;
     sendBtn.disabled = true; errorLine('');
-    var pending = el('li', 'em-msg em-me'); var b = el('div', 'em-bubble', text); pending.appendChild(b); thread.appendChild(pending); bottom();
+    var pending = el('li', 'em-msg em-me'); var b = el('div', 'em-bubble', text); pending.appendChild(b); pending.ovSent = text; thread.appendChild(pending); bottom();
     input.value = ''; grow();
     post('/messages', { message: text, page_url: page }).then(function (x) {
-      if (!x.ok) { pending.remove(); input.value = text; errorLine((x.d && x.d.error) || 'That did not send. Try again.'); return; }
-      pending.dataset.id = String(x.d.message.id); latest = Math.max(latest, Number(x.d.message.id));
+      if (!x.ok) { dropWaiting(pending); input.value = text; errorLine((x.d && x.d.error) || 'That did not send. Try again.'); return; }
+      // The socket may have drawn this line first (in the server's words): then that one stays. The very same words
+      // from another device may have taken this line: theirs is drawn as its own once more.
+      var own = String(x.d.message.id), took = pending.ovTook && String(pending.ovTook.id) !== own ? pending.ovTook : null;
+      var copy = thread.querySelector('[data-id="' + own + '"]');
+      pending.ovTook = null;
+      if (copy && copy !== pending) pending.remove(); else pending.dataset.id = own;
+      if (took) render(took);
+      latest = Math.max(latest, Number(own));
       var fresh = !conv || conv.id !== x.d.conversation.id;
       conv = x.d.conversation; setStatus(conv.status);
       if (fresh) watch();
       if (conv.status === 'bot') showTyping('Vibe');
-    }).catch(function () { pending.remove(); input.value = text; errorLine('You seem to be offline. Your message is back in the box.'); })
+    }).catch(function () { dropWaiting(pending); input.value = text; errorLine('You seem to be offline. Your message is back in the box.'); })
       .then(function () { sendBtn.disabled = false; input.focus(); });
   });
   // A picture: signed in to OpenVibe only (it goes to OpenVibe.Pics as them); what is in the box goes with it as its line.

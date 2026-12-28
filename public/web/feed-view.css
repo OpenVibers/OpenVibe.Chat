@@ -20,15 +20,18 @@
 .fv-turn { padding: 4px 0; }
 .fv-turn + .fv-turn { border-top: 1px dashed color-mix(in srgb, var(--fv-line) 70%, transparent); }
 .fv-turn:not(.fv-cur) { opacity: .72; }
-.fv-prompt, .fv-answer, .fv-step, .fv-count, .fv-more, .fv-working { display: flex; gap: 7px; align-items: baseline; margin: 3px 0; min-width: 0; }
+.fv-prompt, .fv-answer, .fv-count, .fv-more, .fv-working { display: flex; gap: 7px; align-items: baseline; margin: 3px 0; min-width: 0; }
 .fv-prompt { font-weight: 600; }
 .fv-ic { flex: none; width: 1.1em; text-align: center; color: var(--fv-muted); }
 .fv-ic svg { width: 14px; height: 14px; vertical-align: -2px; }
 .fv-prompt .fv-ic { color: var(--fv-accent); }
 .fv-answer .fv-ic { color: var(--fv-ok); }
 .fv-txt { overflow-wrap: anywhere; }
-.fv-step { color: var(--fv-muted); font-size: .84rem; flex-wrap: wrap; }
-.fv-arg { font: .78rem ui-monospace, Menlo, Consolas, monospace; background: color-mix(in srgb, var(--fv-muted) 14%, transparent); padding: 1px 6px; border-radius: 6px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-left: 1.8em; flex-basis: 100%; }
+/* The open turn's steps are Shared's OVFeed (ov-feed.css): its colours come from the card's own, light or dark. */
+.fv .ovfeed { --text-primary: var(--fv-text); --text-secondary: var(--fv-muted); --text-muted: var(--fv-muted); --accent: var(--fv-accent); margin: 2px 0; }
+.fv .ovfeed-item { padding: 3px 0; font-size: .84rem; }
+.fv-arg { grid-column: 2 / -1; contain: inline-size; box-sizing: border-box; font: .78rem ui-monospace, Menlo, Consolas, monospace; background: color-mix(in srgb, var(--fv-muted) 14%, transparent); padding: 1px 6px; border-radius: 6px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fv-count, .fv-more { color: var(--fv-muted); font-size: .78rem; padding-left: 1.8em; }
+.fv [hidden] { display: none; }
 .fv-working { color: var(--fv-muted); font-size: .82rem; padding-left: 1.8em; }
 .fv-empty { margin: 4px 0; color: var(--fv-muted); font-size: .85rem; }

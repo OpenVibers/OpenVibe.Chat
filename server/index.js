@@ -97,6 +97,11 @@ async function start() {
     // The chat-AI job (Live's server/ai/chat-ai.js, now Chat's): off unless CHAT_AI_ENABLED=1; it
     // writes Chat's own chat_ai_summaries/chat_timeline_events rows directly (C-04 done).
     chatAi.start();
+    // Lines taken out of the log before this release leave the stored summaries once (server/ai/forget-words.js), whatever
+    // the job's switch: the summaries are served either way. A failure is logged and the next boot tries again.
+    require('./ai/forget-words').catchUp(db)
+        .then((n) => { if (n) console.log(`[ChatAI] forgot ${n} line(s) taken out of the log before`); })
+        .catch((e) => console.warn('[ChatAI] forgetting lines taken out before failed:', e.message));
     require('./ai/person-memory').start();
     // Workspace rooms' queues (server/rooms/workspace.js): the OpenVibe.Actor tasks they started, followed every 10 s.
     require('./rooms/workspace').start();

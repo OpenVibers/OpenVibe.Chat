@@ -8,7 +8,8 @@
  *   - kept in the asker's own Vibe chat, "Vibe in your chat with <names>" (one per conversation, marked like the voice
  *     chats: rooms.assistant_source = 'dm:<id>'), so they can carry on there;
  *   - counted against the asker's daily allowance, like any of their questions;
- *   - answered in the conversation as Vibe's message (dm_messages.ai_name, migration 0086), delivered to everyone there.
+ *   - answered in the conversation as Vibe's message (dm_messages.ai_name, migration 0086), delivered to everyone there,
+ *     so the answers the asker compared in private in that Vibe chat are never part of its prompt (afterPost's shared).
  *
  * Vibe resting or the allowance spent: the conversation gets one short line saying so.
  */
@@ -61,7 +62,8 @@ async function answer(conv, message, user, deps = {}) {
     const aiMembers = deps.aiMembers || require('../rooms/ai-members');
     const room = await require('./internal-vibe').chatFor(user, { kind: 'dm', id: String(conv.id), name: label });
     const posted = await rooms.post(room, user, question.slice(0, 12000), { ai: false });
-    const reply = await aiMembers.afterPost(room, posted, user);
+    // Everyone in the conversation reads the answer: the answers the asker compared in that chat stay theirs (shared).
+    const reply = await aiMembers.afterPost(room, posted, user, { shared: true });
     const text = plain(reply && reply.message);
     return say(text || 'I could not answer just now. Try again in a minute.');
 }

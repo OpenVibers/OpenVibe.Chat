@@ -13,16 +13,22 @@ const decode = (v) => { if (typeof v !== 'string') return v; try { return JSON.p
 const trackView = (t) => t && ({ id: t.id, title: t.title, artist: t.artist, source: t.source, source_url: t.source_url,
     licence: t.licence, licence_url: t.licence_url, changes_note: t.changes_note || null, ai_made: !!t.ai_made, audio_url: t.audio_url });
 
+/**
+ * The published catalogue. Radio not configured is an empty catalogue; Radio that fails to answer (a timeout, a non-2xx,
+ * a body without a track list) is a 503 radio.unavailable, never an empty list: callers must not end a station or say
+ * "nothing is published" because Radio was down for a moment.
+ */
 async function catalogue() {
     if (!base()) return [];
+    let body;
     try {
         const response = await fetch(`${base()}/api/v1/radio/tracks`, { redirect: 'error', signal: AbortSignal.timeout(2500) });
-        if (!response.ok) return [];
-        const body = await response.json();
-        return (Array.isArray(body.tracks) ? body.tracks : []).filter((t) => TRACK_ID.test(t.id)
-            && t.audio_url === `${publicBase}/api/v1/radio/tracks/${encodeURIComponent(t.id)}/audio`
-            && t.title && t.artist && LICENCES.has(t.licence) && /^https:\/\//.test(t.licence_url)).slice(0, 100).map(trackView);
-    } catch { return []; }
+        body = response.ok ? await response.json() : null;
+    } catch { body = null; }
+    if (!body || !Array.isArray(body.tracks)) fail(503, 'radio.unavailable', 'OpenVibe Radio did not answer');
+    return body.tracks.filter((t) => t && TRACK_ID.test(t.id)
+        && t.audio_url === `${publicBase}/api/v1/radio/tracks/${encodeURIComponent(t.id)}/audio`
+        && t.title && t.artist && LICENCES.has(t.licence) && /^https:\/\//.test(t.licence_url)).slice(0, 100).map(trackView);
 }
 
 async function track(id) {
@@ -31,6 +37,9 @@ async function track(id) {
     let response;
     try { response = await fetch(`${base()}/api/v1/radio/tracks/${encodeURIComponent(id)}`, { redirect: 'error', signal: AbortSignal.timeout(2500) }); }
     catch { fail(503, 'radio.unavailable', 'OpenVibe Radio did not answer'); }
+    // Only Radio saying the track is not there (a 4xx) means unpublished; a 5xx, a 429 or a 408 is Radio not answering,
+    // which callers must not read as "skip this track" (a station or a queue would be emptied by an outage).
+    if (response.status >= 500 || response.status === 429 || response.status === 408) fail(503, 'radio.unavailable', 'OpenVibe Radio did not answer');
     if (!response.ok) fail(422, 'radio.track', 'That track is not published on OpenVibe Radio');
     const value = (await response.json().catch(() => null))?.track;
     const expected = `${publicBase}/api/v1/radio/tracks/${encodeURIComponent(id)}/audio`;
@@ -55,7 +64,8 @@ async function state(row, party, { user = null, key = null } = {}) {
 async function change(row, party, user, action, input = {}) {
     const access = user ? await rooms.access(row, user) : null;
     if (!access || !access.read) fail(404, 'rooms.not_found', 'No such room');
-    if (!party || party.party_kind !== 'radio' || party.ended_at) fail(409, 'radio.party', 'This is not an active listening party');
+    if (!party || party.party_kind !== 'radio') fail(409, 'radio.party', 'This is not an active listening party');
+    if (party.ended_at) fail(410, 'party.ended', 'This party has ended');
     const isHost = user.subject_id === party.host_subject;
     const shared = { id: row.id, slug: row.slug };
     for (let tries = 0; tries < 5; tries++) {
@@ -78,12 +88,24 @@ async function change(row, party, user, action, input = {}) {
         } else fail(422, 'radio.action', 'Unknown queue action');
         const allow = action === 'allow' ? input.allow_everyone === true : old.allow_everyone;
         const updated = await db.get(`UPDATE room_parties SET radio_track = ?, radio_queue = ?, radio_allow_all = ?, radio_version = radio_version + 1
-            WHERE room_id = ? AND radio_version = ? RETURNING radio_version`, [current ? JSON.stringify(current) : null, JSON.stringify(queue), allow, row.id, old.version]);
-        if (!updated) continue;
+            WHERE room_id = ? AND radio_version = ? AND ended_at IS NULL RETURNING radio_version`, [current ? JSON.stringify(current) : null, JSON.stringify(queue), allow, row.id, old.version]);
+        if (!updated) {
+            // Lost to another change, or to End: a change that reaches an ended party stops here, never writes after it.
+            const now = await db.get('SELECT ended_at FROM room_parties WHERE room_id = ?', [row.id]);
+            if (!now || now.ended_at) fail(410, 'party.ended', 'This party has ended');
+            continue;
+        }
         if (action === 'skip') {
-            const sync = await clock.set(shared, user.subject_id, current
-            ? { media: current.audio_url, position_ms: 0, paused: false, rate: 1 }
-            : { position_ms: 0, paused: true });
+            let sync;
+            try {
+                sync = await clock.set(shared, user.subject_id, current
+                ? { media: current.audio_url, position_ms: 0, paused: false, rate: 1 }
+                : { position_ms: 0, paused: true });
+            } catch (err) {
+                // End landed between the queue and the clock: the party stays where End left it.
+                if (err && err.code === 'party.ended') fail(410, 'party.ended', 'This party has ended');
+                throw err;
+            }
             require('../chat/chat-server').broadcastToRoom(row.id, { type: 'sync', room: row.slug, state: sync });
         }
         const result = { current, queue, allow_everyone: allow, version: Number(updated.radio_version) };

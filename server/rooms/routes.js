@@ -84,7 +84,7 @@ function callOf(room) {
     const enabled = !!require('../config').calls.enabled;
     let people = [];
     try { people = enabled ? require('../calls/call-server').getParticipants(`room-${room.slug}`) : []; } catch { people = []; }
-    return { enabled, channel: `room-${room.slug}`, participants: people.length, people: people.map((p) => ({ username: p.username, display_name: p.displayName, muted: !!p.muted, speaking: !!p.speaking, listening: !!p.forceMuted })) };
+    return { enabled, channel: `room-${room.slug}`, participants: people.length, people: people.map((p) => ({ username: p.username, display_name: p.displayName, subject: p.subject || null, avatar_url: p.avatarUrl || null, muted: !!p.muted, speaking: !!p.speaking, listening: !!p.forceMuted })) };
 }
 /** The person's own Network token from the request (never an hbt_ API token). */
 const bearerOf = (req) => { const m = /^Bearer\s+(.+)$/i.exec(String(req.get('authorization') || '')); return m ? m[1].trim() : (req.cookies && req.cookies.ov_token) || null; };

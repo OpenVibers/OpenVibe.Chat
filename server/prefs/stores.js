@@ -30,4 +30,16 @@ async function settingsOf(store, subject) {
     try { return (await store.get(subject))[store === preferences ? 'preferences' : 'settings'] || {}; } catch { return {}; }
 }
 
-module.exports = { preferences, tts, dm, presence, all, byNamespace, settingsOf };
+/**
+ * A person's settings in one store for a page that shows and saves them: the record (cached, else from Network),
+ * or null when it could not be read (Network down with nothing cached, no subject, not configured). Unlike
+ * settingsOf, a failure is never the defaults: the page shows that store as unavailable and does not save it.
+ */
+async function loadedOf(store, subject) {
+    try { return (await store.get(subject))[store === preferences ? 'preferences' : 'settings'] || {}; } catch (err) {
+        console.warn(`[Settings] ${store.NAMESPACE} could not be read:`, err && err.code ? err.code : 'error');
+        return null;
+    }
+}
+
+module.exports = { preferences, tts, dm, presence, all, byNamespace, settingsOf, loadedOf };

@@ -29,9 +29,17 @@
   var SMILE = '<svg class="oc-i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/></svg>';
   var feed = document.getElementById('oc-feed');
   var aiMark = window.ovChatAiMark;
-  var roomFeed = feed && cfg.view === 'global' && (cfg.roomCards || feed.hasAttribute && feed.hasAttribute('data-room-filter')) &&
-    window.OvGlobalRoomFeed ? window.OvGlobalRoomFeed(feed) : null;
-  function renderGlobal(m) { return roomFeed ? roomFeed.render(m, globalItem) : globalItem(m); }
+  var roomCards = feed && cfg.view === 'global' && (cfg.roomCards || feed.hasAttribute && feed.hasAttribute('data-room-filter'));
+  var roomFeed = roomCards && window.OvGlobalRoomFeed ? window.OvGlobalRoomFeed(feed) : null;
+  function isAiMessage(m) {
+    return aiMark ? aiMark.isMessage(m) : !!m && (m.source_platform === 'ai' || m.is_ai === true);
+  }
+  function renderGlobal(m) {
+    if (roomFeed) return roomFeed.render(m, globalItem);
+    // Keep AI viewer messages inside labeled room cards if the card renderer fails to load.
+    if (roomCards && isAiMessage(m)) return null;
+    return globalItem(m);
+  }
   function addAiMark(row, m) {
     if (aiMark && aiMark.isMessage(m)) {
       // This HTML contains only the Shared helper's constant badge; no message text.
@@ -505,7 +513,7 @@
     if (!li) return;
     var t = rowText(li);
     if (t) { t.textContent = ''; t.removeAttribute('data-emotes'); if (cfg.view === 'room') textWithRoomEmoji(t, m.message, m.mentions); else { textWithLinks(t, m.message, m.mentions); if (cfg.view === 'global') emotify(t, li.dataset.stream); } }
-    Array.prototype.forEach.call(li.querySelectorAll('.oc-edited, .ovm-edited'), function (x) { x.remove(); });
+    Array.prototype.forEach.call(li.querySelectorAll('.oc-edited, .ovm-edited, .oc-translation'), function (x) { x.remove(); });
     if (t && m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     var mm = { id: Number(m.id) || Number(id), user_id: Number(m.user_id) || 0, message: String(m.message || ''), edited_at: m.edited_at || null };
     li.__ovm = mm;
@@ -581,12 +589,16 @@
   // ── Replies on Global (the chat server keeps reply_to_id and sends the parent's words with a new line) ──
   var replying = null;   // { id, name, text }
   function nameOf(li) { var n = li && li.querySelector('.oc-name'); return n ? String(n.textContent || '').trim() : 'someone'; }
+  function hideReplySource(li) {
+    return roomCards && li && li.hasAttribute('data-ai');
+  }
   function startReply(li, m) {
     var input = document.getElementById('oc-input') || document.querySelector('#oc-compose textarea, #oc-compose input[type="text"]');
     var form = input && input.form;
     if (!form) return;
-    var t = rowText(li);
-    replying = { id: Number(m && m.id) || Number(li.dataset.id) || 0, name: nameOf(li), text: t ? String(t.textContent || '').trim().slice(0, 100) : '' };
+    var hidden = hideReplySource(li);
+    var t = !hidden && rowText(li);
+    replying = { id: Number(m && m.id) || Number(li.dataset.id) || 0, name: hidden ? 'an earlier message' : nameOf(li), text: t ? String(t.textContent || '').trim().slice(0, 100) : '' };
     var bar = document.getElementById('oc-replying');
     if (!bar) {
       bar = el('div', 'oc-replying'); bar.id = 'oc-replying'; bar.setAttribute('role', 'status');
@@ -622,8 +634,7 @@
     q.addEventListener('click', function () {
       var p = feed && feed.querySelector('[data-id="' + Number(ref.id) + '"]');
       if (!p) return;
-      var card = roomFeed && roomFeed.cardOf(p);
-      if (card) card.querySelector('details').open = true;
+      if (roomFeed) roomFeed.reveal(p);
       p.scrollIntoView({ block: 'center', behavior: document.documentElement.getAttribute('data-ov-motion') === 'off' ? 'auto' : 'smooth' });
       p.classList.remove('oc-flash'); void p.offsetWidth; p.classList.add('oc-flash');
     });
@@ -636,7 +647,7 @@
       var id = Number(li.dataset.replyTo); if (!id) return;
       var p = feed.querySelector('[data-id="' + id + '"]');
       li.classList.add('oc-has-quote');
-      var visible = p && !(roomFeed && p.hasAttribute('data-ai'));
+      var visible = p && !hideReplySource(p);
       var pt = visible && rowText(p);
       quoteFor(li, { id: id, name: visible ? nameOf(p) : '', text: pt ? String(pt.textContent || '').trim().slice(0, 100) : '' });
     });
@@ -816,9 +827,11 @@
         oldest.remove();
       }
     }
+    applyKnownDecorRow(li);
     if (cfg.view === 'global') {
       rebuildHiddenRows();
-      if (li.classList.contains('oc-hidden-line')) { if (stick) toBottom(); }
+      // A line folded away (a hidden author, a room only AI viewers talk in) is not news.
+      if (li.classList.contains('oc-hidden-line') || (roomFeed && roomFeed.isFolded(li))) { if (stick) toBottom(); }
       else if (stick) { clearNewPill(); toBottom(); }
       else showNewPill(newCount + 1);
     } else if (stick) toBottom();
@@ -856,11 +869,26 @@
   }
   // A name with the effect its person wears (m.nameFX from Live's decor; openvibe-shared items.css draws it).
   // Their hat (m.hatFX) goes just before the name, outside the effect so a gradient cannot hide it.
+  // Live's latest announced decor by person, kept for rows drawn after the update arrives.
+  var decorByUser = {};
+  function knownDecor(m) {
+    var id = m && m.user_id != null ? Number(m.user_id) : 0;
+    return id && Object.prototype.hasOwnProperty.call(decorByUser, id) ? decorByUser[id] : null;
+  }
+  function applyKnownDecorRow(li) {
+    if (!li || !li.dataset) return;
+    var decor = knownDecor({ user_id: li.dataset.user });
+    if (!decor) return;
+    Array.prototype.forEach.call(li.querySelectorAll('.oc-name-text'), function (nameEl) {
+      applyNameDecor(nameEl, decor);
+    });
+  }
   function wearing(m, text, user) {
     var meta = nameMeta(m, user);
     if (meta) {
       var marked = document.createElement('span');
       marked.setAttribute(meta[0], meta[1]);
+      marked.className = 'oc-name-text';
       marked.appendChild(document.createTextNode(String(text == null ? '' : text)));
       return marked;
     }
@@ -880,8 +908,65 @@
       frag.appendChild(hat);
     }
     var cls = m && m.nameFX && /^name-fx-[a-z]{2,24}$/.test(String(m.nameFX.cssClass || '')) ? m.nameFX.cssClass : null;
-    frag.appendChild(cls ? el('span', 'ov-fx ' + cls, text) : document.createTextNode(text));
+    var nameEl = cls ? el('span', 'oc-name-text ov-fx ' + cls, text) : el('span', 'oc-name-text', text);
+    frag.appendChild(nameEl);
     return frag;
+  }
+  // A decor update from Live (through Chat's ingress): draw the person's new hat, name effect and
+  // badge with the shared items renderer on every message already on screen.
+  function decorRender(decor) {
+    var d = decor && typeof decor === 'object' ? decor : {};
+    var slots = {}, defs = new Map(), hat = d.hatFX;
+    if (d.nameFX && /^name-fx-[a-z]{2,24}$/.test(String(d.nameFX.cssClass || ''))) slots['live.name_effect'] = { token: d.nameFX.cssClass };
+    if (d.badgeFX && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(d.badgeFX.mediaId || ''))) slots['network.badge'] = { media_id: d.badgeFX.mediaId };
+    if (hat && ((typeof hat.hatChar === 'string' && hat.hatChar) || /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(hat.mediaId || '')))) {
+      var art = /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(hat.mediaId || '')) ? hat.mediaId : null;
+      var glyph = typeof hat.hatChar === 'string' ? hat.hatChar.slice(0, 8) : '';
+      defs.set('decor:hat', { art: Object.assign(art ? { media_id: art } : {}, glyph ? { emoji: glyph } : {}), attributes: { animated: ['float', 'pulse', 'warp'].indexOf(hat.animated) >= 0 ? hat.animated : null } });
+      slots['live.hat'] = { definition_id: 'decor:hat' };
+    }
+    if (d.particleFX && /^px-[a-z]{2,24}$/.test(String(d.particleFX.cssClass || '')) && typeof d.particleFX.chars === 'string' && d.particleFX.chars) {
+      defs.set('decor:particle', { attributes: { chars: d.particleFX.chars.slice(0, 16) } });
+      slots['live.particle'] = { token: d.particleFX.cssClass, definition_id: 'decor:particle' };
+    }
+    return { slots: slots, defs: defs };
+  }
+  // The names this file dressed from Live's decor. The shared renderer (navbar.js -> OpenVibeItems.decorate) marks a
+  // name (data-ov-items) before it asks Inventory and dresses that same node when the answer comes, so an answer that
+  // lands after Live's announcement would draw the older set over the newer one. Such a name is swapped for a copy
+  // first: the late answer then dresses the detached node, and the copy (still marked) is never asked about again.
+  var decorOwned = typeof WeakSet === 'function' ? new WeakSet() : null;
+  function claimName(el) {
+    if (decorOwned && !decorOwned.has(el) && el.dataset && el.dataset.ovItems && el.parentNode) {
+      var copy = el.cloneNode(true);
+      el.parentNode.replaceChild(copy, el);
+      el = copy;
+    }
+    if (el.dataset) el.dataset.ovItems = '1';
+    if (decorOwned) decorOwned.add(el);
+    return el;
+  }
+  function applyNameDecor(el, decor) {
+    if (!el || !window.OpenVibeItems || typeof window.OpenVibeItems.apply !== 'function') return false;
+    var rendered = decorRender(decor);
+    try {
+      el = claimName(el);
+      window.OpenVibeItems.apply(el, rendered.slots, rendered.defs);
+      if (el.dataset) el.dataset.ovItems = '1';
+      return true;
+    } catch (e) { return false; }
+  }
+  function applyDecorUpdate(msg) {
+    if (!msg || msg.user_id == null) return;
+    var id = Number(msg.user_id); if (!id) return;
+    var decor = msg.decor && typeof msg.decor === 'object' ? msg.decor : {};
+    decorByUser[id] = decor;
+    Array.prototype.forEach.call(document.querySelectorAll('.oc-msg[data-user], .oc-bubble-row[data-user]'), function (li) {
+      if (Number(li.dataset.user) !== id) return;
+      Array.prototype.forEach.call(li.querySelectorAll('.oc-name-text'), function (nameEl) {
+        applyNameDecor(nameEl, decor);
+      });
+    });
   }
 
   // ── Global chat ──
@@ -940,26 +1025,38 @@
   }
   // Global's announcements as cards (server/web/event-cards.js draws the same for the first page).
   var EV_ICON = {
+    quest: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z"/></svg>',
     live: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/><path d="M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></svg>',
     vod: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9.5 5 2.5-5 2.5z" fill="currentColor" stroke="none"/></svg>',
     deploy: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 15c-1.5 1.3-2 4-2 6 2 0 4.7-.5 6-2"/><path d="M9 15 15 9c2-2 5-4 6-6-2 1-4 4-6 6l-6 6"/><path d="M9 15l-3-3 3-1M9 15l3 3 1-3"/></svg>',
     rundown: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11a2 2 0 0 1 2 2v13a1 1 0 0 0 2 0V8"/><path d="M5 4v15a1 1 0 0 0 1 1h14"/><path d="M8 8h6M8 12h6M8 16h4"/></svg>'
   };
   var EV_KICKER = { live: 'Live now', vod: 'Saved broadcast', deploy: 'Updates', rundown: 'The Rundown' };
-  var EV_FROM = { live: ['OpenVibe', 'Live'], vod: ['OpenVibe', 'Live'], deploy: ['OpenVibe', 'Updates'], rundown: ['The Rundown', ''] };
+  var EV_FROM = { quest: ['OpenVibe', 'Quest'], live: ['OpenVibe', 'Live'], vod: ['OpenVibe', 'Live'], deploy: ['OpenVibe', 'Updates'], rundown: ['The Rundown', ''] };
   var OWN_HOST = /^https:\/\/([a-z0-9-]+\.)*(openvibe\.[a-z]+|openre\.stream)(\/|$)/i;
   function httpsUrl(u) { return typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/.test(u) ? u : null; }
   function ownUrl(u) { return httpsUrl(u) && OWN_HOST.test(u) ? u : null; }
   // A live card's picture: the stream's first frame (Live keeps it 30 days); a line saved with a live frame points there.
   function liveThumb(u) { var own = ownUrl(u); if (!own) return null; var x = /^(https:\/\/[^/]+)\/api\/thumbnails\/stream-(\d{1,12})-\d+\.jpg$/.exec(own); return x ? x[1] + '/api/thumbnails/first-' + x[2] + '.jpg' : own; }
+  function spanOf(s) { s = Math.max(0, Math.round(Number(s) || 0)); var h = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60); return h ? h + 'h ' + (mm < 10 ? '0' : '') + mm + 'm' : Math.max(1, mm) + ' min'; }
   function lengthOf(s) { s = Math.max(0, Math.round(Number(s) || 0)); var h = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60); return h ? h + 'h ' + (mm < 10 ? '0' : '') + mm + 'm' : mm + 'm'; }
+  var liveCardSeen = {};
   function eventOf(m) {
     if (!m || (m.message_type || 'chat') !== 'system') return null;
     var meta = m.metadata; if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
     meta = meta || {};
+    if (meta.kind === 'quest' && meta.card && meta.card.achievements) return { kind: 'quest', card: meta.card };
     // 12-16: the streamer, never the poster (OpenVibe.Live): the metadata's name, else the name the line says (event-cards.js).
     var said = function (re) { return String(meta.name || (re.exec(String(m.message || '')) || [])[1] || m.display_name || m.username || 'Someone').trim().slice(0, 80); };
-    if (meta.kind === 'live_link' && httpsUrl(meta.url)) return { kind: 'live', url: meta.url, thumb: liveThumb(meta.thumb), title: said(/^\u{1F534}\s*(.{1,80}?) is live\b/u) + ' is live', sub: String(meta.title || m.source_stream_title || '').slice(0, 160), action: 'Watch' };
+    if (meta.kind === 'live_link' && httpsUrl(meta.url)) {
+      var who = said(/^\u{1F534}\s*(.{1,80}?) is live\b/u), about = String(meta.title || m.source_stream_title || '').slice(0, 160);
+      // 12-23: the stream ended: a card of the past, its button to the recording or the channel (event-cards.js, live-cards.js).
+      var seen = liveCardSeen[Number(m.id)], lc = seen && !(m.live_card && Number(m.live_card.checked_at) > Number(seen.checked_at)) ? seen : m.live_card;
+      var was = lc && lc.live === false ? lc : null;
+      if (was) return { kind: 'vod', ended: true, url: httpsUrl(was.url) || meta.url, thumb: ownUrl(was.thumb) || liveThumb(meta.thumb), kick: 'Ended',
+        title: who + ' was live' + (was.seconds > 0 ? ' · ' + spanOf(was.seconds) : ''), sub: about, badge: was.rec_seconds > 0 ? lengthOf(was.rec_seconds) : '', action: httpsUrl(was.url) ? 'Watch again' : 'Visit channel' };
+      return { kind: 'live', url: meta.url, thumb: liveThumb(meta.thumb), title: who + ' is live', sub: about, action: 'Watch' };
+    }
     var name = said(/^\u{1F4FC}\s*(.{1,80}?) saved a broadcast\b/u);
     if (meta.kind === 'vod_link' && httpsUrl(meta.url)) return { kind: 'vod', url: meta.url, thumb: ownUrl(meta.thumbnail_url), title: meta.title ? String(meta.title).slice(0, 160) : 'A saved broadcast', sub: name + ' saved a broadcast', badge: meta.duration ? lengthOf(meta.duration) : '', action: 'Watch' };
     if (meta.kind === 'deploy' && Array.isArray(meta.commits) && meta.commits.length) {
@@ -971,7 +1068,14 @@
     return null;
   }
   function cardFor(ev) {
-    var a = el('a', 'oc-ev oc-ev--' + ev.kind + (ev.thumb ? '' : ' oc-ev--nopic')); a.href = ev.url; a.target = '_blank'; a.rel = 'noopener';
+    if (ev.kind === 'quest') {
+      var host = el('div'); host.setAttribute('data-ov-achievement-card', JSON.stringify(ev.card));
+      var fallback = el('a', '', (ev.card.actor && ev.card.actor.name || 'A member') + ' ' + ev.card.title.toLowerCase()); fallback.href = ev.card.url; host.appendChild(fallback);
+      // Shared draws it from 4.550.0 on; an older Shared (or none) leaves the link above, and nothing throws.
+      setTimeout(function () { var H = window.OpenVibeHome; if (H && typeof H.enhanceAchievements === 'function') H.enhanceAchievements(host.parentNode || document); }, 0);
+      return host;
+    }
+    var a = el('a', 'oc-ev oc-ev--' + ev.kind + (ev.ended ? ' oc-ev--ended' : '') + (ev.thumb ? '' : ' oc-ev--nopic')); a.href = ev.url; a.target = '_blank'; a.rel = 'noopener';
     if (ev.thumb) {
       var pic = el('span', 'oc-ev-pic'); var img = el('img'); img.src = ev.thumb; img.alt = ''; img.loading = 'lazy'; img.decoding = 'async'; img.width = 128; img.height = 72; pic.appendChild(img);
       if (ev.kind === 'live') pic.appendChild(el('span', 'oc-ev-live', 'LIVE'));
@@ -979,7 +1083,7 @@
       a.appendChild(pic);
     } else { var ico = el('span', 'oc-ev-ico'); ico.setAttribute('aria-hidden', 'true'); ico.innerHTML = EV_ICON[ev.kind]; a.appendChild(ico); }
     var body = el('span', 'oc-ev-body');
-    body.appendChild(el('span', 'oc-ev-kick', EV_KICKER[ev.kind]));
+    body.appendChild(el('span', 'oc-ev-kick', ev.kick || EV_KICKER[ev.kind]));
     body.appendChild(el('span', 'oc-ev-title', ev.title));
     if (ev.sub) body.appendChild(el('span', 'oc-ev-sub', ev.sub));
     if (ev.items) { var ul = el('ul', 'oc-ev-items'); ev.items.forEach(function (s) { ul.appendChild(el('li', null, s)); }); if (ev.more) ul.appendChild(el('li', 'oc-ev-more', 'and ' + ev.more + ' more')); body.appendChild(ul); }
@@ -1044,7 +1148,65 @@
     }
     return pill;
   }
-  function globalItem(m) {
+  // A go-live card's state as the server last said it (live-card frames, a delta's live_cards; checked_at orders them): a
+  // row drawn later from an older read still shows the newest (eventOf reads liveCardSeen), and a card on screen is
+  // drawn again when it changes.
+  function liveCardNews(msg) {
+    var st = msg && msg.live_card, id = Number(msg && msg.id), was = liveCardSeen[id];
+    if (!id || !st || typeof st !== 'object' || (was && Number(was.checked_at) > Number(st.checked_at))) return;
+    liveCardSeen[id] = st;
+    var old = feed && feed.querySelector('.oc-ev-row[data-id="' + id + '"]');
+    var row = old && globalItem(msg);
+    if (row && row.classList.contains('oc-ev-row')) old.replaceWith(row);
+  }
+  // ── A foreign line's translation, under it (2026-12-26, the owner: "i do like the auto translations tho that is missing
+  // from latest version of global"): Chat asks for it once a line is said (chat-server _maybeTranslate), sends it as
+  // chat_translation and keeps it with the line (metadata.translation).
+  var TRANSLATE = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h9M8.5 4v2M11 6c-.8 3.6-3 6.3-6.5 8M6 9.5c1.2 2 3 3.6 5.5 4.5M12.5 20l4-9.5 4 9.5M13.9 17h5.2"/></svg>';
+  function translationOf(m) {
+    if (!m || m.edited_at) return null;   // it translated the words before the edit
+    var meta = m.metadata;
+    if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
+    var tr = (m && m.translation) || (meta && meta.translation);
+    return tr && typeof tr.text === 'string' && tr.text ? tr : null;
+  }
+  function translated(li, tr) {
+    if (!li || !tr || !tr.text) return;
+    var box = li.querySelector('.oc-translation');
+    if (!box) {
+      box = el('div', 'oc-translation'); box.innerHTML = TRANSLATE; box.appendChild(el('span', 'oc-translation-text'));
+      var text = li.querySelector('.oc-text');
+      if (text && text.nextSibling) li.insertBefore(box, text.nextSibling); else li.appendChild(box);
+    }
+    box.querySelector('.oc-translation-text').textContent = tr.text;
+    if (/^[a-z]{2}(-[A-Za-z]{2,4})?$/.test(String(tr.to || ''))) box.lang = tr.to;
+    box.title = 'Translated' + (tr.from ? ' from ' + String(tr.from).slice(0, 8) : '');
+  }
+  // ── What the global room holds back (server/chat/held-lines.js) ── only an admin's page ever gets `held`: the line in
+  // red, why, and the two things to do with it. For everybody else such a line is not there at all.
+  var HELD_WHY = { word: 'racist or hateful words', name: 'the name it was said under', sender: 'they kept trying' };
+  function markHeld(li, why) {
+    if (!li || !li.classList) return li;
+    var bar = li.querySelector('.oc-held-bar'); if (bar) bar.remove();
+    li.classList.toggle('oc-held', !!why);
+    if (!why) return li;
+    bar = el('div', 'oc-held-bar'); bar.appendChild(el('span', '', 'Hidden from everyone else: ' + (HELD_WHY[why] || HELD_WHY.word)));
+    [['show', 'Show to everyone'], ['delete', 'Delete']].forEach(function (x) {
+      var button = el('button', '', x[1]); button.type = 'button'; button.setAttribute('data-held', x[0]); bar.appendChild(button);
+    });
+    li.appendChild(bar);
+    return li;
+  }
+  document.addEventListener('click', function (e) {
+    var button = e.target && e.target.closest && e.target.closest('.oc-held-bar button[data-held]'), li = button && button.closest('[data-id]');
+    if (!li) return;
+    var all = li.querySelectorAll('.oc-held-bar button'), off = function (v) { Array.prototype.forEach.call(all, function (x) { x.disabled = v; }); };
+    off(true);
+    fetch('/api/chat/held/' + encodeURIComponent(li.dataset.id), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ do: button.getAttribute('data-held') }) })
+      .then(function (r) { if (!r.ok) throw Error('refused'); if (button.getAttribute('data-held') === 'delete') li.remove(); else markHeld(li, null); })
+      .catch(function () { off(false); showError('That did not work. Try again.'); });
+  });
+  function globalItem(m, room) {
     var ev = eventOf(m);
     if (ev) {
       // 12-16: the kind's mark where a person's picture sits, who it is from and when, then the card (event-cards.js rowHtml).
@@ -1084,7 +1246,7 @@
     li.appendChild(who);
     addAiMark(li, m);
     var b = badge(m.role); if (b) li.appendChild(b);
-    if (m.stream_channel || m.source_channel) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(m)); }
+    if (!room && (m.stream_channel || m.source_channel)) { li.appendChild(document.createTextNode(' ')); li.appendChild(whereChip(m)); }
     li.appendChild(document.createTextNode(' '));
     var t = el('span', 'oc-text');
     var soundPill = channelSoundPill(m);
@@ -1101,10 +1263,15 @@
     offerActions(li, { id: m.id, user_id: m.user_id, message: m.message, edited_at: m.edited_at }, Number(m.user_id) === Number(cfg.me));
     if (m.reply_to && m.reply_to.id) {
       li.classList.add('oc-has-quote'); li.dataset.replyTo = m.reply_to.id;
-      var hiddenAi = roomFeed && aiMark.isMessage(m.reply_to);
+      var hiddenAi = roomCards && isAiMessage(m.reply_to);
       quoteFor(li, { id: m.reply_to.id, name: hiddenAi ? '' : m.reply_to.username, text: hiddenAi ? '' : m.reply_to.message });
     }
     else if (m.reply_to_id) li.dataset.replyTo = m.reply_to_id;
+    // A row drawn after Live's decor announcement (live, catch-up or earlier history) carries the latest
+    // equipped decor rather than whatever server snapshot its message came with.
+    applyKnownDecorRow(li);
+    translated(li, translationOf(m));
+    if (m.held && m.held.why) markHeld(li, m.held.why);
     return li;
   }
   function removeIds(ids) {
@@ -1145,7 +1312,6 @@
         if (document.hidden) return;
         var id = lastOnScreen(); if (!id) return;
         mark(id);
-        if (roomFeed) roomFeed.setRead(id, cfg.me);
         Array.prototype.forEach.call(feed.querySelectorAll('.oc-new'), function (x) { if (idOf(x) <= id) { x.classList.remove('oc-new'); x.classList.add('oc-was-new'); } });
       }, 450);
     }
@@ -1161,10 +1327,7 @@
         if (last) Array.prototype.forEach.call(feed.querySelectorAll('[data-id]'), function (x) {
           if (idOf(x) > last && String(x.dataset.user || '') !== String(cfg.me)) { x.classList.add('oc-new'); if (!first) first = x; }
         });
-        if (roomFeed) {
-          roomFeed.setRead(last, cfg.me);
-          first = roomFeed.cardOf(first) || first;
-        }
+        if (roomFeed) first = roomFeed.cardOf(first) || first;
         if (first && first.previousElementSibling) {
           var line = el('li', 'oc-new-line'); line.setAttribute('role', 'separator'); line.setAttribute('aria-label', 'New messages below');
           line.appendChild(el('span', '', 'New messages'));
@@ -1195,10 +1358,36 @@
     if (!btn) return { update: function () {}, ask: function () {} };
     var pop = null, last = null, ask = function () {};
     var self = btn.querySelector('.oc-global-self');
+    // A person here is linked and pictured by their stable subject (plan 06 ID-02, 12-22): after a rename their old
+    // /@name, or a Network picture addressed by it (/avatar/<name>), can be someone else's. Without a subject the
+    // identity is unconfirmed: no link and no picture at all (not even one of their own), only the local letter.
+    function hereSubject(u) { return u && typeof u.subject === 'string' && OV_SUBJECT.test(u.subject) ? u.subject : null; }
+    // A picture is bound to the row's subject. The person's own picture (Media, …) is kept; one addressed through an
+    // avatar or /@ path (…/avatar, …/avatar/<name>, /avatar/u/<someone else>, /@<name>: on any host, read after the URL
+    // is normalised and decoded) is replaced by Network's picture of this subject, /avatar/u/<subject>.
+    function facePicture(u) {
+      var subject = hereSubject(u);
+      if (!subject) return null;
+      var mine = 'https://openvibe.network/avatar/u/' + subject + '?s=80';
+      var url, path;
+      try { url = new URL(String(u.avatar_url || '')); path = decodeURIComponent(url.pathname); } catch (e) { return mine; }
+      if (url.protocol !== 'https:' || url.username || url.password) return mine;
+      if (/(^|\/)(avatar(\/|$)|@)/i.test(path)) return mine;
+      return url.href;
+    }
+    // The letter is always drawn (pile and list alike): it shows while the picture loads, and stays when the picture
+    // cannot be had (removed, 404, offline), so a face is never an empty circle.
     function face(u) {
-      var f = el('span', 'oc-here-face');
-      if (u.avatar_url && /^https:\/\//.test(String(u.avatar_url))) { var img = el('img'); img.src = u.avatar_url; img.alt = ''; img.loading = 'lazy'; img.width = 28; img.height = 28; f.appendChild(img); }
-      else f.textContent = String(u.display_name || u.username || '?').trim().charAt(0).toUpperCase();
+      var f = el('span', 'oc-here-face'), src = facePicture(u);
+      var letter = el('span', 'oc-here-initial', String(u.display_name || u.username || '?').trim().charAt(0).toUpperCase() || '?');
+      letter.setAttribute('aria-hidden', 'true'); f.appendChild(letter);
+      if (src) {
+        var img = el('img'); img.alt = ''; img.loading = 'lazy'; img.decoding = 'async'; img.width = 28; img.height = 28;
+        f.dataset.pic = 'pending';
+        img.addEventListener('load', function () { if (img.parentNode === f) f.dataset.pic = 'ready'; });
+        img.addEventListener('error', function () { img.remove(); f.dataset.pic = 'none'; });
+        img.src = src; f.appendChild(img);
+      }
       var s = presenceState(u.presence);
       if (s) { f.dataset.state = s; f.style.setProperty('--ovp', PRESENCE[s].color); }
       return f;
@@ -1212,7 +1401,8 @@
     }
     function row(u) {
       var li = el('li', 'oc-here-row');
-      var who = el('a', 'oc-here-who'); who.href = LIVE + '/@' + encodeURIComponent(u.username);
+      var subject = hereSubject(u), who = el(subject ? 'a' : 'span', 'oc-here-who');
+      if (subject) { who.href = LIVE + '/u/' + subject; who.setAttribute('data-subject', subject); }
       who.appendChild(face(u));
       var name = el('span', 'oc-here-name'); name.appendChild(wearing(u, u.display_name || u.username, u.username)); who.appendChild(name);
       li.appendChild(who);
@@ -1236,7 +1426,7 @@
       section('Live now', liveOnes);
       section('Here', rest);
       var extra = [];
-      if (last.anonCount) extra.push(last.anonCount + (last.anonCount === 1 ? ' guest' : ' guests'));
+      if (last.anonCount) extra.push(last.anonCount + (last.anonCount === 1 ? ' anon' : ' anons'));
       if (last.hiddenCount) extra.push(last.hiddenCount + ' keeping their name to themselves');
       if (extra.length) body.appendChild(el('p', 'oc-here-more', '+ ' + extra.join(' \u00b7 ')));
       if (!users.length && !extra.length) body.appendChild(el('p', 'oc-here-more', 'Just you for now.'));
@@ -1415,23 +1605,25 @@
           var ul = list(); var more = pop.querySelector('.oc-find-more'); if (more) more.remove();
           ms.forEach(function (m) { if (showSearchLine(m)) ul.appendChild(line(m, q, false)); });
           say(ul.children.length ? '' : 'No line in Global says that');
-          if (d && d.more && ms.length) {
+          var next = d && Number(d.next_before || (ms.length && ms[ms.length - 1].id));
+          if (d && d.more && next && (!before || next < before)) {
             var mb = el('button', 'oc-find-more', 'Older'); mb.type = 'button';
-            mb.addEventListener('click', function () { search(q, ms[ms.length - 1].id); });
+            mb.addEventListener('click', function () { search(q, next); });
             ul.parentNode.appendChild(mb);
           }
         }).catch(function () { if (my === seq) say('Search did not answer just now'); });
     }
     function showSearchLine(m) {
-      return !roomFeed || !!aiMark.classifyGlobalRoomOrigin(m) && !aiMark.isMessage(m);
+      return !roomCards || !isAiMessage(m) && (!aiMark || !!aiMark.classifyGlobalRoomOrigin(m));
     }
     // A line: in the feed, go there; older, the lines around it here.
     function open(m) {
+      if (!showSearchLine(m)) return;
+      var my = ++seq;
       var row = feed && feed.querySelector('[data-id="' + Number(m.id) + '"]');
       if (row) {
         close();
-        var card = roomFeed && roomFeed.cardOf(row);
-        if (card) card.querySelector('details').open = true;
+        if (roomFeed) roomFeed.reveal(row);
         row.scrollIntoView({ block: 'center', behavior: document.documentElement.getAttribute('data-ov-motion') === 'off' ? 'auto' : 'smooth' });
         row.classList.remove('oc-flash'); void row.offsetWidth; row.classList.add('oc-flash');
         return;
@@ -1441,7 +1633,7 @@
       fetch('/api/chat/global/history?before=' + (Number(m.id) + 12) + '&limit=24', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (d) {
-          if (!pop) return;
+          if (!pop || my !== seq) return;
           var ms = d && Array.isArray(d.messages) ? d.messages.slice().reverse() : [];
           var back = el('button', 'oc-find-more', 'Back to the results'); back.type = 'button';
           back.addEventListener('click', function () { search(lastQ); });
@@ -1449,14 +1641,14 @@
           ms.forEach(function (x) { if (showSearchLine(x) && ((x.message_type || 'chat') === 'chat' || x.message_type === 'channel-sound')) ul.appendChild(line(x, Number(x.id) === Number(m.id) ? lastQ : '', Number(x.id) === Number(m.id))); });
           say('');
           var hit = ul.querySelector('.is-hit'); if (hit) hit.scrollIntoView({ block: 'center' });
-        }).catch(function () { say('That part of Global did not load'); });
+        }).catch(function () { if (pop && my === seq) say('That part of Global did not load'); });
     }
-    function close() { if (!pop) return; pop.remove(); pop = null; btn.setAttribute('aria-expanded', 'false'); }
+    function close() { if (!pop) return; ++seq; clearTimeout(timer); pop.remove(); pop = null; btn.setAttribute('aria-expanded', 'false'); }
     function show() {
       pop = el('div', 'oc-find-pop'); pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', 'Search Global');
       var top = el('div', 'oc-find-top');
       var input = el('input', 'oc-find-input'); input.type = 'search'; input.placeholder = 'Search Global'; input.setAttribute('aria-label', 'Search Global'); input.maxLength = 80;
-      input.addEventListener('input', function () { clearTimeout(timer); var q = input.value.trim(); timer = setTimeout(function () { var b = pop && pop.querySelector('.oc-find-more'); if (b) b.remove(); search(q); }, 250); });
+      input.addEventListener('input', function () { ++seq; clearTimeout(timer); var q = input.value.trim(); timer = setTimeout(function () { var b = pop && pop.querySelector('.oc-find-more'); if (b) b.remove(); search(q); }, 250); });
       var x = hereClose(function () { close(); btn.focus(); });
       top.appendChild(input); top.appendChild(x); pop.appendChild(top);
       var st = el('p', 'oc-find-state'); st.setAttribute('role', 'status'); st.hidden = true; pop.appendChild(st);
@@ -1467,7 +1659,11 @@
     }
     btn.addEventListener('click', function () { if (pop) close(); else show(); });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && pop) { close(); btn.focus(); } });
-    document.addEventListener('click', function (e) { if (pop && !pop.contains(e.target) && !btn.contains(e.target)) close(); });
+    document.addEventListener('click', function (e) {
+      // Opening older context replaces the clicked result before the event reaches document.
+      var path = e.composedPath();
+      if (pop && path.indexOf(pop) === -1 && path.indexOf(btn) === -1) close();
+    });
   }
 
   function startGlobal() {
@@ -1479,10 +1675,59 @@
     var replay = null;
     var replayLimit = 300;
     var historyState = document.getElementById('oc-history-state');
+    function renderHistoryGlobal(m) {
+      var li = renderGlobal(m);
+      applyKnownDecorRow(li);
+      return li;
+    }
     window.OvChatHistory.attach(feed, historyState, function (before) {
       return fetch('/api/chat/global/history?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; });
-    }, renderGlobal, cfg.historyMore, roomFeed, rebuildHiddenRows);
+    }, renderHistoryGlobal, cfg.historyMore, roomFeed, function () {
+      rebuildHiddenRows();
+      resolveReplies();
+    }, cfg.historyBefore);
+    // Who the box posts as (#1169). The page was drawn for one person (cfg.me, a member's id) or for a guest (no id), and
+    // its box and its "You chat as" line say so; every socket says who it is in its auth frame. A tab whose socket comes
+    // back as somebody else (signed in, signed out or switched account in another tab) would post under a name the page
+    // does not show, so its box is closed until the page is reloaded. A guest's box is drawn closed (it posts only over
+    // the socket) and opens once its socket says it is an anon.
+    var pageMe = Number(cfg.me) || null;
+    var asPage = !(form && form.hasAttribute('data-oc-guest'));
+    var posting = false;   // files are on their way: Send stays closed until their answer, whatever the connection does meanwhile
+    function setBox(ok, why) {
+      asPage = ok;
+      var box = form && form.__ovcComposer;
+      var send = form && form.querySelector('button[type="submit"]');
+      if (input) input.disabled = !ok;
+      if (box && typeof box.setBusy === 'function') box.setBusy(!ok);
+      else if (send) send.disabled = !ok;
+      if (ok && posting && send) send.disabled = true;
+      var note = document.getElementById('oc-as');
+      if (ok) { if (note) note.remove(); return; }
+      if (!why || !form) return;
+      if (!note) {
+        note = el('p', 'oc-notice oc-error'); note.id = 'oc-as'; note.setAttribute('role', 'alert');
+        form.insertAdjacentElement('beforebegin', note);
+      }
+      note.textContent = why + ' ';
+      var again = el('button', 'oc-as-reload', 'Reload'); again.type = 'button';
+      again.addEventListener('click', function () { location.reload(); });
+      note.appendChild(again);
+    }
+    function confirmIdentity(m) {
+      var sockMe = m.authenticated ? (Number(m.user_id) || -1) : null;
+      if (sockMe === pageMe) {
+        var guest = !pageMe && document.querySelector('[data-oc-guest-name]');
+        if (guest && m.username) guest.textContent = String(m.username).slice(0, 40);
+        setBox(true);
+        return;
+      }
+      var name = String(m.username || '').slice(0, 40);
+      setBox(false, m.authenticated && name ? 'You are signed in as ' + name + ' now. Reload the page to chat as ' + name + '.'
+        : 'You are not signed in here any more. Reload the page to chat.');
+    }
+    if (!asPage) setBox(false);
     // A line for Global's feed. Lines said in a stream's chat (people there, and the lines Live relays from Twitch,
     // Kick and RobotStreamer) reach Global through the server's forwardToGlobal / forwardToGlobalByChannel: the same
     // frame the stream's room got, still is_global: false, plus where it was said (stream_channel, source_*). The
@@ -1491,12 +1736,65 @@
     function forGlobal(m) {
       return !!m && m.type === 'chat' && !!(m.is_global || m.stream_channel || m.source_channel || m.source_stream_id);
     }
+    // A system line the server said to this socket alone (chat-server sendTo marks it private): why a line did not go
+    // (a wall, too fast, a guest's day is full). A system line the whole room got ("bob has been banned.") is not this
+    // person's error and is not shown above their box.
+    function saidToMe(m) {
+      return !!m && m.type === 'system' && m.private === true && !!m.message && !m.id;
+    }
     function historyGlobal(m) {
       return m && !m.is_deleted && ((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || eventOf(m));
     }
     function notifyNewLines() {
       resolveReplies();
       reads.seen();
+    }
+    // A quest card that grew (quest-notice.js folds a later completion into the person's row for that hour).
+    // A drawn row of Shared's card says which completion it is (data-ov-achievement-id, ov-home.js itemRow). A row of a
+    // Shared before 4.552 has no id: its key is everything drawn for it (the title, every reward, the link), so two
+    // completions of one quest with other rewards are two keys (#1189 review).
+    function questKey(title, rewards, url) {
+      return JSON.stringify([String(title || '').slice(0, 200), rewards.slice(0, 8).map(function (r) { return String(r).slice(0, 160); }), String(url || '')]);
+    }
+    function questHref(u) { try { return new URL(String(u)).href; } catch (e) { return ''; } }
+    function questItemKey(a) { return questKey(a && a.title, a && Array.isArray(a.rewards) ? a.rewards : [], a && questHref(a.url)); }
+    function questRowKey(row) {
+      var b = row.querySelector('.ovfd-achievement-info > b'), link = row.querySelector('.ovfd-achievement-try');
+      var li = row.querySelectorAll('.ovfd-achievement-rewards > li'), rewards = [];
+      for (var j = 0; j < li.length; j++) rewards.push(li[j].textContent);
+      return questKey(b && b.textContent, rewards, link && link.getAttribute('href'));
+    }
+    function applyQuestCard(m) {
+      var prior = feed.querySelector('[data-id="' + Number(m.id) + '"]');
+      var next = m.metadata && m.metadata.card;
+      if (!prior || !next || !Array.isArray(next.achievements)) return;
+      // A card only grows (quest-notice.js appends), so its length orders Chat's copies. A fold that waited in the
+      // replay, or was broadcast behind a later one, may be older than the copy this row was given: it must not shrink it.
+      var host = prior.querySelector('[data-ov-achievement-card]');
+      var given = null;
+      try { given = host && JSON.parse(host.getAttribute('data-ov-achievement-card')); } catch (e) { given = null; }
+      if (given && Array.isArray(given.achievements) && given.achievements.length >= next.achievements.length) return;
+      // By identity: a copy that lacks a completion the row was given is not a later fold of it.
+      var has = {};
+      next.achievements.forEach(function (a) { if (a && a.id) has[a.id] = true; });
+      if (given && Array.isArray(given.achievements) && given.achievements.some(function (a) { return !(a && a.id && has[a.id]); })) return;
+      var card = host && host.querySelector('.ovfd-post');
+      if (!card) { prior.replaceWith(globalItem(m)); return; }
+      // Once drawn, Shared also grows the card itself (its event stream, Network's read), so it can show more than Chat
+      // gave it, and ov-achievement-data replaces its list. Send only a copy that has every row on screen and more.
+      var want = {};
+      next.achievements.forEach(function (a) { var k = questItemKey(a); want[k] = (want[k] || 0) + 1; });
+      var rows = card.querySelectorAll('.ovfd-achievement-item');
+      if (rows.length >= next.achievements.length) return;
+      for (var i = 0; i < rows.length; i++) {
+        var id = rows[i].getAttribute('data-ov-achievement-id');
+        if (id) { if (!has[id]) return; continue; }
+        var k = questRowKey(rows[i]);
+        if (!want[k]) return;   // Shared shows a completion this copy lacks: Chat's later fold has it
+        want[k] -= 1;
+      }
+      host.setAttribute('data-ov-achievement-card', JSON.stringify(next));
+      card.dispatchEvent(new CustomEvent('ov-achievement-data', { detail: next }));
     }
     function receive(m) {
       if (forGlobal(m)) {
@@ -1511,12 +1809,23 @@
         updateEmbeds(m.id, m.embeds);
       } else if (m.type === 'chat_edited' && m.message) {
         applyEdit(m.id, m.message);
+      } else if (m.type === 'quest-card' && m.id) {
+        applyQuestCard(m);
       } else if (m.type === 'delete-messages' && Array.isArray(m.ids || m.message_ids)) {
         removeIds(m.ids || m.message_ids);
-      } else if (m.type === 'error' && m.message) {
-        showError(m.message);
+      } else if (m.type === 'chat_translation' && m.id) {
+        translated(feed.querySelector('[data-id="' + Number(m.id) + '"]'), m);
+      } else if (m.type === 'chat_held' && Array.isArray(m.ids)) {
+        m.ids.forEach(function (id) { markHeld(feed.querySelector('[data-id="' + Number(id) + '"]'), m.why); });
+      } else if (m.type === 'decor-updated') {
+        applyDecorUpdate(m);
+      } else if (m.type === 'live-card' && m.message) {
+        liveCardNews(m.message);
+        if (Array.isArray(m.joined)) removeIds(m.joined);
+      } else if (saidToMe(m) || (m.type === 'error' && m.message)) {
+        refused(m.ref, String(m.message));
       } else if (m.type === 'auth_revoked') {
-        showError('You were signed out. Sign in again to keep chatting.');
+        setBox(false, 'You were signed out. Reload the page to keep chatting.');   // the next socket is a guest's, not this page's
       }
     }
     // On a gap, only completed history pages advance the cursor. Tail frames wait until the
@@ -1550,6 +1859,7 @@
               if (historyGlobal(m) && !pending.removed.has(Number(m.id))) append(renderGlobal(m), m.id);
             });
             removeIds(d.deleted_ids);
+            if (Array.isArray(d.live_cards)) d.live_cards.forEach(liveCardNews);
             latest = next;
             pending.removed.forEach(function (id) { if (id <= latest) pending.removed.delete(id); });
             notifyNewLines();
@@ -1579,7 +1889,7 @@
     function receiveOverflow(pending, m) {
       if (forGlobal(m)) return;
       var id = Number(m.id);
-      if ((m.type === 'chat_edited' || m.type === 'chat_embeds') &&
+      if ((m.type === 'chat_edited' || m.type === 'chat_embeds' || m.type === 'quest-card') &&
           Number.isSafeInteger(id) && id > latest && !feed.querySelector('[data-id="' + id + '"]')) {
         // The update was stored before broadcast. If the outstanding snapshot reaches
         // this unrendered row, it may be stale: reread it before committing any cursor.
@@ -1619,6 +1929,33 @@
       receiveOverflow(pending, m);
       pending.again = true;
     }
+    // CHAT-UX-01: each line this box sends carries a short ref, and its words (and what it answered) are kept for a
+    // minute. A refusal (too fast, said already, a wall, the guest limit, banned, not saved: nothing was stored) names
+    // that ref: the reason shows, and the words go back in the box with focus. If something was typed since, or a reply
+    // was picked since (the box is then someone's next line too), it stays and the refused words show with the reason
+    // instead, so two lines never merge and a line never moves under another reply. Each ref is answered once: a second
+    // frame naming a ref already answered leaves the box and the notice as they are.
+    var sent = {};
+    function withRef(frame) {
+      var now = Date.now(), ref = 'g' + now.toString(36) + Math.random().toString(36).slice(2, 8);
+      Object.keys(sent).forEach(function (k) { if (now - sent[k].at > 60000) delete sent[k]; });
+      sent[ref] = { text: frame.message, reply: frame.reply_to_id ? { id: frame.reply_to_id } : null, at: now };
+      frame.ref = ref;
+      return frame;
+    }
+    function refused(ref, why) {
+      var line = typeof ref === 'string' && Object.prototype.hasOwnProperty.call(sent, ref) ? sent[ref] : null;
+      if (line && line.answered) return;
+      if (line) line.answered = true;   // kept until the minute is out, so a repeat is known as one
+      if (!line || !input || Date.now() - line.at > 60000) { showError(why); return; }
+      if (input.value.trim() || replying) { showError(why + ' Not sent: ' + line.text); return; }
+      showError(why);
+      input.value = line.text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      var to = line.reply && feed.querySelector('[data-id="' + Number(line.reply.id) + '"]');
+      if (to) startReply(to, { id: line.reply.id });
+      input.focus();
+    }
     function connect() {
       var socket = ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
       socket.onopen = function () {
@@ -1638,11 +1975,14 @@
         if (!m || typeof m !== 'object') return;
         if (m.type === 'auth' && !joined) {
           joined = true;
+          confirmIdentity(m);
           if (opened || replay) catchUp();
           opened = true;
           return;
         }
-        var canWait = forGlobal(m) || m.type === 'chat_embeds' || m.type === 'chat_edited' || m.type === 'delete-messages';
+        // A row change (edit, preview, a quest card that grew) waits with the replay: its row may still be in the
+        // history page being read, and that page's older copy of the row must not land after it.
+        var canWait = forGlobal(m) || m.type === 'chat_embeds' || m.type === 'chat_edited' || m.type === 'quest-card' || m.type === 'delete-messages';
         if (replay && canWait) queueReplay(m);
         else receive(m);
       };
@@ -1657,6 +1997,11 @@
     connect();
     if (form && input) {
       form.addEventListener('submit', function (e) {
+        // Not as the page shows (above): nothing goes, by the socket, by /send or with files.
+        if (!asPage) { e.preventDefault(); showError(document.getElementById('oc-as') ? 'Reload the page before you send.' : 'Connecting. Try again in a moment.'); return; }
+        // Connected again, but the server has not said yet who this is: a line sent now could go out as an anon's. The text stays in the box.
+        if (ws && ws.readyState === 1 && !joined) { e.preventDefault(); showError('Connecting. Try again in a moment.'); return; }
+        if (posting) { e.preventDefault(); return; }
         var text = input.value.trim();
         var ids = Array.prototype.map.call(form.querySelectorAll('input[type="hidden"][name="attachments"]'), function (h) { return h.value; }).filter(Boolean);
         if (ids.length) {
@@ -1664,6 +2009,7 @@
           var button = form.querySelector('button[type="submit"]');
           if (button && button.disabled) return;
           if (button) button.disabled = true;
+          posting = true;
           fetch('/send', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text, attachments: ids, reply_to_id: replying && replying.id }) })
             .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'That did not send.'); }); })
             .then(function () {
@@ -1672,13 +2018,15 @@
               input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
               catchUp();
             }).catch(function (err) { showError(err.message || 'That did not send.'); })
-            .finally(function () { if (button) button.disabled = false; });
+            .finally(function () { posting = false; if (button) button.disabled = !asPage; });
           return;
         }
         if (!text) { e.preventDefault(); return; }
-        if (!ws || ws.readyState !== 1) return;           // not connected: the form posts as without JavaScript
+        // Not connected: a member's form posts as without JavaScript; a guest has no page to post to.
+        if ((!ws || ws.readyState !== 1) && !form.hasAttribute('data-oc-guest')) return;
         e.preventDefault();
-        ws.send(JSON.stringify(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text }));
+        if (!ws || ws.readyState !== 1) { showError('Connecting. Try again in a moment.'); return; }
+        ws.send(JSON.stringify(withRef(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text })));
         recordChatView();
         stopReply();
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -2030,6 +2378,7 @@
       f.appendChild(x); li.appendChild(f);
     }
     offerActions(li, { id: m.id, user_id: m.user_id, message: m.message, edited_at: m.edited_at }, mine);
+    applyKnownDecorRow(li);
     return li;
   }
   // OpenVibe.Pics pictures a message links (server/rooms/pictures.js): thumbnails linked to the picture's page.
@@ -2097,22 +2446,81 @@
           .catch(function () {});
       }, 400);
     }
+    function renderHistoryRoom(m) {
+      var li = roomItem(m);
+      applyKnownDecorRow(li);
+      return li;
+    }
     window.OvChatHistory.attach(feed, document.getElementById('oc-history-state'), function (before) {
       return fetch(api + '/messages?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; });
-    }, roomItem, cfg.historyMore);
+    }, renderHistoryRoom, cfg.historyMore);
+    // The messages deleted while this page is open: a catch-up or a recovery that raced the deletion never shows one again.
+    var gone = {};
+    // behind: where the next catch-up reads the room from when a send's answer was lost (an unknown answer, a closed
+    // socket) or a read for it failed. That send's id is above its cursor, though `latest` may already be past it: a
+    // newer message reached the page first. Reading only after `latest` would never show it, and the person, told to
+    // check the room first, would not find it and send it again. A failed read is tried again, never taken as "none".
+    var behind = null, behindTimer = null, behindDelay = 2000;
+    function markBehind(from) {
+      from = Number(from);
+      if (!(from >= 0)) from = latest;
+      behind = behind == null ? from : Math.min(behind, from);
+    }
+    function lookBack(from) {
+      markBehind(from);
+      if (behindTimer) return;
+      behindTimer = setTimeout(function () { behindTimer = null; catchUpRoom(); }, behindDelay);
+      behindDelay = Math.min(behindDelay * 2, 30000);
+    }
+    // A room message read back from the server, in id order, never one this page was told is deleted, never twice.
+    function placeRoomMessage(m) {
+      var id = Number(m && m.id) || 0;
+      if (!(id > 0) || m.is_deleted || gone[id] || feed.querySelector('[data-id="' + id + '"]')) return;
+      var li = roomItem(m); if (!li) return;
+      var later = [].filter.call(feed.querySelectorAll('[data-id]'), function (x) { return Number(x.getAttribute('data-id')) > id; })[0];
+      if (later) later.insertAdjacentElement('beforebegin', li); else append(li, id);
+      latest = Math.max(latest, id);
+    }
     function catchUpRoom() {
-      return fetch(api + '/messages?after=' + latest + '&limit=200', { credentials: 'same-origin' })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (d) { if (d && d.messages) d.messages.forEach(function (m) { latest = Math.max(latest, Number(m.id) || 0); append(roomItem(m), m.id); }); })
+      var from = behind == null ? latest : Math.min(behind, latest);
+      behind = null;
+      return fetch(api + '/messages?after=' + from + '&limit=100', { credentials: 'same-origin' })
+        .then(function (r) { if (r.status >= 500 || r.status === 429) throw new Error('the room could not be read: ' + r.status); return r.ok ? r.json() : null; })
+        .then(function (d) {
+          var list = (d && d.messages) || [];
+          behindDelay = 2000;
+          list.forEach(placeRoomMessage);
+          // A full page: there is more after it (the server reads at most 100 at a time), read on from its last id.
+          if (list.length >= 100) { markBehind(Number(list[list.length - 1].id) || latest); catchUpRoom(); }
+        }, function () { lookBack(from); })
+        .catch(function () {});
+    }
+    // One stored message by its id (a send the room took, though its broadcast never came). Not the cursor: a newer
+    // message may already have moved `latest` past it. The read skips a deleted message, and it lands in id order.
+    function recoverRoomMessage(id) {
+      if (!(id > 0) || gone[id] || feed.querySelector('[data-id="' + id + '"]')) return;
+      fetch(api + '/messages?after=' + (id - 1) + '&limit=1', { credentials: 'same-origin' })
+        .then(function (r) { if (r.status >= 500 || r.status === 429) throw new Error('the message could not be read: ' + r.status); return r.ok ? r.json() : null; })
+        .then(function (d) {
+          var m = d && d.messages && d.messages[0];
+          if (m && Number(m.id) === id) placeRoomMessage(m);
+        }, function () { lookBack(id - 1); })
         .catch(function () {});
     }
     function connect() {
       ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
+      answered = null;
       ws.onopen = function () { delay = 1000; ws.send(JSON.stringify({ type: 'join_room', room: cfg.room, token: sessionToken() })); if (opened) catchUpRoom(); opened = true; };
       ws.onmessage = function (ev) {
         var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
-        if (m.type === 'room_joined') { if (live) live.hidden = false; }
+        if (m.type === 'room_joined') {
+          if (live) live.hidden = false;
+          // A server that does not answer sends by their ref (the previous release, during a deploy or after a
+          // rollback) would never settle one: they are not kept for it, or each stored one would be listed as not confirmed.
+          answered = !!m.answers_by_ref;
+          if (!answered) pending = {};
+        }
         else if (m.type === 'room_message' && m.room === cfg.room && m.message) {
           latest = Math.max(latest, Number(m.message.id) || 0);
           append(roomItem(m.message), m.message.id);
@@ -2126,21 +2534,94 @@
         } else if (m.type === 'room_message_edited' && m.room === cfg.room && m.message) {
           applyEdit(m.message.id, m.message);
         } else if (m.type === 'room_message_deleted' && m.room === cfg.room) {
+          gone[Number(m.id)] = true;
           var x = feed.querySelector('[data-id="' + m.id + '"]'); if (x) x.remove();
+        } else if (m.type === 'decor-updated') {
+          applyDecorUpdate(m);
+        } else if (m.type === 'room_sent') {
+          settle(m.ref, null);
+          // Stored, though the room's broadcast may not have come (a read failed after it was stored): fetch it by id.
+          recoverRoomMessage(Number(m.id));
         } else if (m.type === 'room_error' && m.message) {
+          settle(m.ref, m);
           showError(m.message);
         } else if (m.type === 'room_left') {
           showError('You can no longer read this room.'); setTimeout(function () { location.href = cfg.back || '/rooms'; }, 1500);
         } else if (m.type === 'room_access' && m.room === cfg.room && m.can) {
           // Your role changed (a moderator made you a member, a speaker, a viewer…): the page shows what you may do now.
-          if (!!m.can.post !== !!cfg.post || (m.role || null) !== (cfg.role || null)) { showError('Your role in this room changed.'); setTimeout(function () { location.reload(); }, 1200); }
+          if (!!m.can.post !== !!cfg.post || !!m.can.moderate !== !!cfg.moderate || (m.role || null) !== (cfg.role || null)) {
+            cfg.moderate = !!m.can.moderate; cfg.post = !!m.can.post;
+            showError('Your role in this room changed.'); setTimeout(function () { location.reload(); }, 1200);
+          }
         } else if (m.type === 'auth_revoked') {
           showError('You were signed out. Sign in again to keep chatting.');
         }
       };
-      ws.onclose = function () { if (live) live.hidden = true; setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); };
+      ws.onclose = function () {
+        if (live) live.hidden = true;
+        // A send this socket carried and never heard back about may or may not be stored: it is listed as not
+        // confirmed, never left waiting unseen (the answer would come on this socket, which is gone). The catch-up
+        // when the socket opens again reads from its cursor, so a stored one shows even behind a newer message.
+        Object.keys(pending).forEach(function (ref) { var send = pending[ref]; delete pending[ref]; markBehind(send.after); if (input) hold(send, false); });
+        setTimeout(connect, delay); delay = Math.min(delay * 2, 30000);
+      };
     }
     connect();
+    // CHAT-UX-01 (12-21): each send is kept (its words and its files) until the room answers it by its ref.
+    // Accepted (room_sent): forgotten. Refused (a room rule said no, nothing stored): the words go back in the box only
+    // when the box is empty and the send had no files; otherwise the send waits in the "Not sent" list above the box,
+    // apart from what is being typed, so two refusals, a late one, or the same words twice never merge into one
+    // message. Unknown (it may be stored): never back in the box, listed as not confirmed. Nothing is sent again
+    // unless the person presses Send again.
+    // answered: whether this socket's server answers each send by its ref (room_joined.answers_by_ref); null until it joins.
+    var pending = {}, held = null, answered = null;
+    function newRef() { return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+    function boxEmpty() { return !input.value.trim() && !pickedFiles(form).length; }
+    function sendRoom(send) {
+      var ref = newRef();
+      // Its id will be above every id the page has now: a lost answer is looked for from here (lookBack).
+      send.after = latest;
+      if (answered !== false) pending[ref] = send;
+      ws.send(JSON.stringify({ type: 'room_message', message: send.text, attachments: send.files, ref: ref }));
+      recordChatView();
+    }
+    function settle(ref, err) {
+      var send = ref && Object.prototype.hasOwnProperty.call(pending, ref) ? pending[ref] : null;
+      if (ref) delete pending[ref];
+      if (!send || !err || !input) return;
+      var refused = err.outcome === 'refused';
+      if (!refused) { markBehind(send.after); catchUpRoom(); }
+      if (refused && send.text && !send.files.length && boxEmpty()) {
+        input.value = send.text;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+        return;
+      }
+      hold(send, refused);
+    }
+    function hold(send, refused) {
+      if (!held) {
+        held = el('ul', 'oc-held'); held.setAttribute('aria-label', 'Messages not sent');
+        (form || feed).insertAdjacentElement('beforebegin', held);
+      }
+      var li = el('li', 'oc-held-item' + (refused ? '' : ' oc-held-unknown'));
+      li.appendChild(el('span', 'oc-held-state', refused ? 'Not sent' : 'Not confirmed: check the room first'));
+      if (send.text) li.appendChild(el('span', 'oc-held-text', send.text));
+      if (send.files.length) li.appendChild(el('span', 'oc-held-files', send.files.length === 1 ? '1 file' : send.files.length + ' files'));
+      function drop() { li.remove(); if (held && !held.children.length) { held.remove(); held = null; } }
+      function button(label, run) { var x = el('button', 'ovk-btn ovk-btn--quiet', label); x.type = 'button'; x.addEventListener('click', run); li.appendChild(x); }
+      button('Send again', function () {
+        if (!ws || ws.readyState !== 1) { showError('Not connected yet. Try again in a moment.'); return; }
+        drop(); sendRoom(send);
+      });
+      if (send.text && !send.files.length) button('Edit', function () {
+        if (!boxEmpty()) { showError('Send or clear what is in the box first.'); return; }
+        drop();
+        input.value = send.text; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
+      });
+      button('Discard', drop);
+      held.appendChild(li);
+    }
     if (form && input) {
       form.addEventListener('submit', function (e) {
         var text = input.value.trim();
@@ -2149,8 +2630,7 @@
         if (!text && !files.length) { e.preventDefault(); return; }
         if (!ws || ws.readyState !== 1) return;
         e.preventDefault();
-        ws.send(JSON.stringify({ type: 'room_message', message: text, attachments: files }));
-        recordChatView();
+        sendRoom({ text: text, files: files });
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
         clearPickedFiles(form);
       });
@@ -2295,6 +2775,135 @@
       var left = Math.min(Math.max(m, r.left), Math.max(m, window.innerWidth - w - m));
       card.style.top = Math.round(top) + 'px'; card.style.left = Math.round(left) + 'px';
     }
+    // Older Shared installs keep the existing account card until the universal one ships. A relay's local card never changes.
+    var sharedCard = window.OpenVibeUserCard;
+    var universal = sharedCard && typeof sharedCard.show === 'function' && window.OVUser &&
+      typeof window.OVUser.show === 'function' && typeof window.OVUser.register === 'function' ? window.OVUser : null;
+    var target = null, opening = false, openTicket = 0, pendingAction = false;
+    function dismissShared() {
+      ++openTicket;
+      target = null; opening = false;
+      if (universal) sharedCard.close();
+    }
+    function member(person) {
+      var subject = person && (person.subject_id || person.subject?.id || person.subject);
+      return cfg.me && target && subject === target.subject && target.name.isConnected &&
+        target.name.dataset.subject === target.subject && feed.contains(target.name) && Number(target.row?.dataset.user) !== Number(cfg.me) ? target : null;
+    }
+    function roomMember(person) { return cfg.view === 'room' && cfg.moderate ? member(person) : null; }
+    function recent(person) {
+      var t = roomMember(person);
+      if (!t) return [];
+      var cutoff = Date.now() - 5 * 60 * 1000;
+      return Array.from(feed.querySelectorAll('.oc-msg[data-user][data-id]')).reverse().filter(function (row) {
+        var id = Number(row.dataset.id);
+        return Number.isSafeInteger(id) && id > 0 && row.querySelector('a.oc-name[data-subject]')?.dataset.subject === t.subject &&
+          Date.parse(row.querySelector('time')?.dateTime || '') >= cutoff;
+      }).slice(0, 10);
+    }
+    function applyAction(person, label, operation) {
+      var t = roomMember(person);
+      if (!t || pendingAction) return;
+      // Browser prompts can be blocked inside an embedded site. Confirm inside this Chat document.
+      var prompt = el('dialog', 'oc-edits-sheet oc-person-action');
+      if (!prompt.showModal) return;
+      pendingAction = true;
+      prompt.setAttribute('aria-labelledby', 'oc-person-action-label');
+      var labelEl = el('p', '', label); labelEl.id = 'oc-person-action-label';
+      var choices = el('div', 'oc-sheet-head');
+      var cancel = el('button', 'oc-sheet-close', 'Cancel'), confirm = el('button', 'oc-sheet-close', 'Confirm');
+      cancel.type = confirm.type = 'button'; cancel.autofocus = true;
+      choices.append(cancel, confirm); prompt.append(labelEl, choices);
+      var accepted = false;
+      prompt.addEventListener('close', function () {
+        prompt.remove();
+        if (!accepted) { pendingAction = false; if (t.name.isConnected) t.name.focus({ preventScroll: true }); }
+      }, { once: true });
+      cancel.addEventListener('click', function () { prompt.close(); });
+      confirm.addEventListener('click', function () {
+        if (!prompt.open || accepted) return;
+        if (roomMember(person) !== t) { prompt.close(); return; }
+        accepted = true; prompt.close();
+        var api = '/api/chat/rooms/' + encodeURIComponent(cfg.room);
+        var send = async function (path, method, data) {
+          var res = await fetch(api + path, {
+            method: method, credentials: 'same-origin', headers: data ? { 'Content-Type': 'application/json' } : undefined,
+            body: data ? JSON.stringify(data) : undefined
+          });
+          if (!res.ok) {
+            var err = await res.json().catch(function () { return {}; });
+            throw new Error(err.error || 'Chat could not do that.');
+          }
+          return res.json();
+        };
+        Promise.resolve().then(function () { return operation(send); }).catch(function (err) {
+          showError(err.message || 'Chat could not do that.');
+        }).finally(function () { pendingAction = false; if (t.name.isConnected) t.name.focus({ preventScroll: true }); });
+      });
+      document.body.appendChild(prompt);
+      prompt.showModal();
+    }
+    if (universal) {
+      var canMention = function (person) { return !!(input && form && cfg.view !== 'dm' && member(person) && /^[A-Za-z0-9_]{3,24}$/.test(person.username)); };
+      universal.register({ id: 'chat-mention', label: 'Mention', icon: 'at', when: canMention, onSelect: function (person) {
+        if (!canMention(person)) return;
+        var tag = '@' + person.username + ' ', v = input.value;
+        input.value = v && !/\s$/.test(v) ? v + ' ' + tag : v + tag;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        requestAnimationFrame(function () { input.focus(); });
+      } });
+      var canTimeout = function (person) {
+        var t = roomMember(person);
+        return !!(cfg.commandServer && cfg.post && t && t.subject !== cfg.roomOwner);
+      };
+      universal.register({ id: 'chat-timeout', label: 'Timeout', icon: 'clock', when: canTimeout, onSelect: function (person) {
+        if (!canTimeout(person)) return;
+        var subject = target.subject;
+        applyAction(person, 'Time out @' + person.username + ' in this server for 5 minutes?', function (send) {
+          return send('/messages', 'POST', { message: '/timeout ' + subject + ' 300' });
+        });
+      } });
+      var canBan = function (person) {
+        var t = roomMember(person);
+        return !!(cfg.roomBan && t && t.subject !== cfg.roomOwner);
+      };
+      universal.register({ id: 'chat-room-ban', label: 'Ban from this room', icon: 'slash', when: canBan, onSelect: function (person) {
+        if (!canBan(person)) return;
+        var subject = target.subject;
+        applyAction(person, 'Ban @' + person.username + ' from this room?', function (send) {
+          return send('/members', 'POST', { subject: subject, role: 'blocked' });
+        });
+      } });
+      universal.register({ id: 'chat-room-delete-recent', label: 'Delete their recent messages', icon: 'trash', when: function (person) { return recent(person).length > 0; },
+        onSelect: function (person) {
+          var rows = recent(person);
+          if (!rows.length) return;
+          var ids = rows.map(function (row) { return Number(row.dataset.id); });
+          applyAction(person, 'Delete ' + ids.length + ' shown message' + (ids.length === 1 ? '' : 's') + ' by @' + person.username + ' from the last five minutes in this room?', async function (send) {
+            for (var id of ids) await send('/messages/' + id, 'DELETE');
+          });
+        }
+      });
+    }
+    function openShared(a) {
+      var subject = a.dataset.subject;
+      if (!OV_SUBJECT.test(subject)) return;
+      var same = target?.name === a && (opening || document.querySelector('[data-ov-window="ov-user-card"]:not(.is-out),#openvibe-usercard-overlay'));
+      dismissShared();
+      if (same) return;
+      var row = a.closest('.oc-msg, .oc-bubble-row');
+      var place = row && row.querySelector('.oc-where');
+      var roomName = place && (place.querySelector('.oc-where-n') || place).textContent.trim();
+      var where = roomName ? 'in ' + roomName : '';
+      var ticket = openTicket;
+      target = { name: a, row: row, subject: subject }; opening = true;
+      sharedCard.init({ apiBase: 'https://openvibe.network', token: cfg.me ? sessionToken() : null });
+      // The bridge resolves a usr_… subject, then checks the modern card against it. If the window
+      // cannot load, its legacy request still uses the same immutable subject, never a recycled handle.
+      sharedCard.show(subject, a, { where: where }).catch(function () {
+        if (ticket === openTicket) { target = null; open(a); }
+      }).finally(function () { if (ticket === openTicket) opening = false; });
+    }
     function open(a) {
       close();
       var handle = a.getAttribute('data-handle'), subject = a.getAttribute('data-subject'); if (!handle || !OV_SUBJECT.test(subject)) return;
@@ -2397,7 +3006,9 @@
       if (!a || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
       if (card && from === a) { close(); return; }
-      if (a.tagName === 'BUTTON') openRelay(a); else open(a);
+      if (a.tagName === 'BUTTON') { dismissShared(); openRelay(a); }
+      else if (universal) { close(); openShared(a); }
+      else open(a);
     });
     if (cfg.view !== 'global') return;
     rebuildHiddenRows();

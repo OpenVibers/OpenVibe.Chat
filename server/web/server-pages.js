@@ -35,6 +35,16 @@ const YOU_ARE = { owner: 'the owner', admin: 'an admin', mod: 'a moderator', mem
 const SEARCH_ICON = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM20 20l-4.8-4.8"/></svg>';
 const VOICE_ICON = '<svg class="oc-ico" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M3 9v6h4l5 4V5L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg>';
 
+/**
+ * The people in a voice channel's call, as the side column shows them (plan 06 ID-02): each by their subject (a link
+ * to /u/<subject>, Network's picture by it), never by a /@name a rename can hand to someone else; a guest, an account
+ * without a subject, or someone there under a support name has no link at all.
+ */
+const occupantsOf = (call) => ((call || {}).people || []).map((p) => {
+    const subject = typeof p.subject === 'string' && SUBJECT_RE.test(p.subject) ? p.subject : null;
+    return { username: p.username, display_name: p.display_name, subject, avatar_url: subject ? p.avatar_url || null : null, href: subject ? `${LIVE}/u/${subject}` : null };
+});
+
 const initials = ui.serverLetters;
 /** A steady hue per server, so its icon is recognisable in the rail (and in every list: ui.serverMark). */
 const hueOf = ui.hueOf;
@@ -210,6 +220,8 @@ ${sheet}`,
         if (!pick) return page(req, res, 404, { actor, title: 'No such channel', path: req.path, robots: 'noindex', body: `<h1>No such channel</h1><p><a href="/s/${esc(server.slug)}">${esc(server.name)}</a></p>` });
         const room = await rooms.bySlug(pick.room);
         const rcan = await rooms.access(room, me);
+        // A private server or channel is never kept in the browser (plan 142); a public one revalidates when drawn for a guest.
+        const hidden = server.visibility !== 'public' || !room || room.visibility !== 'public';
         if (room && Number(room.assistant) !== 1) await require('../rooms/audience').noteOpen(req, String(room.id), me);
         if (room.forum_space) {
             const forum = require('../rooms/community-forum');
@@ -267,7 +279,7 @@ ${sheet}`,
                     phoneRail: false,   // a forum is read like a conversation: the whole width on a phone
                     members: shell.membersColumn({ groups: [] }), membersLabel: `People in ${server.name}`,
                 });
-                return await page(req, res, 200, { actor, shell: true, footer: 'none', title: `${post ? post.title : 'Forum'} · ${server.name}`, path: req.path, active: 'servers', robots: 'noindex,follow', script: true, description: server.description || `${server.name} forum on OpenVibe.Chat.`, body: shellBody });
+                return await page(req, res, 200, { actor, shell: true, footer: 'none', title: `${post ? post.title : 'Forum'} · ${server.name}`, path: req.path, privatePage: hidden, active: 'servers', robots: 'noindex,follow', script: true, description: server.description || `${server.name} forum on OpenVibe.Chat.`, body: shellBody });
             } catch (err) {
                 return await page(req, res, err.status || 503, { actor, shell: true, title: 'Forum unavailable', path: req.path, active: 'servers', robots: 'noindex', body: `<h1>Forum unavailable</h1><p>${esc(err.message)}</p><p><a href="/s/${esc(server.slug)}">${esc(server.name)}</a></p>` });
             }
@@ -282,11 +294,26 @@ ${sheet}`,
         await require('../presence').attachTo(me ? me.subject_id : null, people.map((p) => ({ ...p, id: p.user_id })));
         const isVoice = room.kind === 'call';
         const isStage = !!room.stage_channel;
-        const callReady = isVoice && !!require('../config').calls.enabled;
+        const callsEnabled = !!require('../config').calls.enabled;
+        const callReady = isVoice && callsEnabled;
         const callOf = (c) => { try { return require('../rooms/routes').callOf({ kind: 'call', slug: c.room }) || null; } catch { return null; } };
         // The people in each voice channel (the plan: "voice channels with who is in them").
         const occupants = {};
-        for (const c of chans) if (c.kind === 'voice' || c.kind === 'stage') occupants[c.slug] = ((callOf(c) || {}).people || []).map((p) => ({ username: p.username, display_name: p.display_name }));
+        for (const c of chans) if (c.kind === 'voice' || c.kind === 'stage') occupants[c.slug] = occupantsOf(callOf(c));
+        // Voice rooms joinable without leaving this page (the sidebar Join buttons and the strip on top of the
+        // messages): each with its own access, so asking to join one needs no navigation to its own page.
+        const voiceChannels = [];
+        if (callsEnabled) {
+            for (const c of chans) {
+                if (c.kind !== 'voice' && c.kind !== 'stage') continue;
+                const vroom = await rooms.bySlug(c.room);
+                if (!vroom) continue;
+                const vacc = await rooms.access(vroom, me);
+                if (!vacc.join) continue;
+                voiceChannels.push({ slug: c.slug, name: c.name, channel: `room-${c.room}`, talk: vacc.talk });
+            }
+        }
+        const voiceBySlug = new Map(voiceChannels.map((v) => [v.slug, v]));
         // The channel categories: a channel's own category, or the kind's default.
         const categories = [];
         const byCat = new Map();
@@ -314,7 +341,8 @@ ${sheet}`,
                 avatar_url: p.avatar_url || null, presence: p.presence || null,
                 color: /^#[0-9a-f]{3,8}$/i.test(p.profile_color || '') ? p.profile_color : '',
                 roles: p.roles || [],
-                href: `${LIVE}/@${encodeURIComponent(p.username || '')}`,
+                // By subject (plan 06 ID-02): /@<username> can belong to someone else after a rename.
+                href: SUBJECT_RE.test(p.subject_id || '') ? `${LIVE}/u/${p.subject_id}` : null,
             })),
         }));
         if (ais.length) roleGroups.push({ title: 'Agents', people: ais.map((a) => ({
@@ -343,17 +371,18 @@ ${sheet}`,
         const serverEmojis = config.emotes.serverEmojiEnabled ? await require('../db/database').all('SELECT code, media_url FROM emotes WHERE server_id = ? ORDER BY lower(code)', [server.id]) : [];
         const emojiMap = new Map(serverEmojis.map((e) => [e.code.toLowerCase(), { url: e.media_url }]));
         await page(req, res, 200, {
-            actor, shell: true, footer: 'none', title: `${isVoice ? (isStage ? 'Stage · ' : '') : '#'}${room.name} · ${server.name}`, path: canonicalPath, active: 'servers', upload: require('../rooms/pictures').enabled(), scripts: require('../rooms/pictures').enabled() ? ['picture-upload.js'] : [],
-            robots: server.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true, callScript: callReady,
+            actor, shell: true, footer: 'none', title: `${isVoice ? (isStage ? 'Stage · ' : '') : '#'}${room.name} · ${server.name}`, path: canonicalPath, privatePage: hidden, active: 'servers', upload: require('../rooms/pictures').enabled(), scripts: require('../rooms/pictures').enabled() ? ['picture-upload.js'] : [],
+            robots: server.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true, callScript: callReady || voiceChannels.length > 0,
             description: server.description || `${server.name}, a server on OpenVibe.Chat with ${server.member_count} member${Number(server.member_count) === 1 ? '' : 's'}.`,
             page: {
                 openRef,
                 view: 'room', room: room.slug, back: `/s/${server.slug}`, kind: room.kind, pics: require('../rooms/pictures').enabled() ? require('../rooms/pictures').publicUrl() : null, ai: ais.map((a) => a.handle), latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: roomPage.more,
                 me: me ? me.id : null, moderate: rcan.moderate, post: rcan.post, role: rcan.role,
-                commandServer: config.slashCommands.enabled ? server.slug : null,
+                commandServer: config.slashCommands.enabled ? server.slug : null, roomOwner: openRef.creator || null,
                 serverEmojiSlug: config.emotes.serverEmojiEnabled ? server.slug : null,
                 serverEmojis: serverEmojis.map((e) => ({ name: e.code, url: e.media_url })),
                 ...(callReady ? { call: { channel: `room-${room.slug}`, join: rcan.join, talk: rcan.talk } } : {}),
+                ...(!isVoice && voiceChannels.length ? { voiceChannels } : {}),
             },
             body: shell.shell({
                 rail: shell.rail({
@@ -367,6 +396,8 @@ ${sheet}`,
                         channels: c.channels.map((ch) => ({
                             kind: ch.kind, name: ch.name, slug: ch.slug, unread: ch.unread,
                             href: `/s/${server.slug}/${ch.slug}`, active: ch.slug === pick.slug,
+                            ...(voiceBySlug.has(ch.slug) && !isVoice && ch.slug !== pick.slug
+                                ? { joinChannel: voiceBySlug.get(ch.slug).channel, talk: voiceBySlug.get(ch.slug).talk } : {}),
                         })),
                     })),
                     occupants,
@@ -379,6 +410,8 @@ ${invitePanel}
 ${isStage ? `<section class="oc-stage" aria-label="Stage"><h2>${esc(room.topic || 'Stage')}</h2><p>Stage audio uses this server voice channel. Audience members join muted.</p><div id="oc-stage-speakers">Speakers and raised hands load when the stage is live.</div></section>` : ''}
 ${aiHere}${errorOf(req)}${req.query.saved ? notice('ok', String(req.query.saved).slice(0, 200)) : ''}
 ${isVoice ? callPanel(room, rcan, me) : ''}
+${!isVoice && voiceChannels.length ? '<div id="oc-call-strip" class="oc-call-strip" hidden></div>' : ''}
+${!isVoice && voiceChannels.length ? `<div class="oc-voice-bar" aria-label="Voice channels">${voiceChannels.map((v) => `<span class="oc-voice-bar-item"><span class="oc-voice-bar-name">${esc(v.name)}</span>${(occupants[v.slug] || []).length ? `<span class="oc-muted">· ${(occupants[v.slug] || []).length} in</span>` : ''}<button type="button" class="oc-voice-join" data-oc-voice-join="${esc(v.channel)}" data-oc-voice-talk="${v.talk ? '1' : '0'}" aria-label="Join ${esc(v.name)}" aria-pressed="false">Join</button></span>`).join('')}</div>` : ''}
 <ol class="oc-feed oc-srv-feed" id="oc-feed" aria-live="polite" aria-label="Messages in ${esc(room.name)}"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${msgs.map((m) => roomMessage(m, rcan, room.slug, me, emojiMap)).join('\n') || `<li class="oc-empty oc-muted">${isVoice ? 'The voice channel\'s chat is empty.' : `This is the start of #${esc(room.name)}.`}</li>`}</ol>
 ${composer}`,
                 mainLabel: `${isVoice ? (isStage ? 'Stage: ' : '') : '#'}${room.name}`,
@@ -423,7 +456,7 @@ ${composer}`,
         const occupants = {};
         for (const c of chans) {
             if (!['voice', 'stage'].includes(c.kind)) continue;
-            try { occupants[c.slug] = ((require('../rooms/routes').callOf({ kind: 'call', slug: c.room }) || {}).people || []).map((p) => ({ username: p.username, display_name: p.display_name })); } catch { occupants[c.slug] = []; }
+            try { occupants[c.slug] = occupantsOf(require('../rooms/routes').callOf({ kind: 'call', slug: c.room })); } catch { occupants[c.slug] = []; }
         }
         const mine = me ? (await servers.list(me)).mine : [];
         const dmUnread = me ? await require('../chat/dm').getTotalUnread(me.id) : 0;
@@ -561,7 +594,7 @@ ${roles.length ? `<fieldset class="oc-set oc-role-set"><legend id="oc-onboard-ro
         const occupants = {};
         for (const c of chans) {
             if (c.kind !== 'voice') continue;
-            try { occupants[c.slug] = ((require('../rooms/routes').callOf({ kind: 'call', slug: c.room }) || {}).people || []).map((p) => ({ username: p.username, display_name: p.display_name })); } catch { occupants[c.slug] = []; }
+            try { occupants[c.slug] = occupantsOf(require('../rooms/routes').callOf({ kind: 'call', slug: c.room })); } catch { occupants[c.slug] = []; }
         }
         const railServers = me ? (await servers.list(me)).mine : [];
         const dmUnread = me ? await require('../chat/dm').getTotalUnread(me.id) : 0;
@@ -720,7 +753,7 @@ ${can.owner || can.staff ? `<h2>Delete the server</h2><form class="oc-form" meth
                 : role ? `<p><a class="oc-button" href="/s/${esc(server.slug)}">Open ${esc(server.name)}</a> <span class="oc-muted">You are already in it.</span></p>`
                     : `<form method="post" action="/join/${esc(found.invite.code)}"><button type="submit">Join ${esc(server.name)}</button></form>`;
         await page(req, res, 200, {
-            actor, title: `Join ${server.name}`, path: req.path, robots: 'noindex, nofollow',
+            actor, title: `Join ${server.name}`, path: req.path, robots: 'noindex, nofollow', privatePage: server.visibility !== 'public',
             body: `<section class="oc-invite-card"><span class="oc-srv-icon oc-srv-icon--big" style="--oc-hue:${hueOf(server.slug)}" aria-hidden="true">${esc(initials(server.name))}</span>
 <p class="oc-muted">You are invited to</p><h1>${esc(server.name)}</h1>${server.description ? `<p>${esc(server.description)}</p>` : ''}
 <p class="oc-muted">${Number(server.member_count) || 0} member${Number(server.member_count) === 1 ? '' : 's'}${server.visibility === 'private' ? ' · private server' : ''}</p>

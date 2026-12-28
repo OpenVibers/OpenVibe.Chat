@@ -5,68 +5,24 @@
  * reads under a lower per-address limit, a caller token under the higher per-person
  * tier; removed, opted-out and private-room messages never come back; a person with
  * no visible archive evidence reads unknown with no name or subject (the contracts
- * chat.archive-person-result rule), never as their account.
+ * chat.archive-person-result rule), never as their account. The messages/stream checks are
+ * in archive-api-stream*.test.js (the runner's 60 s per file).
  */
 const assert = require('assert');
 const { validate } = require('openvibe-contracts');
-const { boot, suite } = require('./helpers');
+const { suite } = require('./helpers');
+const { SA, SD, SN, DAY, T, bootArchiveApi, archiveRequester } = require('./archive-api-fixture');
 
 const t = suite('archive-api');
-const SITE = 'https://openvibe.chat';
-let h, externalRef, neighbourRef;
+let h, fast, req, externalRef, neighbourRef;
 let anonCount = 0;
-const req = async (path, headers = {}) => {
-    if (!headers['x-forwarded-for']) anonCount++;
-    const r = await fetch(`${h.base}${path}`, { redirect: 'manual', headers });
-    const text = await r.text();
-    let body = null;
-    try { body = JSON.parse(text); } catch { /* html or empty */ }
-    return { status: r.status, cache: r.headers.get('cache-control') || '', body, text };
-};
-
-const SA = 'usr_' + 'A'.repeat(26), SC = 'usr_' + 'C'.repeat(26);
-const SB = 'usr_' + 'B'.repeat(26), SD = 'usr_' + 'D'.repeat(26), SE = 'usr_' + 'E'.repeat(26);
-const SN = 'usr_' + 'N'.repeat(26);
-const DAY = '2026-10-26';
-const T = (min) => `${DAY}T10:${String(min).padStart(2, '0')}:00.000Z`;
 
 t('boot', async () => {
-    h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1', CHAT_LIMITS_MINUTE: '3', CHAT_LIMITS_HOUR: '100' } }); // same gate as the /logs pages; small person tier for the tier test
+    ({ h, fast, externalRef, neighbourRef } = await bootArchiveApi());
+    req = archiveRequester(fast, () => { anonCount++; });
     const { createArchiveApi, ANON_PER_ADDRESS_MINUTE } = require('../server/archive/api');
     assert.strictEqual(typeof createArchiveApi, 'function');
     assert.strictEqual(ANON_PER_ADDRESS_MINUTE, 60, 'anonymous tier is the lower per-address limit');
-    const db = require('../server/db/database');
-    for (const [id, username, display, subject] of [
-        [9101, 'zedalpha', 'Zed Alpha', SA], [9103, 'zedcarol', 'Zed Carol', SC],
-        [9102, 'zedb', 'Zed Alpha', SB], [9104, 'orchid-writer', 'ArchiveAlias', SD],
-        [9105, 'archivealias', 'Another Author', SE],
-    ]) {
-        await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (?, ?, ?, ?)', [id, username, display, subject]);
-    }
-    await db.run('INSERT INTO archive_opt_outs (subject_id) VALUES (?)', [SC]);
-    await db.run("INSERT INTO chat_servers (id, slug, name, visibility, owner_id, archived_at) VALUES (301, 'open-lab', 'Open Lab', 'public', 9101, NULL)");
-    await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id, server_id, channel_slug) VALUES (9201, 'orchid-room', 'orchid-room', 'community', 'public', 9101, NULL, NULL), (9202, 'orchid-private', 'orchid-private', 'community', 'private', 9101, NULL, NULL), (9203, 'orchid-server-room', 'orchid-server-room', 'community', 'public', 9101, 301, 'orchid-channel')");
-    await db.run("INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted) VALUES (9301, 9201, 9101, ?, 'roomorchid public', ?, 0), (9302, 9202, 9101, ?, 'roomorchid private', ?, 0), (9303, 9203, 9101, ?, 'serverorchid room', ?, 0)", [SA, T(30), SA, T(31), SA, T(32)]);
-    const cm = (row) => db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, row);
-    await cm([9001, null, 9101, null, 'zedalpha', 'orchid visible global', 'chat', 1, 0, 0, null, SA, null, T(0), null]);
-    await cm([9002, null, 9101, null, 'zedalpha', 'deletedorchid token', 'chat', 1, 1, 0, null, SA, null, T(1), null]);
-    await cm([9003, null, 9103, null, 'zedcarol', 'optoutorchid token', 'chat', 1, 0, 0, null, SC, null, T(2), null]);
-    await db.run('INSERT INTO ctx_streams (id, user_id, channel_id) VALUES (9501, 9102, NULL)');
-    await cm([9004, 9501, 9102, null, 'zedb', 'orchid staged stream line', 'chat', 0, 0, 0, null, SB, null, T(3), 9102]);
-    await cm([9005, null, 9104, null, 'orchid-writer', 'orchid alias visible', 'chat', 1, 0, 0, null, SD, null, T(4), null]);
-    await cm([9006, null, null, null, 'PublicRelay', 'relaycheck global line', 'chat', 1, 0, 0, 'rs', null, null, T(5), null]);
-    await db.logRelayMessage({ platform: 'rs', channel: 'desk-fixture', channelName: 'Fixture Desk', username: 'PublicRelay', message: 'relaycheck external line', sentAt: T(6) });
-    await db.logRelayMessage({ platform: 'rs', channel: 'desk-fixture', username: 'LogOnly', message: 'one public neighbour', sentAt: T(7) });
-    await db.logRelayMessage({ platform: 'rs', channel: 'other-desk', username: 'OtherRelay', message: 'different public channel', sentAt: T(8) });
-    await db.logRelayMessage({ platform: 'twitch', channel: 'desk-fixture', username: 'PlatformRelay', message: 'different public platform', sentAt: T(9) });
-    externalRef = 'l' + (await db.get("SELECT id FROM relay_log WHERE message = 'relaycheck external line'")).id;
-    neighbourRef = 'l' + (await db.get("SELECT id FROM relay_log WHERE message = 'one public neighbour'")).id;
-    h.tierUser = h.addUser('tieruser', { subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1ZCCC' });
-    const liveBot = h.addUser('tierbot', { subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1ZDDD', apiScopes: ['chat', 'read'] });
-    h.liveBotToken = 'hbt_fixture_bot';
-    h.live.tokens.set(h.liveBotToken, h.live.tokens.get(liveBot.token));
-    await h.ctx.sync();
 });
 
 t('messages: anonymous listing follows the archive rules, no-store', async () => {
@@ -284,13 +240,9 @@ t('names resolve using only eligible public rows in API listing, search, and per
 t('Live channel and unknown filters refuse explicitly instead of falling through to another namespace', async () => {
     for (const route of ['messages', 'search']) {
         const url = `${archived}/${route}?${route === 'search' ? 'q=orchid&' : ''}`;
-        const unsupported = await req(url + 'scope=channel&channel=zedalpha');
-        assert.equal(unsupported.status, 400);
-        schemaOf('messages', unsupported.body);
-        assert.match(unsupported.body.error, /Live channel archives are not available/);
-        for (const filter of ['scope=room&channel=orchid-channel&serverSlug=open-lab',
+        for (const filter of ['scope=channel', 'scope=channel&channel=', 'scope=channel&channel=zedalpha&roomSlug=orchid-room',
+            'channel=zedalpha', 'scope=room&channel=orchid-channel&serverSlug=open-lab',
             'scope=channel&serverSlug=open-lab&channelSlug=orchid-channel', 'roomId=9201', 'scope=global&scope=room',
-            'scope=relay&roomSlug=orchid-room', 'scope=relay&channel=zedalpha', 'scope=global&platform=rs&relayChannel=desk-fixture',
             'scope=relay&relayChannel=desk-fixture']) {
             const invalid = await req(url + filter);
             assert.equal(invalid.status, 400, filter + ' ' + invalid.text);
@@ -307,6 +259,88 @@ t('validation: bad scope, order and limit answer the error envelope, not a hang'
     }
 });
 
+t('status: counts-free range of the public archive; unknown params refuse', async () => {
+    // Relay rows older and newer than every chat/room row must not widen the
+    // range: /status answers the default listing scope, and the relay log
+    // joins a listing only on explicit scope=relay.
+    const db = require('../server/db/database');
+    await db.logRelayMessage({ platform: 'rs', channel: 'desk-fixture', username: 'StatusBound', message: 'status bound relay older', sentAt: `${DAY}T08:00:00.000Z` });
+    await db.logRelayMessage({ platform: 'rs', channel: 'desk-fixture', username: 'StatusBound', message: 'status bound relay newer', sentAt: `${DAY}T23:59:00.000Z` });
+    const r = await req('/api/v1/archive/status');
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.body.ok, true);
+    assert.strictEqual(r.body.enabled, true);
+    assert.ok(String(r.body.oldest_at).startsWith('2026-10-26T10:00:00'), `oldest visible line opens the range (got ${r.body.oldest_at})`);
+    assert.ok(String(r.body.newest_at) >= '2026-10-26T10:05:00', `newest visible line closes it (got ${r.body.newest_at})`);
+    assert.ok(String(r.body.newest_at) < '2026-10-26T23:00:00', `relay rows never widen the default-scope range (got ${r.body.newest_at})`);
+    assert.ok(!('messages_24h' in r.body), 'no invented counts: status is the range, nothing per person');
+    const bad = await req('/api/v1/archive/status?bogus=1');
+    assert.strictEqual(bad.status, 400);
+    assert.deepStrictEqual([bad.body.ok, typeof bad.body.error], [false, 'string']);
+});
+
+t('time bounds: a bare date as before covers that whole day; a bound that is not a time answers 400, never an empty ok', async () => {
+    const req2 = (path) => req(path, { 'x-forwarded-for': '192.0.2.23' });   // its own address: the tier test spends the default one
+    const oneDay = await req2(`/api/v1/archive/messages?scope=global&after=${DAY}&before=${DAY}`);
+    assert.strictEqual(oneDay.status, 200, oneDay.text);
+    assert.ok(oneDay.body.messages.some((m) => m.text === 'orchid visible global'), 'after=day&before=day lists that day, not only its first millisecond');
+    const instant = await req2(`/api/v1/archive/messages?scope=global&before=${encodeURIComponent(T(0))}`);
+    assert.ok(instant.body.messages.some((m) => m.text === 'orchid visible global'), 'an instant bound stays exact and inclusive');
+    const dayBefore = await req2('/api/v1/archive/messages?scope=global&before=2026-10-25');
+    assert.ok(!dayBefore.body.messages.some((m) => m.text === 'orchid visible global'), 'the day before stays out');
+    for (const path of ['/api/v1/archive/messages?after=garbage', '/api/v1/archive/messages?after=2026-13-45', '/api/v1/archive/messages?before=2026-02-30',
+        '/api/v1/archive/messages?before=lastweek', '/api/v1/archive/search?q=orchid&after=12%2F22%2F2026']) {
+        const r = await req2(path);
+        assert.strictEqual(r.status, 400, `${path} must refuse, not read as an empty archive`);
+        assert.deepStrictEqual([r.body.ok, typeof r.body.error], [false, 'string'], path);
+    }
+});
+
+t('time bounds read what ov_ts reads: a bad offset answers 400, nanoseconds, years 0001-0099 and lower-case t/z still list', async () => {
+    const req3 = (path) => req(path, { 'x-forwarded-for': '192.0.2.24' });   // its own address, like the case above
+    for (const bound of ['after=2026-10-26T10:00:00%2B99:99', 'after=2026-10-26T10:00:00%2B16:00', 'before=2026-10-26T10:00:00-05:60', 'after=0000-01-01',
+        'after=2026-10-26T10:00:00%C2%A0Z', 'after=2026-10-26T10:00:00%E3%80%80Z', 'after=2026-10-26T10:00:00%E2%80%A8%2B01:00']) {   // a space ov_ts does not read before the zone
+        const r = await req3(`/api/v1/archive/messages?scope=global&${bound}`);
+        assert.strictEqual(r.status, 400, `${bound}: ov_ts reads it as NULL, so it must refuse, not answer an empty ok (${r.text})`);
+        assert.deepStrictEqual([r.body.ok, typeof r.body.error], [false, 'string'], bound);
+    }
+    for (const bound of [`before=${DAY}T10:00:00.000000000Z`, `before=${DAY}T10:00:00.0000000%2B00:00`, 'after=0001-01-01', 'after=0099-12-31',
+        `before=${DAY}t10:00:00z`, `before=${DAY}T10:00:00-15:59`, `before=${DAY}T10:00:00%20Z`, `before=${DAY}T10:00:00%09%2B00:00`]) {
+        const r = await req3(`/api/v1/archive/messages?scope=global&${bound}`);
+        assert.strictEqual(r.status, 200, `${bound} is an ISO bound ov_ts reads (${r.text})`);
+        assert.ok(r.body.messages.some((m) => m.text === 'orchid visible global'), `${bound} includes the 10:00 message`);
+    }
+});
+
+t('time bounds: a bound of only spaces refuses (it is not "no bound"); a date as before reaches the last microsecond of that day', async () => {
+    const req4 = (path) => req(path, { 'x-forwarded-for': '192.0.2.25' });   // its own address, like the cases above
+    for (const bound of ['before=%20', 'before=%20%20', 'after=%09', 'after=%20&before=%20']) {
+        const r = await req4(`/api/v1/archive/messages?scope=global&${bound}`);
+        assert.strictEqual(r.status, 400, `${bound} was supplied and is not a time: it must refuse, not drop the bound (${r.text})`);
+        assert.deepStrictEqual([r.body.ok, typeof r.body.error], [false, 'string'], bound);
+    }
+    const searched = await req4('/api/v1/archive/search?q=orchid&before=%20');
+    assert.strictEqual(searched.status, 400, 'search refuses a blank bound too');
+    const empty = await req4('/api/v1/archive/messages?scope=global&before=');
+    assert.strictEqual(empty.status, 200, 'an empty value is still no bound');
+    assert.ok(empty.body.messages.some((m) => m.text === 'orchid visible global'));
+    const { createChatArchive } = require('../server/archive/archive');
+    const db = require('../server/db/database');
+    const model = await createChatArchive(db).messages({ scope: 'global', before: ' ' });
+    assert.deepStrictEqual(model.messages, [], 'the archive layer itself fails closed on a blank bound');
+    await db.run(`INSERT INTO chat_messages (id, user_id, username, message, message_type, is_global, is_deleted, is_filtered, subject_id, timestamp)
+        VALUES (9091, 9101, 'zedalpha', 'lastmicro orchid', 'chat', 1, 0, 0, ?, ?)`, [SA, `${DAY}T23:59:59.999500Z`]);
+    try {
+        const day = await req4(`/api/v1/archive/messages?scope=global&after=${DAY}&before=${DAY}`);
+        assert.strictEqual(day.status, 200, day.text);
+        assert.ok(day.body.messages.some((m) => m.text === 'lastmicro orchid'), 'a message at 23:59:59.999500 belongs to that day');
+        const next = await req4('/api/v1/archive/messages?scope=global&after=2026-10-27');
+        assert.ok(!next.body.messages.some((m) => m.text === 'lastmicro orchid'), 'and not to the next one');
+    } finally {
+        await db.run('DELETE FROM chat_messages WHERE id = 9091');
+    }
+});
+
 t('shared refusals: CORS and ban answers for this path carry the envelope and no-store', async () => {
     const cors = await req('/api/v1/archive/messages?limit=1', { origin: 'https://evil.example' });
     assert.strictEqual(cors.status, 403, cors.text);
@@ -319,9 +353,12 @@ t('shared refusals: CORS and ban answers for this path carry the envelope and no
 });
 
 t('tiers: anonymous reads stop at the per-address limit (envelope 429); a token keeps its own tier and its refusals use the envelope; a banned token gains no tier', async () => {
-    // Runs last: it spends this boot's anonymous per-address budget.
+    // Runs last: it spends this boot's anonymous per-address budget. The loop bound is
+    // relative: slow earlier tests age early reads out of the 60s window, so trip the limit
+    // with a fresh burst of rapid reads instead of counting from boot.
     let refused = null;
-    for (let i = anonCount; i < 70 && !refused; i++) {
+    const burstStart = anonCount;
+    for (let i = burstStart; i < burstStart + 70 && !refused; i++) {
         const r = await req('/api/v1/archive/messages?limit=1');
         if (r.status === 429) refused = r;
         else assert.strictEqual(r.status, 200, `anon read ${i}`);
@@ -360,4 +397,37 @@ t('tiers: anonymous reads stop at the per-address limit (envelope 429); a token 
     assert.deepStrictEqual([tierRefused.body.ok, typeof tierRefused.body.error], [false, 'string'], 'tier refusal uses the contracts envelope');
     assert.ok(tierRefused.headers.get('retry-after'), 'Retry-After is preserved');
     assert.match(tierRefused.headers.get('cache-control') || '', /no-store/, 'no-store is set before the limiters run');
+});
+
+t('status bounds: relay-only archive reads empty, one visible row bounds itself', async () => {
+    // Last test in the file: it clears the chat/room fixtures on purpose.
+    const db = require('../server/db/database');
+    await db.run('DELETE FROM chat_messages');
+    await db.run('DELETE FROM room_messages');
+    const st = async (ip) => {
+        const r = await req('/api/v1/archive/status', { 'x-forwarded-for': ip });
+        assert.strictEqual(r.status, 200, r.text);
+        return r.body;
+    };
+    const onlyRelay = await st('status-bounds-1');
+    assert.deepStrictEqual([onlyRelay.oldest_at, onlyRelay.newest_at], [null, null], 'relay-only archive: both bounds null, never widened to the log');
+    const empty = await req('/api/v1/archive/messages?limit=5', { 'x-forwarded-for': 'status-bounds-2' });
+    assert.strictEqual(empty.body.messages.length, 0, '<secret:10> reads empty too');
+    await db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [9001, null, 9101, null, 'zedalpha', 'status bounds single line', 'chat', 1, 0, 0, null, SA, null, `${DAY}T12:00:00.000Z`, null]);
+    const single = await st('status-bounds-3');
+    assert.ok(String(single.oldest_at).startsWith('2026-10-26T12:00:00'), `single row opens the range (got ${single.oldest_at})`);
+    assert.strictEqual(single.oldest_at, single.newest_at, 'single visible row: both bounds equal its timestamp, one snapshot');
+
+    // Mixed stored formats: bounds follow the listing's ov_ts ordering, not raw text.
+    // Text MIN/MAX would call the SQLite-format 12:30 row the oldest (space < 'T') and
+    // the +02:00 row (11:45Z) the newest; instants say 11:00Z .. 12:30Z.
+    const mixed = (id, ts) => db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, null, 9101, null, 'zedalpha', `status bounds mixed ${id}`, 'chat', 1, 0, 0, null, SA, null, ts, null]);
+    await mixed(9011, '2026-10-26 12:30:00'); // SQLite format, 12:30Z — the true newest
+    await mixed(9012, '2026-10-26T11:00:00.000Z'); // ISO Z — the true oldest
+    await mixed(9013, '2026-10-26T13:45:00+02:00'); // offset format, 11:45Z — in between
+    const mixedBounds = await st('status-bounds-4');
+    assert.strictEqual(mixedBounds.oldest_at, '2026-10-26T11:00:00.000Z', `bounds normalize formats: oldest is the 11:00Z row (got ${mixedBounds.oldest_at})`);
+    assert.strictEqual(mixedBounds.newest_at, '2026-10-26T12:30:00.000Z', `bounds normalize formats: newest is the SQLite-format 12:30 row (got ${mixedBounds.newest_at})`);
 });

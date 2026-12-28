@@ -14,6 +14,17 @@ function positiveInt(value) {
     return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
+/**
+ * A page size or offset from the query string: a whole number from 0, at most `max`. Anything else (a
+ * negative, `abc`, a number past a safe integer) is `fallback`, never passed on: PostgreSQL refuses a
+ * negative LIMIT/OFFSET, so a raw parseInt turned `?limit=-1` into a 500.
+ */
+function pageInt(value, fallback, max = Number.MAX_SAFE_INTEGER) {
+    const n = parseInt(value == null ? '' : String(value), 10);
+    if (!Number.isSafeInteger(n) || n < 0) return fallback;
+    return Math.min(n, max);
+}
+
 /** Express router.param handler: 400 for a non-positive-integer param, else next(). */
 function idParam(message) {
     return (req, res, next, value) => {
@@ -22,4 +33,4 @@ function idParam(message) {
     };
 }
 
-module.exports = { positiveInt, idParam };
+module.exports = { positiveInt, idParam, pageInt };

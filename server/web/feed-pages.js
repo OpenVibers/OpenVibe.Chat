@@ -14,6 +14,7 @@ const feeds = require('../feeds/feeds');
 const ctx = require('../live-context');
 const db = require('../db/database');
 const { esc, asset } = require('./layout');
+const ovServe = require('openvibe-shared/serve');
 const ui = require('./ui');
 const { ICONS } = require('./icons');
 
@@ -31,8 +32,10 @@ function embedHtml(feed, theme) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(feed.title)}</title>
 <meta name="robots" content="noindex, nofollow">
+<link id="ovfeed-css" rel="stylesheet" href="${ovServe.url('ov-feed.css')}">
 <link rel="stylesheet" href="${asset('feed-view.css')}">
 <style>${pick}html,body{margin:0;background:transparent}body{color:var(--oc-text);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}</style>
+<script src="${ovServe.url('ov-feed.js')}" defer></script>
 <script src="${asset('feed-view.js')}" defer></script>
 </head>
 <body><div class="fv" data-feed="${esc(feed.id)}"></div></body>

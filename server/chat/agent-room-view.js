@@ -7,6 +7,7 @@ const { optionalAuth, requireAuth } = require('../auth/auth');
 const db = require('../db/database');
 const rooms = require('../rooms/rooms');
 const agent = require('./agent-room');
+const { threadOf, ensureRoomThreadId } = require('./thread-ref');
 const poll = require('./agent-poll');
 const config = require('../config');
 
@@ -38,7 +39,7 @@ async function visible(req, res) {
     }
     if (access.role === 'blocked') { res.status(404).json({ error: 'No such room' }); return null; }
     res.set('Cache-Control', 'no-store');
-    return { room, access };
+    return { room: await ensureRoomThreadId(db, room), access };
 }
 
 function error(res, err) {
@@ -50,7 +51,7 @@ function error(res, err) {
 router.get('/:id', optionalAuth, async (req, res) => {
     try {
         const found = await visible(req, res); if (!found) return;
-        res.json({ room: found.room.slug, can: { read: true, post: !!req.user && !rooms.siteBanned(req.user) }, role: found.access.role || null });
+        res.json({ room: found.room.slug, thread: threadOf(found.room), can: { read: true, post: !!req.user && !rooms.siteBanned(req.user) }, role: found.access.role || null });
     } catch (err) { error(res, err); }
 });
 

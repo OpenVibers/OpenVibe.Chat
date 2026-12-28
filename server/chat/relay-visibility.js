@@ -45,6 +45,25 @@ async function scopesFor(rows, identities) {
     });
 }
 
+/** Apply the same identity folding and scope rules to a DB snapshot without another await. */
+function filterSnapshot(rows, channelId, rules) {
+    const scope = idOf(channelId) || undefined;
+    return filterWithRules(rows, rows.map(identity), rows.map(() => scope), rules);
+}
+
+function filterWithRules(rows, identities, scopes, rules) {
+    const hidden = new Map();
+    for (const row of rules) {
+        const channel = idOf(row.channel_id);
+        if (!hidden.has(channel)) hidden.set(channel, new Set());
+        hidden.get(channel).add(`${platformOf(row.platform)}:${fold(row.external_username)}`);
+    }
+    return rows.filter((_, i) => {
+        const key = identities[i], scope = scopes[i];
+        return !key || (scope !== undefined && !hidden.get(null)?.has(key) && !hidden.get(scope)?.has(key));
+    });
+}
+
 /** Recheck even cached pages. Batch mixed-room lookups; never let an unknown policy expose relay text. */
 async function filter(rows, { stream, ownerId, scoped = false } = {}) {
     const identities = rows.map(identity);
@@ -59,19 +78,10 @@ async function filter(rows, { stream, ownerId, scoped = false } = {}) {
         const channelIds = [...new Set(scopes.filter(Boolean))];
         const rules = await db.all(`SELECT channel_id, platform, external_username FROM hidden_relay_users
             WHERE channel_id IS NULL${channelIds.length ? ` OR channel_id IN (${marks(channelIds)})` : ''}`, channelIds);
-        const hidden = new Map();
-        for (const row of rules) {
-            const channel = idOf(row.channel_id);
-            if (!hidden.has(channel)) hidden.set(channel, new Set());
-            hidden.get(channel).add(`${platformOf(row.platform)}:${fold(row.external_username)}`);
-        }
-        return rows.filter((_, i) => {
-            const key = identities[i], scope = scopes[i];
-            return !key || (scope !== undefined && !hidden.get(null)?.has(key) && !hidden.get(scope)?.has(key));
-        });
+        return filterWithRules(rows, identities, scopes, rules);
     } catch {
         return rows.filter((_, i) => !identities[i]); // Native chat is unaffected by a relay-policy outage.
     }
 }
 
-module.exports = { filter, platformOf };
+module.exports = { filter, filterSnapshot, platformOf };

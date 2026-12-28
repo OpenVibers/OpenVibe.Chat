@@ -94,6 +94,7 @@ t('two and three explicit models run in parallel, keep receipts, and isolate a f
     const first = await h.http('POST', '/api/vibe/ask', { token: ann.token, body: { message: 'Compare this', models, fresh: true } });
     assert.strictEqual(first.status, 201, first.text);
     const slug = first.body.chat.slug;
+    assert.deepStrictEqual((await h.http('GET', `/api/vibe/chat?slug=${slug}`, { token: ann.token })).body.chat.models, models, 'a brand-new room starts with the requested selection');
     let group;
     for (let i = 0; i < 40; i++) {
         const chat = await h.http('GET', `/api/vibe/chat?slug=${slug}`, { token: ann.token });
@@ -120,6 +121,7 @@ t('two and three explicit models run in parallel, keep receipts, and isolate a f
     compare._setBench(null);
     const picked = await h.http('POST', '/api/vibe/pick', { token: ann.token, body: { message_id: first.body.message.id, model: 'maker/two' } });
     assert.strictEqual(picked.status, 200, picked.text);
+    assert.deepStrictEqual((await h.http('GET', `/api/vibe/chat?slug=${slug}`, { token: ann.token })).body.chat.models, ['maker/two'], 'Continue explicitly saves its selected model');
     const next = await h.http('POST', '/api/vibe/ask', { token: ann.token, body: { message: 'Three now', slug, models: ['maker/one', 'maker/two', 'maker/broken'] } });
     assert.strictEqual(next.status, 201, next.text);
     let answers;
@@ -131,8 +133,69 @@ t('two and three explicit models run in parallel, keep receipts, and isolate a f
     }
     assert.strictEqual(answers.filter((a) => a.status === 'finished').length, 2);
     assert.strictEqual(answers.filter((a) => a.status === 'failed').length, 1);
+    assert.deepStrictEqual((await h.http('GET', `/api/vibe/chat?slug=${slug}`, { token: ann.token })).body.chat.models, ['maker/two'], 'an explicit turn does not change the saved Continue choice');
     assert.strictEqual((await h.http('POST', '/api/vibe/pick', { token: bob.token, body: { message_id: first.body.message.id, model: 'maker/one' } })).status, 404);
     assert.strictEqual((await h.http('POST', '/api/vibe/ask', { token: ann.token, body: { message: 'too many', fresh: true, models: ['a/one', 'b/two', 'c/three', 'd/four'] } })).status, 422);
+});
+
+t('routing modes are not Compare lanes, and asks leave the exact saved settings alone', async () => {
+    require('../server/net/actor-limits').limits.reset();
+    const compare = require('../server/rooms/vibe-compare'), vibe = require('../server/rooms/vibe');
+    const rooms = require('../server/rooms/rooms');
+    const AUTO = 'openvibe/auto', LEGACY_AUTO = 'openvibe', ECONOMY = 'openvibe/economy', CHEAP = 'openvibe/cheapest';
+    const ONE = 'maker/one', TWO = 'maker/two', BALANCED = 'openvibe/balanced';
+    const user = h.live.users.get(ann.id), room = await vibe.createRoom(user, 'Saved comparison fixture');
+    const preferences = { models: [AUTO, ONE, ECONOMY], system_prompt: 'Stored style', temperature: 0.7 };
+    await compare.saveSettings(room, preferences);
+    const settingsRow = () => h.db.get('SELECT models::text AS models, system_prompt, temperature, exchange_id FROM vibe_chat_settings WHERE room_id = ?', [room.id]);
+    const before = await settingsRow();
+    const seen = [];
+    aiClient._setComplete(async input => {
+        seen.push({ model: input.model, temperature: input.temperature, system: input.messages[0].content });
+        return { text: 'Fictional answer', provider: 'test', cost_usd: 0, ms: 0, run_id: 'fixture-run' };
+    });
+    const ask = (message, body) => h.http('POST', '/api/vibe/ask', { token: ann.token, body: { message, slug: room.slug, ...body } });
+    const readAnswers = async (messageId) => {
+        for (let i = 0; i < 60; i++) {
+            const got = (await compare.answers(room, [messageId])).get(messageId);
+            if (got && got.every(a => a.status !== 'writing')) return got;
+            await wait(25);
+        }
+        throw new Error('fictional models did not finish');
+    };
+    for (const [body, expected] of [
+        [{ system_prompt: 'Turn only', temperature: 0 }, [ONE]],
+        [{ models: [TWO, AUTO, ONE] }, [TWO, ONE]],
+        [{ models: [TWO, LEGACY_AUTO.toUpperCase(), ONE] }, [TWO, ONE]],
+        [{ models: [BALANCED, ECONOMY, TWO] }, [BALANCED, TWO]],
+        [{ models: [AUTO] }, [AUTO]],
+        [{ models: [LEGACY_AUTO] }, [LEGACY_AUTO]],
+        [{ models: [CHEAP] }, [CHEAP]],
+        [{ models: [ECONOMY] }, [ECONOMY]],
+    ]) {
+        // These are independent routing cases; do not hit the room's six-post burst limit.
+        rooms._reset();
+        const response = await ask('Fixture with a concrete or ordinary single route', body);
+        assert.strictEqual(response.status, 201, response.text);
+        assert.deepStrictEqual((await readAnswers(response.body.message.id)).map(a => a.model), expected, JSON.stringify(body));
+        assert.deepStrictEqual(await settingsRow(), before, 'the saved row, prompt and temperature are untouched by each send');
+    }
+    assert.deepStrictEqual(seen[0], { model: ONE, system: 'Turn only', temperature: 0 });
+    assert.deepStrictEqual(seen.slice(1).map(({temperature, system}) => [temperature, system]), Array(10).fill([0.7, 'Stored style']));
+    require('../server/net/actor-limits').limits.reset();
+    const noLanes = [[], [AUTO, CHEAP], [LEGACY_AUTO, ECONOMY]];
+    for (const models of noLanes) {
+        const response = await ask('Use ordinary Vibe instead', { models });
+        assert.strictEqual(response.status, 201, response.text);
+        assert.ok(await answerAfter(ann.token, room.slug, response.body.message.id), 'the ordinary Vibe engine answers once');
+        assert.strictEqual((await compare.answers(room, [response.body.message.id])).has(response.body.message.id), false);
+        assert.strictEqual(seen.length, 11, 'no raw or saved Compare lane was sent');
+        assert.deepStrictEqual(await settingsRow(), before);
+    }
+    const ownerPick = await h.http('POST', '/api/vibe/settings', { token: ann.token, body: { slug: room.slug, models: [TWO] } });
+    assert.strictEqual(ownerPick.status, 200, ownerPick.text);
+    assert.deepStrictEqual((await compare.settings(room)).models, [TWO], 'an explicit picker save still works');
+    aiClient._setComplete(null);
 });
 
 t('Exchange import is scoped to the person and repeating it makes no second chat', async () => {

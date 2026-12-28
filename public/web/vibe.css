@@ -4,6 +4,26 @@
    through. The support inbox has its own stylesheet (inbox.css). */
 .vb-wrap { margin: 0; padding: 0; max-width: none; }
 
+/* In embedded Vibe, the host owns both bars. The frame is already the available viewport;
+   don't subtract a second navbar or center the start-screen composer in that space. */
+html:has(> body.oc-embedded .vb-wrap .vbk) { overflow: hidden; }
+.oc-embedded .vb-wrap > .oc-app { height: 100dvh; min-height: 0; }
+.oc-embedded .vbk .ovt { --ovt-top: 0px; height: 100%; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+.oc-embedded .vbk .ovt-scroll { flex: 1 1 0; min-height: 0; margin-top: 0; overscroll-behavior: contain; }
+.oc-embedded .vbk .ovt-dock {
+    flex: 0 0 auto; margin-bottom: 0; padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+}
+@media (min-width: 761px) {
+    .oc-embedded .vbk .ovt > .ovk-sidebar { position: static; height: 100%; }
+}
+/* The start page's menus ordinarily open below a centered composer; the bottom composer opens them up.
+   The settings sheet on the narrowest screens already opens from the bottom of the viewport. */
+.oc-embedded .vbk .ovt.is-start .ovt-attach-pop { top: auto; bottom: calc(100% + 10px); transform-origin: 20px 100%; }
+@media (min-width: 641px) {
+    .oc-embedded .vbk .ovt.is-start .ovt-opts-panel { top: auto; bottom: calc(100% + 10px); transform-origin: 20px 100%; }
+}
+
+
 /* How Vibe did this, folded under an answer (server/rooms/how.js). */
 .vb-how { margin-top: 10px; font-size: .86rem; color: var(--oc-muted); }
 .vb-how summary { cursor: pointer; width: fit-content; padding: 2px 0; font-weight: 600; list-style: none; }
@@ -53,6 +73,21 @@
 .vb-pop button { padding: 8px 12px; border-radius: 10px; border: 1px solid var(--oc-line); background: var(--oc-panel-2); color: var(--oc-text); font: inherit; cursor: pointer; }
 .vb-pop .vb-danger { width: 100%; color: var(--oc-red); border-color: color-mix(in srgb, var(--oc-red) 45%, var(--oc-line)); background: transparent; }
 .vb-pop .vb-danger:hover { background: color-mix(in srgb, var(--oc-red) 12%, transparent); }
+/* Read aloud (public/web/vibe-speak.js): on/off, where the voice comes from, the voice, the speed, Try it. */
+.vb-pop:has(.vb-speak) { max-height: calc(100dvh - 90px); overflow-y: auto; overscroll-behavior: contain; }
+.vb-speak { display: grid; gap: 8px; margin: 0; padding: 0 0 10px; border: 0; border-bottom: 1px solid var(--oc-line); min-width: 0; }
+.vb-speak[hidden] { display: none; }
+.vb-speak legend { padding: 0 0 6px; font-weight: 650; }
+.vb-speak label { display: grid; gap: 4px; font-size: .8rem; color: var(--oc-muted); min-width: 0; }
+.vb-speak .vb-speak-on { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: .9rem; color: var(--oc-text); cursor: pointer; }
+.vb-speak .vb-speak-on input { width: 20px; height: 20px; margin: 0; accent-color: var(--oc-accent); }
+.vb-speak select { min-height: 44px; min-width: 0; width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--oc-line); background: var(--oc-bg); color: var(--oc-text); font: inherit; }
+.vb-speak button { min-height: 44px; justify-self: start; }
+.vb-speak-note { margin: 0; font-size: .8rem; color: var(--oc-muted); overflow-wrap: anywhere; }
+.vb-speak-stop[hidden], .vb-actions[hidden] { display: none; }
+.vb-speak-stop { color: var(--oc-accent); }
+.vb-speak-stop svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+@media (pointer: coarse) { .vbk .vb-speak-stop { width: 44px; height: 44px; } }
 
 /* Vibe's mark, beside the welcome's greeting. */
 .vb-mark {
@@ -300,6 +335,8 @@ html.vb-has-messenger, html.vb-has-messenger body { overflow: hidden; }
 /* A guest's answer (vibe.js guestAsk, plan §V.1): how many are left and the sign-in, quiet under the answer. */
 .vb-guest-note { margin: 8px 0 0; font-size: .82rem; color: var(--oc-muted); }
 .vb-guest-note.oc-error { color: inherit; }
+/* A refusal or an empty reply (plan #329): in the answer's place, muted, never drawn as an answer. */
+.vb-guest-note.is-none { margin-top: 0; font-size: .95rem; color: var(--oc-muted); }
 .vb-guest-signin { font-weight: 600; white-space: nowrap; }
 
 /* The model is Shared's chip (ov-ai-choice, 12-12); beside it a small settings menu for the answer's instructions and

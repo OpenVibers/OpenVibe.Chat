@@ -26,7 +26,7 @@ t('Vibe and its Memory keep the rail (the way back), and on a phone step aside f
     for (const path of ['/vibe', '/vibe/memory']) {
         const html = await page(path);
         assert.match(html, /<div class="oc-app" data-oc-app data-oc-panel="main" data-oc-norail>/, `${path}: inside the shell, no rail on a phone`);
-        assert.match(html, /<nav class="oc-rail" aria-label="Chat destinations">/, `${path}: the rail`);
+        assert.match(html, /<nav class="oc-rail"(?: data-ov-scroll="overlay")? aria-label="Chat destinations">/, `${path}: the rail`);
         assert.match(html, /class="oc-rail-icon oc-rail-vibe is-active" href="\/vibe" aria-current="page"/, `${path}: Vibe lit`);
         assert.match(html, /class="oc-rail-icon oc-rail-global" href="\/"/, `${path}: Global one tap away`);
     }
@@ -39,7 +39,7 @@ t('Vibe and its Memory keep the rail (the way back), and on a phone step aside f
 t('Global chat: collapsed navigation, no conversations column, one AI overview in its header', async () => {
     const html = await page('/');
     assert.match(html, /<div class="oc-app" data-oc-app data-oc-panel="main">/);
-    const side = html.match(/<aside class="oc-side" aria-label="Global chat navigation">([\s\S]*?)<\/aside>/);
+    const side = html.match(/<aside class="oc-side"(?: data-ov-scroll="overlay")? aria-label="Global chat navigation">([\s\S]*?)<\/aside>/);
     assert.ok(side, 'the collapsible navigation belongs to Global');
     assert.match(side[1], /<h2>Global chat<\/h2>/);
     assert.doesNotMatch(side[1], /\/messages|Conversations/, 'no DM list in the Global navigation');

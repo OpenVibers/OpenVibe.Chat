@@ -24,7 +24,8 @@ const db = require('../db/database');
 const ctx = require('../live-context');
 const { requireAuth } = require('../auth/auth');
 const permissions = require('../auth/permissions');
-const { positiveInt } = require('./route-params');
+const { positiveInt, pageInt } = require('./route-params');
+const { publicRows } = require('./public-rows');
 
 const router = express.Router();
 
@@ -162,7 +163,7 @@ router.get('/:channelId/moderation', requireAuth, requireChannelAccess, async (r
 });
 
 // ── Update channel moderation settings (Live's parsing, clamps and all) ──
-const OWNER_POLICY_KEYS = ['mods_can_edit_about', 'ip_approval_mode', 'uploads_mods_only', 'allow_anonymous', 'sounds_mods_only'];
+const OWNER_POLICY_KEYS = ['mods_can_edit_about', 'ip_approval_mode', 'uploads_mods_only', 'allow_anonymous', 'sounds_mods_only', 'automod_enabled'];
 router.put('/:channelId/moderation', requireAuth, requireChannelAccess, async (req, res) => {
     try {
         const isOwnerOrStaff = req.channel.user_id === req.user.id || permissions.isGlobalModOrAbove(req.user);
@@ -182,6 +183,7 @@ router.put('/:channelId/moderation', requireAuth, requireChannelAccess, async (r
             max_message_length: req.body.max_message_length !== undefined
                 ? Math.min(permissions.isAdmin(req.user) ? 6000 : 4000, Math.max(1, parseInt(req.body.max_message_length) || 500)) : undefined,
             tts_max_length: req.body.tts_max_length !== undefined ? Math.min(1200, Math.max(10, parseInt(req.body.tts_max_length) || 1000)) : undefined,
+            automod_enabled: req.body.automod_enabled !== undefined ? parseBoolean(req.body.automod_enabled, true) : undefined,
             slur_filter_enabled: req.body.slur_filter_enabled !== undefined ? parseBoolean(req.body.slur_filter_enabled, false) : undefined,
             slur_filter_use_builtin: req.body.slur_filter_use_builtin !== undefined ? parseBoolean(req.body.slur_filter_use_builtin, true) : undefined,
             slur_filter_terms: req.body.slur_filter_terms !== undefined ? String(req.body.slur_filter_terms || '').slice(0, 4000) : undefined,
@@ -244,8 +246,8 @@ router.put('/:channelId/moderation', requireAuth, requireChannelAccess, async (r
 // ── View moderation action log ───────────────────────────────
 router.get('/:channelId/moderation/logs', requireAuth, requireChannelAccess, async (req, res) => {
     try {
-        const limit = Math.min(parseInt(req.query.limit || '50', 10), 200);
-        const offset = Math.max(parseInt(req.query.offset || '0', 10), 0);
+        const limit = pageInt(req.query.limit, 50, 200);
+        const offset = pageInt(req.query.offset, 0);
         res.json({ actions: await db.getModerationActions({ scopeType: 'channel', scopeId: req.channel.id, limit, offset }) });
     } catch (err) {
         res.status(500).json({ error: 'Failed to load channel moderation log' });
@@ -255,11 +257,13 @@ router.get('/:channelId/moderation/logs', requireAuth, requireChannelAccess, asy
 // ── Search channel chat messages ─────────────────────────────
 router.get('/:channelId/moderation/chat-search', requireAuth, requireChannelAccess, async (req, res) => {
     try {
-        const limit = Math.min(parseInt(req.query.limit || '50', 10), 200);
-        const offset = Math.max(parseInt(req.query.offset || '0', 10), 0);
+        const limit = pageInt(req.query.limit, 50, 200);
+        const offset = pageInt(req.query.offset, 0);
         const q = (req.query.q || '').trim();
         const userId = req.query.user_id ? parseInt(req.query.user_id, 10) : null;
-        res.json(await db.searchChannelChatMessages(req.channel, { query: q, userId, limit, offset }));
+        const result = await db.searchChannelChatMessages(req.channel, { query: q, userId, limit, offset });
+        publicRows(result.messages);
+        res.json(result);
     } catch (err) {
         res.status(500).json({ error: 'Failed to search channel chat' });
     }
@@ -284,7 +288,25 @@ router.post('/:channelId/moderation/messages/:messageId/delete', requireAuth, re
             if (!inScope) return res.status(403).json({ error: 'Message is outside this channel scope' });
         }
 
-        await db.deleteChatMessage(messageId, req.user.id);
+        // Already gone (a double click, another moderator first, its expiry): the same answer, but no second
+        // broadcast and no second log line naming this moderator as the one who deleted it. The delete and its
+        // log line commit together: a log write that fails undoes the delete, so the moderator's retry deletes
+        // it and logs it, instead of finding it gone and leaving the staff log without it.
+        const deleted = await db.tx(async () => {
+            const res = await db.deleteChatMessage(messageId, req.user.id);
+            if (res.changes) {
+                await db.logModerationAction({
+                    scope_type: 'channel',
+                    scope_id: req.channel.id,
+                    actor_user_id: req.user.id,
+                    target_user_id: message.user_id,
+                    action_type: 'channel_message_delete',
+                    details: { message_id: messageId, stream_id: message.stream_id },
+                });
+            }
+            return res;
+        });
+        if (!deleted.changes) return res.json({ message: 'Message deleted', ids: [messageId] });
 
         require('./history-store').invalidate();   // the first-paint memo (12-13)
         const delPayload = { type: 'delete-messages', ids: [messageId] };
@@ -297,14 +319,6 @@ router.post('/:channelId/moderation/messages/:messageId/delete', requireAuth, re
             else await chatServer.broadcastGlobal(delPayload);
         } catch { /* chat server may not be initialized */ }
 
-        await db.logModerationAction({
-            scope_type: 'channel',
-            scope_id: req.channel.id,
-            actor_user_id: req.user.id,
-            target_user_id: message.user_id,
-            action_type: 'channel_message_delete',
-            details: { message_id: messageId, stream_id: message.stream_id },
-        });
         res.json({ message: 'Message deleted', ids: [messageId] });
     } catch (err) {
         res.status(500).json({ error: 'Failed to delete message' });

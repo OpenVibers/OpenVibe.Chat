@@ -77,8 +77,11 @@ async function people(conv, reason) {
     if (!inbox) return 0;
     lastSent.set(conv.id, now);
     if (lastSent.size > 5000) lastSent.delete(lastSent.keys().next().value);
-    const fresh = await db.get('SELECT assignee_id, visitor_name FROM inbox_conversations WHERE id = ?', [conv.id]);
-    const ids = fresh && fresh.assignee_id ? [Number(fresh.assignee_id)]
+    // Whoever took it is told only while they are still one of the inbox's people: one the owner removed hears no more
+    // of its visitors (their conversations stay assigned to them), and then everyone in the inbox is told instead.
+    const fresh = await db.get(`SELECT c.assignee_id, c.visitor_name, m.user_id AS assignee_member FROM inbox_conversations c
+        LEFT JOIN inbox_members m ON m.inbox_id = c.inbox_id AND m.user_id = c.assignee_id WHERE c.id = ?`, [conv.id]);
+    const ids = fresh && fresh.assignee_id && fresh.assignee_member != null ? [Number(fresh.assignee_id)]
         : (await db.all('SELECT user_id FROM inbox_members WHERE inbox_id = ? ORDER BY role DESC, added_at LIMIT 50', [inbox.id])).map((r) => Number(r.user_id));
     const last = await db.get("SELECT body FROM inbox_messages WHERE conversation_id = ? AND author = 'visitor' ORDER BY id DESC LIMIT 1", [conv.id]);
     const who = (fresh && fresh.visitor_name) || 'A visitor';

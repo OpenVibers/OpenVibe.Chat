@@ -63,6 +63,10 @@ function mockSocket(user, liveSubject) {
         }
         window.WebSocket = FixtureSocket;
         document.addEventListener('fixture-append-live', () => messages.forEach((message) => window.fixtureSocket.emit(message)));
+        document.addEventListener('fixture-single-anon-roster', () => window.fixtureSocket.emit({
+            type: 'users-list', users: { ...roster, anonCount: 1 },
+        }));
+        document.addEventListener('fixture-restore-roster', () => window.fixtureSocket.emit({ type: 'users-list', users: roster }));
         document.addEventListener('fixture-hidden-roster', () => window.fixtureSocket.emit({
             type: 'users-list', users: { ...roster, anonCount: 0, hiddenCount: 1 },
         }));
@@ -84,7 +88,7 @@ async function frameOf(page, base) {
     };
 }
 
-const measure = '(' + function () {
+const measure = '(' + function (roomMessage) {
     const box = (node) => {
         if (!node) return null;
         const { x, y, width, height, right, bottom } = node.getBoundingClientRect();
@@ -114,7 +118,7 @@ const measure = '(' + function () {
         count: face.classList.contains('oc-here-more-n') ? face.textContent : null,
         font: parseFloat(getComputedStyle(face).fontSize), ring: getComputedStyle(face).boxShadow, rect: box(face),
     }));
-    const feed = document.querySelector('#oc-feed'), room = feed.querySelector('.oc-global-room');
+    const feed = document.querySelector('#oc-feed'), room = feed.querySelector(`[data-id="${roomMessage}"]`)?.closest('.oc-global-room');
     const sizes = (scope, selector) => [...scope.querySelectorAll(selector)].filter(n => n.getClientRects().length).map(box);
     const fonts = [...feed.querySelectorAll('.oc-ev-kick,.oc-ev-at,.oc-ev-live,.oc-ev-len,.oc-ev-go,.oc-global-room-count,.oc-global-room-link')]
         .filter(n => n.getClientRects().length).map(n => [n.className, parseFloat(getComputedStyle(n).fontSize)]);
@@ -126,20 +130,23 @@ const measure = '(' + function () {
         head: box(head), title: box(title), titleText: { left: titleText.left, right: titleText.right, width: titleText.width, lines: range.getClientRects().length },
         identity: box(identity), hereWidth: box(here).width, tracking: parseFloat(getComputedStyle(title).letterSpacing) || 0,
         toolbar: !!head?.classList.contains('oc-global-toolbar'), dot: box(head?.querySelector('#oc-live')),
+        personCardScripts: [...document.scripts].filter(s => /\/shared\/(?:ov-user|user-card|ov-glyphs)\.js(?:\?|$)/.test(s.src)).map(s => new URL(s.src).pathname),
         controls: ['.oc-global-nav-toggle', '#oc-find', '#oc-here', '.oc-insight summary', 'a[href="/settings"]'].map((s) => box(head?.querySelector(s))),
         glyphSizes: sizes(head, '.oc-icon-btn > svg').map(r => [r.width, r.height]),
         pile, label: label.textContent, labelWidth: box(label).width, a11y: here.getAttribute('aria-label'),
         ownFallback: box(here.querySelector('.oc-global-self')), palette: getComputedStyle(document.documentElement).getPropertyValue('--bg-secondary').trim(),
-        cards: picCards, previews, fonts, eventGlyphs: sizes(feed, ':is(.oc-ev-ico,.oc-ev-mark) > svg'), roomTargets: room ? sizes(room, 'summary,.oc-global-room-link') : [],
+        cards: picCards, previews, fonts, eventGlyphs: sizes(feed, ':is(.oc-ev-ico,.oc-ev-mark) > svg'), roomLinks: room ? sizes(room, 'a.oc-global-room-link') : [],
+        roomToggle: room ? sizes(room, '.oc-global-room-toggle') : [],
         filters: sizes(document, '.oc-global-filters button'), composer: sizes(composer, '.ovt-c-tools > button,.ovt-send,.oc-send'),
         placeholder: getComputedStyle(input, '::placeholder').color, muted,
         overflow: Math.max(document.documentElement.scrollWidth - innerWidth, feed.scrollWidth - feed.clientWidth), width: innerWidth, height: innerHeight,
     };
-}.toString() + ')()';
+}.toString() + ')(' + ROOM + ')';
 
 function assertTitle(f, key) {
     const geometry = JSON.stringify({ text: f.titleText, title: f.title, dot: f.dot, whoWidth: f.hereWidth, overflow: f.overflow });
     assert.equal(f.titleText.lines, 1, key + ' title stays on one line: ' + geometry);
+    assert.deepEqual(f.personCardScripts, ['/shared/user-card.js', '/shared/ov-user.js', '/shared/ov-glyphs.js'], key + ' card and glyph scripts each load once');
     assert.ok(f.titleText.width > 70 && f.titleText.right <= f.title.right + 1, key + ' Global chat title is uncut: ' + geometry);
     assert.ok(f.dot.width > 0 && f.dot.x >= f.titleText.right, key + ' online dot is separate from the title: ' + geometry);
     assert.ok(f.overflow <= 1, key + ' no sideways overflow: ' + geometry);
@@ -192,6 +199,8 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
             await h.db.run('INSERT INTO link_previews (message_scope, message_id, position, url, data) VALUES (?, ?, ?, ?, ?)',
                 ['chat', PREVIEW, i, row.url, JSON.stringify(row)]);
         }
+        // The toolbar fixture does not use third-party emotes. Keep the server side loopback-only too.
+        require('../server/chat/emotes-routes')._fetchJSON = async () => ({});
         chrome = await b.launch({ args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
         const liveSubject = ids.newId('user');
         for (const width of [360, 390, 1280]) for (const theme of ['light', 'dark']) {
@@ -237,6 +246,9 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
                         names: [...pop.querySelectorAll('.oc-here-name')].map(n => n.textContent),
                         links: [...pop.querySelectorAll('.oc-here-who,.oc-here-watch')].map(rect),
                         watch: pop.querySelector('.oc-here-watch').getAttribute('href'), guests: pop.querySelector('.oc-here-more').textContent };
+                    document.dispatchEvent(new Event('fixture-single-anon-roster'));
+                    roster.oneAnon = pop.querySelector('.oc-here-more').textContent;
+                    document.dispatchEvent(new Event('fixture-restore-roster'));
                     escape(pop);
                     roster.closed = !document.querySelector('#oc-here-pop') && document.activeElement === here;
                     const find = document.querySelector('#oc-find'); find.click();
@@ -277,7 +289,7 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
                     await b.eventually(async () => {
                         const now = await view(measure);
                         assertTitle(now, width + 'px ' + theme + ' wider font');
-                        assert.ok(now.head.height <= 60, 'wider font still fits a single toolbar row');
+                        assert.ok(now.head.height <= 104, 'wider font still fits the title and filters');
                         assert.equal(now.pile.length, facts.pile.length - 1, 'give back only one face to the wider title');
                         assert.ok(now.controls.every(r => r.width >= 44 && r.height >= 44 && r.right <= width), 'wider font leaves every 44 px tool reachable');
                         assert.equal(now.pile.at(-1).count, '+' + (6 - now.pile.length), 'overflow still counts the hidden faces');
@@ -303,11 +315,11 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         const key = approx + 'px ' + theme;
         assert.equal(f.width, approx, key + ' exact iframe width');
         assert.equal(f.palette, palettes[theme]['--bg-secondary'], key + ' uses the host’s palette');
-        assert.ok(f.toolbar && f.head.height <= 60, key + ' compact Global toolbar');
+        assert.ok(f.toolbar && f.head.height <= (approx < 900 ? 104 : 60), key + ' compact Global toolbar');
         const fits = (r) => r.width > 0 && r.left >= -1 && r.right <= f.width + 1 && r.bottom <= f.height + 1;
         const hit = (r) => r.width >= 44 && r.height >= 44;
         assertTitle(f, key);
-        assert.ok(f.controls.every((r) => r && hit(r) && Math.abs(r.mid - f.head.mid) < 3), key + ' aligned 44 px tools');
+        assert.ok(f.controls.every((r) => r && hit(r) && Math.abs(r.mid - f.identity.mid) < 3), key + ' aligned 44 px tools');
         assert.ok(f.controls.every((r, i) => r.x >= 0 && r.right <= f.width + 1 && (i === 0 || r.x >= f.controls[i - 1].right - 1)), key + ' no clipped or overlapping tools');
         assert.ok(f.glyphSizes.length >= 4 && f.glyphSizes.every(([w, h]) => w === 22 && h === 22), key + ' matching 22 px toolbar glyphs');
         assert.equal(f.a11y.startsWith("5 here, 1 live: who's here"), true, key + ' accessible roster count');
@@ -330,7 +342,8 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         if (approx === 390) assert.deepEqual(hiddenGuest, [false, '+1'], key + ' hidden people count without impersonating a guest');
         assert.ok(f.eventGlyphs.length && f.eventGlyphs.every(r => r.width === 24 && r.height === 24), key + ' event glyphs use 24 px art');
         assert.ok(f.fonts.length && f.fonts.every(([, size]) => size >= 12), key + ' event and room metadata remain readable: ' + JSON.stringify(f.fonts));
-        assert.ok(f.roomTargets.length === 2 && f.roomTargets.every(hit), key + ' room expand and visit targets');
+        assert.ok(f.roomLinks.length === 1 && f.roomLinks.every(r => hit(r) && r.x >= -1 && r.right <= f.width + 1), key + ' inline link to the source room ' + JSON.stringify(f.roomLinks));
+        assert.equal(f.roomToggle.length, 0, key + ' a single room message needs no expand control');
         assert.ok(f.filters.length === 3 && f.filters.every(hit), key + ' filter targets');
         assert.ok(f.composer.length >= 3 && f.composer.every(hit), key + ' composer controls');
         assert.equal(f.placeholder, f.muted, key + ' composer inherits the host’s readable muted ink');
@@ -340,7 +353,8 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         assert.deepEqual(roster.labels, ['Live now · 1', 'Here · 1']);
         assert.deepEqual(roster.names, ['Fixture Live', 'Alex']);
         assert.equal(roster.watch, 'https://openvibe.live/@fixturelive');
-        assert.equal(roster.guests, '+ 3 guests');
+        assert.equal(roster.guests, '+ 3 anons');
+        assert.equal(roster.oneAnon, '+ 1 anon');
         assert.ok(search.focus && search.closed && roster.closed, key + ' overlay focus returns on Escape');
         assert.deepEqual(nav, { open: ['side', 'true', 'Global', true], closed: 'main', focus: true, same: true }, key + ' side navigation opens and closes in place with Global selected');
         assert.equal(f.cards.length, 2, key + ' both server and realtime pictures');

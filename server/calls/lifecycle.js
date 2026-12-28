@@ -99,6 +99,12 @@ async function openDirect({ callerId, targetId, channelId }) {
     return await openDirectFor(callerId, targetId, channelId) || await insert({ kind: 'direct', state: 'pending', channelId, createdBy: callerId, targetId });
 }
 
+/** The people a call on this channel still asks in: their ring is open or their answered call goes on (ids). */
+async function stillAsked(channelId) {
+    const rows = await db.all(`SELECT DISTINCT target_user_id FROM calls WHERE kind = 'direct' AND channel_id = ? AND state IN ('pending', 'ringing', 'active')`, [String(channelId)]);
+    return rows.map((r) => Number(r.target_user_id)).filter((id) => id > 0);
+}
+
 /**
  * The invite went out: ringing, and missed after `timeoutMs` unless answered first. `onTimeout(row)`
  * runs once the row is missed (the call server tells the caller). Ringing again restarts the timer.
@@ -196,7 +202,7 @@ function stop() { for (const id of [..._timers.keys()]) clearTimer(id); }
 module.exports = {
     STATES, OPEN, TRANSITIONS, KINDS, RESPONSES,
     canTransition, transition, get, list,
-    openDirect, ring, fail, respond, answeredByJoin,
+    openDirect, stillAsked, ring, fail, respond, answeredByJoin,
     sessionStarted, channelEmptied, channelClosed,
     recover, stop,
 };
