@@ -437,10 +437,28 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     const party = require('./web/party-pages').createPartyRoutes({ config });
     // openvibe.party's own agent layer, in front of its pages: the Markdown twin of its home page and its own
     // /.well-known/agent.json (the layer below answers for openvibe.chat). A page request falls through to the router.
+    // Every request here is openvibe.party's (the gate below): its twin is drawn by the party router under the party's own
+    // name. The pinned layer gives render() no host, so without this the party's render answered nothing and the twin came
+    // only from the layer's second read of the page over HTTP.
     const partyLayer = express.Router();
-    require('openvibe-shared/agent-layer').mount(partyLayer, {
-        descriptor: require('./party-descriptor'),
-        render: require('./web/agent-pages').createAgentPages({ party }).renderPublicPage,
+    const partyAgents = require('openvibe-shared/agent-layer');
+    const partyDescriptor = require('./party-descriptor');
+    const partyPages = require('./web/agent-pages').createAgentPages({ party });
+    // Its agent.json names only what this host answers: no /llms-full.txt (the pinned manifest builder names one for every
+    // site, whatever the descriptor says) and no search. Answered here, before the layer's own.
+    const partyCard = partyAgents.agentManifest(partyDescriptor, { search: false });
+    if (partyDescriptor.llmsFull === false) delete partyCard.llmsFull;
+    const partyCardJson = JSON.stringify(partyCard);
+    partyLayer.get('/.well-known/agent.json', (req, res) => {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.end(req.method === 'HEAD' ? undefined : partyCardJson);
+    });
+    partyAgents.mount(partyLayer, {
+        descriptor: partyDescriptor,
+        // No /.well-known/search on openvibe.party: the descriptor has none, and the layer mounts its facade unless told.
+        search: partyDescriptor.search === false ? false : null,
+        render: (path, opts = {}) => partyPages.renderPublicPage(path, { ...opts, host: party.host }),
     });
     app.use((req, res, next) => (party.isPartyHost(req) ? partyLayer(req, res, next) : next()));
     app.use((req, res, next) => (party.isPartyHost(req) ? party.router(req, res, next) : next()));

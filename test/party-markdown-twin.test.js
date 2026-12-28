@@ -52,6 +52,32 @@ t('the host answers with its own agent.json', async () => {
     assert.strictEqual(card.llmsFull, undefined, 'no full-text file is named: there is none');
 });
 
+t('the twin is drawn in-process by the party router, not by a second read of the page over HTTP', async () => {
+    // The layer's fallback asks this same server for the page again, marked x-ov-twin. The party's own render answered
+    // nothing (the pinned layer gives render() no host), so every party twin cost that second read.
+    const reread = [];
+    const count = (req) => { if (req.headers['x-ov-twin']) reread.push(req.url); };
+    h.server.on('request', count);
+    try {
+        for (const [path, headers] of [['/index.md', {}], ['/', { accept: 'text/markdown' }], ['/index.md', { host: 'www.openvibe.party' }]]) {
+            const r = await raw(path, headers.host || 'openvibe.party', headers);
+            assert.strictEqual(r.status, 200, `${path} has its twin`);
+            assert.match(r.text, /^canonical: "https:\/\/openvibe\.party\/"$/m);
+        }
+    } finally { h.server.off('request', count); }
+    assert.deepStrictEqual(reread, [], 'no twin read the page again over HTTP');
+});
+
+t('the host has no search of its own: /.well-known/search is the party\'s 404, not a search facade', async () => {
+    for (const headers of [{}, { accept: 'text/markdown' }]) {
+        const r = await raw('/.well-known/search?q=party', 'openvibe.party', headers);
+        assert.strictEqual(r.status, 404, `not answered (accept ${headers.accept || 'none'})`);
+        assert.doesNotMatch(String(r.headers['content-type'] || ''), /text\/markdown/, 'not a search answer');
+    }
+    const card = JSON.parse((await raw('/.well-known/agent.json')).text);
+    assert.strictEqual(card.search, undefined, 'agent.json names no search');
+});
+
 t('a party is private: its page has no twin', async () => {
     const r = await raw('/p/nosuchparty.md');
     assert.strictEqual(r.status, 404);
