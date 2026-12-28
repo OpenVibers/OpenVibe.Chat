@@ -34,6 +34,14 @@ function refusalOf({ status = null, code = null, detail = null, requestId = null
     return { status: Number(status) || null, code: c, words: aiWords(c, clipped(detail, 400), Number(status) || null),
         request_id: clipped(requestId, 80), run_id: clipped(runId, 80) };
 }
+// Refusals before a run have no run id. Only AI's receipt field or its matching header
+// identifies the receipt; never substitute a request id or follow an upstream URL.
+const validReceiptId = (v) => typeof v === 'string' && v.length === 31 && /^rcpt_[0-9A-HJKMNP-TV-Z]{26}$/.test(v);
+function refusalReceiptId(bodyId, headerId) {
+    if (bodyId != null && headerId != null && bodyId !== headerId) return null;
+    const id = bodyId ?? headerId;
+    return validReceiptId(id) ? id : null;
+}
 function tell(opts, refusal) {
     if (opts && typeof opts.onRefusal === 'function') { try { opts.onRefusal(refusal); } catch { /* a listener never breaks the call */ } }
 }
@@ -244,6 +252,8 @@ async function complete({ model, messages, subject, temperature = null }) {
             err.refusal = refusalOf({ status: res.ok ? null : res.status, code: problem.code, detail: problem.detail || problem.message,
                 requestId: (body && body.request_id) || res.headers.get('x-openvibe-request-id') || res.headers.get('x-request-id'),
                 runId: res.ok && typeof run.id === 'string' ? run.id : null });
+            const id = refusalReceiptId(problem.receipt_id, res.headers.get('x-openvibe-receipt-id'));
+            if (id) err.refusal.receipt_id = id;
         }
         throw err;
     }
@@ -276,5 +286,5 @@ async function catalog({ kind = null } = {}) {
     return res.json();
 }
 
-module.exports = { structured, stream, complete, catalog, asPerson, enabled, bearer, http, lastProblem, aiWords, refusalOf, _setClient(c) { _ai = c; }, _setCatalog(c) { _catalog = c; }, _setComplete(c) { _complete = c; }, _setHttp(h) { _http = h; }, _setTokens(t) { _tokens = t; },
+module.exports = { validReceiptId, structured, stream, complete, catalog, asPerson, enabled, bearer, http, lastProblem, aiWords, refusalOf, _setClient(c) { _ai = c; }, _setCatalog(c) { _catalog = c; }, _setComplete(c) { _complete = c; }, _setHttp(h) { _http = h; }, _setTokens(t) { _tokens = t; },
     _setProblem(p) { _lastProblem = p; }, _reset() { _ai = null; _http = null; _tokens = null; _complete = null; _catalog = null; _lastProblem = null; } };
