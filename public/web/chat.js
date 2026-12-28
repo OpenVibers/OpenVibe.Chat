@@ -2035,7 +2035,8 @@
       socket.onopen = function () {
         delay = 1000;
         socket.send(JSON.stringify({ type: 'join', token: sessionToken() }));
-        if (live) live.hidden = false;
+        // The live dot waits for the server's auth frame below: until it comes the box keeps the words and says
+        // "Connecting", so a dot shown at open said live while a line could not go out yet.
         // Who is here: asked now, again every 30 s while the page is in view, and whenever the list is opened.
         var askUsers = function () { try { if (ws && ws.readyState === 1 && !document.hidden) ws.send(JSON.stringify({ type: 'get-users' })); } catch (e) { /* the socket closed */ } };
         here.ask(askUsers);
@@ -2049,6 +2050,7 @@
         if (!m || typeof m !== 'object') return;
         if (m.type === 'auth' && !joined) {
           joined = true;
+          if (live) live.hidden = false;
           confirmIdentity(m);
           if (opened || replay) catchUp();
           opened = true;
