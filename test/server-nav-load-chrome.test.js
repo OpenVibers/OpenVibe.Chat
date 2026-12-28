@@ -1,7 +1,9 @@
 'use strict';
-// Chat#993 recheck: the real server-rendered Shared navbar on a real Chat page, at 390 and 1280 px. While navbar.js
-// loads (here it never arrives) the fallback bar keeps the scripted bar's one-row height, so the page does not jump
-// when the real bar replaces it, and it never scrolls the page sideways. Without JavaScript it wraps instead.
+// Chat#993 recheck, on the finished bar (Chat#1179): the real server-rendered Shared navbar on a real Chat page, at 390
+// and 1280 px. While navbar.js loads (here it never arrives) the printed bar is the scripted bar itself: one 52 px row
+// that does not jump when navbar.js takes it over and never scrolls the page sideways; on a phone Chat's links are in its
+// drawer behind the menu button, as in the scripted bar. Without JavaScript that bar is hidden and the <noscript> bar
+// shows every link, wrapping instead.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -18,14 +20,24 @@ app.get('/shared/:file', (req, res) => shared.isBrowserFile(req.params.file) ? r
 app.get('/', (req, res) => res.type('html').send(renderPage({ title: 'Global chat', path: '/', robots: 'noindex, follow', shell: true,
     body: '<p>Global chat</p>', config: { web: { baseUrl: 'https://openvibe.chat' } } })));
 
-const read = `(() => {
-    const nav = document.querySelector('#navbar-mount > nav');
-    const links = [...nav.querySelectorAll('a')];
-    const last = links[links.length - 1];
-    return { server: nav.hasAttribute('data-ov-server-nav'), height: nav.getBoundingClientRect().height, links: links.length,
-        rows: new Set(links.map((a) => Math.round(a.getBoundingClientRect().top))).size,
+// sel picks the bar to read: the printed (hydratable) bar while navbar.js loads, the <noscript> bar without JavaScript.
+// Only drawn controls count (a link in the closed drawer has no box), and a row is a centre line: the bar centres
+// controls of different heights (a 44 px brand, a 34 px menu button) on one line.
+const read = (sel) => `(() => {
+    const nav = document.querySelector(${JSON.stringify(sel)});
+    if (!nav) return null;
+    const printed = document.querySelector('#navbar-mount > nav[data-ov-hydrate]');
+    const drawn = [...nav.querySelectorAll('a, button')].filter((a) => a.getClientRects().length);
+    const own = drawn.filter((a) => a.matches('a[href^="/"]') && !a.matches('.ovnav-brand, #openvibe-login-btn'));
+    const burger = nav.querySelector('#openvibe-burger');
+    const box = nav.getBoundingClientRect();
+    return { height: box.height, drawn: drawn.length, own: own.length, ownInBar: nav.querySelectorAll('a[href^="/"]').length,
+        rows: new Set(drawn.map((a) => { const r = a.getBoundingClientRect(); return Math.round(r.top + r.height / 2); })).size,
+        insideBar: drawn.every((a) => { const r = a.getBoundingClientRect(); return r.top >= box.top - 1 && r.bottom <= box.bottom + 1; }),
+        burger: !!(burger && burger.getClientRects().length && burger.getBoundingClientRect().right <= innerWidth + 1 && burger.querySelector('svg')),
+        printedShown: !!(printed && printed.getClientRects().length),
         lastReachable: nav.scrollWidth <= nav.clientWidth + 1 || getComputedStyle(nav).overflowX === 'auto',
-        lastInside: last.getBoundingClientRect().right <= innerWidth + 1,
+        lastInside: drawn.every((a) => a.getBoundingClientRect().right <= innerWidth + 1),
         docWidth: document.documentElement.scrollWidth, width: innerWidth };
 })()`;
 
@@ -38,29 +50,34 @@ const read = `(() => {
     try {
         browser = await h.launch({ tmpDir: tmp, args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
         for (const width of [390, 1280]) {
-            // JavaScript on, navbar.js still loading: the fallback bar is what a phone sees first.
+            // JavaScript on, navbar.js still loading: the printed bar is what a phone sees first.
             const loading = await h.openPage(browser, await browser.newContext(), { width, height: 844, block: ['*navbar.js*'] });
             await loading.goto(url, { maxMs: 5000, quietMs: 120 });
-            const s = await loading.evaluate(read);
-            assert.equal(s.server, true, `${width}: the server bar is still there while navbar.js loads`);
-            assert.ok(s.links >= 4, `${width}: the server bar lists Chat's links (${s.links})`);
+            const s = await loading.evaluate(read('#navbar-mount > nav[data-ov-hydrate]'));
+            assert.ok(s && s.printedShown, `${width}: the printed bar is there while navbar.js loads`);
+            assert.ok(s.ownInBar >= 4, `${width}: the printed bar carries Chat's links (${s.ownInBar})`);
             assert.equal(s.rows, 1, `${width}: loading bar stays one row`);
+            assert.ok(s.insideBar, `${width}: every drawn control sits inside the bar`);
             assert.ok(s.height <= 53, `${width}: loading bar is the scripted bar's 52 px, so the page does not jump when it is replaced (${s.height}px)`);
             assert.ok(s.docWidth <= s.width + 1, `${width}: no sideways page scroll while loading (${s.docWidth} > ${s.width})`);
-            assert.ok(s.lastReachable, `${width}: every link stays reachable in the loading bar`);
+            assert.ok(s.lastReachable && s.lastInside, `${width}: every drawn control stays on screen in the loading bar`);
+            assert.ok(s.burger, `${width}: the menu button is drawn on screen`);
+            if (width === 1280) assert.ok(s.own >= 4, `1280: Chat's links show in the bar (${s.own})`);
             await loading.close();
 
-            // No JavaScript: the bar stays, so its links wrap and all show.
+            // No JavaScript: the printed bar is hidden and the <noscript> bar shows, its links wrapping so all show.
             const nojs = await h.openPage(browser, await browser.newContext(), { width, height: 844, js: false });
             await nojs.goto(url, { maxMs: 5000, quietMs: 120 });
-            const n = await nojs.evaluate(read);
-            assert.equal(n.server, true, `${width}: no-JS keeps the server bar`);
+            const n = await nojs.evaluate(read('#navbar-mount noscript nav'));
+            assert.ok(n, `${width}: no-JS has the fallback bar`);
+            assert.equal(n.printedShown, false, `${width}: no-JS hides the printed bar, so one bar shows`);
+            assert.ok(n.own >= 4, `${width}: no-JS shows Chat's links (${n.own})`);
             assert.ok(n.docWidth <= n.width + 1, `${width}: no-JS page has no sideways scroll (${n.docWidth} > ${n.width})`);
             assert.equal(n.lastInside, true, `${width}: no-JS shows every link on screen`);
             if (width === 390) assert.ok(n.rows > 1, '390: no-JS links wrap onto a second row');
             await nojs.close();
         }
-        console.log('server-nav-load-chrome: the server navbar keeps one 52 px row with no page overflow while navbar.js loads and wraps without JavaScript, at 390 and 1280');
+        console.log('server-nav-load-chrome: the printed navbar keeps one 52 px row with no page overflow while navbar.js loads, and the no-JS bar wraps, at 390 and 1280');
     } finally {
         if (browser) await browser.close();
         server.close();
