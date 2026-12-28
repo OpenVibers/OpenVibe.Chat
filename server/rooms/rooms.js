@@ -815,7 +815,7 @@ async function update(room, actor, { name, topic, visibility, slow_seconds, join
             await announceDeleted(room, (await db.all('SELECT id FROM room_messages WHERE room_id = ? AND is_deleted = 0 ORDER BY id', [room.id])).map((r) => r.id));
         }
         // A public room is bound to its owner in Media (a server's channel to its server's): a change of visibility is
-        // queued with the update itself, so a withdrawal Media misses is sent again (migration 0156).
+        // queued with the update itself, so a withdrawal Media misses is sent again (migration 0159).
         if (room.visibility !== next.visibility) await sv.queueOwnership(await sv.refsOfRooms([room.id]));
     });
     // A server's own update sends once for all its channels (fromServer); a room changed by itself sends now. Not

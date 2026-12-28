@@ -360,7 +360,7 @@ async function erase(d, subjects) {
     const ids = await liveIds(d, subjects);
     const p = { s: subjects, ids, persons: [...new Set([...subjects.map((s) => `u:${s}`), ...ids.map((id) => `u:${id}`)])], authors: subjects.map((s) => `user:${s}`) };
     const erased = {}; const retained = {};
-    const clearOwners = [];   // the refs Media's bindings of which end here: queued in the transaction (migration 0156)
+    const clearOwners = [];   // the refs Media's bindings of which end here: queued in the transaction (migration 0159)
     const add = (o, k, n) => { if (k && n) o[k] = (o[k] || 0) + n; };
     const del = async ([key, text]) => { const st = d.prepare(text); add(erased, key, (await (text.includes('@') ? st.run(p) : st.run())).changes); };
     await d.tx(async () => {

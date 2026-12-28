@@ -254,7 +254,7 @@ async function versionedMedia(version, opts = {}) {
 }
 
 /**
- * The next ownership version (migration 0156): microseconds of the database clock, and never below the last one plus
+ * The next ownership version (migration 0159): microseconds of the database clock, and never below the last one plus
  * one, taken in its own statement (committed before the owners are read). Throws when the database cannot be asked:
  * the caller then sends nothing.
  */
@@ -418,7 +418,7 @@ async function currentOwners(refs) {
     return list.map((r) => ({ kind: r.kind, id: r.id, owner: owners.get(`${r.kind}:${r.id}`) || null }));
 }
 
-// The outbox (migration 0156): a change that can end or move a binding writes the refs it touches in its own
+// The outbox (migration 0159): a change that can end or move a binding writes the refs it touches in its own
 // transaction; the refs are re-sent, with the owner read from the database under the lock, until Media accepts them.
 // A failed send (Media down, a 503, a restart) leaves the rows, so the revocation is never dropped with the request.
 const OUTBOX_BATCH = 200;

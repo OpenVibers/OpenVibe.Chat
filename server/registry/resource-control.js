@@ -52,7 +52,7 @@ function router({ now = () => Date.now() } = {}) {
         const sv = require('../web/server-views');
         await db.tx(async () => {
             await db.run('UPDATE rooms SET archived_at = ? WHERE id = ? AND archived_at IS NULL', [new Date(now()).toISOString().replace('T', ' ').slice(0, 19), room.id]);
-            // An archived room keeps no owner in Media's view store: queued with the archive (migration 0156).
+            // An archived room keeps no owner in Media's view store: queued with the archive (migration 0159).
             await sv.queueOwnership(await sv.refsOfRooms([room.id]));
         });
         await sv.flushOwnershipOutbox().catch(() => false);

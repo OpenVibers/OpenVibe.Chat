@@ -449,7 +449,7 @@ async function update(server, actor, { name, description, visibility, rules, sel
     await db.tx(async () => {
         await db.run('UPDATE chat_servers SET name = ?, description = ?, visibility = ?, rules = ?, self_roles = ?, updated_at = ov_now() WHERE id = ?',
             [next.name, next.description, next.visibility, next.rules, JSON.stringify(next.self_roles), server.id]);
-        // Publishing binds the owner in Media and withdrawing revokes it: queued with the change itself (migration 0156),
+        // Publishing binds the owner in Media and withdrawing revokes it: queued with the change itself (migration 0159),
         // so a Media that is down for it still gets the revocation later. Every room of the server, not only the active
         // ones read below, so a change cut short between here and the channels still leaves the refs to send.
         if (next.visibility !== server.visibility) {
