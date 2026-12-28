@@ -853,4 +853,54 @@ t('more people who did not allow AI use than any bound, ranked ahead: the person
     }
 });
 
+t('an account deleted while the pass works through its list leaves no check row behind', async () => {
+    const { ids } = require('openvibe-contracts');
+    const accountData = require('../server/chat/account-data');
+    const consent = require('../server/net/consent');
+    consent._reset();
+    await db.run('DELETE FROM chat_ai_user_checks');
+    const hana = h.addUser('hana', { subject: ids.newId('user') });
+    const ivan = h.addUser('ivan', { subject: ids.newId('user') });
+    for (const u of [hana, ivan]) await h.ctx.upsertUser(h.live.users.get(u.id));
+    await onlyInWindow([hana.id, ivan.id]);   // neither allowed AI use
+    for (let i = 0; i < 20; i++) await msg({ user_id: hana.id, username: 'hana', message: `hana line ${i}` });
+    for (let i = 0; i < 10; i++) await msg({ user_id: ivan.id, username: 'ivan', message: `ivan line ${i}` });
+    const erase = (u) => accountData.apply({ event_id: ids.newId('event'), event_type: 'network.account.deleted', version: 1, source: 'network',
+        actor: { type: 'user', id: u.subject_id }, timestamp: new Date().toISOString(), visibility: 'internal', subject: { type: 'user', id: u.subject_id },
+        payload: { deletion_id: `del_${ids.ulid()}`, subject: u.subject_id, aliases: [], requested_at: new Date().toISOString(), deleted_at: new Date().toISOString() } },
+    { send: async () => ({ ok: true, status: 200 }) });
+    const real = consent.filterRows;
+    const asked = [];
+    // Network takes its time with each person; meanwhile both accounts are deleted: ivan (still waiting in the list) during
+    // hana's check, and hana during her own.
+    consent.filterRows = async (rows, opts) => {
+        const uid = Number(rows[0].user_id);
+        asked.push(uid);
+        const answer = await real(rows, opts);
+        if (uid === hana.id) { await erase(ivan); await erase(hana); }
+        return answer;
+    };
+    const realMark = db.markChatAiUserChecked;
+    const marked = [];
+    db.markChatAiUserChecked = async (uid, upto) => { marked.push(Number(uid)); return realMark(uid, upto); };
+    try {
+        await chatAi._userPass();
+        assert.strictEqual(asked[0], hana.id, 'hana is first in the list');
+        assert.deepStrictEqual(marked.sort(), [hana.id, ivan.id].sort(), 'both were found with nothing to read');
+        assert.strictEqual(Number((await db.get('SELECT COUNT(*) AS n FROM chat_messages WHERE user_id = ANY(?)', [[hana.id, ivan.id]])).n), 0, 'both accounts were deleted');
+        assert.deepStrictEqual([await checkedUpTo(hana.id), await checkedUpTo(ivan.id)], [null, null], 'no check row for either deleted account');
+        // A chatter still here is marked as before.
+        const jana = h.addUser('jana', { subject: ids.newId('user') });
+        await h.ctx.upsertUser(h.live.users.get(jana.id));
+        const janaLine = await msg({ user_id: jana.id, username: 'jana', message: 'jana line' });
+        await chatAi._userPass();
+        assert.strictEqual(await checkedUpTo(jana.id), janaLine, 'jana is marked up to her line');
+    } finally {
+        db.markChatAiUserChecked = realMark;
+        consent.filterRows = real;
+        consent._reset();
+        await db.run('DELETE FROM chat_ai_user_checks');
+    }
+});
+
 t.run(async () => { try { chatAi.stop(); } catch { /* */ } });

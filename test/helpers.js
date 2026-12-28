@@ -471,6 +471,10 @@ async function boot({ env = {} } = {}) {
     });
 
     const listen = (s) => new Promise((r) => s.listen(0, '127.0.0.1', () => r(s.address().port)));
+    // The stub runs in the test's own process: while a long query holds the event loop, its 5 s idle close could cut a
+    // kept-alive socket just as Chat sends on it (ECONNRESET, a "Network down" the test never staged). Only the client
+    // closes idle sockets here.
+    network.keepAliveTimeout = 0;
     const networkPort = await listen(network);
     const livePort = await listen(liveServer);
 

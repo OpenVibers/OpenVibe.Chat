@@ -1777,14 +1777,17 @@ async function getUsersNeedingChatAi({ threshold = 15, staleCutoffIso, sinceTs, 
 }
 
 // The profile job read this chatter up to uptoId and found nothing it may use (server/ai/chat-ai.js): getUsersNeedingChatAi
-// leaves them out until a newer line or a day later. The line never moves back.
+// leaves them out until a newer line or a day later. The line never moves back. Only while they still have a line up to it:
+// an account deleted after the pass picked them (the deletion takes their lines, then this table) leaves no row behind. The
+// line is locked (FOR KEY SHARE), so a deletion in flight is waited for and then finds nothing, or runs after and erases it.
 async function markChatAiUserChecked(userId, uptoId) {
     const id = Number(userId), upto = Number(uptoId);
     if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(upto) || upto <= 0) return false;
-    await run(`INSERT INTO chat_ai_user_checks (user_id, checked_upto_id, checked_at) VALUES (?, ?, ov_now())
+    const r = await run(`INSERT INTO chat_ai_user_checks (user_id, checked_upto_id, checked_at)
+        SELECT ?, ?, ov_now() WHERE EXISTS (SELECT 1 FROM chat_messages WHERE user_id = ? AND id <= ? LIMIT 1 FOR KEY SHARE)
         ON CONFLICT (user_id) DO UPDATE SET checked_upto_id = GREATEST(chat_ai_user_checks.checked_upto_id, excluded.checked_upto_id),
-            checked_at = excluded.checked_at`, [id, upto]);
-    return true;
+            checked_at = excluded.checked_at`, [id, upto, id, upto]);
+    return !!(r && r.changes > 0);
 }
 
 // Relay messages for AI batching (mirrors getChatMessagesForAi).
