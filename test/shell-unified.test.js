@@ -49,6 +49,41 @@ t('Global chat: collapsed navigation, no conversations column, one AI overview i
     assert.doesNotMatch(head[1], /aria-label="Chat with Vibe"/, 'the rail still leads to Vibe without a duplicate in the header');
 });
 
+t('compact channel headings preserve the full label within the existing access rules', async () => {
+    const servers = require('../server/rooms/servers');
+    const owner = { id: me.id, subject_id: me.subject_id, username: me.username };
+    const visitor = h.addUser('header-visitor', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(visitor.id));
+    h.netModules.subjects.add(visitor.subject_id);
+    const longLabel = 'Weekend planning and workshop discussion';
+    const publicSlug = 'public-header-fixture';
+    const privateSlug = 'private-header-fixture';
+    const channels = new Map();
+    for (const [slug, visibility] of [[publicSlug, 'public'], [privateSlug, 'private']]) {
+        await servers.create(owner, { name: slug, slug, visibility });
+        const server = await servers.bySlug(slug);
+        const channel = await servers.createChannel(server, owner, { name: longLabel, topic: 'Header fixture' });
+        channels.set(slug, channel.channel_slug);
+    }
+    for (const [slug, user, status] of [
+        [publicSlug, null, 200],
+        [publicSlug, visitor, 200],
+        [privateSlug, me, 200],
+        [privateSlug, visitor, 404],
+        [privateSlug, null, 404],
+    ]) {
+        const headers = user ? { Cookie: `ov_token=${user.token}` } : {};
+        const response = await fetch(`${h.base}/s/${slug}/${channels.get(slug)}`, { headers });
+        assert.equal(response.status, status, slug);
+        const html = await response.text();
+        if (status === 200) {
+            assert.ok(html.includes(`<span class="oc-chan-title-text" title="${longLabel}">${longLabel}</span>`));
+        } else {
+            assert.ok(!html.includes(longLabel) && !html.includes('Header fixture'));
+        }
+    }
+});
+
 t('a forum channel is drawn by the kit', async () => {
     const servers = require('../server/rooms/servers');
     const owner = { id: me.id, subject_id: me.subject_id, username: me.username };

@@ -58,14 +58,14 @@ t('boot', async () => {
 let party, key;
 
 t('a media party starts paused at 0, on the media, with the remote to the person who started it', async () => {
-    const r = await api('POST', '/parties', ann, { media: MEDIA, source_url: 'https://openvibe.live/v/abc123', title: 'Friday film' });
+    const r = await api('POST', '/parties', ann, { media: MEDIA, source_url: 'https://openvibe.chat/rooms/friday-film', title: 'Friday film' });
     assert.strictEqual(r.status, 201, r.text);
     party = r.body.party;
     key = r.body.join_secret;
     assert.strictEqual(party.kind, 'media');
     assert.strictEqual(party.title, 'Friday film');
     assert.deepStrictEqual(party.media, MEDIA);
-    assert.strictEqual(party.source_url, 'https://openvibe.live/v/abc123');
+    assert.strictEqual(party.source_url, 'https://openvibe.chat/rooms/friday-film', 'a page that is not a watch page is kept as before');
     assert.match(party.id, /^party-[0-9a-f]{8}$/);
     assert.strictEqual(party.join_url, `https://openvibe.party/p/${party.id}?k=${encodeURIComponent(key)}`);
     assert.ok(key && key.length >= 20, 'the secret appears in the create answer');
