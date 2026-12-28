@@ -1110,9 +1110,13 @@ class ChatServer {
      *           hiddenCount: N, online: N } (online counts the named people who are online or live).
      */
     async getUserList(streamId, viewerSubject = null) {
+        return this._userListFor(await this._userListMembers(streamId), viewerSubject);
+    }
+
+    /** The people in a stream (or global), without presence: built once and shared by every viewer's list. */
+    async _userListMembers(streamId) {
         const seen = new Set();
         const logged = [];
-        const subjects = new Map();
         let anonCount = 0, hiddenCount = 0;
         for (const [, c] of this.clients) {
             if (c.streamId !== streamId) continue;
@@ -1129,17 +1133,22 @@ class ChatServer {
                     role: c.user.role,
                     subject: subject || null,
                 });
-                if (subject) subjects.set(c.user.username, subject);
             } else if (c.anonId) {
                 if (seen.has(c.anonId)) continue;
                 seen.add(c.anonId);
                 anonCount++;
             }
         }
-        // The Network answers each viewer separately (a stranger's state is never disclosed), so a member
-        // list is built for the person who asked; the read is cached 30 s per viewer and member set.
-        const seenPresence = await presence.forViewer(viewerSubject, [...subjects.values()]);
-        for (const u of logged) u.presence = seenPresence.get(subjects.get(u.username)) || null;
+        return { logged, anonCount, hiddenCount };
+    }
+
+    /** One viewer's copy of the member list, with the presence the Network lets this viewer see. */
+    async _userListFor(members, viewerSubject) {
+        // The Network answers each viewer separately (a stranger's state is never disclosed), so presence is read for
+        // the person who asked; it is cached 30 s per viewer and person.
+        const seenPresence = await presence.forViewer(viewerSubject, members.logged.map((u) => u.subject).filter(Boolean));
+        const logged = members.logged.map((u) => ({ ...u, presence: (u.subject && seenPresence.get(u.subject)) || null }));
+        const { anonCount, hiddenCount } = members;
         // Online and live first, then away/dnd, then everyone else; roles and names keep the order inside a group.
         const stateRank = (u) => {
             const state = u.presence ? (u.presence.live ? 'live' : u.presence.state) : null;
@@ -4050,14 +4059,38 @@ class ChatServer {
         if (!this._usersListTimers) this._usersListTimers = new Map();
         this._usersListTimers.set(key, setTimeout(async () => {
             this._usersListTimers.delete(key);
-            // Presence is per viewer (the Network decides what this person may see), so the list is built
-            // once per signed-in viewer subject and shared by that viewer's tabs.
-            const byViewer = new Map();
-            for (const [ws, client] of this.clients) {
-                if (client.streamId !== streamId || ws.readyState !== WebSocket.OPEN) continue;
-                const viewer = (client.user && client.user.subject_id) || null;
-                if (!byViewer.has(viewer)) byViewer.set(viewer, await this.getUserList(streamId, viewer));
-                try { ws.send(JSON.stringify({ type: 'users-list', users: byViewer.get(viewer) })); } catch {}
+            // A list waits on Network while the next one may already be built: each build of this stream's list
+            // takes a number, and one that finishes after a newer build has gone out is dropped, so a slow read
+            // never puts back someone who has left.
+            if (!this._usersListFences) this._usersListFences = new Map();
+            let fence = this._usersListFences.get(key);
+            if (!fence) this._usersListFences.set(key, fence = { started: 0, published: 0, open: 0 });
+            const gen = ++fence.started;
+            fence.open += 1;
+            try {
+                // The members are gathered once; presence is per viewer (the Network decides what this person may
+                // see), read for every signed-in viewer at once and shared by that viewer's tabs.
+                const viewerOf = (client) => (client.user && client.user.subject_id) || null;
+                const viewers = new Set();
+                for (const [ws, client] of this.clients) {
+                    if (client.streamId === streamId && ws.readyState === WebSocket.OPEN) viewers.add(viewerOf(client));
+                }
+                if (!viewers.size) return;
+                const members = await this._userListMembers(streamId);
+                const byViewer = new Map(await Promise.all([...viewers].map(async (v) => [v, await this._userListFor(members, v)])));
+                if (gen < fence.published) return;
+                fence.published = gen;
+                // Sent to whoever is still here as the same person: a socket that left, moved or changed account
+                // meanwhile gets no list built for someone else.
+                for (const [ws, client] of this.clients) {
+                    if (client.streamId !== streamId || ws.readyState !== WebSocket.OPEN) continue;
+                    const users = byViewer.get(viewerOf(client));
+                    if (!users) continue;
+                    try { ws.send(JSON.stringify({ type: 'users-list', users })); } catch {}
+                }
+            } finally {
+                fence.open -= 1;
+                if (!fence.open && this._usersListFences.get(key) === fence) this._usersListFences.delete(key);
             }
         }, 500));
     }

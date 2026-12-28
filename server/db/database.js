@@ -403,23 +403,33 @@ async function holdLines(ids, why) {
         return gone;
     });
 }
-/** A held line is let through: 'ok' everywhere, 'room' or 'room-sender' in its own room. One nobody had yet is announced now. */
-async function releaseHeldLine(id, as) {
-    await transaction(async () => {
-        const was = await get('SELECT is_deleted FROM chat_messages WHERE id = ?', [id]);
-        await run('UPDATE chat_messages SET held = ?, is_deleted = 0 WHERE id = ?', [as, id]);
-        if (!was || !Number(was.is_deleted)) return;
-        const row = await get('SELECT * FROM chat_messages WHERE id = ?', [id]);
-        await _announceCreated({ ...row, subject: row.subject_id || await subjectFor(row.user_id) });
+/**
+ * A held line is let through: 'ok' everywhere, 'room' or 'room-sender' in its own room. Only while it is as it was read
+ * (`was`: held, is_deleted, message): one deleted, edited or let through by a second click meanwhile is left alone.
+ * One nobody had yet is announced now. → true when this call let it through.
+ */
+async function releaseHeldLine(id, as, was) {
+    return await transaction(async () => {
+        const row = (await all(`UPDATE chat_messages SET held = ?, is_deleted = 0
+            WHERE id = ? AND held IS NOT DISTINCT FROM ? AND COALESCE(is_deleted, 0) = ? AND deleted_at IS NULL AND message IS NOT DISTINCT FROM ? RETURNING *`,
+            [as, id, was.held == null ? null : String(was.held), Number(was.is_deleted) ? 1 : 0, was.message == null ? null : String(was.message)]))[0];
+        if (!row) return false;
+        if (Number(was.is_deleted)) await _announceCreated({ ...row, subject: row.subject_id || await subjectFor(row.user_id) });
+        return true;
     });
 }
 
-// What its writer still sees: a live line, and one the global room holds back (server/chat/held-lines.js).
-const LIVE_OR_HELD = "(is_deleted = 0 OR (held IS NOT NULL AND held NOT IN ('ok', 'room', 'room-sender')))";
+// A line automod holds back (server/chat/held-lines.js): deleted for every other reader, `held` says why, and deleted by
+// nobody. Every delete sets deleted_at, the previous release's too, which knows nothing of `held` and leaves it there.
+const LET_THROUGH = "('ok', 'room', 'room-sender')";
+const heldSql = (a = '') => `(${a}is_deleted = 1 AND ${a}held IS NOT NULL AND ${a}held NOT IN ${LET_THROUGH} AND ${a}deleted_at IS NULL)`;
+const isHeldRow = (r) => !!r && Number(r.is_deleted) === 1 && !!r.held && !['ok', 'room', 'room-sender'].includes(r.held) && r.deleted_at == null;
+// What its writer still sees: a live line, and one the global room holds back.
+const LIVE_OR_HELD = `(is_deleted = 0 OR ${heldSql()})`;
 async function deleteChatMessage(id, deletedBy = null) {
     return await transaction(async () => {
         const res = await run(
-            "UPDATE chat_messages SET is_deleted = 1, held = NULL, deleted_by = ?, deleted_at = ov_now() WHERE id = ? AND (COALESCE(is_deleted, 0) = 0 OR (held IS NOT NULL AND held NOT IN ('ok', 'room', 'room-sender')))",
+            `UPDATE chat_messages SET is_deleted = 1, held = NULL, deleted_by = ?, deleted_at = ov_now() WHERE id = ? AND (COALESCE(is_deleted, 0) = 0 OR ${heldSql()})`,
             [deletedBy, id]
         );
         if (res.changes) await _announceDeleted([id]);
@@ -465,8 +475,8 @@ async function deleteAnonChatMessages(anonId, { streamId = null, deletedBy = nul
  */
 async function deleteRelayUserMessages(username, { streamId = null, deletedBy = null } = {}) {
     const condition = streamId
-        ? 'username = ? AND stream_id = ? AND is_deleted = 0'
-        : 'username = ? AND is_deleted = 0';
+        ? `username = ? AND stream_id = ? AND ${LIVE_OR_HELD}`
+        : `username = ? AND ${LIVE_OR_HELD}`;
     const params = streamId ? [username, streamId] : [username];
     return await transaction(async () => {
         const ids = (await all(`SELECT id FROM chat_messages WHERE ${condition} ORDER BY id`, params)).map(m => m.id);
@@ -500,7 +510,7 @@ async function deleteExpiredChatMessages(limit = 500) {
     const rows = await all(
         `SELECT id, stream_id
          FROM chat_messages
-         WHERE is_deleted = 0
+         WHERE ${LIVE_OR_HELD}
            AND auto_delete_at IS NOT NULL
            -- The raw comparison keeps the index on auto_delete_at usable (this sweep runs every
            -- 30 seconds against the biggest table on the site). Expiries are stored as the UTC ISO
@@ -521,7 +531,7 @@ async function deleteExpiredChatMessages(limit = 500) {
     await transaction(async () => {
         await run(
             `UPDATE chat_messages
-             SET is_deleted = 1, deleted_at = ov_now(), ${RETIRED_SCRUB}
+             SET is_deleted = 1, held = NULL, deleted_at = ov_now(), ${RETIRED_SCRUB}
              WHERE id IN (${placeholders})`,
             ids
         );
@@ -1877,6 +1887,8 @@ module.exports = {
     deleteChatMessage,
     holdLines,
     releaseHeldLine,
+    heldSql,
+    isHeldRow,
     deleteUserChatMessages,
     deleteAnonChatMessages,
     deleteRelayUserMessages,

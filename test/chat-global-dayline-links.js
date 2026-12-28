@@ -58,7 +58,7 @@ function runDaylineLinks(name, { mode, expect }) {
             const layout = who[person] ? 'app shell' : 'public page';
             const href = `href="/logs/global/${day}"`;
             assert.strictEqual(page.text.includes(href), linked, `${person} (${layout}): Full day link ${linked ? 'offered' : 'not offered'}`);
-            assert.strictEqual(page.text.includes('>Full day</a>'), linked, `${person} (${layout}): no stray Full day text`);
+            assert.strictEqual(strip.includes('>Full day</span>'), linked, `${person} (${layout}): no stray Full day text`);
             const target = await get(`/logs/global/${day}`, who[person]);
             assert.strictEqual(target.status === 200, linked, `${person}: the link is offered exactly when /logs/global/${day} opens (got ${target.status})`);
         }

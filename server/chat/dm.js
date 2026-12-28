@@ -156,6 +156,25 @@ async function getParticipants(conversationId) {
 }
 
 /**
+ * Participants of many conversations in one query → Map(conversation id → participants, as getParticipants
+ * returns them). A conversation with nobody left maps to [].
+ */
+async function getParticipantsOf(conversationIds) {
+    const ids = [...new Set((conversationIds || []).map(Number).filter(Number.isFinite))];
+    const out = new Map(ids.map((id) => [id, []]));
+    if (!ids.length) return out;
+    const rows = await db.all(`
+        SELECT p.conversation_id, u.id, COALESCE(p.subject_id, u.subject_id) AS subject_id, u.username, u.display_name, u.avatar_url, u.profile_color
+        FROM dm_participants p
+        JOIN ctx_users u ON u.id = p.user_id
+        WHERE p.conversation_id = ANY(?)
+        ORDER BY p.conversation_id, p.id
+    `, [ids]);
+    for (const { conversation_id: conv, ...person } of rows) out.get(Number(conv)).push(person);
+    return out;
+}
+
+/**
  * Get a single conversation by id (with participant info for the requesting user).
  */
 async function getConversation(conversationId) {
@@ -304,6 +323,12 @@ async function editMessage(conversationId, messageId, senderId, text, { now = Da
     if (!Number.isFinite(sentAt) || now - sentAt > 24 * 60 * 60 * 1000) { const e = new Error('Messages can be edited for 24 hours'); e.status = 403; throw e; }
     const body = String(text || '').trim().slice(0, 2000);
     if (!body) return null;
+    // A one-to-one conversation where either person blocked the other takes no edits, as it takes no new messages.
+    const conv = await getConversation(conversationId);
+    if (conv && !conv.is_group) {
+        const others = (await db.all('SELECT user_id FROM dm_participants WHERE conversation_id = ? AND user_id <> ?', [conversationId, senderId]));
+        for (const o of others) if (await isBlockedEither(senderId, o.user_id)) { const e = new Error('Cannot edit messages in this conversation'); e.status = 403; throw e; }
+    }
     const { card, pending } = await linkCards.forSend(body);
     const editedAt = new Date(now).toISOString();
     const updated = await db.tx(async () => {
@@ -727,6 +752,7 @@ module.exports = {
     renameConversation,
     getConversations,
     getParticipants,
+    getParticipantsOf,
     getConversation,
     sendMessage,
     editMessage,
