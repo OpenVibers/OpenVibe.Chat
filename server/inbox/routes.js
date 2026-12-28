@@ -96,9 +96,9 @@ widget.post('/visit', visitLimit, async (req, res) => {
 widget.get('/messages', visitLimit, async (req, res) => {
     const inbox = await inboxOr404(req, res); if (!inbox) return;
     try {
-        const v = await inboxes.visit(inbox, tokenOf(req));
-        const after = Number(req.query.after) || 0;
-        noStore(res).json({ conversation: v.conversation, messages: v.messages.filter((m) => m.id > after) });
+        // The messages after the visitor's last one come from the conversation itself, not from the page a visit opens on.
+        const v = await inboxes.visit(inbox, tokenOf(req), null, null, { after: req.query.after });
+        noStore(res).json({ conversation: v.conversation, messages: v.messages });
     } catch (err) { send(res, err); }
 });
 widget.post('/messages', postLimit, async (req, res) => {
