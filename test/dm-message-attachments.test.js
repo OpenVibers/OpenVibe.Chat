@@ -132,6 +132,15 @@ t('deleting a message deletes its files from Media, as their uploader, once', as
     assert.strictEqual(media.deletes.length, 2, 'Media is asked once per file');
     const page = (await h.http('GET', `/api/dm/conversations/${conv}/messages?limit=50`, { token: bob.token })).body.messages;
     assert.ok(!page.some((m) => Number(m.id) === id));
+    // The file Media failed on is still owed (never "done"), and is asked again until Media says it is gone.
+    const owed = async () => (await h.db.all('SELECT attachment_id, owner_subject FROM media_attachment_deletes ORDER BY attachment_id'));
+    assert.deepStrictEqual(await owed(), [{ attachment_id: pic.id, owner_subject: ann.subject_id }]);
+    const retry = require('../server/media/attachment-deletes').retry;
+    assert.strictEqual(await retry(), 0, 'not due yet');
+    await h.db.run("UPDATE media_attachment_deletes SET next_at = now() - interval '1 second'");
+    assert.strictEqual(await retry(), 1);
+    assert.ok(!media.files.has(pic.id), 'the file is gone from Media now');
+    assert.deepStrictEqual(await owed(), []);
 });
 
 t('two deletes of one message at once ask Media once', async () => {

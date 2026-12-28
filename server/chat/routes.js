@@ -327,7 +327,7 @@ router.patch('/messages/:id', requireAuth, limits('chat.message.edit', { minute:
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id < 1) return res.status(404).json({ error: 'No such message' });
     try {
-        const { global_shown: shown, global_held: why, room_held: roomHeld, global_retract: retract, ...message } = await messageEdits.edit(id, req.user, req.body && req.body.message);
+        const { global_shown: shown, global_held: why, room_held: roomHeld, global_retract: retract, ...message } = await messageEdits.edit(id, req.user, req.body && req.body.message, { ip: req.ip });
         const frame = { type: 'chat_edited', id, message };
         const chatServer = require('./chat-server');
         const room = message.channel_user_id || message.stream_id ? { channelUserId: message.channel_user_id, streamId: message.stream_id } : null;

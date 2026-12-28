@@ -33,17 +33,36 @@ async function globalEffect(id, userId, message) {
 }
 const millis = (value) => Date.parse(String(value || '').includes('T') ? value : `${String(value || '').replace(' ', 'T')}Z`);
 function error(status, message) { const e = new Error(message); e.status = status; return e; }
-async function edit(id, user, text, { now = Date.now() } = {}) {
+const BANNED = 'You cannot edit messages in this chat right now';
+/**
+ * The streams whose bans govern an edit of this line: the stream it was said in, and the channel's latest stream, which
+ * is where its room's chat is said now (chat-server _moderationStreamFor; a line of an earlier stream still shows in the
+ * channel's room, and its edit is sent there). A line said in a channel's room while it was offline has only the latter.
+ * A failed read throws: it never counts as "no stream".
+ */
+async function streamsOf(row) {
+    const ctx = require('../live-context');
+    const channel = row.channel_user_id || (row.stream_id ? (await ctx.getStreamById(row.stream_id))?.user_id : null);
+    const latest = channel ? await ctx.latestStreamIdForUser(channel) : null;
+    return [...new Set([row.stream_id || null, latest].map((v) => (v == null ? null : Number(v))))];
+}
+/** As a send is refused (chat-server): a site-wide chat ban, a ban or timeout in one of those streams, or the address
+ *  banned there (staff exempt from address bans pass, as they do at send). */
+function refused(user, streams, ip) {
+    const ctx = require('../live-context');
+    if (streams.some((sid) => ctx.isUserBanned(user.id, sid))) return true;
+    const exempt = !user.is_banned && permissions.can(user, 'staff.limits.exempt');
+    return !!ip && !exempt && streams.some((sid) => ctx.isIpBanned(ip, sid));
+}
+async function edit(id, user, text, { now = Date.now(), ip = null } = {}) {
     const row = await db.get('SELECT * FROM chat_messages WHERE id = ?', [id]);
     // A line Global holds back (held-lines.js) is still there for its writer, so it can be edited; it stays held.
     const wasHeld = db.isHeldRow(row);
     if (!row || (row.is_deleted && !wasHeld) || row.message_type !== 'chat' || require('./expiry').expired(row.auto_delete_at, now)) throw error(404, 'No such message');
     if (!user || Number(row.user_id) !== Number(user.id)) throw error(403, 'Only the author can edit this');
-    // Someone who may not send here may not edit here either: a site-wide chat ban, or a ban or timeout in the line's
-    // stream. A line said in a channel's room while it was offline takes the channel's latest stream, as a send does
-    // (chat-server _moderationStreamFor).
-    const banStream = row.stream_id || (row.channel_user_id ? await require('../live-context').latestStreamIdForUser(row.channel_user_id) : null);
-    if (require('../live-context').isUserBanned(user.id, banStream)) throw error(403, 'You cannot edit messages in this chat right now');
+    // Someone who may not send here may not edit here either (refused()): asked now, and again inside the write.
+    const banStreams = await streamsOf(row);
+    if (refused(user, banStreams, ip)) throw error(403, BANNED);
     if (!Number.isFinite(millis(row.timestamp)) || now - millis(row.timestamp) > WINDOW_MS) throw error(403, 'Messages can be edited for 24 hours');
     const body = String(text || '').replace(/\r\n/g, '\n').trim();
     if (!body || body.length > 6000) throw error(422, 'Write a message of at most 6000 characters');
@@ -65,6 +84,8 @@ async function edit(id, user, text, { now = Date.now() } = {}) {
     await db.tx(async () => {
         // Checked again inside the write, under the author's lock: the lines around this one are as they are now.
         await db.get('SELECT pg_advisory_xact_lock(?, hashtext(?)) AS locked', [EDIT_LOCK, String(row.user_id)]);
+        // A ban or timeout that landed while the edit waited (the link card, the room's rules, the lock) stops it here.
+        if (refused(user, banStreams, ip)) throw error(403, BANNED);
         if (!wasHeld) {
             const effect = await globalEffect(Number(id), Number(row.user_id), message);
             if (!effect) throw error(404, 'No such message');

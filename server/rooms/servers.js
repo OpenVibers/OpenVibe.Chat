@@ -151,7 +151,7 @@ async function channelAccess(room, user) {
     const post = !!user && a.read && !banned && !timedOut && a.member && rooms.POSTERS[kind].has(vrole);
     const join = kind === 'call' && a.read;
     const talk = join && !!user && !banned && ((a.member && rooms.TALKERS.has(vrole)) || a.staff);
-    return { role: vrole, kind, read: a.read, post, join, talk, moderate: a.moderate, manage: a.manage, server: server.slug, server_role: srole };
+    return { role: vrole, kind, read: a.read, post, join, talk, moderate: a.moderate, manage: a.manage, server: server.slug, server_role: srole, timed_out: timedOut };
 }
 
 function publicServer(s, extra = {}) {
