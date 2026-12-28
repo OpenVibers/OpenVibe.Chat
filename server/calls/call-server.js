@@ -191,6 +191,18 @@ class CallServer {
         for (const id of dropped) ch.invited.delete(id);
         return dropped;
     }
+    /**
+     * The invitee said no: their invite ends now, not at the caller's next ring, unless they are
+     * still asked (`asked`: a newer ring is open, or an answered call goes on) or are in the call.
+     * → whether it ended.
+     */
+    endInvite(channelId, userId, asked = []) {
+        const ch = this.channels.get(channelId);
+        if (!ch || !ch.invited || !ch.invited.has(userId) || new Set(asked).has(userId)) return false;
+        for (const [, info] of this.rooms.get(channelId) || []) if (info.user && info.user.id === userId) return false;
+        ch.invited.delete(userId);
+        return true;
+    }
     /** A caller invited this user to their call (POST /voice-channels/call-user). */
     invite(channelId, userId) {
         const ch = this.channels.get(channelId);

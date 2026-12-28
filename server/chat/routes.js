@@ -353,9 +353,9 @@ router.delete('/messages/:id', requireAuth, limits('chat.message.delete', { minu
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id < 1) return res.status(404).json({ error: 'No such message' });
     try {
-        const row = await db.get('SELECT id, user_id, stream_id, is_deleted, held FROM chat_messages WHERE id = ?', [id]);
+        const row = await db.get('SELECT id, user_id, stream_id, is_deleted, deleted_at, held FROM chat_messages WHERE id = ?', [id]);
         // A line Global holds back is still there for its writer: deleting it works like any other.
-        if (!row || (row.is_deleted && !require('./held-lines').HELD_NOW(row.held))) return res.status(404).json({ error: 'No such message' });
+        if (!row || (row.is_deleted && !db.isHeldRow(row))) return res.status(404).json({ error: 'No such message' });
         if (!row.user_id || Number(row.user_id) !== Number(req.user.id)) return res.status(403).json({ error: 'You can delete only your own messages' });
         // Two clicks at once both read it undeleted: only the one that deleted it announces and logs it.
         if (!(await db.deleteChatMessage(id, req.user.id)).changes) return res.status(404).json({ error: 'No such message' });
@@ -724,7 +724,7 @@ router.post('/held/:id', requireAuth, limits('chat.held', { minute: 60, hour: 60
     if (!Number.isSafeInteger(id) || id < 1) return res.status(404).json({ error: 'No such line' });
     if (what !== 'show' && what !== 'delete') return res.status(400).json({ error: 'do is show or delete' });
     try {
-        const row = await db.get('SELECT id, held, is_deleted, is_global, stream_id, channel_user_id, user_id, anon_id, username, message FROM chat_messages WHERE id = ?', [id]);
+        const row = await db.get('SELECT id, held, is_deleted, deleted_at, is_global, stream_id, channel_user_id, user_id, anon_id, username, message FROM chat_messages WHERE id = ?', [id]);
         if (!row || !await heldLines.mayDecide(req.user, row)) return res.status(row ? 403 : 404).json({ error: row ? 'Only who moderates this room can do that' : 'No such line' });
         const chatServer = require('./chat-server');
         if (what === 'show') {
@@ -882,7 +882,9 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
         const heldLines = require('./held-lines');
         const deleted = afterId != null ? { deleted_ids: await historyStore.deletedIds(spanStreamer ? `channel:${broadcasterId}` : `stream:${streamId}`, afterId) } : {};
         const answer = { messages: rows, complete, more: rows.length >= limit, ...deleted };
-        const mine = await heldLines.forRoom(answer, heldLines.readerOf(req.user, chatServerIp(req)), broadcasterId, { afterId, before: before && rows.length ? Math.max(...rows.map((r) => Number(r.id))) + 1 : null, up: true });
+        // The page's time cursor as an id: the first line said at or after it (none: every line is older).
+        const heldBefore = before && spanStreamer ? Number((await db.get('SELECT id FROM chat_messages WHERE channel_user_id = ? AND timestamp >= ? ORDER BY timestamp, id LIMIT 1', [broadcasterId, before]))?.id) || null : null;
+        const mine = await heldLines.forRoom(answer, heldLines.readerOf(req.user, chatServerIp(req)), broadcasterId, { afterId, before: heldBefore, up: true });
         if (deleted.deleted_ids) deleted.deleted_ids = answer.deleted_ids;
         if (mine.own) res.set('Cache-Control', 'private, no-store');
         rows = await withoutBlocked(req, res, mine.messages);
