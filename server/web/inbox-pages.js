@@ -294,7 +294,12 @@ ${list}
         const conv = await inboxes.conversation(a.inbox, req.params.cid);
         if (!conv) return res.redirect(303, `/inbox/${a.inbox.id}`);
         try { await inboxes.agentPost(a.inbox, conv, a.actor.user, req.body && req.body.message); }
-        catch (err) { return await inboxPage(req, res, a, { open: conv.id, ...unsent(err, req.body && req.body.message) }); }
+        catch (err) {
+            // Drawn again only for someone still on the inbox: one taken off it while the reply was on its way (the
+            // refusal itself, often) gets "not found", as the page would answer them now, never its conversations.
+            const still = await agentInbox(req, res); if (!still) return;
+            return await inboxPage(req, res, still, { open: conv.id, ...unsent(err, req.body && req.body.message) });
+        }
         res.redirect(303, `/inbox/${a.inbox.id}?c=${conv.id}`);
     });
     router.post('/inbox/:id/c/:cid/assign', formLimit, sameSite, async (req, res) => {
@@ -433,7 +438,8 @@ ${error ? notice('error', error) : ''}<form class="oc-compose" method="post" act
         const conv = await inboxes.myConversation(actor.user, req.params.cid);
         if (!conv) return res.redirect(303, '/messages');
         try { const out = await inboxes.accountPost(actor.user, conv, req.body && req.body.message); res.redirect(303, `/support/${out.conversation.id}`); }
-        catch (err) { await supportPage(req, res, actor, await inboxes.myConversation(actor.user, conv.id) || conv, unsent(err, req.body && req.body.message)); }
+        // Read again: a conversation that is no longer theirs (their account erased meanwhile) answers "not found".
+        catch (err) { await supportPage(req, res, actor, await inboxes.myConversation(actor.user, conv.id), unsent(err, req.body && req.body.message)); }
     });
 
     router.post('/inbox/:id/webhooks', formLimit, sameSite, async (req, res) => {
