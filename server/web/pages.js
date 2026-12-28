@@ -66,6 +66,11 @@ const db = require('../db/database');
 const ui = require('./ui');
 
 const PUBLIC_DIR = path.join(__dirname, '..', '..', 'public', 'web');
+// Each conversation's participants, in the order of `convs`, from one query (not one per conversation).
+async function participantsOf(convs) {
+    const byConv = await dm.getParticipantsOf(convs.map((c) => c.id));
+    return convs.map((c) => byConv.get(Number(c.id)) || []);
+}
 const ANON = Object.freeze({ kind: 'anonymous' });
 const LIVE = 'https://openvibe.live';
 const FONT_SCALES = { small: 0.88, default: null, large: 1.18 };
@@ -565,7 +570,7 @@ ${about ? `<p>${esc(about)}</p>
         const shellBody = appShell ? await (async () => {
             const me = signedIn ? actor.user : null;
             const convs = me ? await dm.getConversations(me.id) : [];
-            const participants = await Promise.all(convs.map((c) => dm.getParticipants(c.id)));
+            const participants = await participantsOf(convs);
             if (me) await presence.attachTo(me.subject_id, participants.flat());
             const dms = convs.map((c, i) => {
                 const others = participants[i].filter((p) => p.id !== me.id);
@@ -693,7 +698,7 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
         const me = actor.user;
         const serversApi = require('../rooms/servers');
         const convs = await dm.getConversations(me.id);
-        const participants = await Promise.all(convs.map((c) => dm.getParticipants(c.id)));
+        const participants = await participantsOf(convs);
         await presence.attachTo(me.subject_id, participants.flat());
         const dms = convs.map((c, i) => {
             const others = participants[i].filter((p) => p.id !== me.id);
@@ -759,7 +764,7 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
         const convs = await dm.getConversations(me.id);
         // One Network read for every person in the list (cached 30 s, as the viewer). A group's mark is the
         // conversation's, not a person's, so only a one-to-one chat takes a dot.
-        const participants = await Promise.all(convs.map((c) => dm.getParticipants(c.id)));
+        const participants = await participantsOf(convs);
         await presence.attachTo(me.subject_id, participants.flat());
         const rows = convs.map((c, i) => {
             const others = participants[i].filter((p) => p.id !== me.id);
@@ -858,7 +863,7 @@ ${blockedList}`,
         const kit = require('openvibe-shared/kit');
         const me = actor.user;
         const convs = url ? await dm.getConversations(me.id).catch(() => []) : [];
-        const people = await Promise.all(convs.slice(0, 30).map((c) => dm.getParticipants(c.id).catch(() => [])));
+        const people = await participantsOf(convs.slice(0, 30)).catch(() => convs.slice(0, 30).map(() => []));
         const rows = convs.slice(0, 30).map((c, i) => {
             const others = people[i].filter((p) => p.id !== me.id);
             const name = c.name || others.map((p) => p.display_name || p.username).join(', ') || 'Just you';
@@ -1061,7 +1066,7 @@ ${dmCallConfirm.render(other, { dismiss: clean })}<ol class="oc-feed oc-room-fee
             ? `<form class="oc-inline oc-dm-call" method="post" action="/messages/${id}/call"><button type="submit" class="oc-icon-btn" aria-label="Call ${otherName}" title="Call ${otherName}">${IC.phone}<span class="oc-call-label">Call</span></button></form>` : '';
         // The DMs down the side, so the conversation can be swapped without going back (the app shell).
         const convs = await dm.getConversations(me.id);
-        const parts = await Promise.all(convs.map((c) => dm.getParticipants(c.id)));
+        const parts = await participantsOf(convs);
         await presence.attachTo(me.subject_id, parts.flat());
         const dms = convs.map((c, i) => {
             const others = parts[i].filter((p) => p.id !== me.id);
