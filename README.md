@@ -1088,7 +1088,7 @@ left OpenVibe.Sites, and this repository's vhost serves it.
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.513.0
+- openvibe-contracts: v0.514.0
 - openvibe-sdk: v0.260.0
 - openvibe-shared: v4.551.0
 <!-- versions:end -->
