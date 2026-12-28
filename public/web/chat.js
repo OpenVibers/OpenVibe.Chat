@@ -8,26 +8,51 @@
   // Room and server opens (12-26): the page's <main data-ov-view-open="chat:room:<id>"> (and, for a public server's
   // channel with CHAT_VIEWS_SERVER_OPENS on, a hidden data-ov-view-open="chat:server:<slug>" marker) are opened by
   // openvibe-shared's ov-views.js by itself, once each, and stopped when the page is left; nothing here calls
-  // OpenVibeViews.open. A private room and a private server's page carry neither. A DM never gets a ref here: a DM
+  // OpenVibeViews.open. A room's or channel's page carries them as data-oc-view-wait until its socket confirms a
+  // public join (startViewOpens below). A private room and a private server's page carry neither. A DM never gets a ref here: a DM
   // is private to its two people.
   // A post in this room (12-16, views in Chat): the poster is a chatter in it, not a lurker. Guarded (older shared
   // pins have no chat()); a DM, a private room and a private server's channel never reach here because their pages
   // carry no openRef - a DM is recorded for nobody, ever.
   function recordChatView() {
     var ref = cfg.openRef;
-    if (!ref || !window.OpenVibeViews || typeof window.OpenVibeViews.chat !== 'function') return;
+    // A room's page records a post only while its socket has confirmed a public join (viewsLive, below).
+    if (!ref || (!viewsLive && viewMarks('data-oc-view-wait').length) || !window.OpenVibeViews || typeof window.OpenVibeViews.chat !== 'function') return;
     try { window.OpenVibeViews.chat(ref); } catch (e) { /* view counting is optional */ }
   }
+  // A room's, a channel's or a forum's page (server/web/layout.js viewOpensAfterJoin) carries its markers as
+  // data-oc-view-wait, which ov-views.js does not read: they open only once this page's room socket has confirmed a
+  // public join (room_joined counted: true), and pause when that socket closes, so a tab whose socket never joins, or is
+  // cut off while the owner makes the room or server private, sends Media no further open time (review of #942,
+  // 12-28, point 1). A rejoin that is confirmed public opens them again.
+  function viewMarks(attr) { return document.querySelectorAll ? document.querySelectorAll('[' + attr + ']') : []; }
+  var viewsLive = false, viewsDone = false;
+  function startViewOpens() {
+    if (viewsDone || viewsLive) return;
+    var waiting = viewMarks('data-oc-view-wait');
+    viewsLive = true;
+    for (var i = 0; i < waiting.length; i++) waiting[i].setAttribute('data-ov-view-open', waiting[i].getAttribute('data-oc-view-wait'));
+  }
+  // The socket closed: ov-views stops each open (one last sample of the time seen while it was confirmed public).
+  function pauseViewOpens() {
+    viewsLive = false;
+    var waiting = viewMarks('data-oc-view-wait');
+    for (var i = 0; i < waiting.length; i++) waiting[i].removeAttribute('data-ov-view-open');
+  }
   // The room or its server was made private while this page is open (the room socket's counted: false, on joining and
-  // on every access change): the page's opens stop at once. Without its data-ov-view-open markers ov-views.js stops the
-  // room's and the server's opens (one last sample of the time seen so far), and a post records no chatter either.
-  // A member keeps their role, so nothing else reloads the page; a private room's page never reports again.
+  // on every access change): the page's opens stop at once, for good. Without its data-ov-view-open markers ov-views.js
+  // stops the room's and the server's opens (one last sample of the time seen so far), and a post records no chatter
+  // either. A member keeps their role, so nothing else reloads the page; a private room's page never reports again.
   function stopViewOpens() {
+    viewsDone = true; viewsLive = false;
     cfg.openRef = null;
-    var marked = document.querySelectorAll ? document.querySelectorAll('[data-ov-view-open]') : [];
-    for (var i = 0; i < marked.length; i++) {
-      marked[i].removeAttribute('data-ov-view-site');
-      marked[i].removeAttribute('data-ov-view-open');
+    var marked = viewMarks('data-ov-view-open'), waiting = viewMarks('data-oc-view-wait'), all = [], i;
+    for (i = 0; i < marked.length; i++) all.push(marked[i]);
+    for (i = 0; i < waiting.length; i++) all.push(waiting[i]);
+    for (i = 0; i < all.length; i++) {
+      all[i].removeAttribute('data-oc-view-wait');
+      all[i].removeAttribute('data-ov-view-site');
+      all[i].removeAttribute('data-ov-view-open');
     }
   }
   // With this file running, a message's delete button waits for a tap on the message on a touch screen (chat.css).
@@ -2600,7 +2625,8 @@
         var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
         if (m.type === 'room_joined') {
           if (live) live.hidden = false;
-          if (m.counted === false) stopViewOpens();
+          // Only a join the server confirms as counted opens the page's markers; anything else leaves them waiting.
+          if (m.counted === true) startViewOpens(); else if (m.counted === false) stopViewOpens();
           // A server that does not answer sends by their ref (the previous release, during a deploy or after a
           // rollback) would never settle one: they are not kept for it, or each stored one would be listed as not confirmed.
           answered = !!m.answers_by_ref;
@@ -2648,6 +2674,7 @@
       };
       ws.onclose = function () {
         if (live) live.hidden = true;
+        pauseViewOpens();
         // A send this socket carried and never heard back about may or may not be stored: it is listed as not
         // confirmed, never left waiting unseen (the answer would come on this socket, which is gone). The catch-up
         // when the socket opens again reads from its cursor, so a stored one shows even behind a newer message.
@@ -2785,13 +2812,14 @@
       ws.onopen = function () { delay = 1000; ws.send(JSON.stringify({ type: 'join_room', room: cfg.watch, token: sessionToken() })); };
       ws.onmessage = function (ev) {
         var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+        if (m.type === 'room_joined' && m.room === cfg.watch && m.counted === true) { startViewOpens(); return; }
         var stop = ((m.type === 'room_joined' || m.type === 'room_access') && m.room === cfg.watch && m.counted === false)
           || m.type === 'room_left' || (m.type === 'room_error' && m.code === 'rooms.not_found');
         if (!stop) return;
         done = true; stopViewOpens();
         try { ws.close(); } catch (e) { /* closing */ }
       };
-      ws.onclose = function () { if (!done) { setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); } };
+      ws.onclose = function () { pauseViewOpens(); if (!done) { setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); } };
     }
     connect();
   }

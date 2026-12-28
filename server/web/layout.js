@@ -261,7 +261,8 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
  * <main>, e.g. openvibe.party's data-party="<slug>"), viewOpens (the public items the page shows, refs
  * { service, kind, id, site }: the first is the <main>'s data-ov-view-open, any other a hidden marker inside it;
  * openvibe-shared's ov-views.js opens each once, also after a move without a load, and stops it when the page is left,
- * so no script of Chat's calls OpenVibeViews.open), party (a watch party's page: Shared's player.css/player.js and
+ * so no script of Chat's calls OpenVibeViews.open), viewOpensAfterJoin (the page's opens wait for its room socket's
+ * confirmed public join, below), party (a watch party's page: Shared's player.css/player.js and
  * ov-sync.js, then public/web/party.css and party.js, Opus's design), canonical: false (no canonical link or og:url:
  * a party's address carries its key, and a phone's Share would send the bare one).
  */
@@ -269,8 +270,13 @@ function renderPage(o) {
     const { config } = o;
     if (!o.robots) throw new TypeError('renderPage needs explicit robots');
     const site = o.site || {};
+    // viewOpensAfterJoin (a room's, a channel's or a forum's page, whose room or server can be made private while it is
+    // open): the markers wait as data-oc-view-wait, which ov-views.js does not read, and public/web/chat.js turns each
+    // into data-ov-view-open only while its room socket has confirmed a public join (room_joined counted: true), and back
+    // on a disconnect. A tab whose socket never joins, or is cut off, sends Media nothing it cannot vouch for.
+    const viewAttr = o.viewOpensAfterJoin ? 'data-oc-view-wait' : 'data-ov-view-open';
     const views = (Array.isArray(o.viewOpens) ? o.viewOpens : []).filter((r) => r && r.service && r.kind && r.id != null)
-        .map((r) => `data-ov-view-open="${esc(`${r.service}:${r.kind}:${r.id}`)}"${r.site ? ` data-ov-view-site="${esc(r.site)}"` : ''}`);
+        .map((r) => `${viewAttr}="${esc(`${r.service}:${r.kind}:${r.id}`)}"${r.site ? ` data-ov-view-site="${esc(r.site)}"` : ''}`);
     const siteName = site.name || SITE_NAME;
     const siteService = site.service || 'chat';
     const siteLinks = site.links || links(o);

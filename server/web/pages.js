@@ -1706,7 +1706,7 @@ ${people}
         await page(req, res, 200, {
             actor, title: room.name, path: `/r/${room.slug}`, active: 'rooms', robots: room.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true,
             privatePage: room.visibility !== 'public' || Number(room.assistant) === 1, callScript: callReady, feedView: !!feed,
-            viewOpens: openRef ? [openRef] : [],
+            viewOpens: openRef ? [openRef] : [], viewOpensAfterJoin: true,
             footer: 'none', shell: true, upload: pictures.enabled(), player: true, scripts: [...(ais.length ? ['vibe-md.js'] : []), ...(pictures.enabled() ? ['picture-upload.js'] : [])],
             description,
             // Only a public room gets structured data a crawler may use; a private room's page carries none.

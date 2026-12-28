@@ -12,7 +12,11 @@
  *     data-ov-view-open markers, ov-views stops both opens, and nothing for either ref is sent after the switch,
  *     neither the 60 s sample nor the one on page exit; the same on room_left and on a join refused as not found;
  *   - a forum channel's page has no room feed, so it follows the room's access with a socket of its own and stops
- *     its markers the same way.
+ *     its markers the same way;
+ *   - (12-28 review, point 1) the markers the pages really render wait (data-oc-view-wait) until the page's room
+ *     socket confirms a public join, and pause when it closes: a socket that never joins, is refused, or is cut off
+ *     while the owner makes the server invite-only sends Media no 60 s or exit sample; a confirmed public rejoin opens
+ *     them again.
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -101,7 +105,7 @@ t('a forum channel page names its room, so it can follow the room\'s access with
         const pub = await h.http('GET', `/s/${s.slug}/${room.channel_slug}`, {});
         assert.strictEqual(pub.status, 200);
         assert.ok(pub.text.includes(`"watch":"${room.slug}"`), 'the public forum page follows its room');
-        assert.ok(pub.text.includes(`data-ov-view-open="chat:room:${room.id}"`), 'and carries its room\'s open');
+        assert.ok(pub.text.includes(`data-oc-view-wait="chat:room:${room.id}"`), 'and carries its room\'s open, waiting for the join');
         const { ws, joined } = await follow(bob, room.slug);
         assert.strictEqual(joined.counted, true);
         assert.strictEqual((await h.http('PATCH', `/api/chat/servers/${s.slug}`, { token: ann.token, body: { visibility: 'private' } })).status, 200);
@@ -206,7 +210,7 @@ function runPage(chatCfg) {
 }
 
 const ROOM = { service: 'chat', kind: 'room', id: '41', site: 'chat' };
-const MARKERS = [{ 'data-ov-view-open': 'chat:room:41', 'data-ov-view-site': 'chat' }, { 'data-ov-view-open': 'chat:server:privtab', 'data-ov-view-site': 'chat' }];
+const MARKERS = [{ 'data-oc-view-wait': 'chat:room:41', 'data-ov-view-site': 'chat' }, { 'data-oc-view-wait': 'chat:server:privtab', 'data-ov-view-site': 'chat' }];
 const roomPage = () => ({ markers: MARKERS, page: { view: 'room', room: 'privtab-general', back: '/s/privtab', kind: 'community', me: 7, post: true, moderate: false, role: 'member', openRef: { ...ROOM } } });
 const can = { post: true, moderate: false, manage: false, join: false, talk: false };
 const ofRefs = (events) => events.filter((e) => e.ref && (e.ref.kind === 'room' || e.ref.kind === 'server'));
@@ -259,6 +263,7 @@ t('a page that rejoins a room made private while away, or is put out of it, stop
     // A public room keeps counting.
     const p = runPage(roomPage());
     p.open();
+    p.deliver({ type: 'room_joined', room: 'privtab-general', kind: 'community', role: 'member', can, answers_by_ref: true, counted: true });
     p.deliver({ type: 'room_access', room: 'privtab-general', kind: 'community', role: 'member', can, counted: true });
     assert.strictEqual(p.markers(), 2, 'a room that stays public keeps its markers');
 });
@@ -281,6 +286,123 @@ t('a forum channel page follows its room with a socket of its own and stops its 
     p.advance(5000);
     assert.deepStrictEqual(ofRefs(p.sent).slice(at), [], 'nothing more is sent for the room or the server');
     assert.strictEqual(p.sockets.length, 1, 'and it does not connect again');
+});
+
+// ── Review of #942, 12-28, point 1: the page's opens wait for a confirmed public join and stop on a disconnect ──
+
+/** The view markers a page really carries: its <main>'s first, then each hidden marker inside it. */
+function markersOf(html) {
+    const main = /<main id="main"([^>]*)>/.exec(html);
+    assert.ok(main, 'the page has its <main>');
+    const out = [];
+    for (const raw of [main[1], ...[...html.matchAll(/<span hidden ([^>]*)><\/span>/g)].map((m) => m[1])]) {
+        const a = {};
+        for (const m of raw.matchAll(/(data-o[cv]-view-[a-z]+)="([^"]*)"/g)) a[m[1]] = m[2];
+        if (Object.keys(a).length) out.push(a);
+    }
+    return out;
+}
+let real = null;
+/** A public server's channel page and forum page as Chat renders them, with the whole-server open on. */
+async function realPages() {
+    if (real) return real;
+    const config = require('../server/config');
+    const forum = require('../server/rooms/community-forum');
+    const keep = forum.list;
+    forum.list = async () => ({ space: { slug: 'privtab-real-forum', name: 'Forum' }, categories: [], threads: [] });
+    config.media.serverOpens = true;
+    try {
+        const s = await joinedServer('Private Tab Real');
+        const servers = require('../server/rooms/servers');
+        const board = await servers.createChannel(s.server, { id: ann.id, subject_id: ann.subject_id, username: ann.username }, { name: 'Board', kind: 'forum', community_space: 'privtab-real-forum' });
+        const channel = await h.http('GET', `/s/${s.slug}/general`, {});
+        const forumPage = await h.http('GET', `/s/${s.slug}/${board.channel_slug}`, {});
+        assert.strictEqual(channel.status, 200); assert.strictEqual(forumPage.status, 200);
+        real = { room: s.room, forumRoom: board.slug, channel: markersOf(channel.text), forum: markersOf(forumPage.text) };
+        assert.strictEqual(real.channel.length, 2, 'the channel page carries the room\'s and the server\'s markers');
+        assert.strictEqual(real.forum.length, 2, 'so does the forum page');
+        return real;
+    } finally { forum.list = keep; config.media.serverOpens = false; }
+}
+const joinedFrame = (room, counted) => ({ type: 'room_joined', room, kind: 'community', role: 'member', can, answers_by_ref: true, counted });
+const pages = (r) => [
+    ['channel', () => runPage({ markers: r.channel, page: { ...roomPage().page, room: r.room } }), r.room],
+    ['forum', () => runPage({ markers: r.forum, page: { openRef: { ...ROOM }, watch: r.forumRoom } }), r.forumRoom],
+];
+const drop = (p) => { const ws = p.sockets[p.sockets.length - 1]; ws.closed = true; ws.onclose(); };
+
+t('a rendered page sends Media nothing until its room socket confirms a public join', async () => {
+    const r = await realPages();
+    for (const [what, make, room] of pages(r)) {
+        // The socket never opens, opens and is never answered, or is refused (not a public join): nothing goes out.
+        for (const [how, act] of [
+            ['no socket answer', () => {}],
+            ['an open socket that never joins', (p) => p.open()],
+            ['a refused join', (p) => { p.open(); p.deliver({ type: 'room_error', room, code: 'rooms.forbidden', message: 'No' }); }],
+            ['a join without counted (an older server)', (p) => { p.open(); p.deliver(joinedFrame(room, undefined)); }],
+            ['a socket that keeps failing', (p) => { for (let i = 0; i < 4; i++) { drop(p); p.advance(31000); } }],
+        ]) {
+            const p = make();
+            act(p);
+            assert.strictEqual(p.markers(), 0, `${what}, ${how}: no marker is open`);
+            p.advance(120000);
+            p.leave();
+            p.advance(5000);
+            assert.deepStrictEqual(ofRefs(p.sent), [], `${what}, ${how}: no open, 5 s, 60 s or exit sample`);
+        }
+        // A confirmed public join opens both.
+        const p = make();
+        p.open();
+        p.deliver(joinedFrame(room, true));
+        assert.strictEqual(p.markers(), 2, `${what}: a confirmed public join opens the room and the server`);
+        p.advance(2000);
+        for (const kind of ['room', 'server']) assert.ok(ofRefs(p.sent).some((e) => e.ref.kind === kind && e.seconds === 0), `${what}: the ${kind} opened`);
+    }
+});
+
+t('a page whose socket is cut off stops its opens; the owner making the server invite-only meanwhile gets nothing to Media', async () => {
+    const r = await realPages();
+    for (const [what, make, room] of pages(r)) {
+        for (const [how, rejoin] of [
+            ['a private rejoin', (p) => { p.open(); p.deliver(joinedFrame(room, false)); }],
+            ['a refused rejoin', (p) => { p.open(); p.deliver({ type: 'room_error', room, code: 'rooms.not_found', message: 'No such room' }); }],
+            ['no rejoin at all', (p) => { for (let i = 0; i < 4; i++) { drop(p); p.advance(31000); } }],
+        ]) {
+            const p = make();
+            p.open();
+            p.deliver(joinedFrame(room, true));
+            p.advance(6000);
+            p.advance(2000);
+            const before = ofRefs(p.sent).length;
+            for (const kind of ['room', 'server']) assert.ok(ofRefs(p.sent).some((e) => e.ref.kind === kind && e.seconds === 5), `${what}: the ${kind}'s 5 s sample went while confirmed public`);
+            // The socket fails; while it is away the owner makes the server invite-only.
+            drop(p);
+            assert.strictEqual(p.markers(), 0, `${what}, ${how}: the disconnect stops both markers`);
+            p.advance(0);
+            p.advance(2000);   // the batch; the reconnect (1 s) is made in it too
+            const finals = ofRefs(p.sent).slice(before);
+            assert.strictEqual(finals.length, 2, `${what}, ${how}: one last sample each`);
+            assert.ok(finals.every((e) => e.seconds <= 8), `${what}, ${how}: only the time seen while connected`);
+            const at = ofRefs(p.sent).length;
+            assert.strictEqual(p.sockets.length, 2, `${what}, ${how}: it connects again`);
+            rejoin(p);
+            assert.strictEqual(p.markers(), 0, `${what}, ${how}: still no marker`);
+            p.advance(120000);
+            p.leave();
+            p.advance(5000);
+            assert.deepStrictEqual(ofRefs(p.sent).slice(at), [], `${what}, ${how}: no 60 s or exit sample after the disconnect`);
+        }
+        // A rejoin the server confirms as public opens them again.
+        const p = make();
+        p.open();
+        p.deliver(joinedFrame(room, true));
+        drop(p);
+        p.advance(1000);
+        assert.strictEqual(p.sockets.length, 2, `${what}: it connects again`);
+        p.open();
+        p.deliver(joinedFrame(room, true));
+        assert.strictEqual(p.markers(), 2, `${what}: a confirmed public rejoin opens them again`);
+    }
 });
 
 t.run(async () => { if (media) await new Promise((r) => media.close(r)); if (h && h.close) await h.close(); });

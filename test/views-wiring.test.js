@@ -77,7 +77,10 @@ t('static wiring: the page opens by data-ov-view-open, refs in page JSON, no ser
     const chat = read('public/web/chat.js');
     assert.ok(!/OpenVibeViews\.open\(/.test(chat), 'no script of Chat\'s calls OpenVibeViews.open: the page\'s data-ov-view-open does');
     assert.ok(!chat.includes('cfg.serverRef'), 'the whole-server open is a page marker, not a script');
-    assert.ok(layout.includes('data-ov-view-open="') && layout.includes('viewOpens'), 'layout writes the page\'s opens on its <main>');
+    assert.ok(layout.includes("'data-ov-view-open'") && layout.includes('viewOpens'), 'layout writes the page\'s opens on its <main>');
+    // A room's, channel's or forum's page: its markers wait for the socket's confirmed public join (review of #942, 12-28).
+    assert.ok(layout.includes("o.viewOpensAfterJoin ? 'data-oc-view-wait'"), 'a socket page\'s opens wait for its join');
+    assert.ok(chat.includes("setAttribute('data-ov-view-open', waiting[i].getAttribute('data-oc-view-wait'))"), 'chat.js opens them on a confirmed join');
     assert.ok(chat.includes('typeof window.OpenVibeViews.chat !== \'function\'') && chat.includes('window.OpenVibeViews.chat(ref)'), 'chat.js calls OpenVibeViews.chat guarded the same way');
     assert.strictEqual(chat.split('recordChatView();').length - 1, 3, 'the two Global send paths and room send each record once');
     const attachmentStart = chat.indexOf("fetch('/send',");
@@ -247,8 +250,9 @@ t('the pages carry their refs; the owner settings page carries Media\'s real num
 
     const channelRoom = await h.db.get("SELECT r.id FROM rooms r JOIN chat_servers s ON s.id = r.server_id WHERE s.slug = 'views-test' AND r.channel_slug = 'general'");
     const expectedRef = `"openRef":{"service":"chat","kind":"room","id":"${channelRoom.id}","site":"chat"}`;
-    const expectedServerRef = '<span hidden data-ov-view-open="chat:server:views-test" data-ov-view-site="chat"></span>';
-    const expectedMain = new RegExp(`<main id="main"[^>]* data-ov-view-open="chat:room:${channelRoom.id}" data-ov-view-site="chat">`);
+    // A channel's markers wait for its room socket's confirmed public join (public/web/chat.js startViewOpens).
+    const expectedServerRef = '<span hidden data-oc-view-wait="chat:server:views-test" data-ov-view-site="chat"></span>';
+    const expectedMain = new RegExp(`<main id="main"[^>]* data-oc-view-wait="chat:room:${channelRoom.id}" data-ov-view-site="chat">`);
     // The whole-server open is off by default: an older Media would add it to site totals and milestones beside the
     // room open on the same page. Only the room ref goes out until config.media.serverOpens is turned on.
     const config = require('../server/config');
@@ -284,7 +288,7 @@ t('the pages carry their refs; the owner settings page carries Media\'s real num
         const forumPage = await getPage(`/s/views-test/${room.channel_slug}`, null);
         assert.strictEqual(forumPage.status, 200);
         assert.ok(forumPage.text.includes(`"openRef":{"service":"chat","kind":"room","id":"${room.id}","site":"chat"}`), 'forum page carries its room');
-        assert.match(forumPage.text, new RegExp(`<main id="main"[^>]* data-ov-view-open="chat:room:${room.id}" data-ov-view-site="chat">`), 'forum page opens its room');
+        assert.match(forumPage.text, new RegExp(`<main id="main"[^>]* data-oc-view-wait="chat:room:${room.id}" data-ov-view-site="chat">`), 'forum page opens its room');
         assert.ok(forumPage.text.includes(expectedServerRef), 'forum page opens the whole server');
     } finally { forum.list = keepForum; }
     config.media.serverOpens = false;
@@ -338,7 +342,7 @@ t('an invite-only server\'s text, voice, stage and forum pages send nothing to M
             const p = await getPage(`/s/${srv.slug}/${slug}`, ann);
             assert.strictEqual(p.status, 200, `${what} page renders for its member`);
             assert.ok(!p.text.includes('"openRef"'), `the private ${what} page carries no room ref`);
-            assert.ok(!p.text.includes('data-ov-view-open'), `the private ${what} page opens nothing in Media`);
+            assert.ok(!/data-o[cv]-view-(open|wait)/.test(p.text), `the private ${what} page opens nothing in Media`);
             if (what !== 'forum') assert.ok(p.text.includes(`"roomOwner":"${ann.subject_id}"`), `the private ${what} page still names its owner for room commands`);
         }
         assert.deepStrictEqual(asked, [], 'rendering private pages binds no ownership in Media');
@@ -360,7 +364,7 @@ t('a private standalone room carries no ref and binds nothing in Media; a public
     const p = await getPage(`/r/${room.slug}`, ann);
     assert.strictEqual(p.status, 200, 'its owner reads it');
     assert.ok(!p.text.includes('"openRef"'), 'a private room\'s page carries no ref: no open and no chat view goes to Media');
-    assert.ok(!p.text.includes('data-ov-view-open'), 'and its <main> opens nothing');
+    assert.ok(!/data-o[cv]-view-(open|wait)/.test(p.text), 'and its <main> opens nothing');
     assert.ok(p.text.includes(`"roomOwner":"${ann.subject_id}"`), 'it still names its owner for room commands');
     assert.ok(!asked.some((x) => x.url.startsWith('/internal/views/chat-ownership')), 'no ownership is bound for it');
     const opens = await h.db.get('SELECT COUNT(*) AS n FROM room_audience_opens WHERE room_key = ?', [String(room.id)]);
@@ -370,7 +374,7 @@ t('a private standalone room carries no ref and binds nothing in Media; a public
     assert.strictEqual(pub.status, 201, pub.text);
     const open = await getPage(`/r/${pub.body.room.slug}`, null);
     assert.strictEqual(open.status, 200);
-    assert.match(open.text, new RegExp(`<main id="main"[^>]* data-ov-view-open="chat:room:${pub.body.room.id}" data-ov-view-site="chat">`), 'a public room\'s <main> says it is open');
+    assert.match(open.text, new RegExp(`<main id="main"[^>]* data-oc-view-wait="chat:room:${pub.body.room.id}" data-ov-view-site="chat">`), 'a public room\'s <main> says it is open once its socket joins');
     assert.ok(open.text.includes(`"openRef":{"service":"chat","kind":"room","id":"${pub.body.room.id}","site":"chat"}`), 'and its posts are counted under the same ref');
 });
 
