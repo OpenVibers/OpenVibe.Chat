@@ -20,10 +20,27 @@ app.get('/shared/:file', (req, res) => shared.isBrowserFile(req.params.file) ? r
 app.get('/', (req, res) => res.type('html').send(renderPage({ title: 'Global chat', path: '/', robots: 'noindex, follow', shell: true,
     body: '<p>Global chat</p>', config: { web: { baseUrl: 'https://openvibe.chat' } } })));
 
+// A row is a centre line: the bar centres controls of different heights (a 44 px brand, a 34 px menu button) on one
+// line, and the browser lays them out in sub-pixels, so centres of one row differ by fractions of a pixel (25.484375 and
+// 25.5 on Shared 4.556). Rounding each centre to a whole pixel splits such a row across a .5 boundary; instead a centre
+// within 1 px of the row before it belongs to that row, and a wrapped row (tens of pixels lower) starts a new one.
+function countRows(centers) {
+    const sorted = [...centers].sort((a, b) => a - b);
+    let rows = 0, last = -Infinity;
+    for (const c of sorted) { if (c - last > 1) rows += 1; last = c; }
+    return rows;
+}
+// subpixel-single-row: the centres read from the review's 390 px loading bar are one row, which whole-pixel buckets
+// counted as two; a wrapped bar's centres (rows 34 px apart) still count each row.
+assert.equal(countRows([25.484375, 25.4921875, 25.5, 25.5]), 1, 'sub-pixel centres of one row are one row');
+assert.equal(new Set([25.484375, 25.4921875, 25.5, 25.5].map(Math.round)).size, 2, 'whole-pixel buckets split that row (the old count)');
+assert.equal(countRows([17, 17.5, 51, 51.25, 85]), 3, 'wrapped rows still count apart');
+assert.equal(countRows([]), 0);
+
 // sel picks the bar to read: the printed (hydratable) bar while navbar.js loads, the <noscript> bar without JavaScript.
-// Only drawn controls count (a link in the closed drawer has no box), and a row is a centre line: the bar centres
-// controls of different heights (a 44 px brand, a 34 px menu button) on one line.
+// Only drawn controls count (a link in the closed drawer has no box).
 const read = (sel) => `(() => {
+    const countRows = ${countRows.toString()};
     const nav = document.querySelector(${JSON.stringify(sel)});
     if (!nav) return null;
     const printed = document.querySelector('#navbar-mount > nav[data-ov-hydrate]');
@@ -32,7 +49,7 @@ const read = (sel) => `(() => {
     const burger = nav.querySelector('#openvibe-burger');
     const box = nav.getBoundingClientRect();
     return { height: box.height, drawn: drawn.length, own: own.length, ownInBar: nav.querySelectorAll('a[href^="/"]').length,
-        rows: new Set(drawn.map((a) => { const r = a.getBoundingClientRect(); return Math.round(r.top + r.height / 2); })).size,
+        rows: countRows(drawn.map((a) => { const r = a.getBoundingClientRect(); return r.top + r.height / 2; })),
         insideBar: drawn.every((a) => { const r = a.getBoundingClientRect(); return r.top >= box.top - 1 && r.bottom <= box.bottom + 1; }),
         burger: !!(burger && burger.getClientRects().length && burger.getBoundingClientRect().right <= innerWidth + 1 && burger.querySelector('svg')),
         printedShown: !!(printed && printed.getClientRects().length),
