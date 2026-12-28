@@ -28,10 +28,11 @@
  *
  * Rate-limited per address, scoped to /logs only. Nothing is shared-cacheable: day pages
  * render the signed-in viewer's identity in the site chrome, and a removed message must
- * leave at once. So a public page (a 200 to a GET) says `private, no-cache`, like the site's
- * other public pages: only this browser keeps it, and it asks again every time, so an
- * unchanged page is a 304 and a removal changes the page and its ETag at once. Everything
- * else stays no-store: not-found pages, answers to a form, the administrators' covered
+ * leave at once. So a public page (a 200 to a GET) drawn for nobody says `private, no-cache`,
+ * like the site's other public pages: only this browser keeps it, and it asks again every
+ * time, so an unchanged page is a 304 and a removal changes the page and its ETag at once.
+ * Everything else stays no-store: a signed-in reader's page (it carries their account),
+ * not-found pages, answers to a form, the administrators' covered
  * words, a person's own pages (/logs/mine), every page before the archive opens (staff
  * only), and the sitemap.
  */
@@ -182,8 +183,12 @@ function createLogRoutes({ config, terms = null }) {
     // the app's error handler.
     const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-    const cacheOf = (req, o) => o.cache
-        || ((req.method === 'GET' || req.method === 'HEAD') && (o.status || 200) === 200 ? publicCache : 'no-store');
+    // Only a page drawn for nobody (no session, no cookie, no Authorization: server/web/pages.js pageCache) is kept to
+    // revalidate. A signed-in reader's page prints their account in the bar and its boot config (role, ban reason, staff
+    // abilities), so it is never kept, not even in their own browser.
+    const nobody = (req, actor) => actor.kind !== 'user' && !(req.cookies && req.cookies.ov_token) && !req.get('authorization');
+    const cacheOf = (req, o, actor) => o.cache
+        || ((req.method === 'GET' || req.method === 'HEAD') && (o.status || 200) === 200 && nobody(req, actor) ? publicCache : 'no-store');
     async function send(req, res, o) {
         const zone = tzOf(req);
         o.body = `<div class="ov-logs"${zone ? ` data-tz="${esc(zone)}"` : ''}>${o.body}</div>${SCRIPT}`;
@@ -198,7 +203,7 @@ function createLogRoutes({ config, terms = null }) {
         });
         if (train === false) noTraining(res);
         res.status(o.status || 200)
-            .set('Cache-Control', cacheOf(req, o))
+            .set('Cache-Control', cacheOf(req, o, actor))
             .set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), "'self'"))
             .type('html').send(html);
     }
