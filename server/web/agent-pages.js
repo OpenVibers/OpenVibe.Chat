@@ -6,10 +6,11 @@
 // /vibe, /developers and /updates are public pages too: each named a twin in its head and Link header that answered
 // 404 (11-03, tools/llms-twins-probe.js).
 // The public chat log's pages too (server/archive/pages.js): the index, a day of Global, a room, a channel or a relay, a person,
-// one line. Search, /logs/mine and the staff's pages have none.
-const LOG_PATH_RE = /^\/logs(?:$|\/(?:global\/[^/]+|relay\/[^/]+(?:\/[^/]+)?\/[^/]+|rooms\/[^/]+(?:\/[^/]+)?\/[^/]+|@[^/]+\/[^/]+|u\/[^/]+|m\/[^/]+)$)/;
+// one line. Search, /logs/mine and the staff's pages have none. Express routes /LOGS/… as /logs/… (it is not case-sensitive),
+// so these read it the same way.
+const LOG_PATH_RE = /^\/logs(?:$|\/(?:global\/[^/]+|relay\/[^/]+(?:\/[^/]+)?\/[^/]+|rooms\/[^/]+(?:\/[^/]+)?\/[^/]+|@[^/]+\/[^/]+|u\/[^/]+|m\/[^/]+)$)/i;
 // Any address of the log: one that is not a page above (search, /logs/mine, the staff's pages) has no Markdown form.
-const LOG_AREA_RE = /^\/logs(?:$|\/)/;
+const LOG_AREA_RE = /^\/logs(?:$|\/)/i;
 // The answer "this log address has no Markdown form", given in-process (app.js answers it with a Markdown 404). Before, a log
 // page that was not there went on to the layer's second read of it over HTTP: the reader's request counted twice against the
 // log's limit (a missing line's .md was refused after 60, its page after 120) and the archive was read twice.

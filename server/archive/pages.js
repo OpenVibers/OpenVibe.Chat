@@ -111,8 +111,9 @@ function createLogRoutes({ config, terms = null }) {
     const staffOnly = !!(config.archivePages && config.archivePages.staffOnly);
     const publicCache = staffOnly ? 'no-store' : 'private, no-cache';
 
-    // The log and its index's Markdown form (/logs.md, which a '/logs' mount does not reach): one limit per address.
-    const LOG_AREA = /^\/logs(?:$|\/|\.md$)/;
+    // The log and its index's Markdown form (/logs.md, which a '/logs' mount does not reach): one limit per address. Express
+    // routes /LOGS/… to the same pages (routing is not case-sensitive), so it is the log too and spends the same limit.
+    const LOG_AREA = /^\/logs(?:$|\/|\.md$)/i;
     const limit = rateLimit({
         windowMs: 60 * 1000, max: 120, standardHeaders: true, legacyHeaders: false,
         message: 'Too many archive requests from this address, slow down partner',
@@ -142,6 +143,18 @@ function createLogRoutes({ config, terms = null }) {
             url.searchParams.set('format', 'markdown');
             req.url = url.pathname + url.search;
             req.query = { ...req.query, format: 'markdown' };
+        }
+        // The person lookup (/logs/u?name=…) is no page of its own: it sends the reader on. Its Markdown form sends them on to
+        // the Markdown form of where it goes, from the lookup below (after the staff gate). Before, the layer had no page for it
+        // and the reader got a 404.
+        const lookup = req.path.replace(/\.md$/, '').replace(/\/+$/, '');
+        if (/^\/logs\/u$/i.test(lookup)) {
+            const url = new URL(req.url, 'https://openvibe.invalid');
+            url.pathname = lookup;
+            url.searchParams.delete('format');
+            req.url = url.pathname + url.search;
+            req.lookupMarkdown = true;
+            return next();
         }
         return next('router');
     });
@@ -293,12 +306,15 @@ function createLogRoutes({ config, terms = null }) {
     router.get('/logs/@:name/:day', wrap((req, res) => dayPage(req, res, { base: `/logs/@${encodeURIComponent(req.params.name)}`, heading: `Channel @${req.params.name}`, scopeOpts: { scope: 'channel', channel: req.params.name } })));
 
     router.get('/logs/u', (req, res) => {
+        // Asked for in Markdown (/logs/u.md?name=…, ?format=markdown): the Markdown form of the page it lands on, as the layer
+        // names a page's (a trailing slash, a ".md" name's, becomes ".md": /logs/u/notes.md/ → /logs/u/notes.md.md).
+        const md = (path) => (req.lookupMarkdown ? `${path.replace(/\/$/, '')}.md` : path);
         const name = String(req.query.name || '').trim();
-        if (!name) return res.redirect('/logs');
+        if (!name) return res.redirect(md('/logs'));
         const platform = String(req.query.platform || '').trim();
         const tz = tzOf(req);
         const qs = [platform ? `platform=${encodeURIComponent(platform)}` : '', tz ? `tz=${encodeURIComponent(tz)}` : ''].filter(Boolean).join('&');
-        return res.redirect(`${personPath(name)}${qs ? `?${qs}` : ''}`);
+        return res.redirect(`${md(personPath(name))}${qs ? `?${qs}` : ''}`);
     });
 
     router.get('/logs/u/:name', wrap(async (req, res) => {

@@ -428,6 +428,42 @@ t('duplicate-platform-selection: a repeated ?platform= reads the same in a page 
     assert.ok(page.text.includes('mdnameorchid') && md.text.includes('mdnameorchid'), 'a ".md" name too');
 });
 
+t('log-area-case: /LOGS/… is the log too (Express routes it so): it spends the same limit, once, and has the same Markdown', async () => {
+    // Its own address (the test's peer is the trusted proxy): the file's clock stands still, so the limit's window never ends.
+    const headers = { 'x-forwarded-for': '203.0.113.41' };
+    const left = async (path) => { const r = await fetch(`${h.base}${path}`, { redirect: 'manual', headers }); await r.text(); return [r.status, r.headers.get('ratelimit-remaining')]; };
+    for (const path of ['/LOGS/m/c9001', '/Logs/m/c9001.md', '/LOGS.md', '/LOGS/u/KickFan?format=markdown']) {
+        const [first, a] = await left(path);
+        const [, b] = await left(path);
+        assert.ok(a !== null && Number(a) - Number(b) === 1, `${path} (${first}): one request spends one of the log's limit (remaining ${a} then ${b})`);
+    }
+    const r = await fetch(`${h.base}/LOGS/m/c9001.md`, { redirect: 'manual', headers });
+    const md = { status: r.status, type: r.headers.get('content-type') || '', cache: r.headers.get('cache-control') || '', text: await r.text() };
+    assert.deepStrictEqual([md.status, md.type.split(';')[0], md.cache], [200, 'text/markdown', 'private, no-cache']);
+    assert.ok(md.text.includes('orchid visible global'), 'the line\'s own Markdown');
+});
+
+t('lookup-markdown: the person lookup asked for in Markdown sends the reader on to the Markdown of the page it lands on', async () => {
+    const headers = { 'x-forwarded-for': '203.0.113.42' };
+    for (const [path, loc] of [
+        ['/logs/u?name=zedalpha&format=markdown', '/logs/u/zedalpha.md'],
+        ['/logs/u.md?name=zedalpha', '/logs/u/zedalpha.md'],
+        ['/logs/u?name=KickFan&platform=kick&format=markdown', '/logs/u/KickFan.md?platform=kick'],
+        ['/logs/u.md?name=notes.md&platform=youtube', '/logs/u/notes.md.md?platform=youtube'],
+        ['/LOGS/U?name=zedalpha&format=markdown', '/logs/u/zedalpha.md'],
+        ['/logs/u.md', '/logs.md'],
+    ]) {
+        const r = await fetch(`${h.base}${path}`, { redirect: 'manual', headers });
+        await r.text();
+        assert.deepStrictEqual([r.status, r.headers.get('location'), r.headers.get('cache-control')], [302, loc, 'no-store'], `${path} (was a Markdown 404)`);
+    }
+    const there = await fetch(`${h.base}/logs/u/KickFan.md?platform=kick`, { headers });
+    assert.ok(there.status === 200 && (await there.text()).includes('kickorchid part'), 'and that is the person\'s Markdown');
+    const page = await fetch(`${h.base}/logs/u?name=zedalpha`, { redirect: 'manual', headers });
+    await page.text();
+    assert.strictEqual(page.headers.get('location'), '/logs/u/zedalpha', 'the page\'s lookup is as it was');
+});
+
 t('the archive limiter is scoped to /logs: other traffic does not spend it', async () => {
     for (let i = 0; i < 140; i++) await (await fetch(`${h.base}/no-such-page-xyz`, { redirect: 'manual' })).text();
     const r = await req('/logs');
@@ -445,7 +481,7 @@ t('refused caller: the per-address limit answers 429 (last, it consumes the budg
 });
 
 t('the index\'s Markdown form spends the same budget (/logs.md is outside a /logs mount)', async () => {
-    for (const path of ['/logs.md', '/logs?format=markdown', '/logs/m/c9001.md']) {
+    for (const path of ['/logs.md', '/logs?format=markdown', '/logs/m/c9001.md', '/LOGS/m/c9001', '/LOGS.md', '/Logs/u/KickFan?format=markdown']) {
         assert.strictEqual((await req(path)).status, 429, `${path} after the burst`);
     }
 });
