@@ -6,6 +6,8 @@
 //   - a wall, sent as a reply, is refused: the reason shows, the words are back in the box with focus, the reply to
 //     that line is back too, and nothing of it is stored or drawn;
 //   - a refusal that arrives after something new was typed leaves the new words alone and names the refused ones;
+//   - so does one that arrives after another reply was picked with the box still blank: that reply stays;
+//   - the same refusal a second time leaves the notice that names the refused words;
 //   - the box and Send stay on screen, Send is 44 px at 390, and nothing scrolls sideways.
 const assert = require('assert');
 const fs = require('fs');
@@ -99,6 +101,50 @@ const BOX = `(() => { const i = document.getElementById('oc-input'), e = documen
                 assert.ok(named.error.includes('Not sent: ' + slow), `${at}: the refused words are named (${named.error})`);
                 assert.strictEqual(await stored(slow), 0);
             } finally { h.db.saveChatMessage = save; release(); }
+
+            // late-refusal-after-new-reply-selection: a reply to one line is refused only after a reply to another line
+            // was picked, the box still blank. The picked reply is someone's next line: it stays, the box stays empty,
+            // and the refused words are named, not put back under the other reply.
+            const other = `a second line at ${at}`;
+            await type(other);
+            assert.ok(await fast.waitFor(p, drawn(other), { timeout: 8000 }), `${at}: the second line is in the feed`);
+            const pickReply = (text) => fast.waitFor(p, `(() => { const li = [...document.querySelectorAll('#oc-feed .oc-msg')].find((x) => x.textContent.includes(${JSON.stringify(text)}));
+                const r = li && li.querySelector('.ovm-act-reply'); if (r) r.click(); return !!r; })()`, { timeout: 5000 });
+            const sendTo = h.chatServer.sendTo;
+            let last = null;
+            h.chatServer.sendTo = function (ws, data) { if (data && data.ref) last = { ws, data }; return sendTo.call(this, ws, data); };
+            let release2;
+            const gate2 = new Promise((r) => { release2 = r; });
+            h.db.saveChatMessage = async () => { await gate2; throw new Error('disk full'); };
+            const late = `a reply the disk loses at ${at}`;
+            try {
+                assert.ok(await pickReply(ok), `${at}: replying to the first line`);
+                await type(late);
+                assert.ok(await fast.waitFor(p, `(() => { const s = ${BOX}; return s.value === '' && !s.replying; })()`, { timeout: 3000 }), `${at}: the box and the reply clear on send`);
+                assert.ok(await pickReply(other), `${at}: replying to the second line`);
+                assert.ok(await fast.waitFor(p, `(${BOX}).replying.includes(${JSON.stringify(other)})`, { timeout: 3000 }), `${at}: the second reply is picked`);
+                await p.evaluate(`(() => { const e = document.querySelector('.oc-live-error'); if (e) e.remove(); })()`);   // the late case's notice
+                release2();
+                const kept = await fast.waitFor(p, `(() => { const s = ${BOX}; return /could not be sent/.test(s.error) ? s : null; })()`, { timeout: 8000 });
+                assert.ok(kept, `${at}: the reason shows`);
+                assert.strictEqual(kept.value, '', `${at}: the refused words are not put under the other reply`);
+                assert.ok(kept.replying.includes(other), `${at}: the reply picked since stays (${kept.replying})`);
+                assert.ok(kept.error.includes('Not sent: ' + late), `${at}: the refused words are named (${kept.error})`);
+                assert.strictEqual(await stored(late), 0);
+            } finally { h.db.saveChatMessage = save; release2(); h.chatServer.sendTo = sendTo; }
+
+            // duplicate-refusal-keeps-notice: the same refusal again (one ref, a second frame) leaves the notice that
+            // names the refused words. A frame sent after it marks when the browser has read the repeat.
+            assert.ok(last && last.data.ref && /could not be sent/.test(last.data.message), `${at}: the refusal carried its ref`);
+            const okId = Number((await h.db.get('SELECT MAX(id) AS id FROM chat_messages WHERE message = ?', [ok])).id);
+            const mark = `marked at ${at}`;
+            h.chatServer.sendTo(last.ws, last.data);
+            h.chatServer.sendTo(last.ws, { type: 'chat_edited', id: okId, message: { id: okId, message: mark } });
+            assert.ok(await fast.waitFor(p, drawn(mark), { timeout: 5000 }), `${at}: the frames after the repeat arrived`);
+            s = await p.evaluate(BOX);
+            assert.ok(s.error.includes('Not sent: ' + late), `${at}: a repeated refusal keeps the notice (${s.error})`);
+            assert.strictEqual(s.value, '', `${at}: a repeated refusal puts nothing in the box`);
+            assert.ok(s.replying.includes(other), `${at}: a repeated refusal leaves the reply`);
             await p.close();
         }
         console.log('global-refused-draft-chrome: a refused Global line is back in the box with its reason at 390 and 1280 px, dark and light');

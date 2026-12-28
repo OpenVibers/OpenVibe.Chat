@@ -1931,8 +1931,10 @@
     }
     // CHAT-UX-01: each line this box sends carries a short ref, and its words (and what it answered) are kept for a
     // minute. A refusal (too fast, said already, a wall, the guest limit, banned, not saved: nothing was stored) names
-    // that ref: the reason shows, and the words go back in the box with focus. If something was typed since, it stays
-    // and the refused words show with the reason instead, so two lines never merge. Each ref is answered once.
+    // that ref: the reason shows, and the words go back in the box with focus. If something was typed since, or a reply
+    // was picked since (the box is then someone's next line too), it stays and the refused words show with the reason
+    // instead, so two lines never merge and a line never moves under another reply. Each ref is answered once: a second
+    // frame naming a ref already answered leaves the box and the notice as they are.
     var sent = {};
     function sendLine(text, reply) {
       var now = Date.now(), ref = 'g' + now.toString(36) + Math.random().toString(36).slice(2, 8);
@@ -1942,13 +1944,14 @@
     }
     function refused(ref, why) {
       var line = typeof ref === 'string' && Object.prototype.hasOwnProperty.call(sent, ref) ? sent[ref] : null;
-      if (line) delete sent[ref];
+      if (line && line.answered) return;
+      if (line) line.answered = true;   // kept until the minute is out, so a repeat is known as one
       if (!line || !input || Date.now() - line.at > 60000) { showError(why); return; }
-      if (input.value.trim()) { showError(why + ' Not sent: ' + line.text); return; }
+      if (input.value.trim() || replying) { showError(why + ' Not sent: ' + line.text); return; }
       showError(why);
       input.value = line.text;
       input.dispatchEvent(new Event('input', { bubbles: true }));
-      var to = line.reply && !replying && feed.querySelector('[data-id="' + Number(line.reply.id) + '"]');
+      var to = line.reply && feed.querySelector('[data-id="' + Number(line.reply.id) + '"]');
       if (to) startReply(to, { id: line.reply.id });
       input.focus();
     }
