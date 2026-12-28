@@ -149,11 +149,12 @@ class CallServer {
         for (const [id, ch] of this.channels) {
             if (ch.roomSlug || ch.support) continue;   // call rooms are listed as rooms (openvibe.chat), support calls in their inbox
             if (ch.private && !await this._canSeePrivate(ch, viewer)) continue;
-            // A stream's call is listed with the stream: an unlisted one (or one that cannot be read now) stays off the list;
-            // its viewers reach it from the stream's page (getChannel).
+            // A stream's call is listed with the stream: an unlisted one, one that cannot be read now, or one whose stream
+            // Chat's copy does not have yet (the call can start before the row arrives) stays off the list; its viewers reach
+            // it from the stream's page (getChannel).
             if (ch.streamId) {
                 let listed = false;
-                try { listed = await ctx.isStreamListed(ch.streamId); } catch (err) { console.warn(`[CallServer] listed check of stream ${ch.streamId}: ${err.message}`); }
+                try { listed = await ctx.isStreamListed(ch.streamId, { unknown: false }); } catch (err) { console.warn(`[CallServer] listed check of stream ${ch.streamId}: ${err.message}`); }
                 if (!listed) continue;
             }
             const room = this.rooms.get(id);

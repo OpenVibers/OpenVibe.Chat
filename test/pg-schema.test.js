@@ -60,6 +60,7 @@ const TABLES = [
     'chat_activity_notifications',            // 0082: the activity rows Chat told the Network about
     'tts_provider_usage',                     // 0089: paid voices' characters per provider and month (the Google cap)
     'chat_speech_allowance',                  // 0154: when a person's spent AI allowance lets paid voices speak again
+    'chat_ai_user_checks',                    // 0155: where the profile job last found nothing of a chatter's it may use
 ];
 const INDEXES = [
     'idx_chat_ts_deleted', 'idx_chat_page_live', 'idx_chat_channel_user_ts', 'idx_chat_stream_ts', 'idx_emotes_channel_code', 'idx_chat_tl_dedup',

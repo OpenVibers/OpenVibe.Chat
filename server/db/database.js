@@ -1753,14 +1753,28 @@ async function getUsersNeedingChatAi({ threshold = 15, staleCutoffIso, sinceTs, 
         LEFT JOIN chat_ai_summaries cs
           ON cs.scope = 'user' AND cs.subject_id = cm.user_id AND cs."window" = 'rolling'
         LEFT JOIN person_chat_memory_settings ps ON ps.user_id = cm.user_id
+        LEFT JOIN chat_ai_user_checks ck ON ck.user_id = cm.user_id
         WHERE ${_CHAT_AI_WHERE} AND cm.user_id IS NOT NULL AND cm.timestamp >= ?
           AND COALESCE(ps.opted_out, 0) = 0 AND cm.id > COALESCE(ps.resume_after_id, 0)
-        GROUP BY cm.user_id, cs.last_message_id, cs.updated_at
+        GROUP BY cm.user_id, cs.last_message_id, cs.updated_at, ck.checked_upto_id, ck.checked_at
         HAVING SUM(CASE WHEN cm.id > COALESCE(cs.last_message_id, 0) THEN 1 ELSE 0 END) > 0
            AND ( SUM(CASE WHEN cm.id > COALESCE(cs.last_message_id, 0) THEN 1 ELSE 0 END) >= ? OR cs.last_message_id IS NULL OR cs.updated_at IS NULL OR cs.updated_at < ? )
+           -- Read up to their last line and found nothing the profile may use: not again until a newer line or a day later.
+           AND ( ck.checked_upto_id IS NULL OR MAX(cm.id) > ck.checked_upto_id OR ck.checked_at < ? )
         ORDER BY (cs.updated_at IS NULL) DESC, new_msgs DESC
         LIMIT ?`;
-    return await all(sql, [sinceTs, threshold, staleCutoffIso, Math.max(1, limit)]);
+    return await all(sql, [sinceTs, threshold, staleCutoffIso, staleCutoffIso, Math.max(1, limit)]);
+}
+
+// The profile job read this chatter up to uptoId and found nothing it may use (server/ai/chat-ai.js): getUsersNeedingChatAi
+// leaves them out until a newer line or a day later. The line never moves back.
+async function markChatAiUserChecked(userId, uptoId) {
+    const id = Number(userId), upto = Number(uptoId);
+    if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(upto) || upto <= 0) return false;
+    await run(`INSERT INTO chat_ai_user_checks (user_id, checked_upto_id, checked_at) VALUES (?, ?, ov_now())
+        ON CONFLICT (user_id) DO UPDATE SET checked_upto_id = GREATEST(chat_ai_user_checks.checked_upto_id, excluded.checked_upto_id),
+            checked_at = excluded.checked_at`, [id, upto]);
+    return true;
 }
 
 // Relay messages for AI batching (mirrors getChatMessagesForAi).
@@ -1972,6 +1986,7 @@ module.exports = {
     getChannelsNeedingInsight,
     channelInsightQuery,
     getUsersNeedingChatAi,
+    markChatAiUserChecked,
     getRelayChatMessagesForAi,
     getRelayUsersNeedingChatAi,
     getAnonChatMessagesForAi,

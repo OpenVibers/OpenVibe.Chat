@@ -39,8 +39,13 @@ async function _ask(batch) {
         signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) throw new Error(`answered ${res.status}`);
-    const data = await res.json().catch(() => null);
-    return (data && data.allowed) || {};
+    // An answer that cannot be read (a cut or garbled body, no `allowed` map) is a failed check, not "nobody allowed":
+    // it is not cached as everyone's no, and a strict caller does not take it for one.
+    let data;
+    try { data = await res.json(); } catch { throw new Error('answered with an unreadable body'); }
+    const allowed = data && data.allowed;
+    if (!allowed || typeof allowed !== 'object' || Array.isArray(allowed)) throw new Error('answered without an allowed map');
+    return allowed;
 }
 
 /**

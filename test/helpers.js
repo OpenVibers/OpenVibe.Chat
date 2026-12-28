@@ -131,7 +131,8 @@ async function boot({ env = {} } = {}) {
     // The consent check (network.consent@1, capability network.consent.read): Chat's room insight asks
     // which authors allowed ai.train on kind chat. Tests put subjects in h.consent.allowed; h.consent.down
     // makes the call fail, which must leave everyone out (fail closed).
-    const netConsent = { allowed: new Set(), calls: [], down: false };
+    // h.consent.truncated answers 200 with a body cut short.
+    const netConsent = { allowed: new Set(), calls: [], down: false, truncated: false };
     // "Use my public posts for AI training" (network.ai_training.read): subject -> { use, revision }; a person not in
     // h.aiTraining.people is on at revision 0, as every account starts. h.aiTraining.down makes the check fail.
     const netAiTraining = { people: new Map(), calls: [], down: false };
@@ -185,7 +186,8 @@ async function boot({ env = {} } = {}) {
             netConsent.calls.push(body);
             const allowed = {};
             for (const s of Array.isArray(body.subjects) ? body.subjects : []) allowed[s] = netConsent.allowed.has(s);
-            return res.end(JSON.stringify({ purpose: body.purpose, kind: body.kind, allowed, checked_at: new Date().toISOString() }));
+            const out = JSON.stringify({ purpose: body.purpose, kind: body.kind, allowed, checked_at: new Date().toISOString() });
+            return res.end(netConsent.truncated ? out.slice(0, Math.floor(out.length / 2)) : out);
         }
         if (req.url === '/internal/ai-training/check') {
             const v = serviceAuth2(req.headers.authorization);

@@ -721,36 +721,49 @@ t('Global timeline and overview leave out the lines of an unlisted stream', asyn
     }
 });
 
+const checkedUpTo = async (uid) => {
+    const row = await db.get('SELECT checked_upto_id FROM chat_ai_user_checks WHERE user_id = ?', [uid]);
+    return row ? Number(row.checked_upto_id) : null;
+};
+function countErased() {
+    const erased = new Map();
+    const real = db.deleteChatAiSubjectMemory;
+    db.deleteChatAiSubjectMemory = async (uid, ...rest) => { erased.set(Number(uid), (erased.get(Number(uid)) || 0) + 1); return real(uid, ...rest); };
+    erased.restore = () => { db.deleteChatAiSubjectMemory = real; };
+    return erased;
+}
+// Only these people are in the pass's window: the lines of the earlier tests are moved out of it.
+const onlyInWindow = (ids) => db.run('UPDATE chat_messages SET timestamp = ? WHERE user_id IS NOT NULL AND user_id <> ALL(?)', [sqliteNow(-30 * 86400e3), ids]);
+// A profile two days old: due for its daily refresh.
+async function staleProfile(uid, lastId) {
+    await db.upsertChatAiSummary({ scope: 'user', subject_id: uid, window: 'rolling', overview: 'old', memory_json: '', timeline_json: '[]', last_message_id: lastId });
+    await db.run("UPDATE chat_ai_summaries SET updated_at = ? WHERE scope = 'user' AND subject_id = ?", [sqliteNow(-2 * 86400e3), uid]);
+}
+const freshSince = async (uid, lineId) => {
+    const row = await db.getChatAiSummary('user', uid, 'rolling');
+    return !!row && Number(row.last_message_id) >= lineId;
+};
+
 t('people who did not allow AI use do not hold up the profiles of the people who did', async () => {
     const consent = require('../server/net/consent');
     consent._reset();
-    chatAi._userChecked.clear();
+    await db.run('DELETE FROM chat_ai_user_checks');
     const carl = h.addUser('carl', { subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2B1' });
     const dora = h.addUser('dora', { subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2B2' });
     const erin = h.addUser('erin', { subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2B3' });
     for (const u of [carl, dora, erin]) await h.ctx.upsertUser(h.live.users.get(u.id));
     h.consent.allowed.add(erin.subject_id);   // carl and dora left AI use off, as every account starts
-    // Only these three are in the pass's window: the lines of the earlier tests are moved out of it.
-    await db.run('UPDATE chat_messages SET timestamp = ? WHERE user_id IS NOT NULL AND user_id <> ALL(?)', [sqliteNow(-30 * 86400e3), [carl.id, dora.id, erin.id]]);
+    await onlyInWindow([carl.id, dora.id, erin.id]);
     for (let i = 0; i < 30; i++) { await msg({ user_id: carl.id, username: 'carl', message: `carl line ${i}` }); await msg({ user_id: dora.id, username: 'dora', message: `dora line ${i}` }); }
     const erinLine = await msg({ user_id: erin.id, username: 'erin', message: 'erin talks about gardens' });
-    // Erin's profile is two days old: due for its daily refresh.
-    await db.upsertChatAiSummary({ scope: 'user', subject_id: erin.id, window: 'rolling', overview: 'old', memory_json: '', timeline_json: '[]', last_message_id: erinLine - 1 });
-    await db.run("UPDATE chat_ai_summaries SET updated_at = ? WHERE scope = 'user' AND subject_id = ?", [sqliteNow(-2 * 86400e3), erin.id]);
+    await staleProfile(erin.id, erinLine - 1);
     aiClient._setClient({ runs: { create: async () => ({ run: { status: 'failed' } }) } });   // the extractive profile
-    const erased = new Map();
-    const real = db.deleteChatAiSubjectMemory;
-    db.deleteChatAiSubjectMemory = async (uid, ...rest) => { erased.set(uid, (erased.get(uid) || 0) + 1); return real(uid, ...rest); };
-    const erinFresh = async () => {
-        const row = await db.getChatAiSummary('user', erin.id, 'rolling');
-        return !!row && Number(row.last_message_id) >= erinLine;
-    };
+    const erased = countErased();
     try {
         await chatAi._userPass();
-        assert.deepStrictEqual([erased.get(carl.id), erased.get(dora.id)], [1, 1], 'the first pass reads the two busy chatters');
-        assert.strictEqual(await erinFresh(), false);
+        assert.deepStrictEqual([erased.get(carl.id), erased.get(dora.id)], [1, 1], 'the pass reads the two busy chatters');
+        assert.strictEqual(await freshSince(erin.id, erinLine), true, 'and still refreshes the person who allowed it: they asked nothing of the AI');
         await chatAi._userPass();
-        assert.strictEqual(await erinFresh(), true, 'the next pass refreshes the person who allowed it');
         assert.deepStrictEqual([erased.get(carl.id), erased.get(dora.id)], [1, 1], 'nothing new from carl and dora: not read again');
 
         // Network cannot be asked: carl's new line is read, and he is tried again on the next pass.
@@ -767,14 +780,76 @@ t('people who did not allow AI use do not hold up the profiles of the people who
         assert.strictEqual(erased.get(carl.id), 4);
         await chatAi._userPass();
         assert.strictEqual(erased.get(carl.id), 4, 'answered: left out again');
-        chatAi._userChecked.get(carl.id).at -= 25 * 3600e3;   // a day later
+        await db.run('UPDATE chat_ai_user_checks SET checked_at = ? WHERE user_id = ?', [sqliteNow(-25 * 3600e3), carl.id]);   // a day later
         await chatAi._userPass();
         assert.strictEqual(erased.get(carl.id), 5, 'checked again after a day');
     } finally {
-        db.deleteChatAiSubjectMemory = real;
+        erased.restore();
         h.consent.down = false;
         consent._reset();
-        chatAi._userChecked.clear();
+        await db.run('DELETE FROM chat_ai_user_checks');
+    }
+});
+
+t('a consent answer cut short is not taken for "not allowed": the person is tried again on the next pass', async () => {
+    const consent = require('../server/net/consent');
+    consent._reset();
+    await db.run('DELETE FROM chat_ai_user_checks');
+    const fay = h.addUser('fay', { subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2C1' });
+    await h.ctx.upsertUser(h.live.users.get(fay.id));
+    h.consent.allowed.add(fay.subject_id);   // she allowed it
+    await onlyInWindow([fay.id]);
+    const line = await msg({ user_id: fay.id, username: 'fay', message: 'fay talks about kites' });
+    await staleProfile(fay.id, line - 1);
+    aiClient._setClient({ runs: { create: async () => ({ run: { status: 'failed' } }) } });
+    try {
+        h.consent.truncated = true;   // Network answers 200 with half a body
+        await assert.rejects(consent.allowedSubjects([fay.subject_id], { strict: true }), /unavailable/, 'an unreadable answer is a failed check');
+        consent._reset();
+        await chatAi._userPass();
+        assert.strictEqual(await checkedUpTo(fay.id), null, 'not marked as read');
+        assert.strictEqual(await freshSince(fay.id, line), false);
+        h.consent.truncated = false;
+        consent._reset();   // the 30 s hold of a failed check has passed by the next pass (three minutes)
+        await chatAi._userPass();
+        assert.strictEqual(await freshSince(fay.id, line), true, 'her profile is made on the next pass');
+    } finally {
+        h.consent.truncated = false;
+        consent._reset();
+        await db.run('DELETE FROM chat_ai_user_checks');
+    }
+});
+
+t('more people who did not allow AI use than any bound, ranked ahead: the person who did is still reached', async () => {
+    const consent = require('../server/net/consent');
+    consent._reset();
+    await db.run('DELETE FROM chat_ai_user_checks');
+    const gina = h.addUser('gina', { subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2C2' });
+    await h.ctx.upsertUser(h.live.users.get(gina.id));
+    h.consent.allowed.add(gina.subject_id);
+    const QUIET = 502, base = 880000;
+    await onlyInWindow([gina.id]);
+    // 502 chatters with no profile yet (so ranked first) and no line allowed for AI (no Network subject).
+    await db.run(`INSERT INTO chat_messages (stream_id, user_id, username, message, message_type, is_global, channel_user_id, timestamp, subject_id)
+        SELECT ?, ? + g, 'quiet' || g, 'a quiet line', 'chat', 1, ?, ?, NULL FROM generate_series(1, ?) g`, [streamId, base, streamer.id, sqliteNow(), QUIET]);
+    const line = await msg({ user_id: gina.id, username: 'gina', message: 'gina talks about trains' });
+    await staleProfile(gina.id, line - 1);
+    aiClient._setClient({ runs: { create: async () => ({ run: { status: 'failed' } }) } });
+    const erased = countErased();
+    try {
+        let passes = 0;
+        while (!(await freshSince(gina.id, line)) && passes < 8) { await chatAi._userPass(); passes++; }
+        assert.strictEqual(await freshSince(gina.id, line), true, `gina's profile is made (after ${passes} passes)`);
+        assert.ok(passes <= 6, `within a few passes: ${passes}`);
+        const quiet = [...erased.keys()].filter((uid) => uid > base && uid <= base + QUIET);
+        assert.strictEqual(quiet.length, QUIET, 'every quiet chatter was read');
+        assert.ok(quiet.every((uid) => erased.get(uid) === 1), 'each once: a person read with nothing new is not read again');
+        assert.strictEqual(Number((await db.get('SELECT COUNT(*) AS n FROM chat_ai_user_checks WHERE user_id > ? AND user_id <= ?', [base, base + QUIET])).n), QUIET);
+    } finally {
+        erased.restore();
+        consent._reset();
+        await db.run('DELETE FROM chat_messages WHERE user_id > ? AND user_id <= ?', [base, base + QUIET]);
+        await db.run('DELETE FROM chat_ai_user_checks');
     }
 });
 
