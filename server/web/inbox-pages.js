@@ -154,13 +154,19 @@ ${list}
 
     router.get('/inbox/:id', async (req, res) => {
         const a = await agentInbox(req, res); if (!a) return;
+        await inboxPage(req, res, a, { open: req.query.c || null });
+    });
+
+    // The inbox page, with `open` as the conversation shown. A reply that did not send comes back here with its words in
+    // the box and the reason under it (`draft`, `error`), so a form posted without JavaScript loses nothing.
+    async function inboxPage(req, res, a, { open = null, status = 200, error = '', draft = '' } = {}) {
         const { actor, inbox } = a;
         const filter = ['active', 'mine', 'waiting', 'resolved'].includes(req.query.f) ? req.query.f : 'active';
         const list = await inboxes.conversations(inbox, { status: filter, user: actor.user });
         const team = await inboxes.members(inbox);
         const counts = (await inboxes.mine(actor.user)).find((i) => i.id === inbox.id) || { waiting: 0 };
         const nameOf = (id) => { const m = team.find((x) => x.user_id === Number(id)); return m ? (m.display_name || m.username) : null; };
-        const current = req.query.c ? await inboxes.conversation(inbox, req.query.c) : null;
+        const current = open ? await inboxes.conversation(inbox, open) : null;
         const saved = await inboxes.savedReplies(inbox);
         const msgs = current ? await inboxes.messages(current) : [];
         if (current) await inboxes.markRead(inbox, current);
@@ -171,7 +177,7 @@ ${list}
             head: thread.head({ title: current ? (current.visitor_name || 'Visitor') : inbox.name, sidebar: null, actions: headActions({ inbox, current, team, me }) }),
             turns: current ? [...facts(current), ...msgs.map((m) => inboxTurn(m, current))] : [],
             empty: `<div class="ib-hello"><h2>${list.length ? 'Pick a conversation' : 'No conversations yet'}</h2><p>${list.length ? 'Waiting ones come first: those visitors asked for a person.' : 'Paste the snippet from Settings into your site. Visitors write; Vibe answers; you take over when it matters.'}</p></div>`,
-            composer: current ? replyBox({ inbox, current, actor, saved }) : '',
+            composer: current ? replyBox({ inbox, current, actor, saved, error, draft }) : '',
             label: current ? `Conversation with ${current.visitor_name || 'a visitor'}` : inbox.name,
         });
         const mineServers = (await require('../rooms/servers').list(actor.user)).mine;
@@ -183,11 +189,11 @@ ${list}
             main: pane,
             mainLabel: current ? `Conversation with ${current.visitor_name || 'a visitor'}` : inbox.name,
         })}</div>`;
-        await page(req, res, 200, {
+        await page(req, res, status, {
             actor, shell: true, kit: true, upload: pictures.enabled(), appStyle: 'inbox.css', scripts: ['support-call.js', 'inbox.js'], active: 'inbox', path: `/inbox/${inbox.id}`, title: `${current ? `${current.visitor_name || 'Visitor'} · ` : ''}${inbox.name} · Inbox`, robots: 'noindex, nofollow', footer: 'none', body,
             page: { view: 'inbox', inbox: inbox.id, conversation: current ? current.id : null, call: !!(current && inboxes.convShape(current).call), latest: msgs.length ? msgs[msgs.length - 1].id : 0, me, filter, saved: saved.map((r) => ({ shortcut: r.shortcut, body: r.body })) },
         });
-    });
+    }
 
     // ── The inbox on the network's conversation kit (openvibe-shared/thread and kit.sidebar, plan L55 C4) ──────────
     // The conversations are the kit's sidebar: the four filters as its rows, then one row per visitor (their initial,
@@ -259,23 +265,36 @@ ${list}
     }
 
     // The reply box: the kit's composer, with a picture, a translation and the call above it while one is open.
-    function replyBox({ inbox, current, actor, saved }) {
+    function replyBox({ inbox, current, actor, saved, error = '', draft = '' }) {
         const pic = pictures.enabled() ? `<button type="button" class="ovt-btn ib-pic-btn" id="ib-pic" title="Send a picture" aria-label="Send a picture">${thread.icon('attach')}<span class="ovt-sr">Send a picture</span></button><dialog class="ovk-sheet ib-upload" data-ib-upload-dialog aria-labelledby="ib-upload-h"><div class="ovk-sheet-head" data-ov-sheet-head><h2 id="ib-upload-h">Send a picture</h2><button type="button" class="ovk-icon-btn" data-ib-upload-close aria-label="Close">${thread.icon('close')}</button></div><div class="ovk-sheet-body"><div data-ib-upload data-accept="image/jpeg,image/png,image/gif,image/webp,image/avif"></div><div data-ib-progress hidden></div></div></dialog>` : '';
         const tr = `<label class="ib-tr-pick" hidden><span>Translate my reply into</span> <select id="ib-tr-to"><option value="">a language…</option>${TR_LANGS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>`;
         const call = `<figure class="ib-screen" id="ib-screen" hidden><figcaption id="ib-screen-who"></figcaption><video id="ib-screen-video" autoplay playsinline muted></video><button type="button" id="ib-screen-full">Full screen</button></figure><div class="ib-callbar" id="ib-callbar" role="group" aria-label="Voice call" hidden><span class="ib-call-text" id="ib-call-text"></span><button type="button" id="ib-call-join" hidden>Join the call</button><button type="button" id="ib-call-mute" aria-pressed="false" hidden>Mute</button><button type="button" class="ib-call-end" id="ib-call-end">End call</button></div>`;
         return call + thread.composer({
             action: `/inbox/${inbox.id}/c/${current.id}`, name: 'message', id: 'ib-composer', label: 'Reply', maxlength: 4000,
             placeholder: `Reply as ${actor.user.display_name || actor.user.username}${saved.length ? ' · / for saved replies' : ''}`,
-            tools: pic + tr,
+            tools: pic + tr, value: draft, note: error,
             foot: '<p class="ib-fine">Replying takes the conversation from Vibe.</p>',
         });
+    }
+
+    // A form message that did not send: its own words back, and why in plain words (a refusal says its reason; anything
+    // else is a try-again). The page is drawn again rather than redirected, so the words never travel in an address.
+    function unsent(err, text) {
+        const refused = err instanceof inboxes.InboxError;
+        if (!refused) console.warn(`[Inbox] a form message did not send: ${err && err.message}`);
+        return {
+            status: refused ? err.status : 503,
+            error: refused ? err.message : 'That did not send. Please try again.',
+            draft: String(text == null ? '' : text).slice(0, inboxes.LIMITS.body),
+        };
     }
 
     router.post('/inbox/:id/c/:cid', formLimit, sameSite, async (req, res) => {
         const a = await agentInbox(req, res); if (!a) return;
         const conv = await inboxes.conversation(a.inbox, req.params.cid);
         if (!conv) return res.redirect(303, `/inbox/${a.inbox.id}`);
-        try { await inboxes.agentPost(a.inbox, conv, a.actor.user, req.body && req.body.message); } catch { /* the page shows the thread as it is */ }
+        try { await inboxes.agentPost(a.inbox, conv, a.actor.user, req.body && req.body.message); }
+        catch (err) { return await inboxPage(req, res, a, { open: conv.id, ...unsent(err, req.body && req.body.message) }); }
         res.redirect(303, `/inbox/${a.inbox.id}?c=${conv.id}`);
     });
     router.post('/inbox/:id/c/:cid/assign', formLimit, sameSite, async (req, res) => {
@@ -388,14 +407,17 @@ ${saved.length ? `<ul class="oc-members">${saved.map((r) => `<li><b>/${esc(r.sho
     // ── A visitor's own support conversations (signed in to OpenVibe in a site's chat panel) ──
     router.get('/support/:cid', async (req, res) => {
         const actor = await needUser(req, res); if (!actor) return;
-        const conv = await inboxes.myConversation(actor.user, req.params.cid);
+        await supportPage(req, res, actor, await inboxes.myConversation(actor.user, req.params.cid));
+    });
+    // A visitor's support conversation; a message that did not send comes back with its words and the reason.
+    async function supportPage(req, res, actor, conv, { status = 200, error = '', draft = '' } = {}) {
         const inbox = conv ? await inboxes.get(conv.inbox_id) : null;
         if (!conv || !inbox) return await page(req, res, 404, { actor, title: 'Conversation not found', path: '/messages', robots: 'noindex, nofollow', body: '<h1>Conversation not found</h1><p><a href="/messages">Your messages</a></p>' });
         const msgs = await inboxes.messages(conv);
         const who = (m) => (m.author === 'visitor' ? 'You' : m.author === 'ai' ? 'Vibe' : m.author === 'system' ? '' : (m.author_name || inbox.name));
         const line = (m) => (m.author === 'system' ? `<li class="oc-muted sp-sys" data-id="${m.id}">${esc(m.body)}</li>`
             : `<li class="sp-msg${m.author === 'visitor' ? ' sp-me' : ''}" data-id="${m.id}"><b>${esc(who(m))}</b> <span class="sp-text">${m.author === 'ai' ? md.render(m.body) : esc(m.author === 'agent' || m.account ? pictures.withoutLinks(m.body) : m.body).replace(/\n/g, '<br>')}</span>${m.author === 'agent' || m.account ? pictures.pageHtml(m.body) : ''}${ui.linkCard(m.card)}</li>`);
-        await page(req, res, 200, {
+        await page(req, res, status, {
             actor, title: `${inbox.name}: support`, path: `/support/${conv.id}`, active: 'messages', robots: 'noindex, nofollow', footer: 'compact',
             page: { view: 'support', inbox: inbox.id, conversation: conv.id, latest: msgs.length ? msgs[msgs.length - 1].id : 0 },
             scripts: ['vibe-md.js', 'support.js'],
@@ -403,15 +425,15 @@ ${saved.length ? `<ul class="oc-members">${saved.map((r) => `<li><b>/${esc(r.sho
 <h1><span class="ib-dot" style="background:${esc(inbox.color)}"></span> ${esc(inbox.name)} <span class="oc-badge">${esc(STATUS[conv.status] ? STATUS[conv.status][0] : conv.status)}</span></h1>
 <p class="oc-muted">Your conversation with ${esc(inbox.name)}${conv.page_url ? `, from <a href="${esc(conv.page_url)}" rel="noopener nofollow" target="_blank">${esc(conv.page_url.replace(/^https?:\/\//, '').slice(0, 60))}</a>` : ''}. Replies show here and in the chat on their site.</p>
 <ol class="sp-thread" id="sp-thread" aria-live="polite">${msgs.map(line).join('')}</ol>
-<form class="oc-compose" method="post" action="/support/${esc(conv.id)}" id="sp-form"><label for="sp-input" class="oc-sr">Your message</label><textarea id="sp-input" name="message" maxlength="4000" rows="2" required placeholder="${conv.status === 'resolved' ? 'Write to start a new conversation' : 'Write a message'}"></textarea><button type="submit">Send</button></form>`,
+${error ? notice('error', error) : ''}<form class="oc-compose" method="post" action="/support/${esc(conv.id)}" id="sp-form"><label for="sp-input" class="oc-sr">Your message</label><textarea id="sp-input" name="message" maxlength="4000" rows="2" required placeholder="${conv.status === 'resolved' ? 'Write to start a new conversation' : 'Write a message'}">${esc(draft)}</textarea><button type="submit">Send</button></form>`,
         });
-    });
+    }
     router.post('/support/:cid', formLimit, sameSite, async (req, res) => {
         const actor = await needUser(req, res); if (!actor) return;
         const conv = await inboxes.myConversation(actor.user, req.params.cid);
         if (!conv) return res.redirect(303, '/messages');
         try { const out = await inboxes.accountPost(actor.user, conv, req.body && req.body.message); res.redirect(303, `/support/${out.conversation.id}`); }
-        catch (err) { res.redirect(303, `/support/${conv.id}`); }
+        catch (err) { await supportPage(req, res, actor, await inboxes.myConversation(actor.user, conv.id) || conv, unsent(err, req.body && req.body.message)); }
     });
 
     router.post('/inbox/:id/webhooks', formLimit, sameSite, async (req, res) => {

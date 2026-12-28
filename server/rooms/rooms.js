@@ -301,10 +301,21 @@ async function announceEdited(room, user, id, message, editedAt, card) {
     });
 }
 
+/** An edit is a new say in the room: whoever may not post there now (a chat ban, a read-only role) may not edit either. */
+async function mayStillPost(room, user) {
+    if (siteBanned(user)) fail(403, 'rooms.banned', 'Your account is banned from chat');
+    const a = await access(room, user);
+    if (a.post) return;
+    if (a.kind === 'system') fail(403, 'rooms.read_only', 'Only OpenVibe staff post announcements here');
+    if (!a.role) fail(403, 'rooms.join_first', 'Join the room to edit your messages');
+    fail(403, 'rooms.read_only', 'Your role in this room is read-only');
+}
+
 async function editMessage(room, user, messageId, text, { now = Date.now() } = {}) {
     const m = await db.get('SELECT * FROM room_messages WHERE id = ? AND room_id = ?', [messageId, room.id]);
     if (!m || m.is_deleted) fail(404, 'rooms.no_message', 'No such message');
     if (!user || Number(m.user_id) !== Number(user.id)) fail(403, 'rooms.not_yours', 'Only the author can edit this');
+    await mayStillPost(room, user);
     const sentAt = Date.parse(String(m.created_at).includes('T') ? m.created_at : `${String(m.created_at).replace(' ', 'T')}Z`);
     if (!Number.isFinite(sentAt) || now - sentAt > 24 * 60 * 60 * 1000) fail(403, 'rooms.edit_expired', 'Messages can be edited for 24 hours');
     const body = String(text || '').replace(/\r\n/g, '\n').trim();
@@ -322,6 +333,8 @@ async function editMessage(room, user, messageId, text, { now = Date.now() } = {
     if (m.message === message) return currentMessage();
     const { card, pending } = await linkCards.forSend(message);
     const editedAt = new Date(now).toISOString();
+    // Asked again after the link card's wait: a role or a ban that changed meanwhile holds for this edit too.
+    await mayStillPost(room, user);
     const saved = await db.tx(async () => {
         const mentions = require('../chat/references').keep(m.mentions, message);
         const changed = await db.get(`UPDATE room_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'mentions', mentions, 'edited_at', COALESCE(edited_at, created_at))), message = ?, card = ?, edited_at = ?, mentions = ?::jsonb WHERE id = ? AND room_id = ? AND is_deleted = 0 AND message IS DISTINCT FROM ?
