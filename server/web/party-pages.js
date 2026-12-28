@@ -471,7 +471,7 @@ ${holdRows}
         }).catch(next);
     });
 
-    return { router, isPartyHost };
+    return { router, isPartyHost, host: config.party.host };
 }
 
 module.exports = { createPartyRoutes, titleFromMedia, SITE };

@@ -435,6 +435,14 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // openvibe.party, Watch Together's host: its pages, sign-in and assets (server/web/party-pages.js). Its own host
     // only; every other request falls through to openvibe.chat's site below.
     const party = require('./web/party-pages').createPartyRoutes({ config });
+    // openvibe.party's own agent layer, in front of its pages: the Markdown twin of its home page and its own
+    // /.well-known/agent.json (the layer below answers for openvibe.chat). A page request falls through to the router.
+    const partyLayer = express.Router();
+    require('openvibe-shared/agent-layer').mount(partyLayer, {
+        descriptor: require('./party-descriptor'),
+        render: require('./web/agent-pages').createAgentPages({ party }).renderPublicPage,
+    });
+    app.use((req, res, next) => (party.isPartyHost(req) ? partyLayer(req, res, next) : next()));
     app.use((req, res, next) => (party.isPartyHost(req) ? party.router(req, res, next) : next()));
 
     // openvibe.chat, the site: pages, sign-in, the Frame's /shared/ files (server/web/).
