@@ -139,7 +139,7 @@ async function autoTurn(text) {
     const slug = posted.body.chat.slug;
     const chat = await h.http('GET', `/api/vibe/chat?slug=${slug}`, { token: ann.token });
     const page = await fetch(`${h.base}/vibe/${slug}`, { headers: { cookie: `ov_token=${ann.token}` } }).then((x) => x.text());
-    return { answer: chat.body.messages.find((m) => m.id === posted.body.message.id).answers[0], page };
+    return { answer: chat.body.messages.find((m) => m.id === posted.body.message.id).answers[0], page, slug, id: posted.body.message.id };
 }
 
 t('explicit Auto through /api/vibe/ask keeps the refusal receipt: AI\'s words, its code and status, the request', async () => {
@@ -158,6 +158,31 @@ t('explicit Auto through /api/vibe/ask keeps the refusal receipt: AI\'s words, i
     const section = page.slice(page.indexOf('<section class="vb-compare-answer'));
     assert.ok(section.includes('<details class="vb-how"><summary>How Vibe did this</summary>'), 'the receipt is folded under the refused answer');
     assert.ok(section.includes('<li>Code ai.route_refused · HTTP 422</li>') && section.includes('<li>Request req_auto_7d1e</li>'), 'with the code, status and request');
+});
+
+t('a failed Compare turn links only its own refusal receipt, on reload and in the private chat response', async () => {
+    const id = 'rcpt_01M9CXH5AGNBWFQHD272947E8N';
+    const other = h.addUser('different-reader', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(other.id));
+    for (const source of ['body', 'header']) {
+        refuse = { status: 422, body: { code: 'ai.route_refused', ...(source === 'body' ? { receipt_id: id } : {}) },
+            headers: source === 'header' ? { 'X-OpenVibe-Receipt-Id': id } : {} };
+        const turn = await autoTurn('Compare refusal ' + source);
+        assert.equal(turn.answer.receipt_id, id, 'the private poll sees the AI-issued id');
+        const target = 'compare-receipt-' + turn.id + '-0';
+        assert.ok(turn.page.includes('href="#' + target + '"'), 'a browser can follow the link within its own chat');
+        assert.ok(turn.page.includes('id="' + target + '"') && turn.page.includes('https://ai.openvibe.services/v1/receipts/' + id), 'that receipt has the canonical id and authenticated resource');
+        const foreign = await h.http('GET', '/api/vibe/chat?slug=' + turn.slug, { token: other.token });
+        assert.ok(!foreign.text.includes(id), 'another person cannot see the id');
+    }
+    for (const [inBody, header] of [[null, null], ['../other', null], [id, 'rcpt_01M9CXH5AGNBWFQHD272947E8P']]) {
+        refuse = { status: 422, body: { code: 'ai.route_refused', receipt_id: inBody, request_id: 'req_not_a_receipt' },
+            headers: header ? { 'X-OpenVibe-Receipt-Id': header } : {} };
+        const turn = await autoTurn('Compare without a certain receipt');
+        assert.equal(turn.answer.receipt_id, undefined);
+        assert.ok(!turn.page.includes('href="#compare-receipt-'));
+        assert.ok(turn.answer.receipt.includes('Request req_not_a_receipt'));
+    }
 });
 
 t('explicit Auto: a run that ended failed names its run; an answer that is not a refusal keeps no receipt', async () => {
