@@ -484,6 +484,33 @@ t('lookup-repeated-selector: the person lookup reads a repeated ?platform= or ?n
     assert.ok(there.status === 200 && (await there.text()).includes('kickorchid part'), 'the first platform\'s page is the person\'s');
 });
 
+t('log-busy: a log page that does not answer in time is busy (503), read once and counted once, never "Not found"', async () => {
+    const { LOG_WAIT_MS = 15000 } = require('../server/web/agent-pages');
+    const headers = { 'x-forwarded-for': '203.0.113.44' };
+    const db = require('../server/db/database');
+    const { all, get } = db;
+    const realTimeout = globalThis.setTimeout;
+    // The archive does not answer (until the end: then it fails); the clock is moved on past the page's wait instead of waited for.
+    let release;
+    const held = new Promise((_, reject) => { release = () => reject(new Error('the archive answered too late')); });
+    held.catch(() => {});
+    db.all = () => held;
+    db.get = () => held;
+    globalThis.setTimeout = (fn, ms, ...rest) => realTimeout(fn, ms === LOG_WAIT_MS ? 0 : ms, ...rest);
+    let r, text;
+    try {
+        r = await fetch(`${h.base}/logs/m/c9001.md`, { redirect: 'manual', headers });
+        text = await r.text();
+    } finally { db.all = all; db.get = get; globalThis.setTimeout = realTimeout; release(); }
+    assert.deepStrictEqual([r.status, (r.headers.get('content-type') || '').split(';')[0], r.headers.get('cache-control'), r.headers.get('retry-after')],
+        [503, 'text/markdown', 'no-store', '30'], `a slow read is busy, not gone (was a Markdown 404 after the layer read it again): ${r.status} ${text}`);
+    const before = Number(r.headers.get('ratelimit-remaining'));
+    const next = await fetch(`${h.base}/logs/m/c9001.md`, { redirect: 'manual', headers });
+    assert.strictEqual(next.status, 200, 'and the next read answers again');
+    await next.text();
+    assert.strictEqual(before - Number(next.headers.get('ratelimit-remaining')), 1, 'the slow request spent one of the limit: the page was not read a second time over HTTP');
+});
+
 t('the archive limiter is scoped to /logs: other traffic does not spend it', async () => {
     for (let i = 0; i < 140; i++) await (await fetch(`${h.base}/no-such-page-xyz`, { redirect: 'manual' })).text();
     const r = await req('/logs');

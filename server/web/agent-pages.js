@@ -16,6 +16,12 @@ const LOG_AREA_RE = /^\/logs(?:$|\/)/i;
 // log's limit (a missing line's .md was refused after 60, its page after 120) and the archive was read twice.
 const NO_TWIN = 'chat.log.no_twin';
 const noTwin = () => Object.assign(new Error('no Markdown form of this log address'), { code: NO_TWIN, status: 404 });
+// A log page that has not answered in LOG_WAIT_MS (the layer's own wait for a page it reads over HTTP) is busy: app.js answers
+// a 503 with Retry-After. Before, after 5 s it was left to the layer's second read over HTTP: the reader's one request spent
+// two of the log's limit, the archive that was slow was read again, and when that read failed too the copy said "Not found".
+const LOG_BUSY = 'chat.log.busy';
+const LOG_WAIT_MS = 15000;
+const busy = () => Object.assign(new Error('the log page did not answer in time'), { code: LOG_BUSY, status: 503 });
 const PUBLIC_PATH_RE = /^\/(?:$|servers$|rooms$|vibe$|developers$|updates$|s\/[a-z0-9-]+(?:\/[a-z0-9-]+)?$|r\/[a-z0-9-]+$)/i;
 
 // The query as Express reads it for the page itself (express.query() is the app's default 'extended' parser): a repeated
@@ -109,12 +115,18 @@ function createAgentPages({ router, logs = null }) {
             // A page whose read failed is not a page that is not there: the error goes on to the site's error answer (a 500),
             // not to a 404 that tells a crawler the page is gone.
             try { pages(req, res, (err) => { if (err && !settled) failed = err; finish(); }); } catch (err) { if (!settled) failed = err; finish(); }
-            // A handler that never answers must not hold the twin: the caller gets a 404 instead.
-            const timer = setTimeout(() => { if (!settled) { settled = true; resolve(); } }, 5000);
+            // A handler that never answers must not hold the twin. A site page is left to the layer's own read; a log page is
+            // busy (its own read is the only one: a second would spend the reader's limit again on the archive that is slow).
+            const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                if (pages === logs) failed = busy();
+                resolve();
+            }, pages === logs ? LOG_WAIT_MS : 5000);
             if (timer.unref) timer.unref();
         });
         if (failed) throw failed;
-        // A log page that answered is the whole answer; one that has not answered in time is left to the layer's own read.
+        // A log page that answered is the whole answer.
         const none = () => { if (pages === logs && answered) throw noTwin(); return null; };
         if (res.statusCode !== 200 || res.body == null) return none();
         const html = Buffer.isBuffer(res.body) ? res.body.toString('utf8') : String(res.body);
@@ -127,4 +139,4 @@ function createAgentPages({ router, logs = null }) {
     return { renderPublicPage };
 }
 
-module.exports = { createAgentPages, PUBLIC_PATH_RE, LOG_PATH_RE, NO_TWIN, anonymousRequest, captureResponse };
+module.exports = { createAgentPages, PUBLIC_PATH_RE, LOG_PATH_RE, NO_TWIN, LOG_BUSY, LOG_WAIT_MS, anonymousRequest, captureResponse };

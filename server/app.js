@@ -464,7 +464,13 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // A log address that has no Markdown form (a line that is not there, a private room, search) says so at once: a 404 in
     // Markdown, as the layer answers one. A request that only preferred Markdown goes on to the page.
     app.use((err, req, res, next) => {
-        if (!err || err.code !== require('./web/agent-pages').NO_TWIN) return next(err);
+        const { NO_TWIN, LOG_BUSY } = require('./web/agent-pages');
+        // A log page that did not answer in time is busy, not gone: a 503 to ask again, never a 404 a crawler drops it for.
+        if (err && err.code === LOG_BUSY && !res.headersSent) {
+            res.status(503).set({ 'Retry-After': '30', 'Cache-Control': 'no-store' }).type('text/markdown; charset=utf-8');
+            return res.send('# Busy\n\nAsk again in half a minute.\n');
+        }
+        if (!err || err.code !== NO_TWIN) return next(err);
         if (!(req.path.endsWith('.md') || req.query.format === 'markdown')) return next();
         return res.status(404).type('text/markdown; charset=utf-8').send('# Not found\n');
     });
