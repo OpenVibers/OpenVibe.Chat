@@ -297,7 +297,7 @@ ${sheet}`,
                     phoneRail: false,   // a forum is read like a conversation: the whole width on a phone
                     members: shell.membersColumn({ groups: [] }), membersLabel: `People in ${server.name}`,
                 });
-                return await page(req, res, 200, { actor, shell: true, footer: 'none', title: `${post ? post.title : 'Forum'} · ${server.name}`, path: req.path, privatePage: hidden, active: 'servers', robots: 'noindex,follow', script: true, description: server.description || `${server.name} forum on OpenVibe.Chat.`, viewOpens, page: publicServer ? { openRef } : {}, body: shellBody });
+                return await page(req, res, 200, { actor, shell: true, footer: 'none', title: `${post ? post.title : 'Forum'} · ${server.name}`, path: req.path, privatePage: hidden, active: 'servers', robots: 'noindex,follow', script: true, description: server.description || `${server.name} forum on OpenVibe.Chat.`, viewOpens, page: publicServer ? { openRef, watch: room.slug } : {}, body: shellBody });
             } catch (err) {
                 return await page(req, res, err.status || 503, { actor, shell: true, title: 'Forum unavailable', path: req.path, active: 'servers', robots: 'noindex', body: `<h1>Forum unavailable</h1><p>${esc(err.message)}</p><p><a href="/s/${esc(server.slug)}">${esc(server.name)}</a></p>` });
             }

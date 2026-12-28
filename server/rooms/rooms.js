@@ -141,6 +141,19 @@ async function bySlug(slug) {
 }
 
 /**
+ * Whether a page of `room` counts its opens in Media now (the page's data-ov-view-open markers, server/web/pages.js and
+ * server/web/server-pages.js): a public room that is not a Vibe chat, and for a server's channel a public server too.
+ * The room sockets carry it (room_joined, room_access), so a page left open when the room or its server is made
+ * private stops reporting at once, whatever the reader's role (review of #942, point 2).
+ */
+async function viewsCounted(room) {
+    if (!room || room.visibility !== 'public' || room.archived_at || Number(room.assistant) === 1) return false;
+    if (!room.server_id) return true;
+    const server = await db.get('SELECT visibility FROM chat_servers WHERE id = ? AND archived_at IS NULL', [room.server_id]);
+    return !!server && server.visibility === 'public';
+}
+
+/**
  * What `user` may do in `room`: { role, read, post, join, talk, moderate, manage } — the matrix above.
  * `join` and `talk` are the room's call (call rooms only).
  */
@@ -895,7 +908,7 @@ module.exports = {
     LIMITS,
     isWorkspace, isStaffRoom,
     postAsAi,
-    ensureSchema, create, list, bySlug, access, join, leave, post, editMessage, history, historyPage, markRead, deleteMessage, setRole, update, setLinkPreviews, members, publicRoom, messageById,
+    ensureSchema, create, list, bySlug, access, viewsCounted, join, leave, post, editMessage, history, historyPage, markRead, deleteMessage, setRole, update, setLinkPreviews, members, publicRoom, messageById,
     attach, detach, attachments, joinRoleOf, unreadTotal, isStaff, siteBanned, insightOn, POSTERS, TALKERS,
     RoomError, SLUG_RE, KINDS, ROLES, KIND_ROLES, JOIN_ROLE, JOIN_ROLES_CALL, ATTACH_SERVICES, _reset,
 };

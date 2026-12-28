@@ -18,6 +18,18 @@
     if (!ref || !window.OpenVibeViews || typeof window.OpenVibeViews.chat !== 'function') return;
     try { window.OpenVibeViews.chat(ref); } catch (e) { /* view counting is optional */ }
   }
+  // The room or its server was made private while this page is open (the room socket's counted: false, on joining and
+  // on every access change): the page's opens stop at once. Without its data-ov-view-open markers ov-views.js stops the
+  // room's and the server's opens (one last sample of the time seen so far), and a post records no chatter either.
+  // A member keeps their role, so nothing else reloads the page; a private room's page never reports again.
+  function stopViewOpens() {
+    cfg.openRef = null;
+    var marked = document.querySelectorAll ? document.querySelectorAll('[data-ov-view-open]') : [];
+    for (var i = 0; i < marked.length; i++) {
+      marked[i].removeAttribute('data-ov-view-site');
+      marked[i].removeAttribute('data-ov-view-open');
+    }
+  }
   // With this file running, a message's delete button waits for a tap on the message on a touch screen (chat.css).
   if (document.documentElement && document.documentElement.classList) document.documentElement.classList.add('oc-js');
   // The icons the server draws (server/web/icons.js), for controls made here: constant markup, never user text.
@@ -2586,6 +2598,7 @@
         var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
         if (m.type === 'room_joined') {
           if (live) live.hidden = false;
+          if (m.counted === false) stopViewOpens();
           // A server that does not answer sends by their ref (the previous release, during a deploy or after a
           // rollback) would never settle one: they are not kept for it, or each stored one would be listed as not confirmed.
           answered = !!m.answers_by_ref;
@@ -2613,11 +2626,15 @@
           // Stored, though the room's broadcast may not have come (a read failed after it was stored): fetch it by id.
           recoverRoomMessage(Number(m.id));
         } else if (m.type === 'room_error' && m.message) {
+          // The room is gone or private to this reader (joining again after it changed): its opens stop as on room_left.
+          if (m.code === 'rooms.not_found') stopViewOpens();
           settle(m.ref, m);
           showError(m.message);
         } else if (m.type === 'room_left') {
+          stopViewOpens();
           showError('You can no longer read this room.'); setTimeout(function () { location.href = cfg.back || '/rooms'; }, 1500);
         } else if (m.type === 'room_access' && m.room === cfg.room && m.can) {
+          if (m.counted === false) stopViewOpens();
           // Your role changed (a moderator made you a member, a speaker, a viewer…): the page shows what you may do now.
           if (!!m.can.post !== !!cfg.post || !!m.can.moderate !== !!cfg.moderate || (m.role || null) !== (cfg.role || null)) {
             cfg.moderate = !!m.can.moderate; cfg.post = !!m.can.post;
@@ -2754,6 +2771,27 @@
     if (unread) { var dot = el('span', 'oc-dot', unread > 9 ? '9+' : String(unread)); dot.setAttribute('aria-label', unread + ' new'); sub.appendChild(dot); }
     main.appendChild(top); main.appendChild(sub); a.appendChild(main); li.appendChild(a);
     return li;
+  }
+  // A forum channel's page (server/web/server-pages.js) has no room feed but carries the room's and the server's view
+  // markers: a socket that only follows the room's access stops them when the room or its server is made private,
+  // or when this reader may no longer read it (review of #942, point 2).
+  function watchRoomViews() {
+    var delay = 1000, done = false;
+    function connect() {
+      if (done || typeof WebSocket !== 'function') return;
+      var ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
+      ws.onopen = function () { delay = 1000; ws.send(JSON.stringify({ type: 'join_room', room: cfg.watch, token: sessionToken() })); };
+      ws.onmessage = function (ev) {
+        var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+        var stop = ((m.type === 'room_joined' || m.type === 'room_access') && m.room === cfg.watch && m.counted === false)
+          || m.type === 'room_left' || (m.type === 'room_error' && m.code === 'rooms.not_found');
+        if (!stop) return;
+        done = true; stopViewOpens();
+        try { ws.close(); } catch (e) { /* closing */ }
+      };
+      ws.onclose = function () { if (!done) { setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); } };
+    }
+    connect();
   }
   function startInbox() {
     var list = document.getElementById('oc-convs');
@@ -3100,4 +3138,5 @@
   else if (cfg.view === 'dm') startDm();
   else if (cfg.view === 'room') { startRoom(); startPictureForm(); }
   else if (cfg.view === 'inbox') startInbox();
+  else if (cfg.watch) watchRoomViews();
 })();

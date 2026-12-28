@@ -849,7 +849,9 @@ class ChatServer {
                 // answers_by_ref: this release answers every room_message that carries a ref (room_sent or room_error with
                 // the ref), so the page may keep a send until its answer. The previous release does not say it and never
                 // answers by ref; a page keeping sends for it would list every stored one as not confirmed.
-                this.sendTo(ws, { type: 'room_joined', room: room.slug, kind: a.kind, role: a.role, subject: client.user?.subject_id || null, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk }, answers_by_ref: true });
+                // counted: whether the room's page still reports its opens to Media (rooms.viewsCounted); a page that
+                // comes back to a room or server made private while it was away stops its view markers.
+                this.sendTo(ws, { type: 'room_joined', room: room.slug, kind: a.kind, role: a.role, subject: client.user?.subject_id || null, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk }, answers_by_ref: true, counted: await rooms.viewsCounted(room) });
                 // An ended party has no timeline or remote to follow: a page that (re)joins one, such as a tab left
                 // open whose socket came back after End, is told so and stops offering controls.
                 const endedAt = room.kind === 'party' ? await this._partyEndedAt(room.id) : null;
@@ -3861,12 +3863,16 @@ class ChatServer {
     async refreshRoomAccess(room) {
         const rooms = require('../rooms/rooms');
         let n = 0;
+        // counted: whether the room's page still reports its opens to Media. A member who keeps reading a room or a
+        // server just made private keeps their role, so nothing else on the page changes; the page stops its view
+        // markers on counted: false (public/web/chat.js) and sends no further open time for the room or the server.
+        const counted = room ? await rooms.viewsCounted(room) : false;
         for (const [ws, client] of this.clients) {
             if (!room || client.roomId !== room.id) continue;
             const a = await rooms.access(room, client.user || null);
             n++;
             if (!a.read) { client.roomId = null; client.roomSlug = null; this.sendTo(ws, { type: 'room_left', reason: 'removed' }); continue; }
-            this.sendTo(ws, { type: 'room_access', room: room.slug, kind: a.kind, role: a.role, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk } });
+            this.sendTo(ws, { type: 'room_access', room: room.slug, kind: a.kind, role: a.role, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk }, counted });
         }
         await this._afterPresence(room.id, room.slug);
         return n;
