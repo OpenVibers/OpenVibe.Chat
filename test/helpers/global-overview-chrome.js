@@ -1,8 +1,9 @@
 'use strict';
-// The Global overview's one contract, checked on actual, fully routed Global pages: with scripts the banner and the
-// desktop sparkle open the one Global overview & timeline dialog (public/web/global-timeline.js) and the inline panel
-// stays shut behind it; scripts off must still leave an interactive native summary; a resident frame must not depend
-// on its host to install the overview.
+// The Global overview's one contract, checked on actual, fully routed Global pages: with scripts the banner (Global's
+// quiet line under the head, insight-block dayStrip) and the desktop sparkle open the one Global overview & timeline
+// dialog (public/web/global-timeline.js) and the inline panel stays shut behind it; scripts off, the quiet line still
+// reads and an interactive native summary stays at every width; a resident frame must not depend on its host to install
+// the overview.
 // Signed in and signed out, direct (the plain page for a guest, the app for a member) and framed. No external browser DNS.
 // The matrix is split across test/global-overview-*-chrome.test.js so each file stays well inside the runner's 60 s.
 const assert = require('node:assert/strict');
@@ -46,7 +47,8 @@ const inspect = '(' + function (s) {
         bannerHeight: banner?.getBoundingClientRect().height, hasOverview: Boolean(panel), hasDialog: Boolean(dialog),
         bannerControls: banner?.getAttribute('aria-controls'), panelId: panel?.id,
         expanded: banner?.getAttribute('aria-expanded'),
-        title: document.querySelector('#oc-h')?.innerText.trim(),
+        // The plain page's heading also holds the live dot (main #1194); the title is the text before it.
+        title: (() => { const h = document.querySelector('#oc-h'), live = h?.querySelector('.oc-live'); return h?.innerText.replace(live?.innerText || '', '').trim(); })(),
         embedded: document.body.classList.contains('oc-embedded'), scripted: document.documentElement.classList.contains('oc-js'),
         app: Boolean(document.querySelector('.oc-global-toolbar')),
         width: innerWidth,
@@ -58,10 +60,12 @@ async function key(page, name, vk) {
         ...(name === 'Enter' ? { text: '\r' } : {}) });
     await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code: name, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
 }
-// A real pointer press on the banner's leading icon (clear of a desktop overview, which sits at the right). The
-// frame fills the host page from its top-left corner, so its coordinates are the page's.
+// A real pointer press on the banner's leading label (clear of a desktop overview, which sits at the right), near its
+// top: on a phone the open sheet may cover the lower part of the line (the plain page's filters sit on a second row
+// above it), and a person presses the part they can still see. The frame fills the host page from its top-left corner,
+// so its coordinates are the page's.
 async function tapBanner(page, view) {
-    const at = await view('(function () { const r = document.querySelector("[data-oc-ticker]").getBoundingClientRect(); return { x: r.left + 20, y: r.top + r.height / 2 }; })()');
+    const at = await view('(function () { const r = document.querySelector("[data-oc-ticker]").getBoundingClientRect(); return { x: r.left + 20, y: r.top + Math.min(10, r.height / 2) }; })()');
     for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
 }
 
@@ -100,7 +104,9 @@ async function run(label, steps) {
         await new Promise(resolve => booking.listen(0, '127.0.0.1', resolve));
         const chatPort = booking.address().port;
         await new Promise(resolve => booking.close(resolve));
-        h = await boot({ env: { ...standaloneDb, ALLOWED_ORIGINS: parent, PORT: String(chatPort), CHAT_WEB_URL: 'http://127.0.0.1:' + chatPort, LIVE_TIMEOUT_MS: '15000' } });
+        // The archive off: the quiet line opens the overview instead of linking to the Full day page
+        // (insight-block dayStrip; the archive-on case is test/global-overview-archive-chrome.test.js).
+        h = await boot({ env: { ...standaloneDb, ALLOWED_ORIGINS: parent, PORT: String(chatPort), CHAT_WEB_URL: 'http://127.0.0.1:' + chatPort, LIVE_TIMEOUT_MS: '15000', CHAT_ARCHIVE_PAGES: '0' } });
         const me = h.addUser('overviewtest', { display_name: 'Overview Tester', subject: ids.newId('user') });
         h.netModules.subjects.add(me.subject_id);
         await h.ctx.upsertUser(h.live.users.get(me.id));
@@ -134,7 +140,9 @@ async function run(label, steps) {
             }
             assert.ok(!(state === 'empty' && seeded.size), label + ': empty cells run before anything is stored');
             for (const js of scriptModes) for (const [theme, scheme] of Object.entries(themes)) for (const who of ['member', 'guest']) {
-                const useBanner = js && state !== 'empty';
+                // A day with a moment or a mood has the quiet line (readable without scripts too); only scripts make it the opener.
+                const hasLine = state !== 'empty';
+                const useBanner = js && hasLine;
                 const vars = BUILTIN_THEMES.find(x => x.id === theme).variables;
                 const ctx = await chrome.newContext();
                 let page;
@@ -157,7 +165,7 @@ async function run(label, steps) {
                             assert.equal(ready.app, who === 'member' || framed, context + ' a member and a frame get the app, a guest on Chat the plain page');
                             assert.ok(ready.hasOverview, context + ' mounted overview panel');
                             assert.ok(ready.hasDialog, context + ' the overview & timeline dialog is mounted');
-                            assert.equal(ready.banner, useBanner, 'the actual chat script reveals a banner when present');
+                            assert.equal(ready.banner, hasLine, context + ' the quiet line shows when the day has a moment or a mood');
                         }, { timeout: 20000 });
                         // Without page JavaScript the actual theme loader is disabled, too. Apply only the
                         // real Shared CSS palette through DevTools, without enabling app scripts.
@@ -170,7 +178,7 @@ async function run(label, steps) {
                             assert.equal(start.width, width, cell + ' CSS viewport');
                             assert.equal(start.title, width < 600 ? 'Global' : 'Global chat', cell + ' heading breakpoint');
                             assert.equal(start.summary, !useBanner || width >= 900, cell + ' native overview opener stays until replacement is active');
-                            assert.equal(start.banner, useBanner, cell + ' no dead banner before script binds');
+                            assert.equal(start.banner, hasLine, cell + ' the quiet line reads at every width');
                             if (useBanner) {
                                 if (width < 900) assert.ok(start.bannerHeight >= 44, cell + ' banner must be at least 44px tall (got ' + start.bannerHeight + ')');
                                 assert.equal(start.bannerControls, selectors.dialog.slice(1), cell + ' banner identifies the dialog it opens');

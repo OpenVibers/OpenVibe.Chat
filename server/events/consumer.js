@@ -51,7 +51,7 @@ const ctx = require('../live-context');
 
 const CONSUMER = 'chat';
 const INBOX_TABLE = 'chat_event_inbox';
-const TOPICS = Object.freeze(['live.release.deployed', 'network.module.updated', 'network.user.token_valid_after', 'vip.membership.changed', 'network.block.changed', 'network.ai_training.changed', 'network.account.export_requested', 'network.account.deleted']);
+const TOPICS = Object.freeze(['quest.completed', 'live.release.deployed', 'network.module.updated', 'network.user.token_valid_after', 'vip.membership.changed', 'network.block.changed', 'network.ai_training.changed', 'network.account.export_requested', 'network.account.deleted']);
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const EVENT_ID_RE = /^evt_[0-9A-HJKMNP-TV-Z]{26}$/;
 const INBOX_KEEP_MS = 35 * 24 * 3600 * 1000;       // Events keeps events 30 days: nothing older can be redelivered
@@ -71,6 +71,7 @@ function createEventsConsumer({ chatServer, secrets = [], now = () => Date.now()
      * recorded), or the synchronous work to run inside the inbox transaction.
      */
     function plan(event) {
+        if (event.event_type === 'quest.completed') return () => require('../chat/quest-notice').apply({ db, chatServer, event });
         if (event.event_type === 'live.release.deployed') {
             const rel = deployNotice.releaseFrom(event, { now: now(), maxAgeMs: releaseMaxAgeMs });
             if (typeof rel === 'string') return rel;

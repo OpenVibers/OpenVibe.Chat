@@ -43,6 +43,7 @@ console.error = () => {};
 const tts = require('../server/chat/tts-engine');
 
 (async () => {
+    await require('../server/db/database').initDb();
     // Paid synthesis binds to the chatter (batch 7): a verified subject rides as on_behalf_of.
     const CHATTER = 'usr_01M9PEV4SRA6K394AM27781Q4X';
     const google = await tts.synthesize('Ladies and gentlemen', 'voice_vegas', 'josh', null, CHATTER);

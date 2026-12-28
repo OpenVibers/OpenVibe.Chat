@@ -5,12 +5,15 @@
 // servers and rooms, /messages, /settings and the SEO-7 gated pages stay noindex and have none.
 // /vibe, /developers and /updates are public pages too: each named a twin in its head and Link header that answered
 // 404 (11-03, tools/llms-twins-probe.js).
+// The public chat log's pages too (server/archive/pages.js): the index, a day of Global, a room, a channel or a relay, a person,
+// one line. Search, /logs/mine and the staff's pages have none.
+const LOG_PATH_RE = /^\/logs(?:$|\/(?:global\/[^/]+|relay\/[^/]+(?:\/[^/]+)?\/[^/]+|rooms\/[^/]+(?:\/[^/]+)?\/[^/]+|@[^/]+\/[^/]+|u\/[^/]+|m\/[^/]+)$)/;
 const PUBLIC_PATH_RE = /^\/(?:$|servers$|rooms$|vibe$|developers$|updates$|s\/[a-z0-9-]+(?:\/[a-z0-9-]+)?$|r\/[a-z0-9-]+$)/i;
 
 /** An anonymous GET request for one path, as the router's handlers expect it. */
 function anonymousRequest(path, query = '') {
     const req = {
-        method: 'GET', url: path + query, originalUrl: path + query, path, params: {}, query: {},
+        method: 'GET', inProcessTwin: true, url: path + query, originalUrl: path + query, path, params: {}, query: {},
         headers: { accept: 'text/html', host: 'openvibe.chat' }, cookies: {},
         protocol: 'https', secure: true, ip: '127.0.0.1', ips: [], subdomains: [], hostname: 'openvibe.chat',
         get(name) { return this.headers[String(name || '').toLowerCase()] || ''; },
@@ -64,10 +67,11 @@ function captureResponse() {
     return res;
 }
 
-function createAgentPages({ router }) {
+function createAgentPages({ router, logs = null }) {
     async function renderPublicPage(path) {
         const p = String(path || '/').replace(/\/+$/, '') || '/';
-        if (!PUBLIC_PATH_RE.test(p)) return null;
+        const pages = PUBLIC_PATH_RE.test(p) ? router : logs && LOG_PATH_RE.test(p) ? logs : null;
+        if (!pages) return null;
         const req = anonymousRequest(p);
         const res = captureResponse();
         await new Promise((resolve) => {
@@ -77,7 +81,7 @@ function createAgentPages({ router }) {
             res.send = (body) => { send(body); finish(); return res; };
             const redirect = res.redirect.bind(res);
             res.redirect = (code, url) => { redirect(code, url); finish(); return res; };
-            try { router(req, res, () => finish()); } catch { finish(); }
+            try { pages(req, res, () => finish()); } catch { finish(); }
             // A handler that never answers must not hold the twin: the caller gets a 404 instead.
             const timer = setTimeout(finish, 5000);
             if (timer.unref) timer.unref();
@@ -93,4 +97,4 @@ function createAgentPages({ router }) {
     return { renderPublicPage };
 }
 
-module.exports = { createAgentPages, PUBLIC_PATH_RE, anonymousRequest, captureResponse };
+module.exports = { createAgentPages, PUBLIC_PATH_RE, LOG_PATH_RE, anonymousRequest, captureResponse };

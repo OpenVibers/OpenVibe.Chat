@@ -1110,9 +1110,13 @@ class ChatServer {
      *           hiddenCount: N, online: N } (online counts the named people who are online or live).
      */
     async getUserList(streamId, viewerSubject = null) {
+        return this._userListFor(await this._userListMembers(streamId), viewerSubject);
+    }
+
+    /** The people in a stream (or global), without presence: built once and shared by every viewer's list. */
+    async _userListMembers(streamId) {
         const seen = new Set();
         const logged = [];
-        const subjects = new Map();
         let anonCount = 0, hiddenCount = 0;
         for (const [, c] of this.clients) {
             if (c.streamId !== streamId) continue;
@@ -1129,17 +1133,22 @@ class ChatServer {
                     role: c.user.role,
                     subject: subject || null,
                 });
-                if (subject) subjects.set(c.user.username, subject);
             } else if (c.anonId) {
                 if (seen.has(c.anonId)) continue;
                 seen.add(c.anonId);
                 anonCount++;
             }
         }
-        // The Network answers each viewer separately (a stranger's state is never disclosed), so a member
-        // list is built for the person who asked; the read is cached 30 s per viewer and member set.
-        const seenPresence = await presence.forViewer(viewerSubject, [...subjects.values()]);
-        for (const u of logged) u.presence = seenPresence.get(subjects.get(u.username)) || null;
+        return { logged, anonCount, hiddenCount };
+    }
+
+    /** One viewer's copy of the member list, with the presence the Network lets this viewer see. */
+    async _userListFor(members, viewerSubject) {
+        // The Network answers each viewer separately (a stranger's state is never disclosed), so presence is read for
+        // the person who asked; it is cached 30 s per viewer and person.
+        const seenPresence = await presence.forViewer(viewerSubject, members.logged.map((u) => u.subject).filter(Boolean));
+        const logged = members.logged.map((u) => ({ ...u, presence: (u.subject && seenPresence.get(u.subject)) || null }));
+        const { anonCount, hiddenCount } = members;
         // Online and live first, then away/dnd, then everyone else; roles and names keep the order inside a group.
         const stateRank = (u) => {
             const state = u.presence ? (u.presence.live ? 'live' : u.presence.state) : null;
@@ -2901,12 +2910,34 @@ class ChatServer {
         // The same clip, in the voice the person equipped, on the speaker of the robot the channel is bound to (12-02),
         // a channel's !sound and a soundboard clip as well (12-03, the owner: "I don't think sound commands work on the
         // robot"), and a Mod's skip of the clip playing, or a clear, stops it there too.
-        if (owner && payload && payload.type === 'tts-audio') ctx.effects.robotSpeech(owner, payload);
+        if (owner && payload && payload.type === 'tts-audio') this._robotSpeech(owner, streamId, payload);
         else if (owner && payload && payload.type === 'soundboard-audio') this._robotSound(owner, payload);
         else if (owner && payload && (payload.type === 'audio-skip' || payload.type === 'audio-clear')) ctx.effects.robotSpeech(owner, { skip: true });
         if (streamId) return await this.broadcastToChannelRoom(owner, streamId, payload);
         if (channelUserId) await this.broadcastToChannelRoom(channelUserId, null, payload);
         return undefined;
+    }
+
+    /**
+     * A line's clip on the channel's robot. A robot has no device voice: a line the room reads with its own device voice
+     * (the chatter's AI allowance is spent, ./speech-allowance.js) is rendered here in the voice's local stand-in, as it
+     * sounded before the pause, and never asks Exchange (no paying subject). Never awaited by the room and never throws.
+     */
+    async _robotSpeech(owner, streamId, payload) {
+        try {
+            if (payload.audio || payload.engine !== 'browser') return await ctx.effects.robotSpeech(owner, payload);
+            const local = await ttsEngine.synthesize(payload.message, payload.voiceId || undefined, payload.username, await this._ttsMaxLength(streamId));
+            if (!local || !local.audio) return null;
+            return await ctx.effects.robotSpeech(owner, { ...payload, audio: local.audio, mimeType: local.mimeType });
+        } catch (err) {
+            console.warn(`[TTS] robot speech: ${String(err.message || '').slice(0, 160)}`);
+            return null;
+        }
+    }
+
+    /** The channel's configured TTS length (streamers can raise it up to 1200); undefined uses the site default. */
+    async _ttsMaxLength(streamId) {
+        try { return Number((await this._getChannelChatSettings(streamId)).tts_max_length) || undefined; } catch { return undefined; }
     }
 
     // streamId may be null for OFFLINE channel chat — pass channelUserId instead and
@@ -2993,8 +3024,7 @@ class ChatServer {
         // Honor the channel's configured TTS length (streamers can raise it up to 1200);
         // falls back to the site default when unset. Without this the server synth always
         // truncated at the global 200 even when the channel allowed more.
-        let ttsMaxOverride;
-        try { ttsMaxOverride = Number((await this._getChannelChatSettings(p.streamId)).tts_max_length) || undefined; } catch { /* use engine default */ }
+        const ttsMaxOverride = await this._ttsMaxLength(p.streamId);
 
         let result;
         // An admin-set voice wins over everything (12-02: it applied only to chatters with no equipped voice while
@@ -3030,6 +3060,9 @@ class ChatServer {
                 voiceName: result.voiceName,
                 voiceId: result.voiceId,
                 fallback: result.fallback || false,
+                code: result.code,
+                retryAt: result.retryAt,
+                notice: result.notice,
                 source_platform: p.sourcePlatform || undefined,
                 timestamp: new Date().toISOString(),
             },
@@ -4026,14 +4059,38 @@ class ChatServer {
         if (!this._usersListTimers) this._usersListTimers = new Map();
         this._usersListTimers.set(key, setTimeout(async () => {
             this._usersListTimers.delete(key);
-            // Presence is per viewer (the Network decides what this person may see), so the list is built
-            // once per signed-in viewer subject and shared by that viewer's tabs.
-            const byViewer = new Map();
-            for (const [ws, client] of this.clients) {
-                if (client.streamId !== streamId || ws.readyState !== WebSocket.OPEN) continue;
-                const viewer = (client.user && client.user.subject_id) || null;
-                if (!byViewer.has(viewer)) byViewer.set(viewer, await this.getUserList(streamId, viewer));
-                try { ws.send(JSON.stringify({ type: 'users-list', users: byViewer.get(viewer) })); } catch {}
+            // A list waits on Network while the next one may already be built: each build of this stream's list
+            // takes a number, and one that finishes after a newer build has gone out is dropped, so a slow read
+            // never puts back someone who has left.
+            if (!this._usersListFences) this._usersListFences = new Map();
+            let fence = this._usersListFences.get(key);
+            if (!fence) this._usersListFences.set(key, fence = { started: 0, published: 0, open: 0 });
+            const gen = ++fence.started;
+            fence.open += 1;
+            try {
+                // The members are gathered once; presence is per viewer (the Network decides what this person may
+                // see), read for every signed-in viewer at once and shared by that viewer's tabs.
+                const viewerOf = (client) => (client.user && client.user.subject_id) || null;
+                const viewers = new Set();
+                for (const [ws, client] of this.clients) {
+                    if (client.streamId === streamId && ws.readyState === WebSocket.OPEN) viewers.add(viewerOf(client));
+                }
+                if (!viewers.size) return;
+                const members = await this._userListMembers(streamId);
+                const byViewer = new Map(await Promise.all([...viewers].map(async (v) => [v, await this._userListFor(members, v)])));
+                if (gen < fence.published) return;
+                fence.published = gen;
+                // Sent to whoever is still here as the same person: a socket that left, moved or changed account
+                // meanwhile gets no list built for someone else.
+                for (const [ws, client] of this.clients) {
+                    if (client.streamId !== streamId || ws.readyState !== WebSocket.OPEN) continue;
+                    const users = byViewer.get(viewerOf(client));
+                    if (!users) continue;
+                    try { ws.send(JSON.stringify({ type: 'users-list', users })); } catch {}
+                }
+            } finally {
+                fence.open -= 1;
+                if (!fence.open && this._usersListFences.get(key) === fence) this._usersListFences.delete(key);
             }
         }, 500));
     }

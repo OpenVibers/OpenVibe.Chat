@@ -87,9 +87,12 @@ router.post('/speak', guard, async (req, res) => {
         const own = !!body.own;
         const voice = typeof body.voice === 'string' ? body.voice : '';
         // The person's own voice comes from their own saved voice settings; a site voice comes from the catalogue.
-        const result = own
+        let result = own
             ? await ttsEngine.synthesizeUserVoice(text, req.principal.person, req.principal.person)
             : await ttsEngine.synthesize(text, voice || undefined, req.principal.person, undefined, req.principal.person);
+        // Machine clients consume audio files. Omitting the paying subject selects
+        // the existing local voice, without asking Exchange again.
+        if (result?.engine === 'browser') result = await ttsEngine.synthesize(text, voice || undefined, req.principal.person);
         if (!result) return res.status(503).json({ error: 'The voice is unavailable', code: 'voice_unavailable' });
         res.set('Cache-Control', 'no-store');
         res.json({ audio: result.audio, mime_type: result.mimeType, rate: 48000, voice_id: result.voiceId || voice || null });

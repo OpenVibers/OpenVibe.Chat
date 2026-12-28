@@ -609,8 +609,8 @@ html.oc-shell-channel .oc-embedded .oc-app > .oc-side { display: none; }
 
 /* The Global toolbar stays together in the app and in Live's narrow embed, without a second title row. */
 .oc-col-main > .oc-global-toolbar {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 54px;
-  padding: 4px clamp(6px, 1vw, 16px); background: color-mix(in srgb, var(--oc-panel) 74%, transparent);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; min-height: 52px;
+  padding: 2px clamp(6px, 1vw, 16px); background: color-mix(in srgb, var(--oc-panel) 74%, transparent);
 }
 .oc-global-toolbar > .oc-global-identity { display: flex; flex: 1; min-width: max-content; align-items: center; gap: 7px; }
 .oc-global-toolbar .oc-chan-title { display: block; flex: none; font-size: clamp(.89rem, 3.9vw, 1.05rem); overflow-wrap: normal; white-space: nowrap; }

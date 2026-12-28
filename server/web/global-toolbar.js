@@ -9,7 +9,7 @@ function globalTitle() {
     return 'Global<span class="oc-global-title-tail"> chat</span>';
 }
 
-function globalToolbar({ me, insight, navOpen = false }) {
+function globalToolbar({ me, insight, navOpen = false, filters = "" }) {
     const self = me
         ? '<span class="oc-global-self" data-oc-self-subject="' + esc(me.subject_id || '') + '">' + initials(me.display_name || me.username, null, { avatarUrl: me.avatar_url }) + '</span>'
         : '';
@@ -24,7 +24,7 @@ function globalToolbar({ me, insight, navOpen = false }) {
         + self + '<span class="oc-here-faces" aria-hidden="true"></span><span class="oc-global-people" aria-hidden="true">' + IC.members + '</span><span class="oc-here-n"></span></button>'
         + (insight ? insightBlock(insight, { spark: true }) : '')
         + (me ? '<a class="oc-icon-btn" href="/settings" aria-label="Chat settings" title="Chat settings">' + IC.gear + '</a>' : '')
-        + '</div></header>';
+        + '</div>' + filters + '</header>';
 }
 
 function globalNavigation() {

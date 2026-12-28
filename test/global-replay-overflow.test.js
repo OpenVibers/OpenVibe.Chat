@@ -24,6 +24,7 @@ function harness() {
     assert.ok(Number.isSafeInteger(limit) && limit > 0);
     const ctx = vm.createContext({
         joined: true, replay: null, replayLimit: limit, latest: 10,
+        cfg: {}, form: null, input: null,   // the page's identity (#1169): drawn for nobody, no box
         clearTimeout, setTimeout, eventOf: () => null, resolveReplies: () => {}, reads: { seen() {} },
         feed: { querySelector(selector) {
             const match = /^\[data-id="(\d+)"\]$/.exec(selector);
