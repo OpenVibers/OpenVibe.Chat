@@ -6,14 +6,32 @@
 // /vibe, /developers and /updates are public pages too: each named a twin in its head and Link header that answered
 // 404 (11-03, tools/llms-twins-probe.js).
 // The public chat log's pages too (server/archive/pages.js): the index, a day of Global, a room, a channel or a relay, a person,
-// one line. Search, /logs/mine and the staff's pages have none.
-const LOG_PATH_RE = /^\/logs(?:$|\/(?:global\/[^/]+|relay\/[^/]+(?:\/[^/]+)?\/[^/]+|rooms\/[^/]+(?:\/[^/]+)?\/[^/]+|@[^/]+\/[^/]+|u\/[^/]+|m\/[^/]+)$)/;
+// one line. Search, /logs/mine and the staff's pages have none. Express routes /LOGS/… as /logs/… (it is not case-sensitive),
+// so these read it the same way.
+const LOG_PATH_RE = /^\/logs(?:$|\/(?:global\/[^/]+|relay\/[^/]+(?:\/[^/]+)?\/[^/]+|rooms\/[^/]+(?:\/[^/]+)?\/[^/]+|@[^/]+\/[^/]+|u\/[^/]+|m\/[^/]+)$)/i;
+// Any address of the log: one that is not a page above (search, /logs/mine, the staff's pages) has no Markdown form.
+const LOG_AREA_RE = /^\/logs(?:$|\/)/i;
+// The answer "this log address has no Markdown form", given in-process (app.js answers it with a Markdown 404). Before, a log
+// page that was not there went on to the layer's second read of it over HTTP: the reader's request counted twice against the
+// log's limit (a missing line's .md was refused after 60, its page after 120) and the archive was read twice.
+const NO_TWIN = 'chat.log.no_twin';
+const noTwin = () => Object.assign(new Error('no Markdown form of this log address'), { code: NO_TWIN, status: 404 });
 const PUBLIC_PATH_RE = /^\/(?:$|servers$|rooms$|vibe$|developers$|updates$|s\/[a-z0-9-]+(?:\/[a-z0-9-]+)?$|r\/[a-z0-9-]+$)/i;
+
+// The query as Express reads it for the page itself (express.query() is the app's default 'extended' parser): a repeated
+// selector is the same list in a page and in its Markdown copy. Before, the copy kept only the last of them.
+const expressQuery = require('express').query();
+function parseQuery(query) {
+    const req = { url: `/${query || ''}` };
+    expressQuery(req, null, () => {});
+    return req.query;
+}
 
 /** An anonymous GET request for one path, as the router's handlers expect it. */
 function anonymousRequest(path, query = '') {
     const req = {
-        method: 'GET', inProcessTwin: true, url: path + query, originalUrl: path + query, path, params: {}, query: {},
+        method: 'GET', inProcessTwin: true, url: path + query, originalUrl: path + query, path, params: {},
+        query: parseQuery(query),
         headers: { accept: 'text/html', host: 'openvibe.chat' }, cookies: {},
         protocol: 'https', secure: true, ip: '127.0.0.1', ips: [], subdomains: [], hostname: 'openvibe.chat',
         get(name) { return this.headers[String(name || '').toLowerCase()] || ''; },
@@ -68,33 +86,45 @@ function captureResponse() {
 }
 
 function createAgentPages({ router, logs = null }) {
-    async function renderPublicPage(path) {
+    // render(path, { query }): the layer gives the address's own query (without format=markdown). A log page reads it (a
+    // person's ?platform=, a day's ?cursor=): without it the copy of /logs/u/x?platform=kick was every platform's x, under
+    // a canonical address that named Kick. The site's other pages are drawn from their path alone, as before.
+    async function renderPublicPage(path, { query = null } = {}) {
         const p = String(path || '/').replace(/\/+$/, '') || '/';
         const pages = PUBLIC_PATH_RE.test(p) ? router : logs && LOG_PATH_RE.test(p) ? logs : null;
+        if (!pages && logs && LOG_AREA_RE.test(p)) throw noTwin();
         if (!pages) return null;
-        const req = anonymousRequest(p);
+        const qs = pages === logs && query ? new URLSearchParams(query).toString() : '';
+        // A person whose name ends in ".md" has the page /logs/u/<name>.md/ (archive/look.js personPath).
+        const req = anonymousRequest(pages === logs && p.endsWith('.md') ? `${p}/` : p, qs ? `?${qs}` : '');
         const res = captureResponse();
+        let failed = null, answered = false;
         await new Promise((resolve) => {
             let settled = false;
-            const finish = () => { if (!settled) { settled = true; resolve(); } };
+            const finish = () => { if (!settled) { settled = true; answered = true; resolve(); } };
             const send = res.send.bind(res);
             res.send = (body) => { send(body); finish(); return res; };
             const redirect = res.redirect.bind(res);
             res.redirect = (code, url) => { redirect(code, url); finish(); return res; };
-            try { pages(req, res, () => finish()); } catch { finish(); }
+            // A page whose read failed is not a page that is not there: the error goes on to the site's error answer (a 500),
+            // not to a 404 that tells a crawler the page is gone.
+            try { pages(req, res, (err) => { if (err && !settled) failed = err; finish(); }); } catch (err) { if (!settled) failed = err; finish(); }
             // A handler that never answers must not hold the twin: the caller gets a 404 instead.
-            const timer = setTimeout(finish, 5000);
+            const timer = setTimeout(() => { if (!settled) { settled = true; resolve(); } }, 5000);
             if (timer.unref) timer.unref();
         });
-        if (res.statusCode !== 200 || res.body == null) return null;
+        if (failed) throw failed;
+        // A log page that answered is the whole answer; one that has not answered in time is left to the layer's own read.
+        const none = () => { if (pages === logs && answered) throw noTwin(); return null; };
+        if (res.statusCode !== 200 || res.body == null) return none();
         const html = Buffer.isBuffer(res.body) ? res.body.toString('utf8') : String(res.body);
-        if (!/^text\/html/i.test(String(res.headers['Content-Type'] || ''))) return null;
+        if (!/^text\/html/i.test(String(res.headers['Content-Type'] || ''))) return none();
         // The page's own answer decides whether it is public: gated and private pages are noindex.
-        if (!/<meta\s+name=["']robots["']\s+content=["']index/i.test(html)) return null;
+        if (!/<meta\s+name=["']robots["']\s+content=["']index/i.test(html)) return none();
         return { html };
     }
 
     return { renderPublicPage };
 }
 
-module.exports = { createAgentPages, PUBLIC_PATH_RE, LOG_PATH_RE, anonymousRequest, captureResponse };
+module.exports = { createAgentPages, PUBLIC_PATH_RE, LOG_PATH_RE, NO_TWIN, anonymousRequest, captureResponse };

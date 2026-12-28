@@ -41,7 +41,7 @@ const seo = require('openvibe-shared/seo');
 const { renderPage, esc } = require('../web/layout');
 const {
     CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
-    platformMark, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts,
+    platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts,
 } = require('./look');
 const { createChatArchive, timeBound, LOG_OFF_SETTLE_MIN } = require('./archive');
 const { createBlackouts, MIN, MAX, BAR } = require('./blackouts');
@@ -90,9 +90,12 @@ function shiftDay(day, delta) {
 const todayUtc = () => new Date().toISOString().slice(0, 10);
 /** Inclusive UTC bounds for one day, in the ISO form the archive's ov_ts reads, to the microsecond it keeps. */
 const dayBounds = (day) => ({ after: `${day}T00:00:00.000000Z`, before: `${day}T23:59:59.999999Z` });
+/** One selector of a page's address (?platform=, ?cursor=, ?tz=). Given twice (?platform=youtube&platform=kick) it is its
+ * first value, as the page's Markdown copy reads it too: before, the page read "youtube,kick" (nobody) and the copy the last. */
+const one = (v) => (Array.isArray(v) ? v[0] : v);
 /** A reader-supplied IANA zone (?tz=), or null: unknown zones are ignored, never an error. */
 function tzOf(req) {
-    const tz = req && req.query ? String(req.query.tz || '').slice(0, 64) : '';
+    const tz = req && req.query ? String(one(req.query.tz) || '').slice(0, 64) : '';
     if (!tz) return null;
     try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return tz; } catch { return null; }
 }
@@ -104,19 +107,60 @@ function createLogRoutes({ config, terms = null }) {
     const site = String(config.web.baseUrl).replace(/\/+$/, '');
     const router = express.Router();
 
-    router.use('/logs', rateLimit({
+    // Before it opens (CHAT_ARCHIVE_PAGES=staff) nothing here is public. A public page revalidates; the rest stays no-store.
+    const staffOnly = !!(config.archivePages && config.archivePages.staffOnly);
+    const publicCache = staffOnly ? 'no-store' : 'private, no-cache';
+
+    // The log and its index's Markdown form (/logs.md, which a '/logs' mount does not reach): one limit per address. Express
+    // routes /LOGS/… to the same pages (routing is not case-sensitive), so it is the log too and spends the same limit.
+    const LOG_AREA = /^\/logs(?:$|\/|\.md$)/i;
+    const limit = rateLimit({
         windowMs: 60 * 1000, max: 120, standardHeaders: true, legacyHeaders: false,
         message: 'Too many archive requests from this address, slow down partner',
         skip: (req) => req.inProcessTwin === true,   // the reader's own request was counted when it came in
-    }));
+    });
+    router.use((req, res, next) => (LOG_AREA.test(req.path) ? limit(req, res, next) : next()));
 
     // A page's Markdown form (its address with .md, or ?format=markdown) is the agent layer's to answer, from the same page
     // read by nobody in particular (server/web/agent-pages.js). Every line, day and person page names one in its head.
-    router.use('/logs', (req, res, next) => (req.path.endsWith('.md') || req.query.format === 'markdown' ? next('router') : next()));
+    // The layer sends a twin `public, max-age=300`; a log's copy is kept like its page (a removed line leaves at once), so
+    // whatever answers it goes out with the page's own Cache-Control.
+    router.use((req, res, next) => {
+        if (!LOG_AREA.test(req.path) || !(req.path.endsWith('.md') || req.query.format === 'markdown')) return next();
+        const writeHead = res.writeHead;
+        res.writeHead = function keptLikeThePage(status, ...rest) {
+            const code = typeof status === 'number' ? status : this.statusCode;
+            if (!this.headersSent) this.setHeader('Cache-Control', code === 200 || code === 304 ? publicCache : 'no-store');
+            return writeHead.call(this, status, ...rest);
+        };
+        // /logs/u/notes.md.md is the Markdown form of /logs/u/notes.md/ (a name that ends in ".md", look.js personPath). The
+        // layer takes one ".md" off and names what is left as the copy's page: /logs/u/notes.md, which is "notes"'s Markdown.
+        // It is handed the page's own address instead, /logs/u/notes.md/?format=markdown, so the copy's canonical, its HTML
+        // link and its Link header name the page it was read from.
+        if (/\.md\.md$/.test(req.path)) {
+            const url = new URL(req.url, 'https://openvibe.invalid');
+            url.pathname = `${url.pathname.slice(0, -3)}/`;
+            url.searchParams.set('format', 'markdown');
+            req.url = url.pathname + url.search;
+            req.query = { ...req.query, format: 'markdown' };
+        }
+        // The person lookup (/logs/u?name=…) is no page of its own: it sends the reader on. Its Markdown form sends them on to
+        // the Markdown form of where it goes, from the lookup below (after the staff gate). Before, the layer had no page for it
+        // and the reader got a 404.
+        const lookup = req.path.replace(/\.md$/, '').replace(/\/+$/, '');
+        if (/^\/logs\/u$/i.test(lookup)) {
+            const url = new URL(req.url, 'https://openvibe.invalid');
+            url.pathname = lookup;
+            url.searchParams.delete('format');
+            req.url = url.pathname + url.search;
+            req.lookupMarkdown = true;
+            return next();
+        }
+        return next('router');
+    });
 
     // Before it opens (CHAT_ARCHIVE_PAGES=staff): staff see the pages, for anybody else there is no /logs yet. next('router')
     // leaves this router, so the site's own not-found page answers.
-    const staffOnly = !!(config.archivePages && config.archivePages.staffOnly);
     if (staffOnly) {
         const { staffArchiveReader } = require('./access');
         router.use('/logs', (req, res, next) => viewerOf(req).then((actor) => {
@@ -138,8 +182,6 @@ function createLogRoutes({ config, terms = null }) {
     // the app's error handler.
     const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-    // A public page revalidates; before the archive opens nothing here is public, so it all stays no-store.
-    const publicCache = staffOnly ? 'no-store' : 'private, no-cache';
     const cacheOf = (req, o) => o.cache
         || ((req.method === 'GET' || req.method === 'HEAD') && (o.status || 200) === 200 ? publicCache : 'no-store');
     async function send(req, res, o) {
@@ -176,7 +218,7 @@ function createLogRoutes({ config, terms = null }) {
     async function dayPage(req, res, { base, heading, scopeOpts, jsonLdHeadline, eyebrow = '', named = null }) {
         const day = req.params.day;
         if (!validDay(day)) return notFound(req, res, 'That date');
-        const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: DAY_PAGE_ROWS, limitMax: DAY_PAGE_ROWS, cursor: req.query.cursor || undefined });
+        const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: DAY_PAGE_ROWS, limitMax: DAY_PAGE_ROWS, cursor: one(req.query.cursor) || undefined });
         const comments = page.messages.slice(0, 50).map((m) => ({
             '@type': 'Comment', text: m.text, datePublished: isoOf(m.timestamp),
             url: `${site}/logs/m/${m.ref}`,
@@ -264,23 +306,28 @@ function createLogRoutes({ config, terms = null }) {
     router.get('/logs/@:name/:day', wrap((req, res) => dayPage(req, res, { base: `/logs/@${encodeURIComponent(req.params.name)}`, heading: `Channel @${req.params.name}`, scopeOpts: { scope: 'channel', channel: req.params.name } })));
 
     router.get('/logs/u', (req, res) => {
-        const name = String(req.query.name || '').trim();
-        if (!name) return res.redirect('/logs');
-        const platform = String(req.query.platform || '').trim();
+        // Asked for in Markdown (/logs/u.md?name=…, ?format=markdown): the Markdown form of the page it lands on, as the layer
+        // names a page's (a trailing slash, a ".md" name's, becomes ".md": /logs/u/notes.md/ → /logs/u/notes.md.md).
+        const md = (path) => (req.lookupMarkdown ? `${path.replace(/\/$/, '')}.md` : path);
+        // A repeated selector (?platform=kick&platform=youtube, a repeated ?name=) is its first value, as on the page it lands
+        // on: before, String() of the list sent the reader to "kick,youtube", which is nobody.
+        const name = String(one(req.query.name) || '').trim();
+        if (!name) return res.redirect(md('/logs'));
+        const platform = String(one(req.query.platform) || '').trim();
         const tz = tzOf(req);
         const qs = [platform ? `platform=${encodeURIComponent(platform)}` : '', tz ? `tz=${encodeURIComponent(tz)}` : ''].filter(Boolean).join('&');
-        return res.redirect(`/logs/u/${encodeURIComponent(name)}${qs ? `?${qs}` : ''}`);
+        return res.redirect(`${md(personPath(name))}${qs ? `?${qs}` : ''}`);
     });
 
     router.get('/logs/u/:name', wrap(async (req, res) => {
         const name = String(req.params.name || '');
-        const platform = String(req.query.platform || '').trim() || null;
-        const { person, messages: rows, nextCursor } = await archive.personPage(name, { platform, limit: 100, cursor: req.query.cursor || undefined });
+        const platform = String(one(req.query.platform) || '').trim() || null;
+        const { person, messages: rows, nextCursor } = await archive.personPage(name, { platform, limit: 100, cursor: one(req.query.cursor) || undefined });
         const page = { messages: rows, nextCursor };
         const who = person.displayName || name;
         const robots = person.counts.total ? 'index, follow' : 'noindex, follow';
         return send(req, res, {
-            title: `${who} in the chat archive`, path: `/logs/u/${encodeURIComponent(name)}`,
+            title: `${who} in the chat archive`, path: personPath(name),
             lines: page.messages, subjects: [person.subjectId],
             robots,
             description: `${esc(who)} has ${person.counts.total} public archived message${person.counts.total === 1 ? '' : 's'} on OpenVibe.Chat.`,
