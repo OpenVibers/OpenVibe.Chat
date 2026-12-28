@@ -876,6 +876,7 @@ ${blockedList}`,
         const ready = url ? `${title ? `${title}\n` : ''}${url}` : '';
         const body = url ? `<section class="oc-page oc-share">
 ${kit.head({ title: 'Send in Chat', sub: 'To a conversation, or someone new' })}
+${req.query.error ? notice('error', String(req.query.error).slice(0, 200)) : ''}
 <a class="oc-share-thing" href="${esc(url)}" target="_blank" rel="noopener"><strong>${esc(title || host)}</strong><small>${esc(host)}</small></a>
 <form class="oc-form oc-share-form" method="post" action="/share">
 <input type="hidden" name="url" value="${esc(url)}"><input type="hidden" name="title" value="${esc(title)}">
@@ -910,15 +911,22 @@ ${rows.length ? `<ul class="ovk-list">${rows.join('')}</ul>` : '<p class="oc-mut
             if (!mine.some((c) => Number(c.id) === id)) return res.redirect(303, back);
             return sendTo(id);
         }
-        // Someone new: open (or find) the conversation, then send.
+        // Someone new: open (or find) the conversation through the DM API, as POST /messages/new does, so their
+        // "who can start one" choice, bans, blocks, the account-age and the new-conversation limits all apply here
+        // too; then send to the id it answered, and only to that.
         const name = String(b.username || '').trim().replace(/^@/, '');
         if (!/^[A-Za-z0-9_]{3,24}$/.test(name)) return res.redirect(303, `${back}&error=${encodeURIComponent('Type their @username')}`);
         const target = await require('../chat/references').one(name);
         if (!target) return res.redirect(303, `${back}&error=${encodeURIComponent(`Nobody called ${name} on OpenVibe`)}`);
-        const c = await dm.getOrCreateDirect(actor.user.id, target.id).catch(() => null);
-        const id = c && typeof c === 'object' ? c.id : c;
-        if (!id) return res.redirect(303, `${back}&error=${encodeURIComponent('That conversation could not open')}`);
-        return sendTo(Number(id));
+        return apiBridge(dmApi, '/conversations', {
+            body: () => ({ usernames: [name] }),
+            ok: (r, s, p) => {
+                const id = Number(p.conversation?.id);
+                if (!Number.isSafeInteger(id) || id <= 0) return s.redirect(303, `${back}&error=${encodeURIComponent('That conversation could not open')}`);
+                return sendTo(id);
+            },
+            fail: (r, s, status, error) => s.redirect(303, `${back}&error=${encodeURIComponent(error)}`),
+        })(req, res, next);
     });
 
     router.post('/messages/new', formLimit, sameSite, async (req, res, next) => {
