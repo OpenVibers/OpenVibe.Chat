@@ -96,6 +96,18 @@ t('the job selects Chat messages and writes the summary', async () => {
     await db.run('UPDATE chat_messages SET archive_removed_at = NULL WHERE id = ?', [source]);
 });
 
+t('a line set to delete itself is read by no summary: a channel\'s, a person\'s, or their count', async () => {
+    const kept = await msg({ user_id: alice.id, username: 'alice', message: 'a kept channel line', is_global: false });
+    const soon = await msg({ user_id: alice.id, username: 'alice', message: 'a line that deletes itself', is_global: false });
+    await db.run('UPDATE chat_messages SET auto_delete_at = ? WHERE id = ?', [new Date(Date.now() + 3600e3).toISOString(), soon]);
+    const ids = (rows) => rows.map((r) => Number(r.id));
+    assert.ok(ids(await db.getChannelMessagesForAi({ channelUserId: streamer.id, limit: 400 })).includes(Number(kept)));
+    assert.ok(!ids(await db.getChannelMessagesForAi({ channelUserId: streamer.id, limit: 400 })).includes(Number(soon)), 'the channel summary');
+    assert.ok(!ids(await db.getChatMessagesForAi({ userId: alice.id, afterId: Number(kept) - 1 })).includes(Number(soon)), 'the person\'s summary');
+    assert.strictEqual(Number(await db.countChatMessagesSince(Number(kept) - 1, alice.id)), 1, 'only the kept line counts');
+    await db.run('DELETE FROM chat_messages WHERE id = ANY(?)', [[kept, soon]]);
+});
+
 t('falls back to the extractive summary when AI does not answer', async () => {
     aiClient._setClient({ runs: { create: async () => ({ run: { status: 'failed' } }) } });
     await db.run("UPDATE chat_ai_summaries SET updated_at = ? WHERE scope = 'global'", [sqliteNow(-40 * 60 * 1000)]);

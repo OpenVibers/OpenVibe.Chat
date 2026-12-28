@@ -614,12 +614,20 @@ async function getBlockedUsers(blockerId) {
 }
 
 /**
- * Delete a message (only the sender can delete their own message).
+ * Delete a message (only the sender can delete their own message). The files it carried go with it: Media is asked to
+ * delete each one (its uploader named), as a room message's files go (rooms.js dropAttachments). The rows are read
+ * before the message goes, since they go with it; a read that fails stops the delete, so nothing is left unasked.
  */
 async function deleteMessage(messageId, userId) {
     const msg = await db.get(`SELECT * FROM dm_messages WHERE id = ?`, [messageId]);
     if (!msg || msg.sender_id !== userId) return false;
-    await db.run(`DELETE FROM dm_messages WHERE id = ?`, [messageId]);
+    const files = await dmFiles.rowsOf(messageId);
+    const gone = await db.run(`DELETE FROM dm_messages WHERE id = ?`, [messageId]);
+    if (!gone.changes) return true;   // a second delete of the same message: the first one asks Media
+    for (const row of files) {
+        try { await mediaAttachments.deleteAttachment(row.attachment_id, row.owner_subject); }
+        catch (err) { console.warn(`[Chat] could not remove the DM attachment ${row.attachment_id}: ${err.message}`); }
+    }
     return true;
 }
 

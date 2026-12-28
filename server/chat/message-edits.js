@@ -39,6 +39,11 @@ async function edit(id, user, text, { now = Date.now() } = {}) {
     const wasHeld = !!row && !!row.is_deleted && HELD_NOW(row.held);
     if (!row || (row.is_deleted && !wasHeld) || row.message_type !== 'chat' || require('./expiry').expired(row.auto_delete_at, now)) throw error(404, 'No such message');
     if (!user || Number(row.user_id) !== Number(user.id)) throw error(403, 'Only the author can edit this');
+    // Someone who may not send here may not edit here either: a site-wide chat ban, or a ban or timeout in the line's
+    // stream. A line said in a channel's room while it was offline takes the channel's latest stream, as a send does
+    // (chat-server _moderationStreamFor).
+    const banStream = row.stream_id || (row.channel_user_id ? await require('../live-context').latestStreamIdForUser(row.channel_user_id) : null);
+    if (require('../live-context').isUserBanned(user.id, banStream)) throw error(403, 'You cannot edit messages in this chat right now');
     if (!Number.isFinite(millis(row.timestamp)) || now - millis(row.timestamp) > WINDOW_MS) throw error(403, 'Messages can be edited for 24 hours');
     const body = String(text || '').replace(/\r\n/g, '\n').trim();
     if (!body || body.length > 6000) throw error(422, 'Write a message of at most 6000 characters');
