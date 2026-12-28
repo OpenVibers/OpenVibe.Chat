@@ -779,6 +779,6 @@ async function getAnonInsight(anonId) {
 
 module.exports = {
     start, stop, _tick, _msgData, _topics, _people, _refreshGlobal, _refreshRoom, _refreshChannel, _roomPass, _channelPass, _refreshUser, _userPass, _refreshRelayUser, WORKFLOW_GLOBAL,
-    getGlobalInsight, getVerifiedGlobalSummary, getUserInsight, getRelayUserInsight, getAnonInsight,
+    getGlobalInsight, getVerifiedGlobalSummary, _sourceStamp: sourceStamp, getUserInsight, getRelayUserInsight, getAnonInsight,
     WORKFLOW_PROFILE,
 };
