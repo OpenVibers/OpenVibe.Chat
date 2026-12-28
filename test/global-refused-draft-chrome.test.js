@@ -8,7 +8,8 @@
 //   - a refusal that arrives after something new was typed leaves the new words alone and names the refused ones;
 //   - so does one that arrives after another reply was picked with the box still blank: that reply stays;
 //   - the same refusal a second time leaves the notice that names the refused words;
-//   - the box and Send stay on screen, Send is 44 px at 390, and nothing scrolls sideways.
+//   - the box and Send stay on screen, Send is 44 px at 390, and nothing scrolls sideways;
+//   - the live dot shows only once the server's auth frame came, when a line can go out.
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
@@ -39,6 +40,31 @@ const BOX = `(() => { const i = document.getElementById('oc-input'), e = documen
         const drawn = (text) => `[...document.querySelectorAll('#oc-feed .oc-msg')].some((li) => li.textContent.includes(${JSON.stringify(text)}))`;
 
         browser = await b.launch({ tmpDir: tmp });
+        // The live dot, which the passes below wait for, says live only once the server said who this is: shown at the
+        // socket's open, an Enter in the moment before the auth frame was answered "Connecting" and the allowed line
+        // stayed in the box (CI red at random, 12-28). The auth frame is held here, so that moment lasts.
+        {
+            const sendTo = h.chatServer.sendTo;
+            let release, heldNow;
+            const gate = new Promise((r) => { release = r; });
+            const held = new Promise((r) => { heldNow = r; });
+            h.chatServer.sendTo = function (ws, data) {
+                if (data && data.type === 'auth') { heldNow(); gate.then(() => sendTo.call(this, ws, data)); return; }
+                return sendTo.call(this, ws, data);
+            };
+            let timer;
+            try {
+                const p = await fast.openPage(browser, null, { width: 1280, height: 850 });
+                await p.send('Network.setCookie', { name: 'ov_token', value: carol.token, url: h.base });
+                await p.goto(`${h.base}/`, { maxMs: 10000 });
+                const joining = await Promise.race([held.then(() => true), new Promise((r) => { timer = setTimeout(() => r(false), 10000); })]);
+                assert.ok(joining, 'the page\'s socket joined and its auth frame is held');
+                assert.strictEqual(await p.evaluate(`document.getElementById('oc-live').hidden`), true, 'no live dot before the server said who this is');
+                release();
+                assert.ok(await fast.waitFor(p, `!document.getElementById('oc-live').hidden`, { timeout: 5000 }), 'the live dot once it did');
+                await p.close();
+            } finally { clearTimeout(timer); h.chatServer.sendTo = sendTo; release(); }
+        }
         let pass = 0;
         for (const [width, height] of [[390, 844], [1280, 850]]) for (const theme of ['dark', 'light']) {
             const at = `${width} px ${theme}`;

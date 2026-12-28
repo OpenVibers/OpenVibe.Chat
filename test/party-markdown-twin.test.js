@@ -6,19 +6,20 @@
 //   node test/party-markdown-twin.test.js
 const assert = require('assert');
 const http = require('http');
+const { ids } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
 
 const t = suite('party markdown twin');
 let h;
-function raw(path, host = 'openvibe.party', headers = {}) {
+function raw(path, host = 'openvibe.party', headers = {}, method = 'GET', body = null) {
     return new Promise((resolve, reject) => {
-        const req = http.request({ host: '127.0.0.1', port: h.port, path, method: 'GET', headers: { host, ...headers } }, (res) => {
+        const req = http.request({ host: '127.0.0.1', port: h.port, path, method, headers: { host, ...headers } }, (res) => {
             let text = '';
             res.on('data', (c) => { text += c; });
             res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }));
         });
         req.on('error', reject);
-        req.end();
+        req.end(body || undefined);
     });
 }
 
@@ -76,6 +77,39 @@ t('the host has no search of its own: /.well-known/search is the party\'s 404, n
     }
     const card = JSON.parse((await raw('/.well-known/agent.json')).text);
     assert.strictEqual(card.search, undefined, 'agent.json names no search');
+});
+
+t('a signed-in person\'s home page is still theirs: the start form, private cache and the party\'s CSP', async () => {
+    // Given a render(), the layer answered every plain read of / itself, with the anonymous page under a public cache:
+    // the person saw the sign-in button instead of the start form, and a shared cache could keep that page.
+    const ann = h.addUser('ann', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(ann.id));
+    const cookie = `ov_token=${ann.token}`;
+    for (const accept of [undefined, 'text/html,application/xhtml+xml,*/*;q=0.8']) {
+        const r = await raw('/', 'openvibe.party', { cookie, ...(accept ? { accept } : {}) });
+        assert.strictEqual(r.status, 200, r.text.slice(0, 200));
+        assert.match(r.text, /action="\/new"/, `the start form is there (accept ${accept || 'none'})`);
+        assert.match(r.text, /name="media"/);
+        assert.doesNotMatch(r.text, /Sign in to start a shared computer/, 'not the signed-out page');
+        assert.match(String(r.headers['cache-control']), /private/, 'not a page for a shared cache');
+        assert.doesNotMatch(String(r.headers['cache-control']), /public/);
+        assert.match(String(r.headers['content-security-policy'] || ''), /connect-src[^;]*https:\/\/openvibe\.chat(\s|;|$)/, 'the party\'s own CSP');
+    }
+    // A sign-in error is still shown to the person who got it.
+    const err = await raw('/?error=state', 'openvibe.party');
+    assert.strictEqual(err.status, 200);
+    assert.match(String(err.headers['cache-control']), /private/);
+    // An agent asking for Markdown still gets the twin of the public page.
+    const twin = await raw('/', 'openvibe.party', { cookie, accept: 'text/markdown' });
+    assert.match(twin.headers['content-type'], /text\/markdown/);
+});
+
+t('no search is answered for openvibe.party by any method, openvibe.chat\'s facade included', async () => {
+    for (const method of ['QUERY', 'POST']) {
+        const r = await raw('/.well-known/search', 'openvibe.party', { 'content-type': 'application/json' }, method, JSON.stringify({ q: 'party' }));
+        assert.strictEqual(r.status, 404, `${method} is not answered`);
+        assert.doesNotMatch(r.text, /results/, `${method} is no search answer`);
+    }
 });
 
 t('a party is private: its page has no twin', async () => {
