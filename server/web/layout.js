@@ -255,7 +255,9 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
  * 'compact', one quiet line, on pages people work in: a room, a channel, a conversation, a task, settings),
  * inlineStyles (CSS the page needs and the site's stylesheet cannot hold: the rule that shows the picked block of a
  * pick block is written for the page, because there is one per block), site ({ name, service, links }: a page served
- * on another of Chat's hosts, openvibe.party, in the same Frame under its own name), mainAttrs (attributes for the
+ * on another of Chat's hosts, openvibe.party, in the same Frame under its own name), crumbs (the trail a public page below
+ * the home shows, `[{ name, url }]` with the last one without a url; the default is the site and the page's own title,
+ * and `false` shows none), mainAttrs (attributes for the
  * <main>, e.g. openvibe.party's data-party="<slug>"), party (a watch party's page: Shared's player.css/player.js and
  * ov-sync.js, then public/web/party.css and party.js, Opus's design), canonical: false (no canonical link or og:url:
  * a party's address carries its key, and a phone's Share would send the bare one).
@@ -269,9 +271,21 @@ function renderPage(o) {
     const siteLinks = site.links || links(o);
     // fullTitle: a page that names the site itself (the front page) takes no suffix.
     const title = o.fullTitle || (o.title ? `${o.title} · ${siteName}` : siteName);
+    // A public page below the home says where it sits (the owner, 12-27: pages say what they belong to): the trail is on
+    // the page and in its structured data. A page may pass its own (`crumbs: [{ name, url }]`, the last without a url);
+    // otherwise it is the site and the page's own title. The home, the pages kept out of the index and the app's own
+    // screens (a room, a conversation, settings) show none.
+    const pagePath = o.path || '/';
+    const wantsCrumbs = o.crumbs !== false && !o.app && !o.shell && !o.embedded && pagePath !== '/' && /^index/.test(o.robots || '');
+    const crumbs = !wantsCrumbs ? [] : (o.crumbs || [{ name: siteName, url: '/' }, { name: o.title || o.fullTitle || pagePath, url: pagePath }]);
+    const base = String(config.web.baseUrl).replace(/\/+$/, '');
+    const trail = crumbs.length
+        ? `<nav class="oc-crumbs" aria-label="Breadcrumbs">${crumbs.map((c, i) => `${i ? ' / ' : ''}${c.url && i < crumbs.length - 1 ? `<a href="${esc(c.url)}">${esc(c.name)}</a>` : `<span aria-current="page">${esc(c.name)}</span>`}`).join('')}</nav>\n`
+        : '';
+    const jsonLd = [...[].concat(o.jsonLd || []), ...(crumbs.length ? [sharedSeo.jsonLd.breadcrumbs(crumbs.map((c) => ({ name: c.name, url: `${base}${c.url || pagePath}` })))] : [])];
     let head = sharedSeo.headTags({
         title, description: o.description || DEFAULT_DESCRIPTION, canonical: o.canonical === false ? undefined : `${config.web.baseUrl}${o.path || '/'}`,
-        robots: o.robots, siteName, type: 'website', jsonLd: o.jsonLd,
+        robots: o.robots, siteName, type: 'website', jsonLd: jsonLd.length ? jsonLd : undefined,
         // train: given only by a page that asked (the chat log, server/archive/ai-training.js); anything but true adds
         // noai, noimageai. Not given keeps the site's default.
         ...(Object.hasOwn(o, 'train') ? { train: o.train } : {}),
@@ -355,7 +369,7 @@ ${String(o.body || '').includes('data-vb-speak') ? `<script src="${ovServe.url('
 ${o.embedded ? '' : frame.finishedNav ? frame.finishedNav({ name: siteName, service: siteService, home: '/', url: `${config.web.baseUrl}${o.path || '/'}`, navbar }) : frame.serverNav({ name: siteName, service: siteService, home: '/', links: siteLinks.map(({ label, href }) => ({ label, href })) })}
 <main id="main" class="${o.app ? 'vb-wrap' : `oc-main${o.shell ? ' oc-main--shell' : (o.wide ? ' oc-main--wide' : '')}`}"${o.mainAttrs ? ` ${o.mainAttrs}` : ''}>
 <noscript><p class="oc-account">${who}</p></noscript>
-${frame.inlineIcons ? frame.inlineIcons(o.body || '') : o.body || ''}
+${trail}${frame.inlineIcons ? frame.inlineIcons(o.body || '') : o.body || ''}
 </main>
 ${o.app || o.embedded || footerVariant === 'none' ? '' : frame.footer({ service: siteService, variant: footerVariant, updates: '/updates' })}
 <script>

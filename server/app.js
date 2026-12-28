@@ -435,6 +435,51 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // openvibe.party, Watch Together's host: its pages, sign-in and assets (server/web/party-pages.js). Its own host
     // only; every other request falls through to openvibe.chat's site below.
     const party = require('./web/party-pages').createPartyRoutes({ config });
+    // openvibe.party's own agent layer, in front of its pages: the Markdown twin of its home page and its own
+    // /.well-known/agent.json (the layer below answers for openvibe.chat). A page request falls through to the router.
+    // Every request here is openvibe.party's (the gate below): its twin is drawn by the party router under the party's own
+    // name. The pinned layer gives render() no host, so without this the party's render answered nothing and the twin came
+    // only from the layer's second read of the page over HTTP.
+    const partyLayer = express.Router();
+    const partyAgents = require('openvibe-shared/agent-layer');
+    const partyDescriptor = require('./party-descriptor');
+    const partyPages = require('./web/agent-pages').createAgentPages({ party });
+    // Its agent.json names only what this host answers: no /llms-full.txt (the pinned manifest builder names one for every
+    // site, whatever the descriptor says) and no search. Answered here, before the layer's own.
+    const partyCard = partyAgents.agentManifest(partyDescriptor, { search: false });
+    if (partyDescriptor.llmsFull === false) delete partyCard.llmsFull;
+    const partyCardJson = JSON.stringify(partyCard);
+    partyLayer.get('/.well-known/agent.json', (req, res) => {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.end(req.method === 'HEAD' ? undefined : partyCardJson);
+    });
+    partyAgents.mount(partyLayer, {
+        descriptor: partyDescriptor,
+        // No /.well-known/search on openvibe.party: the descriptor has none, and the layer mounts its facade unless told.
+        search: partyDescriptor.search === false ? false : null,
+        render: (path, opts = {}) => partyPages.renderPublicPage(path, { ...opts, host: party.host }),
+    });
+    // Only an agent's request reaches the layer: agent.json, the MCP card, a named twin (.md, ?format=markdown) and a page
+    // asked for with Markdown first in Accept, as openvibe.chat's router sends them (server/web/pages.js). Given a render(),
+    // the layer answers a plain page read itself, with the anonymous page under a public cache: a signed-in person's GET /
+    // lost the start form, Your parties, ?error and the party's CSP. Everything else is the party router's.
+    const partyAgentPath = (p) => p === '/.well-known/agent.json' || p === '/.well-known/mcp.json' || p === '/.well-known/mcp';
+    const partyFilePath = (p) => { const f = p.replace(/\/+$/, ''); return /\.[a-z0-9]{1,12}$/i.test(f) || /^\/\.well-known\//i.test(f); };
+    const partyAsksAgent = (req) => {
+        const p = String(req.path || '');
+        if (partyAgentPath(p) || p.endsWith('.md') || (req.query && req.query.format === 'markdown')) return true;
+        return !partyFilePath(p) && req.accepts(['html', 'text/markdown']) === 'text/markdown';
+    };
+    app.use((req, res, next) => {
+        if (!party.isPartyHost(req)) return next();
+        // openvibe.party has no search (its agent.json names none): a QUERY or POST to /.well-known/search is not handed on
+        // to openvibe.chat's search facade below. GET and HEAD get the party's own 404 page.
+        if (/^\/\.well-known\/search\/*$/i.test(String(req.path || '')) && req.method !== 'GET' && req.method !== 'HEAD') {
+            return res.status(404).json({ error: 'Not found' });
+        }
+        return partyAsksAgent(req) ? partyLayer(req, res, next) : next();
+    });
     app.use((req, res, next) => (party.isPartyHost(req) ? party.router(req, res, next) : next()));
 
     // openvibe.chat, the site: pages, sign-in, the Frame's /shared/ files (server/web/).

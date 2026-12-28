@@ -1711,3 +1711,7 @@ summary:is(.oc-global-room-toggle, .oc-global-ai-fold-toggle) { list-style-posit
 html[data-ov-motion=calm] .oc-timeline-dialog[open] { animation-duration: .1s; }
 html[data-ov-motion=off] .oc-timeline-dialog[open] { animation: none; }
 @media (prefers-reduced-motion: reduce) { .oc-timeline-dialog[open] { animation: none; } }
+
+/* The trail a public page below the home shows (12-27): where it sits, on the page and in its structured data. */
+.oc-crumbs { font-size: .9rem; margin: 0 0 1rem; color: var(--oc-muted, inherit); }
+.oc-crumbs a { color: inherit; }
