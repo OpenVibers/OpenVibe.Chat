@@ -47,7 +47,7 @@ function mockSocket(user, liveSubject) {
     messages.push({ id: ROOM, type: 'chat', message_type: 'chat', is_global: false, timestamp: new Date().toISOString(),
         username: 'fixturelive', message: 'Hello from the other room', stream_id: 100, source_stream_id: 100,
         stream_channel: 'fixturelive', stream_channel_name: 'Fixture Live', stream_channel_subject: liveSubject, channel_user_id: 101 });
-    return '(' + function (roster, messages) {
+    return '(' + function (roster, messages, me) {
         if (location.pathname !== '/') return;
         class FixtureSocket {
             constructor() {
@@ -57,7 +57,11 @@ function mockSocket(user, liveSubject) {
             }
             emit(message) { if (this.onmessage) this.onmessage({ data: JSON.stringify(message) }); }
             send(raw) {
-                if (JSON.parse(raw).type === 'get-users') queueMicrotask(() => this.emit({ type: 'users-list', users: roster }));
+                const type = JSON.parse(raw).type;
+                // As the server does (chat-server.js): a join is answered with who this is. The live dot waits for it.
+                if (type === 'join') queueMicrotask(() => this.emit({ type: 'auth', authenticated: true, user_id: me.id,
+                    username: me.display_name, core_username: me.username, subject: me.subject, role: 'user' }));
+                if (type === 'get-users') queueMicrotask(() => this.emit({ type: 'users-list', users: roster }));
             }
             close() {}
         }
@@ -70,7 +74,8 @@ function mockSocket(user, liveSubject) {
         document.addEventListener('fixture-hidden-roster', () => window.fixtureSocket.emit({
             type: 'users-list', users: { ...roster, anonCount: 0, hiddenCount: 1 },
         }));
-    }.toString() + ')(' + JSON.stringify(roster) + ',' + JSON.stringify(messages) + ');';
+    }.toString() + ')(' + JSON.stringify(roster) + ',' + JSON.stringify(messages) + ','
+        + JSON.stringify({ id: user.id, username: user.username, display_name: user.display_name, subject: user.subject_id }) + ');';
 }
 
 async function frameOf(page, base) {
