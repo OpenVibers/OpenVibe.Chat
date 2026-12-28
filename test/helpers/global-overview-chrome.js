@@ -5,7 +5,8 @@
 // reads and an interactive native summary stays at every width; a resident frame must not depend on its host to install
 // the overview.
 // Signed in and signed out, direct (the plain page for a guest, the app for a member) and framed. No external browser DNS.
-// The matrix is split across test/global-overview-*-chrome.test.js so each file stays well inside the runner's 60 s.
+// The matrix is split across test/global-overview-*-chrome.test.js (FILES below) so each file stays well inside the
+// runner's 60 s; test/global-overview-chrome-split.test.js checks that the files together still run every cell once.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -13,11 +14,43 @@ const os = require('node:os');
 const path = require('node:path');
 const b = require('openvibe-shared/browser-harness');
 const { BUILTIN_THEMES } = require('openvibe-shared/builtin-themes');
-const { boot } = require('../helpers');
 const { ids } = require('openvibe-contracts');
 
 const widths = [390, 599, 600, 899, 900, 1280];
 const themes = { paper: 'light', vibe: 'dark' };
+const STATES = ['empty', 'quiet', 'ready'];
+
+/**
+ * Which part of the matrix each test file runs. A step is { state, js }: state 'empty' (nothing stored), 'quiet' (a
+ * timeline moment, no overview) or 'ready' (that moment and an overview); js lists the script modes (true: the chat's
+ * scripts, false: no page JavaScript). The stored state only grows, so empty steps come first. themes: the built-in
+ * themes the file draws in (default both).
+ * A scripted cell with a quiet line (the banner) is the costly one: it opens and closes the dialog up to five ways. A
+ * file of 48 of them (one state, both themes) took 33-38 s alone on a busy 8-core machine and ran into the 60 s limit
+ * on CI's 4 cores, so a file holds at most MAX_BANNER_CELLS (one theme of one state): 21-27 s on the same machine. The
+ * native and empty cells only open a summary.
+ */
+const FILES = {
+    'global-overview-fallback-chrome': { steps: [{ state: 'empty', js: [true] }, { state: 'ready', js: [false] }] },
+    'global-overview-quiet-paper-chrome': { steps: [{ state: 'quiet', js: [true] }], themes: ['paper'] },
+    'global-overview-quiet-vibe-chrome': { steps: [{ state: 'quiet', js: [true] }], themes: ['vibe'] },
+    'global-overview-ready-paper-chrome': { steps: [{ state: 'ready', js: [true] }], themes: ['paper'] },
+    'global-overview-ready-vibe-chrome': { steps: [{ state: 'ready', js: [true] }], themes: ['vibe'] },
+};
+const MAX_BANNER_CELLS = 24;
+
+const cellName = (state, who, framed, js, width, theme) => [state, who, framed ? 'frame' : 'direct', js ? 'JS' : 'native', width, theme].join('/');
+/** Every cell a plan runs, in the order run() runs them. */
+function cellsOf({ steps, themes: only = Object.keys(themes) }) {
+    const out = [];
+    for (const { state, js: scriptModes } of steps) {
+        for (const js of scriptModes) for (const theme of Object.keys(themes).filter(t => only.includes(t))) for (const who of ['member', 'guest']) {
+            for (const framed of [false, true]) for (const width of state === 'empty' ? [390] : widths) out.push(cellName(state, who, framed, js, width, theme));
+        }
+    }
+    return out;
+}
+const isBannerCell = (cell) => { const [state, , , mode] = cell.split('/'); return state !== 'empty' && mode === 'JS'; };
 const selectors = { summary: '.oc-insight--spark > summary', banner: '[data-oc-ticker]', panel: '.oc-insight--spark .oc-insight-pop', dialog: '#oc-global-timeline' };
 
 async function frameView(page, base) {
@@ -75,21 +108,23 @@ const sourceText = 'Who has a good soup recipe for tonight?';
 const contents = { empty: /Quiet right now/, quiet: /A new topic in Global/, ready: /The room discussed soup/ };
 const dialogContents = { empty: /No moments match/, quiet: /Who has a good soup recipe/, ready: /The room discussed soup[\s\S]*Who has a good soup recipe/ };
 
-/**
- * Runs the cells of `steps` in order on one chat and one Chrome. Each step is { state, js }: state 'empty' (nothing
- * stored), 'quiet' (a timeline moment, no overview) or 'ready' (that moment and an overview); js lists the script modes
- * (true: the chat's scripts, false: no page JavaScript). The stored state only grows, so empty steps come first.
- */
-function runGlobalOverviewCells(label, steps) {
+/** Runs the cells FILES lists for this test file, in order, on one chat and one Chrome. */
+function runGlobalOverviewFile(file) {
+    const label = path.basename(file, '.test.js');
+    const plan = FILES[label];
+    if (!plan) throw new Error(label + ' is not in FILES (test/helpers/global-overview-chrome.js)');
     if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         console.log(label + ': skipped (no Chrome)');
         process.exit(0);
     }
-    run(label, steps).then(() => process.exit(0), err => { console.error(err); process.exit(1); });
+    run(label, plan).then(() => process.exit(0), err => { console.error(err); process.exit(1); });
 }
 
-async function run(label, steps) {
-    let h, chrome;
+async function run(label, plan) {
+    const { steps } = plan;
+    const only = plan.themes || Object.keys(themes);
+    const { boot } = require('../helpers');
+    let h, chrome, launching;
     // Run alone (node <file>), the chat would open the checkout's dev database and see earlier runs' overviews.
     const scratch = globalThis.__ovChatTestDbReady || globalThis.__ovChatTestDb ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'ov-overview-'));
     const standaloneDb = scratch ? { CHAT_PGLITE_DIR: path.join(scratch, 'db'), DATABASE_URL: '', DATABASE_DIRECT_URL: '' } : {};
@@ -104,13 +139,16 @@ async function run(label, steps) {
         await new Promise(resolve => booking.listen(0, '127.0.0.1', resolve));
         const chatPort = booking.address().port;
         await new Promise(resolve => booking.close(resolve));
+        // Chrome starts while the chat boots: neither needs the other until the first page.
+        launching = b.launch({ args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
+        launching.catch(() => {}); // awaited below; this only keeps a failure during the boot from going unhandled
         // The archive off: the quiet line opens the overview instead of linking to the Full day page
         // (insight-block dayStrip; the archive-on case is test/global-overview-archive-chrome.test.js).
         h = await boot({ env: { ...standaloneDb, ALLOWED_ORIGINS: parent, PORT: String(chatPort), CHAT_WEB_URL: 'http://127.0.0.1:' + chatPort, LIVE_TIMEOUT_MS: '15000', CHAT_ARCHIVE_PAGES: '0' } });
         const me = h.addUser('overviewtest', { display_name: 'Overview Tester', subject: ids.newId('user') });
         h.netModules.subjects.add(me.subject_id);
         await h.ctx.upsertUser(h.live.users.get(me.id));
-        chrome = await b.launch({ args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
+        chrome = await launching;
         const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
         // Global shows a moment and an overview only while they cite a public Global line (server/chat/global-timeline.js,
         // chat-ai getVerifiedGlobalSummary): the moment cites this line, and the overview is stamped with it.
@@ -122,7 +160,7 @@ async function run(label, steps) {
             return { id, stamp: require('../../server/ai/chat-ai')._sourceStamp(row) };
         };
         let line;
-        let cells = 0;
+        const ran = [];
         const seeded = new Set();
         for (const { state, js: scriptModes } of steps) {
             const content = contents[state], dialogContent = dialogContents[state];
@@ -139,7 +177,7 @@ async function run(label, steps) {
                 seeded.add('ready');
             }
             assert.ok(!(state === 'empty' && seeded.size), label + ': empty cells run before anything is stored');
-            for (const js of scriptModes) for (const [theme, scheme] of Object.entries(themes)) for (const who of ['member', 'guest']) {
+            for (const js of scriptModes) for (const [theme, scheme] of Object.entries(themes).filter(([t]) => only.includes(t))) for (const who of ['member', 'guest']) {
                 // A day with a moment or a mood has the quiet line (readable without scripts too); only scripts make it the opener.
                 const hasLine = state !== 'empty';
                 const useBanner = js && hasLine;
@@ -171,7 +209,7 @@ async function run(label, steps) {
                         // real Shared CSS palette through DevTools, without enabling app scripts.
                         if (!js) await view('(function(vars) { for (const [k,v] of Object.entries(vars)) document.documentElement.style.setProperty(k,v); })(' + JSON.stringify(vars) + ')');
                         for (const width of state === 'empty' ? [390] : widths) {
-                            const cell = [state, who, framed ? 'frame' : 'direct', js ? 'JS' : 'native', width, theme].join('/');
+                            const cell = cellName(state, who, framed, js, width, theme);
                             await view('document.querySelector(' + JSON.stringify(selectors.summary) + ').closest(".oc-room-title, .oc-chan-head").scrollIntoView({ block: "start" })');
                             await page.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: false });
                             const start = await view(inspect);
@@ -291,15 +329,17 @@ async function run(label, steps) {
                                 await closedOn('banner', 'Escape after the resize');
                                 await checkExpanded(false);
                             }
-                            cells++;
+                            ran.push(cell);
                         }
                     }
                 } finally { try { if (page) await page.close(); } finally { await ctx.dispose(); } }
             }
         }
-        assert.ok(cells > 0, label + ': ran no cells');
-        console.log(label + ': ' + cells + ' actual Global viewport, member/guest, direct/frame, scripts/no scripts, Paper/Vibe cells');
+        assert.ok(ran.length > 0, label + ': ran no cells');
+        assert.deepEqual(ran, cellsOf(plan), label + ': ran exactly the cells FILES plans for it');
+        console.log(label + ': ' + ran.length + ' actual Global viewport, member/guest, direct/frame, scripts/no scripts, Paper/Vibe cells');
     } finally {
+        if (!chrome && launching) chrome = await launching.catch(() => null);
         if (chrome) await chrome.close();
         if (h) await h.close();
         if (host.listening) await new Promise(resolve => host.close(resolve));
@@ -307,4 +347,4 @@ async function run(label, steps) {
     }
 }
 
-module.exports = { runGlobalOverviewCells };
+module.exports = { runGlobalOverviewFile, FILES, MAX_BANNER_CELLS, STATES, widths, themes, cellsOf, isBannerCell };
