@@ -127,11 +127,12 @@ async function boot({ env = {} } = {}) {
     // visibility rule itself is Network's and is tested there, so the stub answers the subjects asked for.
     // The public term registry (plan-link-graph-1218): GET /api/v1/terms is open (no token).
     const netTerms = { doc: { version: 'test-1', count: 0, terms: [] }, calls: 0, down: false };
-    const netPresence = { rows: new Map(), calls: [] };
+    const netPresence = { rows: new Map(), calls: [], delayMs: 0, inFlight: 0, peak: 0, hold: null, onCall: null };
     // The consent check (network.consent@1, capability network.consent.read): Chat's room insight asks
     // which authors allowed ai.train on kind chat. Tests put subjects in h.consent.allowed; h.consent.down
     // makes the call fail, which must leave everyone out (fail closed).
-    const netConsent = { allowed: new Set(), calls: [], down: false };
+    // h.consent.truncated answers 200 with a body cut short.
+    const netConsent = { allowed: new Set(), calls: [], down: false, truncated: false };
     // "Use my public posts for AI training" (network.ai_training.read): subject -> { use, revision }; a person not in
     // h.aiTraining.people is on at revision 0, as every account starts. h.aiTraining.down makes the check fail.
     const netAiTraining = { people: new Map(), calls: [], down: false };
@@ -164,8 +165,16 @@ async function boot({ env = {} } = {}) {
             if (!(v.claims.cap || []).includes('network.presence.read')) { res.statusCode = 403; return res.end(JSON.stringify({ error: 'capability.denied' })); }
             const forSubject = url.searchParams.get('for');
             const subjects = String(url.searchParams.get('subjects') || '').split(',').filter(Boolean);
-            netPresence.calls.push({ for: forSubject, subjects });
-            return res.end(JSON.stringify({ presence: subjects.map((s) => netPresence.rows.get(s)).filter(Boolean) }));
+            const call = { for: forSubject, subjects };
+            netPresence.calls.push(call);
+            // delayMs holds each answer back, so a test can see how many reads are open at once (peak); hold (a promise)
+            // keeps it back until the test lets it go, and onCall tells the test a read has arrived.
+            netPresence.inFlight += 1; netPresence.peak = Math.max(netPresence.peak, netPresence.inFlight);
+            const answer = () => { netPresence.inFlight -= 1; res.end(JSON.stringify({ presence: subjects.map((s) => netPresence.rows.get(s)).filter(Boolean) })); };
+            if (netPresence.onCall) netPresence.onCall(call);
+            if (netPresence.hold) return void netPresence.hold.then(answer);
+            if (netPresence.delayMs) return void setTimeout(answer, netPresence.delayMs);
+            return answer();
         }
         if (req.url === '/internal/consent/check') {
             const auth = String(req.headers.authorization || '');
@@ -177,7 +186,8 @@ async function boot({ env = {} } = {}) {
             netConsent.calls.push(body);
             const allowed = {};
             for (const s of Array.isArray(body.subjects) ? body.subjects : []) allowed[s] = netConsent.allowed.has(s);
-            return res.end(JSON.stringify({ purpose: body.purpose, kind: body.kind, allowed, checked_at: new Date().toISOString() }));
+            const out = JSON.stringify({ purpose: body.purpose, kind: body.kind, allowed, checked_at: new Date().toISOString() });
+            return res.end(netConsent.truncated ? out.slice(0, Math.floor(out.length / 2)) : out);
         }
         if (req.url === '/internal/ai-training/check') {
             const v = serviceAuth2(req.headers.authorization);
@@ -461,6 +471,10 @@ async function boot({ env = {} } = {}) {
     });
 
     const listen = (s) => new Promise((r) => s.listen(0, '127.0.0.1', () => r(s.address().port)));
+    // The stub runs in the test's own process: while a long query holds the event loop, its 5 s idle close could cut a
+    // kept-alive socket just as Chat sends on it (ECONNRESET, a "Network down" the test never staged). Only the client
+    // closes idle sockets here.
+    network.keepAliveTimeout = 0;
     const networkPort = await listen(network);
     const livePort = await listen(liveServer);
 

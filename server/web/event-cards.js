@@ -37,6 +37,7 @@ const RUNDOWN_RE = /^📰\s*([^:]{1,60}):\s*[“"](.{1,200})[”"]\s*at\s*(https
 function eventOf(m) {
     if (!m || (m.message_type || 'chat') !== 'system') return null;
     const meta = metaOf(m) || {};
+    if (meta.kind === 'quest' && meta.card?.achievements?.length) return { kind: 'quest', card: meta.card };
     if (meta.kind === 'live_link' && httpsUrl(meta.url)) {
         const name = streamerOf(m, meta, LIVE_NAME_RE);
         const sub = String(meta.title || m.source_stream_title || '').slice(0, 160);
@@ -63,6 +64,7 @@ function eventOf(m) {
 }
 
 const ICON = {
+    quest: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z"/></svg>',
     live: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/><path d="M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></svg>',
     vod: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9.5 5 2.5-5 2.5z" fill="currentColor" stroke="none"/></svg>',
     deploy: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 15c-1.5 1.3-2 4-2 6 2 0 4.7-.5 6-2"/><path d="M9 15 15 9c2-2 5-4 6-6-2 1-4 4-6 6l-6 6"/><path d="M9 15l-3-3 3-1M9 15l3 3 1-3"/></svg>',
@@ -70,11 +72,12 @@ const ICON = {
 };
 const KICKER = { live: 'Live now', vod: 'Saved broadcast', deploy: 'Updates', rundown: 'The Rundown' };
 // Who a card's row is from, as a person's row names them (the site's brand, or the Rundown's own name).
-const FROM = { live: ['OpenVibe', 'Live'], vod: ['OpenVibe', 'Live'], deploy: ['OpenVibe', 'Updates'], rundown: ['The Rundown', ''] };
+const FROM = { quest: ['OpenVibe', 'Quest'], live: ['OpenVibe', 'Live'], vod: ['OpenVibe', 'Live'], deploy: ['OpenVibe', 'Updates'], rundown: ['The Rundown', ''] };
 const fromHtml = (kind) => { const f = FROM[kind] || ['OpenVibe', '']; return `<span class="oc-ev-from">${esc(f[0])}${f[1] ? `<span class="oc-ev-dot">.</span><span class="oc-ev-tld">${esc(f[1])}</span>` : ''}</span>`; };
 
 /** The card's HTML (a Global line's body). */
 function cardHtml(ev) {
+    if (ev.kind === 'quest') return `<div data-ov-achievement-card="${esc(JSON.stringify(ev.card))}"><a href="${esc(ev.card.url)}">${esc(ev.card.actor?.name || 'A member')} ${esc(ev.card.title.toLowerCase())}</a></div>`;
     const media = ev.thumb
         ? `<span class="oc-ev-pic"><img src="${esc(ev.thumb)}" alt="" loading="lazy" decoding="async" width="128" height="72">${ev.kind === 'live' ? '<span class="oc-ev-live">LIVE</span>' : ''}${ev.badge ? `<span class="oc-ev-len">${esc(ev.badge)}</span>` : ''}</span>`
         : `<span class="oc-ev-ico" aria-hidden="true">${ICON[ev.kind]}</span>`;

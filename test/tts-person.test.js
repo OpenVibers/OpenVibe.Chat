@@ -22,12 +22,14 @@ require.cache[authPath] = {
     },
 };
 const calls = [];
+let exhausted = false;
 const enginePath = require.resolve('../server/chat/tts-engine');
 require.cache[enginePath] = {
     id: enginePath, filename: enginePath, loaded: true, children: [], paths: [],
     exports: {
-        synthesize: async (text, voice, who) => {
+        synthesize: async (text, voice, who, maxLength, payer) => {
             calls.push({ text, voice, who });
+            if (exhausted && payer) return { audio: null, engine: 'browser', code: 'ai.allowance_spent' };
             return { audio: 'QUFB', mimeType: 'audio/mpeg', voiceId: voice || 'default' };
         },
     },
@@ -79,6 +81,13 @@ require.cache[enginePath] = {
 
         const other = await say({ text: 'mine' }, { 'x-test-person': '1', 'x-test-subject': 'usr_LIMITTWO' });
         assert.strictEqual(other.status, 200, 'another person has their own count');
+
+        exhausted = true;
+        const before = calls.length;
+        const local = await say({ text: 'Keep speaking', voice: 'voice_vegas' }, { 'x-test-person': '1', 'x-test-subject': 'usr_LOCAL' });
+        assert.strictEqual(local.status, 200);
+        assert.strictEqual(local.json.audio, 'QUFB', 'audio-only companions receive a local voice after allowance exhaustion');
+        assert.strictEqual(calls.length - before, 2, 'the fallback has no paying subject and makes no second Exchange request');
     } finally {
         server.close();
     }

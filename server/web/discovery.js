@@ -178,7 +178,7 @@ curl -fsS "${site}/logs/sitemap.xml" | head -20
             markdown: true,
             base: site,
             summary: 'OpenVibe.Chat: Vibe, OpenVibe\'s free assistant, global chat for the whole OpenVibe network, the chat of every stream on OpenVibe.Live, servers with text and voice channels, rooms, direct messages, calls and AI members.',
-            details: 'One OpenVibe account works here and on every other OpenVibe site. Anyone can read the global chat and the public rooms without an account; posting needs a signed-in person. The global chat and the public room pages are readable as plain HTML without JavaScript and update live over the site\'s own WebSocket. Direct messages, room settings and per-person API routes are never listed here.'
+            details: 'One OpenVibe account works here and on every other OpenVibe site. Anons can read the global chat and public rooms without an account. Sign in to post in rooms and servers and to send direct messages. The global chat and the public room pages are readable as plain HTML without JavaScript and update live over the site\'s own WebSocket. Direct messages, room settings and per-person API routes are never listed here.'
                 + (archiveOn ? ' Public chat is archived: public messages are searchable, crawlable and available through the public archive API; direct messages, private rooms, removed messages and opted-out messages are never included, and a person can hide their own public messages in settings.' : ''),
             sections: [
                 { title: 'Start here', links: [

@@ -158,13 +158,87 @@
     if (e.key !== 'Escape') return;
     var d = document.querySelector('details.oc-conv-more[open]'); if (d) { d.removeAttribute('open'); var s = d.querySelector('summary'); if (s) s.focus(); }
   });
-  // The overview line under the head opens the whole overview (12-12).
-  document.addEventListener('click', function (e) {
-    var t = e.target && e.target.closest ? e.target.closest('[data-oc-ticker]') : null;
-    if (!t) return;
-    var d = document.querySelector('details.oc-insight');
-    if (d) { d.open = true; var s = d.querySelector('summary'); if (s) s.focus(); }
-  });
+  // The banner (a room's ticker; on Global the quiet line) and the toolbar button share the same overview.
+  var insight = document.querySelector('details.oc-insight');
+  var ticker = document.querySelector('[data-oc-ticker]');
+  if (insight) {
+    var insightButton = insight.querySelector('summary');
+    var globalInsight = insight.classList.contains('oc-insight--spark');
+    var insightOpener = insightButton;
+    var insightPanel = insight.querySelector('.oc-insight-pop');
+    // Where the Global overview & timeline dialog is mounted (global-timeline.js), both openers open that dialog: it
+    // owns the opening, the modal focus, Escape and the return of focus, so the inline panel's own handling stays off.
+    var timelineDialog = globalInsight ? document.getElementById('oc-global-timeline') : null;
+    var dialogOwns = Boolean(timelineDialog && typeof timelineDialog.showModal === 'function');
+    var shown = function (el) { return Boolean(el && el.getClientRects().length); };
+    if (dialogOwns && ticker && insightButton) {
+      var syncDialog = function () { ticker.setAttribute('aria-expanded', String(timelineDialog.open)); };
+      new MutationObserver(syncDialog).observe(timelineDialog, { attributes: true, attributeFilter: ['open'] });
+      syncDialog();
+      // The dialog gives focus back to its opener only while that is visible: an opener a resize hid (the sparkle
+      // below 900px) hands it to the banner instead of leaving it nowhere.
+      timelineDialog.addEventListener('close', function () {
+        var active = document.activeElement;
+        if (!timelineDialog.open && (!active || active === document.body || !shown(active)) && shown(ticker)) ticker.focus();
+      });
+      // Only trade the narrow native summary for a working, focusable banner (Global's quiet line, insight-block dayStrip).
+      insight.classList.add('oc-insight--ticker-bound');
+    } else if (ticker && insightPanel && insightButton) {
+      ticker.addEventListener('click', function () {
+        insightOpener = ticker;
+        // On Global the banner is a disclosure button: activating it again closes the overview it opened.
+        if (globalInsight && insight.open) { insight.open = false; ticker.focus(); return; }
+        insight.open = true;
+        (globalInsight ? insightPanel : insightButton).focus();
+      });
+      // Only trade the narrow native summary for a working, focusable banner.
+      if (globalInsight) {
+        var syncExpanded = function () { ticker.setAttribute('aria-expanded', String(insight.open)); };
+        insight.addEventListener('toggle', syncExpanded);
+        syncExpanded();
+        if (insightPanel.id) ticker.setAttribute('aria-controls', insightPanel.id);
+        insight.classList.add('oc-insight--ticker-bound');
+      }
+    }
+    if (globalInsight && !dialogOwns) {
+      // One contract for both openers, signed in or out, in the app shell or the plain page: either button toggles the
+      // same overview; Escape, a tap on the dim and Tab out of the overview close it and put focus back on a visible
+      // opener; a tap or focus anywhere else closes it; an opener a resize hides hands focus to the open overview.
+      var ownsFocus = function (el) { return Boolean(el && (insight.contains(el) || (ticker && ticker.contains(el)))); };
+      var overviewHadFocus = false;
+      insightButton.addEventListener('click', function () { insightOpener = insightButton; });
+      function dismissInsight() {
+        insight.open = false;
+        var target = shown(insightOpener) ? insightOpener : (shown(ticker) ? ticker : insightButton);
+        if (target) target.focus();
+      }
+      document.addEventListener('click', function (e) {
+        if (!insight.open) return;
+        if (e.target === insight) dismissInsight();
+        else if (!ownsFocus(e.target)) insight.open = false;
+      });
+      document.addEventListener('keydown', function (e) {
+        if (!insight.open) return;
+        if (e.key === 'Escape') { dismissInsight(); return; }
+        if (e.key !== 'Tab' || !insightPanel || !insightPanel.contains(document.activeElement)) return;
+        var stops = Array.prototype.filter.call(insightPanel.querySelectorAll('a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])'), shown);
+        var edge = e.shiftKey ? stops[0] : stops[stops.length - 1];
+        var leaving = document.activeElement === insightPanel ? (e.shiftKey || !stops.length) : document.activeElement === edge;
+        if (leaving) { e.preventDefault(); dismissInsight(); }
+      });
+      document.addEventListener('focusin', function (e) {
+        overviewHadFocus = ownsFocus(e.target);
+        if (insight.open && !overviewHadFocus) insight.open = false;
+      });
+      window.addEventListener('resize', function () {
+        if (!insight.open || !overviewHadFocus) return;
+        var active = document.activeElement;
+        if (active && active !== document.body && shown(active)) return;
+        if (!shown(insightOpener) && ticker) insightOpener = ticker;
+        if (insightPanel && shown(insightPanel)) insightPanel.focus();
+      });
+    }
+  }
   var viewToggle = document.getElementById('oc-view-toggle');
   if (viewToggle && cfg.conversation) viewToggle.addEventListener('click', function () {
     var next = viewToggle.dataset.view === 'bubbles' ? 'room' : 'bubbles';
@@ -513,7 +587,7 @@
     if (!li) return;
     var t = rowText(li);
     if (t) { t.textContent = ''; t.removeAttribute('data-emotes'); if (cfg.view === 'room') textWithRoomEmoji(t, m.message, m.mentions); else { textWithLinks(t, m.message, m.mentions); if (cfg.view === 'global') emotify(t, li.dataset.stream); } }
-    Array.prototype.forEach.call(li.querySelectorAll('.oc-edited, .ovm-edited'), function (x) { x.remove(); });
+    Array.prototype.forEach.call(li.querySelectorAll('.oc-edited, .ovm-edited, .oc-translation'), function (x) { x.remove(); });
     if (t && m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     var mm = { id: Number(m.id) || Number(id), user_id: Number(m.user_id) || 0, message: String(m.message || ''), edited_at: m.edited_at || null };
     li.__ovm = mm;
@@ -1025,13 +1099,14 @@
   }
   // Global's announcements as cards (server/web/event-cards.js draws the same for the first page).
   var EV_ICON = {
+    quest: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z"/></svg>',
     live: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/><path d="M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></svg>',
     vod: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9.5 5 2.5-5 2.5z" fill="currentColor" stroke="none"/></svg>',
     deploy: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 15c-1.5 1.3-2 4-2 6 2 0 4.7-.5 6-2"/><path d="M9 15 15 9c2-2 5-4 6-6-2 1-4 4-6 6l-6 6"/><path d="M9 15l-3-3 3-1M9 15l3 3 1-3"/></svg>',
     rundown: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11a2 2 0 0 1 2 2v13a1 1 0 0 0 2 0V8"/><path d="M5 4v15a1 1 0 0 0 1 1h14"/><path d="M8 8h6M8 12h6M8 16h4"/></svg>'
   };
   var EV_KICKER = { live: 'Live now', vod: 'Saved broadcast', deploy: 'Updates', rundown: 'The Rundown' };
-  var EV_FROM = { live: ['OpenVibe', 'Live'], vod: ['OpenVibe', 'Live'], deploy: ['OpenVibe', 'Updates'], rundown: ['The Rundown', ''] };
+  var EV_FROM = { quest: ['OpenVibe', 'Quest'], live: ['OpenVibe', 'Live'], vod: ['OpenVibe', 'Live'], deploy: ['OpenVibe', 'Updates'], rundown: ['The Rundown', ''] };
   var OWN_HOST = /^https:\/\/([a-z0-9-]+\.)*(openvibe\.[a-z]+|openre\.stream)(\/|$)/i;
   function httpsUrl(u) { return typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/.test(u) ? u : null; }
   function ownUrl(u) { return httpsUrl(u) && OWN_HOST.test(u) ? u : null; }
@@ -1044,6 +1119,7 @@
     if (!m || (m.message_type || 'chat') !== 'system') return null;
     var meta = m.metadata; if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
     meta = meta || {};
+    if (meta.kind === 'quest' && meta.card && meta.card.achievements) return { kind: 'quest', card: meta.card };
     // 12-16: the streamer, never the poster (OpenVibe.Live): the metadata's name, else the name the line says (event-cards.js).
     var said = function (re) { return String(meta.name || (re.exec(String(m.message || '')) || [])[1] || m.display_name || m.username || 'Someone').trim().slice(0, 80); };
     if (meta.kind === 'live_link' && httpsUrl(meta.url)) {
@@ -1066,6 +1142,13 @@
     return null;
   }
   function cardFor(ev) {
+    if (ev.kind === 'quest') {
+      var host = el('div'); host.setAttribute('data-ov-achievement-card', JSON.stringify(ev.card));
+      var fallback = el('a', '', (ev.card.actor && ev.card.actor.name || 'A member') + ' ' + ev.card.title.toLowerCase()); fallback.href = ev.card.url; host.appendChild(fallback);
+      // Shared draws it from 4.550.0 on; an older Shared (or none) leaves the link above, and nothing throws.
+      setTimeout(function () { var H = window.OpenVibeHome; if (H && typeof H.enhanceAchievements === 'function') H.enhanceAchievements(host.parentNode || document); }, 0);
+      return host;
+    }
     var a = el('a', 'oc-ev oc-ev--' + ev.kind + (ev.ended ? ' oc-ev--ended' : '') + (ev.thumb ? '' : ' oc-ev--nopic')); a.href = ev.url; a.target = '_blank'; a.rel = 'noopener';
     if (ev.thumb) {
       var pic = el('span', 'oc-ev-pic'); var img = el('img'); img.src = ev.thumb; img.alt = ''; img.loading = 'lazy'; img.decoding = 'async'; img.width = 128; img.height = 72; pic.appendChild(img);
@@ -1150,6 +1233,53 @@
     var row = old && globalItem(msg);
     if (row && row.classList.contains('oc-ev-row')) old.replaceWith(row);
   }
+  // ── A foreign line's translation, under it (2026-12-26, the owner: "i do like the auto translations tho that is missing
+  // from latest version of global"): Chat asks for it once a line is said (chat-server _maybeTranslate), sends it as
+  // chat_translation and keeps it with the line (metadata.translation).
+  var TRANSLATE = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h9M8.5 4v2M11 6c-.8 3.6-3 6.3-6.5 8M6 9.5c1.2 2 3 3.6 5.5 4.5M12.5 20l4-9.5 4 9.5M13.9 17h5.2"/></svg>';
+  function translationOf(m) {
+    if (!m || m.edited_at) return null;   // it translated the words before the edit
+    var meta = m.metadata;
+    if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
+    var tr = (m && m.translation) || (meta && meta.translation);
+    return tr && typeof tr.text === 'string' && tr.text ? tr : null;
+  }
+  function translated(li, tr) {
+    if (!li || !tr || !tr.text) return;
+    var box = li.querySelector('.oc-translation');
+    if (!box) {
+      box = el('div', 'oc-translation'); box.innerHTML = TRANSLATE; box.appendChild(el('span', 'oc-translation-text'));
+      var text = li.querySelector('.oc-text');
+      if (text && text.nextSibling) li.insertBefore(box, text.nextSibling); else li.appendChild(box);
+    }
+    box.querySelector('.oc-translation-text').textContent = tr.text;
+    if (/^[a-z]{2}(-[A-Za-z]{2,4})?$/.test(String(tr.to || ''))) box.lang = tr.to;
+    box.title = 'Translated' + (tr.from ? ' from ' + String(tr.from).slice(0, 8) : '');
+  }
+  // ── What the global room holds back (server/chat/held-lines.js) ── only an admin's page ever gets `held`: the line in
+  // red, why, and the two things to do with it. For everybody else such a line is not there at all.
+  var HELD_WHY = { word: 'racist or hateful words', name: 'the name it was said under', sender: 'they kept trying' };
+  function markHeld(li, why) {
+    if (!li || !li.classList) return li;
+    var bar = li.querySelector('.oc-held-bar'); if (bar) bar.remove();
+    li.classList.toggle('oc-held', !!why);
+    if (!why) return li;
+    bar = el('div', 'oc-held-bar'); bar.appendChild(el('span', '', 'Hidden from everyone else: ' + (HELD_WHY[why] || HELD_WHY.word)));
+    [['show', 'Show to everyone'], ['delete', 'Delete']].forEach(function (x) {
+      var button = el('button', '', x[1]); button.type = 'button'; button.setAttribute('data-held', x[0]); bar.appendChild(button);
+    });
+    li.appendChild(bar);
+    return li;
+  }
+  document.addEventListener('click', function (e) {
+    var button = e.target && e.target.closest && e.target.closest('.oc-held-bar button[data-held]'), li = button && button.closest('[data-id]');
+    if (!li) return;
+    var all = li.querySelectorAll('.oc-held-bar button'), off = function (v) { Array.prototype.forEach.call(all, function (x) { x.disabled = v; }); };
+    off(true);
+    fetch('/api/chat/held/' + encodeURIComponent(li.dataset.id), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ do: button.getAttribute('data-held') }) })
+      .then(function (r) { if (!r.ok) throw Error('refused'); if (button.getAttribute('data-held') === 'delete') li.remove(); else markHeld(li, null); })
+      .catch(function () { off(false); showError('That did not work. Try again.'); });
+  });
   function globalItem(m, room) {
     var ev = eventOf(m);
     if (ev) {
@@ -1214,6 +1344,8 @@
     // A row drawn after Live's decor announcement (live, catch-up or earlier history) carries the latest
     // equipped decor rather than whatever server snapshot its message came with.
     applyKnownDecorRow(li);
+    translated(li, translationOf(m));
+    if (m.held && m.held.why) markHeld(li, m.held.why);
     return li;
   }
   function removeIds(ids) {
@@ -1368,7 +1500,7 @@
       section('Live now', liveOnes);
       section('Here', rest);
       var extra = [];
-      if (last.anonCount) extra.push(last.anonCount + (last.anonCount === 1 ? ' guest' : ' guests'));
+      if (last.anonCount) extra.push(last.anonCount + (last.anonCount === 1 ? ' anon' : ' anons'));
       if (last.hiddenCount) extra.push(last.hiddenCount + ' keeping their name to themselves');
       if (extra.length) body.appendChild(el('p', 'oc-here-more', '+ ' + extra.join(' \u00b7 ')));
       if (!users.length && !extra.length) body.appendChild(el('p', 'oc-here-more', 'Just you for now.'));
@@ -1629,6 +1761,47 @@
       rebuildHiddenRows();
       resolveReplies();
     }, cfg.historyBefore);
+    // Who the box posts as (#1169). The page was drawn for one person (cfg.me, a member's id) or for a guest (no id), and
+    // its box and its "You chat as" line say so; every socket says who it is in its auth frame. A tab whose socket comes
+    // back as somebody else (signed in, signed out or switched account in another tab) would post under a name the page
+    // does not show, so its box is closed until the page is reloaded. A guest's box is drawn closed (it posts only over
+    // the socket) and opens once its socket says it is an anon.
+    var pageMe = Number(cfg.me) || null;
+    var asPage = !(form && form.hasAttribute('data-oc-guest'));
+    var posting = false;   // files are on their way: Send stays closed until their answer, whatever the connection does meanwhile
+    function setBox(ok, why) {
+      asPage = ok;
+      var box = form && form.__ovcComposer;
+      var send = form && form.querySelector('button[type="submit"]');
+      if (input) input.disabled = !ok;
+      if (box && typeof box.setBusy === 'function') box.setBusy(!ok);
+      else if (send) send.disabled = !ok;
+      if (ok && posting && send) send.disabled = true;
+      var note = document.getElementById('oc-as');
+      if (ok) { if (note) note.remove(); return; }
+      if (!why || !form) return;
+      if (!note) {
+        note = el('p', 'oc-notice oc-error'); note.id = 'oc-as'; note.setAttribute('role', 'alert');
+        form.insertAdjacentElement('beforebegin', note);
+      }
+      note.textContent = why + ' ';
+      var again = el('button', 'oc-as-reload', 'Reload'); again.type = 'button';
+      again.addEventListener('click', function () { location.reload(); });
+      note.appendChild(again);
+    }
+    function confirmIdentity(m) {
+      var sockMe = m.authenticated ? (Number(m.user_id) || -1) : null;
+      if (sockMe === pageMe) {
+        var guest = !pageMe && document.querySelector('[data-oc-guest-name]');
+        if (guest && m.username) guest.textContent = String(m.username).slice(0, 40);
+        setBox(true);
+        return;
+      }
+      var name = String(m.username || '').slice(0, 40);
+      setBox(false, m.authenticated && name ? 'You are signed in as ' + name + ' now. Reload the page to chat as ' + name + '.'
+        : 'You are not signed in here any more. Reload the page to chat.');
+    }
+    if (!asPage) setBox(false);
     // A line for Global's feed. Lines said in a stream's chat (people there, and the lines Live relays from Twitch,
     // Kick and RobotStreamer) reach Global through the server's forwardToGlobal / forwardToGlobalByChannel: the same
     // frame the stream's room got, still is_global: false, plus where it was said (stream_channel, source_*). The
@@ -1637,12 +1810,65 @@
     function forGlobal(m) {
       return !!m && m.type === 'chat' && !!(m.is_global || m.stream_channel || m.source_channel || m.source_stream_id);
     }
+    // A system line the server said to this socket alone (chat-server sendTo marks it private): why a line did not go
+    // (a wall, too fast, a guest's day is full). A system line the whole room got ("bob has been banned.") is not this
+    // person's error and is not shown above their box.
+    function saidToMe(m) {
+      return !!m && m.type === 'system' && m.private === true && !!m.message && !m.id;
+    }
     function historyGlobal(m) {
       return m && !m.is_deleted && ((m.message_type || 'chat') === 'chat' || m.message_type === 'channel-sound' || eventOf(m));
     }
     function notifyNewLines() {
       resolveReplies();
       reads.seen();
+    }
+    // A quest card that grew (quest-notice.js folds a later completion into the person's row for that hour).
+    // A drawn row of Shared's card says which completion it is (data-ov-achievement-id, ov-home.js itemRow). A row of a
+    // Shared before 4.552 has no id: its key is everything drawn for it (the title, every reward, the link), so two
+    // completions of one quest with other rewards are two keys (#1189 review).
+    function questKey(title, rewards, url) {
+      return JSON.stringify([String(title || '').slice(0, 200), rewards.slice(0, 8).map(function (r) { return String(r).slice(0, 160); }), String(url || '')]);
+    }
+    function questHref(u) { try { return new URL(String(u)).href; } catch (e) { return ''; } }
+    function questItemKey(a) { return questKey(a && a.title, a && Array.isArray(a.rewards) ? a.rewards : [], a && questHref(a.url)); }
+    function questRowKey(row) {
+      var b = row.querySelector('.ovfd-achievement-info > b'), link = row.querySelector('.ovfd-achievement-try');
+      var li = row.querySelectorAll('.ovfd-achievement-rewards > li'), rewards = [];
+      for (var j = 0; j < li.length; j++) rewards.push(li[j].textContent);
+      return questKey(b && b.textContent, rewards, link && link.getAttribute('href'));
+    }
+    function applyQuestCard(m) {
+      var prior = feed.querySelector('[data-id="' + Number(m.id) + '"]');
+      var next = m.metadata && m.metadata.card;
+      if (!prior || !next || !Array.isArray(next.achievements)) return;
+      // A card only grows (quest-notice.js appends), so its length orders Chat's copies. A fold that waited in the
+      // replay, or was broadcast behind a later one, may be older than the copy this row was given: it must not shrink it.
+      var host = prior.querySelector('[data-ov-achievement-card]');
+      var given = null;
+      try { given = host && JSON.parse(host.getAttribute('data-ov-achievement-card')); } catch (e) { given = null; }
+      if (given && Array.isArray(given.achievements) && given.achievements.length >= next.achievements.length) return;
+      // By identity: a copy that lacks a completion the row was given is not a later fold of it.
+      var has = {};
+      next.achievements.forEach(function (a) { if (a && a.id) has[a.id] = true; });
+      if (given && Array.isArray(given.achievements) && given.achievements.some(function (a) { return !(a && a.id && has[a.id]); })) return;
+      var card = host && host.querySelector('.ovfd-post');
+      if (!card) { prior.replaceWith(globalItem(m)); return; }
+      // Once drawn, Shared also grows the card itself (its event stream, Network's read), so it can show more than Chat
+      // gave it, and ov-achievement-data replaces its list. Send only a copy that has every row on screen and more.
+      var want = {};
+      next.achievements.forEach(function (a) { var k = questItemKey(a); want[k] = (want[k] || 0) + 1; });
+      var rows = card.querySelectorAll('.ovfd-achievement-item');
+      if (rows.length >= next.achievements.length) return;
+      for (var i = 0; i < rows.length; i++) {
+        var id = rows[i].getAttribute('data-ov-achievement-id');
+        if (id) { if (!has[id]) return; continue; }
+        var k = questRowKey(rows[i]);
+        if (!want[k]) return;   // Shared shows a completion this copy lacks: Chat's later fold has it
+        want[k] -= 1;
+      }
+      host.setAttribute('data-ov-achievement-card', JSON.stringify(next));
+      card.dispatchEvent(new CustomEvent('ov-achievement-data', { detail: next }));
     }
     function receive(m) {
       if (forGlobal(m)) {
@@ -1657,17 +1883,23 @@
         updateEmbeds(m.id, m.embeds);
       } else if (m.type === 'chat_edited' && m.message) {
         applyEdit(m.id, m.message);
+      } else if (m.type === 'quest-card' && m.id) {
+        applyQuestCard(m);
       } else if (m.type === 'delete-messages' && Array.isArray(m.ids || m.message_ids)) {
         removeIds(m.ids || m.message_ids);
+      } else if (m.type === 'chat_translation' && m.id) {
+        translated(feed.querySelector('[data-id="' + Number(m.id) + '"]'), m);
+      } else if (m.type === 'chat_held' && Array.isArray(m.ids)) {
+        m.ids.forEach(function (id) { markHeld(feed.querySelector('[data-id="' + Number(id) + '"]'), m.why); });
       } else if (m.type === 'decor-updated') {
         applyDecorUpdate(m);
       } else if (m.type === 'live-card' && m.message) {
         liveCardNews(m.message);
         if (Array.isArray(m.joined)) removeIds(m.joined);
-      } else if (m.type === 'error' && m.message) {
-        showError(m.message);
+      } else if (saidToMe(m) || (m.type === 'error' && m.message)) {
+        refused(m.ref, String(m.message));
       } else if (m.type === 'auth_revoked') {
-        showError('You were signed out. Sign in again to keep chatting.');
+        setBox(false, 'You were signed out. Reload the page to keep chatting.');   // the next socket is a guest's, not this page's
       }
     }
     // On a gap, only completed history pages advance the cursor. Tail frames wait until the
@@ -1731,7 +1963,7 @@
     function receiveOverflow(pending, m) {
       if (forGlobal(m)) return;
       var id = Number(m.id);
-      if ((m.type === 'chat_edited' || m.type === 'chat_embeds') &&
+      if ((m.type === 'chat_edited' || m.type === 'chat_embeds' || m.type === 'quest-card') &&
           Number.isSafeInteger(id) && id > latest && !feed.querySelector('[data-id="' + id + '"]')) {
         // The update was stored before broadcast. If the outstanding snapshot reaches
         // this unrendered row, it may be stale: reread it before committing any cursor.
@@ -1771,6 +2003,33 @@
       receiveOverflow(pending, m);
       pending.again = true;
     }
+    // CHAT-UX-01: each line this box sends carries a short ref, and its words (and what it answered) are kept for a
+    // minute. A refusal (too fast, said already, a wall, the guest limit, banned, not saved: nothing was stored) names
+    // that ref: the reason shows, and the words go back in the box with focus. If something was typed since, or a reply
+    // was picked since (the box is then someone's next line too), it stays and the refused words show with the reason
+    // instead, so two lines never merge and a line never moves under another reply. Each ref is answered once: a second
+    // frame naming a ref already answered leaves the box and the notice as they are.
+    var sent = {};
+    function withRef(frame) {
+      var now = Date.now(), ref = 'g' + now.toString(36) + Math.random().toString(36).slice(2, 8);
+      Object.keys(sent).forEach(function (k) { if (now - sent[k].at > 60000) delete sent[k]; });
+      sent[ref] = { text: frame.message, reply: frame.reply_to_id ? { id: frame.reply_to_id } : null, at: now };
+      frame.ref = ref;
+      return frame;
+    }
+    function refused(ref, why) {
+      var line = typeof ref === 'string' && Object.prototype.hasOwnProperty.call(sent, ref) ? sent[ref] : null;
+      if (line && line.answered) return;
+      if (line) line.answered = true;   // kept until the minute is out, so a repeat is known as one
+      if (!line || !input || Date.now() - line.at > 60000) { showError(why); return; }
+      if (input.value.trim() || replying) { showError(why + ' Not sent: ' + line.text); return; }
+      showError(why);
+      input.value = line.text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      var to = line.reply && feed.querySelector('[data-id="' + Number(line.reply.id) + '"]');
+      if (to) startReply(to, { id: line.reply.id });
+      input.focus();
+    }
     function connect() {
       var socket = ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
       socket.onopen = function () {
@@ -1790,11 +2049,14 @@
         if (!m || typeof m !== 'object') return;
         if (m.type === 'auth' && !joined) {
           joined = true;
+          confirmIdentity(m);
           if (opened || replay) catchUp();
           opened = true;
           return;
         }
-        var canWait = forGlobal(m) || m.type === 'chat_embeds' || m.type === 'chat_edited' || m.type === 'delete-messages';
+        // A row change (edit, preview, a quest card that grew) waits with the replay: its row may still be in the
+        // history page being read, and that page's older copy of the row must not land after it.
+        var canWait = forGlobal(m) || m.type === 'chat_embeds' || m.type === 'chat_edited' || m.type === 'quest-card' || m.type === 'delete-messages';
         if (replay && canWait) queueReplay(m);
         else receive(m);
       };
@@ -1809,6 +2071,11 @@
     connect();
     if (form && input) {
       form.addEventListener('submit', function (e) {
+        // Not as the page shows (above): nothing goes, by the socket, by /send or with files.
+        if (!asPage) { e.preventDefault(); showError(document.getElementById('oc-as') ? 'Reload the page before you send.' : 'Connecting. Try again in a moment.'); return; }
+        // Connected again, but the server has not said yet who this is: a line sent now could go out as an anon's. The text stays in the box.
+        if (ws && ws.readyState === 1 && !joined) { e.preventDefault(); showError('Connecting. Try again in a moment.'); return; }
+        if (posting) { e.preventDefault(); return; }
         var text = input.value.trim();
         var ids = Array.prototype.map.call(form.querySelectorAll('input[type="hidden"][name="attachments"]'), function (h) { return h.value; }).filter(Boolean);
         if (ids.length) {
@@ -1816,6 +2083,7 @@
           var button = form.querySelector('button[type="submit"]');
           if (button && button.disabled) return;
           if (button) button.disabled = true;
+          posting = true;
           fetch('/send', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text, attachments: ids, reply_to_id: replying && replying.id }) })
             .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'That did not send.'); }); })
             .then(function () {
@@ -1824,13 +2092,15 @@
               input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
               catchUp();
             }).catch(function (err) { showError(err.message || 'That did not send.'); })
-            .finally(function () { if (button) button.disabled = false; });
+            .finally(function () { posting = false; if (button) button.disabled = !asPage; });
           return;
         }
         if (!text) { e.preventDefault(); return; }
-        if (!ws || ws.readyState !== 1) return;           // not connected: the form posts as without JavaScript
+        // Not connected: a member's form posts as without JavaScript; a guest has no page to post to.
+        if ((!ws || ws.readyState !== 1) && !form.hasAttribute('data-oc-guest')) return;
         e.preventDefault();
-        ws.send(JSON.stringify(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text }));
+        if (!ws || ws.readyState !== 1) { showError('Connecting. Try again in a moment.'); return; }
+        ws.send(JSON.stringify(withRef(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text })));
         recordChatView();
         stopReply();
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -2353,7 +2623,10 @@
           showError('You can no longer read this room.'); setTimeout(function () { location.href = cfg.back || '/rooms'; }, 1500);
         } else if (m.type === 'room_access' && m.room === cfg.room && m.can) {
           // Your role changed (a moderator made you a member, a speaker, a viewer…): the page shows what you may do now.
-          if (!!m.can.post !== !!cfg.post || (m.role || null) !== (cfg.role || null)) { showError('Your role in this room changed.'); setTimeout(function () { location.reload(); }, 1200); }
+          if (!!m.can.post !== !!cfg.post || !!m.can.moderate !== !!cfg.moderate || (m.role || null) !== (cfg.role || null)) {
+            cfg.moderate = !!m.can.moderate; cfg.post = !!m.can.post;
+            showError('Your role in this room changed.'); setTimeout(function () { location.reload(); }, 1200);
+          }
         } else if (m.type === 'auth_revoked') {
           showError('You were signed out. Sign in again to keep chatting.');
         }
@@ -2576,6 +2849,135 @@
       var left = Math.min(Math.max(m, r.left), Math.max(m, window.innerWidth - w - m));
       card.style.top = Math.round(top) + 'px'; card.style.left = Math.round(left) + 'px';
     }
+    // Older Shared installs keep the existing account card until the universal one ships. A relay's local card never changes.
+    var sharedCard = window.OpenVibeUserCard;
+    var universal = sharedCard && typeof sharedCard.show === 'function' && window.OVUser &&
+      typeof window.OVUser.show === 'function' && typeof window.OVUser.register === 'function' ? window.OVUser : null;
+    var target = null, opening = false, openTicket = 0, pendingAction = false;
+    function dismissShared() {
+      ++openTicket;
+      target = null; opening = false;
+      if (universal) sharedCard.close();
+    }
+    function member(person) {
+      var subject = person && (person.subject_id || person.subject?.id || person.subject);
+      return cfg.me && target && subject === target.subject && target.name.isConnected &&
+        target.name.dataset.subject === target.subject && feed.contains(target.name) && Number(target.row?.dataset.user) !== Number(cfg.me) ? target : null;
+    }
+    function roomMember(person) { return cfg.view === 'room' && cfg.moderate ? member(person) : null; }
+    function recent(person) {
+      var t = roomMember(person);
+      if (!t) return [];
+      var cutoff = Date.now() - 5 * 60 * 1000;
+      return Array.from(feed.querySelectorAll('.oc-msg[data-user][data-id]')).reverse().filter(function (row) {
+        var id = Number(row.dataset.id);
+        return Number.isSafeInteger(id) && id > 0 && row.querySelector('a.oc-name[data-subject]')?.dataset.subject === t.subject &&
+          Date.parse(row.querySelector('time')?.dateTime || '') >= cutoff;
+      }).slice(0, 10);
+    }
+    function applyAction(person, label, operation) {
+      var t = roomMember(person);
+      if (!t || pendingAction) return;
+      // Browser prompts can be blocked inside an embedded site. Confirm inside this Chat document.
+      var prompt = el('dialog', 'oc-edits-sheet oc-person-action');
+      if (!prompt.showModal) return;
+      pendingAction = true;
+      prompt.setAttribute('aria-labelledby', 'oc-person-action-label');
+      var labelEl = el('p', '', label); labelEl.id = 'oc-person-action-label';
+      var choices = el('div', 'oc-sheet-head');
+      var cancel = el('button', 'oc-sheet-close', 'Cancel'), confirm = el('button', 'oc-sheet-close', 'Confirm');
+      cancel.type = confirm.type = 'button'; cancel.autofocus = true;
+      choices.append(cancel, confirm); prompt.append(labelEl, choices);
+      var accepted = false;
+      prompt.addEventListener('close', function () {
+        prompt.remove();
+        if (!accepted) { pendingAction = false; if (t.name.isConnected) t.name.focus({ preventScroll: true }); }
+      }, { once: true });
+      cancel.addEventListener('click', function () { prompt.close(); });
+      confirm.addEventListener('click', function () {
+        if (!prompt.open || accepted) return;
+        if (roomMember(person) !== t) { prompt.close(); return; }
+        accepted = true; prompt.close();
+        var api = '/api/chat/rooms/' + encodeURIComponent(cfg.room);
+        var send = async function (path, method, data) {
+          var res = await fetch(api + path, {
+            method: method, credentials: 'same-origin', headers: data ? { 'Content-Type': 'application/json' } : undefined,
+            body: data ? JSON.stringify(data) : undefined
+          });
+          if (!res.ok) {
+            var err = await res.json().catch(function () { return {}; });
+            throw new Error(err.error || 'Chat could not do that.');
+          }
+          return res.json();
+        };
+        Promise.resolve().then(function () { return operation(send); }).catch(function (err) {
+          showError(err.message || 'Chat could not do that.');
+        }).finally(function () { pendingAction = false; if (t.name.isConnected) t.name.focus({ preventScroll: true }); });
+      });
+      document.body.appendChild(prompt);
+      prompt.showModal();
+    }
+    if (universal) {
+      var canMention = function (person) { return !!(input && form && cfg.view !== 'dm' && member(person) && /^[A-Za-z0-9_]{3,24}$/.test(person.username)); };
+      universal.register({ id: 'chat-mention', label: 'Mention', icon: 'at', when: canMention, onSelect: function (person) {
+        if (!canMention(person)) return;
+        var tag = '@' + person.username + ' ', v = input.value;
+        input.value = v && !/\s$/.test(v) ? v + ' ' + tag : v + tag;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        requestAnimationFrame(function () { input.focus(); });
+      } });
+      var canTimeout = function (person) {
+        var t = roomMember(person);
+        return !!(cfg.commandServer && cfg.post && t && t.subject !== cfg.roomOwner);
+      };
+      universal.register({ id: 'chat-timeout', label: 'Timeout', icon: 'clock', when: canTimeout, onSelect: function (person) {
+        if (!canTimeout(person)) return;
+        var subject = target.subject;
+        applyAction(person, 'Time out @' + person.username + ' in this server for 5 minutes?', function (send) {
+          return send('/messages', 'POST', { message: '/timeout ' + subject + ' 300' });
+        });
+      } });
+      var canBan = function (person) {
+        var t = roomMember(person);
+        return !!(cfg.roomBan && t && t.subject !== cfg.roomOwner);
+      };
+      universal.register({ id: 'chat-room-ban', label: 'Ban from this room', icon: 'slash', when: canBan, onSelect: function (person) {
+        if (!canBan(person)) return;
+        var subject = target.subject;
+        applyAction(person, 'Ban @' + person.username + ' from this room?', function (send) {
+          return send('/members', 'POST', { subject: subject, role: 'blocked' });
+        });
+      } });
+      universal.register({ id: 'chat-room-delete-recent', label: 'Delete their recent messages', icon: 'trash', when: function (person) { return recent(person).length > 0; },
+        onSelect: function (person) {
+          var rows = recent(person);
+          if (!rows.length) return;
+          var ids = rows.map(function (row) { return Number(row.dataset.id); });
+          applyAction(person, 'Delete ' + ids.length + ' shown message' + (ids.length === 1 ? '' : 's') + ' by @' + person.username + ' from the last five minutes in this room?', async function (send) {
+            for (var id of ids) await send('/messages/' + id, 'DELETE');
+          });
+        }
+      });
+    }
+    function openShared(a) {
+      var subject = a.dataset.subject;
+      if (!OV_SUBJECT.test(subject)) return;
+      var same = target?.name === a && (opening || document.querySelector('[data-ov-window="ov-user-card"]:not(.is-out),#openvibe-usercard-overlay'));
+      dismissShared();
+      if (same) return;
+      var row = a.closest('.oc-msg, .oc-bubble-row');
+      var place = row && row.querySelector('.oc-where');
+      var roomName = place && (place.querySelector('.oc-where-n') || place).textContent.trim();
+      var where = roomName ? 'in ' + roomName : '';
+      var ticket = openTicket;
+      target = { name: a, row: row, subject: subject }; opening = true;
+      sharedCard.init({ apiBase: 'https://openvibe.network', token: cfg.me ? sessionToken() : null });
+      // The bridge resolves a usr_… subject, then checks the modern card against it. If the window
+      // cannot load, its legacy request still uses the same immutable subject, never a recycled handle.
+      sharedCard.show(subject, a, { where: where }).catch(function () {
+        if (ticket === openTicket) { target = null; open(a); }
+      }).finally(function () { if (ticket === openTicket) opening = false; });
+    }
     function open(a) {
       close();
       var handle = a.getAttribute('data-handle'), subject = a.getAttribute('data-subject'); if (!handle || !OV_SUBJECT.test(subject)) return;
@@ -2678,7 +3080,9 @@
       if (!a || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
       if (card && from === a) { close(); return; }
-      if (a.tagName === 'BUTTON') openRelay(a); else open(a);
+      if (a.tagName === 'BUTTON') { dismissShared(); openRelay(a); }
+      else if (universal) { close(); openShared(a); }
+      else open(a);
     });
     if (cfg.view !== 'global') return;
     rebuildHiddenRows();

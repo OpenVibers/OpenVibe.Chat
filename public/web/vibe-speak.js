@@ -60,6 +60,20 @@
   }
   // The account that opened this page: only it pays for OpenVibe voices here.
   var payer = cfg.signedIn ? who() : '';
+  var allowanceUntil = 0;
+  var allowanceKey = payer.indexOf('sub:') === 0 ? 'ov:voice-allowance:' + payer : '';
+  try { allowanceUntil = Number(allowanceKey && window.localStorage.getItem(allowanceKey)) || 0; } catch (e) {}
+  function allowancePaused() {
+    try { if (allowanceKey) allowanceUntil = Number(window.localStorage.getItem(allowanceKey)) || allowanceUntil; } catch (e) {}
+    return allowanceUntil > Date.now();
+  }
+  // Until the allowance resets: when the answer says (retry_at, at most a month ahead), else the next UTC midnight.
+  function pauseAllowance(retryAt) {
+    var now = Date.now(), said = Date.parse(retryAt || '');
+    allowanceUntil = said > now && said <= now + 31 * 86400000 ? said : Math.floor(now / 86400000) * 86400000 + 86400000;
+    try { if (allowanceKey) window.localStorage.setItem(allowanceKey, String(allowanceUntil)); } catch (e) {}
+    paint();
+  }
   function synth() { return S.deviceOk() ? window.speechSynthesis : null; }
   // OpenVibe voices are charged to the person: only someone signed in reads with them, whatever was saved.
   function paidOn(p) { return p.engine === 'openvibe' && !!cfg.signedIn; }
@@ -102,6 +116,7 @@
   /** Why a piece may not be asked of OpenVibe voices now (null when it may), checked right before each one is sent. */
   function unpaid() {
     var p = S.prefs();
+    if (allowancePaused()) { var paused = new Error('Using this device now'); paused.code = 'ai.allowance_spent'; paused.retryAt = new Date(allowanceUntil).toISOString(); return paused; }
     if (!paidOn(p)) { var e = new Error('This device reads now'); e.quiet = true; return e; }
     if (!payer || who() !== payer) return new Error('You signed out or switched accounts: reload the page to read with OpenVibe voices.');
     return null;
@@ -148,7 +163,10 @@
           return r.blob().then(function (b) { return URL.createObjectURL(b); });
         }
         return r.json().catch(function () { return null; }).then(function (j) {
-          throw new Error((j && j.error && (j.error.message || j.error)) || (r.status === 402 ? 'Your free AI is used up: OpenVibe voices need your Vibes' : 'The voice did not answer (' + r.status + ')'));
+          var err = new Error((j && j.error && (j.error.message || j.error)) || (r.status === 402 ? 'Your free AI is used up: OpenVibe voices need your Vibes' : 'The voice did not answer (' + r.status + ')'));
+          err.code = j && (j.code || (j.error && j.error.code));
+          err.retryAt = j && (j.retry_at || (j.error && j.error.retry_at));
+          throw err;
         });
       });
   }
@@ -201,13 +219,18 @@
       over = true;
       if (ctl) { try { ctl.abort(); } catch (e) {} }
       if (asking === ctl) asking = null;
+      if (err && err.code === 'ai.allowance_spent') {
+        pauseAllowance(err.retryAt);
+        function local() { if (i >= parts.length || mine !== gen) return Promise.resolve(); return sayDevice(parts[i++], p, mine).then(local); }
+        return local();
+      }
       throw err;
     });
   }
   function read(item, mine) {
     var p = S.prefs();
     var parts = S.pieces(item.text);
-    if (paidOn(p)) return sayPaid(parts, p, mine);
+    if (paidOn(p) && !allowancePaused()) return sayPaid(parts, p, mine);
     var i = 0;
     function step() { if (i >= parts.length || mine !== gen) return Promise.resolve(); return sayDevice(parts[i++], p, mine).then(step); }
     return Promise.resolve().then(step);
@@ -287,7 +310,7 @@
       rate.insertBefore(option(r, r + '×'), at);
     }
     choose(rate, r);
-    note.textContent = problem || (paid ? 'OpenVibe voices: paid by the character from your free AI, then your Vibes.' : deviceNote(p));
+    note.textContent = problem || (paid && allowancePaused() ? 'Using this device’s voice until your free AI starts again.' : '') || (paid ? 'OpenVibe voices: paid by the character from your free AI, then your Vibes.' : deviceNote(p));
   }
 
   on.addEventListener('change', function () { problem = ''; if (!on.checked) halt(); S.save({ on: on.checked }); paint(); });

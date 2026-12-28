@@ -131,12 +131,12 @@ async function candidates({ since, before, sort }, watermark, edge = null, legac
         WHERE ${where.join(' AND ')} ORDER BY e.ts ${direction}, e.id ${direction} LIMIT ?`, [...params, SCAN_SIZE]);
 }
 
-async function readEvents(ids, { withReplies = true } = {}) {
+async function readEvents(ids, { withReplies = true, dayView = false } = {}) {
     if (!ids.length) return new Map();
     // The lateral fence resolves each selected source by PK; the planner
     // cannot move Archive's expensive eligibility join ahead of that lookup.
     const rows = await db.all(`SELECT e.id, e.ts, cm.id AS source_id, cm.message, cm.message_type,
-               cm.username, cm.metadata, cu.subject_id AS channel_subject, cu.username AS channel_username${withReplies ? `,
+               cm.username, cm.metadata${dayView ? ", cm.user_id, cm.timestamp" : ""}, cu.subject_id AS channel_subject, cu.username AS channel_username${withReplies ? `,
                ARRAY(
                    SELECT r.message FROM chat_messages r
                    WHERE r.reply_to_id = cm.id AND r.id <> cm.id
@@ -144,14 +144,65 @@ async function readEvents(ids, { withReplies = true } = {}) {
                ) AS replies` : ''}
         FROM chat_timeline_events e
         JOIN LATERAL (
-            SELECT cm.id, cm.message, cm.message_type, cm.username, cm.metadata, cm.channel_user_id, cm.stream_id
+            SELECT cm.id, cm.message, cm.message_type, cm.username, cm.metadata, cm.channel_user_id, cm.stream_id${dayView ? ", cm.user_id, cm.timestamp" : ""}
             FROM chat_messages cm
             WHERE cm.id = e.message_id AND ${db.publicGlobalTimelineSource('cm')}
             OFFSET 0
         ) cm ON true
         LEFT JOIN ctx_users cu ON cu.id = ${db.globalTimelineChannel('cm')}
         WHERE e.scope = 'global' AND e.subject_id = 0 AND e.id = ANY(?::bigint[])`, [ids]);
-    return new Map(rows.map(project).filter(Boolean).map(event => [event.id, event]));
+    // The homepage alone needs grouping identities. They are not part of the
+    // public timeline response. A saved notice has no author ID: Live emits its
+    // Global and channel copies with the same typed recording URL, and only the
+    // channel copy identifies its owner. Use an eligible, listed copy of a broadcast
+    // Live confirms as public now, the archive's own rule (archive.js CHAT_SCOPED);
+    // absent or ambiguous evidence leaves the notice separate.
+    const owners = dayView ? await savedOwners(rows).catch(() => new Map()) : null;
+    return new Map(rows.map(row => {
+        const event = project(row);
+        if (!event || !dayView) return event;
+        const owner = owners.get(event.href);
+        const personId = Number(row.user_id);
+        const identity = event.kind === 'save' ? (row.user_id == null && row.username === 'OpenVibe.Live' ? owner : null)
+            : Number.isSafeInteger(personId) && personId > 0 ? 'user:' + personId : null;
+        return { ...event, identity };
+    }).filter(Boolean).map(event => [event.id, event]));
+}
+
+async function savedOwners(rows) {
+    const saves = rows.filter(row => row.user_id == null && row.username === 'OpenVibe.Live' && savedBroadcast(row));
+    const urls = [...new Set(saves.map(row => savedBroadcast(row).url))];
+    if (!urls.length) return new Map();
+    const { archiveChatKept, archiveChatPlace } = require('../archive/chat-eligibility');
+    const { listedSql } = require('../live-context');
+    const meta = "CASE WHEN notice.metadata IS JSON OBJECT THEN notice.metadata::jsonb END";
+    // Limit by the selected day and the maximum ordinary ingress retry window,
+    // using the timestamp index. Keep only a stable owner for an exact URL.
+    // No title, display spelling, or unidentified channel is identity evidence.
+    const dates = saves.map(row => Date.parse(String(row.timestamp).replace(' ', 'T') + (/[zZ]|[+-]\d\d:\d\d$/.test(row.timestamp) ? '' : 'Z'))).filter(Number.isFinite);
+    if (!dates.length) return new Map();
+    const stamp = ms => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+    const bounds = [stamp(Math.min(...dates) - 3600000), stamp(Math.max(...dates) + 3600000)];
+    const candidates = await db.all(`SELECT DISTINCT (${meta}) ->> 'url' AS url, s.user_id AS owner
+        FROM chat_messages notice JOIN ctx_streams s ON s.id = notice.stream_id AND s.user_id = notice.channel_user_id
+        LEFT JOIN ctx_managed_streams ms ON ms.id = s.managed_stream_id
+        WHERE notice.timestamp BETWEEN ? AND ? AND notice.is_global = 0 AND notice.user_id IS NULL
+          AND notice.username = 'OpenVibe.Live' AND notice.message_type = 'system'
+          AND (${meta}) ->> 'kind' = 'vod_link' AND (${meta}) ->> 'url' = ANY(?::text[])
+          AND ${archiveChatKept('notice')} AND ${archiveChatPlace('notice', undefined, 'notice.is_global = 0')}
+          AND NOT EXISTS (SELECT 1 FROM ctx_users u JOIN archive_opt_outs o ON o.subject_id = u.subject_id WHERE u.id = s.user_id)
+          AND s.archive_public = 1 AND ${listedSql('s', 'ms')}`, [...bounds, urls]);
+    const owners = new Map(), ambiguous = new Set();
+    for (const row of candidates) {
+        const owner = Number(row.owner);
+        const href = mediaHref(row.url, 'save');
+        if (!href || !Number.isSafeInteger(owner) || owner <= 0) continue;
+        const key = 'user:' + owner;
+        if (owners.has(href) && owners.get(href) !== key) ambiguous.add(href);
+        owners.set(href, key);
+    }
+    for (const href of ambiguous) owners.delete(href);
+    return owners;
 }
 
 function matched(event, { q, topic, person, kind }) {
@@ -161,9 +212,11 @@ function matched(event, { q, topic, person, kind }) {
         && [q, topic].every(value => !value?.trim() || text.includes(value.trim().toLowerCase()));
 }
 
-function response(events, { legacy, hasMore, nextOffset, nextCursor = null, scanning = false }) {
+function response(events, { legacy, dayView, hasMore, nextOffset, nextCursor = null, scanning = false }) {
     return {
-        events: events.map(({ message_id, person, messages, href, ...event }) => legacy
+        events: events.map(({ message_id, person, messages, href, identity, ...event }) => dayView
+            ? { ...event, person, href, identity, message_id }
+            : legacy
             ? { ...event, message_id }
             : { ...event, person, messages, href }),
         hasMore, nextOffset, nextCursor, scanning,
@@ -237,7 +290,7 @@ function remember(snapshot, state) {
 
 function finish(snapshot, state, events, more, opts, scanning = false) {
     return response(events, {
-        legacy: opts.legacy, hasMore: more, nextOffset: state.position,
+        legacy: opts.legacy, dayView: opts.dayView, hasMore: more, nextOffset: state.position,
         nextCursor: more && opts.paginate ? remember(snapshot, state) : null, scanning,
     });
 }
@@ -249,7 +302,7 @@ async function chronological(snapshot, state, filters, opts) {
     let { edge, skip, position } = state;
     for (let batch = 0; batch < SCAN_BATCHES; batch++) {
         const raw = await candidates(filters, snapshot.watermark, edge);
-        const projected = await readEvents(raw.map(row => row.id));
+        const projected = await readEvents(raw.map(row => row.id), opts.dayView ? { dayView: true, withReplies: false } : undefined);
         for (const row of raw) {
             const event = projected.get(Number(row.id));
             if (event && matched(event, filters)) {
@@ -351,4 +404,13 @@ async function browse({ limit = 25, offset = 0, cursor, legacy = false, paginate
     return result;
 }
 
-module.exports = { options, browse, legacyOptions, browseLegacy, sourceOk, savedBroadcast, sourceContext };
+// Internal server-rendered day view only. The public browse options cannot
+// request grouping keys, nor does the browser receive those keys as markup.
+async function dayEvents({ since, before, limit = 60 }) {
+    const tip = await db.get('SELECT max(id) AS id FROM chat_timeline_events');
+    const result = await chronological({ watermark: tip.id ?? 0 }, { edge: null, skip: 0, position: 0 },
+        { since, before }, { limit: Math.min(60, Math.max(1, limit)), dayView: true, paginate: false });
+    return result.events;
+}
+
+module.exports = { options, browse, legacyOptions, browseLegacy, sourceOk, savedBroadcast, sourceContext, dayEvents };

@@ -34,7 +34,7 @@ t('boot', async () => {
 t('global chat reads without JavaScript; signing in shows the composer', async () => {
     const r = await req('GET', '/');
     assert.strictEqual(r.status, 200);
-    assert.match(r.text, /<h2 id="oc-h">Global chat<\/h2>/);
+    assert.match(r.text, /<h2 id="oc-h">Global<span class="oc-global-title-tail"> chat<\/span> <span class="oc-live"/);
     assert.strictEqual((r.text.match(/<h1[\s>]/g) || []).length, 1, 'one h1: what the site is');
     assert.match(r.text, /<title>OpenVibe\.Chat: global chat, servers, rooms and calls<\/title>/);
     assert.match(r.text, /Sign in with OpenVibe/);
@@ -81,7 +81,11 @@ t('global chat reads without JavaScript; signing in shows the composer', async (
     const img = await req('GET', new URL(card[1]).pathname + new URL(card[1]).search);
     assert.strictEqual(img.status, 200);
     assert.strictEqual(img.headers.get('content-type'), 'image/jpeg');
-    assert.ok(!/id="oc-compose"/.test(r.text), 'no composer for a guest');
+    // 12-26 (#1169, the owner: "anons should be able to chat tho"): a guest has the box too, marked as a guest's, with no
+    // files, and a way to sign in to pick a name.
+    const guestForm = /<form class="oc-compose"[^>]*>/.exec(r.text);
+    assert.ok(guestForm && /id="oc-compose"/.test(guestForm[0]) && /data-oc-guest="1"/.test(guestForm[0]) && !/data-ovc-media/.test(guestForm[0]), 'a guest\'s composer: ' + (guestForm && guestForm[0]));
+    assert.match(r.text, /<a href="\/auth\/login\?next=%2F">Sign in<\/a> to pick a name\./, 'and the guest is shown where to sign in');
     const me = await req('GET', '/', { headers: cookie(alice) });
     assert.match(me.text, /id="oc-compose"/);
     assert.match(me.text, /data-ov-guide="chat.message"/, 'public composer exposes its quest control');
@@ -401,14 +405,14 @@ t('unknown pages: a browser gets the site\'s HTML 404 page, the API and other cl
 const runClient = (file, page, docCookie) => {
     const sockets = [];
     const listeners = {};
-    const element = (id) => ({ hidden: false, textContent: '', appendChild() {}, setAttribute() {}, removeAttribute() {}, querySelector: () => null, closest: () => null, addEventListener: (ev, fn) => { listeners[`${id}:${ev}`] = fn; } });
+    const element = (id) => ({ hidden: false, textContent: '', appendChild() {}, setAttribute() {}, removeAttribute() {}, hasAttribute: () => false, querySelector: () => null, closest: () => null, addEventListener: (ev, fn) => { listeners[`${id}:${ev}`] = fn; } });
     function WebSocket(url) { this.url = url; this.readyState = 1; this.sent = []; sockets.push(this); }
     WebSocket.prototype.send = function (d) { this.sent.push(JSON.parse(d)); };
     WebSocket.prototype.close = function () {};
     const context = {
         window: { __OV_PAGE: { chat: page }, RTCPeerConnection: function () {}, WebSocket, addEventListener() {} },
         WebSocket, navigator: {}, location: { protocol: 'https:', host: 'openvibe.chat' },
-        document: { cookie: docCookie, hidden: false, getElementById: element, createElement: () => element(null), addEventListener() {} },
+        document: { cookie: docCookie, hidden: false, querySelector: () => null, getElementById: element, createElement: () => element(null), addEventListener() {} },
         fetch: async (url) => (/ice-servers/.test(String(url)) ? { ok: true, json: async () => ({ iceServers: [{ urls: 'turn:relay.test:3478', username: 'u', credential: 'c' }] }) } : { ok: false }), setTimeout: () => 0, setInterval: () => 0,   // relay-only calls need a TURN server (12-18)
     };
     if (file === 'chat.js') require('vm').runInNewContext(require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'web', 'chat-history.js'), 'utf8'), context);

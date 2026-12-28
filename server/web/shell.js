@@ -36,7 +36,7 @@ const APP_BAR = [
     { label: 'You', href: '/settings', icon: 'user', page: 'settings' },
 ];
 
-/** One icon button: 40 px on a computer, 44 px on a phone (chat-shell.css), never a bare glyph at a random size. */
+/** One icon button: 44 px at every width (chat-shell.css), never a bare glyph at a random size. */
 const iconBtn = (href, label, svg, extra = '') => `<a class="oc-icon-btn" href="${esc(href)}" aria-label="${esc(label)}" title="${esc(label)}"${extra}>${svg}</a>`;
 
 /** What the rail and a server's sheet need of each server (servers.list(me).mine). */
@@ -268,7 +268,7 @@ function composer(o = {}) {
     // picked (any video, picture, sound, PDF or text, at Media's limits) and puts their ids on the form.
     const media = o.media ? ' data-ovc-media="1" data-ovc-max-files="4"' : '';
     const disabled = o.disabled ? ' disabled' : '';
-    return `<div class="oc-dock${add ? ' has-add' : ''}"><form class="oc-compose" method="post" action="${esc(o.action || '')}" id="oc-compose" data-ovc-compose data-ovc-preset="chat"${media}><label for="oc-input" class="oc-sr">${esc(o.label || 'Message')}</label>
+    return `<div class="oc-dock${add ? ' has-add' : ''}">${o.note || ''}<form class="oc-compose" method="post" action="${esc(o.action || '')}" id="oc-compose" data-ovc-compose data-ovc-preset="chat"${media}${o.guest ? ' data-oc-guest="1"' : ''}><label for="oc-input" class="oc-sr">${esc(o.label || 'Message')}</label>
 <div class="oc-compose-box"><div class="oc-compose-tray" data-oc-tray hidden></div>
 <div class="oc-compose-row">${add ? `<button type="button" class="oc-compose-add" data-oc-attach aria-expanded="false" aria-controls="oc-add-panel" aria-label="Add a picture" title="Add a picture">${IC.plus}</button>` : ''}<textarea id="oc-input" name="message" maxlength="${Number(o.max) || 2000}" rows="1" required${disabled} placeholder="${esc(o.placeholder || 'Write a message')}"></textarea><button type="submit" class="oc-send"${questHook} aria-label="Send" title="Send"${disabled}>${IC.send}</button></div></div></form>${add}</div>`;
 }
@@ -317,7 +317,7 @@ const toList = `<button type="button" class="oc-icon-btn oc-tolist" data-oc-pane
 function channelHeader(o = {}) {
     const kind = o.kind === 'voice' ? IC.voice : '<span class="oc-chan-hash" aria-hidden="true">#</span>';
     return `<header class="oc-chan-head">
-${toList}<h2 id="oc-chan-h" class="oc-chan-title">${kind}${esc(o.name || '')}</h2>
+${toList}<h2 id="oc-chan-h" class="oc-chan-title">${kind}<span class="oc-chan-title-text" title="${esc(o.name || '')}">${esc(o.name || '')}</span></h2>
 ${o.topic ? `<span class="oc-muted oc-chan-topic">${esc(o.topic)}</span>` : ''}
 <span class="oc-chan-tools">
 <button type="button" class="oc-icon-btn oc-members-toggle" data-oc-panel="members" aria-label="Show the people" title="People" aria-pressed="false">${IC.members}</button>

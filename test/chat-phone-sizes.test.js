@@ -6,6 +6,12 @@ const fs = require('fs');
 const path = require('path');
 const read = (p) => fs.readFileSync(path.join(__dirname, '..', 'public', 'web', p), 'utf8');
 assert.match(read('chat.css'), /\.oc-badge \{ display: inline-block; font-size: max\(12px, \.7em\);/, 'a badge never under 12 px');
-assert.match(read('chat.css'), /\.oc-icon-btn > \.oc-i \{ width: 60%; height: 60%; \}/, 'and on the pages chat.css draws');
+// On the pages chat.css draws the glyph has a fixed cell (12-27, #1184: a percentage resolved against the border-less
+// box and moved the drawing off centre): 26.4 px in the 44 px button (M4-1220-A), still 60 % of it.
+const chatCss = read('chat.css');
+const button = chatCss.match(/\.oc-icon-btn \{ display: inline-grid;[^}]* width: (\d+)px; height: \1px;/);
+const glyph = chatCss.match(/\.oc-icon-btn > \.oc-i \{ display: block; width: (\d+(?:\.\d+)?)px; height: \1px;/);
+assert.ok(button && glyph, 'chat.css sizes the icon button and its glyph cell in px');
+assert.strictEqual(Number(glyph[1]) / Number(button[1]), 0.6, 'and on the pages chat.css draws, the glyph is 60 % of the button');
 assert.match(read('chat-shell.css'), /\.oc-icon-btn \.oc-i \{ width: 60%; height: 60%; \}/, 'an icon button glyph at 60 % of the button');
 console.log('chat on a phone: badges 12 px, icon buttons filled');

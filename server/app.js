@@ -443,15 +443,30 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // the web router: its catch-all renders the not-found card for HTML navigations, which would shadow /logs.
     // On by default (config.archivePages.enabled; CHAT_ARCHIVE_PAGES=0 turns it off) now that the
     // settings opt-out write path exists.
-    if (config.archivePages.enabled || config.archivePages.staffOnly) app.use(require('./archive/pages').createLogRoutes({ config }));
+    const logRoutes = config.archivePages.enabled || config.archivePages.staffOnly ? require('./archive/pages').createLogRoutes({ config }) : null;
+    if (logRoutes) app.use(logRoutes);
     const webRoutes = require('./web/pages').createWebRoutes({ config });
     app.use(webRoutes);
+    // A line taken out of the chat log leaves its Markdown at once too, as it leaves the page: the agent layer's five
+    // minutes in a shared cache are for pages nobody can take a line from.
+    app.use('/logs', (req, res, next) => {
+        const set = res.setHeader.bind(res);
+        res.setHeader = (name, value) => set(name, /^cache-control$/i.test(name) && /max-age/.test(String(value)) ? 'private, no-cache' : value);
+        next();
+    });
     // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the Markdown twins of the public
     // pages, rendered by the routes above in-process. It sits after them, so a browser gets the page's own head and
     // cache and only a twin request reaches it; before the JSON 404, so an unknown .md is a 404.
     require('openvibe-shared/agent-layer').mount(app, {
         descriptor: require('./agent-descriptor'),
-        render: require('./web/agent-pages').createAgentPages({ router: webRoutes }).renderPublicPage,
+        render: require('./web/agent-pages').createAgentPages({ router: webRoutes, logs: logRoutes }).renderPublicPage,
+    });
+    // A log address that has no Markdown form (a line that is not there, a private room, search) says so at once: a 404 in
+    // Markdown, as the layer answers one. A request that only preferred Markdown goes on to the page.
+    app.use((err, req, res, next) => {
+        if (!err || err.code !== require('./web/agent-pages').NO_TWIN) return next(err);
+        if (!(req.path.endsWith('.md') || req.query.format === 'markdown')) return next();
+        return res.status(404).type('text/markdown; charset=utf-8').send('# Not found\n');
     });
     // A page asked for with Markdown first in Accept that has no twin (a signed-in person's /messages) is the page itself.
     app.use(webRoutes.pagesAfterTwin);

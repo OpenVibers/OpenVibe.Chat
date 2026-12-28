@@ -52,11 +52,13 @@ async function liveIds(d, subjects) {
 // [file, rows]: at most ROW_LIMIT + 1 of the most recent (highest key first; SQLite read these by rowid).
 const LIMIT = ROW_LIMIT + 1;
 const EXPORTS = [
+    ['speech_allowance.json', `SELECT retry_at FROM chat_speech_allowance WHERE subject = ANY(@s) LIMIT ${LIMIT}`],
     ['chat_messages.json', `SELECT * FROM chat_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
     // The private retry UUID is protocol state, not exported. Only the sender receives their receipt metadata.
     ['channel_send_receipts.json', `SELECT channel_user_id, message_id FROM channel_send_receipts WHERE user_id = ANY(@ids) ORDER BY message_id DESC LIMIT ${LIMIT}`],
     ['person_chat_memory.json', `SELECT * FROM person_chat_memory WHERE user_id = ANY(@ids) ORDER BY period_start DESC LIMIT ${LIMIT}`],
     ['person_chat_memory_settings.json', `SELECT * FROM person_chat_memory_settings WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
+    ['chat_ai_profile_checks.json', `SELECT checked_upto_id, checked_at FROM chat_ai_user_checks WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
     ['room_messages.json', `SELECT * FROM room_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
     ['vibe_canvases.json', `SELECT c.* FROM vibe_canvases c JOIN rooms r ON r.id = c.room_id WHERE r.owner_subject = ANY(@s) OR r.owner_id = ANY(@ids) ORDER BY c.updated_at DESC LIMIT ${LIMIT}`],
     ['vibe_canvas_versions.json', `SELECT v.* FROM vibe_canvas_versions v JOIN vibe_canvases c ON c.id = v.canvas_id JOIN rooms r ON r.id = c.room_id WHERE r.owner_subject = ANY(@s) OR r.owner_id = ANY(@ids) ORDER BY v.created_at DESC LIMIT ${LIMIT}`],
@@ -161,6 +163,7 @@ async function exportPart(d, subject) {
 
 // [erased key, DELETE]: in this order, in one transaction.
 const ERASE_FIRST = [
+    [null, 'DELETE FROM chat_speech_allowance WHERE subject = ANY(@s)'],
     [null, 'DELETE FROM channel_send_receipts WHERE user_id = ANY(@ids) OR channel_user_id = ANY(@ids)'],
     ['messages', 'DELETE FROM chat_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids)'],
     ['room_messages', 'DELETE FROM room_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids)'],
@@ -189,6 +192,7 @@ const ERASE_AFTER_ROOMS = [
     ['timeline', "DELETE FROM chat_timeline_events WHERE scope = 'user' AND subject_id = ANY(@ids)"],
     ['person_chat_memory', 'DELETE FROM person_chat_memory WHERE user_id = ANY(@ids)'],
     ['person_chat_memory_settings', 'DELETE FROM person_chat_memory_settings WHERE user_id = ANY(@ids)'],
+    ['ai_profile_checks', 'DELETE FROM chat_ai_user_checks WHERE user_id = ANY(@ids)'],
     ['tags', 'DELETE FROM user_tags WHERE user_id = ANY(@ids)'],
     ['moderator_roles', 'DELETE FROM channel_moderators WHERE user_id = ANY(@ids)'],
     ['pending_messages', 'DELETE FROM pending_ip_messages WHERE user_id = ANY(@ids)'],
@@ -280,6 +284,8 @@ const COVERAGE = Object.freeze({
         ...by(['user_id', 'channel_id'], 'channel_moderators'),
         ...by(['created_by_subject_id', 'created_by'], 'channel_sounds'),
         ...by(['subject'], 'chat_app_callbacks', 'chat_app_link_tokens'),
+        // The speech allowance pause (migration 0154): when their spent AI allowance lets paid voices speak again.
+        ...by(['subject'], 'chat_speech_allowance'),
         ...by(['subject_id', 'user_id'], 'chat_messages', 'dm_participants', 'room_messages'),
         ...by(['created_by_subject', 'created_by'], 'chat_server_invites'),
         ...by(['user_id', 'invited_by'], 'chat_stage_speakers'),
@@ -306,6 +312,8 @@ const COVERAGE = Object.freeze({
         ...by(['canvas_id'], 'vibe_canvas_versions'),
         // The chat assistant's profile and timeline of them: exported and erased.
         ...by(['subject_id'], 'chat_ai_summaries', 'chat_timeline_events'),
+        // Where the profile job last found nothing of theirs it may use (migration 0155): exported and erased.
+        ...by(['user_id'], 'chat_ai_user_checks'),
         // The servers, room memory, feeds and support inboxes they own or wrote: exported and erased.
         ...by(['owner_subject', 'owner_id'], 'chat_servers', 'feeds', 'inboxes'),
         ...by(['learned_by', 'source_subjects'], 'room_memory'),

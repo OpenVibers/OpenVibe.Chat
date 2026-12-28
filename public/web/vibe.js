@@ -856,10 +856,10 @@
         // and nothing said so). Say it, and let the sign-in ask the ones they picked.
         var models = modelsForTurn();
         var picked = models.length > 1 ? 'the ' + models.length + ' models you picked' : models.length ? modelLabel(models[0]) : '';
-        var left = d.left == null ? 'Answered as a guest. ' : d.left > 0 ? d.left + ' more today as a guest. ' : 'Your last guest question today. ';
+        var left = d.left == null ? 'Answered as an anon. ' : d.left > 0 ? d.left + ' more today as an anon. ' : 'Your last anon question today. ';
         // Network's receipt (plan #329): an answer it did not count says so, not that one was spent.
         if (d.counted === false) left = 'That one did not count. ' + (d.left == null ? '' : left);
-        var note = el('p', 'vb-guest-note', picked ? 'Answered by Auto as a guest, not ' + picked + '. ' + left : left);
+        var note = el('p', 'vb-guest-note', picked ? 'Answered by Auto as an anon, not ' + picked + '. ' + left : left);
         note.appendChild(signInLink(picked ? 'Sign in (free) to ask ' + (models.length > 1 ? 'them side by side' : 'it') : 'Sign in (free) for 100 a day'));
         reply.appendChild(note);
       }, function (err) {
@@ -874,10 +874,15 @@
         var code = err && err.code;
         var none = kind === 'refused' || kind === 'empty' || code === 'guest.answer_refused' || code === 'guest.answer_empty';
         var words = (err && err.message) || 'Vibe could not answer right now. Try again in a moment.';
+        // Older Network versions use the old name in their quota receipts. Only adapt that UI phrase,
+        // not authored answers, the endpoint, or the error code.
+        if (typeof code === 'string' && code.startsWith('guest.')) {
+          words = words.replace(/\b([Gg])uest (?=questions?\b)/g, function (_, first) { return first === 'G' ? 'Anon ' : 'anon '; });
+        }
         // Network's words carry the receipt; where they do not (only its fields came), say it from them.
         if (err && typeof err.counted === 'boolean' && !/\bcount/i.test(words)) {
           words += err.left == null ? (err.counted ? ' That counted.' : ' That did not count.')
-            : ' That ' + (err.counted ? 'counted' : 'did not count') + ': ' + (err.left === 0 ? 'no' : err.left) + ' guest question' + (err.left === 1 ? '' : 's') + ' left today.';
+            : ' That ' + (err.counted ? 'counted' : 'did not count') + ': ' + (err.left === 0 ? 'no' : err.left) + ' anon question' + (err.left === 1 ? '' : 's') + ' left today.';
         }
         var p = el('p', none ? 'vb-guest-note is-none' : 'oc-notice oc-error vb-guest-note', words);
         p.setAttribute('role', none ? 'status' : 'alert');

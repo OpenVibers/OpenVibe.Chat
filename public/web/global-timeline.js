@@ -12,6 +12,37 @@
       row.scrollIntoView({ block: 'center' });
     }, { once: true });
   }
+  // Switch whole text entries, never pan across a line. Calm uses discrete,
+  // slower turns. Off and the OS reduce preference hold the current entry.
+  document.querySelectorAll('[data-oc-quiet]').forEach(function (quiet) {
+    var entries = Array.from(quiet.querySelectorAll('[data-oc-quiet-entry]'));
+    if (entries.length < 2) return;
+    var reduce = matchMedia('(prefers-reduced-motion: reduce)');
+    var index = 0, nextToday = 1, turn, pointer = false;
+    var hasMood = entries[0].querySelector('.oc-global-dayline-label').textContent === 'Mood';
+    function schedule() {
+      clearTimeout(turn);
+      var motion = document.documentElement.dataset.ovMotion;
+      if (motion === 'off' || reduce.matches || document.hidden || pointer || quiet.contains(document.activeElement)) return;
+      turn = setTimeout(function () {
+        entries[index].hidden = true;
+        if (hasMood) {
+          if (index === 0) { index = nextToday; nextToday = (nextToday % (entries.length - 1)) + 1; }
+          else index = 0;
+        } else index = (index + 1) % entries.length;
+        entries[index].hidden = false;
+        schedule();
+      }, motion === 'reduced' ? 15000 : 8000);
+    }
+    quiet.addEventListener('pointerenter', function () { pointer = true; schedule(); });
+    quiet.addEventListener('pointerleave', function () { pointer = false; schedule(); });
+    quiet.addEventListener('focusin', schedule);
+    quiet.addEventListener('focusout', function () { setTimeout(schedule, 0); });
+    document.addEventListener('visibilitychange', schedule);
+    reduce.addEventListener('change', schedule);
+    new MutationObserver(schedule).observe(document.documentElement, { attributes: true, attributeFilter: ['data-ov-motion'] });
+    schedule();
+  });
   var dialog = document.getElementById('oc-global-timeline');
   if (!dialog || typeof dialog.showModal !== 'function') return;
   var form = dialog.querySelector('form');
@@ -23,7 +54,7 @@
   var topic = '';
   var offset = 0;
   var cursor;
-  var opener, pending, timer, gesture;
+  var opener, before, pending, timer, gesture;
   var seen = new Set();
 
   function text(tag, value, parent) {
@@ -88,7 +119,11 @@
     if (cursor) params.set('cursor', cursor);
     else params.set('offset', offset);
     var period = params.get('period');
-    if (period) {
+    var day = opener && opener.dataset.timelineDay;
+    if (period === 'today' && /^\d{4}-\d{2}-\d{2}$/.test(day || '')) {
+      var utc = Date.parse(day + 'T00:00:00Z');
+      params.set('since', utc); params.set('before', utc + 86400000);
+    } else if (period) {
       var start = new Date();
       start.setHours(0, 0, 0, 0);
       if (period === 'yesterday') params.set('before', start.getTime());
@@ -170,6 +205,8 @@
     event.stopPropagation();
     if (dialog.open) return;
     opener = event.currentTarget;
+    before = document.activeElement;
+    if (opener.dataset.timelineDay) { form.reset(); form.elements.period.value = 'today'; }
     topic = '';
     showOverview(null);
     dialog.showModal();
@@ -207,7 +244,13 @@
     if (dialog.open) return;
     clearTimeout(timer);
     if (pending) pending.abort();
-    if (opener && opener.getClientRects().length) opener.focus();
+    // The close event runs a task after the dialog shut, when the browser has already put focus back where it was
+    // before the dialog opened (not on the opener after a pointer press that did not focus it). Hand focus to the
+    // opener from there or from nowhere, but never take it from where the person has moved it since.
+    var active = document.activeElement;
+    var restored = !active || active === document.body || active === before || dialog.contains(active) || !active.getClientRects().length;
+    before = null;
+    if (restored && opener && opener.getClientRects().length) opener.focus();
   });
   var handle = dialog.querySelector('[data-timeline-swipe]');
   handle.addEventListener('pointerdown', function (event) {
