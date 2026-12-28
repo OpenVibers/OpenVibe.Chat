@@ -33,6 +33,10 @@ const linked = dayStrip([ev('2026-12-19T09:15:00Z', 'Morning rush')], NOW, { ful
 assert.match(linked, /href="\/logs\/global\/2026-12-19"[\s\S]*Full day<\/span><\/a><\/nav>$/, 'Full day lands on the archive day page for the UTC day');
 assert.ok(!dayStrip([ev('2026-12-19T09:15:00Z', 'Morning rush')], NOW, { fullDay: false }).includes('Full day'), 'fullDay false: no link');
 assert.equal(dayStrip([], NOW, { fullDay: true }), '', 'a quiet day renders nothing, link or not');
+const two = [ev('2026-12-19T09:15:00Z', 'Morning rush'), ev('2026-12-19T11:30:00Z', 'Second <moment>')];
+const plain = (dayStrip(two, NOW).match(/<noscript>(.*?)<\/noscript>/) || [])[1] || '';
+assert.ok(/^<details[^>]*><summary>/.test(plain) && plain.includes('Morning rush') && plain.includes('Second &lt;moment&gt;'), 'without JavaScript every moment can be opened and read');
+assert.ok(!dayStrip(two, NOW, { fullDay: true }).includes('<noscript>'), 'with a Full day link that page has them all');
 assert.ok(html.indexOf('09:15') < html.indexOf('14:02'), 'chronological order (input was newest-first)');
 assert.match(html, /<time datetime="2026-12-19T09:15:00\.000Z">09:15<\/time>/);
 assert.match(html, /Midnight boundary/, 'the UTC-midnight instant itself belongs to today');

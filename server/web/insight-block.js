@@ -146,9 +146,13 @@ function dayStrip(events, now = new Date(), { fullDay = false, insight = null } 
     const opening = fullDay ? '<a class="oc-global-quiet-open" href="/logs/global/' + day + '">' :
         '<button type="button" class="oc-global-quiet-open" data-oc-ticker data-timeline-day="' + day + '">';
     const closing = fullDay ? '</a>' : '</button>';
+    // Without JavaScript nothing turns the line over and the Timeline button opens nothing: the same moments as a list that
+    // opens by itself. With a Full day link that page has them all.
+    const all = !fullDay && entries.length > 1 ? '<noscript><details class="oc-global-dayline-all"><summary>Today on Global</summary><ul>'
+        + rows.map(row => '<li>' + today(row) + '</li>').join('') + '</ul></details></noscript>' : '';
     return '<nav class="oc-global-dayline" aria-label="Global mood and Today" data-oc-quiet>' + opening
         + '<span class="oc-global-quiet-window">' + entries.join('') + '</span>'
-        + '<span class="oc-global-quiet-more">' + (fullDay ? 'Full day' : 'Timeline') + '</span>' + closing + '</nav>';
+        + '<span class="oc-global-quiet-more">' + (fullDay ? 'Full day' : 'Timeline') + '</span>' + closing + all + '</nav>';
 }
 
 module.exports = { insightBlock, insightTicker, dayStrip, dayGroups, globalTimeline };

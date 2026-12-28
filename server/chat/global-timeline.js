@@ -154,7 +154,8 @@ async function readEvents(ids, { withReplies = true, dayView = false } = {}) {
     // The homepage alone needs grouping identities. They are not part of the
     // public timeline response. A saved notice has no author ID: Live emits its
     // Global and channel copies with the same typed recording URL, and only the
-    // channel copy identifies its owner. Use an eligible, listed public copy;
+    // channel copy identifies its owner. Use an eligible, listed copy of a broadcast
+    // Live confirms as public now, the archive's own rule (archive.js CHAT_SCOPED);
     // absent or ambiguous evidence leaves the notice separate.
     const owners = dayView ? await savedOwners(rows).catch(() => new Map()) : null;
     return new Map(rows.map(row => {
@@ -190,7 +191,7 @@ async function savedOwners(rows) {
           AND (${meta}) ->> 'kind' = 'vod_link' AND (${meta}) ->> 'url' = ANY(?::text[])
           AND ${archiveChatKept('notice')} AND ${archiveChatPlace('notice', undefined, 'notice.is_global = 0')}
           AND NOT EXISTS (SELECT 1 FROM ctx_users u JOIN archive_opt_outs o ON o.subject_id = u.subject_id WHERE u.id = s.user_id)
-          AND ${listedSql('s', 'ms')}`, [...bounds, urls]);
+          AND s.archive_public = 1 AND ${listedSql('s', 'ms')}`, [...bounds, urls]);
     const owners = new Map(), ambiguous = new Set();
     for (const row of candidates) {
         const owner = Number(row.owner);

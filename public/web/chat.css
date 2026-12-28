@@ -732,6 +732,8 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-global-quiet-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .oc-global-quiet-text time { font-variant-numeric: tabular-nums; }
 .oc-global-quiet-more { flex: none; color: var(--oc-accent); font-weight: 600; white-space: nowrap; }
+.oc-global-dayline-all summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
+.oc-global-dayline-all ul { margin: 0; padding: 0 0 8px 18px; max-height: 40vh; overflow-y: auto; overflow-wrap: anywhere; }
 .oc-room-head > .oc-icon-btn { margin-left: -8px; }
 .oc-room-id { flex: 1; min-width: 0; }
 .oc-room-id h1 { margin: 0; font-size: clamp(1.1rem, 4vw, 1.4rem); min-width: 0; overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
