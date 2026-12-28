@@ -152,6 +152,7 @@ function navConfig(o, config, site = {}, siteLinks = null) {
     const counts = o.counts || {};
     return {
         service: site.service || 'chat',
+        user: o.actor?.kind === 'user' ? o.actor.user : null,
         apiBase: NETWORK_URL,
         links: (siteLinks || site.links || links(o)).map((l) => ({ label: l.label, href: l.href, ...(l.icon ? { icon: l.icon } : {}), ...(l.more ? { more: true } : {}), active: o.active === l.key })),
         history: { type: 'conversation', title: o.title || site.name || SITE_NAME, image_url: o.historyImage || null, private: !!o.private, mature: !!o.mature },
@@ -295,6 +296,11 @@ function renderPage(o) {
     // 'none': the app shell's own pages (the plan, 2026-11-09, stage V2) have no footer: the conversation
     // fills the screen, and the phone's bottom bar is Shared's app bar.
     const footerVariant = o.footer === 'compact' ? 'compact' : (o.footer === 'none' ? 'none' : 'full');
+    // The printed bar is drawn for the signed-in person, so the browser's init gets their user too (the same bar) but no
+    // token: the page never prints one. Shared's navbar asks for the session only when it is given no user, so the boot
+    // script below asks with refreshAuth(); without it the bell, presence, the Dock and a room box's Images and Files
+    // (OpenVibeNavbar.viewerToken, the openvibe-navbar-auth event) never get the person's token.
+    const navbar = navConfig(o, config, site, siteLinks);
     const personCard = o.script && ['global', 'room', 'dm'].includes(o.page?.view);
     const html = `<!DOCTYPE html>
 <html lang="en"${o.embedded ? ` data-embed-origins="${esc((o.embedOrigins || []).join(' '))}"` : ''}>
@@ -304,6 +310,7 @@ ${LOOK_BOOT}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 ${head}
 ${FRAME_HEAD}
+${!o.embedded && frame.finishedNav ? frame.preloadTags() : ''}
 ${INSTALL_LINKS}
 <link rel="stylesheet" href="${asset('chat.css')}">
 ${chatAiMark ? `<link rel="stylesheet" href="${ovServe.url('chat-ai-mark.css')}">` : ''}
@@ -350,16 +357,16 @@ ${String(o.body || '').includes('data-vb-speak') ? `<script src="${ovServe.url('
 </head>
 <body class="${[cls, o.app ? 'oc-app-body' : '', o.embedded ? 'oc-embedded' : ''].filter(Boolean).join(' ')}"${scale}>
 <a class="oc-skip" href="#main">Skip to content</a>
-${o.embedded ? '' : frame.serverNav({ name: siteName, service: siteService, home: '/', links: siteLinks.map(({ label, href }) => ({ label, href })) })}
+${o.embedded ? '' : frame.finishedNav ? frame.finishedNav({ name: siteName, service: siteService, home: '/', url: `${config.web.baseUrl}${o.path || '/'}`, navbar }) : frame.serverNav({ name: siteName, service: siteService, home: '/', links: siteLinks.map(({ label, href }) => ({ label, href })) })}
 <main id="main" class="${o.app ? 'vb-wrap' : `oc-main${o.shell ? ' oc-main--shell' : (o.wide ? ' oc-main--wide' : '')}`}"${o.mainAttrs ? ` ${o.mainAttrs}` : ''}${views.length ? ` ${views[0]}` : ''}>
 ${views.slice(1).map((a) => `<span hidden ${a}></span>`).join('')}<noscript><p class="oc-account">${who}</p></noscript>
-${o.body || ''}
+${frame.inlineIcons ? frame.inlineIcons(o.body || '') : o.body || ''}
 </main>
 ${o.app || o.embedded || footerVariant === 'none' ? '' : frame.footer({ service: siteService, variant: footerVariant, updates: '/updates' })}
 <script>
-window.__OV_PAGE = ${JSON.stringify({ navbar: navConfig(o, config, site, siteLinks), footer: { service: siteService, variant: footerVariant, mount: '#ov-footer', brandName: siteName, updates: '/updates' }, chat: o.page || null }).replace(/</g, '\\u003c')};
+window.__OV_PAGE = ${JSON.stringify({ navbar, footer: { service: siteService, variant: footerVariant, mount: '#ov-footer', brandName: siteName, updates: '/updates' }, chat: o.page || null }).replace(/</g, '\\u003c')};
 document.addEventListener('DOMContentLoaded', function () {
-  try { if (window.OpenVibeNavbar) OpenVibeNavbar.init(window.__OV_PAGE.navbar); } catch (e) { /* the Frame is optional */ }
+  try { if (window.OpenVibeNavbar) { OpenVibeNavbar.init(window.__OV_PAGE.navbar); if (window.__OV_PAGE.navbar.user && typeof OpenVibeNavbar.refreshAuth === 'function') OpenVibeNavbar.refreshAuth(); } } catch (e) { /* the Frame is optional */ }
   try { if (window.OpenVibeFooter) OpenVibeFooter.init(window.__OV_PAGE.footer); } catch (e) { /* */ }
 });
 </script>

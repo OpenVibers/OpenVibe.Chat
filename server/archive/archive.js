@@ -1,7 +1,7 @@
 'use strict';
 
 const { archiveChatKept, archiveChatPlace, relaySourcePlatform, offDuring, LOG_OFF_SETTLE_MIN } = require('./chat-eligibility');
-const { archivePageQuery } = require('./page-query');
+const { archivePageQuery, readArchiveNeighbours } = require('./page-query');
 /**
  * The public chat archive (plan-public-chat-1218, piece 1): the one layer every
  * surface (crawlable pages, the public API, the SDK) reads through, with the
@@ -89,7 +89,12 @@ function timeBound(value, edge) {
     return s;
 }
 
-function createChatArchive(db, { pageQuery = archivePageQuery } = {}) {
+// A line's page asks for the same context again and again (crawlers, the API): for a minute the ids around a line are
+// remembered, and each answer reads those ids again under every public rule, so a line taken out leaves at once.
+const CONTEXT_MEMO_MS = 60 * 1000;
+const CONTEXT_MEMO_MAX = 5000;
+
+function createChatArchive(db, { pageQuery = archivePageQuery, readNeighbours = readArchiveNeighbours, contextMemoMs = CONTEXT_MEMO_MS } = {}) {
     const blackouts = createBlackouts({ database: db });   // words covered with a black bar in every answer
     const clampLimit = (v, dflt = 50, max = LIST_PAGE_MAX) => {
         const n = Number(v);
@@ -179,6 +184,8 @@ function createChatArchive(db, { pageQuery = archivePageQuery } = {}) {
     const CHAT_KEPT = archiveChatKept('cm', 'cu.subject_id');
     const CHAT_PLACE = `${archiveChatPlace('cm', 'cu.subject_id', CHAT_SCOPED)} AND cm.message_type = 'chat'`;
     const CHAT_PUBLIC = `${CHAT_KEPT} AND ${CHAT_PLACE}`;
+    // Plain column tests that are part of CHAT_PUBLIC as it stands (archiveChatKept, archiveChatPlace, CHAT_PLACE above).
+    const KEPT_COLUMNS = `cm.is_deleted = 0 AND cm.archive_removed_at IS NULL AND cm.auto_delete_at IS NULL AND cm.message_type = 'chat'`;
     const platformFilter = (v, parts, params) => {
         const want = platformOf(v);
         if (want) { parts.push(`${sourcePlatform} = ?`); params.push(want); } else parts.push('1 = 0');
@@ -378,6 +385,32 @@ function createChatArchive(db, { pageQuery = archivePageQuery } = {}) {
         return (await db.get(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE cm.id = ? AND ${CHAT_PUBLIC}`, [id])) || null;
     }
 
+    // The n lines on one side of a line. Within CONTEXT_MEMO_MS the same question reads the remembered ids by primary key
+    // under the same rules (a line deleted, held, removed or opted out since is not there, its text is today's); if any of
+    // them is gone, the full read runs again. A line that arrived or came back in that minute shows on the next full read.
+    const contextMemo = new Map();
+    async function neighbours(branch, at) {
+        const key = `${branch.srcLit}:${at.id}:${at.dir}:${at.n}:${at.ts}:${branch.params.join(',')}`;
+        const now = Date.now();
+        const hit = contextMemo.get(key);
+        if (hit && now - hit.at < contextMemoMs) {
+            if (!hit.ids.length) return [];
+            const rows = await db.all(`${branch.cols} FROM ${branch.from} WHERE ${branch.parts.join(' AND ')} AND ${branch.idExpr} IN (${hit.ids.map(() => '?').join(', ')})`,
+                [...branch.params, ...hit.ids]);
+            if (rows.length === hit.ids.length) {
+                const byId = new Map(rows.map((r) => [Number(r.numeric_id), r]));
+                return hit.ids.map((id) => byId.get(id));
+            }
+        }
+        const rows = await readNeighbours(db, branch, at);
+        contextMemo.delete(key);
+        if (contextMemoMs > 0) {
+            contextMemo.set(key, { at: now, ids: rows.map((r) => Number(r.numeric_id)) });
+            if (contextMemo.size > CONTEXT_MEMO_MAX) contextMemo.delete(contextMemo.keys().next().value);
+        }
+        return rows;
+    }
+
     // One visibility snapshot for target + neighbours: a concurrent opt-out or removal
     // must not leave a stale mix (target visible, context from after the removal).
     async function message(ref, opts = {}) {
@@ -408,8 +441,12 @@ function createChatArchive(db, { pageQuery = archivePageQuery } = {}) {
                 // confirmed public rows (never Global or another channel).
                 let scopeWhere;
                 let scopeParams = [];
+                // The plain column tests every public line of this place passes (readArchiveNeighbours walks the time index
+                // with them): Global, or the streams this channel's lines can be in.
+                let window = { sql: '1 = 0', params: [] };
                 if (target._is_global) {
                     scopeWhere = 'cm.is_global = 1';
+                    window = { sql: `cm.is_global = 1 AND ${KEPT_COLUMNS}`, params: [] };
                 } else {
                     let ownerId = null;
                     if (target.stream_id != null) {
@@ -419,12 +456,21 @@ function createChatArchive(db, { pageQuery = archivePageQuery } = {}) {
                     if (ownerId == null && target.channel_user_id != null) ownerId = Number(target.channel_user_id);
                     const urow = ownerId != null ? await db.get('SELECT username FROM ctx_users WHERE id = ?', [ownerId]) : null;
                     const handle = urow && urow.username ? String(urow.username).toLowerCase() : '';
-                    if (handle) { scopeWhere = `cm.is_global = 0 AND cm.stream_id IS NOT NULL AND ${CHANNEL_HANDLE} = ?`; scopeParams = [handle]; }
+                    if (handle) {
+                        scopeWhere = `cm.is_global = 0 AND cm.stream_id IS NOT NULL AND ${CHANNEL_HANDLE} = ?`; scopeParams = [handle];
+                        // A public channel line is in a confirmed stream (CHAT_SCOPED) whose owner has this handle, or has no
+                        // owner (then the line's channel_user_id names it).
+                        const streams = await db.all(`SELECT cs.id FROM ctx_streams cs LEFT JOIN ctx_users u ON u.id = cs.user_id
+                            WHERE cs.archive_public = 1 AND (cs.user_id IS NULL OR lower(COALESCE(u.username, '')) = ?)`, [handle]);
+                        window = { sql: `cm.is_global = 0 AND cm.stream_id = ANY(?::bigint[]) AND ${KEPT_COLUMNS}`, params: [streams.map((r) => Number(r.id))] };
+                    }
                     else scopeWhere = '1 = 0';
                 }
-                const where = `${CHAT_PUBLIC} AND ${scopeWhere}`;
-                before = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (ov_ts(cm.timestamp) < ov_ts(?) OR (ov_ts(cm.timestamp) = ov_ts(?) AND cm.id < ?)) ORDER BY ov_ts(cm.timestamp) DESC, cm.id DESC LIMIT ?`, [...scopeParams, target.ts, target.ts, target.numeric_id, n]);
-                after = await db.all(`${CHAT_COLS} FROM chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id WHERE ${where} AND (ov_ts(cm.timestamp) > ov_ts(?) OR (ov_ts(cm.timestamp) = ov_ts(?) AND cm.id > ?)) ORDER BY ov_ts(cm.timestamp) ASC, cm.id ASC LIMIT ?`, [...scopeParams, target.ts, target.ts, target.numeric_id, n]);
+                const branch = { cols: CHAT_COLS, from: 'chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id', parts: [CHAT_PUBLIC, scopeWhere], params: scopeParams,
+                    table: 'chat_messages cm', window, tsExpr: 'cm.timestamp', idExpr: 'cm.id', srcLit: `'chat'` };
+                const at = { ts: target.ts, id: Number(target.numeric_id), n };
+                before = await neighbours(branch, { ...at, dir: 'DESC' });
+                after = await neighbours(branch, { ...at, dir: 'ASC' });
             }
         }
         const { cover } = await blackouts.load();
