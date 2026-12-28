@@ -20,6 +20,7 @@ assert.match(css, /\.oc-button \{ min-height: 44px;/, 'primary buttons are 44px 
 assert.match(rule(css, '.oc-find .oc-send'), /width:\s*44px; height:\s*44px/, 'find submit is 44x44');
 assert.match(rule(css, '.oc-where'), /font-size:\s*max\(\.75rem,\s*\.74em\)/, 'where-chip text never under 12px');
 assert.match(rule(css, '.oc-where'), /min-height:\s*36px/, 'where chip carries a denser-than-before touch height');
+assert.match(css, /^\.oc-icon-btn \{[^}]*width:\s*44px; height:\s*44px/m, 'public page icon buttons are 44x44 without the shell stylesheet');
 assert.match(rule(shell, '.oc-icon-btn'), /width:\s*44px; height:\s*44px/, 'icon buttons are 44x44 at every width');
 
 console.log('chat-polish-targets: ticker/here/buttons/icon-buttons at 44px, where-chip text at least 12px');
