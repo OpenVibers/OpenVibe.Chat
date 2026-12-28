@@ -461,7 +461,9 @@ async function update(server, actor, { name, description, visibility, rules, sel
         for (const r of await db.all('SELECT * FROM rooms WHERE server_id = ? AND archived_at IS NULL', [server.id])) {
             await rooms.update(r, actor, { visibility: next.visibility }, { fromServer: true });
         }
-        await sv.flushOwnershipOutbox().catch(() => false);
+        // Not awaited: the callers refresh every channel's sockets (applyServerChange) as soon as this returns, so a
+        // guest in a channel of a server just made private is out at once, not after Media answers (it is queued).
+        void sv.flushOwnershipOutbox().catch(() => false);
     }
     return await byId(server.id);
 }

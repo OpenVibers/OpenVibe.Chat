@@ -805,8 +805,11 @@ async function update(room, actor, { name, topic, visibility, slow_seconds, join
         // queued with the update itself, so a withdrawal Media misses is sent again (migration 0156).
         if (room.visibility !== next.visibility) await sv.queueOwnership(await sv.refsOfRooms([room.id]));
     });
-    // A server's own update sends once for all its channels (fromServer); a room changed by itself sends now.
-    if (room.visibility !== next.visibility && !fromServer) await sv.flushOwnershipOutbox().catch(() => false);
+    // A server's own update sends once for all its channels (fromServer); a room changed by itself sends now. Not
+    // awaited: the callers refresh the room's sockets (applyRoomChange) as soon as this returns, so a guest following a
+    // room just made private is out of it at once, not after Media answers or times out. The send is in the outbox
+    // with the change, so the drain needs nobody to wait for it.
+    if (room.visibility !== next.visibility && !fromServer) void sv.flushOwnershipOutbox().catch(() => false);
     return await publicRoom(await db.get('SELECT * FROM rooms WHERE id = ?', [room.id]));
 }
 

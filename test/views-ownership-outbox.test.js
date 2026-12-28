@@ -42,6 +42,8 @@ let loseReply = false;   // Media applies the post, then the connection drops be
 let stall = null;   // a function: Media takes the post, tells it, and applies it only when the test says (stalled)
 let legacy = false;   // today's Media: applies every write as it arrives and does not say it keeps the newest version
 let readsActive = false;   // Media's reader switch: today's Media turns it on as soon as an activation arrives
+let holdAll = false;   // Media takes every send of refs and answers none until the test releases it (slow or down)
+const heldSends = [];
 const stalled = [];
 const stalledBodies = [];
 const posts = [];
@@ -97,6 +99,10 @@ t('boot', async () => {
                 try { body = JSON.parse(raw); } catch { /* not JSON */ }
                 if (mediaStatus !== 200 || (failRef && (body.refs || []).some((r) => `${r.kind}:${r.id}` === failRef))) { res.statusCode = mediaStatus !== 200 ? mediaStatus : 503; res.end('{"error":"down"}'); return; }
                 if (body.probe === true && !(body.refs || []).length && !body.activate) { probes.push(body); res.end(legacy ? '{"ok":true,"updated":0}' : '{"ok":true,"versioned":true}'); return; }
+                if (holdAll && (body.refs || []).length) {
+                    heldSends.push(() => { posts.push(body); apply(body); if (!res.writableEnded && !req.socket.destroyed) res.end('{"ok":true,"versioned":true}'); });
+                    return;
+                }
                 if (stall) {
                     const told = stall;
                     stall = null;
@@ -131,7 +137,7 @@ t('a server withdrawn while the startup backfill waited is never bound again aft
     db.all = async (sql, params) => {
         const rows = await read.call(db, sql, params);
         if (!withdrawn && /FROM rooms WHERE server_id IS NULL AND visibility = 'public'/.test(sql)) {
-            withdrawn = (async () => { await servers().update(await servers().bySlug(s.server.slug), { id: ann.id, subject_id: ann.subject_id, username: ann.username }, { visibility: 'private' }); })();
+            withdrawn = (async () => { await servers().update(await servers().bySlug(s.server.slug), { id: ann.id, subject_id: ann.subject_id, username: ann.username }, { visibility: 'private' }); await sv().flushOwnershipOutbox(); })();
             await withdrawn;
         }
         return rows;
@@ -151,6 +157,7 @@ t('a withdrawal Media refused is queued with the change and sent again until Med
     await bindAll(s);
     mediaStatus = 503;
     await servers().update(await servers().bySlug(s.server.slug), { id: ann.id, subject_id: ann.subject_id, username: ann.username }, { visibility: 'private' });
+    await sv().flushOwnershipOutbox();   // the update does not wait for Media: its drain runs on its own
     assert.strictEqual(heldOf('server', s.server.slug), ann.subject_id, 'Media (down) still holds the owner');
     for (const [k, id] of refsOf(s)) assert.ok(await outbox(k, id) >= 1, `${k}:${id} is queued with the withdrawal`);
     assert.strictEqual(await sv().flushOwnershipOutbox({ timeoutMs: 1000 }), false, 'a pass against a Media that is still down reports it and keeps the rows');
@@ -171,8 +178,10 @@ t('a change that lands while a pass runs keeps its own row, and the retry sends 
     await bindAll(s);
     mediaStatus = 503;
     await servers().update(await servers().bySlug(s.server.slug), { id: ann.id, subject_id: ann.subject_id, username: ann.username }, { visibility: 'private' });
+    await sv().flushOwnershipOutbox();   // the update does not wait for Media: its drain runs on its own
     // Published again before Media is back: the retry binds the owner, it does not replay the old clear.
     await servers().update(await servers().bySlug(s.server.slug), { id: ann.id, subject_id: ann.subject_id, username: ann.username }, { visibility: 'public' });
+    await sv().flushOwnershipOutbox();   // the update does not wait for Media: its drain runs on its own
     mediaStatus = 200;
     sv().resetOwnershipCache();
     assert.strictEqual(await sv().flushOwnershipOutbox(), true);
@@ -248,16 +257,18 @@ t('a clear seen accepted is not trusted after a bind whose reply was lost: the w
     assert.strictEqual(await sv().syncOwnership(sv().ownershipRefsForServer(s.server, s.rooms, cy.subject_id)), true);
     // From here the cache is what the changes leave: no reset between the steps.
     await servers().update(await servers().bySlug(s.server.slug), actor, { visibility: 'private' });
+    await sv().flushOwnershipOutbox();   // the update does not wait for Media: its drain runs on its own
     expectCleared(s, 'after the first withdrawal');
     assert.strictEqual(await outboxAll(), 0);
     // Published again: Media binds the owner, but its answer never comes back.
     loseReply = true;
-    try { await servers().update(await servers().bySlug(s.server.slug), actor, { visibility: 'public' }); } finally { loseReply = false; }
+    try { await servers().update(await servers().bySlug(s.server.slug), actor, { visibility: 'public' }); await sv().flushOwnershipOutbox(); } finally { loseReply = false; }
     assert.strictEqual(heldOf('server', s.server.slug), cy.subject_id, 'Media took the bind');
     assert.ok(await outbox('server', s.server.slug) >= 1, 'with no answer the publish stays queued');
     // Withdrawn again with Media answering: the clear must be sent, not skipped on the cached earlier clear.
     const before = posts.length;
     await servers().update(await servers().bySlug(s.server.slug), actor, { visibility: 'private' });
+    await sv().flushOwnershipOutbox();   // the update does not wait for Media: its drain runs on its own
     expectCleared(s, 'after the second withdrawal');
     assert.ok(posts.length > before, 'the queued refs were sent to Media');
     // The clear carries a higher version than the bind whose answer was lost: nothing of that bind can land over it.
@@ -284,6 +295,7 @@ t('a bind Media applies after a later withdrawal was acknowledged is refused: th
     // The owner withdraws the server; Media acknowledges the clear, and nothing is left in the queue.
     const before = posts.length;
     await servers().update(await servers().bySlug(s.server.slug), actor, { visibility: 'private' });
+    await sv().flushOwnershipOutbox();   // the update does not wait for Media: its drain runs on its own
     expectCleared(s, 'after the withdrawal');
     assert.strictEqual(await outboxAll(), 0, 'the acknowledged clear ended the withdrawal\'s rows');
     const clear = posts.slice(before).find((p) => (p.refs || []).some((r) => r.kind === 'server' && r.id === s.server.slug));
@@ -304,6 +316,7 @@ t('a Media that does not say it keeps the newest version acknowledges nothing: t
         sv().resetOwnershipCache();
         assert.strictEqual(await sv().syncOwnership(sv().ownershipRefsForServer(s.server, s.rooms, dee.subject_id)), false, 'a plain ok is no acceptance');
         await servers().update(await servers().bySlug(s.server.slug), actor, { visibility: 'private' });
+        await sv().flushOwnershipOutbox();   // the update does not wait for Media: its drain runs on its own
         expectCleared(s, 'today\'s Media applied the clear');
         for (const [k, id] of refsOf(s)) assert.ok(await outbox(k, id) >= 1, `${k}:${id} stays queued: a late bind could still land over it`);
         assert.strictEqual(await sv().flushOwnershipOutbox(), false, 'every pass sends it again');
@@ -465,6 +478,7 @@ t('today\'s Media is never sent an owner, so a bind it takes late can never land
         stall = null;   // (only a send of refs would have been held)
         assert.ok(probes.length > asked, 'Chat asked Media whether it keeps versions');
         await servers().update(await servers().bySlug(s.server.slug), actor, { visibility: 'private' });
+        await sv().flushOwnershipOutbox();   // the update does not wait for Media: its drain runs on its own
         // Media's slow handler resumes after the withdrawal, if it was ever given a bind.
         while (stalled.length) stalled.shift()();
         const sent = [...posts.slice(before), ...stalledBodies].flatMap((p) => p.refs || []);
@@ -543,6 +557,61 @@ t('an empty backfill never sends today\'s Media the activation; a Media that kee
         assert.strictEqual(done.activated, true);
         assert.strictEqual(readsActive, true, 'a Media that keeps versions turns it on');
     } finally { db.all = read; }
+});
+
+t('a room or server made private shuts its sockets out at once, while the send to Media is still on its way', async () => {
+    // 12-28 review of #942, point 1: the change committed, then waited for Media before its four callers refreshed
+    // the room's sockets, and a guest already following the room got a member's new line meanwhile. The guest must
+    // be out of the room (room_left) while the drain to Media is still pending, through each caller.
+    const owner = h.addUser('oboxeve', { subject: ids.newId('user') });
+    const guest = h.addUser('oboxfay', { subject: ids.newId('user') });
+    for (const u of [owner, guest]) { await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); }
+    const form = (path, fields) => fetch(`${h.base}${path}`, { method: 'POST', redirect: 'manual', body: new URLSearchParams(fields).toString(),
+        headers: { cookie: `ov_token=${owner.token}`, 'content-type': 'application/x-www-form-urlencoded' } });
+    const room = async (name) => {
+        const r = await h.http('POST', '/api/chat/rooms', { token: owner.token, body: { name, visibility: 'public' } });
+        assert.strictEqual(r.status, 201, r.text);
+        return r.body.room.slug;
+    };
+    const server = async (name) => (await fresh(name, owner)).server;
+    const channelOf = async (srv) => (await h.db.get("SELECT slug FROM rooms WHERE server_id = ? AND channel_slug = 'general'", [srv.id])).slug;
+    const cases = [
+        ['PATCH /api/chat/rooms/:slug', async () => { const slug = await room('Patch Hidden'); return { slug, go: () => h.http('PATCH', `/api/chat/rooms/${slug}`, { token: owner.token, body: { visibility: 'private' } }) }; }],
+        ['POST /r/:slug/settings', async () => { const slug = await room('Form Hidden'); return { slug, go: () => form(`/r/${slug}/settings`, { visibility: 'private' }) }; }],
+        ['PATCH /api/chat/servers/:slug', async () => { const srv = await server('Patch Server Hidden'); return { slug: await channelOf(srv), go: () => h.http('PATCH', `/api/chat/servers/${srv.slug}`, { token: owner.token, body: { visibility: 'private' } }) }; }],
+        ['POST /s/:slug/settings', async () => { const srv = await server('Form Server Hidden'); return { slug: await channelOf(srv), go: () => form(`/s/${srv.slug}/settings`, { visibility: 'private' }) }; }],
+    ];
+    const flush = sv().flushOwnershipOutbox;
+    let draining = 0;   // passes to Media not yet settled
+    sv().flushOwnershipOutbox = (opts) => { const p = flush(opts); draining++; p.finally(() => { draining--; }); return p; };
+    try {
+        for (const [caller, make] of cases) {
+            const { slug, go } = await make();
+            const ownerWs = await h.ws({ token: owner.token }); ownerWs.sendJson({ type: 'join_room', room: slug });
+            await ownerWs.next((m) => m.type === 'room_joined');
+            const guestWs = await h.ws({ token: guest.token }); guestWs.sendJson({ type: 'join_room', room: slug });
+            await guestWs.next((m) => m.type === 'room_joined');
+            holdAll = true;
+            const changed = go();
+            await guestWs.next((m) => m.type === 'room_left');
+            assert.ok(draining > 0, `${caller}: the guest is out before Media answered`);
+            const r = await changed;
+            assert.ok([200, 303].includes(r.status), `${caller}: ${r.status}`);
+            assert.ok(draining > 0, `${caller}: the change answered without waiting for Media`);
+            // A member's new line reaches the member and not the guest who was following the room.
+            const words = `private after ${caller}`;
+            ownerWs.sendJson({ type: 'room_message', message: words });
+            await ownerWs.next((m) => m.type === 'room_message' && m.message.message === words);
+            await guestWs._barrier();
+            assert.ok(!guestWs.all.some((m) => m.type === 'room_message' && m.message && m.message.message === words), `${caller}: the guest never gets the private line`);
+            holdAll = false;
+            while (heldSends.length) heldSends.shift()();
+            sv().resetOwnershipCache();
+            assert.strictEqual(await flush(), true, `${caller}: the queued withdrawal still reaches Media`);
+            assert.strictEqual(await outboxAll(), 0);
+            ownerWs.close(); guestWs.close();
+        }
+    } finally { sv().flushOwnershipOutbox = flush; holdAll = false; while (heldSends.length) heldSends.shift()(); }
 });
 
 t.run(async () => { if (media) await new Promise((r) => media.close(r)); if (h && h.close) await h.close(); });
