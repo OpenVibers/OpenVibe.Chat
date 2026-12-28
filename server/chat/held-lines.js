@@ -16,7 +16,7 @@ const standard = require('./global-standard');
 const WHY = Object.freeze({ word: 'racist or hateful words', name: 'the name it was said under', sender: 'they kept trying' });
 // What people write; a service's own lines are not judged.
 const WRITTEN = new Set(['chat', 'donation', 'command', 'tts', 'clip', 'channel-sound', 'soundboard']);
-const HELD = "cm.is_deleted = 1 AND cm.held IS NOT NULL AND cm.held NOT IN ('ok', 'room', 'room-sender')";
+const HELD = db.heldSql('cm.');
 const IN_GLOBAL = 'cm.is_global = 1 AND cm.stream_id IS NULL AND cm.channel_user_id IS NULL';
 const HELD_NOW = (held) => !!held && !['ok', 'room', 'room-sender'].includes(held);
 const MAX = 200;
@@ -36,8 +36,9 @@ async function automodOn(channelUserId) {
         return !channel || !Number((await ctx.getChannelModerationSettings(channel.id)).automod_off);
     } catch { return true; }
 }
-/** Does this streamer's room hold a line by this person? */
-const roomHolds = async (channelUserId, user) => !!channelUserId && await automodOn(channelUserId) && !await moderates(user, channelUserId);
+/** Does this streamer's room hold a line by this person? A room whose streamer is not known (a stream the projection does not
+ * have and Live did not answer for) holds, as a failed read of the switch counts as on. */
+const roomHolds = async (channelUserId, user) => !channelUserId || (await automodOn(channelUserId) && !await moderates(user, channelUserId));
 
 /** For a save nobody judged on the way (a relayed line, a sound, a tip's words): { why, hide } or null. */
 async function judge({ message, message_type, username, user_id, stream_id, channelUserId }) {
@@ -141,9 +142,9 @@ const mayDecide = async (user, row) => isAdmin(user) || (!!row.channel_user_id &
 /** Somebody who may lets a held line through → { row (as history gives it), everywhere }, or null when it is not held. */
 async function release(row, by) {
     const everywhere = isAdmin(by), was = row.held;
-    if (row.is_deleted && !HELD_NOW(was)) return null;
+    if (row.is_deleted && !db.isHeldRow(row)) return null;   // deleted by somebody
     if (!row.is_deleted && (!everywhere || was === 'ok' || !standard.heldFor(row))) return null;   // a room's own line that only Global holds
-    await db.releaseHeldLine(row.id, everywhere ? 'ok' : was === 'sender' ? 'room-sender' : 'room');
+    if (!await db.releaseHeldLine(row.id, everywhere ? 'ok' : was === 'sender' ? 'room-sender' : 'room', row)) return null;   // deleted, edited or let through meanwhile
     require('./history-store').invalidate();
     try {
         await db.logModerationAction({ scope_type: row.stream_id ? 'stream' : 'site', scope_id: row.stream_id || undefined, actor_user_id: by && by.id, target_user_id: row.user_id || undefined,

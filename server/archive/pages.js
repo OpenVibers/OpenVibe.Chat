@@ -552,10 +552,10 @@ function createLogRoutes({ config, terms = null }) {
         const user = req.mineActor && req.mineActor.kind === 'user' ? req.mineActor.user : null;
         if (user && /^usr_/.test(String(user.subject_id || ''))) return user.subject_id;
         let key = req.cookies && /^[A-Za-z0-9_-]{43}$/.test(String(req.cookies.ov_logs_key)) ? req.cookies.ov_logs_key : null;
-        if (!key && mint) {
-            key = newKey();
-            res.cookie('ov_logs_key', key, { httpOnly: true, sameSite: 'lax', secure: site.startsWith('https:'), path: '/logs/mine', maxAge: 30 * 86400e3 });
-        }
+        if (!key && mint) key = newKey();
+        // The key owns a proven name for good: each visit that brings it renews its 30 days, so a key in use is never
+        // dropped by the browser 30 days after it was made (the name would then belong to a key nobody holds).
+        if (key) res.cookie('ov_logs_key', key, { httpOnly: true, sameSite: 'lax', secure: site.startsWith('https:'), path: '/logs/mine', maxAge: 30 * 86400e3 });
         return key ? ownerOfKey(key) : null;
     }
     const nameOf = (v) => { const n = String(v == null ? '' : v).trim(); return n && [...n].length <= 80 && !/[\x00-\x1f\x7f]/.test(n) ? n : null; };
@@ -619,7 +619,7 @@ function createLogRoutes({ config, terms = null }) {
             const again = `/logs/mine?${new URLSearchParams({ platform: pf, name: key })}`;
             return mineSend(req, res, { body: `<h1>${state === 'waiting' ? 'Not proven yet' : 'Prove this name first'}</h1><p class="ov-logs-sub">${state === 'waiting' ? `Your code has not come from ${esc(key)} on ${esc(PLATFORM_NAMES[pf])} yet. It can take a minute. Lost the code? Get a new one.` : `This browser has not proven ${esc(key)} on ${esc(PLATFORM_NAMES[pf])}.`}</p><div class="ov-logs-acts">${state === 'waiting' ? chip(here, 'retry', 'Check again') : ''}${chip(again, 'arrow-right', 'Get a code')}</div>` });
         }
-        const [{ messages: rows, nextCursor }, done, info, offSince] = [await mine.lines(pf, key, { cursor: req.query.cursor || undefined }), await mine.batches(owner, pf, key), await archive.person(key, { platform: pf }), await mine.logOffSince(pf, key)];
+        const [{ messages: rows, nextCursor }, done, info, offSince] = [await mine.lines(pf, key, { cursor: req.query.cursor || undefined }), await mine.batches(owner, pf, key), await mine.person(pf, key), await mine.logOffSince(pf, key)];
         const n = Math.max(0, Number(req.query.n) || 0), lines = (k) => `${k} line${k === 1 ? '' : 's'}`;
         const said = { out: `Took out ${lines(n)}. You can put ${n === 1 ? 'it' : 'them'} back for a day.`, back: `Put back ${lines(n)}.`, none: 'Nothing was taken out. Pick a line first.',
             off: 'The log is off for this name.', on: 'The log is back on for this name.', notes: 'Saved who reads your AI notes.' }[req.query.done];
