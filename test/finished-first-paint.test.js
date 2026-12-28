@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { boot, suite } = require('./helpers');
+const { finishedNav } = require('./helpers/finished-first-paint-marker');
 
 const t = suite('finished-first-paint');
 let app;
@@ -10,7 +11,7 @@ t('served pages have a finished bar and drawn icons before JavaScript', async ()
         const response = await fetch(app.base + path);
         const html = await response.text();
         assert.equal(response.status, 200, path);
-        const nav = /<nav class="openvibe-navbar[^\"]*"[^>]*data-ov-hydrate="true"[^>]*>([\s\S]*?)<\/nav>/.exec(html);
+        const nav = finishedNav(html);
         assert.ok(nav, `${path}: server bar can hydrate`);
         assert.match(nav[1], /class="ov-mark[^\"]*"[^>]*><svg/, `${path}: mark is inline`);
         assert.match(nav[1], /id="openvibe-burger"[^>]*>[\s\S]*?<svg/, `${path}: menu icon is inline`);
