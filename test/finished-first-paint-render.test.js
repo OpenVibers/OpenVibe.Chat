@@ -1,9 +1,27 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const vm = require('node:vm');
 const { parseHTML } = require('linkedom');
 const { finishedNav } = require('./helpers/finished-first-paint-marker');
-const { OWN_LINKS, publicPage } = require('./helpers/finished-first-paint-fixture');
+const { OWN_LINKS, SIGNED_IN_USER, publicPage, signedInPage } = require('./helpers/finished-first-paint-fixture');
+
+// Runs the page's own boot script against a stand-in Frame that does what Shared's navbar.js init does with a user
+// (it keeps the given user and asks for no session), and reports what the page called.
+function boot(html) {
+    const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('window.__OV_PAGE ='));
+    assert.ok(script, 'the page has its boot script');
+    const calls = [], ready = [];
+    const OpenVibeNavbar = {
+        init(cfg) { calls.push(['init', cfg]); },
+        refreshAuth() { calls.push(['refreshAuth']); return Promise.resolve(null); },
+    };
+    const window = { OpenVibeNavbar };
+    window.window = window;
+    vm.runInNewContext(script, { window, OpenVibeNavbar, document: { addEventListener: (type, fn) => { if (type === 'DOMContentLoaded') ready.push(fn); } } });
+    ready.forEach(fn => fn());
+    return calls;
+}
 
 for (const url of ['/', '/inbox', '/rooms']) {
     test(url + ' public first paint uses the actual keyed marker', () => {
@@ -50,4 +68,21 @@ test('prior-good public body, canonical and destinations survive either shell; e
     const embedded = publicPage('/embed/app', true);
     assert.equal(finishedNav(embedded), null);
     assert.equal(parseHTML(embedded).document.querySelector('#navbar-mount'), null);
+});
+
+test('signed-in first paint: the bar is theirs, the token stays out of the page, and the Frame asks for the session', () => {
+    // A token-shaped value built here (a fixture, never a credential).
+    const part = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const TOKEN = [part({ alg: 'none' }), part({ sub: SIGNED_IN_USER.subject_id }), 'never-printed'].join('.');
+    const html = signedInPage('/', TOKEN), { document: d } = parseHTML(html);
+    const bar = d.querySelector('#navbar-mount nav[data-ov-hydrate]');
+    assert.ok(finishedNav(html) && bar, 'the signed-in bar is printed and can hydrate');
+    assert.equal(bar.querySelector('#openvibe-login-btn'), null, 'no sign-in button for a signed-in person');
+    assert.ok(bar.querySelector('img.openvibe-navbar-avatar')?.getAttribute('src').includes(SIGNED_IN_USER.subject_id), 'their avatar is in the printed bar');
+    assert.ok(!html.includes(TOKEN) && !html.includes('never-printed'), 'the session token is never printed');
+    const calls = boot(html);
+    assert.deepEqual(calls.map(c => c[0]), ['init', 'refreshAuth'], 'init draws the printed user, then the Frame fetches the session for its token');
+    assert.equal(calls[0][1].user.username, SIGNED_IN_USER.username, 'init keeps the printed user, so the printed bar is reused');
+    assert.equal(calls[0][1].token, undefined, 'init gets no token from the page');
+    assert.deepEqual(boot(publicPage('/')).map(c => c[0]), ['init'], 'a guest page: init asks for the session itself');
 });

@@ -291,6 +291,10 @@ function renderPage(o) {
     // 'none': the app shell's own pages (the plan, 2026-11-09, stage V2) have no footer: the conversation
     // fills the screen, and the phone's bottom bar is Shared's app bar.
     const footerVariant = o.footer === 'compact' ? 'compact' : (o.footer === 'none' ? 'none' : 'full');
+    // The printed bar is drawn for the signed-in person, so the browser's init gets their user too (the same bar) but no
+    // token: the page never prints one. Shared's navbar asks for the session only when it is given no user, so the boot
+    // script below asks with refreshAuth(); without it the bell, presence, the Dock and a room box's Images and Files
+    // (OpenVibeNavbar.viewerToken, the openvibe-navbar-auth event) never get the person's token.
     const navbar = navConfig(o, config, site, siteLinks);
     const personCard = o.script && ['global', 'room', 'dm'].includes(o.page?.view);
     const html = `<!DOCTYPE html>
@@ -357,7 +361,7 @@ ${o.app || o.embedded || footerVariant === 'none' ? '' : frame.footer({ service:
 <script>
 window.__OV_PAGE = ${JSON.stringify({ navbar, footer: { service: siteService, variant: footerVariant, mount: '#ov-footer', brandName: siteName, updates: '/updates' }, chat: o.page || null }).replace(/</g, '\\u003c')};
 document.addEventListener('DOMContentLoaded', function () {
-  try { if (window.OpenVibeNavbar) OpenVibeNavbar.init(window.__OV_PAGE.navbar); } catch (e) { /* the Frame is optional */ }
+  try { if (window.OpenVibeNavbar) { OpenVibeNavbar.init(window.__OV_PAGE.navbar); if (window.__OV_PAGE.navbar.user && typeof OpenVibeNavbar.refreshAuth === 'function') OpenVibeNavbar.refreshAuth(); } } catch (e) { /* the Frame is optional */ }
   try { if (window.OpenVibeFooter) OpenVibeFooter.init(window.__OV_PAGE.footer); } catch (e) { /* */ }
 });
 </script>
