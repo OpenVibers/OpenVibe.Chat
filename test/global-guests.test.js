@@ -250,7 +250,11 @@ t('the box keeps its guest mark, never posts without a socket, and shows why a l
     const chat = read('public/web/chat.js');
     assert.match(read('public/web/composer.js'), /if \(form\.hasAttribute\('data-oc-guest'\)\) c\.form\.setAttribute\('data-oc-guest', '1'\);/);
     assert.match(chat, /if \(!ws \|\| ws\.readyState !== 1\) \{ showError\('Connecting\. Try again in a moment\.'\); return; \}/);
-    assert.match(chat, /\} else if \(saidToMe\(m\)\) \{\s+showError\(m\.message\);/);
+    // CHAT-UX-01: a line said to me goes through refused(), which shows the reason (and, for a line this box sent, gives
+    // its words back); a repeat of an answered refusal leaves the notice as it is.
+    assert.match(chat, /\} else if \(saidToMe\(m\) \|\| \(m\.type === 'error' && m\.message\)\) \{\s+refused\(m\.ref, String\(m\.message\)\);/);
+    const refusedFn = chat.slice(chat.indexOf('    function refused(ref, why) {'), chat.indexOf('    function connect() {'));
+    assert.match(refusedFn, /if \(!line \|\| !input \|\| Date\.now\(\) - line\.at > 60000\) \{ showError\(why\); return; \}/, 'an unknown or old refusal still shows why');
 });
 
 t.run(async () => { if (h) await h.close(); });
