@@ -1936,11 +1936,12 @@
     // instead, so two lines never merge and a line never moves under another reply. Each ref is answered once: a second
     // frame naming a ref already answered leaves the box and the notice as they are.
     var sent = {};
-    function sendLine(text, reply) {
+    function withRef(frame) {
       var now = Date.now(), ref = 'g' + now.toString(36) + Math.random().toString(36).slice(2, 8);
       Object.keys(sent).forEach(function (k) { if (now - sent[k].at > 60000) delete sent[k]; });
-      sent[ref] = { text: text, reply: reply, at: now };
-      ws.send(JSON.stringify(reply ? { type: 'chat', message: text, reply_to_id: reply.id, ref: ref } : { type: 'chat', message: text, ref: ref }));
+      sent[ref] = { text: frame.message, reply: frame.reply_to_id ? { id: frame.reply_to_id } : null, at: now };
+      frame.ref = ref;
+      return frame;
     }
     function refused(ref, why) {
       var line = typeof ref === 'string' && Object.prototype.hasOwnProperty.call(sent, ref) ? sent[ref] : null;
@@ -2025,7 +2026,7 @@
         if ((!ws || ws.readyState !== 1) && !form.hasAttribute('data-oc-guest')) return;
         e.preventDefault();
         if (!ws || ws.readyState !== 1) { showError('Connecting. Try again in a moment.'); return; }
-        sendLine(text, replying);
+        ws.send(JSON.stringify(withRef(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text })));
         recordChatView();
         stopReply();
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true }));
