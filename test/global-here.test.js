@@ -42,7 +42,7 @@ const server = fs.readFileSync(path.join(__dirname, '..', 'server', 'chat', 'cha
 assert.ok(/case 'get-users':\s*this\.sendTo\(ws, \{ type: 'users-list', users: await this\.getUserList\(client\.streamId, client\.user && client\.user\.subject_id\) \}\);/.test(server), "the server answers for the asker's view");
 
 const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.css'), 'utf8');
-assert.match(css, /\.oc-here-btn \{[^}]*min-height: 36px;/);
+assert.match(css, /\.oc-here-btn \{[^}]*min-height: 44px;/, 'Here is a 44px touch target');
 assert.match(css, /\.oc-here-row \{[^}]*min-height: 44px;/, 'rows big enough to tap');
 assert.match(css, /html\[data-ov-motion=off\] \.oc-here-pop \{ animation: none; \}/);
 console.log("global-here: Global's header says who is here and who is live, and opens the list");

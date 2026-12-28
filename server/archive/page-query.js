@@ -37,4 +37,43 @@ function archivePageQuery(branches, { after, before, cursor, dir, limit }) {
     return { sql: `SELECT * FROM (${parts.join(' UNION ALL ')}) AS _u ORDER BY ov_ts(_u.ts) ${dir}, _u.numeric_id ${dir}, _u.source ${dir} LIMIT ?`, params };
 }
 
-module.exports = { archivePageQuery };
+// The windows of candidates for a line's context: 64, 256, 1024, 4096 rows, then the one full read (a line beside a long run
+// of lines that are not public, such as old lines of accounts without a Network subject, costs what it cost before).
+const WINDOWS = [64, 256, 1024, 4096];
+
+/** The n lines on one side of one line (its page's context), in the listing's order: the same rows as one ov_ts sort over
+ * every public row on that side, without that sort. The planner reads the public rules as matching almost nothing (an
+ * equality on an expression counts as rare), so given them whole it sorts every row on that side of the line (1.5 s on
+ * production). Here the time index is walked from the line outward in windows that carry only plain column tests
+ * (`branch.window`, which every public row of that place passes: a superset), each window's rows are checked against the
+ * full rules by key, and the walk stops at n public rows, at the end of the index, or after the last window. Rows whose time
+ * is not an absolute one (archive_sort_ts NULL) keep the old ov_ts read, a small indexed set; both are merged in the listing's
+ * order. */
+async function readArchiveNeighbours(db, branch, { ts, id, dir, n }, { windows = WINDOWS } = {}) {
+    const cmp = dir === 'ASC' ? '>' : '<';
+    const key = `archive_sort_ts(${branch.tsExpr})`, old = `ov_ts(${branch.tsExpr})`, id_ = branch.idExpr;
+    const rules = branch.parts.join(' AND ');
+    const windowSql = `SELECT w.id, w.ts, EXISTS (SELECT 1 FROM ${branch.from} WHERE ${id_} = w.id AND ${rules}) AS ok FROM (
+        SELECT ${id_} AS id, ${branch.tsExpr} AS ts, ${key} AS k FROM ${branch.table} WHERE ${branch.window.sql} AND ${key} IS NOT NULL
+           AND ${key} ${cmp}= ov_ts(?) AND (${key} ${cmp} ov_ts(?) OR (${key} = ov_ts(?) AND ${id_} ${cmp} ?))
+         ORDER BY ${key} ${dir}, ${id_} ${dir} LIMIT ?) w ORDER BY w.k ${dir}, w.id ${dir}`;
+    const found = [];
+    let from = { ts, id };
+    for (let i = 0; ; i++) {
+        if (i === windows.length) {
+            return db.all(`${branch.cols} FROM ${branch.from} WHERE ${rules} AND (${old} ${cmp} ov_ts(?) OR (${old} = ov_ts(?) AND ${id_} ${cmp} ?))
+                ORDER BY ${old} ${dir}, ${id_} ${dir} LIMIT ?`, [...branch.params, ts, ts, id, n]);
+        }
+        const rows = await db.all(windowSql, [...branch.params, ...branch.window.params, from.ts, from.ts, from.ts, from.id, windows[i]]);
+        for (const r of rows) if (r.ok && found.length < n) found.push(Number(r.id));
+        if (found.length >= n || rows.length < windows[i]) break;
+        const last = rows[rows.length - 1];
+        from = { ts: last.ts, id: Number(last.id) };
+    }
+    return db.all(`SELECT * FROM ((${branch.cols} FROM ${branch.from} WHERE ${rules} AND ${id_} = ANY(?::bigint[]))
+        UNION ALL (${branch.cols} FROM ${branch.from} WHERE ${rules} AND ${key} IS NULL AND (${old} ${cmp} ov_ts(?) OR (${old} = ov_ts(?) AND ${id_} ${cmp} ?))
+            ORDER BY ${old} ${dir}, ${id_} ${dir} LIMIT ?)) AS _u ORDER BY ov_ts(_u.ts) ${dir}, _u.numeric_id ${dir} LIMIT ?`,
+    [...branch.params, found, ...branch.params, ts, ts, id, n, n]);
+}
+
+module.exports = { archivePageQuery, readArchiveNeighbours };

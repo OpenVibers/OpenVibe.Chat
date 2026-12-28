@@ -216,8 +216,9 @@ t('the public archive is mounted by default: its settings opt-out write path exi
 // With the archive on by default, a member's private room, a private server's channel and a DM must still
 // reach no archive surface: not anonymously, and not for the signed-in owner/participant either (the archive
 // is the public view; membership opens nothing in it). Pages, permalinks, search, the person page, the v1 API
-// and the archive sitemap are all checked. The sitemap and every not-found answer are no-store; a 200 page is
-// `private, no-cache` (plan 142: this browser only, never a shared cache, asked again each time), and a private
+// and the archive sitemap are all checked. The sitemap and every not-found answer are no-store; a guest's 200 page is
+// `private, no-cache` (plan 142: this browser only, never a shared cache, asked again each time), a signed-in
+// reader's is no-store (it carries their account), and a private
 // room's or gated channel's day page answers exactly like a room that does not exist, so its headers name nothing.
 t('private and access-gated rooms and DMs stay out of the default-on archive, for anonymous and members alike', async () => {
     const db = require('../server/db/database');
@@ -253,7 +254,8 @@ t('private and access-gated rooms and DMs stay out of the default-on archive, fo
         for (const never of ['/logs/rooms/private-room', '/logs/rooms/gated-server', '/messages']) assert.ok(!sitemap.text.includes(never), `${who}: sitemap lists ${never}`);
         for (const path of [`/logs/rooms/private-room/${today}`, `/logs/rooms/gated-server/general/${today}`, `/logs/m/${roomRef}`, '/logs/m/r97001', '/logs/u/alice', '/logs/u/bobpriv', '/logs']) {
             const page = await get(path);
-            const policy = page.status === 200 ? 'private, no-cache' : 'no-store';
+            // A signed-in reader's page carries their account, so only the guest's copy is kept to revalidate.
+            const policy = page.status === 200 && who === 'anonymous' ? 'private, no-cache' : 'no-store';
             assert.strictEqual(page.cache, policy, `${who}: ${path} (${page.status}) is ${policy}, never shared-cacheable`);
             for (const w of Object.values(WORDS)) assert.ok(!page.text.includes(w), `${who}: ${path} carries ${w}`);
         }

@@ -238,6 +238,7 @@ function html(info, id = null) {
     const links = linksOf(info);
     return `<details class="vb-how"><summary>How Vibe did this</summary><ul>${info.lines.map((l) => `<li>${esc(l)}</li>`).join('')}`
         + `${links.length ? `<li class="vb-how-sources"><a href="#${esc(sourcesId(id))}">Sources (${links.length}) under this answer</a></li>` : ''}`
+        + (info.compareReceipt ? `<li id="${esc(info.compareReceipt.target)}" tabindex="-1">Receipt: ${esc(info.compareReceipt.id)} · <a class="vb-receipt-link" href="https://ai.openvibe.services/v1/receipts/${encodeURIComponent(info.compareReceipt.id)}" rel="noreferrer">Receipt API</a></li>` : '')
         + `${info.actor_url ? `<li><a href="${esc(info.actor_url)}">Every step on OpenVibe Agents</a></li>` : ''}</ul></details>`;
 }
 

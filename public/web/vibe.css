@@ -32,6 +32,7 @@ html:has(> body.oc-embedded .vb-wrap .vbk) { overflow: hidden; }
 .vb-how[open] summary::before { transform: rotate(90deg); }
 .vb-how summary:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; border-radius: 4px; }
 .vb-how ul { margin: 6px 0 0; padding: 8px 12px; list-style: none; border-left: 2px solid var(--oc-line); display: grid; gap: 4px; overflow-wrap: anywhere; }
+.vb-receipt-link { display: inline-flex; align-items: center; min-height: 44px; color: var(--oc-accent); }
 .vb-how a { color: var(--oc-accent); }
 
 /* Source chips under an answer (server/rooms/how.js): the site, the date, the page they open. They wrap; nothing
