@@ -141,10 +141,31 @@
     };
     ws.onclose = function () { setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); };
   }
+  // A reconnect reads every line it missed: a page at a time (the server's is 200), each from the last line the page
+  // before ended on (not `latest`, which a line over the socket meanwhile moves past the ones still to come), until a
+  // short page. A new visit (another token or conversation) or a newer catch-up ends it; a line drawn already is not
+  // drawn again. `gap` is where an unfinished catch-up stands (the last line it knows the thread complete to): a newer
+  // catch-up of the same visit (another reconnect, the handoff) goes on from there, not from `latest`, and so does the
+  // next one after a read that failed. Only a short page closes it.
+  var PAGE = 200, catching = 0, gap = null;
   function catchUp() {
     if (!token) return;
-    fetch(api + '/messages?after=' + latest, { headers: headers({ 'X-Visitor-Token': token }) }).then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { if (d && d.messages) d.messages.forEach(render); if (d && d.conversation) setStatus(d.conversation.status); }).catch(function () {});
+    var gen = ++catching, t = token, c = conv ? conv.id : null;
+    function current() { return gen === catching && token === t && (conv ? conv.id : null) === c; }
+    var start = gap && gap.t === t && gap.c === c ? Math.min(gap.from, latest) : latest;
+    var mine = gap = { t: t, c: c, from: start };
+    (function page(after) {
+      fetch(api + '/messages?after=' + after, { headers: headers({ 'X-Visitor-Token': t }) }).then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!d || !current()) return;
+          var list = d.messages || [];
+          list.forEach(render);
+          if (d.conversation) setStatus(d.conversation.status);
+          var last = list.length ? Number(list[list.length - 1].id) : 0;
+          if (list.length >= PAGE && last > after) { mine.from = last; page(last); }
+          else if (gap === mine) gap = null;
+        }).catch(function () {});
+    })(start);
   }
 
   // A visitor may sign in to OpenVibe here (the same ticket window as a room on a site): their conversations are theirs,
