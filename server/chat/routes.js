@@ -897,6 +897,9 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
         rows = await withoutBlocked(req, res, mine.messages);
         await loadDecor(rows);
         const messages = heldLines.stamp(publicRows(enrichMessagesWithCosmetics(await hydrateReplies(rows))), mine.marks);
+        // The cards of the links people posted, as Global's and the channel's history have them (12-28: without this a card
+        // that came with the line was gone after a reload).
+        await require('./link-previews').attach(messages, 'chat');
 
         // Currently-live slots for this broadcaster — lets the client render a
         // "hop between live streams" affordance.

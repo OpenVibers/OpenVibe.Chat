@@ -1558,7 +1558,7 @@ class ChatServer {
             // carries embeds: [] and a later frame carries the filled list. Channel/global viewers get the same frame.
             if (result.lastInsertRowid) {
                 const id = Number(result.lastInsertRowid);
-                linkPreviews.schedule({ scope: 'chat', messageId: id, text, onReady: (embeds) => {
+                linkPreviews.schedule({ scope: 'chat', messageId: id, text, place: client.channelUserId ? `c${client.channelUserId}` : client.streamId ? `s${client.streamId}` : 'global', onReady: (embeds) => {
                     const frame = { type: 'chat_embeds', id, embeds };
                     if (client.streamId || client.channelUserId) this.broadcastToChannelRoom(client.channelUserId, client.streamId, frame).catch(() => {});
                     else this.broadcastGlobal(frame).catch(() => {});
