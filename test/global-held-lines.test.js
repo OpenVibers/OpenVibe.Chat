@@ -156,6 +156,10 @@ t('a room whose streamer did not turn it on holds nothing, and Global shows its 
     // A relayed line, saved by a caller that judged nothing.
     const relayed = await h.db.saveChatMessage({ channel_user_id: streamer.id, username: 'someone', message: `relayed ${word}`, source_platform: 'rs' });
     assert.strictEqual((await row(Number(relayed.lastInsertRowid))).held, 'ok');
+    // A stream nobody here knows the streamer of yet: its room shows the line, and nothing says it may stay in Global.
+    const early = await h.db.saveChatMessage({ stream_id: 987654, username: 'someone', message: `early ${word}` });
+    assert.deepStrictEqual([(await row(Number(early.lastInsertRowid))).held, Number((await row(Number(early.lastInsertRowid))).is_deleted)], [null, 0]);
+    assert.ok(!has(await history(null, IP.stranger), `early ${word}`));
     // What no streamer can allow is held here as everywhere.
     const never = `free ${['ch', 'ild'].join('')} ${['po', 'rn'].join('')}`;
     await h.tick(1100); writer.sendJson({ type: 'chat', message: never });

@@ -34,28 +34,30 @@ async function moderates(user, channelUserId) {
     return !!channel && await permissions.isChannelMod(user, channel.id);
 }
 /**
- * This streamer's Anti-Slur Nudge: null when nothing is held in their room (off, or its built-in list is off; a room whose
- * streamer is not known, and a failed read, count as off), else the built-in categories they switched off.
+ * This streamer's Anti-Slur Nudge: null when nothing is held in their room (off, or its built-in list is off), else the
+ * built-in categories they switched off; undefined when that is not known (no such streamer here yet, a failed read): the room
+ * then holds nothing, and nothing is let through for good either, so Global judges the words as ever.
  */
 async function nudgeOf(channelUserId) {
-    if (!channelUserId) return null;
+    if (!channelUserId) return undefined;
     try {
         const channel = await ctx.getChannelByUserId(channelUserId);
         const s = channel ? await ctx.getChannelModerationSettings(channel.id) : null;
-        if (!s || !Number(s.slur_filter_enabled) || Number(s.slur_filter_use_builtin ?? 1) === 0 || Number(s.automod_off)) return null;
+        if (!s) return undefined;
+        if (!Number(s.slur_filter_enabled) || Number(s.slur_filter_use_builtin ?? 1) === 0 || Number(s.automod_off)) return null;
         let off = [];
         try { off = JSON.parse(s.slur_filter_disabled_categories || '[]') || []; } catch { /* none */ }
         return Array.isArray(off) ? off : [];
-    } catch { return null; }
+    } catch { return undefined; }
 }
 /** Does nothing hold these words, said in this streamer's room: there, or where Global shows the room? */
 async function roomIsFree(channelUserId, text) {
     if (neverAllowed(text)) return false;
     const off = await nudgeOf(channelUserId);
-    return !off || (off.length > 0 && hateful(text) && !hatefulExcept(text, off));
+    return off === null || (!!off && off.length > 0 && hateful(text) && !hatefulExcept(text, off));
 }
 /** Does this streamer's room hold a line with these words by this person? */
-const roomHolds = async (channelUserId, user, text) => neverAllowed(text) || (!await roomIsFree(channelUserId, text) && !await moderates(user, channelUserId));
+const roomHolds = async (channelUserId, user, text) => neverAllowed(text) || (!!await nudgeOf(channelUserId) && !await roomIsFree(channelUserId, text) && !await moderates(user, channelUserId));
 
 /** For a save nobody judged on the way (a relayed line, a sound, a tip's words): { why, hide } or null. */
 async function judge({ message, message_type, username, user_id, stream_id, channelUserId }) {

@@ -2976,7 +2976,7 @@ class ChatServer {
     // failed) or undefined when the message is not read at all.
     async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null, overrideKey = null, { shown = false } = {}) {
         // A line automod holds is not read aloud either; `shown`: somebody let it through (speakShownLine).
-        if (!shown && globalStandard.heldFor({ message: text, username }) && !await heldLines.roomIsFree(channelUserId || (await ctx.getStreamById(streamId).catch(() => null))?.user_id, text)) {
+        if (!shown && globalStandard.heldFor({ message: text, username }) && await heldLines.roomHolds(channelUserId || (await ctx.getStreamById(streamId).catch(() => null))?.user_id, null, text)) {
             const id = /^m(\d+)$/.exec(String(ttsKey || ''))?.[1];
             if (id) {
                 this.heldSpeech.set(Number(id), { username, text, voiceFX, sourcePlatform, identityKey, personUserId, overrideKey });
