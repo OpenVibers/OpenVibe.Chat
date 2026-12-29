@@ -44,7 +44,12 @@ const boot = BOOT ? html.indexOf(BOOT) : -1;
 assert.ok(boot > 0, 'the page carries look-boot');
 assert.ok(BOOT.includes("var r=localStorage.getItem('ov_theme')"), 'with the ov_theme script inside it, for a browser that kept no paint');
 assert.deepEqual(inline(html).filter((x) => x.includes("getItem('ov_theme')")), [BOOT], 'and no other script paints ov_theme over the kept look');
-assert.ok(boot < html.indexOf('rel="stylesheet"') && boot < html.indexOf('theme-loader.js'), 'before any stylesheet and the theme loader');
+const firstSheet = html.indexOf('rel="stylesheet"'), seasonSheet = html.indexOf('href="/shared/theme-season.css');
+assert.ok(boot < html.indexOf('theme-loader.js'), 'before the theme loader');
+if (seasonSheet >= 0) {
+    assert.ok(firstSheet < seasonSheet && seasonSheet < boot, 'the season sheet is directly before look-boot');
+    assert.ok(boot < html.indexOf('rel="stylesheet"', seasonSheet), 'look-boot is before the ordinary stylesheets');
+} else assert.ok(boot < firstSheet, 'old Shared: before any stylesheet');
 assert.ok(inlineScriptHashes(html).includes(`'sha256-${crypto.createHash('sha256').update(BOOT, 'utf8').digest('base64')}'`), 'the hash policy names look-boot');
 assert.ok(page({ nonce: 'abc' }).includes(`<script nonce="abc">${BOOT}</script>`), 'a nonce page gives look-boot its nonce');
 // Shared's legal pages: the same script in place of their own ov_theme script, before their deferred theme loader.
@@ -73,7 +78,7 @@ const paintOf = ({ link = null, local = {}, referrer = 'https://openvibe.live/',
     const L = link && { v: 1, d: {}, t: 'paper', c: 0, ...link };
     const token = L && Buffer.from(JSON.stringify({ ...L, p: { k: colours || KEYS.map((k) => (k === '--accent' ? '#123' : '')), a: painted || { 'data-theme': L.t } } })).toString('base64url');
     vm.runInNewContext(BOOT, {
-        document: { documentElement: root, referrer }, location: { search: token ? `?ov_look=${token}` : '' },
+        window: {}, addEventListener() {}, document: { documentElement: root, referrer, querySelector: () => seasonSheet >= 0 ? {} : null, getElementById: () => null }, location: { search: token ? `?ov_look=${token}` : '' },
         localStorage: { getItem: (k) => (k in store ? store[k] : null) }, atob: (x) => Buffer.from(x, 'base64').toString('latin1'), URL,
         ...(dark === null ? {} : { matchMedia: (q) => ({ matches: q === '(prefers-color-scheme: dark)' && dark }) }),
     });
@@ -83,6 +88,9 @@ const NOW = Date.now(), HOUR = 3600e3;
 // The theme picked here (ov_theme); its accent #def is what Shared's ov_theme script paints when look-boot paints nothing.
 const picked = (at) => JSON.stringify({ id: 'paper', variables: { '--accent': '#def' }, at });
 assert.equal(paintOf(), '#abc', 'no link: this browser\'s last paint');
+const plainPaint = JSON.stringify({ k: KEYS.map(k => k === '--accent' ? '#abc' : ''), a: {}, f: 0 });
+assert.equal(paintOf({ local: { ov_paint: plainPaint, ov_theme: picked(NOW) } }), seasonSheet >= 0 ? null : '#abc',
+    'a plain saved paint leaves today\'s stylesheet in force, rather than repainting the fallback');
 assert.equal(paintOf({ link: { ta: NOW - HOUR, da: NOW - HOUR }, local: { ov_theme: picked(NOW), ov_display: JSON.stringify({ at: NOW }) } }), '#abc',
     'a link from an older tab: the theme just picked here, not the link\'s');
 assert.equal(paintOf({ link: { ta: NOW - HOUR, da: 0 }, local: { ov_theme: picked(NOW) } }), '#abc', 'an older theme on the link, no display dates');

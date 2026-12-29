@@ -20,6 +20,7 @@ const INSTALL_LINKS = [
 ].join('\n');
 const frame = require('openvibe-shared/frame');
 const lookBoot = require('openvibe-shared/look-boot');
+const { seasonSheet } = require('./theme-first-paint');
 // The look before first paint (the owner, 12-25: openvibe.party's pages flashed, and Chat's: the same page shell).
 // theme-loader.js loads deferred, so the head starts with one script that paints what the loader is about to paint:
 // - Shared's look-boot: the look this browser last painted here (ov_paint, which theme-loader.js writes after every
@@ -88,8 +89,13 @@ const LINK_IF_NEWER = "ls=localStorage;var m=/[?&]ov_look=([^&#]+)/.exec(locatio
     + "var id=T&&String(T.id||T.slug||''),same=!!id&&!T.custom&&!L.c&&id===String(L.t||''),ld=da>dl;"
     + "if(at>ta){if(!ld)loc={search:''};else if(!same){loc={search:''};ls={getItem:function(){return null}}}}"
     + "else if(at===ta){if(dl>da)loc={search:''}}else if(dl>da&&same)loc={search:''};" + PAINT_OF_LINK + "}";
+// Shared's new look-boot intentionally writes nothing for a plain saved paint (f:0) when the season sheet
+// is present. In that case the old ov_theme fallback must not paint default blue over today's season. Use the
+// same link/local selection above, including the mixed-date localStorage wrapper, not a rejected paint.
+const PLAIN_SEASON = seasonSheet() ? "try{if(document.querySelector('link[href*=\"theme-season.css\"]')){var P=loc===location&&L&&L.v===1?L.p:null;"
+    + "if(!P)P=JSON.parse(ls.getItem('ov_paint')||'null');if(P&&P.k&&P.f===0)return}}catch(e){}" : '';
 const LOOK_BOOT = `<script>(function(){var d=document.documentElement,n=d.style.length,loc=location,ls;try{${LINK_IF_NEWER}}catch(e){}`
-    + `(function(location,localStorage){${lookBoot.BOOT}})(loc,ls);if(d.style.length>n)return;${THEME_JS}})();</script>`;
+    + `(function(location,localStorage){${lookBoot.BOOT}})(loc,ls);if(d.style.length>n)return;${PLAIN_SEASON}${THEME_JS}})();</script>`;
 
 const SITE_NAME = 'OpenVibe.Chat';
 const NETWORK_URL = 'https://openvibe.network';
@@ -326,6 +332,7 @@ function renderPage(o) {
 <html lang="en"${o.embedded ? ` data-embed-origins="${esc((o.embedOrigins || []).join(' '))}"` : ''}>
 <head>
 <meta charset="utf-8">
+${seasonSheet()}
 ${LOOK_BOOT}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 ${head}
@@ -406,7 +413,12 @@ function legalPages() {
     const ovLegal = legal.handler({ id: 'chat', service: 'chat', host: 'openvibe.chat', name: SITE_NAME, profile: 'ugc' });
     const at = '<script src="/shared/theme-loader.js" defer></script>';
     const themeTag = THEME_JS ? `<script>${THEME_JS}</script>` : '';
-    const withBoot = (body) => (themeTag && body.includes(themeTag) ? body.replace(themeTag, () => LOOK_BOOT) : body.replace(at, () => LOOK_BOOT + at));
+    const withBoot = (body) => {
+        const season = seasonSheet();
+        const boot = (season ? season + '\n' : '') + LOOK_BOOT;
+        const doc = themeTag && body.includes(themeTag) ? body.replace(themeTag, () => boot) : body.replace(at, () => boot + at);
+        return season ? doc.replace(at, `<script src="${ovServe.url('theme-loader.js')}" defer></script>`) : doc;
+    };
     return function chatLegal(req, res, next) {
         const send = res.send.bind(res);
         res.send = (body) => send(typeof body === 'string' && body.includes(at) ? withBoot(body) : body);
