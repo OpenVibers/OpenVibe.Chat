@@ -122,6 +122,7 @@
     function markHeld(li, why) {
         var bar = li.querySelector('.oc-held-bar'); if (bar) bar.remove();
         li.classList.toggle('oc-held', !!why);
+        if (li.isConnected && document.documentElement.classList.contains('oc-admin-rows-off')) document.dispatchEvent(new Event('oc-admin-rows'));
         if (!why) return;
         bar = el('div', 'oc-held-bar'); bar.appendChild(el('span', '', 'Viewers do not see this: ' + (HELD_WHY[why] || HELD_WHY.word)));
         [['show', 'Show to everyone'], ['delete', 'Delete']].forEach(function (x) {

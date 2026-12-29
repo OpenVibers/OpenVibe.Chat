@@ -568,7 +568,10 @@ ${about ? `<p>${esc(about)}</p>
         const heardAt = globalRooms.mark ? await globalRooms.peopleHeard(shown, { read: historyStore.roomPeopleSince, hidden, now: foldNow, quietMs }) : null;
         const rows = globalRooms.renderRows(shown.slice().reverse(), globalMessage, globalRooms.mark, heardAt && { heardAt, now: foldNow, quietMs });
         if (heardAt) res.append('Server-Timing', 'clock;dur=' + foldNow);
-        const filters = globalRooms.mark ? globalRooms.filterHtml() : '';
+        // An admin's one more view choice sits with the filters (server/web/admin-rows.js); nobody else's page has it.
+        const adminRows = require('./admin-rows').switchHtml(signedIn ? actor.user : null);
+        const filters = globalRooms.mark ? globalRooms.filterHtml(adminRows)
+            : adminRows && `<div class="oc-global-filters" role="group" aria-label="Show in Global chat">${adminRows}</div>`;
         const feedList = `<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" data-oc-global-feed${globalRooms.mark ? ` data-room-filter="all" data-ai-quiet="${quietMs}" data-ai-heard="${esc(globalRooms.heardAttr(heardAt))}"` : ''} aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${rows || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
         // Someone signed in gets the app shell (the plan, 2026-11-09, stage V2): Global chat is a destination on the
         // rail, the side column is Home's, and the feed fills the middle with the composer at its foot.
@@ -2218,7 +2221,7 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
                 body: `<div class="oc-channel-page">${shell.shell({
                     side: '<button type="button" class="oc-channel-return" data-oc-panel="main">Back to channel chat</button>' + shell.sideHome({ dms: [], friends: null, requests: null, you: me ? { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } : null }),
                     sideLabel: 'Home',
-                    main: `${ui.head({ title: `<span${nameAttr({ subject: owner.subject_id }, owner.username)}>${esc(name)}</span>`, sub: liveRow && liveRow.is_live ? '<span id="oc-channel-status">Live now</span>' : `<span id="oc-channel-status">@${esc(owner.username)}</span>`, avatar, actions: ['<button type="button" class="oc-button oc-tolist oc-channel-nav" data-oc-panel="side" aria-expanded="false">All chats</button>'], cls: 'oc-dm-head' })}
+                    main: `${ui.head({ title: `<span${nameAttr({ subject: owner.subject_id }, owner.username)}>${esc(name)}</span>`, sub: liveRow && liveRow.is_live ? '<span id="oc-channel-status">Live now</span>' : `<span id="oc-channel-status">@${esc(owner.username)}</span>`, avatar, actions: [require('./admin-rows').switchHtml(me), '<button type="button" class="oc-button oc-tolist oc-channel-nav" data-oc-panel="side" aria-expanded="false">All chats</button>'], cls: 'oc-dm-head' })}
 <ol class="oc-feed oc-room-feed" id="oc-feed" aria-live="polite" aria-label="Channel chat">${rows.slice().reverse().map((m) => globalMessage(m)).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
 <p class="oc-muted oc-channel-note" id="oc-channel-note" role="status" hidden></p>
 ${composer}`,
