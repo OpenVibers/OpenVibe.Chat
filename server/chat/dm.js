@@ -273,7 +273,13 @@ async function sendMessage(conversationId, senderId, text, { reply_to_id = null,
             try { kept = await mediaAttachments.keepAttachment(att.id, senderSubject, `dm:${row.id}`); }
             catch (err) { console.warn(`[Chat] could not keep the DM attachment ${att.id}: ${err.message}`); }
             if (kept) continue;
-            await db.run('DELETE FROM dm_messages WHERE id = ?', [row.id]);
+            // Taken back with its files owed to Media (the ones it kept already, and this one), then asked.
+            const owed = await db.tx(async () => {
+                const rows = await dmFiles.rowsOf(row.id);
+                await db.run('DELETE FROM dm_messages WHERE id = ?', [row.id]);
+                return await attachmentDeletes.owe(rows);
+            });
+            await attachmentDeletes.settle(owed);
             throw Object.assign(new Error('One of the attached files could not be kept with the message'), { status: 502, code: 'dm.attachment_keep_failed' });
         }
         await withFiles(row);

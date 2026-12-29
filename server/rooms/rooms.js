@@ -517,8 +517,13 @@ async function postSteps(room, user, text, { now = Date.now(), ai = true, timezo
             try { kept = await mediaAttachments.keepAttachment(att.id, user.subject_id, String(id)); }
             catch (err) { console.warn('[Chat] could not keep the attachment ' + att.id + ': ' + err.message); }
             if (kept) continue;
-            await db.run('UPDATE room_messages SET is_deleted = 1, deleted_by = ? WHERE id = ?', [user.id, id]);
+            // Taken back with its files owed to Media (the ones it kept already, and this one), then asked.
+            const owed = await db.tx(async () => {
+                await db.run('UPDATE room_messages SET is_deleted = 1, deleted_by = ? WHERE id = ?', [user.id, id]);
+                return await require('../media/attachment-deletes').owe(await messageAttachments.rowsOf(id));
+            });
             takenBack = true;
+            await require('../media/attachment-deletes').settle(owed);
             await messageAttachments.dropRows(id);
             if (room.visibility === 'public') await announceDeleted(room, [id]);
             fail(502, 'rooms.attachment_keep_failed', 'One of the attached files could not be kept with the message');
@@ -732,9 +737,10 @@ async function deleteMessage(room, user, messageId) {
     if (!own && !a.moderate) fail(403, 'rooms.not_yours', 'Only the author or a room moderator can delete this');
     const owed = await db.tx(async () => {
         // The files it carried are owed to Media with the delete: a read that fails stops the delete, never "no files".
+        // Owed after the write, so this message no longer counts as carrying them (another one still may).
+        await db.run('UPDATE room_messages SET is_deleted = 1, deleted_by = ? WHERE id = ?', [user.id, m.id]);
         const files = await messageAttachments.rowsOf(m.id);
         await require('../media/attachment-deletes').owe(files);
-        await db.run('UPDATE room_messages SET is_deleted = 1, deleted_by = ? WHERE id = ?', [user.id, m.id]);
         if (room.visibility === 'public') await announceDeleted(room, [m.id]);
         return files;
     });

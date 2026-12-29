@@ -250,7 +250,17 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
     // and announced to nobody. A caller that did not judge the line (a relay, a sound) passes nothing and it is judged here.
     const back = held !== undefined ? held : await require('../chat/held-lines').judge({ message, message_type, username, user_id, channelUserId: chanUid });
     const hide = !!(back && back.hide);
-    return await transaction(async () => {
+    try { return await _saveChatRow(); }
+    catch (err) {
+        // A file Media would not keep took the line back: what it already kept, and the rest, are owed to Media now.
+        if (err && err.oweFiles) {
+            const deletes = require('../media/attachment-deletes');
+            try { await deletes.settle(await deletes.owe(err.oweFiles)); }
+            catch (e) { console.warn('[Chat] could not owe the files of a refused Global line:', e && e.message); }
+        }
+        throw err;
+    }
+    async function _saveChatRow() { return await transaction(async () => {
         const res = await run(
             `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, reply_to_id, source_platform, auto_delete_at, metadata, subject_id, card, mentions, held, is_deleted)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)`,
@@ -272,7 +282,7 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
         if (hide) return res;
         await _announceCreated({ id: res.lastInsertRowid, stream_id, channel_user_id: chanUid, message_type, user_id, subject, anon_id, username, message, source_platform, reply_to_id });
         return res;
-    });
+    }); }
 }
 
 async function searchChatMessages({ query, userId, anonId, username, streamId, limit = 50, offset = 0 }) {
@@ -425,13 +435,27 @@ const heldSql = (a = '') => `(${a}is_deleted = 1 AND ${a}held IS NOT NULL AND ${
 const isHeldRow = (r) => !!r && Number(r.is_deleted) === 1 && !!r.held && !['ok', 'room', 'room-sender'].includes(r.held) && r.deleted_at == null;
 // What its writer still sees: a live line, and one the global room holds back.
 const LIVE_OR_HELD = `(is_deleted = 0 OR ${heldSql()})`;
+/**
+ * The Global files of lines gone for good (every delete below and the expiry sweep), owed to Media in the delete's
+ * transaction and asked once it commits (server/media/attachment-deletes.js). Called after the write, so the lines going
+ * no longer count as carrying them; a file another standing line carries stays. Holding a line back owes nothing.
+ */
+async function _oweGlobalFiles(ids) {
+    const list = [...new Set((ids || []).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0))];
+    if (!list.length) return;
+    const rows = await all('SELECT attachment_id, owner_subject FROM global_message_attachments WHERE message_id = ANY(?) ORDER BY message_id, position', [list]);
+    if (rows.length) await require('../media/attachment-deletes').oweAfterCommit(rows);
+}
 async function deleteChatMessage(id, deletedBy = null) {
     return await transaction(async () => {
         const res = await run(
             `UPDATE chat_messages SET is_deleted = 1, held = NULL, deleted_by = ?, deleted_at = ov_now() WHERE id = ? AND (COALESCE(is_deleted, 0) = 0 OR ${heldSql()})`,
             [deletedBy, id]
         );
-        if (res.changes) await _announceDeleted([id]);
+        if (res.changes) {
+            await _oweGlobalFiles([id]);
+            await _announceDeleted([id]);
+        }
         return res;
     });
 }
@@ -494,6 +518,7 @@ async function _softDeleteIds(ids, deletedBy) {
             [deletedBy, ...part]
         );
     }
+    await _oweGlobalFiles(ids);
     await _announceDeleted(ids);
 }
 
@@ -501,7 +526,7 @@ async function _softDeleteIds(ids, deletedBy) {
 // sweep keeps only what the settlement and the delete fanout need: the id (an ingress retry answers it, a reply
 // and a history tombstone point at it), the room (stream_id, channel_user_id, is_global), message_type, timestamp,
 // auto_delete_at and the deletion itself. Everything that says who said what is cleared, and the line's Global
-// files (global_message_attachments) go with it.
+// files (global_message_attachments) go with it: their rows here, and the files in Media (owed, then asked).
 const RETIRED_SCRUB = "message = '', username = NULL, user_id = NULL, anon_id = NULL, subject_id = NULL, metadata = NULL, "
     + "card = NULL, mentions = NULL, edit_history = '[]'::jsonb, edited_at = NULL, reply_to_id = NULL, source_platform = NULL, deleted_by = NULL";
 
@@ -534,6 +559,7 @@ async function deleteExpiredChatMessages(limit = 500) {
              WHERE id IN (${placeholders})`,
             ids
         );
+        await _oweGlobalFiles(ids);
         await run(`DELETE FROM global_message_attachments WHERE message_id IN (${placeholders})`, ids);
         await _announceDeleted(ids);
     });
@@ -555,6 +581,7 @@ async function deleteChatMessagesByTimeRange(streamId, fromTime, toTime, deleted
             `UPDATE chat_messages SET is_deleted = 1, held = NULL, deleted_by = ?, deleted_at = ov_now() WHERE ${where}`,
             [deletedBy, ...params]
         );
+        await _oweGlobalFiles(ids);
         await _announceDeleted(ids);
         // The ids too, so the purge reaches every surface that showed them (not only the stream's sockets).
         return Object.assign(res, { ids });
