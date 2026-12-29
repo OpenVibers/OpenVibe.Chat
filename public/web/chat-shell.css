@@ -682,7 +682,8 @@ html:is(.oc-shell-server, .oc-shell-channel) .oc-embedded .oc-app:has(> .oc-col-
   .oc-main--shell .oc-dock { padding-top: 0; }
   .oc-main--shell .oc-dock > .oc-guest { margin: 0; padding-top: 0; padding-bottom: 2px; font-size: 12px; line-height: 1.3; }
 }
-/* With a keyboard on that screen only the talk and the box to write in are left. */
+/* With a keyboard on that screen only the talk and the box to write in are left. The search and who's here hang in the head:
+   it stays while one is open (the search's own field brings the keyboard). */
 @media (max-height: 230px) {
-  .oc-main--shell .oc-col-main > .oc-chan-head, .oc-main--shell .oc-dock > .oc-guest { display: none; }
+  .oc-main--shell .oc-col-main > .oc-chan-head:not(:has(.oc-find-pop, #oc-here-pop)), .oc-main--shell .oc-dock > .oc-guest { display: none; }
 }

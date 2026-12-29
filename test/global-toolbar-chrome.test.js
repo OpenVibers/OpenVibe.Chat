@@ -366,6 +366,12 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
                     await low(320, 'a filter is on', (v, key) => assert.ok(v.filters && v.feed.h >= v.vh * 0.4, 'its row stays, to see it and to take it off: ' + key));
                     await view('document.querySelectorAll("#oc-global-filters button")[0].click()');
                     await low(150, 'with a keyboard', (v, key) => assert.ok(!v.head && v.feed.h >= v.vh * 0.5, 'only the talk and the box: ' + key));
+                    await low(321, 'sideways again', (v, key) => assert.ok(v.head, key));
+                    await view('document.getElementById("oc-find").click()');
+                    await low(150, 'the search brings the keyboard', (v, key) => assert.ok(v.head, 'its field stays: ' + key));
+                    assert.ok(await view('(() => { const f = document.querySelector(".oc-find-pop input"), r = f.getBoundingClientRect(); return r.height >= 40 && r.top >= 0 && r.bottom <= innerHeight && document.activeElement === f; })()'), 'the search field is whole on that screen');
+                    await view('document.querySelector(".oc-find-pop").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))');
+                    await low(150, 'the search is shut', (v, key) => assert.ok(!v.head, key));
                 }
                 observed.push({ approx: width, theme, facts, nav, popovers, resized, hiddenGuest, widerFont });
             } finally { try { if (page) await page.close(); } finally { await ctx.dispose(); } }
