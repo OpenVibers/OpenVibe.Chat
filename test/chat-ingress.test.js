@@ -44,6 +44,33 @@ t('each route requires its own service capability and loopback', async () => {
     assert.strictEqual((await post('messages', {}, h.serviceToken(['chat.live_bridge.write']))).status, 403);
 });
 
+// 12-28, the owner, on links from another site's chat: "why isnt there previews / rich embed ... when people link youtube shit".
+t('a relayed line gets its link card, and the same address again keeps its line without a second card', async () => {
+    const previews = require('../server/chat/link-previews');
+    previews._reset();
+    previews._setLookup((host, options, callback) => callback(null, [{ address: '93.184.216.34', family: 4 }]));
+    previews._setRequest(async (url) => (url.startsWith('https://www.youtube.com/oembed?')
+        ? { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'You Wanna See My Hands', author_name: 'Viper', provider_name: 'YouTube' }) }
+        : { status: 404, headers: {}, body: '' }));
+    try {
+        const line = (key, message, extra = {}) => post('messages', { key: `ingress:card:${key}`, stream_id: streamId, username: '[RS] Patrick', message, source_platform: 'rs', ...extra });
+        const first = await line(1, 'https://www.youtube.com/watch?v=GTt0jfKBz00');
+        const card = await room.next((m) => m.type === 'chat_embeds' && m.id === first.body.id);
+        assert.strictEqual(card.embeds[0].title, 'You Wanna See My Hands');
+        assert.strictEqual(card.embeds[0].kind, 'video');
+        const again = await line(2, 'play this https://www.youtube.com/watch?v=GTt0jfKBz00');
+        const other = await line(3, 'and https://www.youtube.com/watch?v=ku9uWADOi5w');
+        const filtered = await line(4, 'https://www.youtube.com/watch?v=wE3svJxtND0', { frame: { filtered: true } });
+        await room.next((m) => m.type === 'chat_embeds' && m.id === other.body.id);
+        await previews.idle();
+        assert.deepStrictEqual(await previews.embedsOf('chat', again.body.id), [], 'one card for one address');
+        assert.deepStrictEqual(await previews.embedsOf('chat', filtered.body.id), [], 'none for a filtered line');
+        assert.ok(!room.all.some((m) => m.type === 'chat_embeds' && [again.body.id, filtered.body.id].includes(m.id) && m.embeds.length));
+        const history = await h.http('GET', `/api/chat/${streamId}/history`, { token: viewer.token });
+        assert.strictEqual(history.body.messages.find((m) => m.id === first.body.id).embeds[0].title, 'You Wanna See My Hands', 'and history has it');
+    } finally { previews._reset(); }
+});
+
 let messageId;
 t('messages persist once, broadcast with the real id, and mirror', async () => {
     const body = { key: 'ingress:line:1', stream_id: streamId, user_id: viewer.id, username: viewer.username, message: 'owned ingress line', mirror: true };

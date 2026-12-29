@@ -162,15 +162,22 @@ function previewFromOembed(url, item) {
     const title = textOf(item.title, MAX_TITLE);
     if (!title) return null;
     const author = textOf(item.author_name, 80);
+    // The video's own picture, brought into Media by the job like a page's (12-28: it was only kept when it already was on
+    // Media, which a YouTube picture never is, so no video card had one).
+    const image = imageOf(item.thumbnail_url);
+    // YouTube names its 4:3 picture, with black bars above and below the video; the 16:9 one lies beside it.
+    const wide = String(item.thumbnail_url || '').replace(/^(https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/)hqdefault\.jpg/, '$1mqdefault.jpg');
+    const source_image = image ? null : httpsAddress(wide);
     return {
         url,
         site_name: textOf(item.provider_name, MAX_SITE) || siteOf(new URL(url), {}),
         title,
         description: author ? `Video by ${author}` : '',
-        image: imageOf(item.thumbnail_url),
+        image,
         kind: 'video',
         width: intOf(item.width || item.thumbnail_width),
         height: intOf(item.height || item.thumbnail_height),
+        ...(source_image ? { source_image } : {}),
     };
 }
 
@@ -698,8 +705,23 @@ async function announce(job) {
     } catch { /* a preview that lands after everyone left needs no event */ }
 }
 
+// The same address again in the same chat within ten minutes keeps its line and gets no second card: somebody who posts a
+// link four times in a row fills the chat with four equal cards. In this process's memory; a restart shows one card more.
+const AGAIN_MS = 10 * 60_000;
+const shownIn = new Map();         // "chat|url" -> when its card was last shown
+function shownLately(place, url) {
+    const key = `${place}|${url}`;
+    const at = shownIn.get(key);
+    if (at && Date.now() - at < AGAIN_MS) return true;
+    shownIn.delete(key);
+    shownIn.set(key, Date.now());
+    if (shownIn.size > 2000) shownIn.delete(shownIn.keys().next().value);
+    return false;
+}
+
 async function run(job) {
     for (let i = 0; i < job.urls.length; i++) {
+        if (job.place && shownLately(job.place, job.urls[i])) continue;
         let preview = null;
         try { preview = await previewOf(job.urls[i]); } catch { preview = null; }
         await store(job, i, preview).catch(() => {});
@@ -718,9 +740,10 @@ function pump() {
 
 /**
  * Queue a message for previews, after it is stored and its response is out. Returns the job (tests await idle()), or
- * null when there is nothing to do. Never awaited by the request.
+ * null when there is nothing to do. Never awaited by the request. `place` names the chat the line stands in: an address it
+ * showed a card for in the last ten minutes gets no second one.
  */
-function schedule({ scope = 'room', messageId, text, room = null, onReady = null } = {}) {
+function schedule({ scope = 'room', messageId, text, room = null, place = null, onReady = null } = {}) {
     if (!PREVIEWS_ON) return null;
     // A test that does not stub the network never makes one (the suite's messages carry all sorts of addresses).
     if (process.env.NODE_ENV === 'test' && !_request) return null;
@@ -729,7 +752,7 @@ function schedule({ scope = 'room', messageId, text, room = null, onReady = null
     const urls = addresses(text);
     if (!urls.length) return null;
     if (queue.length >= MAX_QUEUE) queue.shift();
-    const job = { scope, messageId: id, urls, room, onReady: typeof onReady === 'function' ? onReady : null };
+    const job = { scope, messageId: id, urls, room, place, onReady: typeof onReady === 'function' ? onReady : null };
     queue.push(job);
     setImmediate(pump);
     return job;
@@ -805,5 +828,5 @@ module.exports = {
     CACHE_MS, MISS_MS, MAX_URLS, MAX_BYTES, FETCH_TIMEOUT_MS, MAX_REDIRECTS, PREVIEWS_ON,
     _setRequest(fn) { _request = fn || null; },
     _setLookup(fn) { _lookup = fn || null; },
-    _reset() { _request = null; _lookup = null; cache.clear(); },
+    _reset() { _request = null; _lookup = null; cache.clear(); shownIn.clear(); },
 };

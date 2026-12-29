@@ -210,6 +210,17 @@ async function deliverMessage(chatServer, b, result) {
     // A Global card line from Live: older go-live cards of the channel end where a new one begins, and a recording
     // that joins its ended go-live card changes that card instead of standing beside it (live-cards.js).
     else if (!(await require('./live-cards').globalLine(chatServer, frame))) await chatServer.broadcastGlobal(frame);
+    // Its link cards, after the line is out, as a line typed here gets them (12-28: a line that came over from another site's
+    // chat never had one).
+    if (frame.message_type === 'chat' && !frame.filtered) {
+        const place = result.channel_user_id ? `c${result.channel_user_id}` : result.stream_id ? `s${result.stream_id}` : 'global';
+        require('./link-previews').schedule({ scope: 'chat', messageId: result.id, text: b.message, place, onReady: (embeds) => {
+            if (!embeds.length) return;
+            const cards = { type: 'chat_embeds', id: result.id, embeds };
+            if (result.channel_user_id || result.stream_id) chatServer.broadcastToChannelRoom(result.channel_user_id, result.stream_id, cards).catch(() => {});
+            else chatServer.broadcastGlobal(cards).catch(() => {});
+        } });
+    }
     if (b.mirror && result.stream_id) {
         await chatServer.forwardToGlobal(result.stream_id, frame);
         await chatServer.forwardToStreamerRooms(result.stream_id, frame);
