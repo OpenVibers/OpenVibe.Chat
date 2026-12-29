@@ -671,3 +671,19 @@ html:is(.oc-shell-server, .oc-shell-channel) .oc-embedded .oc-app:has(> .oc-col-
     .oc-feed.is-grouped > .oc-ev-row .oc-ev-at { display: block; margin-left: 0; }
     .oc-feed.is-grouped > .oc-ev-row .oc-ev-at::before { content: none; }
 }
+/* A low screen (a phone held sideways, a short window beside a page; the owner, 12-28: "This interface is terrible on
+   mobile."): the title, the filters, the day's line and the note under them left the messages 16 px, and the filters lay
+   over the day's line. The messages get the height: one row over them, one under them. A filter that is on keeps its row. */
+@media (max-height: 480px) {
+  .oc-main--shell .oc-col-main > .oc-chan-head { flex: none; min-height: 44px; padding-top: 0; padding-bottom: 0; }
+  .oc-main--shell .oc-global-toolbar > .oc-global-filters:has(> button:first-child[aria-pressed=true]) { display: none; }
+  .oc-main--shell .oc-global-dayline { display: none; }
+  .oc-main--shell .oc-feed { margin-top: 0; margin-bottom: 0; border-width: 0; border-radius: 0; }
+  .oc-main--shell .oc-dock { padding-top: 0; }
+  .oc-main--shell .oc-dock > .oc-guest { margin: 0; padding-top: 0; padding-bottom: 2px; font-size: 12px; line-height: 1.3; }
+}
+/* With a keyboard on that screen only the talk and the box to write in are left. The search and who's here hang in the head:
+   it stays while one is open (the search's own field brings the keyboard). */
+@media (max-height: 230px) {
+  .oc-main--shell .oc-col-main > .oc-chan-head:not(:has(.oc-find-pop, #oc-here-pop)), .oc-main--shell .oc-dock > .oc-guest { display: none; }
+}
