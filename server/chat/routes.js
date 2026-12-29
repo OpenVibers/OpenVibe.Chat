@@ -217,6 +217,26 @@ router.get('/gif/providers', optionalAuth, async (req, res) => {
     });
 });
 
+// A YouTube card's description, top comments and numbers now (youtube-data.js; the card says `details: true`). Public and
+// limited like the other public reads, and only for an address that has a card somewhere anybody may read: never a proxy.
+const linkDetailsLimit = limits('chat.link_details', { minute: 30, hour: 600 });
+router.get('/link-details', optionalAuth, linkDetailsLimit, async (req, res) => {
+    const youtube = require('./youtube-data');
+    const url = typeof req.query.url === 'string' ? req.query.url : '';
+    const id = youtube.videoIdOf(url);
+    const none = () => res.status(404).json({ error: 'No details for this address', code: 'link_details.not_found' });
+    try {
+        if (!id || !(await require('./link-previews').shownPublicly(url))) return none();
+        const out = await youtube.details(id);
+        if (!out) return none();
+        // Short: a line taken down takes its details with it within a minute (our own copy is kept an hour, youtube-data.js).
+        res.set('Cache-Control', 'public, max-age=60');
+        res.json(out);
+    } catch {
+        none();
+    }
+});
+
 router.get('/gif/trending', optionalAuth, gifLimit, async (req, res) => {
     try {
         const provider = normalizeGifProvider(req.query.provider);

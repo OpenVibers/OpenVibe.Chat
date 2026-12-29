@@ -61,6 +61,7 @@ const TABLES = [
     'tts_provider_usage',                     // 0089: paid voices' characters per provider and month (the Google cap)
     'chat_speech_allowance',                  // 0154: when a person's spent AI allowance lets paid voices speak again
     'chat_ai_user_checks',                    // 0155: where the profile job last found nothing of a chatter's it may use
+    'youtube_videos', 'youtube_api_units',    // 0161: a YouTube video's card numbers (30 days at most) and the day's units
 ];
 const INDEXES = [
     'idx_chat_ts_deleted', 'idx_chat_page_live', 'idx_chat_channel_user_ts', 'idx_chat_stream_ts', 'idx_emotes_channel_code', 'idx_chat_tl_dedup',
@@ -74,7 +75,7 @@ const INDEXES = [
     'idx_archive_removal_open_ref', 'idx_archive_removal_ref_reason',   // 0131: one open request per message, each reason once
     'channel_send_receipts_message',   // 0133: private send acknowledgement keys
     'idx_chat_tl_global_source', 'idx_chat_messages_reply_to', 'idx_chat_messages_global_vod_notices',
-    'idx_link_previews_message',
+    'idx_link_previews_message', 'idx_link_previews_url', 'idx_youtube_videos_fetched',
     'global_message_attachments_id', 'global_message_attachments_message',
     'idx_dm_message_reads_message', 'idx_dm_messages_conv_id',   // 0109: DM read rows
 ];
