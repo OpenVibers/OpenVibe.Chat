@@ -1585,11 +1585,14 @@ ${mine.length ? `<h2 class="oc-list-head">Your rooms</h2><ul class="oc-list">${m
 <li><a href="/messages">Messages</a>: direct messages with anyone on OpenVibe</li></ul></div>`}
 ${create}
 <p class="oc-muted">Building something? A <a href="/feeds">feed</a> shows your coding session live in a room, on your Live channel or on your site.</p>`;
+        // The WebPage's name is the page's own title: a name the page does not show is a claim a crawler cannot
+        // check (Host's browser check, jsonld: "WebPage: Free chat rooms online" was in neither the title nor the text).
+        const roomsTitle = 'Free chat rooms';
         await page(req, res, 200, {
-            actor, title: 'Free chat rooms', path: '/rooms', active: 'rooms', robots: 'index, follow', shell: true, footer: 'none',
+            actor, title: roomsTitle, path: '/rooms', active: 'rooms', robots: 'index, follow', shell: true, footer: 'none',
             description: 'Free chat rooms online on OpenVibe.Chat: start a group chat or call room about anything, invite people, or join a public room. Anyone can read public rooms without an account.',
             jsonLd: [
-                sharedSeo.jsonLd.webPage({ name: 'Free chat rooms online', url: `${config.web.baseUrl}/rooms`, description: 'Free chat rooms online on OpenVibe.Chat: start a group chat or call room, invite people, or join a public room.', siteUrl: config.web.baseUrl }),
+                sharedSeo.jsonLd.webPage({ name: roomsTitle, url: `${config.web.baseUrl}/rooms`, description: 'Free chat rooms online on OpenVibe.Chat: start a group chat or call room, invite people, or join a public room.', siteUrl: config.web.baseUrl }),
                 sharedSeo.jsonLd.breadcrumbs([{ name: 'OpenVibe.Chat', url: `${config.web.baseUrl}/` }, { name: 'Free chat rooms', url: `${config.web.baseUrl}/rooms` }]),
             ],
             body: shell.shell({

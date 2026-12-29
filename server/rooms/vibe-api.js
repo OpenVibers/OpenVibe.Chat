@@ -33,7 +33,7 @@
  *                                     go to OpenVibe.AI inline with Chat's service token, and are never stored.
  */
 const express = require('express');
-const { requireAuth } = require('../auth/auth');
+const { requireAuth, extractToken } = require('../auth/auth');
 const { limits } = require('../net/actor-limits');
 const rooms = require('./rooms');
 const vibe = require('./vibe');
@@ -47,6 +47,10 @@ const importer = require('./vibe-import');
 
 const router = express.Router();
 router.use(express.json({ limit: '32kb' }));
+// The model picker on /vibe asks for its list signed out too (a guest may pick, and the picks come through sign-in):
+// no token at all is an anon, answered with Auto and no saved choice (choices below). Any token, valid or not, goes
+// through requireAuth exactly as every other route does. Before this, every signed-out /vibe got a 401 in its console.
+router.get('/choices', (req, res, next) => (extractToken(req) ? requireAuth(req, res, next) : next()), choices);
 router.use(requireAuth);
 
 const SIX_HOURS = 6 * 3600 * 1000;
@@ -133,12 +137,13 @@ router.get('/models', personOnly, async (_req, res) => {
  * estimated cost per answer (1,000 tokens in and 500 out) and its median speed, Auto first; the person's default is
  * their saved choice for AI's chat.reply task (shared with every site that asks for it), saved back with PUT.
  *   GET /api/vibe/choices?task=chat.reply → ov-ai-choice's data: { choice, recommended, options: { openvibe }, adult }
+ *                                     signed out too: Auto, no saved choice, adult false (the guest's picker on /vibe)
  *   PUT /api/vibe/choices/chat.reply { model, source } → AI PUT /api/v1/me/choices/chat.reply as the person
  */
 const personToken = (req) => (req.cookies && req.cookies.ov_token) || null;
 /** The SDK's AI client as the person asking (their own token), or null signed out. */
 const aiAsPerson = (req, opts) => { const token = personToken(req); return token ? aiClient.asPerson(token, opts) : null; };
-router.get('/choices', async (req, res) => {
+async function choices(req, res) {
     try {
         const cat = await aiClient.catalog({ kind: 'chat' });
         const perAnswer = (m) => { const o = (m.offers || []).find((x) => x.price); return o ? Math.round((Number(o.price.in) * 0.001 + Number(o.price.out) * 0.0005) * 1e6) / 1e6 : null; };
@@ -146,7 +151,8 @@ router.get('/choices', async (req, res) => {
         const models = (cat && Array.isArray(cat.models) ? cat.models : []).filter((m) => !m.kind || m.kind === 'chat');
         const openvibe = [{ model: 'openvibe/auto', name: 'Auto', maker: 'OpenVibe', source: 'openvibe', price_estimate_usd: 0, speed_ms: null },
             ...models.map((m) => ({ model: m.slug, name: m.name || m.slug, maker: m.family || null, source: 'openvibe', price_estimate_usd: perAnswer(m), speed_ms: speed(m), adult: !!m.uncensored }))];
-        const person = aiAsPerson(req);
+        // Only someone requireAuth let in is asked as themself: an anon (no token) never reads a person's choice.
+        const person = req.user ? aiAsPerson(req) : null;
         const mine = person ? await person.choices.get('chat.reply').catch(() => null) : null;
         // What the person picked, as they picked it: OpenVibe.AI's picked (Auto stays Auto), else its choice (UI note #1557:
         // after saving Auto the page read back the cheapest model Auto may use, Claude Haiku 5.5).
@@ -154,7 +160,7 @@ router.get('/choices', async (req, res) => {
         const choice = made && openvibe.some((o) => o.model === made.model) ? { model: made.model, source: 'openvibe' } : { model: 'openvibe/auto', source: 'openvibe' };
         return res.set('Cache-Control', 'private, no-store').json({ task: 'chat.reply', choice, recommended: { model: 'openvibe/auto', source: 'openvibe' }, adult: !!(mine && mine.adult), options: { openvibe, keys: [], machines: [] } });
     } catch { return res.status(503).json({ detail: 'Models are unavailable right now.' }); }
-});
+}
 router.put('/choices/:task', personOnly, async (req, res) => {
     if (req.params.task !== 'chat.reply') return res.status(404).json({ detail: 'Vibe saves its own task only.' });
     const b = req.body || {};
