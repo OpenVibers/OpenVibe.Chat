@@ -1290,9 +1290,9 @@
     if (/^[a-z]{2}(-[A-Za-z]{2,4})?$/.test(String(tr.to || ''))) box.lang = tr.to;
     box.title = 'Translated' + (tr.from ? ' from ' + String(tr.from).slice(0, 8) : '');
   }
-  // ── What the global room holds back (server/chat/held-lines.js) ── only an admin's page ever gets `held`: the line in
+  // ── What a room with Anti-Slur Nudge holds back (server/chat/held-lines.js) ── only an admin's page ever gets `held`: the line in
   // red, why, and the two things to do with it. For everybody else such a line is not there at all.
-  var HELD_WHY = { word: 'racist or hateful words', name: 'the name it was said under', sender: 'they kept trying' };
+  var HELD_WHY = { word: 'Anti-Slur Nudge', name: 'Anti-Slur Nudge, for the name it was said under', sender: 'Anti-Slur Nudge, they kept trying' };
   function markHeld(li, why) {
     if (!li || !li.classList) return li;
     var bar = li.querySelector('.oc-held-bar'); if (bar) bar.remove();

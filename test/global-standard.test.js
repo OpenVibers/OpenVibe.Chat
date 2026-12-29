@@ -1,11 +1,13 @@
 'use strict';
 /**
- * server/chat/global-standard.js: what OpenVibe's global room shows of every room's lines. A slur spelled across one
- * sender's short lines hides the run (rows) or retracts it (live); a wall (symbols, or one piece repeated) from any room
- * and a mirrored line without a letter, digit or emoji are not shown; everything ordinary is.
+ * server/chat/global-standard.js: what OpenVibe's global room shows of every room's lines, and the guard every line passes as it
+ * is said. A wall (symbols, or one piece repeated) from any room and a mirrored line without a letter, digit or emoji are not
+ * shown. Words are the business of the room a line is said in (`hits`: Anti-Slur Nudge, held-lines.js): there a word spelled
+ * across one sender's short lines is one too; without them only what nobody may say is held.
  */
 const assert = require('assert');
-const { lineOk, filterFeed, createRunGuard, isWall } = require('../server/chat/global-standard');
+const { lineOk, filterFeed, sift, createRunGuard, isWall } = require('../server/chat/global-standard');
+const { hateful: hits } = require('../server/chat/moderation-utils');
 
 const letters = ['k', 'y', 'k', 'e'];   // a built-in pattern, spelled out at run time
 const slur = letters.join('');
@@ -28,28 +30,38 @@ assert.ok(!isWall(long) && !isWall('ok') && !isWall('😂'.repeat(20)), 'a long 
 assert.strictEqual(lineOk('#'.repeat(500), { mirrored: false }), false, 'a wall typed in the global room itself is not shown');
 assert.strictEqual(lineOk(long, { mirrored: false }), true);
 
-// Rows: the run goes whole, an interleaved sender does not break it, another sender's letters are their own.
+// Rows: in a room with such words the run goes whole, an interleaved sender does not break it, another's letters are their own.
 const run = letters.map((l) => row(l));
 const others = [row('k', { user_id: 9 }), row('nice stream', { user_id: 9 })];
 const feed = [run[0], others[0], run[1], others[1], run[2], run[3], row('░▒▓'.repeat(60)), row('normal line')];
-const kept = filterFeed(feed).map((r) => r.message);
+const kept = filterFeed(feed, { hits }).map((r) => r.message);
 assert.deepStrictEqual(kept, ['k', 'nice stream', 'normal line'], 'the run and the wall are left out, the rest kept in order');
-assert.deepStrictEqual(filterFeed([...feed].reverse()).map((r) => r.message), ['normal line', 'nice stream', 'k'], 'newest first works the same');
+assert.deepStrictEqual(filterFeed([...feed].reverse(), { hits }).map((r) => r.message), ['normal line', 'nice stream', 'k'], 'newest first works the same');
+assert.deepStrictEqual(filterFeed([...feed, row(`you ${slur}`)]).length, 8, 'Global has no such words: everything but the wall');
+assert.deepStrictEqual([...sift([row('kept back', { held: 'word' }), row(`let ${slur} through`, { held: 'ok' })]).held.values()], ['word'], 'a line its room holds is held here');
+// What nobody may say, said whole or cut into short lines.
+const never = [['ch', 'ild'].join(''), ['po', 'rn'].join('')];
+assert.deepStrictEqual(filterFeed([row(never.join(' ')), row('hello')]).map((r) => r.message), ['hello']);
+assert.deepStrictEqual(filterFeed([row('ch', { user_id: 12 }), row('ild', { user_id: 12 }), row('po', { user_id: 12 }), row('rn', { user_id: 12 }), row('hello')]).map((r) => r.message), ['hello']);
 // A run more than a minute apart is two runs.
 const slow = letters.map((l, i) => row(l, { user_id: 11, timestamp: `2026-10-24 14:0${i * 2}:00` }));
-assert.strictEqual(filterFeed(slow).length, 4, 'letters minutes apart are not a run');
+assert.strictEqual(filterFeed(slow, { hits }).length, 4, 'letters minutes apart are not a run');
 assert.deepStrictEqual(filterFeed([row('/me waves', { message_type: 'system' })]).length, 1, 'non-chat rows pass through');
 
 // Live: the line that completes the run is refused and retracts the earlier ones.
 let t = 0;
 const guard = createRunGuard({ now: () => t });
-const said = letters.map((l, i) => { t += 1000; return guard.check({ id: 100 + i, message: l, user_id: 5, mirrored: true }); });
+const said = letters.map((l, i) => { t += 1000; return guard.check({ id: 100 + i, message: l, user_id: 5, mirrored: true, room: 3 }, hits); });
 assert.deepStrictEqual(said.slice(0, 3).map((x) => x.ok), [true, true, true]);
 assert.deepStrictEqual(said[3], { ok: false, why: 'word', retract: [100, 101, 102] });
 t += 1000;
-assert.deepStrictEqual(guard.check({ id: 200, message: 'k', user_id: 5, mirrored: true }), { ok: true, why: null, retract: [] }, 'a fresh run after it');
+assert.deepStrictEqual(guard.check({ id: 200, message: 'k', user_id: 5, mirrored: true, room: 3 }, hits), { ok: true, why: null, retract: [] }, 'a fresh run after it');
+// The same letters in a room without such words, and in Global: lines like any other.
+const free = createRunGuard({ now: () => t });
+assert.ok(letters.concat(`you ${slur}`).every((l, i) => { t += 1000; const x = free.check({ id: 300 + i, message: l, user_id: 5, mirrored: i % 2 === 0, room: i % 2 === 0 ? 4 : null }); return x.ok && !x.why && !x.retract.length; }));
+assert.strictEqual(free.check({ id: 310, message: never.join(' '), user_id: 5, mirrored: false }).why, 'word');
 t += 120000;
-assert.deepStrictEqual(guard.check({ id: 201, message: 'y', user_id: 5, mirrored: true }).retract, [], 'two minutes later the run is gone');
+assert.deepStrictEqual(guard.check({ id: 201, message: 'y', user_id: 5, mirrored: true, room: 3 }, hits).retract, [], 'two minutes later the run is gone');
 assert.strictEqual(guard.check({ id: 202, message: 'a whole sentence', user_id: 5, mirrored: true }).ok, true);
 assert.strictEqual(guard.check({ id: 203, message: '#'.repeat(300), user_id: 5, mirrored: true }).ok, false, 'a mirrored wall');
 

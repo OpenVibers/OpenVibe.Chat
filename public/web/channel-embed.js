@@ -117,8 +117,8 @@
         if (m.held && m.held.why) markHeld(li, m.held.why);
         return li;
     }
-    // A line automod holds back (server/chat/held-lines.js): only the streamer, their moderators and staff get `held`.
-    var HELD_WHY = { word: 'racist or hateful words', name: 'the name it was said under', sender: 'they kept trying' };
+    // A line Anti-Slur Nudge holds back (server/chat/held-lines.js): only the streamer, their moderators and staff get `held`.
+    var HELD_WHY = { word: 'Anti-Slur Nudge', name: 'Anti-Slur Nudge, for the name it was said under', sender: 'Anti-Slur Nudge, they kept trying' };
     function markHeld(li, why) {
         var bar = li.querySelector('.oc-held-bar'); if (bar) bar.remove();
         li.classList.toggle('oc-held', !!why);

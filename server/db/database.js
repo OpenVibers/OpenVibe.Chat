@@ -246,16 +246,15 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
         );
         return Object.assign(res, { auto_delete_at: expiresAt, expired: true, first_chat: false });
     }
-    // Held back (server/chat/held-lines.js): { why, hide }. `hide` = by its own room too: kept as a deleted line, so no reader
-    // shows it by mistake, and announced to nobody. Without it only the global room holds it and `held` says why, when the
-    // words do not. A caller that did not judge the line (a relay, a sound) passes nothing and it is judged here.
-    const back = held !== undefined ? held : await require('../chat/held-lines').judge({ message, message_type, username, user_id, stream_id, channelUserId: chanUid });
+    // Held back by its room (server/chat/held-lines.js): { why, hide }. Kept as a deleted line, so no reader shows it by mistake,
+    // and announced to nobody. A caller that did not judge the line (a relay, a sound) passes nothing and it is judged here.
+    const back = held !== undefined ? held : await require('../chat/held-lines').judge({ message, message_type, username, user_id, channelUserId: chanUid });
     const hide = !!(back && back.hide);
     return await transaction(async () => {
         const res = await run(
             `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, reply_to_id, source_platform, auto_delete_at, metadata, subject_id, card, mentions, held, is_deleted)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)`,
-            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, filteredFlag, reply_to_id || null, source_platform || null, expiresAt, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null, hide || (back && ['sender', 'ok'].includes(back.why)) ? back.why : null, hide ? 1 : 0]
+            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, filteredFlag, reply_to_id || null, source_platform || null, expiresAt, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null, hide ? back.why : null, hide ? 1 : 0]
         );
         if (channelSendId) {
             // A losing simultaneous retry rolls its message back with the receipt; the original
@@ -404,7 +403,7 @@ async function holdLines(ids, why) {
     });
 }
 /**
- * A held line is let through: 'ok' everywhere, 'room' or 'room-sender' in its own room. Only while it is as it was read
+ * A held line is let through ('ok'). Only while it is as it was read
  * (`was`: held, is_deleted, message): one deleted, edited or let through by a second click meanwhile is left alone.
  * One nobody had yet is announced now. → true when this call let it through.
  */
