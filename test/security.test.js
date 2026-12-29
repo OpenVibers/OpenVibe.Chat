@@ -100,7 +100,7 @@ t('/me, /clear and ban notices from global chat or a channel room stay in that r
     for (const w of [globalWs, roomY, fromGlobal, roomX, roomXviewer]) w.close();
 });
 
-t('/me and /tts obey followers-only and the slur filter', async () => {
+t('/me and /tts obey followers-only and Anti-Slur Nudge', async () => {
     await h.setChannelSettings(chanX, { followers_only: 1, slur_filter_enabled: 1, slur_filter_terms: 'bannedword' });
     const viewer = await joined({ ip: '198.51.100.20', token: streamer.token, stream: streamX }, { streamId: streamX });
     const bobWs = await joined({ ip: '198.51.100.21', token: bob.token, stream: streamX }, { streamId: streamX });
@@ -116,39 +116,38 @@ t('/me and /tts obey followers-only and the slur filter', async () => {
     await h.setChannelSettings(chanX, { slur_filter_enabled: 1, slur_filter_terms: 'bannedword' });
     const bob2 = await joined({ ip: '198.51.100.22', token: bob.token, stream: streamX }, { streamId: streamX });
     bob2.sendJson({ type: 'chat', message: '/me says bannedword' });
-    await bob2.next((m) => m.type === 'slur-blocked');
+    await bob2.next((m) => /says bannedword/.test(m.message || ''));
     await h.tick(1100);
     bob2.sendJson({ type: 'chat', message: '/tts bannedword' });
-    await bob2.next((m) => m.type === 'slur-blocked');
-    assert.ok(await viewer.quiet((m) => /bannedword/.test(m.message || '')), 'slur filter bypassed by /me or /tts');
+    await bob2.next((m) => m.type === 'tts' && m.message === 'bannedword');
+    const third = await joined({ ip: '198.51.100.23', stream: streamX }, { streamId: streamX });
+    await h.tick(1100);
+    bob2.sendJson({ type: 'chat', message: '/me says bannedword again' });
+    await bob2.next((m) => /bannedword again/.test(m.message || ''));
+    assert.ok(await third.quiet((m) => /bannedword/.test(m.message || '')), 'held in the room for everybody but its writer and who moderates');
+    assert.ok(viewer.all.filter((m) => /bannedword/.test(m.message || '')).every((m) => m.held), 'the streamer has it in red');
+    third.close();
     await h.setChannelSettings(chanX, null);
     for (const w of [viewer, bobWs, bob2]) w.close();
 });
 
-t('global chat holds the built-in slurs back, /me included, without telling their writer; an offline channel room keeps its streamer\'s choice', async () => {
+t('global chat has no word rule of its own; an offline channel room keeps its streamer\'s choice', async () => {
     const slur = ['k', 'y', 'k', 'e'].join('');   // one of the built-in antisemitic patterns, spelled out at run time
     const reader = await joined({ ip: '198.51.100.40', token: streamer.token }, {});
     const bobG = await joined({ ip: '198.51.100.41', token: bob.token }, {});
     bobG.sendJson({ type: 'chat', message: `you ${slur}` });
-    const own = await bobG.next((m) => m.type === 'chat' && m.message === `you ${slur}`);
-    assert.ok(own.id && !('held' in own), 'its writer sees it as any other line');
+    await reader.next((m) => m.type === 'chat' && m.message === `you ${slur}` && !m.held);
     await h.tick(1100);
-    bobG.sendJson({ type: 'chat', message: `/me says ${slur}` });
-    await bobG.next((m) => new RegExp(slur).test(m.message || '') && /says/.test(m.message));
-    assert.ok(await reader.quiet((m) => new RegExp(slur).test(m.message || '')), 'a slur reached global chat');
-    await h.tick(1100);
-    bobG.sendJson({ type: 'chat', message: 'a perfectly ordinary line' });
-    await reader.next((m) => m.type === 'chat' && m.message === 'a perfectly ordinary line');
-    // An offline channel's room is the streamer's own: no global rule there (their Anti-Slur Nudge is off).
+    // An offline channel's room is the streamer's own: nothing held there (their Anti-Slur Nudge is off).
     const room = await joined({ ip: '198.51.100.42', token: bob.token }, { channelUserId: other.id });
     room.sendJson({ type: 'chat', message: `quoting ${slur} in a channel room` });
     await room.next((m) => m.type === 'chat' && m.message === `quoting ${slur} in a channel room`);
     for (const w of [reader, bobG, room]) w.close();
 });
 
-t('the global feed does not mirror a slur spelled a letter a line, a wall or a line of symbols from a channel room; in global chat such a run is held and a wall refused', async () => {
+t('the global feed does not mirror what a room with Anti-Slur Nudge holds, spelled a letter a line too, nor a wall or a line of symbols from any room; in global chat a wall is refused', async () => {
     // 2026-10-24: walls of block characters, then a slur one letter per line in goosely's offline channel, all on
-    // openvibe.chat's front page. The lines stay in their own room (the streamer's rules); the global room has OpenVibe's.
+    // openvibe.chat's front page. A wall stays in its own room; words are the streamer's rule.
     const letters = ['k', 'y', 'k', 'e'];   // a built-in pattern, spelled out at run time as above
     const reader = await joined({ ip: '198.51.100.43', token: streamer.token }, {});
     const theirs = (await h.ctx.getChannelByUserId(other.id)).id;
@@ -166,19 +165,14 @@ t('the global feed does not mirror a slur spelled a letter a line, a wall or a l
     const mirrored = reader.all.filter((m) => m.type === 'chat' && letters.includes(m.message)).map((m) => m.id);
     assert.strictEqual(mirrored.length, 3, 'single letters on their own are mirrored');
     own.sendJson({ type: 'chat', message: letters[letters.length - 1] });
+    await own.next((m) => m.type === 'chat' && m.message === letters[letters.length - 1]);
     const gone = await reader.next((m) => m.type === 'delete-messages');
     assert.deepStrictEqual(gone.ids.map(Number).sort(), mirrored.map(Number).sort(), 'the run is taken off the global feed');
     await h.settle(reader);
     assert.strictEqual(reader.all.filter((m) => m.type === 'chat' && letters.includes(m.message)).length, 3, 'the last letter is not mirrored');
 
-    // Global chat itself: the run is held like a slur said whole, and its earlier lines go for everybody else.
     await h.tick(1100);
     const bobG = await joined({ ip: '198.51.100.45', token: bob.token }, {});
-    for (const l of letters.slice(0, -1)) await said(bobG, l);
-    bobG.sendJson({ type: 'chat', message: letters[letters.length - 1] });
-    await bobG.next((m) => m.type === 'chat' && m.message === letters[letters.length - 1]);
-    const deleted = await reader.next((m) => m.type === 'delete-messages' && m.ids.length === 3);
-    for (const id of deleted.ids) assert.strictEqual(Number((await h.db.get('SELECT is_deleted FROM chat_messages WHERE id = ?', [id])).is_deleted), 1);
 
     // A wall typed in global chat itself is refused at send time; one short piece repeated is a wall too (10-24 16:27).
     await h.tick(1100);

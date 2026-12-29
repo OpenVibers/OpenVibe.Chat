@@ -231,7 +231,10 @@ const HATE = [
     '\\bh+o+p+e+\\s+(?:y+o+u+|u+)\\s+(?:d+i+e+|g+e+t+\\s+c+a+n+c+e+r+)\\b', ].map((src) => new RegExp(src));
 // Sexual lines about children are held in every room, whatever its streamer chose: that is the law's rule, not a streamer's.
 const NEVER = ['\\b(?:c+h+i+l+d+|k+i+d+d+i+e+)\\s*p+o+r+n+\\w*', '\\bm+i+n+o+r+s?\\s+(?:n+u+d+e+s+|s+e+x+)\\b'].map((src) => new RegExp(src));
-const neverAllowed = (text) => { if (!text) return false; const n = normalizeSlurPatternText(text); return NEVER.some((re) => re.test(n)); };
+const neverAllowed = (text) => { if (!text) return false; if (typeof text !== 'string') text = String(text); const n = normalizeSlurPatternText(text); return NEVER.some((re) => re.test(n)); };
+// The same cut into short lines by one sender (global-standard.js): their letters run together, wherever in them it stands.
+const NEVER_SPELLED = /(?:c+h+i+l+d+|k+i+d+i+e+)p+o+r+n|m+i+n+o+r+s?(?:n+u+d+e+s|s+e+x)/;
+const neverSpelled = (texts) => NEVER_SPELLED.test(normalizeSlurPatternText(texts.join('')).replace(/ /g, ''));
 function hatefulPart(text, allowed = []) {
     if (containsCoreSlur(text, allowed)) return true;
     const n = normalizeSlurPatternText(text);
@@ -465,7 +468,7 @@ module.exports = {
     normalizeSlurText,
     normalizeSlurPatternText,
     containsCoreSlur,
-    hateful, hatefulExcept, neverAllowed,
+    hateful, hatefulExcept, neverAllowed, neverSpelled,
     containsRegexSlur,
     containsConfiguredSlur,
     compileRegexList,

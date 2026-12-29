@@ -315,7 +315,7 @@ async function hydrateReplies(messages, { excludeFiltered = false } = {}) {
     if (!replyIds.length) return messages;
     const placeholders = replyIds.map(() => '?').join(',');
     const parents = await db.all(
-        `SELECT id, username, user_id, message, source_platform, stream_id, channel_user_id, held
+        `SELECT id, username, user_id, message, source_platform, stream_id, channel_user_id
          FROM chat_messages
          WHERE id IN (${placeholders})
            AND is_deleted = 0
@@ -334,7 +334,6 @@ async function hydrateReplies(messages, { excludeFiltered = false } = {}) {
                 ...(p.source_platform === 'ai' ? { source_platform: 'ai' } : {}),
                 message: p.message.length > 100 ? p.message.slice(0, 100) + '…' : p.message,
             };
-            Object.defineProperty(m.reply_to, 'held', { value: p.held });   // for held-lines.js withoutHeldQuotes only: no answer carries it
         }
         return m;
     });
@@ -348,21 +347,19 @@ router.patch('/messages/:id', requireAuth, limits('chat.message.edit', { minute:
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id < 1) return res.status(404).json({ error: 'No such message' });
     try {
-        const { global_shown: shown, global_held: why, room_held: roomHeld, global_retract: retract, global_free: free, ...message } = await messageEdits.edit(id, req.user, req.body && req.body.message);
+        const { global_shown: shown, global_held: why, global_retract: retract, ...message } = await messageEdits.edit(id, req.user, req.body && req.body.message);
         const frame = { type: 'chat_edited', id, message };
         const chatServer = require('./chat-server');
         const room = message.channel_user_id || message.stream_id ? { channelUserId: message.channel_user_id, streamId: message.stream_id } : null;
-        if (room && !(roomHeld && why)) await chatServer.broadcastToChannelRoom(message.channel_user_id, message.stream_id, frame);
-        // A mirrored line edited into what Global does not show stays edited in its own room and leaves Global, as a
-        // new line's run guard retracts it (chat-server): the new words never reach a Global socket. An edit that
-        // completes a slur spelled across the author's short lines takes those lines off Global with it.
-        // Racist words are held back (held-lines.js): the writer sees their edit and admins see it in red.
+        if (room && !why) await chatServer.broadcastToChannelRoom(message.channel_user_id, message.stream_id, frame);
+        // A line edited into a wall stays edited in its own room and leaves Global. Edited into what its room holds (held-lines.js)
+        // it is gone for everybody but its writer and whoever moderates there, and so is a run of short lines it completes.
         const held = why || retract.length ? { why: why || 'word', user_id: req.user.id, anon_id: null } : null;
-        if (held) await chatServer.takeOff([...retract, ...(why ? [id] : [])], held, roomHeld ? room : null);
-        if (why && roomHeld && room) await chatServer.broadcastToChannelRoom(message.channel_user_id, message.stream_id, frame, { held });
+        if (held) await chatServer.takeOff([...retract, ...(why ? [id] : [])], held, room);
+        if (why && room) await chatServer.broadcastToChannelRoom(message.channel_user_id, message.stream_id, frame, { held });
         if (why) await chatServer.broadcastGlobal(frame, { held });
         else if (!shown) await chatServer.broadcastGlobal({ type: 'delete-messages', ids: [id] });
-        else await chatServer.broadcastGlobal(frame, { free });
+        else await chatServer.broadcastGlobal(frame);
         return res.json({ message });
     } catch (err) { return res.status(err.status || 500).json({ error: err.status ? err.message : 'Failed to edit message' }); }
 });
@@ -732,7 +729,7 @@ router.get('/global/history', optionalAuth, async (req, res) => {
         if (!req.user && mine.own) res.set('Cache-Control', 'private, no-store');
         out.messages = await withoutBlocked(req, res, mine.messages);
         await loadDecor(out.messages);
-        out.messages = heldLines.stamp(heldLines.withoutHeldQuotes(publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })))))), mine.marks);
+        out.messages = heldLines.stamp(publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x }))))), mine.marks);
         res.json(out);
     } catch (err) {
         res.status(500).json({ error: 'Failed to get global chat history' });
@@ -751,9 +748,9 @@ router.post('/held/:id', requireAuth, limits('chat.held', { minute: 60, hour: 60
         if (what === 'show') {
             const out = await heldLines.release(row, req.user);
             if (!out) return res.status(404).json({ error: 'This line is not held' });
-            if (out.row) { await loadDecor([out.row]); await chatServer.showHeldLine(publicRows(enrichMessagesWithCosmetics([out.row]))[0], { ...out, row: undefined }); }
-            // Its own room had not read it aloud: now it does (a line only Global held was read when it was said).
-            if (out.wasGone) chatServer.speakShownLine(row).catch((err) => console.warn('[TTS] shown line:', err.message));
+            if (out.row) { await loadDecor([out.row]); await chatServer.showHeldLine(publicRows(enrichMessagesWithCosmetics([out.row]))[0]); }
+            // Its room had not read it aloud: now it does.
+            chatServer.speakShownLine(row).catch((err) => console.warn('[TTS] shown line:', err.message));
             return res.json({ id, shown: true });
         }
         if (!(await db.deleteChatMessage(id, req.user.id)).changes) return res.status(404).json({ error: 'No such line' });
@@ -773,7 +770,7 @@ router.get('/global/search', optionalAuth, searchLimit, async (req, res) => {
         const out = await historyStore.search('global', { q, before: req.query.before ? Number(req.query.before) : null, limit: 30 });
         out.messages = await withoutBlocked(req, res, require('./global-standard').filterFeed(out.messages));
         await loadDecor(out.messages);
-        out.messages = require('./held-lines').withoutHeldQuotes(publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x }))))));
+        out.messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })))));
         // The words are not echoed back: a body never carries what someone typed (security-private reads every body).
         res.json(out);
     } catch (err) {

@@ -56,8 +56,8 @@ t('said in a streamer\'s room: Global gets it with the mirrored line; an English
     for (const ws of [w, reader]) ws.close();
 });
 
-t('a line automod holds is not translated in Global', async () => {
-    const w = await join('198.51.100.5', ann), n = asked.length, word = ['k', 'y', 'k', 'e'].join('');
+t('a line that is held is not translated', async () => {
+    const w = await join('198.51.100.5', ann), n = asked.length, word = [['ch', 'ild'].join(''), ['po', 'rn'].join('')].join(' ');   // held in every room
     await h.tick(1100);
     w.sendJson({ type: 'chat', message: `merci ${word}` });
     await w.next((m) => m.type === 'chat' && m.message === `merci ${word}`);
