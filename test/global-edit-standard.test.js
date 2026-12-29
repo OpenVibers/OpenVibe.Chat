@@ -21,7 +21,9 @@ t('boot', async () => {
     ann = h.addUser('ann', { subject: ids.newId('user') });
     mod = h.addUser('moderator', { subject: ids.newId('user'), role: 'global_mod' });
     for (const u of [streamer, ann, mod]) await h.ctx.upsertUser(h.live.users.get(u.id));
-    streamId = h.addStream(streamer.id, h.addChannel(streamer.id));
+    const channel = h.addChannel(streamer.id);
+    streamId = h.addStream(streamer.id, channel);
+    await h.setChannelSettings(channel, { slur_filter_enabled: 1 });   // without it Global shows the room's lines as they are (global-held-lines.test.js)
     await h.ctx.sync();
 });
 
