@@ -341,6 +341,32 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
                         });
                     }
                 }
+                if (width === 390) {
+                    // A phone held sideways (the owner, 12-28: "This interface is terrible on mobile."): the messages had 16 px of
+                    // 170 and the filters lay over the day's line. The host's own bar is 48 px here.
+                    const low = async (height, why, check) => {
+                        await page.send('Emulation.setDeviceMetricsOverride', { width: 440, height: height + 48, deviceScaleFactor: 1, mobile: false });
+                        await b.eventually(async () => {
+                            const v = await view('(' + function () {
+                                const r = (s) => { const n = document.querySelector(s); if (!n || !n.getClientRects().length) return null; const x = n.getBoundingClientRect(); return { top: x.top, bottom: x.bottom, h: x.height }; };
+                                return { vh: innerHeight, head: r('.oc-chan-head'), filters: r('#oc-global-filters'), day: r('.oc-global-dayline'), feed: r('#oc-feed'), dock: r('.oc-dock'), box: r('#oc-compose textarea') };
+                            }.toString() + ')()');
+                            const key = why + ' ' + theme + ' ' + JSON.stringify(v);
+                            assert.equal(v.vh, height, key);
+                            assert.ok(v.box && v.box.bottom <= v.vh + 1, 'the box to write in is on the screen: ' + key);
+                            assert.ok(v.feed.top >= (v.filters || v.head || { bottom: 0 }).bottom - 1 && v.feed.bottom <= v.dock.top + 1, 'no row lies over another: ' + key);
+                            check(v, key);
+                        });
+                    };
+                    await low(321, 'sideways', (v, key) => {
+                        assert.ok(v.feed.h >= v.vh * 0.55, 'the messages have most of the height: ' + key);
+                        assert.ok(v.head.h <= 46 && !v.filters && !v.day, 'one row over them: ' + key);
+                    });
+                    await view('document.querySelectorAll("#oc-global-filters button")[1].click()');
+                    await low(320, 'a filter is on', (v, key) => assert.ok(v.filters && v.feed.h >= v.vh * 0.4, 'its row stays, to see it and to take it off: ' + key));
+                    await view('document.querySelectorAll("#oc-global-filters button")[0].click()');
+                    await low(150, 'with a keyboard', (v, key) => assert.ok(!v.head && v.feed.h >= v.vh * 0.5, 'only the talk and the box: ' + key));
+                }
                 observed.push({ approx: width, theme, facts, nav, popovers, resized, hiddenGuest, widerFont });
             } finally { try { if (page) await page.close(); } finally { await ctx.dispose(); } }
         }
