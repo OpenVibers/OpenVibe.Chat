@@ -66,6 +66,28 @@ function apiTokenAllowsSocket(scopes, action) {
     return allowed.some((sc) => list.includes(sc));
 }
 
+/** Whether this account came from an hbt_ API token (Live's answer, or authenticateWs). */
+const isApiTokenUser = (u) => !!u && (u.auth_source === 'api_token' || u._authSource === 'api_token');
+
+/**
+ * The one check /ws/chat and /ws/call make before a join or a send: may the hbt_ API token this socket signed in with
+ * still do `action` ('read' or 'send', apiTokenAllowsSocket)? The token is resolved again (Live's answer, cached at most
+ * a minute), so one revoked or narrowed while connected stops at its next message. A token that no longer resolves, or
+ * now names another account, is refused. People signed in with a session, and anonymous sockets, always pass.
+ *   → { ok: true, scopes? } or { ok: false, code: 'token.scope'|'token.invalid', scopes?, close }
+ * `scopes` is the token's scopes now (only when it still names this account); `close` says the token may not even read
+ * any more and Live answered so (while Live cannot be reached the message is only refused).
+ */
+async function apiTokenSocketCheck(user, token, action) {
+    if (!isApiTokenUser(user)) return { ok: true };
+    const fresh = token ? await authenticateWs(token).catch(() => null) : null;
+    const same = isApiTokenUser(fresh) && Number(fresh.id) === Number(user.id);
+    const scopes = same ? fresh.scopes : undefined;
+    if (same && apiTokenAllowsSocket(fresh.scopes, action)) return { ok: true, scopes };
+    const close = !(same && apiTokenAllowsSocket(fresh.scopes, 'read')) && (same || ctx.authAnswered(token));
+    return { ok: false, code: same ? 'token.scope' : 'token.invalid', scopes, close };
+}
+
 /**
  * Extract the token and where it came from: the Bearer header or the Network `ov_token` cookie. Live's legacy
  * `token` cookie is not read (Live no longer sets it; compatibility register C-05). Internal: extractToken returns
@@ -266,6 +288,8 @@ module.exports = {
     isDmPath, isDmRead,
     apiTokenAllows,
     apiTokenAllowsSocket,
+    apiTokenSocketCheck,
+    isApiTokenUser,
     extractToken,
     requestUser,
     extractWsToken,

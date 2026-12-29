@@ -49,7 +49,13 @@ function router({ now = () => Date.now() } = {}) {
         }
         if (room.archived_at) return result(request, 'done', { result: { archived: true, changed: false } });
         if (request.dry_run) return result(request, 'done', { result: { dry_run: true, would: 'archive the room' } });
-        await db.run('UPDATE rooms SET archived_at = ? WHERE id = ? AND archived_at IS NULL', [new Date(now()).toISOString().replace('T', ' ').slice(0, 19), room.id]);
+        const sv = require('../web/server-views');
+        await db.tx(async () => {
+            await db.run('UPDATE rooms SET archived_at = ? WHERE id = ? AND archived_at IS NULL', [new Date(now()).toISOString().replace('T', ' ').slice(0, 19), room.id]);
+            // An archived room keeps no owner in Media's view store: queued with the archive (migration 0164).
+            await sv.queueOwnership(await sv.refsOfRooms([room.id]));
+        });
+        await sv.flushOwnershipOutbox().catch(() => false);
         return result(request, 'done', { result: { archived: true, changed: true } });
     }
 

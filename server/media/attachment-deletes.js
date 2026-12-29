@@ -6,7 +6,7 @@
  * counts: nothing is left to delete). Before this a failed ask was only logged, the message was gone, and the file
  * stayed in Media for its whole kept window with nothing left to ask for it again.
  *
- * Table: media_attachment_deletes (migration 0159). Used by direct messages (server/chat/dm.js deleteMessage) and room
+ * Table: media_attachment_deletes (migration 0165). Used by direct messages (server/chat/dm.js deleteMessage) and room
  * messages (server/rooms/rooms.js deleteMessage).
  */
 const db = require('../db/database');

@@ -6,7 +6,7 @@
  * neither brings the room out nor gives its time away in data-ai-heard. And the count covers every room, not only the
  * rooms of the first page: a room whose person's line is just off the page is listed, so its first AI line after load
  * does not fold it. A count that read too many lines or failed says so ("*=?"): nothing folds on a guess.
- * A slur spelled across one sender's short lines is hidden wherever its pieces were said (global-standard): a piece in a
+ * What nobody may say, spelled across one sender's short lines, is hidden wherever its pieces were said (global-standard): a piece in a
  * room whose other pieces are Global's own lines, or started before the quiet while, does not count either, however long
  * before it the run began; a run longer than the count follows back makes its room not known. And a count cut short by
  * busy rooms still settles the page's own rooms (one read of them together, then each alone), so they still fold.
@@ -103,9 +103,9 @@ const sqlTime = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' '
         await say(rooms.unlisted, { stream_id: unlistedStream });
         await say(rooms.wall, { message: '#'.repeat(200) });
         await save({ channel_user_id: rooms.blocked.id, user_id: blockedOne.id, username: 'pest', message: 'You cannot see me' });
-        // A slur spelled one letter a line (global-standard.test.js's fixture): one piece in the room, the rest in Global.
+        // What nobody may say, cut into short lines (global-standard.test.js's fixture): one piece in the room, the rest in Global.
         // The page hides every piece; the count must not keep the room's.
-        const letters = ['k', 'y', 'k', 'e'];
+        const letters = [['c', 'h'], ['i', 'l', 'd'], ['p', 'o'], ['r', 'n']].map((l) => l.join(''));
         const speller = h.addUser('speller'), early = h.addUser('early');
         await save({ channel_user_id: rooms.spelled.id, user_id: speller.id, username: 'speller', message: letters[0] });
         for (const l of letters.slice(1)) await save({ is_global: true, user_id: speller.id, username: 'speller', message: l });

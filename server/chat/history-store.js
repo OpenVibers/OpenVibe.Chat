@@ -63,6 +63,19 @@ const CHANNEL_SELECT = `SELECT cm.*, u.avatar_url, u.profile_color, u.role, u.di
        WHERE cm.channel_user_id = ? AND cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0
          AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > datetime('now'))`;
 
+/**
+ * A channel's history spans all of its streams, and a line said in an unlisted stream stays with its link (Live #1887):
+ * it is read only by a reader in that slot (`streamId`: the stream they read; `managedId`: its slot) or by `every`
+ * (channel-history.js seesEverySlot: the channel's owner, its moderators, staff who moderate chat). Lines said off
+ * stream and in listed streams are everybody's. The condition reads the joined `s` and `ms` of CHANNEL_SELECT.
+ */
+function slotLines(reader = {}) {
+    if (reader && reader.every) return { sql: '', params: [] };
+    return { sql: ` AND (${listedSql('s', 'ms')} OR cm.stream_id = ? OR s.managed_stream_id = ?)`,
+        params: [Number(reader && reader.streamId) || 0, Number(reader && reader.managedId) || 0] };
+}
+const readerKey = (reader) => (reader && reader.every ? 'every' : `${Number(reader && reader.streamId) || 0}.${Number(reader && reader.managedId) || 0}`);
+
 function clampLimit(v, dflt = 500) {
     const n = parseInt(v, 10);
     return Math.min(Number.isFinite(n) && n > 0 ? n : dflt, MAX_LIMIT);
@@ -75,14 +88,15 @@ function parseRoom(room) {
     throw new Error(`history-store: unknown room "${room}"`);
 }
 
-function baseSql(r, { channelUsername } = {}) {
+function baseSql(r, { channelUsername, reader } = {}) {
     if (r.kind === 'global') {
         const params = [];
         let sql = GLOBAL_SELECT;
         if (channelUsername) { sql += ` AND LOWER(COALESCE(su.username, cu.username)) = LOWER(?)`; params.push(channelUsername); }
         return { sql, params };
     }
-    return { sql: CHANNEL_SELECT, params: [r.userId] };
+    const slot = slotLines(reader);
+    return { sql: CHANNEL_SELECT + slot.sql, params: [r.userId, ...slot.params] };
 }
 
 async function tipId() {
@@ -103,8 +117,8 @@ function memoSet(key, value) {
     if (memo.size > 64) { const oldest = memo.keys().next().value; memo.delete(oldest); }
 }
 
-async function readPage(r, { limit, before, channelUsername }) {
-    const { sql, params } = baseSql(r, { channelUsername });
+async function readPage(r, { limit, before, channelUsername, reader }) {
+    const { sql, params } = baseSql(r, { channelUsername, reader });
     let q = sql;
     if (before) { q += ' AND cm.id < ?'; params.push(before); }
     // The page order is the primary key alone (plan T3 decision 2): ids are monotonic in insert order,
@@ -114,8 +128,8 @@ async function readPage(r, { limit, before, channelUsername }) {
     return { rows: rows.slice(0, limit), more: rows.length > limit };
 }
 
-async function readDelta(r, { afterId, limit, channelUsername }) {
-    const { sql, params } = baseSql(r, { channelUsername });
+async function readDelta(r, { afterId, limit, channelUsername, reader }) {
+    const { sql, params } = baseSql(r, { channelUsername, reader });
     // One more than asked: if it comes back, the gap is bigger than the client can splice in.
     const q = `${sql} AND cm.id > ? ORDER BY cm.id ASC LIMIT ?`;
     params.push(afterId, limit + 1);
@@ -134,18 +148,19 @@ function publicKeepingHeld(messages) {
 }
 
 /**
- * Newest rows of a room, newest→oldest. `before` is an exclusive message id cursor.
+ * Newest rows of a room, newest→oldest. `before` is an exclusive message id cursor. `reader`: who reads a channel's
+ * history, for its unlisted streams' lines (slotLines); none reads only the listed ones.
  * @returns {{ messages: object[], latest_id: number, more: boolean, next_before?: number }}
  */
-async function page(room, { limit, before, channelUsername, decorate, fresh } = {}) {
+async function page(room, { limit, before, channelUsername, decorate, fresh, reader } = {}) {
     const r = parseRoom(room);
     const lim = clampLimit(limit);
     // The newest row id is part of the memo key, so a memoised page can never miss a message:
     // one primary-key lookup instead of the five-table join for every repeat reader in the window.
-    const key = !before && !fresh ? `${room}|${lim}|${channelUsername || ''}|${await tipId()}` : null;
+    const key = !before && !fresh ? `${room}|${lim}|${channelUsername || ''}|${r.kind === 'channel' ? readerKey(reader) : ''}|${await tipId()}` : null;
     let page = key ? memoGet(key) : null;
     if (!page) {
-        page = await readPage(r, { limit: lim, before, channelUsername });
+        page = await readPage(r, { limit: lim, before, channelUsername, reader });
         if (key) memoSet(key, page);
     }
     // Copies: the page memo holds the rows, and a refreshed card must not change what the next reader sees.
@@ -168,11 +183,11 @@ async function page(room, { limit, before, channelUsername, decorate, fresh } = 
  * missing; take a fresh page instead of splicing.
  * @returns {{ messages: object[], latest_id: number, complete: boolean }}
  */
-async function delta(room, { afterId, limit, channelUsername, decorate, withLiveCards = false } = {}) {
+async function delta(room, { afterId, limit, channelUsername, decorate, withLiveCards = false, reader } = {}) {
     const r = parseRoom(room);
     const lim = clampLimit(limit, 200);
     const after = Math.max(0, parseInt(afterId, 10) || 0);
-    let rows = await readDelta(r, { afterId: after, limit: lim, channelUsername });
+    let rows = await readDelta(r, { afterId: after, limit: lim, channelUsername, reader });
     const complete = rows.length <= lim;
     if (!complete) rows = rows.slice(0, lim);
     const visible = (await relayVisibility.filter(rows)).map((x) => ({ ...x }));
@@ -183,7 +198,7 @@ async function delta(room, { afterId, limit, channelUsername, decorate, withLive
     await linkPreviews.attach(messages, 'chat');
     for (const message of messages) delete message.edit_history;
     (r.kind === 'global' ? publicKeepingHeld : publicRows)(messages);
-    const out = { messages, latest_id: latestIdOf(rows) || after, complete, deleted_ids: await deletedIds(room, after) };
+    const out = { messages, latest_id: latestIdOf(rows) || after, complete, deleted_ids: await deletedIds(room, after, { reader }) };
     // And the recent cards' states: a reader whose socket was away when a stream ended hears it here.
     if (r.kind === 'global' && after && withLiveCards) out.live_cards = await liveCards.recent();
     return out;
@@ -193,11 +208,12 @@ async function delta(room, { afterId, limit, channelUsername, decorate, withLive
  * What a reader holding rows up to `afterId` may still show but a fresh page no longer would: the
  * ids at or under the cursor, among the room's newest DELETED_WINDOW rows (a page shows at most
  * MAX_LIMIT), that are deleted or past their auto-delete time. Ids only; one the reader never had
- * is a no-op for it. Rooms: 'global', 'channel:<userId>', 'stream:<streamId>'.
+ * is a no-op for it. Rooms: 'global', 'channel:<userId>', 'stream:<streamId>'. A channel's `reader` (slotLines) also
+ * drops the lines of an unlisted stream it does not read.
  * @returns {number[]} oldest→newest
  */
 const DELETED_WINDOW = 2 * MAX_LIMIT;
-async function deletedIds(room, afterId) {
+async function deletedIds(room, afterId, { reader } = {}) {
     const after = Math.max(0, parseInt(afterId, 10) || 0);
     if (!after) return [];
     const m = /^stream:(\d+)$/.exec(String(room || ''));
@@ -206,15 +222,18 @@ async function deletedIds(room, afterId) {
         : r.kind === 'channel' ? { where: 'channel_user_id = ?', params: [r.userId] }
             : { where: 'stream_id = ?', params: [r.streamId] };
     // Global also leaves out the lines of a stream unlisted since the reader had them (GLOBAL_SELECT).
-    const unlisted = r.kind === 'global' ? `OR EXISTS (SELECT 1 FROM ctx_streams s LEFT JOIN ctx_managed_streams ms ON ms.id = s.managed_stream_id
-            WHERE s.id = recent.stream_id AND NOT (${listedSql('s', 'ms')}))` : '';
+    // A channel: the lines of an unlisted stream this reader is not in (slotLines).
+    const inSlot = r.kind === 'channel' && !(reader && reader.every)
+        ? { sql: ' OR s.id = ? OR s.managed_stream_id = ?', params: [Number(reader && reader.streamId) || 0, Number(reader && reader.managedId) || 0] } : null;
+    const unlisted = r.kind === 'global' || inSlot ? `OR EXISTS (SELECT 1 FROM ctx_streams s LEFT JOIN ctx_managed_streams ms ON ms.id = s.managed_stream_id
+            WHERE s.id = recent.stream_id AND NOT (${listedSql('s', 'ms')}${inSlot ? inSlot.sql : ''}))` : '';
     // Visible = what page()/delta() return; everything else in the window is reported.
     return (await db.all(`SELECT id FROM (
             SELECT id, is_deleted, is_filtered, auto_delete_at, stream_id FROM chat_messages
             WHERE ${scope.where} AND id <= ? ORDER BY id DESC LIMIT ?) AS recent
         WHERE NOT (is_deleted = 0 AND ${r.kind === 'channel' ? 'COALESCE(is_filtered, 0) = 0 AND' : ''}
             (auto_delete_at IS NULL OR COALESCE(datetime(auto_delete_at) > datetime('now'), false))) ${unlisted}
-        ORDER BY id`, [...scope.params, after, DELETED_WINDOW])).map((x) => x.id);
+        ORDER BY id`, [...scope.params, after, DELETED_WINDOW, ...(inSlot ? inSlot.params : [])])).map((x) => x.id);
 }
 
 /**
@@ -389,4 +408,4 @@ async function heldTyped(where, params, limit) {
 /** One line as Global's history gives it. */
 async function globalRow(id) { return (await finished(await db.all(`${GLOBAL_SELECT} AND cm.id = ?`, [id])))[0] || null; }
 
-module.exports = { page, delta, heldTyped, globalRow, guestOf, deletedIds, shownInGlobal, roomPeopleSince, invalidate, clampLimit, search, likeOf, SEARCH_WINDOW, PAGE_MEMO_MS, DELETED_WINDOW };
+module.exports = { page, delta, slotLines, heldTyped, globalRow, guestOf, deletedIds, shownInGlobal, roomPeopleSince, invalidate, clampLimit, search, likeOf, SEARCH_WINDOW, PAGE_MEMO_MS, DELETED_WINDOW };

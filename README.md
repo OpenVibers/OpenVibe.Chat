@@ -73,6 +73,14 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
   `played`/`failed`). Browsers get the same `tts-audio` / `soundboard-audio` frames as before, now
   with `request_id` and paced by the clip's length, plus two new frames old clients ignore:
   `audio-skip { request_id }` and `audio-clear { request_ids }`.
+- **Hear a voice before picking it** (`voice-samples.js`). `GET /api/tts/voices/:id/sample` is the voice
+  saying one line in its own name (its own language for the French, German, Russian and Japanese voices),
+  made once and kept: a server voice is rendered here under `DATA_DIR/voice-samples` (default systemd's
+  StateDirectory); a cloud voice is asked of AI once on Chat's own account, at most one try a day per
+  voice, then kept in Media. 404 with a short cache until it exists, a week once it does; the file name
+  carries the voice definition's hash. `GET /api/tts/voices` says `free` (every voice our server speaks
+  but the six an achievement earns), `sample`, `kind` and `sound`; voice_vegas and voice_twofat are not
+  listed. A renamed or unknown worn voice is read by Gary, logged once per id.
 - **One adapter to Live — `server/live-context.js`.** Accounts and roles, streams, slots and channels,
   channel moderation settings and moderators, bans and IP rules, follows, cosmetics and tags, site
   settings and anon numbers are read through it; coins, AI viewers, arena, media queue, hardware,
@@ -348,8 +356,11 @@ calls; a site ban stops posting and talking. Joining gives the kind's role: memb
 staff) appoint mods; owners and mods set every other role; roles outside the room's kind are refused
 (`rooms.role_kind`). Role changes on someone else are logged (`room_block`, `room_unblock`,
 `room_mod_add|remove`, `room_speaker_add|remove`) through the moderation log. A change reaches open sockets at
-once: `/ws/chat` followers get `room_access { role, can }` (or `room_left`), and a running call follows the
-room (below).
+once: `/ws/chat` followers get `room_access { role, can, counted }` (or `room_left`), and a running call follows the
+room (below). `counted` (also on `room_joined`) says whether the room's page still reports its opens to Media: false
+once the room or its server is private, and an open page then drops its view markers, so no further open time is sent
+for the room or the server. A deleted channel or server (archived) tells its followers `room_left { reason: 'deleted' }`
+at once, since later changes skip archived rooms; their pages stop their markers the same way.
 
 **Call rooms.** The call server makes the channel `room-<slug>` on first use and keeps it; it is not in Live's
 voice-channel list. Who may read the room may join its call; owner, mods and speakers talk; participants,
@@ -1090,7 +1101,7 @@ left OpenVibe.Sites, and this repository's vhost serves it.
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.517.0
-- openvibe-sdk: v0.262.0
-- openvibe-shared: v4.561.0
+- openvibe-contracts: v0.519.0
+- openvibe-sdk: v0.263.0
+- openvibe-shared: v4.570.0
 <!-- versions:end -->

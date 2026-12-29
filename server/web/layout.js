@@ -258,7 +258,11 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
  * on another of Chat's hosts, openvibe.party, in the same Frame under its own name), crumbs (the trail a public page below
  * the home shows, `[{ name, url }]` with the last one without a url; the default is the site and the page's own title,
  * and `false` shows none), mainAttrs (attributes for the
- * <main>, e.g. openvibe.party's data-party="<slug>"), party (a watch party's page: Shared's player.css/player.js and
+ * <main>, e.g. openvibe.party's data-party="<slug>"), viewOpens (the public items the page shows, refs
+ * { service, kind, id, site }: the first is the <main>'s data-ov-view-open, any other a hidden marker inside it;
+ * openvibe-shared's ov-views.js opens each once, also after a move without a load, and stops it when the page is left,
+ * so no script of Chat's calls OpenVibeViews.open), viewOpensAfterJoin (the page's opens wait for its room socket's
+ * confirmed public join, below), party (a watch party's page: Shared's player.css/player.js and
  * ov-sync.js, then public/web/party.css and party.js, Opus's design), canonical: false (no canonical link or og:url:
  * a party's address carries its key, and a phone's Share would send the bare one).
  */
@@ -266,6 +270,13 @@ function renderPage(o) {
     const { config } = o;
     if (!o.robots) throw new TypeError('renderPage needs explicit robots');
     const site = o.site || {};
+    // viewOpensAfterJoin (a room's, a channel's or a forum's page, whose room or server can be made private while it is
+    // open): the markers wait as data-oc-view-wait, which ov-views.js does not read, and public/web/chat.js turns each
+    // into data-ov-view-open only while its room socket has confirmed a public join (room_joined counted: true), and back
+    // on a disconnect. A tab whose socket never joins, or is cut off, sends Media nothing it cannot vouch for.
+    const viewAttr = o.viewOpensAfterJoin ? 'data-oc-view-wait' : 'data-ov-view-open';
+    const views = (Array.isArray(o.viewOpens) ? o.viewOpens : []).filter((r) => r && r.service && r.kind && r.id != null)
+        .map((r) => `${viewAttr}="${esc(`${r.service}:${r.kind}:${r.id}`)}"${r.site ? ` data-ov-view-site="${esc(r.site)}"` : ''}`);
     const siteName = site.name || SITE_NAME;
     const siteService = site.service || 'chat';
     const siteLinks = site.links || links(o);
@@ -367,8 +378,8 @@ ${String(o.body || '').includes('data-vb-speak') ? `<script src="${ovServe.url('
 <body class="${[cls, o.app ? 'oc-app-body' : '', o.embedded ? 'oc-embedded' : ''].filter(Boolean).join(' ')}"${scale}>
 <a class="oc-skip" href="#main">Skip to content</a>
 ${o.embedded ? '' : frame.finishedNav ? frame.finishedNav({ name: siteName, service: siteService, home: '/', url: `${config.web.baseUrl}${o.path || '/'}`, navbar }) : frame.serverNav({ name: siteName, service: siteService, home: '/', links: siteLinks.map(({ label, href }) => ({ label, href })) })}
-<main id="main" class="${o.app ? 'vb-wrap' : `oc-main${o.shell ? ' oc-main--shell' : (o.wide ? ' oc-main--wide' : '')}`}"${o.mainAttrs ? ` ${o.mainAttrs}` : ''}>
-<noscript><p class="oc-account">${who}</p></noscript>
+<main id="main" class="${o.app ? 'vb-wrap' : `oc-main${o.shell ? ' oc-main--shell' : (o.wide ? ' oc-main--wide' : '')}`}"${o.mainAttrs ? ` ${o.mainAttrs}` : ''}${views.length ? ` ${views[0]}` : ''}>
+${views.slice(1).map((a) => `<span hidden ${a}></span>`).join('')}<noscript><p class="oc-account">${who}</p></noscript>
 ${trail}${frame.inlineIcons ? frame.inlineIcons(o.body || '') : o.body || ''}
 </main>
 ${o.app || o.embedded || footerVariant === 'none' ? '' : frame.footer({ service: siteService, variant: footerVariant, updates: '/updates' })}

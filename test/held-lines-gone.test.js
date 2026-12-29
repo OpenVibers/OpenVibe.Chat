@@ -1,15 +1,14 @@
 'use strict';
 /**
- * A held line (server/chat/held-lines.js) that somebody took away stays away, and one let through in its own room stays held
- * in Global:
+ * A held line (server/chat/held-lines.js) that somebody took away stays away, and one let through is there for everybody:
  *   - "Show to everyone" that comes after the line was deleted (the writer's own delete, or a moderator's, between the
  *     route's read and its write) does not bring it back, one edited meanwhile is not let through with words nobody read,
  *     and two at once show it once;
  *   - a purge of a time range and the delete of a relayed name take held lines with them, as they take every other;
  *   - the expiry sweep retires a held line like any other: what it said and who said it are cleared;
- *   - a line Global holds because its writer kept trying, let through by a streamer in their own room, stays shown there and
- *     held in Global after its writer edits it, until the new words are held themselves;
- *   - a stream whose streamer cannot be looked up holds what automod holds (a failed read counts as on);
+ *   - a line held because its writer kept trying, let through by the streamer, stays when its writer edits it, until the new
+ *     words are held themselves;
+ *   - a stream whose streamer cannot be looked up holds nothing;
  *   - a stream history page older than a held line does not carry it;
  *   - a line the previous release deleted (it leaves `held` as it was) is not held again, for anybody;
  *   - a line let through is announced to other services (chat.message.created), as its save would have.
@@ -38,6 +37,7 @@ t('boot', async () => {
     eve = h.addUser('eveheld', { subject: ids.newId('user') });
     for (const u of [streamer, admin, bob, eve]) await h.ctx.upsertUser(h.live.users.get(u.id));
     channel = h.addChannel(streamer.id);
+    await h.setChannelSettings(channel, { slur_filter_enabled: 1 });   // a room holds lines only when its streamer asked for it
     await h.ctx.sync();
 });
 
@@ -95,7 +95,7 @@ t('a purge of a time range takes held lines with it', async () => {
 
 t('deleting a relayed name\'s lines takes its held lines with it', async () => {
     const name = '[Twitch] heldrelay';
-    const id = Number((await h.db.saveChatMessage({ username: name, message: `${word}s everywhere`, message_type: 'chat', is_global: 1, source_platform: 'twitch' })).lastInsertRowid);
+    const id = Number((await h.db.saveChatMessage({ username: name, message: `${word}s everywhere`, message_type: 'chat', is_global: 1, source_platform: 'twitch', held: { why: 'word', hide: true } })).lastInsertRowid);
     assert.ok((await row(id)).held, 'held when it came');
     assert.ok((await h.db.deleteRelayUserMessages(name, { deletedBy: 'mod' })).map(Number).includes(id));
     assert.strictEqual((await row(id)).held, null);
@@ -111,24 +111,22 @@ t('the expiry sweep retires a held line: its words and its writer are cleared', 
     assert.deepStrictEqual([r.message, r.user_id, r.username, r.held], ['', null, null, null]);
 });
 
-t('a line Global holds because its writer kept trying, let through by the streamer in their room, is still held in Global', async () => {
+t('a line held because its writer kept trying, let through by the streamer, is there for everybody, Global included', async () => {
     const id = Number((await h.db.saveChatMessage({ channel_user_id: streamer.id, user_id: bob.id, username: bob.username, message: 'what a game tonight', message_type: 'chat', held: { why: 'sender', hide: true } })).lastInsertRowid);
     assert.ok(!has(await room(null), id) && !has(await history(null), id));
     const r = await act(streamer, id, 'show');
     assert.strictEqual(r.status, 200, r.text);
     assert.ok(has(await room(null), id), 'in the room for everybody');
-    assert.ok(!has(await history(null), id) && !has(await history(eve), id), 'not in Global');
-    assert.ok(has(await history(bob), id), 'where its writer still has it');
-    const marked = (await history(admin)).find((m) => Number(m.id) === id);
-    assert.deepStrictEqual(marked && marked.held, { why: 'sender' }, 'and an admin has it in red');
-    // Its writer mends a typo, twice: still in the room for everybody, still held in Global.
+    assert.ok(has(await history(null), id) && has(await history(eve), id), 'in Global too');
+    assert.ok(!(await history(admin)).find((m) => Number(m.id) === id).held, 'nothing red any more');
+    // Its writer mends a typo, twice: still there.
     for (const text of ['what a game tonight!', 'what a game tonight!!']) {
         const edited = await h.http('PATCH', `/api/chat/messages/${id}`, { token: bob.token, body: { message: text } });
         assert.strictEqual(edited.status, 200, edited.text);
         assert.ok(has(await room(null), id), 'the room keeps it');
-        assert.ok(!has(await history(null), id) && has(await history(bob), id), 'Global still holds it, for its writer only');
+        assert.ok(has(await history(null), id), 'and Global');
     }
-    // New words the room would hold are held there: the room let its writer through, not these.
+    // New words the room would hold are held: the streamer let the old ones through, not these.
     const worse = await h.http('PATCH', `/api/chat/messages/${id}`, { token: bob.token, body: { message: `what a ${word} tonight` } });
     assert.strictEqual(worse.status, 200, worse.text);
     assert.ok(!has(await room(null), id) && !has(await history(null), id), 'gone for everybody else');
@@ -149,7 +147,7 @@ t('a line the previous release deleted stays deleted, though it knew nothing of 
     assert.strictEqual((await h.http('DELETE', `/api/chat/messages/${id}`, { token: bob.token })).status, 404);
 });
 
-t('a stream whose streamer cannot be looked up holds as automod does: a failed read counts as on', async () => {
+t('a stream whose streamer cannot be looked up: its room shows the line, nothing is held', async () => {
     const stream = h.addStream(streamer.id, channel, { title: 'unknown owner' });
     const real = h.ctx.getStreamById;
     h.ctx.getStreamById = async (sid) => (Number(sid) === stream ? null : real(sid));   // not in the projection, Live not answering
@@ -166,9 +164,8 @@ t('a stream whose streamer cannot be looked up holds as automod does: a failed r
         w.sendJson({ type: 'chat', message: text });
         const own = await w.next((x) => x.type === 'chat' && x.message === text);
         assert.ok(own.id > 0 && !('held' in own), 'its writer sees it said');
-        await h.settle(viewer);
-        assert.ok(!viewer.all.some((x) => JSON.stringify(x).includes(text)), 'no viewer gets it');
-        assert.strictEqual(Number((await row(own.id)).is_deleted), 1, 'kept as a held line');
+        await viewer.next((x) => x.type === 'chat' && x.message === text);
+        assert.deepStrictEqual([Number((await row(own.id)).is_deleted), (await row(own.id)).held], [0, null], 'a room holds lines only when its streamer is known to want it');
     } finally {
         h.ctx.getStreamById = real;
         for (const ws of [w, viewer]) if (ws) ws.close();

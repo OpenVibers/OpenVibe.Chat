@@ -23,7 +23,7 @@ const crypto = require('crypto');
 const db = require('../db/database');
 const config = require('../config');
 const ctx = require('../live-context');
-const { extractWsToken, embedWsToken, authenticateWs, apiTokenAllowsSocket } = require('../auth/auth');
+const { extractWsToken, embedWsToken, authenticateWs, apiTokenAllowsSocket, apiTokenSocketCheck, isApiTokenUser } = require('../auth/auth');
 const session = require('../auth/network-session');
 const { clientIpOf } = require('../net/client-ip');
 const permissions = require('../auth/permissions');
@@ -53,7 +53,6 @@ const MAX_EARLY_MESSAGES = 200;       // pre-admission buffer cap; past it the s
 // The hbt_ API token a socket signed in with (client → token), so its scopes are asked again before each join and send.
 // Kept off the client object: nothing that lists or logs a client can carry it.
 const API_TOKENS = new WeakMap();
-const isApiTokenUser = (u) => !!u && (u.auth_source === 'api_token' || u._authSource === 'api_token');
 // What each socket message needs of an API token (auth.js apiTokenAllowsSocket). Joins are checked after their token.
 const TOKEN_SENDS = new Set(['chat', 'self-delete-history', 'room_message', 'sync', 'lease.request', 'lease.grant', 'lease.release', 'lease.take', 'lease.take_back', 'lease.revoke']);
 const TOKEN_REFUSALS = {
@@ -94,10 +93,6 @@ const guestLabels = require('./guest-labels');
 // for the room's block check without serializing that identity onto the socket.
 const pasteAuthor = Symbol('paste author');
 const LINE_FRAMES = new Set(['chat', 'tts', 'tts-audio', 'gotti', 'decor-updated']);
-const DEFAULT_SLUR_NUDGE = 'This streamer enabled Anti-Slur Nudge for this chat. Free speech is still alive, but this lane is closed today. Try a different word and keep it funny.';
-// Global chat is OpenVibe's own room, read on every site: a racist line is held back there, whoever says it and wherever it
-// comes from (global-standard.js, held-lines.js). Stream and channel chats keep each streamer's own choice (the Anti-Slur
-// Nudge settings).
 const GLOBAL_WALL_REFUSED = 'That message was not sent: global chat does not allow walls of symbols or one thing repeated. Say it in words.';
 // The sender's own short mark for one send (1 to 40 letters, digits, _ or -), or undefined.
 function sendRef(msg) {
@@ -109,20 +104,6 @@ function refusalOf(msg, frame) {
     const ref = sendRef(msg);
     return ref ? { ...frame, ref } : frame;
 }
-// Built-in slur categories and normalization are defined in moderation-utils.js
-// (single source of truth — browser-side chat.js mirrors the same patterns).
-const {
-    CORE_SLUR_CATEGORIES,
-    normalizeSlurText: _modNormalizeSlurText,
-    normalizeSlurPatternText: _modNormalizeSlurPatternText,
-    containsCoreSlur: _modContainsCoreSlur,
-    containsRegexSlur: _modContainsRegexSlur,
-    containsConfiguredSlur: _modContainsConfiguredSlur,
-    compileRegexList: _modCompileRegexList,
-    parseSlurFilterTerms: _modParseSlurFilterTerms,
-    parseRegexLines: _modParseRegexLines,
-} = require('./moderation-utils');
-
 // A channel named on join (the overlay page's `channel: '<username>'`) → its owner, for a minute.
 const CHANNEL_NAME_TTL_MS = 60 * 1000;
 const _channelByName = new Map();
@@ -185,10 +166,11 @@ function displayDecor(decor) {
 class ChatServer {
     constructor() {
         this.wss = null;
-        // What the global room shows of each line (global-standard.js): a slur spelled across one sender's short lines.
+        // Every line as it is said (global-standard.js): the words of its room, also spelled across one sender's short lines.
         this.globalRuns = globalStandard.createRunGuard();
-        // Lines held back, so what follows one (its preview, its translation) goes where it went: id → { why, user_id, anon_id, hide }.
+        // Lines held back, so what follows one (its preview, its translation) goes where it went: id → { why, user_id, anon_id }.
         this.heldLines = new Map();
+        this.heldSpeech = new Map();   // message id -> what reading it aloud needs, for a line that is let through later (speakShownLine)
         /** @type {Map<WebSocket, { user: object|null, anonId: string, streamId: number|null, ip: string }>} */
         this.clients = new Map();
         /** @type {Map<string, number>} ip → open sockets */
@@ -208,7 +190,7 @@ class ChatServer {
         this._now = () => (process.env.NODE_ENV === 'test' && typeof this._testNow === 'function' ? this._testNow() : Date.now());
         this._testActive = 0;
         this._testWaiters = [];
-        // Guests (no account) by the day: 20 messages, 3 links, 5,000 for all guests (guest-caps.js; plan §V.1).
+        // A brake on anons' lines a day, off unless the service's settings name a number (guest-caps.js).
         this.guestCaps = require('./guest-caps').createGuestCaps();
         /** @type {Map<string, {t: number, k: string}[]>} `${ip}:${streamId}` → recent lines (repeat guard, _repeats) */
         this.recentLines = new Map();
@@ -597,17 +579,15 @@ class ChatServer {
      */
     async _tokenRefuses(ws, client, action, msg) {
         if (!isApiTokenUser(client.user)) return false;
-        const token = API_TOKENS.get(client);
-        const fresh = token ? await authenticateWs(token).catch(() => null) : null;
-        const same = isApiTokenUser(fresh) && Number(fresh.id) === Number(client.user.id);
-        if (same) client.user = { ...client.user, scopes: fresh.scopes };
-        if (same && apiTokenAllowsSocket(fresh.scopes, action)) return false;
+        const check = await apiTokenSocketCheck(client.user, API_TOKENS.get(client), action);
+        if (check.scopes !== undefined) client.user = { ...client.user, scopes: check.scopes };
+        if (check.ok) return false;
         const ref = sendRef(msg);
-        this.sendTo(ws, { type: 'error', code: same ? 'token.scope' : 'token.invalid', message: same ? TOKEN_REFUSALS[action] : TOKEN_REFUSALS.gone, for: msg && msg.type, ref });
+        this.sendTo(ws, { type: 'error', code: check.code, message: check.code === 'token.scope' ? TOKEN_REFUSALS[action] : TOKEN_REFUSALS.gone, for: msg && msg.type, ref });
         // A token that may not read any more (revoked, another account, cut to `control`) must not keep the stream, the
         // room or the account's DMs this socket already receives: it is closed. Only when Live answered so: while Live
         // cannot be reached the send is refused, and the socket stays as it was.
-        if (!(same && apiTokenAllowsSocket(fresh.scopes, 'read')) && (same || ctx.authAnswered(token))) {
+        if (check.close) {
             client.tokenRefused = true;
             try { ws.close(TOKEN_REFUSED_CLOSE, 'API token scope'); } catch { /* already gone */ }
         }
@@ -812,12 +792,14 @@ class ChatServer {
                     soundboard_enabled: !client.streamId || streamSettings.soundboard_enabled !== 0,
                     soundboard_allow_pitch: !client.streamId || streamSettings.soundboard_allow_pitch !== 0,
                     soundboard_allow_speed: !client.streamId || streamSettings.soundboard_allow_speed !== 0,
-                    slur_filter_enabled: !!(client.streamId && streamSettings.slur_filter_enabled),
-                    slur_filter_use_builtin: streamSettings.slur_filter_use_builtin !== 0,
-                    slur_filter_disabled_categories: (() => { try { return JSON.parse(streamSettings.slur_filter_disabled_categories || '[]') || []; } catch { return []; } })(),
-                    slur_filter_terms: this._parseSlurFilterTerms(streamSettings.slur_filter_terms),
-                    slur_filter_regexes: this._parseRegexLines(streamSettings.slur_filter_regexes),
-                    slur_filter_nudge_message: String(streamSettings.slur_filter_nudge_message || ''),
+                    // Anti-Slur Nudge says nothing to anybody (held-lines.js; the owner, 12-29: "instead of having the pop up"), and
+                    // a streamer's own words are theirs. The fields stay for pages that read them: off, and empty.
+                    slur_filter_enabled: false,
+                    slur_filter_use_builtin: true,
+                    slur_filter_disabled_categories: [],
+                    slur_filter_terms: [],
+                    slur_filter_regexes: [],
+                    slur_filter_nudge_message: '',
                     min_auto_delete_minutes: MIN_CHAT_AUTO_DELETE_MINUTES,
                     // Language the channel lives in — the client shows "auto-translated for the
                     // streamer" when it isn't English (see server/i18n/translate.js).
@@ -839,17 +821,32 @@ class ChatServer {
                 await this._applyJoinToken(client, msg);
                 if (await this._tokenRefuses(ws, client, 'read', msg)) break;
                 const rooms = require('../rooms/rooms');
-                const room = await rooms.bySlug(msg.room);
+                const notFound = () => this.sendTo(ws, { type: 'room_error', room: msg.room || null, code: 'rooms.not_found', message: 'No such room' });
+                const found = await rooms.bySlug(msg.room);
+                const first = found ? await rooms.access(found, client.user) : null;
+                if (!found || !first.read) { notFound(); break; }
+                const previous = client.roomId && Number(client.roomId) !== Number(found.id) ? { id: client.roomId, slug: client.roomSlug } : null;
+                client.roomId = found.id;
+                client.roomSlug = found.slug;
+                // Subscribed first, then read again: a deletion (closeRoom) or a private switch (refreshRoomAccess) that
+                // ran while the lookups above were waiting missed this socket, as it followed no room yet. Read after
+                // subscribing, the room is either seen archived or changed here, or its change comes later and reaches
+                // this socket; never a channel archived meanwhile joined and counted from the old row.
+                const room = await rooms.byId(found.id);
                 const a = room ? await rooms.access(room, client.user) : null;
-                if (!room || !a.read) { this.sendTo(ws, { type: 'room_error', room: msg.room || null, code: 'rooms.not_found', message: 'No such room' }); break; }
-                const previous = client.roomId && Number(client.roomId) !== Number(room.id) ? { id: client.roomId, slug: client.roomSlug } : null;
-                client.roomId = room.id;
-                client.roomSlug = room.slug;
+                if (!room || !a.read) {
+                    if (client.roomId === found.id) { client.roomId = null; client.roomSlug = null; }
+                    notFound();
+                    if (previous) await this._afterPresence(previous.id, previous.slug);
+                    break;
+                }
                 if (previous) await this._afterPresence(previous.id, previous.slug);
                 // answers_by_ref: this release answers every room_message that carries a ref (room_sent or room_error with
                 // the ref), so the page may keep a send until its answer. The previous release does not say it and never
                 // answers by ref; a page keeping sends for it would list every stored one as not confirmed.
-                this.sendTo(ws, { type: 'room_joined', room: room.slug, kind: a.kind, role: a.role, subject: client.user?.subject_id || null, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk }, answers_by_ref: true });
+                // counted: whether the room's page still reports its opens to Media (rooms.viewsCounted); a page that
+                // comes back to a room or server made private while it was away stops its view markers.
+                this.sendTo(ws, { type: 'room_joined', room: room.slug, kind: a.kind, role: a.role, subject: client.user?.subject_id || null, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk }, answers_by_ref: true, counted: await rooms.viewsCounted(room) });
                 // An ended party has no timeline or remote to follow: a page that (re)joins one, such as a tab left
                 // open whose socket came back after End, is told so and stops offering controls.
                 const endedAt = room.kind === 'party' ? await this._partyEndedAt(room.id) : null;
@@ -1228,13 +1225,6 @@ class ChatServer {
         });
     }
 
-    _parseSlurFilterTerms(rawTerms) {
-        return _modParseSlurFilterTerms(rawTerms);
-    }
-    _parseRegexLines(rawRegexes) {
-        return _modParseRegexLines(rawRegexes);
-    }
-
     /**
      * The owner of a channel named by its username (the overlay page's join: `channel: '<username>'`).
      * The answer is cached for a minute — including "no such channel" — so a socket cannot turn
@@ -1252,15 +1242,6 @@ class ChatServer {
         _channelByName.set(name, { id, at: Date.now() });
         return id;
     }
-
-    // Normalization and matching are delegated to moderation-utils.js (shared module).
-    // These thin wrappers preserve the existing call sites inside this class.
-    _normalizeSlurText(input) { return _modNormalizeSlurText(input); }
-    _normalizeSlurPatternText(input) { return _modNormalizeSlurPatternText(input); }
-    _containsCoreSlur(text, disabledCategories = []) { return _modContainsCoreSlur(text, disabledCategories); }
-    _containsRegexSlur(text, regexLines) { return _modContainsRegexSlur(text, regexLines); }
-    _containsConfiguredSlur(text, terms) { return _modContainsConfiguredSlur(text, terms); }
-    _compileRegexList(patternStrings, opts) { return _modCompileRegexList(patternStrings, opts); }
 
     /**
      * Handle a chat message
@@ -1402,7 +1383,7 @@ class ChatServer {
         // ── Channel moderation settings ──────────────────────
         if (await this._chatRulesBlock(ws, client, text, modStreamId, refuse)) return;
 
-        // A guest's message counts toward the day's caps once every other rule let it through (guest-caps.js).
+        // The brake, when one is set (guest-caps.js), counts what every other rule let through.
         if (!client.user) {
             const refused = this.guestCaps.take(client.ip, text);
             if (refused) { refuse({ type: 'system', message: refused }); return; }
@@ -1508,14 +1489,12 @@ class ChatServer {
         if (recipients.length) chatMsg.mentions = refs.publicRefs(recipients);
         if (card) chatMsg.card = card;
 
-        // What the global room makes of it: shown there, held (held-lines.js), or left out (a wall).
+        // Held by its room's words, or shown there, and in Global as walls go (held-lines.js, global-standard.js).
         const inGlobal = !client.streamId && !client.channelUserId;
-        const line = { id: null, message: text, user_id: client.user?.id, anon_id: client.anonId, username, display_name: coreUsername, mirrored: !inGlobal };
-        const shown = this.globalRuns.check(line);
+        const roomOwner = client.channelUserId || (client.streamId ? (await ctx.getStreamById(client.streamId).catch(() => null))?.user_id : null) || null;
+        const line = { id: null, message: text, user_id: client.user?.id, anon_id: client.anonId, username, display_name: coreUsername, mirrored: !inGlobal, room: roomOwner };
+        const shown = this.globalRuns.check(line, await heldLines.wordsOf(roomOwner, client.user));
         const held = shown.why ? { why: shown.why, user_id: client.user?.id || null, anon_id: client.user ? null : client.anonId } : null;
-        // Its own room holds it too, unless its streamer turned automod off or it is their own or their moderator's line.
-        const roomOwner = client.channelUserId || (client.streamId && held ? (await ctx.getStreamById(client.streamId).catch(() => null))?.user_id : null) || null;
-        const hide = !!held && (inGlobal || await heldLines.roomHolds(roomOwner, client.user));
 
         // Save to database. The save also records the first chat in the resolved channel
         // (channel_user_id, or the stream owner), so a channel-only line counts too.
@@ -1546,9 +1525,9 @@ class ChatServer {
                 mentions: chatMsg.mentions,
                 card,
                 channelSendId: channelSend?.id,
-                held: held && { why: held.why, hide },
+                held: held && { why: held.why, hide: true },
             });
-            if (result.lastInsertRowid) { chatMsg.id = Number(result.lastInsertRowid); line.id = chatMsg.id; if (held) this._rememberHeld([chatMsg.id], { ...held, hide }); }
+            if (result.lastInsertRowid) { chatMsg.id = Number(result.lastInsertRowid); line.id = chatMsg.id; if (held) this._rememberHeld([chatMsg.id], held); }
             if (channelSend && result.lastInsertRowid) {
                 channelSend.finished = true;
                 this._channelSendResult(ws, channelSend.id, { status: 'sent', id: String(result.lastInsertRowid) });
@@ -1558,7 +1537,7 @@ class ChatServer {
             // carries embeds: [] and a later frame carries the filled list. Channel/global viewers get the same frame.
             if (result.lastInsertRowid) {
                 const id = Number(result.lastInsertRowid);
-                linkPreviews.schedule({ scope: 'chat', messageId: id, text, onReady: (embeds) => {
+                linkPreviews.schedule({ scope: 'chat', messageId: id, text, place: client.channelUserId ? `c${client.channelUserId}` : client.streamId ? `s${client.streamId}` : 'global', onReady: (embeds) => {
                     const frame = { type: 'chat_embeds', id, embeds };
                     if (client.streamId || client.channelUserId) this.broadcastToChannelRoom(client.channelUserId, client.streamId, frame).catch(() => {});
                     else this.broadcastGlobal(frame).catch(() => {});
@@ -1588,7 +1567,7 @@ class ChatServer {
         // held up by its activity; every write there is best effort.
         // Held in its own room: its writer sees it said, who moderates sees it in red, and nothing else comes of it: no
         // notification, no coins, no voice, no AI viewer that answers it.
-        if (hide && !inGlobal) {
+        if (held && !inGlobal) {
             if (shown.retract.length) { await heldLines.hold(shown.retract, held.why); await this.takeOff(shown.retract, held, { channelUserId: roomOwner, streamId: client.streamId }); }
             await this.broadcastToChannelRoom(roomOwner, client.streamId, chatMsg, { held });
             if (client.streamId) await this.forwardToGlobal(client.streamId, chatMsg, { held });
@@ -1596,7 +1575,7 @@ class ChatServer {
             return;
         }
 
-        if (client.user && client.user.id && !hide) {
+        if (client.user && client.user.id && !held) {
             const activity = require('./activity');
             if (replyTo) await activity.replyInChat({ client, message: chatMsg, parent: replyTo });
             await activity.mentionsInChat({ client, message: chatMsg, recipients });
@@ -1633,13 +1612,10 @@ class ChatServer {
             // forwarding so a viewer isn't interrupted when the streamer switches
             // slots or briefly drops offline.
             await this.broadcastToChannelRoom(client.channelUserId, client.streamId, chatMsg);
-            // Surface on the homepage global feed (tagged with the channel), unless OpenVibe's global room does not
-            // show it (global-standard.js): the line stays in its own room either way. A line that completes a slur
-            // spelled across the sender's short lines also takes the earlier ones off the global feed.
-            // One it holds back goes there too, for its writer and admins only.
-            if (shown.retract.length) await this.takeOff(shown.retract, held);
-            if ((shown.ok || held) && client.streamId) await this.forwardToGlobal(client.streamId, chatMsg, { held });
-            else if (shown.ok || held) await this.forwardToGlobalByChannel(client.channelUserId, chatMsg, { held });
+            // Surface on the homepage global feed (tagged with the channel), unless it is a wall (global-standard.js):
+            // that stays in its own room.
+            if (shown.ok && client.streamId) await this.forwardToGlobal(client.streamId, chatMsg);
+            else if (shown.ok) await this.forwardToGlobalByChannel(client.channelUserId, chatMsg);
             // Auto-translate (async): foreign → English for everyone, English → the channel's
             // language for a non-English streamer. Lands as a follow-up 'chat_translation'.
             await this._maybeTranslate(chatMsg, client.channelUserId, client.streamId);
@@ -1748,12 +1724,12 @@ class ChatServer {
     /**
      * The channel's chat rules for a line of text a viewer puts in the room (a chat message, and
      * the text of /me and /tts): length, anonymous, links, GIF hosts, followers-only, account age,
-     * the anti-slur filter. Tells the sender and returns true when the line is refused.
+     * floods in Global. Tells the sender and returns true when the line is refused. Words are not among
+     * them: a room whose streamer turned Anti-Slur Nudge on holds the line (held-lines.js).
      */
     async _chatRulesBlock(ws, client, text, modStreamId, privateReply = (frame) => this.sendTo(ws, frame)) {
         if (!modStreamId) {
             // A channel's room with no live stream is still the streamer's; only global chat has OpenVibe's rule.
-            // Words are judged in handleChatMessage.
             if (client.streamId || client.channelUserId || permissions.can(client.user, 'staff.moderation.bypass')) return false;
             if (!globalStandard.isWall(text)) return false;
             privateReply({ type: 'system', message: GLOBAL_WALL_REFUSED });
@@ -1831,22 +1807,6 @@ class ChatServer {
             }
         }
 
-        // Optional per-streamer anti-slur filter
-        if (chatSettings.slur_filter_enabled && !isStaff && !canModerateThisStream) {
-            const blockedTerms = this._parseSlurFilterTerms(chatSettings.slur_filter_terms);
-            const configuredRegexLines = this._parseRegexLines(chatSettings.slur_filter_regexes);
-            const hitConfigured = blockedTerms.length && this._containsConfiguredSlur(text, blockedTerms);
-            const hitCore = chatSettings.slur_filter_use_builtin !== 0 && this._containsCoreSlur(text, (() => { try { return JSON.parse(chatSettings.slur_filter_disabled_categories || '[]') || []; } catch { return []; } })());
-            const hitRegex = configuredRegexLines.length && this._containsRegexSlur(text, configuredRegexLines);
-            if (hitConfigured || hitCore || hitRegex) {
-                privateReply({
-                    type: 'slur-blocked',
-                    message: String(chatSettings.slur_filter_nudge_message || '').trim() || DEFAULT_SLUR_NUDGE,
-                    streamer_enabled: true,
-                });
-                return true;
-            }
-        }
         return false;
     }
 
@@ -2958,9 +2918,16 @@ class ChatServer {
     // Queues the utterance (./audio-queue.js); it is synthesized and sent when its turn comes.
     // Returns the queue's answer ({ queued, id } or { queued: false, reason }; reason 'error' when queueing
     // failed) or undefined when the message is not read at all.
-    async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null, overrideKey = null) {
-        // A line automod holds is not read aloud either.
-        if (globalStandard.heldFor({ message: text, username }) && await heldLines.automodOn(channelUserId || (await ctx.getStreamById(streamId).catch(() => null))?.user_id)) return;
+    async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null, overrideKey = null, { shown = false } = {}) {
+        // A line its room holds is not read aloud either; `shown`: somebody let it through (speakShownLine).
+        if (!shown && await heldLines.whyHeld(channelUserId || (await ctx.getStreamById(streamId).catch(() => null))?.user_id, { message: text, username }, personUserId ? await ctx.getUserById(personUserId).catch(() => null) : null)) {
+            const id = /^m(\d+)$/.exec(String(ttsKey || ''))?.[1];
+            if (id) {
+                this.heldSpeech.set(Number(id), { username, text, voiceFX, sourcePlatform, identityKey, personUserId, overrideKey });
+                if (this.heldSpeech.size > 500) this.heldSpeech.delete(this.heldSpeech.keys().next().value);
+            }
+            return;
+        }
         // Queue accounting key: per-stream when live, per-channel when offline.
         const queueKey = streamId || (channelUserId ? `ch:${channelUserId}` : null);
         // Duplicate suppression by MESSAGE IDENTITY, not content: the same chat
@@ -3030,7 +2997,9 @@ class ChatServer {
         if (p.voiceFX?.itemId && ttsEngine.VOICE_CATALOG[p.voiceFX.itemId]) {
             voiceId = p.voiceFX.itemId;
         } else if (p.voiceFX?.itemId) {
+            // A worn voice Chat does not know (renamed, or new in Live) is never silent: Gary reads, and the log says so once.
             ttsEngine.warnUnknownVoice(p.voiceFX.itemId);
+            voiceId = 'gary';
         }
 
         // Honor the channel's configured TTS length (streamers can raise it up to 1200);
@@ -3411,6 +3380,18 @@ class ChatServer {
         }
     }
 
+    /**
+     * sendTo() for a frame the page must not miss: a room left (archived, removed) or whether its page still counts its
+     * opens (room_access counted). sendTo() drops a frame on a socket with more than MAX_SEND_BACKPRESSURE buffered; here
+     * such a socket is cut instead, so the page pauses its view markers on close and, joining again, hears the room's
+     * current state (refused, or counted: false). Never a silently dropped frame on a socket left open.
+     */
+    sendOrCut(ws, data) {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (ws.bufferedAmount <= MAX_SEND_BACKPRESSURE) { this.sendTo(ws, data); return; }
+        try { ws.terminate(); } catch { /* already gone */ }
+    }
+
     /** sendTo() for a socket Live knows only by its handle (connId) — replies to Live-run commands. */
     sendToConn(connId, data) {
         if (!connId) return false;
@@ -3511,8 +3492,8 @@ class ChatServer {
      * client without a stream — global chat AND every other channel's offline room.
      */
     async _broadcastToRoom(client, data) {
-        if (client.streamId) await this.broadcastToStream(client.streamId, data);
-        else if (client.channelUserId) await this.broadcastToChannelRoom(client.channelUserId, null, data);
+        if (client.streamId) await this.broadcastToStream(client.streamId, data, { from: client });
+        else if (client.channelUserId) await this.broadcastToChannelRoom(client.channelUserId, null, data, { from: client });
         else await this.broadcastGlobal(data, { from: client });
     }
 
@@ -3559,7 +3540,7 @@ class ChatServer {
         try { const u = await ctx.getUserById(channelUserId); username = u?.username; shownName = u?.display_name || null; ownerSubject = u?.subject_id || null; } catch { /* ignore */ }
         if (!username) return;
         // The chip shows the display spelling, but its link and group identity come from the channel owner.
-        await this._sendGlobal(data, { ...data, channel_user_id: channelUserId, stream_channel: username, stream_channel_name: shownName || username, stream_channel_subject: ownerSubject, source_channel: username }, { ...opts, rooms: true });
+        await this._sendGlobal(data, { ...data, channel_user_id: channelUserId, stream_channel: username, stream_channel_name: shownName || username, stream_channel_subject: ownerSubject, source_channel: username }, { ...opts, rooms: true, room: channelUserId });
     }
 
     /** Remember who said a held line, newest kept. */
@@ -3569,41 +3550,31 @@ class ChatServer {
     }
 
     /**
-     * Is this frame held back by the global room, and whose words are they? → { why, user_id, anon_id } or null. Every way
-     * into Global ends in _sendGlobal, so what no path judged on its way (a relayed line, /me, a sound's caption, a
-     * translation) is judged here by its words.
+     * Is this frame held, and whose words are they? → { why, user_id, anon_id } or null. `room`: the streamer whose room it is
+     * from, none for what is said in Global itself. What no path judged on its way (a relayed line, /me, a sound's caption, a
+     * translation) is judged here by its words, as the save of such a line judges it.
      */
-    _heldFrame(data, { held = null, from = null } = {}) {
+    async _heldFrame(data, room, { held = null, from = null } = {}) {
         if (held) return held;
-        if (!data || typeof data !== 'object' || data.type === 'delete-messages') return null;
+        if (!data || typeof data !== 'object' || data.type === 'delete-messages' || data.type === 'tts-audio') return null;   // read aloud: judged before it was queued (synthesizeAndBroadcastTTS)
         const known = this.heldLines.get(Number(data.id) || 0);
         if (known) return known;
         const words = [data.message && typeof data.message === 'object' ? data.message.message : data.message, data.text, data.caption].filter((x) => typeof x === 'string').join(' \n ');
-        const why = words ? globalStandard.heldFor({ message: words, username: data.username, display_name: data.display_name }) : null;
+        const type = data.message_type || (data.type === 'system' ? 'system' : 'chat');
+        if (!words || (type === 'system' ? !(from || data.user_id || data.anon_id) : !heldLines.WRITTEN.has(type))) return null;   // nothing said, or the room's own words
+        const user_id = data.user_id || (from && from.user && from.user.id) || null;
+        const why = await heldLines.whyHeld(room, { message: words, username: data.username, display_name: data.display_name }, user_id ? await ctx.getUserById(user_id).catch(() => null) : null);
         if (!why) return null;
-        const user = data.user_id || (from && from.user && from.user.id) || null;
-        const out = { why, user_id: user, anon_id: user ? null : data.anon_id || (from && !from.user && from.anonId) || null };
+        const out = { why, user_id, anon_id: user_id ? null : data.anon_id || (from && !from.user && from.anonId) || null };
         if (data.id) this._rememberHeld([data.id], out);
         return out;
     }
 
-    /** The same question for a streamer's room: held there, and by whom? With `room`, the streamer whose moderators see it. */
+    /** The same question for a streamer's room, and with `room`, the streamer whose moderators see it. */
     async _heldInRoom(data, opts, channelUserId, streamId) {
-        const out = this._heldFrame(data, opts);
-        if (!out) return null;
         const room = channelUserId || (await ctx.getStreamById(streamId).catch(() => null))?.user_id || null;
-        if (!opts.held) {
-            if (out.hide === false) return null;
-            // Judged by its words here (a relayed line, a sound, /me): as the save of such a line judges it.
-            if (out.hide === undefined) {
-                const type = data.message_type || (data.type === 'system' ? 'system' : 'chat');
-                if (data.type === 'system' && !(opts.from || data.user_id || data.anon_id)) return null;   // the room's own words
-                const user = out.user_id ? await ctx.getUserById(out.user_id).catch(() => null) : null;
-                if (type !== 'system' && !heldLines.WRITTEN.has(type)) return null;
-                if (!await heldLines.roomHolds(room, user)) return null;
-            }
-        }
-        return { ...out, room };
+        const out = await this._heldFrame(data, room, opts);
+        return out && { ...out, room };
     }
     /** A held frame to the sockets of a room: as it is to its writer, marked to who moderates there, to nobody else. */
     async _sendHeld(held, msg, inRoom) {
@@ -3633,10 +3604,8 @@ class ChatServer {
      * `rooms`: also to a socket in one of Chat's rooms, as the mirror always did.
      */
     async _sendGlobal(data, frame, opts = {}) {
-        const held = this._heldFrame(data, opts);
-        // A reply said in a room that shows the line it answers does not carry that line's words here.
-        const quote = frame.reply_to && globalStandard.heldFor({ message: frame.reply_to.message, username: frame.reply_to.username });
-        const msg = publicFrameJson(quote ? { ...frame, reply_to: undefined } : frame);
+        const held = await this._heldFrame(data, opts.room || null, opts);
+        const msg = publicFrameJson(frame);
         const red = held ? JSON.stringify({ ...JSON.parse(msg), held: { why: held.why } }) : null;
         const blockers = await this._blockersOf(data);
         for (const [ws, client] of this.clients) {
@@ -3649,10 +3618,10 @@ class ChatServer {
 
     /**
      * Lines that were shown and are held from now on: gone for everybody, red for who moderates, as they were for their
-     * writer. In the global room, and with `room` ({ channelUserId, streamId }) in the room they were said in as well.
+     * writer. In the global room and in `room` ({ channelUserId, streamId }), where they were said.
      */
     async takeOff(ids, held, room = null) {
-        this._rememberHeld(ids, { ...held, hide: !!room });
+        this._rememberHeld(ids, held);
         require('./history-store').invalidate();
         const gone = JSON.stringify({ type: 'delete-messages', ids }), red = JSON.stringify({ type: 'chat_held', ids, why: held.why });
         for (const [ws, client] of this.clients) {
@@ -3666,22 +3635,47 @@ class ChatServer {
 
     /**
      * A held line was let through (held-lines.js release): everybody who did not have it gets it now, who has it in red loses
-     * the red. `everywhere`: in the global room too; `wasGone`: its own room held it as well.
+     * the red.
      */
-    async showHeldLine(row, { everywhere = true, wasGone = true } = {}) {
+    async showHeldLine(row) {
         const id = Number(row.id), held = { user_id: row.user_id || null, anon_id: row.user_id ? null : row.anon_id || null, room: row.channel_user_id || null };
         this.heldLines.delete(id);
-        if (!everywhere) this._rememberHeld([id], { ...held, why: 'word', hide: false });
         const msg = publicFrameJson({ ...row, type: 'chat', held: undefined, source_stream_id: row.stream_id || null, source_channel: row.stream_channel || null });
         const plain = JSON.stringify({ type: 'chat_held', ids: [id], why: null });
         const blockers = await this._blockersOf(row);
         for (const [ws, client] of this.clients) {
             const global = !client.streamId && !client.channelUserId;
             const inRoom = !!held.room && (client.channelUserId === held.room || (row.stream_id && client.streamId === row.stream_id));
-            if (ws.readyState !== WebSocket.OPEN || !((global && everywhere) || (inRoom && wasGone)) || await this._blockedFor(client, blockers)) continue;
+            if (ws.readyState !== WebSocket.OPEN || !(global || inRoom) || await this._blockedFor(client, blockers)) continue;
             const to = global ? this._heldTo(client, held) : await this._heldToInRoom(client, held);
             if (to !== 'writer') ws.send(to === 'admin' ? plain : msg);
         }
+    }
+
+    /**
+     * A line somebody let through is read aloud then, once, as it would have been when it was said: in its writer's voice, in
+     * the room's queue. Where the channel is live now (it may have a new stream number by then), else in the offline room while
+     * its owner is there, as any line; not when it was said more than an hour ago. `row`: the stored line.
+     */
+    async speakShownLine(row) {
+        const id = Number(row.id), kept = this.heldSpeech.get(id);
+        this.heldSpeech.delete(id);
+        if (!row.channel_user_id || !(Date.now() - Date.parse(row.timestamp) < 3_600_000)) return;
+        if (!kept && !['chat', 'tts'].includes(row.message_type || 'chat')) return;
+        const live = await require('./channel-history').channelStream(row.channel_user_id).catch(() => null);
+        const streamId = live ? Number(live.id) : null;
+        if (!streamId && !this._channelOwnerInRoom(row.channel_user_id)) return;
+        let say = kept;
+        if (!say) {
+            // Said before this process started: put together again from the row. A guest's room name is not in it, so a guest is read by name.
+            const user = row.user_id ? await ctx.getUserById(row.user_id).catch(() => null) : null;
+            let voiceFX = null;
+            try { if (user) voiceFX = cosmetics.getCosmeticProfile(user.id)?.voiceFX || null; } catch { /* read in the voice picked for the name */ }
+            say = { username: row.username, text: row.message, voiceFX, sourcePlatform: row.source_platform || null, personUserId: user ? user.id : null, overrideKey: null,
+                identityKey: user ? `user:${user.username}` : row.source_platform ? `${row.source_platform}:${row.username}` : null };
+        }
+        return await this.synthesizeAndBroadcastTTS(streamId, say.username, say.text, say.voiceFX, say.sourcePlatform, say.identityKey, streamId ? null : row.channel_user_id,
+            `m${id}`, say.personUserId, say.overrideKey, { shown: true });
     }
 
     async broadcastGlobal(data, opts = {}) {
@@ -3861,14 +3855,35 @@ class ChatServer {
     async refreshRoomAccess(room) {
         const rooms = require('../rooms/rooms');
         let n = 0;
+        // counted: whether the room's page still reports its opens to Media. A member who keeps reading a room or a
+        // server just made private keeps their role, so nothing else on the page changes; the page stops its view
+        // markers on counted: false (public/web/chat.js) and sends no further open time for the room or the server.
+        const counted = room ? await rooms.viewsCounted(room) : false;
         for (const [ws, client] of this.clients) {
             if (!room || client.roomId !== room.id) continue;
             const a = await rooms.access(room, client.user || null);
             n++;
-            if (!a.read) { client.roomId = null; client.roomSlug = null; this.sendTo(ws, { type: 'room_left', reason: 'removed' }); continue; }
-            this.sendTo(ws, { type: 'room_access', room: room.slug, kind: a.kind, role: a.role, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk } });
+            if (!a.read) { client.roomId = null; client.roomSlug = null; this.sendOrCut(ws, { type: 'room_left', reason: 'removed' }); continue; }
+            this.sendOrCut(ws, { type: 'room_access', room: room.slug, kind: a.kind, role: a.role, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk }, counted });
         }
         await this._afterPresence(room.id, room.slug);
+        return n;
+    }
+
+    /**
+     * A room was archived (a server's channel deleted, or the whole server): nobody reads it any more, so every socket
+     * following it leaves (`room_left`, reason `deleted`). The later visibility refreshes skip archived rooms
+     * (server-routes applyServerChange), so this is the only word an open tab gets: its page, and a forum page's own
+     * room socket, stop their view markers on it (public/web/chat.js). → sockets told
+     */
+    closeRoom(roomId, reason = 'deleted') {
+        let n = 0;
+        for (const [ws, client] of this.clients) {
+            if (client.roomId == null || Number(client.roomId) !== Number(roomId)) continue;
+            client.roomId = null; client.roomSlug = null; n++;
+            this.sendOrCut(ws, { type: 'room_left', reason });
+        }
+        if (n) this._afterPresence(roomId).catch(() => {});
         return n;
     }
 
@@ -3878,7 +3893,7 @@ class ChatServer {
         for (const [ws, client] of this.clients) {
             if (client.roomId === roomId && client.user && client.user.id === userId) {
                 client.roomId = null; client.roomSlug = null; n++;
-                this.sendTo(ws, { type: 'room_left', reason: 'removed' });
+                this.sendOrCut(ws, { type: 'room_left', reason: 'removed' });
             }
         }
         if (n) this._afterPresence(roomId).catch(() => {});
@@ -3952,7 +3967,7 @@ class ChatServer {
             source_slug: info.slug,
             source_managed_id: info.managedId,
             source_is_live: 1, // this path only fires for a live send
-        }, { ...opts, rooms: true });
+        }, { ...opts, rooms: true, room: info.ownerId || data.channel_user_id || null });
     }
 
     /**

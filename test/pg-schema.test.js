@@ -61,7 +61,10 @@ const TABLES = [
     'tts_provider_usage',                     // 0089: paid voices' characters per provider and month (the Google cap)
     'chat_speech_allowance',                  // 0154: when a person's spent AI allowance lets paid voices speak again
     'chat_ai_user_checks',                    // 0155: where the profile job last found nothing of a chatter's it may use
-    'media_attachment_deletes',               // 0159: deleted messages' files Media has not confirmed gone yet
+    'views_ownership_outbox',                 // 0164: view refs whose owner Media must be told again until it accepts
+    'views_ownership_clock',                  // 0164: the version each ownership send carries (Media keeps the newest)
+    'youtube_videos', 'youtube_api_units',    // 0161: a YouTube video's card numbers (30 days at most) and the day's units
+    'media_attachment_deletes',               // 0165: deleted messages' files Media has not confirmed gone yet
 ];
 const INDEXES = [
     'idx_chat_ts_deleted', 'idx_chat_page_live', 'idx_chat_channel_user_ts', 'idx_chat_stream_ts', 'idx_emotes_channel_code', 'idx_chat_tl_dedup',
@@ -75,9 +78,10 @@ const INDEXES = [
     'idx_archive_removal_open_ref', 'idx_archive_removal_ref_reason',   // 0131: one open request per message, each reason once
     'channel_send_receipts_message',   // 0133: private send acknowledgement keys
     'idx_chat_tl_global_source', 'idx_chat_messages_reply_to', 'idx_chat_messages_global_vod_notices',
-    'idx_link_previews_message',
+    'idx_link_previews_message', 'idx_link_previews_url', 'idx_youtube_videos_fetched',
     'global_message_attachments_id', 'global_message_attachments_message',
     'idx_dm_message_reads_message', 'idx_dm_messages_conv_id',   // 0109: DM read rows
+    'views_ownership_outbox_ref',   // 0164: the ownership outbox by ref
 ];
 const MIRRORED = ['chat_messages', 'dm_conversations', 'dm_participants', 'dm_messages', 'dm_blocks', 'tts_voice_overrides',
     'channel_sounds', 'relay_users', 'hidden_relay_users', 'pending_ip_messages', 'stream_first_chats', 'moderation_actions'];
@@ -173,8 +177,42 @@ t('a database migrated without the broadcast chain takes its migrations afterwar
     }
 });
 
-// The deleted messages' files queue was first written as 0157, below main's 0158 (the Global archive order index): the
-// runner refuses a file numbered below an applied one, so a database that already ran 0158 would stop Chat's boot. The
+// The view ownership outbox was first written as 0156, below 0158 (the archive's global order index) that main had
+// already applied: the runner refuses a file numbered below an applied one, so an upgraded Chat never booted, and a fresh
+// database (CI) could not see it. A database that already ran main's migrations through 0158 takes it afterwards. The
+// earlier database holds only the files numbered below it: a migration anyone numbers after it is new to it too.
+t('a database migrated through 0158 takes the view ownership outbox afterwards', async () => {
+    const num = (f) => Number(f.slice(0, f.indexOf('_')));
+    const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort();
+    const mine = files.filter((f) => /_views_ownership_outbox\.sql$/.test(f));
+    assert.strictEqual(mine.length, 1, 'one view ownership outbox migration');
+    const earlier = files.filter((f) => num(f) < num(mine[0]));
+    const last = Math.max(...earlier.map(num));
+    assert.ok(last >= 158, `main's migrations through 0158 come before the outbox's (the last one below ${mine[0]} is ${last})`);
+    const before = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ov-chat-n1-views-'));
+    for (const f of earlier) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
+    const tst = await createTestDb({ migrations: before, service: 'chat' });
+    try {
+        const owner = tst.directUrl ? createDb({ url: tst.directUrl, service: 'chat-test-migrate', max: 1, log: quiet }) : tst.db;
+        try {
+            await owner.migrate({ dir: before, windowDays: 0, log: quiet });
+            const r = await owner.migrate({ dir: MIGRATIONS, windowDays: 0, log: quiet });
+            const ids = r.applied.map((x) => x.id);
+            assert.ok(ids.includes(mine[0].slice(0, mine[0].indexOf('_'))), `the outbox migration applies: ${ids.join(', ')}`);
+            assert.ok(ids.every((id) => Number(id) > last), `only migrations after ${last} are new: ${ids.join(', ')}`);
+            for (const name of ['views_ownership_outbox', 'views_ownership_clock']) {
+                assert.ok((await owner.prepare(`SELECT to_regclass('${name}') AS t`).get()).t, `${name} exists`);
+            }
+        } finally { if (owner !== tst.db) await owner.close(); }
+    } finally {
+        await tst.close();
+        fs.rmSync(before, { recursive: true, force: true });
+    }
+});
+
+// The deleted messages' files queue was first written as 0157, below main's 0158 (the Global archive order index), then
+// as 0159, which main gave to speech pauses before main reached 0164 (the view ownership outbox): the runner refuses a file
+// numbered below an applied one, so a database that already ran main's migrations would stop Chat's boot. The
 // earlier database holds only the files numbered below the queue's migration: a migration anyone numbers after it is new
 // to it too, and does not make this fail.
 t('a database migrated without the deleted files queue takes its migration afterwards', async () => {
@@ -184,7 +222,7 @@ t('a database migrated without the deleted files queue takes its migration after
     assert.strictEqual(queue.length, 1, 'one media_attachment_deletes migration');
     const earlier = files.filter((f) => num(f) < num(queue[0]));
     const last = Math.max(...earlier.map(num));
-    assert.ok(last >= 158, `main's migrations through 0158 come before the queue's (the last one below ${queue[0]} is ${last})`);
+    assert.ok(last >= 164, `main's migrations through 0164 come before the queue's (the last one below ${queue[0]} is ${last})`);
     const before = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ov-chat-n1-deletes-'));
     for (const f of earlier) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
     const tst = await createTestDb({ migrations: before, service: 'chat' });

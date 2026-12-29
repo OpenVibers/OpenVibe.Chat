@@ -140,6 +140,24 @@ async function bySlug(slug) {
     return await db.get('SELECT * FROM rooms WHERE slug = ? AND archived_at IS NULL', [String(slug || '').toLowerCase()]) || null;
 }
 
+/** The room by id as it is now, or null once archived (the join's read after subscribing, server/chat/chat-server.js). */
+async function byId(id) {
+    return await db.get('SELECT * FROM rooms WHERE id = ? AND archived_at IS NULL', [id]) || null;
+}
+
+/**
+ * Whether a page of `room` counts its opens in Media now (the page's data-ov-view-open markers, server/web/pages.js and
+ * server/web/server-pages.js): a public room that is not a Vibe chat, and for a server's channel a public server too.
+ * The room sockets carry it (room_joined, room_access), so a page left open when the room or its server is made
+ * private stops reporting at once, whatever the reader's role (review of #942, point 2).
+ */
+async function viewsCounted(room) {
+    if (!room || room.visibility !== 'public' || room.archived_at || Number(room.assistant) === 1) return false;
+    if (!room.server_id) return true;
+    const server = await db.get('SELECT visibility FROM chat_servers WHERE id = ? AND archived_at IS NULL', [room.server_id]);
+    return !!server && server.visibility === 'public';
+}
+
 /**
  * What `user` may do in `room`: { role, read, post, join, talk, moderate, manage } — the matrix above.
  * `join` and `talk` are the room's call (call rooms only).
@@ -807,13 +825,22 @@ async function update(room, actor, { name, topic, visibility, slow_seconds, join
         if (Number(room.assistant) === 1 && (ai_insight === true || ai_insight === 1 || ai_insight === '1' || ai_insight === 'on')) fail(409, 'rooms.insight_vibe', 'A chat with Vibe is never summarised');
         next.ai_insight = (ai_insight === true || ai_insight === 1 || ai_insight === '1' || ai_insight === 'on') ? 1 : 0;
     }
+    const sv = require('../web/server-views');
     await db.tx(async () => {
         await db.run('UPDATE rooms SET name = ?, topic = ?, visibility = ?, slow_seconds = ?, join_role = ?, screen_url = ?, workspace = ?, ai_insight = ?, link_previews = ? WHERE id = ?', [next.name, next.topic, next.visibility, next.slow_seconds, next.join_role == null ? null : next.join_role, next.screen_url == null ? null : next.screen_url, Number(next.workspace) === 1 ? 1 : 0, next.ai_insight == null ? null : Number(next.ai_insight), next.link_previews !== false, room.id]);
         // Public → private: everything the room published stops being replayable on the realtime plane.
         if (room.visibility === 'public' && next.visibility === 'private') {
             await announceDeleted(room, (await db.all('SELECT id FROM room_messages WHERE room_id = ? AND is_deleted = 0 ORDER BY id', [room.id])).map((r) => r.id));
         }
+        // A public room is bound to its owner in Media (a server's channel to its server's): a change of visibility is
+        // queued with the update itself, so a withdrawal Media misses is sent again (migration 0164).
+        if (room.visibility !== next.visibility) await sv.queueOwnership(await sv.refsOfRooms([room.id]));
     });
+    // A server's own update sends once for all its channels (fromServer); a room changed by itself sends now. Not
+    // awaited: the callers refresh the room's sockets (applyRoomChange) as soon as this returns, so a guest following a
+    // room just made private is out of it at once, not after Media answers or times out. The send is in the outbox
+    // with the change, so the drain needs nobody to wait for it.
+    if (room.visibility !== next.visibility && !fromServer) void sv.flushOwnershipOutbox().catch(() => false);
     return await publicRoom(await db.get('SELECT * FROM rooms WHERE id = ?', [room.id]));
 }
 
@@ -899,7 +926,7 @@ module.exports = {
     LIMITS,
     isWorkspace, isStaffRoom,
     postAsAi,
-    ensureSchema, create, list, bySlug, access, join, leave, post, editMessage, history, historyPage, markRead, deleteMessage, setRole, update, setLinkPreviews, members, publicRoom, messageById,
+    ensureSchema, create, list, bySlug, byId, access, viewsCounted, join, leave, post, editMessage, history, historyPage, markRead, deleteMessage, setRole, update, setLinkPreviews, members, publicRoom, messageById,
     attach, detach, attachments, joinRoleOf, unreadTotal, isStaff, siteBanned, insightOn, POSTERS, TALKERS,
     RoomError, SLUG_RE, KINDS, ROLES, KIND_ROLES, JOIN_ROLE, JOIN_ROLES_CALL, ATTACH_SERVICES, _reset,
 };

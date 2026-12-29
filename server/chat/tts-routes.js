@@ -6,7 +6,8 @@
  * stashed (arena voice, the mod voice preview) are fetched from Live under the same URL.
  *
  * Public routes (authenticated users):
- *   GET  /api/tts/voices          — List available voices
+ *   GET  /api/tts/voices          — List available voices (each: free, sample, kind, sound)
+ *   GET  /api/tts/voices/:id/sample — the voice saying one line (./voice-samples.js); 404 until it exists
  *   GET  /api/tts/settings        — Get TTS config for client
  *
  * Admin routes:
@@ -32,6 +33,7 @@ const { limits } = require('../net/actor-limits');
 const permissions = require('../auth/permissions');
 const { isOwner } = permissions;
 const ttsEngine = require('./tts-engine');
+const voiceSamples = require('./voice-samples');
 const audioQueue = require('./audio-queue');
 const { positiveInt } = require('./route-params');
 const db = require('../db/database');
@@ -81,8 +83,26 @@ function maskTtsSecret(v) {
 // ── Public: Get available voices ──────────────────────────────
 router.get('/voices', (req, res) => {
     try {
-        const voices = ttsEngine.getAvailableVoices();
+        const have = voiceSamples.available();
+        const voices = ttsEngine.getAvailableVoices().map((v) => ({ ...v, sample: have.has(v.id) }));
         res.json({ voices });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// ── Public: hear a voice before picking it ────────────────────
+// Kept a week by browsers and caches; until a sample exists, a short 404. A server voice is rendered on the first ask.
+router.get('/voices/:id/sample', limits('chat.tts.sample', { minute: 120, hour: 1200 }), async (req, res) => {
+    try {
+        const id = String(req.params.id || '');
+        if (!voiceSamples.sampleable(id)) return res.status(404).set('Cache-Control', 'public, max-age=3600').json({ error: 'No such voice' });
+        const s = await voiceSamples.sample(id);
+        if (!s) return res.status(404).set('Cache-Control', 'public, max-age=60').json({ error: 'This voice has no sample yet' });
+        res.set({ ETag: `"${s.etag}"`, 'Cache-Control': 'public, max-age=604800' });
+        if (req.fresh) return res.status(304).end();
+        if (s.url) return res.redirect(302, s.url);
+        res.sendFile(path.resolve(s.path), { etag: false, lastModified: false, cacheControl: false, dotfiles: 'allow', headers: { 'Content-Type': s.mimeType } });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }

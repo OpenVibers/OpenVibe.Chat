@@ -11,6 +11,8 @@
  * openvibe-sdk/ai-training (POST /internal/ai-training/check, network.ai_training.read, and network.ai_training.changed
  * through ./events/consumer.js), which keeps the newest revision per person and fails closed.
  *
+ * The front page, its Markdown copy and the public room and server channel pages ask the same (linesTrain below).
+ *
  * pageTrains(messages, extra) → true only when everybody on the page is known to be on. Any doubt is false: the check
  * failed, the claims lookup failed, or a relayed name is covered by a black bar (whose it is cannot be read).
  */
@@ -79,7 +81,24 @@ async function pageTrains(messages, { subjects: extra = [], database = require('
     return on.length === people.size;
 }
 
+/**
+ * The same question for the site's other public pages with chat lines (server/web/pages.js page(): the front page's
+ * Global lines and its Markdown copy, a room /r/…, a server channel /s/…). Their rows are history-store's and rooms'
+ * own: an account's line is its subject (`subject`), a relayed line (`source_platform`) is its name, which counts as
+ * its account when proven, as on the log. Anything else (a guest, an AI member, a system line) has no switch.
+ */
+async function linesTrain(rows, opts) {
+    const lines = [];
+    for (const r of Array.isArray(rows) ? rows : []) {
+        if (!r || typeof r !== 'object') continue;
+        const subject = [r.subject, r.subject_id].map((v) => String(v || '')).find((v) => SUBJECT_RE.test(v));
+        if (subject) lines.push({ author: { kind: 'account', subjectId: subject } });
+        else if (r.source_platform) lines.push({ author: { kind: 'relay', name: String(r.username || ''), platform: r.source_platform } });
+    }
+    return pageTrains(lines, opts);
+}
+
 /** Tests: forget everything this process knew. */
 function _reset() { reader = null; }
 
-module.exports = { pageTrains, onEvent, getReader, _reset };
+module.exports = { pageTrains, linesTrain, onEvent, getReader, _reset };

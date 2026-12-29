@@ -55,6 +55,8 @@ const { pickBlock, foldBlock } = require('./short');
 const sharedSeo = require('openvibe-shared/seo');
 const session = require('../auth/network-session');
 const historyStore = require('../chat/history-store');
+const aiTraining = require('../archive/ai-training');
+const { noTraining } = require('openvibe-shared/agent-layer');
 const dm = require('../chat/dm');
 const dmCallConfirm = require('./dm-call-confirm');
 const prefs = require('../prefs/chat-preferences');
@@ -425,7 +427,13 @@ function createWebRoutes({ config }) {
         const embed = require('./app-embed-pages');
         const origins = embed.frameAncestorsFor(req, config);
         const embedded = !!origins;
-        const html = renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce: null, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...o, ...(embedded ? { embedded: true, embedOrigins: origins } : {}) });
+        // o.lines: the chat lines the page shows (the front page's Global, a room, a server channel). A person on it who said
+        // no to AI training makes the page and its Markdown copy say no, as on the chat log (archive/ai-training.js); the
+        // lines all stay and the page stays indexed.
+        const { lines, ...drawn } = o;
+        const train = lines ? await aiTraining.linesTrain(lines) : undefined;
+        const html = renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce: null, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...drawn, ...(train === undefined ? {} : { train }), ...(embedded ? { embedded: true, embedOrigins: origins } : {}) });
+        if (train === false) noTraining(res);
         if (!sharedSeo.isCrawler(req.get('user-agent') || '')) res.set('Speculation-Rules', '"/speculation-rules.json"');
         // One address, several answers: the HTML here and its Markdown twin by Accept (the agent layer), and the page
         // drawn for whoever the cookies (ov_token, ov_embed) or an Authorization header name. A cache keys on all three,
@@ -509,8 +517,8 @@ ${about ? `<p>${esc(about)}</p>
         } catch { /* the names stay plain */ }
         const composer = actor.kind === 'user'
             ? (actor.user.is_banned ? notice('error', 'Your account is banned from chat.') : shell.composer({ action: '/send', label: 'Message to everyone', placeholder: 'Message everyone on OpenVibe', max: 500, media: Boolean(isSubject(actor.user.subject_id) && require('../chat/global-attachments').enabled()) }))
-            // A guest writes too (the owner, 2026-12-26: "anons should be able to chat tho"), over the socket and within a guest's
-            // day (chat/guest-caps.js); the page fills in the name the chat gave them. A guest's line goes only over the socket
+            // A guest writes too (the owner, 2026-12-26: "anons should be able to chat tho"), over the socket;
+            // the page fills in the name the chat gave them. A guest's line goes only over the socket
             // (/send is for members), so the box is drawn closed: chat.js opens it once the socket says it is an anon, and
             // without JavaScript the page says how to write instead of a Send that ends at sign-in.
             : shell.composer({ action: '/send', label: 'Message to everyone', placeholder: 'Message everyone on OpenVibe', max: 500, guest: true, disabled: true,
@@ -560,7 +568,10 @@ ${about ? `<p>${esc(about)}</p>
         const heardAt = globalRooms.mark ? await globalRooms.peopleHeard(shown, { read: historyStore.roomPeopleSince, hidden, now: foldNow, quietMs }) : null;
         const rows = globalRooms.renderRows(shown.slice().reverse(), globalMessage, globalRooms.mark, heardAt && { heardAt, now: foldNow, quietMs });
         if (heardAt) res.append('Server-Timing', 'clock;dur=' + foldNow);
-        const filters = globalRooms.mark ? globalRooms.filterHtml() : '';
+        // An admin's one more view choice sits with the filters (server/web/admin-rows.js); nobody else's page has it.
+        const adminRows = require('./admin-rows').switchHtml(signedIn ? actor.user : null);
+        const filters = globalRooms.mark ? globalRooms.filterHtml(adminRows)
+            : adminRows && `<div class="oc-global-filters" role="group" aria-label="Show in Global chat">${adminRows}</div>`;
         const feedList = `<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" data-oc-global-feed${globalRooms.mark ? ` data-room-filter="all" data-ai-quiet="${quietMs}" data-ai-heard="${esc(globalRooms.heardAttr(heardAt))}"` : ''} aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${rows || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
         // Someone signed in gets the app shell (the plan, 2026-11-09, stage V2): Global chat is a destination on the
         // rail, the side column is Home's, and the feed fills the middle with the composer at its foot.
@@ -596,10 +607,11 @@ ${composer}`,
             });
         })() : '';
         await page(req, res, 200, {
-            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true, scripts: ['global-timeline.js', 'emote-picker.js'],
+            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true, scripts: ['global-timeline.js', 'emote-picker.js'], lines: shown,
             description: 'Free chat rooms and group chat on OpenVibe.Chat: chat with everyone on the network, start a server with text and voice channels, message friends and call them. Free and open source.',
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
+            viewOpens: [{ service: 'chat', kind: 'room', id: 'global', site: 'chat' }],
             page: { view: 'global', roomCards: !!globalRooms.mark, latest: latest_id, historyMore, historyBefore, signedIn, me: signedIn ? actor.user.id : null,
                 openRef: { service: 'chat', kind: 'room', id: 'global', site: 'chat' } },
             shell: appShell, footer: appShell ? 'none' : 'full',
@@ -1573,11 +1585,14 @@ ${mine.length ? `<h2 class="oc-list-head">Your rooms</h2><ul class="oc-list">${m
 <li><a href="/messages">Messages</a>: direct messages with anyone on OpenVibe</li></ul></div>`}
 ${create}
 <p class="oc-muted">Building something? A <a href="/feeds">feed</a> shows your coding session live in a room, on your Live channel or on your site.</p>`;
+        // The WebPage's name is the page's own title: a name the page does not show is a claim a crawler cannot
+        // check (Host's browser check, jsonld: "WebPage: Free chat rooms online" was in neither the title nor the text).
+        const roomsTitle = 'Free chat rooms';
         await page(req, res, 200, {
-            actor, title: 'Free chat rooms', path: '/rooms', active: 'rooms', robots: 'index, follow', shell: true, footer: 'none',
+            actor, title: roomsTitle, path: '/rooms', active: 'rooms', robots: 'index, follow', shell: true, footer: 'none',
             description: 'Free chat rooms online on OpenVibe.Chat: start a group chat or call room about anything, invite people, or join a public room. Anyone can read public rooms without an account.',
             jsonLd: [
-                sharedSeo.jsonLd.webPage({ name: 'Free chat rooms online', url: `${config.web.baseUrl}/rooms`, description: 'Free chat rooms online on OpenVibe.Chat: start a group chat or call room, invite people, or join a public room.', siteUrl: config.web.baseUrl }),
+                sharedSeo.jsonLd.webPage({ name: roomsTitle, url: `${config.web.baseUrl}/rooms`, description: 'Free chat rooms online on OpenVibe.Chat: start a group chat or call room, invite people, or join a public room.', siteUrl: config.web.baseUrl }),
                 sharedSeo.jsonLd.breadcrumbs([{ name: 'OpenVibe.Chat', url: `${config.web.baseUrl}/` }, { name: 'Free chat rooms', url: `${config.web.baseUrl}/rooms` }]),
             ],
             body: shell.shell({
@@ -1652,6 +1667,15 @@ ${people}
         // A person's own Vibe chat opens in the Vibe app (its links in task pages and messages name /r/<slug>).
         if (me && Number(room.assistant) === 1 && await require('../rooms/vibe').ownChat(room.slug, me)) return res.redirect(302, `/vibe/${encodeURIComponent(room.slug)}`);
         if (Number(room.assistant) !== 1) await require('../rooms/audience').noteOpen(req, String(room.id), me);
+        // Only a public room is counted in Media (its open and its posters' chat views); a private room or a Vibe chat
+        // keeps its audience in Chat's own rollup and its page carries no ref. The owner is bound in the background
+        // and read again right before the send: a render never waits for Media.
+        const counted = room.visibility === 'public' && Number(room.assistant) !== 1;
+        const openRef = counted ? { service: 'chat', kind: 'room', id: String(room.id), site: 'chat' } : null;
+        if (counted) {
+            const sv = require('./server-views');
+            sv.bindOwnershipSoon([{ kind: 'room', id: String(room.id), owner: room.owner_subject || null }], () => sv.currentRoomRefs(room.id));
+        }
         const roomPage = await rooms.historyPage(room, { limit: 50 });
         const msgs = roomPage.messages.slice().reverse();
         if (me && can.role) await rooms.markRead(room, me);
@@ -1694,8 +1718,9 @@ ${people}
         const listed = await rooms.list(me);
         const dmUnread = me ? await require('../chat/dm').getTotalUnread(me.id) : 0;
         await page(req, res, 200, {
-            actor, title: room.name, path: `/r/${room.slug}`, active: 'rooms', robots: room.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true,
+            actor, title: room.name, path: `/r/${room.slug}`, active: 'rooms', robots: room.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true, lines: msgs,
             privatePage: room.visibility !== 'public' || Number(room.assistant) === 1, callScript: callReady, feedView: !!feed,
+            viewOpens: openRef ? [openRef] : [], viewOpensAfterJoin: true,
             footer: 'none', shell: true, upload: pictures.enabled(), player: true, scripts: [...(ais.length ? ['vibe-md.js'] : []), ...(pictures.enabled() ? ['picture-upload.js'] : [])],
             description,
             // Only a public room gets structured data a crawler may use; a private room's page carries none.
@@ -1705,7 +1730,7 @@ ${people}
             ] : undefined,
             page: { view: 'room', room: room.slug, kind: room.kind, pics: pictures.enabled() ? pictures.publicUrl() : null, ai: ais.map((a) => a.handle), latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: roomPage.more, me: me ? me.id : null, moderate: can.moderate, post: can.post, role: can.role,
                 roomBan: can.moderate && !room.server_id && Number(room.assistant) !== 1, roomOwner: isSubject(room.owner_subject) ? room.owner_subject : null,
-                openRef: { service: 'chat', kind: 'room', id: String(room.id), site: 'chat', ...(typeof room.owner_subject === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(room.owner_subject) ? { creator: room.owner_subject } : {}) },
+                ...(openRef ? { openRef } : {}),
                 ...(callReady ? { call: { channel: `room-${room.slug}`, join: can.join, talk: can.talk } } : {}) },
             body: shell.shell({
                 rail: shell.rail({ dmUnread, servers: shell.railServers(mineServers) }),
@@ -2190,9 +2215,10 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
             if (!owner || !owner.id) return res.status(404).type('text').send('No such channel');
             const actor = await viewerOf(req).catch(() => null);
             const me = actor && actor.kind === 'user' ? actor.user : null;
-            const { visibleChannelRows, channelStream } = require('../chat/channel-history');
+            const { visibleChannelRows, channelStream, seesEverySlot } = require('../chat/channel-history');
+            const reader = { every: await seesEverySlot(me, owner.id).catch(() => false) };
             const [rows, liveRow] = await Promise.all([
-                historyStore.page(`channel:${owner.id}`, { limit: 50, fresh: true })
+                historyStore.page(`channel:${owner.id}`, { limit: 50, fresh: true, reader })
                     .then(({ messages }) => visibleChannelRows(me, messages)).catch(() => []),
                 channelStream(owner.id).catch(() => null),
             ]);
@@ -2209,7 +2235,7 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
                 body: `<div class="oc-channel-page">${shell.shell({
                     side: '<button type="button" class="oc-channel-return" data-oc-panel="main">Back to channel chat</button>' + shell.sideHome({ dms: [], friends: null, requests: null, you: me ? { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } : null }),
                     sideLabel: 'Home',
-                    main: `${ui.head({ title: `<span${nameAttr({ subject: owner.subject_id }, owner.username)}>${esc(name)}</span>`, sub: liveRow && liveRow.is_live ? '<span id="oc-channel-status">Live now</span>' : `<span id="oc-channel-status">@${esc(owner.username)}</span>`, avatar, actions: ['<button type="button" class="oc-button oc-tolist oc-channel-nav" data-oc-panel="side" aria-expanded="false">All chats</button>'], cls: 'oc-dm-head' })}
+                    main: `${ui.head({ title: `<span${nameAttr({ subject: owner.subject_id }, owner.username)}>${esc(name)}</span>`, sub: liveRow && liveRow.is_live ? '<span id="oc-channel-status">Live now</span>' : `<span id="oc-channel-status">@${esc(owner.username)}</span>`, avatar, actions: [require('./admin-rows').switchHtml(me), '<button type="button" class="oc-button oc-tolist oc-channel-nav" data-oc-panel="side" aria-expanded="false">All chats</button>'], cls: 'oc-dm-head' })}
 <ol class="oc-feed oc-room-feed" id="oc-feed" aria-live="polite" aria-label="Channel chat">${rows.slice().reverse().map((m) => globalMessage(m)).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
 <p class="oc-muted oc-channel-note" id="oc-channel-note" role="status" hidden></p>
 ${composer}`,

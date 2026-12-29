@@ -19,6 +19,22 @@
     if (img.complete && img.naturalWidth === 0 && img.getAttribute('src')) avatarLetters(img);
   });
 
+  // ── One more view choice for an admin (server/web/admin-rows.js puts the switch on an admin's page, nobody else's): on
+  // by default, kept in this browser, at once. Off, the rows it is about leave this screen (chat.css) and the runs around
+  // them are grouped again as if they were not there (groupMessages), so a person's next line still has their name. ──
+  var ADMIN_ROWS_KEY = 'oc-admin-rows', regroups = [];
+  function adminRowsOff() { return document.documentElement.classList.contains('oc-admin-rows-off') && !!document.querySelector('[data-oc-admin-rows]'); }
+  document.addEventListener('click', function (e) {
+    var sw = e.target && e.target.closest && e.target.closest('[data-oc-admin-rows]');
+    if (!sw) return;
+    var off = sw.getAttribute('aria-pressed') !== 'false';
+    sw.setAttribute('aria-pressed', String(!off));
+    document.documentElement.classList.toggle('oc-admin-rows-off', off);
+    try { if (off) window.localStorage.setItem(ADMIN_ROWS_KEY, 'off'); else window.localStorage.removeItem(ADMIN_ROWS_KEY); } catch (err) { /* private window: this page only */ }
+    document.dispatchEvent(new Event('oc-admin-rows'));
+  });
+  document.addEventListener('oc-admin-rows', function () { regroups.forEach(function (fn) { fn(); }); });
+
   var app = document.querySelector('[data-oc-app]');
   if (!app) {
     groupMessages(document.querySelector('[data-oc-global-feed]'));
@@ -355,8 +371,9 @@
       var atEnd = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 2;
       feed.classList.add('is-grouped');
       Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-day, :scope > .oc-where-div'), function (n) { n.remove(); });
-      var prev = null, prevWhere = null;
+      var prev = null, prevWhere = null, off = adminRowsOff();
       Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-msg, :scope > .oc-global-room > .oc-global-room-lines > .oc-msg'), function (li) {
+        if (off && li.classList.contains('oc-held')) return;   // not on this screen: the lines around it stand together
         var room = li.closest('.oc-global-room');
         var name = li.querySelector(':scope > .oc-name'), where = li.querySelector(':scope > .oc-where'), time = li.querySelector(':scope > .oc-time');
         var isEv = li.classList.contains('oc-ev-row');
@@ -416,6 +433,7 @@
       grouping = false;
     };
     group();
+    regroups.push(group);
     if (window.MutationObserver) new MutationObserver(function (list) {
       if (grouping) return;
       var touched = list.some(function (m) { return Array.prototype.some.call(m.addedNodes, function (n) { return n.nodeType === 1 && n.matches('.oc-msg, .oc-global-room'); }) || Array.prototype.some.call(m.removedNodes, function (n) { return n.nodeType === 1 && n.matches('.oc-msg, .oc-global-room'); }); });

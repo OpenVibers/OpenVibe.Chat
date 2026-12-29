@@ -55,6 +55,26 @@ process.on('exit', (code) => { if (!finished && !code) { console.error('a line n
     assert.equal(await hung.run('person-i', async () => 'next line'), 'next line', 'the next line speaks while the first still hangs');
     release('first line');
     assert.equal(await stuck, 'first line');
+
+    // What OpenVibe spends on cloud voices is used: everybody rests, asked once, until the reset AI names (12-28).
+    const caps = new Map();
+    let clock = atNoon, tries = 0;
+    const capped = (cap, retryAt) => async () => { tries++; throw Object.assign(new Error('cap'), { code: 'ai.speech_cap_reached', cap, retryAt }); };
+    const makeCaps = () => createSpeechAllowance({ read: async (s) => caps.get(s), write: async (s, until) => caps.set(s, until), now: () => clock });
+    let shared = makeCaps();
+    const first = await shared.run('person-j', capped('speech', '2026-12-28T00:00:00Z'), { engine: 'amazon-polly' });
+    assert.deepEqual([first.engine, first.code, first.notice, first.retryAt], ['browser', 'ai.speech_cap_reached', true, '2026-12-28T00:00:00.000Z']);
+    const next = await shared.run('person-k', capped('speech'), { engine: 'google-cloud' });
+    assert.deepEqual([next.engine, next.code, next.notice, tries], ['browser', 'ai.speech_cap_reached', false, 1], 'nobody else asks AI, and nobody is told twice');
+    assert.equal(caps.has('person-j'), false, 'it is not held against the person whose line met it');
+    shared = makeCaps();
+    assert.equal((await shared.run('person-l', async () => 'AI voice')).engine, 'browser', 'a restart keeps it');
+    clock = Date.parse('2026-12-28T00:00:01Z');
+    assert.equal(await shared.run('person-l', async () => 'AI voice'), 'AI voice', 'and it ends at the reset');
+    // One provider's own cap rests that provider's voices, not the others, and not a line that names no provider.
+    await shared.run('person-j', capped('google-tts', '2027-01-01T00:00:00Z'), { engine: 'google-cloud' });
+    assert.equal((await shared.run('person-k', async () => 'AI voice', { engine: 'google-cloud' })).retryAt, '2027-01-01T00:00:00.000Z');
+    assert.equal(await shared.run('person-k', async () => 'AI voice', { engine: 'amazon-polly' }), 'AI voice');
     finished = true;
-    console.log('speech allowance stops paid lines, survives restart, isolates people, uses AI\'s reset, survives its database and never waits on a hung line');
+    console.log('speech allowance stops paid lines, survives restart, isolates people, uses AI\'s reset, survives its database, never waits on a hung line, and rests everybody on a cap');
 })().catch((err) => { console.error(err); process.exitCode = 1; });

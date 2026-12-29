@@ -6,8 +6,9 @@
 .fv-head { all: unset; box-sizing: border-box; cursor: pointer; display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 12px; }
 .fv-head:focus-visible { outline: 2px solid var(--fv-accent); outline-offset: -2px; }
 .fv-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--fv-muted); flex: none; }
-.fv-live .fv-dot { background: var(--fv-ok); box-shadow: 0 0 0 0 color-mix(in srgb, var(--fv-ok) 60%, transparent); animation: fvPulse 2s infinite; }
-@keyframes fvPulse { 70% { box-shadow: 0 0 0 7px transparent; } }
+.fv-live .fv-dot { position: relative; background: var(--fv-ok); }
+.fv-live .fv-dot::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: color-mix(in srgb, var(--fv-ok) 60%, transparent); animation: fvPulse 2s infinite; }
+@keyframes fvPulse { 70%, 100% { transform: scale(2.75); opacity: 0; } }
 .fv-title { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .fv-who { color: var(--fv-muted); font-size: .8rem; white-space: nowrap; }
 .fv-who:not(:empty)::before { content: '· '; }
